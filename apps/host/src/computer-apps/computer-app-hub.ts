@@ -301,6 +301,7 @@ export interface ComputerUseSendInput {
   readonly access: HostIntegrationsComputerUse["access"];
   /** What the Host resolved from the connection; never a caller's argument. */
   readonly app: HostIntegrationsComputerUse["app"];
+  readonly allowLockedUse?: true;
   /** Phone displays name their codec; Mac self frames retain their original shape. */
   readonly definitionId?: NonNullable<HostIntegrationsComputerUse["definitionId"]>;
   readonly operation: HostIntegrationsComputerUse["operation"];
@@ -3128,6 +3129,12 @@ export class ComputerAppHub {
       module: "integrations",
       access: input.access,
       app: input.app,
+      ...(input.allowLockedUse &&
+      input.app &&
+      entry.stream.identity.modules?.integrations?.platform === "darwin" &&
+      entry.stream.identity.modules.integrations.macSessionVersion === 1
+        ? { allowLockedUse: true as const }
+        : {}),
       ...routeTarget(route),
       ...(input.definitionId === undefined ? {} : { definitionId: input.definitionId }),
       operation: input.operation,
@@ -3289,11 +3296,20 @@ export class ComputerAppHub {
       displayAvailable = false;
     }
     const known = this.#options.knownDefinitionIds();
-    const next = apps.flatMap((app): readonly MachineAppStatus[] => {
-      if (!known.has(app.definitionId)) return [];
+    const integrations = entry.stream.identity.modules?.integrations;
+    const next = apps.flatMap((reportedApp): readonly MachineAppStatus[] => {
+      if (!known.has(reportedApp.definitionId)) return [];
+      const { macSession, ...base } = reportedApp;
+      const app =
+        macSession &&
+        base.definitionId === "macos-app" &&
+        integrations?.platform === "darwin" &&
+        integrations.macSessionVersion === 1
+          ? reportedApp
+          : base;
       const definition = getDeviceDefinition(app.definitionId);
       if (!definition || !isComputerAppDefinition(definition)) return [app];
-      const platform = entry.stream.identity.modules?.integrations?.platform;
+      const platform = integrations?.platform;
       if (platform && !definition.config.platforms.includes(platform)) return [];
       const declared = new Set(definition.config.operations.map(({ name }) => name));
       const reported = new Set<string>();
@@ -3599,6 +3615,7 @@ function sameAppStatus(
       return (
         other !== undefined &&
         app.definitionId === other.definitionId &&
+        app.macSession === other.macSession &&
         app.operations.length === other.operations.length &&
         app.operations.every((operation, operationIndex) => {
           const otherOperation = other.operations[operationIndex];

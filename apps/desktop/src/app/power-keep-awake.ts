@@ -10,8 +10,8 @@ export interface PowerSaveBlockerLike {
 
 export interface PowerMonitorLike {
   isOnBatteryPower(): boolean;
-  on(event: "on-ac" | "on-battery", listener: () => void): unknown;
-  removeListener(event: "on-ac" | "on-battery", listener: () => void): unknown;
+  on(event: "on-ac" | "on-battery" | "resume", listener: () => void): unknown;
+  removeListener(event: "on-ac" | "on-battery" | "resume", listener: () => void): unknown;
 }
 
 export interface KeepAwakePreferenceStore {
@@ -71,6 +71,12 @@ export class PowerKeepAwakeService {
     this.#reconcile();
   };
 
+  readonly #handleResume = () => {
+    // The power source can change while asleep without an edge on wake.
+    this.#onAcPower = !this.#monitor.isOnBatteryPower();
+    this.#reconcile();
+  };
+
   readonly #handleOnBattery = () => {
     this.#onAcPower = false;
     this.#reconcile();
@@ -92,6 +98,7 @@ export class PowerKeepAwakeService {
     this.#onAcPower = !this.#monitor.isOnBatteryPower();
     this.#monitor.on("on-ac", this.#handleOnAc);
     this.#monitor.on("on-battery", this.#handleOnBattery);
+    this.#monitor.on("resume", this.#handleResume);
   }
 
   get enabled(): boolean {
@@ -126,13 +133,14 @@ export class PowerKeepAwakeService {
     this.#disposed = true;
     this.#monitor.removeListener("on-ac", this.#handleOnAc);
     this.#monitor.removeListener("on-battery", this.#handleOnBattery);
+    this.#monitor.removeListener("resume", this.#handleResume);
     this.#release();
   }
 
   #reconcile(): void {
     const shouldHold = !this.#disposed && this.#enabled && this.#onAcPower;
     if (shouldHold) {
-      if (this.#blockerId === null) {
+      if (!this.holding) {
         this.#blockerId = this.#blocker.start("prevent-app-suspension");
         this.#onLog?.("desktop.power-keep-awake.started", { blockerId: this.#blockerId });
       }

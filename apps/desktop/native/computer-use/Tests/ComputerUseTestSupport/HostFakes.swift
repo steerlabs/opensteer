@@ -38,7 +38,8 @@ final class FakeFocusGuard: FocusGuard, @unchecked Sendable {
     _ body: () async throws -> Result
   ) async throws -> Result {
     guard let front else { return try await body() }
-    let act = front.keeper(target: pid, cancellation: cancellation, deliveryProgress: deliveryProgress)
+    let act = front.keeper(
+      target: pid, cancellation: cancellation, deliveryProgress: deliveryProgress)
     currentAct = act
     defer { currentAct = nil }
     return try await act.run(putBack: { front.restore($0) }, body)
@@ -78,7 +79,8 @@ final class FakeFrontApp: Sendable {
   func keeper(
     target: pid_t, cancellation: SessionCancellation, deliveryProgress: Locked<Bool>
   ) -> ActKeeper {
-    ActKeeper(target: target, front: { self.current.current }, cancellation: cancellation,
+    ActKeeper(
+      target: target, front: { self.current.current }, cancellation: cancellation,
       deliveryProgress: deliveryProgress)
   }
 
@@ -176,6 +178,8 @@ func hostInput(
   dataPlane: DataPlane = DataPlane(
     contracts: [:], grants: [:], providers: [:], grantReader: FakeGrants([:])),
   overlay: OverlayController? = nil,
+  ownerInputAccess: @escaping @Sendable () -> (trusted: Bool, unlocked: Bool) = { (true, true) },
+  lockedUse: (any LockedUseRuntimeServing)? = nil,
   terminate: @escaping @MainActor () -> Void = {
     XCTFail("Unexpected helper exit")
   }
@@ -193,8 +197,8 @@ func hostInput(
       }),
       sendRecords: URL(fileURLWithPath: "/nonexistent/cu-host-test-records.json")),
     permissions: { PermissionsState(accessibility: .granted, screenRecording: .granted) },
-    appRunning: { _, _ in false }, ownerInputAccess: { (true, true) },
-    overlay: overlay, terminate: terminate)
+    appRunning: { _, _ in false }, ownerInputAccess: ownerInputAccess,
+    overlay: overlay, terminate: terminate, lockedUse: lockedUse)
 }
 
 func startQueuedWork(_ work: QueuedWork) -> Bool { work.start() }

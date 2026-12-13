@@ -13,6 +13,7 @@ import {
   ComputerUseHelperEventSchema,
   ComputerUseHelperResponseSchema,
   ComputerUseHelloResultSchema,
+  ComputerUseLockedUseAvailabilityEnvelopeSchema,
   computerUseHelperProtocolVersion,
   macOwnerViewVersion,
   computerUseHelperResults,
@@ -24,6 +25,7 @@ import {
   type ComputerUseErrorCode,
   type ComputerUseHelperEvent,
   type ComputerUseHelperMethod,
+  type ComputerUseLockedConsole,
   type ComputerUsePermissions,
 } from "@opensteer/protocol";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -77,11 +79,22 @@ export const computerUseHelperUpdatingSentence =
 
 /** Every refusal this client raises is one of the protocol's own codes. */
 export class ComputerUseHelperFailure extends Error {
+  readonly cleanupPending: boolean;
   readonly code: ComputerUseErrorCode;
+  readonly lockedUseConsole: ComputerUseLockedConsole | undefined;
 
-  constructor(code: ComputerUseErrorCode, message: string, options?: ErrorOptions) {
+  constructor(
+    code: ComputerUseErrorCode,
+    message: string,
+    options?: ErrorOptions & {
+      readonly cleanupPending?: boolean | undefined;
+      readonly lockedUseConsole?: ComputerUseLockedConsole | undefined;
+    },
+  ) {
     super(message, options);
+    this.cleanupPending = options?.cleanupPending === true;
     this.code = code;
+    this.lockedUseConsole = options?.lockedUseConsole;
     this.name = "ComputerUseHelperFailure";
   }
 }
@@ -198,6 +211,8 @@ export interface ComputerUseHelperClientOptions {
   /** Each completed handshake, whose answer carries the grants as they stand. */
   readonly onHandshake?: (hello: {
     readonly loginText?: LoginReceiverKey;
+    readonly lockedUseAvailable?: boolean;
+    readonly lockedUseConsole?: ComputerUseLockedConsole;
     readonly ownerViewVersion?: number;
     readonly ownerInputVersion?: 2;
     readonly videoProfile?: 1;
@@ -205,6 +220,8 @@ export interface ComputerUseHelperClientOptions {
     readonly helperVersion: string;
     readonly permissions: ComputerUsePermissions;
   }) => void;
+  /** Emitted when native Locked Use availability flips (for example suppression or manual unlock). */
+  readonly onLockedUseAvailability?: (available: boolean) => void;
   /** The deadline of a request whose caller named none. */
   readonly requestTimeoutMs?: number;
   readonly peerVerificationTimeoutMs?: number;
@@ -252,6 +269,12 @@ export interface ComputerUseHelperRequestOptions {
    * written, and the request fails as stopped by the person.
    */
   readonly admitted?: () => boolean;
+  /**
+   * Runs synchronously when a valid response or error frame is read, before
+   * the request promise settles. Lifecycle code uses this to commit an epoch
+   * before a following event from the same socket chunk is delivered.
+   */
+  readonly onWireSettled?: () => void;
 }
 
 type HelperResults = typeof computerUseHelperResults;
@@ -267,6 +290,7 @@ interface PendingRequest {
   resolve(value: unknown): void;
   readonly socket: Socket;
   settle(): void;
+  readonly onWireSettled?: () => void;
 }
 
 interface HelperConnection {
@@ -401,6 +425,7 @@ export class ComputerUseHelperClient {
       { at: deadline },
       options.signal,
       options.admitted,
+      options.onWireSettled,
       now,
     )) as ComputerUseHelperResult<Method>;
   }
@@ -541,7 +566,32 @@ export class ComputerUseHelperClient {
       deadline,
       this.#now,
     );
-    return (answer as ComputerUseHelperResult<"helper.exit">).exiting ? "exiting" : "staying";
+    if (!(answer as ComputerUseHelperResult<"helper.exit">).exiting) return "staying";
+    // The answer is written before AppKit terminates. Do not let a caller
+    // reconnect and accidentally qualify this same, already-initialized
+    // runtime: `exiting` means its authenticated socket actually closed.
+    await this.#waitForSocketClose(connection.socket, deadline);
+    return "exiting";
+  }
+
+  async #waitForSocketClose(socket: Socket, deadline: number): Promise<void> {
+    if (socket.destroyed) return;
+    const remaining = deadline - this.#now();
+    if (remaining <= 0) throw outOfTime();
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      let timer: NodeJS.Timeout | undefined;
+      const finish = (error?: Error): void => {
+        if (timer) clearTimeout(timer);
+        socket.off("close", closed);
+        if (error) rejectPromise(error);
+        else resolvePromise();
+      };
+      const closed = (): void => finish();
+      socket.once("close", closed);
+      timer = setTimeout(() => finish(outOfTime()), remaining);
+      // The socket can close between the first check and listener setup.
+      if (socket.destroyed) finish();
+    });
   }
 
   /** The permissions the last handshake reported, without asking again. */
@@ -706,6 +756,7 @@ export class ComputerUseHelperClient {
         ownerViewVersion: macOwnerViewVersion,
         ownerInputVersion: 2,
         loginText: 1,
+        lockedUseVersion: 1,
         videoProfile: 1,
       },
       due,
@@ -726,6 +777,12 @@ export class ComputerUseHelperClient {
     }
     this.#options.onHandshake?.({
       ...(result.loginText ? { loginText: result.loginText } : {}),
+      ...(result.lockedUseVersion === 1 && result.lockedUseAvailable !== undefined
+        ? { lockedUseAvailable: result.lockedUseAvailable }
+        : {}),
+      ...(result.lockedUseVersion === 1 && result.lockedUseConsole
+        ? { lockedUseConsole: result.lockedUseConsole }
+        : {}),
       ...(result.ownerViewVersion === undefined
         ? {}
         : { ownerViewVersion: result.ownerViewVersion }),
@@ -814,6 +871,11 @@ export class ComputerUseHelperClient {
       }
       return;
     }
+    const lockedUseAvailability = ComputerUseLockedUseAvailabilityEnvelopeSchema.safeParse(frame);
+    if (lockedUseAvailability.success) {
+      this.#options.onLockedUseAvailability?.(lockedUseAvailability.data.params.available);
+      return;
+    }
     const event = ComputerUseHelperEventSchema.safeParse(frame);
     if (event.success) {
       for (const listener of Array.from(this.#listeners)) listener(event.data);
@@ -824,9 +886,13 @@ export class ComputerUseHelperClient {
       const pending = this.#pending.get(failure.data.id);
       if (!pending) return;
       this.#pending.delete(failure.data.id);
+      pending.onWireSettled?.();
       pending.settle();
       pending.reject(
-        new ComputerUseHelperFailure(failure.data.error.code, failure.data.error.message),
+        new ComputerUseHelperFailure(failure.data.error.code, failure.data.error.message, {
+          cleanupPending: failure.data.error.cleanupPending,
+          lockedUseConsole: failure.data.error.lockedUseConsole,
+        }),
       );
       return;
     }
@@ -835,6 +901,7 @@ export class ComputerUseHelperClient {
     const pending = this.#pending.get(response.data.id);
     if (!pending) return;
     this.#pending.delete(response.data.id);
+    pending.onWireSettled?.();
     pending.settle();
     pending.resolve(response.data.result);
   }
@@ -846,6 +913,7 @@ export class ComputerUseHelperClient {
     due: ComputerUseDeadline,
     signal?: AbortSignal,
     admitted?: () => boolean,
+    onWireSettled?: () => void,
     now = this.#now,
   ): Promise<unknown> {
     if (signal?.aborted) {
@@ -951,6 +1019,7 @@ export class ComputerUseHelperClient {
         },
         socket: connection.socket,
         settle,
+        ...(onWireSettled === undefined ? {} : { onWireSettled }),
       });
       try {
         connection.socket.write(encodeComputerUseFrame({ id, method, params, timeoutMs }));

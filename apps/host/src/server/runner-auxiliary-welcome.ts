@@ -14,6 +14,11 @@ export function runnerAuxiliaryWelcome(
     ...fields,
     ...deviceDriverWelcomeFeatures(stream),
     ...(module === "browser" ? { browserWireVersion: 2 } : {}),
+    ...(module === "integrations" &&
+    stream.identity.modules.integrations?.platform === "darwin" &&
+    stream.identity.modules.integrations.macSessionVersion === 1
+      ? { macSessionVersion: 1 }
+      : {}),
     ...(module === "integrations" && stream.identity.modules.integrations?.loginText === 1
       ? { loginText: 1 }
       : {}),

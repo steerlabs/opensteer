@@ -331,9 +331,10 @@ enum SessionWindows {
   /// app, or asks a running one to open a window, just to count its windows.
   /// It offers only what macOS Accessibility reports, which omits windows on
   /// other Spaces. Opening a view checks its window again.
-  static func ownerWindows(record: AppBundleRecord, budget: WorkBudget) async throws
-    -> OwnerWindowList
-  {
+  static func ownerWindows(
+    record: AppBundleRecord, budget: WorkBudget,
+    check: @Sendable () throws -> Void = {}
+  ) async throws -> OwnerWindowList {
     let state = AppSessionState(identity: record.identity, path: record.path)
     let monitor = WindowMonitor()
     defer { monitor.stop() }
@@ -342,7 +343,8 @@ enum SessionWindows {
     let listed: [WindowInfo]
     do {
       listed = try await windows(
-        app: state, monitor: monitor, budget: budget, launching: false, report: report)
+        app: state, monitor: monitor, budget: budget, check: check, launching: false,
+        report: report)
     } catch let error as HelperError where error.code == .appNotRunning {
       Log.apps.notice("Owner windows \(bundle, privacy: .public): not running")
       return OwnerWindowList(windows: [], unverified: 0, reason: nil)
@@ -354,6 +356,7 @@ enum SessionWindows {
     Log.apps.notice(
       "Owner windows \(bundle, privacy: .public): ax=\(report.accessibilityWindows) listed=\(listed.count) unlisted=\(report.unlisted) unverified=\(report.unverified) reason=\(report.reason?.rawValue ?? "none", privacy: .public)"
     )
+    try check()
     return OwnerWindowList(
       windows: listed.map {
         OwnerWindowInfo(

@@ -103,6 +103,9 @@ export function computerReadiness(input: {
     return "screen-recording-required";
   if (machine.computerUse?.permissions?.accessibility === "denied") return "accessibility-required";
   if (machine.computerUse?.state === "permission-required") return "permission-required";
+  if (machine.computerUse?.macSession === "locked") return "locked";
+  if (machine.computerUse?.macSession === "inactive") return "paused";
+  if (machine.computerUse?.macSession === "unknown") return "connecting";
   if (machine.computerUse?.state !== "ready") return "native-unavailable";
   return null;
 }
@@ -117,7 +120,7 @@ export function ownerViewComputerReadiness(
   phone: boolean,
 ): ComputerNotReady | null {
   if (phone && machine?.phoneDisplay?.view.reason?.kind === "paused") return null;
-  return computerReadiness({
+  const readiness = computerReadiness({
     machine,
     phone,
     supported:
@@ -128,6 +131,10 @@ export function ownerViewComputerReadiness(
         : machine.computerUse?.ownerViewVersion === 2 ||
           machine.computerUse?.ownerViewVersion === 3),
   });
+  // A task may be available while the person's own window picker and view are still locked.
+  if (!phone && readiness === null && machine?.computerUse?.macSession === "locked-available")
+    return "locked";
+  return readiness;
 }
 
 /**

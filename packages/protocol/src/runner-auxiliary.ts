@@ -80,6 +80,7 @@ export const RunnerAuxiliaryWelcomeSchema = z
     screenDrivers: z.literal(1).optional(),
     screenDriverStandby: z.literal(1).optional(),
     passwordSignIn: z.literal(2).optional(),
+    macSessionVersion: z.literal(1).optional(),
     heartbeatIntervalMs: z.number().int().min(1_000).max(300_000),
     module: RunnerAuxiliaryModuleSchema,
     serverTime: IsoDateTimeSchema,

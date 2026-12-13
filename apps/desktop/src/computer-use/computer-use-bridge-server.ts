@@ -1,4 +1,5 @@
 import { waitForWorkerDrain, type ComputerUseWorkerDrain } from "./worker-drain.js";
+export type { ComputerUseWorkerDrain } from "./worker-drain.js";
 import type {
   DesktopIphoneRunnerPort,
   DesktopIphoneRunnerConnection,
@@ -41,14 +42,18 @@ import {
   ComputerUseHelperRequestSchema,
   ComputerUseSessionIdSchema,
   computerUseBridgeMaxFrameBytes,
+  computerUseBridgeMacSessionHeader,
   computerUseBridgeOwnerInputHeader,
+  macSessionProblem,
   computerUseBridgeVideoProfileHeader,
   computerUseRequestMayHaveEffect,
   type ComputerUseDataAppId,
   type ComputerUseDataGrants,
   type ComputerUseErrorCode,
+  type MacSessionState,
   type ComputerUseHelperEvent,
   type ComputerUseHelperMethod,
+  type ComputerUseLockedConsole,
   type ComputerUsePermissions,
   type ComputerUseSessionId,
 } from "@opensteer/protocol";
@@ -76,8 +81,9 @@ const defaultBridgeTimeoutMs = 30_000;
 /** How long ending one session may take; closing bypasses the helper's work queue. */
 const sessionCloseTimeoutMs = 10_000;
 /**
- * When a close the helper did not confirm is sent again. After the last, the
- * helper's own idle lease ends the session.
+ * When a close the helper did not confirm is sent again. The final delay is
+ * the bounded backoff: secure cleanup keeps an owner until confirmation or
+ * authenticated helper loss, so it must always retain a reconciliation path.
  */
 const closeRetryDelaysMs = [2_000, 10_000, 30_000] as const;
 
@@ -141,8 +147,17 @@ export interface ComputerUseAgentSession {
    */
 }
 
+/** Stable console identity carried only between the native helper lifetimes. */
+type LockedUseConsoleIdentity = ComputerUseLockedConsole;
+
 export class ComputerUseSessionOwnership {
   readonly #owners = new Map<ComputerUseSessionId, object>();
+  /** Epochs whose native close has not yet been confirmed. */
+  readonly #cleanups = new Map<ComputerUseSessionId, number>();
+  readonly #generations = new Map<ComputerUseSessionId, number>();
+  /** Captured before dispatch, so even an interrupted open has a valid close. */
+  readonly #secureRelock = new Map<string, LockedUseConsoleIdentity>();
+  #nextGeneration = 0;
   readonly #details = new Map<
     ComputerUseSessionId,
     { threadTitle: string | null; app: string | null }
@@ -188,7 +203,7 @@ export class ComputerUseSessionOwnership {
 
   /** Live authority and video claims keep the shared helper connection in use. */
   get size(): number {
-    return this.#owners.size + this.#viewOwners.size + this.#videoOwners.size;
+    return this.#owners.size + this.#cleanups.size + this.#viewOwners.size + this.#videoOwners.size;
   }
 
   /** Agent sessions alone: views and video are someone watching. */
@@ -196,17 +211,77 @@ export class ComputerUseSessionOwnership {
     return this.#owners.size;
   }
 
-  claim(sessionId: ComputerUseSessionId, owner: object): void {
+  claim(
+    sessionId: ComputerUseSessionId,
+    owner: object,
+    lockedUseConsole?: LockedUseConsoleIdentity,
+  ): number {
+    const previousGeneration = this.#generations.get(sessionId);
+    if (previousGeneration !== undefined)
+      this.#secureRelock.delete(this.#key(sessionId, previousGeneration));
+    this.#nextGeneration += 1;
+    this.#generations.set(sessionId, this.#nextGeneration);
     this.#owners.set(sessionId, owner);
+    if (lockedUseConsole)
+      this.#secureRelock.set(this.#key(sessionId, this.#nextGeneration), lockedUseConsole);
     this.#changed();
+    return this.#nextGeneration;
+  }
+
+  setCleanupConsole(
+    sessionId: ComputerUseSessionId,
+    generation: number,
+    login: LockedUseConsoleIdentity | undefined,
+  ): void {
+    if (this.generation(sessionId) !== generation) return;
+    const key = this.#key(sessionId, generation);
+    if (login) this.#secureRelock.set(key, login);
+    else this.#secureRelock.delete(key);
+  }
+
+  closeParams(sessionId: ComputerUseSessionId, generation: number) {
+    const lockedUseConsole = this.lockedUseConsole(sessionId, generation);
+    return lockedUseConsole
+      ? {
+          sessionId,
+          cleanupVersion: 1 as const,
+          requireSecureRelock: true as const,
+          lockedUseConsole,
+        }
+      : { sessionId };
+  }
+
+  requiresSecureRelock(sessionId: ComputerUseSessionId, generation: number): boolean {
+    return this.#secureRelock.has(this.#key(sessionId, generation));
+  }
+
+  lockedUseConsole(
+    sessionId: ComputerUseSessionId,
+    generation: number,
+  ): LockedUseConsoleIdentity | undefined {
+    return this.#secureRelock.get(this.#key(sessionId, generation));
+  }
+
+  /** Any unresolved secure cleanup globally fences fresh native GUI authority. */
+  hasSecureCleanup(): boolean {
+    for (const [sessionId, generation] of this.#cleanups)
+      if (this.#secureRelock.has(this.#key(sessionId, generation))) return true;
+    return false;
+  }
+
+  /** Changes on every open epoch, including replacement by the same slot. */
+  generation(sessionId: ComputerUseSessionId): number {
+    return this.#generations.get(sessionId) ?? 0;
   }
 
   /** Remembers what a session is for, once the helper accepted it. */
   describe(
     sessionId: ComputerUseSessionId,
+    owner: object,
+    generation: number,
     detail: { readonly threadTitle?: string | null; readonly app?: string },
   ): void {
-    if (!this.#owners.has(sessionId)) return;
+    if (!this.owns(sessionId, owner, generation)) return;
     const current = this.#details.get(sessionId) ?? { threadTitle: null, app: null };
     const next = {
       threadTitle: detail.threadTitle === undefined ? current.threadTitle : detail.threadTitle,
@@ -238,35 +313,308 @@ export class ComputerUseSessionOwnership {
 
   /** True when nobody holds it, or this owner does and the person has not stopped it. */
   mayUse(sessionId: ComputerUseSessionId, owner: object): boolean {
+    if (this.#cleanups.has(sessionId)) return false;
     const holder = this.#owners.get(sessionId);
     return holder === undefined || holder === owner;
   }
 
-  /** Gives the session back, but only on behalf of the owner that holds it. */
-  release(sessionId: ComputerUseSessionId, owner: object): void {
-    if (this.#owners.get(sessionId) !== owner) return;
-    this.#owners.delete(sessionId);
+  /**
+   * Reserves this public ID while its exact native epoch is being secured.
+   * The reservation is shared by every Runner slot and intentionally outlives
+   * the owner that initiated cleanup.
+   */
+  beginCleanup(sessionId: ComputerUseSessionId, generation: number): boolean {
+    if (this.generation(sessionId) !== generation) return false;
+    const current = this.#cleanups.get(sessionId);
+    if (current !== undefined && current !== generation) return false;
+    const changed = this.#owners.delete(sessionId) || current === undefined;
+    this.#cleanups.set(sessionId, generation);
+    if (changed) this.#changed();
+    return true;
+  }
+
+  /** Releases only the cleanup epoch that the helper securely settled. */
+  confirmCleanup(sessionId: ComputerUseSessionId, generation: number): void {
+    if (this.#cleanups.get(sessionId) !== generation) return;
+    this.#cleanups.delete(sessionId);
+    this.#secureRelock.delete(this.#key(sessionId, generation));
     this.#changed();
   }
 
-  /** Gives the session back whoever holds it: the helper said it ended. */
-  ended(sessionId: ComputerUseSessionId): void {
-    if (this.#owners.delete(sessionId)) this.#changed();
+  isCleaning(sessionId: ComputerUseSessionId, generation: number): boolean {
+    return this.#cleanups.get(sessionId) === generation;
   }
 
-  releaseAll(owner: object): readonly ComputerUseSessionId[] {
-    const released: ComputerUseSessionId[] = [];
+  cleanupEpochs(): readonly {
+    readonly generation: number;
+    readonly sessionId: ComputerUseSessionId;
+  }[] {
+    return [...this.#cleanups].map(([sessionId, generation]) => ({ generation, sessionId }));
+  }
+
+  /** Desktop itself is ending; no caller may mistake abandonment for confirmation. */
+  abandonCleanups(): void {
+    if (!this.#cleanups.size) return;
+    for (const [sessionId, generation] of this.#cleanups)
+      this.#secureRelock.delete(this.#key(sessionId, generation));
+    this.#cleanups.clear();
+    this.#changed();
+  }
+
+  /** Gives the session back, but only on behalf of the owner that holds it. */
+  release(sessionId: ComputerUseSessionId, owner: object, generation?: number): void {
+    if (!this.owns(sessionId, owner, generation)) return;
+    const releasedGeneration = generation ?? this.generation(sessionId);
+    this.#owners.delete(sessionId);
+    if (!this.#cleanups.has(sessionId))
+      this.#secureRelock.delete(this.#key(sessionId, releasedGeneration));
+    this.#changed();
+  }
+
+  releaseAll(
+    owner: object,
+  ): readonly { readonly sessionId: ComputerUseSessionId; readonly generation: number }[] {
+    const released: { sessionId: ComputerUseSessionId; generation: number }[] = [];
     for (const [sessionId, holder] of this.#owners) {
       if (holder !== owner) continue;
-      released.push(sessionId);
+      released.push({ sessionId, generation: this.generation(sessionId) });
       this.#owners.delete(sessionId);
     }
     if (released.length) this.#changed();
     return released;
   }
 
-  owns(sessionId: ComputerUseSessionId, owner: object): boolean {
-    return this.#owners.get(sessionId) === owner;
+  owns(sessionId: ComputerUseSessionId, owner: object, generation?: number): boolean {
+    return (
+      this.#owners.get(sessionId) === owner &&
+      (generation === undefined || this.generation(sessionId) === generation)
+    );
+  }
+
+  #key(sessionId: ComputerUseSessionId, generation: number): string {
+    return `${sessionId}:${generation}`;
+  }
+}
+
+type CloseReason = "interrupted" | "late" | "runner-left" | "stopped" | "unconfirmed";
+
+export interface ComputerUseSessionCleanupCoordinatorOptions {
+  readonly helper: ComputerUseBridgeHelperPort;
+  readonly log?: (event: string, fields?: Readonly<Record<string, string>>) => void;
+  readonly now?: () => number;
+  readonly ownership: ComputerUseSessionOwnership;
+}
+
+/**
+ * The one cleanup lifetime for this Desktop's shared native helper.
+ *
+ * Runner slots are disposable, but native sessions and their public IDs are
+ * shared through one authenticated helper connection. This coordinator owns
+ * the close reservation, retries and helper-loss observation at that same
+ * lifetime. A slot may disappear without either freeing an unconfirmed ID or
+ * orphaning its only reconciliation path.
+ */
+export class ComputerUseSessionCleanupCoordinator {
+  readonly #callbacks = new Map<string, Set<(confirmed: boolean) => void>>();
+  readonly #detachDisconnect: () => void;
+  #disposed = false;
+  readonly #helper: ComputerUseBridgeHelperPort;
+  readonly #inFlight = new Set<string>();
+  readonly #log: NonNullable<ComputerUseSessionCleanupCoordinatorOptions["log"]>;
+  readonly #now: () => number;
+  readonly #ownership: ComputerUseSessionOwnership;
+  readonly #timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  constructor(options: ComputerUseSessionCleanupCoordinatorOptions) {
+    this.#helper = options.helper;
+    this.#log = options.log ?? (() => undefined);
+    this.#now = options.now ?? Date.now;
+    this.#ownership = options.ownership;
+    this.#detachDisconnect = this.#helper.onDisconnect(() => this.#helperDisconnected());
+  }
+
+  /** Retires live ownership before the close frame can leave this process. */
+  reserve(
+    sessionId: ComputerUseSessionId,
+    generation: number,
+    onSettled?: (confirmed: boolean) => void,
+  ): boolean {
+    if (this.#disposed) return false;
+    const reserved = this.#ownership.beginCleanup(sessionId, generation);
+    if (reserved) {
+      this.#makeRecord(sessionId, generation);
+      this.#rememberCallback(sessionId, generation, onSettled);
+    }
+    return reserved;
+  }
+
+  isReserved(sessionId: ComputerUseSessionId, generation: number): boolean {
+    return !this.#disposed && this.#ownership.isCleaning(sessionId, generation);
+  }
+
+  /** A reply from the exact helper lifetime proves the native epoch settled. */
+  confirm(sessionId: ComputerUseSessionId, generation: number): void {
+    if (!this.#ownership.isCleaning(sessionId, generation)) return;
+    this.#ownership.confirmCleanup(sessionId, generation);
+    this.#finish(sessionId, generation);
+  }
+
+  /**
+   * Sends a close now and retains reconciliation after the initiating slot is
+   * gone. `false` means only this attempt was unconfirmed; retries continue.
+   */
+  async close(
+    sessionId: ComputerUseSessionId,
+    generation: number,
+    reason: CloseReason,
+    onSettled?: (confirmed: boolean) => void,
+  ): Promise<boolean> {
+    if (!this.reserve(sessionId, generation, onSettled)) {
+      onSettled?.(!this.#disposed);
+      return true;
+    }
+    return await this.#attempt(sessionId, generation, reason, 0);
+  }
+
+  /** Continues an explicit close that was reserved before its first dispatch. */
+  retry(sessionId: ComputerUseSessionId, generation: number, reason: CloseReason): void {
+    if (!this.isReserved(sessionId, generation)) return;
+    this.#schedule(sessionId, generation, reason, 0);
+  }
+
+  /** The owning service has ended the authenticated helper lifetime. */
+  dispose(): void {
+    if (this.#disposed) return;
+    this.#disposed = true;
+    this.#detachDisconnect();
+    for (const timer of this.#timers.values()) clearTimeout(timer);
+    this.#timers.clear();
+    this.#ownership.abandonCleanups();
+    for (const [key, callbacks] of this.#callbacks) {
+      this.#callbacks.delete(key);
+      for (const callback of callbacks) callback(false);
+    }
+  }
+
+  async #attempt(
+    sessionId: ComputerUseSessionId,
+    generation: number,
+    reason: CloseReason,
+    nextDelay: number,
+  ): Promise<boolean> {
+    if (!this.isReserved(sessionId, generation)) return true;
+    const key = this.#key(sessionId, generation);
+    if (this.#inFlight.has(key)) return false;
+    const timer = this.#timers.get(key);
+    if (timer) clearTimeout(timer);
+    this.#timers.delete(key);
+    this.#inFlight.add(key);
+    try {
+      const requireSecureRelock = this.#ownership.requiresSecureRelock(sessionId, generation);
+      const result = await this.#helper.request(
+        "session.close",
+        this.#ownership.closeParams(sessionId, generation),
+        {
+          deadline: this.#now() + sessionCloseTimeoutMs,
+          admitted: () => {
+            if (!this.isReserved(sessionId, generation)) {
+              throw new ComputerUseHelperFailure("no-session", "That cleanup lifetime ended.");
+            }
+            return true;
+          },
+        },
+      );
+      if (
+        requireSecureRelock &&
+        (!("cleanupConfirmed" in result) || result.cleanupConfirmed !== true)
+      ) {
+        throw new ComputerUseHelperFailure(
+          "failed",
+          "The helper did not provide a secure cleanup receipt.",
+        );
+      }
+      this.confirm(sessionId, generation);
+      return true;
+    } catch (error) {
+      const failure = asFailure(error);
+      if (failure.code === "no-session") {
+        // Absence is not relock proof. A replacement helper must answer the
+        // security-aware close before this exact Desktop epoch can settle.
+        this.#schedule(sessionId, generation, reason, nextDelay);
+        return false;
+      }
+      this.#log("desktop.computer-use.session-close-failed", { code: failure.code, reason });
+      this.#schedule(sessionId, generation, reason, nextDelay);
+      return false;
+    } finally {
+      this.#inFlight.delete(key);
+    }
+  }
+
+  #schedule(
+    sessionId: ComputerUseSessionId,
+    generation: number,
+    reason: CloseReason,
+    delayIndex: number,
+  ): void {
+    if (!this.isReserved(sessionId, generation)) return;
+    const key = this.#key(sessionId, generation);
+    if (this.#timers.has(key)) return;
+    const boundedIndex = Math.min(delayIndex, closeRetryDelaysMs.length - 1);
+    const delay = closeRetryDelaysMs[boundedIndex]!;
+    const timer = setTimeout(() => {
+      this.#timers.delete(key);
+      if (this.isReserved(sessionId, generation)) {
+        void this.#attempt(sessionId, generation, reason, boundedIndex + 1);
+      }
+    }, delay);
+    timer.unref();
+    this.#timers.set(key, timer);
+  }
+
+  #helperDisconnected(): void {
+    for (const timer of this.#timers.values()) clearTimeout(timer);
+    this.#timers.clear();
+    // A socket is only transport. The same client reconnects to the resident
+    // helper, whose connection teardown may still be securely relocking. Keep
+    // every reservation and drain waiter, and reconcile on the next socket.
+    for (const { sessionId, generation } of this.#ownership.cleanupEpochs())
+      this.#schedule(sessionId, generation, "unconfirmed", 0);
+  }
+
+  #rememberCallback(
+    sessionId: ComputerUseSessionId,
+    generation: number,
+    callback: ((confirmed: boolean) => void) | undefined,
+  ): void {
+    if (!callback) return;
+    this.#makeRecord(sessionId, generation).add(callback);
+  }
+
+  #makeRecord(
+    sessionId: ComputerUseSessionId,
+    generation: number,
+  ): Set<(confirmed: boolean) => void> {
+    const key = this.#key(sessionId, generation);
+    const existing = this.#callbacks.get(key);
+    if (existing) return existing;
+    const created = new Set<(confirmed: boolean) => void>();
+    this.#callbacks.set(key, created);
+    return created;
+  }
+
+  #finish(sessionId: ComputerUseSessionId, generation: number): void {
+    const key = this.#key(sessionId, generation);
+    const timer = this.#timers.get(key);
+    if (timer) clearTimeout(timer);
+    this.#timers.delete(key);
+    const callbacks = this.#callbacks.get(key);
+    this.#callbacks.delete(key);
+    if (callbacks) for (const callback of callbacks) callback(true);
+  }
+
+  #key(sessionId: ComputerUseSessionId, generation: number): string {
+    return `${sessionId}:${generation}`;
   }
 }
 
@@ -279,6 +627,23 @@ export interface PasswordsAuthorityPort {
 }
 
 export interface ComputerUseBridgeServerOptions {
+  /** Shared for every slot; omitted only by standalone harnesses. */
+  readonly cleanup?: ComputerUseSessionCleanupCoordinator;
+  readonly lockedUse?:
+    | {
+        /** Whether a new Locked Use turn can start right now without a manual unlock. */
+        available?(): boolean;
+        /** From the qualified native helper, never from a Runner. */
+        console(): ComputerUseLockedConsole | undefined;
+        subscribe?(listener: () => void): () => void;
+      }
+    | undefined;
+  readonly macSession?:
+    | {
+        getSnapshot(): MacSessionState;
+        subscribe(listener: (state: MacSessionState) => void): () => void;
+      }
+    | undefined;
   /** The menu bar's Stop; an agent's work is refused while it is closed. */
   readonly iphone?: DesktopIphoneRunnerPort;
   readonly passwords?: PasswordsAuthorityPort;
@@ -315,14 +680,37 @@ interface BridgeConnection {
   readonly socket: WebSocket;
 }
 
+/** One Runner connection's exact obligations in the shared cleanup coordinator. */
+interface BridgeConnectionCleanup {
+  close(
+    sessionId: ComputerUseSessionId,
+    generation: number,
+    reason: CloseReason,
+    onConfirmed?: () => void,
+  ): Promise<boolean>;
+  reserve(sessionId: ComputerUseSessionId, generation: number): boolean;
+}
+
+type SessionStoppedEvent = Extract<ComputerUseHelperEvent, { event: "session.stopped" }>;
+
 /** One connection's ownership identity, liveness fence, and in-flight opens. */
 interface BridgeOwner {
   alive: boolean;
   cleanupUnconfirmed: boolean;
+  /** Exact supervisor lifetime that authenticated this connection. */
+  readonly workerEpoch: number;
   readonly lifetime: AbortController;
   readonly ownerInputVersion: 2 | undefined;
   readonly videoProfile: 1 | undefined;
-  readonly opening: Set<ComputerUseSessionId>;
+  /** The newest in-flight open epoch for each public session ID. */
+  readonly opening: Map<ComputerUseSessionId, number>;
+  /** A non-user stop received before its repeat-open response. */
+  readonly openingStops: Map<
+    ComputerUseSessionId,
+    { readonly event: SessionStoppedEvent; readonly generation: number }
+  >;
+  sessionEpoch: number;
+  readonly pendingActs: Map<ComputerUseSessionId, Set<Promise<unknown>>>;
   readonly passwords: Set<string>;
   iphone?: DesktopIphoneRunnerConnection | undefined;
 }
@@ -330,6 +718,9 @@ interface BridgeOwner {
 /** The slot's one authenticated connection, held from the upgrade on. */
 interface ConnectionClaim {
   accepted: boolean;
+  readonly abort: () => void;
+  readonly epoch: number;
+  readonly settled: Promise<void>;
 }
 
 type Outcome<Value> =
@@ -356,8 +747,8 @@ type Outcome<Value> =
  */
 export class ComputerUseBridgeServer {
   readonly #connections = new Set<BridgeConnection>();
-  #cleanupUnconfirmed = false;
-  #workerDrain: ComputerUseWorkerDrain | undefined;
+  readonly #cleanup: ComputerUseSessionCleanupCoordinator;
+  readonly #ownsCleanup: boolean;
   readonly #passwords: PasswordsAuthorityPort | undefined;
   readonly #iphone: DesktopIphoneRunnerPort | undefined;
   readonly #iphoneMediaSockets = new Set<WebSocket>();
@@ -366,19 +757,24 @@ export class ComputerUseBridgeServer {
   readonly #httpServer: HttpServer;
   readonly #log: NonNullable<ComputerUseBridgeServerOptions["log"]>;
   readonly #onDataPermissionRequired: ComputerUseBridgeServerOptions["onDataPermissionRequired"];
-  readonly #closeRetries = new Set<ReturnType<typeof setTimeout>>();
-  /** Shut down: the closes already sent still go, but none is sent again. */
-  #closed = false;
   #closing: Promise<void> | null = null;
   #listening: Promise<unknown> | null = null;
   readonly #now: () => number;
   readonly #leaseNow: () => number;
   readonly #ownership: ComputerUseSessionOwnership;
+  readonly #lockedUse: ComputerUseBridgeServerOptions["lockedUse"];
+  readonly #macSession: ComputerUseBridgeServerOptions["macSession"];
 
   readonly #token: string;
   readonly #websocketServer: WebSocketServer;
   #claim: ConnectionClaim | null = null;
   #url: URL | null = null;
+  #workerAccepting = true;
+  #workerDrain: { readonly epoch: number; readonly handle: ComputerUseWorkerDrain } | null = null;
+  #workerEpoch = 0;
+  // Live and closing connections are already retained in #connections. A completed
+  // connection contributes only a sticky failure, never a growing history of promises.
+  #workerCleanupFailed = false;
   readonly #views = new Map<
     string,
     {
@@ -399,6 +795,34 @@ export class ComputerUseBridgeServer {
       socket?: WebSocket;
     }
   >();
+
+  #workerPermits(owner: BridgeOwner): boolean {
+    return owner.alive && this.#workerAccepting && owner.workerEpoch === this.#workerEpoch;
+  }
+
+  #secureCleanupFences(method: string): boolean {
+    if (method === "session.close" || method === "view.close") return false;
+    if (method === "display.stop" || method === "display.input-reset") return false;
+    return (
+      method.startsWith("session.") ||
+      method.startsWith("view.") ||
+      method.startsWith("display.") ||
+      method.startsWith("window.")
+    );
+  }
+
+  #assertAdmitted(owner: BridgeOwner, method: string): boolean {
+    if (!this.#workerPermits(owner)) {
+      throw new ComputerUseHelperFailure("unsupported", "This worker is stopping.");
+    }
+    if (this.#secureCleanupFences(method) && this.#ownership.hasSecureCleanup()) {
+      throw new ComputerUseHelperFailure(
+        "busy",
+        "Secure Locked Use cleanup is still in progress on this Mac.",
+      );
+    }
+    return true;
+  }
 
   #ownsVideoSource(source: DisplayProducerSource, owner: BridgeOwner): boolean {
     if (source.kind === "task-session")
@@ -448,7 +872,13 @@ export class ComputerUseBridgeServer {
     );
     const streamId = found?.[0];
     const entry = found?.[1];
-    if (!streamId || !entry || !entry.owner.alive || !this.#helper.attachDisplay) {
+    if (
+      !streamId ||
+      !entry ||
+      !this.#workerPermits(entry.owner) ||
+      this.#ownership.hasSecureCleanup() ||
+      !this.#helper.attachDisplay
+    ) {
       socket.close(4003, "Video attachment ended");
       return;
     }
@@ -501,7 +931,10 @@ export class ComputerUseBridgeServer {
           this.#videoEnded(streamId, "helper-media-ended");
           socket.terminate();
         },
-        { deadline: this.#now() + 30_000 },
+        {
+          deadline: this.#now() + 30_000,
+          admitted: () => this.#assertAdmitted(entry.owner, "display.attach"),
+        },
       );
       entry.media = media;
       if (!entry.owner.alive || socket.readyState !== socket.OPEN) media.close();
@@ -626,6 +1059,10 @@ export class ComputerUseBridgeServer {
         "That exact local app view is no longer open.",
       );
     }
+    this.#assertAdmitted(entry.owner, "view.activate");
+    const problem = macSessionProblem(this.#macSession?.getSnapshot());
+    if (problem) throw new ComputerUseHelperFailure("unsupported", problem);
+    const epoch = entry.owner.sessionEpoch;
     await this.#helper.request(
       "view.activate",
       {
@@ -634,9 +1071,20 @@ export class ComputerUseBridgeServer {
         leaseDurationMs: Math.max(1, Math.ceil(entry.expiresAt - this.#leaseNow())),
         app: entry.request.target.app,
       },
-      { deadline: this.#now() + 10_000 },
+      {
+        deadline: this.#now() + 10_000,
+        admitted: () => {
+          if (entry.owner.sessionEpoch !== epoch)
+            throw new ComputerUseHelperFailure("no-session", "The Mac session changed.");
+          return this.#assertAdmitted(entry.owner, "view.activate");
+        },
+      },
     );
-    if (this.#views.get(input.viewId) !== entry || !entry.owner.alive)
+    if (
+      this.#views.get(input.viewId) !== entry ||
+      !entry.owner.alive ||
+      entry.owner.sessionEpoch !== epoch
+    )
       throw new ComputerUseHelperFailure("no-session", "That owner view ended during activation.");
   }
 
@@ -669,6 +1117,17 @@ export class ComputerUseBridgeServer {
     this.#now = options.now ?? Date.now;
     this.#leaseNow = options.now ?? (() => performance.now());
     this.#ownership = options.ownership;
+    this.#ownsCleanup = options.cleanup === undefined;
+    this.#cleanup =
+      options.cleanup ??
+      new ComputerUseSessionCleanupCoordinator({
+        helper: this.#helper,
+        log: this.#log,
+        now: this.#now,
+        ownership: this.#ownership,
+      });
+    this.#lockedUse = options.lockedUse;
+    this.#macSession = options.macSession;
     this.#token = options.token ?? mintComputerUseBridgeToken();
     this.#httpServer = createServer((_request, response) => {
       response.writeHead(404, { "content-type": "application/json; charset=utf-8" });
@@ -692,12 +1151,17 @@ export class ComputerUseBridgeServer {
         refuseConnection(socket, 401, "Unauthorized");
         return;
       }
-      if (this.#closed || this.#workerDrain) {
+      const workerEpoch = this.#workerEpoch;
+      if (!this.#workerAccepting) {
         refuseConnection(socket, 409, "Conflict");
         return;
       }
       if (mediaPath) {
         this.#websocketServer.handleUpgrade(request, socket, head, (websocket) => {
+          if (!this.#workerAccepting || this.#workerEpoch !== workerEpoch) {
+            websocket.close(1012, "Worker is stopping");
+            return;
+          }
           void this.#acceptMedia(mediaPath[1]!, websocket);
         });
         return;
@@ -709,26 +1173,36 @@ export class ComputerUseBridgeServer {
         refuseConnection(socket, 409, "Conflict");
         return;
       }
-      const claim: ConnectionClaim = { accepted: false };
+      const claimSettled = Promise.withResolvers<void>();
+      const claim: ConnectionClaim = {
+        abort: () => socket.destroy(),
+        accepted: false,
+        epoch: workerEpoch,
+        settled: claimSettled.promise,
+      };
       this.#claim = claim;
       const release = (): void => {
         if (this.#claim === claim) this.#claim = null;
+        claimSettled.resolve();
       };
       socket.once("close", () => {
         if (!claim.accepted) release();
       });
       this.#websocketServer.handleUpgrade(request, socket, head, (websocket) => {
-        if (this.#claim !== claim || this.#closed || this.#workerDrain) {
-          websocket.terminate();
+        if (!this.#workerAccepting || this.#workerEpoch !== workerEpoch) {
+          release();
+          websocket.close(1012, "Worker is stopping");
           return;
         }
         claim.accepted = true;
         this.#accept(
           websocket,
           release,
+          workerEpoch,
           request.headers[computerUseBridgeOwnerInputHeader] === "2" ? 2 : undefined,
           request.headers[computerUseBridgeVideoProfileHeader] === "1" ? 1 : undefined,
           request.headers[iphoneRunnerBridgeHeader] === "1",
+          request.headers[computerUseBridgeMacSessionHeader] === "1",
         );
       });
     });
@@ -775,9 +1249,7 @@ export class ComputerUseBridgeServer {
   }
 
   async #dispose(): Promise<void> {
-    this.#closed = true;
-    for (const timer of this.#closeRetries) clearTimeout(timer);
-    this.#closeRetries.clear();
+    this.beginWorkerShutdown();
     await this.#listening?.catch(() => undefined);
     const closed = [
       new Promise<void>((resolvePromise) => this.#websocketServer.close(() => resolvePromise())),
@@ -791,15 +1263,18 @@ export class ComputerUseBridgeServer {
     }
     for (const socket of this.#iphoneMediaSockets) socket.terminate();
     await Promise.all(closed);
+    if (this.#ownsCleanup) this.#cleanup.dispose();
     this.#url = null;
   }
 
   #accept(
     socket: WebSocket,
     releaseClaim: () => void,
+    workerEpoch: number,
     ownerInputVersion: 2 | undefined,
     videoProfile: 1 | undefined,
     iphoneScreen: boolean,
+    reportMacSession: boolean,
   ): void {
     // The owner is the connection's identity for ownership and its liveness
     // fence in one object: `alive` is what tells an answer that arrived after
@@ -809,16 +1284,137 @@ export class ComputerUseBridgeServer {
     const owner: BridgeOwner = {
       alive: true,
       cleanupUnconfirmed: false,
+      workerEpoch,
       lifetime: new AbortController(),
       ownerInputVersion,
       videoProfile,
-      opening: new Set(),
+      opening: new Map(),
+      openingStops: new Map(),
+      sessionEpoch: 0,
+      pendingActs: new Map(),
       passwords: new Set(),
     };
     if (iphoneScreen)
       owner.iphone = this.#iphone?.connect((event) => {
         if (owner.alive) send(socket, event);
       });
+    // Include interruption cleanup in the same drain as normal requests.
+    const requests = new Set<Promise<void>>();
+    const track = (work: Promise<void>) => {
+      const request = work.catch(() => {
+        owner.cleanupUnconfirmed = true;
+      });
+      requests.add(request);
+      void request.then(() => requests.delete(request));
+    };
+    // A cleanup's first native attempt may fail while the service-owned
+    // coordinator keeps its exact epoch reserved and retries. Register that
+    // settlement separately from the request that initiated it, so a socket
+    // drain cannot mistake an early response for secure cleanup completion.
+    const connectionCleanup: BridgeConnectionCleanup = {
+      close: (sessionId, generation, reason, onConfirmed) => {
+        const settled = Promise.withResolvers<void>();
+        const attempt = this.#cleanup.close(sessionId, generation, reason, (confirmed) => {
+          if (confirmed) onConfirmed?.();
+          else owner.cleanupUnconfirmed = true;
+          settled.resolve();
+        });
+        track(settled.promise);
+        return attempt;
+      },
+      reserve: (sessionId, generation) => {
+        const settled = Promise.withResolvers<void>();
+        if (
+          !this.#cleanup.reserve(sessionId, generation, (confirmed) => {
+            if (!confirmed) owner.cleanupUnconfirmed = true;
+            settled.resolve();
+          })
+        )
+          return false;
+        track(settled.promise);
+        return true;
+      },
+    };
+    const reconcileStoppedEpoch = (
+      sessionId: ComputerUseSessionId,
+      generation: number,
+      cleanupPending: boolean,
+      lockedUseConsole?: LockedUseConsoleIdentity,
+    ): void => {
+      if (cleanupPending) {
+        // Native has already ended use, but still owns a secure relock. Retire
+        // this exact public epoch and join its retained cleanup before the
+        // Runner can forget it or this worker can report a confirmed drain.
+        if (lockedUseConsole)
+          this.#ownership.setCleanupConsole(sessionId, generation, lockedUseConsole);
+        void connectionCleanup.close(sessionId, generation, "stopped");
+      } else {
+        this.#ownership.release(sessionId, owner, generation);
+      }
+    };
+    const drainRequests = async (): Promise<void> => {
+      // A tracked request can register its cleanup settlement as it finishes.
+      // Re-snapshot until quiescent so the connection drain includes it too.
+      while (requests.size) await Promise.all(requests);
+    };
+    // The first request proves the Runner has installed its message listener.
+    // Send the current state before that reply, including on a reconnection.
+    let reporting = false;
+    const macSession = this.#macSession;
+    if (macSession && reportMacSession) {
+      socket.once("message", () => {
+        const state = this.#reportedMacSession(macSession.getSnapshot());
+        reporting = true;
+        send(socket, { event: "mac.session", kind: "event", state });
+      });
+    }
+    const detachMacSession = macSession?.subscribe((state) => {
+      if (!owner.alive) return;
+      if (reporting)
+        send(socket, {
+          event: "mac.session",
+          kind: "event",
+          state: this.#reportedMacSession(state),
+        });
+      if (state === "interactive") return;
+      owner.sessionEpoch++;
+      // Native closes cancel outstanding work. Never terminate the shared
+      // connection, unrelated providers or the owner's protected video.
+      for (const { sessionId, generation } of this.#ownership.releaseAll(owner)) {
+        // This interruption now owns the one ordered stop notification.
+        owner.openingStops.delete(sessionId);
+        const acts = owner.pendingActs.get(sessionId) ?? [];
+        track(
+          Promise.all([
+            connectionCleanup.close(sessionId, generation, "interrupted"),
+            ...acts,
+          ]).then(([closed]) => {
+            // This completion belongs to the epoch released above. A fresh
+            // open may reuse the public ID while secure cleanup finishes;
+            // its Host session must never receive the earlier epoch's end.
+            if (!owner.alive || this.#ownership.generation(sessionId) !== generation) return;
+            // Preserve delivery receipts ahead of the existing non-user end signal.
+            send(socket, {
+              event: "session.stopped",
+              kind: "event",
+              params: {
+                reason: "app-quit",
+                sessionId,
+                ...(!closed ? { unconfirmed: true } : {}),
+              },
+            });
+          }),
+        );
+      }
+    });
+    const detachLockedUse = this.#lockedUse?.subscribe?.(() => {
+      if (!owner.alive || !reporting || !macSession) return;
+      send(socket, {
+        event: "mac.session",
+        kind: "event",
+        state: this.#reportedMacSession(macSession.getSnapshot()),
+      });
+    });
     const detachEvents = this.#helper.onEvent((event) => {
       if (event.event !== "session.stopped") {
         if (
@@ -842,9 +1438,29 @@ export class ComputerUseBridgeServer {
         }
         return;
       }
-      if (!this.#ownership.owns(event.params.sessionId, owner)) return;
+      const sessionId = event.params.sessionId;
+      const generation = this.#ownership.generation(sessionId);
+      if (!this.#ownership.owns(sessionId, owner, generation)) return;
+      // Helper events and replies share one ordered socket. If a repeat open
+      // is in flight, a stop observed before that open's reply belongs to the
+      // previously committed native session. Keep it on that exact epoch: a
+      // successful repeat open supersedes it, while a failed repeat open must
+      // still retire the old Desktop claim and tell its Runner.
+      // A person's Stop is authoritative even while another open is pending;
+      // native records that Stop and rejects the pending open. Only an
+      // ordinary app-quit can be the superseded session's lifecycle event.
+      if (event.params.reason !== "user" && owner.opening.get(sessionId) === generation) {
+        owner.openingStops.set(sessionId, { event, generation });
+        return;
+      }
+      owner.openingStops.delete(sessionId);
+      reconcileStoppedEpoch(
+        sessionId,
+        generation,
+        event.params.cleanupPending === true,
+        event.params.lockedUseConsole,
+      );
       send(socket, { ...event, kind: "event" });
-      if (event.event === "session.stopped") this.#ownership.ended(event.params.sessionId);
     });
     const changed = () => {
       if (owner.alive) send(socket, { event: "grants.changed", kind: "event" });
@@ -853,8 +1469,8 @@ export class ComputerUseBridgeServer {
     const detachDisconnect = this.#helper.onDisconnect(() => {
       changed();
       this.#releaseViews(owner, false);
-      for (const sessionId of this.#ownership.releaseAll(owner)) {
-        owner.opening.delete(sessionId);
+      for (const { sessionId, generation } of this.#ownership.releaseAll(owner)) {
+        void connectionCleanup.close(sessionId, generation, "unconfirmed");
         if (!owner.alive) continue;
         send(socket, {
           event: "session.stopped",
@@ -862,12 +1478,19 @@ export class ComputerUseBridgeServer {
           params: { reason: "app-quit", sessionId, unconfirmed: true },
         });
       }
+      // No response or lifecycle event from the ended authenticated helper
+      // socket can settle these epochs now. This also covers a timed-out open
+      // whose ownership was already released before the disconnect. Native
+      // retains cleanup authority and fences admission on the next socket.
+      owner.opening.clear();
+      owner.openingStops.clear();
     });
     const drained = Promise.withResolvers<boolean>();
-    const requests = new Set<Promise<void>>();
     const connection: BridgeConnection = {
       drained: drained.promise,
       detachEvents: () => {
+        detachMacSession?.();
+        detachLockedUse?.();
         detachEvents();
         detachDisconnect();
         detachCapabilities?.();
@@ -876,12 +1499,15 @@ export class ComputerUseBridgeServer {
       socket,
     };
     this.#connections.add(connection);
+    if (this.#workerEpoch !== workerEpoch || !this.#workerAccepting) {
+      socket.close(1012, "Worker is stopping");
+    }
     socket.on("message", (data: RawData) => {
-      const request = this.#handle(socket, owner, data).catch(() => {
-        owner.cleanupUnconfirmed = true;
-      });
-      requests.add(request);
-      void request.then(() => requests.delete(request));
+      if (!this.#workerPermits(owner)) {
+        socket.close(1012, "Worker is stopping");
+        return;
+      }
+      track(this.#handle(socket, owner, data, connectionCleanup));
     });
     socket.once("close", () => {
       owner.alive = false;
@@ -895,13 +1521,11 @@ export class ComputerUseBridgeServer {
       this.#releaseViews(owner);
       connection.detachEvents();
       releaseClaim();
-      const closes = this.#ownership
-        .releaseAll(owner)
-        .filter((sessionId) => !owner.opening.has(sessionId))
-        .map((sessionId) => this.#endSession(sessionId, "runner-left"));
-      void Promise.all([iphoneClosed, ...closes, ...requests]).then((results) => {
-        const confirmed = !owner.cleanupUnconfirmed && results.every((result) => result !== false);
-        if (!confirmed) this.#cleanupUnconfirmed = true;
+      for (const { sessionId, generation } of this.#ownership.releaseAll(owner))
+        void connectionCleanup.close(sessionId, generation, "runner-left");
+      void Promise.all([iphoneClosed, drainRequests()]).then(([iphoneConfirmed]) => {
+        const confirmed = !owner.cleanupUnconfirmed && iphoneConfirmed !== false;
+        if (!confirmed && workerEpoch === this.#workerEpoch) this.#workerCleanupFailed = true;
         this.#connections.delete(connection);
         drained.resolve(confirmed);
       });
@@ -909,30 +1533,55 @@ export class ComputerUseBridgeServer {
     socket.once("error", () => socket.close());
   }
 
-  /** Freeze admission before snapshotting the live and closing connections. */
-  workerDisconnected(): ComputerUseWorkerDrain {
-    if (this.#workerDrain) return this.#workerDrain;
-    if (!this.#claim?.accepted) this.#claim = null;
-    const settled = Promise.all(
-      Array.from(this.#connections, (connection) => connection.drained),
-    ).then((results) => !this.#cleanupUnconfirmed && results.every(Boolean));
+  /**
+   * Fences this worker before its supervisor asks it to stop. The exact proof
+   * survives the responsive timeout and bridge disposal.
+   */
+  beginWorkerShutdown(): ComputerUseWorkerDrain {
+    const existing = this.#workerDrain;
+    if (existing?.epoch === this.#workerEpoch) return existing.handle;
+
+    // Synchronous and first: an upgrade callback already queued for this
+    // epoch must observe the fence before it can create a connection.
+    this.#workerAccepting = false;
+    const claim = this.#claim?.epoch === this.#workerEpoch ? this.#claim : null;
+    if (claim && !claim.accepted) claim.abort();
+    const previousFailure = this.#workerCleanupFailed;
+    const settled = Promise.all([
+      ...Array.from(this.#connections, (connection) => connection.drained),
+      ...(claim && !claim.accepted ? [claim.settled.then(() => true)] : []),
+    ]).then((results) => !previousFailure && results.every(Boolean));
     const withinGrace = this.#within(settled, this.#now() + sessionCloseTimeoutMs).then(
       (outcome) => outcome.kind === "answer" && outcome.value,
     );
-    this.#workerDrain = { settled, withinGrace };
-    return this.#workerDrain;
+    const handle = { settled, withinGrace } satisfies ComputerUseWorkerDrain;
+    this.#workerDrain = { epoch: this.#workerEpoch, handle };
+    return handle;
   }
 
-  /** The listener stays alive across a Runner-only restart. */
+  /** Opens the next worker lifetime only after its predecessor settled. */
   async resumeWorker(): Promise<void> {
-    const drain = this.#workerDrain;
-    if (!drain) return;
+    if (this.#workerAccepting) return;
+    const drain = this.beginWorkerShutdown();
     await waitForWorkerDrain(drain);
-    if (this.#closed) throw new Error("The computer-use bridge is shutting down.");
-    if (this.#workerDrain === drain) this.#workerDrain = undefined;
+    if (this.#closing) throw new Error("The computer-use bridge is shutting down.");
+    this.#workerCleanupFailed = false;
+    this.#workerDrain = null;
+    this.#workerEpoch += 1;
+    this.#workerAccepting = true;
   }
 
-  async #handle(socket: WebSocket, owner: BridgeOwner, data: RawData): Promise<void> {
+  /** Fences this worker and returns its bounded and exact drain promises. */
+  workerDisconnected(): ComputerUseWorkerDrain {
+    return this.beginWorkerShutdown();
+  }
+
+  async #handle(
+    socket: WebSocket,
+    owner: BridgeOwner,
+    data: RawData,
+    connectionCleanup: BridgeConnectionCleanup,
+  ): Promise<void> {
     const receivedAt = this.#now();
     const inputReceivedAt = performance.now();
     this.#pruneViews();
@@ -1069,6 +1718,39 @@ export class ComputerUseBridgeServer {
       );
       return;
     }
+    if (this.#secureCleanupFences(method) && this.#ownership.hasSecureCleanup()) {
+      refuse("busy", "Secure Locked Use cleanup is still in progress on this Mac.");
+      return;
+    }
+    const needsDesktop =
+      (method.startsWith("session.") && method !== "session.close") ||
+      method === "view.windows" ||
+      method === "view.open" ||
+      method === "display.input" ||
+      method === "window.resolve";
+    // An unknown wake sample can recover on the existing readiness probe.
+    const state =
+      needsDesktop || method === "permissions.get" ? this.#macSession?.getSnapshot() : undefined;
+    // Only opening a Run-bound session may ask the native helper to perform a
+    // one-shot unlock. Owner views, window pickers and existing session calls
+    // never acquire that authority merely because the installation is ready.
+    const login =
+      method === "session.open" && state === "locked" ? this.#lockedUse?.console() : undefined;
+    const mayPrepareLockedUse = login !== undefined;
+    const problem = needsDesktop && !mayPrepareLockedUse ? macSessionProblem(state) : null;
+    if (problem) {
+      if (method === "window.resolve" && state === "locked")
+        answer({ windowId: null, app: null, title: null, unavailableReason: "locked" });
+      else refuse("unsupported", problem);
+      return;
+    }
+    const epoch = owner.sessionEpoch;
+    const interrupted = () => needsDesktop && epoch !== owner.sessionEpoch;
+    const interruption = "The Mac session changed. Observe the app again before acting.";
+    const admitted = () => {
+      if (interrupted()) throw new ComputerUseHelperFailure("unsupported", interruption);
+      return this.#assertAdmitted(owner, method);
+    };
     if (method.startsWith("display.")) {
       if (
         (method === "display.input-reset" || method === "display.input") &&
@@ -1174,7 +1856,7 @@ export class ComputerUseBridgeServer {
         const result = await this.#helper.request(
           method,
           forwarded,
-          method === "display.input" ? { ownerInputDeadline } : { deadline },
+          method === "display.input" ? { ownerInputDeadline, admitted } : { deadline, admitted },
         );
         if (method === "display.input" && performance.now() >= ownerInputDeadline) {
           refuse(
@@ -1221,10 +1903,11 @@ export class ComputerUseBridgeServer {
         return;
       }
       const outcome = await this.#within(
-        this.#helper.request("view.windows", request.data.params, { deadline }),
+        this.#helper.request("view.windows", request.data.params, { deadline, admitted }),
         deadline,
       );
-      if (outcome.kind === "answer") answer(outcome.value);
+      if (interrupted()) refuse("unsupported", interruption);
+      else if (outcome.kind === "answer") answer(outcome.value);
       else this.#refuseWith(refuse, method, params, outcome);
       return;
     }
@@ -1271,13 +1954,21 @@ export class ComputerUseBridgeServer {
         this.#ownership.releaseView(viewId, owner);
       }
       const outcome = await this.#within(
-        this.#helper.request(request.method, request.params, { deadline }),
+        this.#helper.request(request.method, request.params, {
+          deadline,
+          admitted,
+        }),
         deadline,
       );
       if (outcome.kind === "answer") {
         if (request.method === "view.renew" && entry && this.#views.get(viewId) === entry)
           entry.expiresAt = Math.max(expiresAt, entry.expiresAt);
-        if (!owner.alive && request.method === "view.open") {
+        if ((!owner.alive || interrupted()) && request.method === "view.open") {
+          if (entry && this.#views.get(viewId) === entry) {
+            this.#views.delete(viewId);
+            this.#ownership.releaseView(viewId, owner);
+          }
+          if (owner.alive) refuse("unsupported", interruption);
           void this.#helper
             .request(
               "view.close",
@@ -1362,6 +2053,14 @@ export class ComputerUseBridgeServer {
         return;
       }
     }
+    if (
+      mayPrepareLockedUse &&
+      request.data.method === "session.open" &&
+      (!request.data.params.allowLockedUse || !request.data.params.runId)
+    ) {
+      refuse("unsupported", "Locked Use requires an active Run.");
+      return;
+    }
     const sessionId = sessionIdOf(request.data.params);
     if (sessionId && !this.#ownership.mayUse(sessionId, owner)) {
       refuse("no-session", "That computer use session belongs to another Run on this Mac.");
@@ -1371,32 +2070,197 @@ export class ComputerUseBridgeServer {
     // the way back would let a second Runner pass `mayUse` while the first
     // one's open was still in flight, and both would think they held the Mac.
     const opening = method === "session.open" && sessionId !== null;
+    const closing = method === "session.close" && sessionId !== null;
+    if (opening && sessionId) {
+      const pendingGeneration = owner.opening.get(sessionId);
+      if (pendingGeneration !== undefined) {
+        // A different owner may have reused the public ID after this slot's
+        // abandoned open was cleaned up. That newer epoch proves the old
+        // marker can no longer describe native work for this request.
+        if (this.#ownership.generation(sessionId) !== pendingGeneration)
+          owner.opening.delete(sessionId);
+        else {
+          refuse("no-session", "That session is already opening on this Mac.");
+          return;
+        }
+      }
+    }
+    // A close can still be in flight on a fast unlock. Only a fresh open
+    // can restore authority, even if the helper still knows the old ID.
+    if (sessionId && needsDesktop && !opening && !this.#ownership.owns(sessionId, owner)) {
+      refuse("no-session", "That session ended. Observe the app again before acting.");
+      return;
+    }
     // Only an open that created the reservation may give it back on failure:
     // a repeated open of a session this connection already holds must not
     // hand a live session to whoever asks next.
     const created = opening && sessionId !== null && !this.#ownership.owns(sessionId, owner);
+    let requestGeneration: number | null = sessionId ? this.#ownership.generation(sessionId) : null;
+    const previousLockedUseConsole =
+      sessionId !== null && requestGeneration !== null
+        ? this.#ownership.lockedUseConsole(sessionId, requestGeneration)
+        : undefined;
     if (opening && sessionId) {
-      this.#ownership.claim(sessionId, owner);
-      owner.opening.add(sessionId);
+      requestGeneration = this.#ownership.claim(
+        sessionId,
+        owner,
+        previousLockedUseConsole ?? login,
+      );
+      owner.opening.set(sessionId, requestGeneration);
     }
-    const outcome = await this.#within(
-      this.#helper.request(request.data.method, request.data.params, {
+    // Closing is a state transition, not an ordinary request. Retire the
+    // exact owner before the frame can leave, so no slot can advance this ID
+    // while its native outcome is unknown.
+    if (closing && sessionId) {
+      if (!connectionCleanup.reserve(sessionId, requestGeneration!)) {
+        refuse("no-session", "That session is already ending on this Mac.");
+        return;
+      }
+    }
+    const requestAdmitted = () => {
+      const live = admitted();
+      if (sessionId !== null && this.#ownership.generation(sessionId) !== requestGeneration) {
+        throw new ComputerUseHelperFailure("no-session", "That session was replaced.");
+      }
+      if (closing && sessionId && !this.#cleanup.isReserved(sessionId, requestGeneration!)) {
+        throw new ComputerUseHelperFailure("no-session", "That cleanup lifetime ended.");
+      }
+      if (!closing && sessionId && !this.#ownership.owns(sessionId, owner, requestGeneration!)) {
+        throw new ComputerUseHelperFailure("no-session", "That session ended before dispatch.");
+      }
+      return live;
+    };
+    const nativeParams =
+      request.data.method === "session.open"
+        ? {
+            sessionId: request.data.params.sessionId,
+            threadTitle: request.data.params.threadTitle,
+            ...(request.data.params.runId === undefined
+              ? {}
+              : { runId: request.data.params.runId }),
+            ...(previousLockedUseConsole || mayPrepareLockedUse
+              ? { cleanupVersion: 1 as const }
+              : {}),
+            ...(mayPrepareLockedUse ? { allowLockedUse: true as const } : {}),
+          }
+        : request.data.method === "session.close" && sessionId && requestGeneration !== null
+          ? this.#ownership.closeParams(sessionId, requestGeneration)
+          : request.data.params;
+    const work = this.#within(
+      this.#helper.request(request.data.method, nativeParams, {
         deadline,
-        admitted: () => owner.alive,
+        admitted: requestAdmitted,
+        ...(opening && sessionId
+          ? {
+              onWireSettled: () => {
+                if (owner.opening.get(sessionId) === requestGeneration)
+                  owner.opening.delete(sessionId);
+              },
+            }
+          : {}),
       }),
       deadline,
     );
-    if (opening && sessionId) owner.opening.delete(sessionId);
+    // Reuse the bounded helper promise. The request's continuation sends
+    // its receipt before any subsequent interruption drains this work.
+    if (method === "session.act" && sessionId) {
+      const acts = owner.pendingActs.get(sessionId) ?? new Set<Promise<unknown>>();
+      acts.add(work);
+      owner.pendingActs.set(sessionId, acts);
+    }
+    const outcome = await work;
+    if (method === "session.act" && sessionId) {
+      const acts = owner.pendingActs.get(sessionId);
+      acts?.delete(work);
+      if (!acts?.size) owner.pendingActs.delete(sessionId);
+    }
+    if (
+      opening &&
+      sessionId &&
+      outcome.kind !== "late" &&
+      !(outcome.kind === "refused" && outcome.error instanceof ComputerUseHelperDeadlineFailure) &&
+      owner.opening.get(sessionId) === requestGeneration
+    )
+      owner.opening.delete(sessionId);
+
+    const openingStop = opening && sessionId ? owner.openingStops.get(sessionId) : undefined;
+    const stoppedDuringOpen =
+      openingStop?.generation === requestGeneration ? openingStop.event : undefined;
+    if (opening && sessionId && stoppedDuringOpen) owner.openingStops.delete(sessionId);
+    const deliverStoppedOpen = (): void => {
+      if (!stoppedDuringOpen || !sessionId || requestGeneration === null) return;
+      if (this.#ownership.generation(sessionId) !== requestGeneration) return;
+      if (stoppedDuringOpen.params.cleanupPending === true) {
+        const original = stoppedDuringOpen.params.lockedUseConsole;
+        if (original) this.#ownership.setCleanupConsole(sessionId, requestGeneration, original);
+        void connectionCleanup.close(sessionId, requestGeneration, "stopped");
+      } else this.#ownership.release(sessionId, owner, requestGeneration);
+      if (owner.alive) send(socket, { ...stoppedDuringOpen, kind: "event" });
+    };
+
+    if (sessionId && this.#ownership.generation(sessionId) !== requestGeneration) {
+      // Delivery already happened in the originating epoch. Its exact native
+      // receipt still belongs to the Runner that asked, even though another
+      // owner now holds the public ID. Do not describe or otherwise mutate
+      // the replacement from this stale continuation.
+      if (outcome.kind === "answer" && method === "session.act" && owner.alive)
+        answer(outcome.value);
+      else if (owner.alive) refuse("no-session", "That session was replaced.");
+      if (outcome.kind !== "answer") deliverStoppedOpen();
+      return;
+    }
+    const ownsGeneration =
+      sessionId === null || this.#ownership.owns(sessionId, owner, requestGeneration!);
+    if (sessionId && method !== "session.close" && !ownsGeneration) {
+      // An action already delivered before interruption still owes its exact
+      // receipt. No response from an ended epoch may mutate session metadata.
+      if (outcome.kind === "answer" && method === "session.act" && owner.alive)
+        answer(outcome.value);
+      else if (owner.alive) {
+        if (interrupted())
+          refuse(
+            computerUseRequestMayHaveEffect(method, params) ? "outcome-unknown" : "unsupported",
+            interruption,
+          );
+        else refuse("no-session", "That session ended.");
+      }
+      if (outcome.kind !== "answer") deliverStoppedOpen();
+      return;
+    }
 
     if (outcome.kind === "answer") {
-      if (method === "session.close" && sessionId) this.#ownership.release(sessionId, owner);
-      else if (sessionId) this.#ownership.describe(sessionId, sessionDetail(request.data));
+      if (closing && sessionId) {
+        if (
+          this.#ownership.requiresSecureRelock(sessionId, requestGeneration!) &&
+          (!("cleanupConfirmed" in outcome.value) || outcome.value.cleanupConfirmed !== true)
+        ) {
+          this.#cleanup.retry(sessionId, requestGeneration!, "unconfirmed");
+          refuse("failed", "The helper did not provide a secure cleanup receipt.");
+          return;
+        }
+        this.#cleanup.confirm(sessionId, requestGeneration!);
+        answer(outcome.value);
+        return;
+      }
+      if (interrupted() && method !== "session.act") {
+        refuse(
+          computerUseRequestMayHaveEffect(method, params) ? "outcome-unknown" : "unsupported",
+          interruption,
+        );
+        return;
+      }
+      if (opening && sessionId && requestGeneration !== null) {
+        const result = outcome.value as ComputerUseHelperResult<"session.open">;
+        this.#ownership.setCleanupConsole(sessionId, requestGeneration, result.lockedUseConsole);
+      }
+      if (sessionId)
+        this.#ownership.describe(sessionId, owner, requestGeneration!, sessionDetail(request.data));
       // The Runner that asked is gone, so this session has no owner that can
       // ever use it. Give it back to the Mac rather than leaving the helper
       // busy for a Run nobody can reach.
       if (!owner.alive && opening && sessionId) {
-        this.#ownership.release(sessionId, owner);
-        if (!(await this.#endSession(sessionId, "runner-left"))) owner.cleanupUnconfirmed = true;
+        this.#ownership.release(sessionId, owner, requestGeneration!);
+        await connectionCleanup.close(sessionId, requestGeneration!, "runner-left");
         return;
       }
       answer(outcome.value);
@@ -1405,27 +2269,35 @@ export class ComputerUseBridgeServer {
 
     const late =
       outcome.kind === "late" || outcome.error instanceof ComputerUseHelperDeadlineFailure;
+    const nativeCleanupPending =
+      outcome.kind === "refused" &&
+      outcome.error instanceof ComputerUseHelperFailure &&
+      outcome.error.cleanupPending;
+    const failedLockedUseConsole = nativeCleanupPending
+      ? outcome.error.lockedUseConsole
+      : undefined;
     // A passive frame read can finish after its viewer leaves. Dropping that
     // answer must never close the agent's session or its shared bridge.
-    const endedLate = sessionId !== null && late && method !== "session.close";
+    const endedLate =
+      sessionId !== null && late && method !== "session.close" && (!interrupted() || opening);
     if (endedLate && sessionId) {
       // The helper may still be working on it, and whatever it does next is
       // for a request nobody is waiting for. That one session ends; every
       // other session on the helper connection carries on.
-      this.#ownership.release(sessionId, owner);
-      if (!owner.alive) owner.cleanupUnconfirmed = true;
-      void this.#endSession(sessionId, "late");
+      void connectionCleanup.close(sessionId, requestGeneration!, "late", () => {
+        if (owner.opening.get(sessionId) === requestGeneration) owner.opening.delete(sessionId);
+      });
     } else if (sessionId && method === "session.close") {
-      // A close the helper refused or never confirmed still ends this
-      // Runner's claim, so an idle helper connection can go and take the
-      // session with it. One it did not confirm is also sent again from here,
-      // whoever asked for it; the helper's idle lease ends it at the latest.
-      this.#ownership.release(sessionId, owner);
-      if (!(outcome.kind === "refused" && asFailure(outcome.error).code === "no-session")) {
-        this.#retryClose(sessionId, "unconfirmed", 0);
-      }
+      // Transport loss and absence are not secure cleanup receipts. The
+      // service-owned coordinator keeps this exact epoch and reconciles it on
+      // the resident or replacement helper.
+      this.#cleanup.retry(sessionId, requestGeneration!, "unconfirmed");
     } else if (created && sessionId) {
-      this.#ownership.release(sessionId, owner);
+      if (nativeCleanupPending) {
+        if (failedLockedUseConsole)
+          this.#ownership.setCleanupConsole(sessionId, requestGeneration!, failedLockedUseConsole);
+        void connectionCleanup.close(sessionId, requestGeneration!, "unconfirmed");
+      } else this.#ownership.release(sessionId, owner, requestGeneration!);
     }
     const code = late ? "late" : asFailure(outcome.kind === "refused" ? outcome.error : null).code;
     this.#log("desktop.computer-use.bridge-request-failed", { code, method });
@@ -1437,9 +2309,10 @@ export class ComputerUseBridgeServer {
       }
     }
     this.#refuseWith(refuse, method, params, outcome);
+    deliverStoppedOpen();
     // Fence the binding after the Runner reads the refusal. The helper has
     // not confirmed that the session is gone.
-    if (endedLate && sessionId && owner.alive) {
+    if (endedLate && sessionId && owner.alive && !stoppedDuringOpen) {
       send(socket, {
         event: "session.stopped",
         kind: "event",
@@ -1493,42 +2366,12 @@ export class ComputerUseBridgeServer {
     }
   }
 
-  async #endSession(
-    sessionId: ComputerUseSessionId,
-    reason: CloseReason,
-    attempt = 0,
-  ): Promise<boolean> {
-    try {
-      await this.#helper.request(
-        "session.close",
-        { sessionId },
-        {
-          deadline: this.#now() + sessionCloseTimeoutMs,
-        },
-      );
-      return true;
-    } catch (error) {
-      const failure = asFailure(error);
-      if (failure.code === "no-session") return true;
-      this.#log("desktop.computer-use.session-close-failed", { code: failure.code, reason });
-      this.#retryClose(sessionId, reason, attempt);
-      return false;
-    }
-  }
-
-  #retryClose(sessionId: ComputerUseSessionId, reason: CloseReason, attempt: number): void {
-    const delay = closeRetryDelaysMs[attempt];
-    if (delay === undefined || this.#closed) return;
-    const timer = setTimeout(() => {
-      this.#closeRetries.delete(timer);
-      if (!this.#closed) void this.#endSession(sessionId, reason, attempt + 1);
-    }, delay);
-    timer.unref();
-    this.#closeRetries.add(timer);
+  #reportedMacSession(state: MacSessionState): MacSessionState {
+    const lockedUseAvailable =
+      this.#lockedUse?.available?.() ?? this.#lockedUse?.console() !== undefined;
+    return state === "locked" && lockedUseAvailable ? "locked-available" : state;
   }
 }
-
-type CloseReason = "late" | "runner-left" | "stopped" | "unconfirmed";
 
 function sessionDetail(request: { readonly method: string; readonly params: unknown }): {
   readonly threadTitle?: string | null;

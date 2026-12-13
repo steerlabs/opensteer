@@ -1421,10 +1421,28 @@ final class MacWindowVideoRegistry {
     @escaping @Sendable (MacVideoState) -> Void
   ) -> any MacVideoProducing
   private let makeProducer: ProducerFactory
-  private struct PowerState {
-    var sleeping = false
-    var screenOff = false
-    var protection: String? { sleeping ? "locked-screen" : screenOff ? "screen-off" : nil }
+  // Each cause has its own lifetime. Display wake cannot undo a user switch.
+  struct PowerState {
+    private var sleeping = false
+    private var screenOff = false
+    private var sessionInactive = false
+
+    mutating func apply(_ name: Notification.Name) {
+      switch name {
+      case NSWorkspace.willSleepNotification: sleeping = true
+      case NSWorkspace.didWakeNotification: sleeping = false
+      case NSWorkspace.screensDidSleepNotification: screenOff = true
+      case NSWorkspace.screensDidWakeNotification: screenOff = false
+      case NSWorkspace.sessionDidResignActiveNotification: sessionInactive = true
+      case NSWorkspace.sessionDidBecomeActiveNotification: sessionInactive = false
+      default: break
+      }
+    }
+
+    var protection: String? {
+      if sleeping || sessionInactive { return "locked-screen" }
+      return screenOff ? "screen-off" : nil
+    }
   }
   private let power = Locked(PowerState())
   private var bindings: [String: MacVideoBinding] = [:]
@@ -1958,17 +1976,8 @@ final class MacWindowVideoRegistry {
     }
   }
 
-  func setSleeping(_ sleeping: Bool) {
-    power.withLock { $0.sleeping = sleeping }
-    applyPowerProtection()
-  }
-
-  func setScreenOff(_ screenOff: Bool) {
-    power.withLock { $0.screenOff = screenOff }
-    applyPowerProtection()
-  }
-
-  private func applyPowerProtection() {
+  func workspaceChanged(_ name: Notification.Name) {
+    power.withLock { $0.apply(name) }
     guard let reason = power.current.protection else { return }
     cancelPending(HelperError(.noSession, "This Mac is locked or asleep."))
     for entry in streams.values { entry.producer.suppress(reason: reason) }

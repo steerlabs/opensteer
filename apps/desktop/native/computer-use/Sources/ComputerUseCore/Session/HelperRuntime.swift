@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import LockedUseCore
 
 /// The helper, as one object: the socket, the sessions, the overlay, and the
 /// clocks that make it go away again.
@@ -45,6 +46,15 @@ public final class HelperRuntime {
   /// Apps one session may hold on one Mac (`computerUseMaxSessionApps`).
   static let maxSessionApps = 8
 
+  /// Owner-view/input routes are not scoped to an agent session. While Locked
+  /// Use has exposed the workspace for one Run, none may share that exposure.
+  private nonisolated static let lockedUseExclusiveMethods: Set<String> = [
+    "display.resolve", "display.start", "display.demand", "display.refresh", "display.stop",
+    "display.attach", "display.input-reset", "display.input",
+    "view.windows", "view.open", "view.activate", "view.renew", "view.close",
+    "window.resolve", "permissions.request",
+  ]
+
   public let helperVersion: String
   private let peerRequirement: PeerRequirementMode
   private let catalog: AppCatalog
@@ -54,6 +64,98 @@ public final class HelperRuntime {
 
   private var connections: [Int: IPCConnection] = [:]
   private var closedConnectionIDs: Set<Int> = []
+  @MainActor private final class PendingSessionOpen {
+    enum Completion: Sendable, Equatable {
+      case secured
+      case relockFailed
+    }
+
+    let connectionID: Int
+    let token: UUID
+    nonisolated let preparationGate = LockedUsePreparationGate()
+    var cancelled: Bool { preparationGate.isCancelled }
+    private var completion: Completion?
+    private var waiters: [CheckedContinuation<Completion, Never>] = []
+
+    init(connectionID: Int, token: UUID) {
+      self.connectionID = connectionID
+      self.token = token
+    }
+
+    func cancelAndWait() async -> Completion {
+      cancel()
+      if let completion { return completion }
+      return await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func cancel() {
+      preparationGate.cancel()
+    }
+
+    func finish(_ completion: Completion) {
+      guard self.completion == nil else { return }
+      self.completion = completion
+      for waiter in waiters { waiter.resume(returning: completion) }
+      waiters.removeAll()
+    }
+  }
+  private var pendingSessionOpens: [String: PendingSessionOpen] = [:]
+  func isSessionOpenPending(_ sessionID: String) -> Bool {
+    pendingSessionOpens[sessionID] != nil
+  }
+  @MainActor private final class LockedSessionCleanup {
+    enum Outcome: Sendable, Equatable {
+      case secured
+      case relockFailed
+    }
+
+    let sessionID: String
+    let connectionID: Int
+    let lease: LockedUseLease?
+    let expectedConsole: LockedUseConsoleSession
+    private(set) var outcome: Outcome?
+    private var waiters: [CheckedContinuation<Outcome, Never>] = []
+
+    init(
+      sessionID: String, connectionID: Int, lease: LockedUseLease?,
+      expectedConsole: LockedUseConsoleSession
+    ) {
+      self.sessionID = sessionID
+      self.connectionID = connectionID
+      self.lease = lease
+      self.expectedConsole = expectedConsole
+    }
+
+    func wait() async -> Outcome {
+      if let outcome { return outcome }
+      return await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func relockFailed() {
+      guard outcome != .secured else { return }
+      outcome = .relockFailed
+      resumeWaiters(with: .relockFailed)
+    }
+
+    func secured() {
+      outcome = .secured
+      resumeWaiters(with: .secured)
+    }
+
+    private func resumeWaiters(with outcome: Outcome) {
+      for waiter in waiters { waiter.resume(returning: outcome) }
+      waiters.removeAll()
+    }
+  }
+  private var lockedSessionCleanups: [String: LockedSessionCleanup] = [:]
+  /// Same-process receipts for a secure cleanup whose reply may have been
+  /// lost with its socket. A replacement helper has no such receipt and must
+  /// independently secure the console before answering a recovery close.
+  private struct SecuredLockedUseSession {
+    let console: LockedUseConsoleSession
+    let securedAt: Date
+  }
+  private var securedLockedUseSessions: [String: SecuredLockedUseSession] = [:]
   let registry = SessionRegistry()
   nonisolated let executor = SerialTaskChain()
   private let captureTargets = CaptureTargetStore()
@@ -76,23 +178,25 @@ public final class HelperRuntime {
   private(set) var ownerAttachments: [String: MacOwnerAttachment] = [:]
   private(set) var ownerFocusSlots: [OwnerFocusKey: OwnerFocusEntry] = [:]
   var videoProducerFactory: MacWindowVideoRegistry.ProducerFactory?
-  var openOwnerWindow: @WorkActor (AppBundleRecord, String, SessionCancellation, WorkBudget) async throws
-    -> (OwnerViewWindow.Binding, Wire.ViewStateResult.OwnerWindowSummary) = {
-      record, windowID, cancellation, budget in
-      let binding = try await OwnerViewWindow.open(
-        record: record, windowID: windowID, cancellation: cancellation, budget: budget)
-      return (binding, binding.summary())
-    }
+  var openOwnerWindow:
+    @WorkActor (AppBundleRecord, String, SessionCancellation, WorkBudget) async throws
+      -> (OwnerViewWindow.Binding, Wire.ViewStateResult.OwnerWindowSummary) = {
+        record, windowID, cancellation, budget in
+        let binding = try await OwnerViewWindow.open(
+          record: record, windowID: windowID, cancellation: cancellation, budget: budget)
+        return (binding, binding.summary())
+      }
   private lazy var video = MacWindowVideoRegistry(
     makeProducer: videoProducerFactory,
     retainBinding: { [weak self] target in
       guard let self else { return false }
       return self.captureTargets.contains(target) || self.ownerViews.contains(target)
-    }
-  ) { [weak self] source, connection, expectedWindowId in
-    guard let self else { throw HelperError(.noSession, "Window sharing authority ended.") }
-    return try self.resolveVideo(source, connection: connection, expectedWindowId: expectedWindowId)
-  }
+    },
+    resolve: { [weak self] source, connection, expectedWindowId in
+      guard let self else { throw HelperError(.noSession, "Window sharing authority ended.") }
+      return try self.resolveVideo(
+        source, connection: connection, expectedWindowId: expectedWindowId)
+    })
   private var videoTicker: Timer?
   private var sleepObservers: [any NSObjectProtocol] = []
   private let dataPlane: DataPlane
@@ -118,6 +222,9 @@ public final class HelperRuntime {
   private let permissions: @Sendable () -> PermissionsState
   private let appRunning: @Sendable (String, String) -> Bool
   private let ownerInputAccess: @Sendable () -> (trusted: Bool, unlocked: Bool)
+  private nonisolated let lockedUse: (any LockedUseRuntimeServing)?
+  private nonisolated let lockedUseAvailableState: Locked<Bool>
+  private var lockedUseRefreshInFlight = false
   /// How this process ends when the desktop that quit asked it to. Tests
   /// replace it, so asking a test's runtime to exit never ends the test.
   private let terminate: @MainActor () -> Void
@@ -131,7 +238,8 @@ public final class HelperRuntime {
       helperVersion: helperVersion, peerRequirement: peerRequirement,
       catalog: catalog, dataPlane: dataPlane, imessage: imessage,
       permissions: { Permissions.current() },
-      appRunning: { AppProcess.anyInstanceRunning(bundleId: $0, path: $1) })
+      appRunning: { AppProcess.anyInstanceRunning(bundleId: $0, path: $1) },
+      lockedUse: LockedUseRuntime.current())
   }
 
   init(
@@ -148,7 +256,8 @@ public final class HelperRuntime {
       (AXIsProcessTrusted(), (try? HelperRuntime.requireUnlocked()) != nil)
     },
     overlay: OverlayController? = nil,
-    terminate: @escaping @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
+    terminate: @escaping @MainActor () -> Void = { NSApplication.shared.terminate(nil) },
+    lockedUse: (any LockedUseRuntimeServing)? = nil
   ) {
     self.permissions = permissions
     self.appRunning = appRunning
@@ -160,6 +269,8 @@ public final class HelperRuntime {
     self.catalog = catalog
     self.dataPlane = dataPlane
     self.imessage = imessage
+    self.lockedUse = lockedUse
+    self.lockedUseAvailableState = Locked(lockedUse?.initialAvailable ?? false)
   }
 
   // MARK: - Lifecycle
@@ -205,26 +316,45 @@ public final class HelperRuntime {
     RunLoop.main.add(timer, forMode: .common)
     ticker = timer
     let videoTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated { self?.video.tick(); self?.tickOwnerInput() }
+      MainActor.assumeIsolated {
+        self?.video.tick()
+        self?.tickOwnerInput()
+      }
     }
     RunLoop.main.add(videoTimer, forMode: .common)
     videoTicker = videoTimer
-    for (name, inactive, screenOnly) in [
-      (NSWorkspace.willSleepNotification, true, false),
-      (NSWorkspace.didWakeNotification, false, false),
-      (NSWorkspace.screensDidSleepNotification, true, true),
-      (NSWorkspace.screensDidWakeNotification, false, true),
+    for name in [
+      NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification,
+      NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification,
+      NSWorkspace.sessionDidResignActiveNotification,
+      NSWorkspace.sessionDidBecomeActiveNotification,
     ] {
       sleepObservers.append(
         NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main)
         { [weak self] _ in
           MainActor.assumeIsolated {
-            if screenOnly { self?.video.setScreenOff(inactive) }
-            else { self?.video.setSleeping(inactive) }
-            if inactive { self?.releaseAllOwnerInput(reason: "secure-lock") }
+            self?.workspaceChanged(name)
           }
         })
     }
+  }
+
+  private func workspaceChanged(_ name: Notification.Name) {
+    video.workspaceChanged(name)
+    if name == NSWorkspace.screensDidSleepNotification {
+      releaseAllOwnerInput(reason: "secure-lock")
+      return
+    }
+    guard
+      name == NSWorkspace.willSleepNotification
+        || name == NSWorkspace.sessionDidResignActiveNotification
+    else { return }
+    releaseAllOwnerInput(reason: "secure-lock")
+    for pending in pendingSessionOpens.values { pending.cancel() }
+    // Stop native work even if desktop main has already suspended. The bridge
+    // owns the ordered receipt and session-end notifications to the Runner.
+    for id in Array(registry.sessions.keys) { closeSession(id, reason: nil, overlayEnding: nil) }
+    updateOverlay()
   }
 
   /// Routes one frame, on the connection's read queue, in the order frames
@@ -337,7 +467,8 @@ public final class HelperRuntime {
     guard !closedConnectionIDs.contains(connection.id) else { return }
     connections[connection.id] = connection
     idleSince = nil
-    let outOfBand = envelope.method != "helper.exit" && Self.outOfBandMethods.contains(envelope.method)
+    let outOfBand =
+      envelope.method != "helper.exit" && Self.outOfBandMethods.contains(envelope.method)
     if outOfBand { outOfBandInFlight += 1 }
     defer {
       if outOfBand {
@@ -355,10 +486,30 @@ public final class HelperRuntime {
         video.attachmentReady(connection)
       }
     } catch let error as HelperError {
-      connection.send(response: .failure(id: envelope.id, error: error))
+      let cleanupPending = envelope.method == "session.open" && error == Self.relockUnconfirmed
+      var cleanupConsole: LockedUseConsoleSession?
+      if cleanupPending,
+        let params = try? envelope.decodeParams(
+          Wire.SessionOpenParams.self, method: envelope.method)
+      {
+        cleanupConsole = lockedSessionCleanups[params.sessionId]?.expectedConsole
+        if cleanupConsole == nil, let lockedUse {
+          cleanupConsole = await lockedUse.cleanupConsole(sessionID: params.sessionId)
+        }
+      }
+      connection.send(
+        response: .failure(
+          id: envelope.id, error: error,
+          cleanupPending: cleanupPending, lockedUseConsole: cleanupConsole)
+      )
     } catch let error as OwnerViewWindow.Failure {
-      connection.send(response: .failure(id: envelope.id, error: HelperError(.staleObservation,
-        error.reason == "window-identity-lost" ? "This window's identity is no longer available." : "Window closed")))
+      connection.send(
+        response: .failure(
+          id: envelope.id,
+          error: HelperError(
+            .staleObservation,
+            error.reason == "window-identity-lost"
+              ? "This window's identity is no longer available." : "Window closed")))
     } catch {
       connection.send(
         response: .failure(
@@ -411,15 +562,22 @@ public final class HelperRuntime {
       return
     }
     let videoProfile = params.videoProfile == 1 ? 1 : nil
+    let login = params.lockedUseVersion == LockedUseRuntime.version ? lockedUse?.login : nil
+    let lockedUseVersion = login == nil ? nil : LockedUseRuntime.version
+    let lockedUseAvailable = lockedUseVersion == nil ? nil : lockedUseAvailableState.current
     connection.markGreeted(
       protocolVersion: params.protocolVersion,
       ownerViewVersion: params.ownerViewVersion == 3 ? 3 : nil, loginText: params.loginText,
-      ownerInputVersion: params.ownerInputVersion == 2 ? 2 : nil, videoProfile: videoProfile)
+      ownerInputVersion: params.ownerInputVersion == 2 ? 2 : nil, videoProfile: videoProfile,
+      lockedUseVersion: lockedUseVersion)
     connection.send(
       response: .success(
         id: envelope.id,
         result: Wire.HelloResult(
           loginText: connection.loginReceiver?.key,
+          lockedUseVersion: lockedUseVersion,
+          lockedUseConsole: login,
+          lockedUseAvailable: lockedUseAvailable,
           ownerViewVersion: params.ownerViewVersion == 3 ? 3 : nil,
           ownerInputVersion: params.ownerInputVersion == 2 ? 2 : nil,
           videoProfile: videoProfile,
@@ -451,6 +609,12 @@ public final class HelperRuntime {
     connection: IPCConnection,
     budget: WorkBudget
   ) async throws -> any Encodable {
+    if Self.lockedUseExclusiveMethods.contains(method),
+      lockedUse?.accessFence.allowsOwnerAccess == false
+    {
+      throw HelperError(
+        .unsupported, "That owner interface is unavailable while a Run is using Locked Use.")
+    }
     switch method {
     case "hello":
       throw HelperError(.failed, "This connection has already said hello.")
@@ -498,35 +662,57 @@ public final class HelperRuntime {
       return result
     case "view.windows":
       let params = try envelope.decodeParams(Wire.OwnerWindowsParams.self, method: method)
+      let accessFence = lockedUse?.accessFence
+      let requireOwnerAccess: @Sendable () throws -> Void = {
+        try Self.requireOwnerAccess(accessFence)
+      }
       let verdict = AppPolicy.verdict(for: params.app.bundleId)
       guard verdict.allowed else { throw HelperError(.appNotAllowed, verdict.reason) }
       let record = try await catalog.verifiedRecord(for: params.app)
+      try requireOwnerAccess()
       return Wire.OwnerWindowsResult(
-        windows: try await SessionWindows.ownerWindows(record: record, budget: budget).windows)
+        windows: try await SessionWindows.ownerWindows(
+          record: record, budget: budget, check: requireOwnerAccess
+        ).windows)
     case "window.resolve":
       let params = try envelope.decodeParams(Wire.WindowResolveParams.self, method: method)
+      let accessFence = lockedUse?.accessFence
+      let requireOwnerAccess: @Sendable () throws -> Void = {
+        try Self.requireOwnerAccess(accessFence)
+      }
       if let id = params.windowId {
         guard (try? Self.requireUnlocked()) != nil else {
-          return Wire.WindowResolveResult(windowId: nil, app: nil, title: nil, unavailableReason: "locked")
+          return Wire.WindowResolveResult(
+            windowId: nil, app: nil, title: nil, unavailableReason: "locked")
         }
         do {
           let app = try await WindowIdentities.app(id)
+          try requireOwnerAccess()
           let verdict = AppPolicy.verdict(for: app.bundleId)
           guard verdict.allowed else { throw HelperError(.appNotAllowed, verdict.reason) }
           _ = try await catalog.verifiedRecord(for: app)
-          return try await Self.queryTabWindow(id: id, app: app)
+          try requireOwnerAccess()
+          let result = try await Self.queryTabWindow(id: id, app: app)
+          try requireOwnerAccess()
+          return result
         } catch let error as OwnerViewWindow.Failure {
-          return Wire.WindowResolveResult(windowId: nil, app: nil, title: nil, unavailableReason: error.reason)
+          return Wire.WindowResolveResult(
+            windowId: nil, app: nil, title: nil, unavailableReason: error.reason)
         } catch let error as HelperError where error == SessionWindows.closed {
-          return Wire.WindowResolveResult(windowId: nil, app: nil, title: nil, unavailableReason: "window-closed")
+          return Wire.WindowResolveResult(
+            windowId: nil, app: nil, title: nil, unavailableReason: "window-closed")
         }
       }
-      guard let app = params.app else { throw HelperError(.failed, "Name an exact window or approved app.") }
+      guard let app = params.app else {
+        throw HelperError(.failed, "Name an exact window or approved app.")
+      }
       let verdict = AppPolicy.verdict(for: app.bundleId)
       guard verdict.allowed else { throw HelperError(.appNotAllowed, verdict.reason) }
       try Self.requireUnlocked()
       let record = try await catalog.verifiedRecord(for: app)
-      return try await Self.resolveTabWindow(record: record, budget: budget)
+      try requireOwnerAccess()
+      return try await Self.resolveTabWindow(
+        record: record, budget: budget, check: requireOwnerAccess)
     case "session.windows", "session.windowsExisting", "session.bind", "session.bindExisting":
       let binding = method == "session.bind" || method == "session.bindExisting"
       let noLaunch = method == "session.windowsExisting" || method == "session.bindExisting"
@@ -544,15 +730,24 @@ public final class HelperRuntime {
         sessionID = params.sessionId
         window = nil
       }
-      let opened = try session(sessionID, connection: connection)
-      try Self.requireUnlocked()
-      let state = try await appState(opened, requested, needsControl: false)
+      let opened = try await session(sessionID, connection: connection)
       let cancellation = opened.cancellation
+      let accessFence = lockedUse?.accessFence
+      let lease = opened.lockedUseLease
+      let requireSessionAccess: @Sendable () throws -> Void = {
+        try cancellation.check()
+        try Self.requireSessionAccess(accessFence, sessionID: sessionID, lease: lease)
+      }
+      try requireSessionAccess()
+      let state = try await appState(
+        opened, requested, needsControl: false, check: requireSessionAccess)
+      try requireSessionAccess()
       let inventory = try await SessionWindows.windows(
         app: state, monitor: monitor, budget: budget,
-        check: { try cancellation.check() }, launching: !noLaunch && window == nil,
+        check: requireSessionAccess, launching: !noLaunch && window == nil,
         processAcquired: { pid in
           try await MainActor.run {
+            try requireSessionAccess()
             try Self.validateObservationCommit(
               current: self.registry.sessions[sessionID], expected: opened, app: state,
               connectionID: connection.id)
@@ -560,15 +755,23 @@ public final class HelperRuntime {
               self.monitor.forget(processIdentifier: old)
             }
             opened.processIdentifiers[state.key] = pid
-            try cancellation.check(); try budget.check()
+            try cancellation.check()
+            try budget.check()
           }
         })
+      try requireSessionAccess()
       try Self.validateObservationCommit(
         current: registry.sessions[sessionID], expected: opened, app: state,
         connectionID: connection.id)
       if !binding { return Wire.WindowsResult(windows: inventory) }
-      let selected = try await SessionWindows.bind(app: state, window: window, monitor: monitor,
-        check: { try cancellation.check(); try budget.check() })
+      let requireBindAccess: @Sendable () throws -> Void = {
+        try requireSessionAccess()
+        try budget.check()
+      }
+      let selected = try await SessionWindows.bind(
+        app: state, window: window, monitor: monitor,
+        check: requireBindAccess)
+      try requireSessionAccess()
       try await publishCurrent(of: state, in: opened, connectionID: connection.id)
       return Wire.BindResult(window: selected)
     case "view.open", "view.activate", "view.renew", "view.close":
@@ -580,7 +783,7 @@ public final class HelperRuntime {
       return try await ownerView(
         method: method, params: params, connection: connection, budget: budget)
     case "session.open":
-      return try openSession(
+      return try await openSession(
         params: try envelope.decodeParams(Wire.SessionOpenParams.self, method: method),
         connection: connection
       )
@@ -588,8 +791,9 @@ public final class HelperRuntime {
       return requestExit(connection: connection)
     case "session.close":
       let params = try envelope.decodeParams(Wire.SessionParams.self, method: method)
-      try closeRequestedSession(params.sessionId, connection: connection)
-      return Wire.EmptyResult()
+      try await closeRequestedSession(params, connection: connection)
+      return params.cleanupVersion == 1
+        ? Wire.SessionCloseResult(cleanupConfirmed: true) : Wire.EmptyResult()
     case "session.observe":
       let params = try envelope.decodeParams(Wire.ObserveParams.self, method: method)
       return Wire.ObservationResult(
@@ -719,9 +923,11 @@ public final class HelperRuntime {
   }
 
   public nonisolated static func restartDecision(
-    grantPending: Bool, sessionActive: Bool, appCallsInFlight: Bool
+    grantPending: Bool, sessionActive: Bool, lockedLifecycleActive: Bool = false,
+    appCallsInFlight: Bool
   ) -> RestartDecision {
-    grantPending && !sessionActive && !appCallsInFlight ? .restart : .stay
+    grantPending && !sessionActive && !lockedLifecycleActive && !appCallsInFlight
+      ? .restart : .stay
   }
 
   /// A grant this process can only use after a restart: the restart waits for
@@ -739,6 +945,7 @@ public final class HelperRuntime {
     guard let reason = quitOnceIdleReason,
       Self.restartDecision(
         grantPending: true, sessionActive: !registry.sessions.isEmpty,
+        lockedLifecycleActive: !pendingSessionOpens.isEmpty || !lockedSessionCleanups.isEmpty,
         appCallsInFlight: appCallsInFlight > 0) == .restart
     else { return }
     Log.lifecycle.notice("Quitting: \(reason, privacy: .public)")
@@ -785,6 +992,9 @@ public final class HelperRuntime {
       Log.lifecycle.notice("Another desktop still uses this helper; staying.")
       return Wire.HelperExitResult(exiting: false)
     }
+    // A pending Locked Use open or relock belongs to the desktop that just
+    // quit. Remember its exit while that secure lifecycle settles; terminating
+    // here would strand an exposed console or let a late lease outlive us.
     exitRequested = true
     // After the answer to this request has been written.
     DispatchQueue.main.async { [weak self] in self?.exitIfUnused() }
@@ -796,13 +1006,17 @@ public final class HelperRuntime {
   /// action in hand finishes rather than being cut off by the process ending.
   func exitIfUnused() {
     guard exitRequested, !exiting, connections.isEmpty, registry.sessions.isEmpty,
+      pendingSessionOpens.isEmpty,
+      lockedSessionCleanups.isEmpty,
       appCallsInFlight == 0, outOfBandInFlight == 0, ownerAttachments.isEmpty
     else { return }
     let runtime = self
     executor.enqueue {
       await MainActor.run {
         guard runtime.exitRequested, !runtime.exiting, runtime.connections.isEmpty,
-          runtime.registry.sessions.isEmpty, runtime.appCallsInFlight == 0,
+          runtime.registry.sessions.isEmpty, runtime.lockedSessionCleanups.isEmpty,
+          runtime.pendingSessionOpens.isEmpty,
+          runtime.appCallsInFlight == 0,
           runtime.outOfBandInFlight == 0, runtime.ownerAttachments.isEmpty
         else { return }
         runtime.exiting = true
@@ -816,7 +1030,12 @@ public final class HelperRuntime {
 
   // MARK: - Sessions
 
-  private func session(_ sessionId: String, connection: IPCConnection) throws -> HelperSession {
+  private static let relockUnconfirmed = HelperError(
+    .failed, "The Mac kept its Locked Use cover because secure relock could not be confirmed.")
+
+  private func session(_ sessionId: String, connection: IPCConnection) async throws
+    -> HelperSession
+  {
     if let stoppedAt = stoppedSessions[sessionId], Date().timeIntervalSince(stoppedAt) < 3_600 {
       throw HelperError(.stoppedByUser, "The person stopped this session on their Mac.")
     }
@@ -825,6 +1044,11 @@ public final class HelperRuntime {
     }
     guard session.connectionID == connection.id else {
       throw HelperError(.noSession, "That session belongs to another connection.")
+    }
+    if let lockedUse,
+      !(await lockedUse.permits(sessionID: sessionId, lease: session.lockedUseLease))
+    {
+      throw HelperError(.unsupported, LockedUseRuntimeError.leaseEnded.userMessage)
     }
     session.lastUsedAt = Date()
     return session
@@ -836,7 +1060,7 @@ public final class HelperRuntime {
   private func openSession(
     params: Wire.SessionOpenParams,
     connection: IPCConnection
-  ) throws -> Wire.SessionOpenResult {
+  ) async throws -> Wire.SessionOpenResult {
     guard !closedConnectionIDs.contains(connection.id) else {
       throw HelperError(.noSession, "That connection closed before the session opened.")
     }
@@ -845,27 +1069,132 @@ public final class HelperRuntime {
     {
       throw HelperError(.stoppedByUser, "The person stopped this session on their Mac.")
     }
-    if params.runId != nil, connection.loginReceiver == nil { throw LoginEnvelopeCrypto.refusal }
     if let existing = registry.sessions[params.sessionId] {
       guard existing.connectionID == connection.id else {
         throw HelperError(.noSession, "That session belongs to another connection.")
       }
       guard existing.runId == params.runId else { throw LoginEnvelopeCrypto.refusal }
+      if let lockedUse {
+        let permitted = await lockedUse.permits(
+          sessionID: existing.sessionId, lease: existing.lockedUseLease)
+        guard registry.sessions[params.sessionId] === existing else {
+          throw HelperError(.noSession, "That session is no longer open on this Mac.")
+        }
+        guard permitted else {
+          throw HelperError(.unsupported, LockedUseRuntimeError.leaseEnded.userMessage)
+        }
+      }
       existing.lastUsedAt = Date()
-      return Wire.SessionOpenResult(sessionId: existing.sessionId)
+      return Wire.SessionOpenResult(
+        lockedUse: params.cleanupVersion == 1 && existing.lockedUseLease != nil ? true : nil,
+        lockedUseConsole: params.cleanupVersion == 1 ? existing.lockedUseLease?.console : nil,
+        sessionId: existing.sessionId)
+    }
+    guard pendingSessionOpens[params.sessionId] == nil else {
+      throw HelperError(.noSession, "That session is already opening.")
+    }
+    let pending = PendingSessionOpen(connectionID: connection.id, token: UUID())
+    pendingSessionOpens[params.sessionId] = pending
+    defer {
+      if pendingSessionOpens[params.sessionId] === pending {
+        pendingSessionOpens[params.sessionId] = nil
+      }
+      pending.finish(.secured)
+      if quitOnceIdleReason != nil || exitRequested {
+        DispatchQueue.main.async { [weak self] in
+          self?.restartIfGrantPending()
+          self?.exitIfUnused()
+        }
+      }
+    }
+    // Register before joining a previous relock. A close, connection loss or
+    // workspace transition must be able to cancel this replacement while it
+    // waits, rather than letting it acquire another lease after cleanup.
+    if let cleanup = lockedSessionCleanups[params.sessionId] {
+      if await cleanup.wait() == .relockFailed {
+        pending.finish(.relockFailed)
+        throw Self.relockUnconfirmed
+      }
+    }
+    guard pendingSessionOpens[params.sessionId] === pending, !pending.cancelled,
+      !closedConnectionIDs.contains(connection.id), connections[connection.id] === connection
+    else {
+      throw HelperError(.noSession, "That connection closed before the session opened.")
     }
     if quitOnceIdleReason != nil, registry.sessions.isEmpty {
       throw HelperError(
         .permissionRequired,
         "Opensteer Computer Use is restarting to finish Screen Recording setup.")
     }
+    let lease: LockedUseLease?
+    if let lockedUse {
+      do {
+        lease = try await lockedUse.prepareIfLocked(
+          runID: params.runId, sessionID: params.sessionId,
+          negotiated: params.allowLockedUse && params.cleanupVersion == 1
+            && connection.negotiatedLockedUseVersion == LockedUseRuntime.version,
+          gate: pending.preparationGate)
+      } catch let error as LockedUseRuntimeError {
+        refreshLockedUse()
+        throw HelperError(.unsupported, error.userMessage)
+      } catch let error as LockedUseError {
+        refreshLockedUse()
+        if error == .relockFailed {
+          pending.finish(.relockFailed)
+          let expectedConsole = await lockedUse.cleanupConsole(sessionID: params.sessionId)
+          guard let expectedConsole else {
+            throw HelperError(
+              .failed, "Locked Use cleanup lost its original console identity.")
+          }
+          retainFailedLockedUseCleanup(
+            sessionID: params.sessionId, connectionID: connection.id, lease: nil,
+            expectedConsole: expectedConsole)
+          throw Self.relockUnconfirmed
+        }
+        let message: String
+        switch error {
+        case .suppressed(.physicalInput):
+          message = "Locked Use paused after local input. Unlock the Mac once to re-enable it."
+        case .suppressed, .attemptLimitReached:
+          message = "Unlock the Mac once before starting another Locked Use attempt."
+        case .busy:
+          message = LockedUseRuntimeError.busy.userMessage
+        default:
+          message = LockedUseRuntimeError.authorizationFailed.userMessage
+        }
+        throw HelperError(.unsupported, message)
+      } catch is CancellationError {
+        throw HelperError(.noSession, "That connection closed before the session opened.")
+      }
+    } else {
+      try Self.requireUnlocked(locked: !ownerInputAccess().unlocked)
+      lease = nil
+    }
+    guard pendingSessionOpens[params.sessionId] === pending, !pending.cancelled,
+      !closedConnectionIDs.contains(connection.id), connections[connection.id] === connection
+    else {
+      if let lease {
+        let cleanup = beginLockedUseCleanup(
+          sessionID: params.sessionId, connectionID: connection.id, lease: lease)
+        if await cleanup.wait() == .relockFailed {
+          pending.finish(.relockFailed)
+          throw Self.relockUnconfirmed
+        }
+      }
+      throw HelperError(.noSession, "That connection closed before the session opened.")
+    }
     let opened = HelperSession(
-      sessionId: params.sessionId, connectionID: connection.id, runId: params.runId)
+      sessionId: params.sessionId, connectionID: connection.id, runId: params.runId,
+      lockedUseLease: lease)
+    securedLockedUseSessions[params.sessionId] = nil
     registry.insert(opened)
     idleSince = nil
     updateOverlay()
     Log.session.notice("Opened a session.")
-    return Wire.SessionOpenResult(sessionId: opened.sessionId)
+    return Wire.SessionOpenResult(
+      lockedUse: params.cleanupVersion == 1 && lease != nil ? true : nil,
+      lockedUseConsole: params.cleanupVersion == 1 ? lease?.console : nil,
+      sessionId: opened.sessionId)
   }
 
   func isMonitoring(_ pid: pid_t) -> Bool { monitor.isWatching(pid) }
@@ -887,7 +1216,58 @@ public final class HelperRuntime {
     overlay?.update(sessions: registry.sessions.values, owners: registry.owners, ending: ending)
   }
 
+  private func beginLockedUseCleanup(
+    sessionID: String, connectionID: Int, lease: LockedUseLease
+  ) -> LockedSessionCleanup {
+    if let current = lockedSessionCleanups[sessionID] { return current }
+    let cleanup = LockedSessionCleanup(
+      sessionID: sessionID, connectionID: connectionID, lease: lease,
+      expectedConsole: lease.console)
+    lockedSessionCleanups[sessionID] = cleanup
+    guard let lockedUse else {
+      cleanup.relockFailed()
+      return cleanup
+    }
+    Task { [weak self, lockedUse, cleanup] in
+      do {
+        try await lockedUse.end(sessionID: sessionID, lease: lease)
+        guard await lockedUse.cleanupConfirmed(sessionID: sessionID) else {
+          cleanup.relockFailed()
+          return
+        }
+        cleanup.secured()
+        self?.securedLockedUseSessions[sessionID] = SecuredLockedUseSession(
+          console: lease.console, securedAt: Date())
+        if self?.lockedSessionCleanups[sessionID] === cleanup {
+          self?.lockedSessionCleanups[sessionID] = nil
+        }
+        self?.restartIfGrantPending()
+        if self?.exitRequested == true { self?.exitIfUnused() }
+      } catch {
+        cleanup.relockFailed()
+      }
+    }
+    return cleanup
+  }
+
+  private func retainFailedLockedUseCleanup(
+    sessionID: String, connectionID: Int, lease: LockedUseLease?,
+    expectedConsole: LockedUseConsoleSession
+  ) {
+    let cleanup =
+      lockedSessionCleanups[sessionID]
+      ?? LockedSessionCleanup(
+        sessionID: sessionID, connectionID: connectionID, lease: lease,
+        expectedConsole: expectedConsole)
+    lockedSessionCleanups[sessionID] = cleanup
+    cleanup.relockFailed()
+  }
+
   private func closeAllSessions(reason: SessionStoppedReason?) {
+    if reason == .user {
+      for sessionID in pendingSessionOpens.keys { stoppedSessions[sessionID] = Date() }
+    }
+    for pending in pendingSessionOpens.values { pending.cancel() }
     for id in Array(registry.sessions.keys) {
       closeSession(id, reason: reason, overlayEnding: nil)
     }
@@ -896,11 +1276,11 @@ public final class HelperRuntime {
 
   /// `overlayEnding` is nil while several sessions close at once; the caller
   /// then updates the overlay once, for every session that ended together.
-  private func closeSession(
+  @discardableResult private func closeSession(
     _ id: String, reason: SessionStoppedReason?, overlayEnding: OverlayModel.Ending? = .ended
-  ) {
+  ) -> LockedSessionCleanup? {
     guard let closing = registry.remove(id, reason: reason == .user ? .stoppedByUser : .closed)
-    else { return }
+    else { return lockedSessionCleanups[id] }
     captureTargets.remove(id)
     for app in closing.apps.values { app.focus.stop() }
     for processIdentifier in closing.processIdentifiers.values {
@@ -916,26 +1296,100 @@ public final class HelperRuntime {
       connections[closing.connectionID]?.send(
         event: EventEnvelope(
           event: HelperEvent.sessionStopped,
-          params: SessionStoppedParams(reason: reason, sessionId: closing.sessionId)
+          params: SessionStoppedParams(
+            reason: reason, sessionId: closing.sessionId,
+            cleanupPending: closing.lockedUseLease != nil,
+            lockedUseConsole: closing.lockedUseLease?.console)
         )
       )
     }
     idleSince = connections.isEmpty ? Date() : nil
+    let cleanup = closing.lockedUseLease.map {
+      beginLockedUseCleanup(
+        sessionID: closing.sessionId, connectionID: closing.connectionID, lease: $0)
+    }
     Log.session.notice("Closed the session.")
     if quitOnceIdleReason != nil {
       // Scheduled rather than immediate so the answer to whatever closed the
       // session goes out before the process does.
       DispatchQueue.main.async { [weak self] in self?.restartIfGrantPending() }
     }
+    return cleanup
   }
 
-  private func closeRequestedSession(_ sessionId: String, connection: IPCConnection) throws {
-    guard let current = registry.sessions[sessionId], current.connectionID == connection.id
-    else {
-      _ = try session(sessionId, connection: connection)
+  private func closeRequestedSession(
+    _ params: Wire.SessionParams, connection: IPCConnection
+  ) async throws {
+    let sessionId = params.sessionId
+    let expectedRecoveryConsole: LockedUseConsoleSession?
+    if params.requireSecureRelock == true {
+      guard params.cleanupVersion == 1, let expected = params.lockedUseConsole else {
+        throw HelperError(
+          .failed, "Secure Locked Use cleanup requires the original console identity.")
+      }
+      expectedRecoveryConsole = expected
+    } else {
+      guard params.lockedUseConsole == nil else {
+        throw HelperError(
+          .failed, "A Locked Use console identity is valid only for secure cleanup.")
+      }
+      expectedRecoveryConsole = nil
+    }
+    if let pending = pendingSessionOpens[sessionId] {
+      guard pending.connectionID == connection.id else {
+        throw HelperError(.noSession, "That session belongs to another connection.")
+      }
+      if await pending.cancelAndWait() == .relockFailed {
+        throw HelperError(
+          .failed, "The Mac kept its Locked Use cover because secure relock could not be confirmed."
+        )
+      }
+      try await confirmRecoveryIfRequired(
+        sessionID: sessionId, expectedConsole: expectedRecoveryConsole)
       return
     }
-    closeSession(sessionId, reason: nil)
+    if let cleanup = lockedSessionCleanups[sessionId] {
+      if let expectedRecoveryConsole, cleanup.expectedConsole != expectedRecoveryConsole {
+        throw Self.relockUnconfirmed
+      }
+      if await cleanup.wait() == .relockFailed { throw Self.relockUnconfirmed }
+      try await confirmRecoveryIfRequired(
+        sessionID: sessionId, expectedConsole: expectedRecoveryConsole)
+      return
+    }
+    guard let current = registry.sessions[sessionId] else {
+      // Close is idempotent. In particular, the person's Stop intentionally
+      // leaves a one-hour refusal for later *use*, but once any pending open
+      // and retained relock above have settled there is no native session left
+      // for close to reconcile.
+      try await confirmRecoveryIfRequired(
+        sessionID: sessionId, expectedConsole: expectedRecoveryConsole)
+      return
+    }
+    guard current.connectionID == connection.id else {
+      throw HelperError(.noSession, "That session belongs to another connection.")
+    }
+    if let cleanup = closeSession(sessionId, reason: nil) {
+      if let expectedRecoveryConsole, cleanup.expectedConsole != expectedRecoveryConsole {
+        throw Self.relockUnconfirmed
+      }
+      if await cleanup.wait() == .relockFailed { throw Self.relockUnconfirmed }
+    }
+    try await confirmRecoveryIfRequired(
+      sessionID: sessionId, expectedConsole: expectedRecoveryConsole)
+  }
+
+  private func confirmRecoveryIfRequired(
+    sessionID: String, expectedConsole: LockedUseConsoleSession?
+  ) async throws {
+    guard let expectedConsole else { return }
+    if securedLockedUseSessions[sessionID]?.console == expectedConsole { return }
+    guard let lockedUse,
+      await lockedUse.secureAfterServiceLoss(
+        sessionID: sessionID, expectedConsole: expectedConsole)
+    else { throw Self.relockUnconfirmed }
+    securedLockedUseSessions[sessionID] = SecuredLockedUseSession(
+      console: expectedConsole, securedAt: Date())
   }
 
   /// The person pressed `Stop` on the chip of the app `key`: every agent
@@ -983,8 +1437,10 @@ public final class HelperRuntime {
   func appState(
     _ session: HelperSession,
     _ requested: SessionApp,
-    needsControl: Bool
+    needsControl: Bool,
+    check: @Sendable () throws -> Void = {}
   ) async throws -> AppSessionState {
+    try check()
     let key = requested.identity.bundleId.lowercased()
     let verdict = AppPolicy.verdict(for: requested.identity.bundleId)
     guard verdict.allowed else { throw HelperError(.appNotAllowed, verdict.reason) }
@@ -1004,10 +1460,12 @@ public final class HelperRuntime {
     let record = try await catalog.verifiedRecord(for: requested.identity)
     // The session may have been stopped or closed while the bundle was read.
     try session.cancellation.check()
+    try check()
     guard registry.sessions[session.sessionId] === session else {
       throw HelperError(.noSession, "That session is no longer open on this Mac.")
     }
-    let state = AppSessionState(identity: record.identity, path: record.path,
+    let state = AppSessionState(
+      identity: record.identity, path: record.path,
       mutations: mutations(for: key))
     if let replaced = session.app(key) {
       if let processIdentifier = session.processIdentifiers[key] {
@@ -1024,22 +1482,32 @@ public final class HelperRuntime {
   // MARK: - Observe and act
 
   @WorkActor
-  private static func queryTabWindow(id: String, app: AppIdentity) throws -> Wire.WindowResolveResult {
+  private static func queryTabWindow(id: String, app: AppIdentity) throws
+    -> Wire.WindowResolveResult
+  {
     let live = try WindowIdentities.resolve(id)
     let state = try live.read()
-    return Wire.WindowResolveResult(windowId: id, app: app,
-      title: ActionDescription.clip(AXValueReader.copyString(live.element, kAXTitleAttribute) ?? "", to: 1024),
+    return Wire.WindowResolveResult(
+      windowId: id, app: app,
+      title: ActionDescription.clip(
+        AXValueReader.copyString(live.element, kAXTitleAttribute) ?? "", to: 1024),
       unavailableReason: state.minimized ? "minimized" : nil)
   }
 
   @WorkActor
-  private static func resolveTabWindow(record: AppBundleRecord, budget: WorkBudget) async throws -> Wire.WindowResolveResult {
+  private static func resolveTabWindow(
+    record: AppBundleRecord, budget: WorkBudget, check: @Sendable () throws -> Void
+  ) async throws -> Wire.WindowResolveResult {
     let state = AppSessionState(identity: record.identity, path: record.path)
     let monitor = WindowMonitor()
     defer { monitor.stop() }
-    _ = try await SessionWindows.windows(app: state, monitor: monitor, budget: budget)
-    let window = try SessionWindows.bind(app: state, window: nil, monitor: monitor)
-    return Wire.WindowResolveResult(windowId: window.windowId, app: record.identity,
+    _ = try await SessionWindows.windows(
+      app: state, monitor: monitor, budget: budget, check: check)
+    let window = try SessionWindows.bind(
+      app: state, window: nil, monitor: monitor, check: check)
+    try check()
+    return Wire.WindowResolveResult(
+      windowId: window.windowId, app: record.identity,
       title: window.title, unavailableReason: window.minimized ? "minimized" : nil)
   }
 
@@ -1093,6 +1561,7 @@ public final class HelperRuntime {
       if view.prepared { return opened(view) }
       view.prepared = true
       let record = try await catalog.verifiedRecord(for: target.app)
+      try Self.requireOwnerAccess(lockedUse?.accessFence)
       guard
         (try? ownerViews.require(view.id, generation: view.generation, connectionID: connection.id))
           === view,
@@ -1115,6 +1584,7 @@ public final class HelperRuntime {
           : error.code == .appNotRunning || error.code == .appNotFound
             ? "window-closed" : "window-unreadable"
       }
+      try Self.requireOwnerAccess(lockedUse?.accessFence)
       guard
         (try? ownerViews.require(view.id, generation: view.generation, connectionID: connection.id))
           === view,
@@ -1130,6 +1600,7 @@ public final class HelperRuntime {
         target.process.isCurrent
       else { throw HelperError(.noSession, "That exact app is no longer available.") }
       let record = try await catalog.verifiedRecord(for: app)
+      try Self.requireOwnerAccess(lockedUse?.accessFence)
       guard
         (try? ownerViews.require(view.id, generation: view.generation, connectionID: connection.id))
           === view,
@@ -1137,7 +1608,18 @@ public final class HelperRuntime {
         AppCatalog.runningApplication(running, matches: view.app, bundlePath: record.path),
         !budget.requestExpiredNow
       else { throw HelperError(.appNotAllowed, "The approved app changed.") }
-      guard running.activate(options: []) else {
+      let activated: Bool
+      if let accessFence = lockedUse?.accessFence {
+        guard let result = accessFence.performOwnerOperation({ running.activate(options: []) })
+        else {
+          throw HelperError(
+            .unsupported, "That owner interface is unavailable while a Run is using Locked Use.")
+        }
+        activated = result
+      } else {
+        activated = running.activate(options: [])
+      }
+      guard activated else {
         throw HelperError(.failed, "The app could not be brought forward.")
       }
       return state(view)
@@ -1152,17 +1634,26 @@ public final class HelperRuntime {
   ) async throws -> Observation {
     let includeScreenshot = try Wire.screenshotDecision(
       params.includeScreenshot)
-    let opened = try session(params.sessionId, connection: connection)
-    try Self.requireUnlocked()
-    let state = try await appState(opened, params.app, needsControl: false)
+    let opened = try await session(params.sessionId, connection: connection)
+    let accessFence = lockedUse?.accessFence
+    let sessionID = opened.sessionId
+    let lease = opened.lockedUseLease
+    let cancellation = opened.cancellation
+    let requireSessionAccess: @Sendable () throws -> Void = {
+      try cancellation.check()
+      try Self.requireSessionAccess(accessFence, sessionID: sessionID, lease: lease)
+    }
+    try requireSessionAccess()
+    let state = try await appState(
+      opened, params.app, needsControl: false, check: requireSessionAccess)
     overlay?.workStarted(on: state)
     defer { overlay?.workEnded(on: state) }
-    let cancellation = opened.cancellation
-    let key = state.key, overlay = overlay
+    let key = state.key
+    let overlay = overlay
     let observation = try await AppObserver.observe(
       app: state, window: params.window, monitor: monitor, budget: budget,
       includeScreenshot: includeScreenshot, cancellation: cancellation,
-      check: { try cancellation.check() },
+      check: requireSessionAccess,
       verified: { window in await overlay?.bind(app: key, window: window) })
     try await commit(observation, of: state, in: opened, connectionID: connection.id)
     return observation
@@ -1173,7 +1664,7 @@ public final class HelperRuntime {
     connection: IPCConnection,
     budget: WorkBudget
   ) async throws -> Wire.ActResult {
-    let session = try session(params.sessionId, connection: connection)
+    let session = try await session(params.sessionId, connection: connection)
     try session.cancellation.check()
     try budget.check()
     let savedBatch: PreparedLoginBatch?
@@ -1190,8 +1681,15 @@ public final class HelperRuntime {
     } else {
       savedBatch = nil
     }
-    try Self.requireUnlocked()
-    let state = try await appState(session, params.app, needsControl: true)
+    let accessFence = lockedUse?.accessFence
+    let sessionID = session.sessionId
+    let lease = session.lockedUseLease
+    let requireSessionAccess: @Sendable () throws -> Void = {
+      try Self.requireSessionAccess(accessFence, sessionID: sessionID, lease: lease)
+    }
+    try requireSessionAccess()
+    let state = try await appState(
+      session, params.app, needsControl: true, check: requireSessionAccess)
     overlay?.workStarted(on: state)
     defer { overlay?.workEnded(on: state) }
     // The stop signal is taken from the session as it stands now; it outlives
@@ -1206,7 +1704,8 @@ public final class HelperRuntime {
       overlay: overlay,
       budget: budget,
       accessibility: .live,
-      savedBatch: savedBatch
+      savedBatch: savedBatch,
+      requireUnlocked: requireSessionAccess
     )
 
     return await Self.finishAct(run, cancellation: cancellation) {
@@ -1226,7 +1725,8 @@ public final class HelperRuntime {
         .failed, "The input completed but its view could not be updated.")
     }
     let reason = cancellation.reason
-    let failure = reason == .stoppedByUser
+    let failure =
+      reason == .stoppedByUser
       ? reason?.error : (run.error ?? reason?.error ?? publicationFailure)
     return Wire.ActResult(
       performed: run.performed,
@@ -1236,6 +1736,8 @@ public final class HelperRuntime {
   private func publishCurrent(
     of state: AppSessionState, in session: HelperSession, connectionID: Int
   ) async throws {
+    try Self.requireSessionAccess(
+      lockedUse?.accessFence, sessionID: session.sessionId, lease: session.lockedUseLease)
     guard let target = await state.currentCaptureTarget() else {
       try Self.validateObservationCommit(
         current: registry.sessions[session.sessionId], expected: session, app: state,
@@ -1250,6 +1752,8 @@ public final class HelperRuntime {
     try Self.validateObservationCommit(
       current: registry.sessions[session.sessionId], expected: session, app: state,
       connectionID: connectionID)
+    try Self.requireSessionAccess(
+      lockedUse?.accessFence, sessionID: session.sessionId, lease: session.lockedUseLease)
     session.processIdentifiers[state.key] = target.process.processIdentifier
     publishCaptureTarget(target, binding: binding, sessionId: session.sessionId)
     overlay?.bound(state, windowID: target.windowID)
@@ -1280,6 +1784,8 @@ public final class HelperRuntime {
     let processIdentifier = await state.processIdentifier
     let windowID = await state.latestWindowID
     let target = await state.committedCaptureTarget(for: observation)
+    try Self.requireSessionAccess(
+      lockedUse?.accessFence, sessionID: session.sessionId, lease: session.lockedUseLease)
     try Self.validateObservationCommit(
       current: registry.sessions[session.sessionId],
       expected: session,
@@ -1289,6 +1795,8 @@ public final class HelperRuntime {
     if let processIdentifier { session.processIdentifiers[state.key] = processIdentifier }
     if let target {
       let binding = await prepareVideoBinding(for: target)
+      try Self.requireSessionAccess(
+        lockedUse?.accessFence, sessionID: session.sessionId, lease: session.lockedUseLease)
       try Self.validateObservationCommit(
         current: registry.sessions[session.sessionId], expected: session, app: state,
         connectionID: connectionID)
@@ -1317,10 +1825,25 @@ public final class HelperRuntime {
     }
   }
 
+  private nonisolated static func requireSessionAccess(
+    _ accessFence: LockedUseAccessFence?, sessionID: String, lease: LockedUseLease?
+  ) throws {
+    try requireUnlocked()
+    guard accessFence?.permitsSession(sessionID: sessionID, lease: lease) ?? true else {
+      throw HelperError(.unsupported, LockedUseRuntimeError.leaseEnded.userMessage)
+    }
+  }
+
+  private nonisolated static func requireOwnerAccess(_ accessFence: LockedUseAccessFence?) throws {
+    guard accessFence?.allowsOwnerAccess ?? true else {
+      throw HelperError(
+        .unsupported, "That owner interface is unavailable while a Run is using Locked Use.")
+    }
+  }
+
   private func resolveVideo(
     _ source: MacVideoSource, connection: IPCConnection, expectedWindowId: String?
-  ) throws -> MacVideoResolved
-  {
+  ) throws -> MacVideoResolved {
     if source.kind == "task-session", let sessionId = source.sessionId, let appKey = source.appKey,
       appKey == appKey.lowercased(), let session = registry.sessions[sessionId],
       session.connectionID == connection.id, session.cancellation.reason == nil,
@@ -1328,6 +1851,8 @@ public final class HelperRuntime {
     {
       let targets = captureTargets
       let cancellation = session.cancellation
+      let accessFence = lockedUse?.accessFence
+      let lease = session.lockedUseLease
       let target = targets.current(for: sessionId, appKey: appKey)
       if let expectedWindowId, target?.publicWindowId != expectedWindowId {
         throw HelperError(.staleObservation, "That window is no longer current in this session.")
@@ -1339,7 +1864,8 @@ public final class HelperRuntime {
         binding: binding,
         allowed: {
           guard !connection.closedFlag, cancellation.reason == nil,
-            let current = targets.current(for: sessionId, appKey: appKey)
+            let current = targets.current(for: sessionId, appKey: appKey),
+            accessFence?.permitsSession(sessionID: sessionId, lease: lease) ?? true
           else { return false }
           // The binding includes the public window ID checked at resolve time.
           return binding.matches(current)
@@ -1360,8 +1886,13 @@ public final class HelperRuntime {
         throw HelperError(.noSession, "That owner window has ended. Open its view again.")
       }
       let lease = view.videoLease
+      let accessFence = lockedUse?.accessFence
       return MacVideoResolved(
-        binding: binding, allowed: { !connection.closedFlag && lease.allowed })
+        binding: binding,
+        allowed: {
+          !connection.closedFlag && lease.allowed
+            && (accessFence?.allowsOwnerAccess ?? true)
+        })
     }
     throw HelperError(.noSession, "That source has no live exact window binding.")
   }
@@ -1419,9 +1950,11 @@ public final class HelperRuntime {
     }
   }
 
-  func installOwnerAttachment(streamID: String, source: MacVideoSource, connection: IPCConnection,
+  func installOwnerAttachment(
+    streamID: String, source: MacVideoSource, connection: IPCConnection,
     binding: MacVideoBinding, producer: any MacVideoProducing, path: String,
-    verification: (@Sendable () async throws -> String)? = nil) -> MacOwnerAttachment? {
+    verification: (@Sendable () async throws -> String)? = nil
+  ) -> MacOwnerAttachment? {
     let id = attachmentKey(streamID: streamID, source: source)
     guard ownerAttachments[id] == nil else { return nil }
     let key = focusKey(
@@ -1430,7 +1963,8 @@ public final class HelperRuntime {
     let focus = ownerFocusSlots[key]?.slot ?? FocusSlot()
     ownerFocusSlots[key] = OwnerFocusEntry(
       source: source, connection: connection, binding: binding, producer: producer, slot: focus)
-    let attachment = MacOwnerAttachment(id: id, streamID: streamID, source: source,
+    let attachment = MacOwnerAttachment(
+      id: id, streamID: streamID, source: source,
       connection: connection, binding: binding, producer: producer,
       mutations: mutations(for: binding.target.app.bundleId.lowercased()),
       focus: focus, path: path, verification: verification)
@@ -1438,7 +1972,9 @@ public final class HelperRuntime {
     return attachment
   }
 
-  private func resetOwnerInput(_ envelope: RequestEnvelope, connection: IPCConnection) async throws -> Wire.EmptyResult {
+  private func resetOwnerInput(_ envelope: RequestEnvelope, connection: IPCConnection) async throws
+    -> Wire.EmptyResult
+  {
     let params = try envelope.decodeParams(MacOwnerInput.ResetParams.self, method: envelope.method)
     let id = attachmentKey(streamID: params.streamId, source: params.source)
     if let attachment = ownerAttachments[id], attachment.connection === connection {
@@ -1459,7 +1995,9 @@ public final class HelperRuntime {
     }
   }
 
-  private func waitForOwnerCleanup(_ attachment: MacOwnerAttachment, budget: WorkBudget) async -> Bool {
+  private func waitForOwnerCleanup(_ attachment: MacOwnerAttachment, budget: WorkBudget) async
+    -> Bool
+  {
     let remaining = budget.remaining()
     guard remaining > 0 else { return false }
     let wait = QueuedWork()
@@ -1477,18 +2015,25 @@ public final class HelperRuntime {
   }
 
   func ownerInput(_ envelope: RequestEnvelope, connection: IPCConnection, budget: WorkBudget)
-    async throws -> MacOwnerInput.Result {
+    async throws -> MacOwnerInput.Result
+  {
     let params = try envelope.decodeParams(MacOwnerInput.InputParams.self, method: envelope.method)
     guard connection.negotiatedOwnerInputVersion == 2, params.source.kind == "owner-view"
-    else { return MacOwnerInput.Result(sequence: params.sequence, outcome: "refused", reason: "unavailable") }
+    else {
+      return MacOwnerInput.Result(
+        sequence: params.sequence, outcome: "refused", reason: "unavailable")
+    }
     let id = attachmentKey(streamID: params.streamId, source: params.source)
     func releaseRefusedSource(stopFocus: Bool = true) async {
-      guard let attachment = ownerAttachments[id], attachment.connection === connection else { return }
+      guard let attachment = ownerAttachments[id], attachment.connection === connection else {
+        return
+      }
       releaseOwnerInput(attachment, reason: "batch-refused", stopFocus: stopFocus)
       await waitForOwnerCleanup(attachment)
     }
     guard params.sequence >= 0, params.sequence <= 9_007_199_254_740_991,
-      params.geometry > 0, params.geometry <= 9_007_199_254_740_991 else {
+      params.geometry > 0, params.geometry <= 9_007_199_254_740_991
+    else {
       await releaseRefusedSource()
       throw HelperError(.failed, "Owner input needs a valid generation and sequence.")
     }
@@ -1501,20 +2046,29 @@ public final class HelperRuntime {
       {
         // Cleanup still owns the key. A replacement waits for that release, within its own budget.
         guard await waitForOwnerCleanup(previous, budget: budget) else {
-          return MacOwnerInput.Result(sequence: params.sequence, outcome: "refused", reason: "unavailable")
+          return MacOwnerInput.Result(
+            sequence: params.sequence, outcome: "refused", reason: "unavailable")
         }
         try budget.check()
       }
       try Self.requireUnlocked(locked: !ownerInputAccess().unlocked)
-      guard (1...64).contains(params.events.count) else { throw MacOwnerInput.Refusal("unsupported") }
+      guard (1...64).contains(params.events.count) else {
+        throw MacOwnerInput.Refusal("unsupported")
+      }
       for event in params.events { try event.validate() }
-      let (binding, producer) = try video.ownerInputTarget(streamID: params.streamId, source: params.source, connection: connection)
-      guard params.geometry == producer.inputMap?.generation else { throw MacOwnerInput.Refusal("stale") }
+      let (binding, producer) = try video.ownerInputTarget(
+        streamID: params.streamId, source: params.source, connection: connection)
+      guard params.geometry == producer.inputMap?.generation else {
+        throw MacOwnerInput.Refusal("stale")
+      }
       if ownerAttachments[id] == nil {
-        let catalog = catalog, identity = binding.target.app
-        _ = installOwnerAttachment(streamID: params.streamId, source: params.source, connection: connection,
+        let catalog = catalog
+        let identity = binding.target.app
+        _ = installOwnerAttachment(
+          streamID: params.streamId, source: params.source, connection: connection,
           binding: binding, producer: producer,
-          path: NSRunningApplication(processIdentifier: binding.target.process.processIdentifier)?.bundleURL?.path ?? "",
+          path: NSRunningApplication(processIdentifier: binding.target.process.processIdentifier)?
+            .bundleURL?.path ?? "",
           verification: { try await catalog.verifiedRecord(for: identity).path })
       }
       guard let lease = ownerAttachments[id], lease.connection === connection, lease.active.current
@@ -1523,11 +2077,14 @@ public final class HelperRuntime {
       let reservation = try lease.admission.admit(sequence: params.sequence, bytes: bytes)
       let deadline = ProcessInfo.processInfo.systemUptime + budget.remaining()
       let result: MacOwnerInput.Result = await withCheckedContinuation { continuation in
-        if lease.mailbox.append(.init(params: params, reservation: reservation, deadline: deadline, reply: continuation)) {
+        if lease.mailbox.append(
+          .init(params: params, reservation: reservation, deadline: deadline, reply: continuation))
+        {
           lease.queue.enqueue { await lease.worker.drain(lease) }
         }
       }
-      let expired = result.outcome == "dispatched" && ProcessInfo.processInfo.systemUptime >= deadline
+      let expired =
+        result.outcome == "dispatched" && ProcessInfo.processInfo.systemUptime >= deadline
       if expired {
         releaseOwnerInput(lease, reason: "timed-out")
         await waitForOwnerCleanup(lease)
@@ -1542,7 +2099,8 @@ public final class HelperRuntime {
       let reason = (error as? MacOwnerInput.Refusal)?.reason ?? "unavailable"
       let keepFocus = reason == "stale" || reason == "sensitive" || reason == "contended"
       await releaseRefusedSource(stopFocus: !keepFocus)
-      return MacOwnerInput.Result(sequence: params.sequence,
+      return MacOwnerInput.Result(
+        sequence: params.sequence,
         outcome: reason == "stale" ? "stale" : "refused", reason: reason)
     }
   }
@@ -1554,7 +2112,13 @@ public final class HelperRuntime {
       let key = focusKey(for: lease)
       if ownerFocusSlots[key]?.slot === lease.focus { ownerFocusSlots.removeValue(forKey: key) }
     }
-    guard lease.active.withLock({ value in let old = value; value = false; return old }) else {
+    guard
+      lease.active.withLock({ value in
+        let old = value
+        value = false
+        return old
+      })
+    else {
       if stopFocus {
         lease.queue.enqueue { await MainActor.run { lease.focus.stop() } }
       }
@@ -1575,11 +2139,16 @@ public final class HelperRuntime {
     if ownerAttachments[lease.id] === lease { ownerAttachments[lease.id] = nil }
     // Held keys and focus are given back before a requested exit goes.
     if exitRequested { exitIfUnused() }
-    let counts = lease.counters.current.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
-    Log.session.notice("Owner input released: reason=\(reason, privacy: .public) counters=\(counts, privacy: .public)")
+    let counts = lease.counters.current.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+      .joined(separator: ",")
+    Log.session.notice(
+      "Owner input released: reason=\(reason, privacy: .public) counters=\(counts, privacy: .public)"
+    )
   }
   private func releaseAllOwnerInput(reason: String) {
-    for lease in ownerAttachments.values { releaseOwnerInput(lease, reason: reason, stopFocus: true) }
+    for lease in ownerAttachments.values {
+      releaseOwnerInput(lease, reason: reason, stopFocus: true)
+    }
     stopOwnerFocus { _ in true }
   }
   func expireOwnerInputHold(_ lease: MacOwnerAttachment, now: TimeInterval) -> Bool {
@@ -1607,6 +2176,8 @@ public final class HelperRuntime {
   }
 
   func tickOwnerInput(trusted: Bool? = nil, unlocked: Bool? = nil) {
+    // A focus slot can outlive its attachment during a stream restart.
+    guard !ownerAttachments.isEmpty || !ownerFocusSlots.isEmpty else { return }
     let now = ProcessInfo.processInfo.systemUptime
     let access = ownerInputAccess()
     let trusted = trusted ?? access.trusted
@@ -1615,14 +2186,30 @@ public final class HelperRuntime {
       let status = ownerTargetStatus(
         streamID: lease.streamID, source: lease.source, connection: lease.connection)
       let release: (reason: String, stopFocus: Bool)?
-      if !unlocked { release = ("secure-lock", true) }
-      else if !trusted || lease.guardFailed.current || status == .lost || !lease.producer.inputVisible || !lease.binding.target.process.isCurrent || lease.binding.unavailable != nil { release = ("stream-lost", true) }
-      else if status == .retiring || lease.producer.inputMap?.generation != lease.generation { release = ("generation-changed", false) }
-      else if expireOwnerInputHold(lease, now: now) { continue }
-      else { release = nil }
-      if let release { releaseOwnerInput(lease, reason: release.reason, stopFocus: release.stopFocus) }
-      else if lease.admission.pendingBatches == 0, !lease.burstActive.current, !lease.mutations.agentActive,
-        lease.contextPending.withLock({ value in if value { return false }; value = true; return true }) {
+      if !unlocked {
+        release = ("secure-lock", true)
+      } else if !trusted || lease.guardFailed.current || status == .lost
+        || !lease.producer.inputVisible || !lease.binding.target.process.isCurrent
+        || lease.binding.unavailable != nil
+      {
+        release = ("stream-lost", true)
+      } else if status == .retiring || lease.producer.inputMap?.generation != lease.generation {
+        release = ("generation-changed", false)
+      } else if expireOwnerInputHold(lease, now: now) {
+        continue
+      } else {
+        release = nil
+      }
+      if let release {
+        releaseOwnerInput(lease, reason: release.reason, stopFocus: release.stopFocus)
+      } else if lease.admission.pendingBatches == 0, !lease.burstActive.current,
+        !lease.mutations.agentActive,
+        lease.contextPending.withLock({ value in
+          if value { return false }
+          value = true
+          return true
+        })
+      {
         Task {
           await lease.worker.publishUnlessPending(lease, idle: true)
           lease.contextPending.withLock { $0 = false }
@@ -1654,6 +2241,9 @@ public final class HelperRuntime {
     video.disconnected(connection)
     closedConnectionIDs.insert(connection.id)
     connections[connection.id] = nil
+    for pending in pendingSessionOpens.values where pending.connectionID == connection.id {
+      pending.cancel()
+    }
     ownerViews.remove(connectionID: connection.id)
     for session in Array(registry.sessions.values) where session.connectionID == connection.id {
       closeSession(session.sessionId, reason: nil, overlayEnding: nil)
@@ -1664,6 +2254,7 @@ public final class HelperRuntime {
 
   private func tick() {
     refreshPermissions(deferRestart: false)
+    refreshLockedUse()
     for expired in ownerViews.prune() {
       releaseOwnerFocusForView(
         connectionID: expired.connectionID, viewId: expired.viewId, generation: expired.generation,
@@ -1677,7 +2268,9 @@ public final class HelperRuntime {
     restartIfGrantPending()
     exitIfUnused()
 
-    if registry.sessions.isEmpty, connections.isEmpty {
+    if registry.sessions.isEmpty, connections.isEmpty, pendingSessionOpens.isEmpty,
+      lockedSessionCleanups.isEmpty
+    {
       let since = idleSince ?? Date()
       idleSince = since
       if Date().timeIntervalSince(since) >= Self.processIdleTimeout {
@@ -1686,6 +2279,70 @@ public final class HelperRuntime {
       }
     } else {
       idleSince = nil
+    }
+  }
+
+  private func refreshLockedUse() {
+    guard let lockedUse, !lockedUseRefreshInFlight else { return }
+    lockedUseRefreshInFlight = true
+    let leases = registry.sessions.values.compactMap { session in
+      session.lockedUseLease.map { (session.sessionId, $0) }
+    }
+    let failedCleanups = lockedSessionCleanups.values.filter { $0.outcome == .relockFailed }
+    Task { [weak self] in
+      await lockedUse.refresh()
+      let available = await lockedUse.availability()
+      var ended: [(sessionID: String, lease: LockedUseLease)] = []
+      for (sessionID, lease) in leases {
+        if !(await lockedUse.permits(sessionID: sessionID, lease: lease)) {
+          ended.append((sessionID, lease))
+        }
+      }
+      var securedCleanups: [LockedSessionCleanup] = []
+      for cleanup in failedCleanups {
+        if let lease = cleanup.lease {
+          try? await lockedUse.end(sessionID: cleanup.sessionID, lease: lease)
+        }
+        if await lockedUse.cleanupConfirmed(sessionID: cleanup.sessionID) {
+          securedCleanups.append(cleanup)
+        }
+      }
+      let finalAvailable =
+        ended.isEmpty && securedCleanups.isEmpty ? available : await lockedUse.availability()
+      await MainActor.run {
+        guard let self else { return }
+        self.lockedUseRefreshInFlight = false
+        self.publishLockedUseAvailability(finalAvailable)
+        for (sessionID, lease) in ended
+        where self.registry.sessions[sessionID]?.lockedUseLease == lease {
+          self.closeSession(sessionID, reason: nil)
+        }
+        for cleanup in securedCleanups
+        where self.lockedSessionCleanups[cleanup.sessionID] === cleanup {
+          cleanup.secured()
+          self.securedLockedUseSessions[cleanup.sessionID] = SecuredLockedUseSession(
+            console: cleanup.expectedConsole, securedAt: Date())
+          self.lockedSessionCleanups[cleanup.sessionID] = nil
+        }
+        self.restartIfGrantPending()
+        if self.exitRequested { self.exitIfUnused() }
+      }
+    }
+  }
+
+  func publishLockedUseAvailability(_ available: Bool) {
+    let changed = lockedUseAvailableState.withLock { current -> Bool in
+      guard current != available else { return false }
+      current = available
+      return true
+    }
+    guard changed else { return }
+    let envelope = EventEnvelope(
+      event: "locked-use.availability",
+      params: Wire.LockedUseAvailabilityEvent(available: available))
+    for connection in connections.values
+    where connection.negotiatedLockedUseVersion == LockedUseRuntime.version {
+      connection.send(event: envelope)
     }
   }
 
@@ -1714,5 +2371,6 @@ public final class HelperRuntime {
   private func pruneStoppedSessions() {
     let cutoff = Date().addingTimeInterval(-3_600)
     stoppedSessions = stoppedSessions.filter { $0.value > cutoff }
+    securedLockedUseSessions = securedLockedUseSessions.filter { $0.value.securedAt > cutoff }
   }
 }

@@ -22,14 +22,16 @@ public enum AppObserver {
     check: @Sendable () throws -> Void = {},
     verified: @Sendable (CGWindowID) async -> Void = { _ in }
   ) async throws -> Observation {
+    try check()
     try HelperRuntime.requireUnlocked()
     if let ref = window {
       // An existing ref may never launch or discover a replacement process.
       _ = try SessionWindows.resolve(app: app, ref: ref, monitor: monitor)
       _ = try AppProcess.verify(app)
+      try check()
     } else {
       try await SessionWindows.prepare(app: app, monitor: monitor, budget: budget, check: check)
-      _ = try SessionWindows.bind(app: app, window: nil, monitor: monitor)
+      _ = try SessionWindows.bind(app: app, window: nil, monitor: monitor, check: check)
     }
     guard let bound = window.flatMap({ app.windows[$0] }) ?? app.currentWindow else {
       throw SessionWindows.closed

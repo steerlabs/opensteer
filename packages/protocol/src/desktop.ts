@@ -402,6 +402,22 @@ export type DesktopComputerUsePermissionsResult = z.infer<
 >;
 
 /**
+ * The local, privileged Locked Use installation on this Mac.
+ *
+ * This is deliberately not a cloud policy. `enabled` means the signed
+ * authorization mechanism is installed and the screen-unlock rule names it;
+ * no password or reusable unlock credential exists.
+ */
+export const DesktopLockedUseStatusSchema = z.strictObject({
+  state: z.enum(["unavailable", "disabled", "enabled", "repair-required"]),
+  detail: z.string().max(500).nullable(),
+});
+export type DesktopLockedUseStatus = z.infer<typeof DesktopLockedUseStatusSchema>;
+
+export const DesktopSetLockedUseInputSchema = z.strictObject({ enabled: z.boolean() });
+export type DesktopSetLockedUseInput = z.infer<typeof DesktopSetLockedUseInputSchema>;
+
+/**
  * Which System Settings pane to open, by name rather than by URL.
  *
  * `openExternalUrl` refuses anything but web pages for the same reason it does for
@@ -2395,6 +2411,10 @@ export interface OpensteerDesktopBridge {
 
   /** Reads the two grants without prompting, which is what polling needs. */
   computerUsePermissionsGet(): Promise<DesktopComputerUsePermissionsResult>;
+  /** Older desktop shells may load a newer Home UI without either Locked Use method. */
+  computerUseLockedUseStatus?(): Promise<DesktopLockedUseStatus>;
+  /** Installs or removes Locked Use after a local macOS administrator authorizes the change. */
+  computerUseLockedUseSet?(input: DesktopSetLockedUseInput): Promise<DesktopLockedUseStatus>;
   /** Requests one macOS grant after an explicit action on this Mac. */
   computerUsePermissionsRequest(
     input: DesktopOpenComputerUseSettingsInput,

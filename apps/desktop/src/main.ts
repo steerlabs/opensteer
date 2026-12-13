@@ -127,7 +127,7 @@ import {
   type LoadedDesktopConfiguration,
 } from "./config.js";
 import { ensureConfiguredDeployment } from "@opensteer/client/connections";
-import { DesktopLocalVisibility, DesktopScreenLockState } from "./app/local-visibility.js";
+import { DesktopLocalVisibility } from "./app/local-visibility.js";
 import { DesktopLoginSession } from "./app/login-session.js";
 import { DesktopShutdown } from "./app/desktop-shutdown.js";
 import { DesktopMainProcess } from "./app/desktop-main-process.js";
@@ -482,11 +482,15 @@ async function runDesktop(
   await app.whenReady();
   shutdown.signal.throwIfAborted();
   configureDesktopBrowserUserAgent();
-  const screenLockState = new DesktopScreenLockState(powerMonitor);
+  const localVisibility = new DesktopLocalVisibility(
+    powerMonitor,
+    systemPreferences,
+    process.platform,
+  );
   const tabCapture = new TabCaptureService({
     distDir: import.meta.dirname,
     preloadPath: path.join(import.meta.dirname, "browser-media-encoder-preload.cjs"),
-    lockState: screenLockState,
+    lockState: localVisibility.screenLock,
     onDiagnostic: ({ event, ...fields }) => reportEvent(event, fields),
   });
   shutdown.add({
@@ -495,7 +499,6 @@ async function runDesktop(
     order: 50,
     timeoutMs: 3_000,
     stop: async () => {
-      screenLockState.dispose();
       await tabCapture.close();
     },
   });
@@ -774,6 +777,7 @@ async function runDesktop(
   });
   void iphone.start().catch(() => reportEvent("desktop.iphone.unavailable"));
   const computerUse = new ComputerUseService({
+    ...(process.platform === "darwin" ? { macSession: localVisibility.macSession } : {}),
     appBundleId: loaded.config.release.id,
     appVersion: app.getVersion(),
     bundledHelperPath: () =>
@@ -2119,11 +2123,6 @@ async function runDesktop(
   handleDeviceAsksCleared = (deploymentId) => {
     deviceAskPanel.clearForDeployment(deploymentId);
   };
-  const localVisibility = new DesktopLocalVisibility(
-    powerMonitor,
-    systemPreferences,
-    process.platform,
-  );
   const loginSession = new DesktopLoginSession(powerMonitor, process.platform);
   const detachLoginSession = integrationAuthorizations.useLoginSession(loginSession);
   let workspaceContents: Electron.WebContents | null = null;
@@ -2394,6 +2393,8 @@ async function runDesktop(
       verifyBundledHelper: () => computerUse.verifyBundledHelper(),
       openSystemSettings: (pane) => computerUsePermissionsPanel.openSystemSettings(pane),
       permissions: () => computerUse.permissions(),
+      lockedUseStatus: () => computerUse.lockedUseStatus(),
+      setLockedUse: (enabled) => computerUse.setLockedUse(enabled),
       requestPermissions: (pane) => computerUse.requestPermissions(pane),
     },
     browserPresentation,

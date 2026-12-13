@@ -1731,6 +1731,12 @@ export const RunnerIntegrationsModuleSchema = z
       .positive()
       .transform((version) => (version === 2 ? (2 as const) : undefined))
       .optional(),
+    macSessionVersion: z
+      .number()
+      .int()
+      .positive()
+      .transform((v) => (v === 1 ? (1 as const) : undefined))
+      .optional(),
     /** Ciphertext may reach the executor only when every Mac hop supports this version. */
     loginText: z
       .number()

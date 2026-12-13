@@ -24,7 +24,8 @@ final class EnvelopeTests: XCTestCase {
     let envelope = try JSONCoding.decoder.decode(RequestEnvelope.self, from: data)
     let response = ResponseEnvelope.success(
       id: envelope.id,
-      result: Wire.PermissionsResult(permissions: PermissionsState(accessibility: .granted, screenRecording: .granted))
+      result: Wire.PermissionsResult(
+        permissions: PermissionsState(accessibility: .granted, screenRecording: .granted))
     )
     XCTAssertEqual(try json(response)["id"] as? String, "cus_abc")
   }
@@ -49,6 +50,17 @@ final class EnvelopeTests: XCTestCase {
     let body = try XCTUnwrap(object["error"] as? [String: Any])
     XCTAssertEqual(body["code"] as? String, "busy")
     XCTAssertEqual(body["message"] as? String, "This app is already being used by another task.")
+    XCTAssertNil(body["cleanupPending"])
+  }
+
+  func testAnErrorEnvelopeCanNameRetainedSecureCleanup() throws {
+    let response = ResponseEnvelope.failure(
+      id: .number(2),
+      error: HelperError(.failed, "Secure relock is still pending."),
+      cleanupPending: true
+    )
+    let body = try XCTUnwrap(try json(response)["error"] as? [String: Any])
+    XCTAssertEqual(body["cleanupPending"] as? Bool, true)
   }
 
   func testTheEventEnvelopeIsEventAndParams() throws {
@@ -62,6 +74,16 @@ final class EnvelopeTests: XCTestCase {
     XCTAssertEqual(Set(params.keys), ["reason", "sessionId"])
     XCTAssertEqual(params["reason"] as? String, "app-quit")
     XCTAssertEqual(params["sessionId"] as? String, "cus_1")
+  }
+
+  func testAStoppedEventCanNameRetainedSecureCleanup() throws {
+    let event = EventEnvelope(
+      event: HelperEvent.sessionStopped,
+      params: SessionStoppedParams(
+        reason: .user, sessionId: "cus_1", cleanupPending: true)
+    )
+    let params = try XCTUnwrap(try json(event)["params"] as? [String: Any])
+    XCTAssertEqual(params["cleanupPending"] as? Bool, true)
   }
 
   func testEveryErrorCodeIsSpelledAsTheSpecificationSpellsIt() {

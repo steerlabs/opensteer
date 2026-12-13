@@ -614,6 +614,14 @@ export function desktopPreviewBridge(
       accessibility: "denied" as const,
       screenRecording: "granted" as const,
     }),
+    computerUseLockedUseStatus: async () => ({
+      state: "unavailable" as const,
+      detail: "Locked Use is available only in the installed macOS app.",
+    }),
+    computerUseLockedUseSet: async () => ({
+      state: "unavailable" as const,
+      detail: "Locked Use is available only in the installed macOS app.",
+    }),
     computerUsePermissionsRequest: async () => ({
       accessibility: "denied" as const,
       screenRecording: "granted" as const,

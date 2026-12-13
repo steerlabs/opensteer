@@ -236,7 +236,9 @@ public actor AppCatalog {
     matches identity: AppIdentity,
     bundlePath: String
   ) -> Bool {
-    guard let runningBundle = application.bundleURL else { return false }
+    guard application.processIdentifier > 0, let runningBundle = application.bundleURL else {
+      return false
+    }
     let expectedPath = URL(fileURLWithPath: bundlePath).resolvingSymlinksInPath()
       .standardizedFileURL.path
     let actualPath = runningBundle.resolvingSymlinksInPath().standardizedFileURL.path

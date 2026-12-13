@@ -27,6 +27,18 @@ async function setup() {
   };
 }
 afterEach(() => vi.useRealTimers());
+it("keeps installed app metadata available during a screen lock", async () => {
+  const { owner, machine, change } = await setup();
+  change({
+    machines: [
+      {
+        ...machine,
+        computerUse: { ...machine.computerUse!, state: "unavailable", macSession: "locked" },
+      },
+    ],
+  });
+  expect(await owner.read(machine.id, identity)).toBe("png");
+});
 it("shares icons by machine and case insensitive bundle, independently across computers", async () => {
   const { owner, machine, machines, rpc } = await setup();
   expect(await owner.read(machine.id, identity)).toBe("png");

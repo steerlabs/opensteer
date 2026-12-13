@@ -1,4 +1,9 @@
-import type { DeviceAvailability, PhoneDisplayView } from "@opensteer/protocol";
+import {
+  macSessionProblem,
+  type MacSessionState,
+  type DeviceAvailability,
+  type PhoneDisplayView,
+} from "@opensteer/protocol";
 import type { PhoneDisplayDefinitionId } from "@opensteer/core";
 import type { CallableIntegrationTool } from "@opensteer/database";
 import type { IntegrationAccess, IntegrationConnectionId } from "@opensteer/integration-core";
@@ -80,7 +85,7 @@ function computerToolVersionProblem(machine: ComputerToolSupport): { blocked: Bl
   return null;
 }
 export function computerMachineProblem(
-  machine: ComputerToolSupport & { state: string },
+  machine: ComputerToolSupport & { state: string; macSession?: MacSessionState },
 ): { blocked: Blocked } | null {
   if (machine.state === "offline")
     return blocked(
@@ -95,6 +100,13 @@ export function computerMachineProblem(
       "permission_required",
       `${machine.name} needs computer-use permissions.`,
       "The person can enable Opensteer accessibility permissions and, on macOS, Screen Recording in Settings.",
+    );
+  const sessionProblem = macSessionProblem(machine.macSession);
+  if (sessionProblem)
+    return blocked(
+      "unavailable",
+      sessionProblem,
+      "Other work can continue. Once the Mac is available, observe the app again before acting.",
     );
   if (machine.state !== "ready")
     return blocked(
@@ -129,6 +141,7 @@ interface ComputerAppDiscoveryFacts extends CommonFacts {
     name: string;
     state: string;
     appApproval: "ask" | "automatic";
+    macSession?: MacSessionState;
     computerToolEnabled?: boolean;
     computerUseVersion?: number | null;
   };

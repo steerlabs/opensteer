@@ -903,6 +903,18 @@ describe("ComputerUseService", () => {
     });
   });
 
+  it("keeps the locked Mac in inventory without claiming its apps are ready", async () => {
+    test.machines.push({
+      name: "Studio",
+      platform: "darwin",
+      runnerId,
+      status: { ...macosApp(), macSession: "locked" },
+    });
+    await expect(test.service.eligibleMachines(ownerUserId, "macos-app")).resolves.toMatchObject([
+      { name: "Studio", ready: false, state: "unavailable", macSession: "locked" },
+    ]);
+  });
+
   it("lists only the Macs this person owns that report computer use ready", async () => {
     const other = createId("runner");
     test.machines.push(
@@ -1321,6 +1333,19 @@ describe("ComputerUseService thread and run scoping", () => {
     }
   });
 
+  it("reserves Locked Use for a Run even when a binding has a task owner", async () => {
+    const test = harness();
+    await observe(test.service, callable, {
+      kind: "binding",
+      bindingGeneration: 0,
+      runId: createId("run"),
+      owner: { kind: "task", threadId: context.threadId },
+      assertActive: async () => {},
+    });
+    expect(test.sent[0]?.operation).toBe("observe");
+    expect(test.sent[0]).not.toHaveProperty("allowLockedUse");
+  });
+
   it("keys sessions by (runId, runnerId)", async () => {
     const test = harness();
     const second = otherRun();
@@ -1337,6 +1362,7 @@ describe("ComputerUseService thread and run scoping", () => {
     expect(test.sent.map(({ sessionId }) => sessionId)).toHaveLength(2);
     expect(new Set(test.sent.map(({ sessionId }) => sessionId)).size).toBe(2);
     expect(test.sent[0]?.runId).toBe(context.runId as RunId);
+    expect(test.sent[0]).toMatchObject({ allowLockedUse: true });
   });
 });
 

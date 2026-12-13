@@ -185,6 +185,12 @@ export interface DesktopBridgeOptions {
     readonly verifyBundledHelper: () => Promise<void>;
     readonly openSystemSettings: (pane: DesktopComputerUseSettingsPane) => Promise<void>;
     readonly permissions: () => Promise<ComputerUsePermissions>;
+    readonly lockedUseStatus?: () => Promise<
+      import("@opensteer/protocol/desktop").DesktopLockedUseStatus
+    >;
+    readonly setLockedUse?: (
+      enabled: boolean,
+    ) => Promise<import("@opensteer/protocol/desktop").DesktopLockedUseStatus>;
     readonly requestPermissions: (
       pane: DesktopComputerUseSettingsPane,
     ) => Promise<ComputerUsePermissions>;

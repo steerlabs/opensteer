@@ -11,6 +11,7 @@ import {
   ComputerUseBridgeFrameSchema,
   ComputerUseBridgeRequestSchema,
   computerUseBridgeMaxFrameBytes,
+  computerUseBridgeMacSessionHeader,
   computerUseBridgeOwnerInputHeader,
   computerUseBridgeVideoProfileHeader,
   macWindowVideoParams,
@@ -429,6 +430,7 @@ export class ComputerUseBridgeClient {
       headers: {
         authorization: `Bearer ${this.#options.token}`,
         ...(this.#options.iphoneScreen ? { [iphoneRunnerBridgeHeader]: "1" } : {}),
+        [computerUseBridgeMacSessionHeader]: "1",
         [computerUseBridgeOwnerInputHeader]: "2",
         [computerUseBridgeVideoProfileHeader]: "1",
       },
