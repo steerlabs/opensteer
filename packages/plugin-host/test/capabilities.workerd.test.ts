@@ -291,14 +291,17 @@ test("a credential handle works only while the invocation that obtained it runs"
     (await home.rows(keeper, "SELECT output FROM wakes")).map(([output]) =>
       JSON.parse(String(output)),
     );
-  const activate = async (version: number) =>
-    home.control(
+  // As the Home does: activate the build, then wake it.
+  const activate = async (version: number) => {
+    await home.control(
       "/__host/activate",
       { build: await home.stageModule(keeper, keeperSource(version)) },
       { plugin: keeper },
     );
+    await home.wake(keeper);
+  };
   try {
-    // Activation wakes the plugin: the background work's own handle works across its awaits.
+    // The background work's own handle works across its awaits.
     await activate(1);
     expect(await wakes()).toEqual([{ own: [200, 200], saved: [] }]);
     // Within a call, across a Home callback and a database write; refused once the call ended.
