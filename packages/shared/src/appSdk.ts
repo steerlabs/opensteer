@@ -148,10 +148,15 @@ export function appFrameErrorReport(value: unknown): string | null {
 }
 
 /**
- * Lightweight native theme tokens injected into app frames so agent-built UIs
- * match Opensteer's light and dark themes automatically without duplicating styles.
+ * Native theme tokens and quiet base styles injected into app frames, so
+ * agent-built UIs match Opensteer's light and dark themes without duplicating
+ * styles. All of it sits in the `opensteer` cascade layer, declared before any
+ * of the app's CSS: whatever the app writes, unlayered or in its own layers,
+ * wins over it whatever its specificity. The scrollbar is the shell's own:
+ * thin, on a clear track. Its colour is set where a theme is, so a section
+ * the app themes apart gets its own, and it is inherited below.
  */
-export const appThemeTokensStyle = `<style data-opensteer-tokens>:root,[data-theme="dark"]{--os-bg:#0d0e11;--os-surface:#15171c;--os-surface-2:#1d2027;--os-border:rgba(255,255,255,.1);--os-text:#f2f4f8;--os-text-muted:#9aa1b2;--os-accent:#4f8cff;--os-accent-fg:#ffffff;--os-danger:#ef4444;--os-success:#22c55e;--os-warning:#f59e0b;--os-radius:10px;--os-font-sans:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",Roboto,sans-serif;--os-font-mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}[data-theme="light"]{--os-bg:#f7f8fa;--os-surface:#ffffff;--os-surface-2:#eef1f6;--os-border:rgba(15,23,42,.12);--os-text:#111827;--os-text-muted:#5b6476;--os-accent:#2563eb;--os-accent-fg:#ffffff;--os-danger:#dc2626;--os-success:#16a34a;--os-warning:#d97706}</style>`;
+export const appThemeTokensStyle = `<style data-opensteer-tokens>@layer opensteer{:root,[data-theme="dark"]{--os-bg:#0d0e11;--os-surface:#15171c;--os-surface-2:#1d2027;--os-border:rgba(255,255,255,.1);--os-text:#f2f4f8;--os-text-muted:#9aa1b2;--os-accent:#4f8cff;--os-accent-fg:#ffffff;--os-danger:#ef4444;--os-success:#22c55e;--os-warning:#f59e0b;--os-scrollbar:rgba(255,255,255,.18);--os-radius:10px;--os-font-sans:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",Roboto,sans-serif;--os-font-mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}[data-theme="light"]{--os-bg:#f7f8fa;--os-surface:#ffffff;--os-surface-2:#eef1f6;--os-border:rgba(15,23,42,.12);--os-text:#111827;--os-text-muted:#5b6476;--os-accent:#2563eb;--os-accent-fg:#ffffff;--os-danger:#dc2626;--os-success:#16a34a;--os-warning:#d97706;--os-scrollbar:rgba(15,23,42,.2)}:root,[data-theme]{scrollbar-color:var(--os-scrollbar) transparent}*{scrollbar-width:thin}}</style>`;
 
 /**
  * Inline runtime initializer embedded inside `prepareAppHtml`'s bootstrap IIFE.
