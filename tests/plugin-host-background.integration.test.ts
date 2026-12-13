@@ -127,7 +127,13 @@ test("runs a schedule without traffic and recovers the mirrored wake after Home 
   expect(first.items[0]).toMatchObject({ name: "tick", status: "completed" });
   await f.restart();
   const next = await tick();
-  expect(next.report.nextWakeAt).toBeGreaterThan(Date.now());
+  // The next slot can come due while the Home persists this report.
+  const completed = next.report.batch?.runs?.findLast(
+    (r) => r.run.kind === "scheduled" && r.run.job === "tick" && r.status === "completed",
+  );
+  expect(completed).toBeDefined();
+  expect(next.report.nextWakeAt).toBeGreaterThan(completed!.time);
+  expect(next.report.nextWakeAt! % 3_000).toBe(0);
   expect((await f.storage.runs(plugin, { kind: "scheduled", limit: 1 })).items[0]?.runKey).not.toBe(
     first.items[0]?.runKey,
   );
