@@ -623,6 +623,11 @@ export class RequestStore {
     resolvedBy: UserId;
     settlementSessionId?: string;
     decision: "fulfilled" | "declined";
+    /**
+     * The plugin's own record of the answer, written in the same transaction after the Request
+     * and before the approving session is fenced, as the lock order has them.
+     */
+    record?: (transaction: Transaction<DatabaseSchema>) => Promise<void>;
   }): Promise<RequestMutation> {
     return commitPersonalMutation(this.#database, async (transaction) => {
       const row = await transaction
@@ -664,6 +669,7 @@ export class RequestStore {
         .executeTakeFirstOrThrow();
       const request = requestFromRow(resolved);
       await enqueueContinuation(transaction, request, now);
+      await input.record?.(transaction);
       await requestSettlementActor(transaction, input.resolvedBy, input.settlementSessionId);
       return { request: await refreshRequestState(transaction, request.id), replayed: false };
     });

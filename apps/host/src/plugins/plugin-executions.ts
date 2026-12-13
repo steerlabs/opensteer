@@ -28,7 +28,7 @@ import {
   findPersonalSettings,
   settleAgentOperation,
   type AgentOperationRow,
-  OpensteerStore,
+  type OpensteerStore,
   type DatabaseSchema,
   type PluginExecutionRecord,
   agentWorkBinding,
@@ -1493,14 +1493,13 @@ export class PluginExecutions {
               await this.#end(row, "plugin-interrupted", error.message);
             throw error;
           });
-        const settled = await commitPersonalMutation(this.options.store.database, async (tx) => {
-          const result = await new OpensteerStore(tx).requests.settlePluginRequest({
-            ...input,
-            decision: response.action === "accept" ? "fulfilled" : "declined",
-          });
-          if (!(await new PluginAgentStore(tx).moveHostCall(row, "answered", saved)))
-            throw changed();
-          return result;
+        const settled = await this.options.store.requests.settlePluginRequest({
+          ...input,
+          decision: response.action === "accept" ? "fulfilled" : "declined",
+          record: async (tx) => {
+            if (!(await new PluginAgentStore(tx).moveHostCall(row, "answered", saved)))
+              throw changed();
+          },
         });
         this.#changes.emit(id);
         return settled;
