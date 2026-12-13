@@ -574,35 +574,40 @@ test("an isolate lost in a migration rolls back and admits a retry on the same b
         const sql=yield* SqlClient.SqlClient;
         yield* sql.unsafe("create table marker(id integer primary key)");
         yield* sql.unsafe("insert into marker values(1)");
-        const answer=yield* Effect.promise(async()=>(await fetch("https://api.bank.example/migrate")).text());
-        if(answer==="abort") globalThis.stopFixture()
+        globalThis.stopFixture();
       })`,
   };
   const staged = await home.stage(plugin, source);
   const bundle = JSON.parse(staged.bundle);
-  bundle.modules["app.js"] =
-    'import {abortIsolate as stopFixture} from "cloudflare:workers"; globalThis.stopFixture=()=>stopFixture("abort migration");' +
-    bundle.modules["app.js"];
+  // Record entry outside the migration transaction so a fresh isolate can
+  // distinguish the retry without relying on a network request surviving.
+  bundle.modules["fixture.js"] = bundle.modules["app.js"];
+  bundle.modules["app.js"] = `
+    import App from "./fixture.js";
+    import { abortIsolate } from "cloudflare:workers";
+    export default class extends App {
+      async migrate(db) {
+        await db.exec({sql:"CREATE TABLE IF NOT EXISTS attempts (id INTEGER PRIMARY KEY)"});
+        const { rows } = await db.exec({sql:"INSERT INTO attempts DEFAULT VALUES RETURNING id"});
+        globalThis.stopFixture = () => {
+          if (rows[0][0] === 1) abortIsolate("abort migration");
+        };
+        return super.migrate(db);
+      }
+    }
+  `;
   const text = JSON.stringify(bundle);
   const build = createHash("sha256").update(text).digest("hex");
   await home.worker.put(build, text);
   home.builds.set(plugin, build);
 
-  let calls = 0;
-  home.registry = (_, res) => res.end(++calls === 1 ? "abort" : "ok");
   const prepare = () => home.control("/__host/prepare", { build }, { plugin });
-  try {
-    await expect(prepare()).rejects.toThrow(/^503 .*try publishing again/);
-    expect(await home.rows(plugin, "select name from sqlite_schema where name='marker'")).toEqual(
-      [],
-    );
-    expect((await prepare()).migrated.applied).toEqual([[1, "items"]]);
-    expect((await prepare()).migrated.applied).toEqual([]);
-    expect(await home.rows(plugin, "select * from marker")).toEqual([[1]]);
-    expect(calls).toBe(2);
-  } finally {
-    delete home.registry;
-  }
+  await expect(prepare()).rejects.toThrow(/^503 .*try publishing again/);
+  expect(await home.rows(plugin, "select name from sqlite_schema where name='marker'")).toEqual([]);
+  expect((await prepare()).migrated.applied).toEqual([[1, "items"]]);
+  expect((await prepare()).migrated.applied).toEqual([]);
+  expect(await home.rows(plugin, "select * from marker")).toEqual([[1]]);
+  expect(await home.rows(plugin, "SELECT count(*) FROM attempts")).toEqual([[3]]);
 });
 
 test("refused alarm reports back off even when the plugin requests an immediate wake", async () => {
