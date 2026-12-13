@@ -2116,7 +2116,7 @@
     "packages/database/src/waiting-input-edits.integration.test.ts": 8563,
     "packages/identity/src/identity-service.integration.test.ts": 54671,
     "packages/orchestration/src/personal-sync.integration.test.ts": 4736,
-    "packages/plugin-host/test/capabilities.integration.test.ts": 20980,
+    "packages/plugin-host/test/capabilities.integration.test.ts": 4700,
     "packages/plugin-host/test/compiler.integration.test.ts": 18260,
     "packages/plugin-host/test/cron.integration.test.ts": 27710,
     "packages/plugin-host/test/host.integration.test.ts": 47680,
