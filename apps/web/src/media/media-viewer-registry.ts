@@ -8,6 +8,8 @@ interface MediaViewerEntry {
   openDesktopPort?: DesktopMediaPortOpener | undefined;
   stopAuthority?: (() => void) | undefined;
   stopLifecycle?: (() => void) | undefined;
+  stopHostWatch?: (() => void) | undefined;
+  readonly listeners: Set<() => void>;
   pauseTimer: ReturnType<typeof setTimeout> | null;
   unavailable: boolean;
   disposed: boolean;
@@ -18,10 +20,22 @@ const entries = new WeakMap<HostClient, MediaViewerEntry>();
 function entryFor(hostClient: HostClient): MediaViewerEntry {
   let entry = entries.get(hostClient);
   if (!entry) {
-    entry = { viewer: null, pauseTimer: null, unavailable: false, disposed: false };
+    entry = {
+      viewer: null,
+      listeners: new Set(),
+      pauseTimer: null,
+      unavailable: false,
+      disposed: false,
+    };
     entries.set(hostClient, entry);
   }
   return entry;
+}
+
+function notifyEntryListeners(entry: MediaViewerEntry): void {
+  for (const listener of Array.from(entry.listeners)) {
+    listener();
+  }
 }
 
 /**
@@ -44,10 +58,14 @@ export function disposeWebMediaViewer(hostClient: HostClient): void {
   const entry = entries.get(hostClient);
   if (!entry || entry.disposed) return;
   entry.disposed = true;
+  entry.stopHostWatch?.();
+  entry.stopHostWatch = undefined;
   closeViewer(entry);
+  entry.listeners.clear();
 }
 
 function closeViewer(entry: MediaViewerEntry): void {
+  const hadViewer = entry.viewer !== null;
   entry.stopAuthority?.();
   entry.stopAuthority = undefined;
   if (entry.pauseTimer !== null) {
@@ -58,6 +76,32 @@ function closeViewer(entry: MediaViewerEntry): void {
   entry.stopLifecycle = undefined;
   entry.viewer?.dispose();
   entry.viewer = null;
+  if (hadViewer) notifyEntryListeners(entry);
+}
+
+/**
+ * Subscribes to shared viewer replacement/availability changes for `hostClient`
+ * (e.g. when authority changes dispose the old viewer and a later re-login allows
+ * acquiring a fresh one).
+ */
+export function subscribeWebMediaViewer(hostClient: HostClient, listener: () => void): () => void {
+  const entry = entryFor(hostClient);
+  entry.listeners.add(listener);
+  if (!entry.stopHostWatch && typeof hostClient.subscribe === "function") {
+    entry.stopHostWatch = hostClient.subscribe(() => {
+      if (entry.disposed || entry.unavailable || entry.viewer !== null) return;
+      if (hostClient.getSnapshot?.().session === "authenticated") {
+        notifyEntryListeners(entry);
+      }
+    });
+  }
+  return () => {
+    entry.listeners.delete(listener);
+    if (entry.listeners.size === 0) {
+      entry.stopHostWatch?.();
+      entry.stopHostWatch = undefined;
+    }
+  };
 }
 
 /** A committed foreground open can overlap the authenticated handshake with tab.open. */
@@ -103,6 +147,14 @@ export function acquireWebMediaViewer(hostClient: HostClient): WebMediaViewerCli
     }
     return entry.viewer;
   }
+  const currentSnapshot = hostClient.getSnapshot?.();
+  if (
+    currentSnapshot &&
+    (currentSnapshot.session === "authentication-required" ||
+      (currentSnapshot.session === "checking" && !currentSnapshot.user))
+  ) {
+    return null;
+  }
 
   const openDesktopPort = entry.openDesktopPort;
   const mediaWsUrl = openDesktopPort ? undefined : hostClient.mediaWebSocketUrl?.();
@@ -133,8 +185,11 @@ export function acquireWebMediaViewer(hostClient: HostClient): WebMediaViewerCli
   const stopSession = hostClient.subscribe(() => {
     if (entry.viewer !== viewer) return;
     const next = hostClient.getSnapshot();
+    // Preserve the live viewer across transient same-login `"checking"` states
+    // (e.g. `HostClient.reauthenticate()`), while immediately tearing down on
+    // `"authentication-required"` or any deployment/user/session identity change.
     if (
-      next.session !== "authenticated" ||
+      next.session === "authentication-required" ||
       next.deploymentId !== deploymentId ||
       next.user?.id !== user?.id ||
       next.sessionId !== sessionId

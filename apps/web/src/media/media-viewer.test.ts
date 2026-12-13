@@ -31,6 +31,7 @@ import {
   acquireWebMediaViewer,
   disposeWebMediaViewer,
   preconnectPage,
+  subscribeWebMediaViewer,
 } from "./media-viewer-registry.js";
 import { StreamCanvasDecoder, type ViewerSurfaceSnapshot } from "./media-viewer.worker.js";
 
@@ -1487,6 +1488,92 @@ describe("acquireWebMediaViewer", () => {
     check();
     expect(canvas.remove).toHaveBeenCalledOnce();
     expect(terminate).toHaveBeenCalledOnce();
+    disposeWebMediaViewer(host);
+  });
+
+  it("preserves the live viewer across same-login checking and notifies subscribers on logout/re-login replacement", () => {
+    vi.stubGlobal("HTMLCanvasElement", { prototype: { transferControlToOffscreen: vi.fn() } });
+    vi.stubGlobal("createImageBitmap", vi.fn());
+    const workers: Array<{
+      postMessage: ReturnType<typeof vi.fn>;
+      terminate: ReturnType<typeof vi.fn>;
+    }> = [];
+    vi.stubGlobal(
+      "Worker",
+      class {
+        postMessage = vi.fn();
+        terminate = vi.fn();
+        constructor() {
+          workers.push(this);
+        }
+      },
+    );
+    const snapshot = {
+      session: "authenticated" as "authenticated" | "checking" | "authentication-required",
+      user: { id: "user" } as { id: string } | null,
+      deploymentId: "deploy",
+      sessionId: "login-1",
+      accountLoginId: "acct-1",
+    };
+    const sessionListeners = new Set<() => void>();
+    const notifySession = () => {
+      for (const listener of Array.from(sessionListeners)) listener();
+    };
+    const host = {
+      connection: {
+        getSnapshot: () => ({ scope: { accountLoginId: snapshot.accountLoginId } }),
+        subscribe: () => () => {},
+      },
+      getSnapshot: () => snapshot,
+      subscribe: (callback: () => void) => {
+        sessionListeners.add(callback);
+        return () => sessionListeners.delete(callback);
+      },
+      mediaWebSocketUrl: () => "wss://host.test/v1/media",
+    } as unknown as HostClient;
+
+    const viewerChanges = vi.fn();
+    const unsub = subscribeWebMediaViewer(host, viewerChanges);
+    const first = acquireWebMediaViewer(host)!;
+    const canvas = { transferControlToOffscreen: () => ({}), remove: vi.fn() };
+    first.attachCanvas(canvas as unknown as HTMLCanvasElement, {
+      target: { kind: "browser", sessionId: "session", surfaceId: "tab" },
+      mode: "control",
+      visible: true,
+      viewLongSide: 1000,
+      onState: vi.fn(),
+    });
+
+    // Same-login HostClient.reauthenticate() temporarily enters "checking": keep the live viewer!
+    snapshot.session = "checking";
+    notifySession();
+    expect(workers[0]!.terminate).not.toHaveBeenCalled();
+    expect(canvas.remove).not.toHaveBeenCalled();
+    expect(acquireWebMediaViewer(host)).toBe(first);
+    snapshot.session = "authenticated";
+    notifySession();
+    expect(acquireWebMediaViewer(host)).toBe(first);
+    expect(viewerChanges).not.toHaveBeenCalled();
+
+    // Real auth loss disposes the viewer, notifies subscribers, and refuses new viewers until re-authenticated.
+    snapshot.session = "authentication-required";
+    notifySession();
+    expect(workers[0]!.terminate).toHaveBeenCalledOnce();
+    expect(canvas.remove).toHaveBeenCalledOnce();
+    expect(viewerChanges).toHaveBeenCalledTimes(1);
+    expect(acquireWebMediaViewer(host)).toBeNull();
+
+    // Signing back in notifies subscribers so mounted views acquire a fresh working viewer.
+    snapshot.session = "authenticated";
+    snapshot.sessionId = "login-2";
+    notifySession();
+    expect(viewerChanges).toHaveBeenCalledTimes(2);
+    const second = acquireWebMediaViewer(host);
+    expect(second).not.toBeNull();
+    expect(second).not.toBe(first);
+    expect(workers).toHaveLength(2);
+
+    unsub();
     disposeWebMediaViewer(host);
   });
 

@@ -148,6 +148,10 @@ function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function workerErrorReason(error: ErrorEvent): string {
+  return error.message || "worker-error";
+}
+
 function isSourceUnavailableError(error: unknown): boolean {
   const name = error instanceof Error ? error.name : "";
   const message = reasonOf(error);
@@ -349,7 +353,7 @@ async function handleStart(payload: StartPayload, uplinkPort: MessagePort): Prom
     // while the source is still pending; dispose of any late tracks below.
     const worker = new Worker(workerUrl);
     pending = { uplinkPort, worker };
-    worker.onerror = (error) => failStart(error.message || "worker-error");
+    worker.onerror = (error) => failStart(workerErrorReason(error));
     worker.onmessageerror = () => failStart("worker-message-error");
     pendingStarts.set(captureId, pending);
 
@@ -409,7 +413,7 @@ async function handleStart(payload: StartPayload, uplinkPort: MessagePort): Prom
       attachTrack(captureId, session, mediaStream, track);
     }
 
-    worker.onerror = (error) => stopSession(captureId, error.message || "worker-error");
+    worker.onerror = (error) => stopSession(captureId, workerErrorReason(error));
     worker.onmessageerror = () => stopSession(captureId, "worker-message-error");
 
     worker.onmessage = (event) => {

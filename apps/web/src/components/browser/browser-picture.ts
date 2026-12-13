@@ -1,10 +1,13 @@
 import { readMediaPicture, type HostClient, type MediaPictureStatus } from "@opensteer/client/host";
-import { useMemo } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import type {
   ViewerSurfaceSnapshot,
   WebMediaViewerClient,
 } from "../../media/media-viewer-client.js";
-import { acquireWebMediaViewer } from "../../media/media-viewer-registry.js";
+import {
+  acquireWebMediaViewer,
+  subscribeWebMediaViewer,
+} from "../../media/media-viewer-registry.js";
 
 /**
  * What draws a view's media pictures (a browser tab, a Mac window): the media viewer, or what
@@ -31,7 +34,16 @@ export function useMediaPictureSource(
   hostClient: HostClient,
   enabled = true,
 ): MediaPictureSource | null {
-  return useMemo(() => (enabled ? mediaPictureSource(hostClient) : null), [enabled, hostClient]);
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      enabled ? subscribeWebMediaViewer(hostClient, listener) : () => undefined,
+    [enabled, hostClient],
+  );
+  const getSnapshot = useCallback(
+    () => (enabled ? mediaPictureSource(hostClient) : null),
+    [enabled, hostClient],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, () => null);
 }
 
 /**
