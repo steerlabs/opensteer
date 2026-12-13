@@ -11,4 +11,4 @@ export { HostApiCheck } from "@opensteer/plugin-engine-app-data/host-api";
 export const appCacheNamespace = (build: string, hostApi: HostApiCheck | undefined) =>
   hostApi === undefined ? build : `${build}:${hostApi.revision}`;
 
-export { hostApiChangingCode } from "@opensteer/plugin-host/network";
+export { hostApiChangingCode } from "@opensteer/plugin-credentials/network";

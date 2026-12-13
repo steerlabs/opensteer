@@ -2637,6 +2637,31 @@ importers:
         specifier: 'catalog:'
         version: 7.0.2
 
+  packages/plugin-credentials:
+    dependencies:
+      '@opensteer/plugin-engine-app-data':
+        specifier: workspace:*
+        version: link:../plugin-engine/app-data
+      '@opensteer/plugin-engine-utils':
+        specifier: workspace:*
+        version: link:../plugin-engine/utils
+      apps:
+        specifier: workspace:*
+        version: link:../plugin-engine/apps
+      effect:
+        specifier: 4.1.4
+        version: 4.1.4(patch_hash=d3dd52230f18736912b3a1538980466a1fb6dad19a2248f77ada49d3a8013d64)
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.2.0
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.12(@types/node@26.2.0)(esbuild@0.28.2)(happy-dom@21.0.4)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.11)(yaml@2.9.1)
+
   packages/plugin-engine/app-cache:
     dependencies:
       effect:
@@ -2989,6 +3014,9 @@ importers:
       '@jridgewell/trace-mapping':
         specifier: 0.3.31
         version: 0.3.31
+      '@opensteer/plugin-credentials':
+        specifier: workspace:*
+        version: link:../../plugin-credentials
       '@opensteer/plugin-engine-app-cache':
         specifier: workspace:*
         version: link:../app-cache
@@ -3007,9 +3035,6 @@ importers:
       '@opensteer/plugin-engine-utils':
         specifier: workspace:*
         version: link:../utils
-      '@opensteer/plugin-host':
-        specifier: workspace:*
-        version: link:../../plugin-host
       ajv:
         specifier: 8.20.0
         version: 8.20.0
@@ -3191,9 +3216,9 @@ importers:
       '@cloudflare/worker-bundler':
         specifier: 0.2.4
         version: 0.2.4(patch_hash=1bf67aea08f50763f4c1a6540249b15f87f695618e9846bde5ec7dc4203166fc)
-      '@opensteer/plugin-engine-app-data':
+      '@opensteer/plugin-credentials':
         specifier: workspace:*
-        version: link:../plugin-engine/app-data
+        version: link:../plugin-credentials
       '@opensteer/plugin-engine-utils':
         specifier: workspace:*
         version: link:../plugin-engine/utils
@@ -3203,9 +3228,6 @@ importers:
       apps:
         specifier: workspace:*
         version: link:../plugin-engine/apps
-      effect:
-        specifier: 4.1.4
-        version: 4.1.4(patch_hash=d3dd52230f18736912b3a1538980466a1fb6dad19a2248f77ada49d3a8013d64)
       semver:
         specifier: 7.8.5
         version: 7.8.5

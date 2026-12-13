@@ -1,5 +1,5 @@
 import { HttpClient, HttpClientRequest } from "effect/http";
-import { pluginEngineUserAgent } from "@opensteer/plugin-host/network";
+import { pluginEngineUserAgent } from "@opensteer/plugin-credentials/network";
 
 export { pluginEngineUserAgent };
 

@@ -1,0 +1,24 @@
+{
+  "name": "@opensteer/plugin-credentials",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/credential-handles.ts",
+    "./network": "./src/app-network.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@opensteer/plugin-engine-app-data": "workspace:*",
+    "@opensteer/plugin-engine-utils": "workspace:*",
+    "apps": "workspace:*",
+    "effect": "4.1.4"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
