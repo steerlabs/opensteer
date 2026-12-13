@@ -1,9 +1,6 @@
 import { expect, test, vi } from "vitest";
 import { hostRoute, HostProgram } from "./host-program.js";
 
-// Code mode starts a separate interpreter thread for each program.
-vi.setConfig({ testTimeout: 30_000 });
-
 test("routes literal namespaces and rejects mixed batches and programs before running them", () => {
   const host = new Set(["notes", "book-club"]);
   expect(hostRoute(host, { code: 'return await tools["book-club"].find()' })).toBe(true);
@@ -95,7 +92,7 @@ function parked(code: string, timeoutMs: number) {
 test("a program parked for a person keeps computing only within its budget", async () => {
   const { program, waiting } = parked(
     "const write = tools.notes.write({}); await tools.notes.read({}); for (;;) {}",
-    5_000,
+    2_000,
   );
   try {
     await waiting;

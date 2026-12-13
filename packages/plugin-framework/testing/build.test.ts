@@ -2,12 +2,9 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { buildPlugin } from "@opensteer/plugin-framework/build";
 import { CONTRACT_VERSION, type AppEntrypoint } from "../src/contract.ts";
-
-// These tests start the esbuild service and bundle complete plugin modules.
-vi.setConfig({ testTimeout: 30_000 });
 
 // Node can load the finished ES module with just the two base classes
 // workerd normally provides. describe() needs no database or host services.
