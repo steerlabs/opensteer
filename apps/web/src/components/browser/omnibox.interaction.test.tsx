@@ -434,3 +434,103 @@ it("freezes rows when pointing at an already-active row that has no fillText", a
   });
   expect(rows().map((row) => row.id)).toEqual(beforeIds);
 });
+
+it.each(["ArrowRight", "End"] as const)(
+  "preserves a mixed-case autocomplete completion destination after %s until the next edit",
+  async (acceptKey) => {
+    const host = new MockHostClient({ latencyMs: 0 });
+    client = host;
+    await host.load();
+    host.browserPreferences.showSearchSuggestions = false;
+    const snapshot = host.getSnapshot();
+    const profileId = snapshot.browserProfiles[0]!.id;
+    const lastVisitAt = new Date().toISOString();
+    vi.spyOn(host.browserHistory.ports, "get").mockResolvedValue({
+      entries: [
+        {
+          url: "https://www.example.com/docs",
+          title: "Example Docs",
+          typedCount: 1,
+          visitCount: 1,
+          lastVisitAt,
+        },
+      ],
+      icons: [],
+    });
+    await host.browserHistory.load(profileId);
+    const index = startPageIndex({ snapshot, places: [] });
+    const choose = vi.fn();
+    function Harness() {
+      const inputRef = useRef<HTMLInputElement>(null);
+      const controller = useOmnibox({
+        hostClient: host,
+        index,
+        choice: { kind: "profile", profileId },
+        inputRef,
+        onChoose: choose,
+        onFocusPage: () => undefined,
+      });
+      return (
+        <>
+          <input {...controller.inputProps} ref={inputRef} />
+          <OmniboxResults controller={controller} hostClient={host} />
+        </>
+      );
+    }
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => root?.render(<Harness />));
+    const input = container.querySelector("input")!;
+    await act(async () => input.focus());
+
+    // Typing mixed-case prefix "example.com/Do" completes to "example.com/Docs".
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "example.com/Do",
+      );
+      input.setSelectionRange(14, 14);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(input.value).toBe("example.com/Docs");
+
+    // Accepting the completion with ArrowRight or End keeps the historical destination on Enter.
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: acceptKey, bubbles: true }));
+    });
+    expect(input.value).toBe("example.com/Docs");
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(choose).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: expect.objectContaining({
+          kind: "open-url",
+          url: "https://www.example.com/docs",
+        }),
+      }),
+    );
+
+    // Editing after accepting clears the accepted completion and honors the explicit case-sensitive URL.
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "example.com/Docs2",
+      );
+      input.setSelectionRange(17, 17);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(choose).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: expect.objectContaining({
+          kind: "open-url",
+          url: "https://example.com/Docs2",
+        }),
+      }),
+    );
+  },
+);
