@@ -77,8 +77,10 @@ export type TabTransaction = Transaction<DatabaseSchema>;
 export type TabWrite = Pick<
   TabRecord,
   "id" | "ownerId" | "kind" | "computerId" | "title" | "openedBy"
-> &
-  Partial<
+> & {
+  /** The browser claimed this new surface during this open, before its first descriptor. */
+  readonly freshPage?: true;
+} & Partial<
     Pick<
       TabRecord,
       | "url"
@@ -681,11 +683,13 @@ export class TabStore {
         const held =
           rows.find((row) => row.id === input.id) ??
           (await this.singleton(input.ownerId, input, tx));
-        // A Guest close removes the row, but the same membership fence applies during acquisition.
+        // Only a newly claimed surface with unchanged membership cannot have closed.
+        // Replayed opens, runtime descriptors and a close racing acquisition need the digest.
         const closedGuest =
           !held &&
           input.kind === "page" &&
           !input.profileId &&
+          (!input.freshPage || membershipRevision !== layout.revision) &&
           (await this.closedGuestTabs(input.ownerId, [input.id], tx)).has(input.id);
         if (
           (held?.closedAt || closedGuest) &&
@@ -1067,16 +1071,44 @@ export class TabStore {
         where t.id = v.id`.execute(tx, databaseOperationOptions());
     }
     if (guestIds.length) {
-      // The owner layout lock serializes this deletion with both kinds of registration.
+      // #lock holds NO KEY UPDATE. Upgrade a batch in key order before deleting the rows.
+      if (guestIds.length > 1)
+        await tx
+          .selectFrom("personalTabs")
+          .select("id")
+          .where("id", "in", guestIds)
+          .orderBy("id")
+          // FOR UPDATE: Guest rows are deleted below.
+          .forUpdate()
+          .execute(databaseOperationOptions());
       await tx
-        .deleteFrom("guestTabTombstones")
-        .where("expiresAt", "<=", sql<Date>`now()`)
+        .deleteFrom("personalTabs")
+        .where("id", "in", guestIds)
         .execute(databaseOperationOptions());
+
+      // The layout lock serializes registration for this owner. Expiry spans all owners,
+      // so lock the existing digests for both the prune and the upsert in one order.
+      const hashes = guestIds.map((id) => guestTabHash(open[0]!.ownerId, id));
+      const existing = await tx
+        .selectFrom("guestTabTombstones")
+        .select("tabIdHash")
+        .where((eb) =>
+          eb.or([eb("expiresAt", "<=", sql<Date>`now()`), eb("tabIdHash", "in", hashes)]),
+        )
+        .orderBy("tabIdHash")
+        // FOR UPDATE: Expired digests are deleted below.
+        .forUpdate()
+        .execute(databaseOperationOptions());
+      if (existing.length)
+        await tx
+          .deleteFrom("guestTabTombstones")
+          .where("expiresAt", "<=", sql<Date>`now()`)
+          .execute(databaseOperationOptions());
       await tx
         .insertInto("guestTabTombstones")
         .values(
-          guestIds.map((id) => ({
-            tabIdHash: guestTabHash(open[0]!.ownerId, id),
+          hashes.map((tabIdHash) => ({
+            tabIdHash,
             expiresAt: sql<Date>`now() + interval '7 days'`,
           })),
         )
@@ -1085,10 +1117,6 @@ export class TabStore {
             .column("tabIdHash")
             .doUpdateSet({ expiresAt: sql<Date>`now() + interval '7 days'` }),
         )
-        .execute(databaseOperationOptions());
-      await tx
-        .deleteFrom("personalTabs")
-        .where("id", "in", guestIds)
         .execute(databaseOperationOptions());
     }
     removeIds(layout, new Set(open.map((row) => row.id)));

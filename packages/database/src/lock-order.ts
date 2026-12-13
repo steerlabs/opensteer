@@ -129,6 +129,7 @@ export const databaseLockOrder = [
   "browser_pool_sessions",
   "tab_layouts",
   "personal_tabs",
+  "guest_tab_tombstones",
   // Personal reservations serialize browser and installation creation.
   "advisory:browser-sign-in",
   "advisory:browser-site-grants",

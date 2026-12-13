@@ -318,7 +318,7 @@ export class BrowserPoolCoordinator {
   #running: Promise<void> | undefined;
   /** The step running now, and the signal everything it awaits takes: its deadline or a removal. */
   #step: { readonly name: string; readonly preempt: AbortController } | undefined;
-  /** The selection of the next step, while it reads: a removal ends it. */
+  /** The selection of the next step, while it reads: removal or shutdown ends it. */
   #selecting: AbortController | undefined;
   #signal: AbortSignal | undefined;
   /** Live state is given up for (R3): a step the next turn may choose, never run from a catch. */
@@ -502,7 +502,8 @@ export class BrowserPoolCoordinator {
     // A closed coordinator's step under way writes nothing more: its signal ends it, as a
     // removal's does (the search's fixed seed 1: a Home restarted, its old step's Start was
     // recorded after the next Home had released the device).
-    this.#step?.preempt.abort(new BrowserPoolAdmissionClosed("This browser's Home is closing."));
+    this.#selecting?.abort(this.#closing.signal.reason);
+    this.#step?.preempt.abort(this.#closing.signal.reason);
     this.#kick();
   }
 
@@ -998,6 +999,9 @@ export class BrowserPoolCoordinator {
         } finally {
           this.#selecting = undefined;
         }
+        // A slot read can finish just as the Home closes, before there is a step to
+        // preempt. Only the next Home may recover and install the guest now.
+        if (this.#closed) return;
         if (!step) {
           failures = 0;
           // Nothing to do until something changes, the next status read, or an active lost-channel
@@ -1083,6 +1087,7 @@ export class BrowserPoolCoordinator {
           this.#refused = undefined;
         this.#publish(this.#slot);
       } catch (error) {
+        if (this.#closed) return;
         this.#options.onError?.(error);
         // Unanswered, or refused unsigned, for long: the account may have a new target (a term
         // superseded is answered by the old host only with an unsigned refusal).

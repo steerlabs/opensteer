@@ -413,6 +413,9 @@ integration("workspace tabs", () => {
       code: "conflict",
     });
     await expect(
+      tabs.open({ ...page, freshPage: true }, "racing-close", undefined, intent, 0),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
       tabs.open(page, "current", undefined, intent, closed.layout.revision),
     ).rejects.toMatchObject({ code: "not_found" });
     await expect(tabs.open(page, "descriptor", undefined, intent)).rejects.toMatchObject({
@@ -1114,14 +1117,17 @@ integration("workspace tabs", () => {
       url: "https://guest.test/",
     };
     const second = { ...guest, tabId: id() };
+    const third = { ...guest, tabId: id() };
     const target = { ownerId, computerId: DeviceIdSchema.parse(computerId) };
-    await tabs.syncLocal({ ...target, tabs: [guest, second] }, "open-both", "tab.syncLocal");
-    await tabs.close(ownerId, [guest.tabId], "first-close");
+    await tabs.syncLocal({ ...target, tabs: [guest, second, third] }, "open-all", "tab.syncLocal");
+    await tabs.close(ownerId, [guest.tabId, second.tabId], "first-close");
     const hash = createHash("sha256")
       .update(ownerId + ":" + guest.tabId)
       .digest("hex");
     const read = () => database.selectFrom("guestTabTombstones").selectAll().execute();
-    const [row] = await read();
+    const closed = await read();
+    expect(closed).toHaveLength(2);
+    const row = closed.find(({ tabIdHash }) => tabIdHash === hash);
     expect(row).toEqual({ tabIdHash: hash, expiresAt: expect.any(Date) });
     expect(Math.round((row!.expiresAt.getTime() - Date.now()) / 86400000)).toBe(7);
     expect(await tabs.closedGuestTabs(createId("user"), [guest.tabId])).toEqual(new Set());
@@ -1129,17 +1135,20 @@ integration("workspace tabs", () => {
     await database
       .updateTable("guestTabTombstones")
       .set({ expiresAt: new Date(0) })
-      .where("tabIdHash", "=", hash)
       .execute();
     expect(await tabs.closedGuestTabs(ownerId, [guest.tabId])).toEqual(new Set());
     await tabs.syncLocal(
-      { ...target, tabs: [], closedTabIds: [second.tabId] },
+      { ...target, tabs: [], closedTabIds: [third.tabId] },
       "second-close",
       "tab.syncLocal",
     );
     const remaining = await read();
     expect(remaining).toHaveLength(1);
-    expect(remaining[0]!.tabIdHash).not.toBe(hash);
+    expect(remaining[0]!.tabIdHash).toBe(
+      createHash("sha256")
+        .update(ownerId + ":" + third.tabId)
+        .digest("hex"),
+    );
   });
 
   it("batches multi-tab syncLocal updates, skips commands writes on pure no-op syncLocal, and leaves zero Guest traces", async () => {

@@ -3649,6 +3649,7 @@ export class BrowserService {
             runnerId,
             ...(pooled ? { pooled: true } : { closing: this.#closing.signal }),
           });
+          budget.newBinding = true;
           admitted = binding;
           budget.admitted = binding;
           budget.signal.throwIfAborted();
@@ -3858,7 +3859,7 @@ export class BrowserService {
             budget.claimPage && broker.tabRestoreVersion
               ? BrowserSurfaceIdSchema.parse(`surface_${binding.initialPageOperationKey}`)
               : undefined;
-          if (surfaceId) budget.claimPage?.(record.id, surfaceId);
+          if (surfaceId) budget.claimPage?.(record.id, surfaceId, budget.newBinding);
           const navigationId =
             command.url && !agent
               ? broker.beginHistoryNavigation(ownerId, command.typed === true)
@@ -5486,7 +5487,8 @@ export class BrowserService {
     let rollbackHold: (() => void) | undefined;
     let rolledBack = false;
     const claim = { key };
-    const claimPage = (sessionId: BrowserSessionId, id: BrowserSurfaceId) => {
+    let freshPageId: BrowserSurfaceId | undefined;
+    const claimPage = (sessionId: BrowserSessionId, id: BrowserSurfaceId, fresh?: boolean) => {
       const broker = this.#brokers.get(sessionId);
       if (
         rolledBack ||
@@ -5496,6 +5498,7 @@ export class BrowserService {
       )
         return;
       rollbackHold?.();
+      if (fresh) freshPageId = id;
       broker.openingPages.set(id, claim);
       rollbackHold = () => {
         if (broker.openingPages.get(id) !== claim) return;
@@ -5601,6 +5604,7 @@ export class BrowserService {
       const ref = rows?.iconRef(tabId);
       const write: TabWrite = {
         id: tabId,
+        ...(freshPageId === tabId ? { freshPage: true } : {}),
         ownerId,
         kind: "page",
         computerId,
@@ -10420,7 +10424,7 @@ export class BrowserService {
                 const initialId = validateInitialPage((surfaceId) =>
                   surfaces.some((surface) => surface.id === surfaceId),
                 );
-                input.operationBudget?.claimPage?.(sessionId, initialId);
+                input.operationBudget?.claimPage?.(sessionId, initialId, !input.initialSurfaceId);
               }
             },
           }),
@@ -15475,7 +15479,9 @@ const editingServerKinds = new Set<string>([
 ]);
 
 interface BrowserTabOpenBudget {
-  readonly claimPage?: (sessionId: BrowserSessionId, id: BrowserSurfaceId) => void;
+  readonly claimPage?: (sessionId: BrowserSessionId, id: BrowserSurfaceId, fresh?: boolean) => void;
+  /** Only the first attempt can claim a new surface. A retry may recover a closed page. */
+  newBinding?: true;
   readonly confirmed?: true;
   readonly signal: AbortSignal;
   readonly expiresAt: number;

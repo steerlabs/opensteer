@@ -7840,11 +7840,13 @@ it("lets the explicit open own only its surface before the CDP result and reconc
   const initial = await service.pageTabs.open(actor, target, "first", false, (release) => {
     rollback = release;
   });
+  expect(initial.freshPage).toBe(true);
   // The browser operation settled, but the catalog write failed. Retry the
   // original command before descriptor discovery can race its transaction.
   rollback();
   const first = await service.pageTabs.open(actor, target, "first");
   expect(first.id).toBe(initial.id);
+  expect(first.freshPage).toBeUndefined();
   const sessionId = first.pageBinding!.sessionId;
   expect(first.url).toBe(target.url);
   expect(open).not.toHaveBeenCalled();
@@ -7882,7 +7884,7 @@ it("lets the explicit open own only its surface before the CDP result and reconc
   expect(memory.rows.has("child")).toBe(false);
   runtime.sendServer({ type: "cdp.result", requestId: request.requestId, result: { tabId: id } });
   const second = await pending;
-  expect(second).toMatchObject({ id, url: target.url });
+  expect(second).toMatchObject({ id, url: target.url, freshPage: true });
   runtime.publishTabs({
     surfaces: surfaces.map((row) =>
       row.id === id ? { ...row, title: "Arrived", url: "https://example.com/redirect" } : row,
@@ -7906,7 +7908,9 @@ it("lets the explicit open own only its surface before the CDP result and reconc
   expect(open.mock.calls.filter(([write]) => write.id === second.id).map(([, key]) => key)).toEqual(
     ["second"],
   );
-  expect(await service.pageTabs.open(actor, target, "second")).toMatchObject({ id });
+  const replay = await service.pageTabs.open(actor, target, "second");
+  expect(replay.id).toBe(id);
+  expect(replay.freshPage).toBeUndefined();
   expect(runtime.receivedCommands().filter((row) => row.type === "cdp.command")).toHaveLength(1);
   await expect(
     service.pageTabs.open(actor, { ...target, url: "https://different.test/" }, "second"),
