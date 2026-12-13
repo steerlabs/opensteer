@@ -1,3 +1,4 @@
+import { SelectableText } from "@opensteer/mobile-selectable-text";
 import { fileDeviceUpdateMessage } from "@opensteer/client/host";
 import type { HostClient, TranscriptFileState } from "@opensteer/client/host";
 import { TranscriptImageContext, useAssetImage } from "@opensteer/client/react";
@@ -323,9 +324,14 @@ function TextLines(props: {
                   style={[styles.row, { height: rowHeight }, marked && styles.marked]}
                 >
                   <Text style={[styles.number, { width: gutter }]}>{number}</Text>
-                  <Text numberOfLines={1} selectable style={styles.code}>
+                  <SelectableText
+                    numberOfLines={1}
+                    selectable
+                    selectionColor={color.selectionHighlight}
+                    style={styles.code}
+                  >
                     {item.length > widestLine ? `${item.slice(0, widestLine)}…` : item}
-                  </Text>
+                  </SelectableText>
                 </View>
               );
             }}

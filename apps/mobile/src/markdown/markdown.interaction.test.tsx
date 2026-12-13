@@ -1,11 +1,15 @@
-import { requestDecision } from "@opensteer/client/host";
 // @vitest-environment happy-dom
 
+import { requestDecision } from "@opensteer/client/host";
 import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const linking = vi.hoisted(() => ({ openURL: vi.fn(async () => undefined) }));
+const env = vi.hoisted(() => ({
+  menuShow: vi.fn(),
+  os: "ios" as "ios" | "android",
+}));
 // A stack the screens push onto, drawn below as the destination a person would see.
 const stack = vi.hoisted(() => ({
   routes: [] as { name: string; params: Record<string, unknown> }[],
@@ -13,14 +17,19 @@ const stack = vi.hoisted(() => ({
 }));
 const mobile = vi.hoisted(() => ({ current: null as unknown }));
 
-// The real renderer over DOM hosts: what a phone would draw, in order and by kind.
 vi.mock("react-native", () => {
   const style = (value: unknown): string => JSON.stringify(value ?? null);
   return {
     Alert: { alert: vi.fn() },
+    Image: { resolveAssetSource: (asset: unknown) => ({ uri: `asset://${String(asset)}` }) },
     Linking: linking,
-    Platform: { OS: "ios", Version: "27.0", select: () => undefined },
-    ScrollView: ({ children }: { children?: ReactNode }) => <div data-scroll>{children}</div>,
+    Platform: {
+      get OS() {
+        return env.os;
+      },
+      Version: "27.0",
+      select: (map: Record<string, unknown>) => map[env.os] ?? map["default"],
+    },
     Pressable: (props: {
       accessibilityHint?: string;
       accessibilityLabel?: string;
@@ -39,17 +48,20 @@ vi.mock("react-native", () => {
         {props.children}
       </span>
     ),
+    ScrollView: ({ children }: { children?: ReactNode }) => <div data-scroll>{children}</div>,
     StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
     Text: (props: {
       accessibilityRole?: string;
       children?: ReactNode;
       onPress?: () => void;
       selectable?: boolean;
+      selectionColor?: string;
       style?: unknown;
     }) => (
       <span
         data-role={props.accessibilityRole}
         data-selectable={props.selectable === true || undefined}
+        data-selection-color={props.selectionColor}
         data-style={style(props.style)}
         onClick={props.onPress}
       >
@@ -60,6 +72,38 @@ vi.mock("react-native", () => {
       <div data-style={style(props.style)}>{props.children}</div>
     ),
     useWindowDimensions: () => ({ fontScale: 1, height: 800, scale: 3, width: 400 }),
+  };
+});
+vi.mock("react-native-enriched-markdown", async () => {
+  const { MockEnrichedMarkdownText } = await import("../../test-support/enriched-markdown-mock.js");
+  return { EnrichedMarkdownText: MockEnrichedMarkdownText };
+});
+vi.mock("@expo/ui/community/menu", async () => {
+  const { forwardRef, useImperativeHandle } = await import("react");
+  return {
+    MenuView: forwardRef(function MockMenuView(
+      props: {
+        readonly actions?: readonly { readonly id: string; readonly title: string }[];
+        readonly onPressAction?: (event: { nativeEvent: { event: string } }) => void;
+      },
+      ref,
+    ) {
+      useImperativeHandle(ref, () => ({ show: env.menuShow }));
+      return (
+        <div data-android-menu="true">
+          {props.actions?.map((action) => (
+            <button
+              key={action.id}
+              data-action-id={action.id}
+              onClick={() => props.onPressAction?.({ nativeEvent: { event: action.id } })}
+              type="button"
+            >
+              {action.title}
+            </button>
+          ))}
+        </div>
+      );
+    }),
   };
 });
 vi.mock("@react-navigation/native", () => {
@@ -99,7 +143,10 @@ vi.mock("../ui/symbol.js", () => ({
 import type { HostClient } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import { RequestIdSchema, tabReferenceHref } from "@opensteer/core";
-import { Markdown } from "./markdown.js";
+import { color } from "../theme.js";
+import { ConversationLinksContext } from "../thread/link-context.js";
+import { CodeLines, Markdown, PlainProse } from "./markdown.js";
+import { ReferenceVisibility } from "./reference-context.js";
 import { PersonalReferenceProvider } from "./reference-navigation.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -108,6 +155,8 @@ afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
   linking.openURL.mockClear();
+  env.menuShow.mockClear();
+  env.os = "ios";
   stack.routes = [];
 });
 
@@ -121,12 +170,10 @@ function draw(node: ReactNode): HTMLElement {
 }
 
 const bold = (container: HTMLElement): readonly string[] =>
-  [...container.querySelectorAll<HTMLElement>("[data-style]")]
-    .filter((node) => node.dataset["style"] === '{"fontWeight":"600"}')
-    .map((node) => node.textContent ?? "");
+  [...container.querySelectorAll("strong")].map((node) => node.textContent ?? "");
 
 describe("Markdown on a phone", () => {
-  it("reads inline text as web does, keeping what the old parser mangled", () => {
+  it("reads inline text via EnrichedMarkdownText, keeping escapes and entities intact", () => {
     const words = draw(
       <Markdown
         text={
@@ -138,19 +185,20 @@ describe("Markdown on a phone", () => {
     expect(bold(words)).toEqual(["a"]);
   });
 
-  it("draws bold CommonMark refuses, with what is nested in it", () => {
-    const words = draw(<Markdown text={"**Note:**next and **`code`**text"} />);
-    expect(bold(words)).toEqual(["Note:", "code"]);
-    expect(words.textContent).toBe("Note:next and codetext");
+  it("enables native streaming mode and hides incomplete link tails while a reply streams", () => {
+    const words = draw(<Markdown streaming text={"Done.\n\nSee [the report](opensteer:thr_123"} />);
+    const root = words.querySelector<HTMLElement>("[data-enriched-markdown]");
+    expect(root?.dataset["streaming"]).toBe("true");
+    expect(root?.dataset["streamingConfig"]).toBeTruthy();
+    expect(root?.dataset["markdown"]).not.toContain("opensteer:thr_123");
+
+    const settled = draw(<Markdown text="Done." />);
+    expect(
+      settled.querySelector<HTMLElement>("[data-enriched-markdown]")?.dataset["streaming"],
+    ).toBe("false");
   });
 
-  it("draws bold still being written as bold, with no stray markers", () => {
-    const words = draw(<Markdown streaming text={"Done.\n\nThis is **partial"} />);
-    expect(bold(words)).toEqual(["partial"]);
-    expect(words.textContent).not.toContain("**");
-  });
-
-  it("keeps a heading from swallowing the body written straight under it", () => {
+  it("keeps a heading distinct from the body written straight under it", () => {
     const words = draw(<Markdown text={"# Result\nIt passed."} />);
     expect(words.querySelector('[data-role="header"]')?.textContent).toBe("Result");
     expect(words.textContent).toBe("ResultIt passed.");
@@ -161,38 +209,39 @@ describe("Markdown on a phone", () => {
     expect(words.textContent).toBe("3.Third•inner4.Fourth");
   });
 
-  it("gives a list item's words the width of a bubble that sizes itself by them", () => {
-    const words = draw(<Markdown look="bubble" text={"- one\n- two"} />);
-    const bodies = [...words.querySelectorAll<HTMLElement>("[data-style]")].filter((node) =>
-      node.dataset["style"]?.includes("flexShrink"),
-    );
-    expect(bodies).toHaveLength(2);
-    expect(bodies[0]?.dataset["style"]).not.toContain('"flex":');
+  it("passes hardSoftBreaks for a person's own profile and not for an assistant's", () => {
+    const person = draw(<Markdown profile="person" text={"line one\nline two"} />);
+    const assistant = draw(<Markdown text={"line one\nline two"} />);
+    expect(
+      person.querySelector<HTMLElement>("[data-enriched-markdown]")?.dataset["hardSoftBreaks"],
+    ).toBe("true");
+    expect(
+      assistant.querySelector<HTMLElement>("[data-enriched-markdown]")?.dataset["hardSoftBreaks"],
+    ).toBe("false");
   });
 
-  it("marks done and open tasks, and strikes out what the author struck", () => {
+  it("renders task list markers and strikethrough via GitHub flavor", () => {
     const words = draw(<Markdown text={"- [x] done\n- [ ] open\n\n~~gone~~"} />);
-    const marks = [...words.querySelectorAll<HTMLElement>("[data-symbol]")];
-    expect(marks.map((mark) => mark.dataset["symbol"])).toEqual([
-      "checkmark.circle.fill",
-      "circle",
-    ]);
-    expect(words.textContent).toContain("gone");
-    expect(words.textContent).not.toContain("~~");
+    expect(words.querySelector<HTMLElement>("[data-enriched-markdown]")?.dataset["flavor"]).toBe(
+      "github",
+    );
+    expect(words.textContent).toContain("[x]done");
+    expect(words.textContent).toContain("[ ]open");
+    expect(words.querySelector("del")?.textContent).toBe("gone");
   });
 
-  it("reads a table's cells, padding a short row to the header's width", () => {
+  it("reads a table's cells", () => {
     const words = draw(<Markdown text={"| a | b |\n|---|---|\n| **1** |"} />);
     expect(words.textContent).toBe("ab1");
     expect(bold(words)).toEqual(["1"]);
   });
 
-  it("keeps a fence that has not closed yet readable while it streams", () => {
+  it("keeps a fence that has not closed yet readable and copyable while it streams", () => {
     const words = draw(<Markdown streaming text={"```ts\nconst a = 1;"} />);
     expect(words.querySelector("button")?.dataset["copies"]).toBe("const a = 1;");
   });
 
-  it("copies a block's own words, and names what it copies", () => {
+  it("renders code and draft blocks with copy marks and selectable text, omitting copy on excerpts", () => {
     const words = draw(<Markdown text={"```draft\nHeads up.\n```\n\n```\nls\n```"} />);
     const marks = [...words.querySelectorAll("button")];
     expect(marks.map((mark) => mark.getAttribute("aria-label"))).toEqual([
@@ -200,13 +249,88 @@ describe("Markdown on a phone", () => {
       "Copy code",
     ]);
     expect(marks.map((mark) => mark.dataset["copies"])).toEqual(["Heads up.", "ls"]);
+    expect(words.querySelectorAll("[data-selectable]").length).toBeGreaterThanOrEqual(2);
+
+    const excerpt = draw(<Markdown excerpt text={"```draft\nHeads up.\n```"} />);
+    expect(excerpt.querySelector("button")).toBeNull();
   });
 
-  it("lets a task's words be selected in place, and leaves a bubble's to its hold", () => {
-    expect(draw(<Markdown text="Words" />).querySelector("[data-selectable]")).not.toBeNull();
+  it("lets a task's and trace's words be selected natively in place, and leaves a bubble's to its hold", () => {
+    const reading = draw(<Markdown text="Words" />).querySelector<HTMLElement>(
+      "[data-enriched-markdown]",
+    );
+    expect(reading?.dataset["selectable"]).toBe("true");
+    expect(reading?.dataset["selectionColor"]).toBe(color.selectionHighlight);
+
+    const trace = draw(<Markdown look="trace" text="Thinking" />).querySelector<HTMLElement>(
+      "[data-enriched-markdown]",
+    );
+    expect(trace?.dataset["selectable"]).toBe("true");
+    expect(trace?.dataset["paragraphColor"]).toBe(color.textSoft);
+    expect(trace?.dataset["paragraphSize"]).toBe("14");
+
+    const bubble = draw(<Markdown look="bubble" text="Words" />).querySelector<HTMLElement>(
+      "[data-enriched-markdown]",
+    );
+    expect(bubble?.dataset["selectable"]).toBeUndefined();
+  });
+
+  it("wires Android selection handle color and lazy link long-press MenuView, while iOS uses native linkContextMenuItems", () => {
+    const actFn = vi.fn();
+    const linksValue = {
+      act: actFn,
+      menu: () => [
+        { group: 0, id: "open", image: "arrow.up.right", title: "Open" },
+        { group: 0, id: "copy", image: "doc.on.doc", title: "Copy link" },
+      ],
+      open: vi.fn(),
+    };
+
+    // iOS attaches per-link native UIMenu actions without mounting Android MenuView.
+    const iosView = draw(
+      <ConversationLinksContext.Provider value={linksValue}>
+        <Markdown text="See [docs](https://a.co/x)." />
+      </ConversationLinksContext.Provider>,
+    );
+    const iosLink = iosView.querySelector<HTMLElement>('[data-role="link"]');
+    expect(iosLink?.dataset["menu"]).toBe("Open,Copy link");
+    expect(iosView.querySelector("[data-android-menu]")).toBeNull();
+
+    // Android passes selectionHandleColor and lazily opens MenuView on long press.
+    env.os = "android";
+    const androidView = draw(
+      <ConversationLinksContext.Provider value={linksValue}>
+        <Markdown text="See [docs](https://a.co/x)." />
+      </ConversationLinksContext.Provider>,
+    );
     expect(
-      draw(<Markdown look="bubble" text="Words" />).querySelector("[data-selectable]"),
-    ).toBeNull();
+      androidView.querySelector<HTMLElement>("[data-enriched-markdown]")?.dataset[
+        "selectionHandleColor"
+      ],
+    ).toBe(color.selectionHandle);
+    expect(androidView.querySelector("[data-android-menu]")).toBeNull();
+
+    const androidLink = androidView.querySelector<HTMLElement>('[data-role="link"]')!;
+    act(() => {
+      androidLink.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    expect(env.menuShow).toHaveBeenCalledTimes(1);
+    const copyButton = androidView.querySelector<HTMLButtonElement>('[data-action-id="copy"]');
+    expect(copyButton).not.toBeNull();
+    act(() => copyButton?.click());
+    expect(actFn).toHaveBeenCalledWith({ href: "https://a.co/x", label: "docs" }, "copy");
+  });
+
+  it("renders PlainProse default tone and CodeLines as selectable, leaving reply bubbles non-selectable", () => {
+    const prose = draw(<PlainProse text="Plain task words" />);
+    expect(prose.querySelector("[data-selectable]")?.textContent).toBe("Plain task words");
+
+    const reply = draw(<PlainProse text="Bubble words" tone="reply" />);
+    expect(reply.querySelector("[data-selectable]")).toBeNull();
+    expect(reply.textContent).toBe("Bubble words");
+
+    const code = draw(<CodeLines text="echo hi" />);
+    expect(code.querySelector("[data-selectable]")?.textContent).toBe("echo hi");
   });
 });
 
@@ -246,6 +370,9 @@ describe("Links an agent wrote, on a phone", () => {
   it("never fetches an image an agent names, and keeps its words", () => {
     const words = draw(<Markdown text="![a chart](https://a.co/chart.png)" />);
     expect(words.querySelector("img")).toBeNull();
+    expect(words.querySelector<HTMLElement>("[data-enriched-markdown]")?.dataset["markdown"]).toBe(
+      "a chart",
+    );
     expect(words.textContent).toBe("a chart");
   });
 });
@@ -324,7 +451,7 @@ describe("References on a phone", () => {
     return client;
   }
 
-  it("opens what a link names at its parent, retries a failed look-up, and shows what is gone", async () => {
+  it("opens what a link names at its parent, retries a failed look-up, and dims what is gone", async () => {
     const owner = await host({ failFirst: true });
     selection(deploymentId, owner);
     const container = draw(
@@ -333,17 +460,19 @@ describe("References on a phone", () => {
         <Destination />
       </PersonalReferenceProvider>,
     );
-    // Held words show their current title at once, with no look-up.
-    expect(chip(container, "Review storage integration")).toBeTruthy();
+    // Held words show their current title and native pill styling on the first frame.
+    const storageChip = chip(container, "Review storage integration");
+    expect(storageChip.dataset["pill"]).toBe("true");
+    expect(storageChip.dataset["pillColor"]).toBe(color.text);
+    expect(storageChip.dataset["pillIcon"]).toBeTruthy();
+
     // The first look-up failed: both chips keep their words and stay tappable.
     await until(() => expect(owner.references.read(launch).state).toBe("failed"));
-    expect(chip(container, "old task").getAttribute("aria-disabled")).toBeNull();
+    expect(chip(container, "old task").dataset["pillColor"]).toBe(color.text);
 
-    // Asked again, the Host says one is gone: it says so, and opens nothing.
+    // Asked again, the Host says one is gone: it dims and opens nothing.
     await act(async () => chip(container, "old task").click());
-    await until(() =>
-      expect(chip(container, "old task").getAttribute("data-hint")).toBe("No longer available"),
-    );
+    await until(() => expect(chip(container, "old task").dataset["pillColor"]).toBe(color.muted));
     act(() => chip(container, "old task").click());
     expect(shown(container)).toBe("nothing opened");
 
@@ -355,7 +484,7 @@ describe("References on a phone", () => {
       ),
     );
 
-    await act(async () => chip(container, "notes.md").click());
+    await act(async () => chip(container, "notes.md:42").click());
     await until(() =>
       expect(shown(container)).toBe(
         `FileViewer ${JSON.stringify({ deploymentId, threadId: null, source: { kind: "path", path: "/Users/me/Opensteer/notes.md" }, line: 42 })}`,
@@ -384,11 +513,9 @@ describe("References on a phone", () => {
       ),
     );
     stack.routes = [];
-    // Closed, the complete list lacks it: the chip opens nothing, never reopening it.
+    // Closed, the complete list lacks it: the chip dims and opens nothing, never reopening it.
     await act(async () => owner.closeTabs([tab.tabId]));
-    await until(() =>
-      expect(chip(container, "the cafes").getAttribute("data-hint")).toBe("No longer available"),
-    );
+    await until(() => expect(chip(container, "the cafes").dataset["pillColor"]).toBe(color.muted));
     await act(async () => chip(container, "the cafes").click());
     expect(stack.routes).toEqual([]);
   });
@@ -445,5 +572,22 @@ describe("References on a phone", () => {
       ),
     );
     expect(resolveOther).not.toHaveBeenCalled();
+  });
+
+  it("defers reference look-ups while ReferenceVisibility is false", async () => {
+    const owner = await host();
+    selection(deploymentId, owner);
+    const resolveSpy = vi.spyOn(owner.references, "resolve");
+    draw(
+      <PersonalReferenceProvider client={owner} deploymentId={deploymentId} threadId={null}>
+        <ReferenceVisibility.Provider value={false}>
+          <Markdown text={`Check [the launch email](opensteer:${launch}).`} />
+        </ReferenceVisibility.Provider>
+      </PersonalReferenceProvider>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(resolveSpy).not.toHaveBeenCalled();
   });
 });

@@ -120,14 +120,14 @@ export const allowed: readonly {
       "HostLine's unseen copy of its own line, which only measures the room it may fill: never seen, never heard",
   },
   {
-    file: "apps/mobile/src/markdown/reference-link.tsx",
-    snippet: "const link = { href: url, label: url };",
+    file: "apps/mobile/src/markdown/markdown.tsx",
+    snippet: "{block.altText || block.url}",
     reason:
-      "what a long press on a message's link copies or opens: the exact address, not drawn text",
+      "fallback text when an agent's image cannot be drawn: plain selectable words, so a copy keeps the exact text",
   },
   {
-    file: "apps/mobile/src/markdown/reference-link.tsx",
-    snippet: 'Alert.alert("Link could not be opened", url)',
+    file: "apps/mobile/src/markdown/use-markdown-links.ts",
+    snippet: 'Alert.alert("Link could not be opened", parsed.url)',
     reason:
       "a system alert, which draws plain text: it carries the plain value (rule 1); not covered: " +
       "the address may wrap there as words do. A message's own links and emails stay raw too: " +

@@ -1,0 +1,43 @@
+{
+  "name": "@opensteer/mobile-selectable-text",
+  "license": "MIT",
+  "version": "0.0.0",
+  "private": true,
+  "files": [
+    "ios",
+    "src",
+    "index.ts",
+    "LICENSE",
+    "OpensteerSelectableText.podspec",
+    "react-native.config.js"
+  ],
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "react-native": "./index.ts",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "peerDependencies": {
+    "react": "*",
+    "react-native": "*"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "react": "catalog:",
+    "react-native": "0.88.0"
+  },
+  "codegenConfig": {
+    "name": "OpensteerSelectableTextSpec",
+    "type": "components",
+    "jsSrcsDir": "src",
+    "ios": {
+      "componentProvider": {
+        "OpensteerSelectableText": "OpensteerSelectableText",
+        "OpensteerSelectableTextRun": "OpensteerSelectableTextRun"
+      }
+    },
+    "outputDir": {
+      "ios": "ios/generated"
+    }
+  }
+}

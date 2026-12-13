@@ -29,7 +29,12 @@ vi.mock("react-native", () => ({
     </span>
   ),
   View: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+  useWindowDimensions: () => ({ fontScale: 1, height: 800, scale: 3, width: 400 }),
 }));
+vi.mock("react-native-enriched-markdown", async () => {
+  const { MockEnrichedMarkdownText } = await import("../../test-support/enriched-markdown-mock.js");
+  return { EnrichedMarkdownText: MockEnrichedMarkdownText };
+});
 vi.mock("@react-navigation/native", () => ({
   StackActions: {
     pop: () => ({ type: "POP" }),
@@ -150,7 +155,7 @@ function conversation(input: { readonly enrolled: boolean }) {
         });
     },
   );
-  return { deploymentId, host, tap, threadId };
+  return { container, deploymentId, host, tap, threadId };
 }
 
 describe("a conversation's links on a phone that lends a browser", () => {
@@ -277,6 +282,56 @@ describe("a conversation's links on a phone that lends a browser", () => {
     });
     expect(linking.openURL).toHaveBeenCalledWith("https://unsplash.com/photos/tiger");
     expect(navigation.routes).toEqual([]);
+  });
+
+  it("refreshes pre-built iOS link menus when a computer is renamed or removed", async () => {
+    const { container, host } = conversation({ enrolled: true });
+    const link = () =>
+      [...container.querySelectorAll<HTMLElement>('[data-role="link"]')].find(
+        (node) => node.textContent === "the photo",
+      );
+    const otherComputer = host
+      .getSnapshot()
+      .machines.find(
+        (machine) =>
+          machine.status === "online" &&
+          machine.modules.browser?.readiness === "ready" &&
+          machine.id !== mockIphoneRunnerId &&
+          machine.kind !== "home",
+      );
+    const renamedTarget =
+      otherComputer ??
+      host
+        .getSnapshot()
+        .machines.find(
+          (machine) =>
+            machine.status === "online" &&
+            machine.modules.browser?.readiness === "ready" &&
+            machine.id !== mockIphoneRunnerId,
+        )!;
+    expect(link()?.dataset["menu"]).toContain(`Open on ${renamedTarget.name}`);
+
+    await act(async () => {
+      await host.dispatch({
+        idempotencyKey: "rename-machine-test",
+        machineId: renamedTarget.id,
+        name: "Desk Mac",
+        type: "machine.rename",
+      });
+    });
+    expect(link()?.dataset["menu"]).toContain("Open on Desk Mac");
+    expect(link()?.dataset["menu"]).not.toContain(`Open on ${renamedTarget.name}`);
+
+    if (otherComputer !== undefined) {
+      await act(async () => {
+        await host.dispatch({
+          idempotencyKey: "revoke-machine-test",
+          machineId: otherComputer.id,
+          type: "machine.revoke",
+        });
+      });
+      expect(link()?.dataset["menu"]).not.toContain("Open on Desk Mac");
+    }
   });
 });
 

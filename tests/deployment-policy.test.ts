@@ -56,11 +56,6 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     reason:
       "Only a page served from stored pages or a server can stay shared, not Deployment policy.",
   },
-  "apps/mobile/src/markdown/reference-link.tsx": {
-    counts: { "navigation.context.kind": 2 },
-    reason:
-      "A reference's render scope says whether its words have a Home to open them in, not Deployment policy.",
-  },
   "apps/mobile/src/screens/devices-model.ts": {
     counts: { "machine.kind": 1 },
     reason: "Device presentation kind selects a hardware icon, not Deployment policy.",

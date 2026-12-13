@@ -1,49 +1,185 @@
+import { MenuView, type MenuComponentRef } from "@expo/ui/community/menu";
 import { useTranscriptImages } from "@opensteer/client/react";
-import { classifyHref } from "@opensteer/core";
+import { SelectableText } from "@opensteer/mobile-selectable-text";
 import { classifyMarkdownImageSource } from "@opensteer/shared/markdownImages";
 import type { MarkdownProfile } from "@opensteer/shared/personMarkdown";
-import { AssetImage } from "./asset-image.js";
-import { punctuateLinks, splitMarkdownBlocks } from "@opensteer/shared/markdown";
-import type { List, PhrasingContent, RootContent, Table as TableNode } from "mdast";
+import * as Haptics from "expo-haptics";
 import {
-  createContext,
   memo,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
+import { Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import {
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-  type LayoutChangeEvent,
-  type TextStyle,
-} from "react-native";
+  EnrichedMarkdownText,
+  type MarkdownCodeBlock,
+  type MarkdownImageBlock,
+  type MarkdownLinkOccurrence,
+  type MarkdownStyle,
+  type TextSelectionMenuConfig,
+} from "react-native-enriched-markdown";
 import { color, radius, space, type } from "../theme.js";
-import { useConversationLinks } from "../thread/link-context.js";
+import { useConversationLinks, type LinkAction } from "../thread/link-context.js";
 import { CopyMark } from "../ui/copy-mark.js";
 import { monoFontFamily } from "../ui/primitives.js";
-import { Symbol } from "../ui/symbol.js";
-import { markdownTree } from "./markdown-tree.js";
-import { ChipProse, chipRoom, ReferenceLink } from "./reference-link.js";
+import { AssetImage } from "./asset-image.js";
+import { prepareMarkdown } from "./prepare-markdown.js";
+import { useReferenceNavigation } from "./reference-context.js";
 import { TextLines } from "./text-lines.js";
+import { useMarkdownLinks } from "./use-markdown-links.js";
 
 /**
- * How an agent's words are set. A task's are read, at full width, so they can
- * be selected in place; a chat bubble's are held, so they can't be, and it
- * takes Messages' tighter measure. A thought opened in a trace is read in
- * place too, at the trace's size and in its soft ink, a step under the reply.
+ * How an agent's words are set. A task's are read at full width, with native
+ * word- and character-level selection in place; a chat bubble's are held for
+ * its bubble menu and take Messages' tighter measure. A thought opened in a
+ * trace is read and selected in place too, at the trace's size and in its soft
+ * ink, a step under the reply.
  */
 export type MarkdownLook = "bubble" | "reading" | "trace";
 
+const selectionMenuConfig: TextSelectionMenuConfig = {
+  copy: { label: "Copy" },
+  copyAsMarkdown: { label: "Copy as Markdown" },
+  copyImageUrl: { enabled: false },
+};
+
+const streamingConfig = {
+  codeBlockMode: "progressive",
+  mediaMode: "progressive",
+  tableMode: "progressive",
+} as const;
+
+/** Never allow native Markdown media loaders to fetch remote image URLs. */
+const blockRemoteImageSource = () => ({ uri: "" });
+
+function buildBaseMarkdownStyle(look: MarkdownLook, fontScale: number): MarkdownStyle {
+  const reading = look === "reading";
+  const trace = look === "trace";
+  const ink = trace ? color.textSoft : color.text;
+  const bodyFont = trace ? { fontSize: 14, lineHeight: 19 } : reading ? type.reading : type.bubble;
+  const body = {
+    color: ink,
+    fontSize: bodyFont.fontSize,
+    lineHeight: bodyFont.lineHeight,
+    marginBottom: reading ? space[12] : space[8],
+    marginTop: 0,
+  };
+  const heading = (fontSize: number, lineHeight: number, marginBottom: number) => ({
+    color: ink,
+    fontSize: reading ? fontSize : bodyFont.fontSize,
+    fontWeight: "bold" as const,
+    lineHeight: reading ? lineHeight : bodyFont.lineHeight,
+    marginBottom: reading ? marginBottom : space[6],
+    marginTop: reading ? space[4] : 0,
+  });
+
+  return {
+    blockquote: {
+      ...body,
+      backgroundColor: "transparent",
+      borderColor: color.lineStrong,
+      borderWidth: 2,
+      color: ink,
+      gapWidth: space[10],
+    },
+    code: {
+      backgroundColor: "rgba(255, 255, 255, 0.08)",
+      borderColor: "transparent",
+      color: color.textSoft,
+      fontFamily: monoFontFamily,
+      fontSize: trace ? 13 : 14,
+    },
+    codeBlock: {
+      ...body,
+      backgroundColor: color.surfaceElevated,
+      borderColor: color.line,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      color: color.textSoft,
+      fontFamily: monoFontFamily,
+      fontSize: 13,
+      lineHeight: 18,
+      padding: space[12],
+    },
+    em: {
+      fontStyle: "italic",
+    },
+    h1: heading(20, 26, space[8]),
+    h2: heading(type.title.fontSize, type.title.lineHeight, space[8]),
+    h3: heading(type.secondaryMedium.fontSize, type.secondaryMedium.lineHeight, space[6]),
+    h4: heading(type.secondaryMedium.fontSize, type.secondaryMedium.lineHeight, space[6]),
+    h5: heading(type.secondaryMedium.fontSize, type.secondaryMedium.lineHeight, space[6]),
+    h6: heading(type.secondaryMedium.fontSize, type.secondaryMedium.lineHeight, space[6]),
+    link: {
+      color: color.ember,
+      underline: true,
+    },
+    list: {
+      ...body,
+      bulletColor: color.muted,
+      gapWidth: space[8] * fontScale,
+      markerColor: color.muted,
+    },
+    paragraph: body,
+    strikethrough: {
+      color: ink,
+    },
+    strong: {
+      color: ink,
+      fontWeight: "bold",
+    },
+    table: {
+      borderColor: color.line,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      cellPaddingHorizontal: space[10],
+      cellPaddingVertical: space[8],
+      color: color.textSoft,
+      fontSize: type.secondary.fontSize,
+      headerBackgroundColor: color.surfaceRaised,
+      headerTextColor: color.text,
+      lineHeight: type.secondary.lineHeight,
+      marginBottom: reading ? space[12] : space[8],
+      marginTop: space[4],
+      rowEvenBackgroundColor: color.surfaceElevated,
+      rowOddBackgroundColor: color.surfaceElevated,
+    },
+    taskList: {
+      borderColor: color.muted,
+      checkedColor: color.ember,
+      checkedStrikethrough: false,
+      checkedTextColor: ink,
+    },
+    thematicBreak: {
+      color: color.line,
+      height: StyleSheet.hairlineWidth,
+      marginBottom: space[8],
+      marginTop: space[8],
+    },
+  };
+}
+
+function sameLinkOccurrences(
+  prev: readonly MarkdownLinkOccurrence[],
+  next: readonly MarkdownLinkOccurrence[],
+): boolean {
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    if (prev[i]!.url !== next[i]!.url || prev[i]!.label !== next[i]!.label) return false;
+  }
+  return true;
+}
+
 /**
- * Markdown, drawn from the same parser web uses, so a reply reads the same on
- * every client. Each block is memoised on the exact source it came from, so a
- * streaming message re-parses and re-draws only its trailing block. A person's
- * words take the person profile: their line breaks stand as written.
+ * Native Markdown backed by `react-native-enriched-markdown` (C++ md4c, TextKit 1
+ * `UITextView` on iOS, `AppCompatTextView` on Android). Supports word- and
+ * character-level selection across paragraphs, headings, lists, blockquotes, and
+ * code blocks, plus native inline link pills and per-link context menus.
  */
 export const Markdown = memo(function Markdown(props: {
   /** Text cut short: its blocks offer no copy, which would hand over part as if whole. */
@@ -55,172 +191,165 @@ export const Markdown = memo(function Markdown(props: {
 }): ReactNode {
   const look = props.look ?? "reading";
   const profile = props.profile ?? "assistant";
-  const blocks = useMemo(() => splitMarkdownBlocks(props.text), [props.text]);
-  const prose = (
-    <View
-      style={
-        look === "bubble" ? styles.bubbleProse : look === "trace" ? styles.traceProse : styles.prose
-      }
-    >
-      {blocks.map((source, index) => (
-        <Block
-          key={index}
-          look={look}
-          profile={profile}
-          source={source}
-          streaming={props.streaming === true && index === blocks.length - 1}
+  const excerpt = props.excerpt === true;
+  const streaming = props.streaming === true;
+  const selectable = look !== "bubble";
+
+  const navigation = useReferenceNavigation();
+  const images = useTranscriptImages();
+  const conversationLinks = useConversationLinks();
+  const { fontScale } = useWindowDimensions();
+
+  const hasTranscriptImages = images !== null;
+  const allowInternalLinks = navigation !== null;
+
+  const prepared = useMemo(
+    () =>
+      prepareMarkdown(props.text, {
+        allowInternalLinks,
+        hasTranscriptImages,
+        streaming,
+      }),
+    [allowInternalLinks, hasTranscriptImages, props.text, streaming],
+  );
+
+  const [nativeLinks, setNativeLinks] = useState<readonly MarkdownLinkOccurrence[]>([]);
+  const handleLinksChange = useCallback((links: MarkdownLinkOccurrence[]) => {
+    setNativeLinks((prev) => (sameLinkOccurrences(prev, links) ? prev : links));
+  }, []);
+
+  const linkState = useMarkdownLinks(prepared.links, nativeLinks);
+
+  const baseStyle = useMemo(() => buildBaseMarkdownStyle(look, fontScale), [fontScale, look]);
+  const markdownStyle = useMemo<MarkdownStyle>(
+    () =>
+      linkState.linkVariants === undefined
+        ? baseStyle
+        : { ...baseStyle, linkVariants: linkState.linkVariants },
+    [baseStyle, linkState.linkVariants],
+  );
+
+  const md4cFlags = useMemo(
+    () => ({
+      admonitions: false,
+      hardSoftBreaks: profile === "person",
+      latexMath: false,
+      preserveWindowsPaths: true,
+    }),
+    [profile],
+  );
+
+  const renderers = useMemo(
+    () => ({
+      code: (block: MarkdownCodeBlock) => (
+        <CodeBlock
+          excerpt={excerpt}
+          language={block.language || null}
+          selectable={selectable}
+          text={block.code}
         />
-      ))}
-    </View>
-  );
-  return props.excerpt === true ? <Excerpt value>{prose}</Excerpt> : prose;
-});
-
-/** Set inside an excerpt, whose code and drafts are cut short and offer no copy. */
-const Excerpt = createContext(false);
-
-const Block = memo(function Block(props: {
-  readonly look: MarkdownLook;
-  readonly profile: MarkdownProfile;
-  readonly source: string;
-  readonly streaming: boolean;
-}): ReactNode {
-  const tree = useMemo(
-    () => markdownTree(props.source, props.streaming, props.profile),
-    [props.source, props.streaming, props.profile],
-  );
-  return <Nodes look={props.look} nodes={tree.children} />;
-});
-
-function Nodes(props: {
-  readonly look: MarkdownLook;
-  readonly nodes: readonly RootContent[];
-}): ReactNode {
-  return props.nodes.map((node, index) => <Node key={index} look={props.look} node={node} />);
-}
-
-function Node(props: { readonly look: MarkdownLook; readonly node: RootContent }): ReactNode {
-  const { look, node } = props;
-  switch (node.type) {
-    case "paragraph":
-      if (node.children.some((child) => child.type === "image"))
+      ),
+      image: (block: MarkdownImageBlock) => {
+        const source = classifyMarkdownImageSource(block.url);
+        if (hasTranscriptImages && source.kind === "local") {
+          return <AssetImage alt={block.altText} path={source.path} />;
+        }
         return (
-          <View>
-            {node.children.map((child, index) =>
-              child.type === "image" ? (
-                <MarkdownImage key={index} src={child.url} alt={child.alt ?? ""} />
-              ) : (
-                <Prose key={index} look={look}>
-                  <Spans nodes={[child]} />
-                </Prose>
-              ),
-            )}
-          </View>
+          <SelectableText
+            selectable={selectable}
+            selectionColor={color.selectionHighlight}
+            style={
+              look === "bubble"
+                ? styles.bubbleText
+                : look === "trace"
+                  ? styles.traceText
+                  : styles.readingText
+            }
+          >
+            {block.altText || block.url}
+          </SelectableText>
         );
-      return (
-        <LinkHold look={look} nodes={node.children}>
-          <Prose chips={holdsChip(node.children)} look={look}>
-            <Spans nodes={node.children} />
-          </Prose>
-        </LinkHold>
-      );
-    case "html":
-      return <Prose look={look}>{node.value}</Prose>;
-    case "heading":
-      return (
-        <Text
-          accessibilityRole="header"
-          selectable={look !== "bubble"}
-          style={[headingStyle(look, node.depth), holdsChip(node.children) && chipRoom]}
-        >
-          <ChipProse value={headingStyle(look, node.depth)}>
-            <Spans nodes={node.children} />
-          </ChipProse>
-        </Text>
-      );
-    case "list":
-      return <ListView list={node} look={look} />;
-    case "blockquote":
-      return (
-        <View style={styles.quote}>
-          <Nodes look={look} nodes={node.children} />
-        </View>
-      );
-    case "code":
-      return <CodeBlock language={node.lang ?? null} text={node.value} />;
-    case "thematicBreak":
-      return <View style={styles.rule} />;
-    case "table":
-      return <Table look={look} table={node} />;
-    default:
-      return null;
-  }
-}
-
-function headingStyle(look: MarkdownLook, depth: number): TextStyle {
-  if (look === "bubble") return styles.bubbleHeading;
-  if (look === "trace") return styles.traceHeading;
-  // Three levels are all a phone column can distinguish; deeper headings are
-  // drawn as the smallest one rather than as progressively invisible text.
-  return depth === 1 ? styles.heading1 : depth === 2 ? styles.heading2 : styles.heading3;
-}
-
-/** A paragraph's type in each look. */
-function textStyle(look: MarkdownLook): TextStyle {
-  return look === "bubble"
-    ? styles.bubbleText
-    : look === "trace"
-      ? styles.traceText
-      : styles.readingText;
-}
-
-function Prose(props: {
-  readonly children: ReactNode;
-  readonly chips?: boolean;
-  readonly look: MarkdownLook;
-}): ReactNode {
-  const lines = useContext(TextLines);
-  const style = textStyle(props.look);
-  return (
-    <Text
-      onTextLayout={lines ?? undefined}
-      selectable={props.look !== "bubble"}
-      style={[style, props.chips === true && chipRoom]}
-    >
-      <ChipProse value={style}>{props.children}</ChipProse>
-    </Text>
+      },
+    }),
+    [excerpt, hasTranscriptImages, look, selectable],
   );
-}
 
-function ListView(props: { readonly list: List; readonly look: MarkdownLook }): ReactNode {
-  const { list, look } = props;
+  // Android link long-press menu: lazily mounted only while open.
+  const androidMenuRef = useRef<MenuComponentRef>(null);
+  const [androidMenu, setAndroidMenu] = useState<{
+    readonly actions: readonly LinkAction[];
+    readonly href: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (androidMenu !== null) androidMenuRef.current?.show();
+  }, [androidMenu]);
+
+  const handleLinkLongPress = useMemo(() => {
+    if (Platform.OS !== "android" || conversationLinks === null) return undefined;
+    return ({ url }: { readonly url: string }) => {
+      const actions = linkState.menuFor(url);
+      if (actions.length === 0) return;
+      void Haptics.selectionAsync();
+      setAndroidMenu({ actions, href: url });
+    };
+  }, [conversationLinks, linkState]);
+
+  const handleLinkPress = useCallback(
+    ({ url }: { readonly url: string }) => {
+      linkState.openLink(url);
+    },
+    [linkState],
+  );
+
   return (
-    <View style={styles.list}>
-      {list.children.map((item, index) => (
-        <View key={index} style={styles.listItem}>
-          {item.checked === null || item.checked === undefined ? (
-            <Text style={[textStyle(look), styles.marker]}>
-              {list.ordered === true ? `${(list.start ?? 1) + index}.` : "•"}
-            </Text>
-          ) : (
-            <View style={styles.checkMarker}>
-              <Symbol
-                name={item.checked ? "checkmark.circle.fill" : "circle"}
-                size={15}
-                tint={item.checked ? color.ember : color.muted}
-              />
-            </View>
-          )}
-          {/* Shrinks rather than flexes: a bubble sizes itself by its words, so a
-              flexed body would have no width to fill and draw its marker alone. */}
-          <View style={styles.listBody}>
-            <Nodes look={look} nodes={item.children} />
-          </View>
-        </View>
-      ))}
+    <View style={styles.markdownRoot}>
+      <EnrichedMarkdownText
+        containerStyle={styles.markdownContainer}
+        copyLinksAs="label"
+        enableBlockContextMenu={selectable}
+        enableCodeBlockWrapToggle={false}
+        enableLinkPreview={false}
+        enableTaskListItemToggle={false}
+        flavor="github"
+        {...(linkState.linkContextMenuItems === undefined
+          ? {}
+          : { linkContextMenuItems: linkState.linkContextMenuItems })}
+        {...(linkState.linkPillContent === undefined
+          ? {}
+          : { linkPillContent: linkState.linkPillContent })}
+        markdown={prepared.markdown}
+        markdownStyle={markdownStyle}
+        md4cFlags={md4cFlags}
+        {...(handleLinkLongPress === undefined ? {} : { onLinkLongPress: handleLinkLongPress })}
+        onLinkPress={handleLinkPress}
+        onLinksChange={handleLinksChange}
+        renderers={renderers}
+        resolveImageSource={blockRemoteImageSource}
+        selectable={selectable}
+        selectionColor={color.selectionHighlight}
+        {...(Platform.OS === "android" ? { selectionHandleColor: color.selectionHandle } : {})}
+        selectionMenuConfig={selectionMenuConfig}
+        streaming={streaming}
+        streamingConfig={streamingConfig}
+      />
+      {androidMenu !== null ? (
+        <MenuView
+          actions={androidMenu.actions.map(({ id, title }) => ({ id, title }))}
+          colorScheme="dark"
+          onCloseMenu={() => setAndroidMenu(null)}
+          onPressAction={({ nativeEvent }) => {
+            linkState.performMenuAction(androidMenu.href, nativeEvent.event);
+          }}
+          ref={androidMenuRef}
+          style={styles.androidMenuAnchor}
+        >
+          <View />
+        </MenuView>
+      ) : null}
     </View>
   );
-}
+});
 
 /** Verbatim lines in their own sideways scroller, which must not take the vertical drag. */
 export function CodeLines(props: {
@@ -234,9 +363,13 @@ export function CodeLines(props: {
       showsHorizontalScrollIndicator={false}
       style={styles.codeScroll}
     >
-      <Text selectable={props.selectable !== false} style={styles.codeText}>
+      <SelectableText
+        selectable={props.selectable !== false}
+        selectionColor={color.selectionHighlight}
+        style={styles.codeText}
+      >
         {props.text}
-      </Text>
+      </SelectableText>
     </ScrollView>
   );
 }
@@ -246,179 +379,33 @@ export function CodeLines(props: {
  * because the column leaves no gutter. A draft is words a person will send as
  * their own, so it reads as words and wraps.
  */
-function CodeBlock(props: { readonly language: string | null; readonly text: string }): ReactNode {
+function CodeBlock(props: {
+  readonly excerpt: boolean;
+  readonly language: string | null;
+  readonly selectable: boolean;
+  readonly text: string;
+}): ReactNode {
   const draft = props.language === "draft";
-  const excerpt = useContext(Excerpt);
   return (
     <View style={styles.block}>
       {draft ? (
-        <Text selectable style={styles.draftText}>
+        <SelectableText
+          selectable={props.selectable}
+          selectionColor={color.selectionHighlight}
+          style={styles.draftText}
+        >
           {props.text}
-        </Text>
+        </SelectableText>
       ) : (
-        <CodeLines text={props.text} />
+        <CodeLines selectable={props.selectable} text={props.text} />
       )}
-      {excerpt ? null : (
+      {props.excerpt ? null : (
         <View style={styles.blockCopy}>
           <CopyMark accessibilityLabel={draft ? "Copy draft" : "Copy code"} text={props.text} />
         </View>
       )}
     </View>
   );
-}
-
-/**
- * A table, drawn as rows of equal columns inside its own sideways scroller.
- *
- * React Native has no table layout, so the columns are given one width each:
- * an even share of the space the table has, and never less than a readable
- * cell. Two columns fill the measure; five run past it and the table scrolls
- * within itself, which is how a phone reads a wide table anywhere. Text wraps
- * inside a cell rather than truncating, because the cell is the answer.
- */
-function Table(props: { readonly look: MarkdownLook; readonly table: TableNode }): ReactNode {
-  const { look, table } = props;
-  const [width, setWidth] = useState<number | null>(null);
-  const [head, ...rows] = table.children;
-  const columns = head?.children.length ?? 0;
-  const columnWidth =
-    width === null ? tableMinimumColumnWidth : Math.max(tableMinimumColumnWidth, width / columns);
-  const onLayout = useCallback((event: LayoutChangeEvent): void => {
-    const next = event.nativeEvent.layout.width;
-    setWidth((prev) => (prev === next ? prev : next));
-  }, []);
-  const cellStyle = (index: number): TextStyle[] => [
-    styles.cell,
-    { width: columnWidth },
-    ...(table.align?.[index] === "center" ? [styles.cellCenter] : []),
-    ...(table.align?.[index] === "right" ? [styles.cellRight] : []),
-  ];
-  return (
-    <View onLayout={onLayout} style={styles.table}>
-      <ScrollView directionalLockEnabled horizontal showsHorizontalScrollIndicator>
-        <View>
-          <View style={[styles.tableRow, styles.tableHead]}>
-            {head?.children.map((cell, index) => (
-              <Text
-                key={index}
-                selectable={look !== "bubble"}
-                style={[...cellStyle(index), styles.headCell]}
-              >
-                <Spans nodes={cell.children} />
-              </Text>
-            ))}
-          </View>
-          {rows.map((row, rowIndex) => (
-            <View key={rowIndex} style={styles.tableRow}>
-              {Array.from({ length: columns }, (_, index) => (
-                <Text key={index} selectable={look !== "bubble"} style={cellStyle(index)}>
-                  <Spans nodes={row.children[index]?.children ?? []} />
-                </Text>
-              ))}
-            </View>
-          ))}
-        </View>
-      </ScrollView>
-    </View>
-  );
-}
-
-function Spans(props: { readonly nodes: readonly PhrasingContent[] }): ReactNode {
-  return punctuateLinks(props.nodes).map(({ node, trailing }, index) => (
-    <Span key={index} node={node} trailing={trailing} />
-  ));
-}
-
-function Span(props: { readonly node: PhrasingContent; readonly trailing?: string }): ReactNode {
-  const { node } = props;
-  switch (node.type) {
-    case "text":
-      // A line break in a paragraph's source is a space, as it is on web.
-      return node.value.replaceAll("\n", " ");
-    case "strong":
-      return (
-        <Text style={styles.strong}>
-          <Spans nodes={node.children} />
-        </Text>
-      );
-    case "emphasis":
-      return (
-        <Text style={styles.emphasis}>
-          <Spans nodes={node.children} />
-        </Text>
-      );
-    case "delete":
-      return (
-        <Text style={styles.struck}>
-          <Spans nodes={node.children} />
-        </Text>
-      );
-    case "inlineCode":
-      return <Text style={styles.inlineCode}>{node.value}</Text>;
-    case "break":
-      return "\n";
-    case "html":
-      return node.value;
-    case "image":
-      return <MarkdownImage src={node.url} alt={node.alt ?? ""} />;
-    case "link":
-      return (
-        <ReferenceLink href={node.url} label={plainWords(node.children)} trailing={props.trailing}>
-          <Spans nodes={node.children} />
-        </ReferenceLink>
-      );
-    default:
-      return null;
-  }
-}
-
-/**
- * Words read in place are selected by a hold, so only a paragraph holding a
- * link takes a hold of its own: one that begins on the link offers its places.
- * A bubble is held whole already.
- */
-function LinkHold(props: {
-  readonly children: ReactNode;
-  readonly look: MarkdownLook;
-  readonly nodes: readonly PhrasingContent[];
-}): ReactNode {
-  const links = useConversationLinks();
-  if (props.look === "bubble" || links === null || !holdsLink(props.nodes)) return props.children;
-  return <links.Hold>{props.children}</links.Hold>;
-}
-
-function holdsLink(nodes: readonly PhrasingContent[]): boolean {
-  return nodes.some(
-    (node) =>
-      (node.type === "link" && classifyHref(node.url).kind !== "none") ||
-      ("children" in node && holdsLink(node.children as readonly PhrasingContent[])),
-  );
-}
-
-const chipKinds = new Set(["reference", "file", "team-page"]);
-
-/** Whether a link in `nodes` may draw as a chip. */
-export function holdsChip(nodes: readonly PhrasingContent[]): boolean {
-  return nodes.some(
-    (node) =>
-      (node.type === "link" && chipKinds.has(classifyHref(node.url).kind)) ||
-      ("children" in node && holdsChip(node.children as readonly PhrasingContent[])),
-  );
-}
-
-/** A link's words as plain text: what its chip falls back to and what Copy keeps. */
-export function plainWords(nodes: readonly PhrasingContent[]): string {
-  return nodes
-    .map((node) =>
-      "value" in node && typeof node.value === "string"
-        ? node.value
-        : node.type === "image"
-          ? (node.alt ?? "")
-          : "children" in node
-            ? plainWords(node.children as readonly PhrasingContent[])
-            : "",
-    )
-    .join("");
 }
 
 /**
@@ -431,25 +418,26 @@ export function PlainProse(props: {
 }): ReactNode {
   const lines = useContext(TextLines);
   const { tone = "default" } = props;
+  if (tone === "default") {
+    return (
+      <SelectableText selectionColor={color.selectionHighlight} style={styles.readingText}>
+        {props.text}
+      </SelectableText>
+    );
+  }
   return (
-    <Text
-      onTextLayout={lines ?? undefined}
-      selectable={tone === "default"}
-      style={tone === "default" ? styles.readingText : styles.bubbleText}
-    >
+    <Text onTextLayout={lines ?? undefined} selectable={false} style={styles.bubbleText}>
       {props.text}
     </Text>
   );
 }
 
-/** The narrowest a column may be and still hold a short answer on one line. */
-const tableMinimumColumnWidth = 112;
-
 const styles = StyleSheet.create({
+  androidMenuAnchor: { bottom: 0, left: 0, position: "absolute" },
   block: {
     backgroundColor: color.surfaceElevated,
-    borderRadius: radius.md,
     borderCurve: "continuous",
+    borderRadius: radius.md,
     overflow: "hidden",
   },
   blockCopy: {
@@ -462,23 +450,7 @@ const styles = StyleSheet.create({
     top: 0,
     width: 38,
   },
-  bubbleHeading: { ...type.bubble, color: color.text, fontWeight: "600" },
-  bubbleProse: { gap: space[8] },
   bubbleText: { ...type.bubble, color: color.text },
-  cell: {
-    ...type.secondary,
-    color: color.textSoft,
-    paddingHorizontal: space[10],
-    paddingVertical: space[8],
-  },
-  cellCenter: { textAlign: "center" },
-  cellRight: { textAlign: "right" },
-  checkMarker: {
-    alignItems: "center",
-    height: type.reading.lineHeight,
-    justifyContent: "center",
-    width: 18,
-  },
   codeScroll: { maxHeight: 320 },
   codeText: {
     color: color.textSoft,
@@ -496,58 +468,8 @@ const styles = StyleSheet.create({
     paddingRight: 42,
     paddingVertical: space[10],
   },
-  emphasis: { fontStyle: "italic" },
-  headCell: { ...type.secondaryMedium, color: color.text },
-  heading1: { ...type.title, color: color.text, fontSize: 20, lineHeight: 26 },
-  heading2: { ...type.title, color: color.text },
-  heading3: { ...type.secondaryMedium, color: color.text },
-  inlineCode: {
-    backgroundColor: "rgba(255, 255, 255, 0.08)",
-    color: color.textSoft,
-    fontFamily: monoFontFamily,
-    fontSize: 14,
-  },
-  list: { gap: space[4] },
-  listBody: { flexShrink: 1, gap: space[4] },
-  listItem: { flexDirection: "row", gap: space[8] },
-  marker: { color: color.muted, minWidth: 18 },
-  prose: { gap: space[12] },
-  quote: {
-    borderLeftColor: color.lineStrong,
-    borderLeftWidth: 2,
-    borderRadius: radius.xs,
-    gap: space[4],
-    paddingLeft: space[10],
-  },
-  // An agent's turn is this app's reading surface, so it takes the full text
-  // colour rather than the softened one a caption or a label uses.
+  markdownContainer: { flexShrink: 1, minWidth: 0 },
+  markdownRoot: { flexShrink: 1, minWidth: 0 },
   readingText: { ...type.reading, color: color.text },
-  rule: { backgroundColor: color.line, height: StyleSheet.hairlineWidth },
-  strong: { fontWeight: "600" },
-  struck: { textDecorationLine: "line-through" },
-  // The same ground and frame as a code block: a table is verbatim structure,
-  // read in the same register as verbatim text.
-  /** A thought in a trace: the trace's 14 on 19, in its soft ink, with its headings only bolder. */
-  traceHeading: { color: color.textSoft, fontSize: 14, fontWeight: "600", lineHeight: 19 },
-  traceProse: { gap: space[8] },
   traceText: { color: color.textSoft, fontSize: 14, fontWeight: "400", lineHeight: 19 },
-  table: {
-    backgroundColor: color.surfaceElevated,
-    borderRadius: radius.md,
-    overflow: "hidden",
-  },
-  tableHead: { backgroundColor: color.surfaceRaised },
-  tableRow: {
-    borderTopColor: color.line,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    flexDirection: "row",
-  },
 });
-
-function MarkdownImage({ src, alt }: { src: string; alt: string }) {
-  const images = useTranscriptImages();
-  const source = classifyMarkdownImageSource(src);
-  // Internet images stay words: loading one could carry a secret out.
-  if (images && source.kind === "local") return <AssetImage path={source.path} alt={alt} />;
-  return <Text>{alt || src}</Text>;
-}

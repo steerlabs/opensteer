@@ -11,14 +11,12 @@ import { useNavigation } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import { useMemo, type ReactNode } from "react";
-import { Alert, Linking, Platform, StyleSheet } from "react-native";
+import { Alert, Linking, Platform } from "react-native";
 import { openMobileTab } from "../browser/open-tab.js";
 import { systemBrowserLabel } from "../browser/system-browser.js";
 import { useHereDeviceId } from "../computers/here-device.js";
 import { useReferenceNavigation } from "../markdown/reference-context.js";
 import { computerSymbols } from "../screens/settings-model.js";
-import { color, radius } from "../theme.js";
-import { HoldMenu } from "./hold-menu.js";
 import { ConversationLinksContext, type ConversationLinks } from "./link-context.js";
 
 /** The system's way, which is how every link opened before a phone could browse. */
@@ -61,6 +59,39 @@ export function ConversationLinksProvider(props: {
         url,
       });
     };
+    let cachedMenuKey = "";
+    let cachedMachines: unknown = null;
+    let cachedHomes: unknown = null;
+    let cachedEnvironments: unknown = null;
+    let cachedThreads: unknown = null;
+    const menuSignature = (): string => {
+      const snapshot = hostClient.getSnapshot();
+      if (
+        snapshot.machines === cachedMachines &&
+        snapshot.browserProfileHomes === cachedHomes &&
+        snapshot.environments === cachedEnvironments &&
+        snapshot.threads === cachedThreads
+      ) {
+        return cachedMenuKey;
+      }
+      cachedMachines = snapshot.machines;
+      cachedHomes = snapshot.browserProfileHomes;
+      cachedEnvironments = snapshot.environments;
+      cachedThreads = snapshot.threads;
+      const { hold } = linkPlaces(snapshot, {
+        conversationRunnerId:
+          threadId === undefined ? null : conversationComputerId(snapshot, threadId),
+        hereId,
+        url: "https://example.invalid",
+      });
+      cachedMenuKey = hold
+        .map(
+          (place) =>
+            `${place.id}\u001f${place.here ? "1" : "0"}\u001f${place.name}\u001f${place.glyph}`,
+        )
+        .join("\u001e");
+      return cachedMenuKey;
+    };
     /**
      * A reply link shows its opening screen over this conversation; anything it can't open goes to
      * the system's browser instead.
@@ -83,7 +114,6 @@ export function ConversationLinksProvider(props: {
       });
     };
     return {
-      Hold: ReadingHold,
       open: (url) => {
         if (isInternalHref(url)) {
           void references?.open(url);
@@ -136,6 +166,16 @@ export function ConversationLinksProvider(props: {
           if (place) openOn(url, place);
         }
       },
+      menuKey: menuSignature,
+      subscribeMenu: (listener) => {
+        let current = menuSignature();
+        return hostClient.subscribe(() => {
+          const next = menuSignature();
+          if (next === current) return;
+          current = next;
+          listener();
+        });
+      },
     };
   }, [deploymentId, hereId, hostClient, navigation, onOpen, references, threadId]);
   return (
@@ -145,19 +185,4 @@ export function ConversationLinksProvider(props: {
   );
 }
 
-/**
- * Selectable words take no menu of their own; only a link held in them does.
- * Lifted, they keep the page's ground, so nothing under them shows through.
- */
-function ReadingHold(props: { readonly children: ReactNode }): ReactNode {
-  return (
-    <HoldMenu actions={noActions} onAction={noop} previewRadius={radius.md} style={styles.reading}>
-      {props.children}
-    </HoldMenu>
-  );
-}
-
-const noActions: readonly never[] = [];
 function noop(): void {}
-
-const styles = StyleSheet.create({ reading: { backgroundColor: color.background } });

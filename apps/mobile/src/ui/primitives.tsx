@@ -1,3 +1,4 @@
+import { SelectableText, useInSelectableText } from "@opensteer/mobile-selectable-text";
 import { useEffect, type ReactNode } from "react";
 import {
   ActivityIndicator,
@@ -75,6 +76,31 @@ export function AppText(props: {
   readonly style?: StyleProp<TextStyle>;
 }): ReactNode {
   const role = props.role ?? "body";
+  const inSelectable = useInSelectableText();
+  const resolvedStyle =
+    props.inline === true
+      ? props.style
+      : [type[role], { color: textTone(props.tone ?? "default") }, props.style];
+  if (props.selectable === true || inSelectable) {
+    return (
+      <SelectableText
+        accessibilityHint={props.accessibilityHint}
+        accessibilityLabel={props.accessibilityLabel}
+        {...(props.noHyphens === true ? { android_hyphenationFrequency: "none" as const } : {})}
+        {...(props.balanced === true
+          ? { lineBreakStrategyIOS: "push-out" as const, textBreakStrategy: "balanced" as const }
+          : {})}
+        ellipsizeMode={props.ellipsizeMode}
+        maxFontSizeMultiplier={props.maxFontSizeMultiplier}
+        numberOfLines={props.numberOfLines}
+        selectable
+        selectionColor={color.selectionHighlight}
+        style={resolvedStyle}
+      >
+        {props.children}
+      </SelectableText>
+    );
+  }
   return (
     <Text
       accessibilityHint={props.accessibilityHint}
@@ -87,11 +113,7 @@ export function AppText(props: {
       maxFontSizeMultiplier={props.maxFontSizeMultiplier}
       numberOfLines={props.numberOfLines}
       selectable={props.selectable}
-      style={
-        props.inline === true
-          ? props.style
-          : [type[role], { color: textTone(props.tone ?? "default") }, props.style]
-      }
+      style={resolvedStyle}
     >
       {props.children}
     </Text>
@@ -679,9 +701,13 @@ export function CodeBlock(props: {
         // A code block inside a transcript must not steal the vertical drag.
         directionalLockEnabled
       >
-        <Text selectable style={[type.caption, styles.codeText]}>
+        <SelectableText
+          selectable
+          selectionColor={color.selectionHighlight}
+          style={[type.caption, styles.codeText]}
+        >
           {props.text}
-        </Text>
+        </SelectableText>
       </ScrollView>
     </View>
   );
