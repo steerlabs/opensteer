@@ -2,6 +2,14 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
+
+// The offer ships switched off until the Cloud Computer launches; these tests read it on.
+const offer = vi.hoisted(() => ({ on: true }));
+vi.mock("../computers/cloud-computer-offer.js", () => ({
+  get phoneOffersCloudComputer() {
+    return offer.on;
+  },
+}));
 import { MockHostClient } from "@opensteer/client/mock";
 import type { HomeKindFact } from "@opensteer/client/computers";
 import type { CloudComputerView } from "@opensteer/control-plane-protocol";
@@ -168,6 +176,19 @@ it("shows a Mac Home its Remote access and the Cloud Computer entry, and nothing
     await act(async () => remote.onPress());
     expect(state.navigated).toEqual(["SettingsAccount"]);
   });
+});
+
+it("shows a Mac Home no Cloud Computer entry while the phone doesn't offer one", async () => {
+  offer.on = false;
+  try {
+    state.home = { kind: fact("mac"), computer: null };
+    await open(homeMac, async () => {
+      expect(keys()).toContain("remote-access");
+      expect(keys()).not.toContain("cloud-computer");
+    });
+  } finally {
+    offer.on = true;
+  }
 });
 
 it("shows a server Home its address and owner, never Remote access or the Cloud Computer offer", async () => {

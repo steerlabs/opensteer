@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -8,28 +7,19 @@ import {
   assertCertificateMatchesPrivateKey,
   assertMobileIosFingerprintComplete,
   normalizeCertificateFile,
+  parseEasProjectId,
   parseMobileIosFingerprint,
-  readArchiveRuntimeVersion,
-  resolveIosUpdatesSettings,
+  parseRuntimeVersion,
   validateCodeSigningCertificatePem,
   validateUpdatesPrivateKeyFile,
-  verifyPreparedIosUpdatesConfig,
+  verifyExpoUpdatesPlist,
+  verifyPublishedUpdateGroup,
 } from "../scripts/mobile-ios-ota.ts";
-import {
-  buildEasUpdateArgs,
-  iosUpdateEnv,
-  parsePublishArgs,
-  verifyPublishedEasUpdateJson,
-} from "../scripts/publish-ios-update.ts";
 
 const mobileRoot = path.resolve(import.meta.dirname, "../apps/mobile");
 const projectId = "11111111-1111-4111-8111-111111111111";
 const sampleHash = "a".repeat(40);
-
-const requireFromMobile = createRequire(path.join(mobileRoot, "package.json"));
-const plist = requireFromMobile("@expo/plist").default as {
-  build(obj: Record<string, unknown>): string;
-};
+const group = "22222222-2222-4222-8222-222222222222";
 
 function createTestCertPair(
   dir: string,
@@ -144,25 +134,35 @@ function validCompleteSources() {
   ];
 }
 
-describe("mobile iOS OTA configuration and publishing", () => {
+describe("mobile iOS OTA checks", () => {
   it.skipIf(process.platform === "win32")(
-    "validates real X.509 code-signing certs, rejects bogus/non-codesigning/combined PEMs, and matches private keys",
+    "takes only a real code-signing certificate inside apps/mobile, and matches it to its key",
     () => {
-      const dir = mkdtempSync(path.join(tmpdir(), "opensteer-ota-cert-"));
+      // Under apps/mobile (its .expo is ignored), because a certificate must ship in the build.
+      mkdirSync(path.join(mobileRoot, ".expo"), { recursive: true });
+      const dir = mkdtempSync(path.join(mobileRoot, ".expo", "ota-cert-test-"));
+      const outside = mkdtempSync(path.join(tmpdir(), "opensteer-ota-cert-"));
       try {
         const good = createTestCertPair(dir, { codeSigning: true });
         const other = createTestCertPair(dir, { codeSigning: true });
         const noCodeSigning = createTestCertPair(dir, { codeSigning: false });
 
         const normalized = normalizeCertificateFile(mobileRoot, good.certPath);
-        expect(path.isAbsolute(normalized.path)).toBe(false);
-        expect(path.join(mobileRoot, normalized.path)).toBe(good.certPath);
+        expect(normalized.path).toBe(`./${path.relative(mobileRoot, good.certPath)}`);
+        expect(normalizeCertificateFile(mobileRoot, normalized.path).pem).toBe(normalized.pem);
+
+        const elsewhere = createTestCertPair(outside, { codeSigning: true });
+        expect(() => normalizeCertificateFile(mobileRoot, elsewhere.certPath)).toThrow(
+          /inside apps\/mobile/u,
+        );
+        expect(() => normalizeCertificateFile(mobileRoot, "./missing.pem")).toThrow(
+          /does not exist/u,
+        );
 
         const validatedKey = validateUpdatesPrivateKeyFile(good.keyPath, dir);
         expect(() =>
           assertCertificateMatchesPrivateKey(normalized.pem, validatedKey.key),
         ).not.toThrow();
-
         const otherKey = validateUpdatesPrivateKeyFile(other.keyPath, dir);
         expect(() => assertCertificateMatchesPrivateKey(normalized.pem, otherKey.key)).toThrow(
           /does not match/u,
@@ -187,110 +187,19 @@ describe("mobile iOS OTA configuration and publishing", () => {
         expect(() => validateCodeSigningCertificatePem(good.certPem, 0)).toThrow(
           /not valid at the current time/u,
         );
-
-        expect(
-          buildEasUpdateArgs({
-            channel: "production",
-            message: "fix: composer focus (abc123456)",
-            privateKeyPath: validatedKey.path,
-          }),
-        ).toStrictEqual([
-          "update",
-          "--platform",
-          "ios",
-          "--channel",
-          "production",
-          "--environment",
-          "production",
-          "--message",
-          "fix: composer focus (abc123456)",
-          "--private-key-path",
-          validatedKey.path,
-          "--json",
-          "--non-interactive",
-        ]);
       } finally {
         rmSync(dir, { recursive: true, force: true });
+        rmSync(outside, { recursive: true, force: true });
       }
     },
   );
 
-  it("strips preview/mock/override vars in iosUpdateEnv, enables strict production guard, and verifies published JSON", () => {
-    const env = iosUpdateEnv(
-      {
-        OPENSTEER_MOBILE_EAS_PROJECT_ID: projectId,
-        OPENSTEER_MOBILE_BUILD_NUMBER: "99",
-        OPENSTEER_MOBILE_GOOGLE_SERVICES_FILE: "/missing.json",
-        EXPO_PUBLIC_OPENSTEER_MOCK: "1",
-        EXPO_PUBLIC_OPENSTEER_MOCK_PHONE: "away",
-        EXPO_PUBLIC_OPENSTEER_BUILD_PROFILE: "preview",
-        EXPO_PUBLIC_OPENSTEER_ACCOUNT_ORIGIN: "http://localhost:3000",
-        __EXPO_ENV_LOADED: "1",
-        EXPO_UPDATES_FINGERPRINT_OVERRIDE: "deadbeef",
-        PATH: "/bin",
-      },
-      mobileRoot,
-    );
-    expect(env).toStrictEqual({
-      OPENSTEER_MOBILE_EAS_PROJECT_ID: projectId,
-      OPENSTEER_MOBILE_UPDATES_CHANNEL: "production",
-      OPENSTEER_MOBILE_UPDATES_ENABLED: "1",
-      OPENSTEER_MOBILE_STRICT_PRODUCTION: "1",
-      OPENSTEER_MOBILE_EXPECTED_EAS_PROJECT_ID: projectId,
-      OPENSTEER_MOBILE_EXPECTED_UPDATES_CHANNEL: "production",
-      OPENSTEER_MOBILE_EXPECTED_CERTIFICATE_FILE: "",
-      CI: "1",
-      LANG: "en_US.UTF-8",
-      EXPO_NO_DOTENV: "1",
-      EXPO_PUBLIC_OPENSTEER_ACCOUNT_ORIGIN: "https://accounts.opensteer.com",
-      EXPO_PUBLIC_OPENSTEER_PORTAL_ORIGIN: "https://app.opensteer.com",
-      PATH: "/bin",
-    });
-
-    expect(() =>
-      resolveIosUpdatesSettings(
-        { OPENSTEER_MOBILE_EAS_PROJECT_ID: projectId, OPENSTEER_MOBILE_UPDATES_ENABLED: "0" },
-        mobileRoot,
-        { allowDisabled: false },
-      ),
-    ).toThrow(/updates to be enabled/u);
-
-    expect(
-      verifyPublishedEasUpdateJson(
-        `Notice line\n${JSON.stringify([{ id: "u1", group: "g1", runtimeVersion: sampleHash }])}`,
-        sampleHash,
-      ),
-    ).toStrictEqual([{ id: "u1", group: "g1", runtimeVersion: sampleHash }]);
-    expect(() =>
-      verifyPublishedEasUpdateJson(
-        JSON.stringify([{ id: "u1", group: "g1", runtimeVersion: "b".repeat(40) }]),
-        sampleHash,
-      ),
-    ).toThrow(/unexpected runtimeVersion/u);
-  });
-
-  it("parses CLI arguments cleanly and rejects unknown or missing values", () => {
-    expect(
-      parsePublishArgs([
-        "--runtime",
-        sampleHash,
-        "--message",
-        "hotfix",
-        "--private-key",
-        "/tmp/key.pem",
-        "--dry-run",
-      ]),
-    ).toStrictEqual({
-      help: false,
-      fingerprintOnly: false,
-      dryRun: true,
-      runtime: sampleHash,
-      archive: undefined,
-      message: "hotfix",
-      privateKey: "/tmp/key.pem",
-    });
-    expect(() => parsePublishArgs(["--runtime"])).toThrow(/requires a value/u);
-    expect(() => parsePublishArgs(["--wat"])).toThrow(/Unknown argument/u);
+  it("parses project IDs and runtime fingerprints strictly", () => {
+    expect(parseEasProjectId(` ${projectId} `)).toBe(projectId);
+    expect(() => parseEasProjectId("not-a-uuid")).toThrow(/EAS project UUID/u);
+    expect(() => parseEasProjectId(undefined)).toThrow(/EAS project UUID/u);
+    expect(parseRuntimeVersion(sampleHash.toUpperCase(), "x")).toBe(sampleHash);
+    expect(() => parseRuntimeVersion("1.0.0", "x")).toThrow(/hex runtime fingerprint/u);
   });
 
   it("requires actual native directory sources and blocks config-only autolinking or leaked .build artifacts", () => {
@@ -351,110 +260,83 @@ describe("mobile iOS OTA configuration and publishing", () => {
     );
   });
 
-  it("reads EXUpdates.bundle/fingerprint from .xcarchive, .app, or direct file", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "opensteer-archive-"));
-    try {
-      const bundleDir = path.join(
-        dir,
-        "Opensteer.xcarchive/Products/Applications/Opensteer.app/EXUpdates.bundle",
-      );
-      mkdirSync(bundleDir, { recursive: true });
-      const fpFile = path.join(bundleDir, "fingerprint");
-      writeFileSync(fpFile, `${sampleHash}\n`);
+  describe("a built app's Expo.plist", () => {
+    const plist = (overrides: Record<string, unknown> = {}) => ({
+      EXUpdatesEnabled: true,
+      EXUpdatesURL: `https://u.expo.dev/${projectId}`,
+      EXUpdatesRequestHeaders: { "expo-channel-name": "beta" },
+      EXUpdatesCheckOnLaunch: "ALWAYS",
+      EXUpdatesLaunchWaitMs: 0,
+      EXUpdatesRuntimeVersion: "file:fingerprint",
+      ...overrides,
+    });
+    const expected = { projectId, channel: "beta" };
 
-      expect(readArchiveRuntimeVersion(path.join(dir, "Opensteer.xcarchive"))).toBe(sampleHash);
-      expect(
-        readArchiveRuntimeVersion(
-          path.join(dir, "Opensteer.xcarchive/Products/Applications/Opensteer.app"),
-        ),
-      ).toBe(sampleHash);
-      expect(readArchiveRuntimeVersion(fpFile)).toBe(sampleHash);
+    it("passes when it is the track and project the release built", () => {
+      expect(() => verifyExpoUpdatesPlist(plist(), expected)).not.toThrow();
+    });
 
-      const emptyArchive = path.join(dir, "Empty.xcarchive");
-      mkdirSync(emptyArchive);
-      expect(() => readArchiveRuntimeVersion(emptyArchive)).toThrow(
-        /EXUpdates\.bundle\/fingerprint/u,
+    it.each([
+      [{ EXUpdatesEnabled: false }, /EXUpdatesEnabled/u],
+      [{ EXUpdatesURL: "https://u.expo.dev/other" }, /EXUpdatesURL/u],
+      [{ EXUpdatesRequestHeaders: { "expo-channel-name": "stable" } }, /expo-channel-name/u],
+      [{ EXUpdatesRequestHeaders: undefined }, /expo-channel-name/u],
+      [{ EXUpdatesCheckOnLaunch: "NEVER" }, /EXUpdatesCheckOnLaunch/u],
+      [{ EXUpdatesLaunchWaitMs: 5000 }, /EXUpdatesLaunchWaitMs/u],
+      [{ EXUpdatesRuntimeVersion: "1.0.0" }, /EXUpdatesRuntimeVersion/u],
+      [{ EXUpdatesCodeSigningCertificate: "pem" }, /unexpectedly contains/u],
+    ])("refuses %o", (overrides, message) => {
+      expect(() => verifyExpoUpdatesPlist(plist(overrides), expected)).toThrow(message);
+    });
+
+    it("requires the signing certificate a signed build was made with", () => {
+      expect(() => verifyExpoUpdatesPlist(plist(), { ...expected, certificatePem: "pem" })).toThrow(
+        /missing EXUpdatesCodeSigningCertificate/u,
       );
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    });
   });
 
-  it.skipIf(process.platform === "win32")(
-    "verifies generated Expo.plist including exact code-signing certificate bytes",
-    () => {
-      const iosDir = mkdtempSync(path.join(tmpdir(), "opensteer-plist-"));
-      try {
-        const good = createTestCertPair(iosDir, { codeSigning: true });
-        const other = createTestCertPair(iosDir, { codeSigning: true });
-        const supporting = path.join(iosDir, "Opensteer/Supporting");
-        mkdirSync(supporting, { recursive: true });
-        const plistPath = path.join(supporting, "Expo.plist");
+  describe("a published update group", () => {
+    it("reads `eas update --json`", () => {
+      const stdout = `Publishing...\n${JSON.stringify([
+        { id: "u1", group, platform: "ios", runtimeVersion: sampleHash, branch: "beta" },
+      ])}`;
+      expect(verifyPublishedUpdateGroup(stdout, sampleHash)).toStrictEqual({
+        group,
+        runtimeVersion: sampleHash,
+      });
+    });
 
-        writeFileSync(
-          plistPath,
-          plist.build({
-            EXUpdatesEnabled: true,
-            EXUpdatesURL: `https://u.expo.dev/${projectId}`,
-            EXUpdatesRequestHeaders: { "expo-channel-name": "production" },
-            EXUpdatesCheckOnLaunch: "ALWAYS",
-            EXUpdatesLaunchWaitMs: 0,
-            EXUpdatesRuntimeVersion: "file:fingerprint",
-          }),
-        );
-        expect(() =>
-          verifyPreparedIosUpdatesConfig(iosDir, mobileRoot, {
-            enabled: true,
-            projectId,
-            channel: "production",
-          }),
-        ).not.toThrow();
-        expect(() =>
-          verifyPreparedIosUpdatesConfig(iosDir, mobileRoot, {
-            enabled: true,
-            projectId,
-            channel: "production",
-            certificatePem: good.certPem,
-          }),
-        ).toThrow(/EXUpdatesCodeSigningCertificate/u);
+    it("reads `eas update:republish --json`", () => {
+      const stdout = JSON.stringify([
+        { id: "u2", group, platform: "ios", runtime: { version: sampleHash } },
+      ]);
+      expect(verifyPublishedUpdateGroup(stdout, sampleHash).group).toBe(group);
+    });
 
-        writeFileSync(
-          plistPath,
-          plist.build({
-            EXUpdatesEnabled: true,
-            EXUpdatesURL: `https://u.expo.dev/${projectId}`,
-            EXUpdatesRequestHeaders: { "expo-channel-name": "production" },
-            EXUpdatesCheckOnLaunch: "ALWAYS",
-            EXUpdatesLaunchWaitMs: 0,
-            EXUpdatesRuntimeVersion: "file:fingerprint",
-            EXUpdatesCodeSigningCertificate: good.certPem,
-            EXUpdatesCodeSigningMetadata: { keyid: "main", alg: "rsa-v1_5-sha256" },
-          }),
-        );
-        expect(() =>
-          verifyPreparedIosUpdatesConfig(iosDir, mobileRoot, {
-            enabled: true,
-            projectId,
-            channel: "production",
-            certificatePem: good.certPem,
-          }),
-        ).not.toThrow();
-        expect(() =>
-          verifyPreparedIosUpdatesConfig(iosDir, mobileRoot, {
-            enabled: true,
-            projectId,
-            channel: "production",
-            certificatePem: other.certPem,
-          }),
-        ).toThrow(/does not match/u);
-
-        writeFileSync(plistPath, plist.build({ EXUpdatesEnabled: false }));
-        expect(() =>
-          verifyPreparedIosUpdatesConfig(iosDir, mobileRoot, { enabled: false }),
-        ).not.toThrow();
-      } finally {
-        rmSync(iosDir, { recursive: true, force: true });
-      }
-    },
-  );
+    it.each([
+      ["no JSON", "done", /no JSON update list/u],
+      ["an empty list", "[]", /empty update list/u],
+      [
+        "two groups",
+        JSON.stringify([
+          { group, platform: "ios", runtimeVersion: sampleHash },
+          { group: group.replace(/2/gu, "3"), platform: "ios", runtimeVersion: sampleHash },
+        ]),
+        /2 update groups/u,
+      ],
+      [
+        "an Android update",
+        JSON.stringify([{ group, platform: "android", runtimeVersion: sampleHash }]),
+        /android update/u,
+      ],
+      [
+        "another runtime",
+        JSON.stringify([{ group, platform: "ios", runtimeVersion: "b".repeat(40) }]),
+        /expected a{40}/u,
+      ],
+    ])("refuses %s", (_name, stdout, message) => {
+      expect(() => verifyPublishedUpdateGroup(stdout, sampleHash)).toThrow(message);
+    });
+  });
 });

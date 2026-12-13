@@ -4,6 +4,14 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// The offer ships switched off until the Cloud Computer launches; these tests read it on.
+const offer = vi.hoisted(() => ({ on: true }));
+vi.mock("./cloud-computer-offer.js", () => ({
+  get phoneOffersCloudComputer() {
+    return offer.on;
+  },
+}));
+
 const store = vi.hoisted(() => ({ items: new Map<string, string>(), navigated: [] as string[] }));
 vi.mock("expo-secure-store", () => ({
   getItemAsync: async (key: string) => store.items.get(key) ?? null,
@@ -120,5 +128,18 @@ describe("the asleep moment on the phone", () => {
     await show(moment({ homeKind: "mac", moment: "tool:call_1", lineAlways: true }));
     expect(text()).toContain("Couldn’t reach MacBook Air: asleep");
     expect(text()).toContain("Keep agents working while your Mac sleeps");
+  });
+
+  it("never suggests a Cloud Computer while the phone doesn't offer one", async () => {
+    offer.on = false;
+    try {
+      await show(<GateAsleepLine deploymentId="dep_1" macHome />);
+      expect(text()).toBe("");
+      await show(moment({ homeKind: "mac", moment: "tool:call_1", lineAlways: true }));
+      expect(text()).toBe("Couldn’t reach MacBook Air: asleep");
+      expect(store.items.size).toBe(0);
+    } finally {
+      offer.on = true;
+    }
   });
 });

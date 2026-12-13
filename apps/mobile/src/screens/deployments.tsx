@@ -87,6 +87,7 @@ import { Welcome } from "./welcome.js";
 import { useCloudComputerIds } from "./cloud-computer-ids.js";
 import { deploymentsTitle } from "./deployments-title.js";
 import { headerActions } from "../navigation-header.js";
+import { phoneOffersCloudComputer } from "../computers/cloud-computer-offer.js";
 import { attentionPhrase } from "../ui/attention-phrase.js";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
 
@@ -774,7 +775,9 @@ export function DeploymentsScreen(): ReactNode {
           failure={failure?.text ?? null}
           mode="empty"
           onAccount={() => signInAccount()}
-          onCloudComputer={() => navigation.navigate("CloudComputer")}
+          {...(phoneOffersCloudComputer
+            ? { onCloudComputer: () => navigation.navigate("CloudComputer") }
+            : {})}
           onRefresh={refresh}
           onSignOut={signOutAccount}
           onSwitchSignIn={switchSignIn}

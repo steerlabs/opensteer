@@ -1,0 +1,318 @@
+name: Mobile iOS release
+# The iPhone app ships on two tracks of one App Store listing; scripts/mobile-ios-release.ts
+# decides and does each step, and apps/mobile/README.md explains the model and the setup.
+# - Beta (TestFlight): every main push whose CI succeeds and that changes the app. Its update is
+#   published to the beta channel, after a new TestFlight build when no beta binary has its
+#   native fingerprint.
+# - Stable (App Store): only by promoting a beta, behind the mobile-stable environment's reviewers.
+#   The beta's exact update group is republished to the stable channel, after a store build for
+#   App Review when no stable binary has its fingerprint.
+# Fingerprints are computed on the macOS runner that builds, because a commit fingerprints
+# differently on another OS. Nothing runs until the MOBILE_EAS_PROJECT_ID variable is set.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Promote a beta to stable, or build a new TestFlight binary from main
+        type: choice
+        options: [promote-stable, build-beta]
+        default: promote-stable
+        required: true
+      beta_version:
+        description: Beta version to promote, such as 0.1.240 (blank promotes the newest beta)
+        type: string
+      store_build:
+        description: Promote with a new App Store build even if one has the beta's fingerprint
+        type: boolean
+        default: false
+permissions:
+  contents: read
+# One run per track at a time, never cancelled once started. GitHub keeps only the newest run
+# waiting, which batches the merges that land meanwhile into one beta. A CI completion that
+# cannot release (red, not a main push, a fork) gets a group of its own, so it never replaces a
+# waiting release; plan's condition below skips it.
+concurrency:
+  group: >-
+    mobile-ios-${{ github.event_name == 'workflow_dispatch' &&
+    (inputs.action == 'promote-stable' && 'stable' || 'beta') ||
+    github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+    github.event.workflow_run.head_branch == 'main' &&
+    github.event.workflow_run.head_repository.full_name == github.repository && 'beta' ||
+    format('ignored-{0}', github.run_id) }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+env:
+  EAS_CLI_VERSION: 28.3.1
+jobs:
+  plan:
+    if: >-
+      github.repository == 'steerlabs/opensteer' && vars.MOBILE_EAS_PROJECT_ID != '' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      track: ${{ steps.plan.outputs.track }}
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      force_build: ${{ steps.plan.outputs.force_build }}
+      fingerprint: ${{ steps.plan.outputs.fingerprint }}
+      group: ${{ steps.plan.outputs.group }}
+      needs_binary: ${{ steps.plan.outputs.needs_binary }}
+    steps:
+      # Full history and tags: versions derive from history, and tags record what shipped.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: package.json
+      # The run that waited may carry an older commit than one whose run it replaced, since CI runs
+      # finish out of order: the plan ships main's newest commit whose CI passed instead.
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'auto' }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+          CI_WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          BETA_VERSION: ${{ inputs.beta_version }}
+          STORE_BUILD: ${{ inputs.store_build }}
+        run: |
+          if [ "$MODE" = auto ]; then
+            LATEST_PASSED_SHA=$(gh api \
+              "repos/$REPO/actions/workflows/$CI_WORKFLOW_ID/runs?branch=main&event=push&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // ""')
+            export LATEST_PASSED_SHA
+          fi
+          node scripts/mobile-ios-release.ts plan
+
+  beta:
+    needs: plan
+    if: needs.plan.outputs.track == 'beta'
+    runs-on: macos-26
+    timeout-minutes: 120
+    outputs:
+      build_tag: ${{ steps.release.outputs.build_tag }}
+      update_tag: ${{ steps.release.outputs.update_tag }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      OPENSTEER_MOBILE_EAS_PROJECT_ID: ${{ vars.MOBILE_EAS_PROJECT_ID }}
+      NODE_OPTIONS: --max-old-space-size=8192
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - name: Install the toolchain and dependencies
+        run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          test -n "$EXPO_TOKEN" || { echo "::error::Set the EXPO_TOKEN secret."; exit 1; }
+          npm install --global "eas-cli@$EAS_CLI_VERSION"
+          command -v pod >/dev/null || brew install cocoapods
+          command -v fastlane >/dev/null || brew install fastlane
+          pnpm install --frozen-lockfile
+      # EAS's credentials step cannot import the distribution certificate without it.
+      - name: Trust Apple's WWDR G3 intermediate
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/AppleWWDRCAG3.cer" https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer
+          sudo security add-certificates -k /Library/Keychains/System.keychain "$RUNNER_TEMP/AppleWWDRCAG3.cer" || true
+      # Optional end-to-end update signing: the public certificate is committed under apps/mobile,
+      # the private key is a secret. Turning it on changes the fingerprint, so decide it before
+      # the first store build.
+      - name: Load the update signing key
+        if: vars.MOBILE_UPDATES_CERTIFICATE_FILE != ''
+        env:
+          CERTIFICATE_FILE: ${{ vars.MOBILE_UPDATES_CERTIFICATE_FILE }}
+          PRIVATE_KEY: ${{ secrets.MOBILE_UPDATES_PRIVATE_KEY }}
+        run: |
+          test -n "$PRIVATE_KEY" || { echo "::error::Set the MOBILE_UPDATES_PRIVATE_KEY secret."; exit 1; }
+          key="$RUNNER_TEMP/updates-private-key.pem"
+          (umask 077 && printf '%s\n' "$PRIVATE_KEY" > "$key")
+          {
+            echo "OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE=$CERTIFICATE_FILE"
+            echo "OPENSTEER_MOBILE_UPDATES_PRIVATE_KEY_FILE=$key"
+          } >> "$GITHUB_ENV"
+      - id: release
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          FORCE_BUILD: ${{ needs.plan.outputs.force_build }}
+        run: node scripts/mobile-ios-release.ts beta
+
+  # Approving this job is what promotes a beta: give the mobile-stable environment required
+  # reviewers. Nothing after it runs until someone does.
+  approve_stable:
+    needs: plan
+    if: needs.plan.outputs.track == 'stable'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: mobile-stable
+    steps:
+      - env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          NEEDS_BINARY: ${{ needs.plan.outputs.needs_binary }}
+        run: |
+          echo "Promoting beta $VERSION to stable (new App Store build: $NEEDS_BINARY)" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
+  stable_build:
+    needs: [plan, approve_stable]
+    if: needs.plan.outputs.needs_binary == 'true'
+    runs-on: macos-26
+    timeout-minutes: 120
+    outputs:
+      build_tag: ${{ steps.release.outputs.build_tag }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      OPENSTEER_MOBILE_EAS_PROJECT_ID: ${{ vars.MOBILE_EAS_PROJECT_ID }}
+      NODE_OPTIONS: --max-old-space-size=8192
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - name: Install the toolchain and dependencies
+        run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          test -n "$EXPO_TOKEN" || { echo "::error::Set the EXPO_TOKEN secret."; exit 1; }
+          npm install --global "eas-cli@$EAS_CLI_VERSION"
+          command -v pod >/dev/null || brew install cocoapods
+          command -v fastlane >/dev/null || brew install fastlane
+          pnpm install --frozen-lockfile
+      - name: Trust Apple's WWDR G3 intermediate
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/AppleWWDRCAG3.cer" https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer
+          sudo security add-certificates -k /Library/Keychains/System.keychain "$RUNNER_TEMP/AppleWWDRCAG3.cer" || true
+      - name: Load the update signing key
+        if: vars.MOBILE_UPDATES_CERTIFICATE_FILE != ''
+        env:
+          CERTIFICATE_FILE: ${{ vars.MOBILE_UPDATES_CERTIFICATE_FILE }}
+          PRIVATE_KEY: ${{ secrets.MOBILE_UPDATES_PRIVATE_KEY }}
+        run: |
+          test -n "$PRIVATE_KEY" || { echo "::error::Set the MOBILE_UPDATES_PRIVATE_KEY secret."; exit 1; }
+          key="$RUNNER_TEMP/updates-private-key.pem"
+          (umask 077 && printf '%s\n' "$PRIVATE_KEY" > "$key")
+          {
+            echo "OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE=$CERTIFICATE_FILE"
+            echo "OPENSTEER_MOBILE_UPDATES_PRIVATE_KEY_FILE=$key"
+          } >> "$GITHUB_ENV"
+      - id: release
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          FINGERPRINT: ${{ needs.plan.outputs.fingerprint }}
+        run: node scripts/mobile-ios-release.ts stable-build
+
+  # Republishing bundles nothing, so it runs on Linux. It still installs the app's dependencies,
+  # because EAS reads apps/mobile/app.config.ts for the project and the signing certificate.
+  stable_publish:
+    needs: [plan, approve_stable, stable_build]
+    if: >-
+      ${{ !cancelled() && needs.approve_stable.result == 'success' &&
+      (needs.stable_build.result == 'success' || needs.stable_build.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      update_tag: ${{ steps.release.outputs.update_tag }}
+    env:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      OPENSTEER_MOBILE_EAS_PROJECT_ID: ${{ vars.MOBILE_EAS_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - name: Install EAS and the app's dependencies
+        run: |
+          test -n "$EXPO_TOKEN" || { echo "::error::Set the EXPO_TOKEN secret."; exit 1; }
+          npm install --global "eas-cli@$EAS_CLI_VERSION"
+          pnpm install --frozen-lockfile --filter '@opensteer/mobile...'
+      - name: Load the update signing key
+        if: vars.MOBILE_UPDATES_CERTIFICATE_FILE != ''
+        env:
+          CERTIFICATE_FILE: ${{ vars.MOBILE_UPDATES_CERTIFICATE_FILE }}
+          PRIVATE_KEY: ${{ secrets.MOBILE_UPDATES_PRIVATE_KEY }}
+        run: |
+          test -n "$PRIVATE_KEY" || { echo "::error::Set the MOBILE_UPDATES_PRIVATE_KEY secret."; exit 1; }
+          key="$RUNNER_TEMP/updates-private-key.pem"
+          (umask 077 && printf '%s\n' "$PRIVATE_KEY" > "$key")
+          {
+            echo "OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE=$CERTIFICATE_FILE"
+            echo "OPENSTEER_MOBILE_UPDATES_PRIVATE_KEY_FILE=$key"
+          } >> "$GITHUB_ENV"
+      - id: release
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          FINGERPRINT: ${{ needs.plan.outputs.fingerprint }}
+          GROUP: ${{ needs.plan.outputs.group }}
+        run: node scripts/mobile-ios-release.ts stable-publish
+
+  # The only job that can write. It records what shipped even when a later step failed or the run
+  # was cancelled, so a binary already uploaded is never built again for nothing. The jobs that
+  # run dependency and build scripts never hold a token that can push.
+  record:
+    needs: [plan, beta, stable_build, stable_publish]
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.track != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          TAGS: >-
+            ${{ needs.beta.outputs.build_tag }} ${{ needs.beta.outputs.update_tag }}
+            ${{ needs.stable_build.outputs.build_tag }} ${{ needs.stable_publish.outputs.update_tag }}
+        run: |
+          pattern='^mobile-ios-(build|update)/(beta|stable)/[0-9]+\.[0-9]+\.[0-9]+/[0-9a-f]{40,64}(/[0-9a-f-]{36})?$'
+          for tag in $TAGS; do
+            if ! [[ "$tag" =~ $pattern ]]; then
+              echo "::error::Refusing to record $tag"
+              exit 1
+            fi
+            if gh api "repos/$REPO/git/ref/tags/$tag" >/dev/null 2>&1; then
+              echo "$tag already recorded"
+              continue
+            fi
+            gh api "repos/$REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$SHA" >/dev/null
+            echo "Recorded $tag" | tee -a "$GITHUB_STEP_SUMMARY"
+          done

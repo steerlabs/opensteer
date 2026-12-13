@@ -1,4 +1,3 @@
-import { X509Certificate } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -18,6 +17,61 @@ import { z } from "zod";
  * the two to each other, and to the OAuth callbacks whose private-use scheme it
  * must be.
  */
+
+/** Switches that must never reach a store build, whichever environment supplied them. */
+const RELEASE_FORBIDDEN_KEYS = [
+  "EXPO_PUBLIC_OPENSTEER_MOCK",
+  "EXPO_PUBLIC_OPENSTEER_BUILD_PROFILE",
+  "EX_UPDATES_CUSTOM_INIT",
+] as const;
+
+/**
+ * Expo overrides EAS Build sets itself while it bundles and compiles: the runtime version it
+ * resolved from the fingerprint, and the job's type. A release accepts only those shapes, and checks
+ * the built app's and the published update's runtime against its own fingerprint afterwards.
+ */
+const RELEASE_EAS_OVERRIDES: Readonly<Record<string, RegExp>> = {
+  EXPO_UPDATES_FINGERPRINT_OVERRIDE: /^[0-9a-f]{40}$/,
+  EXPO_UPDATES_WORKFLOW_OVERRIDE: /^managed$/,
+};
+
+/**
+ * A release (`scripts/mobile-ios-release.ts`) names every variable it decided in
+ * `OPENSTEER_MOBILE_RELEASE_EXPECT`, with null for one it decided must be unset. `eas build` and
+ * `eas update` load the EAS environment's variables into the same process, so this refuses one that
+ * overrode a release's decision, switched on a mock, or set an Expo override EAS Build would not, before it can reach a
+ * fingerprint or a bundle.
+ */
+function assertReleaseEnvironment(): void {
+  const raw = process.env.OPENSTEER_MOBILE_RELEASE_EXPECT;
+  if (raw === undefined) return;
+  const expected = z.record(z.string(), z.string().nullable()).parse(JSON.parse(raw));
+  for (const [key, value] of Object.entries(expected)) {
+    const actual = process.env[key] ?? null;
+    if (actual !== value) {
+      throw new Error(
+        `This release decided ${key}=${value ?? "(unset)"}, but the build sees ${actual ?? "(unset)"}: check the EAS environment's variables.`,
+      );
+    }
+  }
+  const forbidden = Object.keys(process.env).filter(
+    (key) =>
+      (RELEASE_FORBIDDEN_KEYS as readonly string[]).includes(key) ||
+      key.startsWith("EXPO_PUBLIC_OPENSTEER_MOCK_"),
+  );
+  for (const [key, shape] of Object.entries(RELEASE_EAS_OVERRIDES)) {
+    const value = process.env[key];
+    if (value !== undefined && !shape.test(value)) forbidden.push(key);
+  }
+  if (forbidden.length > 0) {
+    throw new Error(
+      `A release refuses ${forbidden.join(", ")}: check the EAS environment's variables.`,
+    );
+  }
+}
+
+// First, before anything below reads the environment.
+assertReleaseEnvironment();
 const applicationId = "com.opensteer.mobile";
 const photosPermission =
   "Agents you allow can read photo and album details while Opensteer is open. They cannot view, change or delete your photos. Photos you choose to attach are shared separately.";
@@ -59,6 +113,23 @@ const release = JSON.parse(
 ) as { readonly version: string };
 
 /**
+ * The version a store build carries. A release is versioned from its commit (`0.1.N`, see
+ * `scripts/release-version.cjs`); a release checkout stamps that into the root manifest, while CI
+ * builds pass it here instead, because `eas build --local` copies the committed tree, not a stamp.
+ * Expo leaves the version out of the native fingerprint, so it never decides which binaries an
+ * update reaches.
+ */
+const appVersion =
+  z
+    .string()
+    .regex(
+      /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u,
+      "OPENSTEER_MOBILE_VERSION must be X.Y.Z",
+    )
+    .optional()
+    .parse(process.env.OPENSTEER_MOBILE_VERSION) ?? release.version;
+
+/**
  * Where the Firebase configuration for this Android build is, supplied by the
  * build command.
  *
@@ -84,21 +155,7 @@ const GoogleServicesFileSchema = z
 const googleServicesFile = readGoogleServicesFile();
 const androidPushConfigured = googleServicesFile !== undefined;
 
-/** App Store Connect refuses a second upload that reuses a version's build number. */
-const iosBuildNumber = z
-  .string()
-  .regex(/^[1-9][0-9]*$/u, "OPENSTEER_MOBILE_BUILD_NUMBER must be a positive whole number")
-  .optional()
-  .parse(process.env.OPENSTEER_MOBILE_BUILD_NUMBER);
-
 const EasProjectIdSchema = z.string().trim().uuid("must be an EAS project UUID");
-
-const UpdatesChannelSchema = z
-  .string()
-  .trim()
-  .regex(/^[a-z0-9][a-z0-9._-]{0,63}$/u, "must be a lowercase EAS channel name");
-
-const UpdatesEnabledSchema = z.enum(["0", "1"]);
 
 const UpdatesCertificateFileSchema = z
   .string()
@@ -107,193 +164,64 @@ const UpdatesCertificateFileSchema = z
   .max(4_096, "it is too long to be a path");
 
 interface MobileUpdatesConfiguration {
-  readonly enabled: boolean;
-  readonly projectId?: string;
-  readonly channel?: string;
+  readonly projectId: string;
+  /** The update-signing certificate, relative to this directory. */
   readonly certificateFile?: string;
 }
 
-const CODE_SIGNING_EKU_OID = "1.3.6.1.5.5.7.3.3";
-const PRODUCTION_ACCOUNT_ORIGIN = "https://accounts.opensteer.com";
-const PRODUCTION_PORTAL_ORIGIN = "https://app.opensteer.com";
-
-function validateCodeSigningCertificatePem(pem: string): void {
-  if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/u.test(pem)) {
-    throw new Error(
-      "OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE must not contain private-key material.",
-    );
-  }
-  let cert: X509Certificate;
-  try {
-    cert = new X509Certificate(pem);
-  } catch {
-    throw new Error(
-      "OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE must contain a valid PEM-encoded X.509 certificate.",
-    );
-  }
-  if (cert.publicKey.asymmetricKeyType !== "rsa") {
-    throw new Error(
-      "OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE must use an RSA public key (rsa-v1_5-sha256).",
-    );
-  }
-  const now = Date.now();
-  if (now < cert.validFromDate.getTime() || now > cert.validToDate.getTime()) {
-    throw new Error(
-      `OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE is not valid at the current time (${cert.validFrom} to ${cert.validTo}).`,
-    );
-  }
-  if (!cert.keyUsage?.includes(CODE_SIGNING_EKU_OID)) {
-    throw new Error(
-      `OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE must include the code-signing extended key usage OID (${CODE_SIGNING_EKU_OID}).`,
-    );
-  }
-}
-
-function assertStrictProductionReleaseEnv(updates: MobileUpdatesConfiguration): void {
-  if (process.env.OPENSTEER_MOBILE_STRICT_PRODUCTION !== "1") return;
-  if (!updates.enabled) {
-    throw new Error("Strict production OTA release requires OTA updates to be enabled.");
-  }
-  if (
-    process.env.EXPO_PUBLIC_OPENSTEER_ACCOUNT_ORIGIN !== PRODUCTION_ACCOUNT_ORIGIN ||
-    process.env.EXPO_PUBLIC_OPENSTEER_PORTAL_ORIGIN !== PRODUCTION_PORTAL_ORIGIN
-  ) {
-    throw new Error(
-      "Strict production OTA release refused unexpected Account or Portal origins (check remote EAS environment variables).",
-    );
-  }
-  if (
-    process.env.EXPO_PUBLIC_OPENSTEER_MOCK !== undefined ||
-    Object.keys(process.env).some((key) => key.startsWith("EXPO_PUBLIC_OPENSTEER_MOCK_"))
-  ) {
-    throw new Error(
-      "Strict production OTA release refused mock environment variables (check remote EAS environment variables).",
-    );
-  }
-  const buildProfile = process.env.EXPO_PUBLIC_OPENSTEER_BUILD_PROFILE;
-  if (buildProfile !== undefined && buildProfile !== "production") {
-    throw new Error(
-      `Strict production OTA release refused EXPO_PUBLIC_OPENSTEER_BUILD_PROFILE=${buildProfile}.`,
-    );
-  }
-  for (const overrideKey of [
-    "EXPO_UPDATES_FINGERPRINT_OVERRIDE",
-    "EXPO_UPDATES_WORKFLOW_OVERRIDE",
-    "EX_UPDATES_CUSTOM_INIT",
-  ]) {
-    if (process.env[overrideKey] !== undefined) {
-      throw new Error(`Strict production OTA release refused ${overrideKey}.`);
-    }
-  }
-  const expectedProjectId = process.env.OPENSTEER_MOBILE_EXPECTED_EAS_PROJECT_ID;
-  if (expectedProjectId !== undefined && updates.projectId !== expectedProjectId) {
-    throw new Error(
-      `Strict production OTA release refused overridden EAS project ID (${updates.projectId} !== ${expectedProjectId}).`,
-    );
-  }
-  const expectedChannel = process.env.OPENSTEER_MOBILE_EXPECTED_UPDATES_CHANNEL;
-  if (expectedChannel !== undefined && updates.channel !== expectedChannel) {
-    throw new Error(
-      `Strict production OTA release refused overridden updates channel (${updates.channel} !== ${expectedChannel}).`,
-    );
-  }
-  const expectedCert = process.env.OPENSTEER_MOBILE_EXPECTED_CERTIFICATE_FILE;
-  if (expectedCert !== undefined && (updates.certificateFile ?? "") !== expectedCert) {
-    throw new Error(
-      "Strict production OTA release refused overridden signing certificate configuration.",
-    );
-  }
-}
-
 /**
- * OTA JS updates (EAS Update) are opt-in per build so local/open-source builds stay
- * independent while App Store release builds bind explicitly to an Expo project,
- * channel, fingerprint runtime policy and optional end-to-end signing certificate.
+ * OTA updates (EAS Update) are on exactly when a build names its EAS project, so local and
+ * open-source builds, which name none, never call Expo. Store builds name it, and may add the
+ * public certificate updates must be signed with (`scripts/mobile-ios-release.ts` checks it).
+ *
+ * Which audience a build serves is not decided here. EAS Build writes the build profile's channel
+ * into the built app, so the channel never reaches the native fingerprint: the fingerprint decides
+ * only which binaries an update is compatible with, and the channel only who is offered it.
  */
-function readMobileUpdatesConfiguration(): MobileUpdatesConfiguration {
-  const rawEnabled = process.env.OPENSTEER_MOBILE_UPDATES_ENABLED;
-  const enabledFlag = rawEnabled === undefined ? undefined : UpdatesEnabledSchema.parse(rawEnabled);
-
+function readMobileUpdatesConfiguration(): MobileUpdatesConfiguration | undefined {
   const rawProjectId = process.env.OPENSTEER_MOBILE_EAS_PROJECT_ID;
-  const rawChannel = process.env.OPENSTEER_MOBILE_UPDATES_CHANNEL;
   const rawCertificate = process.env.OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE;
-
-  if (enabledFlag === "0") {
-    return { enabled: false };
-  }
-
   if (rawProjectId === undefined) {
-    if (enabledFlag === "1") {
+    if (rawCertificate !== undefined) {
       throw new Error(
-        "OPENSTEER_MOBILE_UPDATES_ENABLED=1 requires OPENSTEER_MOBILE_EAS_PROJECT_ID.",
+        "OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE requires OPENSTEER_MOBILE_EAS_PROJECT_ID.",
       );
     }
-    if (rawChannel !== undefined || rawCertificate !== undefined) {
-      throw new Error(
-        "OPENSTEER_MOBILE_UPDATES_CHANNEL and OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE require OPENSTEER_MOBILE_EAS_PROJECT_ID.",
-      );
-    }
-    return { enabled: false };
+    return undefined;
   }
-
-  const parsedProjectId = EasProjectIdSchema.safeParse(rawProjectId);
-  if (!parsedProjectId.success) {
+  const projectId = EasProjectIdSchema.safeParse(rawProjectId);
+  if (!projectId.success) {
     throw new Error(
-      `OPENSTEER_MOBILE_EAS_PROJECT_ID ${parsedProjectId.error.issues[0]?.message ?? "is invalid"}.`,
+      `OPENSTEER_MOBILE_EAS_PROJECT_ID ${projectId.error.issues[0]?.message ?? "is invalid"}.`,
     );
   }
+  if (rawCertificate === undefined) return { projectId: projectId.data };
 
-  const channel =
-    rawChannel === undefined
-      ? "production"
-      : (() => {
-          const parsed = UpdatesChannelSchema.safeParse(rawChannel);
-          if (!parsed.success) {
-            throw new Error(
-              `OPENSTEER_MOBILE_UPDATES_CHANNEL ${parsed.error.issues[0]?.message ?? "is invalid"}.`,
-            );
-          }
-          return parsed.data;
-        })();
-
-  let certificateFile: string | undefined;
-  if (rawCertificate !== undefined) {
-    const parsedPath = UpdatesCertificateFileSchema.safeParse(rawCertificate);
-    if (!parsedPath.success) {
-      throw new Error(
-        `OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE must name a PEM signing certificate: ${
-          parsedPath.error.issues[0]?.message ?? "it is not a usable path"
-        }.`,
-      );
-    }
-    const resolved = path.resolve(mobileRoot, parsedPath.data);
-    if (!existsSync(resolved)) {
-      throw new Error(
-        "OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE must name a PEM signing certificate: no file exists at that path.",
-      );
-    }
-    const pem = readFileSync(resolved, "utf8");
-    validateCodeSigningCertificatePem(pem);
-    const relative = path.relative(mobileRoot, resolved);
-    if (path.isAbsolute(relative)) {
-      throw new Error(
-        "OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE must be expressible relative to apps/mobile.",
-      );
-    }
-    const posixRelative = relative.split(path.sep).join("/");
-    certificateFile = posixRelative.startsWith(".") ? posixRelative : `./${posixRelative}`;
+  const certificate = UpdatesCertificateFileSchema.safeParse(rawCertificate);
+  if (!certificate.success) {
+    throw new Error(
+      `OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE must name a PEM signing certificate: ${
+        certificate.error.issues[0]?.message ?? "it is not a usable path"
+      }.`,
+    );
   }
-
+  const resolved = path.resolve(mobileRoot, certificate.data);
+  const relative = path.relative(mobileRoot, resolved);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new Error("OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE must be inside apps/mobile.");
+  }
+  if (!existsSync(resolved)) {
+    throw new Error(
+      "OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE must name a PEM signing certificate: no file exists at that path.",
+    );
+  }
   return {
-    enabled: true,
-    projectId: parsedProjectId.data,
-    channel,
-    ...(certificateFile === undefined ? {} : { certificateFile }),
+    projectId: projectId.data,
+    certificateFile: `./${relative.split(path.sep).join("/")}`,
   };
 }
 
 const mobileUpdates = readMobileUpdatesConfiguration();
-assertStrictProductionReleaseEnv(mobileUpdates);
 
 function readGoogleServicesFile(): string | undefined {
   const supplied = process.env.OPENSTEER_MOBILE_GOOGLE_SERVICES_FILE;
@@ -309,23 +237,21 @@ function readGoogleServicesFile(): string | undefined {
 
 const config: ExpoConfig = {
   name: "Opensteer",
+  // The Expo organization that owns the EAS project. EAS checks it against the project, and a
+  // robot token (the release workflow's EXPO_TOKEN) has no personal account to fall back on.
+  owner: "opensteer",
   slug: "opensteer",
   platforms: ["ios", "android"],
-  version: release.version,
-  // Release builds with OTA configured use Expo fingerprinting so JS updates only reach
-  // binaries with matching native modules, plugins, patches and pods; local dev builds
-  // use appVersion to keep Metro starts fast.
+  version: appVersion,
+  // Store builds use Expo fingerprinting so an update reaches only binaries with matching native
+  // modules, plugins, patches and pods; local builds use appVersion to keep Metro starts fast.
   runtimeVersion: {
-    policy: mobileUpdates.enabled ? "fingerprint" : "appVersion",
+    policy: mobileUpdates ? "fingerprint" : "appVersion",
   },
-  updates: mobileUpdates.enabled
+  updates: mobileUpdates
     ? {
         enabled: true,
-        url: `https://u.expo.dev/${mobileUpdates.projectId!}`,
-        // Local Xcode archives do not receive channel injection from EAS Build profiles.
-        requestHeaders: {
-          "expo-channel-name": mobileUpdates.channel!,
-        },
+        url: `https://u.expo.dev/${mobileUpdates.projectId}`,
         checkAutomatically: "ON_LOAD",
         fallbackToCacheTimeout: 0,
         ...(mobileUpdates.certificateFile === undefined
@@ -357,7 +283,6 @@ const config: ExpoConfig = {
   assetBundlePatterns: ["**/*"],
   ios: {
     bundleIdentifier: iosBundleIdentifier,
-    ...(iosBuildNumber === undefined ? {} : { buildNumber: iosBuildNumber }),
     supportsTablet: true,
     // Resizing shares one navigation history and draft owner across device poses.
     infoPlist: {
@@ -398,9 +323,32 @@ const config: ExpoConfig = {
   // build has Android push credentials has to be stated as a fact of its own.
   extra: {
     androidPushConfigured,
-    ...(mobileUpdates.projectId === undefined
-      ? {}
-      : { eas: { projectId: mobileUpdates.projectId } }),
+    ...(mobileUpdates
+      ? {
+          eas: {
+            projectId: mobileUpdates.projectId,
+            // EAS signs targets it can see, and `plugins/with-notification-preview.cjs` adds this
+            // one only at prebuild, so EAS is told about it here to make its provisioning profile.
+            build: {
+              experimental: {
+                ios: {
+                  appExtensions: [
+                    {
+                      targetName: "OpensteerNotificationService",
+                      bundleIdentifier: `${iosBundleIdentifier}.NotificationService`,
+                      entitlements: {
+                        "com.apple.security.application-groups": [
+                          "group.com.opensteer.mobile.notifications",
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        }
+      : {}),
   },
   android: {
     package: applicationId,

@@ -1,68 +1,17 @@
 import { execFileSync } from "node:child_process";
 import { X509Certificate, createPrivateKey, type KeyObject } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-export const PRODUCTION_ACCOUNT_ORIGIN = "https://accounts.opensteer.com";
-export const PRODUCTION_PORTAL_ORIGIN = "https://app.opensteer.com";
-export const DEFAULT_UPDATES_CHANNEL = "production";
+/**
+ * The checks a store build and its updates must pass before anything ships. Each is pure or reads
+ * one input, so `scripts/mobile-ios-release.ts` decides the order and the tests cover the rules.
+ */
+
 export const CODE_SIGNING_EKU_OID = "1.3.6.1.5.5.7.3.3";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
-const CHANNEL_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
 const FINGERPRINT_PATTERN = /^[0-9a-f]{40,64}$/u;
-
-export const MOBILE_OTA_ENV_KEYS = [
-  "OPENSTEER_MOBILE_EAS_PROJECT_ID",
-  "OPENSTEER_MOBILE_UPDATES_ENABLED",
-  "OPENSTEER_MOBILE_UPDATES_CHANNEL",
-  "OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE",
-  "OPENSTEER_MOBILE_STRICT_PRODUCTION",
-  "OPENSTEER_MOBILE_EXPECTED_EAS_PROJECT_ID",
-  "OPENSTEER_MOBILE_EXPECTED_UPDATES_CHANNEL",
-  "OPENSTEER_MOBILE_EXPECTED_CERTIFICATE_FILE",
-] as const;
-
-export const EXPO_UPDATES_OVERRIDE_ENV_KEYS = [
-  "__EXPO_ENV_LOADED",
-  "EXPO_UPDATES_FINGERPRINT_OVERRIDE",
-  "EXPO_UPDATES_WORKFLOW_OVERRIDE",
-  "EX_UPDATES_CUSTOM_INIT",
-] as const;
-
-export type DisabledIosUpdatesSettings = {
-  readonly enabled: false;
-  readonly env: Readonly<Record<string, string>>;
-};
-
-export type EnabledIosUpdatesSettings = {
-  readonly enabled: true;
-  readonly projectId: string;
-  readonly channel: string;
-  readonly certificateFile: string | undefined;
-  readonly certificatePem: string | undefined;
-  readonly env: Readonly<Record<string, string>>;
-};
-
-export type IosUpdatesSettings = DisabledIosUpdatesSettings | EnabledIosUpdatesSettings;
-
-export interface FingerprintSource {
-  readonly type?: string;
-  readonly id?: string;
-  readonly filePath?: string;
-  readonly reasons?: readonly string[];
-  readonly hash?: string | null;
-}
-
-export interface MobileIosFingerprint {
-  readonly hash: string;
-  readonly sources: readonly FingerprintSource[];
-}
-
-export function shellSingleQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
 
 export function normalizePem(pem: string): string {
   return pem.replace(/\r\n/gu, "\n").trim();
@@ -72,15 +21,6 @@ export function parseEasProjectId(raw: string | undefined): string {
   const value = raw?.trim();
   if (!value || !UUID_PATTERN.test(value)) {
     throw new Error("OPENSTEER_MOBILE_EAS_PROJECT_ID must be an EAS project UUID");
-  }
-  return value;
-}
-
-export function parseUpdatesChannel(raw: string | undefined): string {
-  if (raw === undefined) return DEFAULT_UPDATES_CHANNEL;
-  const value = raw.trim();
-  if (!CHANNEL_PATTERN.test(value)) {
-    throw new Error("OPENSTEER_MOBILE_UPDATES_CHANNEL must be a lowercase EAS channel name");
   }
   return value;
 }
@@ -128,6 +68,10 @@ export function validateCodeSigningCertificatePem(
   return cert;
 }
 
+/**
+ * The update-signing certificate a store build embeds, as `app.config.ts` takes it: a path inside
+ * apps/mobile (relative to it), naming a public certificate only.
+ */
 export function normalizeCertificateFile(
   mobileRoot: string,
   raw: string,
@@ -139,22 +83,16 @@ export function normalizeCertificateFile(
     );
   }
   const resolved = path.resolve(mobileRoot, trimmed);
+  const relative = path.relative(mobileRoot, resolved);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new Error("OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE must be inside apps/mobile");
+  }
   if (!existsSync(resolved)) {
     throw new Error(`OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE does not exist: ${resolved}`);
   }
   const pem = readFileSync(resolved, "utf8");
   validateCodeSigningCertificatePem(pem);
-  const relative = path.relative(mobileRoot, resolved);
-  if (path.isAbsolute(relative)) {
-    throw new Error(
-      "OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE must be expressible relative to apps/mobile",
-    );
-  }
-  const posixRelative = relative.split(path.sep).join("/");
-  return {
-    path: posixRelative.startsWith(".") ? posixRelative : `./${posixRelative}`,
-    pem: normalizePem(pem),
-  };
+  return { path: `./${relative.split(path.sep).join("/")}`, pem: normalizePem(pem) };
 }
 
 export function validateUpdatesPrivateKeyFile(
@@ -191,68 +129,17 @@ export function assertCertificateMatchesPrivateKey(certificatePem: string, key: 
   }
 }
 
-export function resolveIosUpdatesSettings(
-  env: Readonly<Record<string, string | undefined>>,
-  mobileRoot: string,
-  options: { readonly allowDisabled: false },
-): EnabledIosUpdatesSettings;
-export function resolveIosUpdatesSettings(
-  env: Readonly<Record<string, string | undefined>>,
-  mobileRoot: string,
-  options: { readonly allowDisabled: true },
-): IosUpdatesSettings;
-export function resolveIosUpdatesSettings(
-  env: Readonly<Record<string, string | undefined>>,
-  mobileRoot: string,
-  options: { readonly allowDisabled: boolean },
-): IosUpdatesSettings {
-  const rawEnabled = env.OPENSTEER_MOBILE_UPDATES_ENABLED;
-  if (rawEnabled !== undefined && rawEnabled !== "0" && rawEnabled !== "1") {
-    throw new Error('OPENSTEER_MOBILE_UPDATES_ENABLED must be "0" or "1"');
-  }
+export interface FingerprintSource {
+  readonly type?: string;
+  readonly id?: string;
+  readonly filePath?: string;
+  readonly reasons?: readonly string[];
+  readonly hash?: string | null;
+}
 
-  if (rawEnabled === "0") {
-    if (!options.allowDisabled) {
-      throw new Error(
-        "OTA publishing requires updates to be enabled (unset OPENSTEER_MOBILE_UPDATES_ENABLED=0)",
-      );
-    }
-    return {
-      enabled: false,
-      env: { OPENSTEER_MOBILE_UPDATES_ENABLED: "0" },
-    };
-  }
-
-  if (env.OPENSTEER_MOBILE_EAS_PROJECT_ID === undefined) {
-    throw new Error(
-      options.allowDisabled
-        ? "OPENSTEER_MOBILE_EAS_PROJECT_ID must be set to an EAS project UUID (or pass OPENSTEER_MOBILE_UPDATES_ENABLED=0 to prebuild without OTA updates)"
-        : "OPENSTEER_MOBILE_EAS_PROJECT_ID must be set to an EAS project UUID",
-    );
-  }
-
-  const projectId = parseEasProjectId(env.OPENSTEER_MOBILE_EAS_PROJECT_ID);
-  const channel = parseUpdatesChannel(env.OPENSTEER_MOBILE_UPDATES_CHANNEL);
-  const certificate =
-    env.OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE === undefined
-      ? undefined
-      : normalizeCertificateFile(mobileRoot, env.OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE);
-
-  return {
-    enabled: true,
-    projectId,
-    channel,
-    certificateFile: certificate?.path,
-    certificatePem: certificate?.pem,
-    env: {
-      OPENSTEER_MOBILE_EAS_PROJECT_ID: projectId,
-      OPENSTEER_MOBILE_UPDATES_CHANNEL: channel,
-      OPENSTEER_MOBILE_UPDATES_ENABLED: "1",
-      ...(certificate === undefined
-        ? {}
-        : { OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE: certificate.path }),
-    },
-  };
+export interface MobileIosFingerprint {
+  readonly hash: string;
+  readonly sources: readonly FingerprintSource[];
 }
 
 export function parseMobileIosFingerprint(stdout: string): MobileIosFingerprint {
@@ -416,66 +303,22 @@ export function generateMobileIosFingerprint(
   return fingerprint;
 }
 
-export function readArchiveRuntimeVersion(
-  archiveOrAppOrFilePath: string,
-  baseDir = process.cwd(),
-): string {
-  const resolved = path.resolve(baseDir, archiveOrAppOrFilePath);
-  if (!existsSync(resolved)) {
-    throw new Error(`Archive or runtime file does not exist: ${resolved}`);
-  }
-  let target = resolved;
-  if (statSync(resolved).isDirectory()) {
-    const candidates = [
-      path.join(resolved, "Products/Applications/Opensteer.app/EXUpdates.bundle/fingerprint"),
-      path.join(resolved, "EXUpdates.bundle/fingerprint"),
-    ];
-    const found = candidates.find((candidate) => existsSync(candidate));
-    if (!found) {
-      throw new Error(
-        `Could not find EXUpdates.bundle/fingerprint inside ${resolved}. Confirm the archive was built with expo-updates enabled.`,
-      );
-    }
-    target = found;
-  }
-  return parseRuntimeVersion(readFileSync(target, "utf8"), `Archived runtime version (${target})`);
+export interface ExpectedIosUpdatesConfig {
+  readonly projectId: string;
+  readonly channel: string;
+  readonly certificatePem?: string | undefined;
 }
 
-export function parseExpoPlist(
-  plistPath: string,
-  mobileRoot: string,
-): Readonly<Record<string, unknown>> {
-  const requireFromMobile = createRequire(path.resolve(mobileRoot, "package.json"));
-  const plist = requireFromMobile("@expo/plist").default as {
-    parse(xml: string): Record<string, unknown>;
-  };
-  return plist.parse(readFileSync(plistPath, "utf8"));
-}
-
-export function verifyPreparedIosUpdatesConfig(
-  iosDir: string,
-  mobileRoot: string,
-  expected:
-    | { readonly enabled: false }
-    | {
-        readonly enabled: true;
-        readonly projectId: string;
-        readonly channel: string;
-        readonly certificatePem?: string | undefined;
-      },
+/** What a built app's `Expo.plist` must say for the track and project it was built for. */
+export function verifyExpoUpdatesPlist(
+  plist: Readonly<Record<string, unknown>>,
+  expected: ExpectedIosUpdatesConfig,
 ): void {
-  const plistPath = path.join(iosDir, "Opensteer/Supporting/Expo.plist");
-  if (!existsSync(plistPath)) {
-    throw new Error(`Missing generated Expo.plist at ${plistPath}`);
-  }
-  const plist = parseExpoPlist(plistPath, mobileRoot);
-  if (plist["EXUpdatesEnabled"] !== expected.enabled) {
+  if (plist["EXUpdatesEnabled"] !== true) {
     throw new Error(
-      `Expo.plist EXUpdatesEnabled was ${String(plist["EXUpdatesEnabled"])}, expected ${String(expected.enabled)}`,
+      `Expo.plist EXUpdatesEnabled was ${String(plist["EXUpdatesEnabled"])}, expected true`,
     );
   }
-  if (!expected.enabled) return;
-
   const expectedUrl = `https://u.expo.dev/${expected.projectId}`;
   if (plist["EXUpdatesURL"] !== expectedUrl) {
     throw new Error(
@@ -521,4 +364,51 @@ export function verifyPreparedIosUpdatesConfig(
   } else if (cert !== undefined) {
     throw new Error("Expo.plist unexpectedly contains EXUpdatesCodeSigningCertificate");
   }
+}
+
+/** One iOS update group EAS published, read from `eas update --json` or `update:republish --json`. */
+export interface PublishedUpdateGroup {
+  readonly group: string;
+  readonly runtimeVersion: string;
+}
+
+const PUBLISHED_GROUP_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/**
+ * The group EAS just published, checked to be exactly one iOS update for the runtime it was meant
+ * for. `eas update` prints `runtimeVersion`; `update:republish` prints `runtime.version`.
+ */
+export function verifyPublishedUpdateGroup(
+  stdout: string,
+  expectedRuntime: string,
+): PublishedUpdateGroup {
+  const start = stdout.indexOf("[");
+  if (start === -1) throw new Error("EAS printed no JSON update list");
+  const parsed = JSON.parse(stdout.slice(start)) as unknown;
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    throw new Error("EAS printed an empty update list");
+  }
+  const updates = parsed as readonly {
+    readonly group?: unknown;
+    readonly platform?: unknown;
+    readonly runtimeVersion?: unknown;
+    readonly runtime?: { readonly version?: unknown };
+  }[];
+  const groups = new Set(updates.map((update) => update.group));
+  const [group] = groups;
+  if (groups.size !== 1 || typeof group !== "string" || !PUBLISHED_GROUP_PATTERN.test(group)) {
+    throw new Error(`EAS published ${groups.size} update groups, expected one`);
+  }
+  for (const update of updates) {
+    if (update.platform !== "ios") {
+      throw new Error(`EAS published a ${String(update.platform)} update, expected only iOS`);
+    }
+    const runtime = update.runtimeVersion ?? update.runtime?.version;
+    if (runtime !== expectedRuntime) {
+      throw new Error(
+        `EAS published runtime ${String(runtime)}, expected ${expectedRuntime}. Roll the channel back if this reached anyone.`,
+      );
+    }
+  }
+  return { group, runtimeVersion: expectedRuntime };
 }
