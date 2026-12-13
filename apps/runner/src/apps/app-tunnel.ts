@@ -19,6 +19,10 @@ export async function openAppTunnel(
     maxPayload: appTunnelMaxFrameBytes,
     handshakeTimeout: 30_000,
   });
+  // Ending a CONNECTING socket emits an error asynchronously, after the wait for "open" has
+  // stopped listening: unheard, it would end the Runner. Keep an owner for that event; the wait
+  // for "open" and the pipeline still see every transport failure.
+  ws.on("error", () => undefined);
   const abort = () => ws.terminate();
   signal.addEventListener("abort", abort, { once: true });
   try {
