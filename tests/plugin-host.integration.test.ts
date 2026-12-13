@@ -484,7 +484,7 @@ test("activating another build during a write records an unknown outcome", async
   const answer = f.call(caller, "plugin_call", { calls: slow });
   await started;
   try {
-    await f.home.client.activate(notes, next, randomUUID());
+    await f.home.client.activate(notes, next);
     expect(await answer).toMatchObject({
       status: "interrupted",
       reason: expect.stringContaining("outcome-unknown"),
@@ -492,7 +492,7 @@ test("activating another build during a write records an unknown outcome", async
     expect((await query("SELECT text FROM notes WHERE text='running'")).length).toBe(1);
     expect(await saved()).toBeGreaterThan(before);
   } finally {
-    await f.home.client.activate(notes, build, randomUUID());
+    await f.home.client.activate(notes, build);
   }
 });
 

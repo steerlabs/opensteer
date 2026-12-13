@@ -43,6 +43,7 @@ export async function declarations(tools: HostTools, app: HostPlugin) {
   const parked = state?.parked.map((p) => `${p.name} (${p.runs})`).join(", ");
   const retry = live.find((r) => r.status === "retrying");
   const problem =
+    state?.backgroundStopped ||
     state?.failure?.message ||
     (!state && build?.startFailure?.message) ||
     (parked && "Parked runs: " + parked) ||

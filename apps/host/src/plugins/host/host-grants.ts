@@ -148,6 +148,10 @@ export class HostGrants {
         if (this.#live.get(call.invocation.id)?.invocation !== call.invocation) throw ended();
         return base["/report"](call, signal);
       },
+      "/work-queued": (call, signal) => {
+        if (this.#live.get(call.invocation.id)?.invocation !== call.invocation) throw ended();
+        return base["/work-queued"](call, signal);
+      },
     };
   }
 }

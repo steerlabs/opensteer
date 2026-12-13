@@ -46,6 +46,8 @@ export type PluginHostState = {
   readonly pid?: number;
   readonly reason?: string;
   readonly unavailable?: Omit<PluginEngineUnavailability, "detail">;
+  /** The host stopped answering, so the watchdog killed it. */
+  readonly unresponsive?: true;
 };
 
 /** One request's hold on the running host. Released, it lets the host stop when idle. */
@@ -78,10 +80,10 @@ export interface PluginHostProcessOptions {
   readonly keepForMs?: number;
   /** When any plugin's mirrored wake is next due (epoch ms), or null when none is. */
   readonly nextWakeAt?: () => number | null;
-  /** Work in the Home that needs the host up though no request is in flight. */
-  readonly busy?: () => boolean;
   /** How long to wait for another Home to release the directory before refusing to start. */
   readonly directoryWaitMs?: number;
+  /** How long one health probe may wait; four unanswered probes kill the host. Default 15 s. */
+  readonly probeMs?: number;
   readonly onState?: (state: PluginHostState) => void;
   /** A capability handler's failure, which the plugin hears of only as a refusal. */
   readonly onCapabilityError?: (path: string, error: unknown) => void;
@@ -95,7 +97,6 @@ const idleCheckMs = 60_000;
 const keepForMs = 120_000;
 const healthyAfterMs = 60_000;
 const stopGraceMs = 10_000;
-const probeMs = 15_000;
 
 /** Where the worker's modules are: the package's build output from source, else beside the Home. */
 export function pluginHostArtifact(from: string = import.meta.url): string {
@@ -227,9 +228,8 @@ export class PluginHostProcess {
   }
 
   /**
-   * Stops the host when nothing needs it: no request or capability call in flight, no busy work
-   * in the Home, `idleMs` since the last activity, and no plugin's wake due within two minutes (a
-   * stopped workerd fires no alarms). Resolves true when the host is not running afterwards.
+   * Stops the host when nothing needs it: no request or capability call in flight, `idleMs`
+   * since the last activity, and no plugin's wake due within two minutes. Resolves true when the host is not running afterwards.
    */
   async stopIfIdle(): Promise<boolean> {
     const running = this.#running;
@@ -272,8 +272,7 @@ export class PluginHostProcess {
   }
 
   #quiet(running: Running) {
-    if (running.leases.size > 0 || this.#capabilityCalls > 0 || this.#options.busy?.())
-      return false;
+    if (running.leases.size > 0 || this.#capabilityCalls > 0) return false;
     if (Date.now() - this.#lastActivity < this.#idleMs) return false;
     const wake = this.#options.nextWakeAt?.() ?? null;
     return wake === null || wake - Date.now() >= (this.#options.keepForMs ?? keepForMs);
@@ -315,8 +314,9 @@ export class PluginHostProcess {
   }
 
   async #probe(running: Running, exited: AbortSignal) {
-    // A busy host can miss several probes. Require a full minute without a
+    // A busy host can miss several probes. Require four in a row without a
     // reply, and discard the evidence if the Home's own timer ran late.
+    const probeMs = this.#options.probeMs ?? 15_000;
     for (let missed = 0; missed < 4; missed++) {
       const started = performance.now();
       const deadline = AbortSignal.timeout(probeMs);
@@ -334,7 +334,7 @@ export class PluginHostProcess {
           );
       }
     }
-    // A synchronous loop blocks every isolate, including health and alarms.
+    // A synchronous loop blocks every isolate, including health.
     // Wait for proof of exit before the replacement can acquire the store.
     running.unresponsive = true;
     running.child.kill("SIGKILL");
@@ -485,10 +485,10 @@ export class PluginHostProcess {
       killsBefore,
     };
     this.#running = running;
-    // An alarm can wedge workerd without a Home request to observe a timeout.
+    // A synchronous loop can wedge workerd while no Home request is waiting on it.
     running.watchdog = setInterval(() => {
       if (!this.#stopping) void this.#check(running).catch(() => {});
-    }, probeMs).unref();
+    }, this.#options.probeMs ?? 15_000).unref();
     void child.exited.then((exit) => this.#exited(running, generation, exit));
     if (this.#closed.signal.aborted) {
       await this.#stop(running);
@@ -533,6 +533,7 @@ export class PluginHostProcess {
       running.killsBefore,
       killed && !running.unresponsive,
       healthy,
+      running.unresponsive,
     );
   }
 
@@ -543,8 +544,10 @@ export class PluginHostProcess {
     killsBefore: number | undefined,
     killedRunning: boolean,
     healthy: boolean,
+    unresponsive = false,
   ) {
     if (this.#closed.signal.aborted) return;
+    const flag = unresponsive ? { unresponsive: true as const } : {};
     // A SIGKILL may be an OOM kill: with no proof of headroom, another start can put the whole
     // Home back under the same pressure. It is said to be memory only on the kernel's own record.
     if (killedRunning || exit?.signal === "SIGKILL") {
@@ -565,10 +568,11 @@ export class PluginHostProcess {
         status: "unavailable",
         generation,
         reason: "The plugin host repeatedly stopped",
+        ...flag,
       });
       return;
     }
-    this.#set({ status: "restarting", generation, reason: "The plugin host stopped" });
+    this.#set({ status: "restarting", generation, reason: "The plugin host stopped", ...flag });
     this.#restart = setTimeout(
       () => {
         this.#restart = undefined;

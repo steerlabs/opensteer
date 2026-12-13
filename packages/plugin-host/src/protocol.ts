@@ -25,6 +25,19 @@ export const limits = {
   sourceBytes: 20 * 1024 * 1024,
   bundleBytes: 64 * 1024 * 1024,
   compileMs: 180_000,
+  /** How long one invocation of plugin code may run, by what started it. Past it the worker
+   * retires the plugin's isolate and the invocation ends interrupted, whether or not the plugin
+   * code honoured a stop. The Home waits a little longer for that answer. */
+  invocationMs: {
+    call: 5 * 60_000,
+    migrate: 5 * 60_000,
+    wake: 2 * 60_000,
+    hook: 2 * 60_000,
+    check: 2 * 60_000,
+    run: 2 * 60_000,
+  },
+  /** A stopped invocation (removal, a new build, its caller gone) gets this long to end. */
+  stopGraceMs: 30_000,
 } as const;
 export type Build = z.infer<typeof build>;
 export const context = z.object({
@@ -36,6 +49,8 @@ export const context = z.object({
   approval: name.nullish(),
   build: build.optional(),
   firstResponseBy: time.optional(),
+  /** When the invocation ends (epoch ms): the worker retires plugin code still running then. */
+  endsBy: time.optional(),
   readsUnavailableParts: z.boolean().optional(),
   revision: z.string().optional(),
 });
@@ -57,7 +72,7 @@ const result = <T extends z.ZodType>(value: T) =>
 export const invocationEnded = z.object({
   ok: z.literal(false),
   error: z.object({
-    reason: z.enum(["PluginRemoved", "BuildReplaced"]),
+    reason: z.enum(["PluginRemoved", "BuildReplaced", "TimedOut"]),
     message: z.string(),
   }),
 });
@@ -242,8 +257,8 @@ const route = <I extends z.ZodType, O extends z.ZodType>(input: I, output: O) =>
 });
 const named = z.object({ build });
 /** Health is GET. The other control routes are POST. All non-control paths including
- * /mcp carry an unmodified HTTP body and the four routing headers above. Alarms
- * request a new background grant for the build selected by activation. */
+ * /mcp carry an unmodified HTTP body and the four routing headers above. The Home is the
+ * only clock: it wakes a plugin under a grant it issued, as it makes any other call. */
 export const routes = {
   "/__host/health": route(z.undefined(), ok.extend({ workerdVersion: z.string() })),
   "/__host/compile": route(compile, compiled),
@@ -252,7 +267,7 @@ export const routes = {
     z.object({ description, migrated: z.object({ applied: migrations, unknown: migrations }) }),
   ),
   "/__host/activate": route(named, ok),
-  "/__host/wake": route(z.undefined(), ok),
+  "/__host/wake": route(named, ok),
   "/__host/stop-wake": route(z.undefined(), ok),
   "/__host/account-event": route(
     named.extend({ event }),
@@ -409,17 +424,8 @@ export type CredentialGrant = z.infer<typeof credentialGrant>;
  * links on every callback. Account selectors in the payload grant no authority. */
 export const stamp = z.object({ plugin: name, build, invocation: name });
 export type Stamp = z.infer<typeof stamp>;
-/** Both the durable alarm and the Home clock may see a delivery fail. */
-export const wakeRetryMs = (failures: number) => Math.min(300_000, 5_000 * 2 ** (failures - 1));
-
-/** Only the trusted object asks for a wake, before it runs any plugin code.
- * The activation stamp identifies the build, not authority to use an old grant. */
-export const wakeControl = route(
-  stamp.extend({ phase: z.enum(["begin", "end"]), source: z.enum(["wake", "alarm", "queued"]) }),
-  z.object({ invocation: name.nullable() }),
-);
-export type WakeRequest = z.infer<typeof wakeControl.input>;
-export type WakeAnswer = z.infer<typeof wakeControl.output>;
+/** What started an invocation of plugin code. */
+export type InvocationSource = keyof typeof limits.invocationMs;
 
 export const callbacks = {
   "/capabilities/accounts/token": route(
@@ -449,10 +455,13 @@ export const callbacks = {
   ),
   "/capabilities/pages/changed": route(stamp, ok),
   "/capabilities/telemetry/export": route(stamp.extend({ batch: telemetry }), ok),
+  /** The invocation stored work that is due now and must not wait for its report: the Home
+   * wakes the plugin soon. A hint only; the report says the same. */
+  "/work-queued": route(stamp, ok),
   "/report": route(
     stamp.extend({
       report,
-      source: z.enum(["call", "wake", "alarm", "queued", "migrate", "hook", "check", "run"]),
+      source: z.enum(["call", "wake", "migrate", "hook", "check", "run"]),
     }),
     ok,
   ),

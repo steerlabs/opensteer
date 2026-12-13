@@ -12,6 +12,7 @@ import {
   type CallContext,
   type Compile,
   type Input,
+  type InvocationSource,
   type Output,
   type Route,
 } from "@opensteer/plugin-host/protocol";
@@ -65,21 +66,37 @@ function checkInterruption(status: number, body: unknown) {
 }
 
 const minute = 60_000;
+/** Past an invocation's deadline the worker ends it and answers; this is the wait for that answer. */
+const answerMs = 15_000;
 const controlBytes = 4 * 1024 * 1024;
 const errorBytes = 64 * 1024;
 /** A compile answer carries the bundle as a JSON string, which escaping can double. */
 const compileBytes = 2 * limits.bundleBytes + 1024 * 1024;
 
-function internal(invocation: string, name: string, build?: string): CallContext {
+/** The Home's own invocation of plugin code, which the worker ends at `endsBy`. */
+function internal(
+  invocation: string,
+  name: string,
+  source: InvocationSource,
+  build?: string,
+): { readonly context: CallContext; readonly timeoutMs: number } {
+  const ms = limits.invocationMs[source];
   return {
-    invocation,
-    via: "home",
-    reference: null,
-    kind: "internal",
-    name,
-    ...(build === undefined ? {} : { build }),
+    context: {
+      invocation,
+      via: "home",
+      reference: null,
+      kind: "internal",
+      name,
+      endsBy: Date.now() + ms,
+      ...(build === undefined ? {} : { build }),
+    },
+    timeoutMs: ms + answerMs,
   };
 }
+
+/** Draining a plugin's running invocations ends within the stop grace, cooperative or not. */
+const drainMs = limits.stopGraceMs + minute;
 
 export class PluginHostClient {
   readonly #host: { lease(signal?: AbortSignal): Promise<HostLease> };
@@ -106,45 +123,33 @@ export class PluginHostClient {
     return this.#route(
       "/__host/prepare",
       { build },
-      {
-        plugin,
-        context: internal(invocation, "prepare", build),
-        signal,
-        timeoutMs: 5 * minute,
-      },
+      { plugin, ...internal(invocation, "prepare", "migrate", build), signal },
     );
   }
 
   /**
-   * Makes `build` the plugin's active build and requests its first wake.
-   * The Home checks the active version before granting the worker a new invocation.
+   * Makes `build` the plugin's active build, once the invocations of the build before have
+   * ended. It runs no plugin code: the Home wakes the new build when its first wake is due.
    */
-  activate(plugin: string, build: string, invocation: string, signal?: AbortSignal) {
+  activate(plugin: string, build: string, signal?: AbortSignal) {
+    return this.#route("/__host/activate", { build }, { plugin, signal, timeoutMs: drainMs });
+  }
+
+  /**
+   * Runs the active build's due background work under `invocation`, the grant the Home issued
+   * for it. The worker runs one wake per plugin at a time and refuses another meanwhile.
+   */
+  wake(plugin: string, build: string, invocation: string, signal?: AbortSignal) {
     return this.#route(
-      "/__host/activate",
+      "/__host/wake",
       { build },
-      {
-        plugin,
-        context: internal(invocation, "activate", build),
-        signal,
-        timeoutMs: 2 * minute,
-      },
+      { plugin, ...internal(invocation, "wake", "wake", build), signal },
     );
   }
 
-  /** Ask the worker to run the active build's due work, subject to wake admission. */
-  wake(plugin: string, invocation?: string, signal?: AbortSignal) {
-    return this.#route("/__host/wake", undefined, {
-      plugin,
-      ...(invocation === undefined ? {} : { context: internal(invocation, "wake") }),
-      signal,
-      timeoutMs: 2 * minute,
-    });
-  }
-
-  /** Interrupt the current runner without retiring the plugin or losing its stored work. */
+  /** Stops the running wake without retiring the plugin or losing its stored work. */
   stopWake(plugin: string, signal?: AbortSignal) {
-    return this.#route("/__host/stop-wake", undefined, { plugin, signal, timeoutMs: 2 * minute });
+    return this.#route("/__host/stop-wake", undefined, { plugin, signal, timeoutMs: drainMs });
   }
 
   accountEvent(
@@ -155,27 +160,24 @@ export class PluginHostClient {
   ) {
     return this.#route("/__host/account-event", input, {
       plugin,
-      context: internal(invocation, "account-event", input.build),
+      ...internal(invocation, "account-event", "hook", input.build),
       signal,
-      timeoutMs: 2 * minute,
     });
   }
 
   checkAccount(plugin: string, input: Input<"/__host/check-account">, signal?: AbortSignal) {
     return this.#route("/__host/check-account", input, {
       plugin,
-      context: internal(input.invocation, "check-account", input.build),
+      ...internal(input.invocation, "check-account", "check", input.build),
       signal,
-      timeoutMs: 2 * minute,
     });
   }
 
   run(plugin: string, input: Input<"/__host/run">, invocation: string, signal?: AbortSignal) {
     return this.#route("/__host/run", input, {
       plugin,
-      context: internal(invocation, `run:${input.action}`, input.build),
+      ...internal(invocation, `run:${input.action}`, "run", input.build),
       signal,
-      timeoutMs: 2 * minute,
     });
   }
 
@@ -191,13 +193,14 @@ export class PluginHostClient {
 
   /** Deletes everything the host keeps for the plugin. Idempotent. */
   remove(plugin: string, signal?: AbortSignal) {
-    return this.#route("/__host/remove", undefined, { plugin, signal, timeoutMs: 2 * minute });
+    return this.#route("/__host/remove", undefined, { plugin, signal, timeoutMs: drainMs });
   }
 
   /**
    * Sends one HTTP request to the plugin and answers its response as it streams. The host stays
    * leased until the body is read or cancelled; the body fails with an `interrupted` error when
-   * the host stops under it. Any status is the plugin's own answer.
+   * the host stops under it. Any status is the plugin's own answer. The worker ends the call at
+   * `timeoutMs` (at most `limits.invocationMs.call`), whatever its plugin code does.
    */
   async serve(
     plugin: string,
@@ -210,8 +213,12 @@ export class PluginHostClient {
     for (const [name, value] of new Headers(request.headers))
       if (name !== "authorization" && !name.startsWith("x-opensteer-plugin"))
         own.append(name, value);
+    const ms = Math.min(options.timeoutMs ?? limits.invocationMs.call, limits.invocationMs.call);
     own.set(headers.build, call.build);
-    own.set(headers.context, JSON.stringify({ ...call.context, build: call.build }));
+    own.set(
+      headers.context,
+      JSON.stringify({ ...call.context, build: call.build, endsBy: Date.now() + ms }),
+    );
     if (call.caller !== null) own.set(headers.caller, call.caller);
     const { response, release, settle, cancel } = await this.#exchange({
       path: request.path,
@@ -219,7 +226,7 @@ export class PluginHostClient {
       plugin,
       headers: Object.fromEntries(own),
       ...(request.body === undefined ? {} : { body: request.body }),
-      timeoutMs: options.timeoutMs ?? 5 * minute,
+      timeoutMs: ms + answerMs,
       maximumBytes: 0,
       signal: options.signal,
     });

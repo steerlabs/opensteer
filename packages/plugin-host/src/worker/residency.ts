@@ -46,6 +46,17 @@ export function discard(plugin: string, build: string, name: string) {
   const key = plugin + ":" + build;
   if (workers.get(key)?.name === name) workers.delete(key);
 }
+
+/** Ends one isolate now, whatever its code is doing; the next call loads a fresh one. */
+export function retire(
+  eviction: Pick<Eviction, "retire">,
+  plugin: string,
+  build: string,
+  name: string,
+) {
+  discard(plugin, build, name);
+  return eviction.retire(name);
+}
 export function acquire(
   eviction: Pick<Eviction, "retire">,
   ctx: DurableObjectState,

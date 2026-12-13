@@ -5,7 +5,6 @@ import { join } from "node:path";
 import {
   account,
   callbacks,
-  wakeControl,
   headers,
   routes,
   type Callback,
@@ -39,6 +38,8 @@ interface RequestOptions {
   build?: string;
   invocation?: string;
   deadline?: number;
+  /** When the invocation must end; the worker's own limit when absent. */
+  endsBy?: number;
 }
 interface Link {
   plugin: string;
@@ -62,17 +63,13 @@ export class Home {
   beforeCallback?: (path: Callback, plugin: string) => Promise<void>;
   /** Runs once the worker has been sent the answer to a callback. */
   answered?: (path: Callback, input: CallbackInput<Callback>) => void;
+  /** Like the Home, the only clock: when each plugin is next due, and the wake running now. */
+  readonly #due = new Map<string, { at: number; timer?: ReturnType<typeof setTimeout> }>();
+  readonly #waking = new Map<string, Promise<unknown>>();
   worker = new Workerd(
     (req, res) => {
       void text(req)
         .then(async (data) => {
-          if (req.url === "/wake") {
-            const input = wakeControl.input.parse(JSON.parse(data));
-            const ticket = this.tickets.get(input.invocation);
-            const valid = ticket?.plugin === input.plugin && ticket.build === input.build;
-            res.end(JSON.stringify({ invocation: valid ? input.invocation : null }));
-            return;
-          }
           const path = req.url as Callback;
           const input: CallbackInput<Callback> = callbacks[path].input.parse(JSON.parse(data));
           this.calls.push({ path, input });
@@ -83,7 +80,13 @@ export class Home {
           }
           if (this.beforeCallback) await this.beforeCallback(path, input.plugin);
           let answer: unknown = { ok: true };
-          if (path === "/report") this.reports.push(callbacks[path].input.parse(input));
+          if (path === "/report") {
+            const message = callbacks[path].input.parse(input);
+            this.reports.push(message);
+            if (message.report.nextWakeAt !== null)
+              this.schedule(message.plugin, message.report.nextWakeAt);
+          }
+          if (path === "/work-queued") this.schedule(input.plugin, Date.now());
           if (path === "/capabilities/settings/read")
             answer = { ok: true, value: { values: {}, version: "1", url: null } };
           if (path.startsWith("/capabilities/accounts/")) {
@@ -200,11 +203,55 @@ export class Home {
     return result;
   }
 
+  /** Prepares and activates the staged build; like the Home's commit, that makes it due now. */
   async install(plugin: string) {
     const build = this.builds.get(plugin)!;
     const prepared = await this.control("/__host/prepare", { build }, { plugin });
     await this.control("/__host/activate", { build }, { plugin });
+    this.schedule(plugin, Date.now());
     return prepared;
+  }
+
+  /** Wakes the plugin's staged build under a fresh grant, after any wake already running. */
+  wake(plugin: string, options: RequestOptions = {}) {
+    const before = this.#waking.get(plugin);
+    const wake = (async () => {
+      await before?.catch(() => {});
+      return this.control(
+        "/__host/wake",
+        { build: this.builds.get(plugin)! },
+        { ...options, plugin },
+      );
+    })();
+    const settled = wake.catch(() => {});
+    this.#waking.set(plugin, settled);
+    void settled.then(() => {
+      if (this.#waking.get(plugin) === settled) this.#waking.delete(plugin);
+    });
+    return wake;
+  }
+
+  /** A report or queued work says the plugin is due at `at`: wake it then, once. */
+  schedule(plugin: string, at: number) {
+    const due = this.#due.get(plugin);
+    if (due && due.at <= at) return;
+    clearTimeout(due?.timer);
+    const timer = setTimeout(
+      () => {
+        this.#due.delete(plugin);
+        // A plugin removed or replaced meanwhile refuses the wake, as the Home expects.
+        void this.wake(plugin).catch(() => {});
+      },
+      Math.max(0, at - Date.now()),
+    );
+    timer.unref();
+    this.#due.set(plugin, { at, timer });
+  }
+
+  /** Forgets every due wake, as a Home that stops its clock. */
+  stopClock() {
+    for (const due of this.#due.values()) clearTimeout(due.timer);
+    this.#due.clear();
   }
   async request(path: string, init: RequestInit = {}, options: RequestOptions = {}) {
     const {
@@ -229,6 +276,7 @@ export class Home {
         build,
         reference: null,
         firstResponseBy: options.deadline,
+        endsBy: options.endsBy,
       }),
     );
     return this.worker.request(path, { ...init, headers: h });

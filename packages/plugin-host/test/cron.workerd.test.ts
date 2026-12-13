@@ -6,9 +6,18 @@ vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
 
 const plugin = "cron-guard";
 const home = new Home();
+// The worker runs one wake at a time and refuses the others outright.
+const wake = async () => {
+  const build = home.builds.get(plugin)!;
+  const body = JSON.stringify({ build });
+  const response = await home.request("/__host/wake", { method: "POST", body }, { plugin });
+  if (response.status === 409)
+    expect(await response.json()).toEqual({ ok: false, error: "A wake is running." });
+  else expect(await home.decode(response)).toEqual({ ok: true });
+};
 const burst = () =>
   Promise.all([
-    ...Array.from({ length: 5 }, () => home.control("/__host/wake", undefined, { plugin })),
+    ...Array.from({ length: 5 }, wake),
     ...Array.from({ length: 20 }, async () =>
       home.decode(await home.request("/runs", {}, { plugin, user: "u1" })),
     ),

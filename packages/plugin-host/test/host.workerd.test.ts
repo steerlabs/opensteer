@@ -171,7 +171,7 @@ test("a Home approval binds the exact call and survives a worker restart without
   expect(await content("count")).toEqual({ notes: 2 });
 });
 
-test("wakes on the stored alarm without a caller and reports the next slot on failure", async () => {
+test("the Home's clock wakes the active build without a caller, and a failing call still reports the next slot", async () => {
   const count = home.reports.length;
   await vi.waitFor(
     () =>
@@ -180,7 +180,7 @@ test("wakes on the stored alarm without a caller and reports the next slot on fa
           .slice(count)
           .some(
             (r) =>
-              r.source === "alarm" &&
+              r.source === "wake" &&
               r.plugin === ledger &&
               r.report.batch?.runs?.some((run) => run.status === "completed"),
           ),
@@ -202,15 +202,13 @@ test("wakes on the stored alarm without a caller and reports the next slot on fa
   ).toMatchObject({ ok: true, value: { action: "started" } });
 });
 
-test("removing a plugin deletes the facet and disarms its alarm, even when repeated", async () => {
+test("removing a plugin deletes the facet and refuses its wakes, even when repeated", async () => {
   for (let i = 0; i < 2; i++)
     expect(await home.control("/__host/remove", undefined, { plugin: ledger })).toEqual({
       ok: true,
     });
   expect(await home.rows(ledger, "SELECT name FROM sqlite_master WHERE name='notes'")).toEqual([]);
-  await expect(home.control("/__host/wake", undefined, { plugin: ledger })).rejects.toThrow(
-    "No active build",
-  );
+  await expect(home.wake(ledger)).rejects.toThrow("No active build");
   expect((await home.install(ledger)).migrated.applied).toEqual([[1, "init"]]);
   expect(await content("count")).toEqual({ notes: 0 });
   await home.control("/__host/remove", undefined, { plugin: ledger });
@@ -388,8 +386,9 @@ test.each(["PluginRemoved", "BuildReplaced"])(
       res.end();
     };
     try {
+      await home.control("/__host/activate", { build }, { plugin });
       const wake = home.request(
-        "/__host/activate",
+        "/__host/wake",
         { method: "POST", body: JSON.stringify({ build }) },
         { plugin },
       );
@@ -420,6 +419,7 @@ test.each(["PluginRemoved", "BuildReplaced"])(
         }`,
         );
         await home.control("/__host/activate", { build: replacement }, { plugin });
+        await home.wake(plugin);
       }
       expect(paths).toEqual(["/waking", "/serving", "/flush", "/finished"]);
       for (const response of await Promise.all([wake, call])) {
@@ -428,9 +428,12 @@ test.each(["PluginRemoved", "BuildReplaced"])(
       }
       await expect(reader.read()).rejects.toThrow();
       await expect(reporting.read()).rejects.toThrow();
+      // Work the runner queued before the stop reached the Home as a hint; nothing after it did.
       expect(
-        home.calls.filter((c) => c.input.plugin === plugin && c.input.build === build),
-      ).toEqual([]);
+        home.calls
+          .filter((c) => c.input.plugin === plugin && c.input.build === build)
+          .map((c) => c.path),
+      ).toEqual(["/work-queued"]);
       if (reason === "BuildReplaced") {
         expect(home.reports.filter((r) => r.plugin === plugin)).toMatchObject([
           { source: "wake", build: home.builds.get(plugin) },
@@ -468,7 +471,7 @@ test("immediately reinstalls the same build while its scheduled runner is starti
       ),
     ).toMatchObject({ ok: true, value: { action: "started" } });
     if (i === 3) {
-      await home.control("/__host/wake", undefined, { plugin });
+      await home.wake(plugin);
       expect((await home.rows(plugin, "SELECT count(*) FROM runs"))[0]![0]).toBeGreaterThan(0);
     }
     await home.control("/__host/remove", undefined, { plugin });
@@ -478,22 +481,18 @@ test("immediately reinstalls the same build while its scheduled runner is starti
   );
 });
 
-test("removal drains a firing alarm without rearming it", async () => {
-  const plugin = "alarm";
+test("removal drains a running wake that honours stop, letting it finish its last statement", async () => {
+  const plugin = "cooperative";
   const build = await home.stageModule(
     plugin,
     `
     import { WorkerEntrypoint } from "cloudflare:workers";
-    let first = true;
     export default class extends WorkerEntrypoint {
       async wake(db) {
-        if (first) first = false;
-        else {
-          await fetch("https://api.bank.example/alarm");
-          await db.stopped();
-          await db.exec({sql:"CREATE TABLE finished (n INTEGER)"});
-          await fetch("https://api.bank.example/stopped");
-        }
+        await fetch("https://api.bank.example/waking");
+        await db.stopped();
+        await db.exec({sql:"CREATE TABLE finished (n INTEGER)"});
+        await fetch("https://api.bank.example/stopped");
         await db.report({ nextWakeAt:Date.now(), pagesChanged:false, batch:null,
           status:{build:this.env.OPENSTEER_APP_BUILD, parked:[], failure:null} });
       }
@@ -503,15 +502,17 @@ test("removal drains a firing alarm without rearming it", async () => {
   const seen: string[] = [];
   home.registry = (url, res) => {
     seen.push(url.pathname);
-    if (url.pathname === "/alarm") fired.resolve();
+    if (url.pathname === "/waking") fired.resolve();
     res.end();
   };
   try {
     await home.control("/__host/activate", { build }, { plugin });
+    const wake = home.wake(plugin).catch((error: Error) => error.message);
     await fired.promise;
     await home.control("/__host/remove", undefined, { plugin });
-    expect(seen).toEqual(["/alarm", "/stopped"]);
-    expect(home.reports.filter((r) => r.plugin === plugin)).toMatchObject([{ source: "wake" }]);
+    expect(seen).toEqual(["/waking", "/stopped"]);
+    expect(await wake).toContain('410 {"ok":false,"error":{"reason":"PluginRemoved"');
+    expect(home.reports.filter((r) => r.plugin === plugin)).toEqual([]);
     expect(await home.rows(plugin, "SELECT name FROM sqlite_master WHERE name='finished'")).toEqual(
       [],
     );
@@ -520,7 +521,84 @@ test("removal drains a firing alarm without rearming it", async () => {
   }
 });
 
-test("a held tool receives a typed removal result while the provider is still pending", async () => {
+// Plugin code may never return, even to a stop: its own deadline still ends it. A live timer
+// keeps workerd from cancelling the promise as hung, as real pending work would.
+const stuckBuild = `
+  import { WorkerEntrypoint } from "cloudflare:workers";
+  const forever = () => new Promise(() => setInterval(() => {}, 100));
+  export default class extends WorkerEntrypoint {
+    async wake() {
+      await fetch("https://api.bank.example/stuck-wake");
+      return forever();
+    }
+    async serve(request, db) {
+      if (new URL(request.url).pathname === "/ok") {
+        await db.report({ nextWakeAt:null, pagesChanged:false, batch:null,
+          status:{build:this.env.OPENSTEER_APP_BUILD, parked:[], failure:null} });
+        return Response.json({ok:true});
+      }
+      await fetch("https://api.bank.example/stuck-call");
+      return forever();
+    }
+  }`;
+
+test("a wake that ignores stop ends at its deadline: its isolate is retired and the next wake runs", async () => {
+  const plugin = "stuck-wake";
+  const build = await home.stageModule(plugin, stuckBuild);
+  const started = Promise.withResolvers<void>();
+  home.registry = (url, res) => {
+    if (url.pathname === "/stuck-wake") started.resolve();
+    res.end();
+  };
+  try {
+    await home.control("/__host/activate", { build }, { plugin });
+    const wake = home.wake(plugin, { endsBy: Date.now() + 1_000 }).catch((e: Error) => e.message);
+    await started.promise;
+    const second = await home.request(
+      "/__host/wake",
+      { method: "POST", body: JSON.stringify({ build }) },
+      { plugin },
+    );
+    expect(second.status).toBe(409);
+    expect(await second.json()).toEqual({ ok: false, error: "A wake is running." });
+    expect(await wake).toContain('410 {"ok":false,"error":{"reason":"TimedOut"');
+    // A fresh isolate answers: the retired one held nothing the next invocation needs.
+    expect(await home.decode(await home.request("/ok", {}, { plugin }))).toEqual({ ok: true });
+    const again = home.wake(plugin, { endsBy: Date.now() + 1_000 }).catch((e: Error) => e.message);
+    expect(await again).toContain('"reason":"TimedOut"');
+  } finally {
+    delete home.registry;
+    await home.control("/__host/remove", undefined, { plugin });
+  }
+});
+
+test("removal finishes while a wake and a call ignore stop, and both end interrupted", async () => {
+  const plugin = "stuck-removal";
+  const build = await home.stageModule(plugin, stuckBuild);
+  const wakeStarted = Promise.withResolvers<void>();
+  const callStarted = Promise.withResolvers<void>();
+  home.registry = (url, res) => {
+    if (url.pathname === "/stuck-wake") wakeStarted.resolve();
+    if (url.pathname === "/stuck-call") callStarted.resolve();
+    res.end();
+  };
+  try {
+    await home.control("/__host/activate", { build }, { plugin });
+    const endsBy = Date.now() + 2_000;
+    const wake = home.wake(plugin, { endsBy }).catch((e: Error) => e.message);
+    const call = home.request("/stuck", {}, { plugin, endsBy });
+    await Promise.all([wakeStarted.promise, callStarted.promise]);
+    expect(await home.control("/__host/remove", undefined, { plugin })).toEqual({ ok: true });
+    expect(await wake).toContain('410 {"ok":false,"error":{"reason":"PluginRemoved"');
+    const answer = await call;
+    expect(answer.status).toBe(410);
+    expect(invocationEnded.parse(await answer.json()).error.reason).toBe("PluginRemoved");
+  } finally {
+    delete home.registry;
+  }
+});
+
+test("a held tool that honours stop receives a typed removal result while its provider is still pending", async () => {
   const plugin = "held-tool";
   home.link(plugin, alice, "personal");
   home.builds.set(plugin, home.builds.get(ledger)!);
@@ -608,42 +686,6 @@ test("an isolate lost in a migration rolls back and admits a retry on the same b
   expect((await prepare()).migrated.applied).toEqual([]);
   expect(await home.rows(plugin, "select * from marker")).toEqual([[1]]);
   expect(await home.rows(plugin, "SELECT count(*) FROM attempts")).toEqual([[3]]);
-});
-
-test("refused alarm reports back off even when the plugin requests an immediate wake", async () => {
-  const plugin = "alarm-backoff";
-  const build = await home.stageModule(
-    plugin,
-    `
-    import { WorkerEntrypoint } from "cloudflare:workers";
-    let count = 0;
-    export default class extends WorkerEntrypoint {
-      async wake(db) {
-        await db.report({ nextWakeAt: ++count < 3 ? Date.now() : null, pagesChanged:false, batch:null,
-          status:{build:this.env.OPENSTEER_APP_BUILD,parked:[],failure:null} });
-      }
-    }
-  `,
-  );
-  const reported = Promise.withResolvers<void>();
-  const attempts: number[] = [];
-  home.beforeCallback = async (path, id) => {
-    if (path !== "/report" || id !== plugin) return;
-    attempts.push(Date.now());
-    if (attempts.length < 3) throw new Error("report unavailable");
-    reported.resolve();
-  };
-  try {
-    await expect(home.control("/__host/activate", { build }, { plugin })).rejects.toThrow(
-      /Home refused/,
-    );
-    await reported.promise;
-    expect(attempts[1]! - attempts[0]!).toBeGreaterThanOrEqual(5000);
-    expect(attempts[2]! - attempts[1]!).toBeGreaterThanOrEqual(10000);
-  } finally {
-    delete home.beforeCallback;
-    await home.control("/__host/remove", undefined, { plugin });
-  }
 });
 
 test("a lost migration report keeps committed data and the applied migration hash", async () => {

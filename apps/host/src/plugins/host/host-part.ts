@@ -189,7 +189,7 @@ export class HostPart {
 
   /**
    * Brings the plugin's host to the version the registry has active: its generated settings,
-   * the build its alarms run, its tools listed, and each linked account
+   * the build its wakes run, its tools listed, and each linked account
    * offered to the new build's link hooks. Idempotent, so a publish or activation whose reply was
    * lost repeats it, as does the host's next start.
    */
@@ -208,9 +208,9 @@ export class HostPart {
       // The engine hides the slots a new declaration dropped but keeps their links; unlink them.
       if (accountsOnly) await PluginAccounts.reconcile(this.#options.engine, pluginId);
       const links = await this.#links(pluginId, description);
-      await this.#options.background.activated(pluginId, code.build, () =>
+      await this.#options.background.activated(pluginId, () =>
         this.#options.client
-          .activate(pluginId, code.build, randomUUID())
+          .activate(pluginId, code.build)
           .catch((error: unknown) => hostPartError(error)),
       );
       this.#activated.set(pluginId, code.build);
@@ -322,7 +322,7 @@ export class HostPart {
   }
 
   /**
-   * Deletes everything the host keeps for the plugin: its database, files and alarm. With
+   * Deletes everything the host keeps for the plugin: its database and files. With
    * `start: false` it does nothing while the host is stopped and answers false, so a removal
    * swept at the Home's start does not start the host; it finishes when the host next runs.
    */

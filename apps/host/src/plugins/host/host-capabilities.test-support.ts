@@ -71,6 +71,10 @@ export function memoryCapabilities() {
       record("/report", invocation, input);
       return { ok: true };
     },
+    "/work-queued": async ({ invocation, input }) => {
+      record("/work-queued", invocation, input);
+      return { ok: true };
+    },
   };
   return { handlers, calls, grants };
 }

@@ -4,8 +4,7 @@ import type { PluginChangeNotices } from "../../runtime/plugin-change-notices.js
 
 export type BackgroundNotices = Pick<PluginChangeNotices, "dataChanged" | "pluginChanged">;
 
-export const isWake = (source: CallbackInput<"/report">["source"]) =>
-  source === "wake" || source === "alarm" || source === "queued";
+export const isWake = (source: CallbackInput<"/report">["source"]) => source === "wake";
 
 function runUpdates(report: Report): PluginHostRunUpdate[] {
   return (report.batch?.runs ?? []).map(

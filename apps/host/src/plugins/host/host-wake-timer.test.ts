@@ -101,7 +101,7 @@ it("bounds a failing due-now report without delaying another plugin or a future 
   await timer.start();
   await vi.advanceTimersByTimeAsync(4_999);
   expect(wake.mock.calls).toEqual([["bad"], ["good"]]);
-  expect(timer.available("bad")).toBe(false);
+  expect(timer.nextWakeAt).toBe(105_000);
   await vi.advanceTimersByTimeAsync(1);
   expect(wake.mock.calls).toEqual([["bad"], ["good"], ["bad"]]);
   enabled.set("bad", 115_000);
@@ -109,27 +109,32 @@ it("bounds a failing due-now report without delaying another plugin or a future 
   expect(timer.nextWakeAt).toBe(115_000);
 });
 
-it("backs off failed delivery and a wake which never reports", async () => {
+it("backs off failed delivery and a wake which ended without its report", async () => {
   const { timer, wake, onError } = setup({ bad: 0 });
   wake.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(true);
   await timer.start();
   await vi.advanceTimersByTimeAsync(9_999);
   expect(wake).toHaveBeenCalledTimes(2);
   expect(onError).toHaveBeenCalledOnce();
-  await vi.advanceTimersByTimeAsync(1);
+  // The second wake's request settled with no report: a failure, not a stuck wake.
+  expect(timer.nextWakeAt).toBe(115_000);
+  await vi.advanceTimersByTimeAsync(10_000);
   expect(wake).toHaveBeenCalledTimes(3);
 });
 
-it("coalesces reports while the plugin is still running and fences Stop", async () => {
+it("sends no second wake while one is in flight, and Stop leaves no timer behind", async () => {
   const { timer, wake } = setup({ busy: 100_100 });
+  const running = Promise.withResolvers<boolean>();
+  wake.mockReturnValueOnce(running.promise);
   await timer.start();
-  timer.began("busy");
-  await timer.refresh();
-  await vi.advanceTimersByTimeAsync(1000);
-  expect(wake).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1_000);
+  await timer.reported("busy", 100_200, false, false);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(wake).toHaveBeenCalledOnce();
   timer.stop();
-  await timer.ended("busy");
-  expect(timer.available("busy")).toBe(false);
+  running.resolve(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(timer.nextWakeAt).toBeNull();
   expect(vi.getTimerCount()).toBe(0);
 });
 

@@ -155,6 +155,8 @@ function capabilities(input: Call["input"]) {
       record(input.report.batch);
       return { ok: true };
     },
+    // A try runs once and keeps no clock.
+    "/work-queued": async () => ({ ok: true }),
   };
   return { handlers, logs, runs };
 }
@@ -164,7 +166,7 @@ export interface HostTryOptions {
   readonly npmRegistry?: string;
 }
 
-/** No active build, installed credentials, registry, or alarm owner. A private
+/** No active build, installed credentials, registry, or wakes. A private
  * workerd directory also isolates the outbound policy and same-digest builds. */
 export class HostTry {
   readonly #busy = new Set<string>();

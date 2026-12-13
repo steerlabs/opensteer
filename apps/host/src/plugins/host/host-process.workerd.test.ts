@@ -109,7 +109,7 @@ async function install(plugin: string) {
   const { invocation, release } = invocations.issue({ caller: null, plugin, build, links: [] });
   try {
     const prepared = await client.prepare(plugin, build, invocation.id);
-    await client.activate(plugin, build, invocation.id);
+    await client.activate(plugin, build);
     return { prepared, invocation };
   } finally {
     release();

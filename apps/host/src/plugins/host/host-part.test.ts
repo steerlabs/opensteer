@@ -60,8 +60,8 @@ function part(options: {
         calls.push(`prepare ${plugin}`);
         return { description: description(options.accounts ?? []), migrated: [] };
       }) as never,
-      activate: vi.fn(async (plugin: string, built: string, invocation: string) => {
-        calls.push(`activate ${plugin} ${built} ${invocation}`);
+      activate: vi.fn(async (plugin: string, built: string) => {
+        calls.push(`activate ${plugin} ${built}`);
         return { ok: true };
       }) as never,
       accountEvent: vi.fn(),
@@ -110,8 +110,8 @@ function part(options: {
       issue: vi.fn(() => ({ invocation: { id: "hook" }, release: () => {} }) as never),
     },
     background: {
-      activated: async (id, build, activate) => {
-        calls.push("background " + id + " " + build);
+      activated: async (id, activate) => {
+        calls.push("background " + id);
         await activate();
       },
       changed: async (id) => {
@@ -157,8 +157,8 @@ describe("activate", () => {
     expect(installed).not.toHaveBeenCalled();
     expect(calls).toEqual([
       "settings",
-      `background p ${build}`,
-      expect.stringMatching(new RegExp("^activate p " + build + " [a-f0-9-]{36}$", "u")),
+      "background p",
+      `activate p ${build}`,
       "list tools",
     ]);
   });
@@ -172,8 +172,8 @@ describe("activate", () => {
     );
     expect(calls).toEqual([
       "settings",
-      `background p ${build}`,
-      expect.stringMatching(new RegExp("^activate p " + build + " [a-f0-9-]{36}$", "u")),
+      "background p",
+      `activate p ${build}`,
       "list tools",
     ]);
   });

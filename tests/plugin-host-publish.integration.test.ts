@@ -142,14 +142,14 @@ async function version(pluginId: string, number: number) {
     .executeTakeFirst();
 }
 
-/** Observe a real wake, including the end of its per-call account grant. */
+/** Observe a real wake the Home sends, including the end of its account grant. */
 async function background(pluginId: string, number: number) {
   const code = (await version(pluginId, number))?.host;
   if (!code) throw new Error("Not a host version");
-  const { client, grants, invocations } = runtime().pluginHost;
+  const { background, grants, invocations } = runtime().pluginHost;
   const issued = vi.spyOn(grants, "issue");
   try {
-    await client.wake(pluginId);
+    await background.wake(pluginId, owner());
     const grant = issued.mock.results.find(
       ({ value }) => value?.invocation.plugin === pluginId && value.invocation.build === code.build,
     )?.value;

@@ -47,7 +47,6 @@ let failNext: HostLaunchError[];
 let states: PluginHostState[];
 let host: PluginHostProcess;
 let wakeAt: number | null;
-let busy: boolean;
 
 function supervisor(options: Partial<ConstructorParameters<typeof PluginHostProcess>[0]> = {}) {
   return new PluginHostProcess({
@@ -59,7 +58,6 @@ function supervisor(options: Partial<ConstructorParameters<typeof PluginHostProc
     binary: () => "/bin/workerd",
     unavailableReason: async () => undefined,
     nextWakeAt: () => wakeAt,
-    busy: () => busy,
     directoryWaitMs: 0,
     onState: (state) => states.push(state),
     launcher: async (input) => {
@@ -86,7 +84,6 @@ beforeEach(async () => {
   failNext = [];
   states = [];
   wakeAt = null;
-  busy = false;
   host = supervisor();
   host.start();
 });
@@ -330,7 +327,7 @@ describe("PluginHostProcess", () => {
     expect(child.signals).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
     expect(child.signals).toEqual(["SIGKILL"]);
-    expect(host.state().status).toBe("restarting");
+    expect(host.state()).toMatchObject({ status: "restarting", unresponsive: true });
     await vi.advanceTimersByTimeAsync(250);
     expect((await host.lease()).token).not.toBe(old.token);
   });
@@ -431,7 +428,7 @@ describe("PluginHostProcess", () => {
     expect(lastState()).toMatchObject({ status: "unavailable" });
   });
 
-  it("stops when idle, but not with a request in flight, busy work, recent activity or a wake due soon", async () => {
+  it("stops when idle, but not with a request in flight, recent activity or a wake due soon", async () => {
     vi.spyOn(launch, "waitForHost").mockResolvedValue(undefined);
     const lease = await host.lease();
     const child = last();
@@ -439,10 +436,10 @@ describe("PluginHostProcess", () => {
     expect(await host.stopIfIdle()).toBe(false);
     lease.release();
     expect(await host.stopIfIdle()).toBe(false);
-    busy = true;
+    // A wake already due keeps it through the idle checks.
+    wakeAt = Date.now();
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(await host.stopIfIdle()).toBe(false);
-    busy = false;
     wakeAt = Date.now() + 119_000;
     expect(await host.stopIfIdle()).toBe(false);
     wakeAt = Date.now() + 121_000;

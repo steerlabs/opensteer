@@ -11,8 +11,8 @@ import {
   build,
   context,
   headers,
+  limits,
   routes,
-  wakeRetryMs,
   type InvocationEnded,
   type Stamp,
   type CallbackInput,
@@ -32,7 +32,7 @@ import {
 import { compilePlugin, describe, digest, archive, type Migration } from "./compiler.ts";
 import { compatibilityDate, type Env } from "./env.ts";
 export { Eviction } from "./residency.ts";
-import { acquire, discard, forget, type Eviction } from "./residency.ts";
+import { acquire, discard, forget, retire, type Eviction } from "./residency.ts";
 import { Files } from "./files.ts";
 import { checkedReport } from "./report.ts";
 export { AppDatabase } from "./app-database.ts";
@@ -52,8 +52,6 @@ const failure = (message: string, status = 400) =>
     { ok: false, error: message },
     { status, headers: status < 500 ? { [headers.refused]: "1" } : {} },
   );
-const earlier = (a: number | null, b: number | null) =>
-  a === null ? b : b === null ? a : Math.min(a, b);
 
 async function readBuild(env: Env, id: string) {
   const response = await env.BUILDS.fetch("http://builds/" + build.parse(id) + ".js");
@@ -205,17 +203,29 @@ class PreparationInterrupted extends Error {
 class Interrupted extends Error {
   constructor(readonly reason: InvocationEnded["error"]["reason"]) {
     super(
-      reason === "PluginRemoved" ? "The plugin was removed." : "The plugin build was replaced.",
+      reason === "PluginRemoved"
+        ? "The plugin was removed."
+        : reason === "BuildReplaced"
+          ? "The plugin build was replaced."
+          : "The plugin did not finish in time, so its code was stopped.",
     );
   }
 }
 
+interface Running extends Call {
+  readonly done: Promise<void>;
+  /** The isolate this invocation runs in. */
+  readonly isolate: string;
+  /** Settles the invocation as interrupted without waiting for its plugin code. */
+  readonly expire: () => void;
+  /** Set once the invocation is asked to stop: its credential handles stop working at once. */
+  stopped?: true;
+}
+
 export class PluginHost extends DurableObject<Env> {
-  #calls = new Map<string, Call & { done: Promise<void>; stopped?: true }>();
+  #calls = new Map<string, Running>();
   #waking: Promise<void> | undefined;
   #wakeStop: AbortController | undefined;
-  #pending: { source: "wake" | "alarm" | "queued"; invocation: string | undefined } | undefined;
-  #duringWake: number | null = null;
   #preparing = false;
   #lifetime = new AbortController();
   #removing: Promise<void> | undefined;
@@ -234,8 +244,9 @@ export class PluginHost extends DurableObject<Env> {
   get #exports() {
     return (this.ctx as unknown as { exports: Exports }).exports;
   }
+  /** The build the Home activated: the only one its wakes and runs may use. */
   get #active() {
-    return this.ctx.storage.kv.get<Stamp>("active");
+    return this.ctx.storage.kv.get<{ build: string }>("active");
   }
   #db() {
     return this.ctx.facets.get(APP_DATABASE_FACET, () => ({
@@ -278,30 +289,22 @@ export class PluginHost extends DurableObject<Env> {
     const entry = this.#exports.Dispatch({
       props: { plugin, build, key, name },
     }) as unknown as AppEntrypoint;
-    return { entry, release };
+    return { entry, release, isolate: name };
   }
 
-  async #arm(at: number) {
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || at < current)
-      await this.ctx.storage.setAlarm(Math.max(Date.now() + 5, at));
+  /** Plugin code past its deadline may never return, even to a stop. Retire its isolate and
+   * settle every invocation running there: their RPCs can stay pending after the abort. */
+  #retire({ plugin, build }: Stamp, isolate: string) {
+    for (const call of this.#calls.values()) if (call.isolate === isolate) call.expire();
+    this.ctx.waitUntil(retire(this.#exports.Eviction, plugin, build, isolate));
   }
+
   async #take(stamp: Stamp, source: Source, bridge: Invocation, entry: AppEntrypoint) {
     const { signal } = this.#lifetime;
     const raw = await bridge.reportWithin(60000);
     if (signal.aborted) return;
     if (!raw) throw new Error("Plugin did not report.");
     const report = checkedReport(raw, stamp.build);
-    if (source === "wake" || source === "alarm" || source === "queued") {
-      const at = earlier(report.nextWakeAt, this.#duringWake);
-      report.nextWakeAt = at;
-      if (at === null) await this.ctx.storage.deleteAlarm();
-      else await this.ctx.storage.setAlarm(Math.max(Date.now() + 5, at));
-    } else if (report.nextWakeAt !== null) {
-      if (this.#waking) this.#duringWake = earlier(this.#duringWake, report.nextWakeAt);
-      await this.#arm(report.nextWakeAt);
-    }
-    if (signal.aborted) return;
     try {
       await home(this.env, "/report", { ...stamp, source, report });
     } catch (error) {
@@ -326,50 +329,87 @@ export class PluginHost extends DurableObject<Env> {
     }
   }
 
+  /**
+   * One invocation of plugin code under the grant the Home issued. It ends by its deadline
+   * (`limits.invocationMs`) whatever the plugin does: a stop asks the plugin to give up and
+   * brings the deadline to `limits.stopGraceMs` away, and past the deadline the isolate is
+   * retired and the invocation settles as interrupted.
+   */
   async #call<T>(
     stamp: Stamp,
     source: Source,
+    request: Request,
     invoke: (entry: AppEntrypoint, db: AppInvocation) => Promise<T>,
-    request?: Request,
     caller: string | null = null,
-    wakeStop?: AbortSignal,
+    stopped?: AbortSignal,
   ): Promise<T> {
     const { signal } = this.#lifetime;
     const key = crypto.randomUUID();
-    // A terminated isolate can leave its RPC pending even after SQLite rolls
-    // back its abandoned transaction. Release preparation after that rollback.
-    const aborted = source === "migrate" ? Promise.withResolvers<never>() : undefined;
-    const interrupt = () => aborted?.reject(new PreparationInterrupted());
+    const expired = Promise.withResolvers<never>();
+    expired.promise.catch(() => {});
+    const bounded = <V>(work: Promise<V>) => Promise.race([work, expired.promise]);
+    const { entry, release, isolate } = this.#entry(stamp, key);
+    // A migration that loses its isolate or its transaction is retried by the publisher.
+    const reason = () =>
+      source === "migrate"
+        ? new PreparationInterrupted()
+        : signal.aborted
+          ? (signal.reason as Error)
+          : new Interrupted("TimedOut");
+    const endsBy = request.headers.has(headers.context) ? callContext(request).endsBy : undefined;
+    let endsAt = Math.min(endsBy ?? Infinity, Date.now() + limits.invocationMs[source]);
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      clearTimeout(deadline);
+      deadline = setTimeout(() => this.#retire(stamp, isolate), Math.max(0, endsAt - Date.now()));
+    };
     const bridge = openInvocation(this.#db(), {
-      onTransactionAborted: interrupt,
+      ...(source === "migrate" ? { onTransactionAborted: () => this.#retire(stamp, isolate) } : {}),
       track: this.#track,
       onWorkQueued: () => {
-        if (!signal.aborted) this.ctx.waitUntil(this.#wake("queued"));
+        if (!signal.aborted)
+          this.ctx.waitUntil(home(this.env, "/work-queued", stamp).catch(() => {}));
       },
     });
     const live = () => {
       signal.throwIfAborted();
       if (!this.#calls.has(key)) throw new Error("Invocation ended");
     };
-    const { entry, release } = this.#entry(stamp, key);
     const { promise: done, resolve } = Promise.withResolvers<void>();
-    this.#calls.set(key, { stamp, caller, env: this.env, live, done, track: this.#track, signal });
+    const expire = () => {
+      clearTimeout(deadline);
+      expired.reject(reason());
+    };
+    this.#calls.set(key, {
+      stamp,
+      caller,
+      env: this.env,
+      live,
+      done,
+      track: this.#track,
+      signal,
+      isolate,
+      expire,
+    });
+    schedule();
     const stop = () => {
       const call = this.#calls.get(key);
       if (call) call.stopped = true;
       bridge.stop();
-      interrupt();
+      endsAt = Math.min(endsAt, Date.now() + (source === "migrate" ? 0 : limits.stopGraceMs));
+      schedule();
     };
     signal.addEventListener("abort", stop, { once: true });
-    request?.signal.addEventListener("abort", stop, { once: true });
-    wakeStop?.addEventListener("abort", stop, { once: true });
+    request.signal.addEventListener("abort", stop, { once: true });
+    stopped?.addEventListener("abort", stop, { once: true });
     const end = () => {
+      clearTimeout(deadline);
       release();
       signal.removeEventListener("abort", stop);
-      request?.signal.removeEventListener("abort", stop);
-      wakeStop?.removeEventListener("abort", stop);
+      request.signal.removeEventListener("abort", stop);
+      stopped?.removeEventListener("abort", stop);
       this.#calls.delete(key);
-      bridge.end(signal.aborted ? signal.reason.message : "call complete");
+      bridge.end(signal.aborted ? (signal.reason as Error).message : "call complete");
       resolve();
     };
     let deferred = false;
@@ -380,8 +420,10 @@ export class PluginHost extends DurableObject<Env> {
         if (await bridge.reportWithin(60000)) await this.#take(stamp, source, bridge, entry);
         throw error;
       });
-      const result = await (aborted ? Promise.race([work, aborted.promise]) : work);
+      work.catch(() => {});
+      const result = await bounded(work);
       const report = this.#take(stamp, source, bridge, entry);
+      report.catch(() => {});
       if (result instanceof Response && result.body) {
         // serve() reports only after pipeTo has drained. Stream straight through
         // and keep the invocation live through both the body and its report.
@@ -393,7 +435,7 @@ export class PluginHost extends DurableObject<Env> {
         });
         deferred = true;
         this.ctx.waitUntil(
-          Promise.all([body, report])
+          bounded(Promise.all([body, report]))
             .then(
               // The pipe may already have drained when shutdown interrupts
               // the report. It must not turn that interruption into EOF.
@@ -401,7 +443,7 @@ export class PluginHost extends DurableObject<Env> {
               async (error) => {
                 stop();
                 pipe.abort(error);
-                await Promise.allSettled([body, report]);
+                await bounded(Promise.allSettled([body, report])).catch(() => {});
                 await writable.abort(error).catch(() => undefined);
               },
             )
@@ -417,7 +459,7 @@ export class PluginHost extends DurableObject<Env> {
           headers: responseHeaders,
         }) as T;
       }
-      await report;
+      await bounded(report);
       signal.throwIfAborted();
       return result;
     } catch (error) {
@@ -426,74 +468,6 @@ export class PluginHost extends DurableObject<Env> {
     } finally {
       if (!deferred) end();
     }
-  }
-
-  #nextWake() {
-    return this.#pending;
-  }
-  #wake(source: "wake" | "alarm" | "queued", invocation?: string): Promise<void> {
-    if (this.#lifetime.signal.aborted) return Promise.resolve();
-    if (this.#waking) {
-      if (invocation !== undefined || !this.#pending) this.#pending = { source, invocation };
-      return this.#waking;
-    }
-    const stop = (this.#wakeStop = new AbortController());
-    this.#waking = (async () => {
-      for (;;) {
-        this.#pending = undefined;
-        this.#duringWake = null;
-        const active = this.#active;
-        if (!active || this.#lifetime.signal.aborted) return;
-        const stamp = { ...active, invocation: invocation ?? active.invocation };
-        try {
-          // An alarm can outlive the process and the activation that set it.
-          const grant = await home(this.env, "/wake", { ...stamp, source, phase: "begin" });
-          if (!grant.invocation) return;
-          const admitted = { ...stamp, invocation: grant.invocation };
-          try {
-            if (stop.signal.aborted || this.#lifetime.signal.aborted) return;
-            await this.#call(
-              admitted,
-              source,
-              (entry, db) => entry.wake(db),
-              undefined,
-              null,
-              stop.signal,
-            );
-          } finally {
-            await home(this.env, "/wake", { ...admitted, source, phase: "end" });
-          }
-          if (stop.signal.aborted) return;
-          this.ctx.storage.kv.delete("failedWakes");
-        } catch (error) {
-          if (stop.signal.aborted || this.#lifetime.signal.aborted) return;
-          const failures = (this.ctx.storage.kv.get<number>("failedWakes") ?? 0) + 1;
-          this.ctx.storage.kv.put("failedWakes", failures);
-          // Replace even an already-due alarm. Throwing from alarm() would
-          // also ask workerd to schedule its own independent retry.
-          await this.ctx.storage.setAlarm(Date.now() + wakeRetryMs(failures));
-          if (source === "wake") throw error;
-          return;
-        }
-        const next = this.#nextWake();
-        if (!next) return;
-        source = next.source;
-        invocation = next.invocation;
-      }
-    })().finally(() => {
-      this.#waking = undefined;
-      this.#wakeStop = undefined;
-    });
-    return this.#waking;
-  }
-  override async alarm() {
-    // A due-now alarm may arrive while the preceding wake is still reporting.
-    // Its work must not extend the request that armed it.
-    if (this.#waking) {
-      await this.#waking.catch(() => undefined);
-      if (this.ctx.storage.kv.get("failedWakes")) return;
-    }
-    await this.#wake("alarm");
   }
 
   async #prepare(stamp: Stamp, request: Request) {
@@ -512,11 +486,8 @@ export class PluginHost extends DurableObject<Env> {
       }
       try {
         request.signal.throwIfAborted();
-        const migrated = await this.#call(
-          stamp,
-          "migrate",
-          (entry, db) => entry.migrate(db),
-          request,
+        const migrated = await this.#call(stamp, "migrate", request, (entry, db) =>
+          entry.migrate(db),
         );
         return Response.json({ description, migrated });
       } finally {
@@ -557,37 +528,59 @@ export class PluginHost extends DurableObject<Env> {
         IDENTITY_HEADER,
         JSON.stringify({ user: { id: caller }, organization: { id: "local" } }),
       );
-    forwarded.set(CALL_HEADER, JSON.stringify({ ...context, build: named }));
+    const { endsBy: _endsBy, ...call } = context;
+    forwarded.set(CALL_HEADER, JSON.stringify({ ...call, build: named }));
     return this.#call(
       { plugin, build: named, invocation: context.invocation },
       "call",
-      (entry, db) => entry.serve(new Request(request, { headers: forwarded }), db),
       request,
+      (entry, db) => entry.serve(new Request(request, { headers: forwarded }), db),
       caller,
     );
   }
 
   // Stop admission and callbacks first. The runner still needs SQL to release
   // shards and finish its report. Only retire code and storage once every call
-  // (including response pipes), the wake loop and outstanding I/O have settled.
+  // (including response pipes), the wake and outstanding I/O have settled: each
+  // stopped invocation settles within the stop grace, cooperative or not.
   async #drain(plugin: string, reason: InvocationEnded["error"]["reason"]) {
-    this.#pending = undefined;
     this.#lifetime.abort(new Interrupted(reason));
     await Promise.allSettled([this.#waking, ...Array.from(this.#calls.values(), (c) => c.done)]);
     await Promise.allSettled(this.#pendingIO);
     await forget(this.#exports.Eviction, plugin);
-    await this.ctx.storage.deleteAlarm();
     if (reason === "PluginRemoved") {
       this.ctx.facets.delete(APP_DATABASE_FACET);
       await this.ctx.storage.deleteAll();
     }
   }
 
-  async #wakeForHome(invocation?: string) {
-    const { signal } = this.#lifetime;
-    await this.#wake("wake", invocation);
-    signal.throwIfAborted();
-    return accepted();
+  /** One background run of the active build at a time, under the grant the Home issued. */
+  async #wake(stamp: Stamp, request: Request) {
+    if (this.#waking) return failure("A wake is running.", 409);
+    const stop = (this.#wakeStop = new AbortController());
+    const waking = this.#call(
+      stamp,
+      "wake",
+      request,
+      (entry, db) => entry.wake(db),
+      null,
+      stop.signal,
+    );
+    this.#waking = waking.then(
+      () => {},
+      () => {},
+    );
+    try {
+      await waking;
+      return accepted();
+    } catch (error) {
+      // The Home stopped this wake itself; a drain of the plugin still ends it as interrupted.
+      if (stop.signal.aborted && !this.#lifetime.signal.aborted) return accepted();
+      throw error;
+    } finally {
+      this.#waking = undefined;
+      this.#wakeStop = undefined;
+    }
   }
 
   override async fetch(request: Request) {
@@ -615,9 +608,7 @@ export class PluginHost extends DurableObject<Env> {
     if (request.method !== "POST") return failure("Expected POST", 405);
     if (!Object.hasOwn(routes, path)) return failure("Unknown host route", 404);
     const body =
-      path === "/__host/wake" || path === "/__host/stop-wake" || path === "/__host/remove"
-        ? undefined
-        : await request.json();
+      path === "/__host/stop-wake" || path === "/__host/remove" ? undefined : await request.json();
     // A slow request body must not admit an old call into a new installation.
     signal.throwIfAborted();
     const stamp = (build: string, invocation = callContext(request).invocation) => ({
@@ -631,8 +622,7 @@ export class PluginHost extends DurableObject<Env> {
         return this.#prepare(stamp(input.build), request);
       }
       case "/__host/activate": {
-        const input = routes[path].input.parse(body);
-        const next = stamp(input.build);
+        const next = routes[path].input.parse(body);
         const active = this.#active;
         if (this.#preparing) return failure("A build is being prepared.", 409);
         if (active && active.build !== next.build) {
@@ -642,14 +632,15 @@ export class PluginHost extends DurableObject<Env> {
             this.#lifetime = new AbortController();
           }
         }
-        this.ctx.storage.kv.put("active", next);
-        return this.#wakeForHome();
+        this.ctx.storage.kv.put("active", { build: next.build });
+        return accepted();
       }
       case "/__host/wake": {
-        if (!this.#active) return failure("No active build", 409);
-        return this.#wakeForHome(
-          request.headers.has(headers.context) ? callContext(request).invocation : undefined,
-        );
+        const { build } = routes[path].input.parse(body);
+        const active = this.#active;
+        if (!active) return failure("No active build", 409);
+        if (active.build !== build) return failure("Build is no longer active", 409);
+        return this.#wake(stamp(build), request);
       }
       case "/__host/stop-wake":
         this.#wakeStop?.abort();
@@ -662,7 +653,7 @@ export class PluginHost extends DurableObject<Env> {
       case "/__host/account-event": {
         const { build, event } = routes[path].input.parse(body);
         return Response.json(
-          await this.#call(stamp(build, event.invocation), "hook", (entry, db) =>
+          await this.#call(stamp(build, event.invocation), "hook", request, (entry, db) =>
             entry.accountEvent(event, db),
           ),
         );
@@ -670,7 +661,7 @@ export class PluginHost extends DurableObject<Env> {
       case "/__host/check-account": {
         const { build, account, invocation } = routes[path].input.parse(body);
         return Response.json(
-          await this.#call(stamp(build, invocation), "check", (entry, db) =>
+          await this.#call(stamp(build, invocation), "check", request, (entry, db) =>
             entry.checkAccount(account, db, { invocation }),
           ),
         );
@@ -682,16 +673,16 @@ export class PluginHost extends DurableObject<Env> {
             return failure("Only an inactive plugin draft can run a single slot.");
         } else if (this.#active?.build !== input.build)
           return failure("Build is no longer active", 409);
-        const result = await this.#call(stamp(input.build), "run", (entry, db) =>
+        const result = await this.#call(stamp(input.build), "run", request, (entry, db) =>
           input.action === "runJob"
             ? entry.runJob(input.run, db)
             : input.action === "cancel"
               ? entry.cancelRun(input.run, db)
               : entry.rerunRun(input.run, db),
         );
-        // A try never activates the object. Its ordinary alarms cannot run work.
+        // A try never activates the object, so the Home never wakes it.
         if (input.action === "runJob" && input.once && result.ok)
-          await this.#call(stamp(input.build), "run", (entry, db) =>
+          await this.#call(stamp(input.build), "run", request, (entry, db) =>
             entry.wake(db, input.run.name),
           );
         return Response.json(result);

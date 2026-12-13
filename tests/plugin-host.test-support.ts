@@ -39,6 +39,7 @@ import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
 import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import { hostMcp } from "../apps/host/src/plugins/host/host-mcp.js";
 import { createPluginHost, hostHandleKey } from "../apps/host/src/plugins/host/index.js";
+import type { PluginHostState } from "../apps/host/src/plugins/host/host-process.js";
 import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-engine/fixture.js";
 
 const files = async () => {
@@ -81,12 +82,14 @@ const files = async () => {
 };
 
 export async function hostFixture(
-  options: { files?: Record<string, string>; keepForMs?: number } = {},
+  options: { files?: Record<string, string>; keepForMs?: number; probeMs?: number } = {},
 ) {
   const events = new EventEmitter<{
     changed: [string];
     report: [CallbackInput<"/report">];
     admitted: [string];
+    pluginChanged: [readonly string[]];
+    hostState: [PluginHostState];
   }>();
   const clone = await cloneTestDatabase("host");
   const database = createDatabase({ connectionString: clone.url });
@@ -136,6 +139,8 @@ export async function hostFixture(
       artifact: new URL("../apps/host/dist/plugin-host/", import.meta.url).pathname,
       idleMs: 0,
       ...(options.keepForMs === undefined ? {} : { keepForMs: options.keepForMs }),
+      ...(options.probeMs === undefined ? {} : { probeMs: options.probeMs }),
+      onState: (state) => events.emit("hostState", state),
       vault,
       engine: service,
       authority,
@@ -145,16 +150,18 @@ export async function hostFixture(
         dataChanged(_owner, plugin) {
           events.emit("changed", plugin);
         },
-        pluginChanged() {},
+        pluginChanged(_owner, change) {
+          events.emit("pluginChanged", change.pluginIds ?? []);
+        },
       },
       onError,
     });
-    const { background } = host;
-    const wake = background.wake;
-    background.wake = async (request) => {
-      const result = await wake(request);
-      if (request.phase === "begin" && result.invocation) events.emit("admitted", request.plugin);
-      return result;
+    const { background, client } = host;
+    // The Home sends a wake only under the grant it issued for it.
+    const wake = client.wake.bind(client);
+    client.wake = (plugin, ...rest) => {
+      events.emit("admitted", plugin);
+      return wake(plugin, ...rest);
     };
     const report = background.report;
     background.report = async (...args) => {
@@ -313,42 +320,29 @@ export async function hostFixture(
     const plugin = draft.pluginId;
     const build = built.digest;
     const prepared = await home.part.prepare(owner, plugin, build);
-    const background = home.grants.issue({
-      caller: null,
-      purpose: "hook",
-      ownerId: owner,
-      plugin,
-      build,
-      slots: [],
-      links: [],
-    });
-    try {
-      await home.client.activate(plugin, build, background.invocation.id);
-      return await hostMcp(
-        home.client,
-        home.grants,
-        {
-          ownerId: owner,
-          build,
-          plugin,
-          slots: prepared.description.accounts,
-          links: [{ account: "acc_mine", scope: "user", requirement: "bank", current: true }],
-          authorize: async () => {
-            await database
-              .selectFrom("plugins")
-              .select("id")
-              .where("id", "=", plugin)
-              .where("ownerId", "=", owner)
-              .executeTakeFirstOrThrow();
-          },
+    await home.client.activate(plugin, build);
+    return hostMcp(
+      home.client,
+      home.grants,
+      {
+        ownerId: owner,
+        build,
+        plugin,
+        slots: prepared.description.accounts,
+        links: [{ account: "acc_mine", scope: "user", requirement: "bank", current: true }],
+        authorize: async () => {
+          await database
+            .selectFrom("plugins")
+            .select("id")
+            .where("id", "=", plugin)
+            .where("ownerId", "=", owner)
+            .executeTakeFirstOrThrow();
         },
-        "tools/call",
-        { name: "my_accounts", arguments: {} },
-        { context: { kind: "tool", name: "my_accounts", via: "call", reference: randomUUID() } },
-      );
-    } finally {
-      background.release();
-    }
+      },
+      "tools/call",
+      { name: "my_accounts", arguments: {} },
+      { context: { kind: "tool", name: "my_accounts", via: "call", reference: randomUUID() } },
+    );
   }
   async function install(name: string, sites?: string[]) {
     const engine = new EngineHome(database, owner);

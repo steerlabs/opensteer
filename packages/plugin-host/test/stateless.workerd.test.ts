@@ -205,8 +205,9 @@ it("streams a response that uses the database after its headers went out, and re
     delete home.beforeCallback;
   }
 });
-it("runs a workflow across a durable sleep from the host alarm", async () => {
+it("runs a workflow across a durable sleep from the Home's clock", async () => {
   const index = home.reports.length;
+  const hints = home.calls.length;
   await host.json("/nap", {
     method: "POST",
     user: "u1",
@@ -219,8 +220,9 @@ it("runs a workflow across a durable sleep from the host alarm", async () => {
   expect(steps.map((s) => s.step)).toEqual(["before", "after"]);
   expect(steps[1]!.at - steps[0]!.at).toBeGreaterThanOrEqual(1_400);
   const reports = home.reports.slice(index);
-  expect(reports.some((r) => r.source === "queued")).toBe(true);
-  expect(reports.some((r) => r.source === "alarm")).toBe(true);
+  // Starting the workflow asked for a wake at once; its sleep then came due on the clock.
+  expect(home.calls.slice(hints).some((c) => c.path === "/work-queued")).toBe(true);
+  expect(reports.filter((r) => r.source === "wake").length).toBeGreaterThanOrEqual(2);
   expect(latest()?.report.nextWakeAt).toBeNull();
 });
 
@@ -238,7 +240,7 @@ it("lets a workflow wait suspended with nothing due, and resumes it from a reque
   expect(held).toHaveLength(1);
   const token = held[0]!.step.replace(/^token:/u, "");
   const started = Date.now();
-  await home.control("/__host/wake", undefined, { plugin });
+  await home.wake(plugin);
   expect(latest()?.report.nextWakeAt).toBeNull();
   expect(Date.now() - started).toBeLessThan(5000);
   await host.json("/answer", {

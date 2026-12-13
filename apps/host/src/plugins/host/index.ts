@@ -73,6 +73,8 @@ export interface PluginHostServicesOptions {
   /** Device data apps and local servers, which agents search beside plugins. */
   readonly localProviders?: Pick<HostProviders, "providers">;
   readonly keepForMs?: number;
+  /** How long one health probe of the host may wait. Default 15 s. */
+  readonly probeMs?: number;
   /** The person the Home belongs to. */
   readonly owner: () => Promise<UserId>;
   readonly notices: BackgroundNotices;
@@ -90,7 +92,7 @@ const ownerContext = { caller: pluginOwnerId, mode: "automatic" } as const;
 export function createPluginHost(options: PluginHostServicesOptions) {
   const store = new PluginHostStore(options.database);
   const plugins = new PluginStore(options.database);
-  const invocations = new HostInvocations((request) => background.wake(request));
+  const invocations = new HostInvocations();
   const grants = new HostGrants(invocations, options.engine);
   const settings = new HostSettings(options.vault, store);
   const base: HostBaseHandlers = {
@@ -105,6 +107,7 @@ export function createPluginHost(options: PluginHostServicesOptions) {
     // The Home keeps no plugin telemetry yet; accepted so the plugin does not retry it.
     "/capabilities/telemetry/export": async () => ({ ok: true }),
     "/report": (call, signal) => background.report(call, signal),
+    "/work-queued": (call) => background.queued(call),
   };
 
   let readyGeneration = 0;
@@ -125,8 +128,8 @@ export function createPluginHost(options: PluginHostServicesOptions) {
     invocations,
     handlers: grants.handlers(base),
     ...(options.keepForMs === undefined ? {} : { keepForMs: options.keepForMs }),
+    ...(options.probeMs === undefined ? {} : { probeMs: options.probeMs }),
     nextWakeAt: () => background.nextWakeAt(),
-    busy: () => background.busy(),
     onState: (state) => {
       background.hostChanged(state);
       options.onState?.(state);
@@ -206,7 +209,7 @@ export function createPluginHost(options: PluginHostServicesOptions) {
         backgroundUnavailable: background?.backgroundUnavailable ?? null,
       };
     },
-    /** Begins supervising, and collects builds no version names. A due alarm may start the host. */
+    /** Begins supervising, and collects builds no version names. A due wake may start the host. */
     async start(): Promise<void> {
       process.start();
       await background.start();

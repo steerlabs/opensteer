@@ -149,8 +149,8 @@ test("a sleeping workflow resumes from its own state when Home restarts an idle 
     (e) =>
       !!e.report.batch?.runs?.some((r) => r.run.kind === "workflow" && r.status === "completed"),
   );
-  // Join any queued runner before asking the supervisor to release its last lease.
-  await f.home.client.wake(plugin);
+  // Join any running wake before asking the supervisor to release its last lease.
+  await f.home.background.wake(plugin, f.owner);
   expect(await f.home.process.stopIfIdle()).toBe(true);
   await done;
   expect(f.home.process.state().generation).toBeGreaterThan(generation);
@@ -263,10 +263,9 @@ test("an authorized caller cancels and reruns a sleeping workflow", async () => 
   expect(await steps(id)).toEqual(["before", "before"]);
 }, 30_000);
 
-test("Stop drains an admitted host wake before reporting that work is stopped", async () => {
+test("Stop drains a wake the Home's clock sent before reporting that work is stopped", async () => {
   const admitted = Promise.withResolvers<string>();
   f.events.once("admitted", admitted.resolve);
-  const wake = f.home.client.wake(plugin);
   expect(await admitted.promise).toBe(plugin);
   expect(f.home.background.busy()).toBe(true);
   f.setStopped(true);
@@ -274,11 +273,40 @@ test("Stop drains an admitted host wake before reporting that work is stopped", 
     expect(await f.home.background.agentWork(true)).toBe(true);
     expect(f.home.background.busy()).toBe(false);
     expect(f.home.background.nextWakeAt()).toBeNull();
-    await wake;
   } finally {
     f.setStopped(false);
     await f.home.background.agentWork(false);
   }
+}, 30_000);
+
+test("a wake whose report is lost ends with the Home's own request, and the clock wakes the plugin again", async () => {
+  const lost = new Error("The Home lost the wake's report");
+  const report = f.home.background.report;
+  let woken = 0;
+  let droppedAfter: number | undefined;
+  const admitted = (id: string) => void (id === plugin && woken++);
+  f.events.on("admitted", admitted);
+  f.home.background.report = async (call, signal) => {
+    if (
+      call.input.plugin === plugin &&
+      call.input.source === "wake" &&
+      droppedAfter === undefined
+    ) {
+      droppedAfter = woken;
+      throw lost;
+    }
+    return report(call, signal);
+  };
+  try {
+    await tick();
+  } finally {
+    f.home.background.report = report;
+    f.events.off("admitted", admitted);
+  }
+  // The tick that reached the Home came from a later wake the Home sent itself.
+  expect(droppedAfter).toBeGreaterThan(0);
+  expect(woken).toBeGreaterThan(droppedAfter!);
+  expect(f.errors.splice(0)).toContain(lost);
 }, 30_000);
 
 test("unsupported agent-started workflows, approvals and webhooks are empty", async () => {
@@ -320,7 +348,7 @@ test("Stop is provable while idle without launching the host, and blocks a wake 
     expect(f.home.process.state()).toEqual({ status: "idle", generation: 0 });
     expect(f.home.background.nextWakeAt()).toBeNull();
     const before = await steps("tick");
-    await f.home.client.wake(plugin);
+    expect(await f.home.background.wake(plugin, f.owner)).toBe(false);
     expect(await steps("tick")).toEqual(before);
     expect(f.home.background.busy()).toBe(false);
     f.setStopped(false);
@@ -334,16 +362,16 @@ test("Stop is provable while idle without launching the host, and blocks a wake 
   }
 }, 30_000);
 
-test("the worker and Home skip Off and removed plugins while another plugin runs", async () => {
+test("the Home wakes no Off or removed plugin while another plugin runs", async () => {
   const id = await f.publish("clockoff");
-  await f.home.client.wake(id);
+  await f.home.background.wake(id, f.owner);
   await f.home.records.setAccess(f.owner, id, "off");
   await f.home.background.changed(id);
   const off = await steps("tick", id);
   expect(
     (await f.storage.due(new Date(Date.now() + 60_000))).map((row) => row.pluginId),
   ).not.toContain(id);
-  await f.home.client.wake(id);
+  expect(await f.home.background.wake(id, f.owner)).toBe(false);
   await tick();
   expect(await steps("tick", id)).toEqual(off);
   await f.home.records.setAccess(f.owner, id, "all");
@@ -356,7 +384,7 @@ test("the worker and Home skip Off and removed plugins while another plugin runs
   expect(
     (await f.storage.due(new Date(Date.now() + 60_000))).map((row) => row.pluginId),
   ).not.toContain(id);
-  await f.home.client.wake(id);
+  expect(await f.home.background.wake(id, f.owner)).toBe(false);
   await tick();
   expect(await steps("tick", id)).toEqual(removed);
   await f.home.client.remove(id);
