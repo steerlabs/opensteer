@@ -3,13 +3,10 @@ import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import manifest from "../packages/plugin-framework/package.json" with { type: "json" };
 import { stageAgentSkills } from "../apps/desktop/scripts/build-personal-runtime.js";
 import { loadAgentSkillBundle } from "../apps/runner/src/skills/agent-skills.js";
-
-// Each offline example runs in a fresh Node process.
-vi.setConfig({ testTimeout: 30_000 });
 
 const run = promisify(execFile);
 const root = resolve(import.meta.dirname, "..");

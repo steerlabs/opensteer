@@ -3,9 +3,6 @@ import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { invocationEnded, limits } from "../src/protocol.ts";
 import { Home, fixture } from "./home.ts";
 
-// Every test here drives a real workerd child: the unit default assumes in-process work.
-vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
-
 const home = new Home();
 const alice = "alice",
   bob = "bob";

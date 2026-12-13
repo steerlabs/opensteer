@@ -20,9 +20,6 @@ import { PluginHostClient, type HostCall } from "./host-client.js";
 import { PluginHostError } from "./host-error.js";
 import { PluginHostProcess, pluginHostArtifact, type PluginHostState } from "./host-process.js";
 
-// The supervisor builds and launches real workerd processes.
-vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
-
 /** How long one health probe waits here: four missed probes, 12 s, replace a stalled workerd,
  * well inside one test's time. */
 const probeMs = 3_000;
