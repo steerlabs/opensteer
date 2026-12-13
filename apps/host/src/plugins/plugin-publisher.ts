@@ -157,6 +157,8 @@ function codeFormat(
   if (version?.host) return "host";
   return version?.sandbox && !version.sandbox.accountsOnly ? "engine" : null;
 }
+const hostPending =
+  "The version is published. It starts when the plugin host is available and its running calls finish.";
 const beforeEffect = <T>(work: Promise<T>): Promise<T> =>
   work.catch((error: unknown) => {
     throw error instanceof Error ? raisedBeforeEffect(error) : error;
@@ -555,7 +557,7 @@ export class PluginPublisher {
       this.#options.hosting.endVisits(pluginId);
     this.#options.revoked(pluginId);
     this.#options.changed(owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
-    if (host) await host.activate(owner, pluginId);
+    if (host && !(await this.#activateHost(owner, pluginId))) warnings.push(hostPending);
     if (restarts && target.server) await start();
     return { warnings };
   }
@@ -814,13 +816,25 @@ export class PluginPublisher {
       this.#options.hosting.endVisits(pluginId, receipt.revokedAccess);
     this.#options.revoked(pluginId);
     this.#options.changed(context.owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
-    // The host runs the version the registry has active, whichever publish made it so.
-    await this.#options.host?.activate(context.owner, pluginId);
-    return {
-      pluginId,
-      version: receipt.version,
-      ...(receipt.warnings?.length ? { warnings: [...receipt.warnings] } : {}),
-    };
+    const warnings = [...(receipt.warnings ?? [])];
+    if (this.#options.host && !(await this.#activateHost(context.owner, pluginId)))
+      warnings.push(hostPending);
+    return { pluginId, version: receipt.version, ...(warnings.length ? { warnings } : {}) };
+  }
+
+  /**
+   * The host runs the version the registry has active, whichever command made it so. The
+   * version is committed already, so this cannot fail the command: what the host has not taken
+   * up yet it takes up when it next starts. False when it has not yet.
+   */
+  async #activateHost(owner: UserId, pluginId: string): Promise<boolean> {
+    try {
+      await this.#options.host?.activate(owner, pluginId);
+      return true;
+    } catch (error) {
+      this.#options.onError(error);
+      return false;
+    }
   }
 
   /**

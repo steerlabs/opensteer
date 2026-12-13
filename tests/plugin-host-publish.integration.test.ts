@@ -22,6 +22,8 @@ vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
 
 type File = { readonly path: string; readonly content: string };
 const personal = { caller: "personal", mode: "automatic" } as const;
+const hostPending =
+  "The version is published. It starts when the plugin host is available and its running calls finish.";
 
 const packageJson = (name: string): File => ({
   path: "package.json",
@@ -572,8 +574,12 @@ describe("a publish cut short at any step leaves nothing, or a state its retry c
     const part = runtime().pluginHost.part;
     vi.spyOn(part, "activate").mockRejectedValueOnce(new Error("The Home stopped"));
     const attempt = { idempotencyKey: randomUUID(), folder: `src-${randomUUID()}` };
-    expect((await publish(name, plugin("crash-before-activation"), attempt)).ok).toBe(false);
-    // The version committed whole; only the host's side of it waits.
+    // The version committed whole, so the publish succeeded; only the host's side of it waits.
+    const first = await publish(name, plugin("crash-before-activation"), attempt);
+    expect(first.ok ? first.data : first.error).toMatchObject({
+      version: 1,
+      warnings: [hostPending],
+    });
     const [row] = await rows(name);
     expect(row).toMatchObject({ activeVersion: 1 });
     const pluginId = row!.id;
@@ -592,6 +598,32 @@ describe("a publish cut short at any step leaves nothing, or a state its retry c
     // Retrying the same command answers with the version it made.
     const retried = await publish(name, plugin("crash-before-activation"), attempt);
     expect(retried.ok ? retried.data : retried.error).toMatchObject({ pluginId, version: 1 });
+    expect(retried.ok && "warnings" in retried.data).toBe(false);
     expect(await rows(name)).toEqual([{ id: pluginId, activeVersion: 1 }]);
+  });
+
+  test("after an earlier version is activated, before the host runs it", async () => {
+    const name = "Activation before the host";
+    const { pluginId } = await published(name, plugin("activation-before-host"));
+    await published(name, plugin("activation-before-host", "", [notes(), more()]), { pluginId });
+    const part = runtime().pluginHost.part;
+    vi.spyOn(part, "activate").mockRejectedValueOnce(new Error("The host is busy"));
+    const back = await command({ type: "plugins.version.activate", pluginId, version: 1 });
+    expect(back.ok ? back.data : back.error).toMatchObject({
+      type: "plugins.version.activate",
+      warnings: expect.arrayContaining([hostPending]),
+    });
+    expect(await rows(name)).toEqual([{ id: pluginId, activeVersion: 1 }]);
+    // The host takes it up on its next start.
+    expect(await runtime().pluginHost.process.stopIfIdle()).toBe(true);
+    const reconciled = Promise.withResolvers<void>();
+    const reconcile = part.reconcile.bind(part);
+    vi.spyOn(part, "reconcile").mockImplementationOnce(async (owner) => {
+      await reconcile(owner);
+      reconciled.resolve();
+    });
+    await runtime().pluginHost.client.health();
+    await reconciled.promise;
+    expect(await background(pluginId, 1)).toBeDefined();
   });
 });
