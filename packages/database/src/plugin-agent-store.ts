@@ -503,7 +503,7 @@ export class PluginAgentStore {
       .returningAll()
       .executeTakeFirst();
   }
-  /** Unfinished executions, of one runner when named. */
+  /** Unfinished executions of both runners, the engine's and the plugin host's. */
   unfinished() {
     return this.database
       .selectFrom("pluginExecutions")
