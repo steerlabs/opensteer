@@ -43,6 +43,10 @@ import type { DictationPort } from "@opensteer/protocol/dictation";
 import type { ViewerClipboardBridge } from "@opensteer/client/editing";
 import {
   DesktopDownloadsSnapshotSchema,
+  DesktopHomeUiTargetSchema,
+  DesktopStandardUiReasonSchema,
+  DesktopOpenHomeUiResultSchema,
+  type DesktopHomeUiTarget,
   DesktopTelemetryStateSchema,
   DesktopUpdateStateSchema,
   DesktopUpdateChannelSchema,
@@ -466,6 +470,14 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
     ),
   openStandardUi: (path?: string) =>
     invoke<void>(desktopBridgeChannels.openStandardUi, path === undefined ? {} : { path }),
+  standardUiReason: async (target: DesktopHomeUiTarget) =>
+    DesktopStandardUiReasonSchema.parse(
+      await invoke(desktopBridgeChannels.standardUiReason, DesktopHomeUiTargetSchema.parse(target)),
+    ),
+  openHomeUi: async (input: DesktopHomeUiTarget) =>
+    DesktopOpenHomeUiResultSchema.parse(
+      await invoke(desktopBridgeChannels.openHomeUi, DesktopHomeUiTargetSchema.parse(input)),
+    ),
   webLinkDelivery: async (input: import("@opensteer/protocol/desktop").DesktopWebLinkDelivery) => {
     const result = await invoke(
       desktopBridgeChannels.webLinkDelivery,

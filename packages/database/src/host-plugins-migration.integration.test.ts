@@ -2,7 +2,11 @@ import { sql, type Kysely } from "kysely";
 import { expect } from "vitest";
 import { hostPluginsMigrationName } from "./host-plugins-migration.js";
 import { initializePluginHistory } from "./migration-replay.test-support.js";
-import { browserSourceReconnectMigrationName, migrateToLatest } from "./migrations.js";
+import {
+  browserSourceReconnectMigrationName,
+  uiRestoreMigrationName,
+  migrateToLatest,
+} from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
 import { describeStore } from "./store.integration.test-support.js";
 
@@ -53,6 +57,7 @@ describeStore(
       expect((await migrateToLatest(database)).results).toEqual([
         { migrationName: hostPluginsMigrationName, direction: "Up", status: "Success" },
         { migrationName: browserSourceReconnectMigrationName, direction: "Up", status: "Success" },
+        { migrationName: uiRestoreMigrationName, direction: "Up", status: "Success" },
       ]);
       await previousHomeWrites(database, { ...ids, execution: "pex_after" });
       expect((await migrateToLatest(database)).results).toEqual([]);

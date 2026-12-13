@@ -11,7 +11,6 @@ import {
   unwrapRpcResult,
 } from "@opensteer/client/host";
 import {
-  uiSafeModeCookie,
   defaultUiUpdateRequest,
   uiUpdateRequestMax,
   type UiBuild,
@@ -27,9 +26,16 @@ import { AreaLink, useAreaNavigate } from "../../workspace/area-link.js";
 import { taskAt, taskPath } from "../../workspace/navigation.js";
 import { SettingsDisclosure, SettingsError, SettingsRow } from "../primitives.js";
 import { useSettingsRead } from "../use-settings-read.js";
+import {
+  inSafeMode,
+  openCustomHere,
+  standardDesktopWindow,
+  useWindowRecovery,
+  type WindowIssue,
+} from "./interface-window.js";
 
 const platforms = [
-  ["web", "Desktop & web"],
+  ["web", "Desktop & web for this Home"],
   ["mobile", "Phone sidebar"],
 ] as const;
 
@@ -37,27 +43,23 @@ function buildTitle(build: UiBuild): string {
   return `Build ${build.buildId.slice(4, 12)}`;
 }
 
-/** What the platform's line says about the interface in use. */
+/** The shared selection. The current window may be using Standard independently. */
 function interfaceDetail(platform: UiPlatform, active: UiBuild | null): string {
   if (!active) return "Standard";
   if (!active.compatible)
     return platform === "mobile"
       ? "Standard is active. The selected sidebar is incompatible with this version of Opensteer. Ask an agent for a new preview."
       : "Standard is active. Your custom interface needs an update to work with this version of Opensteer.";
+  const name = active.author.label || buildTitle(active);
   return active.behind
-    ? "Custom. You can update this interface for the current version of Opensteer."
-    : "Custom";
+    ? `Custom · ${name}. You can update this interface for the current version of Opensteer.`
+    : `Custom · ${name}`;
 }
 
 const reviewUpgradeHint =
   "Update Opensteer on your main computer to review custom interfaces before switching.";
-const sessionDetail = "Your saved interface and other devices are unchanged.";
 
 const settingsPath = "/settings/general#settings-general-interface";
-
-function inSafeMode(): boolean {
-  return document.cookie.split(/; */u).includes(`${uiSafeModeCookie}=1`);
-}
 
 /** The Home's interface builds, read again whenever another client publishes or switches one. */
 function useUiState(enabled = true) {
@@ -249,14 +251,16 @@ function ReviewInterface({
   onClose: () => void;
   onApplied: () => void;
 }) {
-  const { hostClient } = useShell();
+  const { hostClient, desktopDeployment } = useShell();
   const { platform, build, expected } = choice;
+  const [windowIssue, setWindowIssue] = useState<WindowIssue | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [image, setImage] = useState<string | null>(null);
   const previewId = build?.review?.hasPreview ? build.buildId : null;
   const phone = platform === "mobile";
+  const leaveSafeMode = !phone && build && inSafeMode();
   useEffect(() => {
     if (!previewId) return;
     const controller = new AbortController();
@@ -277,8 +281,17 @@ function ReviewInterface({
     setSaving(true);
     setError(null);
     try {
-      await selectInterface(hostClient, platform, expected, build?.buildId ?? null);
-      onApplied();
+      if (!windowIssue) {
+        await selectInterface(hostClient, platform, expected, build?.buildId ?? null);
+        onApplied();
+      }
+      if (!phone && build) {
+        const issue = await openCustomHere(desktopDeployment?.id, build);
+        if (issue) {
+          setWindowIssue(issue);
+          return;
+        }
+      }
       onClose();
     } catch (caught) {
       setError(
@@ -289,13 +302,46 @@ function ReviewInterface({
       setSaving(false);
     }
   }
+  if (windowIssue) {
+    return (
+      <Dialog
+        title="Couldn’t switch this window"
+        onClose={() => {
+          if (!saving) onClose();
+        }}
+        footer={
+          <>
+            <button className="btn" type="button" disabled={saving} onClick={onClose}>
+              Close
+            </button>
+            {windowIssue.retry ? (
+              <button
+                className="btn btn--primary"
+                type="button"
+                disabled={saving}
+                onClick={() => void apply()}
+              >
+                {saving ? "Opening…" : "Try again here"}
+              </button>
+            ) : null}
+          </>
+        }
+      >
+        <div className="interface-review" role="alert">
+          <p>Your Home saved the change. {windowIssue.message}</p>
+        </div>
+      </Dialog>
+    );
+  }
   const label = !build
     ? "Use Standard"
-    : !build.draft
-      ? "Restore interface"
-      : expected
-        ? "Apply update"
-        : "Enable & use interface";
+    : leaveSafeMode
+      ? "Apply and leave safe mode"
+      : !build.draft
+        ? "Restore interface"
+        : expected
+          ? "Apply update"
+          : "Enable & use interface";
   return (
     <Dialog
       title={
@@ -360,6 +406,11 @@ function ReviewInterface({
           </p>
         ) : null}
         <p>{interfaceChangeScope[platform]}</p>
+        {leaveSafeMode ? (
+          <p>This browser will leave safe mode and open Custom.</p>
+        ) : !phone && build && standardDesktopWindow() && desktopBridge()?.openHomeUi ? (
+          <p>This window will switch from Standard to Custom.</p>
+        ) : null}
         {build ? (
           <p>
             <strong>Custom interfaces · Beta</strong>{" "}
@@ -375,7 +426,6 @@ function ReviewInterface({
 }
 
 export function StandardInterfaceNotice() {
-  const safeMode = inSafeMode();
   const { pathname } = useLocation();
   const taskId = taskAt(pathname);
   const read = useUiState();
@@ -390,6 +440,7 @@ export function StandardInterfaceNotice() {
   const data = read.data;
   const web = data?.platforms.web;
   const active = web?.active;
+  const recovery = useWindowRecovery(active);
 
   const here = taskId && web?.updateTaskId === taskId;
   const drafts =
@@ -401,16 +452,18 @@ export function StandardInterfaceNotice() {
         })
       : [];
   // Once the fallback has a replacement, offer that preview instead of starting another task.
-  if (!drafts.length && !safeMode && web && active && !active.compatible && !here) {
+  if (!drafts.length && !recovery && web && active && !active.compatible && !here) {
     const ready = interfaceDraft(web);
     if (ready) drafts.push(selection("web", web, ready));
   }
-  const standardWindow = desktopBridge() !== null && window.location.hostname === "opensteer";
-  const local = standardWindow && active?.compatible;
   const fallback = active && !active.compatible;
   const key =
     drafts.map((x) => x.build?.buildId).join() ||
-    (safeMode ? "safe" : active ? (local ? "local:" : "fallback:") + active.buildId : "");
+    (recovery
+      ? "local:" + (active?.buildId ?? "safe")
+      : fallback && !here
+        ? "fallback:" + active.buildId
+        : "");
   function dismiss() {
     setDismissed(key);
     try {
@@ -419,26 +472,16 @@ export function StandardInterfaceNotice() {
       /* Session storage is optional. */
     }
   }
-  if (
-    !key ||
-    (!review && dismissed === key) ||
-    (!safeMode && !local && !drafts.length && (here || !fallback))
-  )
-    return null;
+  if (!review && (!key || dismissed === key)) return null;
   let title: string, detail: string;
   if (drafts.length) {
     title =
       drafts.length === 1 && drafts[0]?.platform === "mobile"
         ? "Your phone sidebar is ready to review"
         : "Your preview is ready";
-    detail = "Review the changes before you apply them.";
-  } else if (safeMode) {
-    title = "Standard for this browser session";
-    detail = sessionDetail;
-  } else if (local) {
-    title = "This window is showing Standard";
-    detail =
-      "To return to your custom interface, turn off View → Standard for this session. If it’s already off, reload this window.";
+    detail = "Review the changes before using them on this Home.";
+  } else if (recovery) {
+    ({ title, detail } = recovery);
   } else if (!web?.supportsReview) {
     title = "You’re using Standard";
     detail = reviewUpgradeHint;
@@ -465,14 +508,12 @@ export function StandardInterfaceNotice() {
                 {choice.platform === "web" ? "Preview interface" : "Review phone sidebar"}
               </button>
             ))
-          ) : safeMode ? (
-            <a className="btn btn--small" href="/?safe-mode=0">
-              Leave safe mode
-            </a>
+          ) : recovery ? (
+            recovery.action
           ) : fallback && web?.supportsReview && !here ? (
             <StartUpdate key={active.buildId} web={web} onStarted={read.reload} />
           ) : null}
-          {!here && !drafts.length ? (
+          {(!here || recovery) && !drafts.length ? (
             <Link className="btn btn--small btn--ghost" to={settingsPath}>
               Interface settings
             </Link>
@@ -498,43 +539,68 @@ export function InterfaceGroup() {
   const read = useUiState();
   const [review, setReview] = useState<Selection | null>(null);
   const data = read.data;
-  if (!data) return read.error ? <SettingsError message={read.error} /> : null;
-  const safe = inSafeMode();
+  const recovery = useWindowRecovery(data?.platforms.web.active);
+  const location = useLocation();
+  const navigate = useAreaNavigate();
+  const state = data?.platforms.web;
+  const restore =
+    state && !state.active && state.restoreBuildId
+      ? state.builds.find(
+          (b) => b.buildId === state.restoreBuildId && !b.draft && reviewableBuild(b, state),
+        )
+      : undefined;
+  // A native Restore request opens the ordinary review once, for that exact version only.
+  // A stale link, a new draft or a changed selection can never activate a build.
+  useEffect(() => {
+    if (!state || !standardDesktopWindow()) return;
+    const requested = new URLSearchParams(location.search).get("restoreInterface");
+    if (!requested) return;
+    if (restore && requested === restore.buildId) setReview(selection("web", state, restore));
+    navigate(settingsPath, { replace: true });
+  }, [location.search, state, restore, navigate]);
+  if (!data)
+    return read.error ? (
+      <>
+        {standardDesktopWindow() ? (
+          <SettingsRow
+            title="This window is using Standard"
+            detail="Reconnect to check your Home’s interface selection."
+          />
+        ) : null}
+        <SettingsError message={read.error} />
+      </>
+    ) : null;
   const { web, mobile } = data.platforms;
   const pending = interfaceDraft(web) || interfaceDraft(mobile);
   const incompatible = platforms.some(([key]) => data.platforms[key].active?.compatible === false);
-  const status = safe
-    ? "Safe mode"
-    : pending
-      ? "Preview ready"
-      : incompatible
-        ? "Needs attention"
-        : web.active || mobile.active
-          ? "Custom"
-          : "Standard";
+  const current = recovery
+    ? "Standard here"
+    : web.active?.compatible
+      ? "Custom"
+      : mobile.active?.compatible
+        ? "Custom on phone"
+        : "Standard";
+  const status = pending
+    ? current + " · Preview ready"
+    : incompatible
+      ? current + " · Needs attention"
+      : current;
   return (
     <SettingsDisclosure
       id="settings-general-interface"
       title="Interface"
       icon="devices"
       status={status}
-      attention={safe || !!pending || incompatible || !!read.error}
+      attention={!!recovery || !!pending || incompatible || !!read.error}
     >
-      {safe ? (
-        <SettingsRow
-          title="Standard for this browser session"
-          detail={sessionDetail}
-          action={
-            <a className="btn" href="/?safe-mode=0">
-              Leave safe mode
-            </a>
-          }
-        />
-      ) : null}
+      {recovery ? <SettingsRow {...recovery} /> : null}
       {platforms.map(([platform, title]) => {
         const state = data.platforms[platform],
           active = state.active;
-        const others = state.builds.filter((b) => b.buildId !== active?.buildId);
+        const saved = platform === "web" ? restore : undefined;
+        const others = state.builds.filter(
+          (b) => b.buildId !== active?.buildId && b.buildId !== saved?.buildId,
+        );
         const latest = interfaceDraft(state);
         const showUpdate =
           platform === "web" &&
@@ -552,10 +618,7 @@ export function InterfaceGroup() {
               title={title}
               detail={
                 <>
-                  {interfaceDetail(platform, active)}{" "}
-                  {platform === "web"
-                    ? "Shared across desktop and web."
-                    : "Shared across your connected phones."}
+                  {interfaceDetail(platform, active)}
                   {showUpdate ? " Uses your default AI account to prepare a preview." : null}
                 </>
               }
@@ -564,6 +627,11 @@ export function InterfaceGroup() {
                   {showUpdate ? (
                     <StartUpdate key={active.buildId} web={web} onStarted={read.reload} />
                   ) : null}
+                  {saved ? (
+                    <button className="btn" type="button" onClick={() => choose(saved)}>
+                      Restore Custom Interface…
+                    </button>
+                  ) : null}
                   {previous ? (
                     <button className="btn" type="button" onClick={() => choose(previous)}>
                       Undo update
@@ -571,7 +639,7 @@ export function InterfaceGroup() {
                   ) : null}
                   {active ? (
                     <button className="btn" type="button" onClick={() => choose(null)}>
-                      Use Standard
+                      {platform === "web" ? "Use Standard for this Home" : "Use Standard on phones"}
                     </button>
                   ) : null}
                 </>
@@ -626,7 +694,7 @@ export function InterfaceGroup() {
       })}
       {!web.supportsReview ? (
         <p className="interface-hint">{reviewUpgradeHint}</p>
-      ) : !web.active && !mobile.active && !pending ? (
+      ) : !web.active && !restore && !mobile.active && !pending ? (
         <p className="interface-hint">
           Custom interfaces · Beta. Ask an agent in a task to customize Opensteer. You choose
           whether to use its preview.

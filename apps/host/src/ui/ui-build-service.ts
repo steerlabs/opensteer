@@ -93,7 +93,11 @@ type BuildRow = Selectable<DatabaseSchema["uiBuilds"]>;
 /** A build as staged, before the transaction that records it knows the connections behind it. */
 type StagedBuild = Omit<
   BuildRow,
-  "publisherConnectionId" | "activatorConnectionId" | "carriedConnectionIds" | "activations"
+  | "publisherConnectionId"
+  | "activatorConnectionId"
+  | "carriedConnectionIds"
+  | "activations"
+  | "restoreOnStandard"
 >;
 type WebBuild = { readonly files: ReadonlyMap<string, UiBuildFile> };
 type StoredManifest = { manifest: UiBuildManifest; byPath: ReadonlyMap<string, UiBuildFile> };
@@ -199,6 +203,7 @@ export class UiBuildService {
           "review",
           "active",
           "activations",
+          "restoreOnStandard",
           "sizeBytes",
           "author",
         ])
@@ -230,6 +235,8 @@ export class UiBuildService {
     for (const row of rows) {
       const build = this.#view(row);
       platforms[row.platform].builds.push(build);
+      if (row.restoreOnStandard && row.platform === "web" && !row.active)
+        platforms.web.restoreBuildId = row.buildId;
       if (!row.active) continue;
       platforms[row.platform].active = build;
       // What the phone draws: the active layout, while it is one this Home reads.
@@ -238,6 +245,7 @@ export class UiBuildService {
         if (row.fileCount > 1) platforms.mobile.screens = true;
       }
     }
+    if (platforms.web.active) delete platforms.web.restoreBuildId;
     const task = tasks[0];
     if (task?.threadId) {
       const web = platforms.web;
@@ -490,7 +498,7 @@ export class UiBuildService {
             ? `That layout has a version this Home does not read (it reads ${phoneLayoutVersions.join(", ")}). Write it again and publish it.`
             : "That build was made for an interface epoch or Opensteer API this Home does not serve. Rebuild it with the repository's own build and publish it again.",
         );
-      await this.#setActive(tx, platform, buildId, null);
+      if (buildId !== null || activeId !== null) await this.#setActive(tx, platform, buildId, null);
       await this.#prune(tx, platform);
       return {
         type: command.type,
@@ -1289,9 +1297,22 @@ export class UiBuildService {
     buildId: string | null,
     activator: string | null,
   ) {
+    // A previous Host may have switched builds without knowing about the restore marker.
+    // Clear it before recording the new selection. A repeated reset skips this method.
+    if (platform === "web")
+      await tx
+        .updateTable("uiBuilds")
+        .set({ restoreOnStandard: false })
+        .where("platform", "=", platform)
+        .where("restoreOnStandard", "=", true)
+        .execute();
     const before = await tx
       .updateTable("uiBuilds")
-      .set({ active: false, activatorConnectionId: null })
+      .set({
+        active: false,
+        activatorConnectionId: null,
+        restoreOnStandard: platform === "web" && buildId === null,
+      })
       .where("platform", "=", platform)
       .where("active", "=", true)
       .returning("buildId")
@@ -1313,13 +1334,13 @@ export class UiBuildService {
   }
 
   async #prune(tx: Kysely<DatabaseSchema>, platform: UiPlatform) {
-    // Keep the selected build’s undo target even after a run of unpublished drafts.
+    // Reserve a history slot for Undo or Restore even after a run of unpublished drafts.
     const stale = tx
       .selectFrom("uiBuilds")
       .select("buildId")
       .where("platform", "=", platform)
       .orderBy(
-        sql`case when build_id = (
+        sql`case when restore_on_standard or build_id = (
         select review->>'replaces' from ui_builds where active and platform = ${platform}
       ) then 0 else 1 end`,
       )

@@ -2326,6 +2326,7 @@ async function runDesktop(
     mcpAuthorizationLinks,
     isWorkspaceContents: (sender) => sender === workspaceContents,
     openStandardUi: (pathname) => desktopHomeUi.openStandard(pathname),
+    interfaceWindow: desktopHomeUi,
     homeUi: {
       admits: (origin) => desktopHomeUi.admits(origin),
       booted: (origin, documentToken) =>
@@ -2581,6 +2582,12 @@ async function runDesktop(
         point.documentEnded(contents);
         abandonHostRequests();
         desktopHomeUi.committed(url);
+      });
+      contents.on("did-navigate-in-page", (_event, url, mainFrame) => {
+        if (mainFrame)
+          void desktopHomeUi
+            .navigatedInPage(url)
+            .catch((error: unknown) => reportNonFatal("desktop.home-ui.navigation-failed", error));
       });
       window.webContents.on(
         "did-fail-load",
@@ -2915,6 +2922,33 @@ async function runDesktop(
     log: reportEvent,
   });
   quitRouting.attach(background);
+  const useStandardInterface = async () => {
+    const { deploymentId, activeBuildId } = desktopHomeUi.state();
+    if (!deploymentId || !activeBuildId) return;
+    const { response } = await dialog.showMessageBox({
+      type: "question",
+      message: "Use Standard on desktop and web for this Home?",
+      detail:
+        "You can review your custom interface again in Settings. Your phone sidebar stays the same.",
+      buttons: ["Use Standard", "Cancel"],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response !== 0) return;
+    const result = await desktopHomeUi.useStandard({ deploymentId, buildId: activeBuildId });
+    if (result === "saved" || desktopHomeUi.state().deploymentId !== deploymentId) return;
+    await dialog.showMessageBox({
+      type: "info",
+      message:
+        result === "changed"
+          ? "The interface selection changed."
+          : "Couldn’t confirm the change with your Home.",
+      detail:
+        result === "changed"
+          ? "Check Interface Settings before switching."
+          : "This Mac can use Standard offline. Check Interface Settings when connected to try again.",
+    });
+  };
   Menu.setApplicationMenu(
     createDesktopApplicationMenu({
       quit: quitRouting.actions,
@@ -2923,10 +2957,15 @@ async function runDesktop(
       workspaceContents: (window) => (mainWindows.owns(window) ? window.webContents : null),
       browserKey: (key) => browserPresentation.menuKey(key),
       homeUi: {
-        setStandard: (standard) =>
-          void desktopHomeUi
-            .setStandard(standard)
-            .catch((error: unknown) => reportNonFatal("desktop.home-ui.menu-failed", error)),
+        useStandard: () =>
+          void useStandardInterface().catch((error: unknown) =>
+            reportNonFatal("desktop.home-ui.menu-failed", error),
+          ),
+        settings: (restore) =>
+          void mainProcess
+            .activate()
+            .then(() => desktopHomeUi.interfaceSettings(restore))
+            .catch((error: unknown) => reportNonFatal("desktop.home-ui.settings-failed", error)),
         reload: () =>
           void desktopHomeUi
             .reload()

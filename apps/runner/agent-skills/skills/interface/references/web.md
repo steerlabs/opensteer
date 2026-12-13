@@ -17,7 +17,15 @@ an iframe. Both act as the signed-in person. A call answers `{ version, result }
 is `completed` with the tool's `value`, or `refused`, `failed`, `unknown` (it may have taken
 effect: read before trying again) or `pending`, with a `reason` (a refusal's `code` too).
 
-For recovery the person can choose Standard for the Home in Settings. A browser can use `/?safe-mode=1` for this session and `/?safe-mode=0` to return. On Mac, **View → Standard for this session** is local.
+An active build confirms the Home’s selection. If the person sees **Standard here**,
+**Settings → General → Interface** explains why. A failed version stays in recovery
+on this computer until the person retries or the Home selects another version.
+Use **View → Interface Settings…** to reach the built-in settings page on desktop.
+
+**View → Use Standard Interface…** changes desktop and web for the Home after confirmation.
+**Restore Custom Interface…** opens the saved version for review. If the Home cannot
+confirm a switch, retry in Settings when connected. A browser can use `/?safe-mode=1`
+for this session and `/?safe-mode=0` to return.
 
 ## Let Voice understand a custom page
 

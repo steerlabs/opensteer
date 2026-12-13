@@ -40,6 +40,7 @@ import {
 import type { DeploymentId } from "@opensteer/core";
 import { z } from "zod";
 import { PointCropSchema } from "./point.js";
+import { UiBuildIdSchema } from "./ui-builds.js";
 import {
   CloudComputerIdSchema,
   CloudComputerListResponseSchema,
@@ -2293,6 +2294,25 @@ export const DesktopOpenStandardUiInputSchema = z.strictObject({
 });
 export type DesktopOpenStandardUiInput = z.infer<typeof DesktopOpenStandardUiInputSchema>;
 
+/** The exact Home and build the person chose. Main verifies both before leaving Standard. */
+export const DesktopHomeUiTargetSchema = z.strictObject({
+  deploymentId: DeploymentIdSchema,
+  buildId: UiBuildIdSchema,
+});
+export type DesktopHomeUiTarget = z.infer<typeof DesktopHomeUiTargetSchema>;
+export const DesktopStandardUiReasonSchema = z
+  .enum(["stock-page", "unsaved", "blocked", "failed"])
+  .nullable();
+export type DesktopStandardUiReason = z.infer<typeof DesktopStandardUiReasonSchema>;
+export const DesktopOpenHomeUiResultSchema = z.enum([
+  "opened",
+  "changed",
+  "blocked",
+  "unavailable",
+  "failed",
+]);
+export type DesktopOpenHomeUiResult = z.infer<typeof DesktopOpenHomeUiResultSchema>;
+
 export const DesktopPointShortcutSchema = z.enum(["Alt+Space", "Control+Alt+P", ""]);
 export type DesktopPointShortcut = z.infer<typeof DesktopPointShortcutSchema>;
 
@@ -2381,6 +2401,10 @@ export interface OpensteerDesktopBridge {
    * desktop app.
    */
   openStandardUi?(path?: string): Promise<void>;
+  /** Why this window is staying on Standard while the Home has a compatible build. */
+  standardUiReason?(target: DesktopHomeUiTarget): Promise<DesktopStandardUiReason>;
+  /** Follow the Home's selection in this window after an explicit Apply or local retry. */
+  openHomeUi?(input: DesktopHomeUiTarget): Promise<DesktopOpenHomeUiResult>;
   dismissMcpAuthorization?(requestId: string): Promise<void>;
   onMcpAuthorization?(listener: (target: AgentConnectionAuthorizationTarget) => void): () => void;
   /** The person's Cloud Computers, from the Account this app is signed in to. */

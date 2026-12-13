@@ -71,7 +71,7 @@ const destinations: readonly SearchTarget[] = [
     section: "general",
     label: "Interface",
     suffix: "#settings-general-interface",
-    keywords: "web phone builds safe mode",
+    keywords: "desktop web phone builds safe mode custom standard preview",
   },
   {
     section: "general",

@@ -2388,6 +2388,8 @@ export interface DatabaseSchema {
     metadata: JsonColumn<readonly { fullName: string; description: string; digest: string }[]>;
   };
   uiBuilds: {
+    /** Previously selected web build kept for review while Standard is active. */
+    restoreOnStandard: Generated<boolean>;
     review: JsonColumn<import("@opensteer/protocol").UiBuildReview> | null;
     active: Generated<boolean>;
     buildId: string;

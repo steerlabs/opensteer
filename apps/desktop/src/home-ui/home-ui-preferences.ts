@@ -2,17 +2,25 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { UiBuildIdSchema, type UiBuildId } from "./home-ui-contract.js";
+import { UiBuildIdSchema } from "./home-ui-contract.js";
 
 const PreferencesSchema = z.object({
-  /** Homes the person chose to see in Opensteer's own UI (View → Standard Opensteer). */
-  standard: z.record(z.string(), z.literal(true)).default({}),
+  /** A broken or unconfirmed version must not restart from the offline cache. */
+  recovery: z
+    .record(
+      z.string(),
+      z.object({
+        buildId: UiBuildIdSchema,
+        reason: z.enum(["failed", "unsaved"]),
+      }),
+    )
+    .default({}),
   /** Each Home's build last found active, to open with before the Home is asked again. */
   lastBuild: z.record(z.string(), UiBuildIdSchema).default({}),
 });
 export type HomeUiPreferences = z.infer<typeof PreferencesSchema>;
 
-/** This computer's Home UI choices, one small file. */
+/** Local boot information only. The Home owns the interface choice. */
 export class HomeUiPreferencesFile {
   readonly #file: string;
   #writes: Promise<void> = Promise.resolve();
@@ -23,9 +31,18 @@ export class HomeUiPreferencesFile {
 
   async read(): Promise<HomeUiPreferences> {
     try {
-      return PreferencesSchema.parse(JSON.parse(await readFile(this.#file, "utf8")));
+      const raw: unknown = JSON.parse(await readFile(this.#file, "utf8"));
+      const preferences = PreferencesSchema.parse(raw);
+      // Drop the former override. Require a fresh Home check before launching a
+      // cached build this Mac had explicitly opted out of.
+      if (raw && typeof raw === "object" && "standard" in raw) {
+        if (raw.standard && typeof raw.standard === "object")
+          for (const id of Object.keys(raw.standard)) delete preferences.lastBuild[id];
+        await this.write(preferences).catch(() => undefined);
+      }
+      return preferences;
     } catch {
-      return { standard: {}, lastBuild: {} };
+      return { recovery: {}, lastBuild: {} };
     }
   }
 
@@ -46,12 +63,4 @@ export class HomeUiPreferencesFile {
     this.#writes = write.catch(() => undefined);
     return write;
   }
-}
-
-export function preferredStandard(preferences: HomeUiPreferences, deploymentId: string): boolean {
-  return preferences.standard[deploymentId] === true;
-}
-
-export function lastBuild(preferences: HomeUiPreferences, deploymentId: string): UiBuildId | null {
-  return preferences.lastBuild[deploymentId] ?? null;
 }

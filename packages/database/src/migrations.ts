@@ -121,6 +121,8 @@ import {
   applyBrowserSourceReconnect,
 } from "./browser-source-reconnect-migration.js";
 export { browserSourceReconnectMigrationName } from "./browser-source-reconnect-migration.js";
+import { uiRestoreMigrationName, applyUiRestore } from "./ui-restore-migration.js";
+export { uiRestoreMigrationName } from "./ui-restore-migration.js";
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
 import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
 export { uiReviewMigrationName } from "./ui-review-migration.js";
@@ -1579,6 +1581,7 @@ export function migrationProvider(options?: {
               [uiReviewMigrationName]: { up: applyUiReview },
               [hostPluginsMigrationName]: { up: applyHostPlugins },
               [browserSourceReconnectMigrationName]: { up: applyBrowserSourceReconnect },
+              [uiRestoreMigrationName]: { up: applyUiRestore },
             }
           : {}),
       };

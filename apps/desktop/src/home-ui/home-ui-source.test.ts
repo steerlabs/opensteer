@@ -66,3 +66,37 @@ it("refuses another build's manifest", async () => {
     /another build/u,
   );
 });
+
+it("changes only the selected Home's desktop/web interface with a guarded owner command", async () => {
+  const deploymentId = createId("deployment") as DeploymentId;
+  const forward = vi.fn(
+    async (
+      id: DeploymentId,
+      path: string,
+      request: Request,
+      options?: { readonly anyHome?: boolean },
+    ) => {
+      expect(options?.anyHome).not.toBe(true);
+      expect(id).toBe(deploymentId);
+      expect(path).toBe("/v1/rpc/commands.dispatch");
+      expect(await request.json()).toEqual({
+        type: "ui.activate",
+        platform: "web",
+        buildId: null,
+        expectedActiveBuildId: buildId,
+        idempotencyKey: expect.any(String),
+      });
+      return Response.json({
+        ok: true,
+        data: { type: "ui.activate", platform: "web", active: null },
+      });
+    },
+  );
+  const source = forwardedHomeUiSource({ forward }, deploymentId);
+  await source.useStandard(buildId);
+  expect(forward).toHaveBeenCalledOnce();
+  forward.mockResolvedValueOnce(
+    Response.json({ ok: true, data: { type: "ui.activate", platform: "mobile", active: null } }),
+  );
+  await expect(source.useStandard(buildId)).rejects.toThrow(/confirm Standard/u);
+});

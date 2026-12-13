@@ -1434,6 +1434,36 @@ describe("a Home's own UI", () => {
     }
   });
 
+  it("opens a selected interface only for the workspace and its own Home", async () => {
+    const stock = ipcEvent("app://opensteer/settings/general");
+    const home = ipcEvent(homeOrigin + "/");
+    const openHomeUi = vi.fn(async () => "opened" as const);
+    const handlers = registerWith(passwordsPort(), {}, undefined, {
+      homeUi: servedHome(),
+      isWorkspaceContents: (sender) => sender === stock.sender || sender === home.sender,
+      interfaceWindow: { openHomeUi, standardUiReason: () => "unsaved" },
+    });
+    const input = { deploymentId: homeId, buildId: `uib_${crypto.randomUUID()}` };
+    const open = (event: IpcMainInvokeEvent, target = input) =>
+      handlers.invoke(desktopBridgeChannels.openHomeUi, event, { ...envelope, input: target });
+    try {
+      expect(
+        await handlers.invoke(desktopBridgeChannels.standardUiReason, stock, {
+          ...envelope,
+          input,
+        }),
+      ).toBe("unsaved");
+      expect(await open(stock)).toBe("opened");
+      expect(openHomeUi).toHaveBeenCalledWith(input);
+      await expect(open(ipcEvent("app://opensteer/"))).rejects.toThrow();
+      await expect(open(home, { ...input, deploymentId: otherId })).rejects.toThrow();
+      await expect(open(stock, { ...input, buildId: "unknown" })).rejects.toThrow();
+      expect(openHomeUi).toHaveBeenCalledOnce();
+    } finally {
+      handlers.unregister();
+    }
+  });
+
   it("opens Opensteer's own UI at a same-origin path only", async () => {
     const openStandardUi = vi.fn(async () => undefined);
     const handlers = registerWith(passwordsPort(), {}, undefined, {

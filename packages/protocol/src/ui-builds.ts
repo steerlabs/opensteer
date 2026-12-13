@@ -84,6 +84,8 @@ export const UiPlatformStateSchema = z.object({
   supportsReview: z.literal(true).optional(),
   active: UiBuildSchema.nullable(),
   builds: z.array(UiBuildSchema).max(11),
+  /** The exact version the owner left when choosing Standard on desktop and web. */
+  restoreBuildId: UiBuildIdSchema.optional(),
   /** Mobile only: the active layout, while the Home serves it. */
   layout: PhoneLayoutEnvelopeSchema.optional(),
   /**

@@ -14,6 +14,7 @@ import {
 /** One Home's UI builds, read with the window's owner session. */
 export interface HomeUiSource {
   get(signal: AbortSignal): Promise<UiState>;
+  useStandard(expectedActiveBuildId: UiBuildId | undefined): Promise<void>;
   manifest(buildId: UiBuildId, signal: AbortSignal): Promise<UiBuildManifest>;
   file(buildId: UiBuildId, file: UiBuildFile, signal: AbortSignal): Promise<Uint8Array>;
 }
@@ -82,6 +83,21 @@ export function forwardedHomeUiSource(
   return {
     async get(signal) {
       return hostApiData(await owner["ui.get"]({}, { signal }));
+    },
+    async useStandard(expectedActiveBuildId) {
+      // Writes must still address the selected Home when main forwards the command.
+      const selected = createForwardedHostApi(transport, deploymentId);
+      const result = hostApiData(
+        await selected["commands.dispatch"]({
+          type: "ui.activate",
+          platform: "web",
+          buildId: null,
+          ...(expectedActiveBuildId === undefined ? {} : { expectedActiveBuildId }),
+          idempotencyKey: crypto.randomUUID(),
+        }),
+      );
+      if (result.type !== "ui.activate" || result.platform !== "web" || result.active !== null)
+        throw new HomeUiSourceError("The Home did not confirm Standard.");
     },
     async manifest(buildId, signal) {
       const { bytes } = await request(
