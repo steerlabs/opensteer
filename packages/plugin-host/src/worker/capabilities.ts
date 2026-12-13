@@ -169,8 +169,11 @@ export class Capabilities extends WorkerEntrypoint<Env, Binding> {
 /**
  * Every request plugin code makes. It carries only what plugin code wrote, never the Home's
  * cookies or tokens. `PUBLIC_FETCH` connects only to public addresses, which workerd checks after
- * resolving the name, so a Home on loopback or a private network is out of reach. A Home with a
- * public address is reached as any anonymous client on the internet reaches it.
+ * resolving the name: loopback, private, link-local and carrier-grade NAT (100.64.0.0/10, as
+ * Tailscale uses) addresses are refused, so a Home on any of them is out of reach. A Home with a
+ * public address is reached as any anonymous client on the internet reaches it, so the host needs
+ * no guard for the Home's own origin: nothing the Home serves grants more by where a request
+ * comes from.
  */
 export class Outbound extends WorkerEntrypoint<Env, { plugin: string }> {
   override async fetch(request: Request) {

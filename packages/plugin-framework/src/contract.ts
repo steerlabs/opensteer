@@ -27,10 +27,10 @@
  * - The Worker Loader `env` carries {@link AppEnv}: the capability object
  *   ({@link HostCapabilities}, usually an RPC stub) and a few plain values.
  * - Background work (workflows, scheduled jobs) runs only inside
- *   {@link AppEntrypoint.wake}, which the host calls from its own alarm, one at
- *   a time. Every other call stores the work it starts and says in its report
- *   when `wake()` is next due ({@link CallReport.nextWakeAt}); the host keeps
- *   one alarm at the earliest.
+ *   {@link AppEntrypoint.wake}, one at a time, when the Home's clock says it is
+ *   due. Every call stores the work it starts and says in its report when
+ *   `wake()` is next due ({@link CallReport.nextWakeAt}); the Home wakes the app
+ *   at the earliest.
  */
 
 /** Bumped on any incompatible change. An app reports the version it was built with. */
@@ -240,7 +240,7 @@ export interface AppEntrypoint {
    */
   serve(request: Request, db: AppInvocation): Promise<Response>;
   /**
-   * Background work is due (the host's alarm fired). The only call that runs a runner: it runs
+   * Background work is due (the Home's clock says so). The only call that runs a runner: it runs
    * everything due, waits for what it started to finish or suspend (up to a bound), prunes ended
    * runs, and reports. The host runs at most one at a time, and calls it once when a build
    * becomes active: a runner's start is what schedules the app's jobs.
@@ -406,9 +406,9 @@ export interface StartFailureBody {
 }
 
 /**
- * What an invocation reports to its host, once, last ({@link AppInvocation.report}). The host
- * keeps one native alarm at the earliest `nextWakeAt` it holds, tells open pages when
- * `pagesChanged`, and records the rest.
+ * What an invocation reports to its host, once, last ({@link AppInvocation.report}). The Home
+ * wakes the app at the earliest `nextWakeAt` it holds, tells open pages when `pagesChanged`, and
+ * records the rest.
  */
 export interface CallReport {
   /**
