@@ -56,6 +56,8 @@ apps/mobile/modules/*/android/build/
 *.key
 *.pem
 !scripts/fixtures/agent-phone-release-certificate.pem
+# The iPhone app's public update-signing certificate ships in its store builds (apps/mobile/README.md).
+!apps/mobile/certs/*.pem
 *.p12
 *.pfx
 *.p8

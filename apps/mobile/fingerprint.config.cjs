@@ -48,11 +48,7 @@ const extraSources = [
 // Hash the PEM contents (not the local path) so rotating the signing certificate always
 // creates a distinct runtime fingerprint while identical certs at different paths match.
 const certEnv = process.env.OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE?.trim();
-if (
-  certEnv &&
-  process.env.OPENSTEER_MOBILE_EAS_PROJECT_ID?.trim() &&
-  process.env.OPENSTEER_MOBILE_UPDATES_ENABLED !== "0"
-) {
+if (certEnv && process.env.OPENSTEER_MOBILE_EAS_PROJECT_ID?.trim()) {
   const certPath = path.resolve(__dirname, certEnv);
   if (existsSync(certPath)) {
     extraSources.push({
@@ -70,14 +66,19 @@ module.exports = {
   // expo-notifications, expo-symbols, react-native-webrtc) always move the fingerprint.
   nativeModuleSourceType: "files",
   extraSources,
-  // Strip the machine-specific relative path of `updates.codeSigningCertificate` from expoConfig
-  // because `extraSources` above already hashes the certificate's normalized PEM bytes.
+  // The fingerprint decides which binaries an update is compatible with, never who is offered it.
+  // So the expo config is hashed without its update request headers, where a channel would sit
+  // (EAS Build writes the channel into the built app instead), and without the certificate's
+  // path, because `extraSources` above already hashes the certificate's normalized PEM bytes.
   fileHookTransform(source, chunk) {
     if (source.type === "contents" && source.id === "expoConfig" && chunk != null) {
       const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
       const parsed = JSON.parse(text);
-      if (parsed?.updates?.codeSigningCertificate) {
-        parsed.updates.codeSigningCertificate = "<certificate>";
+      if (parsed?.updates?.requestHeaders || parsed?.updates?.codeSigningCertificate) {
+        delete parsed.updates.requestHeaders;
+        if (parsed.updates.codeSigningCertificate) {
+          parsed.updates.codeSigningCertificate = "<certificate>";
+        }
         return JSON.stringify(parsed);
       }
     }

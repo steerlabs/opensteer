@@ -8,10 +8,8 @@
   "scripts": {
     "android": "EXPO_PUBLIC_OPENSTEER_ACCOUNT_ORIGIN=https://accounts.opensteer.com EXPO_PUBLIC_OPENSTEER_PORTAL_ORIGIN=https://app.opensteer.com expo run:android",
     "export": "EXPO_PUBLIC_OPENSTEER_ACCOUNT_ORIGIN=https://accounts.opensteer.com EXPO_PUBLIC_OPENSTEER_PORTAL_ORIGIN=https://app.opensteer.com expo export",
-    "fingerprint:ios": "node ../../scripts/publish-ios-update.ts --fingerprint-only",
+    "fingerprint:ios": "node ../../scripts/mobile-ios-release.ts fingerprint",
     "ios": "EXPO_PUBLIC_OPENSTEER_ACCOUNT_ORIGIN=https://accounts.opensteer.com EXPO_PUBLIC_OPENSTEER_PORTAL_ORIGIN=https://app.opensteer.com expo run:ios",
-    "prebuild:ios:release": "node ../../scripts/prepare-ios-release.ts",
-    "publish:ios:update": "node ../../scripts/publish-ios-update.ts",
     "start": "expo start",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json"
   },

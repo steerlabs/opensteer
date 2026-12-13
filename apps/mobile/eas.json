@@ -1,11 +1,42 @@
 {
   "cli": {
-    "version": ">= 18.4.0"
+    "version": ">= 28.3.1",
+    "appVersionSource": "remote",
+    "requireCommit": true,
+    "promptToConfigurePushNotifications": false
   },
   "build": {
-    "production": {
-      "channel": "production",
-      "environment": "production"
+    "store": {
+      "environment": "production",
+      "autoIncrement": true,
+      "env": {
+        "EXPO_PUBLIC_OPENSTEER_ACCOUNT_ORIGIN": "https://accounts.opensteer.com",
+        "EXPO_PUBLIC_OPENSTEER_PORTAL_ORIGIN": "https://app.opensteer.com",
+        "EXPO_NO_DOTENV": "1",
+        "RCT_USE_RN_DEP": "0",
+        "RCT_USE_PREBUILT_RNCORE": "0",
+        "EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP": "1"
+      }
+    },
+    "beta": {
+      "extends": "store",
+      "channel": "beta"
+    },
+    "stable": {
+      "extends": "store",
+      "channel": "stable"
+    }
+  },
+  "submit": {
+    "beta": {
+      "ios": {
+        "ascAppId": "6790934479"
+      }
+    },
+    "stable": {
+      "ios": {
+        "ascAppId": "6790934479"
+      }
     }
   }
 }

@@ -10,6 +10,7 @@ import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host"
 import { useCloudComputer } from "@opensteer/client/react";
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
+import { phoneOffersCloudComputer } from "../computers/cloud-computer-offer.js";
 import { space } from "../theme.js";
 import { useScreenAction } from "../ui/client-feedback.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
@@ -57,7 +58,7 @@ export function ChangeMainComputer(props: {
     onCloudComputer: props.onCloudComputer,
     cloudComputers: views?.computers ?? null,
     deploymentId: snapshot.deploymentId,
-  });
+  }).filter((candidate) => phoneOffersCloudComputer || candidate.kind !== "get-cloud-computer");
   const choice = choices.find((candidate) => candidate.key === chosen && candidate.available);
   const start = (): void => {
     if (!choice?.target || move.running) return;

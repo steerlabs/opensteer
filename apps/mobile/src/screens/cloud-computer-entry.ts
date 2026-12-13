@@ -1,4 +1,5 @@
 import { cloudWords } from "@opensteer/client/computers";
+import { phoneOffersCloudComputer } from "../computers/cloud-computer-offer.js";
 import type { NativeSettingsSection } from "./native-settings-page.types.js";
 
 /**
@@ -18,7 +19,7 @@ export function homeCloudComputerSection(input: {
   readonly exposure: "loopback" | "networked" | undefined;
   readonly onOpen: () => void;
 }): NativeSettingsSection | null {
-  if (!input.home || input.exposure === "networked") return null;
+  if (!phoneOffersCloudComputer || !input.home || input.exposure === "networked") return null;
   return {
     key: "cloud-computer",
     title: "",

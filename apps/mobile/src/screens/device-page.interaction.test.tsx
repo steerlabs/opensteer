@@ -2,6 +2,14 @@
 import { act, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+// The offer ships switched off until the Cloud Computer launches; these tests read it on.
+const offer = vi.hoisted(() => ({ on: true }));
+vi.mock("../computers/cloud-computer-offer.js", () => ({
+  get phoneOffersCloudComputer() {
+    return offer.on;
+  },
+}));
 import { MockHostClient } from "@opensteer/client/mock";
 import type { HomeKindFact } from "@opensteer/client/computers";
 import type { CloudComputerView } from "@opensteer/control-plane-protocol";
