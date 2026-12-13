@@ -112,7 +112,7 @@ function part(options: {
     background: {
       activated: async (id, activate) => {
         calls.push("background " + id);
-        await activate();
+        return activate();
       },
       changed: async (id) => {
         calls.push("end background " + id);
@@ -155,12 +155,7 @@ describe("activate", () => {
     const { part: host, calls, installed } = part({ accountsOnly: false });
     await host.activate(owner, "p");
     expect(installed).not.toHaveBeenCalled();
-    expect(calls).toEqual([
-      "settings",
-      "background p",
-      `activate p ${build}`,
-      "list tools",
-    ]);
+    expect(calls).toEqual(["background p", "settings", `activate p ${build}`, "list tools"]);
   });
 
   test("with an accounts-only declaration, links to dropped slots are unlinked first", async () => {
@@ -170,12 +165,7 @@ describe("activate", () => {
       { plugin: "p", requirement: "dropped", scope: "user", account: "acct-2" },
       expect.anything(),
     );
-    expect(calls).toEqual([
-      "settings",
-      "background p",
-      `activate p ${build}`,
-      "list tools",
-    ]);
+    expect(calls).toEqual(["background p", "settings", `activate p ${build}`, "list tools"]);
   });
 
   test("unlessCurrent skips a plugin this Home already brought to its active build", async () => {

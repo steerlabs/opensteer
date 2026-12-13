@@ -156,6 +156,9 @@ export function createPluginHost(options: PluginHostServicesOptions) {
     tools,
     process,
     notices: options.notices,
+    activate: async (owner, plugin) => {
+      await part?.activate(owner, plugin, { unlessCurrent: true });
+    },
   });
   const calls = new HostCalls({ tools, records: options.records, vault: options.vault });
   part = new HostPart({

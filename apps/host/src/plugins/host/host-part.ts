@@ -191,7 +191,7 @@ export class HostPart {
    * Brings the plugin's host to the version the registry has active: its generated settings,
    * the build its wakes run, its tools listed, and each linked account
    * offered to the new build's link hooks. Idempotent, so a publish or activation whose reply was
-   * lost repeats it, as does the host's next start.
+   * lost repeats it, as do the plugin's next wake and the host's next start.
    */
   activate(
     owner: UserId,
@@ -204,15 +204,16 @@ export class HostPart {
       await this.#settled(pluginId);
       const { code, description, accountsOnly } = active;
       if (options.unlessCurrent && this.#activated.get(pluginId) === code.build) return;
-      await this.#options.settings.generate(pluginId, description);
-      // The engine hides the slots a new declaration dropped but keeps their links; unlink them.
-      if (accountsOnly) await PluginAccounts.reconcile(this.#options.engine, pluginId);
-      const links = await this.#links(pluginId, description);
-      await this.#options.background.activated(pluginId, () =>
-        this.#options.client
+      const links = await this.#options.background.activated(pluginId, async () => {
+        await this.#options.settings.generate(pluginId, description);
+        // The engine hides the slots a new declaration dropped but keeps their links; unlink them.
+        if (accountsOnly) await PluginAccounts.reconcile(this.#options.engine, pluginId);
+        const links = await this.#links(pluginId, description);
+        await this.#options.client
           .activate(pluginId, code.build)
-          .catch((error: unknown) => hostPartError(error)),
-      );
+          .catch((error: unknown) => hostPartError(error));
+        return links;
+      });
       this.#activated.set(pluginId, code.build);
       if (description.hooks?.onLink)
         for (const link of links.filter(({ current }) => current))

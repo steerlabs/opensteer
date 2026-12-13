@@ -54,6 +54,7 @@ export class HostBackground {
   readonly #process: Pick<PluginHostProcess, "waitForCleanup">;
   readonly #notices: BackgroundNotices;
   readonly #timer: HostWakeTimer;
+  readonly #activate: (owner: UserId, plugin: string) => Promise<void>;
   readonly #waking = new Map<string, Waking>();
   /** Watchdog kills of the host while each plugin's wake ran, since one of its runs returned. */
   readonly #kills = new Map<string, number>();
@@ -65,9 +66,12 @@ export class HostBackground {
     tools: HostTools;
     process: Pick<PluginHostProcess, "state" | "waitForCleanup">;
     notices: BackgroundNotices;
+    /** Brings the host to the plugin's active build, unless it runs it already. */
+    activate: (owner: UserId, plugin: string) => Promise<void>;
   }) {
     const { tools, process, notices } = options;
     this.#tools = tools;
+    this.#activate = options.activate;
     this.#process = process;
     this.#notices = notices;
     const { client, store, onError } = tools.options;
@@ -98,6 +102,9 @@ export class HostBackground {
     if (authority.options.computerStopped?.()) return false;
     const app = (await this.#tools.plugins(owner)).find((a) => a.id === plugin);
     if (!app || !(await this.#allowed(plugin, signal))) return false;
+    // A committed build the host does not run yet, because its activation failed or is still
+    // running, is taken up first: activation is idempotent, and a failure backs the wake off.
+    await this.#activate(owner, plugin);
     signal?.throwIfAborted();
     // The plugin, its access or the computer can change before the grant: then it may not run now.
     const issued = await issueBackground(this.#tools, app).catch((error: unknown) => {
@@ -136,15 +143,20 @@ export class HostBackground {
     }
   }
 
-  /** Called after a version committed, once the host runs it. Its first wake was recorded with
-   * the commit; back-off and kills counted against the build before start again. */
-  async activated(plugin: string, activate: () => Promise<unknown>) {
-    this.#kills.delete(plugin);
+  /** Brings the host to a version the registry committed. The commit recorded its first wake,
+   * which the clock now sees: once the host runs the build, back-off and kills counted against
+   * the build before start again; if it cannot yet, that wake finishes the activation. */
+  async activated<T>(plugin: string, activate: () => Promise<T>): Promise<T> {
+    let activated;
     try {
-      await activate();
-    } finally {
-      await this.#timer.refresh(plugin);
+      activated = await activate();
+    } catch (error) {
+      await this.#timer.refresh();
+      throw error;
     }
+    this.#kills.delete(plugin);
+    await this.#timer.refresh(plugin);
+    return activated;
   }
 
   async changed(plugin: string) {

@@ -511,6 +511,8 @@ test("removing a plugin deletes its data, links and state, and is safe to repeat
 test("a removal cut short finishes when the host next starts", async () => {
   const name = "Host interrupted removal";
   const { pluginId } = await published(name, plugin("host-interrupted"));
+  // The version's first wake is due at once; let it end before the host may go idle.
+  await runtime().pluginHost.background.wake(pluginId, owner());
   const part = runtime().pluginHost.part;
   vi.spyOn(part, "remove").mockRejectedValueOnce(new Error("The Home stopped"));
   const removed = await command({ type: "plugins.remove", pluginId });
@@ -571,59 +573,47 @@ describe("a publish cut short at any step leaves nothing, or a state its retry c
 
   test("after the version is committed, before the host runs it", async () => {
     const name = "Crash before activation";
-    const part = runtime().pluginHost.part;
-    vi.spyOn(part, "activate").mockRejectedValueOnce(new Error("The Home stopped"));
+    const { client } = runtime().pluginHost;
+    vi.spyOn(client, "activate").mockRejectedValueOnce(new Error("The host is unavailable"));
     const attempt = { idempotencyKey: randomUUID(), folder: `src-${randomUUID()}` };
     // The version committed whole, so the publish succeeded; only the host's side of it waits.
     const first = await publish(name, plugin("crash-before-activation"), attempt);
     expect(first.ok ? first.data : first.error).toMatchObject({
       version: 1,
-      warnings: [hostPending],
+      warnings: expect.arrayContaining([hostPending]),
     });
     const [row] = await rows(name);
     expect(row).toMatchObject({ activeVersion: 1 });
     const pluginId = row!.id;
-    expect(await background(pluginId, 1)).toBeUndefined();
-    // The host's next start brings every host plugin to its active build.
-    expect(await runtime().pluginHost.process.stopIfIdle()).toBe(true);
-    const reconciled = Promise.withResolvers<void>();
-    const reconcile = part.reconcile.bind(part);
-    vi.spyOn(part, "reconcile").mockImplementationOnce(async (owner) => {
-      await reconcile(owner);
-      reconciled.resolve();
-    });
-    await runtime().pluginHost.client.health();
-    await reconciled.promise;
+    // A wake of the version first brings the host to it.
     expect(await background(pluginId, 1)).toBeDefined();
-    // Retrying the same command answers with the version it made.
-    const retried = await publish(name, plugin("crash-before-activation"), attempt);
-    expect(retried.ok ? retried.data : retried.error).toMatchObject({ pluginId, version: 1 });
-    expect(retried.ok && "warnings" in retried.data).toBe(false);
+    // The same command again answers as it did, and makes no other version.
+    expect(await publish(name, plugin("crash-before-activation"), attempt)).toEqual(first);
     expect(await rows(name)).toEqual([{ id: pluginId, activeVersion: 1 }]);
   });
 
-  test("after an earlier version is activated, before the host runs it", async () => {
+  test("after an earlier version is activated, the Home's clock brings the host to it", async () => {
     const name = "Activation before the host";
     const { pluginId } = await published(name, plugin("activation-before-host"));
     await published(name, plugin("activation-before-host", "", [notes(), more()]), { pluginId });
-    const part = runtime().pluginHost.part;
-    vi.spyOn(part, "activate").mockRejectedValueOnce(new Error("The host is busy"));
+    const build = (await version(pluginId, 1))?.host?.build;
+    const { client } = runtime().pluginHost;
+    // The first wake the host answers for version 1's build, which only a host running it can.
+    const wake = client.wake.bind(client);
+    const woken = Promise.withResolvers<void>();
+    vi.spyOn(client, "wake").mockImplementation(async (...args) => {
+      const answer = await wake(...args);
+      if (args[0] === pluginId && args[1] === build) woken.resolve();
+      return answer;
+    });
+    vi.spyOn(client, "activate").mockRejectedValueOnce(new Error("The host is busy"));
     const back = await command({ type: "plugins.version.activate", pluginId, version: 1 });
     expect(back.ok ? back.data : back.error).toMatchObject({
       type: "plugins.version.activate",
       warnings: expect.arrayContaining([hostPending]),
     });
     expect(await rows(name)).toEqual([{ id: pluginId, activeVersion: 1 }]);
-    // The host takes it up on its next start.
-    expect(await runtime().pluginHost.process.stopIfIdle()).toBe(true);
-    const reconciled = Promise.withResolvers<void>();
-    const reconcile = part.reconcile.bind(part);
-    vi.spyOn(part, "reconcile").mockImplementationOnce(async (owner) => {
-      await reconcile(owner);
-      reconciled.resolve();
-    });
-    await runtime().pluginHost.client.health();
-    await reconciled.promise;
-    expect(await background(pluginId, 1)).toBeDefined();
+    // The activation recorded a wake due at once; the clock sends it, and it takes the build up.
+    await woken.promise;
   });
 });
