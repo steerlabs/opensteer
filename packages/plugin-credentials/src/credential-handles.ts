@@ -1015,7 +1015,6 @@ const redactResponse = async (response: Response, values: ReadonlyMap<string, st
 
 export const pluginCredentialKey = (secret: string) => Effect.runPromise(credentialKey(secret));
 
-/** The plugin and its running invocation a plugin host handle is sealed for. */
 /** Literal text or one of the account's own fields, as a grant's placement writes it. */
 type GrantText = string | { field: string };
 
@@ -1046,6 +1045,7 @@ export interface CredentialGrant {
   scopes?: string[] | undefined;
 }
 
+/** The plugin and its running invocation a plugin host handle is sealed for. */
 export interface PluginCredentialHolder {
   readonly app: string;
   readonly invocation: string;
