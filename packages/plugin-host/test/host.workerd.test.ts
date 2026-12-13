@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
-import { invocationEnded } from "../src/protocol.ts";
+import { invocationEnded, limits } from "../src/protocol.ts";
 import { Home, fixture } from "./home.ts";
 
 // Every test here drives a real workerd child: the unit default assumes in-process work.
@@ -368,6 +368,53 @@ const heldBuild = `
       return Response.json({ok:true});
     }
   }`;
+
+/** A build that answers `/late-*` once its call is stopped, with a body that writes one chunk
+ * and stays open; `-fixed` declares the body's length, `-open` does not. Its wake reports. */
+const lateBuild = `
+  import { WorkerEntrypoint } from "cloudflare:workers";
+  const report = (db, build) => db.report({ nextWakeAt:null, pagesChanged:false, batch:null,
+    status:{build, parked:[], failure:null} });
+  export default class extends WorkerEntrypoint {
+    async wake(db) { await report(db, this.env.OPENSTEER_APP_BUILD); }
+    async serve(request, db) {
+      await fetch("https://api.bank.example/held");
+      await db.stopped();
+      await report(db, this.env.OPENSTEER_APP_BUILD);
+      const fixed = new URL(request.url).pathname.endsWith("fixed");
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new Uint8Array([1])); }
+      }), fixed ? { headers: { "Content-Length": "2" } } : {});
+    }
+  }`;
+
+test.each(["/late-fixed", "/late-open"])(
+  "a call its caller cancelled, whose plugin then answers %s with a streamed body, ends at once, so the next activation does not wait on it",
+  async (path) => {
+    const plugin = "cancelled" + path.replace("/", "-");
+    await home.control(
+      "/__host/activate",
+      { build: await home.stageModule(plugin, lateBuild) },
+      { plugin },
+    );
+    const held = Promise.withResolvers<void>();
+    home.registry = (url, res) => {
+      if (url.pathname === "/held") held.resolve();
+      res.end();
+    };
+    const cancel = new AbortController();
+    const call = home.request(path, { signal: cancel.signal }, { plugin }).catch(() => "cancelled");
+    await held.promise;
+    cancel.abort();
+    expect(await call).toBe("cancelled");
+    // Nobody will read the body the plugin returns after its caller left.
+    const replacement = await home.stageModule(plugin, lateBuild + "\n// replaced");
+    const started = performance.now();
+    await home.control("/__host/activate", { build: replacement }, { plugin });
+    // Well before the stop grace that bounds a call which ignores its stop.
+    expect(performance.now() - started).toBeLessThan(limits.stopGraceMs / 2);
+  },
+);
 
 test.each(["PluginRemoved", "BuildReplaced"])(
   "%s drains the runner, drops queued work and interrupts calls and streams",
