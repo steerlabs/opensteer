@@ -29,8 +29,8 @@ final class PageLifecycleTests: XCTestCase {
     XCTAssertEqual(pool.tabs["agent"], .retained)
     XCTAssertNil(pool.covered)
 
-    // Back-to-back background followed by manager-fenced must latch fullSuspend = true.
-    tracker.record(epoch: 4, reason: "background", fullSuspend: BrowserFenceDisposition.requiresFullSuspend(reason: "background"))
+    // A teardown fence must survive a subsequent transport fence.
+    tracker.record(epoch: 4, reason: "terminated", fullSuspend: BrowserFenceDisposition.requiresFullSuspend(reason: "terminated"))
     tracker.record(epoch: 5, reason: "manager-fenced", fullSuspend: BrowserFenceDisposition.requiresFullSuspend(reason: "manager-fenced"))
 
     let bgPending = try XCTUnwrap(tracker.takePending())

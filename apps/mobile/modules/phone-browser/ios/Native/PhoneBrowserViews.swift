@@ -29,6 +29,12 @@ private final class KeyboardObserverBag: @unchecked Sendable {
   }
 }
 
+private struct ScrollSample: Equatable {
+  let y: Int
+  let end: Int
+  let person: Bool
+}
+
 final class PhoneBrowserHostView: ExpoView {
   let onReady = EventDispatcher()
   let onPageScroll = EventDispatcher()
@@ -38,13 +44,13 @@ final class PhoneBrowserHostView: ExpoView {
   private var keyboardFrameInScreen = CGRect.zero
   private let keyboardObserverBag = KeyboardObserverBag()
   /// The page's own controls float over these edges: the page lays out clear of them and keeps its size.
-  var barInsets: UIEdgeInsets? { didSet { if barInsets != oldValue { present() } } }
+  var barInsets: UIEdgeInsets? { didSet { if barInsets != oldValue { applyBarInsets() } } }
   /// Pull to refresh, and edge swipes through the page's history.
   var pageGestures = false { didSet { if pageGestures != oldValue { present() } } }
   var pageScroll = false { didSet { if pageScroll != oldValue { present() } } }
   private weak var page: WKWebView?
   private var watching: [NSKeyValueObservation] = []
-  private var lastScroll: [String: AnyHashable]?
+  private var lastScroll: ScrollSample?
   private var refreshing = false
   private lazy var refresh: UIRefreshControl = {
     let control = UIRefreshControl()
@@ -169,21 +175,34 @@ final class PhoneBrowserHostView: ExpoView {
     present()
   }
 
+  private func applyBarInsets() {
+    guard let web = page else { return }
+    let insets = barInsets ?? .zero
+    if #available(iOS 26, *) {
+      if web.obscuredContentInsets != insets { web.obscuredContentInsets = insets }
+    } else {
+      if web.scrollView.contentInset != insets { web.scrollView.contentInset = insets }
+      if web.scrollView.verticalScrollIndicatorInsets != insets {
+        web.scrollView.verticalScrollIndicatorInsets = insets
+      }
+    }
+  }
+
   private func present() {
     guard let web = page else { return }
-    release(web)
-    let insets = barInsets ?? .zero
-    if #available(iOS 26, *) { web.obscuredContentInsets = insets }
-    else {
-      web.scrollView.contentInset = insets
-      web.scrollView.verticalScrollIndicatorInsets = insets
-    }
+    watching.removeAll()
+    lastScroll = nil
+    applyBarInsets()
     web.allowsBackForwardNavigationGestures = pageGestures
     if pageGestures {
-      web.scrollView.refreshControl = refresh
+      if web.scrollView.refreshControl !== refresh { web.scrollView.refreshControl = refresh }
       watching.append(web.observe(\.isLoading) { [weak self] web, _ in
         MainActor.assumeIsolated { self?.loaded(web) }
       })
+    } else if web.scrollView.refreshControl === refresh {
+      refresh.endRefreshing()
+      web.scrollView.refreshControl = nil
+      refreshing = false
     }
     if pageScroll {
       watching.append(web.scrollView.observe(\.contentOffset) { [weak self] scroll, _ in
@@ -213,7 +232,7 @@ final class PhoneBrowserHostView: ExpoView {
     let y = Double(scroll.contentOffset.y + inset.top)
     let end = Double(max(0, scroll.contentSize.height + inset.top + inset.bottom - scroll.bounds.height))
     let person = scroll.isTracking || scroll.isDecelerating
-    let sample: [String: AnyHashable] = ["y": y.rounded(), "end": end.rounded(), "person": person]
+    let sample = ScrollSample(y: Int(y.rounded()), end: Int(end.rounded()), person: person)
     if sample == lastScroll { return }
     lastScroll = sample
     onPageScroll(["y": y, "end": end, "person": person])
@@ -231,8 +250,9 @@ final class PhoneBrowserHostView: ExpoView {
     input.tabId = tabId
     input.kind = "reload"
     do {
-      _ = try PhoneBrowserPool.shared.navigate(input)
-      refreshing = true
+      let result = try PhoneBrowserPool.shared.navigate(input)
+      refreshing = result["submitted"] as? Bool == true
+      if !refreshing { refresh.endRefreshing() }
     } catch { refresh.endRefreshing() }
   }
 

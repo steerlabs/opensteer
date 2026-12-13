@@ -25,6 +25,7 @@ export const phoneBrowser: Browser.PhoneBrowserNativePort = {
   listProfiles: (input) => native.listProfiles(input),
   eraseProfile: (input) => native.eraseProfile(input),
   eraseDeployment: (input) => native.eraseDeployment(input),
+  createLocalTab: (input) => native.createLocalTab(input),
   createTab: (input) => native.createTab(input),
   destroyTab: (input) => native.destroyTab(input),
   suspendTab: (input) => native.suspendTab(input),

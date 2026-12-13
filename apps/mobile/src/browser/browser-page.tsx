@@ -1,13 +1,17 @@
 import { useVoiceAction } from "../voice/use-voice-action.js";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { useTabSuggestions } from "./tab-suggestions.js";
+import { BrowserErrorPage } from "./browser-error-page.js";
+import { HistorySheet, type HistoryDirection } from "./history-sheet.js";
+import { useAppForeground } from "../ui/foreground.js";
+import { closeOnPhone, deviceOwnsTab, useTabChrome } from "./local-tabs.js";
 import { BrowserPageMenu, type BrowserPageMenuAction } from "./browser-page-menu.js";
 import { editingClipboardMaxBytes } from "@opensteer/protocol/editing";
 import {
   useBrowserSleep,
   useBrowserViewerSurface,
+  useHostSelector,
   usePlaceActivity,
-  useTab,
   useTabStill,
   useTabStrip,
 } from "@opensteer/client/react";
@@ -112,8 +116,12 @@ import { tabActionSpecs } from "../tabs/tab-actions.js";
 import type { SentencePart } from "../ui/sentence-parts.js";
 import { PageDialog } from "./page-dialog.js";
 import { OfflineCover, OfflinePill, useOfflineStanding } from "./offline-cover.js";
-import type { PhoneBrowserManager } from "../phone-browser/manager.js";
-import { usePhoneTabPresentation } from "../phone-browser/presentation.js";
+import type { PhoneBrowserManager, PhoneTabPresentation } from "../phone-browser/manager.js";
+import { sameChromePresentation, usePhoneTabSelector } from "../phone-browser/presentation.js";
+
+const identityPresentation = (
+  presentation: PhoneTabPresentation | null,
+): PhoneTabPresentation | null => presentation;
 
 /** What a control on a page this phone draws was for, when its own browser refuses it. */
 const localCommandWords = { label: "reach this page" } as const;
@@ -212,16 +220,24 @@ export function BrowserPage(props: {
     (props.nativeContent !== undefined && props.nativeContent !== null) ||
     props.localExpired === true;
   const localManager = local ? (props.phoneManager ?? null) : null;
-  // What this phone's own browser says of the page, the moment it says it.
-  const localPresentation = usePhoneTabPresentation(localManager, tabId);
+  // What this phone's own browser says of the page, ignoring rapid progress and geometry ticks
+  // which are handled by leaf UI-thread subscribers.
+  const localPresentation = usePhoneTabSelector(
+    localManager,
+    tabId,
+    identityPresentation,
+    sameChromePresentation,
+  );
+  const foreground = useAppForeground();
+  const network = useHostSelector(hostClient, (snapshot) => snapshot.network);
   const hostDialog = session?.dialog?.surfaceId === tabId ? session.dialog : null;
   // While this phone's own browser holds the page its word on a dialog is the only one: one it
   // has answered (or never had) is never brought back by an older word of the Host's.
   const dialog = local && localPresentation !== null ? localPresentation.dialog : hostDialog;
   const [prompt, setPrompt] = useState<{ readonly id: string; readonly text: string } | null>(null);
   const promptText = prompt?.id === dialog?.id ? (prompt?.text ?? "") : "";
-  // This tab's own row, and the exact page a viewer holds: nothing of the other tabs.
-  const listed = useTab(hostClient, tabId);
+  // This tab's own row (ignoring progress-only patches), and the exact page a viewer holds.
+  const listed = useTabChrome(hostClient, tabId);
   // A Cloud Computer's browser sleeps and wakes; every other browser is `not-pooled` and shows
   // nothing of it.
   const viewer = useBrowserViewerSurface(hostClient, sessionId, tabId);
@@ -331,9 +347,20 @@ export function BrowserPage(props: {
           navigationFailed: catalogTab.navigationFailed,
         }
       : undefined);
-  const navigationFailed = localTab
-    ? localTab.navigationFailed
-    : tab?.navigationFailed || catalogTab?.navigationFailed;
+  // A newer local document must never inherit an older Host error or history.
+  const navigation = localPresentation ?? viewer ?? listed;
+  const navigationError = navigation?.navigationError ?? null;
+  const crashed = navigation?.residency === "crashed" || navigationError?.kind === "crashed";
+  const failed = crashed || navigationError !== null;
+  const navigationFailed =
+    failed ||
+    (localTab ? localTab.navigationFailed : tab?.navigationFailed || catalogTab?.navigationFailed);
+  const addressUrl =
+    navigation?.pendingUrl ?? navigationError?.failedUrl ?? tab?.url ?? listed?.url ?? "";
+  const history = navigation?.history ?? null;
+  const hasHistory = history !== null && history.entries.length > 1;
+  const [showHistory, setShowHistory] = useState<HistoryDirection | null>(null);
+  const shield = !foreground && local && (localPresentation?.isGuest ?? listed?.profile === null);
   const [problem, setProblem] = useState<string | null>(null);
   const [addressOpen, setAddressOpen] = useState(props.editAddress);
   // Null shows the page's own address; anything else is the person's, kept
@@ -529,8 +556,14 @@ export function BrowserPage(props: {
     localPresentation.live &&
     localPresentation.offlineStanding !== "offline-expired";
   const ready = local ? localReady : channelReady;
-  // Said from this phone's own browser: its link to the Home may be down while the app's is not.
-  const offline = useOfflineStanding(localPresentation?.offlineStanding ?? null);
+  // A locally created page doesn't need a separate browser channel. A borrowed page's
+  // channel can be down even when the app is connected.
+  const standing = localPresentation?.offlineStanding ?? null;
+  const offline = useOfflineStanding(
+    standing === "offline-covered" && props.connected && deviceOwnsTab(hostClient, surfaceId)
+      ? "online"
+      : standing,
+  );
   // A tap the page answers by focusing a field brings the keyboard up, as a
   // tap on a field does in Safari. Only a page that reports its fields can say
   // so; on an older one the tap offers the keyboard instead.
@@ -625,21 +658,23 @@ export function BrowserPage(props: {
         ? manager.go(surfaceId, command.url)
         : command.type === "navigation.back"
           ? manager.goBack(surfaceId)
-          : command.type === "navigation.forward"
-            ? manager.goForward(surfaceId)
-            : command.type === "navigation.reload"
-              ? manager.reload(surfaceId)
-              : command.type === "navigation.stop"
-                ? manager.stop(surfaceId)
-                : command.type === "dialog.respond"
-                  ? manager.respondDialog(surfaceId, {
-                      accept: command.accept,
-                      dialogId: command.dialogId,
-                      ...(command.promptText === undefined
-                        ? {}
-                        : { promptText: command.promptText }),
-                    })
-                  : null;
+          : command.type === "navigation.goToHistory"
+            ? manager.goToHistory(surfaceId, command.index)
+            : command.type === "navigation.forward"
+              ? manager.goForward(surfaceId)
+              : command.type === "navigation.reload"
+                ? manager.reload(surfaceId)
+                : command.type === "navigation.stop"
+                  ? manager.stop(surfaceId)
+                  : command.type === "dialog.respond"
+                    ? manager.respondDialog(surfaceId, {
+                        accept: command.accept,
+                        dialogId: command.dialogId,
+                        ...(command.promptText === undefined
+                          ? {}
+                          : { promptText: command.promptText }),
+                      })
+                    : null;
     if (run === null) return false;
     void run.catch((error: unknown) =>
       setProblem(failureWords(error, localCommandWords) ?? "That didn’t reach the page."),
@@ -659,9 +694,50 @@ export function BrowserPage(props: {
     return taken;
   };
   latestSend.current = send;
+  const retryFailedUrl = !crashed ? (navigationError?.failedUrl ?? null) : null;
+  const retryPage = useCallback(() => {
+    if (retryFailedUrl) latestSend.current({ type: "navigation.go", url: retryFailedUrl });
+    else latestSend.current({ type: "navigation.reload" });
+  }, [retryFailedUrl]);
+  const navigateBack = useCallback(() => {
+    void latestSend.current({ type: "navigation.back" });
+  }, []);
+  const navigateForward = useCallback(() => {
+    void latestSend.current({ type: "navigation.forward" });
+  }, []);
+  const searchErrorHost = useCallback((host: string) => {
+    void latestSend.current({ type: "navigation.go", url: webSearchUrl(host) });
+  }, []);
+  const openAddressEditor = useCallback(() => setAddressOpen(true), []);
+  const showBackHistory = useCallback(() => setShowHistory("back"), []);
+  const showForwardHistory = useCallback(() => setShowHistory("forward"), []);
+  const onPageLayout = useCallback((event: LayoutChangeEvent) => {
+    setWidth(event.nativeEvent.layout.width);
+  }, []);
+  // A return to service may precede admission of the remote control channel. Keep the retry
+  // until the page can actually take it, and never loop on a repeated offline error.
+  const link = useRef({ connected: props.connected, network });
+  const retryWhenReady = useRef(false);
+  useEffect(() => {
+    const previous = link.current;
+    link.current = { connected: props.connected, network };
+    if (navigationError?.kind !== "offline" || crashed) {
+      retryWhenReady.current = false;
+      return;
+    }
+    if (
+      (!previous.connected && props.connected) ||
+      (previous.network !== "online" && network === "online")
+    )
+      retryWhenReady.current = true;
+    if (retryWhenReady.current && interactive && ready && network !== "offline") {
+      retryWhenReady.current = false;
+      latestSend.current({ type: "navigation.go", url: navigationError.failedUrl });
+    }
+  }, [crashed, interactive, navigationError, network, props.connected, ready]);
   const navigate = () => {
     if (!ready) return;
-    const address = (addressDraft ?? tab?.url ?? "").trim();
+    const address = (addressDraft ?? addressUrl).trim();
     const parsed = address === "about:blank" ? null : parseNavigationInput(address);
     const url =
       address === "about:blank"
@@ -687,6 +763,11 @@ export function BrowserPage(props: {
   };
   // Closing takes the tab off the list; an agent working in it keeps working.
   const closeTab = () => {
+    const closing = closeOnPhone(hostClient, surfaceId);
+    if (closing) {
+      void closing.catch(() => Alert.alert("Couldn’t finish closing the tab."));
+      return;
+    }
     void hostClient
       .closeTabs([surfaceId])
       .then((result) => {
@@ -717,31 +798,27 @@ export function BrowserPage(props: {
     else apply();
   };
 
-  const navigationProblem = navigationFailed
-    ? "This page could not be loaded. Reload to try again."
-    : null;
+  const navigationProblem =
+    navigationFailed && !failed ? "This page could not be loaded. Reload to try again." : null;
   const pageProblem = problem ?? navigationProblem;
-  const site = tab ? pageSite(tab.url) : null;
+  const site = pageSite(addressUrl);
   const title = tab ? browserTabTitle(tab) : "Page";
   const signInSite =
     session?.state === "ready" && tab
       ? browserSiteForTab({ navigationFailed: navigationFailed === true, url: tab.url })
       : null;
-  const pageUrl = site === null ? null : (tab?.url ?? null);
+  const pageUrl = site === null ? null : addressUrl;
   // An agent acts in this very tab now, as the Host's activity for it says.
   const acting = usePlaceActivity(hostClient, tabId).length > 0;
   const place = useMemo(() => ({ hostClient, tabId }), [hostClient, tabId]);
-  const loading = localPresentation
-    ? localPresentation.loading
-    : liveTab?.loading === true || catalogTab?.loading === true;
+  const loading =
+    !failed && (localPresentation?.loading ?? viewer?.loading ?? listed?.loading ?? false);
   // A browser that reports where its history goes says so; one that does not
   // leaves both ways open, as it did before it could say. This phone's own browser always says.
-  const canGoBack = localPresentation
-    ? localPresentation.canGoBack
-    : catalogTab?.canGoBack !== false;
+  const canGoBack = localPresentation ? localPresentation.canGoBack : viewer?.canGoBack !== false;
   const canGoForward = localPresentation
     ? localPresentation.canGoForward
-    : catalogTab?.canGoForward !== false;
+    : viewer?.canGoForward !== false;
 
   // The pages of this same browser, profile and computer, in the one list's order: the address
   // swipes between them.
@@ -856,7 +933,7 @@ export function BrowserPage(props: {
   const floats = local && barFloats({ edge, height: windowHeight, paired: pair !== null });
   const floating = useFloatingBar(
     edge,
-    !floats || addressOpen || dialog !== null || signingIn || offline.cover,
+    !floats || addressOpen || dialog !== null || signingIn || offline.cover || failed,
   );
   // A page on this phone runs edge to edge, under the status bar and the home indicator, and its
   // bars keep clear of them and of a notch or rounded corner beside: the room the pane leaves it.
@@ -922,7 +999,7 @@ export function BrowserPage(props: {
         icon: "arrow.clockwise",
         id: "reload",
         label: "Reload",
-        onPress: () => void send({ type: "navigation.reload" }),
+        onPress: retryPage,
       },
       ...(regular
         ? []
@@ -942,8 +1019,19 @@ export function BrowserPage(props: {
               onPress: () => void send({ type: "navigation.forward" }),
             } satisfies NativeMenuOption,
           ]),
+      ...(hasHistory
+        ? [
+            {
+              disabled: !ready,
+              icon: "clock",
+              id: "history",
+              label: "Tab history",
+              onPress: () => setShowHistory("all"),
+            } satisfies NativeMenuOption,
+          ]
+        : []),
       {
-        disabled: !channelReady,
+        disabled: !local && !channelReady,
         icon: "plus.square.on.square",
         id: "new-tab",
         label: "New tab",
@@ -1013,7 +1101,7 @@ export function BrowserPage(props: {
     [
       {
         destructive: true,
-        disabled: !props.connected || session?.state !== "ready" || !tab,
+        disabled: !local && (!props.connected || session?.state !== "ready" || !tab),
         icon: "xmark.circle",
         id: "close",
         label: "Close tab",
@@ -1022,30 +1110,50 @@ export function BrowserPage(props: {
     ],
   ];
 
+  const hasBackHistory = hasHistory && history.entries.some((entry) => entry.index < history.index);
+  const hasForwardHistory =
+    hasHistory && history.entries.some((entry) => entry.index > history.index);
+  const backButton = useMemo(
+    () =>
+      regular
+        ? {
+            enabled: ready && canGoBack,
+            onPress: navigateBack,
+            onLongPress: hasBackHistory ? showBackHistory : undefined,
+          }
+        : null,
+    [canGoBack, hasBackHistory, navigateBack, ready, regular, showBackHistory],
+  );
+  const forwardButton = useMemo(
+    () =>
+      regular
+        ? {
+            enabled: ready && canGoForward,
+            onLongPress: hasForwardHistory ? showForwardHistory : undefined,
+            onPress: navigateForward,
+          }
+        : null,
+    [canGoForward, hasForwardHistory, navigateForward, ready, regular, showForwardHistory],
+  );
   const addressCapsule = (
     <AddressCapsule
       place={place}
       acting={acting}
       arriving={arrival !== 0}
-      back={
-        regular
-          ? { enabled: ready && canGoBack, onPress: () => void send({ type: "navigation.back" }) }
-          : null
-      }
-      favicon={liveTab?.favicon ?? null}
-      forward={
-        regular
-          ? {
-              enabled: ready && canGoForward,
-              onPress: () => void send({ type: "navigation.forward" }),
-            }
-          : null
-      }
+      back={backButton}
+      favicon={failed || navigation?.pendingUrl ? null : (liveTab?.favicon ?? null)}
+      forward={forwardButton}
       hideAgentPill={pair !== null}
       loading={loading}
-      onEdit={() => setAddressOpen(true)}
+      localManager={localManager}
+      progress={viewer?.progress ?? null}
+      onEdit={openAddressEditor}
       onSwitch={canSwitch ? switchBy : null}
-      secure={tab?.url.startsWith("https://") === true}
+      secure={
+        !navigationFailed &&
+        !navigation?.pendingUrl &&
+        (navigation?.security ? navigation.security === "https" : addressUrl.startsWith("https://"))
+      }
       site={site}
       wide={regular}
     />
@@ -1061,7 +1169,7 @@ export function BrowserPage(props: {
   );
   const editor = (
     <AddressEditor
-      draft={addressDraft ?? (tab?.url === "about:blank" ? "" : tab?.url) ?? ""}
+      draft={addressDraft ?? (addressUrl === "about:blank" ? "" : addressUrl)}
       editable
       onCancel={() => {
         setAddressDraft(null);
@@ -1125,13 +1233,33 @@ export function BrowserPage(props: {
         site={site}
       />
     );
+  const historySheet =
+    showHistory && hasHistory && !shield ? (
+      <HistorySheet
+        history={history}
+        direction={showHistory}
+        onClose={() => setShowHistory(null)}
+        onJump={(index) => {
+          setShowHistory(null);
+          send({ type: "navigation.goToHistory", index });
+        }}
+      />
+    ) : null;
+  const errorPage = failed ? (
+    <BrowserErrorPage
+      error={navigationError}
+      crashed={crashed}
+      ready={ready}
+      top={chrome?.barInsets?.top ?? 0}
+      bottom={chrome?.barInsets?.bottom ?? 0}
+      onBack={canGoBack ? navigateBack : null}
+      onRetry={retryPage}
+      onSearch={searchErrorHost}
+    />
+  ) : null;
   if (local)
     return (
-      <View
-        onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
-        style={styles.page}
-        testID="browser-page"
-      >
+      <View onLayout={onPageLayout} style={styles.page} testID="browser-page">
         {top && !floats ? (
           // Standing over the page, as Safari's does on iPad and beside a Thread: clear of the
           // status bar, the notch and the rounded corners.
@@ -1144,6 +1272,7 @@ export function BrowserPage(props: {
         ) : null}
         <View style={styles.native} testID="local-page">
           <PageChromeProvider value={chrome}>{props.nativeContent}</PageChromeProvider>
+          {errorPage}
           {offline.cover ? <OfflineCover onRetry={() => hostClient.connection.retry()} /> : null}
           {addressOpen ? (
             <Pressable
@@ -1175,7 +1304,7 @@ export function BrowserPage(props: {
             label={label}
             lead={
               <>
-                {offline.pill ? <OfflinePill /> : null}
+                {offline.pill && !failed ? <OfflinePill /> : null}
                 {problem !== null ? (
                   <Animated.View entering={appear} exiting={exit} style={styles.localNotice}>
                     <Notice
@@ -1195,16 +1324,22 @@ export function BrowserPage(props: {
             sides={sides}
           />
         </View>
+        {historySheet}
+        {shield ? (
+          <View style={styles.shield} accessibilityViewIsModal testID="guest-privacy-shield">
+            <Symbol name="lock" size={32} tint={color.muted} weight="medium" />
+            <AppText role="bodyMedium" tone="muted">
+              Guest
+            </AppText>
+          </View>
+        ) : null}
       </View>
     );
   // A streamed page is drawn from its Host session; without one there is nothing to draw yet.
   if (session === null) return null;
   return (
-    <View
-      onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
-      style={styles.page}
-      testID="browser-page"
-    >
+    <View onLayout={onPageLayout} style={styles.page} testID="browser-page">
+      {historySheet}
       {pageMenu ? (
         <BrowserPageMenu
           basicInput={editingState.input === "basic"}
@@ -1233,7 +1368,7 @@ export function BrowserPage(props: {
                   documentId={liveTab?.documentId}
                   hostClient={hostClient}
                   interactive
-                  inputEnabled={interactive && !addressOpen && pageMenu === null}
+                  inputEnabled={interactive && !addressOpen && !failed && pageMenu === null}
                   inputEpoch={`${navigationKey}:${keyboardOpen}:${slideTo}`}
                   label={label}
                   onPageSize={onPageSize}
@@ -1288,6 +1423,7 @@ export function BrowserPage(props: {
                 <FitToScreenChip onPress={fit} words={offer.words} />
               </Animated.View>
             ) : null}
+            {errorPage}
             {addressOpen ? (
               <Pressable
                 accessibilityLabel="Keep this page"
@@ -1727,6 +1863,14 @@ export function PageTyping(props: {
 }
 
 const styles = StyleSheet.create({
+  shield: {
+    ...StyleSheet.absoluteFill,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: color.background,
+    gap: space[12],
+    zIndex: 20,
+  },
   hardwareInput: { position: "absolute", width: 1, height: 1, overflow: "hidden" },
   bottom: { bottom: space[12], left: space[12], position: "absolute", right: space[12] },
   card: {

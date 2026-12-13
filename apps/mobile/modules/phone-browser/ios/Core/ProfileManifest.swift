@@ -45,9 +45,12 @@ public struct ProfileManifest: Codable, Sendable {
     return identifier
   }
 
-  public mutating func markInitialized(_ binding: ProfileBinding) throws {
+  @discardableResult
+  public mutating func markInitialized(_ binding: ProfileBinding) throws -> Bool {
     guard let index = entries.firstIndex(where: { $0.binding == binding }), entries[index].deletionId == nil else { throw BrowserRefusal.bindingMismatch }
+    if entries[index].initialized { return false }
     entries[index].initialized = true
+    return true
   }
 
   public mutating func beginErasure(_ binding: ProfileBinding, deletionId: UUID) throws {

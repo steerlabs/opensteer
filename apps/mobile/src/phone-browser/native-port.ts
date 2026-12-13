@@ -1,4 +1,9 @@
 import type {
+  BrowserNavigationError,
+  BrowserTabHistory,
+  BrowserTabResidency,
+} from "@opensteer/core";
+import type {
   BrowserActionErrorCode,
   BrowserActionEvent,
   BrowserActionRequest,
@@ -49,6 +54,12 @@ export interface NativeTabMetadata {
   readonly url: string;
   readonly loading: boolean;
   readonly navigationFailed: boolean;
+  readonly pendingUrl?: string | null;
+  readonly progress?: number | null;
+  readonly navigationError?: BrowserNavigationError | null;
+  readonly failedUrl?: string | null;
+  readonly residency?: BrowserTabResidency;
+  readonly history?: BrowserTabHistory | null;
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
   readonly width: number;
@@ -120,13 +131,15 @@ export type PhoneBrowserNativeEvent =
   | (NativeTabRef & { readonly type: "tabChanged"; readonly metadata: NativeTabMetadata })
   | (NativeTabRef & { readonly type: "documentChanged"; readonly metadata: NativeTabMetadata })
   | (NativeTabRef & {
-      readonly type: "navigationCommitted";
+      readonly type: "navigationCommitted" | "navigationFailed";
       readonly metadata: NativeTabMetadata;
       readonly navigationId: string;
     })
   | (NativeTabRef & {
       readonly type: "popup";
       readonly openerId: string;
+      readonly openerTabId?: string;
+      readonly isPersonOwned?: boolean;
       readonly metadata: NativeTabMetadata;
       readonly consumerToken?: string;
     })
@@ -235,6 +248,19 @@ export interface PhoneBrowserNativePort {
     },
   ): Promise<"deleted" | "pending-restart">;
   eraseDeployment(input: Epoch & { deploymentId: string }): Promise<readonly HeldLocalProfile[]>;
+  /** Only the signed-in app may use this route. It cannot restore a remote tab or supply a store handle. */
+  createLocalTab(
+    input: Epoch & {
+      deploymentId: string;
+      runnerId: string;
+      sessionId: string;
+      tabId: string;
+      binding?: LocalProfileBinding;
+      state: "retained";
+      viewport: { width: number; height: number };
+      url: string;
+    },
+  ): Promise<NativeTabMetadata>;
   createTab(
     input: Epoch & {
       sessionId: string;
@@ -265,7 +291,8 @@ export interface PhoneBrowserNativePort {
   ): Promise<NativeTabMetadata>;
   navigate(
     input: NativeDocumentRef & {
-      kind: "go" | "back" | "forward" | "reload" | "stop";
+      kind: "go" | "back" | "forward" | "reload" | "stop" | "goToHistory";
+      historyIndex?: number;
       readonly channelId?: string;
       url?: string;
       ignoreCache?: boolean;

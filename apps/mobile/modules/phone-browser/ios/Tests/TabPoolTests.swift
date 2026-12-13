@@ -46,6 +46,28 @@ final class TabPoolTests: XCTestCase {
     XCTAssertEqual(pool.tabs.values.filter { $0 == .live }.count, 1)
   }
 
+  func testPopupsShareRetainedBudgetAcrossBackgroundFences() throws {
+    var pool = TabPoolState(retainedLimit: 2)
+    try pool.create("person")
+    try pool.activate("person", covered: false)
+    try pool.create("agent")
+    try pool.activate("agent", covered: true)
+    XCTAssertEqual(try pool.createPopup("a"), [])
+    XCTAssertEqual(try pool.createPopup("b"), [])
+    XCTAssertThrowsError(try pool.createPopup("b"))
+    XCTAssertEqual(try pool.createPopup("c"), ["a"])
+    XCTAssertEqual(pool.covered, "agent")
+    XCTAssertEqual(pool.visible, "person")
+    try pool.destroy("b")
+    XCTAssertFalse(BrowserFenceDisposition.requiresFullSuspend(reason: "background"))
+    XCTAssertEqual(pool.applyFence(exemptVisibleTab: "person").suspended, ["agent"])
+    XCTAssertEqual(pool.visible, "person")
+    XCTAssertEqual(pool.retained, ["c", "agent"])
+    var empty = TabPoolState(retainedLimit: 0)
+    XCTAssertThrowsError(try empty.createPopup("blocked"))
+    XCTAssertTrue(empty.tabs.isEmpty)
+  }
+
   func testEpochRejectsWorkQueuedBeforeFence() throws {
     let gate = EpochGate()
     let issued = gate.current

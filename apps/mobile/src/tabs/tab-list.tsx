@@ -48,6 +48,7 @@ import {
   type RefObject,
 } from "react";
 import {
+  Alert,
   FlatList,
   Keyboard,
   Platform,
@@ -69,6 +70,7 @@ import Animated, {
   withSpring,
   withTiming,
 } from "react-native-reanimated";
+import { closeOnPhone, onLocalCloseSynced } from "../browser/local-tabs.js";
 import { ActingDot } from "../browser/acting-dot.js";
 import { AgentMarks } from "../browser/agent-marks.js";
 import { standingWords, useRankedPlaceAgents } from "../browser/place-agents.js";
@@ -409,12 +411,33 @@ export function TabList(props: TabListProps): ReactNode {
     },
     [layout, moving, organize],
   );
+  const cancelReceipt = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => cancelReceipt.current?.(), [client]);
   const close = useCallback(
-    (tabId: TabId, title: string) =>
+    (tabId: TabId, title: string) => {
+      cancelReceipt.current?.();
+      const { tabs, connection } = client.getSnapshot();
+      const tab = tabs.get(tabId);
+      const saved = tab?.kind === "page" && tab.profile && !tabs.isLocalProvisional(tabId);
+      const local = closeOnPhone(client, tabId);
+      if (local) {
+        setClosed(null);
+        // A Guest leaves no undo entry. A saved profile can use normal Undo once the
+        // Host knows about the close, provided it answers while the offer is relevant.
+        if (saved && connection === "connected") {
+          const deadline = Date.now() + undoMs;
+          cancelReceipt.current = onLocalCloseSynced(client, tabId, () => {
+            if (Date.now() < deadline) setClosed({ tabId, title });
+          });
+        }
+        void local.catch(() => Alert.alert("Couldn’t finish closing the tab."));
+        return;
+      }
       act("close", tabId, async () => {
         await closeTabs(client, [tabId]);
-        setClosed({ tabId, title });
-      }),
+        if (tab?.kind !== "page" || tab.profile) setClosed({ tabId, title });
+      });
+    },
     [act, client],
   );
   const reopen = useScreenAction(

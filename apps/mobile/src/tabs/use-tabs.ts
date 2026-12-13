@@ -4,19 +4,26 @@ import { tabWorkOwner } from "@opensteer/core";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { listedTabCount, tabListSpans } from "./tab-entries.js";
 
+const spanResults = [
+  { showComputer: false, showProfile: false },
+  { showComputer: false, showProfile: true },
+  { showComputer: true, showProfile: false },
+  { showComputer: true, showProfile: true },
+] as const;
+
 /** Whether rows name profiles and computers; changes only when the answer does. */
 export function useTabListSpans(hostClient: HostClient): {
   readonly showComputer: boolean;
   readonly showProfile: boolean;
 } {
   const tabs = hostClient.getSnapshot().tabs;
-  const read = () => {
+  const read = useCallback(() => {
     const spans = tabListSpans(tabs.rows.values());
     return (Number(spans.showComputer) << 1) | Number(spans.showProfile);
-  };
+  }, [tabs]);
   const subscribe = useCallback((listener: () => void) => tabs.subscribe(listener), [tabs]);
   const bits = useSyncExternalStore(subscribe, read, read);
-  return { showComputer: (bits & 2) !== 0, showProfile: (bits & 1) !== 0 };
+  return spanResults[bits]!;
 }
 
 /**

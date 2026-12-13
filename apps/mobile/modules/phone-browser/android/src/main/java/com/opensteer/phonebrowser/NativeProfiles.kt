@@ -12,6 +12,7 @@ import android.util.AtomicFile
 import android.webkit.WebView
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
+import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.File
@@ -122,13 +123,19 @@ internal class NativeProfiles(context: Context) {
     finally { activeGuests.remove(entry.handle); guestOwners.remove(entry.handle); guestSessions.remove(entry.handle); close(entry.name) }
     if (entry.deleted) return CompletableFuture.completedFuture(mapOf("state" to "deleted", "deletionId" to deletionId))
     val result = CompletableFuture<Map<String, String>>()
-    val profile = loaded[entry.handle]
+    val profile = loaded.remove(entry.handle)
     if (profile == null) result.complete(mapOf("state" to "pending-restart", "deletionId" to deletionId))
     else {
-      profile.webStorage.deleteAllData()
-      profile.cookieManager.removeAllCookies {
+      val cleared = Runnable {
         try { profile.cookieManager.flush(); result.complete(mapOf("state" to "pending-restart", "deletionId" to deletionId)) }
         catch (error: Exception) { result.completeExceptionally(BrowserFailure("profile-clear-failed")) }
+      }
+      // Clear the profile's network cache too, without clearing unrelated WebViews.
+      if (WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
+        WebStorageCompat.deleteBrowsingData(profile.webStorage, cleared)
+      } else {
+        profile.webStorage.deleteAllData()
+        profile.cookieManager.removeAllCookies { cleared.run() }
       }
     }
     return result

@@ -53,6 +53,9 @@ class RestoreRecord : Record {
   val generation: Int get() = NativeIntegers.parse(encodedGeneration, Int.MAX_VALUE.toLong()).toInt()
 }
 class CreateTabRecord : EpochRecord() {
+  @Field var binding: BindingRecord? = null
+  @Field var deploymentId = ""
+  @Field var runnerId = ""
   @Field var sessionId = ""
   @Field var tabId = ""
   @Field var allocationPermit = ""
@@ -73,6 +76,8 @@ class MountRecord : TabRef() {
 class UnmountRecord : TabRef() { @Field var presentationGeneration = -1 }
 class ResizeRecord : DocumentRef() { @Field var width = 0; @Field var height = 0 }
 class NavigateRecord : DocumentRef() {
+  @Field(key = "historyIndex") var encodedHistoryIndex: Double? = null
+  val historyIndex: Int get() = NativeIntegers.parse(encodedHistoryIndex ?: -1.0, Int.MAX_VALUE.toLong()).toInt()
   @Field var kind = ""
   @Field var url: String? = null
   @Field var ignoreCache = false

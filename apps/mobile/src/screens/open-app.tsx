@@ -60,6 +60,7 @@ import {
 } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import Animated from "react-native-reanimated";
+import { openOnPhone, useLocalBrowserRunner } from "../browser/local-tabs.js";
 import { ToolbarLeave } from "../browser/place-bar.js";
 import { tabRoute } from "../browser/surface-route.js";
 import { Toolbar, ToolbarButton, ToolbarCapsule } from "../browser/toolbar.js";
@@ -160,7 +161,8 @@ function OpenApp(props: {
   const machines = useHostSelector(hostClient, selectMachines);
   const browserProfiles = useHostSelector(hostClient, selectProfiles);
   const browserProfileHomes = useHostSelector(hostClient, selectHomes);
-  const browsing = useHostSelector(hostClient, selectBrowsing);
+  const localRunner = useLocalBrowserRunner(hostClient);
+  const browsing = useHostSelector(hostClient, selectBrowsing) || localRunner !== null;
   const connection = useHostSelector(hostClient, selectConnection);
   const currentDeploymentId = useHostSelector(hostClient, selectDeploymentId);
   const userId = useHostSelector(hostClient, selectUserId);
@@ -234,7 +236,7 @@ function OpenApp(props: {
     [browserProfileHomes, browserProfiles, connection, hostClient, machines],
   );
   const typing = query.trim() !== "";
-  const index = useMemo(
+  const catalog = useMemo(
     () =>
       startPageIndex({
         approvedApps: approvedApps ?? [],
@@ -246,6 +248,24 @@ function OpenApp(props: {
       }),
     [approvedApps, choice, hereId, places, plugins, snapshot],
   );
+
+  // Local profiles and Guest stay usable even while this phone is absent from the Host's
+  // online placements. Other devices retain the Host's exact availability.
+  const index = useMemo(() => {
+    if (!localRunner) return catalog;
+    return {
+      ...catalog,
+      profiles: catalog.profiles.map((profile) => {
+        const { identity } = profile;
+        return identity.kind === "guest" ||
+          browserProfiles.some(
+            (item) => item.id === identity.profileId && item.homeRunnerId === localRunner,
+          )
+          ? { ...profile, available: true, away: null }
+          : profile;
+      }),
+    };
+  }, [browserProfiles, catalog, localRunner]);
 
   // Every profile the Host lists, and Guest: this device's first.
   const profiles = useMemo(
@@ -537,10 +557,53 @@ function OpenApp(props: {
     (identity: BrowserIdentityChoice, url: string, key: string) => {
       if (!browsing || !startPageProfile(index, identity).available) return;
       hostClient.browserPreferences.lastBrowsingChoice = choice;
-      const input = newTabTarget({ browserProfileHomes, machines }, identity, hereId);
-      void openTarget(pageOpenTarget(input, url, machines), key, "The new tab", false);
+      const target: TabTarget =
+        localRunner && identity.kind === "guest"
+          ? { kind: "page", guest: true, computerId: DeviceIdSchema.parse(localRunner), url }
+          : pageOpenTarget(
+              newTabTarget({ browserProfileHomes, machines }, identity, hereId),
+              url,
+              machines,
+            );
+      if (openingRef.current || !stillHere()) return;
+      const local = openOnPhone(hostClient, target, {
+        viewport: { width: Math.round(window.width), height: Math.round(window.height) },
+      });
+      if (local) {
+        openingRef.current = true;
+        show(local.tabId);
+        void local.opened
+          .catch(() => {
+            if (mounted.current)
+              setPinRefusal({
+                key: String(++refusals.current),
+                text: "Couldn’t open this page. Try again.",
+                tone: "danger",
+                haptic: "error",
+              });
+          })
+          .finally(() => {
+            openingRef.current = false;
+          });
+        return;
+      }
+      void openTarget(target, key, "The new tab", false);
     },
-    [browserProfileHomes, browsing, choice, hereId, hostClient, index, machines, openTarget],
+    [
+      browserProfileHomes,
+      browsing,
+      choice,
+      hereId,
+      hostClient,
+      index,
+      machines,
+      openTarget,
+      localRunner,
+      show,
+      stillHere,
+      window.width,
+      window.height,
+    ],
   );
   const submit = useCallback(() => {
     if (openingKey !== null || !typing) return;

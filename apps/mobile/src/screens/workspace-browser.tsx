@@ -26,7 +26,6 @@ import {
   useHostSelector,
   usePlugin,
   usePlaceAgents,
-  useTab,
   useTabStrip,
   useTabsSyncing,
 } from "@opensteer/client/react";
@@ -95,13 +94,15 @@ import {
 import { CompanionCapsule } from "../browser/pair-chrome.js";
 import { PlaceBarProvider, ToolbarLeave } from "../browser/place-bar.js";
 import { ToolbarButton } from "../browser/toolbar.js";
+import { localTabStarting, publishLocalTab, useTabChrome } from "../browser/local-tabs.js";
 import { openMobileTab, type OpeningTabRoute } from "../browser/open-tab.js";
 import { tabRoute, type TabRoute } from "../browser/surface-route.js";
 import { newTaskDraftKey } from "../client/thread-drafts.js";
 import { homeDraftId } from "../home/home-draft.js";
 import { useHereDeviceId } from "../computers/here-device.js";
 import { usePhoneBrowserManager } from "../phone-browser/runtime.js";
-import { usePhoneTabPresentation } from "../phone-browser/presentation.js";
+import type { PhonePresentationAdmission, PhoneTabPresentation } from "../phone-browser/manager.js";
+import { usePhoneTabSelector } from "../phone-browser/presentation.js";
 import { ComputerOwnerView } from "../computers/phone-display.js";
 import { useTabZoom } from "../shell/tab-zoom.js";
 import { rememberShownTab } from "../tabs/last-tab.js";
@@ -211,9 +212,6 @@ function useArrivalSettled(arrival: TabRoute["arrival"]): void {
 const selectAuthorizedUserId = (snapshot: HostSnapshot): string | null =>
   snapshot.session === "authenticated" ? (snapshot.user?.id ?? null) : null;
 
-const selectHasBrowserSessions = (snapshot: HostSnapshot): boolean =>
-  snapshot.browserSessions.length > 0;
-
 function sameDeviceElsewhere(
   left: ReturnType<typeof deviceElsewhere>,
   right: ReturnType<typeof deviceElsewhere>,
@@ -289,21 +287,35 @@ interface TabSurfaceProps {
 function TabSurface(props: TabSurfaceProps): ReactNode {
   const { hostClient, route } = props;
   const navigation = useNavigation();
-  const listed = useTab(hostClient, route.tabId);
+  const manager = usePhoneBrowserManager();
+  const listed = useTabChrome(hostClient, route.tabId);
   const syncing = useTabsSyncing(hostClient);
   const strip = useTabStrip(hostClient);
   // The last strip that held this tab, to find its neighbour once it is gone.
   const held = useRef<{
     readonly strip: TabStrip;
+    readonly local: boolean;
     readonly tab: Tab;
     readonly tabId: TabId;
   } | null>(null);
   if (held.current !== null && held.current.tabId !== route.tabId) held.current = null;
+  // The Host can remove the row before native teardown finishes. Observe only the local session ID
+  // so progress, geometry, title, and history updates never re-render the screen root.
+  const selectLocalSessionId = useCallback(
+    (presentation: PhoneTabPresentation | null) =>
+      presentation
+        ? manager?.localPresentation(route.deploymentId, route.tabId)?.sessionId
+        : undefined,
+    [manager, route.deploymentId, route.tabId],
+  );
+  const localSessionId = usePhoneTabSelector(manager, route.tabId, selectLocalSessionId);
+  const local = localSessionId !== undefined || localTabStarting(hostClient, route.tabId);
   if (listed !== undefined && strip.ordered.includes(route.tabId))
-    held.current = { strip, tab: listed, tabId: route.tabId };
-  // While the list catches up after a reconnect, the tab in front stays as it was.
-  const tab = listed ?? (syncing ? held.current?.tab : undefined);
-  const left = tab === undefined && !syncing && held.current !== null;
+    held.current = { strip, tab: listed, tabId: route.tabId, local };
+  // A local close is definitive even while a disconnected Host's catalog is syncing.
+  const keep = local || (syncing && !held.current?.local);
+  const tab = listed ?? (keep ? held.current?.tab : undefined);
+  const left = tab === undefined && !keep && held.current !== null;
   const shown = props.presence.shown;
   // The person's Open, made by arriving here, outlives the viewer: a tab that
   // was closed or unavailable when first seen has spent it, so its coming back
@@ -356,21 +368,8 @@ function TabSurface(props: TabSurfaceProps): ReactNode {
         )}
       </Screen>
     );
-  const nativeOffline =
-    (tab.kind === "window" || tab.kind === "phone") && tab.unavailableCode === "computer-offline";
-  if (tab.state === "unavailable" && !nativeOffline)
-    return (
-      <Screen>
-        <UnavailableTab
-          deploymentId={route.deploymentId}
-          hostClient={hostClient}
-          key={tab.tabId}
-          tab={tab}
-        />
-      </Screen>
-    );
   // One mounted screen across tab changes in place, so the page's companion stays.
-  return <ViewedTab {...props} intent={intent} tab={tab} />;
+  return <ViewedTab {...props} intent={intent} tab={tab} localSessionId={localSessionId} />;
 }
 
 /** A tab no longer in the list: only the person's Reopen brings this same tab back. */
@@ -461,54 +460,65 @@ function UnavailableTab(props: {
   );
 }
 
+// A local page has a native session ID before it has a Host viewer.
+type WorkspaceViewer =
+  | Exclude<TabViewer, { kind: "page" }>
+  | {
+      readonly kind: "page";
+      readonly sessionId: string;
+    };
+
 /**
- * A listed tab, opened through the Host, then shown as its kind is shown.
+ * A listed tab, opened here or through the Host, then shown as its kind is shown.
  * Moving between pages of one browser keeps showing that browser while the
  * Host answers for the next page, so nothing remounts in between.
  */
 function ViewedTab(
-  props: TabSurfaceProps & { readonly intent: OpenIntent; readonly tab: Tab },
+  props: TabSurfaceProps & {
+    readonly intent: OpenIntent;
+    readonly tab: Tab;
+    readonly localSessionId: string | undefined;
+  },
 ): ReactNode {
-  const { intent, ...rest } = props;
-  const available = props.tab.state !== "unavailable";
+  const { intent, localSessionId, ...rest } = props;
+  const { tab, hostClient } = props;
+  const phoneManager = usePhoneBrowserManager();
+  const starting = localTabStarting(hostClient, tab.tabId);
+  const local = localSessionId !== undefined || starting;
+  const available = local || tab.state !== "unavailable";
   const { state, retry, reconnect } = useTabViewer(
     props.hostClient,
     props.tab.tabId,
-    props.presence.shown,
+    !local && props.presence.shown,
     intent,
     available,
     props.tab,
   );
-  const last = useRef<TabViewer | null>(null);
+  const last = useRef<{ viewer: WorkspaceViewer; localTabId: TabId | null } | null>(null);
   const reactivate = useCallback(() => {
     last.current = null;
     retry();
   }, [retry]);
-  // A page keeps its last viewer while it is asked for again, and while a calm wait lasts: the
-  // page on this phone keeps working, and a remote one keeps its last picture.
-  const phoneManager = usePhoneBrowserManager();
-  const held =
-    props.tab.kind === "page"
-      ? (phoneManager?.localPresentation(props.route.deploymentId, props.tab.tabId) ?? null)
-      : null;
-  // A page of this phone's own browser, whether or not it holds the page right now.
-  const onThisPhone =
-    props.tab.kind === "page" &&
-    phoneManager !== null &&
-    props.tab.computer.computerId === phoneManager.runnerId;
-  const viewer: TabViewer | null =
-    state.status === "ready"
+  const onThisPhone = tab.kind === "page" && tab.computer.computerId === phoneManager?.runnerId;
+  // Native creation is asynchronous. Draw the local bar immediately, with no Host activation
+  // during the interval between inserting the provisional row and the first native snapshot.
+  const viewer: WorkspaceViewer | null = local
+    ? { kind: "page", sessionId: localSessionId ?? tab.tabId }
+    : state.status === "ready"
       ? state.viewer
       : (state.status === "activating" || state.status === "waiting") &&
-          props.tab.kind === "page" &&
-          last.current?.kind === "page"
-        ? { ...last.current, surfaceId: props.tab.tabId }
-        : state.status === "waiting" && held !== null
-          ? // A page this phone holds is browsed here while the Host is away; it rejoins on return.
-            ({ kind: "page", sessionId: held.sessionId, surfaceId: props.tab.tabId } as TabViewer)
-          : null;
-  last.current = viewer ?? last.current;
-  if (!available && reconnect.state !== "reconnecting" && reconnect.state !== "timed-out")
+          tab.kind === "page" &&
+          last.current?.viewer.kind === "page" &&
+          (!last.current.localTabId || last.current.localTabId === tab.tabId)
+        ? last.current.viewer
+        : null;
+  if (viewer && !starting) last.current = { viewer, localTabId: local ? tab.tabId : null };
+  const nativeOffline =
+    (tab.kind === "window" || tab.kind === "phone") && tab.unavailableCode === "computer-offline";
+  if (
+    !available &&
+    !(nativeOffline && (reconnect.state === "reconnecting" || reconnect.state === "timed-out"))
+  )
     return (
       <Screen>
         <UnavailableTab
@@ -565,7 +575,7 @@ function Focused(
     readonly onReactivate: () => void;
     readonly reconnect: ReturnType<typeof useTabViewer>["reconnect"];
     readonly tab: Tab;
-    readonly viewer: TabViewer;
+    readonly viewer: WorkspaceViewer;
   },
 ): ReactNode {
   const { hostClient, route, tab, viewer } = props;
@@ -711,14 +721,18 @@ function Focused(
     tabActionKey("newTab", tab.tabId),
     tabActionSpecs.newTab,
   );
+  const phoneManager = usePhoneBrowserManager();
+  const window = useWindowDimensions();
   const onOpenTab = useCallback(
     (url: string) => {
       if (tab.kind !== "page") return;
       const target: TabTarget = tab.profile
         ? { kind: "page", profileId: tab.profile.profileId, url }
         : { computerId: tab.computer.computerId, guest: true, kind: "page", url };
-      void opening.run(() =>
+      const open = () =>
         openMobileTab({
+          openerTabId: tab.tabId,
+          viewport: { width: Math.round(window.width), height: Math.round(window.height) },
           navigation,
           hostClient,
           deploymentId,
@@ -728,10 +742,25 @@ function Focused(
           failed: (error) => {
             throw error;
           },
-        }),
-      );
+        });
+      if (
+        phoneManager?.localPresentation(deploymentId, tab.tabId) ||
+        localTabStarting(hostClient, tab.tabId)
+      ) {
+        void open().catch(() => Alert.alert("Couldn’t open this page. Try again."));
+      } else void opening.run(open);
     },
-    [deploymentId, hostClient, navigation, opening, route.threadId, tab],
+    [
+      deploymentId,
+      hostClient,
+      navigation,
+      opening,
+      route.threadId,
+      tab,
+      phoneManager,
+      window.width,
+      window.height,
+    ],
   );
   // Another tab of the same browser takes this one's place in the route, as
   // Safari's tab swipe does; Back still returns where the page came from.
@@ -785,10 +814,11 @@ function Focused(
   const appId = viewer.kind === "plugin" ? viewer.pluginId : null;
   // A page this phone draws itself runs edge to edge, as Safari's does: under the status bar and
   // the home indicator, with its own bar keeping clear of them.
-  const phoneManager = usePhoneBrowserManager();
-  usePhoneTabPresentation(phoneManager, tab.tabId);
+
   const localPage =
-    viewer.kind === "page" && phoneManager?.localPresentation(deploymentId, tab.tabId) != null;
+    viewer.kind === "page" &&
+    (phoneManager?.localPresentation(deploymentId, tab.tabId) != null ||
+      localTabStarting(hostClient, tab.tabId));
   const appReload = useRef<(() => void) | null>(null);
   const reloadApp = useCallback(() => appReload.current?.(), []);
   const openAppThread = useCallback(() => {
@@ -1133,9 +1163,61 @@ function browserShowsPage(session: BrowserSessionSummary | null, tab: Tab | unde
   );
 }
 
-const LocalPhoneTab = lazy(() =>
-  import("../phone-browser/local-tab.js").then(({ LocalPhoneTab }) => ({ default: LocalPhoneTab })),
+type LocalPhoneTabComponent = typeof import("../phone-browser/local-tab.js").LocalPhoneTab;
+let loadedLocalPhoneTab: LocalPhoneTabComponent | null = null;
+let loadingLocalPhoneTab: Promise<LocalPhoneTabComponent> | null = null;
+
+function preloadLocalPhoneTab(): Promise<LocalPhoneTabComponent> {
+  loadingLocalPhoneTab ??= import("../phone-browser/local-tab.js").then(({ LocalPhoneTab }) => {
+    loadedLocalPhoneTab = LocalPhoneTab;
+    return LocalPhoneTab;
+  });
+  return loadingLocalPhoneTab;
+}
+
+const LazyLocalPhoneTab = lazy(() =>
+  preloadLocalPhoneTab().then((LocalPhoneTab) => ({ default: LocalPhoneTab })),
 );
+
+function renderLocalStatus(message: string, retry?: () => void): ReactNode {
+  return (
+    <View style={StyleSheet.absoluteFill}>
+      <TabStatus
+        title={message}
+        {...(retry ? { action: { label: "Try again", onPress: retry } } : {})}
+      />
+    </View>
+  );
+}
+
+interface BrowserTabLocalSlice {
+  readonly admission: PhonePresentationAdmission | null;
+  readonly offlineExpired: boolean;
+}
+
+function sameAdmission(
+  left: PhonePresentationAdmission | null,
+  right: PhonePresentationAdmission | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.sessionId === right.sessionId &&
+    left.surfaceId === right.surfaceId &&
+    left.runtimeId === right.runtimeId &&
+    left.bindingId === right.bindingId &&
+    left.targetControl === right.targetControl
+  );
+}
+
+function sameBrowserTabLocalSlice(
+  left: BrowserTabLocalSlice,
+  right: BrowserTabLocalSlice,
+): boolean {
+  return (
+    left.offlineExpired === right.offlineExpired && sameAdmission(left.admission, right.admission)
+  );
+}
 
 /**
  * One page, in the browser session the Host's activation named. A page whose
@@ -1164,8 +1246,20 @@ function BrowserTab(props: {
 }): ReactNode {
   const { hostClient, tabId } = props;
   const phoneManager = usePhoneBrowserManager();
-  const localStanding = usePhoneTabPresentation(phoneManager, tabId);
-  const local = phoneManager?.localPresentation(props.deploymentId, tabId) ?? null;
+  const selectLocalSlice = useCallback(
+    (presentation: PhoneTabPresentation | null): BrowserTabLocalSlice => ({
+      admission: phoneManager?.localPresentation(props.deploymentId, tabId) ?? null,
+      offlineExpired: presentation?.offlineStanding === "offline-expired",
+    }),
+    [phoneManager, props.deploymentId, tabId],
+  );
+  const localSlice = usePhoneTabSelector(
+    phoneManager,
+    tabId,
+    selectLocalSlice,
+    sameBrowserTabLocalSlice,
+  );
+  const local = localSlice.admission;
   const navigation = useNavigation();
   const sessionId = local?.sessionId ?? props.sessionId;
 
@@ -1174,8 +1268,17 @@ function BrowserTab(props: {
     [sessionId],
   );
   const session = useHostSelector(hostClient, selectSession);
-  const hasBrowserSessions = useHostSelector(hostClient, selectHasBrowserSessions);
-  const listed = useTab(hostClient, tabId);
+  const starting = localTabStarting(hostClient, tabId);
+  // Preload LocalPhoneTab in parallel with native WebView creation so frame-1 mount avoids a
+  // Suspense waterfall on the first local open while keeping non-native unit tests lazy.
+  useEffect(() => {
+    if (phoneManager !== null && (starting || local !== null)) void preloadLocalPhoneTab();
+  }, [local, phoneManager, starting]);
+  const localTabComponent = useRef<LocalPhoneTabComponent | typeof LazyLocalPhoneTab | null>(null);
+  if (local && phoneManager && localTabComponent.current === null) {
+    localTabComponent.current = loadedLocalPhoneTab ?? LazyLocalPhoneTab;
+  }
+  const listed = useTabChrome(hostClient, tabId);
   const live = browserShowsPage(session, listed);
   // Paused after a long time offline: this phone's own view is gone, but the page keeps its place
   // with the calm cover that says so and Try again, rather than falling back to Opening…. A live
@@ -1185,7 +1288,7 @@ function BrowserTab(props: {
     phoneManager !== null &&
     local === null &&
     !(live && props.connected) &&
-    localStanding?.offlineStanding === "offline-expired";
+    localSlice.offlineExpired;
   const runnerId = session?.placement.runnerId ?? null;
   const selectElsewhere = useCallback(
     (snapshot: HostSnapshot) => deviceElsewhere(snapshot.machines, runnerId, props.hereId),
@@ -1193,18 +1296,24 @@ function BrowserTab(props: {
   );
   const elsewhere = useHostSelector(hostClient, selectElsewhere, sameDeviceElsewhere);
   const { deploymentId } = props;
-  const device: PageDevice | null =
-    elsewhere === null
-      ? null
-      : {
-          glyph: computerSymbols[elsewhere.glyph],
-          name: elsewhere.name,
-          online: elsewhere.online,
-          onOpen: () =>
-            navigation.dispatch(
-              StackActions.push("SettingsDeviceDetail", { deploymentId, machineId: elsewhere.id }),
-            ),
-        };
+  const device = useMemo<PageDevice | null>(
+    () =>
+      elsewhere === null
+        ? null
+        : {
+            glyph: computerSymbols[elsewhere.glyph],
+            name: elsewhere.name,
+            online: elsewhere.online,
+            onOpen: () =>
+              navigation.dispatch(
+                StackActions.push("SettingsDeviceDetail", {
+                  deploymentId,
+                  machineId: elsewhere.id,
+                }),
+              ),
+          },
+    [deploymentId, elsewhere, navigation],
+  );
   // Which way the page came from the tab before it, by the browser's own order.
   const shown = useRef<{ readonly arrival: -1 | 0 | 1; readonly tabId: string }>({
     arrival: 0,
@@ -1218,19 +1327,57 @@ function BrowserTab(props: {
   }
   useBrowserPopupFollow(
     hostClient,
-    live && props.presence.interactive ? { sessionId, tabId } : null,
+    !local && live && props.presence.interactive ? { sessionId, tabId } : null,
     props.onPopup,
   );
+  const followLocal = !!local && props.presence.interactive;
+  const { onPopup } = props;
+  useEffect(() => {
+    if (!phoneManager || !followLocal) return;
+    return phoneManager.onLocalPopupOpened((event) => {
+      if (event.openerTabId !== tabId) return;
+      const popup = TabIdSchema.parse(event.tabId);
+      publishLocalTab(hostClient, phoneManager, popup, tabId);
+      onPopup(popup);
+    });
+  }, [followLocal, hostClient, onPopup, phoneManager, tabId]);
   // The browser it was opened in is gone while the tab stays listed: the Host
   // restored it elsewhere, so ask once where it is now.
   const asked = useRef<string | null>(null);
-  const vanished = session === null && local === null && hasBrowserSessions;
+  const syncing = useTabsSyncing(hostClient);
+  const vanished = session === null && local === null && !starting && !localExpired;
+  const previous = useRef<{ tabId: TabId; session: BrowserSessionSummary } | null>(null);
+  if (live && session && !local) previous.current = { tabId, session };
+  const lastSession =
+    vanished && previous.current?.tabId === tabId ? previous.current.session : null;
   const { onReactivate } = props;
   useEffect(() => {
-    if (!vanished || asked.current === sessionId) return;
-    asked.current = sessionId;
-    onReactivate();
-  }, [onReactivate, sessionId, vanished]);
+    if (!vanished) {
+      asked.current = null;
+      return;
+    }
+    if (syncing || !props.connected || !props.presence.shown || asked.current === tabId + sessionId)
+      return;
+    // The session and the tab inventory can be delivered in the same turn.
+    let current = true;
+    queueMicrotask(() => {
+      if (!current || hostClient.getSnapshot().tabs.syncing) return;
+      asked.current = tabId + sessionId;
+      onReactivate();
+    });
+    return () => {
+      current = false;
+    };
+  }, [
+    hostClient,
+    onReactivate,
+    props.connected,
+    props.presence.shown,
+    sessionId,
+    syncing,
+    tabId,
+    vanished,
+  ]);
   // A Cloud Computer's browser that could not start stands in for its page; tabs and sign-ins
   // are kept. Every other browser is `not-pooled` and never shows this.
   const sleep = useBrowserSleep(hostClient, tabId);
@@ -1238,7 +1385,7 @@ function BrowserTab(props: {
   const [dismissingUnconfirmed, setDismissingUnconfirmed] = useState(false);
   const startFailure = browserStartFailure(sleep.browser);
   const [trying, setTrying] = useState(false);
-  if (closeUnconfirmed) {
+  if (!local && !starting && closeUnconfirmed) {
     return (
       <TabStatus
         action={{
@@ -1256,7 +1403,7 @@ function BrowserTab(props: {
       />
     );
   }
-  if (startFailure && sleep.browser.kind === "failed") {
+  if (!local && !starting && startFailure && sleep.browser.kind === "failed") {
     const computerId = sleep.browser.computerId;
     return (
       <TabStatus
@@ -1284,7 +1431,7 @@ function BrowserTab(props: {
   }
   // Nothing the person does helps a browser being set up or paused: its words, and no action.
   const notReady = browserNotReady(sleep.browser);
-  if (notReady)
+  if (!local && !starting && notReady)
     return <TabStatus detail={notReady.detail} title={notReady.title} waiting={notReady.waiting} />;
 
   // One page per tab: a new session under the same tab (the Host restoring it, a reconnect) is
@@ -1306,27 +1453,40 @@ function BrowserTab(props: {
       onTyping={props.onTyping}
       onViewing={props.onViewing}
       phoneManager={phoneManager}
-      session={session}
+      session={session ?? lastSession}
       sessionId={sessionId}
       tabId={tabId}
     />
   );
   // A page this phone holds keeps its whole bar while the Host is away or catching up: its
   // address, Back, Forward, Reload, Tabs and its dialogs are all answered here.
-  if (local && phoneManager)
+  if (local && phoneManager) {
+    const ActiveLocalPhoneTab = localTabComponent.current ?? LazyLocalPhoneTab;
     return page(
-      <Suspense fallback={<TabStatus title="Opening…" waiting />}>
-        <LocalPhoneTab
+      <Suspense fallback={null}>
+        <ActiveLocalPhoneTab
+          connected={props.connected}
           presence={props.presence}
           deploymentId={props.deploymentId}
           hostClient={hostClient}
           manager={phoneManager}
           admission={local}
-          status={(message) => <TabStatus title={message} />}
+          status={renderLocalStatus}
         />
       </Suspense>,
     );
+  }
+  if (starting) return page(<View style={styles.fill} />);
   if (localExpired) return page(null, true);
+  if (lastSession) return page(undefined);
+  if (vanished)
+    return (
+      <TabStatus
+        title="Reconnecting…"
+        waiting
+        action={{ label: "Try again", onPress: onReactivate }}
+      />
+    );
   if (live && session !== null) return page(undefined);
   if (session?.state === "closed" || session?.state === "failed")
     return (

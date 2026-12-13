@@ -1,0 +1,262 @@
+import { TabStore, type HostClient, type HostSnapshot } from "@opensteer/client/host";
+import { createId, DeviceIdSchema, TabSchema, type TabId } from "@opensteer/core";
+import { TabSyncLocalInputSchema } from "@opensteer/protocol/tabs";
+import { afterEach, expect, it, vi } from "vitest";
+import { setup } from "../phone-browser/manager.test-support.js";
+import { bindLocalTabs, closeOnPhone, localTabStarting, openOnPhone } from "./local-tabs.js";
+
+afterEach(() => vi.useRealTimers());
+
+async function fixture(online = false) {
+  const f = await setup();
+  await f.disconnect();
+  const tabs = new TabStore();
+  const layout = { revision: 1, items: [] };
+  tabs.seed({ tabs: [], layout, complete: true });
+  const snapshot = {
+    deploymentId: f.deploymentId,
+    user: { id: "reader" },
+    session: "authenticated",
+    connection: online ? "connected" : "connecting",
+    machines: [],
+    browserProfiles: [{ id: f.binding.profileId, name: "Saved", homeRunnerId: f.fence.runnerId }],
+    tabs,
+  } as unknown as HostSnapshot;
+  const sync = vi.fn<HostClient["syncLocalTabs"]>(async () => ({
+    tabs: [],
+    layout,
+    closeTabIds: [],
+  }));
+  const subscribers = new Set<() => void>();
+  const host = {
+    getSnapshot: () => snapshot,
+    subscribe: (listener: () => void) => {
+      subscribers.add(listener);
+      return () => subscribers.delete(listener);
+    },
+    syncLocalTabs: sync,
+    upsertLocalTab: tabs.upsertLocalTab.bind(tabs),
+    markLocalClosed: tabs.markLocalClosed.bind(tabs),
+    patchLocalTab: tabs.patchLocalTab.bind(tabs),
+  } as unknown as HostClient;
+  const connect = (connected: boolean) => {
+    snapshot.connection = connected ? "connected" : "connecting";
+    for (const listener of subscribers) listener();
+  };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const detach = bindLocalTabs(host, f.deploymentId, f.manager);
+  const guest = {
+    kind: "page" as const,
+    computerId: DeviceIdSchema.parse(f.manager.runnerId),
+    guest: true as const,
+    url: "https://example.test/",
+  };
+  return { ...f, sync, tabs, connect, host, guest, detach, layout };
+}
+
+it("projects a phone profile synchronously while remote profiles and Home Guest links stay remote", async () => {
+  const f = await fixture();
+  try {
+    const profileId = f.binding.profileId;
+    const target = { kind: "page" as const, profileId, url: "https://saved.example/" };
+    expect(openOnPhone(f.host, { ...target, profileId: createId("browserProfile") })).toBeNull();
+    expect(openOnPhone(f.host, { kind: "page", guest: true, url: target.url })).toBeNull();
+    expect(
+      openOnPhone(f.host, { ...f.guest, computerId: DeviceIdSchema.parse(createId("runner")) }),
+    ).toBeNull();
+    const local = openOnPhone(f.host, target)!;
+    expect(localTabStarting(f.host, local.tabId)).toBe(true);
+    expect(TabSchema.parse(f.tabs.get(local.tabId))).toMatchObject({
+      residency: "starting",
+      url: target.url,
+      profile: { profileId, name: "Saved" },
+    });
+    expect(f.manager.getTabPresentation(local.tabId)).toBeNull();
+    await local.opened;
+    expect(localTabStarting(f.host, local.tabId)).toBe(false);
+    expect(f.manager.getTabPresentation(local.tabId)).toMatchObject({ profileId, isGuest: false });
+    const second = openOnPhone(f.host, f.guest, { openerTabId: local.tabId })!;
+    expect(f.tabs.strip.ordered).toEqual([local.tabId, second.tabId]);
+    await second.opened;
+    expect(f.sync).not.toHaveBeenCalled();
+    f.connect(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.sync).toHaveBeenCalledOnce();
+    const sent = TabSyncLocalInputSchema.parse(f.sync.mock.calls[0]![0]);
+    expect(sent.runnerId).toBe(f.manager.runnerId);
+    expect(sent.tabs.map(({ tabId }) => tabId)).toEqual([local.tabId, second.tabId]);
+    expect(sent.tabs[1]).toMatchObject({ openerTabId: local.tabId, profileId: null });
+  } finally {
+    f.detach();
+  }
+});
+
+it("coalesces commits and titles, keeps progress local, and reconciles a Host closure after reconnect", async () => {
+  const f = await fixture(true);
+  try {
+    const { tabId, opened } = openOnPhone(f.host, f.guest)!;
+    await opened;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.sync).toHaveBeenCalledOnce();
+    const tab = f.native.tabs.get(tabId)!;
+    const change = async (patch: Partial<typeof tab.metadata>) => {
+      tab.metadata = { ...tab.metadata, revision: tab.metadata.revision + 1, ...patch };
+      await f.native.emit({
+        type: "tabChanged",
+        epoch: f.native.epoch,
+        sessionId: tab.sessionId,
+        tabId,
+        generation: tab.metadata.generation,
+        metadata: tab.metadata,
+      });
+    };
+    for (const progress of [0.1, 0.3, 0.8]) {
+      await change({ progress });
+      expect(f.tabs.get(tabId)?.progress).toBe(progress);
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(f.sync).toHaveBeenCalledOnce();
+    await change({ pendingUrl: null, url: "https://other.test/", progress: null, loading: false });
+    await change({ title: "Other" });
+    await change({ title: "Latest" });
+    expect(f.tabs.get(tabId)).toMatchObject({ url: "https://other.test/", title: "Latest" });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.sync).toHaveBeenCalledTimes(2);
+    expect(f.sync.mock.calls.at(-1)![0].tabs[0]?.title).toBe("Latest");
+    f.connect(false);
+    const apply = vi.spyOn(f.manager, "applyHostClosedTabs");
+    f.sync.mockImplementationOnce(async () => {
+      // The real TabsClient masks the row before it resolves.
+      f.host.markLocalClosed(tabId);
+      return { tabs: [], layout: f.layout, closeTabIds: [tabId] };
+    });
+    f.connect(true);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(apply).toHaveBeenCalledExactlyOnceWith([tabId]);
+    expect(f.manager.getTabPresentation(tabId)).toBeNull();
+    expect(f.tabs.get(tabId)).toBeUndefined();
+    expect(f.sync.mock.calls.at(-1)![0]).toMatchObject({ tabs: [], ackedClosedTabIds: [tabId] });
+  } finally {
+    f.detach();
+  }
+});
+
+it("destroys an idle Guest on a live Host removal without waiting for navigation or reconnect", async () => {
+  const f = await fixture(true);
+  try {
+    const { tabId, opened } = openOnPhone(f.host, f.guest)!;
+    await opened;
+    await vi.advanceTimersByTimeAsync(100);
+    f.tabs.replaceCurrent({
+      tabs: [f.tabs.get(tabId)!],
+      layout: { revision: 2, items: [{ kind: "tab", tabId }] },
+      complete: true,
+    });
+    expect(f.native.tabs.has(tabId)).toBe(true);
+    f.tabs.replaceCurrent({ tabs: [], layout: { revision: 3, items: [] }, complete: true });
+    expect(f.manager.getTabPresentation(tabId)).toBeNull();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.native.tabs.has(tabId)).toBe(false);
+    expect(f.manager.getLocalSyncSnapshot().tabs).toEqual([]);
+    expect(f.native.calls.some(({ method }) => method === "finishSessionFiles")).toBe(true);
+    expect(f.sync).toHaveBeenCalledOnce();
+  } finally {
+    f.detach();
+  }
+});
+
+it("wipes Guest immediately and serializes closes made during a failed or in-flight sync", async () => {
+  const f = await fixture();
+  try {
+    const first = openOnPhone(f.host, f.guest)!;
+    const second = openOnPhone(f.host, f.guest)!;
+    await Promise.all([first.opened, second.opened]);
+    const firstContext = f.manager.getLocalSyncSnapshot().tabs[0]!.guestContextId;
+    const closing = closeOnPhone(f.host, first.tabId)!;
+    expect(f.tabs.get(first.tabId)).toBeUndefined();
+    expect(f.manager.getTabPresentation(first.tabId)).toBeNull();
+    await closing;
+    expect(f.sync).not.toHaveBeenCalled();
+    const ack = vi.spyOn(f.manager, "acknowledgeLocalClosures");
+    const inFlight = Promise.withResolvers<Awaited<ReturnType<HostClient["syncLocalTabs"]>>>();
+    f.sync.mockRejectedValueOnce(new Error("link lost")).mockReturnValueOnce(inFlight.promise);
+    f.connect(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ack).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.sync).toHaveBeenCalledTimes(2);
+    await closeOnPhone(f.host, second.tabId);
+    expect(f.native.tabs.has(second.tabId)).toBe(false);
+    expect(f.native.calls.some(({ method }) => method === "finishSessionFiles")).toBe(true);
+    const next = openOnPhone(f.host, f.guest)!;
+    await next.opened;
+    expect(f.manager.getLocalSyncSnapshot().tabs[0]!.guestContextId).not.toBe(firstContext);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.sync).toHaveBeenCalledTimes(2);
+    inFlight.resolve({ tabs: [], layout: f.layout, closeTabIds: [] });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ack.mock.calls).toEqual([[[first.tabId]], [[second.tabId]]]);
+    expect(f.manager.getLocalSyncSnapshot().closedTabIds).toEqual([]);
+    expect(f.sync.mock.calls[2]![0].closedTabIds).toEqual([second.tabId]);
+  } finally {
+    f.detach();
+  }
+});
+
+it("cancels an immediate provisional close and cleans up a refused native allocation", async () => {
+  const f = await fixture();
+  try {
+    const first = openOnPhone(f.host, f.guest)!;
+    await closeOnPhone(f.host, first.tabId);
+    await first.opened;
+    expect(f.tabs.get(first.tabId)).toBeUndefined();
+    expect(f.manager.getTabPresentation(first.tabId)).toBeNull();
+    vi.spyOn(f.native, "createLocalTab").mockRejectedValueOnce(new Error("allocation refused"));
+    const failed = openOnPhone(f.host, f.guest)!;
+    await expect(failed.opened).rejects.toThrow("allocation refused");
+    expect(f.tabs.get(failed.tabId)).toBeUndefined();
+    expect(closeOnPhone(f.host, "remote" as TabId)).toBeNull();
+  } finally {
+    f.detach();
+  }
+});
+
+it("deduplicates identical connected local sync snapshots and cancels timers on detach", async () => {
+  const f = await fixture(true);
+  try {
+    const { tabId, opened } = openOnPhone(f.host, f.guest)!;
+    await opened;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.sync).toHaveBeenCalledOnce();
+    const tab = f.native.tabs.get(tabId)!;
+    // Emitting a navigationCommitted with the exact same URL/title/residency pokes onLocalSyncNeeded
+    // but must not spam Host with a redundant identical tab.syncLocal RPC while still connected.
+    tab.metadata = { ...tab.metadata, revision: tab.metadata.revision + 1 };
+    await f.native.emit({
+      type: "navigationCommitted",
+      epoch: f.native.epoch,
+      sessionId: tab.sessionId,
+      tabId,
+      generation: tab.metadata.generation,
+      navigationId: "nav-same",
+      metadata: tab.metadata,
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(f.sync).toHaveBeenCalledOnce();
+    // A real change queues a debounced sync, and detaching before it fires cancels the timer cleanly.
+    tab.metadata = { ...tab.metadata, revision: tab.metadata.revision + 1, title: "Updated" };
+    await f.native.emit({
+      type: "tabChanged",
+      epoch: f.native.epoch,
+      sessionId: tab.sessionId,
+      tabId,
+      generation: tab.metadata.generation,
+      metadata: tab.metadata,
+    });
+    f.detach();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.sync).toHaveBeenCalledOnce();
+  } finally {
+    f.detach();
+  }
+});

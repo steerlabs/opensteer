@@ -1,5 +1,6 @@
 import {
   createContext,
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -128,23 +129,37 @@ export function useFloatingBar(edge: "bottom" | "top", held: boolean): FloatingB
     if (held) expand();
   }, [expand, held]);
   const barRef = useRef<HostInstance>(null);
-  const [barWidth, setBarWidth] = useState(0);
-  const [capsule, setCapsule] = useState<{ readonly width: number; readonly x: number } | null>(
-    null,
+  const barWidthRef = useRef(0);
+  const capsuleRef = useRef<{ readonly width: number; readonly x: number } | null>(null);
+  const syncShift = useCallback(() => {
+    const capsule = capsuleRef.current;
+    capsuleShift.value =
+      capsule === null ? 0 : barWidthRef.current / 2 - (capsule.x + capsule.width / 2);
+  }, [capsuleShift]);
+  const onBarWidth = useCallback(
+    (width: number) => {
+      if (barWidthRef.current === width) return;
+      barWidthRef.current = width;
+      syncShift();
+    },
+    [syncShift],
   );
-  useEffect(() => {
-    capsuleShift.value = capsule === null ? 0 : barWidth / 2 - (capsule.x + capsule.width / 2);
-  }, [barWidth, capsule, capsuleShift]);
-  const onCapsule = useCallback((next: { readonly width: number; readonly x: number }) => {
-    setCapsule((current) =>
-      current?.width === next.width && current.x === next.x ? current : next,
-    );
-  }, []);
+  const onCapsule = useCallback(
+    (next: { readonly width: number; readonly x: number }) => {
+      if (capsuleRef.current?.width === next.width && capsuleRef.current.x === next.x) return;
+      capsuleRef.current = next;
+      syncShift();
+    },
+    [syncShift],
+  );
   const shrink = useMemo(
     () => ({ bar: barRef, capsuleShift, edge, onCapsule, progress }),
     [capsuleShift, edge, onCapsule, progress],
   );
-  return { edge, expand, onBarWidth: setBarWidth, onPageScroll, progress, shrink, shrunk };
+  return useMemo(
+    () => ({ edge, expand, onBarWidth, onPageScroll, progress, shrink, shrunk }),
+    [edge, expand, onBarWidth, onPageScroll, progress, shrink, shrunk],
+  );
 }
 
 /**
@@ -152,7 +167,7 @@ export function useFloatingBar(edge: "bottom" | "top", held: boolean): FloatingB
  * row and a call's dock) and, where it floats, the bar itself. It reports its whole height, so
  * the page lays out clear of it once and keeps its size as the bar shrinks and returns.
  */
-export function PageEdge(props: {
+export const PageEdge = memo(function PageEdge(props: {
   readonly edge: "bottom" | "top";
   /** The bar, where it floats here; null where it stands elsewhere. */
   readonly bar: ReactNode;
@@ -238,7 +253,7 @@ export function PageEdge(props: {
       {bar}
     </View>
   );
-}
+});
 
 const never = () => () => undefined;
 const whole = () => false;

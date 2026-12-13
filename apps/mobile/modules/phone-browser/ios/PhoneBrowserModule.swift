@@ -58,6 +58,9 @@ struct BrowserRestoreRef: Record {
 }
 
 struct BrowserCreateInput: Record {
+  @Field var deploymentId: String = ""
+  @Field var runnerId: String = ""
+  @Field var binding: BrowserBinding?
   @Field var epoch: Int = -1
   @Field var tabId: String = ""
   @Field var sessionId: String = ""
@@ -222,6 +225,10 @@ public final class PhoneBrowserModule: Module {
       _ = try await PhoneBrowserPool.shared.eraseDeployment(input)
       return await PhoneBrowserPool.shared.stores.inventory(input.deploymentId)
     }
+    browserAsyncFunction("createLocalTab") { (input: BrowserCreateInput) async throws -> [String: Any] in
+      guard #available(iOS 17, *) else { throw BrowserRefusal.unsupportedOperation }
+      return try await PhoneBrowserPool.shared.createLocalTab(input)
+    }
     browserAsyncFunction("createTab") { (input: BrowserCreateInput) async throws -> [String: Any] in
       guard #available(iOS 17, *) else { throw BrowserRefusal.unsupportedOperation }
       return try await PhoneBrowserPool.shared.portCreate(input)
@@ -261,7 +268,8 @@ public final class PhoneBrowserModule: Module {
       guard #available(iOS 17, *) else { throw BrowserRefusal.unsupportedOperation }
       try await MainActor.run {
         let pool = PhoneBrowserPool.shared
-        _ = try pool.checked(input, document: input.documentId, geometry: input.geometryRevision)
+        let tab = try pool.checked(input)
+        if input.channelId != nil && input.documentId != tab.documentId { throw BrowserRefusal.staleDocument }
         _ = try pool.navigate(input)
       }
     }

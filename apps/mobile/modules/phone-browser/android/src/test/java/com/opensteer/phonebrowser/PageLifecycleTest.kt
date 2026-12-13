@@ -9,9 +9,9 @@ class PageLifecycleTest {
     val person = PageChooser(3, 1, "document", true)
     assertTrue(person.survivesFence())
     assertFalse(person.shouldCancelOnFence(fullSuspend = false, cancelPersonChooser = false))
-    // Activity onStop ("background") triggers fullSuspend = true, cancelPersonChooser = false:
+    // Activity onStop ("background") keeps the interactive page mounted:
     // fullscreen Android system document picker MUST survive Activity onStop.
-    assertTrue(BrowserFenceDisposition.requiresFullSuspend("background"))
+    assertFalse(BrowserFenceDisposition.requiresFullSuspend("background"))
     assertFalse(BrowserFenceDisposition.cancelsPersonChooser("background"))
     assertFalse(person.shouldCancelOnFence(fullSuspend = true, cancelPersonChooser = BrowserFenceDisposition.cancelsPersonChooser("background")))
     // Teardown / module destroy / deployment removal MUST cancel the person chooser.
@@ -128,12 +128,12 @@ class PageLifecycleTest {
     tracker.record(4, "manager-fenced", BrowserFenceDisposition.requiresFullSuspend("manager-fenced"))
     val bg = tracker.takePending()!!
     assertEquals(4, bg.epoch)
-    assertTrue(bg.fullSuspend)
+    assertFalse(bg.fullSuspend)
     assertFalse(bg.cancelPersonChooser)
     val bgPlan = ledger.applyFence(exemptTabId = if (bg.fullSuspend) null else "person")
-    assertNull(bgPlan.exempted)
-    assertEquals(listOf("person"), bgPlan.suspended)
-    assertEquals(TabState.RETAINED, ledger.state("person"))
+    assertEquals("person", bgPlan.exempted)
+    assertTrue(bgPlan.suspended.isEmpty())
+    assertEquals(TabState.LIVE, ledger.state("person"))
 
     // Teardown reason followed by non-teardown fence latches cancelPersonChooser = true.
     tracker.record(5, "disposed", BrowserFenceDisposition.requiresFullSuspend("disposed"))

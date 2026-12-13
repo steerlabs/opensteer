@@ -16,9 +16,9 @@ const refused = (
   extra: { reason?: string; retryable?: boolean } = {},
 ) => new HostClientRequestError({ code, message: "Refused.", status, ...extra });
 
-// Each Open carries a fresh idempotency key, so an Open that may already have happened is never
-// asked again on its own: it is said, and the tab list reconciles it.
 it.each([
+  ["an internal server error", refused("internal", 500)],
+  ["a service outage without a retry hint", refused("unavailable", 503)],
   ["a transport deadline", new HostTransportError("timed-out")],
   [
     "a transport that knows the effect may have happened",
@@ -36,8 +36,8 @@ it.each([
     "a runner going away mid-Open, outcome unknown",
     refused("runner_offline", 503, { reason: "outcome-unknown", retryable: true }),
   ],
-])("never waits to retry %s (outcome unknown)", (_case, error) => {
-  expect(tabOpenWaits(error)).toBe(false);
+])("reconciles the same viewer after %s", (_case, error) => {
+  expect(tabOpenWaits(error)).toBe(true);
 });
 
 it.each([
@@ -51,6 +51,6 @@ it.each([
   expect(tabOpenWaits(error)).toBe(true);
 });
 
-it("never waits on a cancelled ask", () => {
-  expect(tabOpenWaits(new HostTransportError("cancelled"))).toBe(false);
+it("recovers a cancelled viewer without a blank refusal", () => {
+  expect(tabOpenWaits(new HostTransportError("cancelled"))).toBe(true);
 });

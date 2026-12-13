@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 
+import { bindLocalTabs } from "../browser/local-tabs.js";
+import { setup as phoneSetup } from "../phone-browser/manager.test-support.js";
 import { MockHostClient } from "@opensteer/client/mock";
-import type { TabId } from "@opensteer/core";
+import { TabIdSchema, type TabId } from "@opensteer/core";
 import { act, useImperativeHandle, type ReactNode, type Ref } from "react";
 import { typeInto } from "../../test-support/tab-screen-mocks.js";
 import { createRoot, type Root } from "react-dom/client";
@@ -736,22 +738,101 @@ describe("the Tabs root", () => {
 });
 
 describe("closing", () => {
+  it("removes a local Guest immediately with no Host close or Undo", async () => {
+    const { container, host } = await mount();
+    const f = await phoneSetup();
+    const close = vi.spyOn(host, "closeTabs");
+    const localClose = vi.spyOn(f.manager, "closeLocalTab");
+    const guest = await f.manager.openLocalTab({
+      identity: { kind: "guest" },
+      url: "https://krillion.com/",
+    });
+    const tabId = TabIdSchema.parse(guest.surfaceId);
+    const invalidate = vi.spyOn(host, "markLocalClosed");
+    const sync = vi
+      .spyOn(host, "syncLocalTabs")
+      .mockResolvedValue({ tabs: [], layout: { revision: 1, items: [] }, closeTabIds: [] });
+    let detach: () => void = () => {};
+    try {
+      await act(async () => {
+        detach = bindLocalTabs(host, f.deploymentId, f.manager);
+      });
+      act(() => {
+        host.goOffline();
+        host.getSnapshot().tabs.markInventoryStale();
+        button(container, "Close krillion.com").click();
+      });
+      expect(host.getSnapshot().connection).not.toBe("connected");
+      expect(sync).not.toHaveBeenCalled();
+      expect(localClose).toHaveBeenCalledWith(tabId);
+      expect(invalidate).toHaveBeenCalledWith(tabId);
+      expect(host.getSnapshot().tabs.get(tabId)).toBeUndefined();
+      expect(f.manager.getTabPresentation(tabId)).toBeNull();
+      expect(close).not.toHaveBeenCalled();
+      expect(container.textContent).not.toContain("Undo");
+      await act(async () => host.load());
+      await waitFor(
+        () => sync.mock.calls.some(([input]) => input.closedTabIds?.includes(tabId)),
+        "Guest close synced",
+      );
+    } finally {
+      detach();
+    }
+  });
+
+  it("offers Undo for a saved phone profile only after the Host records the close", async () => {
+    const { container, host } = await mount();
+    const f = await phoneSetup();
+    const tabId = idOf(host, "Le Petit Jardin");
+    await f.manager.openLocalTab({
+      tabId,
+      identity: { kind: "profile", profileId: f.binding.profileId },
+      url: "https://saved.example/",
+    });
+    const receipt = Promise.withResolvers<Awaited<ReturnType<typeof host.syncLocalTabs>>>();
+    const sync = vi.spyOn(host, "syncLocalTabs").mockReturnValue(receipt.promise);
+    const reopen = vi
+      .spyOn(host, "reopenTab")
+      .mockResolvedValue(host.getSnapshot().tabs.get(tabId)!);
+    let detach: () => void = () => {};
+    try {
+      act(() => {
+        detach = bindLocalTabs(host, f.deploymentId, f.manager);
+        button(container, "Close Le Petit Jardin").click();
+      });
+      expect(host.getSnapshot().tabs.get(tabId)).toBeUndefined();
+      expect(f.manager.getTabPresentation(tabId)).toBeNull();
+      expect(container.textContent).not.toContain("Undo");
+      await waitFor(
+        () => sync.mock.calls.some(([input]) => input.closedTabIds?.includes(tabId)),
+        "saved close sent",
+      );
+      await act(async () =>
+        receipt.resolve({ tabs: [], layout: { revision: 1, items: [] }, closeTabIds: [] }),
+      );
+      await press(button(container, "Undo closing Le Petit Jardin"));
+      expect(reopen).toHaveBeenCalledExactlyOnceWith(tabId);
+    } finally {
+      detach();
+    }
+  });
+
   it("closes a tab from its ×, and Undo reopens exactly that tab", async () => {
     const { container, host } = await mount();
     const close = vi.spyOn(host, "closeTabs");
     const reopen = vi.spyOn(host, "reopenTab");
-    const coffee = idOf(host, "Coffee shortlist");
-    await press(button(container, "Close Coffee shortlist"));
-    expect(close.mock.calls).toEqual([[[coffee]]]);
-    await waitFor(() => !rowTitles(container).includes("Coffee shortlist"), "the tab closed");
+    const dinner = idOf(host, "Le Petit Jardin");
+    await press(button(container, "Close Le Petit Jardin"));
+    expect(close.mock.calls).toEqual([[[dinner]]]);
+    await waitFor(() => !rowTitles(container).includes("Le Petit Jardin"), "the tab closed");
     await waitFor(
-      () => container.textContent?.includes("Closed “Coffee shortlist”") === true,
+      () => container.textContent?.includes("Closed “Le Petit Jardin”") === true,
       "the undo was offered",
     );
-    await press(button(container, "Undo closing Coffee shortlist"));
-    expect(reopen.mock.calls).toEqual([[coffee]]);
-    await waitFor(() => rowTitles(container).includes("Coffee shortlist"), "the tab came back");
-    expect(container.textContent).not.toContain("Closed “Coffee shortlist”");
+    await press(button(container, "Undo closing Le Petit Jardin"));
+    expect(reopen.mock.calls).toEqual([[dinner]]);
+    await waitFor(() => rowTitles(container).includes("Le Petit Jardin"), "the tab came back");
+    expect(container.textContent).not.toContain("Closed “Le Petit Jardin”");
   });
 });
 
@@ -921,13 +1002,13 @@ describe("the floating bar", () => {
   it("reopens the last closed tab from holding +", async () => {
     const { container, host } = await mount();
     const reopen = vi.spyOn(host, "reopenTab");
-    await press(button(container, "Close Coffee shortlist"));
-    await waitFor(() => !rowTitles(container).includes("Coffee shortlist"), "the tab closed");
+    await press(button(container, "Close Le Petit Jardin"));
+    await waitFor(() => !rowTitles(container).includes("Le Petit Jardin"), "the tab closed");
     await act(async () =>
       button(container, "New tab").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })),
     );
     await press(button(container, "Reopen closed tab"));
-    await waitFor(() => rowTitles(container).includes("Coffee shortlist"), "the tab came back");
+    await waitFor(() => rowTitles(container).includes("Le Petit Jardin"), "the tab came back");
     expect(reopen.mock.calls).toEqual([[]]);
     expect(container.querySelector('[aria-label="Close menu"]')).toBeNull();
   });
