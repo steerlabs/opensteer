@@ -35,10 +35,8 @@ import type { ReservedRegion } from "react-native-reserved-regions";
  *   happened to be in front;
  * - docking dismisses the keyboard or moves focus;
  * - the docked sidebar steals screen-reader focus on every fold;
- * - the drawer covers the whole window again, so a swipe shows nothing of it
- *   until the finger is far across, rather than pushing the screen aside with
- *   a strip of it left to tap; or beside iPhone Duo's vertical bar it pushes
- *   the screen out from under the bar UIKit pins there;
+ * - the drawer is sized wrong for the window or crosses a fold nearer than its
+ *   far side;
  * - a docked column is handed a drawer to fill;
  * - its Close does not close it;
  * - beside iPhone Duo's vertical bar its controls are not told to stand in
@@ -79,11 +77,10 @@ const harness = vi.hoisted(() => ({
     scroll: { offset: number };
     shelves: { list: unknown };
   }[],
-  /** The drawer's progress, as the drawer hands it to the sidebar and to the screen. */
+  /** The drawer's progress, as the drawer hands it to the sidebar panel. */
   progress: { value: 0 },
   drawer: {
     panel: null as ReactNode,
-    recede: false,
     side: "",
     swipeOpen: false,
     width: 0,
@@ -196,13 +193,12 @@ function flatten(style: unknown): Record<string, unknown> {
   if (Array.isArray(style)) return Object.assign({}, ...style.map(flatten));
   return typeof style === "object" && style !== null ? (style as Record<string, unknown>) : {};
 }
-// The drawer's gesture and spring run on the UI thread and are its own; here, what the shell hands
+// The drawer's gesture and settle run on the UI thread and are its own; here, what the shell hands
 // it, and its open and close as the shell asks for them.
 vi.mock("./sidebar-drawer.js", () => ({
   SidebarDrawer: (props: {
-    children: ReactNode | ((progress: unknown) => ReactNode);
+    children: ReactNode;
     onShownChanged: (shown: boolean) => void;
-    recede: boolean;
     ref?: { current: unknown } | ((value: unknown) => void);
     renderPanel: (progress: unknown) => ReactNode;
     side: string;
@@ -212,7 +208,6 @@ vi.mock("./sidebar-drawer.js", () => ({
     const methods = { close: harness.closeDrawer, open: harness.openDrawer };
     if (typeof props.ref === "function") props.ref(methods);
     else if (props.ref) props.ref.current = methods;
-    harness.drawer.recede = props.recede;
     harness.drawer.side = props.side;
     harness.drawer.swipeOpen = props.swipeOpen;
     harness.drawer.width = props.width;
@@ -222,7 +217,7 @@ vi.mock("./sidebar-drawer.js", () => ({
     return (
       <div>
         <aside>{panel}</aside>
-        {typeof props.children === "function" ? props.children(harness.progress) : props.children}
+        {props.children}
       </div>
     );
   },
@@ -839,9 +834,9 @@ describe("the sidebar as the window changes shape", () => {
 });
 
 describe("the drawer over the screen", () => {
-  it("comes in over the whole window, the screen sinking back under it, and counts any movement as covering it", async () => {
+  it("comes in over the whole window, keeping the screen stationary beneath it, and counts any movement as covering it", async () => {
     const { container } = await mount([home]);
-    expect(harness.drawer).toMatchObject({ recede: true, width: 390 });
+    expect(harness.drawer).toMatchObject({ width: 390 });
     const drawer = harness.panels.find((panel) => !panel.docked)!;
     expect(drawer).toMatchObject({ rail: false, visible: false, width: 390 });
     // The list arrives on the one progress the drawer reports, with the screen under it.
@@ -891,8 +886,7 @@ describe("the drawer over the screen", () => {
     harness.verticalBar = true;
     await mount([home]);
     expect(harness.panels.find((panel) => !panel.docked)?.rail).toBe(true);
-    // UIKit pins that bar and the screen's bar items to the window: the screen stays under it.
-    expect(harness.drawer).toMatchObject({ recede: false, width: 390 });
+    expect(harness.drawer).toMatchObject({ width: 390 });
   });
 
   it("hands the drawer nothing to fill beside a docked column, and no swipe to open it", async () => {
