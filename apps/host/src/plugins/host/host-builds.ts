@@ -121,11 +121,21 @@ export class HostBuildFiles {
    * Forgets builds no version or listing names any more, then deletes the files no kept version
    * names. A file younger than the grace belongs to a build whose version is still being
    * committed, and stays. Deletions wait for a running export, which may name these files.
+   * Where the host never started there is nothing to collect, and the store is not asked: the
+   * host makes `builds` when it starts, and a build is recorded only once the host prepared it.
    */
   async collectGarbage(
     store: Pick<PluginHostStore, "referencedDigests" | "deleteUnreferencedBuilds">,
     graceMs = gcGraceMs,
   ): Promise<void> {
+    const started = await stat(this.builds).then(
+      () => true,
+      (error: unknown) => {
+        if (isNodeError(error) && error.code === "ENOENT") return false;
+        throw error;
+      },
+    );
+    if (!started) return;
     const cutoff = Date.now() - graceMs;
     await store.deleteUnreferencedBuilds(new Date(cutoff));
     const referenced = await store.referencedDigests();

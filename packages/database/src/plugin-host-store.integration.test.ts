@@ -493,11 +493,11 @@ describeStore("plugins of the host format", (it) => {
       runner: "engine",
       hostCall: null,
     });
-    expect((await executions.unfinished("host")).map(({ id }) => id)).toEqual(["pex_host"]);
-    expect((await executions.unfinished("engine")).map(({ id }) => id)).toEqual(["pex_engine"]);
-    expect((await executions.unfinished()).map(({ id }) => id).sort()).toEqual([
-      "pex_engine",
-      "pex_host",
+    expect(
+      (await executions.unfinished()).map(({ id, runner }) => [id, runner]).sort(),
+    ).toEqual([
+      ["pex_engine", "engine"],
+      ["pex_host", "host"],
     ]);
 
     expect(await executions.claimHostSend("pex_engine", 0)).toBeUndefined();

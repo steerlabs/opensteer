@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -105,6 +105,34 @@ describe("HostBuildFiles", () => {
       [`${sha256(kept)}.js`, `${sha256(young)}.js`, "README"].sort(),
     );
     expect(await readdir(join(directory, "sources"))).toEqual([`${source}.json`]);
+  });
+
+  it("asks the store nothing where the host never started", async () => {
+    const asked: string[] = [];
+    await files.collectGarbage({
+      deleteUnreferencedBuilds: async () => {
+        asked.push("delete");
+        return [];
+      },
+      referencedDigests: async () => {
+        asked.push("referenced");
+        return { builds: [], sources: [] };
+      },
+    });
+    expect(asked).toEqual([]);
+    // Where it did, even with no file yet, unreferenced builds are forgotten.
+    await mkdir(join(directory, "builds"));
+    await files.collectGarbage({
+      deleteUnreferencedBuilds: async () => {
+        asked.push("delete");
+        return [];
+      },
+      referencedDigests: async () => {
+        asked.push("referenced");
+        return { builds: [], sources: [] };
+      },
+    });
+    expect(asked).toEqual(["delete", "referenced"]);
   });
 
   it("counts a build stored again as new, so the collector waits for its version", async () => {

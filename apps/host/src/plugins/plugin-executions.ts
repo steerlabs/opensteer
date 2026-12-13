@@ -682,18 +682,10 @@ export class PluginExecutions {
   async recover() {
     await this.#reports;
     const database = this.options.store.database;
-    if (!this.#hostRecovered && this.options.host) {
-      for (const row of await this.options.records.unfinished("host")) {
-        if (this.#submissions.has(row.id)) continue;
-        const reply = await this.options.host.recover(row, () => this.#expireHost(row));
-        if (reply) await this.#record(reply);
-      }
-      this.#hostRecovered = true;
-    }
+    // Only an engine execution is ever unsent: a host one starts with `engineUnsent` null.
     const unsent = await database
       .selectFrom("pluginExecutions")
       .select(["id", "caller", "originatingConnectionId", "scheduledRunId"])
-      .where("runner", "=", "engine")
       .where("engineUnsent", "=", true)
       .where("terminalEvidenceAt", "is", null)
       .execute();
@@ -746,6 +738,7 @@ export class PluginExecutions {
       });
       if (ended) this.#changes.emit(row.id);
     }
+    // A host execution's null `engineUnsent` would match here too: the host recovers its own.
     await database
       .updateTable("pluginExecutions")
       .set({ contactLostAt: new Date() })
@@ -761,8 +754,10 @@ export class PluginExecutions {
       .where("terminalEvidenceAt", "is", null)
       .where("contactLostAt", "is", null)
       .execute();
-    for (const row of await this.options.records.unfinished("engine")) {
-      if (this.#submissions.has(row.id) || row.scheduledRunId) continue;
+    // One read for both sides: the steps above leave the host's executions alone.
+    const unfinished = await this.options.records.unfinished();
+    for (const row of unfinished) {
+      if (row.runner !== "engine" || this.#submissions.has(row.id) || row.scheduledRunId) continue;
       const updated = await this.options.records.updateLive(row.id, {
         state: "interrupted",
         reason: pluginInterruptedReason,
@@ -776,6 +771,14 @@ export class PluginExecutions {
       }
       this.#changes.emit(row.id);
     }
+    // A host execution outlives an engine restart: it is recovered once, when the Home starts.
+    if (this.#hostRecovered || !this.options.host) return;
+    for (const row of unfinished) {
+      if (row.runner !== "host" || this.#submissions.has(row.id)) continue;
+      const reply = await this.options.host.recover(row, () => this.#expireHost(row));
+      if (reply) await this.#record(reply);
+    }
+    this.#hostRecovered = true;
   }
   async execute(
     caller: AgentCaller,

@@ -504,12 +504,11 @@ export class PluginAgentStore {
       .executeTakeFirst();
   }
   /** Unfinished executions, of one runner when named. */
-  unfinished(runner?: PluginExecutionRecord["runner"]) {
+  unfinished() {
     return this.database
       .selectFrom("pluginExecutions")
       .selectAll()
       .where("state", "in", ["running", "waiting", "answered"])
-      .$if(runner !== undefined, (query) => query.where("runner", "=", runner!))
       .execute();
   }
   /**
