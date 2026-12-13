@@ -227,10 +227,13 @@ test("retiring idle code preserves recent workers, and removal discards module s
 });
 
 // Every handle this plugin obtains is kept in its database, where later invocations, later
-// builds and background work find it, as a plugin that saved one would.
-const keeper = "keeper";
-home.link(keeper, "alice", "personal");
-home.link(keeper, "app", "shared");
+// builds and background work find it, as a plugin that saved one would. Each case keeps its own
+// plugin, linked here as the Home links accounts before any call.
+const keepers = ["keeper-wake", "keeper-call", "keeper-stop", "keeper-build"] as const;
+for (const keeper of keepers) {
+  home.link(keeper, "alice", "personal");
+  home.link(keeper, "app", "shared");
+}
 const keeperSource = (version: number) => `
   import {WorkerEntrypoint} from "cloudflare:workers";
   // Build ${version}.
@@ -275,67 +278,102 @@ const keeperSource = (version: number) => `
     }
   }`;
 
-test("a credential handle works only while the invocation that obtained it runs", async () => {
-  const keep = async (path = "/keep", init: RequestInit = {}, invocation?: string) =>
-    home.decode(
-      await home.request(path, init, {
-        plugin: keeper,
-        user: "alice",
-        ...(invocation ? { invocation } : {}),
-      }),
-    );
-  const wakes = async () =>
-    (await home.rows(keeper, "SELECT output FROM wakes")).map(([output]) =>
-      JSON.parse(String(output)),
-    );
-  // As the Home does: activate the build, then wake it.
-  const activate = async (version: number) => {
-    await home.control(
-      "/__host/activate",
-      { build: await home.stageModule(keeper, keeperSource(version)) },
-      { plugin: keeper },
-    );
-    await home.wake(keeper);
+function keeping(keeper: (typeof keepers)[number]) {
+  return {
+    keep: async (path = "/keep", init: RequestInit = {}, invocation?: string) =>
+      home.decode(
+        await home.request(path, init, {
+          plugin: keeper,
+          user: "alice",
+          ...(invocation ? { invocation } : {}),
+        }),
+      ),
+    wakes: async () =>
+      (await home.rows(keeper, "SELECT output FROM wakes")).map(([output]) =>
+        JSON.parse(String(output)),
+      ),
+    // As the Home does: activate the build, then wake it.
+    activate: async (version: number) => {
+      await home.control(
+        "/__host/activate",
+        { build: await home.stageModule(keeper, keeperSource(version)) },
+        { plugin: keeper },
+      );
+      await home.wake(keeper);
+    },
+    remove: () => home.control("/__host/remove", undefined, { plugin: keeper }),
   };
+}
+
+test("background work's credential handle works across its own awaits", async () => {
+  const { activate, wakes, remove } = keeping("keeper-wake");
   try {
-    // The background work's own handle works across its awaits.
     await activate(1);
     expect(await wakes()).toEqual([{ own: [200, 200], saved: [] }]);
-    // Within a call, across a Home callback and a database write; refused once the call ended.
+  } finally {
+    await remove();
+  }
+});
+
+test("a call's credential handle works across a Home callback and a database write, and is refused once the call ended", async () => {
+  const { activate, keep, remove } = keeping("keeper-call");
+  try {
+    // The wake saved a handle, and ended.
+    await activate(1);
     expect(await keep()).toEqual({ own: [200, 200], saved: [403] });
     expect(await keep()).toEqual({ own: [200, 200], saved: [403, 403] });
+  } finally {
+    await remove();
+  }
+});
 
-    // A cancelled call's handle is refused from the moment the call is stopped, even in the
-    // call's own code that still runs.
-    const held = Promise.withResolvers<void>();
-    const ended = Promise.withResolvers<void>();
-    home.beforeCallback = async (path, id) => {
-      if (id === keeper && path === "/capabilities/pages/changed") held.resolve();
-    };
-    home.answered = (path, input) => {
-      if (path === "/report" && input.invocation === "cancelled") ended.resolve();
-    };
+test("a stopped call's credential handle is refused from the moment it is stopped, even in the call's own code", async () => {
+  const keeper = "keeper-stop";
+  const { activate, keep, remove } = keeping(keeper);
+  const held = Promise.withResolvers<void>();
+  const ended = Promise.withResolvers<void>();
+  home.beforeCallback = async (path, id) => {
+    if (id === keeper && path === "/capabilities/pages/changed") held.resolve();
+  };
+  home.answered = (path, input) => {
+    if (path === "/report" && input.invocation === "cancelled") ended.resolve();
+  };
+  try {
+    await activate(1);
     const cancel = new AbortController();
     const call = keep("/hold", { signal: cancel.signal }, "cancelled").catch(() => "cancelled");
     await held.promise;
+    // As the Home cancels a call: it drops the answer, and says so, since workerd does not.
     cancel.abort();
     expect(await call).toBe("cancelled");
+    expect(
+      await home.control("/__host/stop-call", { invocation: "cancelled" }, { plugin: keeper }),
+    ).toEqual({ ok: true });
     await ended.promise;
     expect(await home.rows(keeper, "SELECT status FROM stopped")).toEqual([[403]]);
-    expect(await keep()).toEqual({ own: [200, 200], saved: [403, 403, 403, 403] });
-
-    // A new build ends every invocation of the old one: neither its next background work nor a
-    // call under the new build can use what the old build saved.
-    const sent = home.provider.length;
-    await activate(2);
-    expect((await wakes()).at(-1)).toEqual({ own: [200, 200], saved: [403, 403, 403, 403, 403] });
-    expect(await keep()).toEqual({ own: [200, 200], saved: Array(6).fill(403) });
-    // Each refused handle stayed in the host: only the fresh handles reached the provider.
-    expect(home.provider.length - sent).toBe(4);
+    expect(await keep()).toEqual({ own: [200, 200], saved: [403, 403] });
   } finally {
     delete home.beforeCallback;
     delete home.answered;
-    await home.control("/__host/remove", undefined, { plugin: keeper });
+    await remove();
+  }
+});
+
+test("a new build ends every invocation of the old one, and refused handles never reach the provider", async () => {
+  const { activate, keep, wakes, remove } = keeping("keeper-build");
+  try {
+    await activate(1);
+    expect(await keep()).toEqual({ own: [200, 200], saved: [403] });
+    // Neither the new build's background work nor a call under it can use what the old build
+    // saved.
+    const sent = home.provider.length;
+    await activate(2);
+    expect((await wakes()).at(-1)).toEqual({ own: [200, 200], saved: [403, 403] });
+    expect(await keep()).toEqual({ own: [200, 200], saved: [403, 403, 403] });
+    // Each refused handle stayed in the host: only the fresh handles reached the provider.
+    expect(home.provider.length - sent).toBe(4);
+  } finally {
+    await remove();
   }
 });
 
