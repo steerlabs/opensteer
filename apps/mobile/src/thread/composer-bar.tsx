@@ -75,8 +75,9 @@ export function ComposerBar(props: {
   const open = props.shape === "rounded" || props.accessory !== undefined;
   // At rest the field's line keeps clear of what the toolbar holds at each end;
   // their widths change with the controls present (a microphone, stop or send).
-  const [leadingWidth, setLeadingWidth] = useState(0);
-  const [actionWidth, setActionWidth] = useState(0);
+  // Reserve one target on first paint so the placeholder clears the + before native layout arrives.
+  const [leadingWidth, setLeadingWidth] = useState(props.leading == null ? 0 : touchTarget);
+  const [actionWidth, setActionWidth] = useState(props.action == null ? 0 : touchTarget);
   const motion = reduceMotion ? {} : { layout: reshape };
   return (
     <Animated.View {...motion} style={styles.frame} testID="composer-bar">

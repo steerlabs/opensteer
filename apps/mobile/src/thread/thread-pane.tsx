@@ -133,7 +133,14 @@ import { TranscriptHostClientContext } from "./attachment-views.js";
 import { Composer } from "./composer.js";
 import { ConversationLinksProvider } from "./conversation-links.js";
 import { PersonalReferenceProvider } from "../markdown/reference-navigation.js";
-import { ComposerDockLayout, DockScrollView, OverDock } from "./composer-dock.js";
+import { useTabDockYield } from "../shell/tab-dock-room.js";
+import {
+  ComposerDockLayout,
+  ComposerDockRow,
+  DockScrollView,
+  OverDock,
+  useComposerMenu,
+} from "./composer-dock.js";
 import { AgentEngine } from "./agent-mark.js";
 import { AgentListNestedContext, AgentMemoryContext } from "./subagent-rows.js";
 import { RunningNowCapsule } from "./running-now.js";
@@ -315,6 +322,8 @@ interface ThreadPaneProps {
    * screen. The page is what the composer includes with the next message.
    */
   readonly withPage?: PageCompanion | undefined;
+  /** Only a full-screen Thread shares its bottom row with the shell. */
+  readonly tabDock?: boolean;
   readonly threadId: string;
 }
 
@@ -512,6 +521,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const navigationFocused = useIsFocused();
   const appForeground = useAppForeground();
   const showing = inView && navigationFocused && appForeground;
+  const tabDock = props.tabDock === true && props.withPage === undefined;
   const threadDetail = useThreadTranscriptSelector(
     hostClient,
     threadId,
@@ -545,6 +555,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   // the route under it, so it counts as looking away too.
   const sidebarVisible = useSidebarVisible();
   const focused = navigationFocused && !sidebarVisible && inView;
+  const composerMenu = useComposerMenu(focused && appForeground);
   // What an arriving alert has to know before it interrupts: an alert about
   // the conversation in front of the reader, at its latest activity, is telling
   // them what they are already watching.
@@ -568,6 +579,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const [focusDraft, setFocusDraft] = useState(0);
   const [replyEditMessage, setReplyEditMessage] = useState<string | null>(null);
   const waitingEdit = editing.edit;
+  useTabDockYield(tabDock && showing && waitingEdit !== null);
   const editingReply = waitingEdit !== null && waitingEdit.messageId === replyEditMessage;
   const drafts = client.drafts;
   const sendAsNew = useCallback(
@@ -1712,7 +1724,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const companion = props.withPage ?? null;
   const headerClearance = props.headerClearance ?? (companion === null ? headerHeight : 0);
   const transcript = (clearance: number): ReactNode => (
-    <View style={styles.body}>
+    <View onTouchStart={composerMenu.held ? composerMenu.settle : undefined} style={styles.body}>
       <MessageDeliveryContext value={deliveryControls}>
         <ScrollEdgeSurface enabled={companion === null}>
           <TranscriptList
@@ -1858,7 +1870,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
             />
           )}
           {voiceThread ? (
-            <>
+            <ComposerDockRow>
               <VoiceDock slot />
               {onCall ? null : previousVoice ? (
                 currentCalls ? (
@@ -1885,13 +1897,15 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
               {snapshot.voiceHistory === "current" ? (
                 <UsageNotice notice={usageNotice} onOpen={openSettings} />
               ) : null}
-            </>
+            </ComposerDockRow>
           ) : endedMessage !== null ? (
-            <View style={{ paddingHorizontal: 16, paddingVertical: 12 }}>
-              <AppText role="secondary" tone="muted">
-                {endedMessage}
-              </AppText>
-            </View>
+            <ComposerDockRow>
+              <View style={{ paddingHorizontal: 16, paddingVertical: 12 }}>
+                <AppText role="secondary" tone="muted">
+                  {endedMessage}
+                </AppText>
+              </View>
+            </ComposerDockRow>
           ) : (
             <>
               {waitingEdit?.replyFull ? (
@@ -1916,6 +1930,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
               {/* Kept mounted while a waiting message is edited: it owns a send in flight. */}
               <View style={editingInPlace && !editingReply ? styles.hidden : undefined}>
                 <Composer
+                  menu={composerMenu}
                   observed={showing}
                   variant={conversational ? "conversation" : "work"}
                   voice={false}
@@ -2010,7 +2025,11 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                         hostClient={hostClient}
                         threadId={threadId}
                       >
-                        <ComposerDockLayout avoidKeyboard={companion === null} dock={dock}>
+                        <ComposerDockLayout
+                          avoidKeyboard={companion === null}
+                          dock={dock}
+                          tabDock={tabDock}
+                        >
                           {transcript}
                         </ComposerDockLayout>
                       </ConversationLinksProvider>

@@ -55,6 +55,7 @@ import { useToast } from "../toast.js";
 import { AgentCursors } from "../workspace/agent-cursors.js";
 import type { BrowserPresentation } from "../workspace/identity.js";
 import { PlaceMark } from "../workspace/place-mark.js";
+import { ViewerPoint } from "../point/viewer-point.js";
 import { ProfileChip } from "../workspace/profile-chip.js";
 import { useTabCloser } from "../workspace/tab-closer.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
@@ -900,6 +901,14 @@ export function PlaceBrowserView({
           trailing={
             <>
               {marks}
+              {place && streamed && live && picture && !stale && !blocked && !dialog ? (
+                <ViewerPoint
+                  key={tabId}
+                  stage={stageRef}
+                  place={place}
+                  documentId={shownTab?.documentId}
+                />
+              ) : null}
               {(compact && !fullscreen && !parked) ||
               !(native ? nativeFitAvailable || fullscreen : fitAvailable) ? null : (
                 <button

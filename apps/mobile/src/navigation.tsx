@@ -80,6 +80,7 @@ import { AgentsScreen } from "./screens/agents.js";
 import { SubagentScreen } from "./screens/subagent.js";
 import { ThreadStepScreen } from "./screens/thread-step.js";
 import { MessageHistoryScreen } from "./screens/message-history.js";
+import { ThreadTabsScreen } from "./screens/tabs.js";
 import { ThreadScreen } from "./screens/thread.js";
 import type { OpeningTabRoute } from "./browser/open-tab.js";
 import { OpeningTabScreen, WorkspaceBrowserScreen } from "./screens/workspace-browser.js";
@@ -250,8 +251,8 @@ const RootStack = createNativeStackNavigator({
     // may see, as two places the dock switches between; the tasks themselves are in the
     // sidebar. The root every other screen of a Deployment stands on. Its bar is the place's
     // in front (`homeBar`): the new task's shows no title (its question says what it is), and
-    // "Home" is what Back and a screen reader name it.
-    Home: { screen: HomeScreen, options: { headerTitle: "", title: "Home" } },
+    // "New task" is what Back and a screen reader name it.
+    Home: { screen: HomeScreen, options: { headerTitle: "", title: "New task" } },
     // Account: the signed-in person, Devices, Settings, the legacy chooser when it applies,
     // and Sign out. Opened from the sidebar footer.
     Deployment: { screen: DeploymentScreen, options: { title: "Account" } },
@@ -283,6 +284,7 @@ const RootStack = createNativeStackNavigator({
     // new task rather than deeper (`top-level.ts`); opened from inside another root it is a
     // drill-in, and Back returns there.
     Thread: { screen: ThreadScreen, options: { title: "Thread" } },
+    ThreadTabs: { screen: ThreadTabsScreen, options: { title: "Tabs" } },
     // A connected agent's one view: everything it did here, what it asks, Stop or Resume.
     AgentView: { screen: AgentViewScreen, options: { title: "" } },
     // A Needs you link: stands until the Home is read, then gives way to where the ask is
@@ -595,6 +597,7 @@ type OpensteerRootParamList = {
   readonly Settings: { readonly deploymentId?: string } | undefined;
   readonly Apps: { readonly deploymentId: string };
   readonly TaskSearch: { readonly deploymentId: string };
+  readonly ThreadTabs: { readonly deploymentId: string; readonly originThreadId: string };
   readonly Thread: {
     readonly deploymentId: string;
     /**

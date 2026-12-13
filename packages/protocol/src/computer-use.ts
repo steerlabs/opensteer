@@ -27,6 +27,7 @@ import {
 } from "@opensteer/integration-core/computer-app";
 import { IntegrationAccessSchema } from "@opensteer/integration-core/access";
 import { z } from "zod";
+import { PointCropSchema } from "./point.js";
 import {
   LoginActContextSchema,
   LoginReceiverKeySchema,
@@ -627,6 +628,7 @@ export const ComputerUseHelperMethodSchema = z.enum([
   "view.close",
   "view.activate",
   "permissions.get",
+  "point.pick",
   "permissions.request",
   "apps.installed",
   "app.resolve",
@@ -1050,6 +1052,12 @@ export const ComputerUseHelperRequestSchema = z.discriminatedUnion("method", [
   z.strictObject({
     id: helperRequestIdSchema,
     timeoutMs: ComputerUseTimeoutMsSchema.optional(),
+    method: z.literal("point.pick"),
+    params: EmptyParamsSchema,
+  }),
+  z.strictObject({
+    id: helperRequestIdSchema,
+    timeoutMs: ComputerUseTimeoutMsSchema.optional(),
     method: z.literal("permissions.request"),
     params: ComputerUsePermissionsRequestParamsSchema,
   }),
@@ -1182,6 +1190,7 @@ export const computerUseHelperResults = {
   "imessage.poll": ComputerUseIMessagePollResultSchema,
   "imessage.send": ComputerUseIMessageSendResultSchema,
   "permissions.get": ComputerUsePermissionsResultSchema,
+  "point.pick": z.strictObject({ crop: PointCropSchema.optional() }),
   "permissions.request": ComputerUsePermissionsResultSchema,
   "session.act": ComputerUseActResultSchema,
   "session.close": EmptyParamsSchema,
@@ -1288,7 +1297,7 @@ export const ComputerUseBridgeTokenSchema = z.string().min(32).max(4_096);
  */
 
 export const ComputerUseBridgeMethodSchema = z.enum([
-  ...ComputerUseHelperMethodSchema.exclude(["hello", "helper.exit"]).options,
+  ...ComputerUseHelperMethodSchema.exclude(["hello", "helper.exit", "point.pick"]).options,
   "passwords.control",
   "passwords.capabilities",
   ...iphoneRunnerMethodSchema.options,

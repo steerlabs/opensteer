@@ -1,7 +1,7 @@
 import type { HostClient } from "@opensteer/client/host";
 import { useTabStrip } from "@opensteer/client/react";
 import { tabWorkOwner } from "@opensteer/core";
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { listedTabCount, tabListSpans } from "./tab-entries.js";
 
 /** Whether rows name profiles and computers; changes only when the answer does. */
@@ -20,32 +20,43 @@ export function useTabListSpans(hostClient: HostClient): {
 }
 
 /**
- * The tabs a conversation uses, with `tabId`, the one the list is opened over; null while not
- * narrowing (`threadId` null). A string key, so only a change in who matches redraws.
+ * The tabs a conversation uses, including the tab beneath a browser sheet when present.
+ * A string key lets the grid update only when membership changes.
  */
 export function useTaskTabs(
   hostClient: HostClient,
   threadId: string | null,
-  tabId: string,
+  tabId?: string,
 ): ReadonlySet<string> | null {
   const tabs = hostClient.getSnapshot().tabs;
+  // A row can arrive before its place in the layout. Only scope to tabs the grid can draw.
   const read = () =>
     threadId === null
       ? null
-      : [...tabs.rows.values()]
+      : tabs.strip.ordered
           .filter(
-            (tab) =>
-              tab.tabId === tabId ||
-              tab.usedBy.some((holder) => {
+            (id) =>
+              id === tabId ||
+              tabs.get(id)?.usedBy.some((holder) => {
                 const owner = tabWorkOwner(holder);
                 return owner.kind === "task" && owner.threadId === threadId;
               }),
           )
-          .map((tab) => tab.tabId)
           .join("\n");
-  const subscribe = useCallback((listener: () => void) => tabs.subscribe(listener), [tabs]);
+  const subscribe = useCallback(
+    (listener: () => void) => (threadId === null ? () => {} : tabs.subscribe(listener)),
+    [tabs, threadId],
+  );
   const key = useSyncExternalStore(subscribe, read, read);
-  return useMemo(() => (key === null ? null : new Set(key.split("\n"))), [key]);
+  return useMemo(() => (key ? new Set(key.split("\n")) : null), [key]);
+}
+
+/** Start with this task's tabs when it has any. An empty scope always gives way to All. */
+export function useTaskTabScope(hostClient: HostClient, threadId: string | null, tabId?: string) {
+  const ids = useTaskTabs(hostClient, threadId, tabId);
+  const [only, setOnly] = useState(true);
+  const task = useMemo(() => (ids === null ? null : { onChange: setOnly, only }), [ids, only]);
+  return { matches: only ? ids : null, task };
 }
 
 /**
@@ -59,7 +70,13 @@ export function useListedTabCount(
   threadId: string | null,
   tabId: string,
 ): number {
-  const matches = useTaskTabs(hostClient, threadId, tabId);
+  return useMatchingTabCount(hostClient, useTaskTabs(hostClient, threadId, tabId));
+}
+
+export function useMatchingTabCount(
+  hostClient: HostClient,
+  matches: ReadonlySet<string> | null,
+): number {
   const { ordered } = useTabStrip(hostClient);
   return useMemo(() => listedTabCount(ordered, matches), [matches, ordered]);
 }

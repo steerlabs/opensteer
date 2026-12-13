@@ -1,12 +1,15 @@
 import type { SFSymbolName } from "./symbol.js";
 
+const bubble = "M21 12a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-3-.4-4.2-1L3 21l1.6-4.8A8.5 8.5 0 1 1 21 12Z";
+
 /**
  * One 24×24 stroke path per name, web's own artwork, for every glyph a
  * reference chip wears. The native composer draws the same paths.
  */
 export const symbolArt: Partial<Record<SFSymbolName, string>> = {
   "arrowshape.turn.up.left": "m9 14-5-5 5-5M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5V20",
-  "bubble.left": "M21 12a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-3-.4-4.2-1L3 21l1.6-4.8A8.5 8.5 0 1 1 21 12Z",
+  "bubble.left": bubble,
+  "bubble.left.fill": bubble,
   clock: "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M12 7.5V12l3 2",
   desktopcomputer:
     "M5.2 3.8h13.6a2.2 2.2 0 0 1 2.2 2.2v8.2a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 14.2V6a2.2 2.2 0 0 1 2.2-2.2ZM12 16.4v3.6M8.5 20.2h7",

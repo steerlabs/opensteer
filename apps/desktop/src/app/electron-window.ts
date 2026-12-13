@@ -134,6 +134,7 @@ export function desktopWebPreferences(
 export function configureDesktopWindowNavigation(
   webContents: WebContents,
   policy: DesktopAppOriginPolicy,
+  openPanel?: PanelHandler,
 ): void {
   const pendingFrames = new WeakMap<WebFrameMain, string>();
   // Where each frame's navigation started. Only remembered here: whether that is an app of the
@@ -154,7 +155,10 @@ export function configureDesktopWindowNavigation(
     if (link.success && !webContents.isDestroyed())
       webContents.send(desktopBridgeChannels.appLink, link.data);
   };
-  webContents.setWindowOpenHandler(({ url }) => {
+  webContents.setWindowOpenHandler((details) => {
+    const panel = openPanel?.(webContents, details);
+    if (panel) return panel;
+    const { url } = details;
     // App responses suppress referrers; a clicked link's focused frame identifies its source.
     const source = webContents.focusedFrame?.url;
     if (source && policy.isPublishedApp(source)) leaveApp(url, source);
@@ -191,7 +195,13 @@ export function configureDesktopWindowNavigation(
   });
 }
 
+type PanelHandler = (
+  sender: WebContents,
+  details: Electron.HandlerDetails,
+) => Electron.WindowOpenHandlerResponse | undefined;
+
 export class ElectronWindowFactory implements DesktopWindowFactory {
+  readonly #openPanel: PanelHandler | undefined;
   readonly #windows = new WeakSet<BaseWindow>();
   readonly owns = (window: BaseWindow): window is ElectronAppWindow => this.#windows.has(window);
   readonly #config: DesktopConfiguration;
@@ -213,6 +223,7 @@ export class ElectronWindowFactory implements DesktopWindowFactory {
       readonly preloadPath: string;
       readonly quit: () => void;
       readonly onCreated?: (window: ElectronAppWindow) => void;
+      readonly openPanel?: PanelHandler;
       readonly log?: DesktopWindowLog;
       readonly policy?: DesktopAppOriginPolicy;
       /**
@@ -231,6 +242,7 @@ export class ElectronWindowFactory implements DesktopWindowFactory {
     this.#preloadPath = options.preloadPath;
     this.#quit = options.quit;
     this.#onCreated = options.onCreated ?? (() => undefined);
+    this.#openPanel = options.openPanel;
     this.#log = options.log ?? (() => undefined);
     this.#entry = options.entry ?? null;
   }
@@ -255,7 +267,7 @@ export class ElectronWindowFactory implements DesktopWindowFactory {
     );
     this.#windows.add(window);
     this.#onCreated(window);
-    configureDesktopWindowNavigation(window.webContents, this.#policy);
+    configureDesktopWindowNavigation(window.webContents, this.#policy, this.#openPanel);
     configureDesktopWindowContextMenu(window.webContents, () => window);
     window.webContents.on("preload-error", (_event, preloadPath, error) => {
       this.#log("desktop.preload.error", { error: error.message, preloadPath });

@@ -1,0 +1,226 @@
+.point-composer {
+  width: min(460px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 16px;
+  color: var(--text, CanvasText);
+  background: var(--surface-elevated, Canvas);
+  border: 1px solid var(--line-strong);
+  border-radius: 20px;
+  box-shadow: 0 20px 80px #0004;
+  font: inherit;
+}
+.point-composer::backdrop {
+  background: #0004;
+}
+.point-window .point-composer {
+  width: 100vw;
+  height: 100dvh;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.point-composer form {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  margin: 0;
+  gap: 10px;
+}
+.point-top,
+.point-actions,
+.point-picks,
+.point-place,
+.point-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.point-top,
+.point-actions {
+  justify-content: space-between;
+}
+.point-window .point-top {
+  app-region: drag;
+}
+.point-composer :is(select, button) {
+  app-region: no-drag;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  border: 0;
+  border-radius: 8px;
+  min-height: 28px;
+  padding: 0 6px;
+}
+.point-composer select {
+  field-sizing: content;
+  max-width: 86%;
+  text-overflow: ellipsis;
+}
+.point-actions select {
+  min-width: 0;
+  max-width: 49%;
+}
+.point-actions select:first-child {
+  flex: 1;
+  max-width: none;
+}
+.point-actions select + select {
+  flex-shrink: 0;
+}
+.point-place {
+  cursor: pointer;
+}
+.point-place span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.point-composer option {
+  color: CanvasText;
+  background: Canvas;
+}
+.point-composer button {
+  font-size: 19px;
+  line-height: 1;
+  min-width: 28px;
+}
+.point-composer :is(select, button):hover {
+  background: var(--line);
+}
+.point-top {
+  font-size: 14px;
+  font-weight: 550;
+}
+.point-picks {
+  overflow-x: auto;
+  padding: 2px;
+}
+.point-pick {
+  flex: none;
+  max-width: 94%;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 13px;
+}
+.point-pick img {
+  height: 60px;
+  max-width: 152px;
+  object-fit: contain;
+  border-radius: 8px;
+}
+.point-composer .point-thumb {
+  padding: 0;
+  cursor: zoom-in;
+}
+.point-thumb img {
+  display: block;
+}
+.point-review {
+  max-width: 100vw;
+  max-height: 100dvh;
+  padding: 0;
+  border: 0;
+  margin: auto;
+  background: transparent;
+}
+.point-review::backdrop {
+  background: #101010df;
+}
+.point-review button {
+  cursor: zoom-out;
+  padding: 0;
+}
+.point-review button img {
+  max-width: 98vw;
+  max-height: 96dvh;
+  width: auto;
+  height: auto;
+}
+.point-pick span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.point-composer textarea {
+  flex: 1;
+  width: 100%;
+  min-height: 44px;
+  resize: none;
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.45;
+  background: transparent;
+  border: 0;
+  padding: 4px;
+  outline: none;
+}
+.point-actions,
+.point-place,
+.point-composer p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+.point-composer .point-send {
+  background: var(--text, CanvasText);
+  color: var(--surface, Canvas);
+  font-weight: 600;
+  font-size: 13px;
+  padding: 0 15px;
+  height: 34px;
+  white-space: nowrap;
+  border-radius: 18px;
+}
+.point-composer .point-send:hover {
+  background: var(--text-soft);
+}
+.point-composer :disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.point-region {
+  margin: auto;
+  border: 0;
+  background: transparent;
+  color: white;
+  padding: 0;
+  max-width: 100vw;
+  max-height: 100dvh;
+  user-select: none;
+}
+.point-region::backdrop {
+  background: #111e;
+}
+.point-region__bar {
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+  align-items: center;
+  justify-content: center;
+}
+.point-region__picture {
+  position: relative;
+  overflow: hidden;
+  width: fit-content;
+  margin: auto;
+  cursor: crosshair;
+  touch-action: none;
+}
+.point-region__picture canvas {
+  display: block;
+  max-width: 96vw;
+  max-height: calc(100dvh - 88px);
+}
+.point-region__outline {
+  position: absolute;
+  outline: 2px solid #76adff;
+  box-shadow: 0 0 0 200vmax #0006;
+  pointer-events: none;
+}

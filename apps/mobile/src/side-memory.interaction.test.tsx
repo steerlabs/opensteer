@@ -16,7 +16,7 @@ import {
   type ParamListBase,
 } from "@react-navigation/native";
 import { sideMemory } from "./side-memory.js";
-import { homePlace, isTopLevel, type StackView } from "./top-level.js";
+import { homePlace, isTopLevel, switchDock, type StackView } from "./top-level.js";
 
 // Keep the real navigator, router and prevent-remove event handling; only omit native views.
 vi.mock("@react-navigation/native", async () => {
@@ -187,7 +187,7 @@ it("switches Home's places with the same Home and the same places, and stands ro
         >
           <Stack.Navigator>
             <Stack.Screen name="Home" component={HomeWithPlaces} />
-            {[task, page].map(({ name }) => (
+            {[task, page, { name: "ThreadTabs" }].map(({ name }) => (
               <Stack.Screen key={name} name={name} component={Screen} />
             ))}
           </Stack.Navigator>
@@ -221,6 +221,18 @@ it("switches Home's places with the same Home and the same places, and stands ro
     expect(names()).toEqual(["Home", "Thread"]);
     expect(shape()).toEqual(opened);
     expect(isTopLevel(state(), state().routes[1]!.key)).toBe(true);
+
+    // Both the bubble and native Back preserve the actual task and Home routes.
+    const taskRoutes = state().routes;
+    for (const back of ["bubble", "native"]) {
+      await go(switchDock(state(), "ThreadTabs")!);
+      expect(names()).toEqual(["Home", "Thread", "ThreadTabs"]);
+      expect(isTopLevel(state(), state().routes[2]!.key)).toBe(true);
+      expect(state().routes[2]?.params).toEqual({ deploymentId: "d", originThreadId: "task" });
+      await go(back === "bubble" ? switchDock(state(), "Thread")! : CommonActions.goBack());
+      expect(state().routes).toEqual(taskRoutes);
+      expect(shape()).toEqual(opened);
+    }
 
     // A tab opened from outside the grid lands over Tabs, so Back finds the grid.
     await enter(page);

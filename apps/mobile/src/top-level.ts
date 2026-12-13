@@ -1,10 +1,22 @@
-import type { NavigationAction } from "@react-navigation/native";
+import { StackActions, type NavigationAction } from "@react-navigation/native";
+import { isRecord } from "@opensteer/shared/isRecord";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
+import {
+  homePlace,
+  type HomePlace,
+  type StackRoute,
+  type StackView,
+  type TopLevelTarget,
+} from "./navigation-places.js";
 import { sideMemory } from "./side-memory.js";
-import { presentedFrom } from "./navigation-presentations.js";
+import { layoutRoute, presentedFrom } from "./navigation-presentations.js";
+
+export { homePlace, type HomePlace, type StackView, type TopLevelTarget };
 
 /**
- * How a Home's one stack is shaped: `[Home, root?, ...drill-ins]`.
+ * The native stack keeps Home, an optional root and the screens opened from it.
+ * The dock can open ThreadTabs directly over a Thread at any depth. The route below
+ * the grid is the return address, including a task opened from Search or another task.
  *
  * A root is anything the sidebar opens: Home itself, always mounted at the bottom, a task, a
  * connected agent's view, Done, Search, Automations, or the Home's own page. Roots are beside one
@@ -31,36 +43,6 @@ import { presentedFrom } from "./navigation-presentations.js";
  * sidebar's mark cannot disagree.
  */
 
-interface StackRoute {
-  readonly key: string;
-  readonly name: string;
-  readonly params?: object | undefined;
-  /** A route's own navigator's state, as Home's places are kept; absent until it has one. */
-  readonly state?: NestedState | undefined;
-}
-
-/** As much of a nested navigator's state as this reads; partial while a reset settles. */
-interface NestedState {
-  readonly index?: number | undefined;
-  readonly routes: readonly { readonly name: string }[];
-  readonly stale?: boolean | undefined;
-}
-
-/** As much of the stack's state as this reads. */
-export interface StackView {
-  readonly index: number;
-  readonly routes: readonly StackRoute[];
-}
-
-/**
- * A screen the sidebar, the dock, a link or Home's Send opens over the mounted Home. `Home` is
- * Home with its new task in front, `Tabs` Home with Tabs in front.
- */
-export interface TopLevelTarget {
-  readonly name: string;
-  readonly params: object;
-}
-
 /**
  * The screens that are roots when they stand directly over Home. Deeper, the same screen is a
  * drill-in: a task opened from Done, a worker's task over the task that handed it out, one task's
@@ -75,15 +57,34 @@ export const rootNames: ReadonlySet<string> = new Set([
   "Thread",
 ]);
 
-/** Home's two places, in the order its navigator keeps them: the first is where Home opens. */
-export const homePlaces = ["NewTask", "Tabs"] as const;
+/** Each pair shares one dock. Only the new task and its grid are places inside Home. */
+export type DockPlace = HomePlace | "Thread" | "ThreadTabs";
 
-export type HomePlace = (typeof homePlaces)[number];
+export function dockPlace(state: StackView): DockPlace | null {
+  if (state.routes[0]?.name !== "Home") return null;
+  const route = layoutRoute(state);
+  if (route?.name === "Home") return homePlace(route);
+  if (route?.name === "Thread" || route?.name === "ThreadTabs") return route.name;
+  return null;
+}
 
-/** The place a Home route in the stack's state shows: its navigator's route in front. */
-export function homePlace(route: StackRoute): HomePlace {
-  const places = route.state;
-  return places?.routes[places.index ?? 0]?.name === "Tabs" ? "Tabs" : "NewTask";
+/** Switch from the current screen only. A stale press cannot pop a sheet or open a second grid. */
+export function switchDock(state: StackView, to: DockPlace): NavigationAction | null {
+  const route = state.routes[state.index];
+  if (!route || !isRecord(route.params) || presentedFrom(state) >= 0) return null;
+  const { deploymentId, threadId } = route.params;
+  if (typeof deploymentId !== "string") return null;
+  if (route.name === "Thread" && to === "ThreadTabs" && typeof threadId === "string")
+    return StackActions.push("ThreadTabs", { deploymentId, originThreadId: threadId });
+  if (
+    route.name === "ThreadTabs" &&
+    to === "Thread" &&
+    state.routes[state.index - 1]?.name === "Thread"
+  )
+    return StackActions.pop(1);
+  return route.name === "Home" && (to === "NewTask" || to === "Tabs")
+    ? openTopLevel(state, placeTarget(to, deploymentId))
+    : null;
 }
 
 /** The target that brings Home forward with `place` in front. */
@@ -96,16 +97,19 @@ export function placeTarget(place: HomePlace, deploymentId: string): TopLevelTar
  * Tabs is a root of its own, if one Home holds: what stands over it, a task opened from a card
  * included, is drilled into from it. The other roots stand over Home's new task.
  */
-export function topLevelIndex(state: StackView): 0 | 1 | null {
+export function topLevelIndex(state: StackView): 0 | 1 | 2 | null {
   const home = state.routes[0];
   if (home?.name !== "Home") return null;
   const above = state.routes[1];
-  return above !== undefined &&
-    presentedFrom(state) !== 1 &&
-    homePlace(home) === "NewTask" &&
-    rootNames.has(above.name)
-    ? 1
-    : 0;
+  if (
+    above === undefined ||
+    presentedFrom(state) === 1 ||
+    homePlace(home) !== "NewTask" ||
+    !rootNames.has(above.name)
+  )
+    return 0;
+  // A root task's grid shares its Menu and drawer gesture. A nested task keeps native Back.
+  return above.name === "Thread" && state.routes[2]?.name === "ThreadTabs" ? 2 : 1;
 }
 
 /** The root in front's route, or undefined outside a Deployment's stack. */

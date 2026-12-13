@@ -98,25 +98,37 @@ export function namedPlacePart(place: PlaceItem): PlaceContentPart | null {
   if (place.kind !== "window" && place.kind !== "phone") return null;
   const machineId = DeviceIdSchema.safeParse(place.device.machineId);
   if (!machineId.success) return null;
-  const part =
-    place.kind === "phone"
-      ? PlaceContentPartSchema.safeParse({
-          display: "main",
-          machineId: machineId.data,
-          name: place.title,
-          type: "phone",
-        })
-      : place.tab.bundleId
-        ? PlaceContentPartSchema.safeParse({
-            app: {
-              bundleId: place.tab.bundleId,
-              displayName: place.tab.appName ?? place.title,
-              teamId: null,
-            },
-            machineId: machineId.data,
-            name: place.title,
-            type: "computer-app",
-          })
-        : null;
-  return part?.success ? part.data : null;
+  if (place.kind === "window") {
+    return place.tab.bundleId
+      ? namedAppPart(
+          machineId.data,
+          place.tab.bundleId,
+          place.tab.appName ?? place.title,
+          place.title,
+        )
+      : null;
+  }
+  const part = PlaceContentPartSchema.safeParse({
+    display: "main",
+    machineId: machineId.data,
+    name: place.title,
+    type: "phone",
+  });
+  return part.success ? part.data : null;
+}
+
+/** An app reference names the enrolled source computer, independently of where the task runs. */
+export function namedAppPart(
+  machineId: string,
+  bundleId: string,
+  displayName: string,
+  name = displayName,
+): PlaceContentPart | null {
+  const part = PlaceContentPartSchema.safeParse({
+    app: { bundleId, displayName, teamId: null },
+    machineId,
+    name,
+    type: "computer-app",
+  });
+  return part.success ? part.data : null;
 }

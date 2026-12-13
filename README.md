@@ -78,6 +78,7 @@ If you find a security problem, please tell us privately. See [SECURITY.md](SECU
 
 ## Documents
 
+- [Point and ask](docs/point.md) explains how to send a selection to a new or running task.
 - [Known limits](docs/known-limits.md): what Opensteer does not guarantee, and what is not built
   on purpose.
 - [Agent directory](docs/agent-directory.md): what "verified" means at consent.

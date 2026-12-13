@@ -236,7 +236,7 @@ describe("Home", () => {
       headerRight: expect.any(Function),
       headerTitle: expect.any(Function),
       headerTransparent: false,
-      title: "Home",
+      title: "New task",
       unstable_headerRightItems: expect.any(Function),
     });
   });
@@ -249,7 +249,7 @@ describe("Home", () => {
       headerRight: expect.any(Function),
       headerTitle: "",
       headerTransparent: true,
-      title: "Home",
+      title: "New task",
       unstable_headerRightItems: expect.any(Function),
     });
   });

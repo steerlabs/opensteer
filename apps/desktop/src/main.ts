@@ -1,4 +1,5 @@
 import { openInChrome } from "./app/open-in-chrome.js";
+import { DesktopPoint, pointMenu } from "./app/point.js";
 import { IphoneService } from "./iphone/iphone-service.js";
 import { IphoneStore } from "./iphone/iphone-store.js";
 import { IphoneSetup } from "./iphone/iphone-setup.js";
@@ -2219,7 +2220,37 @@ async function runDesktop(
     transport: loaded.config.accountUrl ? accountDirectory : null,
   });
   const nudgedWaitingCloudComputers = new Set<string>();
+  const point = new DesktopPoint({
+    computer: computerUse,
+    home: () => access.snapshot().selectedDeploymentId ?? null,
+    admits: admitsHomeUi,
+    locked: () => shutdown.requested || screenLockState.isLocked(),
+    prepare: () => mainProcess.prepareWindow(),
+    show: () => mainProcess.focus(),
+    workspaceFocused: () => Boolean(appWindow && !appWindow.isDestroyed() && appWindow.isFocused()),
+    openSettings: () => computerUsePermissionsPanel.openSystemSettings("screen-recording"),
+  });
+  const detachPointLock = screenLockState.subscribe((locked) => {
+    if (locked) point.clear();
+  });
+  let pointHome = access.snapshot().selectedDeploymentId;
+  const detachPointHome = access.subscribe((snapshot) => {
+    if (snapshot.selectedDeploymentId !== pointHome) {
+      pointHome = snapshot.selectedDeploymentId;
+      point.clear();
+    }
+  });
+  shutdown.signal.addEventListener(
+    "abort",
+    () => {
+      detachPointLock();
+      detachPointHome();
+      point.clear();
+    },
+    { once: true },
+  );
   const unregisterBridge = registerDesktopBridge({
+    pointSubscription: (sender, input) => point.subscribe(sender, input),
     updates: {
       state: () => updater.state(),
       subscribe: (listener) => updater.subscribe(listener),
@@ -2436,6 +2467,7 @@ async function runDesktop(
   // window entry URL knows both the cached build and whether Standard UI is required.
   let firstHomeUiSystemCheck: Promise<void> = Promise.resolve();
   const mainWindows = new ElectronWindowFactory(loaded.config, {
+    openPanel: (sender, details) => point.openPanel(sender, details),
     log: reportEvent,
     policy: appOriginPolicy,
     entry: {
@@ -2515,6 +2547,7 @@ async function runDesktop(
         });
       });
       contents.once("destroyed", () => {
+        point.documentEnded(contents);
         if (workspaceContents === contents) workspaceContents = null;
         detachMcpAuthorization();
       });
@@ -2523,6 +2556,7 @@ async function runDesktop(
       // and `did-navigate` is a committed main-frame document, never a blocked navigation.
       const abandonHostRequests = () => hostTransport.cancelForwardedRequests();
       window.webContents.on("did-navigate", (_event, url) => {
+        point.documentEnded(contents);
         abandonHostRequests();
         desktopHomeUi.committed(url);
       });
@@ -2548,6 +2582,7 @@ async function runDesktop(
           );
       });
       window.webContents.on("render-process-gone", (_event, details) => {
+        point.documentEnded(contents);
         abandonHostRequests();
         if (!shutdown.requested && details.reason !== "clean-exit") {
           telemetry.record({
@@ -2861,6 +2896,15 @@ async function runDesktop(
   Menu.setApplicationMenu(
     createDesktopApplicationMenu({
       quit: quitRouting.actions,
+      ...(process.platform === "darwin" && computerUse.supported
+        ? {
+            pointItems: pointMenu(
+              point,
+              path.join(loaded.config.dataDirectory, "point-shortcut"),
+              shutdown.signal,
+            ),
+          }
+        : {}),
       displayName: resolveDesktopAppBranding(app.getVersion()).displayName,
       workspaceContents: (window) => (mainWindows.owns(window) ? window.webContents : null),
       browserKey: (key) => browserPresentation.menuKey(key),

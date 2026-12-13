@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 /*
  * The tab dock, pressed and read the way a person does. What can go wrong:
- * - it stays over a task, a tab or anything else drilled into, or over the keyboard;
+ * - it stays over a browser page, an unrelated screen or the keyboard;
  * - it stays in view and touchable under a sheet or modal over a root (Android draws the sheet
  *   inside the stack's view, so the dock would stand over it and take its taps), or the field
  *   beneath reflows as a sheet comes and goes;
@@ -127,10 +127,10 @@ function Field(props: { readonly inUse?: boolean; readonly onTop?: () => void })
 
 function mount(props: {
   readonly covered?: boolean;
-  readonly current: "NewTask" | "Tabs" | null;
+  readonly current: "NewTask" | "Tabs" | "Thread" | "ThreadTabs" | null;
   readonly inUse?: boolean;
   readonly placement?: "bar" | "rail" | null;
-  readonly onSelect?: (destination: "NewTask" | "Tabs") => void;
+  readonly onSelect?: (destination: "NewTask" | "Tabs" | "Thread" | "ThreadTabs") => void;
   readonly onTop?: () => void;
 }) {
   const container = document.createElement("div");
@@ -168,7 +168,7 @@ function mount(props: {
     );
   return Object.assign(container, {
     /** The same layer once Home has moved to the place `to`, or another screen is in front. */
-    arrive: (to: "NewTask" | "Tabs" | null) => {
+    arrive: (to: "NewTask" | "Tabs" | "Thread" | "ThreadTabs" | null) => {
       current = to;
       draw(props.inUse === true, props.covered === true);
     },
@@ -201,16 +201,37 @@ describe("the tab dock", () => {
     const home = tab(container, "home");
     const tabs = tab(container, "tabs");
     expect([home.getAttribute("role"), tabs.getAttribute("role")]).toEqual(["tab", "tab"]);
-    expect(home.getAttribute("aria-label")).toBe("Home");
+    expect(home.getAttribute("aria-label")).toBe("New task");
     expect(tabs.getAttribute("aria-label")).toBe("Tabs");
     expect(home.getAttribute("aria-selected")).toBe("true");
     expect(tabs.getAttribute("aria-selected")).toBe("false");
-    expect(home.querySelector("[data-symbol]")?.getAttribute("data-symbol")).toBe("house.fill");
+    expect(home.querySelector("[data-symbol]")?.getAttribute("data-symbol")).toBe(
+      "bubble.left.fill",
+    );
     expect(tabs.querySelector("[data-symbol]")?.getAttribute("data-symbol")).toBe(
       "square.on.square",
     );
     // No words on screen: the glyphs and their names for a screen reader say it.
     expect(dock(container)!.textContent).toBe("");
+  });
+
+  it("switches a conversation to its own grid and returns without opening a new task", () => {
+    const onSelect = vi.fn();
+    const onTop = vi.fn();
+    const container = mount({ current: "Thread", onSelect, onTop });
+    expect(shown(container)).toBe(true);
+    expect(tab(container, "home").getAttribute("aria-label")).toBe("Current task");
+    act(() => tab(container, "home").click());
+    expect(onTop).not.toHaveBeenCalled();
+    act(() => tab(container, "tabs").click());
+    expect(onSelect).toHaveBeenLastCalledWith("ThreadTabs");
+    container.arrive("ThreadTabs");
+    expect(tab(container, "home").querySelector("[data-symbol]")?.getAttribute("data-symbol")).toBe(
+      "bubble.left",
+    );
+    expect(tab(container, "tabs").getAttribute("aria-selected")).toBe("true");
+    act(() => tab(container, "home").click());
+    expect(onSelect).toHaveBeenLastCalledWith("Thread");
   });
 
   it("is in view on a root, with the field beside it keeping its room", () => {
@@ -221,7 +242,7 @@ describe("the tab dock", () => {
     expect(room(container)).toBe(92 + 8);
   });
 
-  it("leaves a task, a tab and anything else drilled into the whole screen", () => {
+  it("leaves a tab and other screens the whole screen", () => {
     const container = mount({ current: null });
     expect(shown(container)).toBe(false);
     expect(room(container)).toBe(0);
@@ -322,14 +343,16 @@ describe("the tab dock", () => {
     harness.working = 1;
     const container = mount({ current: "Tabs" });
     expect(tab(container, "home").getAttribute("aria-label")).toBe(
-      "Home, 2 waiting for your answer",
+      "New task, 2 waiting for your answer",
     );
     expect(tab(container, "tabs").getAttribute("aria-label")).toBe("Tabs, an agent is working");
     expect(container.querySelector('[data-testid="tab-dock-home-mark"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="tab-dock-tabs-mark"]')).toBeNull();
     const onHome = mount({ current: "NewTask" });
     // Still said to a screen reader, never drawn on the place in front.
-    expect(tab(onHome, "home").getAttribute("aria-label")).toBe("Home, 2 waiting for your answer");
+    expect(tab(onHome, "home").getAttribute("aria-label")).toBe(
+      "New task, 2 waiting for your answer",
+    );
     expect(onHome.querySelector('[data-testid="tab-dock-home-mark"]')).toBeNull();
     expect(onHome.querySelector('[data-testid="tab-dock-tabs-mark"]')).not.toBeNull();
     harness.asking = 0;

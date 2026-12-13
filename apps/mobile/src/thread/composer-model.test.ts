@@ -18,6 +18,13 @@ const idle: ComposerState = {
 };
 
 describe("composerView", () => {
+  it("keeps Send and the draft in a docked capsule until editing or showing the shelf", () => {
+    const draft = { ...idle, text: "A draft", attachments: 1, compactAtRest: true };
+    expect(composerView(draft)).toMatchObject({ expanded: false, action: "send", canSend: true });
+    expect(composerView({ ...draft, focused: true }).expanded).toBe(true);
+    expect(composerView({ ...draft, presenting: true }).expanded).toBe(true);
+  });
+
   it("does not send whitespace, but stays open for it", () => {
     const view = composerView({ ...idle, text: "   " });
     expect(view.canSend).toBe(false);

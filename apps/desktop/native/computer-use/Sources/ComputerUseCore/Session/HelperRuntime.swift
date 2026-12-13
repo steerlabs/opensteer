@@ -37,7 +37,7 @@ public final class HelperRuntime {
     "display.resolve", "display.start", "display.demand", "display.refresh", "display.stop",
     "display.attach", "display.input-reset", "display.input",
     "view.open", "view.activate", "view.renew", "view.close",
-    "permissions.get", "session.open", "session.close", "helper.exit",
+    "permissions.get", "point.pick", "session.open", "session.close", "helper.exit",
     "data.status", "data.request", "data.invoke",
     "imessage.account", "imessage.poll", "imessage.send",
   ]
@@ -456,6 +456,13 @@ public final class HelperRuntime {
       throw HelperError(.failed, "This connection has already said hello.")
     case "permissions.get":
       return Wire.PermissionsResult(permissions: refreshPermissions(deferRestart: true))
+    case "point.pick":
+      return try await PointPicker.pick {
+        try budget.check()
+        try Self.requireUnlocked()
+        guard !self.closedConnectionIDs.contains(connection.id)
+        else { throw HelperError(.unsupported, "Point is no longer available.") }
+      }
     case "permissions.request":
       let params = try envelope.decodeParams(Wire.PermissionsRequestParams.self, method: method)
       let pane = try params.validatedPane()
