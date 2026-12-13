@@ -10,6 +10,14 @@ import {
   type MockCloudComputerScene,
 } from "@opensteer/client/mock";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+// The offer ships switched off until the Cloud Computer launches; these tests read it on.
+const offer = vi.hoisted(() => ({ on: true }));
+vi.mock("../computers/cloud-computer-offer.js", () => ({
+  get phoneOffersCloudComputer() {
+    return offer.on;
+  },
+}));
 import type {
   NativeSettingsPageProps,
   NativeSettingsRow,
@@ -336,6 +344,16 @@ describe("Opensteer Cloud Computer on the phone", () => {
     expect(section("failed")?.footer?.text).toBe(
       "Sign-in isn’t available in this version of Opensteer.",
     );
+  });
+
+  it("gives no website to set one up on while the phone doesn't offer one", async () => {
+    offer.on = false;
+    try {
+      await open("none");
+      expect(section("website-checkout")).toBeUndefined();
+    } finally {
+      offer.on = true;
+    }
   });
 
   it("names no website it doesn't have", async () => {

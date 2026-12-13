@@ -11,6 +11,7 @@ import {
 import { useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { space } from "../theme.js";
+import { phoneOffersCloudComputer } from "./cloud-computer-offer.js";
 import { AppText } from "../ui/primitives.js";
 
 /**
@@ -70,6 +71,7 @@ export function useCloudSuggestion(input: {
   const current = useSyncExternalStore(subscribe, snapshot, snapshot);
   const now = input.now ?? Date.now;
   const visible =
+    phoneOffersCloudComputer &&
     current.loaded &&
     cloudSuggestionVisible({
       homeKind: input.homeKind,

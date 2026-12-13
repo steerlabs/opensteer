@@ -1,3 +1,4 @@
+import { phoneOffersCloudComputer } from "../computers/cloud-computer-offer.js";
 import { phoneShowsCloudComputerPrice } from "./cloud-computer-entry.js";
 import {
   cloudComputerDeleteInput,
@@ -265,7 +266,9 @@ export function cloudComputerSections(props: {
             },
           ]),
       changes(),
-      ...(screen.plan ? [website("checkout", cloudWords("cloud.checkoutWebDetail"))] : []),
+      ...(screen.plan && phoneOffersCloudComputer
+        ? [website("checkout", cloudWords("cloud.checkoutWebDetail"))]
+        : []),
     ];
   if (screen.kind === "preparing")
     return [

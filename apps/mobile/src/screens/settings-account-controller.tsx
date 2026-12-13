@@ -7,6 +7,7 @@ import { cloudComputerEntryDetail, cloudWords } from "@opensteer/client/computer
 import { useNavigation } from "@react-navigation/native";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, Linking } from "react-native";
+import { phoneOffersCloudComputer } from "../computers/cloud-computer-offer.js";
 import { thisPhoneNoun } from "../computers/phone-noun.js";
 import { mobileRemoteAccessPort } from "../client/remote-access-port.js";
 import {
@@ -319,21 +320,22 @@ function AccountSettingsContent(props: {
         act,
       ),
     );
-  sections.push({
-    key: "cloud-computer",
-    title: "",
-    rows: [
-      {
-        key: "cloud-computer",
-        kind: "button",
-        label: cloudWords("cloud.entry.title"),
-        detail: cloudComputerEntryDetail(home.kind.kind),
-        symbol: "cloud",
-        opens: true,
-        onPress: () => navigation.navigate("CloudComputer"),
-      },
-    ],
-  });
+  if (phoneOffersCloudComputer || home.kind.kind === "cloud")
+    sections.push({
+      key: "cloud-computer",
+      title: "",
+      rows: [
+        {
+          key: "cloud-computer",
+          kind: "button",
+          label: cloudWords("cloud.entry.title"),
+          detail: cloudComputerEntryDetail(home.kind.kind),
+          symbol: "cloud",
+          opens: true,
+          onPress: () => navigation.navigate("CloudComputer"),
+        },
+      ],
+    });
   if (host && (sessions === null || sessions.length > 0))
     sections.push({
       key: "sessions",
