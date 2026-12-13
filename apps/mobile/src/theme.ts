@@ -84,9 +84,10 @@ export const color = {
   blueWash: "rgba(132, 181, 224, 0.09)",
   blueLine: "rgba(132, 181, 224, 0.32)",
 
-  /** Grounds that must read over any photo: a remove badge, an upload's veil. */
+  /** Grounds that must read over any photo: a remove badge, an upload's veil, a results scrim. */
   scrimBadge: "rgba(8, 8, 8, 0.72)",
   scrimMedia: "rgba(8, 8, 8, 0.46)",
+  scrimOverlay: "rgba(8, 8, 8, 0.6)",
 } as const;
 
 /** The web's even 2px rhythm through 24px, then 4px steps. */
@@ -170,6 +171,7 @@ export const type = {
   secondary: { fontWeight: "400", fontSize: 15, lineHeight: 21 },
   secondaryMedium: { fontWeight: "500", fontSize: 15, lineHeight: 21 },
   caption: { fontWeight: "400", fontSize: 13, lineHeight: 18 },
+  captionMedium: { fontWeight: "500", fontSize: 13, lineHeight: 18 },
   action: { fontWeight: "600", fontSize: 17, lineHeight: 24 },
   /**
    * Long Markdown in a task's column: a reading measure a point under iOS body

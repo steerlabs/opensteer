@@ -12,10 +12,10 @@ import { StyleSheet, View } from "react-native";
 import { tabRoute } from "../browser/surface-route.js";
 import type { RootParamList } from "../navigation.js";
 import { useHereDeviceId } from "../computers/here-device.js";
-import { useTabZoom, type ZoomOrigin } from "../shell/tab-zoom.js";
+import { useTabZoom } from "../shell/tab-zoom.js";
 import { useLastShownTab } from "../tabs/last-tab.js";
 import { tabActionKey, tabActionSpecs } from "../tabs/tab-actions.js";
-import { TabList } from "../tabs/tab-list.js";
+import { TabList, type TabOpenVia } from "../tabs/tab-list.js";
 import { useTaskTabScope } from "../tabs/use-tabs.js";
 import { space } from "../theme.js";
 import { Gated } from "../ui/connection-gate.js";
@@ -150,7 +150,17 @@ function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): 
   // (Reduce Motion, a card not yet measured) the tab is pushed as any screen is.
   const zoom = useTabZoom();
   const open = useCallback(
-    (tabId: TabId, from?: ZoomOrigin) => {
+    (tabId: TabId, via: TabOpenVia) => {
+      if (via.kind === "bar") {
+        if (!navigation.isFocused()) return;
+        navigation.dispatch(
+          StackActions.push("WorkspaceBrowser", {
+            ...tabRoute(deploymentId, tabId),
+            arrival: "new-tab",
+          }),
+        );
+        return;
+      }
       const push = (arrival?: "card") => {
         // The person went elsewhere while the card grew: the tab is not pushed over that.
         if (arrival === "card" && !navigation.isFocused()) {
@@ -164,8 +174,8 @@ function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): 
           }),
         );
       };
-      if (from === undefined || zoom === null) push();
-      else zoom.open(from, push);
+      if (via.from === undefined || zoom === null) push();
+      else zoom.open(via.from, push);
     },
     [deploymentId, navigation, zoom],
   );
@@ -195,6 +205,7 @@ function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): 
   return (
     <Screen edgeToEdge>
       <TabList
+        deploymentId={deploymentId}
         empty={
           syncing ? (
             <PlaceholderRows />

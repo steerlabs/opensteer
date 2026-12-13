@@ -107,7 +107,8 @@ import {
   type TaskShelf,
 } from "../threads/task-row.js";
 import { tabsGlanceLabel, useTabsGlance } from "../tabs/use-tabs-at-work.js";
-import { useContentInsets } from "../ui/pane.js";
+import { useContentInsets, useTopBand } from "../ui/pane.js";
+import { physicalPadding, physicalSide } from "../ui/physical-edges.js";
 import { useRetainedScroll, type ScrollMemory } from "../ui/retained-scroll.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
 import { Symbol, type SymbolName } from "../ui/symbol.js";
@@ -362,6 +363,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   readonly width: number;
 }): ReactNode {
   const insets = useContentInsets();
+  const band = useTopBand();
   const { actions, deploymentId, destination, docked, selectedThreadId, visible } = props;
   const selectHost = useCallback(
     ({ rows, selection }: MobileClientState) =>
@@ -549,7 +551,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     model === null || seen === null || model.quietScope === null
       ? 0
       : quietlyMoved(model.done, seen[model.quietScope] ?? null, Date.now()).length;
-  const top = sidebarTop(insets.top, props.clearanceTop, Platform.OS === "ios");
+  const top = sidebarTop(band, props.clearanceTop);
   // Beside the vertical bar the capsule stands where the tab dock stood, level with its foot.
   const bottom = rail
     ? Math.max(deriveComposerBottomInset(insets.bottom, duoBarInset), props.clearanceBottom)
@@ -565,8 +567,15 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     top,
     bottom: bottom + footRoom,
   });
-  const closeEnd = (rtl ? sideLeft : sideRight) + controlGutter;
-  const closeClearance = controlGutter - listGutter + touchTarget + space[8];
+  // Unfolded Duo places the drawer's top row inside the 82pt status band, so Close and New task
+  // clear the status cluster horizontally while the footer keeps ordinary edge insets.
+  const headLeft = band.inBand && !docked && !rail ? Math.max(sideLeft, band.left) : sideLeft;
+  const headRight = band.inBand && !docked && !rail ? Math.max(sideRight, band.right) : sideRight;
+  const closeEnd = (rtl ? headLeft : headRight) + controlGutter;
+  const footEnd = (rtl ? sideLeft : sideRight) + controlGutter;
+  const headStartExtra = Math.max(0, (rtl ? headRight : headLeft) - (rtl ? sideRight : sideLeft));
+  const headEndExtra = Math.max(0, (rtl ? headLeft : headRight) - (rtl ? sideLeft : sideRight));
+  const closeClearance = headEndExtra + controlGutter - listGutter + touchTarget + space[8];
   const fadeTint = docked ? color.background : drawerFadeTint;
 
   const close = docked ? null : (
@@ -880,10 +889,9 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           onPress={actions.close}
           style={[
             styles.ground,
+            physicalPadding(listLeft, listRight, rtl),
             {
               paddingBottom: bottom + footRoom,
-              paddingLeft: listLeft,
-              paddingRight: listRight,
               paddingTop: top,
             },
           ]}
@@ -897,8 +905,12 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             <Arrive
               order={0}
               progress={progress}
-              // Clear of Close, which stands level with it.
-              style={[styles.newTaskRow, !docked && !rail && { paddingEnd: closeClearance }]}
+              // Clear of Close and any top-band status cluster standing level with it.
+              style={[
+                styles.newTaskRow,
+                headStartExtra > 0 && { paddingStart: headStartExtra },
+                !docked && !rail && { paddingEnd: closeClearance },
+              ]}
             >
               <NewTaskCapsule onPress={actions.onHome} />
             </Arrive>
@@ -946,7 +958,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             style={[
               styles.railHead,
               { top: Math.max(railHead, top), width: barColumn },
-              barOnRight ? { right: 0 } : { left: 0 },
+              physicalSide(barOnRight ? "right" : "left", 0, rtl),
             ]}
           >
             {close}
@@ -957,7 +969,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             style={[
               styles.railFoot,
               { bottom, width: barColumn },
-              barOnRight ? { right: 0 } : { left: 0 },
+              physicalSide(barOnRight ? "right" : "left", 0, rtl),
             ]}
           >
             {capsule}
@@ -977,7 +989,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
               {close}
             </Lift>
           )}
-          <Lift from="bottom" progress={progress} style={[styles.foot, { bottom, end: closeEnd }]}>
+          <Lift from="bottom" progress={progress} style={[styles.foot, { bottom, end: footEnd }]}>
             {capsule}
           </Lift>
         </>

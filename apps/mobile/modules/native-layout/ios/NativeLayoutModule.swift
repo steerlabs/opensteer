@@ -9,6 +9,14 @@ public final class NativeLayoutModule: Module {
       Events("onMetricsChange")
     }
 
+    View(PaneBarInsetsView.self) {
+      ViewName("PaneBarInsets")
+      Events("onBarInsetsChange")
+      Prop("geometry") { (view: PaneBarInsetsView, geometry: String?) in
+        view.geometry = geometry ?? ""
+      }
+    }
+
     View(ScrollEdgeView.self) {
       ViewName("ScrollEdge")
       Prop("topEffect") { (view: ScrollEdgeView, effect: String?) in

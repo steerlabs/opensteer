@@ -17,7 +17,10 @@ import { useAppForeground } from "../ui/foreground.js";
  * page loads, as Safari's does, green while an agent acts in the tab. Under Reduce
  * Motion it holds still across the edge, which still says the same thing.
  */
-export function ActivityLine(props: { readonly tone: "acting" | "loading" }): ReactNode {
+export function ActivityLine(props: {
+  readonly inset?: number | undefined;
+  readonly tone: "acting" | "loading";
+}): ReactNode {
   const reduceMotion = useReducedMotion();
   const foreground = useAppForeground();
   const [track, setTrack] = useState(0);
@@ -39,6 +42,7 @@ export function ActivityLine(props: { readonly tone: "acting" | "loading" }): Re
     transform: [{ translateX: -width + run.value * (track + width) }],
   }));
   const tint = props.tone === "loading" ? color.blue : color.green;
+  const inset = props.inset ?? space[20];
   return (
     <View
       onLayout={(event) => {
@@ -46,7 +50,7 @@ export function ActivityLine(props: { readonly tone: "acting" | "loading" }): Re
         setTrack((current) => (current === next ? current : next));
       }}
       pointerEvents="none"
-      style={styles.track}
+      style={[styles.track, { end: inset, start: inset }]}
     >
       {reduceMotion ? (
         <View style={[styles.light, { backgroundColor: tint, opacity: 0.6, width: "100%" }]} />
@@ -61,10 +65,8 @@ const styles = StyleSheet.create({
   light: { borderRadius: 2, bottom: 0, position: "absolute", top: 0 },
   track: {
     bottom: 1.5,
-    end: space[20],
-    height: 2,
+    height: 1.5,
     overflow: "hidden",
     position: "absolute",
-    start: space[20],
   },
 });

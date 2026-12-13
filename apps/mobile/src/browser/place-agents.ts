@@ -113,6 +113,26 @@ export function useRankedPlaceAgents(
 }
 
 /**
+ * The lead standing color for compact chrome (such as the collapsed mini pill):
+ * `"needs-you"` if any agent waits on the person, `"acting"` if any named or
+ * unnamed agent is working here, or `null` when only holding or idle.
+ */
+export function leadPlaceStanding(ranked: RankedPlaceAgents): "acting" | "needs-you" | null {
+  const lead = ranked.agents[0];
+  if (lead?.standing === "needs-you") return "needs-you";
+  if (lead?.standing === "acting" || ranked.unnamedActing) return "acting";
+  return null;
+}
+
+/** Compact standing for a tab, sharing the same ranking as `PlaceAgentPill`. */
+export function usePlaceStanding(
+  hostClient: HostClient,
+  tabId: string | null,
+): "acting" | "needs-you" | null {
+  return leadPlaceStanding(useRankedPlaceAgents(hostClient, tabId));
+}
+
+/**
  * The first agent in a tab that waits on the person, or null. It reads no activity, so an agent
  * starting or stopping in the tab never redraws what holds it: only a question does.
  */

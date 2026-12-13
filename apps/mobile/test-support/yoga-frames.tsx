@@ -73,6 +73,8 @@ function host(kind: Host["kind"], props: Record<string, unknown>, children: Reac
   const label = props["accessibilityLabel"];
   if (typeof label === "string") attributes["aria-label"] = label;
   if (typeof props["testID"] === "string") attributes["data-testid"] = props["testID"];
+  if (typeof props["placeholder"] === "string")
+    attributes["data-placeholder"] = props["placeholder"];
   if (
     props["accessibilityRole"] === "button" ||
     props["accessibilityRole"] === "link" ||
@@ -209,6 +211,7 @@ export const layoutReanimated = {
   LinearTransition: { duration: () => ({}) },
   cancelAnimation: () => undefined,
   Easing: { inOut: () => undefined, ease: undefined, linear: undefined },
+  ReduceMotion: { Always: "always", Never: "never", System: "system" },
   useAnimatedStyle: () => ({}),
   useReducedMotion: () => false,
   withRepeat: (value: unknown) => value,

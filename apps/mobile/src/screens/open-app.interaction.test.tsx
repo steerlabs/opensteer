@@ -35,6 +35,7 @@ const overTabs = [
 const state = vi.hoisted(() => ({
   host: null as MockHostClient | null,
   focused: true,
+  blurListeners: new Set<() => void>(),
   goBack: vi.fn(),
   dispatch: vi.fn(),
   setOptions: vi.fn(),
@@ -42,6 +43,12 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({
+    addListener: (event: string, listener: () => void) => {
+      if (event === "blur") state.blurListeners.add(listener);
+      return () => {
+        if (event === "blur") state.blurListeners.delete(listener);
+      };
+    },
     isFocused: () => state.focused,
     goBack: state.goBack,
     dispatch: state.dispatch,
@@ -156,6 +163,7 @@ vi.mock("@expo/ui/community/menu", () => ({
   ),
 }));
 vi.mock("react-native", () => ({
+  I18nManager: { isRTL: false },
   Platform: {
     OS: "ios",
     select: (choices: Record<string, unknown>) => choices["ios"] ?? choices["default"],
@@ -256,6 +264,7 @@ afterEach(async () => {
   state.host?.dispose();
   vi.clearAllMocks();
   state.focused = true;
+  state.blurListeners.clear();
   state.routes = overTabs;
 });
 async function setup(options: { readonly guest?: boolean; readonly host?: MockHostClient } = {}) {
@@ -941,7 +950,9 @@ it("opens what is typed as a site, or else as a search, with the chosen profile"
   await w.render();
   await type("example.com");
   // What it would do comes first among the matches.
-  expect(container.textContent).toContain("Go to site · Guest");
+  expect(
+    container.querySelector('[data-testid^="omnibox-row:"]')?.getAttribute("aria-label"),
+  ).toContain("Go to site · Guest");
   await submit();
   expect(w.open.mock.calls.at(-1)).toEqual([
     { guest: true, kind: "page", url: "https://example.com/" },
@@ -1142,6 +1153,14 @@ it("looks up each history match's favicon in the profile that visited it", async
   await type("shared");
   expect(iconRef).toHaveBeenCalledWith(personal, page.url);
   expect(iconRef).toHaveBeenCalledWith(work, page.url);
+  // Both profiles' history rows stay visibly distinct rather than collapsing to identical "Go" tags.
+  const recentText = [...container.querySelectorAll('[data-testid="omnibox-row:recent"]')].map(
+    (row) => row.textContent ?? "",
+  );
+  expect(recentText).toEqual([
+    expect.stringContaining("Go · Personal"),
+    expect.stringContaining("Go · Work"),
+  ]);
 });
 
 it("retries the approved list", async () => {
@@ -1300,4 +1319,67 @@ it("does not prematurely retain a browser viewer when opening a page tab", async
   const tab = await openedTab(w.open);
   expect(w.host.tabViewer(tab.tabId)?.kind).toBe("page");
   expect(retainBrowserViewer).not.toHaveBeenCalled();
+});
+
+it("switches to an already-open tab on Return when its exact address is typed", async () => {
+  const w = await setup();
+  await w.render();
+  const openPage = [...w.snapshot.tabs.rows.values()].find(
+    (tab) => tab.kind === "page" && tab.state !== "unavailable" && typeof tab.url === "string",
+  )!;
+  await type(openPage.url!);
+  const firstRow = container.querySelector<HTMLButtonElement>('[data-testid^="omnibox-row:"]')!;
+  expect(firstRow.getAttribute("aria-label")).toContain("Switch to tab");
+  await submit();
+  expect(w.open).not.toHaveBeenCalled();
+  expect(state.dispatch.mock.calls).toEqual([
+    [
+      {
+        type: "REPLACE",
+        payload: {
+          name: "WorkspaceBrowser",
+          params: { arrival: "new-tab", deploymentId: "deployment", tabId: openPage.tabId },
+        },
+      },
+    ],
+  ]);
+});
+
+it("explains at the foot when Return submits with an offline profile", async () => {
+  const w = await setup();
+  const travel = w.snapshot.browserProfiles.find((profile) => profile.name === "Travel")!;
+  w.host.browserPreferences.lastBrowsingChoice = { kind: "profile", profileId: travel.id };
+  await w.render();
+  await type("example.com");
+  await submit();
+  expect(w.open).not.toHaveBeenCalled();
+  expect(container.querySelector('[data-role="action-line"]')?.textContent).toContain(
+    "Travel is on Studio iMac, which is offline.",
+  );
+});
+
+it("invalidates an in-flight open on blur even if New tab regains focus before it resolves", async () => {
+  const w = await setup();
+  const deferred = Promise.withResolvers<Tab>();
+  const created = [...w.host.getSnapshot().tabs.rows.values()][0]!;
+  w.open.mockImplementationOnce(() => deferred.promise);
+
+  await w.render();
+  await type("example.com");
+  await submit();
+  expect(w.open).toHaveBeenCalledTimes(1);
+
+  // Blur invalidates the in-flight open token immediately; refocusing before resolution must not
+  // let the stale open replace the screen.
+  await act(async () => {
+    state.focused = false;
+    for (const listener of state.blurListeners) listener();
+    state.focused = true;
+  });
+  await act(async () => {
+    deferred.resolve(created);
+    await Promise.resolve();
+  });
+
+  expect(state.dispatch).not.toHaveBeenCalled();
 });

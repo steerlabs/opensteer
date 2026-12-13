@@ -74,12 +74,13 @@ import WebKit
     case "scroll":
       return try gate.perform(input.epoch) {
         try authorization?()
-        guard action.deltaX.isFinite, action.deltaY.isFinite, let scroll = tab.webView?.scrollView else { throw BrowserRefusal.invalidArgument }
-        let inset = scroll.adjustedContentInset
+        guard action.deltaX.isFinite, action.deltaY.isFinite, let webView = tab.webView else { throw BrowserRefusal.invalidArgument }
+        let scroll = webView.scrollView
+        let inset = webView.effectiveContentInsets
         let x = ScrollAnchor.clamped(target: scroll.contentOffset.x + action.deltaX, content: scroll.contentSize.width,
-          viewport: scroll.bounds.width, leadingInset: inset.left)
+          viewport: scroll.bounds.width, leadingInset: inset.left, trailingInset: inset.right)
         let y = ScrollAnchor.clamped(target: scroll.contentOffset.y + action.deltaY, content: scroll.contentSize.height,
-          viewport: scroll.bounds.height, leadingInset: inset.top)
+          viewport: scroll.bounds.height, leadingInset: inset.top, trailingInset: inset.bottom)
         scroll.setContentOffset(CGPoint(x: x, y: y), animated: false)
         activity(tab, kind: viewer ? "viewer" : "agent", actorToken: input.actorToken)
         return ["x": x, "y": y]

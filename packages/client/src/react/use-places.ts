@@ -8,28 +8,12 @@ import { placeAgents, samePlaceAgents, type PlaceAgents } from "../host/place-ag
 import { runPlaceDestination, runPlaceSessionId } from "../host/run-place.js";
 import { hostSnapshotStore } from "../host/host-snapshot-store.js";
 import { useConnectedAgents } from "./use-connected-agents.js";
-import { useHostSelector } from "./use-host-snapshot.js";
+import { useHostSelector, useHostSelectorWhen } from "./use-host-snapshot.js";
 
 const noPlaces: readonly PlaceItem[] = [];
 /** Every listed tab as drawn, in layout order. */
 export function usePlaceList(hostClient: HostClient, enabled = true) {
-  const subscribe = useCallback(
-    (listener: () => void) => {
-      if (!enabled) return () => {};
-      const tabs = hostClient.getSnapshot().tabs.subscribe(listener);
-      const host = hostSnapshotStore(hostClient).subscribe(listener);
-      return () => {
-        tabs();
-        host();
-      };
-    },
-    [hostClient, enabled],
-  );
-  const get = useCallback(
-    () => (enabled ? placeList(hostClient.getSnapshot()) : noPlaces),
-    [hostClient, enabled],
-  );
-  return useSyncExternalStore(subscribe, get, get);
+  return useHostSelectorWhen(hostClient, enabled, placeList, noPlaces);
 }
 function subscribePlace(hostClient: HostClient, key: string | null, listener: () => void) {
   if (key === null) return () => {};

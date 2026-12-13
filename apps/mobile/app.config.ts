@@ -113,6 +113,9 @@ const config: ExpoConfig = {
     supportsTablet: true,
     // Resizing shares one navigation history and draft owner across device poses.
     infoPlist: {
+      // Allow UIKit view controllers to own status-bar visibility and style (needed on iPhone Duo
+      // so the status-bar veil and top-band overlays coordinate cleanly with native bars).
+      UIViewControllerBasedStatusBarAppearance: true,
       NSCameraUsageDescription: cameraPermission,
       NSLocalNetworkUsageDescription:
         "Opensteer uses the local network to connect to your computer.",

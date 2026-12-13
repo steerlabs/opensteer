@@ -3,6 +3,7 @@ import * as ReactNative from "react-native";
 import type { NativeSyntheticEvent, ViewStyle } from "react-native";
 import {
   NativeLayoutMetricsView,
+  type NativeEdgeInsets,
   type NativeLayoutMetrics,
 } from "../../modules/native-layout/index.js";
 import { space } from "../theme.js";
@@ -11,7 +12,24 @@ const NativeLayoutContext = createContext<NativeLayoutMetrics | null>(null);
 const rootStyle: ViewStyle = { flex: 1 };
 const fillStyle: ViewStyle = { bottom: 0, left: 0, position: "absolute", right: 0, top: 0 };
 
-function sameNativeLayoutMetrics(left: NativeLayoutMetrics, right: NativeLayoutMetrics): boolean {
+function sameEdgeInsets(
+  left: NativeEdgeInsets | undefined,
+  right: NativeEdgeInsets | undefined,
+): boolean {
+  if (left === right) return true;
+  if (left === undefined || right === undefined) return false;
+  return (
+    left.top === right.top &&
+    left.left === right.left &&
+    left.bottom === right.bottom &&
+    left.right === right.right
+  );
+}
+
+export function sameNativeLayoutMetrics(
+  left: NativeLayoutMetrics,
+  right: NativeLayoutMetrics,
+): boolean {
   if (
     left.width !== right.width ||
     left.height !== right.height ||
@@ -19,10 +37,8 @@ function sameNativeLayoutMetrics(left: NativeLayoutMetrics, right: NativeLayoutM
     left.horizontalSizeClass !== right.horizontalSizeClass ||
     left.verticalBarEdge !== right.verticalBarEdge ||
     left.bottomBarInset !== right.bottomBarInset ||
-    left.safeArea.top !== right.safeArea.top ||
-    left.safeArea.bottom !== right.safeArea.bottom ||
-    left.safeArea.left !== right.safeArea.left ||
-    left.safeArea.right !== right.safeArea.right ||
+    !sameEdgeInsets(left.topBarInsets, right.topBarInsets) ||
+    !sameEdgeInsets(left.safeArea, right.safeArea) ||
     left.reservedRegions.length !== right.reservedRegions.length
   ) {
     return false;

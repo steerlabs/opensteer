@@ -22,11 +22,14 @@ import {
   type KeyboardChatScrollViewProps,
   useReanimatedKeyboardAnimation,
 } from "react-native-keyboard-controller";
-import Animated, { useAnimatedStyle, type SharedValue } from "react-native-reanimated";
+import Animated, { type SharedValue } from "react-native-reanimated";
 import { bottomBarHeight, useBottomBar } from "../shell/bottom-bar.js";
 import { useTabDockReserve } from "../shell/tab-dock-room.js";
 import { color, space } from "../theme.js";
+import { dockOffset, useKeyboardLift } from "../ui/keyboard-lift.js";
 import { move } from "../ui/motion.js";
+
+export { dockOffset };
 
 // The controller still derives its ref from the pre-0.88 ScrollView class type.
 const KeyboardDockScrollView = KeyboardChatScrollView as ComponentType<
@@ -185,12 +188,10 @@ export function ComposerDockLayout(props: {
  * and goes, for what floats just above the dock, such as a jump-to-latest pill.
  */
 export function OverDock(props: { readonly children: ReactNode }): ReactNode {
-  const { follow, height, progress, settle } = useDockKeyboard();
-  const lift = useAnimatedStyle(() => ({
-    transform: [{ translateY: dockOffset(follow, height.value, progress.value, settle) }],
-  }));
+  const { follow, settle } = use(DockLayoutContext);
+  const lift = useKeyboardLift({ follow, settle });
   return (
-    <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, lift]}>
+    <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, lift.style]}>
       {props.children}
     </Animated.View>
   );
@@ -210,17 +211,6 @@ export function useDockKeyboard(): {
   const { follow, settle } = use(DockLayoutContext);
   const { height, progress } = useReanimatedKeyboardAnimation();
   return { follow, height, progress, settle };
-}
-
-/** How far the dock is moved from where it rests: negative as it rises over the keyboard. */
-export function dockOffset(
-  follow: boolean,
-  height: number,
-  progress: number,
-  settle: number,
-): number {
-  "worklet";
-  return (follow ? height : 0) + progress * settle;
 }
 
 /**
