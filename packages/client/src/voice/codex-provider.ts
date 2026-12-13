@@ -22,6 +22,8 @@ export interface RealtimeVoiceProviderInput extends VoiceTimers {
     "voice.start" | "voice.renew" | "voice.say" | "voice.context" | "voice.stop"
   >;
   readonly media: VoiceMediaPort;
+  /** Reports current meter demand and changes. A direct caller listens through onEvent. */
+  readonly subscribeMetering?: (setActive: (active: boolean) => void) => () => void;
   readonly environmentId: string;
   readonly harnessInstanceId: string;
   /** Only Codex's two-model transport requires a handoff to the working agent. */
@@ -76,6 +78,9 @@ export function createCodexVoiceProvider(input: RealtimeVoiceProviderInput): Voi
       let renewTimer: VoiceTimer | null = null;
       let leaseTimer: VoiceTimer | null = null;
       let levelTimer: VoiceTimer | null = null;
+      let unsubscribeMetering: (() => void) | undefined;
+      let metering = !input.subscribeMetering;
+      let sampling = false;
       let ended = false;
       let opened = false;
       let hostMayHoldCall = false;
@@ -104,6 +109,7 @@ export function createCodexVoiceProvider(input: RealtimeVoiceProviderInput): Voi
         playbackHeld = held;
         try {
           for (const track of output?.getAudioTracks() ?? []) track.enabled = !held;
+          syncMetering();
         } catch {
           void finish("failed");
         }
@@ -153,6 +159,7 @@ export function createCodexVoiceProvider(input: RealtimeVoiceProviderInput): Voi
           () => {
             if (microphoneTrack) microphoneTrack.onended = null;
           },
+          () => unsubscribeMetering?.(),
           () => channel?.close(),
           () => pc?.close(),
           () => {
@@ -288,11 +295,27 @@ export function createCodexVoiceProvider(input: RealtimeVoiceProviderInput): Voi
         }
         if (!ended) scheduleRenew(startedAt);
       };
+      const needsLevels = () =>
+        opened &&
+        !ended &&
+        metering &&
+        pc?.connectionState !== "disconnected" &&
+        (microphoneTrack?.enabled || (output && !playbackHeld));
+      const syncMetering = () => {
+        if (!needsLevels()) {
+          timers.clear(levelTimer);
+          levelTimer = null;
+        } else if (levelTimer === null && !sampling) {
+          levelTimer = timers.set(() => void levels(), 100);
+        }
+      };
       const levels = async () => {
-        if (ended || !pc) return;
+        levelTimer = null;
+        if (!needsLevels() || !pc) return;
+        sampling = true;
         try {
           const stats = await pc.getStats();
-          if (ended) return;
+          if (!needsLevels()) return;
           let mic = 0;
           let output = 0;
           stats.forEach((value: unknown) => {
@@ -310,11 +333,10 @@ export function createCodexVoiceProvider(input: RealtimeVoiceProviderInput): Voi
           });
         } catch {
           /* Metering cannot end a healthy call. */
+        } finally {
+          sampling = false;
+          syncMetering();
         }
-        if (!ended)
-          levelTimer = timers.set(() => {
-            void levels();
-          }, 100);
       };
       try {
         if (ended) throw new VoiceStartError("connection-failed");
@@ -369,6 +391,7 @@ export function createCodexVoiceProvider(input: RealtimeVoiceProviderInput): Voi
             output = event.streams[0];
             playback = input.media.playRemote(output);
             if (playbackHeld) for (const track of output.getAudioTracks()) track.enabled = false;
+            syncMetering();
           } catch {
             void finish("failed");
           }
@@ -376,6 +399,7 @@ export function createCodexVoiceProvider(input: RealtimeVoiceProviderInput): Voi
         pc.onconnectionstatechange = () => {
           if (pc?.connectionState === "failed" || pc?.connectionState === "closed")
             void finish("connection-lost");
+          else syncMetering();
         };
         const offer = await pending(pc.createOffer());
         await pending(pc.setLocalDescription(offer));
@@ -438,9 +462,11 @@ export function createCodexVoiceProvider(input: RealtimeVoiceProviderInput): Voi
         if (ended) throw new VoiceStartError("connection-failed");
         opened = true;
         scheduleRenew(admittedAt);
-        levelTimer = timers.set(() => {
-          void levels();
-        }, 100);
+        unsubscribeMetering = input.subscribeMetering?.((active) => {
+          metering = active;
+          syncMetering();
+        });
+        syncMetering();
         const { threadId, runId } = result.data;
         // A refusal ends the call; a transport failure has an unknown outcome and is the caller's to retry.
         const control = async (
@@ -462,6 +488,7 @@ export function createCodexVoiceProvider(input: RealtimeVoiceProviderInput): Voi
               local?.getAudioTracks().forEach((track) => {
                 track.enabled = !muted;
               });
+            syncMetering();
           },
           close: () => finish("stopped"),
         };

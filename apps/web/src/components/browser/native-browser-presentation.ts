@@ -1,4 +1,3 @@
-import { observeResize } from "@opensteer/shared/resizeObserver";
 import { BrowserSessionIdSchema, type BrowserSurfaceId } from "@opensteer/core";
 import type { HostClient } from "@opensteer/client/host";
 import type {
@@ -6,7 +5,15 @@ import type {
   DesktopBrowserPresentationTarget,
   DesktopWindowRect,
 } from "@opensteer/protocol/desktop";
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import {
   nativeBrowserPresented,
@@ -16,7 +23,65 @@ import {
 export type BrowserHandoff = "pending" | "admitted" | "terminal";
 
 export type NativeBrowserPlacement = Extract<DesktopBrowserPresentationEvent, { type: "placed" }>;
+export interface NativePlacementStore {
+  readonly get: () => NativeBrowserPlacement | null;
+  readonly subscribe: (listener: () => void) => () => void;
+}
 type FindResult = Extract<DesktopBrowserPresentationEvent, { type: "find" }>;
+
+const placementSettleMs = 150;
+
+function sameRect(left: DesktopWindowRect | null, right: DesktopWindowRect): boolean {
+  return (
+    left !== null &&
+    left.x === right.x &&
+    left.y === right.y &&
+    left.width === right.width &&
+    left.height === right.height
+  );
+}
+
+/**
+ * Whether two `placed` events carry the same React-visible presentation flags: continuous
+ * `{ x, y, width, height }` drag ticks on a stage-filling native page need no React re-render.
+ */
+function samePlacementState(
+  left: NativeBrowserPlacement | null,
+  right: NativeBrowserPlacement | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  if (
+    left.presentationId !== right.presentationId ||
+    left.revision !== right.revision ||
+    left.sessionId !== right.sessionId ||
+    left.surfaceId !== right.surfaceId ||
+    left.appZoomFactor !== right.appZoomFactor ||
+    left.glass !== right.glass ||
+    (left.parked === true) !== (right.parked === true) ||
+    left.croppedBottom !== right.croppedBottom ||
+    left.croppedRight !== right.croppedRight
+  )
+    return false;
+  const leftGeo = nativeBrowserGeometry(left)!;
+  const rightGeo = nativeBrowserGeometry(right)!;
+  if (leftGeo.sized !== rightGeo.sized || leftGeo.fitAvailable !== rightGeo.fitAvailable)
+    return false;
+  if (
+    rightGeo.sized &&
+    (left.bounds.x - left.stage.x !== right.bounds.x - right.stage.x ||
+      left.bounds.y - left.stage.y !== right.bounds.y - right.stage.y ||
+      left.bounds.width !== right.bounds.width ||
+      left.bounds.height !== right.bounds.height)
+  )
+    return false;
+  if (
+    rightGeo.fitAvailable &&
+    (left.viewport.width !== right.viewport.width || left.viewport.height !== right.viewport.height)
+  )
+    return false;
+  return true;
+}
 
 export function useBrowserPresentationMode(
   hostClient: HostClient,
@@ -92,6 +157,20 @@ export function useNativeBrowserPresentation({
   const bridge = desktopBridge()?.browserPresentation;
   const target = useRef<DesktopBrowserPresentationTarget | null>(null);
   const [placement, setPlacement] = useState<NativeBrowserPlacement | null>(null);
+  const latestPlacement = useRef<NativeBrowserPlacement | null>(null);
+  const placementListeners = useRef(new Set<() => void>());
+  const placementStore = useMemo<NativePlacementStore>(
+    () => ({
+      get: () => latestPlacement.current,
+      subscribe: (listener) => {
+        placementListeners.current.add(listener);
+        return () => {
+          placementListeners.current.delete(listener);
+        };
+      },
+    }),
+    [],
+  );
   const [error, setError] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [findResult, setFindResult] = useState<FindResult | null>(null);
@@ -132,10 +211,29 @@ export function useNativeBrowserPresentation({
     let dirty = false;
     let showingSession: string | null = null;
     let showingSurface: BrowserSurfaceId | null = null;
-    let lastRect = "";
+    let lastRect: DesktopWindowRect | null = null;
     let showingGeneration: number | null = null;
     let blockedGeneration: number | null = null;
     let pendingEvents: DesktopBrowserPresentationEvent[] = [];
+    let committedPlacement: NativeBrowserPlacement | null = null;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearSettleTimer = () => {
+      if (settleTimer !== null) {
+        clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+    };
+    const publishPlacement = (next: NativeBrowserPlacement | null) => {
+      if (latestPlacement.current === next) return;
+      latestPlacement.current = next;
+      for (const listener of placementListeners.current) listener();
+    };
+    const commitPlacement = (next: NativeBrowserPlacement | null) => {
+      clearSettleTimer();
+      committedPlacement = next;
+      publishPlacement(next);
+      setPlacement(next);
+    };
     const event = (event: DesktopBrowserPresentationEvent, buffer = true) => {
       if (event.type === "key" || event.type === "window-focus") return;
       if (busy && buffer && event.type !== "ended") {
@@ -155,7 +253,27 @@ export function useNativeBrowserPresentation({
       if ("revision" in event && event.revision < current.revision) return;
       if ("revision" in event) target.current = { ...current, revision: event.revision };
       if (event.type === "placed") {
-        setPlacement(event);
+        if (!samePlacementState(committedPlacement, event)) {
+          commitPlacement(event);
+        } else {
+          publishPlacement(event);
+          if (
+            committedPlacement !== null &&
+            (committedPlacement.geometryRevision !== event.geometryRevision ||
+              committedPlacement.viewport.width !== event.viewport.width ||
+              committedPlacement.viewport.height !== event.viewport.height ||
+              !sameRect(committedPlacement.bounds, event.bounds) ||
+              !sameRect(committedPlacement.stage, event.stage))
+          ) {
+            clearSettleTimer();
+            settleTimer = setTimeout(() => {
+              settleTimer = null;
+              if (!disposed && latestPlacement.current) commitPlacement(latestPlacement.current);
+            }, placementSettleMs);
+          } else {
+            clearSettleTimer();
+          }
+        }
         nativeBrowserPresented(
           event.parked ? null : { presentationId: event.presentationId, revision: event.revision },
         );
@@ -168,7 +286,7 @@ export function useNativeBrowserPresentation({
         // fresh admission. Layout changes alone must not retry a closed socket.
         blockedGeneration = showingGeneration;
         target.current = null;
-        setPlacement(null);
+        commitPlacement(null);
         nativeBrowserPresented(null);
         if (showingGeneration === desired.current.generation) {
           setError(
@@ -187,7 +305,7 @@ export function useNativeBrowserPresentation({
       finishPending();
       const current = target.current;
       target.current = null;
-      setPlacement(null);
+      commitPlacement(null);
       setFullscreen(false);
       setFindResult(null);
       nativeBrowserPresented(null);
@@ -195,7 +313,7 @@ export function useNativeBrowserPresentation({
       showingSession = null;
       showingSurface = null;
       showingGeneration = null;
-      lastRect = "";
+      lastRect = null;
     };
     const measure = async () => {
       frame = 0;
@@ -232,12 +350,11 @@ export function useNativeBrowserPresentation({
         release();
         return;
       }
-      const serialized = JSON.stringify(rect);
       if (
         target.current &&
         showingSession === next.sessionId &&
         showingSurface === next.surfaceId &&
-        lastRect === serialized &&
+        sameRect(lastRect, rect) &&
         showingGeneration === next.generation
       )
         return;
@@ -277,7 +394,7 @@ export function useNativeBrowserPresentation({
         showingSession = next.sessionId;
         showingSurface = next.surfaceId;
         showingGeneration = next.generation;
-        lastRect = serialized;
+        lastRect = rect;
         setError(null);
         const buffered = pendingEvents;
         pendingEvents = [];
@@ -323,30 +440,41 @@ export function useNativeBrowserPresentation({
     };
     schedule.current = queue;
     const element = stageRef.current;
-    const stopResize = observeResize(element ? [element] : [], queueLayout);
-    // Ancestor layout changes can move a same-sized stage without a ResizeObserver notification.
-    const layout = new MutationObserver(queueLayout);
+    // Direct ResizeObserver avoids double-rAF (queueLayout already coalesces onto one rAF).
+    const resizeObserver =
+      element && typeof ResizeObserver !== "undefined" ? new ResizeObserver(queueLayout) : null;
+    if (resizeObserver && element) {
+      resizeObserver.observe(element);
+      if (element.parentElement) resizeObserver.observe(element.parentElement);
+    }
+    // Only watch `hidden` on layout containers (never `class`/`style` up to `<html>`, which
+    // fires on `.is-resizing-pane` and unrelated root class toggles).
+    const hiddenObserver = new MutationObserver(queueLayout);
     const scrollAncestors: EventTarget[] = [document];
     let ancestor: HTMLElement | null = element?.parentElement ?? null;
-    if (element)
-      layout.observe(element, { attributes: true, attributeFilter: ["class", "style", "hidden"] });
-    while (ancestor) {
+    if (element) hiddenObserver.observe(element, { attributes: true, attributeFilter: ["hidden"] });
+    while (ancestor && ancestor !== document.body && ancestor !== document.documentElement) {
       scrollAncestors.push(ancestor);
-      layout.observe(ancestor, { attributes: true, attributeFilter: ["class", "style", "hidden"] });
+      hiddenObserver.observe(ancestor, { attributes: true, attributeFilter: ["hidden"] });
       ancestor = ancestor.parentElement;
     }
     window.addEventListener("resize", queueLayout);
-    for (const ancestor of scrollAncestors) ancestor.addEventListener("scroll", queueLayout);
+    for (const targetAncestor of scrollAncestors) {
+      targetAncestor.addEventListener("scroll", queueLayout, { passive: true });
+    }
     document.addEventListener("visibilitychange", visibility);
     queue(true);
     return () => {
       disposed = true;
+      clearSettleTimer();
       cancelAnimationFrame(frame);
-      stopResize();
-      layout.disconnect();
+      resizeObserver?.disconnect();
+      hiddenObserver.disconnect();
       unsubscribe();
       window.removeEventListener("resize", queueLayout);
-      for (const ancestor of scrollAncestors) ancestor.removeEventListener("scroll", queueLayout);
+      for (const targetAncestor of scrollAncestors) {
+        targetAncestor.removeEventListener("scroll", queueLayout);
+      }
       document.removeEventListener("visibilitychange", visibility);
       release();
       schedule.current = () => {};
@@ -355,9 +483,9 @@ export function useNativeBrowserPresentation({
   useLayoutEffect(() => {
     schedule.current(true);
   }, [handoff, admissionId, sessionId, surfaceId]);
-  const focusPage = () => {
+  const focusPage = useCallback(() => {
     if (bridge && target.current) void bridge.focusPage(target.current).catch(() => undefined);
-  };
+  }, [bridge]);
   return {
     bridge,
     error: active ? error : null,
@@ -365,6 +493,7 @@ export function useNativeBrowserPresentation({
     focusPage,
     fullscreen,
     placement,
+    placementStore,
     target,
   };
 }

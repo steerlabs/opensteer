@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Darwin
 import XCTest
@@ -69,6 +70,51 @@ final class OwnerInputAttachmentTests: XCTestCase {
       return (binding, .init(windowId: id, title: "Fixture"))
     }
     try await body(runtime, overlay, app)
+  }
+
+  @MainActor
+  func testDisplayAsleepBeforeFirstViewBlocksVideoUntilWake() async throws {
+    try await withOwnerViewRuntime { runtime, _, app in
+      let control = try peer(1)
+      defer {
+        control.0.close()
+        Darwin.close(control.1)
+      }
+      runtime.videoProducerFactory = { id, binding, _, _ in
+        OwnerViewTestProducer(id: id, binding: binding)
+      }
+      runtime.workspaceChanged(NSWorkspace.screensDidSleepNotification)
+      XCTAssertFalse(runtime.isVideoInitialized)
+      let source = try await openView(runtime, peer: control, app: app)
+      let resolved = try await request(runtime, control, "display.resolve", ["source": source])
+      let target = try XCTUnwrap(resolved["target"] as? [String: Any])
+      let refused = try await reply(
+        runtime, control, "display.start",
+        [
+          "streamId": "dsp_\(UUID().uuidString)", "target": target, "sources": [source],
+          "maxLongSide": 640, "maxFps": 15,
+        ])
+      XCTAssertEqual((refused["error"] as? [String: Any])?["code"] as? String, "no-session")
+      runtime.workspaceChanged(NSWorkspace.screensDidWakeNotification)
+      _ = try await startViewStream(
+        runtime, peer: control, source: source, stream: "dsp_\(UUID().uuidString)")
+    }
+  }
+
+  @MainActor
+  func testLockedUseReservationBlocksPointPicker() async throws {
+    let lockedUse = OwnerFenceLockedUseRuntime()
+    try await withOwnerViewRuntime(lockedUse: lockedUse) { runtime, _, _ in
+      let control = try peer(1)
+      defer {
+        control.0.close()
+        Darwin.close(control.1)
+      }
+      lockedUse.accessFence.reserve()
+      defer { lockedUse.accessFence.release() }
+      let refused = try await reply(runtime, control, "point.pick", [:])
+      XCTAssertEqual((refused["error"] as? [String: Any])?["code"] as? String, "unsupported")
+    }
   }
 
   @MainActor

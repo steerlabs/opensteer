@@ -1,10 +1,31 @@
 import CoreGraphics
+import CoreMedia
 import ImageIO
 import UniformTypeIdentifiers
 import XCTest
 @testable import PhoneDisplayCore
 
 final class H264AccessUnitTests: XCTestCase {
+  func testPreparedReplayDecodesTheKeyAndPresentsOnlyItsTail() throws {
+    let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../tests/native/fixtures")
+    let key = try Data(contentsOf: fixtures.appendingPathComponent("lime-key-128x128.h264"))
+    let delta = try Data(contentsOf: fixtures.appendingPathComponent("blue-delta-128x128.h264"))
+    let builder = H264SampleBuilder()
+    XCTAssertNil(delta.withUnsafeBytes { builder.build($0, key: false, pts: 0) })
+    let first = try XCTUnwrap(key.withUnsafeBytes { builder.build($0, key: true, pts: 1, replayed: true) })
+    let tail = try XCTUnwrap(delta.withUnsafeBytes { builder.build($0, key: false, pts: 2) })
+    func hidden(_ sample: CMSampleBuffer) -> Bool {
+      let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[String: Any]]
+      return attachments?.first?[kCMSampleAttachmentKey_DoNotDisplay as String] as? Bool == true
+    }
+    XCTAssertTrue(hidden(first))
+    XCTAssertFalse(hidden(tail))
+    XCTAssertEqual(CMSampleBufferGetPresentationTimeStamp(tail).value, 2)
+    builder.format = nil
+    XCTAssertNil(delta.withUnsafeBytes { builder.build($0, key: false, pts: 3) })
+  }
+
   func testSplitsParameterSetsAndWritesLengthPrefixedUnits() {
     let annexB: [UInt8] = [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 4, 5, 6, 0, 0, 1, 0x06, 7]
     annexB.withUnsafeBytes { bytes in

@@ -22,6 +22,7 @@ import {
   useTabLayout,
   useTabPreview,
   useTabStrip,
+  useVoiceOn,
 } from "@opensteer/client/react";
 import {
   TabGroupColorSchema,
@@ -228,8 +229,12 @@ export interface TabListProps {
  */
 export function TabList(props: TabListProps): ReactNode {
   const publish = useWorkspaceItems();
-  const reportTabs = useCallback(
-    ({ viewableItems }: { viewableItems: readonly { item: GridRow }[] }) => {
+  const onCall = useVoiceOn();
+  const onCallRef = useRef(onCall);
+  onCallRef.current = onCall;
+  const lastViewable = useRef<readonly { item: GridRow }[]>([]);
+  const publishTabs = useCallback(
+    (viewableItems: readonly { item: GridRow }[]) => {
       const visible = viewableItems.flatMap(({ item }) => item.cells);
       // A collapsed group occupies a position but has no tab ID. Do not renumber the remaining cards.
       publish(
@@ -237,6 +242,16 @@ export function TabList(props: TabListProps): ReactNode {
       );
     },
     [publish],
+  );
+  useEffect(() => {
+    if (onCall) publishTabs(lastViewable.current);
+  }, [onCall, publishTabs]);
+  const reportTabs = useCallback(
+    ({ viewableItems }: { viewableItems: readonly { item: GridRow }[] }) => {
+      lastViewable.current = viewableItems;
+      if (onCallRef.current) publishTabs(viewableItems);
+    },
+    [publishTabs],
   );
   const { hostClient } = props;
   const client = hostClient;
@@ -298,6 +313,16 @@ export function TabList(props: TabListProps): ReactNode {
   );
   // A group closed or emptied elsewhere takes the grid back out of it.
   const openGroup = groups.find((group) => group.groupId === openGroupId) ?? null;
+  const shownGroupKey = openGroup?.groupId ?? "all";
+  const lastGroupKey = useRef(shownGroupKey);
+  useEffect(() => {
+    if (lastGroupKey.current === shownGroupKey) return;
+    lastGroupKey.current = shownGroupKey;
+    if (!reduceMotion) {
+      arriving.value = 0;
+      arriving.value = withTiming(1, { duration: duration.enter });
+    }
+  }, [arriving, reduceMotion, shownGroupKey]);
   useEffect(() => {
     if (openGroupId !== null && openGroup === null) setOpenGroupId(null);
   }, [openGroup, openGroupId]);
@@ -600,9 +625,14 @@ export function TabList(props: TabListProps): ReactNode {
 
   // The chrome under the grid: what is said there, and the bar. Its height is the grid's foot.
   const [chromeHeight, setChromeHeight] = useState(touchTarget + space[24]);
-  const measureChrome = useCallback(
-    (event: LayoutChangeEvent) => setChromeHeight(Math.round(event.nativeEvent.layout.height)),
-    [],
+  const measureChrome = useCallback((event: LayoutChangeEvent) => {
+    const next = Math.round(event.nativeEvent.layout.height);
+    setChromeHeight((current) => (current === next ? current : next));
+  }, []);
+  const bottomPadding = chromeHeight + space[16];
+  const listContentStyle = useMemo(
+    () => [styles.content, { paddingBottom: bottomPadding }],
+    [bottomPadding],
   );
 
   // Every row is one height, so initial anchoring hits its row or the exact bottom of the list
@@ -635,11 +665,6 @@ export function TabList(props: TabListProps): ReactNode {
   const heldByPerson = useCallback(() => {
     touched.current = true;
   }, []);
-  const [contentHeight, setContentHeight] = useState(0);
-  const measureContent = useCallback((_width: number, height: number) => {
-    const next = Math.round(height);
-    setContentHeight((current) => (current === next ? current : next));
-  }, []);
   const selectedRow = props.selectedTabId ? rowOfTab(rows, props.selectedTabId) : -1;
   // Another tab came in front, under this grid or over it: the grid finds it again, wherever
   // the person had scrolled to before.
@@ -655,8 +680,9 @@ export function TabList(props: TabListProps): ReactNode {
   }, [filter.agents, filter.computerId, narrowed, openGroupId, query]);
   useEffect(() => {
     if (touched.current || narrowed || rows.length === 0) return;
-    if (viewportHeight <= 0 || contentHeight <= 0) return;
-    const maxOffset = Math.max(0, contentHeight - viewportHeight);
+    if (viewportHeight <= 0) return;
+    const totalHeight = gridTop + rows.length * rowHeight + bottomPadding;
+    const maxOffset = Math.max(0, totalHeight - viewportHeight);
     if (selectedRow >= 0) {
       const rowTop = gridTop + selectedRow * rowHeight;
       const visibleHeight = Math.max(rowHeight, viewportHeight - chromeHeight);
@@ -668,7 +694,17 @@ export function TabList(props: TabListProps): ReactNode {
       return;
     }
     list.current?.scrollToOffset({ animated: false, offset: maxOffset });
-  }, [chromeHeight, contentHeight, narrowed, rowHeight, rows.length, selectedRow, viewportHeight]);
+  }, [
+    bottomPadding,
+    chromeHeight,
+    inFront,
+    narrowed,
+    openGroupId,
+    rowHeight,
+    rows.length,
+    selectedRow,
+    viewportHeight,
+  ]);
 
   const renderItem = useCallback(
     ({ item }: { readonly item: GridRow }) => (
@@ -812,31 +848,27 @@ export function TabList(props: TabListProps): ReactNode {
             ) : null}
           </View>
         )}
-        <Animated.View
-          {...(reduceMotion ? {} : { entering: appear })}
-          key={openGroup?.groupId ?? "all"}
-          style={styles.flex}
-        >
-          <Animated.View style={[styles.flex, arrive]}>
-            <FlatList
-              contentContainerStyle={[styles.content, { paddingBottom: chromeHeight + space[16] }]}
-              data={rows}
-              onViewableItemsChanged={reportTabs}
-              getItemLayout={getItemLayout}
-              keyboardDismissMode="on-drag"
-              keyboardShouldPersistTaps="handled"
-              keyExtractor={rowKey}
-              ListEmptyComponent={empty ?? undefined}
-              onContentSizeChange={measureContent}
-              onLayout={measure}
-              // A drag, or a screen reader's scroll, is the person's: the grid stays where they go.
-              onMomentumScrollBegin={heldByPerson}
-              onScrollBeginDrag={heldByPerson}
-              ref={list}
-              renderItem={renderItem}
-              showsVerticalScrollIndicator={false}
-            />
-          </Animated.View>
+        <Animated.View style={[styles.flex, arrive]}>
+          <FlatList
+            contentContainerStyle={listContentStyle}
+            data={rows}
+            initialNumToRender={6}
+            maxToRenderPerBatch={6}
+            onViewableItemsChanged={reportTabs}
+            getItemLayout={getItemLayout}
+            keyboardDismissMode="on-drag"
+            keyboardShouldPersistTaps="handled"
+            keyExtractor={rowKey}
+            ListEmptyComponent={empty ?? undefined}
+            onLayout={measure}
+            // A drag, or a screen reader's scroll, is the person's: the grid stays where they go.
+            onMomentumScrollBegin={heldByPerson}
+            onScrollBeginDrag={heldByPerson}
+            ref={list}
+            renderItem={renderItem}
+            showsVerticalScrollIndicator={false}
+            windowSize={5}
+          />
         </Animated.View>
         <View onLayout={measureChrome} pointerEvents="box-none" style={styles.chrome}>
           {closed === null ? null : (

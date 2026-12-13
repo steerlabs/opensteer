@@ -334,6 +334,14 @@ export class PlaywrightChromiumLauncher implements BrowserLauncher {
   private readonly proxyUrl: string | undefined;
   private readonly preserveLoopbackBypass: boolean;
   private readonly pooledTransfers: PooledTransferPolicy | undefined;
+  private cachedNativeSystem:
+    | {
+        readonly architecture: string;
+        readonly bitness: string;
+        readonly platform: string;
+        readonly platformVersion: string;
+      }
+    | undefined;
 
   constructor(options: PlaywrightChromiumLauncherOptions) {
     if (!path.isAbsolute(options.executablePath)) {
@@ -515,45 +523,49 @@ export class PlaywrightChromiumLauncher implements BrowserLauncher {
       // frozen "10_15_7" platform version and x86 on Apple Silicon. Read the
       // engine's own high-entropy values from a throwaway context instead of
       // deriving them, then override each Guest page with those.
-      const nativeSystem = await (async () => {
-        try {
-          const probe = await browser.newContext();
+      const nativeSystem =
+        this.cachedNativeSystem ??
+        (await (async () => {
           try {
-            const page = await probe.newPage();
-            return await page.evaluate(async () => {
-              const data = (
-                navigator as {
-                  userAgentData?: {
-                    getHighEntropyValues: (hints: readonly string[]) => Promise<{
-                      architecture?: string;
-                      bitness?: string;
-                      platform?: string;
-                      platformVersion?: string;
-                    }>;
-                  };
-                }
-              ).userAgentData;
-              if (!data) return undefined;
-              const high = await data.getHighEntropyValues([
-                "architecture",
-                "bitness",
-                "platform",
-                "platformVersion",
-              ]);
-              return {
-                architecture: high.architecture ?? "",
-                bitness: high.bitness ?? "",
-                platform: high.platform ?? "",
-                platformVersion: high.platformVersion ?? "",
-              };
-            });
-          } finally {
-            await probe.close();
+            const probe = await browser.newContext();
+            try {
+              const page = await probe.newPage();
+              const probed = await page.evaluate(async () => {
+                const data = (
+                  navigator as {
+                    userAgentData?: {
+                      getHighEntropyValues: (hints: readonly string[]) => Promise<{
+                        architecture?: string;
+                        bitness?: string;
+                        platform?: string;
+                        platformVersion?: string;
+                      }>;
+                    };
+                  }
+                ).userAgentData;
+                if (!data) return undefined;
+                const high = await data.getHighEntropyValues([
+                  "architecture",
+                  "bitness",
+                  "platform",
+                  "platformVersion",
+                ]);
+                return {
+                  architecture: high.architecture ?? "",
+                  bitness: high.bitness ?? "",
+                  platform: high.platform ?? "",
+                  platformVersion: high.platformVersion ?? "",
+                };
+              });
+              if (probed) this.cachedNativeSystem = probed;
+              return probed;
+            } finally {
+              await probe.close();
+            }
+          } catch {
+            return undefined;
           }
-        } catch {
-          return undefined;
-        }
-      })();
+        })());
       const guestMetadata = reducedUserAgentMetadata(
         browser.version(),
         nativeSystem?.platform ||
@@ -605,6 +617,8 @@ export class PlaywrightChromiumLauncher implements BrowserLauncher {
           void context
             .newCDPSession(page)
             .then((cdp) =>
+              // Keep the session attached for the page's lifetime: Chromium's EmulationHandler
+              // clears Emulation.setUserAgentOverride on CDP session detach.
               cdp.send("Emulation.setUserAgentOverride", {
                 userAgent: guestUserAgent,
                 userAgentMetadata: {

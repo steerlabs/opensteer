@@ -405,7 +405,11 @@ export function PlaceBrowserView({
         : null,
     [hostClient, nativePlacement?.sessionId, nativePlacement?.surfaceId],
   );
-  const autofillShown = useNativeAutofill(nativeEditing, nativePlacement);
+  const autofillShown = useNativeAutofill(
+    nativeEditing,
+    nativePlacement,
+    nativePresentation.placementStore,
+  );
   // Native or streamed, a tab's save offer arrives on this viewer's editing target.
   const savingTarget = useMemo(
     () => hostClient.browserFrames.editing?.target(sessionId, tabId) ?? null,
@@ -1039,6 +1043,7 @@ export function PlaceBrowserView({
                   key={`browser:${placement.sessionId}:${placement.surfaceId}`}
                   placeKey={`browser:${placement.sessionId}:${placement.surfaceId}`}
                   placement={placement}
+                  placementStore={nativePresentation.placementStore}
                 />
               ) : null}
             </>

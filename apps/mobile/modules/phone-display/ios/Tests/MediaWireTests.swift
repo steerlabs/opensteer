@@ -210,15 +210,15 @@ final class MediaWireTests: XCTestCase {
     private var timers: [(dueMs: Int, work: DispatchWorkItem)] = []
     private var nowMs = 0
 
-    init() {
+    init(endpointUrl: String = "", onEmpty: @escaping (NativeMediaLinkClient) -> Void = { _ in }) {
       client = NativeMediaLinkClient(
-        endpointUrl: "",
+        endpointUrl: endpointUrl,
         authHeader: "",
         apiVersion: "1",
         queue: queue,
-        onEmpty: { _ in }
+        onEmpty: onEmpty
       )
-      client.socketOpen = true
+      client.socketOpen = endpointUrl.isEmpty
       client.sendOverrideForTesting = { [unowned self] data in
         if let record = try? MediaWire.decode(data) { self.sent.append(record) }
       }
@@ -233,6 +233,7 @@ final class MediaWireTests: XCTestCase {
     }
 
     func subscribe(
+      authHeader: String = "",
       target: MediaSubscribeTarget = .browser(sessionId: "bsn_1", surfaceId: "tab_1"),
       mode: String = "control",
       viewLongSide: Int = 1280,
@@ -242,6 +243,7 @@ final class MediaWireTests: XCTestCase {
       posters: @escaping (MediaPosterHeader) -> Void = { _ in }
     ) -> MediaSubscriptionToken {
       client.subscribeLocked(
+        authHeader: authHeader,
         target: target,
         mode: mode,
         viewLongSide: viewLongSide,
@@ -582,6 +584,47 @@ final class MediaWireTests: XCTestCase {
     XCTAssertEqual(h.acks, [2])
     h.advance(60_000)
     XCTAssertEqual(h.acks, [2])
+  }
+
+  func testIdleResubscribeWithNewAuthStaysPooledForTheNextRotation() {
+    var pooled: NativeMediaLinkClient?
+    let h = LinkHarness(endpointUrl: "wss://media.invalid") { _ in pooled = nil }
+    pooled = h.client
+    var sockets: [URLSessionWebSocketTask] = []
+    h.client.startSocketOverrideForTesting = { sockets.append($0) }
+    h.queue.sync {
+      let first = h.subscribe(authHeader: "A")
+      h.client.urlSession(.shared, webSocketTask: sockets[0], didOpenWithProtocol: nil)
+      h.client.unsubscribeTokenLocked(first)
+      let second = h.subscribe(authHeader: "B")
+      XCTAssertTrue(pooled === h.client)
+      h.client.urlSession(.shared, webSocketTask: sockets[1], didOpenWithProtocol: nil)
+      h.advance(15_000)
+      pooled?.updateAuthHeaderLocked("C")
+      XCTAssertEqual(sockets.map { $0.originalRequest?.value(forHTTPHeaderField: "Authorization") },
+        ["A", "B", "C"])
+      h.client.unsubscribeTokenLocked(second)
+    }
+  }
+
+  func testLastUnsubscribeCancelsRotationBeforePrimaryCloseAndLateOpen() {
+    var evictions = 0
+    let h = LinkHarness(endpointUrl: "wss://media.invalid") { _ in evictions += 1 }
+    var sockets: [URLSessionWebSocketTask] = []
+    h.client.startSocketOverrideForTesting = { sockets.append($0) }
+    h.queue.sync {
+      let token = h.subscribe(authHeader: "A")
+      h.client.urlSession(.shared, webSocketTask: sockets[0], didOpenWithProtocol: nil)
+      h.client.updateAuthHeaderLocked("B")
+      h.client.unsubscribeTokenLocked(token)
+      h.client.urlSession(.shared, webSocketTask: sockets[0], didCloseWith: .normalClosure, reason: nil)
+      h.client.urlSession(.shared, webSocketTask: sockets[1], didOpenWithProtocol: nil)
+      h.advance(30_000)
+      XCTAssertFalse(h.client.socketOpen)
+      XCTAssertEqual(evictions, 1)
+      XCTAssertEqual(sockets.count, 2)
+      XCTAssertEqual(h.subscribes.count, 1)
+    }
   }
 
   func testSeamlessAuthRotationKeepsLiveChannelUnstaledAndHonorsMidSwapProtectionAndRevocation() throws {

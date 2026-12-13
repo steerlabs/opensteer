@@ -36,7 +36,7 @@ integration("workspace tabs", () => {
     const computerId = settings.agentHomeComputerId;
     const tabs = new TabStore(database);
     const write = (
-      kind: "phone" | "plugin" | "window",
+      kind: "phone" | "plugin" | "window" | "page",
       extra: Partial<TabWrite> = {},
     ): TabWrite => ({
       id: id(),
@@ -355,6 +355,54 @@ integration("workspace tabs", () => {
       { kind: "group", group: { ...group.group, tabIds: [c!.id] } },
     ]);
   });
+  it("commits one descriptor revision per batch, fencing stale generations and ignoring no-ops", async () => {
+    const { tabs, legacy, database, ownerId, computerId, write } = await fixture();
+    const sessionId = createBrowserSessionId();
+    await new OpensteerStore(legacy).createBrowserSession({
+      id: sessionId,
+      runnerId: computerId,
+      ownerId,
+      origin: "agent",
+      opener: { kind: "person", userId: ownerId },
+      placementKey: "test",
+      profileId: null,
+      runtimeId: "test",
+    });
+    const sequence = async () =>
+      Number(
+        (await database.selectFrom("clientSyncState").select("sequence").executeTakeFirstOrThrow())
+          .sequence,
+      );
+    const ids = [id(), id(), id()].sort();
+    const updates = ids.map((surfaceId, index) => ({
+      binding: { sessionId, lineageId: sessionId, surfaceId },
+      generation: index === 1 ? 2 : 1,
+      descriptor: { title: "Changed", url: "https://example.com/new" },
+    }));
+    for (const { binding } of updates)
+      await tabs.open(
+        write("page", { id: binding.surfaceId, pageBinding: binding, url: "https://example.com/" }),
+        binding.surfaceId,
+      );
+    const before = await sequence();
+    const batch = await tabs.updatePages(ownerId, updates.reverse());
+    expect(batch.changed).toEqual([ids[0], ids[2]]);
+    expect(batch.unmatched).toEqual(new Set([ids[1]]));
+    expect(
+      (await tabs.resourceTabs(database, ownerId, { limit: 3 })).map((row) => row.title),
+    ).toEqual(["Changed", "page", "Changed"]);
+    expect((await tabs.updatePages(ownerId, updates)).changed).toEqual([]);
+    expect(await sequence()).toBe(before + 1);
+    await expect(
+      tabs.updatePages(ownerId, [
+        updates[0]!,
+        {
+          ...updates[1]!,
+          binding: { ...updates[1]!.binding, sessionId: createBrowserSessionId() },
+        },
+      ]),
+    ).rejects.toMatchObject({ code: "bad_request" });
+  });
   it("fences per-tab session descriptors, preserves restore URLs and never resurrects closed pages or automation", async () => {
     const { tabs, legacy, database, ownerId, computerId } = await fixture();
     const store = new OpensteerStore(legacy),
@@ -402,10 +450,14 @@ integration("workspace tabs", () => {
     ).toBe(false);
     expect((await tabs.get(ownerId, tabId))?.url).toBe(page.url);
     const iconRef = (await tabs.get(ownerId, tabId))?.iconRef;
+    expect((await tabs.resourceTabs(database, ownerId, { limit: 1 }))[0]).toMatchObject({
+      iconRef,
+      favicon: null,
+    });
     expect(
       await tabs.updatePage(ownerId, tabId, 1, binding, { title: "Changed title", url: page.url! }),
     ).toBe(true);
-    expect((await tabs.get(ownerId, tabId))?.iconRef).toBe(iconRef);
+    expect(await tabs.get(ownerId, tabId)).toMatchObject({ iconRef, favicon: page.favicon });
     await expect(
       tabs.updatePage(ownerId, tabId, 1, binding, {
         title: "Invalid icon",
@@ -440,6 +492,7 @@ integration("workspace tabs", () => {
         url: "https://example.com/stale",
       }),
     ).toBe(true);
+    expect(await tabs.get(ownerId, tabId)).toMatchObject({ iconRef: null, favicon: null });
     const next = { ...binding, sessionId: later };
     expect(await tabs.bindPage(ownerId, tabId, 1, binding, next)).toMatchObject({
       id: tabId,

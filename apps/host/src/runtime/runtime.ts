@@ -95,6 +95,7 @@ import {
   deniedTabRows,
   readableTabWork,
   tabReadAuthority,
+  tabWriteAuthority,
   canReadTab,
 } from "../tabs/tab-authority.js";
 import { TabToolHandlers } from "../mcp/handlers/tabs.js";
@@ -2160,21 +2161,11 @@ export async function createHostRuntime(
       },
       canRead: canReadTab,
       readableWork: (actor, owners, db) => readableTabWork(actor, owners, db),
-      readAuthority: async (actor, db) => {
-        const check = await tabReadAuthority(actor, db);
-        return async (row) => {
-          try {
-            return await check(row);
-          } catch (error) {
-            if (error instanceof OpensteerError && ["forbidden", "not_found"].includes(error.code))
-              return false;
-            throw error;
-          }
-        };
-      },
-      computers: async (owner, ids, db) =>
+      readAuthority: tabReadAuthority,
+      writeAuthority: tabWriteAuthority,
+      computers: async (owner, ids, db, admittedOwner) =>
         new Map(
-          [...(await tabComputers(owner, ids, db))].map(([id, computer]) => {
+          [...(await tabComputers(owner, ids, db, admittedOwner))].map(([id, computer]) => {
             return [
               id,
               {

@@ -32,6 +32,8 @@ import { AppMark } from "../computer-apps/app-icons.js";
 import { OwnAppMark } from "../apps/app-cover.js";
 
 const requestClocks = new WeakMap<HostClient, { at: number }>();
+const noResults: readonly StartPageResult[] = [];
+const noHistoryIcons = new Map<string, string | null>();
 
 /** A page as one profile's history keeps it: the same address in another profile is another. */
 function historyPage(profileId: string | undefined, url: string): string {
@@ -107,45 +109,52 @@ export function useOmnibox(options: {
   useEffect(() => {
     if (historyActive) void hostClient.browserHistory.load(historyScope);
   }, [hostClient, historyScope, historyActive, viewer]);
-  const history = hostClient.browserHistory.entries(historyScope);
-  const historyPages = new Set(history.map((entry) => historyPage(entry.profileId, entry.url)));
-  const retained = (row: StartPageResult) =>
-    !row.historyUrl || historyPages.has(historyPage(row.historyProfileId, row.historyUrl));
-  // Freeze ordering, but never retain history that another device removed.
-  if (frozen?.some((row) => !retained(row))) {
-    const remaining = frozen.filter(retained);
-    setFrozen(remaining.length ? remaining : null);
+  const computeRows =
+    (focused || open || dirty || options.historyActive === true) && index.profiles.length > 0;
+  const history = computeRows ? hostClient.browserHistory.entries(historyScope) : [];
+  let rows: readonly StartPageResult[] = noResults;
+  if (computeRows) {
+    const historyPages = new Set(history.map((entry) => historyPage(entry.profileId, entry.url)));
+    const retained = (row: StartPageResult) =>
+      !row.historyUrl || historyPages.has(historyPage(row.historyProfileId, row.historyUrl));
+    // Freeze ordering, but never retain history that another device removed.
+    if (frozen?.some((row) => !retained(row))) {
+      const remaining = frozen.filter(retained);
+      setFrozen(remaining.length ? remaining : null);
+    }
+    if (highlight && !retained(highlight)) setHighlight(null);
+    if (completion && completionUrl.current && !historyPages.has(completionUrl.current))
+      setCompletion(null);
+    rows =
+      frozen ??
+      startPageResults(index, {
+        query: raw,
+        choice,
+        history,
+        suggestions: provider.query === raw ? provider.rows : [],
+        completion,
+        includeApps: options.includeApps ?? false,
+      });
   }
-  if (highlight && !retained(highlight)) setHighlight(null);
-  if (completion && completionUrl.current && !historyPages.has(completionUrl.current))
-    setCompletion(null);
-  const rows =
-    frozen ??
-    startPageResults(index, {
-      query: raw,
-      choice,
-      history,
-      suggestions: provider.query === raw ? provider.rows : [],
-      completion,
-      includeApps: options.includeApps ?? false,
-    });
   const active = highlight ?? rows[0] ?? null;
   const visible = focused && open && rows.length > 0;
   // Each history row's icon, by row: the same address keeps its own icon in each profile.
-  const historyIcons = new Map(
-    (visible ? rows : []).flatMap((row) =>
-      row.historyUrl
-        ? [
-            [
-              row.key,
-              hostClient.browserHistory.icon(
-                hostClient.browserHistory.iconRef(row.historyProfileId ?? null, row.historyUrl),
-              ),
-            ] as const,
-          ]
-        : [],
-    ),
-  );
+  const historyIcons = visible
+    ? new Map(
+        rows.flatMap((row) =>
+          row.historyUrl
+            ? [
+                [
+                  row.key,
+                  hostClient.browserHistory.icon(
+                    hostClient.browserHistory.iconRef(row.historyProfileId ?? null, row.historyUrl),
+                  ),
+                ] as const,
+              ]
+            : [],
+        ),
+      )
+    : noHistoryIcons;
   const value = highlight?.fillText ?? completion ?? (dirty ? raw : pageValue);
 
   useLayoutEffect(() => {
@@ -432,6 +441,7 @@ export function useOmnibox(options: {
     choose,
     remove,
     point: (row: StartPageResult) => {
+      if (row === active && frozen !== null && (highlight === row || !row.fillText)) return;
       if (omniboxChoosable(row)) {
         setHighlight(row);
         setCompletion(null);

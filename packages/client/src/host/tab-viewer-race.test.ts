@@ -7,7 +7,7 @@ import {
 import type { TabCommandResult } from "@opensteer/protocol";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "../mock/mock-host-client.js";
-import { MockPersonalHost } from "../mock/mock-personal-host.js";
+import { MockPersonalHost, MockPersonalSocket } from "../mock/mock-personal-host.js";
 import { HttpHostClient, type WebSocketClient } from "./host-session-client.js";
 import { TabStore } from "./tab-store.js";
 import { createTabsClient } from "./tabs-client.js";
@@ -256,4 +256,152 @@ it("refuses to reinstall a rejected resource binding from an in-flight read and 
   // A late invalidation from stale sessionA must not clear sessionB's newer binding.
   expect(client.invalidatePageBinding(listed.tabId, sessionA)).toBe(false);
   expect(viewerSession()).toBe(sessionB);
+});
+
+it("binds the returned page viewer immediately on openTab without an extra activateTab round trip", async () => {
+  const store = new TabStore();
+  const sessionId = BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000010");
+  const surfaceId = BrowserSurfaceIdSchema.parse(listed.tabId);
+  const viewer = { kind: "page" as const, sessionId, surfaceId };
+  const activated = vi.fn();
+  const tabs = createTabsClient({
+    store,
+    activated,
+    dispatch: async (command): Promise<TabCommandResult> => {
+      if (command.type !== "tab.open") throw new Error(`Unexpected command ${command.type}`);
+      return {
+        type: "tab.open",
+        tab: listed,
+        layout: { revision: 1, items: [{ kind: "tab", tabId: listed.tabId }] },
+        viewer,
+      };
+    },
+  });
+  const opened = await tabs.openTab({ kind: "page", guest: true, url: "https://ada.example/" });
+  expect(opened.tabId).toBe(listed.tabId);
+  expect(store.get(listed.tabId)?.tabId).toBe(listed.tabId);
+  expect(activated).toHaveBeenCalledExactlyOnceWith(listed, viewer, false, "open");
+});
+
+const openTarget = { kind: "page", guest: true, url: "https://ada.example/" } as const;
+const openViewer = {
+  kind: "page" as const,
+  sessionId: BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000012"),
+  surfaceId: BrowserSurfaceIdSchema.parse(listed.tabId),
+};
+const newerViewer = {
+  ...openViewer,
+  sessionId: BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000013"),
+};
+const openLayout = (revision: number) => ({
+  revision,
+  items: [{ kind: "tab" as const, tabId: listed.tabId }],
+});
+
+it("drops a delayed open viewer after a close and reopen of the same tab", async () => {
+  const opening = Promise.withResolvers<TabCommandResult>();
+  const activated = vi.fn();
+  const tabs = createTabsClient({
+    store: new TabStore(),
+    activated,
+    dispatch: async (command): Promise<TabCommandResult> => {
+      switch (command.type) {
+        case "tab.open":
+          return opening.promise;
+        case "tab.close":
+          return {
+            type: command.type,
+            closed: [listed.tabId],
+            failed: [],
+            layout: { revision: 2, items: [] },
+          };
+        case "tab.reopen":
+          return { type: command.type, tab: listed, layout: openLayout(3), viewer: newerViewer };
+        default:
+          throw new Error(command.type);
+      }
+    },
+  });
+  const pending = tabs.openTab(openTarget);
+  await tabs.closeTabs([listed.tabId]);
+  await tabs.reopenTab(listed.tabId);
+  opening.resolve({ type: "tab.open", tab: listed, layout: openLayout(1), viewer: openViewer });
+  await pending;
+  expect(activated).toHaveBeenCalledExactlyOnceWith(listed, newerViewer, false, "open");
+});
+
+it.each(["tab.open", "tab.reopen"] as const)(
+  "drops a delayed %s viewer even when a newer activation finished without changing the layout",
+  async (type) => {
+    const opening = Promise.withResolvers<TabCommandResult>();
+    const activated = vi.fn();
+    const store = new TabStore();
+    const tabs = createTabsClient({
+      store,
+      activated,
+      dispatch: async (command): Promise<TabCommandResult> =>
+        command.type === "tab.activate"
+          ? { type: command.type, tab: listed, viewer: newerViewer }
+          : opening.promise,
+    });
+    const pending = type === "tab.open" ? tabs.openTab(openTarget) : tabs.reopenTab(listed.tabId);
+    await tabs.activateTab(listed.tabId);
+    opening.resolve({ type, tab: listed, layout: openLayout(1), viewer: openViewer });
+    await pending;
+    expect(store.get(listed.tabId)).toEqual(listed);
+    expect(activated).toHaveBeenCalledExactlyOnceWith(listed, newerViewer, false, "activate");
+  },
+);
+
+it("does not overwrite a newer catalog row with a delayed reopen viewer", async () => {
+  const opening = Promise.withResolvers<TabCommandResult>();
+  const store = new TabStore();
+  const activated = vi.fn();
+  const tabs = createTabsClient({ store, activated, dispatch: () => opening.promise });
+  const pending = tabs.reopenTab(listed.tabId);
+  store.replaceRows([{ ...listed, title: "Newer title" }], true);
+  opening.resolve({ type: "tab.reopen", tab: listed, layout: openLayout(1), viewer: openViewer });
+  await pending;
+  expect(store.get(listed.tabId)?.title).toBe("Newer title");
+  expect(activated).not.toHaveBeenCalled();
+});
+
+it("invalidates the open viewer on 4002 and recovers with an explicit activation", async () => {
+  const host = new MockPersonalHost(new MockHostClient({ latencyMs: 0 }));
+  const sockets: MockPersonalSocket[] = [];
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    fetch: async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (!url.pathname.endsWith("/commands.dispatch")) return host.fetch(input, init);
+      const { type } = JSON.parse(String(init?.body)) as { type: string };
+      const data =
+        type === "tab.open"
+          ? { type, tab: listed, layout: openLayout(100), viewer: openViewer }
+          : { type, tab: listed, viewer: newerViewer };
+      return Response.json({ ok: true, data });
+    },
+    webSocketFactory: (url) => {
+      if (!url.includes("/browser-sessions/")) return host.connect();
+      const socket = new MockPersonalSocket(() => {});
+      sockets.push(socket);
+      return socket;
+    },
+    capabilities: ["browser-target-control-v1"],
+  });
+  disposals.push(() => {
+    client.dispose();
+    host.dispose();
+  });
+  await client.load();
+  await client.openTab(openTarget);
+  expect(client.tabViewer(listed.tabId)).toEqual(openViewer);
+  const release = client.retainBrowserViewer(openViewer.sessionId, listed.tabId);
+  await vi.waitFor(() => expect(sockets[0]?.readyState).toBe(1));
+  sockets[0]!.emit("close", { code: 4002, reason: "Stale target" });
+  expect(client.tabViewer(listed.tabId)).toBeNull();
+  release();
+  await client.activateTab(listed.tabId);
+  expect(client.tabViewer(listed.tabId)).toEqual(newerViewer);
+  expect(client.invalidatePageBinding(listed.tabId)).toBe(false);
 });

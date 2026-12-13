@@ -822,11 +822,13 @@ export function Composer({
     [retryAttachment],
   );
 
+  const hasText = displayedText.length > 0;
   const fittedPlaceholder = useFittedPlaceholder(
     fieldRef,
     recipient,
     contextThing(chips),
     placeholder,
+    hasText,
   );
 
   const showStop = running && onStop !== undefined;
@@ -923,30 +925,37 @@ export function Composer({
     ) : null;
   const picks = placeContext !== null || references !== null;
   const shown = useMemo(() => shownText(displayedText), [displayedText]);
+  const foldText =
+    variant === "conversation" ? shown || placeholderFloor(recipient, placeholder) : undefined;
+  const fieldAttributes = useMemo(
+    () => ({
+      "aria-label": "Message",
+      "aria-autocomplete": picks ? "list" : undefined,
+      "aria-controls": picker.expanded ? "composer-mention-list" : undefined,
+      "aria-expanded": picks ? String(picker.expanded) : undefined,
+      "data-composer-input": "",
+      "data-fold": variant === "conversation" ? String(composerFold.field) : undefined,
+      // Beside its controls, the field needs room for what it shows on one
+      // line: its plain placeholder, or the words being written. Without that
+      // room it moves above the controls rather than be squeezed. The "about
+      // this page" form shows only where it fits; the attached page says the same.
+      "data-fold-text": foldText,
+    }),
+    [foldText, picker.expanded, picks, variant],
+  );
+  const handleFieldRef = useCallback(
+    (element: HTMLElement | null) => {
+      fieldRef.current = element;
+      if (inputRef) inputRef.current = element;
+    },
+    [inputRef],
+  );
   const field = (
     <ComposerEditor
       autoFocus={autoFocus === true}
       className="composer__input"
-      fieldAttributes={{
-        "aria-label": "Message",
-        "aria-autocomplete": picks ? "list" : undefined,
-        "aria-controls": picker.expanded ? "composer-mention-list" : undefined,
-        "aria-expanded": picks ? String(picker.expanded) : undefined,
-        "data-composer-input": "",
-        "data-fold": variant === "conversation" ? String(composerFold.field) : undefined,
-        // Beside its controls, the field needs room for what it shows on one
-        // line: its plain placeholder, or the words being written. Without that
-        // room it moves above the controls rather than be squeezed. The "about
-        // this page" form shows only where it fits; the attached page says the same.
-        "data-fold-text":
-          variant === "conversation"
-            ? shown || placeholderFloor(recipient, placeholder)
-            : undefined,
-      }}
-      fieldRef={(element) => {
-        fieldRef.current = element;
-        if (inputRef) inputRef.current = element;
-      }}
+      fieldAttributes={fieldAttributes}
+      fieldRef={handleFieldRef}
       onBlur={picker.close}
       onChange={handleChange}
       onCompositionStart={() =>
@@ -1193,6 +1202,52 @@ function placeholderFloor(recipient: ComposerRecipient | null, placeholder: stri
   return `${recipient.lead} ${letters.slice(0, recipientNameFloor).join("").trimEnd()}…`;
 }
 
+function readFieldRoom(
+  field: HTMLElement,
+): { readonly font: string; readonly width: number } | null {
+  // A field that is not laid out (hidden, or a test DOM) has no room to
+  // measure, which is not the same as having none.
+  if (field.getClientRects().length === 0) return null;
+  const style = getComputedStyle(field);
+  const font = canvasFont(style);
+  const width = field.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  return { font, width };
+}
+
+function fitPlaceholder(
+  room: { readonly font: string; readonly width: number } | null,
+  lead: string | null,
+  name: string | null,
+  thing: "app" | "page" | "phone" | null,
+  fallback: string,
+): string {
+  const fits = (text: string) => {
+    if (!room) return true;
+    const width = textWidth(room.font, text);
+    return width === null || width <= room.width;
+  };
+  const about = lead !== null && thing ? `${lead} ${name} about this ${thing}…` : null;
+  const plain = lead !== null ? `${lead} ${name}…` : fallback;
+  if (about && fits(about)) return about;
+  if (fits(plain)) return plain;
+  // The name, or the words themselves, give way a character at a time
+  // behind one ellipsis; a recipient's lead stays whole.
+  const prefix = lead !== null ? `${lead} ` : "";
+  const letters = [...(name ?? fallback.replace(/…$/u, ""))];
+  const shortened = (count: number) => `${(prefix + letters.slice(0, count).join("")).trimEnd()}…`;
+  let low = lead !== null ? 0 : 1;
+  let high = letters.length - 1;
+  let best: number | null = null;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    if (fits(shortened(middle))) {
+      best = middle;
+      low = middle + 1;
+    } else high = middle - 1;
+  }
+  return best === null ? "" : shortened(best);
+}
+
 /**
  * The placeholder, measured against the field so it never wraps or clips: a
  * recipient's "about this page" form only when it fits whole, else the plain
@@ -1205,67 +1260,59 @@ function useFittedPlaceholder(
   recipient: ComposerRecipient | null,
   thing: "app" | "page" | "phone" | null,
   fallback: string,
+  hasText: boolean,
 ): string {
-  const [room, setRoom] = useState<{ readonly font: string; readonly width: number } | null>(null);
   const lead = recipient?.lead ?? null;
   const name = recipient?.name ?? null;
+  const inputs = useRef({ fallback, hasText, lead, name, thing });
+  inputs.current = { fallback, hasText, lead, name, thing };
+  const roomRef = useRef<{ readonly font: string; readonly width: number } | null>(null);
+  const [fitted, setFitted] = useState(() => ({
+    fallback,
+    lead,
+    name,
+    thing,
+    value: fitPlaceholder(null, lead, name, thing, fallback),
+  }));
   useLayoutEffect(() => {
+    if (hasText) return;
     const field = fieldRef.current;
     if (!field) return;
-    const measure = (fresh: boolean) => {
-      // A field that is not laid out (hidden, or a test DOM) has no room to
-      // measure, which is not the same as having none.
-      if (field.getClientRects().length === 0) {
-        setRoom(null);
-        return;
-      }
-      const style = getComputedStyle(field);
-      const font = canvasFont(style);
-      const width =
-        field.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-      setRoom((current) =>
-        !fresh && current?.font === font && current.width === width ? current : { font, width },
+    const measure = () => {
+      const { fallback: fb, hasText: filled, lead: l, name: n, thing: t } = inputs.current;
+      if (filled) return;
+      const room = readFieldRoom(field);
+      roomRef.current = room;
+      const value = fitPlaceholder(room, l, n, t, fb);
+      setFitted((current) =>
+        current.value === value &&
+        current.fallback === fb &&
+        current.lead === l &&
+        current.name === n &&
+        current.thing === t
+          ? current
+          : { fallback: fb, lead: l, name: n, thing: t, value },
       );
     };
-    measure(false);
+    measure();
     // A web font keeps the font's name but not its widths: the text has to
     // be measured again once it arrives.
-    const remeasure = () => measure(true);
     const fonts = "fonts" in document ? document.fonts : null;
-    fonts?.addEventListener("loadingdone", remeasure);
+    fonts?.addEventListener("loadingdone", measure);
     const stopResize =
-      typeof ResizeObserver === "undefined" ? null : observeResize([field], () => measure(false));
+      typeof ResizeObserver === "undefined" ? null : observeResize([field], measure);
     return () => {
-      fonts?.removeEventListener("loadingdone", remeasure);
+      fonts?.removeEventListener("loadingdone", measure);
       stopResize?.();
     };
-  }, [fieldRef]);
-  return useMemo(() => {
-    const fits = (text: string) => {
-      if (!room) return true;
-      const width = textWidth(room.font, text);
-      return width === null || width <= room.width;
-    };
-    const about = lead !== null && thing ? `${lead} ${name} about this ${thing}…` : null;
-    const plain = lead !== null ? `${lead} ${name}…` : fallback;
-    if (about && fits(about)) return about;
-    if (fits(plain)) return plain;
-    // The name, or the words themselves, give way a character at a time
-    // behind one ellipsis; a recipient's lead stays whole.
-    const prefix = lead !== null ? `${lead} ` : "";
-    const letters = [...(name ?? fallback.replace(/…$/u, ""))];
-    const shortened = (count: number) =>
-      `${(prefix + letters.slice(0, count).join("")).trimEnd()}…`;
-    let low = lead !== null ? 0 : 1;
-    let high = letters.length - 1;
-    let best: number | null = null;
-    while (low <= high) {
-      const middle = Math.floor((low + high) / 2);
-      if (fits(shortened(middle))) {
-        best = middle;
-        low = middle + 1;
-      } else high = middle - 1;
-    }
-    return best === null ? "" : shortened(best);
-  }, [fallback, lead, name, room, thing]);
+  }, [fallback, fieldRef, hasText, lead, name, thing]);
+  if (
+    fitted.fallback === fallback &&
+    fitted.lead === lead &&
+    fitted.name === name &&
+    fitted.thing === thing
+  ) {
+    return fitted.value;
+  }
+  return fitPlaceholder(roomRef.current, lead, name, thing, fallback);
 }

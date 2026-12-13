@@ -5,7 +5,15 @@ import type { MarkdownProfile } from "@opensteer/shared/personMarkdown";
 import { AssetImage } from "./asset-image.js";
 import { punctuateLinks, splitMarkdownBlocks } from "@opensteer/shared/markdown";
 import type { List, PhrasingContent, RootContent, Table as TableNode } from "mdast";
-import { createContext, memo, useContext, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   ScrollView,
   StyleSheet,
@@ -275,9 +283,10 @@ function Table(props: { readonly look: MarkdownLook; readonly table: TableNode }
   const columns = head?.children.length ?? 0;
   const columnWidth =
     width === null ? tableMinimumColumnWidth : Math.max(tableMinimumColumnWidth, width / columns);
-  const onLayout = (event: LayoutChangeEvent): void => {
-    setWidth(event.nativeEvent.layout.width);
-  };
+  const onLayout = useCallback((event: LayoutChangeEvent): void => {
+    const next = event.nativeEvent.layout.width;
+    setWidth((prev) => (prev === next ? prev : next));
+  }, []);
   const cellStyle = (index: number): TextStyle[] => [
     styles.cell,
     { width: columnWidth },

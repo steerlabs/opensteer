@@ -75,6 +75,10 @@ export interface TabComputerFact {
   readonly removed: boolean;
   readonly selfRunnerId?: RunnerId | null | undefined;
 }
+type TabReadCheck = ((row: TabRecord) => Promise<boolean>) & {
+  readonly admittedOwner?: UserId | undefined;
+};
+
 export interface TabServiceOptions {
   store: TabStore;
   devices: Pick<OpensteerStore, "requireSelfDeviceId" | "requireDeviceSelfRunnerId">;
@@ -86,14 +90,19 @@ export interface TabServiceOptions {
   computer(ownerId: UserId, computerId: DeviceId, database: TabDatabase): Promise<TabComputerFact>;
   /** Metadata reach includes offline computers; this must not depend on runtime connectivity. */
   canRead(actor: TabActor, row: TabRecord, database: TabDatabase): Promise<boolean>;
-  readAuthority?(
+  readAuthority?(actor: TabActor, database: TabDatabase): Promise<TabReadCheck>;
+  writeAuthority?(
     actor: TabActor,
     database: TabDatabase,
-  ): Promise<(row: TabRecord) => Promise<boolean>>;
+  ): Promise<{
+    canRead: TabReadCheck;
+    authorize(target: TabTarget | TabWrite): Promise<void>;
+  }>;
   computers?(
     ownerId: UserId,
     ids: DeviceId[],
     database: TabDatabase,
+    admittedOwner?: UserId,
   ): Promise<Map<DeviceId, TabComputerFact>>;
   /** Of the work named, what this actor may see as a tab's user: tasks and connected agents. */
   readableWork(
@@ -476,7 +485,7 @@ export class TabService implements TabServicePort {
     complete: boolean;
   }> {
     const ownerId = owner(actor),
-      { rows, layout } = await this.options.store.snapshot(ownerId, database);
+      { rows, layout } = await this.options.store.snapshot(ownerId, database, false);
     return this.#projectRows(actor, rows, layout, database);
   }
   async #projectVisibleLayout(
@@ -538,7 +547,7 @@ export class TabService implements TabServicePort {
       const groups = await this.options.store.resourceTabGroups(database, ownerId, [tabId]);
       return groups.get(tabId) ?? null;
     }
-    const { layout } = await this.options.store.snapshot(ownerId, database);
+    const { layout } = await this.options.store.snapshot(ownerId, database, false);
     return tabGroupOf(layout, tabId);
   }
   async #projectRows(
@@ -547,6 +556,7 @@ export class TabService implements TabServicePort {
     layout: TabLayout,
     database: TabDatabase,
     catalog?: ReadonlyMap<TabId, Pick<Tab, "groupId">>,
+    admitted?: TabReadCheck,
   ): Promise<{
     tabs: Tab[];
     layout: TabLayout;
@@ -554,9 +564,10 @@ export class TabService implements TabServicePort {
     complete: boolean;
   }> {
     const ownerId = owner(actor);
-    const canRead = this.options.readAuthority
-      ? await this.options.readAuthority(actor, database)
-      : (row: TabRecord) => this.options.canRead(actor, row, database);
+    const canRead: TabReadCheck =
+      admitted ??
+      (await this.options.readAuthority?.(actor, database)) ??
+      ((row) => this.options.canRead(actor, row, database));
     const visible = new Set(
       (await Promise.all(rows.map(async (row) => ((await canRead(row)) ? row.id : null)))).filter(
         (id): id is TabId => id !== null,
@@ -566,7 +577,7 @@ export class TabService implements TabServicePort {
     const shown = rows.filter((row) => visible.has(row.id));
     const computerIds = [...new Set(shown.map((row) => row.computerId))];
     const computers = this.options.computers
-      ? await this.options.computers(ownerId, computerIds, database)
+      ? await this.options.computers(ownerId, computerIds, database, canRead.admittedOwner)
       : new Map(
           await Promise.all(
             computerIds.map(
@@ -580,11 +591,11 @@ export class TabService implements TabServicePort {
         ? (
             await database
               .selectFrom("browserProfiles")
-              .select(["id", "name"])
+              .select(["id", "name", "archivedAt"])
               .where("ownerId", "=", ownerId)
               .where("id", "in", profileIds)
               .execute()
-          ).map((profile) => [profile.id, profile.name])
+          ).map((profile) => [profile.id, profile])
         : [],
     );
     const pluginIds = [
@@ -643,6 +654,7 @@ export class TabService implements TabServicePort {
             ownerId,
             shown.filter((row) => row.kind === "page"),
             database,
+            profiles,
           )
         : undefined,
       activeWindows.length && this.options.nativeTargets.windowStates
@@ -654,7 +666,7 @@ export class TabService implements TabServicePort {
       shown.map(async (row) => {
         const tab = await this.#tab(actor, row, projected, database, {
           computer: computers.get(row.computerId)!,
-          profile: row.profileId ? profiles.get(row.profileId) : undefined,
+          profile: row.profileId ? profiles.get(row.profileId)?.name : undefined,
           live:
             row.kind === "page"
               ? pageStates?.get(row.id)
@@ -923,6 +935,16 @@ export class TabService implements TabServicePort {
       if ((await this.options.deniedRows?.(actor, affectedRows, tx))?.size) notFound();
     };
   }
+  async #writeAuthority(actor: TabActor, database: TabDatabase) {
+    // Only the person has the same owner authority for both targets. Runs and
+    // connections re-admit their grant for the concrete write as before.
+    if (actor.kind === "person" && this.options.writeAuthority)
+      return this.options.writeAuthority(actor, database);
+    return {
+      canRead: (row: TabRecord) => this.options.canRead(actor, row, database),
+      authorize: (target: TabTarget | TabWrite) => this.options.authorize(actor, target, database),
+    };
+  }
   async open(
     actor: TabActor,
     targetInput: TabTarget,
@@ -940,7 +962,7 @@ export class TabService implements TabServicePort {
     key: string,
     membershipRevision?: number,
     typed = false,
-  ): Promise<{ tab: Tab; layout: TabLayout }> {
+  ): Promise<{ tab: Tab; layout: TabLayout; viewer?: TabViewer }> {
     if (actor.kind === "browser-binding") actor.signal?.throwIfAborted();
     const target = DeviceTabTargetSchema.parse(targetInput);
     const ownerId = owner(actor),
@@ -1021,8 +1043,9 @@ export class TabService implements TabServicePort {
         write,
         operationKey(actor, key),
         async (tx) => {
-          await this.options.authorize(actor, target, tx);
-          await this.options.authorize(actor, write, tx);
+          const authority = await this.#writeAuthority(actor, tx);
+          await authority.authorize(target);
+          await authority.authorize(write);
           if (target.kind === "plugin") {
             // The same page check, again where the tab is written: a new version or Off since.
             const current = await pluginPage(tx, ownerId, target.pluginId);
@@ -1076,7 +1099,20 @@ export class TabService implements TabServicePort {
           this.changed(ownerId);
         }
       }
-      return { tab, layout: responseLayout };
+      const viewer: TabViewer | undefined =
+        actor.kind === "person" &&
+        row.kind === "page" &&
+        !row.closedAt &&
+        row.pageBinding &&
+        row.pageBinding.surfaceId === row.id &&
+        tab.state === "open"
+          ? {
+              kind: "page",
+              sessionId: row.pageBinding.sessionId,
+              surfaceId: row.pageBinding.surfaceId,
+            }
+          : undefined;
+      return { tab, layout: responseLayout, ...(viewer ? { viewer } : {}) };
     } catch (error) {
       if (!meta.replayed) this.changed(ownerId);
       throw error;
@@ -1085,7 +1121,8 @@ export class TabService implements TabServicePort {
   async get(ownerId: UserId, tabId: TabId): Promise<Tab> {
     const actor = { kind: "person", ownerId } as const;
     const database = this.options.store.database;
-    await this.options.authorizeMembership(actor, database);
+    const admitted = await this.options.readAuthority?.(actor, database);
+    if (!admitted) await this.options.authorizeMembership(actor, database);
     const catalog = this.#catalogs.get(ownerId);
     if (
       catalog &&
@@ -1106,6 +1143,7 @@ export class TabService implements TabServicePort {
       { revision: 0, items: [] },
       database,
       new Map([[row.id, { groupId }]]),
+      admitted,
     );
     return tabs[0] ?? notFound();
   }
@@ -1346,7 +1384,20 @@ export class TabService implements TabServicePort {
           this.changed(ownerId);
         }
       }
-      return { tab, layout: visibleLayout };
+      const viewer: TabViewer | undefined =
+        actor.kind === "person" &&
+        row.kind === "page" &&
+        !row.closedAt &&
+        row.pageBinding &&
+        row.pageBinding.surfaceId === row.id &&
+        tab.state === "open"
+          ? {
+              kind: "page",
+              sessionId: row.pageBinding.sessionId,
+              surfaceId: row.pageBinding.surfaceId,
+            }
+          : undefined;
+      return { tab, layout: visibleLayout, ...(viewer ? { viewer } : {}) };
     } catch (error) {
       if (!meta.replayed) this.changed(ownerId);
       throw error;
@@ -1357,9 +1408,12 @@ export class TabService implements TabServicePort {
     tabId: TabId,
     key: string,
   ): Promise<{ tab: Tab; viewer: TabViewer }> {
-    const actor = { kind: "person", ownerId } as const,
-      row = await this.#row(actor, tabId);
-    await this.options.authorize(actor, row, this.options.store.database);
+    const actor = { kind: "person", ownerId } as const;
+    const row = await this.options.store.get(ownerId, tabId);
+    if (!row) notFound();
+    const authority = await this.#writeAuthority(actor, this.options.store.database);
+    if (!(await authority.canRead(row))) notFound();
+    await authority.authorize(row);
     let viewer: TabViewer;
     if (row.kind === "page") viewer = await this.options.pages.activate(ownerId, row, key);
     else if (row.kind === "plugin") {

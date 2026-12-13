@@ -144,9 +144,7 @@ export class LiveProgressBuffer {
       // A completed send schedules the replacement without adding waiters here.
       return nothingToFlush;
     }
-    const items = this.#takePending();
-    const bytes = items.reduce((total, item) => total + itemBytes(item), 0);
-    const batches = this.#takeBatches(items);
+    const { bytes, batches } = this.#takeBatches(this.#takePending());
     if (batches.length === 0) return nothingToFlush;
     this.#inFlightBytes += bytes;
     return this.#options
@@ -234,12 +232,14 @@ export class LiveProgressBuffer {
     return items;
   }
 
-  #takeBatches(items: readonly LiveItem[]): LiveItem[][] {
+  #takeBatches(items: readonly LiveItem[]) {
+    let total = 0;
     const batches: LiveItem[][] = [];
     let batch: LiveItem[] = [];
     let batchBytes = 0;
     for (const item of items) {
-      const bytes = itemBytes(item);
+      const bytes = Buffer.byteLength(JSON.stringify(item), "utf8");
+      total += bytes;
       if (
         batch.length > 0 &&
         (batch.length >= liveProgressMaxItems || batchBytes + bytes > liveFrameMaxBytes)
@@ -252,7 +252,7 @@ export class LiveProgressBuffer {
       batchBytes += bytes;
     }
     if (batch.length !== 0) batches.push(batch);
-    return batches;
+    return { bytes: total, batches };
   }
 }
 
@@ -308,8 +308,4 @@ function replaceItem(stream: LiveStream): LiveItem {
         text: stream.tail,
       };
   }
-}
-
-function itemBytes(item: LiveItem): number {
-  return Buffer.byteLength(JSON.stringify(item), "utf8");
 }

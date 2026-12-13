@@ -225,18 +225,15 @@ function AttachedSubagent(props: {
         : detail.state;
 
   // A workflow's members report to the conversation; a subagent's own, to it.
-  const parentNodeId = useHostSelector(
-    hostClient,
-    useCallback(() => {
-      const parent = detail?.parent.nodeId;
-      return parent !== undefined &&
-        transcriptNodes(entries).some(
-          (node) => node.nodeId === parent && node.nodeKind !== "workflow",
-        )
-        ? parent
-        : null;
-    }, [detail?.parent.nodeId, entries]),
-  );
+  const parentNodeId = useMemo(() => {
+    const parent = detail?.parent.nodeId;
+    return parent !== undefined &&
+      transcriptNodes(entries).some(
+        (node) => node.nodeId === parent && node.nodeKind !== "workflow",
+      )
+      ? parent
+      : null;
+  }, [detail?.parent.nodeId, entries]);
   const reportsTo =
     parentNodeId !== null && detail !== null
       ? detail.parent.title
@@ -268,7 +265,7 @@ function AttachedSubagent(props: {
           : StackActions.replace("Thread", { deploymentId, threadId }),
       );
     },
-    [deploymentId, hostClient, navigation, threadId],
+    [deploymentId, navigation, threadId],
   );
   const hop = useCallback(
     (target: string) =>
@@ -352,6 +349,11 @@ function AttachedSubagent(props: {
   );
   const { drafts } = useMobileClient();
 
+  const transcriptImages = useMemo(
+    () => ({ client: hostClient, threadId }),
+    [hostClient, threadId],
+  );
+
   if (state === "missing")
     return (
       <Screen>
@@ -369,7 +371,7 @@ function AttachedSubagent(props: {
       </Screen>
     );
   return (
-    <TranscriptImageContext value={{ client: hostClient, threadId }}>
+    <TranscriptImageContext value={transcriptImages}>
       <AgentsLive value={live}>
         <AgentEngine value={engine}>
           <AgentScopeProvider value={agentScope}>

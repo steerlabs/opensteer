@@ -1,3 +1,4 @@
+import { observeResize } from "@opensteer/shared/resizeObserver";
 import { useEffect, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 import {
   startPagePlaceCount,
@@ -60,9 +61,7 @@ export function StartPlaces({
   useEffect(() => {
     const list = listRef.current;
     if (!list || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => revealChosen(list));
-    observer.observe(list);
-    return () => observer.disconnect();
+    return observeResize([list], () => revealChosen(list));
   }, []);
 
   const onListKey = (event: KeyboardEvent<HTMLDivElement>) => {

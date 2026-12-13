@@ -109,6 +109,7 @@ import {
   destinationPlaceKey,
   ownerPath,
   taskAt,
+  taskPath,
   type WorkspaceNavigation,
 } from "./workspace/navigation.js";
 import { revealInList, useScrollEdges } from "./workspace/scroll-edges.js";
@@ -185,6 +186,8 @@ export function Sidebar({
   const snapshot = useTaskSnapshot(hostClient);
   const deploymentId = useHostSelector(hostClient, (current) => current.deploymentId);
   const userId = useHostSelector(hostClient, (current) => current.user?.id ?? null);
+  const canRenameTasks = useHostSelector(hostClient, selectThreadRenameAvailable);
+  const canChangeTaskIcon = useHostSelector(hostClient, selectTaskMarksAvailable);
   const drafts = useComposerDraftIndex(deploymentId, userId);
   const namedDrafts = drafts.tasks.filter((draft) => draft.draftId !== homeDraftId);
   // The list arranges the layout's tab IDs; each row reads its own tab, so a title repaints one row.
@@ -508,6 +511,100 @@ export function Sidebar({
       .catch(() => undefined)
       .finally(() => setLoadingEarlier(false));
   };
+  const rows = useMemo(() => [...list.working, ...list.ready], [list]);
+  const pinnedTabKeys = useMemo(
+    () => [shownPlaceKey ?? "", editingGroup ?? "", "filter-empty", "syncing"],
+    [editingGroup, shownPlaceKey],
+  );
+  const tabEntries = useMemo(() => {
+    const tabRow = (tabId: TabId, index: number, groupColor?: TabGroupColor) => (
+      <TabRowItem
+        sort={sort.handle}
+        groupColor={groupColor}
+        onEditGroup={editGroup}
+        active={tabId === shownPlaceKey}
+        badges={presentations.badges}
+        directory={directory}
+        elsewhere={elsewhere}
+        hostClient={hostClient}
+        index={index}
+        hereId={hereId}
+        key={tabId}
+        onOpen={openPlace}
+        onOpenMark={openMark}
+        placeKey={tabId}
+        highlight={workspace.highlight}
+        presentation={presentations.byTab.get(tabId) ?? null}
+      />
+    );
+    const listEntries: TabEntry[] = [];
+    const pushEntry = (key: string, size: number, render: () => ReactNode) =>
+      listEntries.push({ key, size, render });
+    if (matched && matched.size === 0)
+      pushEntry("filter-empty", rowSize, () => (
+        <li
+          className="sidebar__empty"
+          data-motion-key="filter-empty"
+          key="filter-empty"
+          role="status"
+        >
+          {`${tabFilterEmptyWords(filter, filterDeviceName)}.`}
+        </li>
+      ));
+    if (tabsSyncing)
+      pushEntry("syncing", rowSize * 3, () => (
+        <li className="side-list__loading" data-motion-key="syncing" key="syncing">
+          <LoadingRows label="Loading tabs" />
+        </li>
+      ));
+    for (const row of strip.entries) {
+      if (row.kind === "tab") {
+        const tabId = row.tabId;
+        pushEntry(tabId, rowSize, () => tabRow(tabId, tabIndices.get(tabId)!));
+        continue;
+      }
+      // A group on the move folds its tabs under its header until it lands.
+      const { group, tabIds } = row;
+      const moving = group.groupId === sort.lift?.groupId;
+      pushEntry(group.groupId, rowSize, () => (
+        <TabGroupHeader
+          active={tabIds.some((tabId) => tabId === shownPlaceKey)}
+          directory={directory}
+          editing={editingGroup === group.groupId}
+          group={moving ? { ...group, collapsed: true } : group}
+          hostClient={hostClient}
+          key={group.groupId}
+          onEdit={editGroup}
+          onOpenMark={openMark}
+          tabIds={tabIds}
+          sort={sort.handle}
+        />
+      ));
+      if (!group.collapsed && !moving)
+        for (const tabId of tabIds)
+          pushEntry(tabId, rowSize, () => tabRow(tabId, tabIndices.get(tabId)!, group.color));
+    }
+    return listEntries;
+  }, [
+    directory,
+    editingGroup,
+    elsewhere,
+    filter,
+    filterDeviceName,
+    hereId,
+    hostClient,
+    matched,
+    openMark,
+    openPlace,
+    presentations,
+    shownPlaceKey,
+    sort.handle,
+    sort.lift?.groupId,
+    strip.entries,
+    tabIndices,
+    tabsSyncing,
+    workspace.highlight,
+  ]);
   // Put away, the sidebar is gone entirely; the restore control in the
   // conversation's or the place's head and ⌘\ bring it back.
   if (collapsed)
@@ -522,7 +619,6 @@ export function Sidebar({
 
   const classes = ["sidebar"];
   if (mobileOpen) classes.push("sidebar--open");
-  const rows = [...list.working, ...list.ready];
   const days = doneView ? doneDays(doneRows, Date.now()) : [];
   const doneMore = doneList?.hasMore ?? list.hasMore;
   const doneLine = doneCount > 0 || doneList?.hasMore === true || moved.length > 0;
@@ -560,25 +656,32 @@ export function Sidebar({
       </button>
     </li>
   );
-  const taskRow = (row: TaskRow) => (
-    <TaskRowItem
-      hostClient={hostClient}
-      ask={
-        directory.attentionByThread.get(row.threadId)?.title ??
-        (row.tone === "needs-you" && row.line ? row.line : null)
-      }
-      askId={directory.attentionByThread.get(row.threadId)?.requestId ?? null}
-      key={row.threadId}
-      onDiscardDraft={discardDraft}
-      onNavigate={onCloseMobile}
-      onSetDone={onSetTaskDone}
-      open={row.threadId === openRowThreadId}
-      origin={origins.get(row.originConnectionId ?? "")}
-      row={row}
-      unsent={drafts.replies.has(row.threadId)}
-      workspace={workspace}
-    />
-  );
+  const taskRow = (row: TaskRow) => {
+    const isOpen = row.threadId === openRowThreadId;
+    return (
+      <TaskRowItem
+        ask={
+          directory.attentionByThread.get(row.threadId)?.title ??
+          (row.tone === "needs-you" && row.line ? row.line : null)
+        }
+        askId={directory.attentionByThread.get(row.threadId)?.requestId ?? null}
+        canChangeIcon={canChangeTaskIcon}
+        canRename={canRenameTasks}
+        conversationHref={nav.conversationHref}
+        highlight={workspace.highlight}
+        hostClient={hostClient}
+        key={row.threadId}
+        onDiscardDraft={discardDraft}
+        onNavigate={onCloseMobile}
+        onOpenConversation={nav.openConversation}
+        onSetDone={onSetTaskDone}
+        openTone={isOpen ? (workspace.work ? "open" : "filled") : null}
+        origin={origins.get(row.originConnectionId ?? "")}
+        row={row}
+        unsent={drafts.replies.has(row.threadId)}
+      />
+    );
+  };
   const startPageOpen = workspace.selection.kind === "launcher";
   // The order the tab list shows; a change slides its rows to their new places.
   const motionSignature = strip.entries
@@ -594,74 +697,6 @@ export function Sidebar({
     onCloseMobile();
     onNewTab();
   };
-  const tabRow = (tabId: TabId, index: number, groupColor?: TabGroupColor) => (
-    <TabRowItem
-      sort={sort.handle}
-      groupColor={groupColor}
-      onEditGroup={editGroup}
-      active={tabId === shownPlaceKey}
-      badges={presentations.badges}
-      directory={directory}
-      elsewhere={elsewhere}
-      hostClient={hostClient}
-      index={index}
-      hereId={hereId}
-      key={tabId}
-      onOpen={openPlace}
-      onOpenMark={openMark}
-      placeKey={tabId}
-      highlight={workspace.highlight}
-      presentation={presentations.byTab.get(tabId) ?? null}
-    />
-  );
-  // Every row the tab list has, in order; the window draws those in view.
-  const tabEntries: TabEntry[] = [];
-  const entry = (key: string, size: number, render: () => ReactNode) =>
-    tabEntries.push({ key, size, render });
-  if (matched && matched.size === 0)
-    entry("filter-empty", rowSize, () => (
-      <li
-        className="sidebar__empty"
-        data-motion-key="filter-empty"
-        key="filter-empty"
-        role="status"
-      >
-        {`${tabFilterEmptyWords(filter, filterDeviceName)}.`}
-      </li>
-    ));
-  if (tabsSyncing)
-    entry("syncing", rowSize * 3, () => (
-      <li className="side-list__loading" data-motion-key="syncing" key="syncing">
-        <LoadingRows label="Loading tabs" />
-      </li>
-    ));
-  for (const row of strip.entries) {
-    if (row.kind === "tab") {
-      const tabId = row.tabId;
-      entry(tabId, rowSize, () => tabRow(tabId, tabIndices.get(tabId)!));
-      continue;
-    }
-    // A group on the move folds its tabs under its header until it lands.
-    const { group, tabIds } = row;
-    const moving = group.groupId === sort.lift?.groupId;
-    entry(group.groupId, rowSize, () => (
-      <TabGroupHeader
-        active={tabIds.some((tabId) => tabId === shownPlaceKey)}
-        directory={directory}
-        editing={editingGroup === group.groupId}
-        group={moving ? { ...group, collapsed: true } : group}
-        hostClient={hostClient}
-        key={group.groupId}
-        onEdit={editGroup}
-        onOpenMark={openMark}
-        tabIds={tabIds}
-        sort={sort.handle}
-      />
-    ));
-    if (!group.collapsed && !moving)
-      for (const tabId of tabIds)
-        entry(tabId, rowSize, () => tabRow(tabId, tabIndices.get(tabId)!, group.color));
-  }
 
   return (
     <nav
@@ -917,7 +952,7 @@ export function Sidebar({
                 all={sort.lift !== null}
                 entries={tabEntries}
                 list={tabsList}
-                pinned={[shownPlaceKey ?? "", editingGroup ?? "", "filter-empty", "syncing"]}
+                pinned={pinnedTabKeys}
               />
             </RowMotion>
           </SideList>
@@ -985,11 +1020,16 @@ function WindowedTabRows({
     };
   }, [list]);
   const keys = useMemo(() => entries.map(({ key }) => key), [entries]);
+  const estimate = useCallback((index: number) => entries[index]!.size, [entries]);
+  const allPinned = useMemo(
+    () => (focused === null ? pinned : [...pinned, focused]),
+    [focused, pinned],
+  );
   const plan = useWindowedRows({
     list,
     keys,
-    estimate: (index) => entries[index]!.size,
-    pinned: focused === null ? pinned : [...pinned, focused],
+    estimate,
+    pinned: allPinned,
     all,
   });
   return plan.map((item, order) =>
@@ -1053,7 +1093,7 @@ function SideList({
  */
 function openConversationRow(
   event: MouseEvent<HTMLAnchorElement>,
-  nav: WorkspaceNavigation,
+  openConversation: WorkspaceNavigation["openConversation"],
   path: string,
   options?: { readonly draftId?: string; readonly focusRequest?: string },
 ): void {
@@ -1067,7 +1107,7 @@ function openConversationRow(
   )
     return;
   event.preventDefault();
-  nav.openConversation(path, options);
+  openConversation(path, options);
 }
 
 /* ---- Tasks ---- */
@@ -1078,36 +1118,43 @@ interface TaskRowItemProps {
   readonly ask: string | null;
   /** The request it asks with, which opening the task lands on. */
   readonly askId: string | null;
+  readonly canChangeIcon: boolean;
+  readonly canRename: boolean;
+  readonly conversationHref: WorkspaceNavigation["conversationHref"];
+  readonly highlight: WorkspaceState["highlight"];
   readonly onDiscardDraft: (target: ComposerDraftTarget) => void;
   readonly onNavigate: () => void;
+  readonly onOpenConversation: WorkspaceNavigation["openConversation"];
   readonly onSetDone: (threadId: string, done: boolean) => void;
-  readonly open: boolean;
+  /** How an open row is lit (`open` beside a place, `filled` alone); null when not open. */
+  readonly openTone: "open" | "filled" | null;
   readonly origin: readonly SentencePart[] | undefined;
   readonly row: TaskRow;
   /** A reply is waiting here, unsent. */
   readonly unsent: boolean;
-  readonly workspace: WorkspaceState;
 }
 
 const TaskRowItem = memo(function TaskRowItem({
   hostClient,
   ask,
   askId,
+  canChangeIcon,
+  canRename,
+  conversationHref,
+  highlight,
   onDiscardDraft,
   onNavigate,
+  onOpenConversation,
   onSetDone,
-  open,
+  openTone,
   origin,
   row,
   unsent,
-  workspace,
 }: TaskRowItemProps) {
-  const { highlight, nav, work } = workspace;
+  const open = openTone !== null;
   const threadId = row.threadId;
-  const canRename = useHostSelector(hostClient, (snapshot) => snapshot.threadRenameAvailable);
   const [editing, setEditing] = useState(false);
   const [changingIcon, setChangingIcon] = useState(false);
-  const canChangeIcon = useHostSelector(hostClient, (snapshot) => snapshot.taskMarksAvailable);
   const [menuAt, setMenuAt] = useState<{ readonly x: number; readonly y: number } | null>(null);
 
   const matches = useCallback((value: Highlight) => value.threadIds.includes(threadId), [threadId]);
@@ -1118,7 +1165,7 @@ const TaskRowItem = memo(function TaskRowItem({
   const classes = [
     "side-task",
     `side-task--${row.tone}`,
-    open ? (work ? "is-open" : "is-filled") : quiet ? "is-quiet" : "",
+    openTone === "open" ? "is-open" : openTone === "filled" ? "is-filled" : quiet ? "is-quiet" : "",
     lit ? "is-match" : "",
     needsYou || origin || row.workLine ? "has-ask" : "",
   ];
@@ -1137,6 +1184,7 @@ const TaskRowItem = memo(function TaskRowItem({
     .filter(Boolean)
     .join(" — ");
   const hasMenu = canRename || canChangeIcon || row.canBeDone || unsent;
+  const path = taskPath(threadId);
   return (
     <li
       data-motion-key={row.threadId}
@@ -1171,8 +1219,8 @@ const TaskRowItem = memo(function TaskRowItem({
             onNavigate();
             openConversationRow(
               event,
-              nav,
-              nav.threadPath(threadId),
+              onOpenConversation,
+              path,
               needsYou && askId ? { focusRequest: askId } : undefined,
             );
           }}
@@ -1189,7 +1237,7 @@ const TaskRowItem = memo(function TaskRowItem({
           onFocus={() => highlight.set({ placeKey: null, threadId, threadIds: [] })}
           ref={mainRef}
           title={needsYou ? `${row.title}\n${ask}` : row.title}
-          to={nav.conversationHref(nav.threadPath(threadId))}
+          to={conversationHref(path)}
         >
           <TaskMark size={20} mark={taskMark(row)} quiet={quiet} />
           <span className="side-task__text">
@@ -1770,6 +1818,8 @@ function SidebarFooter({
 const selectUser = (snapshot: HostSnapshot) => snapshot.user;
 const selectOwnerProfile = (snapshot: HostSnapshot) => snapshot.ownerProfile;
 const selectIdentityConfig = (snapshot: HostSnapshot) => snapshot.identityConfig;
+const selectThreadRenameAvailable = (snapshot: HostSnapshot) => snapshot.threadRenameAvailable;
+const selectTaskMarksAvailable = (snapshot: HostSnapshot) => snapshot.taskMarksAvailable;
 
 /**
  * How the footer signs in when nobody is: the desktop app's own Account sign-in, or in a browser

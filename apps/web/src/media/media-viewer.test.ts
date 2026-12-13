@@ -318,18 +318,20 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
     decoder.dispose();
   });
 
-  it("paints forward during overlapping JPEG decodes", async () => {
+  it("bounds JPEG decoding to 1 active decode plus 1 newest pending slot and coalesces paints on rAF", async () => {
     const first = Promise.withResolvers<ImageBitmap>();
     const second = Promise.withResolvers<ImageBitmap>();
-    const third = Promise.withResolvers<ImageBitmap>();
-    vi.stubGlobal(
-      "createImageBitmap",
-      vi
-        .fn()
-        .mockReturnValueOnce(first.promise)
-        .mockReturnValueOnce(second.promise)
-        .mockReturnValueOnce(third.promise),
-    );
+    const createBitmap = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    vi.stubGlobal("createImageBitmap", createBitmap);
+    const rafQueue: Array<() => void> = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: () => void) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
     const { canvas, drawImage } = makeFakeCanvas();
     const link = makeFakeLink();
     const decoder = new StreamCanvasDecoder("s", canvas, () => undefined, link.subscribe, 1280);
@@ -337,28 +339,37 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
       decoder.onFrame({ ...h264Header(sequence, true, epoch), codec: MediaCodec.JPEG }, jpegBytes);
     const firstBitmap = { width: 1280, height: 800, close: vi.fn() };
     const secondBitmap = { width: 1280, height: 800, close: vi.fn() };
-    const thirdBitmap = { width: 1280, height: 800, close: vi.fn() };
 
     receive(10, 1);
     receive(11, 1);
-    first.resolve(firstBitmap);
-    await first.promise;
-    expect(drawImage).toHaveBeenCalledExactlyOnceWith(firstBitmap, 0, 0, 1280, 800);
-
     receive(1, 2);
-    third.resolve(thirdBitmap);
-    await third.promise;
-    second.resolve(secondBitmap);
+    // Only 1 createImageBitmap is in flight; intermediate (1, 11) was dropped and acknowledged.
+    expect(createBitmap).toHaveBeenCalledTimes(1);
+    expect(link.acknowledged).toEqual([{ epoch: 1, sequence: 11 }]);
+
+    first.resolve(firstBitmap as unknown as ImageBitmap);
+    await first.promise;
+    await Promise.resolve();
+    // Next pending JPEG (2, 1) immediately starts decoding; firstBitmap waits for rAF.
+    expect(createBitmap).toHaveBeenCalledTimes(2);
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(rafQueue).toHaveLength(1);
+
+    // Before rAF fires, second JPEG finishes -> supersedes firstBitmap and closes it unseen.
+    second.resolve(secondBitmap as unknown as ImageBitmap);
     await second.promise;
-    expect(drawImage.mock.calls.map(([bitmap]) => bitmap)).toEqual([firstBitmap, thirdBitmap]);
+    await Promise.resolve();
+    expect(firstBitmap.close).toHaveBeenCalledOnce();
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(rafQueue).toHaveLength(1);
+
+    rafQueue[0]!();
+    expect(drawImage).toHaveBeenCalledExactlyOnceWith(secondBitmap, 0, 0, 1280, 800);
+    expect(secondBitmap.close).toHaveBeenCalledOnce();
     expect(link.decoded).toEqual([
       { epoch: 1, sequence: 10 },
       { epoch: 2, sequence: 1 },
     ]);
-    expect(link.acknowledged).toEqual([{ epoch: 1, sequence: 11 }]);
-    for (const bitmap of [firstBitmap, secondBitmap, thirdBitmap]) {
-      expect(bitmap.close).toHaveBeenCalledOnce();
-    }
     decoder.dispose();
   });
 
@@ -384,17 +395,17 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
       await Promise.resolve();
       expect(link.keyRequests()).toBe(1);
 
-      // JPEG 3 and JPEG 4 overlap inside the throttle window; JPEG 4 fails first, then older JPEG 3 paints.
-      receive(3);
+      // JPEG 4 fails inside the throttle window -> schedules deferred retry; older JPEG 3 then paints.
       receive(4);
-      decodes[2]!.reject(new Error("corrupt-4"));
+      decodes[1]!.reject(new Error("corrupt-4"));
       await Promise.resolve();
       await Promise.resolve();
       expect(link.keyRequests()).toBe(1);
 
+      receive(3);
       const bitmap3 = { width: 1280, height: 800, close: vi.fn() };
-      decodes[1]!.resolve(bitmap3);
-      await decodes[1]!.promise;
+      decodes[2]!.resolve(bitmap3 as unknown as ImageBitmap);
+      await decodes[2]!.promise;
       await Promise.resolve();
       expect(drawImage).toHaveBeenCalledTimes(1);
 
@@ -411,7 +422,7 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
 
       receive(6);
       const bitmap6 = { width: 1280, height: 800, close: vi.fn() };
-      decodes[4]!.resolve(bitmap6);
+      decodes[4]!.resolve(bitmap6 as unknown as ImageBitmap);
       await decodes[4]!.promise;
       await Promise.resolve();
       await vi.advanceTimersByTimeAsync(1_100);
@@ -423,24 +434,46 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
     }
   });
 
-  it("releases credit for all pending JPEGs when the picture is withheld", async () => {
+  it("releases credit for active and queued JPEGs when the picture is withheld", async () => {
     const bitmapDecode = Promise.withResolvers<ImageBitmap>();
-    vi.stubGlobal("createImageBitmap", vi.fn().mockReturnValue(bitmapDecode.promise));
+    const createBitmap = vi.fn().mockReturnValue(bitmapDecode.promise);
+    vi.stubGlobal("createImageBitmap", createBitmap);
     const { canvas, drawImage } = makeFakeCanvas();
     const link = makeFakeLink();
     const decoder = new StreamCanvasDecoder("s", canvas, () => undefined, link.subscribe, 1280);
     for (const sequence of [1, 2]) {
       decoder.onFrame({ ...h264Header(sequence, true), codec: MediaCodec.JPEG }, jpegBytes);
     }
+    expect(createBitmap).toHaveBeenCalledTimes(1);
     link.callbacks.onState!({ phase: "protected", stale: true, reason: "minimized" });
     expect(link.acknowledged.map((header) => header.sequence)).toEqual([1, 2]);
 
     const bitmap = { width: 1280, height: 800, close: vi.fn() };
-    bitmapDecode.resolve(bitmap);
+    bitmapDecode.resolve(bitmap as unknown as ImageBitmap);
     await bitmapDecode.promise;
-    expect(bitmap.close).toHaveBeenCalledTimes(2);
+    expect(bitmap.close).toHaveBeenCalledTimes(1);
     expect(drawImage).not.toHaveBeenCalled();
     expect(link.acknowledged).toHaveLength(2);
+    decoder.dispose();
+  });
+
+  it("closes poster ImageBitmap in finally even if drawing throws", async () => {
+    const bitmap = { width: 1280, height: 800, close: vi.fn() };
+    vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValue(bitmap));
+    const { canvas, drawImage } = makeFakeCanvas();
+    drawImage.mockImplementationOnce(() => {
+      throw new Error("draw failed");
+    });
+    const link = makeFakeLink();
+    const decoder = new StreamCanvasDecoder(
+      "s-poster",
+      canvas,
+      () => undefined,
+      link.subscribe,
+      1280,
+    );
+    decoder.onPoster(posterHeader, jpegBytes);
+    await vi.waitFor(() => expect(bitmap.close).toHaveBeenCalledOnce());
     decoder.dispose();
   });
 

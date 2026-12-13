@@ -18,14 +18,17 @@ public final class PhoneDisplayModule: Module {
     AsyncFunction("resetKeepingPictureForView") { (tag: Int, epoch: String) -> Void in
       self.view(tag, PhoneDisplayView.self)?.reset(epoch, keepPicture: true)
     }.runOnQueue(.main)
-    AsyncFunction("decodeForView") { (tag: Int, frame: FramePacket) -> Bool in
-      guard let view = self.view(tag, PhoneDisplayView.self) else { return false }
-      guard frame.data.utf8.count <= 5_592_408, let bytes = Data(base64Encoded: frame.data) else { view.lost(frame.epoch); return false }
-      return view.decode(bytes, FrameMetadata(frame))
+    AsyncFunction("decodeForView") { (tag: Int, frame: FramePacket, promise: Promise) in
+      guard let view = self.view(tag, PhoneDisplayView.self) else { promise.resolve(false); return }
+      let data = frame.data
+      view.decode(FrameMetadata(frame), promise: promise) {
+        data.utf8.count <= 5_592_408 ? Data(base64Encoded: data) : nil
+      }
     }.runOnQueue(.main)
     // Expo copies the Uint8Array into Data once, on the JavaScript thread.
-    AsyncFunction("decodeBytesForView") { (tag: Int, bytes: Data, metadata: FrameMetadata) -> Bool in
-      self.view(tag, PhoneDisplayView.self)?.decode(bytes, metadata) ?? false
+    AsyncFunction("decodeBytesForView") { (tag: Int, bytes: Data, metadata: FrameMetadata, promise: Promise) in
+      guard let view = self.view(tag, PhoneDisplayView.self) else { promise.resolve(false); return }
+      view.decode(metadata, promise: promise) { bytes }
     }.runOnQueue(.main)
     // The first view stays the module's default view, which older JavaScript requires by module name.
     // Its functions are the ones above, by tag: none of ours takes a view as an argument.
@@ -89,7 +92,9 @@ final class PhoneDisplayView: ExpoView {
   let onNeedsKeyframe = EventDispatcher()
   private let display = AVSampleBufferDisplayLayer()
   private var epoch = ""
-  private var format: CMVideoFormatDescription?
+  private let prepQueue = DispatchQueue(label: "com.opensteer.phone-display.prepare", qos: .userInitiated)
+  private var builder = H264SampleBuilder()
+  private var pending = 0
   private var announced = false
   private var fence = KeyframeFence()
   private var recovering = false
@@ -137,11 +142,10 @@ final class PhoneDisplayView: ExpoView {
       display.isHidden = true
       display.flushAndRemoveImage()
     }
-    format = nil
+    builder = H264SampleBuilder()
     announced = false
     awaiting = nil
   }
-  func lost(_ wanted: String) { if wanted == epoch { fence.lost() } }
   private func recover() {
     guard !recovering else { return }
     recovering = true
@@ -159,49 +163,43 @@ final class PhoneDisplayView: ExpoView {
     awaiting = nil
     onReady(["epoch": epoch, "width": size.width, "height": size.height])
   }
-  func decode(_ bytes: Data, _ frame: FrameMetadata) -> Bool {
-    guard frame.epoch == epoch else { return false }
-    var admitted = false
-    defer { if !admitted { fence.lost() } }
-    guard fence.allows(key: frame.key), window != nil, UIApplication.shared.applicationState == .active, bytes.count <= 4_194_306 else { return false }
-    if display.status == .failed || display.requiresFlushToResumeDecoding { recover(); return false }
-    let loss = fence.captureLoss()
-    admitted = bytes.withUnsafeBytes { enqueue($0, frame) }
-    if admitted { fence.enqueued(key: frame.key, lossAtAdmission: loss) }
-    return admitted
+  func decode(_ frame: FrameMetadata, promise: Promise, read: @escaping () -> Data?) {
+    guard frame.epoch == epoch else { promise.resolve(false); return }
+    guard pending < 4, window != nil, UIApplication.shared.applicationState == .active else {
+      fence.lost()
+      builder = H264SampleBuilder()
+      promise.resolve(false)
+      return
+    }
+    pending += 1
+    let current = builder
+    let key = frame.key, pts = Int64(frame.pts), replayed = frame.replayed
+    prepQueue.async { [weak self] in
+      let sample = read().flatMap { data -> CMSampleBuffer? in
+        guard data.count <= 4_194_306 else { return nil }
+        return data.withUnsafeBytes { current.build($0, key: key, pts: pts, replayed: replayed) }
+      }
+      // Serial preparation preserves decode order. Only a main-thread enqueue
+      // returns credit, and even a same-epoch reset retires the old builder.
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { promise.resolve(false); return }
+        self.pending -= 1
+        guard self.builder === current, frame.epoch == self.epoch else { promise.resolve(false); return }
+        let admitted = sample.map { self.enqueue($0, frame) } ?? false
+        if !admitted { self.fence.lost() }
+        promise.resolve(admitted)
+      }
+    }
   }
-  private func enqueue(_ bytes: UnsafeRawBufferPointer, _ frame: FrameMetadata) -> Bool {
-    let unit = H264AccessUnit(bytes)
-    if frame.key {
-      guard let sps = unit.sps, let pps = unit.pps else { return false }
-      let base = bytes.baseAddress!.assumingMemoryBound(to: UInt8.self)
-      let pointers = [UnsafePointer(base + sps.lowerBound), UnsafePointer(base + pps.lowerBound)]
-      let sizes = [sps.count, pps.count]
-      let result = CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: kCFAllocatorDefault, parameterSetCount: 2, parameterSetPointers: pointers, parameterSetSizes: sizes, nalUnitHeaderLength: 4, formatDescriptionOut: &format)
-      guard result == noErr else { return false }
-    }
-    guard let format, display.isReadyForMoreMediaData, display.status != .failed else { return false }
-    var size = unit.sampleLength
-    guard size > 0 else { return false }
-    var block: CMBlockBuffer?
-    guard CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: size, blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0, dataLength: size, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == noErr, let block else { return false }
-    var pointer: UnsafeMutablePointer<CChar>?
-    var contiguous = 0
-    guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: &contiguous, totalLengthOut: nil, dataPointerOut: &pointer) == noErr, let pointer, contiguous == size else { return false }
-    unit.writeSample(from: bytes, into: UnsafeMutableRawBufferPointer(start: pointer, count: size))
-    var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMTime(value: Int64(frame.pts), timescale: 1_000_000), decodeTimeStamp: .invalid)
-    var sample: CMSampleBuffer?
-    guard CMSampleBufferCreateReady(allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format, sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample) == noErr, let sample else { return false }
-    // Reference pictures must be decoded, but replay never exposes an older image.
-    if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) {
-      let item = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
-      CFDictionarySetValue(item, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(), Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
-      if frame.replayed { CFDictionarySetValue(item, Unmanaged.passUnretained(kCMSampleAttachmentKey_DoNotDisplay).toOpaque(), Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()) }
-    }
+  private func enqueue(_ sample: CMSampleBuffer, _ frame: FrameMetadata) -> Bool {
+    guard fence.allows(key: frame.key), window != nil, UIApplication.shared.applicationState == .active else { return false }
+    if display.status == .failed || display.requiresFlushToResumeDecoding { recover(); return false }
+    guard display.isReadyForMoreMediaData else { return false }
     let loss = fence.captureLoss()
     display.enqueue(sample)
     guard loss == fence.captureLoss() else { return false }
     guard display.status != .failed, !display.requiresFlushToResumeDecoding else { recover(); return false }
+    fence.enqueued(key: frame.key, lossAtAdmission: loss)
     if !frame.replayed && !announced && awaiting == nil {
       awaiting = (frame.width, frame.height)
       announceIfReady()
@@ -268,7 +266,7 @@ final class PhoneMediaSurfaceView: ExpoView {
   // and link-token keyframe requests run off main without cross-thread ARC races.
   private var workerGen: UInt64 = 0
   private var workerToken: MediaSubscriptionToken?
-  private var workerFormat: CMVideoFormatDescription?
+  private let workerBuilder = H264SampleBuilder()
   private var workerConfig: MediaConfigBody?
   private var workerWaitingForKey = true
   private var workerLastKeyReqAt: TimeInterval = 0
@@ -412,7 +410,7 @@ final class PhoneMediaSurfaceView: ExpoView {
       guard let self else { return }
       self.workerGen = gen
       self.workerToken = nil
-      self.workerFormat = nil
+      self.workerBuilder.format = nil
       self.workerConfig = nil
       self.workerWaitingForKey = true
       self.workerCanRender = canRender
@@ -451,7 +449,7 @@ final class PhoneMediaSurfaceView: ExpoView {
           receivedPictureFence &+= 1
           self?.videoQueue.async { [weak self] in
             guard let self, self.workerGen == gen else { return }
-            self.workerFormat = nil
+            self.workerBuilder.format = nil
             self.workerWaitingForKey = true
           }
         }
@@ -529,7 +527,7 @@ final class PhoneMediaSurfaceView: ExpoView {
     videoQueue.async { [weak self] in
       guard let self else { return }
       self.workerWaitingForKey = true
-      self.workerFormat = nil
+      self.workerBuilder.format = nil
       self.workerConfig = nil
       self.workerCanRender = false
     }
@@ -560,7 +558,7 @@ final class PhoneMediaSurfaceView: ExpoView {
       || prev?.codec != cfg.codec
       || prev?.captureWidth != cfg.captureWidth
       || prev?.captureHeight != cfg.captureHeight
-    if workerFormat == nil || changed {
+    if workerBuilder.format == nil || changed {
       workerWaitingForKey = true
     }
   }
@@ -613,11 +611,13 @@ final class PhoneMediaSurfaceView: ExpoView {
       return
     }
 
-    let sample = payload.withUnsafeBytes { buildH264SampleBuffer($0, header: header) }
+    let sample = payload.withUnsafeBytes {
+      workerBuilder.build($0, key: header.isKey, pts: Int64(header.ptsMicros))
+    }
     guard let sample else {
       workerToken?.released(header)
       workerWaitingForKey = true
-      workerFormat = nil
+      workerBuilder.format = nil
       workerLastKeyReqAt = CACurrentMediaTime()
       workerToken?.requestKeyframe()
       DispatchQueue.main.async { [weak self] in
@@ -745,81 +745,6 @@ final class PhoneMediaSurfaceView: ExpoView {
     publishState()
   }
 
-  private func buildH264SampleBuffer(
-    _ bytes: UnsafeRawBufferPointer,
-    header: MediaFrameHeader
-  ) -> CMSampleBuffer? {
-    let unit = H264AccessUnit(bytes)
-    if header.isKey {
-      guard let sps = unit.sps, let pps = unit.pps, let base = bytes.baseAddress else { return nil }
-      let ptr = base.assumingMemoryBound(to: UInt8.self)
-      let pointers = [UnsafePointer(ptr + sps.lowerBound), UnsafePointer(ptr + pps.lowerBound)]
-      let sizes = [sps.count, pps.count]
-      var nextFormat: CMVideoFormatDescription?
-      let status = CMVideoFormatDescriptionCreateFromH264ParameterSets(
-        allocator: kCFAllocatorDefault,
-        parameterSetCount: 2,
-        parameterSetPointers: pointers,
-        parameterSetSizes: sizes,
-        nalUnitHeaderLength: 4,
-        formatDescriptionOut: &nextFormat
-      )
-      guard status == noErr, let nextFormat else { return nil }
-      workerFormat = nextFormat
-    }
-    guard let format = workerFormat else { return nil }
-    var size = unit.sampleLength
-    guard size > 0 else { return nil }
-    var block: CMBlockBuffer?
-    guard CMBlockBufferCreateWithMemoryBlock(
-      allocator: kCFAllocatorDefault,
-      memoryBlock: nil,
-      blockLength: size,
-      blockAllocator: kCFAllocatorDefault,
-      customBlockSource: nil,
-      offsetToData: 0,
-      dataLength: size,
-      flags: kCMBlockBufferAssureMemoryNowFlag,
-      blockBufferOut: &block
-    ) == noErr, let block else { return nil }
-    var pointer: UnsafeMutablePointer<CChar>?
-    var contiguous = 0
-    guard CMBlockBufferGetDataPointer(
-      block,
-      atOffset: 0,
-      lengthAtOffsetOut: &contiguous,
-      totalLengthOut: nil,
-      dataPointerOut: &pointer
-    ) == noErr, let pointer, contiguous == size else { return nil }
-    unit.writeSample(from: bytes, into: UnsafeMutableRawBufferPointer(start: pointer, count: size))
-    var timing = CMSampleTimingInfo(
-      duration: .invalid,
-      presentationTimeStamp: CMTime(value: Int64(header.ptsMicros), timescale: 1_000_000),
-      decodeTimeStamp: .invalid
-    )
-    var sample: CMSampleBuffer?
-    guard CMSampleBufferCreateReady(
-      allocator: kCFAllocatorDefault,
-      dataBuffer: block,
-      formatDescription: format,
-      sampleCount: 1,
-      sampleTimingEntryCount: 1,
-      sampleTimingArray: &timing,
-      sampleSizeEntryCount: 1,
-      sampleSizeArray: &size,
-      sampleBufferOut: &sample
-    ) == noErr, let sample else { return nil }
-    if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) {
-      let item = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
-      CFDictionarySetValue(
-        item,
-        Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-        Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
-      )
-    }
-    return sample
-  }
-
   private func recoverVideoDecoder() {
     if case .display? = target {
       clearPicture()
@@ -830,7 +755,7 @@ final class PhoneMediaSurfaceView: ExpoView {
     videoQueue.async { [weak self] in
       guard let self, self.workerGen == gen else { return }
       self.workerWaitingForKey = true
-      self.workerFormat = nil
+      self.workerBuilder.format = nil
       self.workerLastKeyReqAt = CACurrentMediaTime()
     }
     displayLayer.flush()

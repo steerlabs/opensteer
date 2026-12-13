@@ -37,6 +37,7 @@ import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 import { useSelectedHostClient } from "../ui/mobile-client-context.js";
 import { RowSubtitle, type ActionLineValue } from "../ui/action-line.js";
 import { screenAction, useScreenAction } from "../ui/client-feedback.js";
+import { useAppForeground } from "../ui/foreground.js";
 import { useWorkspaceRow } from "../voice/workspace-items.js";
 
 /**
@@ -319,12 +320,13 @@ export function TaskRowState(
   const { live, row, shelf, time } = props;
   const drafted = props.drafted === true;
   const reducedMotion = useReducedMotion();
+  const foreground = useAppForeground();
   // Once the pill says the connection is interrupted, "working" holds still.
   const tone =
     row.tone === "needs-you" ? (
       <AskingDot />
     ) : row.tone === "working" ? (
-      reducedMotion || !live ? (
+      reducedMotion || !live || !foreground ? (
         <Symbol name="circle.dotted" size={16} tint={color.ember} />
       ) : (
         <ActivityIndicator color={color.ember} size="small" style={styles.spinner} />
@@ -374,9 +376,10 @@ function AskingDot(): ReactNode {
 function PlainMark(props: { readonly live: boolean; readonly row: TaskRow }): ReactNode {
   const { live, row } = props;
   const reducedMotion = useReducedMotion();
+  const foreground = useAppForeground();
   if (row.tone === "needs-you") return <View style={[styles.plainDot, styles.askingFill]} />;
   if (row.tone === "working" || row.tone === "waiting")
-    return reducedMotion || !live || row.tone === "waiting" ? (
+    return reducedMotion || !live || !foreground || row.tone === "waiting" ? (
       <Symbol name="circle.dotted" size={14} tint={color.ember} />
     ) : (
       <ActivityIndicator color={color.ember} size="small" style={styles.plainSpinner} />
@@ -462,11 +465,17 @@ const taskDoneWords = {
   reopen: { label: "reopen this task", done: "reopened", happened: "this task was reopened" },
 } as const;
 
+const doneTaskSpec = {
+  ...taskDoneWords.done,
+  execute: (work: () => Promise<boolean>) => work(),
+};
+const reopenTaskSpec = {
+  ...taskDoneWords.reopen,
+  execute: (work: () => Promise<boolean>) => work(),
+};
+
 function taskDoneSpec(done: boolean) {
-  return {
-    ...taskDoneWords[done ? "done" : "reopen"],
-    execute: (work: () => Promise<boolean>) => work(),
-  };
+  return done ? doneTaskSpec : reopenTaskSpec;
 }
 
 /** Ties Done or Reopen, run from any menu, to the task's row and its screen. */

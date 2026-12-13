@@ -16,7 +16,9 @@ import {
 import { useNavigate } from "react-router";
 import { z } from "zod";
 import { DeviceIdSchema } from "@opensteer/core";
+import { observeResize } from "@opensteer/shared/resizeObserver";
 import {
+  approvedAppItemKey,
   everyProfile,
   newTabTarget,
   pageOpenTarget,
@@ -193,11 +195,38 @@ function sameStart(left: HostSnapshot, right: HostSnapshot): boolean {
   );
 }
 
-/** Read once per client and scope and kept for display on the next start page, never for pruning. */
+const approvedAppsStaleMs = 30_000;
+
+/** Read once per client and scope and reused while fresh; refreshed if stale, absent, or missing a pinned app. */
 const approvedAppsCache = new WeakMap<
   HostClient,
-  { readonly scopeKey: string; readonly apps: readonly ApprovedComputerApp[] }
+  {
+    readonly scopeKey: string;
+    readonly apps: readonly ApprovedComputerApp[];
+    readonly fetchedAt: number;
+    readonly machinesSignature: string;
+  }
 >();
+
+function approvedAppsMachinesSignature(machines: HostSnapshot["machines"]): string {
+  return machines.map((machine) => `${machine.id}:${machine.status}`).join("|");
+}
+
+function hasUnresolvedAppPin(
+  pinned: readonly string[],
+  apps: readonly ApprovedComputerApp[],
+): boolean {
+  let hasAppPin = false;
+  for (const key of pinned) {
+    if (key.startsWith("app:")) {
+      hasAppPin = true;
+      break;
+    }
+  }
+  if (!hasAppPin) return false;
+  const known = new Set(apps.map((app) => approvedAppItemKey(app)));
+  return pinned.some((key) => key.startsWith("app:") && !known.has(key));
+}
 
 const noApprovedApps: readonly ApprovedComputerApp[] = [];
 const noRemovedDevices: NonNullable<HostSnapshot["removedDevices"]> = [];
@@ -298,8 +327,31 @@ export const StartPage = memo(function StartPage({
     inputRef.current?.focus({ preventScroll: true });
   }, []);
 
-  // Cached apps keep New tab from opening empty-handed, while `fresh` turns true only after a
-  // read completes during this opening for this person and Opensteer.
+  const machinesSignature = useMemo(
+    () => approvedAppsMachinesSignature(snapshot.machines),
+    [snapshot.machines],
+  );
+  const pinnedRef = useRef(pins.pinned);
+  pinnedRef.current = pins.pinned;
+  const cachedIsFresh = (
+    cached:
+      | {
+          readonly scopeKey: string;
+          readonly apps: readonly ApprovedComputerApp[];
+          readonly fetchedAt: number;
+          readonly machinesSignature: string;
+        }
+      | undefined,
+    expectedScope: string,
+  ): boolean =>
+    cached !== undefined &&
+    cached.scopeKey === expectedScope &&
+    cached.machinesSignature === machinesSignature &&
+    Date.now() - cached.fetchedAt < approvedAppsStaleMs &&
+    !hasUnresolvedAppPin(pinnedRef.current, cached.apps);
+
+  // Cached apps keep New tab from opening empty-handed; reuse a warm cache without firing
+  // another RPC unless it is absent, stale, machines changed, or an app pin needs confirmation.
   const [approvedAppsState, setApprovedAppsState] = useState<{
     readonly client: HostClient;
     readonly scopeKey: string;
@@ -309,16 +361,33 @@ export const StartPage = memo(function StartPage({
     if (!scopeKey) return null;
     const cached = approvedAppsCache.get(hostClient);
     return cached && cached.scopeKey === scopeKey
-      ? { client: hostClient, scopeKey, apps: cached.apps, fresh: false }
+      ? {
+          client: hostClient,
+          scopeKey,
+          apps: cached.apps,
+          fresh: cachedIsFresh(cached, scopeKey),
+        }
       : null;
   });
   useEffect(() => {
     if (!connected || !scopeKey) return;
+    const cached = approvedAppsCache.get(hostClient);
+    if (cached && cachedIsFresh(cached, scopeKey)) {
+      setApprovedAppsState((held) =>
+        held &&
+        held.client === hostClient &&
+        held.scopeKey === scopeKey &&
+        held.apps === cached.apps &&
+        held.fresh
+          ? held
+          : { client: hostClient, scopeKey, apps: cached.apps, fresh: true },
+      );
+      return;
+    }
     setApprovedAppsState((held) => {
       if (held && held.client === hostClient && held.scopeKey === scopeKey) {
         return held.fresh ? { ...held, fresh: false } : held;
       }
-      const cached = approvedAppsCache.get(hostClient);
       return cached && cached.scopeKey === scopeKey
         ? { client: hostClient, scopeKey, apps: cached.apps, fresh: false }
         : null;
@@ -329,7 +398,12 @@ export const StartPage = memo(function StartPage({
       void hostClient.listApprovedComputerApps().then(
         (apps) => {
           if (!current) return;
-          approvedAppsCache.set(hostClient, { scopeKey, apps });
+          approvedAppsCache.set(hostClient, {
+            scopeKey,
+            apps,
+            fetchedAt: Date.now(),
+            machinesSignature,
+          });
           setApprovedAppsState({ client: hostClient, scopeKey, apps, fresh: true });
         },
         // Meanwhile the tiles stay as last known and typing still finds open places.
@@ -345,7 +419,7 @@ export const StartPage = memo(function StartPage({
       current = false;
       clearTimeout(retry);
     };
-  }, [connected, hostClient, scopeKey]);
+  }, [connected, hostClient, machinesSignature, scopeKey]);
   const matchingApprovedApps =
     scopeKey !== null &&
     approvedAppsState?.client === hostClient &&
@@ -946,9 +1020,7 @@ function useTilesAcross(): readonly [RefCallback<HTMLUListElement>, number | nul
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(grid);
-    return () => observer.disconnect();
+    return observeResize([grid], measure);
   }, []);
   return [ref, across];
 }

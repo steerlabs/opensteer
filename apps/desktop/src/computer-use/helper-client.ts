@@ -65,7 +65,7 @@ const defaultRequestTimeoutMs = 30_000;
 export const computerUseHelperAnswerGraceMs = 1_500;
 const defaultLaunchTimeoutMs = 5_000;
 const defaultPeerVerificationTimeoutMs = 5_000;
-const socketPollIntervalMs = 100;
+const socketPollBackoffMs = [15, 30, 60, 100] as const;
 /** Backoff between connection attempts, so a helper that will not start is not hammered. */
 const reconnectBackoffMs = [0, 250, 500, 1_000, 2_000] as const;
 
@@ -1086,6 +1086,7 @@ export class ComputerUseHelperClient {
 
   async #pollForSocket(generation: number, due: ComputerUseDeadline): Promise<Socket> {
     const launchDeadline = this.#now() + (this.#options.launchTimeoutMs ?? defaultLaunchTimeoutMs);
+    let pollAttempt = 0;
     for (;;) {
       this.#requireGeneration(generation);
       const socket = await this.#openSocket(generation).catch((error: unknown) => {
@@ -1100,9 +1101,10 @@ export class ComputerUseHelperClient {
           "Computer use did not start on this Mac. Open Opensteer again, or restart this Mac.",
         );
       }
-      await delay(
-        Math.min(socketPollIntervalMs, launchDeadline - this.#now(), due.at - this.#now()),
-      );
+      const pollIntervalMs =
+        socketPollBackoffMs[Math.min(pollAttempt, socketPollBackoffMs.length - 1)]!;
+      pollAttempt += 1;
+      await delay(Math.min(pollIntervalMs, launchDeadline - this.#now(), due.at - this.#now()));
     }
   }
 

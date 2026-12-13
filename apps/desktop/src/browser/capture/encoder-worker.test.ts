@@ -491,6 +491,39 @@ describe("StreamEncoderWorker", () => {
     const pictures = (env: ReturnType<typeof setupEnvironment>) =>
       env.workerEvents.filter((event) => (event as { type?: string }).type === "picture");
 
+    it("leaves a settled encoder alone when RATE gives the same even output size", async () => {
+      vi.useFakeTimers();
+      const env = setupEnvironment();
+      const worker = start(env);
+      try {
+        env.enqueueFrame(1280, 800, 1_000);
+        await vi.advanceTimersByTimeAsync(0);
+        output(env, "key");
+        env.uplinkPort.onmessage?.({ data: encodeAckRecord(7, 0x1_0001, 1) });
+        await vi.advanceTimersByTimeAsync(100);
+        output(env, "delta");
+        env.uplinkPort.onmessage?.({ data: encodeAckRecord(7, 0x1_0001, 2) });
+        await vi.advanceTimersByTimeAsync(1_200);
+        for (const maxLongSide of [1920, 1281, 1280]) {
+          env.uplinkPort.onmessage?.({
+            data: encodeRateRecord({
+              stream: 7,
+              maxLongSide,
+              maxBitrateBps: 4_000_000,
+              maxFps: 60,
+            }),
+          });
+          await vi.advanceTimersByTimeAsync(100);
+        }
+        expect(env.encoders).toHaveLength(1);
+        expect(env.encoders[0]!.configurations).toHaveLength(1);
+        expect(env.encoders[0]!.encoded).toHaveLength(2);
+      } finally {
+        await worker.stop();
+        vi.useRealTimers();
+      }
+    });
+
     it("immediately refreshes a retained picture when RATE improves its bitrate", async () => {
       vi.useFakeTimers();
       const env = setupEnvironment();

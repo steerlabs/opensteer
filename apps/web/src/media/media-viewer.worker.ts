@@ -243,14 +243,21 @@ export class StreamCanvasDecoder {
   #settleTimer: ReturnType<typeof setTimeout> | null = null;
 
   #pendingPaint: {
-    readonly frame: VideoFrame;
+    readonly picture: VideoFrame | ImageBitmap;
+    readonly width: number;
+    readonly height: number;
     readonly epoch: number;
     readonly config: MediaConfigBody | null;
   } | null = null;
   #rafId: number | null = null;
   #displayedJpeg: FramePosition | null = null;
   #failedJpeg: FramePosition | null = null;
-  readonly #pendingJpegs = new Set<MediaFrameHeader>();
+  #activeJpeg: MediaFrameHeader | null = null;
+  #queuedJpeg: {
+    readonly header: MediaFrameHeader;
+    readonly payload: Uint8Array;
+    readonly config: MediaConfigBody | null;
+  } | null = null;
   /** Invalidates bitmap decodes when the subscription or picture is reset. */
   #pictureRevision = 0;
   #closed = false;
@@ -319,7 +326,15 @@ export class StreamCanvasDecoder {
   }
 
   onPoster(header: MediaPosterHeader, payload: Uint8Array): void {
-    if (this.#closed || this.#picture === "frame" || this.#protected() || !this.#ctx) return;
+    if (
+      this.#closed ||
+      this.#picture === "frame" ||
+      this.#pendingPaint !== null ||
+      this.#protected() ||
+      !this.#ctx
+    ) {
+      return;
+    }
     const mime = header.mime === MediaPosterMime.WEBP ? "image/webp" : "image/jpeg";
     const revision = this.#pictureRevision;
     const blobBytes =
@@ -328,14 +343,22 @@ export class StreamCanvasDecoder {
         : payload.slice();
     void createImageBitmap(new Blob([blobBytes], { type: mime }))
       .then((bitmap) => {
-        if (this.#closed || this.#picture === "frame" || revision !== this.#pictureRevision) {
+        try {
+          if (
+            this.#closed ||
+            this.#picture === "frame" ||
+            this.#pendingPaint !== null ||
+            this.#protected() ||
+            revision !== this.#pictureRevision
+          ) {
+            return;
+          }
+          this.#drawBitmap(bitmap, header.width, header.height);
+          this.#picture = "poster";
+          this.#publish();
+        } finally {
           bitmap.close();
-          return;
         }
-        this.#drawBitmap(bitmap, header.width, header.height);
-        bitmap.close();
-        this.#picture = "poster";
-        this.#publish();
       })
       .catch(() => undefined);
   }
@@ -502,8 +525,14 @@ export class StreamCanvasDecoder {
     if (this.#decodedMeta.size > 0) this.#scheduleSettleFlush(decoder);
     this.#handle?.decoded(meta.header);
     // Coalesce to the single newest decoded frame per animation frame.
-    this.#pendingPaint?.frame.close();
-    this.#pendingPaint = { frame, epoch: meta.header.epoch, config: meta.config };
+    this.#pendingPaint?.picture.close();
+    this.#pendingPaint = {
+      picture: frame,
+      width: frame.displayWidth || frame.codedWidth,
+      height: frame.displayHeight || frame.codedHeight,
+      epoch: meta.header.epoch,
+      config: meta.config,
+    };
     this.#schedulePaint();
   }
 
@@ -514,24 +543,22 @@ export class StreamCanvasDecoder {
       const pending = this.#pendingPaint;
       this.#pendingPaint = null;
       if (!pending) return;
-      const { frame } = pending;
+      const { picture, width, height } = pending;
       if (this.#closed) {
-        frame.close();
+        picture.close();
         return;
       }
       try {
-        const w = frame.displayWidth || frame.codedWidth;
-        const h = frame.displayHeight || frame.codedHeight;
-        if (this.#ctx && w > 0 && h > 0) {
-          if (this.#canvas.width !== w || this.#canvas.height !== h) {
-            this.#canvas.width = w;
-            this.#canvas.height = h;
+        if (this.#ctx && width > 0 && height > 0) {
+          if (this.#canvas.width !== width || this.#canvas.height !== height) {
+            this.#canvas.width = width;
+            this.#canvas.height = height;
           }
-          this.#ctx.drawImage(frame, 0, 0, w, h);
+          this.#ctx.drawImage(picture, 0, 0, width, height);
         }
         this.#shown(pending.epoch, pending.config);
       } finally {
-        frame.close();
+        picture.close();
       }
     };
     if (typeof requestAnimationFrame === "function") {
@@ -542,48 +569,97 @@ export class StreamCanvasDecoder {
   }
 
   #decodeJpegFrame(header: MediaFrameHeader, payload: Uint8Array): void {
-    this.#pendingJpegs.add(header);
+    const entry = { header, payload, config: this.#config };
+    // Bound JPEG decoding to 1 active createImageBitmap + 1 newest pending slot so slow
+    // decodes drop superseded intermediates instead of piling up parallel bitmap allocations.
+    if (this.#activeJpeg !== null) {
+      if (this.#queuedJpeg && !isNewerFrame(header, this.#queuedJpeg.header)) {
+        this.#handle?.acknowledged(header);
+        return;
+      }
+      if (this.#queuedJpeg) {
+        this.#handle?.acknowledged(this.#queuedJpeg.header);
+      }
+      this.#queuedJpeg = entry;
+      return;
+    }
+    this.#startJpegDecode(entry);
+  }
+
+  #startJpegDecode(entry: {
+    readonly header: MediaFrameHeader;
+    readonly payload: Uint8Array;
+    readonly config: MediaConfigBody | null;
+  }): void {
+    const { header, payload, config: frameConfig } = entry;
+    this.#activeJpeg = header;
     const revision = this.#pictureRevision;
-    const frameConfig = this.#config;
     const blobBytes =
       payload.buffer instanceof ArrayBuffer
         ? new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
         : payload.slice();
     void createImageBitmap(new Blob([blobBytes], { type: "image/jpeg" }))
-      .then((bitmap) => {
-        try {
-          if (revision !== this.#pictureRevision) return;
-          this.#pendingJpegs.delete(header);
-          if (this.#displayedJpeg && !isNewerFrame(header, this.#displayedJpeg)) {
-            this.#handle?.acknowledged(header);
-            return;
+      .then(
+        (bitmap) => {
+          let handedOff = false;
+          try {
+            if (revision !== this.#pictureRevision || this.#closed || this.#protected()) return;
+            this.#activeJpeg = null;
+            if (this.#displayedJpeg && !isNewerFrame(header, this.#displayedJpeg)) {
+              this.#handle?.acknowledged(header);
+              return;
+            }
+            this.#displayedJpeg = { epoch: header.epoch, sequence: header.sequence };
+            if (!this.#failedJpeg || !isNewerFrame(this.#failedJpeg, header)) {
+              this.#failedJpeg = null;
+              this.#cancelKeyReqTimer();
+            }
+            this.#handle?.decoded(header);
+            this.#pendingPaint?.picture.close();
+            this.#pendingPaint = {
+              picture: bitmap,
+              width: header.width,
+              height: header.height,
+              epoch: header.epoch,
+              config: frameConfig,
+            };
+            handedOff = true;
+            this.#schedulePaint();
+          } finally {
+            if (!handedOff) bitmap.close();
+            if (revision === this.#pictureRevision && !this.#closed && !this.#protected()) {
+              this.#drainQueuedJpeg();
+            }
           }
-          this.#displayedJpeg = { epoch: header.epoch, sequence: header.sequence };
-          if (!this.#failedJpeg || !isNewerFrame(this.#failedJpeg, header)) {
-            this.#failedJpeg = null;
-            this.#cancelKeyReqTimer();
+        },
+        () => {
+          if (revision !== this.#pictureRevision || this.#closed) return;
+          this.#activeJpeg = null;
+          this.#handle?.acknowledged(header);
+          const queuedIsNewer =
+            this.#queuedJpeg !== null && isNewerFrame(this.#queuedJpeg.header, header);
+          if (
+            !queuedIsNewer &&
+            (!this.#displayedJpeg || !isNewerFrame(this.#displayedJpeg, header))
+          ) {
+            if (!this.#failedJpeg || isNewerFrame(header, this.#failedJpeg)) {
+              this.#failedJpeg = { epoch: header.epoch, sequence: header.sequence };
+            }
+            this.#askForKeyframe();
           }
-          this.#handle?.decoded(header);
-          this.#drawBitmap(bitmap, header.width, header.height);
-          this.#shown(header.epoch, frameConfig);
-        } finally {
-          bitmap.close();
-        }
-      })
-      .catch(() => {
-        if (revision !== this.#pictureRevision) return;
-        this.#pendingJpegs.delete(header);
-        this.#handle?.acknowledged(header);
-        if (
-          (!this.#displayedJpeg || !isNewerFrame(this.#displayedJpeg, header)) &&
-          ![...this.#pendingJpegs].some((pending) => isNewerFrame(pending, header))
-        ) {
-          if (!this.#failedJpeg || isNewerFrame(header, this.#failedJpeg)) {
-            this.#failedJpeg = { epoch: header.epoch, sequence: header.sequence };
+          if (!this.#protected()) {
+            this.#drainQueuedJpeg();
           }
-          this.#askForKeyframe();
-        }
-      });
+        },
+      )
+      .catch(() => undefined);
+  }
+
+  #drainQueuedJpeg(): void {
+    if (this.#activeJpeg !== null || this.#queuedJpeg === null) return;
+    const next = this.#queuedJpeg;
+    this.#queuedJpeg = null;
+    this.#startJpegDecode(next);
   }
 
   #shown(epoch: number, config: MediaConfigBody | null): void {
@@ -664,8 +740,14 @@ export class StreamCanvasDecoder {
   #resetPictureDecodes(): void {
     this.#pictureRevision += 1;
     this.#closeDecoder();
-    for (const header of this.#pendingJpegs) this.#handle?.acknowledged(header);
-    this.#pendingJpegs.clear();
+    if (this.#activeJpeg) {
+      this.#handle?.acknowledged(this.#activeJpeg);
+      this.#activeJpeg = null;
+    }
+    if (this.#queuedJpeg) {
+      this.#handle?.acknowledged(this.#queuedJpeg.header);
+      this.#queuedJpeg = null;
+    }
     this.#displayedJpeg = null;
     this.#failedJpeg = null;
     this.#cancelKeyReqTimer();
@@ -677,7 +759,7 @@ export class StreamCanvasDecoder {
     this.#cancelKeyReqTimer();
     this.#waitingForKey = true;
     this.#decodedMeta.clear();
-    this.#pendingPaint?.frame.close();
+    this.#pendingPaint?.picture.close();
     this.#pendingPaint = null;
     const decoder = this.#decoder;
     this.#decoder = null;
@@ -844,6 +926,7 @@ if (isDedicatedWorker) {
         setLinkClient(
           new MediaLinkClient((cb) => createWebSocketTransport(cmd.url, cb), {
             maxLongSide: maxDecodableLongSide,
+            idleDisconnectMs: 15_000,
           }),
         );
         return;

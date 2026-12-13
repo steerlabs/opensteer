@@ -66,26 +66,51 @@ public enum AppObserver {
       lifecycleRevision: observationRevision, previous: bound.group, liveness: bound.liveness,
       check: { try check(); try budget.check() })
     let identity = group.root
-    let plan = try await WindowCapture.plan(
-      processIdentifier: processIdentifier, keyWindow: identity, group: group)
+    let cropPoints: CGRect
+    let plan: WindowCapture.Plan?
+    if includeScreenshot {
+      let resolvedPlan = try await WindowCapture.plan(
+        processIdentifier: processIdentifier, keyWindow: identity, group: group)
+      plan = resolvedPlan
+      cropPoints = resolvedPlan.cropPoints
+    } else {
+      plan = nil
+      cropPoints = group.alone ? identity.frame : group.crop
+    }
     try check()
     try budget.check()
     let roots = TreeRoots.collect(
       applicationElement: applicationElement, keyWindow: window, group: group)
-    let walk = ElementTreeWalker.walk(
-      roots: roots,
-      bounds: plan.cropPoints,
-      origin: identity.frame.origin,
-      budget: max(0, min(walkBudget, budget.remaining())),
-      isCancelled: { (try? check()) == nil }
-    )
-    try check()
-
-    try HelperRuntime.requireUnlocked()
-    let capture =
-      includeScreenshot
-      ? await WindowCapture.take(plan)
-      : WindowCapture.Capture(screenshot: nil, coordinates: plan.plannedCoordinates)
+    let walk: WalkResult
+    let capture: WindowCapture.Capture
+    if let plan {
+      try HelperRuntime.requireUnlocked()
+      async let screenshotTask = WindowCapture.take(plan)
+      let walked = ElementTreeWalker.walk(
+        roots: roots,
+        bounds: cropPoints,
+        origin: identity.frame.origin,
+        budget: max(0, min(walkBudget, budget.remaining())),
+        isCancelled: { (try? check()) == nil }
+      )
+      let taken = await screenshotTask
+      try check()
+      try HelperRuntime.requireUnlocked()
+      walk = walked
+      capture = taken
+    } else {
+      walk = ElementTreeWalker.walk(
+        roots: roots,
+        bounds: cropPoints,
+        origin: identity.frame.origin,
+        budget: max(0, min(walkBudget, budget.remaining())),
+        isCancelled: { (try? check()) == nil }
+      )
+      try check()
+      try HelperRuntime.requireUnlocked()
+      capture = WindowCapture.Capture(
+        screenshot: nil, coordinates: WindowCapture.coordinates(for: group))
+    }
     let rendered = TreeFormatter.render(walk, coordinates: capture.coordinates)
 
     // A close/reopen or window change while this observation was assembled

@@ -4109,24 +4109,33 @@ export function attachRunnerSocket(
     runners.disconnect(peer);
     closeProtocolSocket(socket, error);
   };
-  // Receipts have their own lane because a Run transaction can await one.
+  // Keep reading through a busy Run. Pausing here can strand the receipt its
+  // transaction awaits behind its own work. Each class has independent space,
+  // including the frame currently being handled. Overflow ends the connection.
   const lanes = new Map<string, Promise<void>>();
-  let queued = 0;
-  let drained: (() => void) | undefined;
-  const enqueue = (key: string, work: () => Promise<void>) => {
-    queued += 1;
+  const budget = (items: number, bytes: number) => ({ items, bytes });
+  const runs = budget(4_096, 8 * maxWebSocketFrameBytes);
+  const controls = budget(512, 2 * maxWebSocketFrameBytes);
+  const receipts = budget(256, maxWebSocketFrameBytes);
+  const enqueue = (key: string, bytes: number, work: () => Promise<void>) => {
+    const capacity = key.startsWith("receipt:") ? receipts : key === "connection" ? controls : runs;
+    if (capacity.items === 0 || bytes > capacity.bytes) {
+      inbox.close();
+      if (socket.readyState === socket.OPEN) socket.close(1009, "runner input queue exceeded");
+      return false;
+    }
+    capacity.items--;
+    capacity.bytes -= bytes;
     const next: Promise<void> = (lanes.get(key) ?? Promise.resolve())
       .then(work)
       .catch(fail)
       .finally(() => {
-        queued -= 1;
+        capacity.items++;
+        capacity.bytes += bytes;
         if (lanes.get(key) === next) lanes.delete(key);
-        if (queued < maxQueuedRunnerMessages && drained) {
-          drained();
-          drained = undefined;
-        }
       });
     lanes.set(key, next);
+    return true;
   };
   void (async () => {
     await peer.send(challenge);
@@ -4191,14 +4200,12 @@ export function attachRunnerSocket(
       if (message.type === "runner.authenticate" || message.type === "runner.enroll") {
         throw badMessage("Runner repeated its identity proof");
       }
-      enqueue(runnerMessageLane(message), () => runners.handle(peer, message));
-      // Past this many unprocessed messages the inbox stops being read, which
-      // pauses the socket and so the Runner.
-      if (queued >= maxQueuedRunnerMessages) {
-        await new Promise<void>((resolve) => {
-          drained = resolve;
-        });
-      }
+      if (
+        !enqueue(runnerMessageLane(message), item.frame.byteLength, () =>
+          runners.handle(peer, message),
+        )
+      )
+        return;
     }
   })().catch(fail);
 }
@@ -4210,8 +4217,6 @@ const androidPhoneProofSchema = z.object({
     modules: z.object({ integrations: z.object({ platform: z.literal("android") }) }),
   }),
 });
-
-const maxQueuedRunnerMessages = 4_096;
 
 /**
  * Where an Android phone reaches this Deployment, as the Host itself knows it,

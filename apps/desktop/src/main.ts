@@ -49,6 +49,8 @@ import { McpAuthorizationLinks } from "./app/mcp-authorization-links.js";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { loadDesktopUpdatePreference } from "./app/desktop-update-preference.js";
 import { existsSync } from "node:fs";
+import { lstat } from "node:fs/promises";
+import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { HostTelemetryPayloadSchema } from "@opensteer/control-plane-protocol/telemetry";
 import { DesktopUpdater, handOffDesktopUpdate } from "./app/desktop-updater.js";
 import { consumeCrashMarker, writeCrashMarkerSync } from "./telemetry/crash-marker.js";
@@ -194,6 +196,9 @@ import { NativePersonalDeploymentCredentials } from "./secrets/personal-deployme
 import {
   NativePersonalDeploymentFilesystem,
   defaultPersonalDeploymentName,
+  type PersonalDeploymentFilesystemPort,
+  type PersonalDeploymentManifest,
+  type PersonalDeploymentManifestRead,
 } from "./secrets/personal-deployment-store.js";
 import {
   PersonalAdoptionArchiveRefusedError,
@@ -502,9 +507,6 @@ async function runDesktop(
       await tabCapture.close();
     },
   });
-  void tabCapture
-    .start()
-    .catch((error: unknown) => reportNonFatal("desktop.media-capture.start-failed", error));
   const profileErasure = new DesktopBrowserProfileErasure(
     loaded.config.dataDirectory,
     electronProfileRootReleaseState,
@@ -589,10 +591,12 @@ async function runDesktop(
     desktopNativeAuthSecretsPath(loaded.config.dataDirectory),
     path.join(loaded.config.dataDirectory, "personal-deployment.v1.json"),
   ]);
-  const personalFiles = new NativePersonalDeploymentFilesystem({
-    dataDirectory: loaded.config.dataDirectory,
-    privateFiles: resetWrites.files,
-  });
+  const personalFiles = cachedPersonalDeploymentFilesystem(
+    new NativePersonalDeploymentFilesystem({
+      dataDirectory: loaded.config.dataDirectory,
+      privateFiles: resetWrites.files,
+    }),
+  );
   const deploymentCatalog = new DeploymentCatalogStore({
     filePath: desktopDeploymentCatalogPath(loaded.config.dataDirectory),
     localPersonalManifest: personalFiles,
@@ -2223,13 +2227,13 @@ async function runDesktop(
     computer: computerUse,
     home: () => access.snapshot().selectedDeploymentId ?? null,
     admits: admitsHomeUi,
-    locked: () => shutdown.requested || screenLockState.isLocked(),
+    locked: () => shutdown.requested || localVisibility.screenLock.isLocked(),
     prepare: () => mainProcess.prepareWindow(),
     show: () => mainProcess.focus(),
     workspaceFocused: () => Boolean(appWindow && !appWindow.isDestroyed() && appWindow.isFocused()),
     openSettings: () => computerUsePermissionsPanel.openSystemSettings("screen-recording"),
   });
-  const detachPointLock = screenLockState.subscribe((locked) => {
+  const detachPointLock = localVisibility.screenLock.subscribe((locked) => {
     if (locked) point.clear();
   });
   let pointHome = access.snapshot().selectedDeploymentId;
@@ -3219,14 +3223,39 @@ async function runDesktop(
     localRunner.notifySleeping();
   };
   let wasOnline = net.isOnline();
-  const networkRecoveryPoll = setInterval(() => {
-    if (shutdown.requested) return;
-    const online = net.isOnline();
-    const cameOnline = online && !wasOnline;
-    wasOnline = online;
-    if (cameOnline) resumePersonalRemoteAccess();
-  }, 30_000);
-  networkRecoveryPoll.unref?.();
+  let networkRecoveryPoll: ReturnType<typeof setInterval> | null = null;
+  const stopNetworkRecoveryPoll = () => {
+    if (!networkRecoveryPoll) return;
+    clearInterval(networkRecoveryPoll);
+    networkRecoveryPoll = null;
+  };
+  const syncNetworkRecoveryPoll = () => {
+    if (shutdown.requested) {
+      stopNetworkRecoveryPoll();
+      return;
+    }
+    const status = personalRemote.status;
+    const degraded = status.phase === "offline" || (status.phase === "error" && status.retryable);
+    const needsPoll = !net.isOnline() || degraded;
+    if (!needsPoll) {
+      wasOnline = true;
+      stopNetworkRecoveryPoll();
+      return;
+    }
+    if (networkRecoveryPoll) return;
+    wasOnline = net.isOnline();
+    networkRecoveryPoll = setInterval(() => {
+      if (shutdown.requested) return;
+      const online = net.isOnline();
+      const cameOnline = online && !wasOnline;
+      wasOnline = online;
+      if (cameOnline) resumePersonalRemoteAccess();
+      syncNetworkRecoveryPoll();
+    }, 30_000);
+    networkRecoveryPoll.unref?.();
+  };
+  const detachNetworkRecoveryPoll = personalRemote.subscribe(syncNetworkRecoveryPoll);
+  syncNetworkRecoveryPoll();
   powerMonitor.on("suspend", notifyRunnersSleeping);
   powerMonitor.on("resume", refreshOnSystemResume);
   powerMonitor.on("unlock-screen", resumePersonalRemoteAccess);
@@ -3236,7 +3265,8 @@ async function runDesktop(
     order: 18,
     timeoutMs: 500,
     stop: async () => {
-      clearInterval(networkRecoveryPoll);
+      detachNetworkRecoveryPoll();
+      stopNetworkRecoveryPoll();
       powerMonitor.off("unlock-screen", resumePersonalRemoteAccess);
     },
   });
@@ -3427,4 +3457,90 @@ function acceptLaunch(): boolean {
     app.exit(1);
     return false;
   }
+}
+
+async function manifestStatSignature(manifestPath: string): Promise<string | null> {
+  try {
+    const metadata = await lstat(manifestPath);
+    if (metadata.isSymbolicLink() || !metadata.isFile()) return null;
+    return `${metadata.dev}:${metadata.ino}:${metadata.size}:${metadata.mtimeMs}:${metadata.ctimeMs}`;
+  } catch (error) {
+    return nodeErrorCode(error) === "ENOENT" ? "absent" : null;
+  }
+}
+
+function cachedPersonalDeploymentFilesystem(
+  delegate: NativePersonalDeploymentFilesystem,
+): PersonalDeploymentFilesystemPort & { readonly manifestPath: string } {
+  let cached: { readonly signature: string; readonly read: PersonalDeploymentManifestRead } | null =
+    null;
+  let inFlight: Promise<PersonalDeploymentManifestRead> | null = null;
+  let generation = 0;
+
+  const inspectManifest = async (): Promise<PersonalDeploymentManifestRead> => {
+    const signature = await manifestStatSignature(delegate.manifestPath);
+    if (signature !== null && cached !== null && cached.signature === signature) {
+      return cached.read;
+    }
+    if (inFlight !== null) return inFlight;
+    const readGeneration = generation;
+    const pending = delegate
+      .inspectManifest()
+      .then(async (read) => {
+        if (generation === readGeneration && read.kind !== "invalid") {
+          const after = await manifestStatSignature(delegate.manifestPath);
+          if (after !== null && (signature === null || after === signature)) {
+            cached = { signature: after, read };
+          }
+        }
+        return read;
+      })
+      .finally(() => {
+        if (inFlight === pending) inFlight = null;
+      });
+    inFlight = pending;
+    return pending;
+  };
+
+  const writeThrough = async (
+    operation: () => Promise<PersonalDeploymentManifest>,
+  ): Promise<PersonalDeploymentManifest> => {
+    generation += 1;
+    cached = null;
+    inFlight = null;
+    const writeGeneration = generation;
+    const manifest = await operation();
+    if (generation === writeGeneration) {
+      const signature = await manifestStatSignature(delegate.manifestPath);
+      if (signature !== null && signature !== "absent") {
+        cached = { signature, read: { kind: "present", manifest } };
+      }
+    }
+    return manifest;
+  };
+
+  return {
+    get manifestPath() {
+      return delegate.manifestPath;
+    },
+    commitCompatibleRelease: (previous, release, updatedAt) =>
+      writeThrough(() => delegate.commitCompatibleRelease(previous, release, updatedAt)),
+    create: (input) => writeThrough(() => delegate.create(input)),
+    discardDatabaseInitPassword: (manifest) => delegate.discardDatabaseInitPassword(manifest),
+    inspectDatabase: (manifest) => delegate.inspectDatabase(manifest),
+    inspectManifest,
+    load: async () => {
+      const read = await inspectManifest();
+      return read.kind === "present" ? read.manifest : null;
+    },
+    markPersonalStateConverted: (manifest) => delegate.markPersonalStateConverted(manifest),
+    personalStateConverted: (manifest) => delegate.personalStateConverted(manifest),
+    pinnedSnapshotSourceVersion: (manifest) => delegate.pinnedSnapshotSourceVersion(manifest),
+    prepare: (manifest) => delegate.prepare(manifest),
+    save: (previous, next) => writeThrough(() => delegate.save(previous, next)),
+    snapshotDatabase: (manifest, toRelease, createdAt, pinned) =>
+      delegate.snapshotDatabase(manifest, toRelease, createdAt, pinned),
+    stageDatabaseInitPassword: (manifest, password) =>
+      delegate.stageDatabaseInitPassword(manifest, password),
+  };
 }

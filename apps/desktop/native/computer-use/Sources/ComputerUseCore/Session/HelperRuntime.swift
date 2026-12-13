@@ -52,7 +52,7 @@ public final class HelperRuntime {
     "display.resolve", "display.start", "display.demand", "display.refresh", "display.stop",
     "display.attach", "display.input-reset", "display.input",
     "view.windows", "view.open", "view.activate", "view.renew", "view.close",
-    "window.resolve", "permissions.request",
+    "window.resolve", "permissions.request", "point.pick",
   ]
 
   public let helperVersion: String
@@ -186,18 +186,32 @@ public final class HelperRuntime {
           record: record, windowID: windowID, cancellation: cancellation, budget: budget)
         return (binding, binding.summary())
       }
-  private lazy var video = MacWindowVideoRegistry(
-    makeProducer: videoProducerFactory,
-    retainBinding: { [weak self] target in
-      guard let self else { return false }
-      return self.captureTargets.contains(target) || self.ownerViews.contains(target)
-    },
-    resolve: { [weak self] source, connection, expectedWindowId in
-      guard let self else { throw HelperError(.noSession, "Window sharing authority ended.") }
-      return try self.resolveVideo(
-        source, connection: connection, expectedWindowId: expectedWindowId)
-    })
+  private var screenOff = false
+  private var videoStorage: MacWindowVideoRegistry?
+  private var video: MacWindowVideoRegistry {
+    if let existing = videoStorage { return existing }
+    let created = MacWindowVideoRegistry(
+      initialScreenOff: screenOff,
+      makeProducer: videoProducerFactory,
+      retainBinding: { [weak self] target in
+        guard let self else { return false }
+        return self.captureTargets.contains(target) || self.ownerViews.contains(target)
+      },
+      resolve: { [weak self] source, connection, expectedWindowId in
+        guard let self else { throw HelperError(.noSession, "Window sharing authority ended.") }
+        return try self.resolveVideo(
+          source, connection: connection, expectedWindowId: expectedWindowId)
+      })
+    videoStorage = created
+    return created
+  }
   private var videoTicker: Timer?
+  private var activeVideoStarts = 0
+  private var activeVideoStops = 0
+  private var trackedVideoStreams: [String: (connection: IPCConnection, probe: RequestEnvelope)] =
+    [:]
+  var hasRunningVideoTicker: Bool { videoTicker != nil }
+  var isVideoInitialized: Bool { videoStorage != nil }
   private var sleepObservers: [any NSObjectProtocol] = []
   private let dataPlane: DataPlane
   private let imessage: IMessageChannel
@@ -315,14 +329,7 @@ public final class HelperRuntime {
     }
     RunLoop.main.add(timer, forMode: .common)
     ticker = timer
-    let videoTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated {
-        self?.video.tick()
-        self?.tickOwnerInput()
-      }
-    }
-    RunLoop.main.add(videoTimer, forMode: .common)
-    videoTicker = videoTimer
+    syncVideoTicker()
     for name in [
       NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification,
       NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification,
@@ -339,10 +346,13 @@ public final class HelperRuntime {
     }
   }
 
-  private func workspaceChanged(_ name: Notification.Name) {
-    video.workspaceChanged(name)
+  func workspaceChanged(_ name: Notification.Name) {
+    if name == NSWorkspace.screensDidSleepNotification { screenOff = true }
+    if name == NSWorkspace.screensDidWakeNotification { screenOff = false }
+    videoStorage?.workspaceChanged(name)
     if name == NSWorkspace.screensDidSleepNotification {
       releaseAllOwnerInput(reason: "secure-lock")
+      syncVideoTicker()
       return
     }
     guard
@@ -355,6 +365,62 @@ public final class HelperRuntime {
     // owns the ordered receipt and session-end notifications to the Runner.
     for id in Array(registry.sessions.keys) { closeSession(id, reason: nil, overlayEnding: nil) }
     updateOverlay()
+    syncVideoTicker()
+  }
+
+  private var needsVideoTicker: Bool {
+    activeVideoStarts > 0
+      || activeVideoStops > 0
+      || !trackedVideoStreams.isEmpty
+      || !ownerAttachments.isEmpty
+      || !ownerFocusSlots.isEmpty
+  }
+
+  private func syncVideoTicker() {
+    guard !exiting else {
+      videoTicker?.invalidate()
+      videoTicker = nil
+      return
+    }
+    if needsVideoTicker {
+      guard videoTicker == nil else { return }
+      let timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        MainActor.assumeIsolated { self?.tickVideoAndOwnerInput() }
+      }
+      RunLoop.main.add(timer, forMode: .common)
+      videoTicker = timer
+    } else {
+      videoTicker?.invalidate()
+      videoTicker = nil
+    }
+  }
+
+  private func pruneTrackedVideoStreams() {
+    guard let videoStorage else {
+      trackedVideoStreams.removeAll()
+      return
+    }
+    trackedVideoStreams = trackedVideoStreams.filter { _, entry in
+      videoStorage.app(of: entry.probe, connection: entry.connection) != nil
+    }
+  }
+
+  private func tickVideoAndOwnerInput() {
+    videoStorage?.tick()
+    pruneTrackedVideoStreams()
+    tickOwnerInput()
+    syncVideoTicker()
+  }
+
+  private static func videoStreamProbeEnvelope(streamId: String) -> RequestEnvelope {
+    RequestEnvelope(
+      id: .null,
+      method: "display.demand",
+      params: .object([
+        "streamId": .string(streamId),
+        "revision": .number(0),
+        "sources": .array([]),
+      ]))
   }
 
   /// Routes one frame, on the connection's read queue, in the order frames
@@ -416,7 +482,8 @@ public final class HelperRuntime {
 
   public func stop() {
     releaseAllOwnerInput(reason: "stream-lost")
-    video.close()
+    videoStorage?.close()
+    trackedVideoStreams.removeAll()
     videoTicker?.invalidate()
     videoTicker = nil
     for observer in sleepObservers {
@@ -624,7 +691,8 @@ public final class HelperRuntime {
       return try await PointPicker.pick {
         try budget.check()
         try Self.requireUnlocked()
-        guard !self.closedConnectionIDs.contains(connection.id)
+        guard !self.closedConnectionIDs.contains(connection.id),
+          self.lockedUse?.accessFence.allowsOwnerAccess != false
         else { throw HelperError(.unsupported, "Point is no longer available.") }
       }
     case "permissions.request":
@@ -643,10 +711,31 @@ public final class HelperRuntime {
     case "display.input":
       return try await ownerInput(envelope, connection: connection, budget: budget)
     case "display.start":
+      let streamId = (try? envelope.decodeParams(
+        MacWindowVideoRegistry.StreamParams.self, method: method))?.streamId
+      activeVideoStarts += 1
+      syncVideoTicker()
+      defer {
+        activeVideoStarts -= 1
+        syncVideoTicker()
+      }
       let result = try await video.start(envelope, connection: connection, budget: budget)
+      if let streamId {
+        trackedVideoStreams[streamId] = (
+          connection: connection, probe: Self.videoStreamProbeEnvelope(streamId: streamId)
+        )
+      }
       restoreConnection(video.app(of: envelope, connection: connection))
       return result
     case "display.stop":
+      activeVideoStops += 1
+      syncVideoTicker()
+      defer {
+        activeVideoStops -= 1
+        videoStorage?.tick()
+        pruneTrackedVideoStreams()
+        syncVideoTicker()
+      }
       let result = try await video.stop(envelope, connection: connection, budget: budget)
       tickOwnerInput()
       return result
@@ -659,6 +748,7 @@ public final class HelperRuntime {
       for attachment in ownerAttachments.values where !attachment.active.current {
         await waitForOwnerCleanup(attachment)
       }
+      syncVideoTicker()
       return result
     case "view.windows":
       let params = try envelope.decodeParams(Wire.OwnerWindowsParams.self, method: method)
@@ -975,7 +1065,7 @@ public final class HelperRuntime {
           $0 !== connection && $0.peerProcessIdentifier == quitting
         })
     }
-    for mediaID in video.attachedMediaConnectionIDs(for: connection) {
+    for mediaID in videoStorage?.attachedMediaConnectionIDs(for: connection) ?? [] {
       if let media = connections[mediaID], media !== connection,
         !peerConnections.contains(where: { $0 === media })
       {
@@ -1934,6 +2024,7 @@ public final class HelperRuntime {
         entry.slot.stop()
       }
     }
+    syncVideoTicker()
   }
 
   private func releaseOwnerFocusForView(
@@ -1969,6 +2060,7 @@ public final class HelperRuntime {
       mutations: mutations(for: binding.target.app.bundleId.lowercased()),
       focus: focus, path: path, verification: verification)
     ownerAttachments[id] = attachment
+    syncVideoTicker()
     return attachment
   }
 
@@ -2137,6 +2229,7 @@ public final class HelperRuntime {
   }
   private func finishOwnerRelease(_ lease: MacOwnerAttachment, reason: String) {
     if ownerAttachments[lease.id] === lease { ownerAttachments[lease.id] = nil }
+    syncVideoTicker()
     // Held keys and focus are given back before a requested exit goes.
     if exitRequested { exitIfUnused() }
     let counts = lease.counters.current.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
@@ -2238,7 +2331,8 @@ public final class HelperRuntime {
       releaseOwnerInput(lease, reason: "viewer-gone", stopFocus: true)
     }
     stopOwnerFocus { $0.connectionID == connection.id }
-    video.disconnected(connection)
+    videoStorage?.disconnected(connection)
+    syncVideoTicker()
     closedConnectionIDs.insert(connection.id)
     connections[connection.id] = nil
     for pending in pendingSessionOpens.values where pending.connectionID == connection.id {

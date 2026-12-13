@@ -15,6 +15,7 @@ public let axMessagingTimeout: Float = 2.0
 final class AXElementNode: ElementNode {
   let element: AXUIElement
   private let allowedWindows: Set<CGWindowID>?
+  private let checkAllowedWindow: Bool
 
   private static let attributeNames: [String] = [
     kAXTitleAttribute,
@@ -27,8 +28,12 @@ final class AXElementNode: ElementNode {
     kAXFocusedAttribute,
   ]
 
-  init(_ element: AXUIElement, allowedWindows: Set<CGWindowID>? = nil) {
+  init(
+    _ element: AXUIElement, allowedWindows: Set<CGWindowID>? = nil,
+    checkAllowedWindow: Bool = false
+  ) {
     self.allowedWindows = allowedWindows
+    self.checkAllowedWindow = checkAllowedWindow
     AXUIElementSetMessagingTimeout(element, axMessagingTimeout)
     self.element = element
   }
@@ -43,19 +48,43 @@ final class AXElementNode: ElementNode {
   }
 
   func readAttributes() -> ElementAttributes {
-    // Determine security before requesting content. Even an AXValue fetched
-    // and then discarded would have collected the saved password.
-    var identityValues: CFArray?
-    guard
-      AXUIElementCopyMultipleAttributeValues(
-        element,
-        [kAXRoleAttribute, kAXSubroleAttribute] as CFArray,
-        AXCopyMultipleAttributeOptions(rawValue: 0), &identityValues) == .success,
-      let identity = identityValues as? [AnyObject], identity.count == 2,
-      let role = AXValueReader.string(identity[0])
-    else {
-      return ElementAttributes(role: "AXUnknown")
+    readAttributes(checkWindowBoundary: false) ?? ElementAttributes(role: "AXUnknown")
+  }
+
+  func readAttributesIfAllowed() -> ElementAttributes? {
+    readAttributes(checkWindowBoundary: checkAllowedWindow)
+  }
+
+  /// A missing batched role must never turn a separate window into a transparent wrapper.
+  static func allowedRole(
+    _ batched: String?, allowedWindows: Set<CGWindowID>?,
+    fallback: @autoclosure () -> String?, windowID: @autoclosure () -> CGWindowID?
+  ) -> String? {
+    guard let allowedWindows else { return batched ?? "AXUnknown" }
+    let role = batched == "AXUnknown" ? fallback() : (batched ?? fallback())
+    guard let role, !role.isEmpty, role != "AXUnknown" else { return nil }
+    if role == kAXWindowRole || role == kAXSheetRole || role == "AXPopover" || role == kAXMenuRole {
+      guard let id = windowID(), allowedWindows.contains(id) else { return nil }
     }
+    return role
+  }
+
+  private func readAttributes(checkWindowBoundary: Bool) -> ElementAttributes? {
+    // Determine security (and window boundary) before requesting content. Even an
+    // AXValue fetched and then discarded would have collected the saved password.
+    var identityValues: CFArray?
+    let identityStatus = AXUIElementCopyMultipleAttributeValues(
+      element, [kAXRoleAttribute, kAXSubroleAttribute] as CFArray,
+      AXCopyMultipleAttributeOptions(rawValue: 0), &identityValues)
+    let identity = identityStatus == .success ? identityValues as? [AnyObject] : nil
+    let batchedRole = identity?.count == 2 ? AXValueReader.string(identity?[0]) : nil
+    guard let role = Self.allowedRole(
+      batchedRole, allowedWindows: checkWindowBoundary ? allowedWindows : nil,
+      fallback: AXValueReader.copyString(element, kAXRoleAttribute),
+      windowID: KeyWindow.windowID(of: element) ?? ActionRunner.windowID(containing: element))
+    else { return nil }
+    // A standalone role suffices for traversal, but not for reading potentially secure content.
+    guard let identity, batchedRole == role else { return ElementAttributes(role: role) }
     let subrole = AXValueReader.string(identity[1])
     let secure = ActionReceipt.isSecure(role: role, subrole: subrole)
     let names =
@@ -82,18 +111,8 @@ final class AXElementNode: ElementNode {
   }
 
   func readChildren() -> [any ElementNode] {
-    AXElementNode.children(of: element).compactMap { child in
-      if let allowedWindows {
-        let role = AXValueReader.copyString(child, kAXRoleAttribute)
-        if role == kAXWindowRole || role == kAXSheetRole || role == "AXPopover"
-          || role == kAXMenuRole
-        {
-          guard let id = KeyWindow.windowID(of: child) ?? ActionRunner.windowID(containing: child),
-            allowedWindows.contains(id)
-          else { return nil }
-        }
-      }
-      return AXElementNode(child, allowedWindows: allowedWindows)
+    AXElementNode.children(of: element).map {
+      AXElementNode($0, allowedWindows: allowedWindows, checkAllowedWindow: allowedWindows != nil)
     }
   }
 

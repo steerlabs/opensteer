@@ -1,5 +1,5 @@
 import { threadMark, threadInDirectory } from "@opensteer/client/host";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   placeActivityPoint,
   type HostClient,
@@ -10,7 +10,7 @@ import {
   type DesktopBrowserPresentationEvent,
   type DesktopGlassScene,
 } from "@opensteer/protocol/desktop";
-import type { NativeBrowserGeometry } from "./native-browser-presentation.js";
+import type { NativeBrowserGeometry, NativePlacementStore } from "./native-browser-presentation.js";
 import { useMediaQuery } from "../../ui-utils.js";
 import { useNativeBrowserLayer } from "../native-browser-overlays.js";
 import { useTaskDirectory } from "../workspace/task-directory.js";
@@ -31,42 +31,60 @@ export function NativeAgentCursors({
   hostClient,
   placeKey,
   placement,
+  placementStore,
   geometry,
 }: {
   readonly hostClient: HostClient;
   readonly placeKey: string;
   readonly placement: Placement;
+  readonly placementStore?: NativePlacementStore;
   readonly geometry: NativeBrowserGeometry;
 }) {
   const { raised } = useNativeBrowserLayer();
-  const glassSupported = placement.glass;
   const directory = useTaskDirectory(hostClient);
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const [records, setRecords] = useState<readonly ShownCursor[]>([]);
+  const liveNeeded = records.length > 0 || geometry.croppedBottom || geometry.croppedRight;
+  const livePlacement = useSyncExternalStore(
+    liveNeeded && placementStore ? placementStore.subscribe : noSubscription,
+    () => (liveNeeded && placementStore ? placementStore.get() : placement),
+    () => placement,
+  );
+  const activePlacement =
+    livePlacement &&
+    livePlacement.presentationId === placement.presentationId &&
+    livePlacement.sessionId === placement.sessionId &&
+    livePlacement.surfaceId === placement.surfaceId
+      ? livePlacement
+      : placement;
+  const glassSupported = activePlacement.glass;
   useEffect(() => {
     const bridge = desktopBridge()?.browserPresentation;
     if (!bridge || !glassSupported) return;
-    const target = { presentationId: placement.presentationId, revision: placement.revision };
+    const target = {
+      presentationId: activePlacement.presentationId,
+      revision: activePlacement.revision,
+    };
     return () => bridge.setGlass({ ...target, scene: null });
-  }, [glassSupported, placement.presentationId, placement.revision]);
+  }, [glassSupported, activePlacement.presentationId, activePlacement.revision]);
   const view = useMemo<PlaceActivityGeometry>(
     () => ({
-      geometryRevision: placement.geometryRevision,
-      surfaceId: placement.surfaceId,
-      viewportHeight: placement.viewport.height,
-      viewportWidth: placement.viewport.width,
+      geometryRevision: activePlacement.geometryRevision,
+      surfaceId: activePlacement.surfaceId,
+      viewportHeight: activePlacement.viewport.height,
+      viewportWidth: activePlacement.viewport.width,
     }),
     [
-      placement.geometryRevision,
-      placement.surfaceId,
-      placement.viewport.height,
-      placement.viewport.width,
+      activePlacement.geometryRevision,
+      activePlacement.surfaceId,
+      activePlacement.viewport.height,
+      activePlacement.viewport.width,
     ],
   );
-  const currentView = useRef(view);
+  const placementSource = useRef({ placement, placementStore });
+  placementSource.current = { placement, placementStore };
   const refresh = useRef<() => void>(() => undefined);
   useLayoutEffect(() => {
-    currentView.current = view;
     refresh.current();
   }, [view]);
   useEffect(() => {
@@ -76,8 +94,12 @@ export function NativeAgentCursors({
     // A removed cursor is still sent, as leaving, while the glass fades it out.
     const fading = new Map<string, ReturnType<typeof setTimeout>>();
     const publish = () =>
-      setRecords(
-        [...shown].map(([threadId, value]) => ({ ...value, leaving: fading.has(threadId) })),
+      setRecords((previous) =>
+        shown.size === 0
+          ? previous.length === 0
+            ? previous
+            : []
+          : [...shown].map(([threadId, value]) => ({ ...value, leaving: fading.has(threadId) })),
       );
     const update = () => {
       const current = new Map<string, PlaceActivity>(
@@ -93,11 +115,26 @@ export function NativeAgentCursors({
               publish();
             }, cursorFadeMs),
           );
+      const { placement: base, placementStore: store } = placementSource.current;
+      const latest = store?.get() ?? null;
+      const liveNow =
+        latest &&
+        latest.presentationId === base.presentationId &&
+        latest.sessionId === base.sessionId &&
+        latest.surfaceId === base.surfaceId
+          ? latest
+          : base;
+      const liveView: PlaceActivityGeometry = {
+        geometryRevision: liveNow.geometryRevision,
+        surfaceId: liveNow.surfaceId,
+        viewportHeight: liveNow.viewport.height,
+        viewportWidth: liveNow.viewport.width,
+      };
       for (const [threadId, record] of current) {
         clearTimeout(fading.get(threadId));
         fading.delete(threadId);
         // A native page has no captured region: a record places its cursor or says nothing.
-        const at = placeActivityPoint(record, currentView.current);
+        const at = placeActivityPoint(record, liveView);
         shown.set(threadId, {
           record,
           point: at.kind === "point" ? at : (shown.get(threadId)?.point ?? null),
@@ -116,9 +153,9 @@ export function NativeAgentCursors({
   }, [hostClient, placeKey]);
   const scene = useMemo<DesktopGlassScene>(
     () => ({
-      croppedBottom: geometry.croppedBottom,
-      croppedRight: geometry.croppedRight,
-      geometryRevision: placement.geometryRevision,
+      croppedBottom: activePlacement.croppedBottom,
+      croppedRight: activePlacement.croppedRight,
+      geometryRevision: activePlacement.geometryRevision,
       reducedMotion,
       cursors: records.slice(0, 32).map(({ record, point, leaving }) => {
         const at = point ?? neutralCursorPoint;
@@ -131,19 +168,19 @@ export function NativeAgentCursors({
           leaving,
           threadId: record.threadId,
           title: threadInDirectory(record.threadId, directory.snapshot)?.title ?? "Task",
-          x: at.x * placement.viewport.width,
-          y: at.y * placement.viewport.height,
+          x: at.x * activePlacement.viewport.width,
+          y: at.y * activePlacement.viewport.height,
         };
       }),
     }),
     [
-      geometry.croppedBottom,
-      geometry.croppedRight,
-      placement.geometryRevision,
+      activePlacement.croppedBottom,
+      activePlacement.croppedRight,
+      activePlacement.geometryRevision,
       reducedMotion,
       records,
-      placement.viewport.width,
-      placement.viewport.height,
+      activePlacement.viewport.width,
+      activePlacement.viewport.height,
       directory.snapshot,
     ],
   );
@@ -152,37 +189,50 @@ export function NativeAgentCursors({
   useEffect(() => {
     const bridge = desktopBridge()?.browserPresentation;
     if (!bridge || !glassSupported) return;
-    const target = { presentationId: placement.presentationId, revision: placement.revision };
+    const target = {
+      presentationId: activePlacement.presentationId,
+      revision: activePlacement.revision,
+    };
     bridge.setGlass({
       ...target,
       scene: raised ? null : visibleScene,
     });
-  }, [glassSupported, placement.presentationId, placement.revision, raised, visibleScene]);
+  }, [
+    glassSupported,
+    activePlacement.presentationId,
+    activePlacement.revision,
+    raised,
+    visibleScene,
+  ]);
   return raised && scene ? (
     <div
       className="native-app-cursors"
       style={{
-        left: placement.bounds.x - placement.stage.x,
-        top: placement.bounds.y - placement.stage.y,
-        width: placement.bounds.width,
-        height: placement.bounds.height,
+        left: activePlacement.bounds.x - activePlacement.stage.x,
+        top: activePlacement.bounds.y - activePlacement.stage.y,
+        width: activePlacement.bounds.width,
+        height: activePlacement.bounds.height,
       }}
     >
       <div
         style={{
           position: "absolute",
-          width: placement.bounds.width * placement.appZoomFactor,
-          height: placement.bounds.height * placement.appZoomFactor,
-          transform: `scale(${1 / placement.appZoomFactor})`,
+          width: activePlacement.bounds.width * activePlacement.appZoomFactor,
+          height: activePlacement.bounds.height * activePlacement.appZoomFactor,
+          transform: `scale(${1 / activePlacement.appZoomFactor})`,
           transformOrigin: "top left",
         }}
       >
         <GlassScene
           scene={scene}
-          width={placement.bounds.width * placement.appZoomFactor}
-          height={placement.bounds.height * placement.appZoomFactor}
+          width={activePlacement.bounds.width * activePlacement.appZoomFactor}
+          height={activePlacement.bounds.height * activePlacement.appZoomFactor}
         />
       </div>
     </div>
   ) : null;
+}
+
+function noSubscription(): () => void {
+  return () => undefined;
 }

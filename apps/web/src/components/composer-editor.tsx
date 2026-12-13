@@ -225,8 +225,8 @@ export function ComposerEditor({
     for (const [name, next] of Object.entries(attributes))
       if (next === undefined) dom.removeAttribute(name);
       else if (dom.getAttribute(name) !== next) dom.setAttribute(name, next);
-    dom.dataset.placeholder = placeholder;
-  });
+    if (dom.dataset.placeholder !== placeholder) dom.dataset.placeholder = placeholder;
+  }, [editor, fieldAttributes, placeholder]);
 
   useEffect(() => {
     const view = liveView(editor);

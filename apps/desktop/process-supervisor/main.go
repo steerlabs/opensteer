@@ -77,6 +77,12 @@ func run(arguments []string, stdin io.Reader, stdout io.Writer, stderr io.Writer
 		fmt.Fprintf(stderr, "opensteer-process-supervisor: target preparation failed: %v\n", err)
 		return drainedExitCode(70)
 	}
+	var childSignals chan os.Signal
+	if signals := adoptedChildSignals(); len(signals) > 0 {
+		childSignals = make(chan os.Signal, 1)
+		signal.Notify(childSignals, signals...)
+		defer signal.Stop(childSignals)
+	}
 	if err := command.Start(); err != nil {
 		fmt.Fprintf(stderr, "opensteer-process-supervisor: target start failed: %v\n", err)
 		return drainedExitCode(71)
@@ -96,8 +102,13 @@ func run(arguments []string, stdin io.Reader, stdout io.Writer, stderr io.Writer
 	operatingSystemSignals := make(chan os.Signal, 2)
 	signal.Notify(operatingSystemSignals, terminationSignals()...)
 	defer signal.Stop(operatingSystemSignals)
-	ticker := time.NewTicker(pollInterval)
-	defer ticker.Stop()
+	var drainTicker *time.Ticker
+	var drainTicks <-chan time.Time
+	defer func() {
+		if drainTicker != nil {
+			drainTicker.Stop()
+		}
+	}()
 
 	var targetResult error
 	// The stops this supervisor had sent when its target ended; a cleanup after that cannot have ended it.
@@ -178,7 +189,9 @@ func run(arguments []string, stdin io.Reader, stdout io.Writer, stderr io.Writer
 				forced = true
 				_ = containment.force()
 			}
-		case <-ticker.C:
+		case <-childSignals:
+			containment.reapAdopted()
+		case <-drainTicks:
 			containment.reapAdopted()
 		}
 
@@ -198,6 +211,10 @@ func run(arguments []string, stdin io.Reader, stdout io.Writer, stderr io.Writer
 			}
 			if forced {
 				_ = containment.force()
+			}
+			if drainTicker == nil {
+				drainTicker = time.NewTicker(pollInterval)
+				drainTicks = drainTicker.C
 			}
 		}
 	}

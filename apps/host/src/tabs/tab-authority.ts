@@ -29,6 +29,8 @@ import {
   authorizePageAddress,
   type AgentConnectionAuthority,
   requirePersonalOwner,
+  effectiveDeviceOwner,
+  personalDeploymentOwner,
   lineageAllowsPersonalContext,
   type TabDatabase,
   type TabRecord,
@@ -46,32 +48,47 @@ export function tabOwner(actor: TabActor): UserId {
       ? actor.claims.requestedBy
       : actor.caller.userId;
 }
-export async function tabComputers(ownerId: UserId, ids: DeviceId[], database: TabDatabase) {
-  const [rows, owners] = await Promise.all([
-    ids.length
-      ? database
-          .selectFrom("devices")
-          .leftJoin("deviceDrivers as self", (join) =>
-            join
-              .onRef("self.deviceId", "=", "devices.id")
-              .on("self.role", "=", "self")
-              .on("self.detachedAt", "is", null),
-          )
-          .select(["devices.id", "name", "removedAt", "self.runnerId as selfRunnerId"])
-          .where("devices.id", "in", ids)
-          .execute()
-      : [],
-    new OpensteerStore(database).effectiveDeviceOwners(ids),
-  ]);
+export async function tabComputers(
+  ownerId: UserId,
+  ids: DeviceId[],
+  database: TabDatabase,
+  admittedOwner?: UserId,
+) {
+  const rows = ids.length
+    ? await database
+        .selectFrom("devices")
+        .leftJoin("deviceDrivers as self", (join) =>
+          join
+            .onRef("self.deviceId", "=", "devices.id")
+            .on("self.role", "=", "self")
+            .on("self.detachedAt", "is", null),
+        )
+        .select([
+          "devices.id",
+          "devices.kind",
+          "devices.ownerKind",
+          "devices.ownerUserId",
+          "name",
+          "removedAt",
+          "self.runnerId as selfRunnerId",
+        ])
+        .where("devices.id", "in", ids)
+        .execute()
+    : [];
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const personalOwner =
+    admittedOwner ??
+    (rows.some((row) => row.kind === "home") ? await personalDeploymentOwner(database) : null);
   return new Map(
     ids.map((id) => {
-      const row = rows.find((row) => row.id === id);
+      const row = byId.get(id);
       return [
         id,
         {
           name: row?.name ?? "Computer",
           selfRunnerId: row?.selfRunnerId ?? null,
-          removed: !row || row.removedAt !== null || owners.get(id)?.effectiveOwner !== ownerId,
+          removed:
+            !row || row.removedAt !== null || effectiveDeviceOwner(row, personalOwner) !== ownerId,
         },
       ];
     }),
@@ -167,6 +184,9 @@ function tabTargetAuthority(
       ? lineage?.agentConnectionId === owner.connectionId
       : inLineage(owner.threadId);
   const ownerId = tabOwner(actor);
+  // Only the person passed requirePersonalOwner. An execution still needs the
+  // deployment owner lookup for a Home device, even with a standing grant.
+  const admittedOwner = actor.kind === "person" ? ownerId : undefined;
   const computers = new Map<DeviceId, Promise<boolean>>();
   const resources = new Map<string, Promise<boolean>>();
   const devices = new Map<string, Promise<void>>();
@@ -238,7 +258,9 @@ function tabTargetAuthority(
       let allowed = computers.get(computerId);
       if (!allowed) {
         const id = computerId;
-        allowed = tabComputer(ownerId, id, database).then((computer) => !computer.removed);
+        allowed = tabComputers(ownerId, [id], database, admittedOwner).then(
+          (rows) => !rows.get(id)!.removed,
+        );
         computers.set(id, allowed);
       }
       if (!(await allowed)) return false;
@@ -323,7 +345,7 @@ function tabTargetAuthority(
     }
     return allowed;
   };
-  return async (target: TabTarget | TabWrite, required: ResourceAccessLevel = "read") => {
+  const allowed = async (target: TabTarget | TabWrite, required: ResourceAccessLevel = "read") => {
     try {
       return await check(target, required);
     } catch (error) {
@@ -335,30 +357,36 @@ function tabTargetAuthority(
       throw error;
     }
   };
+  return Object.assign(allowed, { admittedOwner });
 }
+
+/** Reuse only inside one uninterrupted operation. A commit or browser wait needs a new admission. */
+export async function tabWriteAuthority(actor: TabActor, database: TabDatabase) {
+  const lineage = await admitTabActor(actor, database, "read-write");
+  const canRead = tabTargetAuthority(actor, database, lineage);
+  const authorize = async (target: TabTarget | TabWrite) => {
+    if (
+      lineage !== null &&
+      "kind" in target &&
+      target.kind === "page" &&
+      "url" in target &&
+      !isAllowedConnectionPageUrl(target.url)
+    )
+      throw new OpensteerError({
+        code: "forbidden",
+        message: "Use about:blank or an HTTP(S) URL without credentials.",
+      });
+    if (!(await canRead(target, "read-write"))) deny();
+  };
+  return { canRead, authorize };
+}
+
 export async function authorizeTabTarget(
   actor: TabActor,
   target: TabTarget | TabWrite,
   database: TabDatabase,
 ): Promise<void> {
-  if (actor.kind === "person") {
-    await authorizeTabActor(actor, database, "read-write");
-    if (!(await (await tabReadAuthority(actor, database))(target, "read-write"))) deny();
-    return;
-  }
-  const lineage = await admitTabActor(actor, database, "read-write");
-  if (
-    lineage !== null &&
-    "kind" in target &&
-    target.kind === "page" &&
-    "url" in target &&
-    !isAllowedConnectionPageUrl(target.url)
-  )
-    throw new OpensteerError({
-      code: "forbidden",
-      message: "Use about:blank or an HTTP(S) URL without credentials.",
-    });
-  if (!(await tabTargetAuthority(actor, database, lineage)(target, "read-write"))) deny();
+  await (await tabWriteAuthority(actor, database)).authorize(target);
 }
 export async function canReadTab(
   actor: TabActor,

@@ -1,4 +1,4 @@
-import { noteScrollActivity, whenQuiet } from "./platform/scroll-activity.js";
+import { whenQuiet } from "./platform/scroll-activity.js";
 import { signInStorage } from "./platform/sign-in-storage.js";
 import { thisPhoneNoun } from "./computers/phone-noun.js";
 import {
@@ -742,7 +742,7 @@ export function App(): ReactNode {
   // The gesture root encloses the navigator, so the sidebar's drag — which
   // lives inside the stack as its layout — is recognised on the UI thread.
   return (
-    <GestureHandlerRootView onTouchMoveCapture={noteScrollActivity} style={styles.root}>
+    <GestureHandlerRootView style={styles.root}>
       <KeyboardProvider>
         <DictationProvider>
           <MobileClientProvider client={client}>

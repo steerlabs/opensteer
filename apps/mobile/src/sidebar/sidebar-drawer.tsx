@@ -45,8 +45,8 @@ export interface SidebarDrawerMethods {
  * the same interruptible movement as a release.
  */
 export function SidebarDrawer(props: {
-  /** The screen, given the drawer's progress from 0 (closed) to 1 (open). */
-  readonly children: (progress: SharedValue<number>) => ReactNode;
+  /** The screen, or a renderer given the drawer's progress from 0 (closed) to 1 (open). */
+  readonly children: ReactNode | ((progress: SharedValue<number>) => ReactNode);
   /** Told when a gesture or visible drawer takes or releases the screen. */
   readonly onShownChanged: (shown: boolean) => void;
   /**
@@ -85,11 +85,24 @@ export function SidebarDrawer(props: {
 
   // A closing drawer gives touches and accessibility back on the frame the list
   // disappears. A finger or a pending open keeps ownership across that boundary.
+  // Reconfiguring pan's direction waits until the finger lets go, avoiding a
+  // mid-drag handler reset on frame 1.
   const [shown, setShown] = useState(false);
+  const [bothWays, setBothWays] = useState(false);
+  const onCoverChanged = useCallback((covering: boolean, dragging: boolean) => {
+    setShown(covering);
+    if (!dragging) setBothWays(covering);
+  }, []);
   useAnimatedReaction(
-    () => held.value || target.value === 1 || progress.value > panelFade.start,
-    (covering, previous) => {
-      if (covering !== previous) scheduleOnRN(setShown, covering);
+    () => {
+      const dragging = held.value;
+      const covering = dragging || target.value === 1 || progress.value > panelFade.start;
+      return (covering ? 1 : 0) | (dragging ? 2 : 0);
+    },
+    (state, previous) => {
+      if (state !== previous) {
+        scheduleOnRN(onCoverChanged, (state & 1) !== 0, (state & 2) !== 0);
+      }
     },
   );
   const tell = useEffectEvent((next: boolean) => props.onShownChanged(next));
@@ -181,11 +194,11 @@ export function SidebarDrawer(props: {
     [held, offset, opened, settle, target, travel],
   );
   const pan = usePanGesture({
-    // Closed, only toward the far side; once it shows, either way, so a moving drawer can be
-    // caught and thrown back.
-    activeOffsetX: shown ? [-activation, activation] : sign * activation,
+    // Closed, only toward the far side; once it shows (and no finger holds it), either way,
+    // so a moving drawer can be caught and thrown back without reconfiguring mid-drag.
+    activeOffsetX: bothWays ? bothOffsetX : sign * activation,
     enabled: shown || swipeOpen,
-    failOffsetY: [-verticalTolerance, verticalTolerance],
+    failOffsetY,
     onActivate: (event) => {
       "worklet";
       if (!Number.isFinite(event.translationX)) return;
@@ -245,7 +258,7 @@ export function SidebarDrawer(props: {
             importantForAccessibility={shown ? "no-hide-descendants" : "auto"}
             style={styles.fill}
           >
-            {props.children(progress)}
+            {typeof props.children === "function" ? props.children(progress) : props.children}
           </View>
         </Animated.View>
         <SidebarBackdrop progress={progress} ready={ready} />
@@ -283,6 +296,8 @@ export function SidebarDrawer(props: {
 const activation = 16;
 /** How far a finger may stray up or down first: past it the swipe is a scroll. */
 const verticalTolerance = 14;
+const bothOffsetX: [number, number] = [-activation, activation];
+const failOffsetY: [number, number] = [-verticalTolerance, verticalTolerance];
 
 const styles = StyleSheet.create({
   fill: { ...StyleSheet.absoluteFill },

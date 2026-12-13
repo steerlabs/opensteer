@@ -292,3 +292,145 @@ it.each(["keyboard", "pointer", "completion"])(
     );
   },
 );
+
+it("submits via the Go button even after the address input blurs", async () => {
+  const host = new MockHostClient({ latencyMs: 0 });
+  client = host;
+  await host.load();
+  host.browserPreferences.showSearchSuggestions = false;
+  const snapshot = host.getSnapshot();
+  const profileId = snapshot.browserProfiles[0]!.id;
+  const index = startPageIndex({ snapshot, places: [] });
+  const choose = vi.fn();
+  function Harness() {
+    const inputRef = useRef<HTMLInputElement>(null);
+    const controller = useOmnibox({
+      hostClient: host,
+      index,
+      choice: { kind: "profile", profileId },
+      inputRef,
+      pageValue: "https://start.example/",
+      onChoose: choose,
+      onFocusPage: () => undefined,
+    });
+    return (
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          controller.submit();
+        }}
+      >
+        <input {...controller.inputProps} ref={inputRef} />
+        {controller.dirty && !controller.submitting ? (
+          <button aria-label="Go" type="submit">
+            Go
+          </button>
+        ) : null}
+      </form>
+    );
+  }
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => root?.render(<Harness />));
+  const input = container.querySelector("input")!;
+  await act(async () => input.focus());
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+      input,
+      "example.com",
+    );
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  // Blur the input (as when pressing Tab to focus Go or clicking elsewhere first).
+  await act(async () => input.blur());
+  const goButton = container.querySelector<HTMLButtonElement>('button[aria-label="Go"]')!;
+  expect(goButton).not.toBeNull();
+  await act(async () => goButton.click());
+  expect(choose).toHaveBeenCalledWith(
+    expect.objectContaining({
+      action: expect.objectContaining({
+        kind: "open-url",
+        url: "https://example.com/",
+      }),
+    }),
+  );
+});
+
+it("freezes rows when pointing at an already-active row that has no fillText", async () => {
+  const host = new MockHostClient({ latencyMs: 0 });
+  client = host;
+  await host.load();
+  host.browserPreferences.showSearchSuggestions = false;
+  const snapshot = host.getSnapshot();
+  const profileId = snapshot.browserProfiles[0]!.id;
+  const lastVisitAt = new Date().toISOString();
+  const initialEntries = [
+    {
+      url: "https://freeze.example/first",
+      title: "first",
+      typedCount: 1,
+      visitCount: 1,
+      lastVisitAt,
+    },
+  ];
+  const get = vi
+    .spyOn(host.browserHistory.ports, "get")
+    .mockResolvedValue({ entries: initialEntries, icons: [] });
+  await host.browserHistory.load(profileId);
+  const index = startPageIndex({ snapshot, places: [] });
+  let latestController!: ReturnType<typeof useOmnibox>;
+  function Harness() {
+    const inputRef = useRef<HTMLInputElement>(null);
+    const controller = useOmnibox({
+      hostClient: host,
+      index,
+      choice: { kind: "profile", profileId },
+      inputRef,
+      initialValue: "freeze",
+      onChoose: () => undefined,
+      onFocusPage: () => undefined,
+    });
+    latestController = controller;
+    return (
+      <>
+        <input {...controller.inputProps} ref={inputRef} />
+        <OmniboxResults controller={controller} hostClient={host} />
+      </>
+    );
+  }
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => root?.render(<Harness />));
+  const input = container.querySelector("input")!;
+  await act(async () => input.focus());
+  const rows = () => [...container.querySelectorAll<HTMLElement>('[role="option"]')];
+  const firstRow = latestController.active!;
+  expect(firstRow).toBe(latestController.rows[0]);
+  // Clear fillText on the active row to simulate an active result without fillText.
+  delete (firstRow as { fillText?: string }).fillText;
+  const beforeIds = rows().map((row) => row.id);
+  await act(async () => {
+    rows()[0]!.dispatchEvent(new MouseEvent("pointermove", { bubbles: true }));
+  });
+  // A new history item arriving while hovered must not reorder or shift the frozen list.
+  get.mockResolvedValue({
+    entries: [
+      {
+        url: "https://freeze.example/brand-new",
+        title: "brand-new",
+        typedCount: 10,
+        visitCount: 10,
+        lastVisitAt,
+      },
+      ...initialEntries,
+    ],
+    icons: [],
+  });
+  await act(async () => {
+    host.browserHistory.changed(profileId);
+    await host.browserHistory.load(profileId);
+  });
+  expect(rows().map((row) => row.id)).toEqual(beforeIds);
+});

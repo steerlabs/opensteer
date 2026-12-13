@@ -36,6 +36,7 @@ import {
 } from "../theme.js";
 import { AddressSentence } from "./address-text.js";
 import { useCopy } from "./copy-mark.js";
+import { useAppForeground } from "./foreground.js";
 import { useReduceMotion } from "./reduce-motion.js";
 import type { SentencePart } from "./sentence-parts.js";
 
@@ -383,7 +384,8 @@ export function StatusDot(props: {
   readonly opacity?: number;
 }): ReactNode {
   const reduceMotion = useReduceMotion();
-  const breathing = props.live === true && !reduceMotion;
+  const foreground = useAppForeground();
+  const breathing = props.live === true && !reduceMotion && foreground;
   const opacity = useSharedValue(1);
 
   useEffect(() => {
@@ -434,16 +436,18 @@ export function TypingDots(props: {
 }): ReactNode {
   const inline = props.inline === true;
   const still = props.still === true;
+  const foreground = useAppForeground();
   return (
     <View style={inline ? styles.typingDotsInline : styles.typingDots}>
-      <TypingDot delay={0} inline={inline} still={still} />
-      <TypingDot delay={150} inline={inline} still={still} />
-      <TypingDot delay={300} inline={inline} still={still} />
+      <TypingDot active={foreground} delay={0} inline={inline} still={still} />
+      <TypingDot active={foreground} delay={150} inline={inline} still={still} />
+      <TypingDot active={foreground} delay={300} inline={inline} still={still} />
     </View>
   );
 }
 
 function TypingDot(props: {
+  readonly active: boolean;
   readonly delay: number;
   readonly inline: boolean;
   readonly still: boolean;
@@ -460,6 +464,7 @@ function TypingDot(props: {
       opacity.value = 0.6;
       return;
     }
+    if (!props.active) return;
     opacity.value = withDelay(
       props.delay,
       withRepeat(
@@ -471,7 +476,7 @@ function TypingDot(props: {
       ),
     );
     return () => cancelAnimation(opacity);
-  }, [opacity, props.delay, props.still, reduceMotion]);
+  }, [opacity, props.active, props.delay, props.still, reduceMotion]);
   const animated = useAnimatedStyle(() => ({ opacity: opacity.value }));
   return (
     <Animated.View style={[props.inline ? styles.typingDotInline : styles.typingDot, animated]} />

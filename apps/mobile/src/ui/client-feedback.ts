@@ -22,7 +22,7 @@ import {
   type ClientReadSpec,
   type ClientReadState,
 } from "@opensteer/client/reads";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { NativeSettingsFooter } from "../screens/native-settings-page.types.js";
 import type { ActionLineValue } from "./action-line.js";
 
@@ -268,8 +268,36 @@ interface HeldAction {
 }
 // Keyed by session and item, so a row's outcome outlives the menu or sheet that asked.
 const heldActions = new WeakMap<ClientSession, Map<string, HeldAction>>();
+/** Idle React hooks wait on this map instead of allocating a ClientAction per row. */
+const keyListeners = new WeakMap<ClientSession, Map<string, Set<() => void>>>();
 /** Unwatched outcomes awaiting a Check that a session keeps; the oldest go first. */
 const keptUnwatched = 32;
+
+function subscribeKey(session: ClientSession, key: string, listener: () => void): () => void {
+  let byKey = keyListeners.get(session);
+  if (!byKey) keyListeners.set(session, (byKey = new Map()));
+  let listeners = byKey.get(key);
+  if (!listeners) byKey.set(key, (listeners = new Set()));
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) {
+      byKey.delete(key);
+      const entry = heldActions.get(session)?.get(key);
+      if (entry && !entry.disposed) scheduleSweep(session, key, entry);
+    }
+  };
+}
+
+function hasKeySubscribers(session: ClientSession, key: string): boolean {
+  return (keyListeners.get(session)?.get(key)?.size ?? 0) > 0;
+}
+
+function notifyKey(session: ClientSession, key: string): void {
+  const listeners = keyListeners.get(session)?.get(key);
+  if (!listeners) return;
+  for (const listener of listeners) listener();
+}
 
 function heldAction<I, O>(
   session: ClientSession,
@@ -310,6 +338,7 @@ function heldAction<I, O>(
     action.subscribe(() => scheduleSweep(session, key, created));
     // Nothing may ever watch or run it; a later task lets the caller do either first.
     scheduleSweep(session, key, created);
+    notifyKey(session, key);
   }
   return entry;
 }
@@ -348,27 +377,37 @@ function awaitsCheck(entry: HeldAction): boolean {
 function sweep(session: ClientSession, key: string, entry: HeldAction): void {
   const held = heldActions.get(session);
   if (entry.disposed || held?.get(key) !== entry) return;
-  if (entry.observers > 0 || entry.action.getSnapshot().running) return;
+  if (entry.observers > 0 || hasKeySubscribers(session, key) || entry.action.getSnapshot().running)
+    return;
   if (!awaitsCheck(entry)) {
-    release(held, key, entry);
+    release(session, held, key, entry);
     return;
   }
   // Newest last, so the bound drops the oldest unwatched outcome.
   held.delete(key);
   held.set(key, entry);
   const unwatched = [...held].filter(
-    ([, other]) => other.observers === 0 && !other.action.getSnapshot().running,
+    ([otherKey, other]) =>
+      other.observers === 0 &&
+      !hasKeySubscribers(session, otherKey) &&
+      !other.action.getSnapshot().running,
   );
   for (const [oldKey, old] of unwatched.slice(0, Math.max(0, unwatched.length - keptUnwatched)))
-    release(held, oldKey, old);
+    release(session, held, oldKey, old);
 }
 
-function release(held: Map<string, HeldAction>, key: string, entry: HeldAction): void {
+function release(
+  session: ClientSession,
+  held: Map<string, HeldAction>,
+  key: string,
+  entry: HeldAction,
+): void {
   entry.disposed = true;
   if (entry.sweep !== null) clearTimeout(entry.sweep);
   entry.sweep = null;
   held.delete(key);
   entry.action.dispose();
+  notifyKey(session, key);
 }
 
 /**
@@ -421,19 +460,33 @@ export function useScreenAction<I, O>(
   /** Settles an unconfirmed outcome from what the client now holds, as Check does. */
   readonly reconcile: () => Promise<void>;
 } {
-  const [generation, renew] = useState(0);
-  const entry = useMemo(
-    () => (session === null ? null : heldAction(session, key, spec)),
-    // The spec's words and callbacks are refreshed below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [session, key, generation],
+  const specRef = useRef(spec);
+  specRef.current = spec;
+  const subscribeEntry = useCallback(
+    (listener: () => void) => (session === null ? noop : subscribeKey(session, key, listener)),
+    [session, key],
   );
+  const readEntry = useCallback((): HeldAction | null => {
+    if (session === null) return null;
+    const found = heldActions.get(session)?.get(key);
+    return found && !found.disposed ? found : null;
+  }, [session, key]);
+  const entry = useSyncExternalStore(subscribeEntry, readEntry, readEntry);
   if (entry !== null) entry.spec = spec as ScreenActionSpec<unknown, unknown>;
   const action = (entry?.action ?? idleAction) as ClientAction<I, O>;
   const state = useClientAction(action);
   const checkable = spec.reconcile !== undefined;
   const kind = state.outcome?.kind ?? null;
-  const { dismiss } = action;
+  const dismiss = useCallback(() => {
+    if (session === null) return;
+    const found = heldActions.get(session)?.get(key);
+    if (found && !found.disposed) found.action.dismiss();
+  }, [session, key]);
+  const reconcile = useCallback(() => {
+    if (session === null) return Promise.resolve();
+    const found = heldActions.get(session)?.get(key);
+    return found && !found.disposed ? found.action.reconcile() : Promise.resolve();
+  }, [session, key]);
   useEffect(() => {
     if (kind !== "not-sent" || state.issue === null) return;
     const timer = setTimeout(dismiss, notSentMs);
@@ -442,20 +495,15 @@ export function useScreenAction<I, O>(
   const kept = useRef(false);
   kept.current = kind === "unconfirmed" && checkable;
   useEffect(() => {
-    if (session === null || entry === null) return;
-    // Released while this render waited to commit: hold a fresh one.
-    if (entry.disposed) {
-      renew((value) => value + 1);
-      return;
-    }
+    if (session === null || entry === null || entry.disposed) return;
     const unobserve = observe(session, key, entry);
     return () => {
-      if (!kept.current) entry.action.dismiss();
       unobserve();
+      if (!kept.current && entry.observers === 0 && !hasKeySubscribers(session, key))
+        entry.action.dismiss();
     };
   }, [session, key, entry]);
   const retry = spec.retry;
-  const { reconcile } = action;
   const line = useMemo(
     () =>
       actionLine(
@@ -466,7 +514,15 @@ export function useScreenAction<I, O>(
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [state.outcome, state.issue, checkable, reconcile, retry, key],
   );
-  const run = useCallback((input: I) => action.run(input), [action]);
+  const run = useCallback(
+    (input: I): Promise<ActionOutcome<O>> => {
+      if (session === null) return Promise.resolve(notSentOutcome as ActionOutcome<O>);
+      const current = heldAction(session, key, specRef.current);
+      current.spec = specRef.current as ScreenActionSpec<unknown, unknown>;
+      return (current.action as ClientAction<I, O>).run(input);
+    },
+    [session, key],
+  );
   return { line, running: state.running, state, run, dismiss, reconcile };
 }
 
