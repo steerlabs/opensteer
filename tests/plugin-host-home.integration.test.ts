@@ -351,7 +351,7 @@ test("two Homes seal under their own root, separate from engine and public keys"
     [two, one],
   ] as const) {
     const { token } = await pluginCredential(own.key, "payments", {
-      accountId: "bank",
+      accountId: "acc_" + randomUUID(),
       generation: 1,
       label: "Bank",
       method: "key",
