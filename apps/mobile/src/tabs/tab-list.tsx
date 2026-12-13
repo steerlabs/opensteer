@@ -81,14 +81,15 @@ import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { HostLine } from "../ui/address-text.js";
 import { screenAction, useScreenAction } from "../ui/client-feedback.js";
 import { pressedScale, usePressScale } from "../ui/press-scale.js";
+import { useBottomBar } from "../shell/bottom-bar.js";
 import { useTabDockScroll } from "../shell/tab-dock-room.js";
 import type { ZoomOrigin } from "../shell/tab-zoom.js";
-import { GlassSurface } from "../ui/glass.js";
 import { appear, duration, enter, exit } from "../ui/motion.js";
 import { useContentInsets } from "../ui/pane.js";
 import { physicalPadding } from "../ui/physical-edges.js";
 import { AppText, Field, SecondaryButton } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
+import { FloatingToast, toastGap, type ToastNotice } from "../ui/toast.js";
 import { HoldMenu, holdMenuChoices, runHoldMenuChoice, type HoldMenuItem } from "./hold-menu.js";
 import {
   closeTabGroup,
@@ -299,6 +300,7 @@ export function TabList(props: TabListProps): ReactNode {
   );
   const [closed, setClosed] = useState<Closed | null>(null);
   const closeSeq = useRef(0);
+  const bottomBar = useBottomBar();
   const [overlayTyping, setOverlayTyping] = useState(false);
   const [containerHeight, setContainerHeight] = useState(0);
   const [headHeight, setHeadHeight] = useState(0);
@@ -805,29 +807,9 @@ export function TabList(props: TabListProps): ReactNode {
   const header = props.header ?? null;
   const hasHead =
     header !== null || titled || scoped || openGroup !== null || Boolean(props.topInset);
-  const showClosedToast =
-    closed !== null && moving === null && naming === null && reopen.line === null;
   const aboveBar =
-    !showClosedToast && moving === null && naming === null && reopen.line === null ? null : (
+    moving === null && naming === null && reopen.line === null ? null : (
       <Animated.View entering={enter} exiting={exit} style={[styles.dock, dockPad]}>
-        {!showClosedToast ? null : (
-          <GlassSurface style={styles.toast}>
-            <AppText numberOfLines={1} role="caption" style={styles.flex}>
-              {`Closed “${closed.title}”`}
-            </AppText>
-            <Pressable
-              accessibilityLabel={`Undo closing ${closed.title}`}
-              accessibilityRole="button"
-              hitSlop={space[8]}
-              onPress={undo}
-              style={styles.toastAction}
-            >
-              <AppText role="secondaryMedium" tone="ember">
-                Undo
-              </AppText>
-            </Pressable>
-          </GlassSurface>
-        )}
         {moving === null ? null : (
           <MoveBar
             moving={moving}
@@ -853,6 +835,22 @@ export function TabList(props: TabListProps): ReactNode {
         {reopen.line === null ? null : <ActionLine line={reopen.line} onDismiss={reopen.dismiss} />}
       </Animated.View>
     );
+  const closedToast = useMemo<ToastNotice | null>(
+    () =>
+      closed === null || overlayTyping || moving !== null || naming !== null || reopen.line !== null
+        ? null
+        : {
+            action: {
+              accessibilityLabel: `Undo closing ${closed.title}`,
+              label: "Undo",
+              onPress: undo,
+            },
+            key: String(closed.id),
+            message: `Closed “${closed.title}”`,
+          },
+    [closed, moving, naming, overlayTyping, reopen.line, undo],
+  );
+  const toastBottom = bottomBar.bottom + bottomBar.height + toastGap;
   return (
     <View onLayout={measureRoot} style={styles.switcher}>
       <View
@@ -946,6 +944,14 @@ export function TabList(props: TabListProps): ReactNode {
           />
         </Animated.View>
       </View>
+      <FloatingToast
+        bottom={toastBottom}
+        column={bottomBar.column}
+        left={bottomBar.left}
+        notice={closedToast}
+        right={bottomBar.right}
+        testID="tabs-closed-toast"
+      />
       <TabsBar
         aboveBar={aboveBar}
         containerHeight={containerHeight}
@@ -2008,15 +2014,6 @@ const styles = StyleSheet.create({
   standingText: { flexShrink: 1, fontSize: 12, fontWeight: "500", lineHeight: 16 },
   switcher: { flex: 1 },
   titleLine: { alignItems: "center", flexDirection: "row", gap: space[8], minHeight: touchTarget },
-  toast: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: space[12],
-    minHeight: touchTarget,
-    paddingEnd: space[6],
-    paddingStart: space[14],
-  },
-  toastAction: { justifyContent: "center", minHeight: touchTarget, paddingHorizontal: space[8] },
   waitingDot: { backgroundColor: color.amber, borderRadius: radius.full, height: 7, width: 7 },
   waitingText: { color: color.amber, paddingRight: space[4] },
   workingText: { color: color.green, paddingRight: space[4] },

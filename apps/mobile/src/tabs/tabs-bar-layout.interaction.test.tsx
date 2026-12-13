@@ -263,8 +263,14 @@ afterEach(() => {
 });
 
 const { deriveCenteredColumnMargin, deriveLayout } = await import("../layout.js");
+const { toastGap, toastMaxWidth } = await import("../ui/toast.js");
 const bottom = (rect: Rect): number => rect.y + rect.height;
 const right = (rect: Rect): number => rect.x + rect.width;
+const inside = (inner: Rect, outer: Rect): boolean =>
+  inner.x >= outer.x - 1 &&
+  inner.y >= outer.y - 1 &&
+  right(inner) <= right(outer) + 1 &&
+  bottom(inner) <= bottom(outer) + 1;
 
 function byTestId(container: Element, id: string): Element {
   const found = container.querySelector(`[data-testid="${id}"]`);
@@ -448,6 +454,68 @@ describe("Tabs bottom omnibox layout across panes and text sizes", () => {
         const gridKeyboard = keyboardFrames.frame(byTestId(container, "tabs-grid"));
         expect(gridKeyboard).toEqual(gridRest);
       });
+
+      it(`floats the closed-tab toast above the bar without shifting layout on ${pane.name} at text size ${fontScale}`, async () => {
+        const { container, frames } = await mountTabs(pane, { fontScale });
+        expect(frames.settled, "initial layout never settled").toBe(true);
+
+        const gridRest = frames.frame(byTestId(container, "tabs-grid"));
+        const barRest = frames.frame(byTestId(container, "tabs-bar"));
+        const plusRest = frames.frame(byTestId(container, "tabs-plus-slot"));
+        const searchRest = frames.frame(byTestId(container, "tabs-search-slot"));
+        const dockRest =
+          container.querySelector('[data-testid="tab-dock"]') === null
+            ? null
+            : frames.frame(byTestId(container, "tab-dock"));
+
+        expect(container.querySelector('[data-testid="tabs-closed-toast"]')).toBeNull();
+
+        const closeButton = container.querySelector<HTMLElement>(
+          '[aria-label="Close Coffee shortlist"]',
+        );
+        expect(closeButton, "expected Close button for Coffee shortlist").not.toBeNull();
+        await act(async () => {
+          closeButton!.click();
+          await Promise.resolve();
+        });
+
+        const toastFrames = await layout(container, pane.window);
+        const toast = toastFrames.frame(byTestId(container, "tabs-closed-toast"));
+        const undoAction = toastFrames.frame(byTestId(container, "tabs-closed-toast-action"));
+
+        // Showing the toast never pushes the grid, bottom bar, or dock.
+        expect(toastFrames.frame(byTestId(container, "tabs-grid"))).toEqual(gridRest);
+        expect(toastFrames.frame(byTestId(container, "tabs-bar"))).toEqual(barRest);
+        expect(toastFrames.frame(byTestId(container, "tabs-plus-slot"))).toEqual(plusRest);
+        expect(toastFrames.frame(byTestId(container, "tabs-search-slot"))).toEqual(searchRest);
+        if (dockRest !== null) {
+          expect(toastFrames.frame(byTestId(container, "tab-dock"))).toEqual(dockRest);
+        }
+
+        // Floats toastGap (12pt) above the resting bar pills, centred in the usable column,
+        // clear of iPhone Duo's vertical rail, and capped at toastMaxWidth on wide panes.
+        expect(searchRest.y - bottom(toast)).toBeCloseTo(toastGap, 1);
+        expect(toast.x).toBeGreaterThanOrEqual(colStart - 1);
+        expect(right(toast)).toBeLessThanOrEqual(colEnd + 1);
+        expect(toast.width).toBeLessThanOrEqual(toastMaxWidth + 1);
+        expect(Math.abs(toast.x + toast.width / 2 - (colStart + colEnd) / 2)).toBeLessThanOrEqual(
+          1,
+        );
+        expect(toast.height).toBeGreaterThanOrEqual(44);
+        expect(undoAction.height).toBeGreaterThanOrEqual(44);
+        expect(inside(undoAction, toast), "Undo action is outside the toast capsule").toBe(true);
+
+        // Undoing dismisses the toast and still leaves the grid, bar, and dock unshifted.
+        const undoButton = byTestId(container, "tabs-closed-toast-action") as HTMLElement;
+        await act(async () => {
+          undoButton.click();
+          await Promise.resolve();
+        });
+        const afterUndoFrames = await layout(container, pane.window);
+        expect(container.querySelector('[data-testid="tabs-closed-toast"]')).toBeNull();
+        expect(afterUndoFrames.frame(byTestId(container, "tabs-grid"))).toEqual(gridRest);
+        expect(afterUndoFrames.frame(byTestId(container, "tabs-bar"))).toEqual(barRest);
+      });
     }
   }
 
@@ -470,6 +538,22 @@ describe("Tabs bottom omnibox layout across panes and text sizes", () => {
     expect(right(plusSlot)).toBeLessThanOrEqual(railLeft - 8 + 0.5);
     expect(right(searchSlot)).toBeLessThanOrEqual(plusSlot.x - 8 + 0.5);
     expect(searchSlot.x).toBeGreaterThanOrEqual(8 - 0.5);
+
+    // Closing a tab floats the toast strictly clear of the physical right rail without shifting bar or grid.
+    const gridRest = frames.frame(byTestId(container, "tabs-grid"));
+    const closeButton = container.querySelector<HTMLElement>(
+      '[aria-label="Close Coffee shortlist"]',
+    );
+    expect(closeButton, "expected Close button for Coffee shortlist").not.toBeNull();
+    await act(async () => {
+      closeButton!.click();
+      await Promise.resolve();
+    });
+    const toastFrames = await layout(container, duoCover.window);
+    const toast = toastFrames.frame(byTestId(container, "tabs-closed-toast"));
+    expect(toastFrames.frame(byTestId(container, "tabs-grid"))).toEqual(gridRest);
+    expect(right(toast)).toBeLessThanOrEqual(railLeft - 8 + 0.5);
+    expect(toast.x).toBeGreaterThanOrEqual(8 - 0.5);
 
     // Focused + typing: results card, Browse with and Cancel also stay strictly clear of the rail.
     await act(async () => {
