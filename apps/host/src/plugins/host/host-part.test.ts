@@ -137,6 +137,19 @@ function part(options: {
   };
 }
 
+test("an interrupted preparation is retryable and leaves the build unrecorded", async () => {
+  const { part: host, options } = part({ accountsOnly: false });
+  vi.mocked(options.client.prepare).mockRejectedValueOnce(
+    new PluginHostError("prepare-interrupted", "Please try publishing again."),
+  );
+  await expect(host.prepare(owner, "p", build)).rejects.toMatchObject({
+    reason: "plugin-preparation-interrupted",
+    retryable: true,
+    message: "Please try publishing again.",
+  });
+  expect(options.store.recordBuild).not.toHaveBeenCalled();
+});
+
 describe("activate", () => {
   test("without accounts, the engine is never asked", async () => {
     const { part: host, calls, installed } = part({ accountsOnly: false });

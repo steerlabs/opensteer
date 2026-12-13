@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { invocationEnded } from "../src/protocol.ts";
 import { Home, fixture } from "./home.ts";
@@ -560,4 +561,46 @@ test("refuses removal during prepare and preserves the migration", async () => {
   }
   expect((await prepare).migrated.applied).toEqual([[1, "hold"]]);
   await home.control("/__host/remove", undefined, { plugin });
+});
+
+test("an isolate lost in a migration rolls back and admits a retry on the same build", async () => {
+  const plugin = "interrupted-migration";
+  const source = {
+    "index.ts": 'import {Layer} from "effect"; export const app = Layer.empty;',
+    "migrations/0001_items.ts": `
+      import { Effect } from "effect";
+      import {SqlClient} from "effect/sql";
+      export default Effect.gen(function*(){
+        const sql=yield* SqlClient.SqlClient;
+        yield* sql.unsafe("create table marker(id integer primary key)");
+        yield* sql.unsafe("insert into marker values(1)");
+        const answer=yield* Effect.promise(async()=>(await fetch("https://api.bank.example/migrate")).text());
+        if(answer==="abort") globalThis.stopFixture()
+      })`,
+  };
+  const staged = await home.stage(plugin, source);
+  const bundle = JSON.parse(staged.bundle);
+  bundle.modules["app.js"] =
+    'import {abortIsolate as stopFixture} from "cloudflare:workers"; globalThis.stopFixture=()=>stopFixture("abort migration");' +
+    bundle.modules["app.js"];
+  const text = JSON.stringify(bundle);
+  const build = createHash("sha256").update(text).digest("hex");
+  await home.worker.put(build, text);
+  home.builds.set(plugin, build);
+
+  let calls = 0;
+  home.registry = (_, res) => res.end(++calls === 1 ? "abort" : "ok");
+  const prepare = () => home.control("/__host/prepare", { build }, { plugin });
+  try {
+    await expect(prepare()).rejects.toThrow(/^503 .*try publishing again/);
+    expect(await home.rows(plugin, "select name from sqlite_schema where name='marker'")).toEqual(
+      [],
+    );
+    expect((await prepare()).migrated.applied).toEqual([[1, "items"]]);
+    expect((await prepare()).migrated.applied).toEqual([]);
+    expect(await home.rows(plugin, "select * from marker")).toEqual([[1]]);
+    expect(calls).toBe(2);
+  } finally {
+    delete home.registry;
+  }
 });

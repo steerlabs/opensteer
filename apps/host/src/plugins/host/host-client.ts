@@ -392,6 +392,8 @@ export class PluginHostClient {
           if (error instanceof PluginHostError) throw error;
           // A plain-text refusal is its own message.
         }
+        if (path === "/__host/prepare" && response.status === 503)
+          throw new PluginHostError("prepare-interrupted", message);
         throw new PluginHostError(response.status < 500 ? "refused" : "plugin", message);
       }
       let parsed: unknown;

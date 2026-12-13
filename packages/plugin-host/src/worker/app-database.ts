@@ -258,6 +258,7 @@ export interface InvocationOptions {
   readonly track?: <T>(work: Promise<T>) => Promise<T>;
   readonly idleTimeoutMs?: number | undefined;
   readonly transactionLifetimeMs?: number | undefined;
+  readonly onTransactionAborted?: () => void;
   readonly onWorkQueued?: (() => void) | undefined;
 }
 
@@ -271,6 +272,7 @@ interface InvocationState {
   report: CallReport | undefined;
   resolveReport: (report: CallReport | undefined) => void;
   readonly stopped: Promise<boolean>;
+  readonly onTransactionAborted: (() => void) | undefined;
   readonly onWorkQueued: (() => void) | undefined;
 }
 
@@ -316,6 +318,11 @@ export class HostSqlBridge
     this.#state.live.add(host);
     try {
       return await this.#state.track(this.#state.db.transact(host));
+    } catch (error) {
+      // An RPC crossing the facet boundary preserves the name, not the prototype.
+      if (error instanceof Error && error.name === "TransactionAborted")
+        this.#state.onTransactionAborted?.();
+      throw error;
     } finally {
       this.#state.live.delete(host);
     }
@@ -383,6 +390,7 @@ export const openInvocation = (db: AppSql, options: InvocationOptions = {}): Inv
     report: undefined,
     resolveReport,
     stopped,
+    onTransactionAborted: options.onTransactionAborted,
     onWorkQueued: options.onWorkQueued,
   };
   const abortTransactions = (reason = "The invocation ended with this transaction open") => {

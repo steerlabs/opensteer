@@ -63,6 +63,18 @@ const call = { build: "b".repeat(64), caller: null, context: context() };
 const healthy = { ok: true, workerdVersion: "1" };
 
 describe("the plugin host client", () => {
+  it("reports an interrupted preparation without replaying the request", async () => {
+    const url = await serve(503, { ok: false, error: "Please try publishing again." });
+    const worker = host(url, url);
+    await expect(
+      new PluginHostClient(worker).prepare("notes", call.build, "prepare"),
+    ).rejects.toMatchObject({
+      kind: "prepare-interrupted",
+      message: "Please try publishing again.",
+    });
+    expect(worker.leases).toHaveLength(1);
+  });
+
   const message = { id: "m", method: "skills/list" };
   const rpcError = {
     jsonrpc: "2.0",

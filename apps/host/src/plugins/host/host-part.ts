@@ -85,6 +85,13 @@ export function hostPartError(error: unknown, refusal?: (message: string) => str
           message: `The plugin host is unavailable: ${error.message}`.slice(0, 1_000),
         }),
       );
+    case "prepare-interrupted":
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "plugin-preparation-interrupted",
+        retryable: true,
+        message: error.message,
+      });
     case "interrupted":
       throw new OperationOutcomeUnknown(error.message);
     default:

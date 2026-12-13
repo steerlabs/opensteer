@@ -142,6 +142,13 @@ test("replaces identity headers and hides launch secrets before invoking plugin 
   });
   for (const key of ["authorization", ...Object.values(headers)])
     expect(result.headers[key]).toBeUndefined();
+  expect(result.bindings.sort()).toEqual([
+    "OPENSTEER",
+    "OPENSTEER_APP_BUILD",
+    "OPENSTEER_APP_ID",
+    "OPENSTEER_APP_URL",
+    "OPENSTEER_CONTRACT_VERSION",
+  ]);
   for (const name of [
     "HOME",
     "PUBLIC_FETCH",

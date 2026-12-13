@@ -195,6 +195,12 @@ function responsePipe(headers: Headers) {
   return { readable: exact.readable, writable };
 }
 
+class PreparationInterrupted extends Error {
+  constructor() {
+    super("The plugin host was interrupted during preparation. Please try publishing again.");
+  }
+}
+
 class Interrupted extends Error {
   constructor(readonly reason: InvocationEnded["error"]["reason"]) {
     super(
@@ -289,6 +295,7 @@ export class PluginHost extends DurableObject<Env> {
       // The Home can release a call before its report arrives. Its 403 leaves
       // events unacknowledged, but the plugin's HTTP answer is still valid.
       if (source === "call" && error instanceof HomeRefusal && error.status === 403) return;
+      if (source === "migrate") throw new PreparationInterrupted();
       throw error;
     }
     const last = report.events?.at(-1);
@@ -316,7 +323,12 @@ export class PluginHost extends DurableObject<Env> {
   ): Promise<T> {
     const { signal } = this.#lifetime;
     const key = crypto.randomUUID();
+    // A terminated isolate can leave its RPC pending even after SQLite rolls
+    // back its abandoned transaction. Release preparation after that rollback.
+    const aborted = source === "migrate" ? Promise.withResolvers<never>() : undefined;
+    const interrupt = () => aborted?.reject(new PreparationInterrupted());
     const bridge = openInvocation(this.#db(), {
+      onTransactionAborted: interrupt,
       track: this.#track,
       onWorkQueued: () => {
         if (!signal.aborted) this.ctx.waitUntil(this.#wake("queued"));
@@ -329,7 +341,10 @@ export class PluginHost extends DurableObject<Env> {
     const { entry, release } = this.#entry(stamp, key);
     const { promise: done, resolve } = Promise.withResolvers<void>();
     this.#calls.set(key, { stamp, caller, env: this.env, live, done, track: this.#track, signal });
-    const stop = bridge.stop;
+    const stop = () => {
+      bridge.stop();
+      interrupt();
+    };
     signal.addEventListener("abort", stop, { once: true });
     request?.signal.addEventListener("abort", stop, { once: true });
     wakeStop?.addEventListener("abort", stop, { once: true });
@@ -344,14 +359,13 @@ export class PluginHost extends DurableObject<Env> {
     };
     let deferred = false;
     try {
-      const result = await invoke(entry, bridge.bridge as unknown as AppInvocation).catch(
-        async (error) => {
-          // A rejected method can still have queued a job. Keep its invocation
-          // live until the Home has accepted the report.
-          if (await bridge.reportWithin(60000)) await this.#take(stamp, source, bridge, entry);
-          throw error;
-        },
-      );
+      const work = invoke(entry, bridge.bridge as unknown as AppInvocation).catch(async (error) => {
+        // A rejected method can still have queued a job. Keep its invocation
+        // live until the Home has accepted the report.
+        if (await bridge.reportWithin(60000)) await this.#take(stamp, source, bridge, entry);
+        throw error;
+      });
+      const result = await (aborted ? Promise.race([work, aborted.promise]) : work);
       const report = this.#take(stamp, source, bridge, entry);
       if (result instanceof Response && result.body) {
         // serve() reports only after pipeTo has drained. Stream straight through
@@ -458,7 +472,7 @@ export class PluginHost extends DurableObject<Env> {
     await this.#wake("alarm");
   }
 
-  async #prepare(stamp: Stamp) {
+  async #prepare(stamp: Stamp, request: Request) {
     if (this.#preparing) return failure("A build is being prepared.", 409);
     this.#preparing = true;
     try {
@@ -473,7 +487,13 @@ export class PluginHost extends DurableObject<Env> {
           throw new Error("Cannot insert a lower-numbered migration " + m.file);
       }
       try {
-        const migrated = await this.#call(stamp, "migrate", (entry, db) => entry.migrate(db));
+        request.signal.throwIfAborted();
+        const migrated = await this.#call(
+          stamp,
+          "migrate",
+          (entry, db) => entry.migrate(db),
+          request,
+        );
         return Response.json({ description, migrated });
       } finally {
         // Each migration commits independently. Keep hashes even when a later
@@ -492,6 +512,9 @@ export class PluginHost extends DurableObject<Env> {
           ]);
         }
       }
+    } catch (error) {
+      if (error instanceof PreparationInterrupted) return failure(error.message, 503);
+      throw error;
     } finally {
       this.#preparing = false;
     }
@@ -581,7 +604,7 @@ export class PluginHost extends DurableObject<Env> {
     switch (path) {
       case "/__host/prepare": {
         const input = routes[path].input.parse(body);
-        return this.#prepare(stamp(input.build));
+        return this.#prepare(stamp(input.build), request);
       }
       case "/__host/activate": {
         const input = routes[path].input.parse(body);

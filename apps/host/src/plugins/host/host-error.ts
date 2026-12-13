@@ -5,9 +5,11 @@
  * - `refused`: the host turned the request down before running plugin code.
  * - `interrupted`: the request was sent and no complete answer came back (the host stopped, the
  *   connection broke, or the time ran out). What it did is unknown: a write may have happened.
+ * - `prepare-interrupted`: preparation ended and can be tried again from the last committed migration.
  * - `plugin`: the host ran the request and the plugin, or the host on its behalf, failed it.
  */
-export type PluginHostErrorKind = "not-started" | "refused" | "interrupted" | "plugin";
+export type PluginHostErrorKind =
+  "not-started" | "refused" | "interrupted" | "plugin" | "prepare-interrupted";
 
 export class PluginHostError extends Error {
   override readonly name = "PluginHostError";
