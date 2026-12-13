@@ -188,6 +188,8 @@ const cases = [
   ],
   ["no-unit-test-timeout", 'it("slow", () => {}, 10000);', false],
   ["no-unit-test-timeout", 'it("slow", {timeout: 10000}, () => {});', false],
+  ["no-unit-test-timeout", "vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });", false],
+  ["no-unit-test-timeout", "vi.setConfig({ restoreMocks: true });", true],
   [
     "no-unit-test-timeout",
     'it("normal", () => {}); await vi.waitFor(() => ready, {timeout: 100});',
