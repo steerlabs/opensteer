@@ -2,8 +2,8 @@
  * One Home runs the plugin host on a data directory. The Home holds `host.lock` (the same
  * process-bound lock the engine holds on its own directory) from its first start of the host until
  * it closes, so a second Home on the directory never starts a second workerd over the same
- * Durable Object storage. `host.pid` names the workerd a Home started; a Home that died without
- * stopping it leaves that process running, and the next holder of the lock ends it.
+ * Durable Object storage. `host.pid` names the workerd a Home started; the next holder of
+ * the lock can clear a stale record even if the supervisor itself also died.
  */
 import { execFile } from "node:child_process";
 import { readFile, rm } from "node:fs/promises";

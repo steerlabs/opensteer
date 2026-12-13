@@ -176,6 +176,19 @@ const Routes = Layer.mergeAll(
   ),
   HttpRouter.add(
     "POST",
+    "/spin",
+    Changes.notify.pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          for (;;) {
+            /* Block this isolate without yielding. */
+          }
+        }),
+      ),
+    ),
+  ),
+  HttpRouter.add(
+    "POST",
     "/hang",
     Changes.notify.pipe(
       Effect.andThen(Effect.never),

@@ -3176,6 +3176,9 @@ importers:
       '@opensteer/plugin-framework':
         specifier: workspace:*
         version: link:../plugin-framework
+      '@opensteer/shared':
+        specifier: workspace:*
+        version: link:../shared
       apps:
         specifier: workspace:*
         version: link:../plugin-engine/apps

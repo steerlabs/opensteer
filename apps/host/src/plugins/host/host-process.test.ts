@@ -199,6 +199,7 @@ describe("PluginHostProcess", () => {
   });
 
   it("forgives earlier failures after a healthy minute", async () => {
+    vi.spyOn(launch, "waitForHost").mockResolvedValue(undefined);
     await host.lease();
     last().exit({ code: 1, signal: null });
     await vi.advanceTimersByTimeAsync(250);
@@ -259,6 +260,32 @@ describe("PluginHostProcess", () => {
       server.closeAllConnections();
       server.close();
     }
+  });
+
+  it("kills an unresponsive child, confirms exit and restarts even with no caller", async () => {
+    const old = await host.lease();
+    old.release();
+    const child = last();
+    const timedOut = Promise.withResolvers<void>();
+    vi.spyOn(launch, "waitForHost").mockImplementationOnce(async (_url, _token, signal) => {
+      signal.throwIfAborted();
+      await new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true }),
+      );
+      timedOut.resolve();
+      signal.throwIfAborted();
+    });
+    vi.spyOn(AbortSignal, "timeout").mockImplementationOnce((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    });
+    await vi.advanceTimersByTimeAsync(25_000);
+    await timedOut.promise;
+    expect(child.signals).toEqual(["SIGKILL"]);
+    expect(host.state().status).toBe("restarting");
+    await vi.advanceTimersByTimeAsync(250);
+    expect((await host.lease()).token).not.toBe(old.token);
   });
 
   it("does not infer an exit from a failed health check", async () => {
@@ -358,6 +385,7 @@ describe("PluginHostProcess", () => {
   });
 
   it("stops when idle, but not with a request in flight, busy work, recent activity or a wake due soon", async () => {
+    vi.spyOn(launch, "waitForHost").mockResolvedValue(undefined);
     const lease = await host.lease();
     const child = last();
     await vi.advanceTimersByTimeAsync(10 * 60_000);
@@ -385,6 +413,7 @@ describe("PluginHostProcess", () => {
   });
 
   it("checks for idleness every minute on its own", async () => {
+    vi.spyOn(launch, "waitForHost").mockResolvedValue(undefined);
     (await host.lease()).release();
     await vi.advanceTimersByTimeAsync(5 * 60_000 + 60_000);
     expect(last().signals).toEqual(["SIGTERM"]);

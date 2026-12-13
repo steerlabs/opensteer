@@ -7,6 +7,7 @@
     "./credentials": "./src/credentials/credential-handles.ts",
     "./network": "./src/credentials/app-network.ts",
     "./protocol": "./src/protocol.ts",
+    "./workerd-process": "./src/workerd-process.ts",
     "./worker-artifact": "./src/worker-artifact.ts"
   },
   "scripts": {
@@ -19,6 +20,7 @@
     "@opensteer/plugin-engine-app-data": "workspace:*",
     "@opensteer/plugin-engine-utils": "workspace:*",
     "@opensteer/plugin-framework": "workspace:*",
+    "@opensteer/shared": "workspace:*",
     "apps": "workspace:*",
     "effect": "4.1.4",
     "semver": "7.8.5",

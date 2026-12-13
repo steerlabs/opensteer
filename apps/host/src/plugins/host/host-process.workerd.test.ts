@@ -21,7 +21,7 @@ import { PluginHostError } from "./host-error.js";
 import { PluginHostProcess, pluginHostArtifact, type PluginHostState } from "./host-process.js";
 
 // The supervisor builds and launches real workerd processes.
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
 
 const fixtures = resolve(import.meta.dirname, "../../../../../packages/plugin-host/test/fixtures");
 
@@ -319,6 +319,30 @@ describe("the plugin host under the Home's supervisor", () => {
     expect(alive(pid)).toBe(false);
   });
 
+  it("a synchronous loop stalls health and another plugin until the supervisor replaces workerd", async () => {
+    const pid = host.state().pid!;
+    const started = Promise.withResolvers<void>();
+    const notify = memory.handlers["/capabilities/pages/changed"];
+    memory.handlers["/capabilities/pages/changed"] = (...args) => {
+      started.resolve();
+      return notify(...args);
+    };
+    try {
+      const spin = text("stateless", "/spin", { method: "POST" }).catch((error: unknown) => error);
+      await started.promise;
+      const other = text("multi", "/").catch((error: unknown) => error);
+      await expect(client.health()).rejects.toMatchObject({ kind: "interrupted" });
+      expect(await spin).toMatchObject({ kind: "interrupted" });
+      expect(await other).toMatchObject({ kind: "interrupted" });
+      expect(await labels()).toContain("kept");
+      expect(host.state().pid).not.toBe(pid);
+      expect(alive(pid)).toBe(false);
+    } finally {
+      memory.handlers["/capabilities/pages/changed"] = notify;
+      if (host.state().pid === pid) process.kill(pid, "SIGINT");
+    }
+  });
+
   it("refuses to start a second host on the same data directory", async () => {
     const second = supervisor(join(root, "data"), 200);
     try {
@@ -361,8 +385,9 @@ describe("a Home that crashed with its host running", () => {
     if (orphan && alive(orphan)) process.kill(-orphan, "SIGKILL");
   });
 
-  it("leaves its workerd running, which the next Home ends before starting its own", async () => {
-    expect(alive(orphan)).toBe(true);
+  it("reaps workerd before another Home starts, even after SIGKILL", async () => {
+    // Only the dead Home held the supervisor's exit channel.
+    await vi.waitFor(() => expect(alive(orphan)).toBe(false), { timeout: 10000 });
     const next = supervisor(data());
     try {
       const lease = await next.lease();

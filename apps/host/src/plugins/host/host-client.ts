@@ -317,7 +317,7 @@ export class PluginHostClient {
       )
         options.onToolsChanged?.();
       const answers = messages.filter((item) => item.id === message.id);
-      if (answers.length === 1) return answers[0];
+      return answers.length === 1 ? answers[0] : undefined;
     };
     let body: unknown;
     try {
@@ -433,8 +433,8 @@ export class PluginHostClient {
       const settle = (error: unknown): unknown => {
         if (exchange.signal?.aborted) return exchange.signal.reason;
         if (lease.lost.aborted) return lease.lost.reason;
-        if (timeout.aborted) return hostInterrupted("The plugin host did not answer in time.");
         if (!cancelled.signal.aborted) void lease.check().catch(() => {});
+        if (timeout.aborted) return hostInterrupted("The plugin host did not answer in time.");
         return hostInterrupted("The connection to the plugin host broke.", error);
       };
       try {

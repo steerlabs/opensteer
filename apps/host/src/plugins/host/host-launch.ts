@@ -1,10 +1,10 @@
 /**
  * Starts one `workerd serve` for the plugin host and waits until it answers. workerd binds an
- * ephemeral loopback port and announces it on its control descriptor (fd 3); the host counts as
+ * ephemeral loopback port and announces it on its control descriptor (stdout); the host counts as
  * ready only once its own health route answers the Home's bearer, since this workerd prints no
  * listening line and a bound socket says nothing about the worker behind it.
  */
-import { spawn } from "node:child_process";
+import { spawnWorkerd } from "@opensteer/plugin-host/workerd-process";
 import { setTimeout as delay } from "node:timers/promises";
 import { routes } from "@opensteer/plugin-host/protocol";
 import { stopProcessGroup } from "@opensteer/shared/processGroup";
@@ -127,70 +127,43 @@ export async function waitForHost(url: string, token: string, signal: AbortSigna
 }
 
 export const launchWorkerd: HostLauncher = async (input) => {
-  const child = spawn(
+  const child = spawnWorkerd(
     input.binary,
-    ["serve", input.config, "--experimental", "--control-fd=3", `--import-path=${input.artifact}`],
-    {
-      cwd: input.cwd,
-      env: input.env,
-      // Its own process group, so stopping it ends whatever it started too.
-      detached: process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe", "pipe"],
-      windowsHide: true,
-    },
+    ["serve", input.config, "--experimental", "--control-fd=1", "--import-path=" + input.artifact],
+    input.cwd,
+    input.env,
   );
   let log = "";
   const keep = (chunk: Buffer) => {
     log = (log + chunk.toString("utf8")).slice(-logBytes);
   };
-  child.stdout?.on("data", keep);
-  child.stderr?.on("data", keep);
-  const exited = new Promise<HostExit>((resolve) =>
-    child.once("exit", (code, signal) => resolve({ code, signal })),
-  );
-  const failed = new Promise<never>((_, reject) => {
-    child.once("error", reject);
-    void exited.then((exit) =>
-      reject(new HostLaunchError(`The plugin host exited while starting. ${log}`.trim(), exit)),
-    );
+  child.stderr.on("data", keep);
+  const { exited } = child;
+  const failed = exited.then((exit): never => {
+    throw new HostLaunchError(("The plugin host exited while starting. " + log).trim(), exit);
   });
-  // Unhandled once the launch is over either way; the supervisor reads `exited` itself.
-  failed.catch(() => {});
-  const pid = child.pid;
   const ready = AbortSignal.timeout(input.readyWithinMs ?? 15_000);
   try {
-    if (pid === undefined) return await failed;
+    const pid = await Promise.race([failed, child.pid]);
     await Promise.race([failed, input.onSpawn(pid)]);
-    const control = child.stdio[3] as Readable;
+    const control = child.stdout;
     const port = await Promise.race([failed, announcedPort(control, ready)]);
     const url = `http://127.0.0.1:${port}`;
     await Promise.race([failed, waitForHost(url, input.token, ready)]);
-    child.stdout?.off("data", keep);
-    child.stderr?.off("data", keep);
+    child.stderr.off("data", keep);
     // Plugin output is not the Home's to keep; it is still read so workerd never blocks on it.
-    child.stdout?.resume();
-    child.stderr?.resume();
+    child.stderr.resume();
     control.resume();
     return {
       pid,
       url,
       exited,
-      kill: (signal) => {
-        try {
-          if (process.platform === "win32") child.kill(signal);
-          else process.kill(-pid, signal);
-        } catch {
-          // Already gone.
-        }
-      },
+      kill: child.kill,
     };
   } catch (error) {
     if (error instanceof HostLaunchError) throw error;
-    let exit: HostExit | undefined;
-    if (pid !== undefined) {
-      await stopHostTree(pid);
-      exit = await exited;
-    }
+    child.kill("SIGKILL");
+    const exit = await exited;
     const reason = ready.aborted ? "did not become ready in time" : "could not start";
     throw new HostLaunchError(`The plugin host ${reason}. ${log}`.trim(), exit);
   }

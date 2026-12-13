@@ -126,6 +126,8 @@ interface Running {
   readonly healthySince: number;
   readonly killsBefore: number | undefined;
   checking?: Promise<void>;
+  watchdog?: NodeJS.Timeout;
+  unresponsive?: boolean;
 }
 
 /** Cancelling one waiter leaves the shared start, stop or health check running. */
@@ -304,12 +306,23 @@ export class PluginHostProcess {
   #check(running: Running) {
     if (this.#running !== running || this.#closed.signal.aborted) return Promise.resolve();
     if (running.checking) return running.checking;
-    const probe = this.#lease(running);
-    const until = AbortSignal.any([probe.lost, this.#closed.signal, AbortSignal.timeout(5_000)]);
-    running.checking = waitForHost(probe.url, probe.token, until)
-      .catch((cause: unknown) => {
-        if (probe.lost.aborted) return;
+    // A liveness probe is not activity and must not keep an idle child alive.
+    const probe = new AbortController();
+    running.leases.add(probe);
+    const deadline = AbortSignal.timeout(10_000);
+    const until = AbortSignal.any([probe.signal, this.#closed.signal, deadline]);
+    running.checking = waitForHost(running.child.url, running.token, until)
+      .catch(async (cause: unknown) => {
+        if (probe.signal.aborted) return;
         this.#closed.signal.throwIfAborted();
+        if (deadline.aborted && !this.#stopping && this.#running === running) {
+          // A synchronous loop blocks every isolate, including health and alarms.
+          // Wait for proof of exit before the replacement can acquire the store.
+          running.unresponsive = true;
+          running.child.kill("SIGKILL");
+          await running.child.exited;
+          return;
+        }
         throw new PluginHostError(
           "not-started",
           "The plugin host did not answer its health check",
@@ -320,7 +333,7 @@ export class PluginHostProcess {
       })
       .finally(() => {
         delete running.checking;
-        probe.release();
+        running.leases.delete(probe);
       });
     return running.checking;
   }
@@ -470,6 +483,10 @@ export class PluginHostProcess {
       killsBefore,
     };
     this.#running = running;
+    // An alarm can wedge workerd without a Home request to observe a timeout.
+    running.watchdog = setInterval(() => {
+      if (!this.#stopping) void this.#check(running).catch(() => {});
+    }, 15_000).unref();
     void child.exited.then((exit) => this.#exited(running, generation, exit));
     if (this.#closed.signal.aborted) {
       await this.#stop(running);
@@ -480,6 +497,7 @@ export class PluginHostProcess {
   }
 
   #exited(running: Running, generation: number, exit: HostExit) {
+    clearInterval(running.watchdog);
     if (this.#running === running) this.#running = undefined;
     this.#record = null;
     const killed = exit.signal === "SIGKILL";
@@ -498,7 +516,13 @@ export class PluginHostProcess {
       this.#set({ status: "idle", generation });
       return;
     }
-    this.#failed(generation, exit, running.killsBefore, killed, healthy);
+    this.#failed(
+      generation,
+      running.unresponsive ? undefined : exit,
+      running.killsBefore,
+      killed && !running.unresponsive,
+      healthy,
+    );
   }
 
   /** A launch or a running host failed: retry with backoff, or give up. */

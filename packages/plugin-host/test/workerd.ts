@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawnWorkerd } from "../src/workerd-process.ts";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -30,7 +30,8 @@ export class Workerd {
   readonly #home: Server;
   readonly #provider: Server;
   #directory = "";
-  #child?: ChildProcess;
+  #child?: ReturnType<typeof spawnWorkerd>;
+  #pid: number | undefined;
   #log = "";
   url = "";
   token = "";
@@ -46,7 +47,7 @@ export class Workerd {
   }
   #homeToken = "";
   get pid() {
-    return this.#child?.pid;
+    return this.#pid;
   }
   get log() {
     return this.#log;
@@ -69,8 +70,8 @@ export class Workerd {
   }
   async #halt() {
     const child = this.#child;
-    if (child && child.exitCode === null && child.signalCode === null) {
-      const exited = once(child, "exit");
+    if (child) {
+      const { exited } = child;
       child.kill();
       const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
       try {
@@ -128,18 +129,25 @@ const host :Workerd.Worker = (
 );`,
     );
     this.#log = "";
-    const child = spawn(binary, ["serve", config, "--experimental"], {
-      cwd: this.#directory,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const child = spawnWorkerd(
+      binary,
+      ["serve", config, "--experimental"],
+      this.#directory,
+      process.env,
+    );
     this.#child = child;
     const output = (chunk: Buffer) => {
       this.#log = (this.#log + chunk.toString()).slice(-8000);
     };
     child.stdout.on("data", output);
     child.stderr.on("data", output);
+    this.#pid = await child.pid;
     const deadline = AbortSignal.timeout(15000);
-    while (!deadline.aborted && child.exitCode === null && child.signalCode === null) {
+    let ended = false;
+    void child.exited.then(() => {
+      ended = true;
+    });
+    while (!deadline.aborted && !ended) {
       const ready = await this.request("/__host/health", { signal: deadline }).then(
         async (r) => r.ok && ((await r.json()) as { ok: boolean }).ok,
         () => false,

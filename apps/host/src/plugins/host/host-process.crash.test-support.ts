@@ -1,6 +1,6 @@
 /**
  * A Home that starts the plugin host and then waits to be killed: run as its own Node process,
- * so killing it leaves its workerd behind exactly as a crashed Home does. Prints the workerd's
+ * so its control pipe closes without a graceful shutdown. Prints the workerd's
  * pid once the host answers.
  */
 import { HostInvocations } from "./host-capabilities.js";
