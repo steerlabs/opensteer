@@ -249,6 +249,9 @@ export async function startHostCapabilityServer(
           .end(JSON.stringify({ ok: false, error: refusal.message }));
     });
   });
+  // A busy isolate can outlast Node's keep-alive timeout without workerd
+  // observing EOF. A callback must never reuse that half-closed connection.
+  server.maxRequestsPerSocket = 1;
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();

@@ -126,6 +126,7 @@ describe("the capability server", () => {
     expect((await token({ caller: null, invocation: invocation.id })).status).toBe(403);
     expect((await token({ caller: "u1", invocation: "another" })).status).toBe(403);
     const ok = await token({ caller: "u1", invocation: invocation.id });
+    expect(ok.headers.get("connection")).toBe("close");
     expect(await ok.json()).toEqual({ ok: true, value: grant("acc_mine") });
   });
 

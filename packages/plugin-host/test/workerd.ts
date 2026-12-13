@@ -43,6 +43,7 @@ export class Workerd {
       }
       home(req, res);
     });
+    this.#home.maxRequestsPerSocket = 1;
     this.#provider = createServer(provider);
   }
   #homeToken = "";
