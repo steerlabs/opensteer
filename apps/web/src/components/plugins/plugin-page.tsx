@@ -152,7 +152,11 @@ function PluginContent({
           action={<RenamePlugin key={plugin.name} plugin={plugin} reload={reload} />}
         />
       </div>
-      {plugin.status === "not-built" ? (
+      {plugin.unavailable ? (
+        <p className="notice notice--error" role="status">
+          The plugin host is unavailable. Try again when it is running.
+        </p>
+      ) : plugin.status === "not-built" ? (
         <p className="notice notice--error" role="status">
           This plugin has no working version. Its last build failed, so agents can't use it. Ask
           your agent to fix it, or roll back to an earlier version below.
@@ -1042,6 +1046,8 @@ function VersionsSection({
   const { hostClient } = useShell();
   const action = usePluginAction();
   const [confirming, setConfirming] = useState<number | null>(null);
+  // What the last switch said about the data the version runs beside.
+  const [switched, setSwitched] = useState<readonly string[]>([]);
   const versions = usePluginSection(
     data.versions,
     data.versionCount,
@@ -1088,6 +1094,11 @@ function VersionsSection({
         />
       </div>
       <p className="settings-footnote">Stored data stays available when you switch versions.</p>
+      {switched.map((warning, index) => (
+        <p className="notice notice--warn" key={index} role="status">
+          {warning}
+        </p>
+      ))}
       <SettingsError message={action.error} />
       {confirming ? (
         <Dialog
@@ -1105,10 +1116,13 @@ function VersionsSection({
                 disabled={action.pending !== null}
                 onClick={() =>
                   action.run("activate", () =>
-                    activatePluginVersion(hostClient, data.plugin.id, confirming).then(() => {
-                      setConfirming(null);
-                      reload();
-                    }),
+                    activatePluginVersion(hostClient, data.plugin.id, confirming).then(
+                      ({ warnings }) => {
+                        setConfirming(null);
+                        setSwitched(warnings ?? []);
+                        reload();
+                      },
+                    ),
                   )
                 }
                 type="button"

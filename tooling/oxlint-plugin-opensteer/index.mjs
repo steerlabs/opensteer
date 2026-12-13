@@ -355,22 +355,27 @@ const rules = {
       )
     )
       return {};
+    const message = "Use the default unit-test timeout; bound the specific wait instead.";
     return {
       CallExpression(node) {
+        // A file-wide limit raised through the runner's configuration is the same exemption.
+        if (member(node.callee) === "setConfig" && node.callee.object?.name === "vi") {
+          for (const arg of node.arguments)
+            if (arg.type === "ObjectExpression")
+              for (const prop of arg.properties)
+                if (["testTimeout", "hookTimeout"].includes(name(prop.key))) report(prop, message);
+          return;
+        }
         if (!testCall(source, node)) return;
         if (
           node.arguments.length >= 3 &&
           !["ArrowFunctionExpression", "FunctionExpression"].includes(node.arguments[2].type)
         )
-          report(
-            node.arguments[2],
-            "Use the default unit-test timeout; bound the specific wait instead.",
-          );
+          report(node.arguments[2], message);
         for (const arg of node.arguments)
           if (arg.type === "ObjectExpression")
             for (const prop of arg.properties) {
-              if (name(prop.key) === "timeout")
-                report(prop, "Use the default unit-test timeout; bound the specific wait instead.");
+              if (name(prop.key) === "timeout") report(prop, message);
             }
       },
     };

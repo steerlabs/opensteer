@@ -319,6 +319,8 @@ export class PluginAgentStore {
               select 1 from jsonb_array_elements(coalesce(result -> 'targets', '[]'::jsonb)) as target
               where target ->> 'plugin' = any(${pluginIds}::text[])
             )`,
+            sql<boolean>`host_call->>'plugin' = any(${pluginIds}::text[])
+              or (host_call->'plugins') ?| ${pluginIds}::text[]`,
             callsToPlugins(plugins),
           ]),
         )
@@ -353,7 +355,7 @@ export class PluginAgentStore {
       const lockedExecutions = ids.length
         ? await tx
             .selectFrom("pluginExecutions")
-            .select(["id", "state", "caller", "mode"])
+            .select(["id", "state", "caller", "mode", "runner"])
             .where("id", "in", ids)
             .orderBy("id")
             .forNoKeyUpdate()
@@ -364,6 +366,7 @@ export class PluginAgentStore {
           .updateTable("pluginExecutions")
           .set({
             result: null,
+            hostCall: sql`host_call - 'sealed'`,
             reason: pluginAccountDisconnected,
             state: "interrupted",
             updatedAt: now,
@@ -455,15 +458,22 @@ export class PluginAgentStore {
         | "reason"
         | "terminalEvidenceAt"
         | "contactLostAt"
+        | "hostCall"
       >
     >,
     runId?: import("@opensteer/core").RunId | null,
+    expiringInteraction?: string,
   ) {
     return this.database
       .updateTable("pluginExecutions")
       .set({ ...input, updatedAt: new Date() })
       .where("id", "=", id)
       .where("state", "in", ["running", "waiting", "answered"])
+      .$if(expiringInteraction !== undefined, (query) =>
+        query
+          .where("interactionId", "=", expiringInteraction!)
+          .where("state", "in", ["waiting", "answered"]),
+      )
       .$if(runId !== undefined, (query) =>
         query.where("runId", runId === null ? "is" : "=", runId ?? null),
       )
@@ -473,11 +483,54 @@ export class PluginAgentStore {
   async update(id: string, input: Parameters<PluginAgentStore["updateLive"]>[1]) {
     return (await this.updateLive(id, input)) ?? (await this.execution(id))!;
   }
+  /** Advance exactly the host round we read. A concurrent cancellation, answer or
+   * driver changing that round always wins over a stale continuation. */
+  moveHostCall(
+    previous: PluginExecutionRecord,
+    state: "waiting" | "answered" | "running",
+    hostCall: NonNullable<PluginExecutionRecord["hostCall"]>,
+    interaction?: Pick<PluginExecutionRecord, "requestId" | "interactionId">,
+  ) {
+    return this.database
+      .updateTable("pluginExecutions")
+      .set({ state, hostCall, ...interaction, updatedAt: new Date() })
+      .where("id", "=", previous.id)
+      .where("runner", "=", "host")
+      .where("state", "=", previous.state)
+      .where("runId", previous.runId === null ? "is" : "=", previous.runId)
+      .where("requestId", previous.requestId === null ? "is" : "=", previous.requestId)
+      .where(sql<boolean>`host_call = ${JSON.stringify(previous.hostCall)}::jsonb`)
+      .returningAll()
+      .executeTakeFirst();
+  }
+  /** Unfinished executions of both runners, the engine's and the plugin host's. */
   unfinished() {
     return this.database
       .selectFrom("pluginExecutions")
       .selectAll()
       .where("state", "in", ["running", "waiting", "answered"])
       .execute();
+  }
+  /**
+   * Claims a host execution's send for `round`: once, while it still runs and nothing was sent in
+   * that round. Undefined when it was claimed, ended or moved to another round: do not send.
+   */
+  claimHostSend(id: string, round: number, expected?: PluginExecutionRecord["hostCall"]) {
+    return this.database
+      .updateTable("pluginExecutions")
+      .set({
+        hostCall: sql`jsonb_set(host_call, '{sentAt}', to_jsonb(now()))`,
+        updatedAt: new Date(),
+      })
+      .where("id", "=", id)
+      .where("runner", "=", "host")
+      .where("state", "=", "running")
+      .$if(expected !== undefined, (query) =>
+        query.where(sql<boolean>`host_call = ${JSON.stringify(expected)}::jsonb`),
+      )
+      .where(sql<boolean>`(host_call->>'round')::integer = ${round}`)
+      .where(sql<boolean>`coalesce(host_call->'sentAt', 'null'::jsonb) = 'null'::jsonb`)
+      .returningAll()
+      .executeTakeFirst();
   }
 }

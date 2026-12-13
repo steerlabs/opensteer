@@ -33,6 +33,10 @@ import type { CommandAuthority } from "../commands/dispatch.js";
 import { presenceRequired, type PresenceWidensCheck } from "../commands/presence.js";
 import type { DefaultPlugin } from "./default-plugins.js";
 import type { SandboxCommit, SandboxFiles } from "./engine-protocol.js";
+import { accountDeclarationSource } from "./host/account-declaration.js";
+import type { HostBuilt, HostPart } from "./host/host-part.js";
+import { isHostSource } from "./host/host-source.js";
+import { freeHostNamespace } from "./plugin-namespaces.js";
 import type { PagesPart } from "./parts/pages-part.js";
 import {
   buildErrorMessage,
@@ -86,6 +90,8 @@ export interface PluginPublisherOptions {
   > &
     Partial<Pick<ServerPart, "assertServerSupported">>;
   readonly hosting: Pick<PluginHosting, "endVisits" | "removed">;
+  /** Plugins whose code runs on the plugin host; a Home without it publishes none. */
+  readonly host?: Pick<HostPart, "build" | "prepare" | "activate" | "remove" | "resume">;
   readonly connections?: Pick<AgentConnectionStore, "preparePluginBinding">;
   /** The plugins this Home ships, which install by their catalog ID once removed. */
   readonly defaultPlugins?: readonly DefaultPlugin[];
@@ -111,6 +117,48 @@ const sandboxStays = () =>
   invalidPublication(
     "This plugin has a sandbox. Publish it with one, or remove the plugin and publish a new one.",
   );
+const formatChanged = () =>
+  invalidPublication(
+    "This plugin is written for the other plugin format, and a plugin keeps its format: its data does not move between them. Publish this source as a new plugin.",
+  );
+const accountsPredate = () =>
+  invalidPublication(
+    "That version was published before this plugin declared accounts, so it cannot be restored. Publish its source again as a new version.",
+  );
+const noHost = () =>
+  invalidPublication("This Home cannot run plugins written for the plugin host.");
+
+/**
+ * A version that predates migrations the plugin's data already ran still runs, beside their
+ * schema; the person and agent are told which, since its code may not expect those tables.
+ */
+export function unknownMigrations(
+  version: number,
+  unknown: readonly (readonly [number, string])[],
+): string[] {
+  if (!unknown.length) return [];
+  const listed = unknown.map(([id, name]) => `${id} "${name}"`).join(", ");
+  const one = unknown.length === 1;
+  return [
+    `Version ${version} does not know ${one ? "a migration" : "migrations"} the plugin's data already ran: ${listed}. ${one ? "It stays" : "They stay"} applied, and version ${version} runs beside the schema ${one ? "it" : "they"} made.`.slice(
+      0,
+      1_000,
+    ),
+  ];
+}
+
+/** Which runtime a version's code runs on: the engine, the plugin host, or none (no code). */
+function codeFormat(
+  version: {
+    readonly sandbox: { readonly accountsOnly?: true } | null;
+    readonly host: unknown;
+  } | null,
+) {
+  if (version?.host) return "host";
+  return version?.sandbox && !version.sandbox.accountsOnly ? "engine" : null;
+}
+const hostPending =
+  "The version is published. It starts when the plugin host is available and its running calls finish.";
 const beforeEffect = <T>(work: Promise<T>): Promise<T> =>
   work.catch((error: unknown) => {
     throw error instanceof Error ? raisedBeforeEffect(error) : error;
@@ -144,6 +192,11 @@ function selectPageSource(
 export class PluginPublisher {
   readonly #options: PluginPublisherOptions;
   readonly #plugins: PluginStore;
+  /**
+   * Plugins whose removal runs now. The plugin host's start sweeps removals while commands run,
+   * so a sweep leaves one a command is finishing to that command.
+   */
+  readonly #removing = new Set<string>();
   constructor(options: PluginPublisherOptions) {
     this.#options = options;
     this.#plugins = options.plugins;
@@ -153,7 +206,7 @@ export class PluginPublisher {
     context: PublisherContext,
     command: Publish,
     home?: HomeSandbox,
-  ): Promise<{ pluginId: string; version: number }> {
+  ): Promise<{ pluginId: string; version: number; warnings?: string[] }> {
     const { sandbox, pages, server } = command.parts;
     if (server?.kind === "start" && !server.page && !server.mcpPath)
       throw invalidPublication("The HTTP server must serve pages, declare an MCP path, or both.");
@@ -213,12 +266,23 @@ export class PluginPublisher {
     const { pluginId, nextVersion } = reservation;
     let staged: StagedServer | undefined;
     let receipt: PluginCommitReceipt;
+    /** Whether the host has the plugin's database because this publish prepared it. */
+    let prepared = false;
     try {
       const source = home
         ? sandboxSourceFiles(home.files)
         : sandbox && (await beforeEffect(this.#options.sandbox.source(sandbox.path)));
+      const host = source && isHostSource(source.files) ? this.#options.host : undefined;
+      if (source && !host && isHostSource(source.files)) throw noHost();
+      if (source && command.pluginId) {
+        const current = codeFormat(
+          (await this.#plugins.get(owner, command.pluginId))?.version ?? null,
+        );
+        if (current && current !== (host ? "host" : "engine")) throw formatChanged();
+      }
+      const built = host && (await host.build(source!.files, context.signal));
       const pageSource = selectPageSource(command.pageSource, [
-        ...(source?.page ? (["sandbox"] as const) : []),
+        ...(source?.page && !host ? (["sandbox"] as const) : []),
         ...(pages ? (["pages"] as const) : []),
         ...(server?.kind === "start" && server.page ? (["server"] as const) : []),
       ]);
@@ -266,7 +330,18 @@ export class PluginPublisher {
         pageSource,
         ...(home?.defaultPlugin ? { defaultPlugin: home.defaultPlugin } : {}),
       };
-      if (source) {
+      if (host && built) {
+        prepared = true;
+        await host.prepare(owner, pluginId, built.code.build, context.signal);
+        receipt = await this.#commitHost(context, command, {
+          built,
+          commit,
+          homeSource: !home,
+          ...(staged ? { serverTools: staged.tools.map((tool) => tool.name) } : {}),
+          readmit: async () => void (await admit(this.#options.database)),
+          admit: async (inner) => void (await admit(inner)),
+        });
+      } else if (source) {
         const installed = await this.#install(context, command, {
           source: { kind: "files", files: source.files },
           homeSource: !home,
@@ -300,6 +375,9 @@ export class PluginPublisher {
       if (!landed) {
         await this.#abandon(owner, pluginId, staged);
         if (staged) landed = await this.#landed(owner, key);
+        // A new plugin that never got a version leaves no data on the host either.
+        if (!landed && prepared && !command.pluginId)
+          await this.#options.host?.remove(pluginId, { start: true }).catch(this.#options.onError);
       }
       if (landed) return this.#published(context, landed);
       // A staged server ran and is confirmed stopped: a refusal the Home understood is a known
@@ -399,7 +477,10 @@ export class PluginPublisher {
    * changes or drops is stopped first, with evidence; the target's server starts again when the
    * plugin's server was running.
    */
-  async activate(context: PublisherContext, command: Activate): Promise<void> {
+  async activate(
+    context: PublisherContext,
+    command: Activate,
+  ): Promise<{ readonly warnings: readonly string[] }> {
     const { owner } = context;
     const { pluginId } = command;
     const admit = this.#admission(context, command, false);
@@ -414,8 +495,24 @@ export class PluginPublisher {
         return { current, target: target.version };
       })(),
     );
-    if (target.version === current.version!.version) return;
-    if (current.version!.sandbox && !target.sandbox) throw sandboxStays();
+    if (target.version === current.version!.version) {
+      // The only change it can make: background work the watchdog stopped starts again.
+      if (target.host) await this.#options.host?.resume(owner, pluginId);
+      return { warnings: [] };
+    }
+    const [from, to] = [codeFormat(current.version!), codeFormat(target)];
+    if (from && to && from !== to) throw formatChanged();
+    if (from && !to) throw sandboxStays();
+    if (current.version!.sandbox && !target.sandbox)
+      throw target.host ? accountsPredate() : sandboxStays();
+    const host = target.host ? this.#options.host : undefined;
+    if (target.host && !host) throw noHost();
+    // The target's migrations run before it takes traffic; data the host refuses for it stops here.
+    const prepared =
+      host && target.host
+        ? await host.prepare(owner, pluginId, target.host.build, context.signal)
+        : undefined;
+    const warnings = prepared ? unknownMigrations(target.version, prepared.migrated.unknown) : [];
     // Kept for 0.1.808: refuse activating a version with a server part on an unsupported computer
     // before stopping a waiting server or committing the version switch.
     if (target.server && current.placement) {
@@ -464,7 +561,9 @@ export class PluginPublisher {
       this.#options.hosting.endVisits(pluginId);
     this.#options.revoked(pluginId);
     this.#options.changed(owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
+    if (host && !(await this.#activateHost(owner, pluginId))) warnings.push(hostPending);
     if (restarts && target.server) await start();
+    return { warnings };
   }
 
   /**
@@ -494,23 +593,40 @@ export class PluginPublisher {
     this.#options.hosting.endVisits(pluginId);
     this.#options.revoked(pluginId);
     this.#options.changed(owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
-    await this.#removeHidden({ ...serverContext(context, command), pluginId });
+    await this.#removeHidden({ ...serverContext(context, command), pluginId }, true);
   }
 
   /**
    * What a removal does once the plugin is hidden, and the start's sweep again for one left
    * hidden. The server stops and its data is queued first: neither waits for the cloud.
    */
-  async #removeHidden(input: Parameters<PluginPublisherOptions["server"]["remove"]>[0]) {
+  async #removeHidden(
+    input: Parameters<PluginPublisherOptions["server"]["remove"]>[0],
+    startHost: boolean,
+  ) {
     const { owner, pluginId } = input;
-    await this.#options.cancelPlugin?.(owner, pluginId);
-    await this.#options.server.remove(input);
+    if (this.#removing.has(pluginId)) return;
+    this.#removing.add(pluginId);
     try {
-      await this.#options.hosting.removed(pluginId);
-      await this.#plugins.remove(owner, pluginId);
+      await this.#options.cancelPlugin?.(owner, pluginId);
+      await this.#options.server.remove(input);
+      // The row names the plugin's data on the host, so it stays until the host deleted that data.
+      const { host } = this.#options;
+      if (
+        host &&
+        (await this.#plugins.versions(owner, pluginId, true)).some((version) => version.host) &&
+        !(await host.remove(pluginId, { start: startHost }))
+      )
+        return;
+      try {
+        await this.#options.hosting.removed(pluginId);
+        await this.#plugins.remove(owner, pluginId);
+      } finally {
+        // Data no placement names goes from the computer now; its next connect retries.
+        void this.#options.server.deliverDataRemovals().catch(this.#options.onError);
+      }
     } finally {
-      // Data no placement names goes from the computer now; its next connect retries.
-      void this.#options.server.deliverDataRemovals().catch(this.#options.onError);
+      this.#removing.delete(pluginId);
     }
   }
 
@@ -544,14 +660,7 @@ export class PluginPublisher {
       await this.#plugins.reconcileCards(owner).catch(this.#options.onError);
       for (const pluginId of await this.#plugins.drafts(owner))
         await this.#plugins.remove(owner, pluginId, { draft: true }).catch(() => false);
-      // A server not confirmed stopped, or a cloud copy not confirmed gone, keeps its plugin
-      // hidden for the next sweep, and says why.
-      for (const pluginId of await this.#plugins.deleting(owner))
-        await this.#removeHidden({
-          owner,
-          pluginId,
-          command: { type: "plugins.remove", pluginId, idempotencyKey: `sweep:${pluginId}` },
-        }).catch(this.#options.onError);
+      await this.finishRemovals(owner);
     }
     const referenced = () => this.#plugins.referencedDigests();
     await this.#options.pages.collectGarbage(
@@ -564,11 +673,96 @@ export class PluginPublisher {
   }
 
   /**
+   * Removals left hidden: a server not confirmed stopped, or a cloud copy not confirmed gone,
+   * keeps its plugin hidden for the next sweep, and says why. Data on the plugin host is deleted
+   * only while the host runs; the host's next start sweeps again.
+   */
+  async finishRemovals(owner: UserId): Promise<void> {
+    for (const pluginId of await this.#plugins.deleting(owner))
+      await this.#removeHidden(
+        {
+          owner,
+          pluginId,
+          command: { type: "plugins.remove", pluginId, idempotencyKey: `sweep:${pluginId}` },
+        },
+        false,
+      ).catch(this.#options.onError);
+  }
+
+  /**
    * The engine keeps an app's schedules, webhooks and tools for as long as the app exists, and
-   * has no way to switch one off: a plugin whose active version has a sandbox keeps one.
+   * has no way to switch one off: a plugin whose active version has a sandbox keeps one. A plugin
+   * whose code runs on the plugin host keeps that code, with its data.
    */
   async #keepsSandbox(owner: UserId, pluginId: string): Promise<void> {
-    if ((await this.#plugins.get(owner, pluginId))?.version?.sandbox) throw sandboxStays();
+    const version = (await this.#plugins.get(owner, pluginId))?.version;
+    if (version?.sandbox || version?.host) throw sandboxStays();
+  }
+
+  /**
+   * Commits a host version. One that declares accounts, or follows one that did, is also the
+   * engine's: its accounts go in as a generated declaration with no code, which the engine's
+   * deploy transaction commits with the version, so the version is one unit either way.
+   */
+  async #commitHost(
+    context: PublisherContext,
+    command: Publish,
+    input: {
+      readonly built: HostBuilt;
+      readonly commit: SandboxCommit;
+      readonly homeSource: boolean;
+      readonly serverTools?: readonly string[];
+      readonly readmit: () => Promise<void>;
+      readonly admit: PluginAdmission;
+    },
+  ): Promise<PluginCommitReceipt> {
+    const { owner } = context;
+    const { built } = input;
+    const warnings = built.warnings
+      .map((w) => w.trim().slice(0, 1000))
+      .filter(Boolean)
+      .slice(0, 50);
+    const commit = { ...input.commit, warnings };
+    const previous = command.pluginId ? await this.#plugins.get(owner, command.pluginId) : null;
+    const keepsAccounts = Boolean(previous?.version?.sandbox);
+    const accountName = previous?.version?.host?.accountName;
+    if (built.description.accounts.length || keepsAccounts) {
+      // Temporary bridge until accounts move into the Home: the engine stays the one account
+      // service, holding this plugin's accounts as an engine plugin of the same id with no code.
+      const installed = await this.#install(context, command, {
+        source: { kind: "files", files: accountDeclarationSource(built.description) },
+        homeSource: input.homeSource,
+        name: accountName ?? command.name,
+        commit: { ...commit, host: built.code },
+        ...(input.serverTools ? { serverTools: input.serverTools } : {}),
+        readmit: input.readmit,
+      });
+      if (installed.status !== "installed")
+        throw invalidPublication(
+          buildErrorMessage(installed.error, "The plugin's accounts did not build.").slice(
+            0,
+            1_800,
+          ),
+        );
+      return this.#committed(owner, publishKey(context, command));
+    }
+    return commitPersonalMutation(this.#options.database, async (tx) => {
+      // The engine has no app for this plugin to name its tools by: the Home gives it its address.
+      const held = previous?.namespace
+        ? { namespace: previous.namespace, accountName: accountName ?? previous.name }
+        : await freeHostNamespace(tx, owner, commit.pluginId, commit.name);
+      return this.#plugins.commitVersion(tx, {
+        ...commit,
+        ...(commit.binding && context.widens && !context.authority
+          ? { binding: { ...commit.binding, widens: context.widens } }
+          : {}),
+        namespace: held.namespace,
+        sandbox: null,
+        host: { ...built.code, accountName: held.accountName },
+        pageSource: commit.pageSource ?? null,
+        admit: input.admit,
+      });
+    });
   }
 
   /** The engine builds the source and commits `commit` in its deploy transaction. */
@@ -626,7 +820,25 @@ export class PluginPublisher {
       this.#options.hosting.endVisits(pluginId, receipt.revokedAccess);
     this.#options.revoked(pluginId);
     this.#options.changed(context.owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
-    return { pluginId, version: receipt.version };
+    const warnings = [...(receipt.warnings ?? [])];
+    if (this.#options.host && !(await this.#activateHost(context.owner, pluginId)))
+      warnings.push(hostPending);
+    return { pluginId, version: receipt.version, ...(warnings.length ? { warnings } : {}) };
+  }
+
+  /**
+   * The host runs the version the registry has active, whichever command made it so. The
+   * version is committed already, so this cannot fail the command: what the host has not taken
+   * up yet it takes up when it next starts. False when it has not yet.
+   */
+  async #activateHost(owner: UserId, pluginId: string): Promise<boolean> {
+    try {
+      await this.#options.host?.activate(owner, pluginId);
+      return true;
+    } catch (error) {
+      this.#options.onError(error);
+      return false;
+    }
   }
 
   /**

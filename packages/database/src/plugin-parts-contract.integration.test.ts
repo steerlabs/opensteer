@@ -24,6 +24,7 @@ import {
   answerAttachmentsMigrationName,
   agentEntityMigrationName,
   uiReviewMigrationName,
+  hostPluginsMigrationName,
 } from "./migrations.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
@@ -315,6 +316,7 @@ it("upgrades shipped 0157 before recording native and approved server starts", a
     { migrationName: answerAttachmentsMigrationName, direction: "Up", status: "Success" },
     { migrationName: agentEntityMigrationName, direction: "Up", status: "Success" },
     { migrationName: uiReviewMigrationName, direction: "Up", status: "Success" },
+    { migrationName: hostPluginsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database
@@ -368,6 +370,7 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     { migrationName: answerAttachmentsMigrationName, direction: "Up", status: "Success" },
     { migrationName: agentEntityMigrationName, direction: "Up", status: "Success" },
     { migrationName: uiReviewMigrationName, direction: "Up", status: "Success" },
+    { migrationName: hostPluginsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   expect(

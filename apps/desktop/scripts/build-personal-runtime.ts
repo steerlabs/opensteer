@@ -262,6 +262,14 @@ async function main(): Promise<void> {
     );
     await rm(path.join(staging, `${layout.pluginBridge}.map`), { force: true });
     artifacts.push(...(await pluginBridgeArtifacts(staging)));
+    await timePhase("runtime.plugin-host", () =>
+      run(
+        process.execPath,
+        ["packages/plugin-host/scripts/build.mjs", path.join(staging, layout.pluginHost)],
+        repositoryRoot,
+      ),
+    );
+    artifacts.push(...pluginHostArtifacts);
     await timePhase("runtime.extension", () =>
       run(
         process.platform === "win32" ? "pnpm.cmd" : "pnpm",
@@ -385,13 +393,7 @@ async function main(): Promise<void> {
         )),
       );
     }
-    artifacts.push(
-      ...(await stageDataTree(
-        path.join(repositoryRoot, "apps/runner/agent-skills"),
-        staging,
-        layout.agentSkills,
-      )),
-    );
+    artifacts.push(...(await stageAgentSkills(staging)));
 
     if (targetOs === "darwin") {
       await assertNoExternalDarwinDependencies(staging, artifacts);
@@ -554,6 +556,16 @@ export async function stageNativeFsHelper(
   return { mode: "executable", path: nativeFsHelper };
 }
 
+// Both release builders bundle the Runner directly, outside its package scripts.
+export async function stageAgentSkills(staging: string) {
+  await run(process.execPath, ["packages/plugin-framework/scripts/authoring.mjs"], repositoryRoot);
+  return stageDataTree(
+    path.join(repositoryRoot, "apps/runner/agent-skills"),
+    staging,
+    layout.agentSkills,
+  );
+}
+
 export async function stageDataTree(
   source: string,
   staging: string,
@@ -580,6 +592,13 @@ export async function stageDataTree(
   await walk(source, prefix);
   return artifacts;
 }
+
+/** The plugin host's build writes exactly these; the Host loads them by name. */
+export const pluginHostArtifacts: readonly StagedArtifact[] = [
+  "host.js",
+  "esbuild.wasm",
+  "vendor.json",
+].map((name) => ({ mode: "data", path: `${layout.pluginHost}/${name}` }));
 
 /** Every raw worker module must be in the hashed Personal runtime manifest. */
 export async function pluginBridgeArtifacts(staging: string): Promise<readonly StagedArtifact[]> {

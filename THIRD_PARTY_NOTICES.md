@@ -41,6 +41,8 @@ The OAuth helpers in `apps/control-plane/src/auth/provider-oauth*.ts` and broker
 [Executor](https://github.com/UsefulSoftwareCo/executor).
 
 The source in `packages/plugin-engine` derives from snapshot `59ad4395588e3241223aca6e83d66e5369ccf4f2` and is maintained in this repository.
+The source in `packages/plugin-framework` derives from snapshot `bdecc516462add4644682de3b5f78a026db6aa55` and is maintained in this repository.
+The SQL bridge, compiler, file storage, report handling and test fixtures in `packages/plugin-host` derive from snapshot `bdecc516462add4644682de3b5f78a026db6aa55`. Its credential handling derives from snapshot `59ad4395588e3241223aca6e83d66e5369ccf4f2`.
 
 MIT License
 

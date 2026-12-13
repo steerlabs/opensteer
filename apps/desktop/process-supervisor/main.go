@@ -97,6 +97,11 @@ func run(arguments []string, stdin io.Reader, stdout io.Writer, stderr io.Writer
 		return 70
 	}
 
+	// Only the supervisor knows the target PID without racing a process listing.
+	// Keep it on the private control channel, separate from target output.
+	if target.reportPID {
+		_, _ = fmt.Fprintf(control, "target-started %d\n", command.Process.Pid)
+	}
 	commands := readControlCommands(control)
 	targetExited := containment.wait(command)
 	operatingSystemSignals := make(chan os.Signal, 2)
@@ -282,6 +287,7 @@ func signalNotSent(result error, sent sentStops) int {
 }
 
 type launch struct {
+	reportPID          bool
 	executable         string
 	arguments          []string
 	windowsCommandLine string
@@ -289,6 +295,10 @@ type launch struct {
 
 func parseLaunch(arguments []string, onWindows bool) (launch, error) {
 	var parsed launch
+	if len(arguments) > 0 && arguments[0] == "--report-pid" {
+		parsed.reportPID = true
+		arguments = arguments[1:]
+	}
 	if len(arguments) > 0 && arguments[0] == "--windows-command-line" {
 		if !onWindows {
 			return launch{}, errors.New("--windows-command-line is only supported on Windows")

@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "src",
+    "declaration": true,
+    "emitDeclarationOnly": true
+  },
+  "include": [
+    "src/index.ts",
+    "src/testing.ts",
+    "src/providers/*.ts",
+    "src/openapi.ts",
+    "src/graphql/index.ts",
+    "src/source.ts",
+    "src/skills/index.ts"
+  ]
+}

@@ -125,7 +125,7 @@ const pluginIconRef = PluginIconRefSchema.nullable().optional();
 
 /**
  * `needs-account`: a required link is missing or an existing link needs review.
- * `not-built`: no version is active, usually because its build failed.
+ * `not-built`: no version is active, or its build could not start.
  */
 export const PluginStatusSchema = z.enum(["ready", "needs-account", "not-built"]);
 export type PluginStatus = z.infer<typeof PluginStatusSchema>;
@@ -156,6 +156,11 @@ export const PluginSummaryViewSchema = z.object({
   access: PluginAccessSchema,
   activeVersion: name.nullable(),
   status: PluginStatusSchema,
+  /**
+   * True while what runs this plugin cannot run it; it can recover without a new build. Its own
+   * field, so an app released before it still reads the plugin.
+   */
+  unavailable: z.boolean().optional(),
   accountReadiness: PluginAccountReadinessSchema.optional(),
   /** Account requirements, and how many of them have at least one linked account. */
   accounts: z.object({
@@ -958,6 +963,7 @@ export const PluginCommandResultSchema = z.discriminatedUnion("type", [
     type: z.literal("plugins.publish"),
     pluginId: PluginIdSchema,
     version: z.number().int().positive(),
+    warnings: z.array(text(1_000)).max(50).optional(),
   }),
   z.object({
     type: z.literal("plugins.install"),
@@ -971,7 +977,11 @@ export const PluginCommandResultSchema = z.discriminatedUnion("type", [
       z.object({ status: z.literal("build-error"), message: text(4_000) }),
     ]),
   }),
-  z.object({ type: z.literal("plugins.version.activate") }),
+  z.object({
+    type: z.literal("plugins.version.activate"),
+    /** What the person and agent should know about the switch, such as data it runs beside. */
+    warnings: z.array(text(1_000)).optional(),
+  }),
   z.object({ type: z.literal("plugins.connection.set") }),
   z.object({ type: z.literal("plugins.remove") }),
   z.object({ type: z.literal("plugins.rename") }),

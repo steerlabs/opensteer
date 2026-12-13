@@ -26,12 +26,20 @@ import { z } from "zod";
 import { PluginServiceError, type PluginCaller } from "./engine-protocol.js";
 import { keysetPage } from "./keyset-page.js";
 import { hostError } from "./parts/sandbox-part.js";
-import { pluginSettings, sandboxScreen, sandboxSummary } from "./parts/sandbox-screens.js";
+import {
+  hostScreen,
+  pluginSettings,
+  sandboxScreen,
+  sandboxSummary,
+  unlistedHostCode,
+  type HostCodeView,
+} from "./parts/sandbox-screens.js";
 import type { ServerPart } from "./parts/server-part.js";
 import type { PluginHosting } from "./plugin-hosting.js";
 import type { PluginService } from "./plugin-service.js";
 
 export interface PluginCatalogueOptions {
+  readonly hostUnavailable?: () => boolean;
   readonly plugins: Pick<PluginStore, "inventoryPage" | "get" | "versions">;
   /** What each computer last said about its servers; memory only, no query per row. */
   readonly server: Pick<ServerPart, "online" | "observed">;
@@ -42,7 +50,10 @@ export interface PluginCatalogueOptions {
 export interface CatalogueRow {
   readonly summary: PluginSummaryView;
   readonly namespace: string | null;
+  /** Whether the plugin engine holds the active version (its code, or a host plugin's accounts). */
   readonly sandbox: boolean;
+  /** Whether the active version's code runs on the plugin host. */
+  readonly host: boolean;
   /** What agents grant and call a server's tools under. */
   readonly provider: string | null;
   /** Where the server's own computer reaches it. */
@@ -255,7 +266,8 @@ export class PluginCatalogue {
         author: item.author,
         access: item.access,
         activeVersion: String(item.version),
-        status: "ready",
+        status: item.host && item.hostStartFailed ? "not-built" : "ready",
+        ...(item.host && this.#options.hostUnavailable?.() ? { unavailable: true } : {}),
         accounts: { required: 0, linked: 0 },
         version: item.version,
         hasPage: item.pageSource !== null,
@@ -265,6 +277,7 @@ export class PluginCatalogue {
       },
       namespace: item.namespace,
       sandbox: item.sandbox,
+      host: item.host,
       provider: item.server ? `app_server_${item.transportId ?? item.id}` : null,
       localUrl: placement?.port ? `http://127.0.0.1:${placement.port}` : null,
     };
@@ -332,11 +345,20 @@ export interface PluginScreenSources {
   readonly webhooks?: { readonly origin: () => Promise<string | undefined> };
   /** Present when this Host serves plugin pages. */
   readonly pages?: object;
+  /** What a host plugin's code shows: its tools, skills, schedules and workflows. */
+  readonly hostCode?: (owner: UserId, pluginId: string) => Promise<HostCodeView>;
 }
 
 const personal: PluginCaller = { caller: "personal", mode: "automatic" };
 const notFound = () =>
   new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+
+/** An accounts-only app cannot override the host's identity or start failure. */
+function hostIdentity({ host, summary }: CatalogueRow) {
+  if (!host) return {};
+  const { name, slug, status } = summary;
+  return { name, slug, ...(status === "ready" ? {} : { status }) };
+}
 
 /** One page of installed plugins, with the engine's account status for this page's rows. */
 export async function installedPage(
@@ -348,6 +370,8 @@ export async function installedPage(
 ): Promise<{ plugins: PluginSummaryView[]; cursor: string | null }> {
   const page = await sources.catalogue.list(userId, filter, cursor);
   const sandboxed = page.items.filter((row) => row.sandbox).map((row) => row.summary.id);
+  // Temporary bridge (see PluginAccounts): the engine also holds the host plugins' accounts,
+  // so this one read serves both formats.
   const engine =
     sandboxed.length && sources.service.state().status === "ready"
       ? await sources.service
@@ -375,6 +399,7 @@ export async function installedPage(
               installed,
               settings.find((entry) => entry.pluginId === row.summary.id),
             ),
+            ...hostIdentity(row),
           }
         : row.summary;
     }),
@@ -456,6 +481,7 @@ export async function agentInventory(
         name: plugin.name,
         namespace: row.namespace,
         sandbox: row.sandbox,
+        host: row.host,
         version: plugin.version,
         hasPage: plugin.hasPage,
         provider,
@@ -494,6 +520,26 @@ export async function pluginScreen(
                 : "Plugin pages are unavailable on this Host.",
         }
       : null;
+  if (row.host) {
+    // Temporary bridge (see PluginAccounts): the engine holds the host plugin's accounts, and
+    // this screen reads them as it does a sandbox plugin's.
+    const host = await hostScreen(
+      { service: sources.service, settings: sources.settings, origin: sources.webhooks?.origin },
+      userId,
+      pluginId,
+      {
+        accounts: row.sandbox,
+        code: (await sources.hostCode?.(userId, pluginId)) ?? unlistedHostCode,
+      },
+      signal,
+    );
+    return pluginReads["plugins.get"].output.parse({
+      plugin: { ...row.summary, ...host.summary, ...hostIdentity(row) },
+      ...host.view,
+      ...parts,
+      page: page(host.access),
+    } satisfies InstalledPluginView);
+  }
   if (row.sandbox) {
     const sandbox = await sandboxScreen(
       { service: sources.service, settings: sources.settings, origin: sources.webhooks?.origin },

@@ -16,6 +16,13 @@ func TestParseLaunch(t *testing.T) {
 	if parsed.executable != target || strings.Join(parsed.arguments, ",") != "one,two" || parsed.windowsCommandLine != "" {
 		t.Fatalf("unexpected launch: %#v", parsed)
 	}
+	if parsed.reportPID {
+		t.Fatal("unexpected PID report")
+	}
+	withPID, err := parseLaunch([]string{"--report-pid", "--", target}, false)
+	if err != nil || !withPID.reportPID || withPID.executable != target {
+		t.Fatalf("missing PID report: %#v, %v", withPID, err)
+	}
 	for _, input := range [][]string{
 		nil,
 		{"target"},

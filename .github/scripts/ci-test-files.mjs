@@ -78,12 +78,22 @@ export const optInIntegrationBenchmarks = [
   "packages/database/src/personal-write-performance.integration.test.ts",
   "tests/browser-pool-guest.real-host.integration.test.ts",
 ];
-// These write and verify a package of the most files one may hold, over 10,000 real files
-// each. They need the integration lane's time, not its database.
-export const fileBoundIntegrationTests = [
+// These need the integration lane's time, not its database. The folder, cache and loader
+// proofs write and verify a package of the most files one may hold, over 10,000 real files
+// each; the plugin host's start real workerd processes (its network policy's too), and the
+// authoring kit's a fresh Node process for each sample.
+export const databaseFreeIntegrationTests = [
   "apps/host/src/plugins/folder-plugin-package.integration.test.ts",
+  "apps/host/src/plugins/host/host-network.integration.test.ts",
+  "apps/host/src/plugins/host/host-process.integration.test.ts",
   "apps/runner/src/skills/plugin-cache.integration.test.ts",
   "packages/agent-plugins/src/loader.integration.test.ts",
+  "packages/plugin-host/test/capabilities.integration.test.ts",
+  "packages/plugin-host/test/compiler.integration.test.ts",
+  "packages/plugin-host/test/cron.integration.test.ts",
+  "packages/plugin-host/test/host.integration.test.ts",
+  "packages/plugin-host/test/stateless.integration.test.ts",
+  "tests/plugin-authoring.integration.test.ts",
 ];
 // Real Windows behaviour (the supervisor's Job, cmd, junctions, a non-administrator token).
 // Only the native-windows lane runs them, through vitest.windows.config.ts.

@@ -9,8 +9,9 @@ import { z } from "zod";
 import { personalWebBuildId } from "@opensteer/protocol";
 import { writeWebDistributionManifest } from "../../../scripts/write-web-distribution-manifest.mjs";
 import {
-  stageDataTree,
+  stageAgentSkills,
   pluginBridgeArtifacts,
+  pluginHostArtifacts,
   stageNativeFsHelper,
   stageNodeService,
   stagePluginRuntime,
@@ -168,17 +169,21 @@ await promisify(execFile)(
 );
 await rm(`${pluginBridgePath}.map`, { force: true });
 for (const artifact of await pluginBridgeArtifacts(release)) await upsertArtifact(artifact);
+const pluginHostPath = path.join(release, ...personalRuntimeLayout.pluginHost.split("/"));
+await rm(pluginHostPath, { recursive: true, force: true });
+await promisify(execFile)(
+  process.execPath,
+  ["packages/plugin-host/scripts/build.mjs", pluginHostPath],
+  { cwd: repository, timeout: 120_000, maxBuffer: 8 * 1024 * 1024 },
+);
+for (const artifact of pluginHostArtifacts) await upsertArtifact(artifact);
 // Agents read the shipped skills from the release, so a seed's copy would test old guidance.
 const skills = path.join(release, personalRuntimeLayout.agentSkills);
 await rm(skills, { recursive: true, force: true });
 manifest.files = manifest.files.filter(
   (file) => !file.path.startsWith(`${personalRuntimeLayout.agentSkills}/`),
 );
-for (const artifact of await stageDataTree(
-  path.join(repository, "apps/runner/agent-skills"),
-  release,
-  personalRuntimeLayout.agentSkills,
-)) {
+for (const artifact of await stageAgentSkills(release)) {
   const absolute = path.join(release, artifact.path);
   manifest.files.push({
     mode: artifact.mode,

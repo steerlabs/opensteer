@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { configDefaults } from "vitest/config";
 import {
   darwinOnlyTests,
-  fileBoundIntegrationTests,
+  databaseFreeIntegrationTests,
   optInIntegrationBenchmarks,
   realBrowserTests,
   windowsTestInclude,
@@ -111,12 +111,12 @@ describe("test tiers", () => {
     expect(ambiguous).toEqual([]);
   });
 
-  it("reserves the integration suffix for database-gated journeys and the listed file-bound proofs", () => {
+  it("reserves the integration suffix for database-gated journeys and the listed database-free proofs", () => {
     const ungated = files.filter((file) => {
       if (!/\.integration\.test\.tsx?$/u.test(file)) return false;
       return !databaseGated(resolve(root, file), new Set());
     });
-    expect(ungated).toEqual(fileBoundIntegrationTests);
+    expect(ungated).toEqual(databaseFreeIntegrationTests);
   });
 
   it("keeps real AppKit fixture launches out of non-GUI files", () => {

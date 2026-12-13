@@ -22,6 +22,7 @@ const manifest = JSON.parse(await readFile(join(output, "package.json"), "utf8")
 };
 if (manifest.name !== "@opensteer/host") throw new Error("Expected a deployed Host package");
 await access(join(output, "dist/main.js"));
+await access(join(output, "dist/plugin-host/host.js"));
 // nodeApp bundles the workspace graph. Only its declared external runtime packages survive.
 await rm(join(output, "node_modules"), { recursive: true, force: true });
 const modules = "dist/node_modules";

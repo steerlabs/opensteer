@@ -1,3 +1,7 @@
+import { interrupted, type HostCalls } from "./host/host-calls.js";
+import { touches, type HostReply } from "./host/host-round.js";
+import { definiteHostFailure } from "./host/host-mcp.js";
+import { changed } from "./host/host-tools.js";
 import { EventEmitter } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -15,6 +19,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
+  pluginHostRunRetentionDays,
   PluginAgentStore,
   PluginStore,
   type PluginRecord,
@@ -57,6 +62,8 @@ import {
   PluginExecutionRefused,
   pluginComputerStoppedReason,
   operations,
+  interactionBytes,
+  jsonBytes,
 } from "./engine-protocol.js";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import type { EngineProcess } from "./engine-process.js";
@@ -121,10 +128,12 @@ export class PluginExecutions {
   readonly #drivers = new Set<string>();
   readonly #answers = new Set<string>();
   readonly #submissions = new Map<string, AbortController>();
+  #hostRecovered = false;
   #reports: Promise<void> = Promise.resolve();
   #retentionTimer?: ReturnType<typeof setInterval>;
   #retention: Promise<void> | undefined;
   readonly options: {
+    host?: HostCalls;
     service: PluginService;
     store: OpensteerStore;
     records: PluginAgentStore;
@@ -251,6 +260,7 @@ export class PluginExecutions {
       signal,
     );
     if (!tool) throw missing();
+    const hostCall = "hostCall" in tool ? tool.hostCall : undefined;
     if (input.readOnly && !tool.readOnly)
       return {
         version,
@@ -303,7 +313,9 @@ export class PluginExecutions {
         connectionId: principal?.connectionId ?? null,
         admittedGrantRevision: principal?.grantRevision ?? null,
         admittedAccessMode: principal?.accessMode ?? null,
-        engineUnsent: true,
+        ...(hostCall
+          ? { runner: "host" as const, hostCall, engineUnsent: null }
+          : { engineUnsent: true }),
         state: "running",
         requestId: null,
         interactionId: null,
@@ -321,6 +333,11 @@ export class PluginExecutions {
     const recordSend = async (tx: typeof database, engineProcess: EngineProcess | null) => {
       await readmit(tx);
       lifetime.throwIfAborted();
+      if (hostCall) {
+        if (!(await new PluginAgentStore(tx).claimHostSend(id, hostCall.round, hostCall)))
+          throw missing();
+        return;
+      }
       const updated = await tx
         .updateTable("pluginExecutions")
         .set({ engineProcess, engineUnsent: null })
@@ -357,14 +374,20 @@ export class PluginExecutions {
       if (row?.terminalEvidenceAt && terminal.has(row.state)) return receipt(row);
       // A reply-path error after a handoff needs positive evidence of refusal or failure.
       const lost =
-        row?.engineUnsent === null &&
+        (hostCall
+          ? Boolean(row?.hostCall?.sentAt) && !definiteHostFailure(error)
+          : row?.engineUnsent === null) &&
         !(error instanceof PluginExecutionRefused) &&
         !answeredMcpError(error);
       const now = new Date();
       const settled = await this.options.records.updateLive(id, {
         state: lost ? "interrupted" : "failed",
         result: null,
-        reason: lost ? pluginInterruptedReason : "The plugin call failed.",
+        reason: lost
+          ? pluginInterruptedReason
+          : hostCall && error instanceof Error
+            ? error.message.slice(0, 2000)
+            : "The plugin call failed.",
         terminalEvidenceAt: now,
         contactLostAt: lost ? now : null,
       });
@@ -375,7 +398,7 @@ export class PluginExecutions {
           .where("id", "=", id)
           .where("terminalEvidenceAt", "is", null)
           .execute();
-      if (lost) return receipt((await this.options.records.execution(id))!);
+      if (lost || hostCall) return receipt((await this.options.records.execution(id))!);
       throw error;
     } finally {
       this.options.authority.endOwnerCall(id);
@@ -396,6 +419,26 @@ export class PluginExecutions {
       engineProcess: EngineProcess | null,
     ) => Promise<void>;
     const { database } = this.options.store;
+    if (target.version?.host) {
+      const resolved = await this.#host().ownerTool(owner, input, signal);
+      if (!resolved) return;
+      return {
+        hostCall: resolved.record,
+        readOnly: resolved.readOnly,
+        call: async (id: string, beforeSend: BeforeSend | undefined, signal: AbortSignal) => {
+          this.options.authority.pinOwnerCall(
+            id,
+            owner,
+            input.pluginId,
+            resolved.version,
+            principal && { ...principal, write: !resolved.readOnly },
+          );
+          if (beforeSend) await commitPersonalMutation(database, (tx) => beforeSend(tx, null));
+          const result = await resolved.call(id, () => authorize(database), signal);
+          return { kind: "mcp" as const, result };
+        },
+      };
+    }
     const sandbox = target.version?.sandbox;
     if (sandbox && target.namespace) {
       const path = localToolPath(pluginNamespace(target.namespace), input.tool);
@@ -455,10 +498,15 @@ export class PluginExecutions {
 
   startWorkspacePayloadRetention(days = 30, startupOwner?: UserId | null): Promise<void> {
     const run = (owner?: UserId) =>
-      (this.#retention ??= this.#retainWorkspacePayloads(days, owner)
-        .catch(() =>
+      (this.#retention ??= Promise.all([
+        this.#retainWorkspacePayloads(days, owner).catch(() =>
           this.options.onError(new Error("Workspace plugin payload retention sweep failed")),
-        )
+        ),
+        this.options.host?.tools.options.store
+          .deleteEndedRuns(new Date(Date.now() - pluginHostRunRetentionDays * dayMs))
+          .catch(this.options.onError),
+      ])
+        .then(() => undefined)
         .finally(() => {
           this.#retention = undefined;
         }));
@@ -541,7 +589,20 @@ export class PluginExecutions {
       cutoff,
     );
   }
-  async #record(execution: PluginExecution, contactLost = false) {
+  #host() {
+    if (!this.options.host)
+      throw new OpensteerError({ code: "conflict", message: "The plugin host is unavailable." });
+    return this.options.host;
+  }
+  async #expireHost(previous: PluginExecutionRecord) {
+    if (!previous.interactionId) return;
+    await this.#record(
+      { ...interrupted(previous), state: "expired", reason: "The plugin question expired." },
+      false,
+      previous.interactionId,
+    );
+  }
+  async #record(execution: PluginExecution, contactLost = false, expiringInteraction?: string) {
     const row = await this.options.records.execution(execution.id);
     if (!row || row.caller !== execution.caller) return;
     const answer = execution.result?.execution;
@@ -549,7 +610,10 @@ export class PluginExecutions {
     const ownerResult = ownerCall && execution.state === "completed";
     const unconfirmed =
       contactLost ||
-      (ownerCall && row.engineUnsent === null && terminal.has(execution.state) && !ownerResult) ||
+      (ownerCall &&
+        (row.runner === "host" ? row.hostCall?.sentAt : row.engineUnsent === null) &&
+        terminal.has(execution.state) &&
+        !ownerResult) ||
       (ownerResult && answer?.toolCalls.some(({ outcome }) => outcome === "interrupted"));
     const failed =
       ownerResult &&
@@ -568,14 +632,26 @@ export class PluginExecutions {
             ...(execution.targets ? { targets: execution.targets } : {}),
           })
         : null;
+    const hostEnded = row.runner === "host" && terminal.has(execution.state);
+    const receipt = row.hostCall && { ...row.hostCall };
+    if (receipt && "sealed" in receipt) delete receipt.sealed;
     const updated = terminal.has(row.state)
       ? undefined
-      : await this.options.records.updateLive(execution.id, {
-          state,
-          result,
-          reason: unconfirmed && ownerCall ? pluginInterruptedReason : (execution.reason ?? null),
-          ...evidence,
-        });
+      : await this.options.records.updateLive(
+          execution.id,
+          {
+            state,
+            result,
+            reason: unconfirmed && ownerCall ? pluginInterruptedReason : (execution.reason ?? null),
+            ...(hostEnded && receipt ? { hostCall: receipt } : {}),
+            ...evidence,
+          },
+          undefined,
+          expiringInteraction,
+        );
+    // An answer may already have resumed, or reached a new question, while its
+    // previous expiry callback was queued. Leave that round and its evidence alone.
+    if (!updated && expiringInteraction) return;
     if (!updated && evidence)
       await this.options.store.database
         .updateTable("pluginExecutions")
@@ -584,6 +660,10 @@ export class PluginExecutions {
         .where("terminalEvidenceAt", "is", null)
         .execute();
     if (!updated) return;
+    if (hostEnded) {
+      this.options.host?.cancel(row.id);
+      this.options.authority.execution(row.id, row.caller, false);
+    }
     if (
       ["interrupted", "expired", "cancelled", "failed"].includes(execution.state) &&
       updated.requestId
@@ -602,6 +682,7 @@ export class PluginExecutions {
   async recover() {
     await this.#reports;
     const database = this.options.store.database;
+    // Only an engine execution is ever unsent: a host one starts with `engineUnsent` null.
     const unsent = await database
       .selectFrom("pluginExecutions")
       .select(["id", "caller", "originatingConnectionId", "scheduledRunId"])
@@ -657,9 +738,11 @@ export class PluginExecutions {
       });
       if (ended) this.#changes.emit(row.id);
     }
+    // A host execution's null `engineUnsent` would match here too: the host recovers its own.
     await database
       .updateTable("pluginExecutions")
       .set({ contactLostAt: new Date() })
+      .where("runner", "=", "engine")
       .where((eb) =>
         eb.or([
           eb("connectionId", "is not", null),
@@ -671,8 +754,10 @@ export class PluginExecutions {
       .where("terminalEvidenceAt", "is", null)
       .where("contactLostAt", "is", null)
       .execute();
-    for (const row of await this.options.records.unfinished()) {
-      if (this.#submissions.has(row.id) || row.scheduledRunId) continue;
+    // One read for both sides: the steps above leave the host's executions alone.
+    const unfinished = await this.options.records.unfinished();
+    for (const row of unfinished) {
+      if (row.runner !== "engine" || this.#submissions.has(row.id) || row.scheduledRunId) continue;
       const updated = await this.options.records.updateLive(row.id, {
         state: "interrupted",
         reason: pluginInterruptedReason,
@@ -686,6 +771,14 @@ export class PluginExecutions {
       }
       this.#changes.emit(row.id);
     }
+    // A host execution outlives an engine restart: it is recovered once, when the Home starts.
+    if (this.#hostRecovered || !this.options.host) return;
+    for (const row of unfinished) {
+      if (row.runner !== "host" || this.#submissions.has(row.id)) continue;
+      const reply = await this.options.host.recover(row, () => this.#expireHost(row));
+      if (reply) await this.#record(reply);
+    }
+    this.#hostRecovered = true;
   }
   async execute(
     caller: AgentCaller,
@@ -707,6 +800,8 @@ export class PluginExecutions {
       operation === "execute"
         ? operations.execute.input.parse({ code: args.code, executionId: id })
         : undefined;
+    const host = this.options.host;
+    const plan = await host?.plan(caller.userId, context, call ?? program!, signal);
     const lineage = callerLineage(caller);
     const direct = this.options.authority.direct(context.caller);
     if (caller.kind === "connection" && !direct)
@@ -770,12 +865,20 @@ export class PluginExecutions {
           requestId: null,
           interactionId: null,
           handoff: false,
-          engineUnsent: true,
+          ...(plan
+            ? { runner: "host" as const, hostCall: plan.record, engineUnsent: null }
+            : { engineUnsent: true }),
           result: null,
           reason: null,
         });
       });
       const lifetime = signal ? AbortSignal.any([submission.signal, signal]) : submission.signal;
+      if (host && plan) {
+        const row = await this.options.records.execution(id);
+        if (!row) throw changed();
+        this.options.authority.execution(id, context.caller, true);
+        return await this.#invoke(caller, id, () => host.execute(row, plan, lifetime));
+      }
       const beforeSend = async (engineProcess: EngineProcess | null) => {
         const database = this.options.store.database;
         const reserved = await database
@@ -814,10 +917,13 @@ export class PluginExecutions {
       this.#submissions.delete(id);
     }
   }
-  async #invoke(caller: AgentCaller, id: string, work: () => Promise<PluginExecution>) {
-    let execution: PluginExecution;
+  async #invoke(caller: AgentCaller, id: string, work: () => Promise<HostReply>) {
+    let execution: HostReply;
     try {
       execution = await work();
+      // A parked worker belongs to the execution only if its Request commits.
+      // A failed attach must run the same terminal cleanup as a failed send.
+      if (execution.wait) return await this.#consume(caller, execution);
     } catch (error) {
       const stop = this.#submissions.get(id)?.signal.reason;
       if (
@@ -835,6 +941,18 @@ export class PluginExecutions {
         });
       await this.#reports;
       const row = await this.options.records.execution(id);
+      if (row?.runner === "host") {
+        await this.#record(
+          row.hostCall?.sentAt
+            ? interrupted(row)
+            : {
+                ...interrupted(row),
+                state: "failed",
+                reason: error instanceof Error ? error.message : "Plugin call failed.",
+              },
+        );
+        return this.result((await this.options.records.execution(id))!);
+      }
       const lost = error instanceof PluginServiceError && error.code === "interrupted";
       if (
         row &&
@@ -860,8 +978,8 @@ export class PluginExecutions {
     if (caller.kind === "connection") throw new OperationOutcomeUnknown(result.reason);
     return execution.result ? { ...result, result: execution.result } : result;
   }
-  async #consume(caller: AgentCaller, execution: PluginExecution) {
-    await this.#record(execution);
+  async #consume(caller: AgentCaller, execution: HostReply) {
+    if (!execution.wait) await this.#record(execution);
     let row = await this.#owned(caller, execution.id);
     if (
       execution.state === "waiting" &&
@@ -873,7 +991,12 @@ export class PluginExecutions {
       const pluginId = z.string().parse(invocation.app);
       const tool = z.string().parse(invocation.tool);
       // A local provider (device app or local server) is not an engine plugin; the Host names it.
-      const local = await this.options.localName?.(this.#context(row), pluginId);
+      const hostApp = execution.wait
+        ? await new PluginStore(this.options.store.database).get(row.ownerUserId, pluginId)
+        : undefined;
+      const local = execution.wait
+        ? (hostApp?.name ?? "Plugin")
+        : await this.options.localName?.(this.#context(row), pluginId);
       const name =
         local ??
         (
@@ -895,6 +1018,7 @@ export class PluginExecutions {
         id: pluginId,
         name: name.slice(0, 240),
         author:
+          hostApp?.version?.author ??
           authors.get(`${pluginId}\u0000${version}`) ??
           settings.find((s) => s.pluginId === pluginId)?.author ??
           ("agent" as const),
@@ -923,8 +1047,12 @@ export class PluginExecutions {
               schema: object.parse(interaction.elicitation.requestedSchema),
               ...(upstream?.arguments === undefined ? {} : { arguments: upstream.arguments }),
             };
-      if (message.length > requestTextMaxLength || JSON.stringify(decision).length > 60_000) {
-        await this.options.service.cancel({ execution: execution.id }, this.#context(row));
+      if (
+        message.length > requestTextMaxLength ||
+        (execution.wait ? jsonBytes(decision) : JSON.stringify(decision).length) > interactionBytes
+      ) {
+        if (execution.wait) await this.#cancel(row);
+        else await this.options.service.cancel({ execution: execution.id }, this.#context(row));
         throw new OpensteerError({
           code: "bad_request",
           message: "Plugin interaction is too large to present exactly in Needs you.",
@@ -970,15 +1098,27 @@ export class PluginExecutions {
             },
             transaction,
           );
-          const attached = await this.options.records.attachInteraction(
-            transaction,
-            previous,
-            created.request.id,
-            interaction.requestId,
-          );
+          const attached = execution.wait
+            ? await new PluginAgentStore(transaction).moveHostCall(
+                previous,
+                "waiting",
+                execution.wait,
+                {
+                  requestId: created.request.id,
+                  interactionId: interaction.requestId,
+                },
+              )
+            : await this.options.records.attachInteraction(
+                transaction,
+                previous,
+                created.request.id,
+                interaction.requestId,
+              );
           if (!attached) throw interactionEnded;
           return attached;
         });
+        if (execution.wait)
+          this.#host().expire(row, interaction.expiresAt, () => this.#expireHost(row));
       } catch (error) {
         if (error !== interactionEnded) throw error;
         row = await this.#owned(caller, execution.id);
@@ -1065,13 +1205,16 @@ export class PluginExecutions {
     const includeData = await this.options.authority.scoped(caller, async () => {
       const context = { ...this.options.authority.admit(caller), mode: "ask" as const };
       if (!(await this.options.authority.canReadResult(context, mode))) return false;
-      const allowed = await this.options.service
-        .request("resultAccess", { targets: saved.targets }, context, signal)
-        .catch((error: unknown) => {
-          signal?.throwIfAborted();
-          if (error instanceof PluginServiceError) return false;
-          throw error;
-        });
+      const allowed =
+        row.runner === "host"
+          ? await this.#host().mayRead(caller.userId, context, saved.targets)
+          : await this.options.service
+              .request("resultAccess", { targets: saved.targets }, context, signal)
+              .catch((error: unknown) => {
+                signal?.throwIfAborted();
+                if (error instanceof PluginServiceError) return false;
+                throw error;
+              });
       return allowed && this.options.authority.canReadResult(context, mode);
     });
     return this.result(row, includeData);
@@ -1232,7 +1375,9 @@ export class PluginExecutions {
       return this.result((await this.options.records.execution(row.id))!);
     if (!(await this.#answerReady(row))) return this.result(row);
     return this.#invoke(caller, row.id, () =>
-      this.options.service.resume({ execution: row.id }, this.#context(row), signal),
+      row.runner === "host"
+        ? this.#host().resume(row, signal)
+        : this.options.service.resume({ execution: row.id }, this.#context(row), signal),
     );
   }
   async #answerReady(row: PluginExecutionRecord) {
@@ -1334,6 +1479,31 @@ export class PluginExecutions {
           : formResponse.parse(
               input.response.kind === "external" ? input.response.value : undefined,
             );
+      if (row.runner === "host") {
+        if (
+          row.requestId !== request.id ||
+          row.ownerUserId !== input.resolvedBy ||
+          row.state !== "waiting"
+        )
+          throw changed();
+        const saved = await this.#host()
+          .answer(row, response)
+          .catch(async (error: unknown) => {
+            if (error instanceof OpensteerError && error.reason === "context-changed")
+              await this.#end(row, "plugin-interrupted", error.message);
+            throw error;
+          });
+        const settled = await this.options.store.requests.settlePluginRequest({
+          ...input,
+          decision: response.action === "accept" ? "fulfilled" : "declined",
+          record: async (tx) => {
+            if (!(await new PluginAgentStore(tx).moveHostCall(row, "answered", saved)))
+              throw changed();
+          },
+        });
+        this.#changes.emit(id);
+        return settled;
+      }
       const execution = await this.options.service.answer(
         { execution: id, response },
         this.#context(row),
@@ -1492,14 +1662,13 @@ export class PluginExecutions {
         requests.map(({ id }) => id),
         "plugin-interrupted",
       );
-    if (ids.size)
-      for (const row of await this.options.records.unfinished())
-        if (row.ownerUserId === owner && ids.has(row.id))
-          await this.#end(
-            row,
-            "plugin-interrupted",
-            `Plugin authority changed. ${pluginInterruptedReason}`,
-          );
+    for (const row of await this.options.records.unfinished())
+      if (row.ownerUserId === owner && (ids.has(row.id) || touches(row.hostCall, plugin)))
+        await this.#end(
+          row,
+          "plugin-interrupted",
+          `Plugin authority changed. ${pluginInterruptedReason}`,
+        );
     await this.#reports;
   }
   async stopAgentWork(): Promise<boolean> {
@@ -1566,8 +1735,14 @@ export class PluginExecutions {
         );
       return "ended";
     }
-    if (await this.#stopExecution(row))
-      return row.scheduledRunId && row.handoff ? "contact-lost" : "ended";
+    const proof = await this.#stopExecution(row);
+    if (proof) {
+      if (row.runner === "host") await this.#record(proof);
+      return (row.runner === "host" && proof.state === "interrupted") ||
+        (row.scheduledRunId && row.handoff)
+        ? "contact-lost"
+        : "ended";
+    }
     if (
       row.engineProcess
         ? await this.options.service.executionContactLost(row.id, row.engineProcess)
@@ -1578,6 +1753,10 @@ export class PluginExecutions {
   #stopExecution(row: PluginExecutionRecord) {
     const submission = this.#submissions.get(row.id);
     submission?.abort();
+    if (row.runner === "host") {
+      this.options.host?.cancel(row.id);
+      return Promise.resolve(interrupted(row));
+    }
     // A direct server call can leave the Home without ever entering the engine. Its own
     // transport must settle the call after an abort, even when the engine has nothing to stop.
     if (row.ownerCallDigest !== null && row.engineUnsent === null && row.engineProcess === null)
@@ -1598,11 +1777,16 @@ export class PluginExecutions {
       active,
     );
     for (const row of ended) {
-      void this.options.service
-        .cancel({ execution: row.id }, this.#context(row))
-        .catch(() => undefined);
+      if (row.runner === "host") {
+        this.options.host?.cancel(row.id);
+        this.options.authority.execution(row.id, row.caller, false);
+      } else
+        void this.options.service
+          .cancel({ execution: row.id }, this.#context(row))
+          .catch(() => undefined);
       this.#changes.emit(row.id);
     }
+    for (const plugin of plugins) this.options.host?.tools.changed(owner, plugin.id);
     this.#changes.emit("run");
   }
   async #cancel(row: PluginExecutionRecord) {
@@ -1617,6 +1801,23 @@ export class PluginExecutions {
     cause: "plugin-interrupted" | "run-ended",
     reason: string,
   ) {
+    if (row.runner === "host") {
+      const current = await this.options.records.execution(row.id);
+      if (
+        !current ||
+        terminal.has(current.state) ||
+        (cause === "run-ended" && current.runId !== row.runId)
+      )
+        return;
+      const result = interrupted(current);
+      this.options.host?.cancel(row.id);
+      await this.#record(
+        current.hostCall?.sentAt
+          ? result
+          : { ...result, state: cause === "run-ended" ? "cancelled" : "interrupted", reason },
+      );
+      return;
+    }
     const ended = await this.options.records.updateLive(
       row.id,
       { state: cause === "run-ended" ? "cancelled" : "interrupted", reason, result: null },
@@ -1631,6 +1832,7 @@ export class PluginExecutions {
     this.#changes.emit(row.id);
   }
   async close() {
+    this.options.host?.close();
     clearInterval(this.#retentionTimer);
     await this.#retention;
     await this.#reports;

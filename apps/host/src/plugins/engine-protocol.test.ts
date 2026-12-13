@@ -81,6 +81,87 @@ test("parses every envelope at the IPC boundary and refuses malformed requests",
       .success,
   ).toBe(true);
 });
+test("account credential operations name one slot and answer a credential bound as the engine binds it", () => {
+  const slot = { plugin: "app_test", requirement: "service", scope: "user" };
+  expect(
+    HostMessageSchema.safeParse({
+      type: "request",
+      id: "credential",
+      operation: "accountCredential",
+      context: { caller: "personal", mode: "automatic" },
+      input: { ...slot, purpose: "call" },
+    }).success,
+  ).toBe(true);
+  for (const input of [
+    { ...slot, account: "acct_test", purpose: "hook" },
+    { ...slot, purpose: "check" },
+  ])
+    expect(operations.accountCredential.input.safeParse(input).success).toBe(true);
+  for (const input of [
+    slot,
+    { ...slot, purpose: "read" },
+    { ...slot, scope: "team", purpose: "call" },
+    { ...slot, account: "", purpose: "call" },
+    { ...slot, purpose: "call", owner: "someone" },
+  ])
+    expect(operations.accountCredential.input.safeParse(input).success).toBe(false);
+  const credential = {
+    account: {
+      id: "acct_test",
+      method: "oauth",
+      generation: 2,
+      fields: { access_token: "token", picked_file_ids: ["one"] },
+      provider: {
+        name: "Service",
+        hosts: ["api.example.com"],
+        auth: { oauth: { type: "oauth2", scopes: ["read"], plain: ["picked_file_ids"] } },
+      },
+      managed: true,
+      drivePickerSelection: true,
+    },
+    label: "Work",
+    expiresAt: 1_700_000_000_000,
+    scopes: ["read"],
+  };
+  expect(operations.accountCredential.output.parse(credential)).toEqual(credential);
+  const secrets = {
+    ...credential,
+    account: { ...credential.account, managed: undefined, drivePickerSelection: undefined },
+    expiresAt: null,
+    scopes: null,
+  };
+  expect(operations.accountCredential.output.safeParse(secrets).success).toBe(true);
+  for (const output of [
+    { ...credential, extra: true },
+    { ...credential, expiresAt: "soon" },
+    { ...credential, account: { ...credential.account, managed: false } },
+    { ...credential, account: { ...credential.account, provider: { hosts: [] } } },
+    { label: "Work", expiresAt: null, scopes: null },
+  ])
+    expect(operations.accountCredential.output.safeParse(output).success).toBe(false);
+
+  expect(operations.accountList.input.safeParse(slot).success).toBe(true);
+  expect(operations.accountList.input.safeParse({ ...slot, account: "acct_test" }).success).toBe(
+    false,
+  );
+  expect(
+    operations.accountList.output.safeParse({
+      accounts: [{ account: "acct_test", label: "Work" }],
+    }).success,
+  ).toBe(true);
+  expect(
+    operations.accountRejected.input.safeParse({ ...slot, account: "acct_test", token: "t" })
+      .success,
+  ).toBe(true);
+  for (const input of [
+    { ...slot, token: "t" },
+    { ...slot, account: "acct_test", token: "" },
+    { ...slot, account: "acct_test", generation: 1 },
+  ])
+    expect(operations.accountRejected.input.safeParse(input).success).toBe(false);
+  expect(operations.accountRejected.output.safeParse({ renewed: true }).success).toBe(true);
+  expect(operations.accountRejected.output.safeParse({}).success).toBe(false);
+});
 test("source and HTTP payloads keep their own limits instead of the agent result limit", () => {
   expect(() =>
     parseIpcMessage(HostMessageSchema, {

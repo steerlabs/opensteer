@@ -29,6 +29,7 @@
     "@opensteer/plugin-engine-app-data": "workspace:*",
     "@opensteer/plugin-engine-reactivity": "workspace:*",
     "@opensteer/plugin-engine-telemetry": "workspace:*",
+    "@opensteer/plugin-host": "workspace:*",
     "@opensteer/plugin-engine-utils": "workspace:*",
     "@jridgewell/trace-mapping": "0.3.31",
     "ajv": "8.20.0",

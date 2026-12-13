@@ -1,10 +1,7 @@
 import { HttpClient, HttpClientRequest } from "effect/http";
+import { pluginEngineUserAgent } from "@opensteer/plugin-host/network";
 
-/**
- * The User-Agent PluginEngine sends when a request names none. Workers send no User-Agent, and some
- * services refuse a request without one: GitHub's API answers 403 with an HTML page.
- */
-export const pluginEngineUserAgent = "PluginEngine";
+export { pluginEngineUserAgent };
 
 /** Name PluginEngine on requests that do not already carry a User-Agent. */
 export const withPluginEngineUserAgent = (client: HttpClient.HttpClient) =>

@@ -2854,13 +2854,17 @@ export const makeOAuth = (
         // The service refused exactly the credentials this grant still holds. A grant another
         // call has renewed since then holds different ones, which this call uses instead.
         const refused = rejected !== undefined && sameFields(grant.fields, rejected);
-        /** These values as the credential this grant holds: managed or not, and its generation. */
-        const held = (fields: JsonObject): AccountCredential => ({
-          fields: Redacted.make(fields),
-          firstParty: isFirstPartyGrant(grant) ? grant.firstParty : undefined,
-          generation: grant.generation ?? account.credentialGeneration,
+        /** The credential `from` holds: managed or not, its generation, lifetime and scopes. */
+        const held = (from: OAuthGrant): AccountCredential => ({
+          fields: Redacted.make(from.fields),
+          firstParty: isFirstPartyGrant(from) ? from.firstParty : undefined,
+          generation: from.generation ?? account.credentialGeneration,
+          expiresAt: from.expiresAt,
+          scopes: isFirstPartyGrant(from)
+            ? (from.broker?.grantedScopes ?? from.scopes)
+            : from.scopes,
         });
-        if (refused && !renewable) return held(grant.fields);
+        if (refused && !renewable) return held(grant);
         if (
           !abandoned &&
           !refused &&
@@ -2868,7 +2872,7 @@ export const makeOAuth = (
             grant.expiresAt > now + (awaited ? 0 : 30_000) ||
             (!renewable && grant.expiresAt > now))
         )
-          return held(grant.fields);
+          return held(grant);
         if (protocol === undefined) return yield* reconnect("not_renewable");
         const stage = grant.grant === "client_credentials" ? "clientCredentials" : "refresh";
         const renewal = yield* renewalOf(protocol, grant);
@@ -3044,7 +3048,7 @@ export const makeOAuth = (
                   "oauth.renewal.outcome": outcome,
                 }),
               );
-              return held(grant.fields);
+              return held(grant);
             }
             return yield* new OAuthRenewalFailed({
               account: account.id,
@@ -3063,7 +3067,7 @@ export const makeOAuth = (
             grant.grant === "client_credentials"
               ? undefined
               : (tokens.refresh_token ?? grant.refreshToken);
-          const renewedFrom = (base: OAuthGrant) =>
+          const renewedGrant = (base: OAuthGrant) =>
             decode(OAuthGrant, {
               ...Struct.omit(base, ["expiresAt"]),
               fields,
@@ -3086,8 +3090,11 @@ export const makeOAuth = (
               ...("brokerExpiresAt" in tokens && typeof tokens.brokerExpiresAt === "number"
                 ? { expiresAt: tokens.brokerExpiresAt }
                 : {}),
-            }).pipe(Effect.flatMap((updated) => encrypt(account.id, updated)));
-          const renewed = yield* renewedFrom(grant);
+            });
+          const renewedFrom = (base: OAuthGrant) =>
+            Effect.flatMap(renewedGrant(base), (updated) => encrypt(account.id, updated));
+          const next = yield* renewedGrant(grant);
+          const renewed = yield* encrypt(account.id, next);
           const encryptedCredentials = yield* encrypt(account.id, fields);
           const ready = `ready_${yield* nextId}`;
           const committed = yield* transaction(db, (tx) =>
@@ -3146,7 +3153,7 @@ export const makeOAuth = (
           }
           if ("acknowledge" in renewal) yield* renewal.acknowledge;
           yield* Effect.annotateCurrentSpan("oauth.renewal.outcome", "renewed");
-          return held(fields);
+          return held(next);
         });
         // From claiming the grant to settling it, the renewal cannot be interrupted: a caller that
         // times out or disconnects would otherwise abandon a live claim, and with it any rotated
@@ -3501,17 +3508,18 @@ export const makeOAuth = (
       selection.map(({ account }) => account),
     );
   /**
-   * Resolve each selected account's credentials in order, for evaluating the app's code. To run
-   * the app, the product first rechecks that the current actor may use it, even without accounts;
-   * removing what the app registered needs no app access. Product authority for all accounts is
-   * always checked in the same read, and refused in selection order. Once any account has waited
-   * for or performed a renewal, that read can be seconds old, so the whole selection, including
-   * the accounts already resolved and app access, is checked again before anything else resolves
-   * or the credentials are returned. A refusal fails with `AccountUseRefused`. A caller that ran
-   * the first check beside its own reads supplies its outcome as `authority`.
+   * Resolve each selected account's credentials in order, for evaluating the app's code or checking
+   * an account. To run the app, the product first rechecks that the current actor may use it, even
+   * without accounts; removing what the app registered or checking an account needs no app access
+   * (see `authorizedFor`). Product authority for all accounts is always checked in the same read,
+   * and refused in selection order. Once any account has waited for or performed a renewal, that
+   * read can be seconds old, so the whole selection, including the accounts already resolved and
+   * app access, is checked again before anything else resolves or the credentials are returned. A
+   * refusal fails with `AccountUseRefused`. A caller that ran the first check beside its own reads
+   * supplies its outcome as `authority`.
    */
-  const resolveSelected = (
-    use: Exclude<CredentialUse, { readonly kind: "check" }>,
+  const credentialsSelected = (
+    use: CredentialUse,
     selected: ReadonlyArray<
       {
         readonly account: StoredAccount;
@@ -3534,22 +3542,41 @@ export const makeOAuth = (
           : [yield* authority, supplied];
       const recheck = selectionAuthorized(use, selected);
       return yield* Effect.forEach(selected, ({ account, provider }) =>
-        Effect.gen(function* () {
-          const credential = yield* resolveAuthorized(
-            use.kind,
-            account,
-            provider,
-            checked,
-            { contested: false },
-            undefined,
-            recheck,
-          );
-          /** The account as one slot's invocation sends it, under that slot's definition. */
-          return (definition: ProviderDefinition) =>
-            invocationAccount(account, definition, credential, firstPartyClients());
-        }),
+        resolveAuthorized(
+          use.kind,
+          account,
+          provider,
+          checked,
+          { contested: false },
+          undefined,
+          recheck,
+        ),
       ).pipe(Effect.provideService(GrantReadAhead, readAhead));
     });
+  /** {@link credentialsSelected} to run the app or remove what it registered, as each slot binds it. */
+  const resolveSelected = (
+    use: Exclude<CredentialUse, { readonly kind: "check" }>,
+    selected: ReadonlyArray<
+      {
+        readonly account: StoredAccount;
+        readonly provider: ProviderDefinition;
+      } & AccountUses
+    >,
+    authority?: Effect.Effect<ReadonlySet<AccountId> | undefined, StorageError>,
+  ) =>
+    Effect.map(credentialsSelected(use, selected, authority), (credentials) =>
+      credentials.map(
+        (credential, index) =>
+          /** The account as one slot's invocation sends it, under that slot's definition. */
+          (definition: ProviderDefinition) =>
+            invocationAccount(
+              selected[index]!.account,
+              definition,
+              credential,
+              firstPartyClients(),
+            ),
+      ),
+    );
   /**
    * The grant rows of the selected accounts that sign in with OAuth, read in one query, by
    * account. An account without a row maps to null, as a missing grant reads.
@@ -3766,6 +3793,7 @@ export const makeOAuth = (
     findOAuth,
     resolve: (account: StoredAccount, provider: ProviderDefinition) => resolve(account, provider),
     resolveSelected,
+    credentialsSelected,
     renewRejected,
     usableAll,
     usableEach,

@@ -33,6 +33,8 @@ import { SavedOAuthClientsHost } from "../contracts/oauth-clients.ts";
 import { OwnerMovesHost } from "../contracts/owner.ts";
 import { UnremovableWebhooksHost } from "../contracts/webhooks.ts";
 import { makeAccountHealth } from "./account-health.ts";
+import { makeCredentialHost } from "./linked-credentials.ts";
+import { CredentialHost } from "../contracts/account.ts";
 import { makeApps } from "./apps.ts";
 import { makeOwners } from "./owners.ts";
 import { makeSchedules } from "./schedules.ts";
@@ -247,6 +249,7 @@ export const createPluginEngine = (
         new URL("/api/oauth/callback", origin).href,
       ]),
       [OwnerMovesHost]: makeOwnerMoves(db, credentials),
+      [CredentialHost]: makeCredentialHost(db, oauth, firstPartyClients),
       [UnremovableWebhooksHost]: webhooks.unremovable,
       scheduler: schedules.dispatcher,
       events,
