@@ -19,7 +19,7 @@ import {
 } from "@opensteer/plugin-host/protocol";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { OperationOutcomeUnknown } from "../../agent-work/agent-work-service.js";
-import type { EngineAccountMetadata, PluginCaller, SandboxFiles } from "../engine-protocol.js";
+import type { EngineAccountMetadata, SandboxFiles } from "../engine-protocol.js";
 import { invalidPublication } from "../parts/sandbox-part.js";
 import type { PluginService } from "../plugin-service.js";
 import { PluginAccounts } from "./host-accounts.js";
@@ -31,7 +31,6 @@ import type { HostGrants } from "./host-grants.js";
 import type { HostSettings } from "./host-settings.js";
 import { hostCompileInput, hostSourceFiles } from "./host-source.js";
 
-const personal: PluginCaller = { caller: "personal", mode: "automatic" };
 type Links = EngineAccountMetadata["links"];
 type Engine = Pick<PluginService, "installed" | "unlinkAccount" | "accountList">;
 
@@ -362,8 +361,7 @@ export class HostPart {
 
   async #links(pluginId: string, description: Description): Promise<Links> {
     if (!description.accounts.length) return [];
-    const [installed] = await this.#options.engine.installed({ plugins: [pluginId] }, personal);
-    return installed?.plugin.id === pluginId ? installed.links : [];
+    return (await PluginAccounts.links(this.#options.engine, pluginId)) ?? [];
   }
 
   /** Delivers one account event to the build's hooks, under an invocation of its own. */
@@ -386,10 +384,12 @@ export class HostPart {
       links,
     });
     try {
-      const { accounts } = await this.#options.engine.accountList(
-        { plugin: pluginId, requirement: link.requirement, scope: link.scope },
-        personal,
-      );
+      const label = await PluginAccounts.label(this.#options.engine, {
+        plugin: pluginId,
+        requirement: link.requirement,
+        scope: link.scope,
+        account: link.account,
+      });
       const answer = await this.#options.client.accountEvent(
         pluginId,
         {
@@ -402,7 +402,7 @@ export class HostPart {
               name: link.requirement,
               owner: accountOwner(link.scope, owner),
               accountId: link.account,
-              label: accounts.find(({ account }) => account === link.account)?.label ?? "",
+              label,
               externalId: null,
             },
             invocation: invocation.id,

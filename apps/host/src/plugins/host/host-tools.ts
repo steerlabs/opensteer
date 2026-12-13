@@ -39,7 +39,6 @@ import { mergedSearch, type Listed, type Search } from "./host-search.js";
 import { PluginAccounts } from "./host-accounts.js";
 import { hostRoute } from "./host-program.js";
 
-const ownerContext = { caller: pluginOwnerId, mode: "automatic" } as const;
 const object = z.record(z.string(), z.unknown());
 const listedTool = z.object({
   name: z.string().min(1).max(256),
@@ -222,18 +221,16 @@ export class HostTools {
 
   async grant(app: HostPlugin, authorize: () => Promise<void>, signal?: AbortSignal) {
     await authorize();
-    const detail = app.slots.length
-      ? (await this.options.service.installed({ plugins: [app.id] }, ownerContext, signal)).find(
-          (d) => d.plugin.id === app.id,
-        )
-      : undefined;
-    if (app.slots.length && !detail) throw changed();
+    const links = app.slots.length
+      ? await PluginAccounts.links(this.options.service, app.id, signal)
+      : [];
+    if (!links) throw changed();
     return {
       ownerId: app.ownerId,
       plugin: app.id,
       build: app.host.build,
       slots: app.slots,
-      links: detail?.links ?? [],
+      links,
       authorize,
     };
   }
@@ -396,11 +393,7 @@ export class HostTools {
           )
             this.changed(owner, app.id);
           if (app.slots.length) {
-            const [detail] = await this.options.service.installedIfReady(
-              { plugins: [app.id] },
-              ownerContext,
-              signal,
-            );
+            const [detail] = await PluginAccounts.ready(this.options.service, [app.id], signal);
             const readiness: EngineAccountMetadata["readiness"] =
               detail?.readiness ??
               Object.fromEntries(

@@ -126,6 +126,38 @@ export class PluginAccounts {
       where l.app=${plugin} order by l.requirement,l.created_at,l.account`.execute(database)
     ).rows;
   }
+  /** Temporary bridge: the links the engine keeps for one host plugin, or none without its
+   * accounts-only installation. */
+  static async links(
+    engine: Pick<PluginService, "installed">,
+    plugin: string,
+    signal?: AbortSignal,
+  ): Promise<EngineAccountMetadata["links"] | undefined> {
+    const installed = await engine.installed({ plugins: [plugin] }, personal, signal);
+    return installed.find((detail) => detail.plugin.id === plugin)?.links;
+  }
+
+  /** Temporary bridge: the label the engine keeps for one linked account of a host plugin. */
+  static async label(
+    engine: Pick<PluginService, "accountList">,
+    link: PluginInput<"accountList"> & { readonly account: string },
+  ) {
+    const { plugin, requirement, scope } = link;
+    const { accounts } = await engine.accountList({ plugin, requirement, scope }, personal);
+    return accounts.find(({ account }) => account === link.account)?.label ?? "";
+  }
+
+  /** Temporary bridge: the requirements, readiness and links a running engine keeps for host
+   * plugins, read without waking it. */
+  static ready(
+    engine: Pick<PluginService, "installedIfReady">,
+    plugins: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<PluginOutput<"installed">> {
+    if (!plugins.length) return Promise.resolve([]);
+    return engine.installedIfReady({ plugins: [...plugins] }, personal, signal);
+  }
+
   readonly #engine: Engine;
   readonly #call: PluginAccountInvocation;
   readonly #issued = new Map<number, { requirement: string; account: string; token: string }>();

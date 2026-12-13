@@ -2,6 +2,7 @@ import type { HostTry } from "../../plugins/host/host-try.js";
 import { hostSkills } from "../../plugins/host/host-skills.js";
 import { hostBackgroundResources } from "../../plugins/host/host-resources.js";
 import { hostVersion, type HostTools } from "../../plugins/host/host-tools.js";
+import { PluginAccounts } from "../../plugins/host/host-accounts.js";
 import { grantHolds, pluginGrantTarget } from "../../plugins/plugin-authority.js";
 import { parseToolPath } from "@opensteer/plugin-engine-mcp";
 import { pluginTargetBlocked } from "../../plugins/target-blocked.js";
@@ -175,13 +176,15 @@ export class PluginToolHandlers {
         });
     const pagePlugins = page.items.filter(({ kind }) => kind === "plugin").map(({ id }) => id);
     const hostPage = hosted.filter((app) => pagePlugins.includes(app.id));
-    const sandboxes = pagePlugins.filter(
-      (id) => rows.get(id)?.sandbox || hostPage.some((app) => app.id === id && app.slots.length),
-    );
-    const [installed, summaries] = await Promise.all([
+    const sandboxes = pagePlugins.filter((id) => rows.get(id)?.sandbox && !hostIds.has(id));
+    const hostAccounts = hostPage
+      .filter((app) => rows.get(app.id)?.sandbox || app.slots.length)
+      .map((app) => app.id);
+    const [engineDetails, hostDetails, summaries] = await Promise.all([
       sandboxes.length
         ? this.options.service.installedIfReady({ plugins: sandboxes }, owner, c.signal)
         : [],
+      PluginAccounts.ready(this.options.service, hostAccounts, c.signal),
       pagePlugins.length
         ? new PluginStore(this.options.store.database).versionSummaries(
             caller.userId,
@@ -190,6 +193,7 @@ export class PluginToolHandlers {
           )
         : [],
     ]);
+    const installed = [...engineDetails, ...hostDetails];
     const catalog = hostPage.length
       ? await host?.catalog(caller.userId, context, hostPage, undefined, c.signal)
       : undefined;
