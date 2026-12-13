@@ -10,8 +10,14 @@ import type {
 
 export interface RealtimeSink {
   readonly id: string;
-  send(message: HostToClientMessage): Promise<void>;
+  send(message: HostToClientMessage, encoded?: () => string): Promise<void>;
   close(code: number, reason: string): void;
+}
+
+// One serialization per immutable notice, only if at least one socket needs it.
+function encodeOnce(message: HostToClientMessage) {
+  let data: string | undefined;
+  return () => (data ??= JSON.stringify(message));
 }
 
 interface Connection {
@@ -192,10 +198,13 @@ export class RealtimeHub {
   #deliver(viewers: ReadonlySet<UserId> | null, message: HostToClientMessage): void {
     for (const { listener, userId } of this.#observers)
       if (!userId || !viewers || viewers.has(userId)) listener(message);
+    const encoded = encodeOnce(message);
     for (const { sink, sync, userId } of this.#connections) {
       if (!sync.attached || (viewers && !viewers.has(userId))) continue;
       if (sync.notificationsOnly && message.type !== "host.notification") continue;
-      void sink.send(message).catch(() => sink.close(1011, "Personal notice delivery failed"));
+      void sink
+        .send(message, encoded)
+        .catch(() => sink.close(1011, "Personal notice delivery failed"));
     }
   }
 
@@ -255,9 +264,9 @@ export class RealtimeHub {
           !entry.sync.notificationsOnly,
       );
       if (!clients.length) return undefined;
-      await Promise.allSettled(
-        clients.map(({ sink }) => sink.send({ type: "host.show", runId, threadId, target })),
-      );
+      const message = { type: "host.show" as const, runId, threadId, target };
+      const encoded = encodeOnce(message);
+      await Promise.allSettled(clients.map(({ sink }) => sink.send(message, encoded)));
       return { status: "sent-unconfirmed" };
     }
     const { pending } = connection.workspace;
@@ -283,12 +292,13 @@ export class RealtimeHub {
     userId: UserId,
     message: Extract<HostToClientMessage, { type: "host.show" }>,
   ): Promise<number> {
+    const encoded = encodeOnce(message);
     const deliveries = [...this.#connections]
       .filter(
         (entry) => entry.userId === userId && entry.sync.attached && !entry.sync.notificationsOnly,
       )
       .map(({ sink }) =>
-        sink.send(message).then(
+        sink.send(message, encoded).then(
           () => true,
           () => false,
         ),

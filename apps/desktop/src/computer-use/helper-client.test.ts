@@ -390,6 +390,30 @@ describe.runIf(process.platform === "darwin")("ComputerUseHelperClient", () => {
     expect((failure as ComputerUseHelperFailure).code).toBe("app-not-allowed");
   });
 
+  it("preserves the helper's retained-cleanup marker on a refusal", async () => {
+    const harness = await helperHarness();
+    harness.fail("session.open", {
+      cleanupPending: true,
+      code: "failed",
+      lockedUseConsole: { loginId: 7, userId: 501 },
+      message: "Secure relock is still pending.",
+    });
+
+    const failure = await harness.client
+      .request("session.open", {
+        sessionId: "cus_3f1a2b4c-5d6e-4f80-9a1b-2c3d4e5f6071",
+        threadTitle: null,
+      })
+      .catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ComputerUseHelperFailure);
+    expect(failure).toMatchObject({
+      cleanupPending: true,
+      code: "failed",
+      lockedUseConsole: { loginId: 7, userId: 501 },
+    });
+  });
+
   it("delivers events to every listener", async () => {
     const harness = await helperHarness();
     const seen: unknown[] = [];
@@ -406,6 +430,27 @@ describe.runIf(process.platform === "darwin")("ComputerUseHelperClient", () => {
     await vi.waitFor(() => expect(seen).toHaveLength(1));
 
     expect(seen[0]).toMatchObject({ event: "session.stopped" });
+  });
+
+  it("commits a wire response before a following event in the same socket chunk", async () => {
+    const harness = await helperHarness();
+    const order: string[] = [];
+    harness.client.onEvent(() => order.push("event"));
+    harness.replyWithEvent("permissions.get", {
+      event: "session.stopped",
+      params: {
+        reason: "app-quit",
+        sessionId: "cus_3f1a2b4c-5d6e-4f80-9a1b-2c3d4e5f6071",
+      },
+    });
+
+    await harness.client.request(
+      "permissions.get",
+      {},
+      { onWireSettled: () => order.push("settled") },
+    );
+
+    expect(order).toEqual(["settled", "event"]);
   });
 
   it("asks the helper to exit without the pause a failed connection earns", async () => {
@@ -520,6 +565,32 @@ describe.runIf(process.platform === "darwin")("ComputerUseHelperClient", () => {
       permissions: { accessibility: "granted" },
     });
     expect(harness.helloCount).toBe(1);
+  });
+
+  it("does not report an unanswered open as wire-settled when its deadline expires", async () => {
+    const harness = await helperHarness();
+    // Establish and authenticate the shared socket outside the deliberately
+    // tiny request deadline. This test is about an unanswered frame that was
+    // written, not about connection setup losing a race under host load.
+    await harness.client.handshake();
+    harness.silence("session.open");
+    harness.clock.at = 5_000;
+    const onWireSettled = vi.fn();
+
+    const failure = await harness.client
+      .request(
+        "session.open",
+        { sessionId: "0123456789abcdef", threadTitle: null },
+        { deadline: 5_020, onWireSettled },
+      )
+      .catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ComputerUseHelperDeadlineFailure);
+    expect(onWireSettled).not.toHaveBeenCalled();
+    expect(harness.client.pendingRequests).toBe(0);
+    // The bridge must keep the open fenced until its explicit close confirms;
+    // a local timer is not evidence that native preparation has stopped.
+    expect(harness.client.connected).toBe(true);
   });
 
   it("abandons an aborted action without dropping the connection", async () => {
@@ -855,7 +926,16 @@ async function helperHarness(
       () => ({ permissions: { accessibility: "denied", screenRecording: "denied" } }),
     ],
   ]);
-  const failures = new Map<string, { code: string; message: string }>();
+  const failures = new Map<
+    string,
+    {
+      cleanupPending?: true;
+      code: string;
+      lockedUseConsole?: { readonly loginId: number; readonly userId: number };
+      message: string;
+    }
+  >();
+  const trailingEvents = new Map<string, unknown>();
   const silentMethods = new Set<string>();
   const sockets = new Set<Socket>();
   // The client's clock, which moves only when a test moves it: every
@@ -915,7 +995,20 @@ async function helperHarness(
           continue;
         }
         if (silentMethods.has(method)) continue;
-        writeToClient(socket, { id, result: handlers.get(method)?.(params) ?? {} });
+        const result = handlers.get(method)?.(params) ?? {};
+        const trailing = trailingEvents.get(method);
+        if (trailing === undefined) writeToClient(socket, { id, result });
+        else {
+          trailingEvents.delete(method);
+          socket.write(
+            Buffer.concat([
+              encodeComputerUseFrame({ id, result }),
+              encodeComputerUseFrame(trailing),
+            ]),
+          );
+        }
+        if (method === "helper.exit" && (result as { readonly exiting?: unknown }).exiting === true)
+          setImmediate(() => socket.destroy());
         if (method === "display.attach" && options.poster) {
           const length = Buffer.alloc(4);
           length.writeUInt32BE(options.poster.byteLength);
@@ -1007,7 +1100,15 @@ async function helperHarness(
     emit: (event: unknown) => {
       for (const socket of sockets) writeToClient(socket, event);
     },
-    fail: (method: string, error: { code: string; message: string }) => failures.set(method, error),
+    fail: (
+      method: string,
+      error: {
+        cleanupPending?: true;
+        code: string;
+        lockedUseConsole?: { readonly loginId: number; readonly userId: number };
+        message: string;
+      },
+    ) => failures.set(method, error),
     unfail: (method: string) => failures.delete(method),
     helperAppPath,
     helperLockPath,
@@ -1019,6 +1120,7 @@ async function helperHarness(
     },
     received,
     reply: (method: string, handler: (params: unknown) => unknown) => handlers.set(method, handler),
+    replyWithEvent: (method: string, event: unknown) => trailingEvents.set(method, event),
     silence: (method: string) => silentMethods.add(method),
     verifierAppPath,
   };

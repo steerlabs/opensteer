@@ -200,7 +200,7 @@ function flatten(style: unknown): Record<string, unknown> {
 // it, and its open and close as the shell asks for them.
 vi.mock("./sidebar-drawer.js", () => ({
   SidebarDrawer: (props: {
-    children: (progress: unknown) => ReactNode;
+    children: ReactNode | ((progress: unknown) => ReactNode);
     onShownChanged: (shown: boolean) => void;
     recede: boolean;
     ref?: { current: unknown } | ((value: unknown) => void);
@@ -222,7 +222,7 @@ vi.mock("./sidebar-drawer.js", () => ({
     return (
       <div>
         <aside>{panel}</aside>
-        {props.children(harness.progress)}
+        {typeof props.children === "function" ? props.children(harness.progress) : props.children}
       </div>
     );
   },

@@ -176,6 +176,87 @@ export interface InstalledSignedHelper {
  * installed app is the one that decides which helper it holds. An invalid
  * bundle has no version authority and is replaced.
  */
+const bundledInfoCache = new Map<string, Promise<SignedHelperBundleInfo | null>>();
+const bundledSignatureChecks = new Map<string, Promise<SignedHelperSignature>>();
+const maximumBundledCacheEntries = 16;
+
+function setBoundedCache<T>(cache: Map<string, T>, key: string, value: T): void {
+  if (cache.size >= maximumBundledCacheEntries && !cache.has(key)) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
+
+async function bundledStatKey(
+  appPath: string,
+  executableName: string,
+): Promise<{ readonly plistKey: string; readonly bundleKey: string } | null> {
+  try {
+    const plistPath = path.join(appPath, "Contents", "Info.plist");
+    const executablePath = path.join(appPath, "Contents", "MacOS", executableName);
+    const [plistStat, executableStat] = await Promise.all([
+      lstat(plistPath),
+      lstat(executablePath),
+    ]);
+    if (!plistStat.isFile() || !executableStat.isFile()) return null;
+    const resolved = path.resolve(appPath);
+    const plistKey = `${resolved}\0${plistStat.mtimeMs}:${plistStat.size}`;
+    const bundleKey = `${plistKey}\0${executableStat.mtimeMs}:${executableStat.size}`;
+    return { plistKey, bundleKey };
+  } catch {
+    return null;
+  }
+}
+
+async function readBundledInfoCached(
+  run: SignedHelperProcess,
+  appPath: string,
+  executableName: string,
+): Promise<SignedHelperBundleInfo | null> {
+  if (run !== defaultSignedHelperRun) return readBundleInfo(run, appPath);
+  const keys = await bundledStatKey(appPath, executableName);
+  if (keys === null) return readBundleInfo(run, appPath);
+  const existing = bundledInfoCache.get(keys.plistKey);
+  if (existing) return existing;
+  const work = readBundleInfo(run, appPath).then(
+    (info) => {
+      if (info === null && bundledInfoCache.get(keys.plistKey) === work) {
+        bundledInfoCache.delete(keys.plistKey);
+      }
+      return info;
+    },
+    (error: unknown) => {
+      if (bundledInfoCache.get(keys.plistKey) === work) bundledInfoCache.delete(keys.plistKey);
+      throw error;
+    },
+  );
+  setBoundedCache(bundledInfoCache, keys.plistKey, work);
+  return work;
+}
+
+/** Only concurrent requests share a check. Sealed resources can change independently. */
+export async function verifyBundledSignedHelperSignature(
+  run: SignedHelperProcess,
+  appPath: string,
+  identity: Pick<SignedHelperIdentity, "bundleId" | "executableName" | "label" | "requirement">,
+  policy: SignedHelperSignaturePolicy,
+): Promise<SignedHelperSignature> {
+  if (run !== defaultSignedHelperRun) {
+    return verifySignedHelperSignature(run, appPath, identity, policy);
+  }
+  const keys = await bundledStatKey(appPath, identity.executableName);
+  if (keys === null) return verifySignedHelperSignature(run, appPath, identity, policy);
+  const cacheKey = `${keys.bundleKey}\0${identity.bundleId}\0${String(policy.allowAdHoc)}\0${policy.expectedTeamId}`;
+  const existing = bundledSignatureChecks.get(cacheKey);
+  if (existing) return existing;
+  const work = verifySignedHelperSignature(run, appPath, identity, policy).finally(() => {
+    bundledSignatureChecks.delete(cacheKey);
+  });
+  bundledSignatureChecks.set(cacheKey, work);
+  return work;
+}
+
 export async function ensureSignedHelperInstalled(
   options: EnsureSignedHelperInstalledOptions,
 ): Promise<InstalledSignedHelper> {
@@ -183,28 +264,46 @@ export async function ensureSignedHelperInstalled(
   const run = options.run ?? defaultSignedHelperRun;
   const log = options.log ?? (() => undefined);
   const appPath = paths.app;
-  const bundled = await readBundleInfo(run, options.bundledAppPath);
-  if (bundled === null) throw new Error(identity.notBuiltMessage);
   const policy = signedHelperSignaturePolicy(options.teamId);
-  const bundledSignature = await verifySignedHelperSignature(
-    run,
-    options.bundledAppPath,
-    identity,
-    policy,
-  );
 
-  const current = await readBundleInfo(run, appPath);
-  const currentSignature =
-    current === null
-      ? null
-      : await verifySignedHelperSignature(run, appPath, identity, policy).catch(
-          (error: unknown) => {
-            log(`${identity.logPrefix}-installed-invalid`, {
-              message: error instanceof Error ? error.message : "signature verification failed",
-            });
-            return null;
-          },
-        );
+  const readBundled = async (): Promise<{
+    readonly info: SignedHelperBundleInfo;
+    readonly signature: SignedHelperSignature;
+  }> => {
+    const info = await readBundledInfoCached(run, options.bundledAppPath, identity.executableName);
+    if (info === null) throw new Error(identity.notBuiltMessage);
+    const signature = await verifyBundledSignedHelperSignature(
+      run,
+      options.bundledAppPath,
+      identity,
+      policy,
+    );
+    return { info, signature };
+  };
+  const readInstalled = async (): Promise<{
+    readonly info: SignedHelperBundleInfo | null;
+    readonly signature: SignedHelperSignature | null;
+  }> => {
+    const info = await readBundleInfo(run, appPath);
+    const signature =
+      info === null
+        ? null
+        : await verifySignedHelperSignature(run, appPath, identity, policy).catch(
+            (error: unknown) => {
+              log(`${identity.logPrefix}-installed-invalid`, {
+                message: error instanceof Error ? error.message : "signature verification failed",
+              });
+              return null;
+            },
+          );
+    return { info, signature };
+  };
+
+  const [bundledResult, currentResult] = await Promise.all([readBundled(), readInstalled()]);
+  const bundled = bundledResult.info;
+  const bundledSignature = bundledResult.signature;
+  const current = currentResult.info;
+  const currentSignature = currentResult.signature;
   if (
     current !== null &&
     currentSignature !== null &&
@@ -347,7 +446,6 @@ export async function verifySignedHelperSignature(
   identity: Pick<SignedHelperIdentity, "bundleId" | "label" | "requirement">,
   policy: SignedHelperSignaturePolicy,
 ): Promise<SignedHelperSignature> {
-  await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", appPath]);
   const description = await run("/usr/bin/codesign", ["-dv", "--verbose=4", appPath]);
   const adHoc = isAdHocSignature(description);
   // An ad-hoc package also carries the development identifier; its signature
@@ -357,19 +455,29 @@ export async function verifySignedHelperSignature(
   if (identifier !== identity.bundleId) {
     throw new Error(`${identity.label} has the wrong bundle identifier.`);
   }
-  if (!adHoc) {
+  const cdHash = matchLine(description, /^CDHash=(.+)$/mu);
+  if (!cdHash) throw new Error(`${identity.label} signature has no code-directory hash.`);
+  if (adHoc) {
+    await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", appPath]);
+  } else {
     await run("/usr/bin/codesign", [
       "--verify",
+      "--deep",
       "--strict",
       codesignRequirementOption(identity.requirement(policy.expectedTeamId)),
       appPath,
     ]).catch((error: unknown) => {
-      throw new Error(`${identity.label} is not signed by Opensteer.`, { cause: error });
+      if (isCodesignRequirementFailure(error)) {
+        throw new Error(`${identity.label} is not signed by Opensteer.`, { cause: error });
+      }
+      throw error;
     });
   }
-  const cdHash = matchLine(description, /^CDHash=(.+)$/mu);
-  if (!cdHash) throw new Error(`${identity.label} signature has no code-directory hash.`);
   return { adHoc, cdHash };
+}
+
+function isCodesignRequirementFailure(error: unknown): boolean {
+  return error instanceof Error && error.message.match(/requirement/iu) !== null;
 }
 
 /** `codesign` prints its description on stderr, which the port folds in. */

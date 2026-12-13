@@ -70,7 +70,10 @@ public enum ActionRunner {
     actions: [ActionRequest], app: AppSessionState, window: String, snapshot: String?,
     cancellation: SessionCancellation, monitor: WindowMonitor, overlay: OverlayController?,
     budget: WorkBudget = .unlimited, accessibility: AccessibilityCalls = .live,
-    savedBatch: PreparedLoginBatch? = nil
+    savedBatch: PreparedLoginBatch? = nil,
+    requireUnlocked: @escaping @Sendable () throws -> Void = {
+      try HelperRuntime.requireUnlocked()
+    }
   ) async throws -> RunResult {
     try cancellation.check()
     try budget.check()
@@ -86,7 +89,7 @@ public enum ActionRunner {
     return try await run(
       actions: actions, app: app, observationId: snapshot ?? "",
       cancellation: cancellation, monitor: monitor, overlay: overlay, budget: budget,
-      accessibility: accessibility, savedBatch: savedBatch)
+      accessibility: accessibility, savedBatch: savedBatch, requireUnlocked: requireUnlocked)
   }
 
   /// The batch, with the Accessibility calls its routes make.
@@ -120,12 +123,18 @@ public enum ActionRunner {
       stamp: stamp, isHidden: isHidden)
 
     let inputWindow = app.currentWindow
-    let inputRevision = inputWindow.map { monitor.helperInputRevision(processIdentifier: $0.process.processIdentifier) }
+    let inputRevision = inputWindow.map {
+      monitor.helperInputRevision(processIdentifier: $0.process.processIdentifier)
+    }
     defer {
       if let inputWindow, let inputRevision {
-        if monitor.helperInputRevision(processIdentifier: inputWindow.process.processIdentifier) != inputRevision {
+        if monitor.helperInputRevision(processIdentifier: inputWindow.process.processIdentifier)
+          != inputRevision
+        {
           inputWindow.inputSinceObservation = true
-        } else if !inputWindow.inputSinceObservation { inputWindow.beforeInput = nil }
+        } else if !inputWindow.inputSinceObservation {
+          inputWindow.beforeInput = nil
+        }
       }
     }
     // Preserve the pre-input fingerprint across act calls until observe settles.
@@ -217,13 +226,23 @@ public enum ActionRunner {
     @WorkActor func deliveryGate(
       _ binding: Binding, restarted: String, markDelivery: Bool = true, event: Bool = false
     ) -> @Sendable () throws -> Void {
-      let cancellation = cancellation, budget = budget, saved = savedCheck
-      let unlocked = requireUnlocked, stamp = binding.stamp, readStamp = self.stamp
-      let lifetime = binding.bound?.liveness, progress = deliveryProgress
+      let cancellation = cancellation
+      let budget = budget
+      let saved = savedCheck
+      let unlocked = requireUnlocked
+      let stamp = binding.stamp
+      let readStamp = self.stamp
+      let lifetime = binding.bound?.liveness
+      let progress = deliveryProgress
       let isHidden = isHidden
-      let monitor = monitor, pid = binding.processIdentifier, id = binding.keyWindow.windowID
+      let monitor = monitor
+      let pid = binding.processIdentifier
+      let id = binding.keyWindow.windowID
       return {
-        try cancellation.check(); try budget.check(); try saved(); try unlocked()
+        try cancellation.check()
+        try budget.check()
+        try saved()
+        try unlocked()
         try AppProcess.requireSame(stamp, restarted, readStamp: readStamp)
         if monitor.staleReason(processIdentifier: pid, windowID: id) == .closed {
           lifetime?.close()
@@ -243,10 +262,17 @@ public enum ActionRunner {
     @WorkActor func deliveryCheck(_ binding: Binding, restarted: String)
       -> @Sendable () throws -> Void
     {
-      let cancellation = cancellation, budget = budget, saved = savedCheck
-      let unlocked = requireUnlocked, stamp = binding.stamp, readStamp = self.stamp
+      let cancellation = cancellation
+      let budget = budget
+      let saved = savedCheck
+      let unlocked = requireUnlocked
+      let stamp = binding.stamp
+      let readStamp = self.stamp
       return {
-        try cancellation.check(); try budget.check(); try saved(); try unlocked()
+        try cancellation.check()
+        try budget.check()
+        try saved()
+        try unlocked()
         try AppProcess.requireSame(stamp, restarted, readStamp: readStamp)
       }
     }
@@ -298,7 +324,8 @@ public enum ActionRunner {
             processIdentifier: binding.processIdentifier), previous: binding.group,
           liveness: bound.liveness,
           check: {
-            try cancellation.check(); try budget.check()
+            try cancellation.check()
+            try budget.check()
           })
         if let blocker = current.blockedBy.first { throw blocker.refusal }
       }
@@ -344,7 +371,8 @@ public enum ActionRunner {
     let binding = try binding(
       app: context.app, processIdentifier: processIdentifier, monitor: context.monitor,
       check: {
-        try context.cancellation.check(); try context.budget.check()
+        try context.cancellation.check()
+        try context.budget.check()
       }, isHidden: context.isHidden)
     try await showStop(on: binding, context)
 
@@ -523,13 +551,25 @@ public enum ActionRunner {
 
   static func keyboardWindow(_ binding: Binding, focused: CGWindowID?) -> CGWindowID {
     guard let group = binding.group else { return focused ?? binding.keyWindow.windowID }
-    if let focused, group.members.contains(where: { $0.window.windowID == focused }) { return focused }
+    if let focused, group.members.contains(where: { $0.window.windowID == focused }) {
+      return focused
+    }
     let app = AXUIElementCreateApplication(binding.processIdentifier)
     if let window = AXValueReader.copyElement(app, kAXFocusedWindowAttribute),
-      let id = KeyWindow.windowID(of: window), group.members.contains(where: { $0.window.windowID == id }) { return id }
+      let id = KeyWindow.windowID(of: window),
+      group.members.contains(where: { $0.window.windowID == id })
+    {
+      return id
+    }
     if let root = binding.bound?.element,
-      let sheet = AXElementNode.children(of: root).first(where: { AXValueReader.copyString($0, kAXRoleAttribute) == kAXSheetRole }),
-      let id = KeyWindow.windowID(of: sheet), group.members.contains(where: { $0.window.windowID == id }) { return id }
+      let sheet = AXElementNode.children(of: root).first(where: {
+        AXValueReader.copyString($0, kAXRoleAttribute) == kAXSheetRole
+      }),
+      let id = KeyWindow.windowID(of: sheet),
+      group.members.contains(where: { $0.window.windowID == id })
+    {
+      return id
+    }
     return binding.keyWindow.windowID
   }
 
@@ -555,7 +595,8 @@ public enum ActionRunner {
         processIdentifier: binding.processIdentifier), previous: binding.group,
       liveness: bound.liveness,
       check: {
-        try context.cancellation.check(); try context.budget.check()
+        try context.cancellation.check()
+        try context.budget.check()
       })
     guard
       let expected = binding.group?.members.first(where: {
@@ -716,7 +757,8 @@ public enum ActionRunner {
     try await context.input.mouse(
       .mouseMoved, destination, .left, 0, 0,
       {
-        try proceed(); try gate()
+        try proceed()
+        try gate()
       })
     try? await Task.sleep(nanoseconds: moveToDownDelay)
 
@@ -727,11 +769,13 @@ public enum ActionRunner {
       try await context.input.mouse(
         types.down, destination, button, click, 1,
         {
-          try proceed(); try gate()
+          try proceed()
+          try gate()
         })
       if binding.onScreen { await context.feedback?.show(.click, in: context.app) }
       try? await Task.sleep(nanoseconds: downToUpDelay)
-      let stamp = binding.stamp, readStamp = context.stamp
+      let stamp = binding.stamp
+      let readStamp = context.stamp
       try await context.input.mouse(
         types.up, destination, button, click, 0,
         { try AppProcess.requireSame(stamp, restarted, readStamp: readStamp) })
@@ -767,7 +811,8 @@ public enum ActionRunner {
     return try await enforcer.guarded(
       window: owner?.element, prepare: prepare, keys: keys, afterInputWatch: afterInputWatch,
       finalCheck: {
-        try finalGate(); try precondition()
+        try finalGate()
+        try precondition()
       },
       deliveryCheck: context.deliveryCheck(binding, restarted: restarted),
       check: {
@@ -789,7 +834,8 @@ public enum ActionRunner {
     binding: Binding, _ context: Context, restarted: String, _ change: () throws -> Result
   ) async throws -> Result {
     try await guarded(
-      EventTarget(processIdentifier: binding.processIdentifier, windowID: binding.keyWindow.windowID),
+      EventTarget(
+        processIdentifier: binding.processIdentifier, windowID: binding.keyWindow.windowID),
       prepare: false, binding: binding, context, restarted: restarted,
       // Safari can activate after the ordinary event watch has ended.
       afterInputWatch: 0.35
@@ -871,7 +917,8 @@ public enum ActionRunner {
     let app = context.app
     guard let element else { throw unreceived }
     let live = calls.attributes(element)
-    let secure = observed.map(ActionDescription.isSecure) == true || ActionDescription.isSecure(live)
+    let secure =
+      observed.map(ActionDescription.isSecure) == true || ActionDescription.isSecure(live)
     // Chromium drops an AXSelectedText write from a background app, and Return,
     // Tab or a newline would need keys that land wherever focus moves.
     let chromium = ChromiumDetection.isChromiumLike(
@@ -895,7 +942,8 @@ public enum ActionRunner {
     // Selected text goes in where the field's own focus puts it; a value
     // replaces the field. Every write follows the gates, which run again after
     // focusing, so a Stop or an expired lease meanwhile still sends nothing.
-    let focusFirst = attribute != kAXValueAttribute && calls.isSettable(element, kAXFocusedAttribute)
+    let focusFirst =
+      attribute != kAXValueAttribute && calls.isSettable(element, kAXFocusedAttribute)
     let gate = {
       try await context.checkStep(binding, restarted: restarted, showing: .pulse)
       try requirePersonWindow(binding)
@@ -905,7 +953,8 @@ public enum ActionRunner {
     try await gate()
     context.monitor.noteHelperInput(processIdentifier: binding.processIdentifier)
     if focusFirst {
-      let focusing = try await accessibilityChange(binding: binding, context, restarted: restarted) {
+      let focusing = try await accessibilityChange(binding: binding, context, restarted: restarted)
+      {
         calls.setAttribute(element, kAXFocusedAttribute, kCFBooleanTrue)
       }
       if let error = axMutationOutcome(
@@ -1012,7 +1061,8 @@ public enum ActionRunner {
         context.monitor.noteHelperInput(processIdentifier: binding.processIdentifier)
         try requirePersonWindow(binding)
         try context.validateElement(element, binding, restarted: restarted)
-        let status = try await accessibilityChange(binding: binding, context, restarted: restarted) {
+        let status = try await accessibilityChange(binding: binding, context, restarted: restarted)
+        {
           calls.setAttribute(element, kAXFocusedAttribute, kCFBooleanTrue)
         }
         if let error = axMutationOutcome(
@@ -1192,7 +1242,8 @@ public enum ActionRunner {
           try await context.input.unicode(
             chunk, destination, pacing,
             {
-              try proceed(); try gate()
+              try proceed()
+              try gate()
             })
         }
         return
@@ -1210,7 +1261,8 @@ public enum ActionRunner {
             press.virtualKey, press.flags, press.characters,
             destination, pacing,
             {
-              try proceed(); try gate()
+              try proceed()
+              try gate()
             })
         }
       }
@@ -1313,7 +1365,8 @@ public enum ActionRunner {
     let activates =
       ChromiumDetection.isChromiumBrowser(bundlePath: context.app.path)
       && browserShortcutsThatActivate.contains(MenuShortcutIndex.key(for: combo))
-    let appName = context.app.identity.displayName, pid = binding.processIdentifier
+    let appName = context.app.identity.displayName
+    let pid = binding.processIdentifier
     let inFront: @Sendable () throws -> Void = {
       if activates, PrivateAPI.focusPID(front: true) != pid {
         throw browserWouldComeForward(combo, appName: appName)
@@ -1348,11 +1401,14 @@ public enum ActionRunner {
       // every press is watched.
       try await guarded(
         EventTarget(
-          processIdentifier: binding.processIdentifier, windowID: keyboardWindow(binding, focused: nil)),
+          processIdentifier: binding.processIdentifier,
+          windowID: keyboardWindow(binding, focused: nil)),
         prepare: chromium || binding.bound != nil, keys: chromium || binding.bound != nil,
         binding: binding, context, restarted: restarted, precondition: inFront
       ) { _, proceed in
-        try proceed(); try inFront(); try press()
+        try proceed()
+        try inFront()
+        try press()
       }
       return ActionDescription.menu(path: path) ?? ActionDescription.keystroke(combo)
     case .keystroke:
@@ -1379,7 +1435,8 @@ public enum ActionRunner {
         code, combo.flags, VirtualKeys.characters(for: combo),
         destination, nil,
         {
-          try proceed(); try gate()
+          try proceed()
+          try gate()
         })
     }
     return ActionDescription.keystroke(combo)
@@ -1453,7 +1510,8 @@ public enum ActionRunner {
         try await context.input.scroll(
           direction, 1, destination,
           {
-            try proceed(); try gate()
+            try proceed()
+            try gate()
           })
         if tick + 1 < amount {
           try? await Task.sleep(nanoseconds: betweenTicksDelay)

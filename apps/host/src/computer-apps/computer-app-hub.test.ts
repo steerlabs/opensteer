@@ -1,4 +1,5 @@
 import { createId, type RunnerId } from "@opensteer/core";
+import { runnerAuxiliaryWelcome } from "../server/runner-auxiliary-welcome.js";
 import type { RunnerAuxiliaryStream } from "@opensteer/orchestration";
 import { createIntegrationId, type IntegrationServerId } from "@opensteer/integration-core";
 import {
@@ -507,6 +508,54 @@ describe("ComputerAppHub", () => {
       hub.attach(controlPeer(), integrationsStream({ runnerId }));
       expect(hub.reportsApp(runnerId, messages)).toBe("connecting");
     });
+
+    it.each([true, false])(
+      "scopes session reports to the negotiated Mac entry (%s)",
+      async (negotiated) => {
+        known = new Set(["macos-app", messages]);
+        const peer = controlPeer();
+        const initial = integrationsStream({ runnerId });
+        const stream = {
+          ...initial,
+          identity: {
+            ...initial.identity,
+            modules: {
+              integrations: {
+                platform: "darwin" as const,
+                protocolVersion: runnerIntegrationsProtocolVersion,
+                ...(negotiated ? { macSessionVersion: 1 as const } : {}),
+              },
+            },
+          },
+        };
+        hub.attach(peer, stream);
+        expect(runnerAuxiliaryWelcome(stream).macSessionVersion).toBe(negotiated ? 1 : undefined);
+        const mac = {
+          definitionId: "macos-app",
+          operations: [{ ...ready(messages).operations[0]!, operation: "observe" }],
+        };
+        const send = (macSession: "interactive" | "locked") =>
+          hub.handleMessage(
+            peer,
+            stream,
+            statusFrame(stream, [
+              { ...mac, macSession },
+              { ...ready(messages), macSession },
+            ]),
+          );
+        await send("interactive");
+        const before = changed;
+        await send("locked");
+        await send("locked");
+        expect(changed).toBe(before + (negotiated ? 1 : 0));
+        expect(hub.appStatus(runnerId, "macos-app")).toEqual(
+          negotiated ? { ...mac, macSession: "locked" } : mac,
+        );
+        expect(hub.appStatus(runnerId, messages)).toEqual(ready(messages));
+        hub.detach(peer, "transport-disconnected");
+        expect(hub.status(runnerId)).toBeNull();
+      },
+    );
 
     it("keeps the last status, drops unknown definitions and stays quiet when it repeats", async () => {
       const peer = controlPeer();
@@ -1185,6 +1234,36 @@ describe("ComputerAppHub", () => {
         ...overrides,
       };
     }
+
+    it.each([true, false])(
+      "limits Run eligibility to negotiated Mac peers (%s)",
+      async (negotiated) => {
+        const peer = controlPeer();
+        const initial = integrationsStream({ runnerId });
+        const stream = {
+          ...initial,
+          identity: {
+            ...initial.identity,
+            modules: {
+              integrations: {
+                platform: "darwin" as const,
+                protocolVersion: runnerIntegrationsProtocolVersion,
+                ...(negotiated ? { macSessionVersion: 1 as const } : {}),
+              },
+            },
+          },
+        };
+        hub.attach(peer, stream);
+        const sent = await hub.sendComputerUse(computerUseInput({ allowLockedUse: true }));
+        const frame = peer.sent.find(
+          (message) => message.type === "host.integrations.computer-use",
+        );
+        expect(frame).toBeDefined();
+        expect(frame?.allowLockedUse).toBe(negotiated ? true : undefined);
+        hub.detach(peer, "transport-disconnected");
+        await sent.outcome;
+      },
+    );
 
     /** The last computer-use frame a peer was sent. */
     function lastComputerUseRequestId(

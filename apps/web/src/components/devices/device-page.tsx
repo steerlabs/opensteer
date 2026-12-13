@@ -1,4 +1,5 @@
 import { computerTargetId } from "@opensteer/client/host";
+import type { DesktopLockedUseStatus, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { useEffect, useId, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import {
@@ -907,6 +908,17 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
           <KeepAwakeSection hostClient={hostClient} machine={machine} />
         ) : null}
 
+        {onThisMac &&
+        machine.device?.platform === "macos" &&
+        !phone &&
+        typeof desktopBridge?.computerUseLockedUseStatus === "function" &&
+        typeof desktopBridge.computerUseLockedUseSet === "function" ? (
+          <LockedUseSection
+            readStatus={desktopBridge.computerUseLockedUseStatus}
+            setEnabled={desktopBridge.computerUseLockedUseSet}
+          />
+        ) : null}
+
         {here && desktopDeployment ? (
           <NotificationsHere deploymentId={desktopDeployment.id} />
         ) : null}
@@ -1093,6 +1105,105 @@ function KeepAwakeSection({
           </span>
         </div>
       </div>
+      <SettingsError message={error} />
+    </section>
+  );
+}
+
+/** A local-only opt in: no remote page may install an authorization mechanism on this Mac. */
+function LockedUseSection({
+  readStatus,
+  setEnabled,
+}: {
+  readonly readStatus: NonNullable<OpensteerDesktopBridge["computerUseLockedUseStatus"]>;
+  readonly setEnabled: NonNullable<OpensteerDesktopBridge["computerUseLockedUseSet"]>;
+}) {
+  const [status, setStatus] = useState<DesktopLockedUseStatus | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    void readStatus()
+      .then((next) => {
+        if (current) setStatus(next);
+      })
+      .catch((reason: unknown) => {
+        if (current) setError(failureWords(reason) ?? "Locked Use status could not be read.");
+      });
+    return () => {
+      current = false;
+    };
+  }, [readStatus]);
+
+  async function toggle(enabled: boolean) {
+    if (saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      setStatus(await setEnabled({ enabled }));
+    } catch (reason) {
+      setError(failureWords(reason) ?? "Locked Use could not be changed.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const unavailable = status?.state === "unavailable";
+  const repairRequired = status?.state === "repair-required";
+  return (
+    <section aria-labelledby="device-locked-use-title" className="settings-group">
+      <h2 className="settings-group__title" id="device-locked-use-title">
+        Locked Use
+      </h2>
+      <div className="card">
+        <div className="card__row">
+          <span className="card__row-body">
+            <span className="card__row-title" id="device-locked-use">
+              Let active agent runs use this Mac while it is locked
+            </span>
+            <span className="card__row-detail">
+              Experimental. Enabling this changes the Mac’s unlock policy and may affect Touch ID.
+              During a temporary unlock, Opensteer covers every display and relocks when the Run
+              ends or you use the keyboard or pointer. You may still need to unlock this Mac
+              yourself. Opensteer never stores your Mac password.
+            </span>
+          </span>
+          <span className="card__row-actions">
+            {repairRequired ? (
+              <>
+                <button
+                  className="btn btn--small"
+                  disabled={saving}
+                  onClick={() => void toggle(true)}
+                  type="button"
+                >
+                  Repair
+                </button>
+                <button
+                  className="btn btn--small btn--ghost"
+                  disabled={saving}
+                  onClick={() => void toggle(false)}
+                  type="button"
+                >
+                  Remove
+                </button>
+              </>
+            ) : (
+              <input
+                aria-labelledby="device-locked-use"
+                checked={status?.state === "enabled"}
+                className="switch"
+                disabled={status === null || saving || unavailable}
+                onChange={(event) => void toggle(event.currentTarget.checked)}
+                role="switch"
+                type="checkbox"
+              />
+            )}
+          </span>
+        </div>
+      </div>
+      {status?.detail ? <p className="settings-footnote">{status.detail}</p> : null}
       <SettingsError message={error} />
     </section>
   );

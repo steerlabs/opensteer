@@ -43,6 +43,7 @@ import {
   discoverStoreExtensions,
   ensureStoreManifestWebStoreExclusion,
   fetchStoreUpdates,
+  readStoreLedger,
   stageCrx3FromUrl,
   writeStoreLedger,
   type StagedCrxInstall,
@@ -303,7 +304,7 @@ export class ProfileExtensions {
     if (!manifestStat?.isFile()) throw new Error(`No manifest.json in ${requested}.`);
     await this.#ready;
     return this.#mutate(async () => {
-      this.#assertAttached();
+      this.#ensureRuntimeAttached();
       const known = this.#unpacked.has(folder);
       if (!known && this.#unpacked.size >= MAX_UNPACKED) {
         throw new Error(`A profile keeps at most ${MAX_UNPACKED} unpacked extensions.`);
@@ -393,7 +394,7 @@ export class ProfileExtensions {
 
   /** Opens the Chrome Web Store in an isolated, extension-free window bound to this profile. */
   openWebStore(parent?: BaseWindow, url?: string): BrowserWindow {
-    this.#assertAttached();
+    this.#ensureRuntimeAttached();
     return this.#attached!.webStore.openWindow({
       ...(parent ? { parent } : {}),
       ...(url ? { url } : {}),
@@ -468,7 +469,7 @@ export class ProfileExtensions {
   async #commitStagedInstall(staged: StagedCrxInstall): Promise<Extension> {
     try {
       return await this.#mutate(async () => {
-        this.#assertAttached();
+        this.#ensureRuntimeAttached();
         const existing = this.#session.extensions.getExtension(staged.extensionId);
         if (existing) {
           await staged.cleanup();
@@ -490,6 +491,7 @@ export class ProfileExtensions {
           await rm(committed.path, { recursive: true, force: true }).catch(() => undefined);
           throw error;
         }
+        this.#ensureStoreUpdateTimers();
         this.#emitInstalled(loaded.id, "install");
         return loaded;
       });
@@ -562,10 +564,11 @@ export class ProfileExtensions {
     return { router, apis, webStore, sharedWindow, lifetime: setup.move() };
   }
 
-  async #start(retiring: Promise<void> | undefined): Promise<void> {
-    // Wait for any retiring controller on the same Session to finish unloading extensions first.
-    await retiring?.catch(() => undefined);
-    if (this.#closed) return;
+  #ensureRuntimeAttached(): void {
+    if (this.#closed) {
+      throw new Error("Extensions are unavailable in this browser profile.");
+    }
+    if (this.#attached) return;
     this.#attached = this.#attachRuntime();
     const { apis, sharedWindow } = this.#attached;
     for (const entry of this.#tabs.values()) {
@@ -573,9 +576,32 @@ export class ProfileExtensions {
       apis.addTab(entry.tab, sharedWindow);
     }
     if (this.#active) apis.selectTab(this.#active.contents);
+  }
+
+  #ensureStoreUpdateTimers(): void {
+    if (this.#closed || this.#firstUpdateTimer || this.#updateInterval) return;
+    const scheduleUpdateCheck = () => {
+      if (this.#closed) return;
+      void this.#checkForStoreUpdates().catch((error: unknown) =>
+        reportFailure(this.#directory, error),
+      );
+    };
+    const first = setTimeout(scheduleUpdateCheck, 60_000);
+    const later = setInterval(scheduleUpdateCheck, UPDATE_INTERVAL_MS);
+    first.unref();
+    later.unref();
+    this.#firstUpdateTimer = first;
+    this.#updateInterval = later;
+  }
+
+  async #start(retiring: Promise<void> | undefined): Promise<void> {
+    // Wait for any retiring controller on the same Session to finish unloading extensions first.
+    await retiring?.catch(() => undefined);
+    if (this.#closed) return;
 
     // Load Store installs and unpacked folders in parallel so startup stays fast.
-    const [storeCandidates, unpackedFolders] = await Promise.all([
+    const [existingLedger, storeCandidates, unpackedFolders] = await Promise.all([
+      readStoreLedger(this.#directory).catch(() => null),
       discoverStoreExtensions(this.#directory),
       this.#readUnpacked(),
     ]);
@@ -592,6 +618,15 @@ export class ProfileExtensions {
         dirName: path.basename(candidate.path),
       };
     }
+
+    // Lazily allocate the shared window, preloads, and observers only when extensions exist.
+    if (storeCandidates.length === 0 && unpackedFolders.size === 0) {
+      this.#storeLedger = nextLedger;
+      return;
+    }
+
+    this.#ensureRuntimeAttached();
+
     const storeLoads = storeCandidates.map(async (candidate) => {
       if (this.#closed) return;
       if (this.#session.extensions.getExtension(candidate.id)) return;
@@ -628,10 +663,14 @@ export class ProfileExtensions {
     if (this.#closed) return;
 
     this.#storeLedger = nextLedger;
-    // Always persist the ledger (even when empty) so future startups never fall back to legacy scanning.
-    await this.#saveStoreLedger(nextLedger).catch((error: unknown) =>
-      reportFailure(this.#directory, error),
-    );
+    if (
+      Object.keys(nextLedger).length > 0 &&
+      (existingLedger === null || !sameStoreLedger(existingLedger, nextLedger))
+    ) {
+      await this.#saveStoreLedger(nextLedger).catch((error: unknown) =>
+        reportFailure(this.#directory, error),
+      );
+    }
     if (this.#closed) return;
     if ([...nextUnpacked].some(([folder, entry]) => entry !== unpackedFolders.get(folder))) {
       this.#unpacked = nextUnpacked;
@@ -641,18 +680,7 @@ export class ProfileExtensions {
     }
     if (this.#closed) return;
 
-    const scheduleUpdateCheck = () => {
-      if (this.#closed) return;
-      void this.#checkForStoreUpdates().catch((error: unknown) =>
-        reportFailure(this.#directory, error),
-      );
-    };
-    const first = setTimeout(scheduleUpdateCheck, 60_000);
-    const later = setInterval(scheduleUpdateCheck, UPDATE_INTERVAL_MS);
-    first.unref();
-    later.unref();
-    this.#firstUpdateTimer = first;
-    this.#updateInterval = later;
+    if (storeCandidates.length > 0) this.#ensureStoreUpdateTimers();
   }
 
   async #checkForStoreUpdates(): Promise<void> {
@@ -842,6 +870,18 @@ export class ProfileExtensions {
     await replacePrivateFileAtomically(path.join(this.#directory, UNPACKED_LIST_FILE), content);
     this.#unpacked = next;
   }
+}
+
+function sameStoreLedger(left: StoreLedger, right: StoreLedger): boolean {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    const a = left[key];
+    const b = right[key];
+    if (!a || !b || a.version !== b.version || a.dirName !== b.dirName) return false;
+  }
+  return true;
 }
 
 function optionsPage(extension: Extension): string | null {

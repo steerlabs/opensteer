@@ -6,6 +6,7 @@ import { createId } from "@opensteer/core";
 import type { DesktopIphoneRunnerPort } from "../iphone/iphone-service.js";
 import { fixture as iphoneFixture, ownerA, ownerB } from "../iphone/test-support.js";
 import {
+  ComputerUseSessionParamsSchema,
   MacOwnerSourceSchema,
   DisplayStreamIdSchema,
   displayMaxEnvelopeBytes,
@@ -13,6 +14,7 @@ import {
 } from "@opensteer/protocol";
 import type {
   ComputerUseHelperEvent,
+  MacSessionState,
   ComputerUseHelperMethod,
   ComputerUseSessionId,
 } from "@opensteer/protocol";
@@ -31,6 +33,8 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import {
   ComputerUseBridgeServer,
+  type ComputerUseBridgeServerOptions,
+  ComputerUseSessionCleanupCoordinator,
   ComputerUseSessionOwnership,
   type ComputerUseBridgeHelperPort,
   type PasswordsAuthorityPort,
@@ -47,10 +51,403 @@ const notes = {
   access: "read" as const,
   identity: { bundleId: "com.apple.Notes", displayName: "Notes", teamId: null },
 };
+const lockedRunId = createId("run");
+const lockedUseConsole = { loginId: 502, userId: 501 } as const;
 const cleanups: (() => Promise<void>)[] = [];
 
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
+});
+
+function sessionSource(initial: MacSessionState) {
+  let state = initial;
+  const listeners = new Set<(state: MacSessionState) => void>();
+  return {
+    getSnapshot: () => state,
+    subscribe: (listener: (state: MacSessionState) => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    listeners,
+    set: (next: MacSessionState) => {
+      state = next;
+      for (const listener of listeners) listener(state);
+    },
+  };
+}
+
+it("prunes the prior generation's secure-cleanup marker on repeat claim", () => {
+  const ownership = new ComputerUseSessionOwnership();
+  const owner = {};
+  const first = ownership.claim(sessionA, owner, lockedUseConsole);
+  expect(ownership.requiresSecureRelock(sessionA, first)).toBe(true);
+
+  const second = ownership.claim(sessionA, owner);
+  expect(ownership.requiresSecureRelock(sessionA, first)).toBe(false);
+  expect(ownership.requiresSecureRelock(sessionA, second)).toBe(false);
+});
+
+it("binds secure cleanup to its exact console until that epoch settles", () => {
+  const ownership = new ComputerUseSessionOwnership();
+  const owner = {};
+  const generation = ownership.claim(sessionA, owner, lockedUseConsole);
+  expect(ownership.lockedUseConsole(sessionA, generation)).toEqual(lockedUseConsole);
+  expect(ownership.hasSecureCleanup()).toBe(false);
+
+  expect(ownership.beginCleanup(sessionA, generation)).toBe(true);
+  expect(ownership.hasSecureCleanup()).toBe(true);
+  ownership.confirmCleanup(sessionA, generation);
+  expect(ownership.hasSecureCleanup()).toBe(false);
+  expect(ownership.lockedUseConsole(sessionA, generation)).toBeUndefined();
+});
+
+describe("Mac session transitions", () => {
+  it.each([true, false])(
+    "keeps permissions and data live while locked, reporting negotiated events only (%s)",
+    async (reportSession) => {
+      const macSession = sessionSource("locked");
+      const h = await bridgeHarness({ macSession, reportSession });
+      const socket = await h.connect(h.token);
+      await socket.call(1, "permissions.get", {});
+      expect(socket.events).toEqual(
+        reportSession ? [{ kind: "event", event: "mac.session", state: "locked" }] : [],
+      );
+      const open = { sessionId: sessionA, threadTitle: null };
+      expect(await socket.call(2, "session.open", open)).toMatchObject({
+        error: { code: "unsupported", message: expect.stringContaining("locked") },
+      });
+      expect(h.calls).toEqual([]);
+      expect(await socket.call(3, "data.status", {})).toMatchObject({
+        result: { grants: { contacts: "granted" } },
+      });
+      expect(await socket.call(4, "session.close", { sessionId: sessionA })).toMatchObject({
+        result: {},
+      });
+      macSession.set("interactive");
+      h.reply("session.open", openAnswer);
+      expect(await socket.call(5, "session.open", open)).toMatchObject({
+        result: { sessionId: sessionA },
+      });
+      expect(socket.events).toHaveLength(reportSession ? 2 : 0);
+      expect(h.readinessProbes()).toBe(2);
+      socket.close();
+      await vi.waitFor(() => expect(macSession.listeners.size).toBe(0));
+    },
+  );
+
+  it("reports locked instead of locked-available whenever native Locked Use becomes unavailable", async () => {
+    const macSession = sessionSource("locked");
+    let available = true;
+    const listeners = new Set<() => void>();
+    const h = await bridgeHarness({
+      macSession,
+      reportSession: true,
+      lockedUsePort: {
+        available: () => available,
+        console: () => lockedUseConsole,
+        subscribe: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+    });
+    const socket = await h.connect(h.token);
+    await socket.call(1, "permissions.get", {});
+    expect(socket.events).toEqual([
+      { kind: "event", event: "mac.session", state: "locked-available" },
+    ]);
+    available = false;
+    for (const listener of listeners) listener();
+    await vi.waitFor(() =>
+      expect(socket.events).toEqual([
+        { kind: "event", event: "mac.session", state: "locked-available" },
+        { kind: "event", event: "mac.session", state: "locked" },
+      ]),
+    );
+    available = true;
+    for (const listener of listeners) listener();
+    await vi.waitFor(() =>
+      expect(socket.events).toEqual([
+        { kind: "event", event: "mac.session", state: "locked-available" },
+        { kind: "event", event: "mac.session", state: "locked" },
+        { kind: "event", event: "mac.session", state: "locked-available" },
+      ]),
+    );
+    socket.close();
+  });
+
+  it("invalidates observations and all affected slots even on immediate unlock", async () => {
+    const macSession = sessionSource("interactive");
+    const h = await bridgeHarness({ macSession, reportSession: true });
+    h.reply("session.open", openAnswer);
+    const first = await h.connect(h.token);
+    const slot = await h.startBridge();
+    const second = await slot.connect(slot.token);
+    await first.call(1, "session.open", { sessionId: sessionA, threadTitle: null });
+    await second.call(1, "session.open", { sessionId: sessionB, threadTitle: null });
+    const release = h.hold("session.observe");
+    const observed = first.call(2, "session.observe", {
+      sessionId: sessionA,
+      app: notes,
+      includeScreenshot: true,
+      window: "window-1",
+    });
+    await vi.waitFor(() => expect(h.options("session.observe")).toBeDefined());
+    const admitted = h.options("session.observe")!.admitted!;
+    macSession.set("locked");
+    macSession.set("interactive");
+    expect(admitted).toThrow(/session changed/);
+    release();
+    expect(await observed).toMatchObject({ error: { code: "unsupported" } });
+    expect(h.calls.filter(([method]) => method === "session.close")).toEqual([
+      ["session.close", { sessionId: sessionA }],
+      ["session.close", { sessionId: sessionB }],
+    ]);
+    await vi.waitFor(() =>
+      expect(second.events).toContainEqual(expect.objectContaining({ event: "session.stopped" })),
+    );
+    expect(h.closedSockets()).toBe(0);
+    expect(h.calls.filter(([method]) => method === "session.observe")).toHaveLength(1);
+  });
+
+  it("fences old actions during a slow native close and waits for cleanup on disconnect", async () => {
+    const macSession = sessionSource("interactive");
+    const h = await bridgeHarness({ macSession });
+    h.reply("session.open", openAnswer);
+    const socket = await h.connect(h.token);
+    await socket.call(1, "session.open", { sessionId: sessionA, threadTitle: null });
+    const release = h.hold("session.close");
+    macSession.set("locked");
+    macSession.set("interactive");
+    expect(
+      await socket.call(2, "session.act", {
+        actions: [{ text: "Hello", type: "type" }],
+        app: { ...notes, access: "read-write" },
+        snapshot: "obs-1",
+        window: "window-1",
+        sessionId: sessionA,
+      }),
+    ).toMatchObject({ error: { code: "no-session" } });
+    expect(h.options("session.act")).toBeUndefined();
+    socket.close();
+    await vi.waitFor(() => expect(macSession.listeners.size).toBe(0));
+    const done = vi.fn();
+    const drained = h.server.workerDisconnected().withinGrace.then(done);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(done).not.toHaveBeenCalled();
+    release();
+    await drained;
+    expect(done).toHaveBeenCalledWith(true);
+  });
+
+  it("holds replacement until interrupted-session cleanup is confirmed", async () => {
+    const macSession = sessionSource("interactive");
+    const h = await bridgeHarness({ macSession });
+    h.reply("session.open", openAnswer);
+    const socket = await h.connect(h.token);
+    await socket.call(1, "session.open", {
+      sessionId: sessionA,
+      threadTitle: "Earlier",
+    });
+    const releaseClose = h.hold("session.close");
+
+    macSession.set("locked");
+    await vi.waitFor(() =>
+      expect(h.calls).toContainEqual(["session.close", { sessionId: sessionA }]),
+    );
+    macSession.set("interactive");
+    await expect(
+      socket.call(2, "session.open", {
+        sessionId: sessionA,
+        threadTitle: "Replacement",
+      }),
+    ).resolves.toMatchObject({ error: { code: "no-session" } });
+
+    releaseClose();
+    await vi.waitFor(() =>
+      expect(socket.events).toContainEqual({
+        event: "session.stopped",
+        kind: "event",
+        params: { reason: "app-quit", sessionId: sessionA },
+      }),
+    );
+    await expect(
+      socket.call(3, "session.open", {
+        sessionId: sessionA,
+        threadTitle: "Replacement",
+      }),
+    ).resolves.toMatchObject({ result: { sessionId: sessionA } });
+    expect(socket.events).toHaveLength(1);
+    expect(h.agentSessions()).toEqual([
+      { app: null, sessionId: sessionA, threadTitle: "Replacement" },
+    ]);
+  });
+
+  it("drops an old native stop event while its replacement open is pending", async () => {
+    const h = await bridgeHarness();
+    h.reply("session.open", openAnswer);
+    const socket = await h.connect(h.token);
+    await socket.call(1, "session.open", {
+      sessionId: sessionA,
+      threadTitle: "Earlier",
+    });
+    const releaseOpen = h.hold("session.open");
+    const replacement = socket.call(2, "session.open", {
+      sessionId: sessionA,
+      threadTitle: "Replacement",
+    });
+    await vi.waitFor(() =>
+      expect(h.calls.filter(([method]) => method === "session.open")).toHaveLength(2),
+    );
+
+    h.emit({
+      event: "session.stopped",
+      params: { cleanupPending: true, lockedUseConsole, reason: "app-quit", sessionId: sessionA },
+    });
+    releaseOpen();
+    await expect(replacement).resolves.toMatchObject({
+      id: 2,
+      result: { sessionId: sessionA },
+    });
+
+    expect(socket.events).not.toContainEqual(expect.objectContaining({ event: "session.stopped" }));
+    expect(h.agentSessions()).toEqual([
+      { app: null, sessionId: sessionA, threadTitle: "Replacement" },
+    ]);
+  });
+
+  it("retires the old claim when a stop precedes a failed replacement open", async () => {
+    const h = await bridgeHarness();
+    h.reply("session.open", openAnswer);
+    const socket = await h.connect(h.token);
+    await socket.call(1, "session.open", {
+      sessionId: sessionA,
+      threadTitle: "Earlier",
+    });
+    const releaseOpen = h.hold("session.open");
+    const replacement = socket.call(2, "session.open", {
+      sessionId: sessionA,
+      threadTitle: "Replacement",
+    });
+    await vi.waitFor(() =>
+      expect(h.calls.filter(([method]) => method === "session.open")).toHaveLength(2),
+    );
+
+    h.emit({
+      event: "session.stopped",
+      params: { cleanupPending: true, lockedUseConsole, reason: "app-quit", sessionId: sessionA },
+    });
+    h.fail("session.open", new ComputerUseHelperFailure("no-session", "The app quit."));
+    releaseOpen();
+
+    await expect(replacement).resolves.toMatchObject({
+      error: { code: "no-session" },
+      id: 2,
+    });
+    await vi.waitFor(() =>
+      expect(socket.events).toContainEqual({
+        event: "session.stopped",
+        kind: "event",
+        params: { cleanupPending: true, lockedUseConsole, reason: "app-quit", sessionId: sessionA },
+      }),
+    );
+    expect(h.calls).toContainEqual([
+      "session.close",
+      { cleanupVersion: 1, requireSecureRelock: true, lockedUseConsole, sessionId: sessionA },
+    ]);
+    expect(h.agentSessions()).toEqual([]);
+  });
+
+  it("closes a late open after switching users without resurrecting the session", async () => {
+    const macSession = sessionSource("interactive");
+    const h = await bridgeHarness({ macSession });
+    h.reply("session.open", openAnswer);
+    const socket = await h.connect(h.token);
+    const release = h.hold("session.open");
+    const opened = socket.call(1, "session.open", { sessionId: sessionA, threadTitle: null });
+    await vi.waitFor(() => expect(h.calls).toHaveLength(1));
+    macSession.set("inactive");
+    macSession.set("interactive");
+    await vi.waitFor(() =>
+      expect(h.calls).toContainEqual(["session.close", { sessionId: sessionA }]),
+    );
+    release();
+    expect(await opened).toMatchObject({ error: { code: "unsupported" } });
+    expect(h.calls.at(-1)).toEqual(["session.close", { sessionId: sessionA }]);
+  });
+
+  it("returns an in-flight act receipt before retiring its session and never replays it", async () => {
+    const macSession = sessionSource("interactive");
+    const h = await bridgeHarness({ macSession });
+    h.reply("session.open", openAnswer);
+    const socket = await h.connect(h.token);
+    await socket.call(1, "session.open", { sessionId: sessionA, threadTitle: null });
+    const release = h.hold("session.act");
+    const receipt = {
+      performed: ["Typed text"],
+      error: { code: "no-session", message: "Session closed." },
+    };
+    h.reply("session.act", () => receipt);
+    const act = socket.call(2, "session.act", {
+      actions: [{ text: "Hello", type: "type" }],
+      app: { ...notes, access: "read-write" },
+      snapshot: "obs-1",
+      window: "window-1",
+      sessionId: sessionA,
+    });
+    await vi.waitFor(() => expect(h.options("session.act")).toBeDefined());
+    macSession.set("locked");
+    await socket.call(3, "permissions.get", {});
+    expect(socket.events).toEqual([]);
+    release();
+    expect(await act).toMatchObject({ result: receipt });
+    await vi.waitFor(() => expect(socket.events).toHaveLength(1));
+    expect(h.calls.filter(([method]) => method === "session.act")).toHaveLength(1);
+  });
+
+  it("returns an old epoch's completed act receipt without touching its replacement", async () => {
+    const macSession = sessionSource("interactive");
+    const h = await bridgeHarness({ macSession });
+    h.reply("session.open", openAnswer);
+    const otherSlot = await h.startBridge();
+    const first = await h.connect(h.token);
+    const second = await otherSlot.connect(otherSlot.token);
+    await first.call(1, "session.open", {
+      sessionId: sessionA,
+      threadTitle: "Earlier",
+    });
+    const releaseAct = h.hold("session.act");
+    const receipt = { error: null, performed: ["Typed text"] };
+    h.reply("session.act", () => receipt);
+    const act = first.call(2, "session.act", {
+      actions: [{ text: "Hello", type: "type" }],
+      app: { ...notes, access: "read-write" },
+      snapshot: "obs-1",
+      window: "window-1",
+      sessionId: sessionA,
+    });
+    await vi.waitFor(() => expect(h.options("session.act")).toBeDefined());
+
+    macSession.set("locked");
+    await vi.waitFor(() =>
+      expect(h.calls).toContainEqual(["session.close", { sessionId: sessionA }]),
+    );
+    macSession.set("interactive");
+    await expect(
+      second.call(3, "session.open", {
+        sessionId: sessionA,
+        threadTitle: "Replacement",
+      }),
+    ).resolves.toMatchObject({ result: { sessionId: sessionA } });
+
+    releaseAct();
+    await expect(act).resolves.toMatchObject({ result: receipt });
+    await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+    expect(first.events).toEqual([]);
+    expect(h.agentSessions()).toEqual([
+      { app: null, sessionId: sessionA, threadTitle: "Replacement" },
+    ]);
+  });
 });
 
 describe("ComputerUseBridgeServer", () => {
@@ -668,7 +1065,233 @@ describe("ComputerUseBridgeServer", () => {
     );
   });
 
-  it("releases a close the helper refused, without dropping anybody's connection", async () => {
+  it("retains dropped-Runner cleanup across transport loss until reconnect confirms it", async () => {
+    const harness = await bridgeHarness();
+    harness.reply("session.open", openAnswer);
+    const first = await harness.connect(harness.token);
+    await first.call(1, "session.open", { sessionId: sessionA, threadTitle: "Earlier" });
+    harness.fail(
+      "session.close",
+      new ComputerUseHelperFailure("failed", "The helper connection ended."),
+    );
+
+    first.close();
+    await vi.waitFor(() => expect(harness.closedSockets()).toBe(1));
+    const closes = () => harness.calls.filter(([method]) => method === "session.close").length;
+    await vi.waitFor(() => expect(closes()).toBe(1));
+
+    // A socket is only transport. The exact shared cleanup reservation must
+    // survive it and refuse reuse until a reconnecting close confirms.
+    harness.loseHelper();
+    const otherSlot = await harness.startBridge();
+    const second = await otherSlot.connect(otherSlot.token);
+    await expect(
+      second.call(2, "session.open", { sessionId: sessionA, threadTitle: "New lifetime" }),
+    ).resolves.toMatchObject({ id: 2, error: { code: "no-session" } });
+    harness.fail("session.close", null);
+    await vi.waitFor(() => expect(closes()).toBe(2), { timeout: 3_000 });
+    await expect(
+      second.call(3, "session.open", { sessionId: sessionA, threadTitle: "New lifetime" }),
+    ).resolves.toMatchObject({ id: 3, result: { sessionId: sessionA } });
+  });
+
+  it("can close an interrupted locked open before the helper replies", async () => {
+    const macSession = sessionSource("locked");
+    const h = await bridgeHarness({ lockedUseReady: true, macSession });
+    const socket = await h.connect(h.token);
+    h.reply("session.open", openAnswer);
+    const release = h.hold("session.open");
+    const opened = socket.call(1, "session.open", {
+      sessionId: sessionA,
+      allowLockedUse: true,
+      runId: lockedRunId,
+      threadTitle: null,
+    });
+    try {
+      await vi.waitFor(() => expect(h.calls[0]?.[0]).toBe("session.open"));
+      h.loseHelper();
+      await vi.waitFor(() =>
+        expect(h.calls).toContainEqual([
+          "session.close",
+          { cleanupVersion: 1, requireSecureRelock: true, lockedUseConsole, sessionId: sessionA },
+        ]),
+      );
+    } finally {
+      release();
+      await opened;
+    }
+    macSession.set("interactive");
+    await expect(
+      socket.call(2, "session.open", { sessionId: sessionB, threadTitle: null }),
+    ).resolves.toMatchObject({ result: { sessionId: sessionB } });
+  });
+
+  it("rejects a bookkeeping Run ID without Host authorization", async () => {
+    const h = await bridgeHarness({ lockedUseReady: true, macSession: sessionSource("locked") });
+    const socket = await h.connect(h.token);
+    await expect(
+      socket.call(1, "session.open", {
+        sessionId: sessionA,
+        threadTitle: null,
+        runId: lockedRunId,
+      }),
+    ).resolves.toMatchObject({ error: { code: "unsupported" } });
+    expect(h.calls).toEqual([]);
+  });
+
+  it("refuses locked opens without a Run before reserving a cleanup", async () => {
+    const h = await bridgeHarness({ lockedUseReady: true, macSession: sessionSource("locked") });
+    const socket = await h.connect(h.token);
+    await expect(
+      socket.call(1, "session.open", {
+        sessionId: sessionA,
+        threadTitle: null,
+        allowLockedUse: true,
+        cleanupVersion: 1,
+      }),
+    ).resolves.toMatchObject({ error: { code: "unsupported" } });
+    expect(h.calls).toEqual([]);
+  });
+
+  it("retains active Locked Use cleanup across helper loss until a secure receipt", async () => {
+    const macSession = sessionSource("locked");
+    const harness = await bridgeHarness({ lockedUseReady: true, macSession });
+    harness.reply("session.open", openAnswer);
+    const first = await harness.connect(harness.token);
+    await expect(
+      first.call(1, "session.open", {
+        allowLockedUse: true,
+        runId: lockedRunId,
+        sessionId: sessionA,
+        threadTitle: "Locked lifetime",
+      }),
+    ).resolves.toMatchObject({
+      id: 1,
+      result: { lockedUse: true, sessionId: sessionA },
+    });
+    expect(harness.calls).toContainEqual([
+      "session.open",
+      {
+        allowLockedUse: true,
+        runId: lockedRunId,
+        cleanupVersion: 1,
+        sessionId: sessionA,
+        threadTitle: "Locked lifetime",
+      },
+    ]);
+    harness.fail(
+      "session.close",
+      new ComputerUseHelperFailure("failed", "The replacement helper is not ready."),
+    );
+
+    harness.loseHelper();
+    const closes = () => harness.calls.filter(([method]) => method === "session.close");
+    await vi.waitFor(() => expect(closes()).toHaveLength(1));
+    expect(closes()[0]).toEqual([
+      "session.close",
+      {
+        cleanupVersion: 1,
+        lockedUseConsole,
+        requireSecureRelock: true,
+        sessionId: sessionA,
+      },
+    ]);
+
+    const otherSlot = await harness.startBridge();
+    const second = await otherSlot.connect(otherSlot.token);
+    await expect(
+      second.call(2, "session.open", {
+        allowLockedUse: true,
+        runId: lockedRunId,
+        sessionId: sessionA,
+        threadTitle: "Too early",
+      }),
+    ).resolves.toMatchObject({ id: 2, error: { code: "busy" } });
+
+    harness.fail("session.close", null);
+    await vi.waitFor(() => expect(closes()).toHaveLength(2), { timeout: 3_000 });
+    await expect(
+      second.call(3, "session.open", {
+        allowLockedUse: true,
+        runId: lockedRunId,
+        sessionId: sessionA,
+        threadTitle: "Replacement",
+      }),
+    ).resolves.toMatchObject({
+      id: 3,
+      result: { lockedUse: true, sessionId: sessionA },
+    });
+  });
+
+  it("globally fences fresh GUI authority while secure cleanup is unresolved", async () => {
+    const macSession = sessionSource("interactive");
+    const harness = await bridgeHarness({ lockedUseReady: true, macSession });
+    const socket = await harness.connect(harness.token);
+    const viewId = "cvw_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    harness.reply("view.open", (raw) => {
+      const params = raw as { readonly generation: number; readonly viewId: string };
+      return {
+        captureTargetId: params.viewId,
+        generation: params.generation,
+        state: "ready",
+        viewId: params.viewId,
+      };
+    });
+    await socket.call(1, "view.open", {
+      viewId,
+      generation: 1,
+      leaseDurationMs: 30_000,
+      target: {
+        kind: "app",
+        app: notes.identity,
+        windowId: "win_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      },
+    });
+
+    macSession.set("locked");
+    harness.reply("session.open", openAnswer);
+    await socket.call(2, "session.open", {
+      allowLockedUse: true,
+      runId: lockedRunId,
+      sessionId: sessionA,
+      threadTitle: null,
+    });
+    harness.fail(
+      "session.close",
+      new ComputerUseHelperFailure("failed", "Secure cleanup remains in progress."),
+    );
+    await expect(socket.call(3, "session.close", { sessionId: sessionA })).resolves.toMatchObject({
+      error: { code: "failed" },
+    });
+    expect(harness.calls.at(-1)).toEqual([
+      "session.close",
+      {
+        cleanupVersion: 1,
+        lockedUseConsole,
+        requireSecureRelock: true,
+        sessionId: sessionA,
+      },
+    ]);
+    macSession.set("interactive");
+
+    const callsBefore = harness.calls.length;
+    await expect(
+      socket.call(4, "session.open", { sessionId: sessionB, threadTitle: null }),
+    ).resolves.toMatchObject({ error: { code: "busy" } });
+    expect(harness.calls).toHaveLength(callsBefore);
+    await expect(
+      harness.server.activateView({
+        app: notes.identity,
+        deploymentId: "dep_test",
+        generation: 1,
+        machineId: "runner_test",
+        viewId,
+      } as never),
+    ).rejects.toMatchObject({ code: "busy" });
+    expect(harness.calls.some(([method]) => method === "view.activate")).toBe(false);
+  });
+
+  it("reconciles a close the helper refused without dropping anybody's connection", async () => {
     const harness = await bridgeHarness();
     harness.reply("session.open", openAnswer);
     const otherSlot = await harness.startBridge();
@@ -685,6 +1308,8 @@ describe("ComputerUseBridgeServer", () => {
     // The other slot's session is untouched and still its own.
     expect(second.events).toEqual([]);
     harness.fail("session.close", null);
+    const closes = () => harness.calls.filter(([method]) => method === "session.close").length;
+    await vi.waitFor(() => expect(closes()).toBe(2), { timeout: 3_000 });
     await expect(
       second.call(4, "session.observe", {
         app: notes,
@@ -693,7 +1318,7 @@ describe("ComputerUseBridgeServer", () => {
         sessionId: sessionB,
       }),
     ).resolves.toMatchObject({ id: 4, kind: "response", result: {} });
-    // The closed session's claim is gone, so the Run can open it again.
+    // The closed session's claim is reusable only after native reconciliation.
     await expect(
       first.call(5, "session.open", { sessionId: sessionA, threadTitle: null }),
     ).resolves.toMatchObject({ id: 5, result: { sessionId: sessionA } });
@@ -717,13 +1342,125 @@ describe("ComputerUseBridgeServer", () => {
 
     // Nothing waits on the Host or the Runner: the bridge says it again.
     await vi.waitFor(() => expect(closes()).toBe(tried + 1), { timeout: 3_000 });
-    // The claim went back at once, so it never keeps the helper connection up.
+    // Cleanup fences only that public ID; unrelated sessions remain usable.
     await expect(
       socket.call(3, "session.open", { sessionId: sessionB, threadTitle: null }),
     ).resolves.toMatchObject({ id: 3, result: { sessionId: sessionB } });
   });
 
-  it("sends no close again once the bridge has shut down", async () => {
+  it("does not admit a replacement until an old close retry confirms cleanup", async () => {
+    const harness = await bridgeHarness();
+    harness.reply("session.open", openAnswer);
+    const socket = await harness.connect(harness.token);
+    await socket.call(1, "session.open", { sessionId: sessionA, threadTitle: null });
+    harness.fail(
+      "session.close",
+      new ComputerUseHelperFailure("failed", "The Mac did not answer."),
+    );
+    await expect(socket.call(2, "session.close", { sessionId: sessionA })).resolves.toMatchObject({
+      error: { code: "failed" },
+    });
+    harness.fail("session.close", null);
+
+    await expect(
+      socket.call(3, "session.open", { sessionId: sessionA, threadTitle: "Replacement" }),
+    ).resolves.toMatchObject({ id: 3, error: { code: "no-session" } });
+    const closes = () => harness.calls.filter(([method]) => method === "session.close").length;
+    const beforeRetry = closes();
+    await vi.waitFor(() => expect(closes()).toBe(beforeRetry + 1), { timeout: 3_000 });
+    await expect(
+      socket.call(4, "session.open", { sessionId: sessionA, threadTitle: "Replacement" }),
+    ).resolves.toMatchObject({ id: 4, result: { sessionId: sessionA } });
+  });
+
+  it("reserves an explicit close before a same-Runner replacement can dispatch", async () => {
+    const harness = await bridgeHarness();
+    harness.reply("session.open", openAnswer);
+    const socket = await harness.connect(harness.token);
+    await socket.call(1, "session.open", { sessionId: sessionA, threadTitle: "Earlier" });
+    const releaseClose = harness.hold("session.close");
+
+    const closing = socket.call(2, "session.close", { sessionId: sessionA });
+    await vi.waitFor(() =>
+      expect(harness.calls).toContainEqual(["session.close", { sessionId: sessionA }]),
+    );
+    await expect(
+      socket.call(3, "session.open", { sessionId: sessionA, threadTitle: "Too early" }),
+    ).resolves.toMatchObject({ id: 3, error: { code: "no-session" } });
+    expect(harness.calls.filter(([method]) => method === "session.open")).toHaveLength(1);
+
+    releaseClose();
+    await expect(closing).resolves.toMatchObject({ id: 2, result: {} });
+    await expect(
+      socket.call(4, "session.open", { sessionId: sessionA, threadTitle: "Replacement" }),
+    ).resolves.toMatchObject({ id: 4, result: { sessionId: sessionA } });
+  });
+
+  it.each(["success", "no-session"] as const)(
+    "does not dispatch an open whose ownership was retired by an idempotent close (%s)",
+    async (closeResult) => {
+      const harness = await bridgeHarness();
+      harness.reply("session.open", openAnswer);
+      const socket = await harness.connect(harness.token);
+      const admission = harness.holdAdmission("session.open");
+
+      const opening = socket.call(1, "session.open", {
+        sessionId: sessionA,
+        threadTitle: "Handshake pending",
+      });
+      await admission.entered;
+
+      // Native has not seen the open. The close reaches it first and proves
+      // the session absent, retiring the bridge epoch before open admission
+      // resumes. Native may express that idempotently as success or absence.
+      if (closeResult === "no-session")
+        harness.fail(
+          "session.close",
+          new ComputerUseHelperFailure("no-session", "That session is not open."),
+        );
+      await expect(socket.call(2, "session.close", { sessionId: sessionA })).resolves.toMatchObject(
+        closeResult === "success"
+          ? { id: 2, result: {} }
+          : { id: 2, error: { code: "no-session" } },
+      );
+
+      admission.release();
+      await expect(opening).resolves.toMatchObject({ id: 1, error: { code: "no-session" } });
+      expect(harness.calls.filter(([method]) => method === "session.open")).toHaveLength(0);
+      expect(harness.agentSessions()).toEqual([]);
+    },
+  );
+
+  it("keeps explicit-close cleanup across helper transport loss", async () => {
+    const harness = await bridgeHarness();
+    harness.reply("session.open", openAnswer);
+    const socket = await harness.connect(harness.token);
+    await socket.call(1, "session.open", { sessionId: sessionA, threadTitle: "Earlier" });
+    const releaseClose = harness.hold("session.close");
+    harness.fail(
+      "session.close",
+      new ComputerUseHelperFailure("failed", "The helper connection ended."),
+    );
+
+    const closing = socket.call(2, "session.close", { sessionId: sessionA });
+    await vi.waitFor(() =>
+      expect(harness.calls).toContainEqual(["session.close", { sessionId: sessionA }]),
+    );
+    harness.loseHelper();
+    releaseClose();
+    await expect(closing).resolves.toMatchObject({ id: 2, error: { code: "failed" } });
+    await expect(
+      socket.call(3, "session.open", { sessionId: sessionA, threadTitle: "New lifetime" }),
+    ).resolves.toMatchObject({ id: 3, error: { code: "no-session" } });
+    harness.fail("session.close", null);
+    const closes = () => harness.calls.filter(([method]) => method === "session.close").length;
+    await vi.waitFor(() => expect(closes()).toBe(2), { timeout: 3_000 });
+    await expect(
+      socket.call(4, "session.open", { sessionId: sessionA, threadTitle: "New lifetime" }),
+    ).resolves.toMatchObject({ id: 4, result: { sessionId: sessionA } });
+  });
+
+  it("keeps shared cleanup alive after the initiating bridge has shut down", async () => {
     const harness = await bridgeHarness();
     harness.reply("session.open", openAnswer);
     const socket = await harness.connect(harness.token);
@@ -740,13 +1477,23 @@ describe("ComputerUseBridgeServer", () => {
     await vi.waitFor(() => expect(closes()).toBe(1));
 
     await harness.server.close();
-    // Shutting down ends the Runner's socket, and its cleanup closes the
-    // session it still held; nothing is sent once shutdown has finished.
+    // Slot disposal must not dispose the Mac-wide cleanup owner. Let the
+    // first close fail only after the bridge is gone, then let its shared
+    // retry confirm before another slot reuses the ID.
     const closesAtShutdown = closes();
     release();
-    await new Promise((resolvePromise) => setTimeout(resolvePromise, 2_500));
+    await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+    harness.fail("session.close", null);
+    await vi.waitFor(() => expect(closes()).toBe(closesAtShutdown + 1), { timeout: 3_000 });
 
-    expect(closes()).toBe(closesAtShutdown);
+    const otherSlot = await harness.startBridge();
+    const replacement = await otherSlot.connect(otherSlot.token);
+    await expect(
+      replacement.call(3, "session.open", {
+        sessionId: sessionA,
+        threadTitle: "After slot disposal",
+      }),
+    ).resolves.toMatchObject({ id: 3, result: { sessionId: sessionA } });
   });
 
   it("ends only the late request's session, across slots, and keeps both sockets", async () => {
@@ -916,16 +1663,199 @@ describe("ComputerUseBridgeServer", () => {
     );
     socket.close();
     await vi.waitFor(() => expect(harness.closedSockets()).toBe(1));
-    // Nothing is closed yet: the helper has not opened it.
-    expect(harness.calls.filter(([method]) => method === "session.close")).toHaveLength(0);
-
-    release();
-
-    // The answer arrives for a dead socket, so the Mac gets its session back
-    // instead of staying busy for a Run nobody can reach.
+    // Native close cancels the pending preparation gate immediately. Waiting
+    // for the open answer could otherwise authorize an abandoned request.
     await vi.waitFor(() =>
       expect(harness.calls).toContainEqual(["session.close", { sessionId: sessionA }]),
     );
+    const closesBeforeAnswer = harness.calls.filter(
+      ([method]) => method === "session.close",
+    ).length;
+
+    release();
+
+    await new Promise((resolvePromise) => setImmediate(resolvePromise));
+    expect(harness.calls.filter(([method]) => method === "session.close")).toHaveLength(
+      closesBeforeAnswer,
+    );
+  });
+
+  it("does not let a late abandoned open close another slot's replacement", async () => {
+    const harness = await bridgeHarness();
+    harness.reply("session.open", openAnswer);
+    const release = harness.hold("session.open");
+    const otherSlot = await harness.startBridge();
+    const first = await harness.connect(harness.token);
+    const second = await otherSlot.connect(otherSlot.token);
+
+    void first.call(1, "session.open", { sessionId: sessionA, threadTitle: "Abandoned" });
+    await vi.waitFor(() =>
+      expect(harness.calls.filter(([method]) => method === "session.open")).toHaveLength(1),
+    );
+    first.close();
+    await vi.waitFor(() => expect(harness.closedSockets()).toBe(1));
+    await vi.waitFor(() =>
+      expect(harness.calls).toContainEqual(["session.close", { sessionId: sessionA }]),
+    );
+
+    const replacement = second.call(2, "session.open", {
+      sessionId: sessionA,
+      threadTitle: "Replacement",
+    });
+    await vi.waitFor(() =>
+      expect(harness.calls.filter(([method]) => method === "session.open")).toHaveLength(2),
+    );
+    release();
+    await expect(replacement).resolves.toMatchObject({
+      id: 2,
+      result: { sessionId: sessionA },
+    });
+    await new Promise((resolvePromise) => setImmediate(resolvePromise));
+    expect(harness.calls.filter(([method]) => method === "session.close")).toHaveLength(1);
+    expect(harness.agentSessions()).toEqual([
+      { app: null, sessionId: sessionA, threadTitle: "Replacement" },
+    ]);
+  });
+
+  it("refuses an overlapping open from the same Runner before native admission", async () => {
+    const harness = await bridgeHarness();
+    harness.reply("session.open", openAnswer);
+    const release = harness.hold("session.open");
+    const socket = await harness.connect(harness.token);
+
+    const first = socket.call(1, "session.open", {
+      sessionId: sessionA,
+      threadTitle: "Earlier",
+    });
+    await vi.waitFor(() =>
+      expect(harness.calls.filter(([method]) => method === "session.open")).toHaveLength(1),
+    );
+    const replacement = socket.call(2, "session.open", {
+      sessionId: sessionA,
+      threadTitle: "Replacement",
+    });
+    await expect(replacement).resolves.toMatchObject({ error: { code: "no-session" }, id: 2 });
+    expect(harness.calls.filter(([method]) => method === "session.open")).toHaveLength(1);
+
+    release();
+    await expect(first).resolves.toMatchObject({
+      id: 1,
+      result: { sessionId: sessionA },
+    });
+    expect(harness.agentSessions()).toEqual([
+      { app: null, sessionId: sessionA, threadTitle: "Earlier" },
+    ]);
+  });
+
+  it("admits a same-Runner retry after a timed-out open is confirmed closed", async () => {
+    const harness = await bridgeHarness({ graceMs: 5 });
+    harness.reply("session.open", openAnswer);
+    const releaseOpen = harness.hold("session.open");
+    const socket = await harness.connect(harness.token);
+
+    await expect(
+      socket.call(1, "session.open", { sessionId: sessionA, threadTitle: "Timed out" }, 5),
+    ).resolves.toMatchObject({ error: expect.any(Object), id: 1 });
+    await vi.waitFor(() =>
+      expect(harness.calls).toContainEqual(["session.close", { sessionId: sessionA }]),
+    );
+
+    const retry = socket.call(2, "session.open", {
+      sessionId: sessionA,
+      threadTitle: "Retry",
+    });
+    await vi.waitFor(() =>
+      expect(harness.calls.filter(([method]) => method === "session.open")).toHaveLength(2),
+    );
+    releaseOpen();
+
+    await expect(retry).resolves.toMatchObject({
+      id: 2,
+      result: { sessionId: sessionA },
+    });
+    expect(harness.agentSessions()).toEqual([
+      { app: null, sessionId: sessionA, threadTitle: "Retry" },
+    ]);
+  });
+
+  it("reserves a timed-out open across slots until a close retry confirms cleanup", async () => {
+    const harness = await bridgeHarness({ graceMs: 5 });
+    harness.reply("session.open", openAnswer);
+    const releaseOpen = harness.hold("session.open");
+    harness.fail(
+      "session.close",
+      new ComputerUseHelperFailure("failed", "The Mac did not answer."),
+    );
+    const otherSlot = await harness.startBridge();
+    const first = await harness.connect(harness.token);
+    const second = await otherSlot.connect(otherSlot.token);
+
+    await expect(
+      first.call(1, "session.open", { sessionId: sessionA, threadTitle: "Timed out" }, 5),
+    ).resolves.toMatchObject({ error: expect.any(Object), id: 1 });
+    const closes = () => harness.calls.filter(([method]) => method === "session.close").length;
+    await vi.waitFor(() => expect(closes()).toBe(1));
+
+    await expect(
+      second.call(2, "session.open", { sessionId: sessionA, threadTitle: "Too early" }),
+    ).resolves.toMatchObject({ error: { code: "no-session" }, id: 2 });
+    expect(harness.calls.filter(([method]) => method === "session.open")).toHaveLength(1);
+
+    harness.fail("session.close", null);
+    await vi.waitFor(() => expect(closes()).toBe(2), { timeout: 3_000 });
+    const replacement = second.call(3, "session.open", {
+      sessionId: sessionA,
+      threadTitle: "Replacement",
+    });
+    await vi.waitFor(() =>
+      expect(harness.calls.filter(([method]) => method === "session.open")).toHaveLength(2),
+    );
+    releaseOpen();
+    await expect(replacement).resolves.toMatchObject({
+      id: 3,
+      result: { sessionId: sessionA },
+    });
+  });
+
+  it("retains a timed-out open epoch until cleanup confirms after transport loss", async () => {
+    const harness = await bridgeHarness({ graceMs: 5 });
+    harness.reply("session.open", openAnswer);
+    const releaseOpen = harness.hold("session.open");
+    const releaseClose = harness.hold("session.close");
+    const socket = await harness.connect(harness.token);
+
+    await expect(
+      socket.call(1, "session.open", { sessionId: sessionA, threadTitle: "Timed out" }, 5),
+    ).resolves.toMatchObject({ error: expect.any(Object), id: 1 });
+    await vi.waitFor(() =>
+      expect(harness.calls).toContainEqual(["session.close", { sessionId: sessionA }]),
+    );
+
+    harness.loseHelper();
+    await expect(
+      socket.call(2, "session.open", {
+        sessionId: sessionA,
+        threadTitle: "Too early",
+      }),
+    ).resolves.toMatchObject({ id: 2, error: { code: "no-session" } });
+    releaseOpen();
+    releaseClose();
+    await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+    await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+    const retry = socket.call(3, "session.open", {
+      sessionId: sessionA,
+      threadTitle: "New helper lifetime",
+    });
+    await vi.waitFor(() =>
+      expect(harness.calls.filter(([method]) => method === "session.open")).toHaveLength(2),
+    );
+    await expect(retry).resolves.toMatchObject({
+      id: 3,
+      result: { sessionId: sessionA },
+    });
+    expect(harness.agentSessions()).toEqual([
+      { app: null, sessionId: sessionA, threadTitle: "New helper lifetime" },
+    ]);
   });
 
   it("refuses a second Runner opening the same session while the first is in flight", async () => {
@@ -1138,12 +2068,20 @@ function dataInvoke(definitionId: string, access: "read" | "read-write"): unknow
 }
 
 function openAnswer(params: unknown): unknown {
-  return { sessionId: (params as { readonly sessionId: unknown }).sessionId };
+  const opened = params as { readonly allowLockedUse?: true; readonly sessionId: unknown };
+  return {
+    sessionId: opened.sessionId,
+    ...(opened.allowLockedUse === true ? { lockedUse: true, lockedUseConsole } : {}),
+  };
 }
 
 async function bridgeHarness(
   options: {
+    readonly macSession?: ReturnType<typeof sessionSource>;
+    readonly reportSession?: boolean;
     readonly iphone?: DesktopIphoneRunnerPort;
+    readonly lockedUseReady?: boolean;
+    readonly lockedUsePort?: ComputerUseBridgeServerOptions["lockedUse"];
     readonly graceMs?: number;
     readonly ownerInputVersion?: 2 | undefined;
     readonly passwords?: PasswordsAuthorityPort;
@@ -1154,6 +2092,11 @@ async function bridgeHarness(
   const requestOptions = new Map<string, ComputerUseHelperRequestOptions | undefined>();
   const handlers = new Map<string, (params: unknown) => unknown>();
   const failures = new Map<string, unknown>();
+  /** Delays the helper client's final admission check, as a slow handshake does. */
+  const admissionGates = new Map<
+    string,
+    { entered: () => void; release: () => void; waiting: Promise<void> }
+  >();
   /** Methods held open until the test releases them, to drive the races. */
   const gates = new Map<string, { release: () => void; waiting: Promise<void> }>();
   const eventListeners = new Set<(event: ComputerUseHelperEvent) => void>();
@@ -1191,24 +2134,55 @@ async function bridgeHarness(
       return { accessibility: "denied", screenRecording: "denied" };
     },
     request: async (method: ComputerUseHelperMethod, params: unknown, options) => {
+      const admissionGate = admissionGates.get(method);
+      admissionGate?.entered();
+      await admissionGate?.waiting;
+      if (options?.admitted && !options.admitted()) {
+        throw new ComputerUseHelperFailure(
+          "stopped-by-user",
+          "Agents were stopped on this Mac from the Opensteer menu bar.",
+        );
+      }
+      if (method === "session.close") ComputerUseSessionParamsSchema.parse(params);
       calls.push([method, params]);
       requestOptions.set(method, options);
       await gates.get(method)?.waiting;
       const failure = failures.get(method);
-      if (failure) throw failure;
-      return (handlers.get(method)?.(params) ?? {}) as never;
+      if (failure) {
+        options?.onWireSettled?.();
+        throw failure;
+      }
+      options?.onWireSettled?.();
+      const defaultResult =
+        method === "session.close" &&
+        (params as { readonly requireSecureRelock?: true }).requireSecureRelock === true
+          ? { cleanupConfirmed: true as const }
+          : {};
+      return (handlers.get(method)?.(params) ?? defaultResult) as never;
     },
   };
   const ownership = new ComputerUseSessionOwnership();
+  const cleanupCoordinator = new ComputerUseSessionCleanupCoordinator({
+    helper,
+    now: () => clock.at,
+    ownership,
+  });
   const permissionRequired = vi.fn();
   const servers: ComputerUseBridgeServer[] = [];
   const clients: WebSocket[] = [];
   let closedSockets = 0;
   const createBridge = () => {
     const server = new ComputerUseBridgeServer({
+      cleanup: cleanupCoordinator,
       ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }),
       ...(options.passwords ? { passwords: options.passwords } : {}),
+      macSession: options.macSession,
       helper,
+      ...(options.lockedUsePort
+        ? { lockedUse: options.lockedUsePort }
+        : options.lockedUseReady
+          ? { lockedUse: { console: () => lockedUseConsole } }
+          : {}),
       ...(options.iphone ? { iphone: options.iphone } : {}),
       now: () => clock.at,
       onDataPermissionRequired: permissionRequired,
@@ -1224,9 +2198,11 @@ async function bridgeHarness(
   };
   const firstBridge = await startBridge();
   cleanups.push(async () => {
+    for (const gate of admissionGates.values()) gate.release();
     for (const gate of gates.values()) gate.release();
     for (const client of clients) client.close();
     for (const server of servers.reverse()) await server.close();
+    cleanupCoordinator.dispose();
   });
   const connect = async (
     url: URL,
@@ -1237,6 +2213,7 @@ async function bridgeHarness(
   ) => {
     const socket = new WebSocket(url, {
       headers: {
+        ...(options.reportSession ? { "x-opensteer-mac-session": "1" } : {}),
         ...(iphoneScreen ? { "x-opensteer-iphone-screen": "1" } : {}),
         ...(videoProfile === undefined
           ? {}
@@ -1289,6 +2266,7 @@ async function bridgeHarness(
     };
   };
   return {
+    agentSessions: () => ownership.agentSessions(),
     calls,
     closedSockets: () => closedSockets,
     connect: async (
@@ -1305,6 +2283,25 @@ async function bridgeHarness(
     fail: (method: string, error: unknown) => {
       if (error === null) failures.delete(method);
       else failures.set(method, error);
+    },
+    /** Delays final helper dispatch until the returned release is called. */
+    holdAdmission: (method: string) => {
+      let markEntered = (): void => undefined;
+      let release = (): void => undefined;
+      const entered = new Promise<void>((resolvePromise) => {
+        markEntered = resolvePromise;
+      });
+      const waiting = new Promise<void>((resolvePromise) => {
+        release = resolvePromise;
+      });
+      admissionGates.set(method, { entered: markEntered, release, waiting });
+      return {
+        entered,
+        release: () => {
+          admissionGates.delete(method);
+          release();
+        },
+      };
     },
     /** Holds every later call to `method` until the returned function runs. */
     hold: (method: string) => {
@@ -1323,6 +2320,7 @@ async function bridgeHarness(
       for (const listener of Array.from(disconnectListeners)) listener();
     },
     clock,
+    disposeCleanup: () => cleanupCoordinator.dispose(),
     options: (method: string) => requestOptions.get(method),
     permissionRequired,
     readinessOptions: () => [...readinessOptions],
@@ -1355,6 +2353,383 @@ it("waits for the worker's agent sessions to close before confirming its disconn
   runner.close();
   await expect(confirmed).resolves.toBe(true);
   expect(h.calls).toContainEqual(["session.close", { sessionId }]);
+});
+
+it("fences both control and media upgrades before taking the worker drain snapshot", async () => {
+  const h = await bridgeHarness();
+  const drain = h.server.beginWorkerShutdown();
+
+  await expect(h.connect(h.token)).rejects.toThrow(/upgrade refused: 409/);
+  const mediaUrl = new URL(h.server.url);
+  mediaUrl.pathname = `${mediaUrl.pathname}/display/${crypto.randomUUID()}`;
+  const media = new WebSocket(mediaUrl, {
+    headers: { authorization: `Bearer ${h.token}` },
+  });
+  await expect(
+    new Promise<number>((resolvePromise, rejectPromise) => {
+      media.once("unexpected-response", (_request, response) => {
+        response.resume();
+        resolvePromise(response.statusCode ?? 0);
+      });
+      media.once("error", rejectPromise);
+    }),
+  ).resolves.toBe(409);
+  await expect(drain.withinGrace).resolves.toBe(true);
+  await expect(drain.settled).resolves.toBe(true);
+});
+
+it("closes an existing control socket instead of accepting work after its worker is fenced", async () => {
+  const h = await bridgeHarness();
+  const runner = await h.connect(h.token);
+  const drain = h.server.beginWorkerShutdown();
+
+  runner.send({
+    id: 1,
+    kind: "request",
+    method: "session.open",
+    params: { sessionId: sessionA, threadTitle: null },
+  });
+  await vi.waitFor(() => expect(h.closedSockets()).toBe(1));
+  expect(h.calls).toEqual([]);
+  await expect(drain.settled).resolves.toBe(true);
+});
+
+it("rechecks the exact worker epoch at final helper dispatch", async () => {
+  const h = await bridgeHarness();
+  const runner = await h.connect(h.token);
+  const admission = h.holdAdmission("session.open");
+  const opening = runner.call(1, "session.open", {
+    sessionId: sessionA,
+    threadTitle: null,
+  });
+  await admission.entered;
+
+  const drain = h.server.beginWorkerShutdown();
+  admission.release();
+  await expect(opening).resolves.toMatchObject({
+    error: { code: "unsupported", message: expect.stringContaining("stopping") },
+  });
+  expect(h.calls).toEqual([]);
+  runner.close();
+  await expect(drain.settled).resolves.toBe(true);
+});
+
+it("does not resume a kept bridge until its exact worker cleanup settles", async () => {
+  const h = await bridgeHarness();
+  const runner = await h.connect(h.token);
+  h.reply("session.open", openAnswer);
+  await runner.call(1, "session.open", { sessionId: sessionA, threadTitle: null });
+  h.fail(
+    "session.close",
+    new ComputerUseHelperFailure("failed", "Secure cleanup is still pending."),
+  );
+
+  const drain = h.server.beginWorkerShutdown();
+  runner.close();
+  const closes = () => h.calls.filter(([method]) => method === "session.close").length;
+  await vi.waitFor(() => expect(closes()).toBe(1));
+  const resumed = vi.fn();
+  const resuming = h.server.resumeWorker().then(resumed);
+  await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+  expect(resumed).not.toHaveBeenCalled();
+
+  h.fail("session.close", null);
+  await vi.waitFor(() => expect(closes()).toBe(2), { timeout: 3_000 });
+  await expect(drain.settled).resolves.toBe(true);
+  await resuming;
+  const replacement = await h.connect(h.token);
+  await expect(
+    replacement.call(2, "session.open", { sessionId: sessionA, threadTitle: null }),
+  ).resolves.toMatchObject({ id: 2, result: { sessionId: sessionA } });
+});
+
+it("does not confirm worker disconnect while explicit-close reconciliation is outstanding", async () => {
+  const h = await bridgeHarness();
+  const runner = await h.connect(h.token);
+  const sessionId = sessionA;
+  h.reply("session.open", openAnswer);
+  await runner.call(1, "session.open", { sessionId, threadTitle: null });
+  h.fail(
+    "session.close",
+    new ComputerUseHelperFailure("failed", "The helper did not confirm cleanup."),
+  );
+  await expect(runner.call(2, "session.close", { sessionId })).resolves.toMatchObject({
+    id: 2,
+    error: { code: "failed" },
+  });
+
+  const confirmed = vi.fn();
+  const drained = h.server.workerDisconnected().withinGrace.then(confirmed);
+  runner.close();
+  await vi.waitFor(() => expect(h.closedSockets()).toBe(1));
+  await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+  expect(confirmed).not.toHaveBeenCalled();
+
+  // Transport loss is not secure confirmation. Reconciliation on the next
+  // authenticated socket remains part of this worker's drain.
+  h.loseHelper();
+  await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+  expect(confirmed).not.toHaveBeenCalled();
+  h.fail("session.close", null);
+  const closes = () => h.calls.filter(([method]) => method === "session.close").length;
+  await vi.waitFor(() => expect(closes()).toBe(2), { timeout: 3_000 });
+  await drained;
+  expect(confirmed).toHaveBeenCalledWith(true);
+});
+
+it("keeps a native stopped-session relock in the worker drain until retry confirms it", async () => {
+  const h = await bridgeHarness();
+  const runner = await h.connect(h.token);
+  h.reply("session.open", openAnswer);
+  await runner.call(1, "session.open", { sessionId: sessionA, threadTitle: null });
+  h.fail(
+    "session.close",
+    new ComputerUseHelperFailure("failed", "Secure relock is still pending."),
+  );
+
+  h.emit({
+    event: "session.stopped",
+    params: { cleanupPending: true, lockedUseConsole, reason: "user", sessionId: sessionA },
+  });
+  await vi.waitFor(() =>
+    expect(runner.events).toContainEqual({
+      event: "session.stopped",
+      kind: "event",
+      params: { cleanupPending: true, lockedUseConsole, reason: "user", sessionId: sessionA },
+    }),
+  );
+  const closes = () => h.calls.filter(([method]) => method === "session.close").length;
+  await vi.waitFor(() => expect(closes()).toBe(1));
+
+  const confirmed = vi.fn();
+  const drained = h.server.workerDisconnected().withinGrace.then(confirmed);
+  runner.close();
+  await vi.waitFor(() => expect(h.closedSockets()).toBe(1));
+  await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+  expect(confirmed).not.toHaveBeenCalled();
+
+  h.fail("session.close", null);
+  await vi.waitFor(() => expect(closes()).toBe(2), { timeout: 3_000 });
+  await drained;
+  expect(confirmed).toHaveBeenCalledWith(true);
+});
+
+it("requires a native secure-cleanup receipt before settling a stopped-session drain", async () => {
+  const h = await bridgeHarness();
+  const runner = await h.connect(h.token);
+  h.reply("session.open", openAnswer);
+  await runner.call(1, "session.open", { sessionId: sessionA, threadTitle: null });
+  h.reply("session.close", () => ({}));
+
+  h.emit({
+    event: "session.stopped",
+    params: { cleanupPending: true, lockedUseConsole, reason: "user", sessionId: sessionA },
+  });
+  const closes = () => h.calls.filter(([method]) => method === "session.close");
+  await vi.waitFor(() => expect(closes()).toHaveLength(1));
+  expect(closes()[0]).toEqual([
+    "session.close",
+    { cleanupVersion: 1, requireSecureRelock: true, lockedUseConsole, sessionId: sessionA },
+  ]);
+
+  const confirmed = vi.fn();
+  const drained = h.server.workerDisconnected().withinGrace.then(confirmed);
+  runner.close();
+  await vi.waitFor(() => expect(h.closedSockets()).toBe(1));
+  await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+  expect(confirmed).not.toHaveBeenCalled();
+
+  h.reply("session.close", () => ({ cleanupConfirmed: true }));
+  await vi.waitFor(() => expect(closes()).toHaveLength(2), { timeout: 3_000 });
+  await drained;
+  expect(confirmed).toHaveBeenCalledWith(true);
+});
+
+it("settles a pending secure-cleanup drain as unconfirmed when its coordinator disposes", async () => {
+  const h = await bridgeHarness();
+  const runner = await h.connect(h.token);
+  h.reply("session.open", openAnswer);
+  await runner.call(1, "session.open", { sessionId: sessionA, threadTitle: null });
+  h.fail(
+    "session.close",
+    new ComputerUseHelperFailure("failed", "Secure relock is still pending."),
+  );
+  h.emit({
+    event: "session.stopped",
+    params: { cleanupPending: true, lockedUseConsole, reason: "user", sessionId: sessionA },
+  });
+  await vi.waitFor(() =>
+    expect(h.calls).toContainEqual([
+      "session.close",
+      { cleanupVersion: 1, requireSecureRelock: true, lockedUseConsole, sessionId: sessionA },
+    ]),
+  );
+
+  const confirmed = vi.fn();
+  const drained = h.server.workerDisconnected().withinGrace.then(confirmed);
+  runner.close();
+  await vi.waitFor(() => expect(h.closedSockets()).toBe(1));
+  await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+  expect(confirmed).not.toHaveBeenCalled();
+
+  h.disposeCleanup();
+  await drained;
+  expect(confirmed).toHaveBeenCalledWith(false);
+});
+
+it("keeps failed-open relock cleanup in the worker drain until retry confirms it", async () => {
+  const h = await bridgeHarness();
+  const runner = await h.connect(h.token);
+  h.fail(
+    "session.open",
+    new ComputerUseHelperFailure("failed", "Secure relock is still pending.", {
+      cleanupPending: true,
+      lockedUseConsole,
+    }),
+  );
+  h.fail(
+    "session.close",
+    new ComputerUseHelperFailure("failed", "Secure relock is still pending."),
+  );
+
+  await expect(
+    runner.call(1, "session.open", { sessionId: sessionA, threadTitle: null }),
+  ).resolves.toMatchObject({ id: 1, error: { code: "failed" } });
+  const closes = () => h.calls.filter(([method]) => method === "session.close").length;
+  await vi.waitFor(() => expect(closes()).toBe(1));
+  expect(h.agentSessions()).toEqual([]);
+
+  const confirmed = vi.fn();
+  const drained = h.server.workerDisconnected().withinGrace.then(confirmed);
+  runner.close();
+  await vi.waitFor(() => expect(h.closedSockets()).toBe(1));
+  await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+  expect(confirmed).not.toHaveBeenCalled();
+
+  h.fail("session.close", null);
+  await vi.waitFor(() => expect(closes()).toBe(2), { timeout: 3_000 });
+  await drained;
+  expect(confirmed).toHaveBeenCalledWith(true);
+});
+
+it.each(["retry", "transport-loss-then-retry"] as const)(
+  "keeps a timed-out session operation in the worker drain until cleanup settles by %s",
+  async (settlement) => {
+    const h = await bridgeHarness({ graceMs: 5 });
+    const runner = await h.connect(h.token);
+    h.reply("session.open", openAnswer);
+    await runner.call(1, "session.open", { sessionId: sessionA, threadTitle: null });
+    h.hold("session.observe");
+    h.fail(
+      "session.close",
+      new ComputerUseHelperFailure("failed", "The helper did not confirm cleanup."),
+    );
+
+    const observing = runner.call(
+      2,
+      "session.observe",
+      {
+        app: notes,
+        includeScreenshot: true,
+        sessionId: sessionA,
+        window: "window-1",
+      },
+      5,
+    );
+    await vi.waitFor(() => expect(h.options("session.observe")).toBeDefined());
+    // Fence while the original request is still tracked. Its timeout will
+    // register cleanup during the drain, which must be picked up by the
+    // quiescent re-snapshot loop rather than escaping shutdown proof.
+    const exactDrain = h.server.beginWorkerShutdown().settled;
+    runner.close();
+    await expect(observing).resolves.toMatchObject({ id: 2, error: { code: "failed" } });
+    const closes = () => h.calls.filter(([method]) => method === "session.close").length;
+    await vi.waitFor(() => expect(closes()).toBe(1));
+
+    const confirmed = vi.fn();
+    const drained = exactDrain.then(confirmed);
+    await vi.waitFor(() => expect(h.closedSockets()).toBe(1));
+    await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+    expect(confirmed).not.toHaveBeenCalled();
+
+    if (settlement === "retry") {
+      h.fail("session.close", null);
+      await vi.waitFor(() => expect(closes()).toBe(2), { timeout: 3_000 });
+    } else {
+      h.loseHelper();
+      await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+      expect(confirmed).not.toHaveBeenCalled();
+      h.fail("session.close", null);
+      await vi.waitFor(() => expect(closes()).toBe(2), { timeout: 3_000 });
+    }
+    await drained;
+    expect(confirmed).toHaveBeenCalledWith(true);
+  },
+);
+
+it("does not keep an interruption unconfirmed after its cleanup retry succeeds", async () => {
+  const macSession = sessionSource("interactive");
+  const h = await bridgeHarness({ macSession });
+  const runner = await h.connect(h.token);
+  h.reply("session.open", openAnswer);
+  await runner.call(1, "session.open", { sessionId: sessionA, threadTitle: null });
+  h.fail(
+    "session.close",
+    new ComputerUseHelperFailure("failed", "The helper did not confirm cleanup."),
+  );
+
+  macSession.set("locked");
+  const closes = () => h.calls.filter(([method]) => method === "session.close").length;
+  await vi.waitFor(() => expect(closes()).toBe(1));
+  const confirmed = vi.fn();
+  const drained = h.server.workerDisconnected().withinGrace.then(confirmed);
+  runner.close();
+  await vi.waitFor(() => expect(h.closedSockets()).toBe(1));
+  await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+  expect(confirmed).not.toHaveBeenCalled();
+
+  h.fail("session.close", null);
+  await vi.waitFor(() => expect(closes()).toBe(2), { timeout: 3_000 });
+  await drained;
+  expect(confirmed).toHaveBeenCalledWith(true);
+});
+
+it.each([true, false])(
+  "remembers prior connection cleanup (%s) across reconnects",
+  async (firstResult) => {
+    const close = vi.fn().mockResolvedValueOnce(firstResult).mockResolvedValue(true);
+    const h = await bridgeHarness({ iphone: { connect: () => ({ request: vi.fn(), close }) } });
+    const first = await h.connect(h.token, undefined, undefined, true);
+    first.close();
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+    const next = await h.connect(h.token, undefined, undefined, true);
+    const drain = h.server.beginWorkerShutdown();
+    next.close();
+    await expect(drain.settled).resolves.toBe(firstResult);
+    expect(close).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("does not reopen a worker lifetime whose cleanup was unconfirmed", async () => {
+  let closes = 0;
+  const h = await bridgeHarness({
+    iphone: {
+      connect: () => ({
+        request: vi.fn(),
+        close: async () => ++closes !== 1,
+      }),
+    },
+  });
+
+  const first = await h.connect(h.token, undefined, undefined, true);
+  const firstDrain = h.server.workerDisconnected().withinGrace;
+  first.close();
+  await expect(firstDrain).resolves.toBe(false);
+
+  await expect(h.server.resumeWorker()).rejects.toThrow(/did not confirm cleanup/);
+  await expect(h.connect(h.token, undefined, undefined, true)).rejects.toThrow(
+    /upgrade refused: 409/,
+  );
 });
 
 it.each([true, false])(

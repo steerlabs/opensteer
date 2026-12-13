@@ -8,6 +8,7 @@ import { ComputerAppIdentitySchema, WindowIdSchema } from "@opensteer/core";
 import { WebSocket } from "ws";
 import type { RunId } from "@opensteer/core";
 import {
+  type MacSessionState,
   macWindowVideoParams,
   displayMaxEnvelopeBytes,
   computerUseBridgePasswordsResults,
@@ -132,11 +133,12 @@ export class ComputerUseHandler {
 
   readonly #passwordListeners = new Set<(event: PasswordSignInAuthorityEvent) => void>();
   #loginTextNegotiated = false;
-  #passwordsBridgeConfirmed = false;
   #passwordCapabilities: {
     authority: 2 | null;
     receiver: LoginReceiverKey | null;
   } = { authority: null, receiver: null };
+  #macSession: MacSessionState | undefined;
+  readonly #sessionListeners = new Set<() => void>();
   readonly #grantListeners = new Set<() => void>();
   readonly #readinessListeners = new Set<(reason: ReadinessChange) => void>();
   readonly #now: () => number;
@@ -320,9 +322,7 @@ export class ComputerUseHandler {
   async passwordsCapabilities(deadline = this.#now() + computerUsePermissionsTimeoutMs) {
     try {
       this.#passwordCapabilities = await this.#request("passwords.capabilities", {}, { deadline });
-      this.#passwordsBridgeConfirmed = true;
     } catch {
-      this.#passwordsBridgeConfirmed = false;
       this.#passwordCapabilities = { authority: null, receiver: null };
     }
     return this.#passwordCapabilities;
@@ -652,6 +652,7 @@ export class ComputerUseHandler {
 
   /** The bridge connection owns all native work, including pending opens. */
   releaseSessions(): void {
+    this.#setMacSession(undefined);
     this.#readinessEpoch += 1;
     this.#readiness = undefined;
     this.#forgetEverySession();
@@ -664,7 +665,21 @@ export class ComputerUseHandler {
     return () => this.#listeners.delete(listener);
   }
 
-  /** The person's answers and desktop main's requests for the whole list. */
+  macSession(): MacSessionState | undefined {
+    return this.#macSession;
+  }
+
+  onMacSessionChanged(listener: () => void): () => void {
+    this.#sessionListeners.add(listener);
+    return () => this.#sessionListeners.delete(listener);
+  }
+
+  #setMacSession(state: MacSessionState | undefined): void {
+    if (this.#macSession === state) return;
+    this.#macSession = state;
+    for (const listener of this.#sessionListeners) listener();
+  }
+
   /** The person at the Mac answered macOS about a grant. */
   onGrantsChanged(listener: () => void): () => void {
     this.#grantListeners.add(listener);
@@ -686,6 +701,7 @@ export class ComputerUseHandler {
   /** Hands desktop main what the Host did with one of its answers. */
 
   close(): void {
+    this.#setMacSession(undefined);
     this.#readinessEpoch += 1;
     this.#readiness = undefined;
     this.#forgetEverySession();
@@ -728,7 +744,9 @@ export class ComputerUseHandler {
           {
             sessionId,
             threadTitle: frame.threadTitle,
-            ...(this.#passwordsBridgeConfirmed ? { runId: frame.runId } : {}),
+            // Bindings also have a runId. Only the Host can attest to Run authority.
+            ...(frame.allowLockedUse ? { allowLockedUse: true as const } : {}),
+            runId: frame.runId,
           },
           { deadline },
         );
@@ -836,6 +854,10 @@ export class ComputerUseHandler {
   }
 
   #receiveEvent(event: ComputerUseBridgeEvent): void {
+    if (event.event === "mac.session") {
+      this.#setMacSession(event.state);
+      return;
+    }
     if (
       event.event === "iphone.targetsChanged" ||
       event.event === "iphone.standbyPresence" ||
@@ -896,7 +918,7 @@ export class ComputerUseHandler {
   }
 
   #bridgeLost(): void {
-    this.#passwordsBridgeConfirmed = false;
+    this.#setMacSession(undefined);
     this.#passwordCapabilities = { authority: null, receiver: null };
     this.#readinessEpoch += 1;
     this.#readiness = undefined;

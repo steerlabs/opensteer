@@ -46,6 +46,7 @@ import {
   ComputerUseSessionObserveParamsSchema,
   ComputerUseSessionOpenParamsSchema,
   ComputerUseSessionOpenResultSchema,
+  ComputerUseSessionParamsSchema,
   ComputerUseInstalledAppsParamsSchema,
   ComputerUseInstalledAppsResultSchema,
   computerAppIdentityKey,
@@ -552,6 +553,70 @@ describe("computer use helper protocol 11", () => {
     expect(ComputerUseSessionOpenResultSchema.parse({ sessionId })).toEqual({ sessionId });
     expect(
       ComputerUseSessionOpenResultSchema.safeParse({ apps: [target], sessionId }).success,
+    ).toBe(false);
+  });
+
+  it("negotiates secure cleanup metadata without changing legacy session shapes", () => {
+    const lockedUseConsole = { loginId: 7, userId: 501 };
+    expect(
+      ComputerUseSessionOpenParamsSchema.parse({
+        allowLockedUse: true,
+        cleanupVersion: 1,
+        sessionId,
+        threadTitle: null,
+      }),
+    ).toEqual({ allowLockedUse: true, cleanupVersion: 1, sessionId, threadTitle: null });
+    expect(
+      ComputerUseSessionOpenResultSchema.parse({
+        lockedUse: true,
+        lockedUseConsole,
+        sessionId,
+      }),
+    ).toEqual({ lockedUse: true, lockedUseConsole, sessionId });
+    expect(
+      ComputerUseSessionOpenResultSchema.safeParse({ lockedUse: true, sessionId }).success,
+    ).toBe(false);
+    expect(
+      ComputerUseSessionParamsSchema.parse({
+        cleanupVersion: 1,
+        requireSecureRelock: true,
+        lockedUseConsole,
+        sessionId,
+      }),
+    ).toEqual({ cleanupVersion: 1, requireSecureRelock: true, lockedUseConsole, sessionId });
+    expect(
+      ComputerUseSessionParamsSchema.safeParse({
+        cleanupVersion: 1,
+        requireSecureRelock: true,
+        sessionId,
+      }).success,
+    ).toBe(false);
+    expect(
+      ComputerUseSessionParamsSchema.safeParse({
+        requireSecureRelock: true,
+        lockedUseConsole,
+        sessionId,
+      }).success,
+    ).toBe(false);
+    for (const lockedUseConsole of [
+      { loginId: -1, userId: 501 },
+      { loginId: 1.5, userId: 501 },
+      { loginId: 7, userId: 0x1_0000_0000 },
+    ])
+      expect(
+        ComputerUseSessionParamsSchema.safeParse({
+          cleanupVersion: 1,
+          requireSecureRelock: true,
+          lockedUseConsole,
+          sessionId,
+        }).success,
+      ).toBe(false);
+    expect(computerUseHelperResults["session.close"].parse({})).toEqual({});
+    expect(computerUseHelperResults["session.close"].parse({ cleanupConfirmed: true })).toEqual({
+      cleanupConfirmed: true,
+    });
+    expect(
+      computerUseHelperResults["session.close"].safeParse({ cleanupConfirmed: false }).success,
     ).toBe(false);
   });
 

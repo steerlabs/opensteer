@@ -16,7 +16,15 @@ import {
   type AppUiAction,
 } from "@opensteer/shared/appSdk";
 import { isRecord } from "@opensteer/shared/isRecord";
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   ActivityIndicator,
   Linking,
@@ -78,9 +86,12 @@ export function AppFrame(props: {
           ? pluginNoPageMessage
           : null;
   // A page whose address names no host never reaches the web view: it is a failed page.
-  const source = view
-    ? frameSource(view.url, props.client?.handleAppBridgeMock !== undefined)
-    : null;
+  const viewUrl = view?.url ?? null;
+  const mockBridge = props.client?.handleAppBridgeMock !== undefined;
+  const source = useMemo(
+    () => (viewUrl ? frameSource(viewUrl, mockBridge) : null),
+    [mockBridge, viewUrl],
+  );
   const unusable = view !== null && source === null;
   useEffect(() => {
     if (view) onTitle?.(view.title);
@@ -160,11 +171,14 @@ function openExternal(url: string): void {
  */
 function useAppLinks(): (url: string) => void {
   const links = useConversationLinks();
-  return (url) => {
-    if (!/^https?:\/\//iu.test(url)) return;
-    if (links) links.open(url);
-    else openExternal(url);
-  };
+  return useCallback(
+    (url: string) => {
+      if (!/^https?:\/\//iu.test(url)) return;
+      if (links) links.open(url);
+      else openExternal(url);
+    },
+    [links],
+  );
 }
 
 /** What a page's web view loads. */
@@ -202,35 +216,45 @@ export function frameSource(url: string, mock: boolean): FrameSource | null {
  * of the app's frame says nothing reliable about a tap (Android omits its kind, and a script's
  * synthetic click reads as one on iOS), so it goes to the system, as every app link once did.
  */
-function isolation(url: string, source: FrameSource, open: (url: string) => void): WebViewProps {
-  return {
-    source,
-    // Route every scheme through our policy; WebView otherwise opens non-whitelisted URLs itself.
-    originWhitelist: ["*"],
-    // A link preview offers Copy and Share of a URL that can carry the private view token.
-    allowsLinkPreview: false,
-    sharedCookiesEnabled: false,
-    thirdPartyCookiesEnabled: false,
-    allowFileAccess: false,
-    allowFileAccessFromFileURLs: false,
-    allowUniversalAccessFromFileURLs: false,
-    mixedContentMode: "never",
-    geolocationEnabled: false,
-    mediaCapturePermissionGrantType: "deny",
-    allowsInlineMediaPlayback: false,
-    javaScriptCanOpenWindowsAutomatically: false,
-    setSupportMultipleWindows: true,
-    onShouldStartLoadWithRequest: (request): boolean => {
-      if (request.url === "about:blank" || isAppNavigation(request.url, url)) return true;
-      if (
-        request.isTopFrame !== false &&
-        (request.navigationType === "click" || request.navigationType === undefined)
-      )
-        openExternal(request.url);
-      return false;
-    },
-    onOpenWindow: (event) => open(event.nativeEvent.targetUrl),
-  };
+const allOrigins = ["*"];
+const renderAppLoading = () => <ActivityIndicator accessibilityLabel="Loading app" />;
+
+function useIsolationProps(
+  url: string,
+  source: FrameSource,
+  open: (url: string) => void,
+): WebViewProps {
+  return useMemo(
+    () => ({
+      source,
+      // Route every scheme through our policy; WebView otherwise opens non-whitelisted URLs itself.
+      originWhitelist: allOrigins,
+      // A link preview offers Copy and Share of a URL that can carry the private view token.
+      allowsLinkPreview: false,
+      sharedCookiesEnabled: false,
+      thirdPartyCookiesEnabled: false,
+      allowFileAccess: false,
+      allowFileAccessFromFileURLs: false,
+      allowUniversalAccessFromFileURLs: false,
+      mixedContentMode: "never",
+      geolocationEnabled: false,
+      mediaCapturePermissionGrantType: "deny",
+      allowsInlineMediaPlayback: false,
+      javaScriptCanOpenWindowsAutomatically: false,
+      setSupportMultipleWindows: true,
+      onShouldStartLoadWithRequest: (request): boolean => {
+        if (request.url === "about:blank" || isAppNavigation(request.url, url)) return true;
+        if (
+          request.isTopFrame !== false &&
+          (request.navigationType === "click" || request.navigationType === undefined)
+        )
+          openExternal(request.url);
+        return false;
+      },
+      onOpenWindow: (event) => open(event.nativeEvent.targetUrl),
+    }),
+    [open, source, url],
+  );
 }
 
 /**
@@ -250,74 +274,81 @@ function useAppLoad(
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const ready = useRef(false);
   const lastTouchAt = useRef(0);
+  const onMessageRef = useRef(onMessage);
+  onMessageRef.current = onMessage;
+  const onUiActionRef = useRef(onUiAction);
+  onUiActionRef.current = onUiAction;
   const uiActionsEnabledRef = useRef(uiActionsEnabled);
   uiActionsEnabledRef.current = uiActionsEnabled;
-  const noteTouch = () => {
+  const noteTouch = useCallback(() => {
     lastTouchAt.current = Date.now();
-  };
+  }, []);
+  const clearRuntimeError = useCallback(() => setRuntimeError(null), []);
   const android = Platform.OS === "android";
-  const settle = () => {
-    if (!ready.current) setLoadFailed(true);
-  };
-  const events: WebViewProps = {
-    onMessage: (event: WebViewMessageEvent) => {
-      let message: unknown;
-      try {
-        message = JSON.parse(event.nativeEvent.data);
-      } catch {
-        return;
-      }
-      if (android && isRecord(message) && message["type"] === "opensteer-app:unprepared") {
-        setLoadFailed(true);
-        return;
-      }
-      if (appFrameReady(message)) {
-        ready.current = true;
-        setLoadFailed(false);
-        setRuntimeError(null);
-      }
-      const reportedError = appFrameErrorReport(message);
-      if (reportedError !== null) {
-        setRuntimeError(reportedError);
-        return;
-      }
-      const action = appUiActionRequest(message);
-      if (action !== null) {
-        // Native gesture gate: because app JS can call ReactNativeWebView.postMessage directly,
-        // accept at most one UI action within the touch window while this screen is focused.
-        if (
-          uiActionsEnabledRef.current &&
-          Date.now() - lastTouchAt.current <= uiActionTouchWindowMs
-        ) {
-          lastTouchAt.current = 0;
-          onUiAction?.(action);
+  const events = useMemo<WebViewProps>(() => {
+    const settle = () => {
+      if (!ready.current) setLoadFailed(true);
+    };
+    return {
+      onMessage: (event: WebViewMessageEvent) => {
+        let message: unknown;
+        try {
+          message = JSON.parse(event.nativeEvent.data);
+        } catch {
+          return;
         }
-        return;
-      }
-      onMessage(message);
-    },
-    onLoadStart: () => {
-      ready.current = false;
-      setRuntimeError(null);
-    },
-    onLoad: () => {
-      // The Android load event can overtake the bootstrap's ready message.
-      // Ask the finished document before replacing its WebView with an error.
-      if (!android) settle();
-      else if (!ready.current) webView.current?.injectJavaScript(appFrameReadinessScript);
-    },
-    onError: android ? () => setLoadFailed(true) : settle,
-    onHttpError: () => {
-      /* A prepared error document can still send ready before onLoadEnd. */
-    },
-    ...(android ? { onRenderProcessGone: () => setLoadFailed(true) } : { onLoadEnd: settle }),
-  };
+        if (android && isRecord(message) && message["type"] === "opensteer-app:unprepared") {
+          setLoadFailed(true);
+          return;
+        }
+        if (appFrameReady(message)) {
+          ready.current = true;
+          setLoadFailed(false);
+          setRuntimeError(null);
+        }
+        const reportedError = appFrameErrorReport(message);
+        if (reportedError !== null) {
+          setRuntimeError(reportedError);
+          return;
+        }
+        const action = appUiActionRequest(message);
+        if (action !== null) {
+          // Native gesture gate: because app JS can call ReactNativeWebView.postMessage directly,
+          // accept at most one UI action within the touch window while this screen is focused.
+          if (
+            uiActionsEnabledRef.current &&
+            Date.now() - lastTouchAt.current <= uiActionTouchWindowMs
+          ) {
+            lastTouchAt.current = 0;
+            onUiActionRef.current?.(action);
+          }
+          return;
+        }
+        onMessageRef.current(message);
+      },
+      onLoadStart: () => {
+        ready.current = false;
+        setRuntimeError(null);
+      },
+      onLoad: () => {
+        // The Android load event can overtake the bootstrap's ready message.
+        // Ask the finished document before replacing its WebView with an error.
+        if (!android) settle();
+        else if (!ready.current) webView.current?.injectJavaScript(appFrameReadinessScript);
+      },
+      onError: android ? () => setLoadFailed(true) : settle,
+      onHttpError: () => {
+        /* A prepared error document can still send ready before onLoadEnd. */
+      },
+      ...(android ? { onRenderProcessGone: () => setLoadFailed(true) } : { onLoadEnd: settle }),
+    };
+  }, [android, webView]);
   return {
     events,
     loadFailed,
     noteTouch,
     runtimeError,
-    clearRuntimeError: () => setRuntimeError(null),
+    clearRuntimeError,
   };
 }
 
@@ -340,12 +371,16 @@ function CardDocument(props: {
     props.onUiAction,
     props.uiActionsEnabled,
   );
+  const isolationProps = useIsolationProps(props.url, props.source, open);
+  const frameStyle = useMemo(
+    () => ({
+      height: Math.max(160, Math.min(640, height)),
+      flex: 0,
+      backgroundColor: "transparent",
+    }),
+    [height],
+  );
   if (loadFailed) return <AppFailure retry={props.retry} />;
-  const frameStyle = {
-    height: Math.max(160, Math.min(640, height)),
-    flex: 0,
-    backgroundColor: "transparent",
-  };
   return (
     <View onTouchEnd={noteTouch} onTouchStart={noteTouch}>
       {runtimeError ? (
@@ -363,13 +398,13 @@ function CardDocument(props: {
         </Pressable>
       ) : null}
       <WebView
-        {...isolation(props.url, props.source, open)}
+        {...isolationProps}
         {...events}
         ref={webView}
         style={frameStyle}
         containerStyle={frameStyle}
         startInLoadingState
-        renderLoading={() => <ActivityIndicator accessibilityLabel="Loading app" />}
+        renderLoading={renderAppLoading}
       />
     </View>
   );
@@ -397,10 +432,12 @@ function TabFrame(props: {
   const [ground, setGround] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [slow, setSlow] = useState(false);
+  const markReady = useCallback(() => setReady(true), []);
   useEffect(() => {
+    if (ready) return;
     const timer = setTimeout(() => setSlow(true), waitShown);
     return () => clearTimeout(timer);
-  }, []);
+  }, [ready]);
   // On iOS the app itself runs under the chrome, so only what stands over it
   // in place of the app keeps clear here.
   const under = Platform.OS === "ios";
@@ -438,7 +475,7 @@ function TabFrame(props: {
               failureStyle={statusStyle}
               key={props.url}
               onGround={setGround}
-              onReady={() => setReady(true)}
+              onReady={markReady}
               onUiAction={props.onUiAction}
               reloadRef={props.tab.reloadRef}
               retry={props.retry}
@@ -495,15 +532,20 @@ function TabDocument(props: {
     onUiAction,
     uiActionsEnabled,
   );
+  const isolationProps = useIsolationProps(props.url, props.source, open);
+  const contentInset = useMemo(
+    () => ({ bottom: chrome.bottom, left: 0, right: 0, top: chrome.top }),
+    [chrome.bottom, chrome.top],
+  );
   if (loadFailed) return <AppFailure retry={props.retry} style={props.failureStyle} />;
   return (
     <Animated.View onTouchEnd={noteTouch} onTouchStart={noteTouch} style={[styles.fill, reveal]}>
       <WebView
-        {...isolation(props.url, props.source, open)}
+        {...isolationProps}
         {...events}
         automaticallyAdjustContentInsets={false}
         containerStyle={styles.fill}
-        contentInset={{ bottom: chrome.bottom, left: 0, right: 0, top: chrome.top }}
+        contentInset={contentInset}
         contentInsetAdjustmentBehavior="never"
         injectedJavaScript={groundScript}
         pullToRefreshEnabled

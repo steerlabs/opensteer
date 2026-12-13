@@ -5,9 +5,25 @@ import path from "node:path";
 export const computerUseHelperAppName = "Opensteer Computer Use.app";
 export const computerUseHelperBundleId = "com.opensteer.computer-use";
 export const computerUseHelperExecutableName = "Opensteer Computer Use";
+export const computerUseLockedUseInstallerAppName = "Opensteer Locked Use Installer.app";
+export const computerUseLockedUseInstallerExecutableName = "Opensteer Locked Use Installer";
 
 export function computerUseHelperExecutablePath(appPath: string): string {
   return path.join(appPath, "Contents", "MacOS", computerUseHelperExecutableName);
+}
+
+/** The signed, nested installer that alone asks macOS to add or remove Locked Use. */
+export function computerUseLockedUseInstallerExecutablePath(appPath: string): string {
+  return path.join(
+    computerUseLockedUseInstallerAppPath(appPath),
+    "Contents",
+    "MacOS",
+    computerUseLockedUseInstallerExecutableName,
+  );
+}
+
+export function computerUseLockedUseInstallerAppPath(appPath: string): string {
+  return path.join(appPath, "Contents", "Helpers", computerUseLockedUseInstallerAppName);
 }
 
 /**

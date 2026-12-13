@@ -41,6 +41,12 @@ function createFakePowerEnv(initiallyOnBattery = false) {
     powerMonitor,
     powerSaveBlocker,
     activeBlockers: () => started.size,
+    starts: () => nextId - 1,
+    resume(onBatteryNow: boolean, lostAssertion = false) {
+      onBattery = onBatteryNow;
+      if (lostAssertion) started.clear();
+      for (const listener of listeners.get("resume") ?? []) listener();
+    },
     emit(event: "on-ac" | "on-battery") {
       onBattery = event === "on-battery";
       for (const listener of listeners.get(event) ?? []) listener();
@@ -85,6 +91,24 @@ describe("PowerKeepAwakeService", () => {
     expect(env.activeBlockers()).toBe(0);
     await service.setEnabled(true);
     expect(service.holding).toBe(false);
+  });
+
+  it("checks AC and repairs a lost assertion on resume without duplicating a live one", async () => {
+    const env = createFakePowerEnv(false);
+    const service = new PowerKeepAwakeService(env);
+    await service.setEnabled(true);
+    env.resume(false);
+    expect(env.starts()).toBe(1);
+    env.resume(false, true);
+    expect(env.starts()).toBe(2);
+    expect(service.holding).toBe(true);
+    env.resume(true);
+    expect(env.activeBlockers()).toBe(0);
+    env.resume(false);
+    expect(env.activeBlockers()).toBe(1);
+    service.dispose();
+    env.resume(false);
+    expect(env.activeBlockers()).toBe(0);
   });
 
   it("loads persisted preference and stays off on battery", async () => {

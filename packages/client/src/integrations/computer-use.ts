@@ -491,6 +491,9 @@ export function computerUseMachineLine(machine: MachineSummary, hostConnected: b
     case "offline":
       return "Offline";
     case "unavailable":
+      if (machine.computerUse?.macSession === "locked") return "Locked";
+      if (machine.computerUse?.macSession === "inactive") return "Inactive";
+      if (machine.computerUse?.macSession === "unknown") return "Connecting…";
       return "Not set up";
     case "permission-required":
       return "Needs macOS permissions";

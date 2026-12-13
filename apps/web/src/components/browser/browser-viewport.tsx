@@ -129,6 +129,12 @@ export function BrowserViewport({
   const activeSurfaceRef = useRef(activeSurfaceId);
   activeSurfaceRef.current = activeSurfaceId;
   const [stageSize, setStageSize] = useState<BrowserViewportSize | null>(null);
+  const [stageBox, setStageBox] = useState<{
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+  } | null>(null);
   const fitAvailableRef = useRef(onFitAvailable);
   fitAvailableRef.current = onFitAvailable;
   const [frame, setFrame] = useState<BrowserFrameView | null>(null);
@@ -323,8 +329,9 @@ export function BrowserViewport({
     [sessionId, activeSurfaceId],
   );
   const editingContext = editingState?.negotiated ? editingState.context : legacyContext;
-  const stage = viewportRef.current?.getBoundingClientRect();
-  const localStage = stage ? { left: 0, top: 0, width: stage.width, height: stage.height } : null;
+  const localStage = stageBox
+    ? { left: 0, top: 0, width: stageBox.width, height: stageBox.height }
+    : null;
   const unscaledCaret =
     localStage &&
     editingContext?.caret &&
@@ -350,6 +357,21 @@ export function BrowserViewport({
   const menuPoint = scaledCaret(unscaledMenuPoint);
   // The chooser is drawn while its field's box is known in the picture shown.
   const autofill = keyboardReady ? (editingState?.autofill ?? null) : null;
+  const needsStageRect = Boolean(editingContext?.caret || menu || autofill || contact);
+  useLayoutEffect(() => {
+    if (!needsStageRect) return;
+    const rect = viewportRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setStageBox((previous) =>
+      previous &&
+      previous.left === rect.left &&
+      previous.top === rect.top &&
+      previous.width === rect.width &&
+      previous.height === rect.height
+        ? previous
+        : { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+    );
+  }, [needsStageRect, menu, editingContext?.caret, autofill, contact, viewportRef]);
   const unscaledField =
     autofill &&
     localStage &&
@@ -539,8 +561,18 @@ export function BrowserViewport({
       const now = phase();
       // While the place's size is still moving the picture is only scaled;
       // nothing re-renders for each frame of it.
-      if (now === "settled")
+      if (now === "settled") {
         setStageSize((previous) => (sameBrowserViewportSize(size, previous) ? previous : size));
+        setStageBox((previous) =>
+          previous &&
+          previous.left === rect.left &&
+          previous.top === rect.top &&
+          previous.width === rect.width &&
+          previous.height === rect.height
+            ? previous
+            : { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+        );
+      }
       announcer.observe(activeSurfaceRef.current, size, canFollow(), now, sizeOwner);
     };
     measureRef.current = measure;
@@ -1115,8 +1147,8 @@ export function BrowserViewport({
             aria-hidden="true"
             className="browser-touch-contact"
             style={{
-              left: contact.x - (stage?.left ?? 0) - 12,
-              top: contact.y - (stage?.top ?? 0) - 12,
+              left: contact.x - (stageBox?.left ?? 0) - 12,
+              top: contact.y - (stageBox?.top ?? 0) - 12,
             }}
           />
         ) : null}
@@ -1386,12 +1418,16 @@ export function NativeBrowserViewport({
       {bounds && stage ? (
         <div
           className={`browser-page-hole${sized ? " is-sized" : ""}`}
-          style={{
-            left: bounds.x - stage.x,
-            top: bounds.y - stage.y,
-            width: bounds.width,
-            height: bounds.height,
-          }}
+          style={
+            sized
+              ? {
+                  left: bounds.x - stage.x,
+                  top: bounds.y - stage.y,
+                  width: bounds.width,
+                  height: bounds.height,
+                }
+              : { inset: 0 }
+          }
         />
       ) : null}
       {sized ? (

@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import CoreMedia
 import CoreVideo
@@ -8,6 +9,23 @@ import XCTest
 @testable import ComputerUseCore
 
 final class MacVideoRecoveryTests: XCTestCase {
+  func testWakeCannotLiftAnotherSessionsProtection() {
+    var state = MacWindowVideoRegistry.PowerState()
+    XCTAssertNil(state.protection)
+    state.apply(NSWorkspace.screensDidSleepNotification)
+    XCTAssertEqual(state.protection, "screen-off")
+    state.apply(NSWorkspace.sessionDidResignActiveNotification)
+    state.apply(NSWorkspace.willSleepNotification)
+    state.apply(NSWorkspace.screensDidWakeNotification)
+    state.apply(NSWorkspace.didWakeNotification)
+    XCTAssertEqual(state.protection, "locked-screen")
+    state.apply(NSWorkspace.screensDidSleepNotification)
+    state.apply(NSWorkspace.sessionDidBecomeActiveNotification)
+    XCTAssertEqual(state.protection, "screen-off")
+    state.apply(NSWorkspace.screensDidWakeNotification)
+    XCTAssertNil(state.protection)
+  }
+
   @MainActor
   private func fixture(authority: @escaping @Sendable () -> Bool = { true },
     protection: @escaping @Sendable () -> String? = { nil },

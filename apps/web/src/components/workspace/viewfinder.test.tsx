@@ -47,6 +47,7 @@ function Picture({
 }
 
 vi.mock("./workspace-context.js", () => ({
+  useOptionalWorkspace: () => null,
   useWorkspace: () => ({
     selection: { kind: "talk" },
     work: false,

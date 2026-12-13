@@ -113,6 +113,7 @@ export async function prepareIntegrationsModule(options: {
         : {}),
       ...(computerUse
         ? {
+            macSessionVersion: 1,
             macWindowVideoVersion: 1,
             displayProfile: 1,
             macOwnerInputVersion: 2,

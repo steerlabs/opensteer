@@ -639,6 +639,9 @@ describe("recovery", () => {
       [15, false],
       [16, false],
     ]);
+    expect(
+      frames.filter((frame) => frame.replayWindow).map((frame) => frame.header.sequence),
+    ).toEqual([7, 8, 9, 10, 11, 12, 13]);
     expect(acks(socket)).toEqual([7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
     socket.json({
       type: "display.state",
@@ -652,7 +655,7 @@ describe("recovery", () => {
     vi.advanceTimersByTime(100);
     const next = opened();
     next.frame({ sequence: 17, key: true });
-    expect(frames.at(-1)).toMatchObject({ replayed: false });
+    expect(frames.at(-1)).toMatchObject({ replayed: false, replayWindow: false });
   });
 });
 

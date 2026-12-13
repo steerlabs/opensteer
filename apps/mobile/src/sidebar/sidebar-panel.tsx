@@ -392,6 +392,18 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   const compact = props.width < compactWidth;
   const still = useSharedValue(1);
   const progress = props.progress ?? still;
+  // Stagger the first five open-task rows (orders 3..7); row 6+ share one arrival worklet at
+  // `deepest`, keeping every row a direct sibling at the same tree depth across reorders.
+  const rowArrive0 = useArriveStyle(progress, 3);
+  const rowArrive1 = useArriveStyle(progress, 4);
+  const rowArrive2 = useArriveStyle(progress, 5);
+  const rowArrive3 = useArriveStyle(progress, 6);
+  const rowArrive4 = useArriveStyle(progress, 7);
+  const deepestArrive = useArriveStyle(progress, arrival.deepest);
+  const rowArrives = useMemo(
+    () => [rowArrive0, rowArrive1, rowArrive2, rowArrive3, rowArrive4, deepestArrive],
+    [deepestArrive, rowArrive0, rowArrive1, rowArrive2, rowArrive3, rowArrive4],
+  );
   const warmTask = useCallback(
     (threadId: string) => hostClient?.warmThreadCheckpoint?.(threadId),
     [hostClient],
@@ -522,10 +534,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       .finally(() => setLoadingEarlier(false));
   }, [hostClient, loadingEarlier]);
   // The Thread in front has its draft in front of the reader already.
-  const unsentReply = (threadId: string): boolean =>
-    threadId !== selectedRowId && replies.has(threadId);
-  // Times are read as the list draws, so a row that has not changed still ages.
-  const now = Date.now();
+  const active = visible || docked;
   const list = model?.list ?? null;
   const shown = useMemo(() => (list === null ? [] : [...list.working, ...list.ready]), [list]);
   const origins = useTaskOrigins(
@@ -533,10 +542,10 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     shown.some((row) => row.originConnectionId !== undefined),
   );
   const doneCount = model?.done?.total ?? list?.done.length ?? 0;
-  const moved =
+  const movedCount =
     model === null || seen === null || model.quietScope === null
-      ? []
-      : quietlyMoved(model.done, seen[model.quietScope] ?? null, now);
+      ? 0
+      : quietlyMoved(model.done, seen[model.quietScope] ?? null, Date.now()).length;
   const top = sidebarTop(insets.top, props.clearanceTop, Platform.OS === "ios");
   // Beside the vertical bar the capsule stands where the tab dock stood, level with its foot.
   const bottom = rail
@@ -571,6 +580,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   const person =
     deploymentId === null ? null : (
       <PersonButton
+        active={active}
         current={destination === "Deployment"}
         name={footerName}
         onPress={actions.onDeployment}
@@ -607,204 +617,244 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
 
   // The body's blocks, the same in the standard order and in a tree. Recent, Done and a single
   // task wait for the Host's first page of tasks.
-  const loaded =
-    model !== null && list !== null && deploymentId !== null && model.loaded
-      ? { deploymentId, list }
-      : null;
-  const taskRow = (
-    task: TaskRow,
-    shelf: TaskShelf,
-    nested: boolean,
-    menu?: readonly TaskMenuItem[],
-  ): ReactNode => (
-    <TaskRowView
-      ask={task.tone === "needs-you" ? task.line : null}
-      drafted={unsentReply(task.threadId)}
-      hostClient={hostClient}
-      live={live}
-      menu={menu}
-      onOpen={openTask}
-      onPressIn={warmTask}
-      origin={origins.get(task.originConnectionId ?? "")}
-      onSetDone={moveTask}
-      plain
-      row={task}
-      rowWidth={nested ? undefined : rowWidth}
-      selected={task.threadId === selectedRowId}
-      shelf={shelf}
-      time={shelf === "done" ? doneTime(task, now) : taskTime(task, now)}
-    />
+  const loaded = useMemo(
+    () =>
+      model !== null && list !== null && deploymentId !== null && model.loaded
+        ? { deploymentId, list }
+        : null,
+    [deploymentId, list, model],
   );
-  const blocks: SidebarBlocks = {
-    // The places to go besides a new task, which New task at the foot opens.
-    tabs:
-      deploymentId === null ? null : (
-        <View style={styles.places}>
-          <Arrive
-            order={0}
-            progress={progress}
-            // Clear of Close, which stands level with it.
-            style={docked || rail ? undefined : { paddingEnd: closeEnd - listGutter + touchTarget }}
-          >
-            {hostClient === null ? (
-              <DestinationRow
-                accessibilityHint="Opens Tabs"
-                compact={compact}
-                current={destination === "Tabs"}
-                icon="square.on.square"
-                label="Tabs"
-                onPress={actions.onTabs}
-              />
-            ) : (
-              <TabsRow
-                compact={compact}
-                current={destination === "Tabs"}
-                hostClient={hostClient}
-                onPress={actions.onTabs}
-              />
-            )}
-          </Arrive>
-          <Arrive order={1} progress={progress}>
-            {hostClient === null ? (
-              <DestinationRow
-                accessibilityHint={agentsHint}
-                compact={compact}
-                current={false}
-                icon={agentsSymbol}
-                label={agentsName}
-                onPress={() => actions.onAgents(deploymentId)}
-              />
-            ) : (
-              <AgentsRow
-                compact={compact}
-                hostClient={hostClient}
-                onPress={() => actions.onAgents(deploymentId)}
-              />
-            )}
-          </Arrive>
-        </View>
-      ),
-    // A task that asks something rises to the top of Recent with its amber dot instead.
-    needsYou: null,
-    // Recent, or what stands in for it while the Host's tasks are saved or still on their way.
-    tasks: (exclude, nested) => {
-      const saved = savedTasks.source === "saved";
-      const waiting = model !== null && !model.loaded;
-      if (loaded === null && !saved && !waiting) return null;
-      const rows =
-        exclude === undefined ? shown : shown.filter((task) => !exclude.includes(task.threadId));
+  const rowLive = live && active;
+  const taskRow = useCallback(
+    (
+      task: TaskRow,
+      shelf: TaskShelf,
+      nested: boolean,
+      menu?: readonly TaskMenuItem[],
+    ): ReactNode => {
+      // Times are read as the list draws, so a row that has not changed still ages.
+      const now = Date.now();
       return (
-        <View>
-          {saved ? (
-            <Arrive order={2} progress={progress} style={styles.saved}>
-              <SavedTasks tasks={savedTasks.content} capturedAt={savedTasks.capturedAt} />
-            </Arrive>
-          ) : null}
-          {waiting ? (
-            <Arrive order={2} progress={progress} style={styles.loading}>
-              <PlaceholderRows />
-            </Arrive>
-          ) : null}
-          {loaded === null ? null : (
-            <>
-              <Arrive order={2} progress={progress}>
-                <View accessibilityRole="header" style={styles.recentHead}>
-                  <AppText
-                    maxFontSizeMultiplier={controlFontScaleLimit}
-                    role="secondaryMedium"
-                    tone="muted"
-                  >
-                    Recent
-                  </AppText>
-                </View>
-              </Arrive>
-              {rows.length === 0 ? (
-                <Arrive order={3} progress={progress}>
-                  <AppText role="secondary" style={styles.empty} tone="muted">
-                    {doneCount === 0 && !loaded.list.hasMore
-                      ? "Ask your agent for something and it shows up here while it works."
-                      : "You’re all caught up."}
-                  </AppText>
-                </Arrive>
+        <TaskRowView
+          ask={task.tone === "needs-you" ? task.line : null}
+          drafted={task.threadId !== selectedRowId && replies.has(task.threadId)}
+          hostClient={hostClient}
+          live={rowLive}
+          menu={menu}
+          onOpen={openTask}
+          onPressIn={warmTask}
+          origin={origins.get(task.originConnectionId ?? "")}
+          onSetDone={moveTask}
+          plain
+          row={task}
+          rowWidth={nested ? undefined : rowWidth}
+          selected={task.threadId === selectedRowId}
+          shelf={shelf}
+          time={shelf === "done" ? doneTime(task, now) : taskTime(task, now)}
+        />
+      );
+    },
+    [hostClient, moveTask, openTask, origins, replies, rowLive, rowWidth, selectedRowId, warmTask],
+  );
+  const waitingModel = model !== null && !model.loaded;
+  const doneRows = model?.done?.rows;
+  const blocks = useMemo<SidebarBlocks>(
+    () => ({
+      // The places to go besides a new task, which New task at the foot opens.
+      tabs:
+        deploymentId === null ? null : (
+          <View style={styles.places}>
+            <Arrive
+              order={0}
+              progress={progress}
+              // Clear of Close, which stands level with it.
+              style={
+                docked || rail ? undefined : { paddingEnd: closeEnd - listGutter + touchTarget }
+              }
+            >
+              {hostClient === null ? (
+                <DestinationRow
+                  accessibilityHint="Opens Tabs"
+                  compact={compact}
+                  current={destination === "Tabs"}
+                  icon="square.on.square"
+                  label="Tabs"
+                  onPress={actions.onTabs}
+                />
               ) : (
-                // Each task a beat after the one above it, so Recent ripples in from the top.
-                rows.map((task, index) => (
-                  <Animated.View key={task.threadId} layout={move}>
-                    <Arrive order={3 + index} progress={progress}>
-                      {taskRow(task, "open", nested)}
-                    </Arrive>
-                  </Animated.View>
-                ))
+                <TabsRow
+                  compact={compact}
+                  current={destination === "Tabs"}
+                  hostClient={hostClient}
+                  onPress={actions.onTabs}
+                />
               )}
-              {!loaded.list.hasMore ? null : (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityState={{ busy: loadingEarlier }}
-                  disabled={loadingEarlier}
-                  onPress={loadEarlier}
-                  style={({ pressed }) => [styles.more, pressed && styles.pressed]}
-                >
-                  {loadingEarlier ? (
-                    <ActivityIndicator color={color.muted} size="small" />
-                  ) : (
+            </Arrive>
+            <Arrive order={1} progress={progress}>
+              {hostClient === null ? (
+                <DestinationRow
+                  accessibilityHint={agentsHint}
+                  compact={compact}
+                  current={false}
+                  icon={agentsSymbol}
+                  label={agentsName}
+                  onPress={() => actions.onAgents(deploymentId)}
+                />
+              ) : (
+                <AgentsRow
+                  compact={compact}
+                  hostClient={hostClient}
+                  onPress={() => actions.onAgents(deploymentId)}
+                />
+              )}
+            </Arrive>
+          </View>
+        ),
+      // A task that asks something rises to the top of Recent with its amber dot instead.
+      needsYou: null,
+      // Recent, or what stands in for it while the Host's tasks are saved or still on their way.
+      tasks: (exclude, nested) => {
+        const saved = savedTasks.source === "saved";
+        if (loaded === null && !saved && !waitingModel) return null;
+        const rows =
+          exclude === undefined ? shown : shown.filter((task) => !exclude.includes(task.threadId));
+        return (
+          <View>
+            {saved ? (
+              <Arrive order={2} progress={progress} style={styles.saved}>
+                <SavedTasks tasks={savedTasks.content} capturedAt={savedTasks.capturedAt} />
+              </Arrive>
+            ) : null}
+            {waitingModel ? (
+              <Arrive order={2} progress={progress} style={styles.loading}>
+                <PlaceholderRows />
+              </Arrive>
+            ) : null}
+            {loaded === null ? null : (
+              <>
+                <Arrive order={2} progress={progress}>
+                  <View accessibilityRole="header" style={styles.recentHead}>
                     <AppText
                       maxFontSizeMultiplier={controlFontScaleLimit}
-                      role="secondary"
+                      role="secondaryMedium"
                       tone="muted"
                     >
-                      Show more
+                      Recent
                     </AppText>
-                  )}
-                </Pressable>
-              )}
-              {earlierFailed ? (
-                <AppText role="secondary" style={styles.empty} tone="muted">
-                  {presentClientIssue({ code: "read-failed", resource: "earlier tasks" }).title}
-                </AppText>
-              ) : null}
-            </>
-          )}
-        </View>
-      );
-    },
-    // Where finished and scheduled work is, at the end of Recent. Done shows once it holds
-    // something; Scheduled is always offered, since scheduled work does not wait on Done.
-    done:
-      loaded === null ? null : (
-        <Arrive order={arrival.deepest} progress={progress}>
-          {doneCount === 0 && moved.length === 0 ? null : (
-            <DoneLine
-              count={doneCount}
-              moved={moved.length}
-              onOpen={actions.onOpenDone}
-              onOpenMoved={() => actions.onOpenQuietlyMoved(loaded.deploymentId)}
-            />
-          )}
-          <ScheduledLine onOpen={actions.onOpenScheduled} />
-        </Arrive>
-      ),
-    task: (threadId, title, menu, nested) => {
-      if (loaded === null) return null;
-      const open = shown.find((task) => task.threadId === threadId);
-      // Done as the Done page holds it, on a Home that keeps one; else as the list does.
-      const done =
-        open === undefined
-          ? (model?.done?.rows ?? loaded.list.done).find((row) => row.threadId === threadId)
-          : undefined;
-      const task = open ?? done;
-      if (task === undefined) return null;
-      return (
-        <Arrive order={3} progress={progress}>
-          {taskRow(
-            title === undefined ? task : { ...task, title },
-            open === undefined ? "done" : "open",
-            nested,
-            menu,
-          )}
-        </Arrive>
-      );
-    },
-  };
+                  </View>
+                </Arrive>
+                {rows.length === 0 ? (
+                  <Arrive order={3} progress={progress}>
+                    <AppText role="secondary" style={styles.empty} tone="muted">
+                      {doneCount === 0 && !loaded.list.hasMore
+                        ? "Ask your agent for something and it shows up here while it works."
+                        : "You’re all caught up."}
+                    </AppText>
+                  </Arrive>
+                ) : (
+                  rows.map((task, index) => (
+                    <Animated.View
+                      key={task.threadId}
+                      layout={move}
+                      style={rowArrives[Math.min(index, rowArrives.length - 1)]}
+                    >
+                      {taskRow(task, "open", nested)}
+                    </Animated.View>
+                  ))
+                )}
+                {!loaded.list.hasMore ? null : (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ busy: loadingEarlier }}
+                    disabled={loadingEarlier}
+                    onPress={loadEarlier}
+                    style={({ pressed }) => [styles.more, pressed && styles.pressed]}
+                  >
+                    {loadingEarlier ? (
+                      <ActivityIndicator color={color.muted} size="small" />
+                    ) : (
+                      <AppText
+                        maxFontSizeMultiplier={controlFontScaleLimit}
+                        role="secondary"
+                        tone="muted"
+                      >
+                        Show more
+                      </AppText>
+                    )}
+                  </Pressable>
+                )}
+                {earlierFailed ? (
+                  <AppText role="secondary" style={styles.empty} tone="muted">
+                    {presentClientIssue({ code: "read-failed", resource: "earlier tasks" }).title}
+                  </AppText>
+                ) : null}
+              </>
+            )}
+          </View>
+        );
+      },
+      // Where finished and scheduled work is, at the end of Recent. Done shows once it holds
+      // something; Scheduled is always offered, since scheduled work does not wait on Done.
+      done:
+        loaded === null ? null : (
+          <Arrive order={arrival.deepest} progress={progress}>
+            {doneCount === 0 && movedCount === 0 ? null : (
+              <DoneLine
+                count={doneCount}
+                moved={movedCount}
+                onOpen={actions.onOpenDone}
+                onOpenMoved={() => actions.onOpenQuietlyMoved(loaded.deploymentId)}
+              />
+            )}
+            <ScheduledLine onOpen={actions.onOpenScheduled} />
+          </Arrive>
+        ),
+      task: (threadId, title, menu, nested) => {
+        if (loaded === null) return null;
+        const open = shown.find((task) => task.threadId === threadId);
+        // Done as the Done page holds it, on a Home that keeps one; else as the list does.
+        const done =
+          open === undefined
+            ? (doneRows ?? loaded.list.done).find((row) => row.threadId === threadId)
+            : undefined;
+        const task = open ?? done;
+        if (task === undefined) return null;
+        return (
+          <Arrive order={3} progress={progress}>
+            {taskRow(
+              title === undefined ? task : { ...task, title },
+              open === undefined ? "done" : "open",
+              nested,
+              menu,
+            )}
+          </Arrive>
+        );
+      },
+    }),
+    [
+      actions,
+      closeEnd,
+      compact,
+      deploymentId,
+      destination,
+      docked,
+      doneCount,
+      doneRows,
+      earlierFailed,
+      hostClient,
+      loadEarlier,
+      loaded,
+      loadingEarlier,
+      movedCount,
+      progress,
+      rail,
+      rowArrives,
+      savedTasks,
+      shown,
+      taskRow,
+      waitingModel,
+    ],
+  );
 
   return (
     <View
@@ -946,6 +996,13 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   );
 });
 
+function useArriveStyle(progress: SharedValue<number>, order: number) {
+  const start = Math.min(order, arrival.deepest) * arrival.step;
+  return useAnimatedStyle(() => ({
+    opacity: stretch(progress.value, start, start + arrival.span),
+  }));
+}
+
 /**
  * Part of the list as the drawer comes: it slides in with the list, held where the finger has it,
  * and fades in a beat after the part above it (`order`), all from the drawer's progress on the
@@ -958,11 +1015,7 @@ function Arrive(props: {
   readonly progress: SharedValue<number>;
   readonly style?: StyleProp<ViewStyle>;
 }): ReactNode {
-  const { progress } = props;
-  const start = Math.min(props.order, arrival.deepest) * arrival.step;
-  const arrive = useAnimatedStyle(() => ({
-    opacity: stretch(progress.value, start, start + arrival.span),
-  }));
+  const arrive = useArriveStyle(props.progress, props.order);
   return <Animated.View style={[props.style, arrive]}>{props.children}</Animated.View>;
 }
 
@@ -1026,6 +1079,7 @@ function NewTaskCapsule(props: { readonly onPress: () => void }): ReactNode {
  * sign-out are. A dot on the face only when something is wrong, said in words to a screen reader.
  */
 function PersonButton(props: {
+  readonly active: boolean;
   readonly current: boolean;
   readonly name: string;
   readonly onPress: () => void;
@@ -1051,7 +1105,7 @@ function PersonButton(props: {
         )}
         {props.status === null ? null : (
           <View style={styles.personDot}>
-            <StatusDot live={props.status.live === true} tone={props.status.tone} />
+            <StatusDot live={props.active && props.status.live === true} tone={props.status.tone} />
           </View>
         )}
       </View>

@@ -12,7 +12,16 @@ await generateAppleDataContracts();
 for (const kind of ["computer-use", "passwords", "dictation"] as const) {
   await mkdir(path.join(directory, kind), { recursive: true, mode: 0o700 });
   // The cache is optional: without a proof the build compiles from source.
-  const reason = await nativeReleaseInputs(root, kind, ["arm64", "x86_64"]).then(
+  const reason = await (async () => {
+    if (kind !== "computer-use") return await nativeReleaseInputs(root, kind, ["arm64", "x86_64"]);
+    const teamId = process.env.OPENSTEER_APPLE_TEAM_ID;
+    if (!teamId || !/^[A-Z0-9]{10}$/u.test(teamId)) {
+      throw Error("OPENSTEER_APPLE_TEAM_ID is required for the Computer Use release cache");
+    }
+    return await nativeReleaseInputs(root, kind, ["arm64", "x86_64"], {
+      authorizationPluginTeamId: teamId,
+    });
+  })().then(
     async (proof) => {
       if (!proof) return "ambient compiler settings";
       await appendFile(output, `${kind}=${proof.digest}\n`);

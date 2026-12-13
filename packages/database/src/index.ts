@@ -81,6 +81,7 @@ export {
 } from "./thread-history.js";
 export { assignmentSummaryInTransaction } from "./assignment-store.js";
 export {
+  effectiveDeviceOwner,
   personalDeploymentOwner,
   personalShellSessionState,
   type ShellConnectionWitness,

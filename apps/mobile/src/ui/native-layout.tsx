@@ -11,6 +11,38 @@ const NativeLayoutContext = createContext<NativeLayoutMetrics | null>(null);
 const rootStyle: ViewStyle = { flex: 1 };
 const fillStyle: ViewStyle = { bottom: 0, left: 0, position: "absolute", right: 0, top: 0 };
 
+function sameNativeLayoutMetrics(left: NativeLayoutMetrics, right: NativeLayoutMetrics): boolean {
+  if (
+    left.width !== right.width ||
+    left.height !== right.height ||
+    left.hasHinge !== right.hasHinge ||
+    left.horizontalSizeClass !== right.horizontalSizeClass ||
+    left.verticalBarEdge !== right.verticalBarEdge ||
+    left.bottomBarInset !== right.bottomBarInset ||
+    left.safeArea.top !== right.safeArea.top ||
+    left.safeArea.bottom !== right.safeArea.bottom ||
+    left.safeArea.left !== right.safeArea.left ||
+    left.safeArea.right !== right.safeArea.right ||
+    left.reservedRegions.length !== right.reservedRegions.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < left.reservedRegions.length; i++) {
+    const a = left.reservedRegions[i]!;
+    const b = right.reservedRegions[i]!;
+    if (
+      a.kind !== b.kind ||
+      a.x !== b.x ||
+      a.y !== b.y ||
+      a.width !== b.width ||
+      a.height !== b.height
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Observes native UIKit layout geometry at the app root (vertical bar edge,
  * iOS 27.1+ bottom bar inset for iPhone Duo alignment, hinge capability, and
@@ -20,7 +52,8 @@ const fillStyle: ViewStyle = { bottom: 0, left: 0, position: "absolute", right: 
 export function NativeLayoutProvider(props: { readonly children: ReactNode }): ReactNode {
   const [metrics, setMetrics] = useState<NativeLayoutMetrics | null>(null);
   const handleChange = useCallback((event: NativeSyntheticEvent<NativeLayoutMetrics>) => {
-    setMetrics(event.nativeEvent);
+    const next = event.nativeEvent;
+    setMetrics((prev) => (prev !== null && sameNativeLayoutMetrics(prev, next) ? prev : next));
   }, []);
   const ViewComponent = ReactNative.View;
 

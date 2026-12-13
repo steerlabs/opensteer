@@ -14,7 +14,7 @@ import { arch, platform, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BoundedPersonalLog,
   NodePersonalProcessPort,
@@ -60,6 +60,24 @@ describe("BoundedPersonalLog", () => {
     expect(log.text).toContain("proxy.invalid:8080");
     expect(log.text).not.toContain("alice:");
     expect(log.text).not.toContain("p@ss");
+  });
+
+  it("forwards leading blank lines without retaining empty chunks", () => {
+    const onLine = vi.fn();
+    const log = new BoundedPersonalLog(32, [], onLine);
+    log.append("\n".repeat(1_000));
+    expect(onLine).toHaveBeenCalledTimes(1_000);
+    expect(onLine).toHaveBeenLastCalledWith("");
+    log.append("first\n");
+    // A single retained chunk can be read directly, without joining any empty buffers.
+    const concat = vi.spyOn(Buffer, "concat");
+    try {
+      const text = log.text;
+      expect(concat).not.toHaveBeenCalled();
+      expect(text).toBe("first");
+    } finally {
+      concat.mockRestore();
+    }
   });
 
   it("redacts credentials and retains only a bounded UTF-8 tail", () => {

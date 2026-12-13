@@ -2,7 +2,7 @@
 
 import { MockHostClient } from "@opensteer/client/mock";
 import type { TabId } from "@opensteer/core";
-import { act, type ReactNode } from "react";
+import { act, useImperativeHandle, type ReactNode, type Ref } from "react";
 import { typeInto } from "../../test-support/tab-screen-mocks.js";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -50,15 +50,67 @@ const harness = vi.hoisted(() => ({
   dockYield: false,
   /** iPhone Duo's vertical bar, beside which Home has no row. */
   verticalBar: false,
+  scrollOffsets: [] as number[],
+  listLayout: null as
+    ((event: { nativeEvent: { layout: { width: number; height: number } } }) => void) | null,
+  listDrag: null as (() => void) | null,
+  segmentLayouts: new Map<
+    string,
+    (event: { nativeEvent: { layout: { x: number; width: number } } }) => void
+  >(),
+  animatedStyleByElement: new WeakMap<
+    Element,
+    { readonly base: Record<string, unknown>; readonly evaluate: () => Record<string, unknown> }
+  >(),
   state: { index: 0, routes: [{ key: "page", name: "WorkspaceBrowser" }] } as {
     index: number;
     routes: { key: string; name: string }[];
   },
 }));
-vi.mock(
-  "react-native",
-  async () => (await import("../../test-support/tab-screen-mocks.js")).reactNative,
-);
+vi.mock("react-native", async () => {
+  const base = (await import("../../test-support/tab-screen-mocks.js")).reactNative;
+  return {
+    ...base,
+    FlatList: <T,>(
+      props: Parameters<typeof base.FlatList<T>>[0] & {
+        readonly onLayout?: (event: {
+          nativeEvent: { layout: { width: number; height: number } };
+        }) => void;
+        readonly onScrollBeginDrag?: () => void;
+        readonly ref?: Ref<{
+          scrollToOffset: (params: { animated?: boolean; offset: number }) => void;
+          scrollToEnd: (params?: { animated?: boolean }) => void;
+        }>;
+      },
+    ) => {
+      harness.listLayout = props.onLayout ?? null;
+      harness.listDrag = props.onScrollBeginDrag ?? null;
+      useImperativeHandle(props.ref, () => ({
+        scrollToOffset: ({ offset }) => {
+          harness.scrollOffsets.push(offset);
+        },
+        scrollToEnd: () => undefined,
+      }));
+      return base.FlatList(props);
+    },
+    Pressable: (
+      props: Parameters<typeof base.Pressable>[0] & {
+        readonly accessibilityRole?: string;
+        readonly onLayout?: (event: {
+          nativeEvent: { layout: { x: number; width: number } };
+        }) => void;
+      },
+    ) => {
+      if (props.accessibilityRole === "tab" && props.accessibilityLabel && props.onLayout) {
+        harness.segmentLayouts.set(props.accessibilityLabel, props.onLayout);
+      }
+      return base.Pressable(props);
+    },
+    View: (props: { readonly accessibilityRole?: string; readonly children?: ReactNode }) => (
+      <div data-role={props.accessibilityRole}>{props.children}</div>
+    ),
+  };
+});
 vi.mock("../theme.js", async () => (await import("../../test-support/tab-screen-mocks.js")).theme);
 vi.mock(
   "../ui/primitives.js",
@@ -99,10 +151,55 @@ vi.mock(
   "../ui/keyboard.js",
   async () => (await import("../../test-support/tab-screen-mocks.js")).keyboard,
 );
-vi.mock(
-  "react-native-reanimated",
-  async () => (await import("../../test-support/tab-screen-mocks.js")).reanimated,
-);
+vi.mock("react-native-reanimated", async () => {
+  const base = (await import("../../test-support/tab-screen-mocks.js")).reanimated;
+  const animatedMarker = Symbol("animated-style");
+  return {
+    ...base,
+    default: {
+      View: ({
+        children,
+        style,
+        testID,
+      }: {
+        readonly children?: ReactNode;
+        readonly style?: unknown;
+        readonly testID?: string;
+      }) => {
+        const parts = (Array.isArray(style) ? style : [style]).filter(
+          (part): part is Record<PropertyKey, unknown> => typeof part === "object" && part !== null,
+        );
+        const dynamic = parts.find(
+          (part): part is { [animatedMarker]: () => Record<string, unknown> } =>
+            animatedMarker in part,
+        );
+        const staticBase = Object.assign(
+          {},
+          ...parts.filter((part) => !(animatedMarker in part)),
+        ) as Record<string, unknown>;
+        return (
+          <div
+            data-animated-view=""
+            data-testid={testID}
+            ref={(node) => {
+              if (node && dynamic) {
+                harness.animatedStyleByElement.set(node, {
+                  base: staticBase,
+                  evaluate: dynamic[animatedMarker],
+                });
+              }
+            }}
+          >
+            {children}
+          </div>
+        );
+      },
+    },
+    useAnimatedStyle: (evaluate: () => Record<string, unknown>) => ({
+      [animatedMarker]: evaluate,
+    }),
+  };
+});
 vi.mock(
   "../ui/motion.js",
   async () => (await import("../../test-support/tab-screen-mocks.js")).motion,
@@ -223,6 +320,10 @@ afterEach(() => {
   harness.dockYield = false;
   harness.dockScroll = null;
   harness.verticalBar = false;
+  harness.scrollOffsets = [];
+  harness.listLayout = null;
+  harness.listDrag = null;
+  harness.segmentLayouts.clear();
   harness.state = { index: 0, routes: [{ key: "page", name: "WorkspaceBrowser" }] };
   document.body.replaceChildren();
 });
@@ -997,5 +1098,77 @@ describe("the grid's pictures", () => {
       .map((tab) => tab.title)
       .sort();
     await vi.waitFor(() => expect(pictured().sort()).toEqual(expected));
+  });
+});
+
+describe("segments pill and group scroll anchoring", () => {
+  it("animates the segment indicator width and translateX without scaleX distortion", async () => {
+    const { container } = await mount();
+    const allLayout = harness.segmentLayouts.get("All tabs")!;
+    const agentsKey = [...harness.segmentLayouts.keys()].find((key) => key.startsWith("Agents, "))!;
+    const agentsLayout = harness.segmentLayouts.get(agentsKey)!;
+
+    await act(async () => {
+      allLayout({ nativeEvent: { layout: { width: 54, x: 3 } } });
+      agentsLayout({ nativeEvent: { layout: { width: 82, x: 57 } } });
+    });
+
+    const tablist = container.querySelector('[data-role="tablist"]')!;
+    const indicator = tablist.querySelector("[data-animated-view]")!;
+    const initial = harness.animatedStyleByElement.get(indicator)!;
+    expect(initial.base["width"]).toBeUndefined();
+    expect(initial.evaluate()).toEqual({
+      transform: [{ translateX: 3 }],
+      width: 54,
+    });
+
+    await press(scope(container, "Agents"));
+    const updated = harness.animatedStyleByElement.get(indicator)!.evaluate();
+    expect(updated).toEqual({
+      transform: [{ translateX: 57 }],
+      width: 82,
+    });
+    const transformKeys = (updated["transform"] as Record<string, unknown>[]).flatMap((entry) =>
+      Object.keys(entry),
+    );
+    expect(transformKeys).not.toContain("scaleX");
+  });
+
+  it("re-anchors scroll immediately on entering and exiting a tab group, even when row counts match", async () => {
+    const { container, host } = await mount();
+    // Measure viewport (height 600) so maxOffset is computed directly from fixed row geometry.
+    await act(async () => {
+      harness.listLayout?.({ nativeEvent: { layout: { height: 600, width: 390 } } });
+    });
+    const rootInitialOffset = harness.scrollOffsets.at(-1)!;
+    expect(rootInitialOffset).toBeGreaterThan(0);
+
+    // User manually scrolls, then enters Launch prep (4 tabs = 2 rows, shorter than root's 6 rows).
+    harness.listDrag?.();
+    harness.scrollOffsets = [];
+    await openGroup(container, "Launch prep");
+    // Immediately anchors to the 2-row group's exact maxOffset (not the stale 6-row root offset).
+    expect(harness.scrollOffsets).toHaveLength(1);
+    expect(harness.scrollOffsets[0]).toBeLessThan(rootInitialOffset);
+
+    // Exit back to root and close extra outside tabs so root also has 2 rows (matching group row count).
+    await press(button(container, "Tabs"));
+    const toClose = outside.slice(3).map((title) => idOf(host, title));
+    await act(async () => {
+      await host.closeTabs(toClose);
+    });
+    expect(cardLabels(container)).toHaveLength(4); // [Launch prep] + 3 outside tabs = 2 rows.
+
+    // Manual scroll in root, then enter 2-row Launch prep (identical row count & selectedRow === -1).
+    harness.listDrag?.();
+    harness.scrollOffsets = [];
+    await openGroup(container, "Launch prep");
+    expect(harness.scrollOffsets).toHaveLength(1);
+
+    // Manual scroll inside group, then exit back to 2-row root: must re-anchor instead of stranding.
+    harness.listDrag?.();
+    harness.scrollOffsets = [];
+    await press(button(container, "Tabs"));
+    expect(harness.scrollOffsets).toHaveLength(1);
   });
 });

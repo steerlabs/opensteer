@@ -1,6 +1,9 @@
 import { useDockFocus } from "../shell/use-dock-focus.js";
 import { useDraftVersion } from "./use-draft-version.js";
-import { useThreadTranscript } from "@opensteer/client/react";
+import {
+  useThreadTranscriptSelector,
+  type ThreadTranscriptSnapshot,
+} from "@opensteer/client/react";
 import type { ClientScope } from "@opensteer/client/connections";
 import { assertMessageLogin, enqueueDraftReply, hostMessageOutbox } from "@opensteer/client/host";
 import { useMobileNotifications } from "../ui/notifications-context.js";
@@ -36,6 +39,7 @@ import {
   runStopRequested,
   type ExecutionComputer,
   type HostClient,
+  type HostSnapshot,
   type UsageLimitNotice,
 } from "@opensteer/client/host";
 import {
@@ -222,14 +226,25 @@ export const Composer = memo(function Composer(props: {
     },
   });
   // A reply Stop can settle from that Run’s evidence. The task Stop covers its whole tree.
+  // Subscribe only while a reply Stop is unconfirmed so streaming tokens never redraw the composer.
   const { replyStopRunId } = props;
-  const detail = useThreadTranscript(props.hostClient, threadId, props.observed ?? true);
-  const stopEvidence =
-    replyStopRunId !== null &&
-    detail.synchronized &&
-    (!detail.runQueue.some((run) => run.id === replyStopRunId && run.threadId === threadId) ||
-      runStopRequested(detail.entries, replyStopRunId));
   const stopUnconfirmed = stopAction.state.outcome?.kind === "unconfirmed";
+  const watchStopEvidence = stopUnconfirmed && replyStopRunId !== null;
+  const selectStopEvidence = useCallback(
+    (detail: ThreadTranscriptSnapshot) =>
+      replyStopRunId !== null &&
+      detail.synchronized &&
+      (!detail.runQueue.some((run) => run.id === replyStopRunId && run.threadId === threadId) ||
+        runStopRequested(detail.entries, replyStopRunId)),
+    [replyStopRunId, threadId],
+  );
+  const stopEvidence = useThreadTranscriptSelector(
+    watchStopEvidence ? props.hostClient : null,
+    watchStopEvidence ? threadId : null,
+    selectStopEvidence,
+    Object.is,
+    props.observed ?? true,
+  );
   const { reconcile: reconcileStop } = stopAction;
   useEffect(() => {
     if (stopUnconfirmed && stopEvidence) void reconcileStop();
@@ -288,13 +303,16 @@ export const Composer = memo(function Composer(props: {
   // A Host with quiet-tasks-v1 reopens a Done task when it is written to.
   // While the main computer is asleep, messages still queue, but nothing can stop or answer.
   const away = useMainComputerAway(hostClient.connection);
-  const done = useHostSelector(hostClient, (snapshot) =>
-    snapshot.threads.find((thread) => thread.id === threadId)?.doneAt != null
-      ? snapshot.quietTasksAvailable === true
-        ? "reopens"
-        : "closed"
-      : null,
+  const selectDone = useCallback(
+    (snapshot: HostSnapshot) =>
+      snapshot.threads.find((thread) => thread.id === threadId)?.doneAt != null
+        ? snapshot.quietTasksAvailable === true
+          ? "reopens"
+          : "closed"
+        : null,
+    [threadId],
   );
+  const done = useHostSelector(hostClient, selectDone);
   const readOnly = done === "closed" || (props.readOnly ?? false);
   const disabled = props.disabledReason !== null || outbox === null || readOnly;
   const textHidden = surface !== null && surface.textRole === "hidden";
@@ -407,10 +425,12 @@ export const Composer = memo(function Composer(props: {
     [props.mutationGate],
   );
 
-  const returnHint = useHostSelector(
-    hostClient,
-    (snapshot) => snapshot.threads.find((thread) => thread.id === threadId)?.returnHint,
+  const selectReturnHint = useCallback(
+    (snapshot: HostSnapshot) =>
+      snapshot.threads.find((thread) => thread.id === threadId)?.returnHint,
+    [threadId],
   );
+  const returnHint = useHostSelector(hostClient, selectReturnHint);
   const compactionOffer = useCompactionOffer(
     returnHint,
     `${deploymentId}/${userId}/${threadId}`,

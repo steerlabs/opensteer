@@ -20,22 +20,57 @@ let package = Package(
   name: "ComputerUse",
   platforms: [.macOS(.v14)],
   products: [
+    .library(name: "LockedUseCore", targets: ["LockedUseCore"]),
     .library(name: "ComputerUseCore", targets: ["ComputerUseCore"]),
     .executable(name: "ComputerUseHelper", targets: ["ComputerUseHelper"]),
+    .executable(name: "LockedUseGuardian", targets: ["LockedUseGuardian"]),
+    .executable(name: "LockedUseInstaller", targets: ["LockedUseInstaller"]),
+    .executable(name: "LockedUseInstallerTool", targets: ["LockedUseInstallerTool"]),
     .executable(name: "PeerVerificationFixture", targets: ["PeerVerificationFixture"]),
   ],
   dependencies: [.package(path: "../../../../packages/apple-data"), .package(path: "../../../../packages/macos-signing")],
   targets: [
+    // No AppKit, SecurityAgent ABI or system mutation: policy shared by the
+    // user service, guardian and privileged installer, and host-safe to test.
+    .target(
+      name: "LockedUseCore",
+      path: "Sources/ComputerUseCore/LockedUse",
+      swiftSettings: strictConcurrency
+    ),
+    .target(
+      name: "AuthorizationExecuteShim",
+      path: "Sources/AuthorizationExecuteShim",
+      publicHeadersPath: "include"
+    ),
     .target(
       name: "ComputerUseCore",
-      dependencies: [.product(name: "OpensteerAppleData", package: "apple-data"), .product(name: "MacOSSigning", package: "macos-signing")],
+      dependencies: ["LockedUseCore", .product(name: "OpensteerAppleData", package: "apple-data"), .product(name: "MacOSSigning", package: "macos-signing")],
       path: "Sources/ComputerUseCore",
+      exclude: ["LockedUse"],
       swiftSettings: strictConcurrency
     ),
     .executableTarget(
       name: "ComputerUseHelper",
       dependencies: ["ComputerUseCore"],
       path: "Sources/ComputerUseHelper",
+      swiftSettings: strictConcurrency
+    ),
+    .executableTarget(
+      name: "LockedUseGuardian",
+      dependencies: ["LockedUseCore", .product(name: "MacOSSigning", package: "macos-signing")],
+      path: "Sources/LockedUseGuardian",
+      swiftSettings: strictConcurrency
+    ),
+    .executableTarget(
+      name: "LockedUseInstaller",
+      dependencies: ["AuthorizationExecuteShim", .product(name: "MacOSSigning", package: "macos-signing")],
+      path: "Sources/LockedUseInstaller",
+      swiftSettings: strictConcurrency
+    ),
+    .executableTarget(
+      name: "LockedUseInstallerTool",
+      dependencies: ["AuthorizationExecuteShim", "LockedUseCore", .product(name: "MacOSSigning", package: "macos-signing")],
+      path: "Sources/LockedUseInstallerTool",
       swiftSettings: strictConcurrency
     ),
     .target(
@@ -53,7 +88,7 @@ let package = Package(
     // Host-safe logic only: no windows, live AX/input, activation or subprocess automation.
     .testTarget(
       name: "ComputerUseCoreTests",
-      dependencies: ["ComputerUseCore", "ComputerUseTestSupport", .product(name: "OpensteerAppleData", package: "apple-data")],
+      dependencies: ["ComputerUseCore", "LockedUseCore", "ComputerUseTestSupport", .product(name: "OpensteerAppleData", package: "apple-data")],
       path: "Tests/ComputerUseCoreTests",
       swiftSettings: strictConcurrency
     ),

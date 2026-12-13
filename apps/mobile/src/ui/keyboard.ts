@@ -1,10 +1,56 @@
-import { useEffect, useState } from "react";
-import { Keyboard, Platform } from "react-native";
+import { useSyncExternalStore } from "react";
+import * as ReactNative from "react-native";
 
-function isKeyboardShowing(): boolean {
-  if (!Keyboard.isVisible()) return false;
-  const height = Keyboard.metrics?.()?.height;
+const listeners = new Set<() => void>();
+let showSub: { remove: () => void } | null = null;
+let hideSub: { remove: () => void } | null = null;
+let visible = false;
+
+function readKeyboard(): typeof ReactNative.Keyboard | undefined {
+  return "Keyboard" in ReactNative ? ReactNative.Keyboard : undefined;
+}
+
+function readVisible(): boolean {
+  const keyboard = readKeyboard();
+  if (!keyboard?.isVisible?.()) return false;
+  const height = keyboard.metrics?.()?.height;
   return height === undefined || height > 0;
+}
+
+function setVisible(next: boolean): void {
+  if (visible === next) return;
+  visible = next;
+  for (const listener of listeners) listener();
+}
+
+function subscribe(listener: () => void): () => void {
+  if (listeners.size === 0) {
+    const keyboard = readKeyboard();
+    const ios = ("Platform" in ReactNative ? ReactNative.Platform?.OS : undefined) === "ios";
+    visible = readVisible();
+    showSub =
+      keyboard?.addListener?.(ios ? "keyboardWillShow" : "keyboardDidShow", (event) => {
+        if ((event?.endCoordinates?.height ?? 1) > 0) setVisible(true);
+      }) ?? null;
+    hideSub =
+      keyboard?.addListener?.(ios ? "keyboardWillHide" : "keyboardDidHide", () =>
+        setVisible(false),
+      ) ?? null;
+  }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) {
+      showSub?.remove();
+      hideSub?.remove();
+      showSub = null;
+      hideSub = null;
+    }
+  };
+}
+
+function getSnapshot(): boolean {
+  return listeners.size === 0 ? readVisible() : visible;
 }
 
 /**
@@ -15,22 +61,5 @@ function isKeyboardShowing(): boolean {
  * Android only once it has arrived.
  */
 export function useKeyboardVisible(): boolean {
-  const [visible, setVisible] = useState(isKeyboardShowing);
-  useEffect(() => {
-    const show = Keyboard.addListener(
-      Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow",
-      (event) => {
-        if ((event?.endCoordinates?.height ?? 1) > 0) setVisible(true);
-      },
-    );
-    const hide = Keyboard.addListener(
-      Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide",
-      () => setVisible(false),
-    );
-    return () => {
-      show.remove();
-      hide.remove();
-    };
-  }, []);
-  return visible;
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

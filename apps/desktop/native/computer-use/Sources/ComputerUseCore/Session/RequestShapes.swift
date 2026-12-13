@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import LockedUseCore
 
 /// The parameter and result shapes of the helper protocol.
 ///
@@ -17,6 +18,7 @@ enum Wire {
 
   struct HelloParams: Decodable {
     let loginText: Int?
+    let lockedUseVersion: Int?
     let ownerViewVersion: Int?
     var ownerInputVersion: Int? = nil
     var videoProfile: Int? = nil
@@ -26,6 +28,9 @@ enum Wire {
 
   struct HelloResult: Encodable {
     var loginText: LoginReceiverKey? = nil
+    var lockedUseVersion: Int? = nil
+    var lockedUseConsole: LockedUseConsoleSession? = nil
+    var lockedUseAvailable: Bool? = nil
     var ownerViewVersion: Int? = nil
     var ownerInputVersion: Int? = nil
     /// Answered only when offered: an older desktop's strict reader rejects it.
@@ -152,14 +157,20 @@ enum Wire {
   /// Opening a session is bookkeeping only: the session's id and the task the
   /// person sees on the pill. No app is named until a call targets one.
   struct SessionOpenParams: Decodable {
+    let allowLockedUse: Bool
+    let cleanupVersion: Int?
     let sessionId: String
     let threadTitle: String?
     let runId: String?
 
-    private enum CodingKeys: String, CodingKey { case sessionId, threadTitle, runId }
+    private enum CodingKeys: String, CodingKey {
+      case allowLockedUse, cleanupVersion, sessionId, threadTitle, runId
+    }
 
     init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: CodingKeys.self)
+      allowLockedUse = try c.decodeIfPresent(Bool.self, forKey: .allowLockedUse) == true
+      cleanupVersion = try c.decodeIfPresent(Int.self, forKey: .cleanupVersion)
       sessionId = try c.decode(String.self, forKey: .sessionId)
       runId = c.contains(.runId) ? try c.decode(String.self, forKey: .runId) : nil
       if let runId,
@@ -178,6 +189,8 @@ enum Wire {
   }
 
   struct SessionOpenResult: Encodable {
+    var lockedUse: Bool? = nil
+    var lockedUseConsole: LockedUseConsoleSession? = nil
     let sessionId: String
   }
 
@@ -188,7 +201,14 @@ enum Wire {
   }
 
   struct SessionParams: Decodable {
+    var cleanupVersion: Int? = nil
+    var requireSecureRelock: Bool? = nil
+    var lockedUseConsole: LockedUseConsoleSession? = nil
     let sessionId: String
+  }
+
+  struct SessionCloseResult: Encodable {
+    let cleanupConfirmed: Bool
   }
 
   /// `data.status` and `data.request`: every grant, as it stands now.
@@ -240,6 +260,10 @@ enum Wire {
     }
 
     private enum NoKeys: CodingKey {}
+  }
+
+  struct LockedUseAvailabilityEvent: Encodable {
+    let available: Bool
   }
 
   struct WindowsParams: Decodable {

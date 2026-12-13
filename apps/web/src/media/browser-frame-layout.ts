@@ -90,9 +90,7 @@ export function applyBrowserFrameLayout(
   }
   const { header } = frame;
   const region = header.capture ?? { width: header.rasterWidth, height: header.rasterHeight };
-  stage.style.setProperty("--browser-frame-aspect", `${region.width} / ${region.height}`);
-  stage.dataset.croppedRight = String(region.width < header.viewportWidth && !!header.capture);
-  stage.dataset.croppedBottom = String(region.height < header.viewportHeight && !!header.capture);
+  // Read stage geometry before writing CSS variables/attributes to avoid write-before-read reflows.
   const bounds = stage.getBoundingClientRect();
   const box = {
     left: 0,
@@ -100,6 +98,9 @@ export function applyBrowserFrameLayout(
     width: stage.clientWidth || bounds.width,
     height: stage.clientHeight || bounds.height,
   };
+  stage.style.setProperty("--browser-frame-aspect", `${region.width} / ${region.height}`);
+  stage.dataset.croppedRight = String(region.width < header.viewportWidth && !!header.capture);
+  stage.dataset.croppedBottom = String(region.height < header.viewportHeight && !!header.capture);
   const rect = browserPictureContentRect(box, header, allowUpscale);
   if (!rect) return null;
   for (const [key, value] of Object.entries(rect)) {

@@ -80,6 +80,8 @@ const resourceCursor = z.strictObject({
 
 export class PersonalResources {
   readonly #dependencies: HostServerDependencies;
+  readonly #inventory = new Map<string, Promise<z.infer<typeof PersonalResourceDetailSchema>>>();
+
   readonly #machines: (
     session: AuthenticatedSession,
     page: MachinePage,
@@ -120,7 +122,7 @@ export class PersonalResources {
     const revision = this.#dependencies.resourceRevisions.get(input.kind);
     return withPersonalSyncRead(this.#dependencies.store.database, async (tx) => {
       const ownerId = session.user.id;
-      await authorizedSyncState(tx, ownerId);
+      const state = await authorizedSyncState(tx, ownerId);
       let after: string | undefined;
       if (input.cursor) {
         try {
@@ -264,52 +266,76 @@ export class PersonalResources {
             : {}),
         }));
       }
-      if (kind === "tab") {
-        const rows = await this.#dependencies.tabs.resourceTabs(ownerId, tx, {
-          ...(after ? { after: TabIdSchema.parse(after) } : {}),
-          ...(input.id ? { id: TabIdSchema.parse(input.id) } : {}),
-          limit: maxRows + 1,
-        });
-        return page(rows, (selected, complete) => {
-          const pageSessions: Record<string, BrowserSessionId> = {};
-          for (const entry of selected) {
-            if ("sessionId" in entry && entry.sessionId) pageSessions[entry.id] = entry.sessionId;
+      if (kind === "tab" || kind === "tab-layout") {
+        // Every caller authorizes its own repeatable read. Only identical cuts
+        // can share the projection, and a settled read is never cached.
+        const key = JSON.stringify([
+          ownerId,
+          state.deploymentId,
+          state.epoch,
+          String(state.sequence),
+          kind,
+          revision,
+          input.cursor,
+          input.id,
+        ]);
+        const pending = this.#inventory.get(key);
+        if (pending) return pending;
+        const read = (async () => {
+          if (kind === "tab") {
+            const rows = await this.#dependencies.tabs.resourceTabs(ownerId, tx, {
+              ...(after ? { after: TabIdSchema.parse(after) } : {}),
+              ...(input.id ? { id: TabIdSchema.parse(input.id) } : {}),
+              limit: maxRows + 1,
+            });
+            return page(rows, (selected, complete) => {
+              const pageSessions: Record<string, BrowserSessionId> = {};
+              for (const entry of selected) {
+                if ("sessionId" in entry && entry.sessionId)
+                  pageSessions[entry.id] = entry.sessionId;
+              }
+              return {
+                kind,
+                tabs: {
+                  tabs: selected.flatMap(({ tab }) => (tab ? [tab] : [])),
+                  layout: { revision: 0, items: [] },
+                  complete,
+                },
+                ...(Object.keys(pageSessions).length ? { pageSessions } : {}),
+              };
+            });
           }
-          return {
-            kind,
-            tabs: {
-              tabs: selected.flatMap(({ tab }) => (tab ? [tab] : [])),
-              layout: { revision: 0, items: [] },
-              complete,
-            },
-            ...(Object.keys(pageSessions).length ? { pageSessions } : {}),
-          };
-        });
-      }
-      if (kind === "tab-layout") {
-        const layout = await this.#dependencies.tabs.resourceLayout(ownerId, tx, {
-          ...targetId,
-          after: z
-            .int()
-            .nonnegative()
-            .max(tabsMaxPerOwner + tabGroupsMaxPerOwner)
-            .parse(Number(after ?? 0)),
-          limit: maxRows + 1,
-        });
-        return page(
-          layout.entries.map((entry) => ({ ...entry, id: String(entry.ordinal) })),
-          (selected, complete) => ({
-            kind,
-            tabs: {
-              tabs: [],
-              layout: {
-                revision: layout.revision,
-                items: selected.map(({ item }) => item),
+
+          const layout = await this.#dependencies.tabs.resourceLayout(ownerId, tx, {
+            ...targetId,
+            after: z
+              .int()
+              .nonnegative()
+              .max(tabsMaxPerOwner + tabGroupsMaxPerOwner)
+              .parse(Number(after ?? 0)),
+            limit: maxRows + 1,
+          });
+          return page(
+            layout.entries.map((entry) => ({ ...entry, id: String(entry.ordinal) })),
+            (selected, complete) => ({
+              kind,
+              tabs: {
+                tabs: [],
+                layout: {
+                  revision: layout.revision,
+                  items: selected.map(({ item }) => item),
+                },
+                complete,
               },
-              complete,
-            },
-          }),
-        );
+            }),
+          );
+        })();
+        this.#inventory.set(key, read);
+        try {
+          return await read;
+        } finally {
+          this.#inventory.delete(key);
+        }
       }
       if (kind === "browser-home" || kind === "browser-placement") {
         const rows = await readBrowserHomeResourcePage(tx, ownerId, {

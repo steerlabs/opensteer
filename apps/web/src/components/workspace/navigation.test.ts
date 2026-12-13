@@ -118,9 +118,11 @@ it("replaces the pending selection on success and keeps an unknown failure on th
   const { nav, host } = await workspace();
   const tab = [...host.getSnapshot().tabs.rows.values()][0]!;
   const open = vi.spyOn(host, "openTab").mockResolvedValueOnce(tab);
+  const retain = vi.spyOn(host, "retainBrowserViewer");
   await act(async () =>
     openWorkspaceWebLink(host, nav.current!, "https://example.com/", null, null),
   );
+  expect(retain).not.toHaveBeenCalled();
   expect(placeSelection(new URLSearchParams(nav.current!.address().search))).toEqual({
     kind: "place",
     destination: { kind: "tab", tabId: tab.tabId },
@@ -225,4 +227,60 @@ it("writes into an entry in place, so Settings opened over it stays open", async
   await act(async () => navigate.current!(-1));
   expect(address.current!.pathname).toBe("/");
   expect(beneath.current!.state).toBeNull();
+});
+
+it("updates conversationHref on place changes while staying stable across task/query changes, and keeps placeSearch in sync with non-place params", async () => {
+  const { nav, navigate } = await workspace();
+  const tabA = {
+    kind: "tab",
+    tabId: TabIdSchema.parse("tab_11111111-1111-4111-8111-111111111111"),
+  } as const;
+  const tabB = {
+    kind: "tab",
+    tabId: TabIdSchema.parse("tab_22222222-2222-4222-8222-222222222222"),
+  } as const;
+
+  const initialHref = nav.current!.conversationHref;
+  const initialPlaceSearch = nav.current!.placeSearch;
+  expect(initialHref("/tasks/other")).toEqual({ hash: "", pathname: "/tasks/other", search: "" });
+  expect(initialPlaceSearch(tabA)).toBe(`?panel=browser&tab=${tabA.tabId}`);
+
+  // Switching conversations or message/draft query params without changing the place keeps conversationHref stable.
+  await act(async () => navigate.current!("/tasks/second?messageId=msg-1&draft=draft-1"));
+  expect(nav.current!.conversationHref).toBe(initialHref);
+  expect(nav.current!.placeSearch).not.toBe(initialPlaceSearch);
+  expect(nav.current!.placeSearch(tabA)).toBe(
+    `?messageId=msg-1&draft=draft-1&panel=browser&tab=${tabA.tabId}`,
+  );
+
+  // Opening a tab updates conversationHref while keeping placeSearch stable (non-place params unchanged).
+  const searchWithAnchor = nav.current!.placeSearch;
+  await act(async () => nav.current!.showPlace(tabA));
+  const hrefTabA = nav.current!.conversationHref;
+  expect(hrefTabA).not.toBe(initialHref);
+  expect(hrefTabA("/tasks/other")).toEqual({
+    hash: "",
+    pathname: "/tasks/other",
+    search: `?panel=browser&tab=${tabA.tabId}`,
+  });
+  expect(nav.current!.placeSearch).toBe(searchWithAnchor);
+
+  // Switching to another tab updates conversationHref again.
+  await act(async () => nav.current!.showPlace(tabB));
+  const hrefTabB = nav.current!.conversationHref;
+  expect(hrefTabB).not.toBe(hrefTabA);
+  expect(hrefTabB("/tasks/other")).toEqual({
+    hash: "",
+    pathname: "/tasks/other",
+    search: `?panel=browser&tab=${tabB.tabId}`,
+  });
+
+  // Toggling back to Talk clears the place from conversationHref.
+  await act(async () => nav.current!.hideComputer());
+  expect(nav.current!.conversationHref).not.toBe(hrefTabB);
+  expect(nav.current!.conversationHref("/tasks/other")).toEqual({
+    hash: "",
+    pathname: "/tasks/other",
+    search: "",
+  });
 });

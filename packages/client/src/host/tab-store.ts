@@ -153,14 +153,16 @@ export class TabStore implements TabsReadModel {
   /**
    * Applies a command's committed layout and returned tabs when they are newer
    * than what the stream has shown. Anything at or below the shown revision is
-   * already reflected, or superseded, and is ignored.
+   * already reflected, or superseded, and is ignored. Returns true only while
+   * this answer is still current after notifying subscribers.
    */
-  applyCommand(effect: TabCommandEffect): void {
-    if (effect.layout.revision <= this.#layout.revision) return;
+  applyCommand(effect: TabCommandEffect): boolean {
+    if (effect.layout.revision <= this.#layout.revision) return false;
     const rows = new Map(this.#ahead?.rows);
     for (const tab of effect.tabs ?? []) rows.set(tab.tabId, tab);
     this.#ahead = { layout: effect.layout, rows };
     this.#publish();
+    return this.#layout.revision === effect.layout.revision;
   }
 
   clear(): void {

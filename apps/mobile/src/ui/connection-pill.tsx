@@ -53,9 +53,10 @@ export const ConnectionPillView = memo(function ConnectionPillView(props: {
   const override = props.top;
   const anchor = useAnimatedStyle(() => {
     const placement = pillPlacement.value;
+    const top = override !== undefined ? override : placement.top > 0 ? placement.top : fallbackTop;
     return {
       paddingHorizontal: override !== undefined ? space[24] : placement.inset,
-      top: override !== undefined ? override : placement.top > 0 ? placement.top : fallbackTop,
+      transform: [{ translateY: top }],
     };
   });
   const [pressed, setPressed] = useState(false);
@@ -163,7 +164,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: space[14],
   },
   actionPressed: { opacity: 0.6 },
-  anchor: { alignItems: "center", left: 0, position: "absolute", right: 0 },
+  anchor: { alignItems: "center", left: 0, position: "absolute", right: 0, top: 0 },
   divider: { backgroundColor: color.lineStrong, height: 16, width: StyleSheet.hairlineWidth },
   label: { flexShrink: 1 },
   pill: {

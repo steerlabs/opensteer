@@ -2,8 +2,10 @@ import {
   DesktopUseComputerViewInputSchema,
   DesktopUseComputerViewResultSchema,
   DesktopComputerUsePermissionsResultSchema,
+  DesktopLockedUseStatusSchema,
   DesktopOpenComputerUsePermissionsPanelResultSchema,
   DesktopOpenComputerUseSettingsInputSchema,
+  DesktopSetLockedUseInputSchema,
 } from "@opensteer/protocol/desktop";
 import {
   assertAuthorizedRenderer,
@@ -28,6 +30,39 @@ export const handleRequestComputerUsePermissions =
     const input = DesktopOpenComputerUseSettingsInputSchema.parse(envelope.input);
     return DesktopComputerUsePermissionsResultSchema.parse(
       await context.options.computerUse.requestPermissions(input.pane),
+    );
+  };
+
+export const handleGetComputerUseLockedUse =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    const caller = assertAuthorizedRenderer(context, event, envelope);
+    if (caller.kind !== "stock") {
+      return {
+        state: "unavailable",
+        detail: "Manage Locked Use in the built-in Opensteer settings on this Mac.",
+      };
+    }
+    return DesktopLockedUseStatusSchema.parse(
+      (await context.options.computerUse.lockedUseStatus?.()) ?? {
+        state: "unavailable",
+        detail: "This Opensteer build does not support Locked Use.",
+      },
+    );
+  };
+
+export const handleSetComputerUseLockedUse =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    const caller = assertAuthorizedRenderer(context, event, envelope);
+    if (caller.kind !== "stock")
+      throw new Error("Only the built-in Opensteer settings can change Locked Use.");
+    const input = DesktopSetLockedUseInputSchema.parse(envelope.input);
+    return DesktopLockedUseStatusSchema.parse(
+      (await context.options.computerUse.setLockedUse?.(input.enabled)) ?? {
+        state: "unavailable",
+        detail: "This Opensteer build does not support Locked Use.",
+      },
     );
   };
 

@@ -2,6 +2,7 @@
 import { act } from "react";
 import { expect, it, vi } from "vitest";
 import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host";
+import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import {
   createMockIphoneSetupPort,
   mockIphoneScreenDeviceId,
@@ -12,6 +13,75 @@ import { deviceRoute, devicesRoute } from "./device-routes.js";
 
 const button = (name: string) =>
   [...document.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === name);
+
+async function mountThisMac(methods: Partial<OpensteerDesktopBridge>) {
+  const desktopBridge = {
+    ...methods,
+    setBadgeCount: vi.fn(async () => undefined),
+  } as OpensteerDesktopBridge;
+  const desktopDeployment = {
+    access: "owner",
+    activeOrigin: "http://127.0.0.1:4310",
+    canonicalOrigin: "http://127.0.0.1:4310",
+    id: "dep_00000000-0000-4000-8000-000000000001",
+    kind: "personal",
+    lastUsedAt: null,
+    name: "Mac mini",
+    onThisComputer: true,
+    routes: [],
+  } as unknown as NonNullable<
+    NonNullable<NonNullable<Parameters<typeof mount>[1]>["shell"]>["desktopDeployment"]
+  >;
+
+  await mount(deviceRoute("rnr_11111111-1111-4111-8111-111111111111"), {
+    shell: { desktopBridge, desktopDeployment },
+  });
+}
+
+it.each(["neither", "read only", "write only"])(
+  "keeps the device page usable on a desktop with %s Locked Use methods",
+  async (capability) => {
+    const read = vi.fn(async () => ({ state: "disabled" as const, detail: null }));
+    await mountThisMac({
+      ...(capability === "read only" ? { computerUseLockedUseStatus: read } : {}),
+      ...(capability === "write only" ? { computerUseLockedUseSet: vi.fn() } : {}),
+    });
+    expect(document.querySelector(".device-page")).not.toBeNull();
+    expect(document.querySelector("#device-locked-use-title")).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+  },
+);
+
+it("offers explicit repair and removal when this Mac's Locked Use install is partial", async () => {
+  const computerUseLockedUseSet = vi.fn(async ({ enabled }: { readonly enabled: boolean }) =>
+    enabled
+      ? { state: "repair-required" as const, detail: "Locked Use still needs repair." }
+      : { state: "disabled" as const, detail: "Locked Use is off." },
+  );
+  await mountThisMac({
+    computerUseLockedUseSet,
+    computerUseLockedUseStatus: vi.fn(async () => ({
+      state: "repair-required" as const,
+      detail: "Locked Use is only partly installed.",
+    })),
+  });
+  await vi.waitFor(() => {
+    if (!button("Repair") || !button("Remove")) throw new Error("Recovery actions never appeared");
+  });
+  expect(document.querySelector('[aria-labelledby="device-locked-use"]')).toBeNull();
+
+  await act(async () => button("Repair")!.click());
+  expect(computerUseLockedUseSet).toHaveBeenCalledWith({ enabled: true });
+  await act(async () => button("Remove")!.click());
+  expect(computerUseLockedUseSet).toHaveBeenLastCalledWith({ enabled: false });
+  await vi.waitFor(() => {
+    const toggle = document.querySelector<HTMLInputElement>(
+      'input[aria-labelledby="device-locked-use"]',
+    );
+    if (!toggle || toggle.checked)
+      throw new Error("Disabled state never replaced recovery actions");
+  });
+});
 
 it("cancels a device's setup from Devices, so its token can never join", async () => {
   await mount(devicesRoute);

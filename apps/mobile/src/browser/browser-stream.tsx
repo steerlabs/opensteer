@@ -41,7 +41,7 @@ import { color, material, radius, space, type as textType } from "../theme.js";
 import { usePaneGeometry } from "../ui/pane.js";
 import { appear, dim, exit } from "../ui/motion.js";
 import { LastPictureChip } from "../ui/last-picture-chip.js";
-import Animated from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { browserCropCue } from "@opensteer/shared/browserPresentation";
 import {
   browserPictureFence,
@@ -318,7 +318,25 @@ function BrowserStreamView({
         surfaceId: BrowserSurfaceIdSchema.parse(tabId),
       });
   }, [frames.cursor, hostClient, session.id, tabId]);
-  const [contact, setContact] = useState<{ x: number; y: number } | null>(null);
+  const contactVisible = useSharedValue(0);
+  const contactX = useSharedValue(0);
+  const contactY = useSharedValue(0);
+  const setContact = useCallback(
+    (point: { x: number; y: number } | null) => {
+      if (point === null) {
+        contactVisible.value = 0;
+        return;
+      }
+      contactX.value = point.x - 12;
+      contactY.value = point.y - 12;
+      contactVisible.value = 1;
+    },
+    [contactVisible, contactX, contactY],
+  );
+  const contactStyle = useAnimatedStyle(() => ({
+    opacity: contactVisible.value,
+    transform: [{ translateX: contactX.value }, { translateY: contactY.value }],
+  }));
   const touchOrigin = useRef({ x: 0, y: 0 });
   const touchGesture = useMemo(() => {
     const send = (command: BrowserCommand) => submitBrowserCommand(hostClient, session.id, command);
@@ -336,7 +354,7 @@ function BrowserStreamView({
       onTap: () => input.current.onTap?.(),
       onScroll: () => input.current.onScroll?.(),
     });
-  }, [hostClient, session.id, pointerUsable, resetCursor]);
+  }, [hostClient, session.id, pointerUsable, resetCursor, setContact]);
   const trackContacts = useCallback(
     (count: number) => {
       touchContacts.current = count;
@@ -665,11 +683,11 @@ function BrowserStreamView({
           {...gestures.panHandlers}
         />
       ) : null}
-      {contact ? (
-        <View
+      {interactive ? (
+        <Animated.View
           pointerEvents="none"
           testID="browser-touch-contact"
-          style={[styles.contact, { left: contact.x - 12, top: contact.y - 12 }]}
+          style={[styles.contact, contactStyle]}
         />
       ) : null}
       {waits ? (
@@ -809,6 +827,8 @@ export function useBrowserFeedState(
 const styles = StyleSheet.create({
   contact: {
     position: "absolute",
+    left: 0,
+    top: 0,
     width: 24,
     height: 24,
     borderRadius: 12,

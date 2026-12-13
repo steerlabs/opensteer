@@ -212,6 +212,28 @@ export function springPaneSize(
   return { cancel: () => cancelAnimationFrame(frame) };
 }
 
+interface SeamBox {
+  readonly start: number;
+  readonly length: number;
+}
+
+const seamBoxes = new WeakMap<HTMLElement, SeamBox>();
+
+/** Caches a seam's axis bounds once (on hover/press) so high-frequency pointer moves avoid forced layout. */
+export function measureSeamBox(seam: HTMLElement, axis: "x" | "y"): SeamBox {
+  const box = seam.getBoundingClientRect();
+  const measured: SeamBox = {
+    start: axis === "y" ? box.top : box.left,
+    length: axis === "y" ? box.height : box.width,
+  };
+  seamBoxes.set(seam, measured);
+  return measured;
+}
+
+export function clearSeamBox(seam: HTMLElement): void {
+  seamBoxes.delete(seam);
+}
+
 /**
  * Follows the pointer along a seam: writes where it is, in pixels from the seam's start, to
  * `--seam-at`, which the pill and its light are drawn at. Kept off React: a style write a move.
@@ -221,12 +243,14 @@ export function followSeamPointer(
   event: { clientX: number; clientY: number },
   axis: "x" | "y",
 ): void {
-  const box = seam.getBoundingClientRect();
-  const length = axis === "y" ? box.height : box.width;
-  const offset = axis === "y" ? event.clientY - box.top : event.clientX - box.left;
+  const box = seamBoxes.get(seam) ?? measureSeamBox(seam, axis);
+  const offset = (axis === "y" ? event.clientY : event.clientX) - box.start;
   // The pill keeps whole inside the seam, clear of the sheets' rounded corners.
-  const inset = Math.min(28, length / 2);
-  seam.style.setProperty("--seam-at", `${Math.min(length - inset, Math.max(inset, offset))}px`);
+  const inset = Math.min(28, box.length / 2);
+  const next = `${Math.min(box.length - inset, Math.max(inset, offset))}px`;
+  if (seam.style.getPropertyValue("--seam-at") !== next) {
+    seam.style.setProperty("--seam-at", next);
+  }
 }
 
 /**
@@ -296,6 +320,7 @@ interface Gesture {
   readonly pointerId: number;
   readonly startSize: number;
   readonly startX: number;
+  clientY: number;
   edge: PaneEdge;
   size: number;
   /** Whether the pane's size has changed: a press let go without moving it catches at no detent. */
@@ -490,7 +515,10 @@ export function PaneResizeHandle<Detent extends string = never>({
     (letGo: boolean) => {
       const current = gesture.current;
       gesture.current = null;
-      handleRef.current?.removeAttribute("data-resizing");
+      if (handleRef.current) {
+        handleRef.current.removeAttribute("data-resizing");
+        clearSeamBox(handleRef.current);
+      }
       markEdge(null);
       if (!current) return;
       if (current.frame !== null) cancelAnimationFrame(current.frame);
@@ -547,6 +575,7 @@ export function PaneResizeHandle<Detent extends string = never>({
     settling.current = null;
     gesture.current = {
       // Held at a detent, it is caught there already: it pulses on catching at another size.
+      clientY: event.clientY,
       edge: paneDrag({ detents: catchSizes, hides: false, max, min, requested: shown.current })
         .edge,
       frame: null,
@@ -558,15 +587,19 @@ export function PaneResizeHandle<Detent extends string = never>({
     };
     event.currentTarget.setPointerCapture(event.pointerId);
     event.currentTarget.setAttribute("data-resizing", "true");
+    measureSeamBox(event.currentTarget, "y");
     followSeamPointer(event.currentTarget, event, "y");
     setMoving(true);
   };
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const handle = event.currentTarget;
-    followSeamPointer(handle, event, "y");
     const current = gesture.current;
-    if (!current || current.pointerId !== event.pointerId) return;
+    if (!current || current.pointerId !== event.pointerId) {
+      followSeamPointer(handle, event, "y");
+      return;
+    }
+    current.clientY = event.clientY;
     const next = paneDrag({
       detents: catchSizes,
       hides: onHide !== undefined,
@@ -591,11 +624,13 @@ export function PaneResizeHandle<Detent extends string = never>({
     }
     current.size = next.size;
     if (next.size !== current.startSize) current.moved = true;
-    // The pane follows the pointer at most once a frame.
+    // The pane and its pill follow the pointer at most once a frame.
     if (current.frame !== null) return;
     current.frame = requestAnimationFrame(() => {
       current.frame = null;
-      if (gesture.current === current) showSize(current.size);
+      if (gesture.current !== current) return;
+      followSeamPointer(handle, { clientX: 0, clientY: current.clientY }, "y");
+      showSize(current.size);
     });
   };
 
@@ -654,7 +689,13 @@ export function PaneResizeHandle<Detent extends string = never>({
       onLostPointerCapture={() => release(false)}
       onPointerCancel={handlePointerEnd}
       onPointerDown={handlePointerDown}
-      onPointerEnter={(event) => followSeamPointer(event.currentTarget, event, "y")}
+      onPointerEnter={(event) => {
+        measureSeamBox(event.currentTarget, "y");
+        followSeamPointer(event.currentTarget, event, "y");
+      }}
+      onPointerLeave={(event) => {
+        if (!gesture.current) clearSeamBox(event.currentTarget);
+      }}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerEnd}
       ref={handleRef}

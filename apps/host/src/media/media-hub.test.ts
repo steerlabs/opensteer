@@ -39,6 +39,7 @@ const userB = "usr_00000000-0000-4000-8000-000000000002" as UserId;
 function controlledViewer(hub: MediaHub, userId = userA) {
   const received: MediaRecord[] = [];
   let ping = "";
+  const writes: Array<() => void> = [];
   const socket = Object.assign(new EventEmitter(), {
     OPEN: WebSocket.OPEN,
     readyState: WebSocket.OPEN as number,
@@ -46,7 +47,10 @@ function controlledViewer(hub: MediaHub, userId = userA) {
     ping: (payload: string) => {
       ping = payload;
     },
-    send: (bytes: Uint8Array) => received.push(decodeMediaRecord(bytes)),
+    send: (bytes: Uint8Array, _options: unknown, done: () => void) => {
+      received.push(decodeMediaRecord(bytes));
+      writes.push(done);
+    },
     close: () => {
       socket.readyState = WebSocket.CLOSED;
       socket.emit("close");
@@ -55,6 +59,10 @@ function controlledViewer(hub: MediaHub, userId = userA) {
   hub.attachViewerSocket(socket as unknown as WebSocket, { userId, authSessionId: "auth-test" });
   return {
     received,
+    buffer(bytes: number) {
+      socket.bufferedAmount = bytes;
+      if (!bytes) for (const done of writes.splice(0)) done();
+    },
     pong: () => socket.emit("pong", Buffer.from(ping)),
     send: (record: Uint8Array) => socket.emit("message", Buffer.from(record), true),
     close: socket.close,
@@ -237,8 +245,10 @@ describe("MediaHub + registerMediaRoutes", () => {
 
     const hub = new MediaHub({
       now: () => clock.nowMs,
-      warmLingerMs: options?.warmLingerMs ?? 20_000,
-      maxWarmPerProducer: options?.maxWarmPerProducer ?? 4,
+      ...(options?.warmLingerMs === undefined ? {} : { warmLingerMs: options.warmLingerMs }),
+      ...(options?.maxWarmPerProducer === undefined
+        ? {}
+        : { maxWarmPerProducer: options.maxWarmPerProducer }),
       verifyUplinkTicket: (ticket) =>
         ({
           runnerId: "runner-1",
@@ -1314,6 +1324,94 @@ describe("MediaHub + registerMediaRoutes", () => {
     );
     expect(fast.ws.readyState).toBe(WebSocket.OPEN);
     expect(h.hub.streamCount).toBe(1);
+  });
+
+  it("shares socket credit across streams and reserves room for control during a large key write", async () => {
+    const h = await createHarness();
+    const viewer = controlledViewer(h.hub);
+    for (const mode of ["control", "watch"] as const) {
+      viewer.send(
+        encodeControlRecord({
+          type: MediaRecordType.SUBSCRIBE,
+          stream: 0,
+          body: {
+            requestId: mode,
+            mode,
+            maxLongSide: 1920,
+            viewLongSide: 1920,
+            target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_" + mode },
+          },
+        }),
+      );
+    }
+    await vi.waitFor(() => expect(h.starts).toHaveLength(2));
+    const control = h.starts[0]!.stream;
+    const watch = h.starts[1]!.stream;
+    const sent = (stream: number) =>
+      viewer.received
+        .filter(
+          (record) => record.type === MediaRecordType.FRAME && record.header.stream === stream,
+        )
+        .map(sequenceOf);
+    h.ingest(frame(control, 1, 1, { key: true }));
+    h.ingest(frame(watch, 1, 1, { key: true, bytes: 200 * 1024 }));
+    viewer.buffer(200 * 1024);
+    h.ingest(frame(control, 1, 2));
+    expect(sent(control)).toEqual([1, 2]);
+    viewer.buffer(0);
+    // Two 2.5 Mbps streams share 156,250 bytes. Watch yields first.
+    viewer.buffer(130_000);
+    h.ingest(frame(watch, 1, 2));
+    h.ingest(frame(control, 1, 3));
+    expect(sent(watch)).toEqual([1]);
+    expect(sent(control)).toEqual([1, 2, 3]);
+    viewer.buffer(200 * 1024);
+    h.ingest(frame(control, 1, 4));
+    expect(sent(control)).toEqual([1, 2, 3]);
+    viewer.close();
+  });
+
+  it("idles a browser after its last viewer and restores cadence on a warm return", async () => {
+    const h = await createHarness();
+    const viewer = controlledViewer(h.hub);
+    const join = () =>
+      viewer.send(
+        encodeControlRecord({
+          type: MediaRecordType.SUBSCRIBE,
+          stream: 0,
+          body: {
+            requestId: "view",
+            mode: "control",
+            maxLongSide: 1920,
+            viewLongSide: 1920,
+            target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_idle" },
+          },
+        }),
+      );
+    join();
+    await vi.waitFor(() => expect(h.starts).toHaveLength(1));
+    const stream = h.starts[0]!.stream;
+    h.ingest(frame(stream, 1, 1, { key: true }));
+    viewer.send(
+      encodeControlRecord({ type: MediaRecordType.UNSUBSCRIBE, stream, body: { stream } }),
+    );
+    expect(h.sent(MediaRecordType.RATE).at(-1)).toMatchObject({ maxFps: 1 });
+    h.ingest(config(stream, 2));
+    h.advance(4_000);
+    h.hub.sweep();
+    join();
+    await vi.waitFor(() =>
+      expect(h.sent(MediaRecordType.RATE).at(-1)).toMatchObject({ maxFps: 60 }),
+    );
+    expect(h.sent(MediaRecordType.KEYREQ)).toHaveLength(1);
+    expect(h.starts).toHaveLength(1);
+    viewer.close();
+    h.advance(14_999);
+    h.hub.sweep();
+    expect(h.stops).toHaveLength(0);
+    h.advance(1);
+    h.hub.sweep();
+    expect(h.stops).toHaveLength(1);
   });
 
   it("keeps a viewer's frames flowing across a round trip, never skipping to a keyframe", async () => {

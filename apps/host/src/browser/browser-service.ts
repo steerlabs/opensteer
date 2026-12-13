@@ -46,6 +46,8 @@ import type { PageTabsPort, TabActor } from "../tabs/ports.js";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
 import {
   TabStore,
+  pageDescriptorBatchLimit,
+  type PageUpdate,
   storablePageUrl,
   acquireBrowserStandardCdpLease,
   admitExecution,
@@ -1181,12 +1183,6 @@ export class BrowserService {
   }
   readonly #onTabsChanged: NonNullable<BrowserServiceOptions["onTabsChanged"]>;
   /**
-   * Pages whose saved URL is a destination their runtime has not committed yet (an intended
-   * open or a restore); the runtime's interim about:blank must not replace it.
-   */
-  readonly #pagesAwaitingNavigation = new Set<BrowserSurfaceId>();
-  readonly #workspacePageGenerations = new Map<string, number>();
-  /**
    * Pages a task's own open is adding to a browser the person started. The Home learns which page
    * an open created only from its answer, so until then no new page of that browser is recorded
    * as the person's.
@@ -2227,7 +2223,9 @@ export class BrowserService {
                   sessionId,
                   state,
                 }),
-        onTerminal: () => {
+        onTerminal: async () => {
+          if (this.#brokers.get(sessionId) !== broker) return;
+          await this.#flushTabDescriptors(sessionId, broker).catch(this.#onError);
           if (this.#brokers.get(sessionId) === broker) {
             this.#brokers.delete(sessionId);
             this.#media?.notifySessionEnded(sessionId);
@@ -2268,7 +2266,7 @@ export class BrowserService {
         const tab = await this.#workspaceTabs?.get(ownerId, document.surfaceId, true);
         // A tab the person closed, or one that let go of this page, loses nothing: its page ends
         // below.
-        if (tab && this.#pageUnbound(tab, sessionId, lineageId)) continue;
+        if (tab && this.#pageUnbound(tab, broker)) continue;
         const page = live?.get(document.surfaceId);
         if (!page || page.documentId !== document.documentId)
           losses.push({ surfaceId: document.surfaceId, documentId: document.documentId });
@@ -2279,7 +2277,18 @@ export class BrowserService {
       // close. A close that fails here is left to the next time the Home learns these pages.
       for (const surfaceId of Array.from(live?.keys() ?? [])) {
         const tab = await this.#workspaceTabs?.get(ownerId, surfaceId as TabId, true);
-        if (!tab || !this.#pageUnbound(tab, sessionId, lineageId)) continue;
+        if (!tab) continue;
+        if (
+          !tab.closedAt &&
+          tab.pageBinding?.sessionId === sessionId &&
+          tab.pageBinding.lineageId === lineageId &&
+          tab.pageBinding.surfaceId === tab.id
+        ) {
+          broker.pageGenerations.set(tab.id, tab.generation);
+          if (tab.url && tab.url !== "about:blank") broker.pagesAwaitingNavigation.add(tab.id);
+          continue;
+        }
+        if (!this.#pageUnbound(tab, broker)) continue;
         try {
           const closed = await broker.requestCdp(
             {
@@ -2316,6 +2325,7 @@ export class BrowserService {
           this.#onError(error);
         }
       }
+      if (broker.hasTabChanges) await this.#flushTabDescriptors(sessionId, broker);
       return losses.length
         ? [{ sessionId, reason: "document-changed", surfaces: losses, endSession: false }]
         : [];
@@ -2630,8 +2640,7 @@ export class BrowserService {
           `session-start:${record.id}:${descriptor.id}`,
         );
         const admitted = await this.#workspaceTabs.get(input.ownerId, descriptor.id);
-        if (admitted)
-          this.#workspacePageGenerations.set(`${record.id}:${descriptor.id}`, admitted.generation);
+        if (admitted) broker.pageGenerations.set(descriptor.id, admitted.generation);
       }
       await this.#flushTabDescriptors(record.id);
       this.#onTabsChanged(input.ownerId);
@@ -4723,13 +4732,9 @@ export class BrowserService {
     for (const broker of this.#brokers.values()) broker.tabsCommitted(tabIds);
     for (const [sessionId, shadow] of this.#shadows) {
       const surfaces = this.#brokers.get(sessionId)?.shadowFacts()?.surfaces;
-      const prefix = `${sessionId}:`;
-      if (
-        [...tabIds].some(
-          (id) => surfaces?.has(id) || this.#workspacePageGenerations.has(`${prefix}${id}`),
-        )
-      )
-        shadow.catalogChanged();
+      const admitted: ReadonlyMap<string, number> | undefined =
+        this.#brokers.get(sessionId)?.pageGenerations;
+      if ([...tabIds].some((id) => surfaces?.has(id) || admitted?.has(id))) shadow.catalogChanged();
     }
   }
 
@@ -4797,10 +4802,7 @@ export class BrowserService {
   #shadowInventory(sessionId: BrowserSessionId): ShadowInventory | null {
     const facts = this.#brokers.get(sessionId)?.shadowFacts();
     if (!facts) return null;
-    const prefix = `${sessionId}:`;
-    const admitted = new Map<string, number>();
-    for (const [key, generation] of this.#workspacePageGenerations)
-      if (key.startsWith(prefix)) admitted.set(key.slice(prefix.length), generation);
+    const admitted = new Map<string, number>(this.#brokers.get(sessionId)?.pageGenerations);
     const holders = [];
     for (const actor of this.#actors.values())
       if (actor.sessionId === sessionId && actor.runId)
@@ -4937,22 +4939,13 @@ export class BrowserService {
         } finally {
           if (!record) {
             for (const tab of changes.tabs)
-              if (
-                tab.creatorAttachmentId &&
-                !this.#workspacePageGenerations.has(`${sessionId}:${tab.id}`)
-              )
+              if (tab.creatorAttachmentId && !broker.pageGenerations.has(tab.id))
                 await this.#closeUnrecordedStandardCdpPage(sessionId, tab);
           }
         }
         const pending =
           record && ownerId
-            ? await this.#writeWorkspacePages(
-                record,
-                ownerId,
-                broker.groupId,
-                changes.tabs,
-                changes.closed,
-              )
+            ? await this.#writeWorkspacePages(record, ownerId, broker, changes.tabs, changes.closed)
             : new Set<BrowserSurfaceId>();
         broker.acknowledgeTabChanges({
           ...changes,
@@ -5227,18 +5220,29 @@ export class BrowserService {
   readonly pageTabs: PageTabsPort = {
     open: (actor, target, key, typed, onRollback) =>
       this.#openWorkspacePage(actor, target, key, typed, onRollback),
-    admitted: async (write) => {
-      const row = await this.#workspaceTabs?.get(write.ownerId, write.id);
-      if (row?.pageBinding && row.pageBinding.sessionId === write.pageBinding?.sessionId) {
-        this.#workspacePageGenerations.set(
-          `${row.pageBinding.sessionId}:${row.id}`,
-          row.generation,
-        );
-        if (row.url && row.url !== "about:blank") this.#pagesAwaitingNavigation.add(row.id);
-        await this.#flushTabDescriptors(row.pageBinding.sessionId);
-      }
+    admitted: async (write, checkedSession) => {
+      const sessionId = checkedSession ?? write.pageBinding?.sessionId;
+      if (!sessionId) return;
+      const row =
+        checkedSession && "generation" in write
+          ? write
+          : await this.#workspaceTabs?.get(write.ownerId, write.id);
+      const broker = this.#brokers.get(sessionId);
+      if (
+        !broker ||
+        !row ||
+        row.closedAt ||
+        row.pageBinding?.sessionId !== sessionId ||
+        row.pageBinding.surfaceId !== row.id ||
+        row.pageBinding.lineageId !== broker.groupId
+      )
+        return;
+      broker.pageGenerations.set(row.id, row.generation);
+      if (row.url && row.url !== "about:blank") broker.pagesAwaitingNavigation.add(row.id);
+      await this.#flushTabDescriptors(sessionId, broker);
     },
-    states: (ownerId, rows, database) => this.#workspacePageStates(ownerId, rows, database),
+    states: (ownerId, rows, database, profiles) =>
+      this.#workspacePageStates(ownerId, rows, database, profiles),
     state: async (ownerId, row, database) =>
       (await this.#workspacePageStates(ownerId, [row], database)).get(row.id)!,
     activate: async (ownerId, row) => {
@@ -5308,7 +5312,7 @@ export class BrowserService {
               : undefined,
           );
         const current = await recheck();
-        await this.pageTabs.admitted!(pool ? current : row);
+        await this.pageTabs.admitted!(current, session.id);
         await broker?.markPersonUsed(row.id);
         return { kind: "page", sessionId: session.id, surfaceId: row.id };
       } finally {
@@ -5357,13 +5361,24 @@ export class BrowserService {
     },
   };
 
-  async #workspacePageStates(ownerId: UserId, rows: TabRecord[], database: TabDatabase) {
-    const profiles = rows.some((row) => row.profileId)
-      ? new Set((await listBrowserProfiles(database, ownerId)).map((profile) => profile.id))
-      : new Set();
+  async #workspacePageStates(
+    ownerId: UserId,
+    rows: TabRecord[],
+    database: TabDatabase,
+    profiles?: ReadonlyMap<BrowserProfileId, { archivedAt: Date | null }>,
+  ) {
+    const available =
+      !profiles && rows.some((row) => row.profileId)
+        ? new Set((await listBrowserProfiles(database, ownerId)).map((profile) => profile.id))
+        : undefined;
     return new Map<BrowserSurfaceId, import("../tabs/ports.js").NativeTabTargetState>(
       rows.map((row) => {
-        if (row.profileId && !profiles.has(row.profileId))
+        if (
+          row.profileId &&
+          (profiles
+            ? profiles.get(row.profileId)?.archivedAt !== null
+            : !available?.has(row.profileId))
+        )
           return [
             row.id,
             {
@@ -5455,9 +5470,10 @@ export class BrowserService {
               ...(actor.browserSend ? { browserSend: actor.browserSend } : {}),
             }
           : undefined;
-    const profiles = await this.#repository.listBrowserProfiles(ownerId);
     const profile =
-      "profileId" in target ? profiles.find((profile) => profile.id === target.profileId) : null;
+      "profileId" in target
+        ? await this.#repository.getBrowserProfile(target.profileId, ownerId)
+        : null;
     if ("profileId" in target && !profile)
       throw new OpensteerError({ code: "not_found", message: "Browser profile not found." });
     const eligibleRunners =
@@ -5522,7 +5538,7 @@ export class BrowserService {
         ?.clientRows(this.#presence(record.id))
         .records.get(opened.tabId);
       const openedBy = tabOpenedBy(agent?.owner ?? null);
-      this.#workspacePageGenerations.set(`${record.id}:${opened.tabId}`, 1);
+      this.#brokers.get(record.id)?.pageGenerations.set(opened.tabId, 1);
       const write: TabWrite = {
         id: opened.tabId,
         ownerId,
@@ -5580,7 +5596,7 @@ export class BrowserService {
         if (agent && previous) await this.admitAgentBrowser(agent, "read-write", [previous]);
         const broker = binding ? this.#brokers.get(binding.sessionId) : undefined;
         if (previous && !this.#ended(previous) && broker?.live && broker.pageOf(row.id)) {
-          this.#workspacePageGenerations.set(`${previous.id}:${row.id}`, row.generation);
+          broker.pageGenerations.set(row.id, row.generation);
           return previous;
         }
         // A restore remains on its saved computer and profile, including Guest.
@@ -5598,7 +5614,6 @@ export class BrowserService {
           });
         signal?.throwIfAborted();
         const sessionId = this.#newSessionId();
-        this.#workspacePageGenerations.set(`${sessionId}:${row.id}`, row.generation);
         const lineageId = binding?.lineageId ?? sessionId;
         const dormant = binding
           ? (await tabs.snapshot(ownerId)).rows
@@ -5610,7 +5625,6 @@ export class BrowserService {
               )
               .map((other) => other.id)
           : [];
-        this.#pagesAwaitingNavigation.add(row.id);
         const started = this.#poolStartBudget(signal);
         const budget = started && browserSend ? { ...started, browserSend } : started;
         let bound: TabRecord | undefined;
@@ -5679,7 +5693,7 @@ export class BrowserService {
           return record;
         } catch (error) {
           // A reopening that did not finish leaves no page waiting for its navigation.
-          this.#pagesAwaitingNavigation.delete(initial.id);
+          this.#brokers.get(sessionId)?.pagesAwaitingNavigation.delete(initial.id);
           throw error;
         } finally {
           budget?.pool?.reservation.release();
@@ -5858,7 +5872,7 @@ export class BrowserService {
         true,
       );
       const fresh = await this.#requireWorkspaceGeneration(agent.ownerId, row);
-      await this.pageTabs.admitted!(fresh);
+      await this.pageTabs.admitted!(fresh, session.id);
       await this.admitAgentBrowser(agent, "read-write", [session]);
       await this.#recordAgentTabPlace(agent, session, row.id);
       this.#noteBoundTab(session.id, row.id, agent.agentBindingId, holder, true, signal);
@@ -5879,18 +5893,18 @@ export class BrowserService {
    * session's lineage; never a page this session is being bound for now (a restore's own), never
    * a dormant sibling its lineage brought along, and never a page whose row is not written yet.
    */
-  #pageUnbound(row: TabRecord, sessionId: BrowserSessionId, lineageId: BrowserSessionId): boolean {
+  #pageUnbound(row: TabRecord, broker: HostedBrowserBroker): boolean {
     return (
       row.kind === "page" &&
-      (row.closedAt !== null || !row.pageBinding || row.pageBinding.lineageId !== lineageId) &&
-      this.#workspacePageGenerations.get(`${sessionId}:${row.id}`) !== row.generation
+      (row.closedAt !== null || !row.pageBinding || row.pageBinding.lineageId !== broker.groupId) &&
+      broker.pageGenerations.get(row.id) !== row.generation
     );
   }
 
   async #writeWorkspacePages(
     record: BrowserSessionRecord,
     ownerId: UserId,
-    lineageId: BrowserSessionId,
+    broker: HostedBrowserBroker,
     descriptors: readonly PageDescriptor[],
     closed: readonly BrowserSurfaceId[],
   ): Promise<Set<BrowserSurfaceId>> {
@@ -5898,7 +5912,38 @@ export class BrowserService {
     const pending = new Set<BrowserSurfaceId>();
     if (!tabs || record.origin === "trigger" || record.opener?.kind === "automation")
       return pending;
-    for (const descriptor of descriptors) {
+    const { groupId: lineageId, pageGenerations, pagesAwaitingNavigation } = broker;
+    // Batch only consecutive, already admitted pages. A creation, popup, restore
+    // or close is a boundary. Reconcile stale witnesses on the ordinary path.
+    let batchEnd = 0;
+    let unmatched: ReadonlySet<TabId> | undefined;
+    for (let index = 0; index < descriptors.length; index++) {
+      const descriptor = descriptors[index]!;
+      if (index >= batchEnd) {
+        const updates: PageUpdate[] = [];
+        batchEnd = index;
+        while (batchEnd < descriptors.length && updates.length < pageDescriptorBatchLimit) {
+          const next = descriptors[batchEnd]!;
+          const generation = pageGenerations.get(next.id);
+          if (
+            generation === undefined ||
+            next.creatorAttachmentId ||
+            next.openerId ||
+            pagesAwaitingNavigation.has(next.id) ||
+            this.#pendingPageCloses.get(record.id)?.has(next.id) ||
+            !storablePageUrl(next.url)
+          )
+            break;
+          updates.push({
+            generation,
+            binding: { lineageId, sessionId: record.id, surfaceId: next.id },
+            descriptor: next,
+          });
+          batchEnd++;
+        }
+        if (updates.length) unmatched = (await tabs.updatePages(ownerId, updates)).unmatched;
+      }
+      if (index < batchEnd && !unmatched?.has(descriptor.id)) continue;
       if (this.#pendingPageCloses.get(record.id)?.has(descriptor.id)) continue;
       // A page at an address a tab row does not keep (an extension's options page, say) is
       // skipped: its row keeps its last web address, and the rest of the batch goes through (P4).
@@ -5908,7 +5953,7 @@ export class BrowserService {
       if (descriptor.creatorAttachmentId) {
         try {
           row = await this.#recordStandardCdpPage(record, descriptor, binding, ownerId, tabs);
-          this.#workspacePageGenerations.set(`${record.id}:${row.id}`, row.generation);
+          pageGenerations.set(row.id, row.generation);
         } catch (error) {
           await this.#closeUnrecordedStandardCdpPage(record.id, descriptor);
           if (!(error instanceof BrowserCdpConnectionEnded)) this.#onError(error);
@@ -5996,20 +6041,33 @@ export class BrowserService {
       }
       if (!row) {
         row = await tabs.get(ownerId, descriptor.id, true);
-        if (row)
-          this.#workspacePageGenerations.set(`${record.id}:${descriptor.id}`, row.generation);
+        if (row) {
+          pageGenerations.set(descriptor.id, row.generation);
+          // A new page was just written with this descriptor. A replay or
+          // concurrent change can still need reconciliation below.
+          if (
+            !row.closedAt &&
+            row.pageBinding?.sessionId === record.id &&
+            row.pageBinding.lineageId === lineageId &&
+            row.pageBinding.surfaceId === row.id &&
+            row.title === descriptor.title &&
+            row.url === descriptor.url &&
+            row.favicon === (descriptor.favicon ?? null)
+          )
+            continue;
+        }
       }
       if (!row) {
         pending.add(descriptor.id);
         continue;
       }
       // A page no open row binds ends, wherever the Home learns of it (rule B).
-      if (this.#pageUnbound(row, record.id, lineageId)) {
+      if (this.#pageUnbound(row, broker)) {
         void this.#queuePhysicalPageClose(record.id, descriptor.id, undefined, { ownerId, row });
         continue;
       }
       if (!row.closedAt) {
-        const generation = this.#workspacePageGenerations.get(`${record.id}:${row.id}`);
+        const generation = pageGenerations.get(row.id);
         if (generation === undefined) {
           pending.add(row.id);
           continue;
@@ -6020,16 +6078,16 @@ export class BrowserService {
           generation,
           binding,
           descriptor,
-          this.#pagesAwaitingNavigation.has(row.id),
+          pagesAwaitingNavigation.has(row.id),
         );
-        if (descriptor.url !== "about:blank") this.#pagesAwaitingNavigation.delete(row.id);
+        if (descriptor.url !== "about:blank") pagesAwaitingNavigation.delete(row.id);
       }
     }
     for (const tabId of closed) {
       const row = await tabs.get(ownerId, tabId);
       if (
         row?.pageBinding?.sessionId !== record.id ||
-        this.#workspacePageGenerations.get(`${record.id}:${tabId}`) !== row.generation
+        pageGenerations.get(tabId) !== row.generation
       )
         continue;
       const result = await tabs.close(
@@ -6047,13 +6105,13 @@ export class BrowserService {
         },
       );
       if (result.tabIds.includes(tabId)) this.#dropSessionHolds(record.id, { ownerId, tabId });
-      this.#pagesAwaitingNavigation.delete(tabId);
+      pagesAwaitingNavigation.delete(tabId);
     }
     if (pending.size && pending.size < descriptors.length)
       return this.#writeWorkspacePages(
         record,
         ownerId,
-        lineageId,
+        broker,
         descriptors.filter((descriptor) => pending.has(descriptor.id)),
         [],
       );
@@ -8644,10 +8702,9 @@ export class BrowserService {
   #invalidatePageSessions(sessionIds: readonly BrowserSessionId[]) {
     // Who acts on or holds these sessions' pages changed: their comparisons may too.
     for (const id of sessionIds) this.#shadows.get(id)?.inventoryChanged();
-    const ids = [...this.#workspacePageGenerations.keys()].flatMap((key) => {
-      const session = sessionIds.find((id) => key.startsWith(`${id}:`));
-      return session ? [BrowserSurfaceIdSchema.parse(key.slice(session.length + 1))] : [];
-    });
+    const ids = sessionIds.flatMap((id) => [
+      ...(this.#brokers.get(id)?.pageGenerations.keys() ?? []),
+    ]);
     this.#onTabsChanged(undefined, ids);
   }
   tabInventoryChanged(sessionId?: BrowserSessionId, ids?: readonly string[]): void {
@@ -10257,23 +10314,26 @@ export class BrowserService {
               // Its holds go with it first: nothing below (a flush of a row a deleted profile took
               // with it) may keep a tab named as held or worked in.
               this.#dropSessionHolds(sessionId);
-              const endedBroker = this.#brokers.get(sessionId);
-              await this.#flushTabDescriptors(sessionId, endedBroker);
-              this.#onTabsChanged();
-              this.#onTabsChanged();
-              this.#forgetActing(sessionId);
-              this.#announcePresence(sessionId);
-              this.#brokers.delete(sessionId);
-              this.#media?.notifySessionEnded(sessionId);
-              this.#taskPageOpens.delete(sessionId);
-              this.#shadows.get(sessionId)?.stop();
-              this.#shadows.delete(sessionId);
-              this.#sessionProfiles.delete(sessionId);
-              this.#holdings.delete(sessionId);
-              this.#forgetLastHeldSession(sessionId);
-              this.#announcedPresence.delete(sessionId);
-              this.#onTabsChanged();
-              if (!tabRestore) this.#endPersonUse(groupId);
+              try {
+                await this.#flushTabDescriptors(sessionId, broker);
+              } finally {
+                const current = this.#brokers.get(sessionId);
+                if (!current || current === broker) {
+                  this.#forgetActing(sessionId);
+                  this.#announcePresence(sessionId);
+                  this.#brokers.delete(sessionId);
+                  this.#media?.notifySessionEnded(sessionId);
+                  this.#taskPageOpens.delete(sessionId);
+                  this.#shadows.get(sessionId)?.stop();
+                  this.#shadows.delete(sessionId);
+                  this.#sessionProfiles.delete(sessionId);
+                  this.#holdings.delete(sessionId);
+                  this.#forgetLastHeldSession(sessionId);
+                  this.#announcedPresence.delete(sessionId);
+                  this.#onTabsChanged();
+                  if (!tabRestore) this.#endPersonUse(groupId);
+                }
+              }
             },
             sessionId,
             socket,
@@ -10286,6 +10346,10 @@ export class BrowserService {
             },
           }),
       );
+      if (input.initialSurfaceId && input.tabGeneration !== undefined) {
+        broker.pageGenerations.set(input.initialSurfaceId, input.tabGeneration);
+        broker.pagesAwaitingNavigation.add(input.initialSurfaceId);
+      }
       this.#brokers.set(sessionId, broker);
       if (profile) this.#sessionProfiles.set(sessionId, profile.id);
       return async () => {
@@ -11601,9 +11665,8 @@ export class HostedBrowserBroker {
       return;
     this.#historyNavigations.delete(event.navigationId);
     if (!BrowserHistoryUrlSchema.safeParse(event.url).success) return;
-    const surface = this.#surfaces.find(
-      (surface) => surface.id === event.surfaceId && surface.documentId === event.documentId,
-    );
+    const current = this.#surfacesById.get(event.surfaceId);
+    const surface = current?.documentId === event.documentId ? current : undefined;
     const title = surface?.title.slice(0, 200) ?? "";
     const favicon = surface ? (surface.favicon ?? this.#surfaceIcon(surface)?.favicon) : undefined;
     this.#historyDocuments.set(event.documentId, {
@@ -11671,12 +11734,20 @@ export class HostedBrowserBroker {
   readonly #closedTabs = new Set<BrowserSurfaceId>();
   #tabStateRevision = 0;
   #storedTabStateRevision = 0;
+  // Session-scoped witnesses survive the last descriptor flush and retire with the broker.
+  readonly pageGenerations = new Map<BrowserSurfaceId, number>();
+  /**
+   * Pages whose saved URL is a destination their runtime has not committed yet (an intended
+   * open or a restore); the runtime's interim about:blank must not replace it.
+   */
+  readonly pagesAwaitingNavigation = new Set<BrowserSurfaceId>();
+  readonly #surfacesById = new Map<string, BrowserSurface>();
   #surfaces: BrowserSurface[] = [];
   get tabRestoreVersion(): 1 | undefined {
     return this.#restoreTabs ? 1 : undefined;
   }
   hasSurface(surfaceId: string): boolean {
-    return this.#surfaces.some((surface) => surface.id === surfaceId);
+    return this.#surfacesById.has(surfaceId);
   }
   get hasTabChanges(): boolean {
     return (
@@ -12388,11 +12459,11 @@ export class HostedBrowserBroker {
   }
 
   geometryOf(surfaceId: string): number | undefined {
-    return this.#surfaces.find((surface) => surface.id === surfaceId)?.geometryRevision;
+    return this.#surfacesById.get(surfaceId)?.geometryRevision;
   }
 
   surfaceStateOf(surfaceId: string) {
-    return this.#surfaces.find((surface) => surface.id === surfaceId)?.state;
+    return this.#surfacesById.get(surfaceId)?.state;
   }
 
   /**
@@ -12400,7 +12471,7 @@ export class HostedBrowserBroker {
    * that failed to load shows an address it never reached, so it records none.
    */
   pageOf(surfaceId: string): BrowserUsePage | null {
-    const surface = this.#surfaces.find((surface) => surface.id === surfaceId);
+    const surface = this.#surfacesById.get(surfaceId);
     if (!surface) return null;
     return {
       site: surface.navigationFailed ? "" : browserPageSite(surface.url).slice(0, 2048),
@@ -12409,7 +12480,7 @@ export class HostedBrowserBroker {
   }
 
   pageKeyOf(surfaceId: string): string | undefined {
-    const surface = this.#surfaces.find((surface) => surface.id === surfaceId);
+    const surface = this.#surfacesById.get(surfaceId);
     return surface
       ? JSON.stringify([surface.documentId, surface.url, surface.title, surface.navigationFailed])
       : undefined;
@@ -12598,7 +12669,7 @@ export class HostedBrowserBroker {
 
   assertActionTarget(request: BrowserActionRequest): void {
     if (["session.tabs", "surface.open"].includes(request.action.type)) return;
-    const surface = this.#surfaces.find((candidate) => candidate.id === request.surfaceId);
+    const surface = request.surfaceId && this.#surfacesById.get(request.surfaceId);
     if (!surface) throw browserActionFailure("target-closed", "The tab no longer exists.");
     if (request.action.type === "surface.resume") return;
     if (surface.state === "suspended" && request.action.type !== "surface.close")
@@ -13165,8 +13236,7 @@ export class HostedBrowserBroker {
         throw new Error("Browser passkeys were not negotiated.");
       if (message.type === "passkey.ceremony") {
         const surfaceId = message.surfaceId;
-        if (!this.#surfaces.some((surface) => surface.id === surfaceId))
-          throw new Error("Unknown passkey surface.");
+        if (!this.#surfacesById.has(surfaceId)) throw new Error("Unknown passkey surface.");
         this.#passkeys.ceremony(message);
       } else this.#passkeys.cancel(message.ceremonyId);
       return false;
@@ -13328,7 +13398,7 @@ export class HostedBrowserBroker {
       const changes = changed;
       for (const id of [...changes.added, ...changes.updated]) {
         const row = this.#tabs.rows.get(id)!;
-        const previous = this.#surfaces.find((surface) => surface.id === id);
+        const previous = this.#surfacesById.get(id);
         if (previous && previous.documentId !== row.documentId)
           this.#passkeys?.documentChanged(row.id);
         if (previous?.state !== row.state) this.#tabStateRevision++;
@@ -13386,13 +13456,16 @@ export class HostedBrowserBroker {
           }
       }
       this.#onPersonUseChanged();
+      this.#surfacesById.clear();
       this.#surfaces = [...this.#tabs.rows.values()].map((row) => {
         const { icon, creatorAttachmentId: _creator, sizeHolder: _sizeHolder, ...surface } = row;
-        return {
+        const next = {
           ...surface,
           active: row.id === active,
           ...(icon && this.#icons.has(icon) ? { favicon: this.#icons.get(icon)!.favicon } : {}),
         };
+        this.#surfacesById.set(row.id, next);
+        return next;
       });
       assertBrowserDialogSurface(this.#snapshot?.dialog ?? null, this.#surfaces);
       this.#reconcileHistory(this.#surfaces);
@@ -14107,7 +14180,7 @@ export class HostedBrowserBroker {
               message: "A viewer subscription requires a surface.",
             }),
           );
-        if (surfaceId && !this.#surfaces.some((surface) => surface.id === surfaceId)) {
+        if (surfaceId && !this.#surfacesById.has(surfaceId)) {
           if (
             message.type === "stream.subscribe" &&
             outlet.mode === "control" &&
@@ -14167,9 +14240,7 @@ export class HostedBrowserBroker {
         this.#passkeys?.refresh();
         // Editing reaches a viewer only once it names what it shows, so each
         // subscription starts from that surface's current field.
-        const shown = subscribed
-          ? this.#surfaces.find((surface) => surface.id === surfaceId)
-          : undefined;
+        const shown = subscribed && surfaceId ? this.#surfacesById.get(surfaceId) : undefined;
         const context = shown && this.#editingContexts.get(shown.id);
         if (
           (outlet.editing || outlet.basicInput) &&
@@ -14285,9 +14356,7 @@ export class HostedBrowserBroker {
     if (
       addressedSurface &&
       message.type !== "input.cancel" &&
-      this.#surfaces.some(
-        (surface) => surface.id === addressedSurface && surface.state === "suspended",
-      )
+      this.#surfacesById.get(addressedSurface)?.state === "suspended"
     )
       return outlet.sendText(
         JSON.stringify({
@@ -14477,7 +14546,7 @@ export class HostedBrowserBroker {
   #reconcileStreaming(): Promise<void> {
     const operation = this.#streamReconcileTail.then(async () => {
       if (this.#settled) return;
-      const surfaces = new Set<string>(this.#surfaces.map((surface) => surface.id));
+      const surfaces = this.#surfacesById;
       const wanted = new Set<string>();
       for (const consumer of this.#consumers.values())
         if (consumer.subscribed && consumer.surfaceId && surfaces.has(consumer.surfaceId))
@@ -14710,6 +14779,8 @@ export class HostedBrowserBroker {
         try {
           await this.#onTerminal();
         } finally {
+          this.pageGenerations.clear();
+          this.pagesAwaitingNavigation.clear();
           this.#icons.clear();
         }
       }

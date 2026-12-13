@@ -148,11 +148,29 @@ function clearDeferredWork(item: TranscriptItem): TranscriptItem {
 
 export function displayedItemIds(state: TranscriptState): readonly string[] {
   const placed = placeRunCards(state);
-  if (!state.liveItems.size) return placed;
-  const ids = [...placed];
-  const items = { get: (id: string) => state.items.get(id) ?? state.liveItems.get(id) };
-  for (const item of state.liveItems.values()) insertId(ids, item, items);
-  return ids;
+  return withLiveItems(state, placed, placed, (item) => item.id);
+}
+
+/** Only the small provisional overlay changes between durable commits. */
+export function withLiveItems<T>(
+  state: TranscriptState,
+  ids: readonly string[],
+  durable: readonly T[],
+  project: (item: TranscriptItem) => T | undefined,
+): readonly T[] {
+  if (!state.liveItems.size) return durable;
+  let result: T[] | undefined;
+  let inserted = 0;
+  for (const item of [...state.liveItems.values()].sort(comparePosition)) {
+    if (state.items.has(item.id)) continue;
+    const entry = project(item);
+    if (entry === undefined) continue;
+    const at = lowerBound(ids, state.items, item) + inserted++;
+    result ??= durable.slice();
+    if (at === result.length) result.push(entry);
+    else result.splice(at, 0, entry);
+  }
+  return result ?? durable;
 }
 
 /** Whether a message is the reader's or another sender's input, rather than the agent's words. */
@@ -169,26 +187,32 @@ export function transcriptMessageKind(item: Extract<TranscriptItem, { kind: "mes
  * first of them it belongs beside (the Run's own steps, never a message sent into it), so it joins
  * their turn rather than standing as a row of its own. One with no such row draws nothing.
  */
-function placeRunCards(state: TranscriptState): readonly string[] {
+export function placeRunCards(state: TranscriptState): readonly string[] {
+  if (state.ids.length === state.historyIds.length) return state.ids;
   const history = new Set(state.historyIds);
-  const held = state.ids.filter((id) =>
-    isHeldRunCard(state.items.get(id), history, state.activeIds),
-  );
-  if (!held.length) return state.ids;
-  const heldIds = new Set(held);
-  const ids = state.ids.filter((id) => !heldIds.has(id));
-  for (const id of held) {
-    const card = state.items.get(id)!;
-    const at = ids.findIndex((rowId) => {
-      const row = state.items.get(rowId);
-      return (
-        row !== undefined &&
-        history.has(rowId) &&
-        row.runId === card.runId &&
-        (row.kind !== "message" || transcriptMessageKind(row) !== "input")
-      );
-    });
-    if (at >= 0) ids.splice(at, 0, id);
+  const held = new Map<TranscriptItem["runId"], string[]>();
+  for (const id of state.ids) {
+    const item = state.items.get(id);
+    if (!item || !isHeldRunCard(item, history, state.activeIds)) continue;
+    const cards = held.get(item.runId);
+    if (cards) cards.push(id);
+    else held.set(item.runId, [id]);
+  }
+  if (!held.size) return state.ids;
+  const ids: string[] = [];
+  for (const id of state.ids) {
+    const row = state.items.get(id)!;
+    if (isHeldRunCard(row, history, state.activeIds)) continue;
+    const cards = held.get(row.runId);
+    if (
+      cards &&
+      history.has(id) &&
+      (row.kind !== "message" || transcriptMessageKind(row) !== "input")
+    ) {
+      ids.push(...cards);
+      held.delete(row.runId);
+    }
+    ids.push(id);
   }
   return ids;
 }
@@ -362,6 +386,7 @@ export class ThreadTranscriptStore {
         let items: Map<string, TranscriptItem> | undefined;
         let ids: string[] | undefined;
         let historyIds: string[] | undefined;
+        let sweep = false;
         let activeIds: Set<string> | undefined;
         let liveItems: Map<string, TranscriptItem> | undefined;
         let queueEntries: Map<string, WaitingInputView> | undefined;
@@ -459,6 +484,7 @@ export class ThreadTranscriptStore {
                 removeId(ids, id);
                 historyIds ??= [...state.historyIds];
                 removeId(historyIds, id);
+                sweep = true;
                 if ((activeIds ?? state.activeIds).has(id)) {
                   activeIds ??= new Set(state.activeIds);
                   activeIds.delete(id);
@@ -499,16 +525,20 @@ export class ThreadTranscriptStore {
               items.set(id, next);
               if (!previous || previous.position !== next.position) {
                 ids ??= [...state.ids];
+                if (previous) {
+                  removeId(ids, id);
+                  historyIds ??= [...state.historyIds];
+                  removeId(historyIds, id);
+                  sweep = true;
+                }
                 insertId(ids, next, items);
-                historyIds ??= [...state.historyIds];
-                if (inHistory) insertId(historyIds, next, items);
-                else removeId(historyIds, id);
+                if (inHistory) insertId((historyIds ??= [...state.historyIds]), next, items);
               }
               break;
             }
           }
         }
-        if (items && historyIds) {
+        if (sweep && items && historyIds) {
           sweepRunCards(items, historyIds, activeIds ?? state.activeIds);
           if (ids) ids = ids.filter((id) => items!.has(id));
         }
@@ -795,8 +825,7 @@ export class ThreadTranscriptStore {
     if (page.next === null) delete overlayCursors[kind];
     else overlayCursors[kind] = page.next;
     snapshot.overlayCursors = overlayCursors;
-    const items = new Map(state.items);
-    const activeIds = new Set(state.activeIds);
+    const readRevision = maxRevision(state.readRevision, page.revision);
     if (kind === "requests") {
       const requests = new Map<string, RequestSummary>(
         snapshot.pendingRequests.map((request) => [request.id, request]),
@@ -814,32 +843,37 @@ export class ThreadTranscriptStore {
           requests.delete(change.id);
       }
       snapshot.pendingRequests = [...requests.values()].slice(-100);
-    } else {
-      for (const entry of page.entries) {
-        if (!("position" in entry)) continue;
-        const held = items.get(entry.id);
-        if (newer(held, entry.revision)) items.set(entry.id, preserveDeferredWork(held, entry));
-        if (openWork(items.get(entry.id)!)) activeIds.add(entry.id);
-      }
-      for (const change of this.#pending.values()) {
-        if (change.kind !== "item" || !activeIds.has(change.id)) continue;
-        const held = items.get(change.id)!;
-        if (change.value && newer(held, change.value.revision))
-          items.set(change.id, preserveDeferredWork(held, change.value));
-        else if (!change.value && BigInt(held.revision) <= BigInt(change.sequence))
-          items.delete(change.id);
-        const current = items.get(change.id);
-        if (current && openWork(current)) continue;
-        activeIds.delete(change.id);
-        if (current && !state.historyIds.includes(change.id)) items.delete(change.id);
-      }
+      this.#set({ ...state, snapshot, readRevision });
+      return true;
+    }
+    const items = new Map(state.items);
+    const activeIds = new Set(state.activeIds);
+    let history: Set<string> | undefined;
+    for (const entry of page.entries) {
+      if (!("position" in entry)) continue;
+      const held = items.get(entry.id);
+      if (newer(held, entry.revision)) items.set(entry.id, preserveDeferredWork(held, entry));
+      if (openWork(items.get(entry.id)!)) activeIds.add(entry.id);
+    }
+    for (const change of this.#pending.values()) {
+      if (change.kind !== "item" || !activeIds.has(change.id)) continue;
+      const held = items.get(change.id)!;
+      if (change.value && newer(held, change.value.revision))
+        items.set(change.id, preserveDeferredWork(held, change.value));
+      else if (!change.value && BigInt(held.revision) <= BigInt(change.sequence))
+        items.delete(change.id);
+      const current = items.get(change.id);
+      if (current && openWork(current)) continue;
+      activeIds.delete(change.id);
+      if (current && !(history ??= new Set(state.historyIds)).has(change.id))
+        items.delete(change.id);
     }
     this.#set({
       ...state,
       snapshot,
       items,
       activeIds,
-      readRevision: maxRevision(state.readRevision, page.revision),
+      readRevision,
       ids: stableIds(state.ids, sortedIds(items)),
     });
     return true;
@@ -848,8 +882,11 @@ export class ThreadTranscriptStore {
   // Applies the changes recorded during a page read on top of the page.
   #replay(items: Map<string, TranscriptItem>, historyIds: string[], hasEarlier: boolean) {
     if (!this.#pending.size) return;
-    const window = historyIds.map((id) => items.get(id)!).sort(comparePosition);
-    const first = window[0];
+    let first: TranscriptItem | undefined;
+    for (const id of historyIds) {
+      const item = items.get(id)!;
+      if (!first || comparePosition(item, first) < 0) first = item;
+    }
     const removed = new Set<string>();
     for (const change of this.#pending.values()) {
       if (change.kind !== "item") continue;
@@ -868,9 +905,11 @@ export class ThreadTranscriptStore {
         historyIds.push(change.id);
       }
     }
-    for (const id of removed) {
-      items.delete(id);
-      removeId(historyIds, id);
+    if (removed.size) {
+      for (const id of removed) items.delete(id);
+      let kept = 0;
+      for (const id of historyIds) if (!removed.has(id)) historyIds[kept++] = id;
+      historyIds.length = kept;
     }
   }
 
@@ -1006,8 +1045,9 @@ function insertId(
   item: TranscriptItem,
   items: Pick<ReadonlyMap<string, TranscriptItem>, "get">,
 ) {
-  removeId(ids, item.id);
-  ids.splice(lowerBound(ids, items, item), 0, item.id);
+  const last = ids.at(-1);
+  if (last === undefined || comparePosition(items.get(last)!, item) < 0) ids.push(item.id);
+  else ids.splice(lowerBound(ids, items, item), 0, item.id);
 }
 
 /**

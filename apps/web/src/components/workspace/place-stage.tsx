@@ -121,17 +121,20 @@ function AppTabs({
   const shown = useRef(new Set<string>());
   for (const tabId of shown.current) if (!open.has(tabId)) shown.current.delete(tabId);
   if (selected && open.has(selected)) shown.current.add(selected);
-  return [...shown.current].map((tabId) => (
-    <AppTab
-      directory={directory}
-      hostClient={hostClient}
-      key={tabId}
-      leading={tabId === selected ? leading : null}
-      place={open.get(tabId)!}
-      selected={tabId === selected}
-      trailing={trailing}
-    />
-  ));
+  return [...shown.current].map((tabId) => {
+    const isSelected = tabId === selected;
+    return (
+      <AppTab
+        directory={isSelected ? directory : null}
+        hostClient={hostClient}
+        key={tabId}
+        leading={isSelected ? leading : null}
+        place={open.get(tabId)!}
+        selected={isSelected}
+        trailing={isSelected ? trailing : null}
+      />
+    );
+  });
 }
 
 function SelectedPlace({
@@ -225,6 +228,7 @@ function SelectedPlace({
     pageVisible &&
     placeKey !== null &&
     !!kind &&
+    kind !== "plugin" &&
     tabState !== "unavailable" &&
     (step === "ask-again" || (step === "asleep" && askOf?.retry !== retry));
   // A re-render, StrictMode or a second opening while one activation is on its way joins it.

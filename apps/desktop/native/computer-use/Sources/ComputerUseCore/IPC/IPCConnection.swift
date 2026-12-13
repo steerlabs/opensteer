@@ -38,6 +38,10 @@ public final class IPCConnection: @unchecked Sendable {
     lock.lock(); defer { lock.unlock() }; return clientOwnerInputVersion
   }
   private var clientVideoProfile: Int?
+  private var clientLockedUseVersion: Int?
+  var negotiatedLockedUseVersion: Int? {
+    lock.lock(); defer { lock.unlock() }; return clientLockedUseVersion
+  }
   /// Mac window video taking a viewer bitrate cap and up to 60 fps.
   var negotiatedVideoProfile: Int? {
     lock.lock(); defer { lock.unlock() }; return clientVideoProfile
@@ -207,7 +211,7 @@ public final class IPCConnection: @unchecked Sendable {
 
   func markGreeted(
     protocolVersion: Int, ownerViewVersion: Int? = nil, loginText: Int? = nil,
-    ownerInputVersion: Int? = nil, videoProfile: Int? = nil
+    ownerInputVersion: Int? = nil, videoProfile: Int? = nil, lockedUseVersion: Int? = nil
   ) {
     lock.lock()
     guard !isClosed, clientProtocolVersion == nil else { lock.unlock(); return }
@@ -216,6 +220,7 @@ public final class IPCConnection: @unchecked Sendable {
     clientOwnerViewVersion = ownerViewVersion
     clientOwnerInputVersion = ownerInputVersion
     clientVideoProfile = videoProfile
+    clientLockedUseVersion = lockedUseVersion
     lock.unlock()
   }
 

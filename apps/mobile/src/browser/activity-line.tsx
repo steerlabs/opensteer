@@ -10,6 +10,7 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { color, space } from "../theme.js";
+import { useAppForeground } from "../ui/foreground.js";
 
 /**
  * A short light running along a toolbar capsule's bottom edge: blue while a
@@ -18,10 +19,11 @@ import { color, space } from "../theme.js";
  */
 export function ActivityLine(props: { readonly tone: "acting" | "loading" }): ReactNode {
   const reduceMotion = useReducedMotion();
+  const foreground = useAppForeground();
   const [track, setTrack] = useState(0);
   const run = useSharedValue(0);
   useEffect(() => {
-    if (reduceMotion) return;
+    if (reduceMotion || !foreground) return;
     run.value = 0;
     run.value = withRepeat(
       withTiming(1, {
@@ -31,7 +33,7 @@ export function ActivityLine(props: { readonly tone: "acting" | "loading" }): Re
       -1,
     );
     return () => cancelAnimation(run);
-  }, [props.tone, reduceMotion, run]);
+  }, [foreground, props.tone, reduceMotion, run]);
   const width = track * 0.38;
   const light = useAnimatedStyle(() => ({
     transform: [{ translateX: -width + run.value * (track + width) }],
@@ -39,7 +41,10 @@ export function ActivityLine(props: { readonly tone: "acting" | "loading" }): Re
   const tint = props.tone === "loading" ? color.blue : color.green;
   return (
     <View
-      onLayout={(event) => setTrack(event.nativeEvent.layout.width)}
+      onLayout={(event) => {
+        const next = event.nativeEvent.layout.width;
+        setTrack((current) => (current === next ? current : next));
+      }}
       pointerEvents="none"
       style={styles.track}
     >

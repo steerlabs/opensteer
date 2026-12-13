@@ -21,7 +21,8 @@ import { unwrapRpcResult } from "./host-session-client.js";
 import type { ObservedDetail } from "./scoped-personal-stream.js";
 import { transcriptCard } from "./transcript-item-view.js";
 import {
-  displayedItemIds,
+  placeRunCards,
+  withLiveItems,
   finalizedItemText,
   type TranscriptState,
 } from "./thread-transcript-store.js";
@@ -140,6 +141,8 @@ export class ScopedThreadReader implements ThreadViewSource {
   readonly #reviewedRevisions = new Map<string, string>();
   #rows: ReadonlyMap<string, TranscriptItem> | undefined;
   #liveRows: ReadonlyMap<string, TranscriptItem> | undefined;
+  #durableIds: string[] = [];
+  #durableEntries: TranscriptEntry[] = [];
   #queueRows: unknown;
   #requestGeneration = 0;
   #bodyGeneration = 0;
@@ -195,24 +198,33 @@ export class ScopedThreadReader implements ThreadViewSource {
 
   #update() {
     const state = this.#detail.transcript.getSnapshot();
-    if (this.#bodyGeneration !== state.generation) {
-      for (const id of this.#rows?.keys() ?? [])
-        this.#bodies.remove(this.#bodyKey(id, this.#bodyGeneration));
+    const changed = this.#rows !== state.items;
+    if (changed || this.#bodyGeneration !== state.generation) {
+      for (const [id, item] of this.#rows ?? [])
+        if (this.#bodyGeneration !== state.generation || state.items.get(id) !== item)
+          this.#bodies.remove(this.#bodyKey(id, this.#bodyGeneration));
       this.#bodyGeneration = state.generation;
     }
-    let entries = this.#view.entries;
-    if (this.#rows !== state.items || this.#liveRows !== state.liveItems) {
-      for (const [id, item] of this.#rows ?? [])
-        if (state.items.get(id) !== item) this.#bodies.remove(this.#bodyKey(id));
+    if (changed) {
       this.#rows = state.items;
+      this.#durableIds = [];
+      this.#durableEntries = [];
+      for (const id of placeRunCards(state)) {
+        const item = state.items.get(id)!;
+        if (!this.#cards.has(item)) this.#cards.set(item, transcriptCard(item));
+        const entry = this.#cards.get(item);
+        if (!entry) continue;
+        this.#durableIds.push(id);
+        this.#durableEntries.push(entry);
+      }
+    }
+    let entries = this.#view.entries;
+    if (changed || this.#liveRows !== state.liveItems) {
       this.#liveRows = state.liveItems;
-      entries = displayedItemIds(state).flatMap((id) => {
-        const durable = state.items.get(id);
-        const item = durable ?? state.liveItems.get(id);
-        if (!item) return [];
-        const cards = durable ? this.#cards : this.#liveCards;
-        if (!cards.has(item)) cards.set(item, transcriptCard(item, undefined, !durable));
-        return cards.get(item) ?? [];
+      entries = withLiveItems(state, this.#durableIds, this.#durableEntries, (item) => {
+        if (!this.#liveCards.has(item))
+          this.#liveCards.set(item, transcriptCard(item, undefined, true));
+        return this.#liveCards.get(item);
       });
     }
     const queue = state.synchronized ? state.snapshot?.queue : undefined;

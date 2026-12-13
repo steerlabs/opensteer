@@ -22,14 +22,16 @@ public enum AppObserver {
     check: @Sendable () throws -> Void = {},
     verified: @Sendable (CGWindowID) async -> Void = { _ in }
   ) async throws -> Observation {
+    try check()
     try HelperRuntime.requireUnlocked()
     if let ref = window {
       // An existing ref may never launch or discover a replacement process.
       _ = try SessionWindows.resolve(app: app, ref: ref, monitor: monitor)
       _ = try AppProcess.verify(app)
+      try check()
     } else {
       try await SessionWindows.prepare(app: app, monitor: monitor, budget: budget, check: check)
-      _ = try SessionWindows.bind(app: app, window: nil, monitor: monitor)
+      _ = try SessionWindows.bind(app: app, window: nil, monitor: monitor, check: check)
     }
     guard let bound = window.flatMap({ app.windows[$0] }) ?? app.currentWindow else {
       throw SessionWindows.closed
@@ -64,26 +66,51 @@ public enum AppObserver {
       lifecycleRevision: observationRevision, previous: bound.group, liveness: bound.liveness,
       check: { try check(); try budget.check() })
     let identity = group.root
-    let plan = try await WindowCapture.plan(
-      processIdentifier: processIdentifier, keyWindow: identity, group: group)
+    let cropPoints: CGRect
+    let plan: WindowCapture.Plan?
+    if includeScreenshot {
+      let resolvedPlan = try await WindowCapture.plan(
+        processIdentifier: processIdentifier, keyWindow: identity, group: group)
+      plan = resolvedPlan
+      cropPoints = resolvedPlan.cropPoints
+    } else {
+      plan = nil
+      cropPoints = group.alone ? identity.frame : group.crop
+    }
     try check()
     try budget.check()
     let roots = TreeRoots.collect(
       applicationElement: applicationElement, keyWindow: window, group: group)
-    let walk = ElementTreeWalker.walk(
-      roots: roots,
-      bounds: plan.cropPoints,
-      origin: identity.frame.origin,
-      budget: max(0, min(walkBudget, budget.remaining())),
-      isCancelled: { (try? check()) == nil }
-    )
-    try check()
-
-    try HelperRuntime.requireUnlocked()
-    let capture =
-      includeScreenshot
-      ? await WindowCapture.take(plan)
-      : WindowCapture.Capture(screenshot: nil, coordinates: plan.plannedCoordinates)
+    let walk: WalkResult
+    let capture: WindowCapture.Capture
+    if let plan {
+      try HelperRuntime.requireUnlocked()
+      async let screenshotTask = WindowCapture.take(plan)
+      let walked = ElementTreeWalker.walk(
+        roots: roots,
+        bounds: cropPoints,
+        origin: identity.frame.origin,
+        budget: max(0, min(walkBudget, budget.remaining())),
+        isCancelled: { (try? check()) == nil }
+      )
+      let taken = await screenshotTask
+      try check()
+      try HelperRuntime.requireUnlocked()
+      walk = walked
+      capture = taken
+    } else {
+      walk = ElementTreeWalker.walk(
+        roots: roots,
+        bounds: cropPoints,
+        origin: identity.frame.origin,
+        budget: max(0, min(walkBudget, budget.remaining())),
+        isCancelled: { (try? check()) == nil }
+      )
+      try check()
+      try HelperRuntime.requireUnlocked()
+      capture = WindowCapture.Capture(
+        screenshot: nil, coordinates: WindowCapture.coordinates(for: group))
+    }
     let rendered = TreeFormatter.render(walk, coordinates: capture.coordinates)
 
     // A close/reopen or window change while this observation was assembled

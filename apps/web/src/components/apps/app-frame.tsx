@@ -20,36 +20,78 @@ import {
   appUiActionRequest,
   type AppUiAction,
 } from "@opensteer/shared/appSdk";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { composerDraftKeyFor, composerDrafts, homeDraftId } from "../composer-drafts.js";
 import { agentViewPath } from "../workspace/paths.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
 import { noteAppPress, openAppLink, openAppOutside, type AppLinkPlaces } from "./app-links.js";
 
-export function useAppTheme(): AppTheme {
-  const [theme, setTheme] = useState<AppTheme>(currentTheme);
-  useEffect(() => {
-    const observer = new MutationObserver(() => setTheme(currentTheme()));
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class", "style", "data-theme"],
-    });
-    const query = window.matchMedia?.("(prefers-color-scheme: dark)");
-    const changed = () => setTheme(currentTheme());
-    query?.addEventListener("change", changed);
-    return () => {
-      observer.disconnect();
-      query?.removeEventListener("change", changed);
-    };
-  }, []);
-  return theme;
-}
+const appThemeListeners = new Set<() => void>();
+let appThemeValue: AppTheme = "dark";
+let appThemeInlineScheme = "";
+let appThemeStop: (() => void) | null = null;
 
-function currentTheme(): AppTheme {
+function readAppTheme(): AppTheme {
   return typeof document !== "undefined" &&
     getComputedStyle(document.documentElement).colorScheme === "light"
     ? "light"
     : "dark";
+}
+
+function updateAppTheme(): void {
+  const next = readAppTheme();
+  if (next === appThemeValue) return;
+  appThemeValue = next;
+  for (const listener of appThemeListeners) listener();
+}
+
+function subscribeAppTheme(listener: () => void): () => void {
+  if (appThemeListeners.size === 0 && typeof document !== "undefined") {
+    appThemeInlineScheme = document.documentElement.style.colorScheme;
+    appThemeValue = readAppTheme();
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.attributeName === "data-theme") {
+          updateAppTheme();
+          return;
+        }
+        if (record.attributeName === "style") {
+          const inlineScheme = document.documentElement.style.colorScheme;
+          if (inlineScheme !== appThemeInlineScheme) {
+            appThemeInlineScheme = inlineScheme;
+            updateAppTheme();
+            return;
+          }
+        }
+      }
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "style"],
+    });
+    const query = window.matchMedia?.("(prefers-color-scheme: dark)");
+    query?.addEventListener("change", updateAppTheme);
+    appThemeStop = () => {
+      observer.disconnect();
+      query?.removeEventListener("change", updateAppTheme);
+    };
+  }
+  appThemeListeners.add(listener);
+  return () => {
+    appThemeListeners.delete(listener);
+    if (appThemeListeners.size === 0) {
+      appThemeStop?.();
+      appThemeStop = null;
+    }
+  };
+}
+
+function getAppThemeSnapshot(): AppTheme {
+  return appThemeStop ? appThemeValue : readAppTheme();
+}
+
+export function useAppTheme(): AppTheme {
+  return useSyncExternalStore(subscribeAppTheme, getAppThemeSnapshot, () => "dark");
 }
 
 export function AppLoadFailure({
@@ -154,18 +196,20 @@ export function AppFrame({
   const [failed, setFailed] = useState(false);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const origin = isAppOriginUrl(url) ? new URL(url).origin : "null";
-  const linkPlaces = useAppLinkPlaces(workspaceLinks);
-  const workspace = useOptionalWorkspace();
+  const foundWorkspace = useOptionalWorkspace();
+  const activeWorkspace = workspaceLinks ? foundWorkspace : null;
+  const linkPlaces = useRef<AppLinkPlaces>({ open: null });
+  linkPlaces.current = { open: activeWorkspace?.openWebLink ?? null };
   const contextRef = useRef({
     pluginId,
     hostClient,
-    workspace: workspaceLinks ? workspace : null,
+    workspace: activeWorkspace,
     onRuntimeError,
   });
   contextRef.current = {
     pluginId,
     hostClient,
-    workspace: workspaceLinks ? workspace : null,
+    workspace: activeWorkspace,
     onRuntimeError,
   };
   const sendTheme = () => {

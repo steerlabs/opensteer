@@ -9,7 +9,10 @@ import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { useMediaQuery } from "../../ui-utils.js";
 import { useNativeBrowserLayer } from "../native-browser-overlays.js";
 import { useAutofillResultNotice } from "./autofill-chooser.js";
-import type { NativeBrowserPlacement } from "./native-browser-presentation.js";
+import type {
+  NativeBrowserPlacement,
+  NativePlacementStore,
+} from "./native-browser-presentation.js";
 
 /**
  * The chooser over a page this window shows natively. The offer and its state
@@ -19,6 +22,7 @@ import type { NativeBrowserPlacement } from "./native-browser-presentation.js";
 export function useNativeAutofill(
   target: BrowserEditingTarget | null,
   placement: NativeBrowserPlacement | null,
+  placementStore?: NativePlacementStore,
 ): boolean {
   const bridge = desktopBridge()?.browserPresentation;
   const { overlayOpen } = useNativeBrowserLayer();
@@ -29,17 +33,32 @@ export function useNativeAutofill(
     noAutofill,
   );
   useAutofillResultNotice(target);
+  const liveNeeded =
+    !!placement && !overlayOpen && !!autofill && autofill.open && autofill.pending === null;
+  const livePlacement = useSyncExternalStore(
+    liveNeeded && placementStore ? placementStore.subscribe : noSubscription,
+    () => (liveNeeded && placementStore ? placementStore.get() : placement),
+    () => placement,
+  );
+  const activePlacement =
+    livePlacement &&
+    placement &&
+    livePlacement.presentationId === placement.presentationId &&
+    livePlacement.sessionId === placement.sessionId &&
+    livePlacement.surfaceId === placement.surfaceId
+      ? livePlacement
+      : placement;
   const shown =
-    !!placement &&
+    !!activePlacement &&
     !overlayOpen &&
     !!autofill &&
     autofill.open &&
     autofill.pending === null &&
-    autofill.offer.geometryRevision === placement.geometryRevision;
+    autofill.offer.geometryRevision === activePlacement.geometryRevision;
   const offer = shown ? autofill.offer : null;
   const highlighted = autofill?.highlighted ?? 0;
-  const viewportWidth = placement?.viewport.width ?? 0;
-  const viewportHeight = placement?.viewport.height ?? 0;
+  const viewportWidth = activePlacement?.viewport.width ?? 0;
+  const viewportHeight = activePlacement?.viewport.height ?? 0;
   // The anchor is normalized to the page's view, which is laid out at this CSS size.
   const scene = useMemo<Omit<DesktopAutofillScene, "sceneRevision"> | null>(
     () =>
@@ -58,8 +77,8 @@ export function useNativeAutofill(
     [offer, highlighted, reducedMotion, viewportWidth, viewportHeight],
   );
 
-  const presentationId = placement?.presentationId ?? null;
-  const presentationRevision = placement?.revision ?? null;
+  const presentationId = activePlacement?.presentationId ?? null;
+  const presentationRevision = activePlacement?.revision ?? null;
   const sceneRevision = useRef(0);
   // What main shows now, so the right presentation is told when it goes.
   const showing = useRef<{

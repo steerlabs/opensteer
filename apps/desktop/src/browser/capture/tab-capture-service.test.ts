@@ -496,10 +496,10 @@ describe("TabCaptureService", () => {
     vi.useFakeTimers();
     const { service, diagnostic } = makeService({ readyTimeoutMs: 80 });
     const { lease } = makeLease(service);
-    const firstBoot = service.start();
-    const rejected = expect(firstBoot).rejects.toThrow("encoder-ready-timeout");
+    const firstAttempt = capture(lease);
+    const firstRejected = expect(firstAttempt.result).rejects.toThrow("encoder-ready-timeout");
     await vi.advanceTimersByTimeAsync(80);
-    await rejected;
+    await firstRejected;
     expect(diagnostic).toHaveBeenCalledWith({
       event: "media.capture.boot-failed",
       reason: "encoder-ready-timeout",
@@ -507,9 +507,12 @@ describe("TabCaptureService", () => {
     });
     await vi.advanceTimersByTimeAsync(249);
     expect(fake.windows).toHaveLength(firstWindow + 1);
+    const secondAttempt = capture(lease);
+    const secondRejected = expect(secondAttempt.result).rejects.toThrow("encoder-ready-timeout");
     await vi.advanceTimersByTimeAsync(1);
     expect(fake.windows).toHaveLength(firstWindow + 2);
     await vi.advanceTimersByTimeAsync(80);
+    await secondRejected;
     expect(diagnostic).toHaveBeenCalledWith({
       event: "media.capture.boot-failed",
       reason: "encoder-ready-timeout",
@@ -527,6 +530,7 @@ describe("TabCaptureService", () => {
       lastLoss: "encoder-ready-timeout",
       respawns: 2,
     });
+    await settleStart(third, capture(lease));
     await vi.advanceTimersByTimeAsync(10_000);
     third.webContents.emit("render-process-gone");
     await vi.advanceTimersByTimeAsync(250);
@@ -671,12 +675,54 @@ describe("TabCaptureService", () => {
     await pending.result;
   });
 
+  it("destroys the idle window after captures end even while a lease remains held, and does not respawn while idle", async () => {
+    vi.useFakeTimers();
+    const { service } = makeService({ idleDestroyMs: 50 });
+    const { lease } = makeLease(service);
+    expect(fake.windows).toHaveLength(firstWindow);
+    expect(service.health()).toEqual({ state: "idle", respawns: 0 });
+
+    const attempt = capture(lease);
+    await vi.waitFor(() => expect(currentWindow().navigations).toHaveLength(1));
+    const window = currentWindow();
+    rendererEvent(window, { type: "ready" });
+    const live = await settleStart(window, attempt);
+
+    // Active capture keeps the renderer alive past idleDestroyMs.
+    await vi.advanceTimersByTimeAsync(100);
+    expect(window.isDestroyed()).toBe(false);
+
+    // Stopping the capture schedules idle destruction even though the lease is still held.
+    await live.session.close();
+    await vi.advanceTimersByTimeAsync(49);
+    expect(window.isDestroyed()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(window.isDestroyed()).toBe(true);
+    expect(service.health()).toEqual({ state: "idle", respawns: 0 });
+
+    // A later capture on the same lease lazily boots a fresh renderer.
+    const secondAttempt = capture(lease);
+    await vi.waitFor(() => expect(fake.windows).toHaveLength(firstWindow + 2));
+    const replacement = currentWindow();
+    await vi.waitFor(() => expect(replacement.navigations).toHaveLength(1));
+    rendererEvent(replacement, { type: "ready" });
+    const secondLive = await settleStart(replacement, secondAttempt);
+    await secondLive.session.close();
+
+    // A crash while idle (no active captures) does not respawn in the background.
+    replacement.webContents.emit("render-process-gone");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fake.windows).toHaveLength(firstWindow + 2);
+    expect(service.health().respawns).toBe(0);
+  });
+
   it("backs off across consecutive ready-then-crash cycles and resets after stability or picture delivery", async () => {
     vi.useFakeTimers();
     const { service } = makeService({ respawnStableMs: 1_000 });
     const { lease } = makeLease(service);
 
     const w1 = await ready(service);
+    await settleStart(w1, capture(lease));
     w1.webContents.emit("render-process-gone");
     await vi.advanceTimersByTimeAsync(249);
     expect(currentWindow()).toBe(w1);
@@ -685,6 +731,7 @@ describe("TabCaptureService", () => {
     expect(w2).not.toBe(w1);
 
     // Crash immediately after ready (before respawnStableMs) -> backoff must double to 500 ms.
+    await settleStart(w2, capture(lease));
     w2.webContents.emit("render-process-gone");
     await vi.advanceTimersByTimeAsync(499);
     expect(currentWindow()).toBe(w2);
@@ -693,6 +740,7 @@ describe("TabCaptureService", () => {
     expect(w3).not.toBe(w2);
 
     // Crash immediately again -> backoff doubles to 1000 ms.
+    await settleStart(w3, capture(lease));
     w3.webContents.emit("render-process-gone");
     await vi.advanceTimersByTimeAsync(999);
     expect(currentWindow()).toBe(w3);
@@ -711,10 +759,12 @@ describe("TabCaptureService", () => {
     expect(w5).not.toBe(w4);
 
     // Staying ready past respawnStableMs also resets backoff back to 250 ms.
+    await settleStart(w5, capture(lease));
     w5.webContents.emit("render-process-gone");
     await vi.advanceTimersByTimeAsync(500);
     const w6 = await ready(service);
     expect(w6).not.toBe(w5);
+    await settleStart(w6, capture(lease));
     await vi.advanceTimersByTimeAsync(1_000);
     w6.webContents.emit("render-process-gone");
     await vi.advanceTimersByTimeAsync(249);

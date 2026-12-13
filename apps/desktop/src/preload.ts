@@ -96,6 +96,8 @@ import type {
   DesktopAddDirectRouteInput,
   DesktopCloseHostWebSocketInput,
   DesktopComputerUsePermissionsResult,
+  DesktopLockedUseStatus,
+  DesktopSetLockedUseInput,
   DesktopConnectPrivateDeploymentInput,
   DesktopDeviceAskDismissInput,
   DesktopDeviceAskOpenSettingsInput,
@@ -164,6 +166,8 @@ import {
   DesktopUseComputerViewInputSchema,
   DesktopUseComputerViewResultSchema,
   DesktopComputerUsePermissionsResultSchema,
+  DesktopLockedUseStatusSchema,
+  DesktopSetLockedUseInputSchema,
   DesktopOpenComputerUsePermissionsPanelResultSchema,
   DesktopOpenComputerUseSettingsInputSchema,
   DesktopConnectPrivateDeploymentInputSchema,
@@ -901,6 +905,17 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
     DesktopComputerUsePermissionsResultSchema.parse(
       await invoke<DesktopComputerUsePermissionsResult>(
         desktopBridgeChannels.getComputerUsePermissions,
+      ),
+    ),
+  computerUseLockedUseStatus: async () =>
+    DesktopLockedUseStatusSchema.parse(
+      await invoke<DesktopLockedUseStatus>(desktopBridgeChannels.getComputerUseLockedUse),
+    ),
+  computerUseLockedUseSet: async (input: DesktopSetLockedUseInput) =>
+    DesktopLockedUseStatusSchema.parse(
+      await invoke<DesktopLockedUseStatus>(
+        desktopBridgeChannels.setComputerUseLockedUse,
+        DesktopSetLockedUseInputSchema.parse(input),
       ),
     ),
   computerUsePermissionsRequest: async (input: DesktopOpenComputerUseSettingsInput) =>

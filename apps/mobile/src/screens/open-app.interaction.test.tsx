@@ -1177,3 +1177,127 @@ it.each(["unmount", "blur"])(
     expect(state.dispatch).not.toHaveBeenCalled();
   },
 );
+
+it("populates multi-window menus for Pinned and Recent Mac apps while Your apps is selected", async () => {
+  const w = await setup();
+  const keynote = w.approved.find(
+    (app): app is typeof app & { target: { kind: "app" } } =>
+      app.target.kind === "app" && app.name === "Keynote",
+  )!;
+  const deckA = WindowIdSchema.parse("win_00000000-0000-4000-8000-0000000000a1");
+  const deckB = WindowIdSchema.parse("win_00000000-0000-4000-8000-0000000000b2");
+  // Pin Notes (on Mac mini) and open Keynote (on Studio Mac) so Keynote appears in Recent.
+  w.host.browserPreferences.pinnedItems = [approvedAppItemKey(w.app)];
+  await w.openTab({
+    bundleId: keynote.target.app.bundleId,
+    computerId: keynote.machineId as never,
+    kind: "window",
+  });
+  w.open.mockClear();
+  w.windows.mockImplementation(async (_machineId, app) => {
+    if (app.bundleId === "com.apple.Notes")
+      return [windowInfo(otherWindow, "First"), windowInfo(chosenWindow, "Chosen")];
+    if (app.bundleId === keynote.target.app.bundleId)
+      return [windowInfo(deckA, "Deck A"), windowInfo(deckB, "Deck B")];
+    return [];
+  });
+
+  await w.render();
+  await waitFor(appsLoaded, "the apps loaded");
+  expect(chosenPlace()).toMatch(/^Your apps, /u);
+
+  // Both Pinned (Notes on Mac mini) and Recent (Keynote on Studio Mac) get multi-window menus
+  // without switching away from Your apps, while unpinned non-recent Mac apps are not queried.
+  await waitFor(
+    () =>
+      tile("Notes", container.querySelector('[data-testid="new-tab-pinned"]')!)
+        .closest("[data-tile-menu]")!
+        .textContent?.includes("Chosen") === true,
+    "pinned Notes windows loaded",
+  );
+  await waitFor(
+    () =>
+      tile("Keynote", section("recent"))
+        .closest("[data-tile-menu]")!
+        .textContent?.includes("Deck B") === true,
+    "recent Keynote windows loaded",
+  );
+  expect(w.windows.mock.calls.map(([, app]) => app.bundleId).sort()).toEqual(
+    ["com.apple.Notes", keynote.target.app.bundleId].sort(),
+  );
+
+  // Picking a specific window from a Pinned or Recent Mac app opens exactly that window.
+  await fromMenu("Keynote", "Deck B");
+  expect(w.open.mock.calls).toEqual([
+    [{ computerId: keynote.machineId, kind: "window", windowId: deckB }],
+  ]);
+});
+
+it("guards lazy Mac app window fetches with pending state, double-tap protection, caching, and focus checks", async () => {
+  const w = await setup();
+  const pendingWindows = Promise.withResolvers<readonly ReturnType<typeof windowInfo>[]>();
+  w.windows.mockImplementation(() => pendingWindows.promise);
+
+  await w.render();
+  await waitFor(appsLoaded, "the apps loaded");
+  const macMini = await shown("Mac mini");
+
+  // Tap Notes while its windows are still unknown (listComputerAppWindows is in flight).
+  const notesTile = tile("Notes", macMini);
+  await act(async () => notesTile.click());
+  // Pending spinner appears immediately and sibling tiles disable to prevent concurrent opens.
+  expect(notesTile.querySelector("i")).not.toBeNull();
+  expect(tile("Calendar", macMini).disabled).toBe(true);
+
+  // Double-tapping Notes (and tapping another tile) while pending must not fire a second open.
+  await act(async () => {
+    notesTile.click();
+    tile("Calendar", macMini).click();
+  });
+
+  await act(async () => pendingWindows.resolve([windowInfo(chosenWindow, "Shopping")]));
+  await waitFor(() => w.open.mock.calls.length === 1, "the window opened once");
+  expect(w.open.mock.calls).toEqual([
+    [{ computerId: w.app.machineId, kind: "window", windowId: chosenWindow }],
+  ]);
+});
+
+it("cancels opening when focus is lost during a lazy Mac app window fetch and still caches windows", async () => {
+  const w = await setup();
+  const pendingWindows = Promise.withResolvers<readonly ReturnType<typeof windowInfo>[]>();
+  w.windows.mockImplementation(() => pendingWindows.promise);
+
+  await w.render();
+  await waitFor(appsLoaded, "the apps loaded");
+  const macMini = await shown("Mac mini");
+
+  await act(async () => tile("Notes", macMini).click());
+  // Leave focus before listComputerAppWindows resolves.
+  state.focused = false;
+  await act(async () =>
+    pendingWindows.resolve([windowInfo(otherWindow, "First"), windowInfo(chosenWindow, "Chosen")]),
+  );
+
+  expect(w.open).not.toHaveBeenCalled();
+  expect(state.dispatch).not.toHaveBeenCalled();
+  // Fetched windows were persisted into state so the context menu reflects them.
+  expect(tile("Notes", macMini).closest("[data-tile-menu]")!.textContent).toContain("Chosen");
+});
+
+it("does not prematurely retain a browser viewer when opening a page tab", async () => {
+  const w = await setup();
+  vi.spyOn(w.host, "tabViewer").mockReturnValue({
+    kind: "page",
+    sessionId: "sess_1",
+    surfaceId: "surf_1",
+  } as never);
+  const retainBrowserViewer = vi.spyOn(w.host, "retainBrowserViewer");
+  await w.render();
+  await press("Work · Mac mini");
+  await type("example.com");
+  await submit();
+  await waitFor(() => state.dispatch.mock.calls.length === 1, "the tab was shown");
+  const tab = await openedTab(w.open);
+  expect(w.host.tabViewer(tab.tabId)?.kind).toBe("page");
+  expect(retainBrowserViewer).not.toHaveBeenCalled();
+});

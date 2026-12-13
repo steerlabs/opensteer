@@ -28,6 +28,9 @@ const StableVersionSchema = z
 const maximumArtifactBytes = 1 * 1_024 * 1_024 * 1_024;
 const maximumArchitectureHeaderBytes = 64 * 1_024;
 const maximumReleaseEntries = 8_192;
+const artifactVerificationConcurrency = 12;
+
+const releaseVerifications = new Map<string, Promise<VerifiedPersonalRuntimeRelease>>();
 
 /**
  * What each shipped engine's runtime is, in the manifest's own vocabulary: a
@@ -311,8 +314,49 @@ export async function readPersonalRuntimeRelease(
     throw tampered("Personal runtime release directory must be a real directory.");
   }
   const manifestPath = path.join(directory, "release.json");
-  const serialized = await readStableRegularFile(
+  const manifestMetadata = await lstat(manifestPath).catch((error: unknown) => {
+    throw absent(error, "Personal runtime release manifest is missing from the Desktop release.");
+  });
+  if (manifestMetadata.isSymbolicLink() || !manifestMetadata.isFile()) {
+    throw tampered("Personal runtime release manifest must be a real regular file.");
+  }
+  const realDirectory = await realpath(directory);
+  const expectedOperatingSystem = normalizeOperatingSystem(
+    options.operatingSystem ?? hostPlatform(),
+  );
+  const expectedArchitecture = normalizeArchitecture(options.architecture ?? hostArchitecture());
+  const cacheKey = [
+    realDirectory,
+    expectedOperatingSystem,
+    expectedArchitecture,
+    `${rootMetadata.dev}:${rootMetadata.ino}:${rootMetadata.mtimeMs}:${rootMetadata.ctimeMs}`,
+    `${manifestMetadata.dev}:${manifestMetadata.ino}:${manifestMetadata.size}:${manifestMetadata.mtimeMs}:${manifestMetadata.ctimeMs}`,
+  ].join("\0");
+  const cached = releaseVerifications.get(cacheKey);
+  if (cached) return cached;
+
+  const verification = verifyPersonalRuntimeRelease(
     directory,
+    realDirectory,
+    manifestPath,
+    expectedOperatingSystem,
+    expectedArchitecture,
+  ).finally(() => {
+    releaseVerifications.delete(cacheKey);
+  });
+  releaseVerifications.set(cacheKey, verification);
+  return verification;
+}
+
+async function verifyPersonalRuntimeRelease(
+  directory: string,
+  realDirectory: string,
+  manifestPath: string,
+  expectedOperatingSystem: "darwin" | "linux" | "win32",
+  expectedArchitecture: "amd64" | "arm64",
+): Promise<VerifiedPersonalRuntimeRelease> {
+  const serialized = await readStableRegularFile(
+    realDirectory,
     manifestPath,
     "Personal runtime release manifest",
     512 * 1_024,
@@ -331,10 +375,6 @@ export async function readPersonalRuntimeRelease(
       cause: error,
     });
   }
-  const expectedOperatingSystem = normalizeOperatingSystem(
-    options.operatingSystem ?? hostPlatform(),
-  );
-  const expectedArchitecture = normalizeArchitecture(options.architecture ?? hostArchitecture());
   if (
     manifest.operatingSystem !== expectedOperatingSystem ||
     manifest.architecture !== expectedArchitecture
@@ -381,10 +421,10 @@ export async function readPersonalRuntimeRelease(
     ...Object.values(legacyPrograms),
   ]);
   const programHeaders = new Map<string, Buffer>();
-  for (const file of manifest.files) {
+  await runBounded(manifest.files, artifactVerificationConcurrency, async (file) => {
     const artifactPath = resolveArtifactPath(directory, file.path);
     const verified = await verifyArtifactFile(
-      directory,
+      realDirectory,
       artifactPath,
       `Personal runtime artifact ${file.path}`,
       file.mode === "executable",
@@ -394,7 +434,7 @@ export async function readPersonalRuntimeRelease(
       throw tampered(`Personal runtime artifact ${file.path} failed release verification.`);
     }
     if (programPaths.has(file.path)) programHeaders.set(file.path, verified.header);
-  }
+  });
   for (const [label, programs] of [
     ["entrypoint", manifest.entrypoints],
     ["harness", machineCodeHarnesses],
@@ -470,8 +510,34 @@ export function resolveArtifactPath(directory: string, artifactPath: string): st
   return resolved;
 }
 
+async function runBounded<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  let nextIndex = 0;
+  let failed = false;
+  const count = Math.min(concurrency, items.length);
+  await Promise.all(
+    Array.from({ length: count }, async () => {
+      while (!failed) {
+        const index = nextIndex;
+        if (index >= items.length) return;
+        nextIndex += 1;
+        try {
+          await worker(items[index]!);
+        } catch (error) {
+          failed = true;
+          throw error;
+        }
+      }
+    }),
+  );
+}
+
 async function readStableRegularFile(
-  directory: string,
+  realDirectory: string,
   candidate: string,
   label: string,
   maximumBytes: number,
@@ -485,10 +551,7 @@ async function readStableRegularFile(
   if (before.size < 1 || before.size > maximumBytes) {
     throw tampered(`${label} has an invalid size.`);
   }
-  const [realDirectory, realCandidate] = await Promise.all([
-    realpath(directory),
-    realpath(candidate),
-  ]);
+  const realCandidate = await realpath(candidate);
   if (!realCandidate.startsWith(`${realDirectory}${path.sep}`)) {
     throw tampered(`${label} resolves outside the Desktop release.`);
   }
@@ -553,7 +616,7 @@ async function enumerateReleaseFiles(directory: string): Promise<ReadonlySet<str
 }
 
 async function verifyArtifactFile(
-  directory: string,
+  realDirectory: string,
   candidate: string,
   label: string,
   executable: boolean,
@@ -568,10 +631,7 @@ async function verifyArtifactFile(
   if (before.size < 1 || before.size > maximumArtifactBytes) {
     throw tampered(`${label} has an invalid size.`);
   }
-  const [realDirectory, realCandidate] = await Promise.all([
-    realpath(directory),
-    realpath(candidate),
-  ]);
+  const realCandidate = await realpath(candidate);
   if (!realCandidate.startsWith(`${realDirectory}${path.sep}`)) {
     throw tampered(`${label} resolves outside the Desktop release.`);
   }

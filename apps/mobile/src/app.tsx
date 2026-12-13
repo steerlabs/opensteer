@@ -1,4 +1,4 @@
-import { noteScrollActivity, whenQuiet } from "./platform/scroll-activity.js";
+import { whenQuiet } from "./platform/scroll-activity.js";
 import { signInStorage } from "./platform/sign-in-storage.js";
 import { thisPhoneNoun } from "./computers/phone-noun.js";
 import {
@@ -745,7 +745,7 @@ export function App(): ReactNode {
   // hidden UITextField in the active window on mount and sends spurious
   // keyboard show/hide notifications right as the first New Task screen opens.
   return (
-    <GestureHandlerRootView onTouchMoveCapture={noteScrollActivity} style={styles.root}>
+    <GestureHandlerRootView style={styles.root}>
       <KeyboardProvider preload={false}>
         <DictationProvider>
           <MobileClientProvider client={client}>
