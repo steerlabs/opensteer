@@ -1,5 +1,6 @@
 import type { ReservedRegion } from "react-native-reserved-regions";
 import { space } from "./theme.js";
+import type { TopBand } from "./ui/top-band.js";
 
 /**
  * What a pane's width means for its content:
@@ -307,25 +308,29 @@ export function occlusionClearance(pane: Rect, occlusions: readonly Rect[]): Edg
     : { bottom, left, right, top };
 }
 
-/**
- * An iPhone's status bar ends within this inset (iPhone Air's is 68), with its
- * clock over the sidebar. Past it the inset is iPhone Duo's band across the top
- * of its inner screen, 82 points, whose status items stand at the far end.
- */
-const tallestStatusBar = 72;
-/** Where UIKit stands the Menu button in that band: the sidebar's head lines up with it. */
-const bandRowTop = 26;
 /** How much of the home indicator's zone a row must stay out of to take a tap. */
 const homeIndicatorClearance = 20;
 
 /**
- * Where the sidebar's head starts. Its heading clears a status bar, or the
- * screen's corner where there is none; in iPhone Duo's band nothing stands over
- * the sidebar unless the platform reports it.
+ * How far a control along the bottom edge keeps off the screen's foot: iOS's
+ * inset is mostly empty around a thin indicator (20pt clears it); Android's
+ * holds whatever its navigation bar draws, so all of it stays.
  */
-export function sidebarTop(inset: number, clearance: number, ios: boolean): number {
-  const top = ios && inset > tallestStatusBar ? bandRowTop : Math.max(inset, space[8]);
-  return Math.max(top, clearance);
+export function tapFloor(bottomInset: number, ios: boolean): number {
+  return ios ? Math.min(bottomInset, homeIndicatorClearance) : bottomInset;
+}
+
+/**
+ * Where the sidebar's head starts. In iPhone Duo's top band it lines up with
+ * UIKit's band row, which stands beside the status items and anything the
+ * surface reserves there: the band is derived with the pane's clearance and
+ * leaves the band when an obstruction reaches past it (`deriveTopBand`), so
+ * the head takes the band's sides exactly when it takes the band's row.
+ * Everywhere else it clears the status bar or the screen's corner, and drops
+ * below any reported obstruction.
+ */
+export function sidebarTop(band: Pick<TopBand, "inBand" | "rowTop">, clearance: number): number {
+  return band.inBand ? band.rowTop : Math.max(band.rowTop, space[8], clearance);
 }
 
 /**
@@ -334,7 +339,7 @@ export function sidebarTop(inset: number, clearance: number, ios: boolean): numb
  * draws, so all of it stays.
  */
 export function sidebarBottom(inset: number, clearance: number, ios: boolean): number {
-  return Math.max(ios ? Math.min(inset, homeIndicatorClearance) : inset, clearance, space[8]);
+  return Math.max(tapFloor(inset, ios), clearance, space[8]);
 }
 
 export type SidebarArrangement =

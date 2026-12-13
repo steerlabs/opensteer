@@ -18,6 +18,7 @@ export type UiRequest = z.infer<typeof UiRequestSchema>;
 export const ConnectionStateSchema = z.enum([
   "connected",
   "connecting",
+  "waiting-for-desktop",
   "offline",
   "different-opensteer",
   /** This extension is older than the Opensteer it connects to. */

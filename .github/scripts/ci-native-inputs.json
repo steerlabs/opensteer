@@ -698,6 +698,7 @@
     "packages/media",
     "packages/messaging-module",
     "packages/orchestration",
+    "packages/plugin-credentials",
     "packages/plugin-engine",
     "packages/plugin-framework",
     "packages/plugin-host",

@@ -25,9 +25,11 @@ import { useKeyboardVisible } from "../ui/keyboard.js";
 import { useSelectedHostClient } from "../ui/mobile-client-context.js";
 import { duration } from "../ui/motion.js";
 import { useContentInsets } from "../ui/pane.js";
+import { physicalSide } from "../ui/physical-edges.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 import { bottomBarRim, useBottomBar, type BottomBar } from "./bottom-bar.js";
 import { bottomBarGlyph } from "./bottom-bar-glyph.js";
+import { railDockFrame } from "./rail-dock.js";
 import {
   tabDockInset as inset,
   tabDockItem as item,
@@ -155,16 +157,23 @@ function TabDock(props: {
   const insets = useContentInsets();
   const rtl = I18nManager.isRTL;
   // The vertical bar is a physical edge, on whichever side the larger inset is.
-  const barOnRight = insets.right >= insets.left;
-  const column = Math.max(insets.left, insets.right);
-  const place = rail
-    ? {
-        bottom: bar.bottom,
-        ...(barOnRight
-          ? { right: (column - room.width) / 2 }
-          : { left: (column - room.width) / 2 }),
-      }
-    : { bottom: bar.bottom, end: bar.margin + (rtl ? bar.left : bar.right) };
+  const side: "left" | "right" = insets.right >= insets.left ? "right" : "left";
+  const barOnRight = side === "right";
+  const column = barOnRight ? insets.right : insets.left;
+  const railFrame = rail ? railDockFrame({ bottom: bar.bottom, column, rtl, side }) : null;
+  const place =
+    railFrame !== null
+      ? {
+          bottom: railFrame.bottom,
+          ...(railFrame.start !== undefined ? { start: railFrame.start } : {}),
+          ...(railFrame.end !== undefined ? { end: railFrame.end } : {}),
+        }
+      : rail
+        ? {
+            bottom: bar.bottom,
+            ...physicalSide(side, (column - room.width) / 2, rtl),
+          }
+        : { bottom: bar.bottom, end: bar.margin + (rtl ? bar.left : bar.right) };
   // The last place shown keeps its mark while the dock is away, so it returns where it left.
   // Taken up as the place changes, in the same render, so the new mark is never a frame late.
   const [marked, setMarked] = useState<DockPlace>(props.current ?? "NewTask");

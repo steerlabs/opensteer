@@ -281,14 +281,25 @@ export class ViewerStreamPacer {
     const budgetMs = this.#creditAgeBudgetMs(nowMs);
     if (nowMs - oldest.departAtMs > budgetMs) return false;
     const creditBytes = this.#link.creditBytes(nowMs, this.#limits.maxCreditBytes, bandwidth);
-    // Before the first bandwidth sample, let one opening key overdraw without
-    // consuming the following deltas' bounded window. Never extend credit for a
-    // second key or for multiple keys whose combined bytes exceed the window.
-    if (bandwidth === null && !key && oldest.key && oldest.bytes > creditBytes) {
-      return this.#bytesInFlight - oldest.bytes + bytes <= creditBytes;
+    // Until delivery is measured, keep startup delta admission continuous across the
+    // initial credit boundary without letting an oversized opening IDR fund an unbounded
+    // burst on slow links: a fast LAN RTT gets the full window, while unproven non-LAN
+    // links reserve a small bounded 32 KiB delta allowance behind the single opening key.
+    if (bandwidth === null) {
+      if (key) return this.#bytesInFlight < creditBytes;
+      if (oldest.key && this.#keyBytesInFlight === oldest.bytes) {
+        const startupDeltaAllowance = Math.min(creditBytes, 32 * 1024);
+        const oversizedOnLan = oldest.bytes >= creditBytes && this.#link.hasLanRtt(nowMs);
+        const effectiveKeyBytes = oversizedOnLan
+          ? 0
+          : Math.min(oldest.bytes, Math.max(0, creditBytes - startupDeltaAllowance));
+        const deltaBytesInFlight = this.#bytesInFlight - oldest.bytes;
+        return effectiveKeyBytes + deltaBytesInFlight + bytes <= creditBytes;
+      }
+      return this.#bytesInFlight + bytes <= creditBytes;
     }
     const charged =
-      bandwidth !== null && this.#keyBytesInFlight <= bandwidth * budgetMs
+      this.#keyBytesInFlight <= bandwidth * budgetMs
         ? this.#bytesInFlight - this.#keyBytesInFlight
         : this.#bytesInFlight;
     return charged + (key ? 0 : bytes) <= creditBytes;

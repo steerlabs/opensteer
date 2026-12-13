@@ -4,23 +4,18 @@
  * either end. iPhone and Android share these decisions; each platform reports its page's scroll.
  */
 
-/** Below this height the page's top bar floats too, as Safari's does on a phone held sideways. */
-const floatingHeight = 500;
 /** How far the person reads one way before the bar changes. */
 const travel = 24;
 /** Within this of either end, the bar is shown. */
 const endSlop = 8;
 
 /**
- * Whether a page on this phone has its bar float over it. Beside its conversation, and on a
- * tall regular screen where the bar stands over the page, it stays put, as Safari's does on iPad.
+ * Whether a page on this phone has its bar float over it. Every unpaired local
+ * page floats and collapses on scroll across all screen sizes; beside its
+ * conversation the bar stays standing so both panes keep a steady head.
  */
-export function barFloats(page: {
-  readonly edge: "bottom" | "top";
-  readonly height: number;
-  readonly paired: boolean;
-}): boolean {
-  return !page.paired && (page.edge === "bottom" || page.height < floatingHeight);
+export function barFloats(page: { readonly paired: boolean }): boolean {
+  return !page.paired;
 }
 
 export interface BarScroll {

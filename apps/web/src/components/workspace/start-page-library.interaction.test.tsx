@@ -7,6 +7,7 @@ import {
   siteItemKey,
   startPagePinLimit,
 } from "@opensteer/client/host";
+import * as media from "../../media/media-viewer-registry.js";
 import type { ApprovedComputerApp } from "@opensteer/protocol";
 import type { MockHostClient } from "@opensteer/client/mock";
 import {
@@ -16,6 +17,8 @@ import {
   history,
   mount,
   placeParams,
+  pressEnter,
+  typeInto,
   startPlace,
   startPlaces,
   startShelf,
@@ -436,4 +439,19 @@ describe("New tab's library", () => {
       expect(client.browserPreferences.pinnedItems).toEqual([addedKey]),
     );
   });
+});
+
+it("preconnects only at a committed page open, before openTab, and releases on refusal", async () => {
+  await openStartPage();
+  const release = vi.fn();
+  const preconnect = vi.spyOn(media, "preconnectPage").mockReturnValue(release);
+  const open = vi.spyOn(client, "openTab").mockRejectedValueOnce(new Error("unavailable"));
+  const input = element<HTMLInputElement>(".start-page__input");
+  await typeInto(input, "example.org");
+  expect(preconnect).not.toHaveBeenCalled();
+  await pressEnter(input);
+  expect(preconnect).toHaveBeenCalledOnce();
+  expect(preconnect.mock.invocationCallOrder[0]!).toBeLessThan(open.mock.invocationCallOrder[0]!);
+  expect(open.mock.calls[0]![0].kind).toBe("page");
+  expect(release).toHaveBeenCalledOnce();
 });

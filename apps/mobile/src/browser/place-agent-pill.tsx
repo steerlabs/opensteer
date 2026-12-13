@@ -8,6 +8,7 @@ import {
   standingWords,
   useRankedPlaceAgents,
   type PlaceStanding,
+  type RankedPlaceAgents,
 } from "./place-agents.js";
 import { usePlaceAction } from "./place-bar.js";
 
@@ -31,12 +32,15 @@ const pillHitSlop = { bottom: space[6], left: space[4], right: space[6], top: sp
 export const PlaceAgentPill = memo(function PlaceAgentPill(props: {
   readonly hidden?: boolean | undefined;
   readonly hostClient: HostClient;
+  /** Optional pre-read ranking so a parent capsule and this pill share one subscription. */
+  readonly ranked?: RankedPlaceAgents | undefined;
   readonly tabId: string;
   /** Wide bars show the lead task's title; compact phone bars stay concise. */
   readonly wide?: boolean | undefined;
 }): ReactNode {
   const action = usePlaceAction();
-  const ranked = useRankedPlaceAgents(props.hostClient, props.tabId);
+  const ownRanked = useRankedPlaceAgents(props.hostClient, props.ranked ? null : props.tabId);
+  const ranked = props.ranked ?? ownRanked;
   const lead = ranked.agents[0] ?? null;
   const announced = useRef<string | null>(null);
   const announcement = lead === null ? null : standingSentence(lead);

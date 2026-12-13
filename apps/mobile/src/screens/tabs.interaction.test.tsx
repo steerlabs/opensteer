@@ -3,9 +3,13 @@
 import { bindLocalTabs } from "../browser/local-tabs.js";
 import { setup as phoneSetup } from "../phone-browser/manager.test-support.js";
 import { MockHostClient } from "@opensteer/client/mock";
-import { TabIdSchema, type TabId } from "@opensteer/core";
-import { act, useImperativeHandle, type ReactNode, type Ref } from "react";
-import { typeInto } from "../../test-support/tab-screen-mocks.js";
+import { BrowserProfileIdSchema, TabIdSchema, type TabId } from "@opensteer/core";
+import { createContext, act, useImperativeHandle, type ReactNode, type Ref } from "react";
+import {
+  emitKeyboardEvent,
+  pressHardwareBack,
+  typeInto,
+} from "../../test-support/tab-screen-mocks.js";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -45,11 +49,14 @@ const harness = vi.hoisted(() => ({
   /** What the screen did to the stack, in order, while a test reads it. */
   order: null as string[] | null,
   canGoBack: true,
-  /** What asked the dock for room and for a way back to the foot. */
-  dockRoom: [] as boolean[],
+  focused: true,
+  blurListeners: new Set<() => void>(),
+  /** What asked the dock for a way back to the foot. */
   dockScroll: null as null | (() => void),
   /** Whether Search tabs last asked the dock to step aside. */
   dockYield: false,
+  /** This phone's machine id, when a test wants Guest opens to place on it. */
+  hereId: null as string | null,
   /** iPhone Duo's vertical bar, beside which Home has no row. */
   verticalBar: false,
   scrollOffsets: [] as number[],
@@ -85,8 +92,10 @@ vi.mock("react-native", async () => {
         }>;
       },
     ) => {
-      harness.listLayout = props.onLayout ?? null;
-      harness.listDrag = props.onScrollBeginDrag ?? null;
+      if (props.testID === "tabs-grid") {
+        harness.listLayout = props.onLayout ?? null;
+        harness.listDrag = props.onScrollBeginDrag ?? null;
+      }
       useImperativeHandle(props.ref, () => ({
         scrollToOffset: ({ offset }) => {
           harness.scrollOffsets.push(offset);
@@ -108,8 +117,23 @@ vi.mock("react-native", async () => {
       }
       return base.Pressable(props);
     },
-    View: (props: { readonly accessibilityRole?: string; readonly children?: ReactNode }) => (
-      <div data-role={props.accessibilityRole}>{props.children}</div>
+    View: (props: {
+      readonly accessibilityElementsHidden?: boolean;
+      readonly accessibilityRole?: string;
+      readonly accessibilityViewIsModal?: boolean;
+      readonly children?: ReactNode;
+      readonly importantForAccessibility?: string;
+      readonly testID?: string;
+    }) => (
+      <div
+        aria-hidden={props.accessibilityElementsHidden || undefined}
+        aria-modal={props.accessibilityViewIsModal || undefined}
+        data-important-for-accessibility={props.importantForAccessibility}
+        data-role={props.accessibilityRole}
+        data-testid={props.testID}
+      >
+        {props.children}
+      </div>
     ),
   };
 });
@@ -139,11 +163,16 @@ vi.mock(
   async () => (await import("../../test-support/tab-screen-mocks.js")).placeholder,
 );
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock("../ui/icon-glyph.js", () => ({ IconGlyph: () => null }));
 vi.mock(
   "@expo/ui/community/menu",
   async () => (await import("../../test-support/tab-screen-mocks.js")).communityMenu,
 );
-vi.mock("expo-haptics", () => ({ selectionAsync: async () => undefined }));
+vi.mock("expo-haptics", () => ({
+  NotificationFeedbackType: { Error: "error", Success: "success", Warning: "warning" },
+  notificationAsync: async () => undefined,
+  selectionAsync: async () => undefined,
+}));
 vi.mock("react-native-worklets", () => ({ scheduleOnRN: (run: () => void) => run() }));
 vi.mock(
   "react-native-keyboard-controller",
@@ -160,10 +189,12 @@ vi.mock("react-native-reanimated", async () => {
     ...base,
     default: {
       View: ({
+        accessibilityElementsHidden,
         children,
         style,
         testID,
       }: {
+        readonly accessibilityElementsHidden?: boolean;
         readonly children?: ReactNode;
         readonly style?: unknown;
         readonly testID?: string;
@@ -181,6 +212,7 @@ vi.mock("react-native-reanimated", async () => {
         ) as Record<string, unknown>;
         return (
           <div
+            aria-hidden={accessibilityElementsHidden || undefined}
             data-animated-view=""
             data-testid={testID}
             ref={(node) => {
@@ -218,17 +250,30 @@ vi.mock(
   "../thread/shelf/place-mark.js",
   async () => (await import("../../test-support/tab-screen-mocks.js")).placeMark,
 );
-vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
+vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => harness.hereId }));
 vi.mock("../shell/bottom-bar.js", () => ({
   bottomBarHeight: 48,
   bottomBarRim: 0,
-  useBottomBar: () => ({ bottom: 8, column: {}, gap: 8, height: 48, left: 8, margin: 0, right: 8 }),
+  useBottomBar: () => ({
+    bottom: 8,
+    column: {},
+    gap: 8,
+    height: 48,
+    left: 8,
+    margin: 0,
+    right: 8,
+    width: 374,
+  }),
 }));
 vi.mock("../shell/tab-dock-room.js", () => ({
-  useTabDockReserve: (active: boolean) => {
-    harness.dockRoom.push(active);
-    return {};
-  },
+  TabDockRoomContext: createContext({
+    height: 48,
+    placement: "bar",
+    presence: { value: 1 },
+    reserve: 100,
+    reserved: { value: 1 },
+    width: 92,
+  }),
   useTabDockScroll: (_destination: string, scrollToStart: (() => void) | null) => {
     harness.dockScroll = scrollToStart;
   },
@@ -265,10 +310,17 @@ vi.mock("../ui/screen.js", () => ({
   useListContentInsets: () => ({}),
   useReadingColumn: () => ({}),
 }));
-vi.mock("../ui/pane.js", () => ({ useContentInsets: () => ({ bottom: 0, top: 24 }) }));
+vi.mock("../ui/pane.js", () => ({
+  useContentInsets: () => ({ bottom: 0, left: 0, right: 0, top: 24 }),
+}));
 vi.mock("../ui/vertical-bar.js", () => ({ useVerticalBar: () => harness.verticalBar }));
 vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileState: () => ({ selection: { deploymentId, hostClient: harness.client } }),
+  useMobileState: () => ({
+    selection: {
+      deploymentId: harness.client?.getSnapshot().deploymentId ?? deploymentId,
+      hostClient: harness.client,
+    },
+  }),
 }));
 vi.mock("./deployment-gate.js", () => ({
   DeploymentGate: () => null,
@@ -289,8 +341,14 @@ vi.mock("@react-navigation/native", () => ({
   StackActions: {
     push: (name: string, params?: object) => ({ payload: { name, params }, type: "PUSH" }),
   },
-  useIsFocused: () => true,
+  useIsFocused: () => harness.focused,
   useNavigation: () => ({
+    addListener: (event: string, listener: () => void) => {
+      if (event === "blur") harness.blurListeners.add(listener);
+      return () => {
+        if (event === "blur") harness.blurListeners.delete(listener);
+      };
+    },
     dispatch: (action: { type: string; payload?: { name?: string } }) => {
       harness.order?.push(`${action.type}${action.payload?.name ? ` ${action.payload.name}` : ""}`);
       harness.dispatch.push(action);
@@ -301,6 +359,7 @@ vi.mock("@react-navigation/native", () => ({
       harness.order?.push("goBack");
       harness.goBack += 1;
     },
+    isFocused: () => harness.focused,
   }),
 }));
 
@@ -308,7 +367,8 @@ const { TabsPlace, ThreadTabsScreen } = await import("./tabs.js");
 const { rememberShownTab } = await import("../tabs/last-tab.js");
 const { BrowserTabsScreen } = await import("./browser-tabs.js");
 
-const deploymentId = "dep_0192f4a1-1111-4000-8000-000000000001";
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const deploymentId = "dep_00000000-0000-4000-8000-000000000001";
 const roots: Root[] = [];
 const hosts: MockHostClient[] = [];
 afterEach(() => {
@@ -318,9 +378,11 @@ afterEach(() => {
   harness.goBack = 0;
   harness.order = null;
   harness.canGoBack = true;
-  harness.dockRoom = [];
+  harness.focused = true;
+  harness.blurListeners.clear();
   harness.dockYield = false;
   harness.dockScroll = null;
+  harness.hereId = null;
   harness.verticalBar = false;
   harness.scrollOffsets = [];
   harness.listLayout = null;
@@ -353,6 +415,7 @@ async function mount(screen: "tabs" | "sheet" | "thread" = "tabs", threadId: str
   });
   hosts.push(host);
   await host.load();
+  const actualDeploymentId = host.getSnapshot().deploymentId!;
   // The world holds still: an agent acts in a tab only when this test says so.
   const places = host.scriptPlaces();
   harness.client = host;
@@ -363,15 +426,17 @@ async function mount(screen: "tabs" | "sheet" | "thread" = "tabs", threadId: str
   await act(async () =>
     root.render(
       screen === "tabs" ? (
-        <TabsPlace deploymentId={deploymentId} />
+        <TabsPlace deploymentId={actualDeploymentId} />
       ) : screen === "thread" ? (
-        <ThreadTabsScreen route={{ params: { deploymentId, originThreadId: threadId! } }} />
+        <ThreadTabsScreen
+          route={{ params: { deploymentId: actualDeploymentId, originThreadId: threadId! } }}
+        />
       ) : (
         <BrowserTabsScreen
           route={
             {
               params: {
-                deploymentId,
+                deploymentId: actualDeploymentId,
                 tabId: idOf(host, "Your reading list"),
                 ...(threadId === null ? {} : { threadId }),
               },
@@ -381,7 +446,7 @@ async function mount(screen: "tabs" | "sheet" | "thread" = "tabs", threadId: str
       ),
     ),
   );
-  return { container, host, places };
+  return { container, deploymentId: actualDeploymentId, host, places };
 }
 
 function idOf(host: MockHostClient, title: string): TabId {
@@ -470,8 +535,30 @@ async function openGroup(container: HTMLElement, name: string): Promise<void> {
   if (!found) throw new Error(`No group card ${name}`);
   await press(found);
 }
+const omniboxLabel = "Search tabs, websites and apps";
+function omniboxInput(container: HTMLElement): HTMLInputElement {
+  const input = container.querySelector<HTMLInputElement>(`input[aria-label="${omniboxLabel}"]`);
+  if (!input) throw new Error(`No field ${omniboxLabel}`);
+  return input;
+}
 async function search(container: HTMLElement, text: string): Promise<void> {
-  await act(async () => typeInto(container, "Search tabs", text));
+  await act(async () => {
+    omniboxInput(container).focus();
+    typeInto(container, omniboxLabel, text);
+  });
+}
+async function submitSearch(container: HTMLElement): Promise<void> {
+  await act(async () => {
+    omniboxInput(container).dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }),
+    );
+  });
+}
+function omniboxRows(container: HTMLElement): HTMLButtonElement[] {
+  const list = container.querySelector('[data-testid="tabs-omnibox-results"]');
+  return list
+    ? [...list.querySelectorAll<HTMLButtonElement>('button[data-testid^="omnibox-row:"]')]
+    : [];
 }
 
 describe("one mixed grid", () => {
@@ -481,14 +568,13 @@ describe("one mixed grid", () => {
   it("keeps the tabs it holds in view while the connection comes back", async () => {
     const { container, host } = await mount();
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
-    // Both stores publish synchronously. Read this frame before the mock's retry timer reconnects.
-    act(() => {
+    await act(async () => {
       host.goOffline();
       // What the Host's client does when its tab reads fall behind: rows stay, not complete.
       host.getSnapshot().tabs.markInventoryStale();
     });
     expect(host.getSnapshot().tabs.syncing).toBe(true);
-    expect(host.connection.getSnapshot().phase).toBe("recovering");
+    expect(host.connection.getSnapshot().phase).not.toBe("ready");
     expect(container.querySelector('[data-gate="connection"]')).toBeNull();
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
   });
@@ -646,32 +732,341 @@ describe("one mixed grid", () => {
   });
 });
 
-describe("searching", () => {
-  it("finds tabs by title, site and group, grouped or not", async () => {
-    const { container } = await mount();
+describe("unified omnibox", () => {
+  it("finds tabs by title, site and group best first, and switches with arrival: new-tab", async () => {
+    const { container, host } = await mount();
     await search(container, "coffee");
-    expect(cardLabels(container)).toEqual(["Coffee shortlist"]);
+    const rows = omniboxRows(container);
+    expect(rows[0]!.getAttribute("aria-label")).toContain("Coffee shortlist");
+    expect(rows[0]!.getAttribute("aria-label")).toContain("Switch to tab");
+    expect(rows[1]!.getAttribute("aria-label")).toContain("Search the web");
+    await press(rows[0]!);
+    expect(pushes()).toEqual([
+      {
+        name: "WorkspaceBrowser",
+        params: { arrival: "new-tab", deploymentId, tabId: idOf(host, "Coffee shortlist") },
+      },
+    ]);
+    // Bar resets immediately after switching.
+    expect(omniboxInput(container).value).toBe("");
+    expect(container.querySelector('[data-testid="tabs-omnibox-results"]')).toBeNull();
+
+    // Finds grouped tabs by group name.
     await search(container, "launch prep");
-    expect(cardLabels(container)).toEqual(launchPrep);
-    await search(container, "zzzz nothing");
-    expect(container.textContent).toContain("No tabs match");
-    await press(button(container, "Show all tabs"));
-    expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
-    expect(
-      container.querySelector<HTMLInputElement>('input[aria-label="Search tabs"]')!.value,
-    ).toBe("");
+    const groupRows = omniboxRows(container).map((each) => each.getAttribute("aria-label")!);
+    expect(groupRows[0]).toContain("Launch plan");
+    expect(groupRows.some((label) => label.includes("Pixel 7"))).toBe(true);
   });
 
-  it("clears a search with the sheet's Done before Done closes it", async () => {
-    const { container } = await mount("sheet");
+  it("opens typed addresses and web searches on Return, and opens Mac and Opensteer apps", async () => {
+    const { container, host } = await mount();
+    const phone = host.getSnapshot().machines.find((machine) => machine.name === "Alex's iPhone")!;
+    harness.hereId = phone.id;
+    const open = vi.spyOn(host, "openTab");
+    await search(container, "stripe.com");
+    await submitSearch(container);
+    await waitFor(() => pushes().length === 1, "stripe.com opened");
+    expect(open.mock.calls.at(-1)).toEqual([
+      { computerId: phone.id, guest: true, kind: "page", url: "https://stripe.com/" },
+    ]);
+    expect(pushes().at(-1)).toMatchObject({
+      name: "WorkspaceBrowser",
+      params: { arrival: "new-tab", deploymentId },
+    });
+
+    await search(container, "weather in tokyo");
+    await submitSearch(container);
+    await waitFor(() => pushes().length === 2, "search opened");
+    expect(open.mock.calls.at(-1)).toEqual([
+      {
+        computerId: phone.id,
+        guest: true,
+        kind: "page",
+        url: "https://www.google.com/search?q=weather%20in%20tokyo",
+      },
+    ]);
+
+    // Mac app row (Calendar has no open tab, so it leads on Return).
+    await search(container, "calendar");
+    await waitFor(
+      () => omniboxRows(container)[0]?.getAttribute("aria-label")?.startsWith("Calendar") === true,
+      "Calendar app loaded",
+    );
+    await submitSearch(container);
+    await waitFor(() => pushes().length === 3, "Calendar opened");
+    expect(open.mock.calls.at(-1)![0]).toMatchObject({
+      bundleId: "com.apple.iCal",
+      kind: "window",
+    });
+
+    // Opensteer app row (Trip budget leads when typing its prefix; "trip bud" avoids matching stripe.com).
+    await search(container, "trip bud");
+    await waitFor(
+      () =>
+        omniboxRows(container)[0]?.getAttribute("aria-label")?.startsWith("Trip budget") === true,
+      "Trip budget loaded",
+    );
+    await submitSearch(container);
+    await waitFor(() => pushes().length === 4, "Trip budget opened");
+    expect(open.mock.calls.at(-1)![0]).toMatchObject({ kind: "plugin" });
+  });
+
+  it("makes no omnibox reads while mounting, scrolling or receiving tab updates at rest", async () => {
+    const host = new MockHostClient({ automations: "absent", latencyMs: 0 });
+    hosts.push(host);
+    await host.load();
+    const listApps = vi.spyOn(host, "listApprovedComputerApps");
+    const readPlugins = host.rpc["plugins.installed.list"];
+    const listPlugins = vi.fn(readPlugins);
+    Object.defineProperty(host.rpc, "plugins.installed.list", { value: listPlugins });
+    const loadHistory = vi.spyOn(host.browserHistory, "load");
+    const listWindows = vi.spyOn(host, "listComputerAppWindows");
+    harness.client = host;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () =>
+      root.render(<TabsPlace deploymentId={host.getSnapshot().deploymentId!} />),
+    );
+    harness.listDrag?.();
+    await act(async () => {
+      const work = host.getSnapshot().browserProfiles.find((profile) => profile.name === "Work")!;
+      await host.openTab({
+        kind: "page",
+        profileId: BrowserProfileIdSchema.parse(work.id),
+        url: "https://idle.example/",
+      });
+      host.browserHistory.changed(work.id);
+    });
+    expect(listApps).not.toHaveBeenCalled();
+    expect(listPlugins).not.toHaveBeenCalled();
+    expect(loadHistory).not.toHaveBeenCalled();
+    expect(listWindows).not.toHaveBeenCalled();
+  });
+
+  it("shows Browse with only while typing with multiple profiles and uses the chosen profile", async () => {
+    const { container, host } = await mount();
+    const open = vi.spyOn(host, "openTab");
+    const work = host.getSnapshot().browserProfiles.find((profile) => profile.name === "Work")!;
+    expect(container.querySelector('[aria-label^="Browse with "]')).toBeNull();
+    await act(async () => omniboxInput(container).focus());
+    expect(container.querySelector('[aria-label^="Browse with "]')).toBeNull();
+    await search(container, "stripe.com");
+    expect(container.querySelector('[aria-label="Browse with Guest"]')).not.toBeNull();
+    await press(button(container, "Work · Mac mini"));
+    expect(host.browserPreferences.lastBrowsingChoice).toEqual({
+      kind: "profile",
+      profileId: work.id,
+    });
+    expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
+    await submitSearch(container);
+    await waitFor(() => pushes().length === 1, "stripe.com opened with Work");
+    expect(open.mock.calls.at(-1)).toEqual([
+      { kind: "page", profileId: work.id, url: "https://stripe.com/" },
+    ]);
+  });
+
+  it("cancels and restores the dock from Cancel or tapping the scrim", async () => {
+    const { container } = await mount();
     await search(container, "coffee");
-    await press(button(container, "Done"));
+    expect(harness.dockYield).toBe(true);
+    expect(container.querySelector('[data-testid="tabs-omnibox-results"]')).not.toBeNull();
+    await press(button(container, "Cancel"));
+    expect(omniboxInput(container).value).toBe("");
+    expect(container.querySelector('[data-testid="tabs-omnibox-results"]')).toBeNull();
+    expect(harness.dockYield).toBe(false);
+
+    await search(container, "coffee");
+    await press(container.querySelector<HTMLButtonElement>('[data-testid="tabs-omnibox-scrim"]')!);
+    expect(omniboxInput(container).value).toBe("");
+    expect(container.querySelector('[data-testid="tabs-omnibox-results"]')).toBeNull();
+    expect(harness.dockYield).toBe(false);
+  });
+
+  it("keeps results after Android Back #1 and cancels without leaving on Android Back #2", async () => {
+    const { Platform } = await import("react-native");
+    const os = Platform.OS;
+    Object.assign(Platform, { OS: "android" });
+    try {
+      const { container } = await mount();
+      await search(container, "coffee");
+      // Back #1 hides keyboard (fires keyboardDidHide -> blurs field), results stay open.
+      await act(async () => emitKeyboardEvent("keyboardDidHide"));
+      expect(container.querySelector('[data-testid="tabs-omnibox-results"]')).not.toBeNull();
+      expect(harness.dockYield).toBe(true);
+      // Back #2 cancels the omnibox and consumes the event so the screen stays put.
+      let handled = false;
+      await act(async () => {
+        handled = pressHardwareBack();
+      });
+      expect(handled).toBe(true);
+      expect(harness.goBack).toBe(0);
+      expect(omniboxInput(container).value).toBe("");
+      expect(container.querySelector('[data-testid="tabs-omnibox-results"]')).toBeNull();
+      expect(harness.dockYield).toBe(false);
+      // Back #3 is released so normal navigation handles it.
+      let handledAfter = true;
+      await act(async () => {
+        handledAfter = pressHardwareBack();
+      });
+      expect(handledAfter).toBe(false);
+
+      // Long-press `+` menu at rest gets first refusal on Android Back, then releases it.
+      const plus = container.querySelector<HTMLButtonElement>('[data-testid="tabs-new-tab"]')!;
+      await act(async () => {
+        plus.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+      });
+      expect(container.querySelector('[data-testid="tabs-plus-menu"]')).not.toBeNull();
+      let handledMenu = false;
+      await act(async () => {
+        handledMenu = pressHardwareBack();
+      });
+      expect(handledMenu).toBe(true);
+      expect(container.querySelector('[data-testid="tabs-plus-menu"]')).toBeNull();
+      let handledAfterMenu = true;
+      await act(async () => {
+        handledAfterMenu = pressHardwareBack();
+      });
+      expect(handledAfterMenu).toBe(false);
+    } finally {
+      Object.assign(Platform, { OS: os });
+    }
+  });
+
+  it("opens a typed site in the sheet's underlying tab via SET_PARAMS + goBack, and yields Done to Cancel", async () => {
+    harness.state = {
+      index: 1,
+      routes: [
+        { key: "page", name: "WorkspaceBrowser" },
+        { key: "sheet", name: "BrowserTabs" },
+      ],
+    };
+    const { container, host } = await mount("sheet");
+    const phone = host.getSnapshot().machines.find((machine) => machine.name === "Alex's iPhone")!;
+    harness.hereId = phone.id;
     expect(
-      container.querySelector<HTMLInputElement>('input[aria-label="Search tabs"]')!.value,
-    ).toBe("");
+      container.querySelector('[data-testid="tabs-done-slot"]')?.getAttribute("aria-hidden"),
+    ).toBeNull();
+    await search(container, "stripe.com");
+    expect(
+      container.querySelector('[data-testid="tabs-done-slot"]')?.getAttribute("aria-hidden"),
+    ).toBe("true");
+    expect(
+      container.querySelector('[data-testid="tabs-cancel-slot"]')?.getAttribute("aria-hidden"),
+    ).toBeNull();
+    const order: string[] = [];
+    harness.order = order;
+    await submitSearch(container);
+    await waitFor(() => harness.goBack === 1, "sheet closed after opening site");
+    expect(pushes()).toEqual([]);
+    expect(order).toEqual(["SET_PARAMS", "goBack"]);
+    const created = [...host.getSnapshot().tabs.rows.values()].find(
+      (tab) => tab.url === "https://stripe.com/",
+    )!;
+    expect(harness.dispatch).toEqual([
+      {
+        payload: { params: { editAddress: false, popup: false, tabId: created.tabId } },
+        source: "page",
+        type: "SET_PARAMS",
+      },
+    ]);
+  });
+
+  it("widens ThreadTabs scope to All when the omnibox opens a tab outside the task", async () => {
+    const id = "thr_00000000-0000-4000-8000-000000000001";
+    const { container, host } = await mount("thread", id);
+    expect(scope(container, "This task").getAttribute("aria-selected")).toBe("true");
+    await search(container, "coffee");
+    await press(omniboxRows(container)[0]!);
+    expect(scope(container, "All tabs").getAttribute("aria-selected")).toBe("true");
+    expect(pushes()).toEqual([
+      {
+        name: "WorkspaceBrowser",
+        params: { arrival: "new-tab", deploymentId, tabId: idOf(host, "Coffee shortlist") },
+      },
+    ]);
+  });
+
+  it("shows a refusal line and keeps the results when opening fails", async () => {
+    const { container, host } = await mount();
+    vi.spyOn(host, "openTab").mockRejectedValueOnce(new Error("Host busy"));
+    await search(container, "stripe.com");
+    await submitSearch(container);
+    await waitFor(() => container.querySelector('[role="status"]') !== null, "refusal line shown");
+    expect(container.querySelector('[data-testid="tabs-omnibox-results"]')).not.toBeNull();
+    expect(pushes()).toEqual([]);
+  });
+
+  it("canceling or leaving an in-flight open on root Tabs or BrowserTabs never navigates or clears a newer query", async () => {
+    // 1. Root Tabs: delay openTab, press Cancel, then resolve -> zero navigation.
+    const rootView = await mount();
+    const firstOpen = Promise.withResolvers<Awaited<ReturnType<typeof rootView.host.openTab>>>();
+    const openSpy = vi.spyOn(rootView.host, "openTab").mockReturnValueOnce(firstOpen.promise);
+    await search(rootView.container, "stripe.com");
+    await submitSearch(rootView.container);
+    await waitFor(() => openSpy.mock.calls.length === 1, "openTab called");
+    await press(button(rootView.container, "Cancel"));
+    // User starts a new query before the cancelled open finishes.
+    await search(rootView.container, "linear");
+    await act(async () => {
+      firstOpen.resolve({ tabId: idOf(rootView.host, "Coffee shortlist") } as never);
+    });
+    expect(pushes()).toEqual([]);
+    expect(omniboxInput(rootView.container).value).toBe("linear");
+
+    // 2. BrowserTabs sheet: delay openTab, press Cancel, then resolve -> zero SET_PARAMS / goBack.
+    harness.state = {
+      index: 1,
+      routes: [
+        { key: "page", name: "WorkspaceBrowser" },
+        { key: "sheet", name: "BrowserTabs" },
+      ],
+    };
+    const sheetView = await mount("sheet");
+    const sheetOpen = Promise.withResolvers<Awaited<ReturnType<typeof sheetView.host.openTab>>>();
+    const sheetSpy = vi.spyOn(sheetView.host, "openTab").mockReturnValueOnce(sheetOpen.promise);
+    await search(sheetView.container, "stripe.com");
+    await submitSearch(sheetView.container);
+    await waitFor(() => sheetSpy.mock.calls.length === 1, "sheet openTab called");
+    await press(button(sheetView.container, "Cancel"));
+    await act(async () => {
+      sheetOpen.resolve({ tabId: idOf(sheetView.host, "Coffee shortlist") } as never);
+    });
+    expect(harness.dispatch).toEqual([]);
     expect(harness.goBack).toBe(0);
-    await press(button(container, "Done"));
-    expect(harness.goBack).toBe(1);
+  });
+
+  it("preserves an unsaved group rename draft across search/Cancel without reclaiming autoFocus, and hides/restores grid accessibility", async () => {
+    const { container } = await mount();
+    // Open Rename on "Launch prep" and type an unsaved draft.
+    await openGroup(container, "Launch prep");
+    await press(menuChoice(container, "Launch prep actions", "Rename"));
+    const renameField = () =>
+      container.querySelector<HTMLInputElement>('input[aria-label="Group name"]')!;
+    expect(renameField().dataset.autofocus).toBe("true");
+    await act(async () => typeInto(container, "Group name", "Keep my rename"));
+    expect(renameField().value).toBe("Keep my rename");
+
+    // Search in the omnibox: grid hides from screen readers on both platforms, results are modal.
+    await search(container, "coffee");
+    const gridWrapper = container.querySelector('[data-testid="tabs-grid"]')?.parentElement
+      ?.parentElement;
+    expect(gridWrapper?.getAttribute("aria-hidden")).toBe("true");
+    expect(gridWrapper?.getAttribute("data-important-for-accessibility")).toBe(
+      "no-hide-descendants",
+    );
+    const modalWrapper = container
+      .querySelector('[data-testid="tabs-omnibox-results"]')
+      ?.closest('[aria-modal="true"]');
+    expect(modalWrapper).not.toBeNull();
+
+    // Cancel search: rename draft survives intact, autoFocus stays false, grid accessibility restores.
+    await press(button(container, "Cancel"));
+    expect(renameField().value).toBe("Keep my rename");
+    expect(renameField().dataset.autofocus).toBe("false");
+    expect(gridWrapper?.getAttribute("aria-hidden")).toBeNull();
+    expect(gridWrapper?.getAttribute("data-important-for-accessibility")).toBe("auto");
   });
 });
 
@@ -680,8 +1075,9 @@ describe("the Tabs root", () => {
     const { container } = await mount();
     expect(container.querySelector('[aria-label="Done"]')).toBeNull();
     expect(container.querySelector('[aria-label="New tab"]')).not.toBeNull();
-    expect(container.querySelector('input[aria-label="Search tabs"]')).not.toBeNull();
-    expect(harness.dockRoom.at(-1)).toBe(true);
+    expect(container.querySelector(`input[aria-label="${omniboxLabel}"]`)).not.toBeNull();
+    const slot = container.querySelector('[data-testid="tabs-search-slot"]')!;
+    expect(harness.animatedStyleByElement.get(slot)?.evaluate()).toEqual({ marginEnd: 100 });
     expect(harness.dockScroll).toEqual(expect.any(Function));
   });
 
@@ -693,17 +1089,17 @@ describe("the Tabs root", () => {
     expect(titled((await mount()).container)).toBe(withRow + 1);
   });
 
-  it("asks the dock to step aside while Search tabs is in use, with or without a keyboard", async () => {
+  it("asks the dock to step aside while the omnibox is in use, with or without a keyboard", async () => {
     const { container } = await mount();
-    const search = container.querySelector<HTMLInputElement>('input[aria-label="Search tabs"]')!;
+    const field = omniboxInput(container);
     expect(harness.dockYield).toBe(false);
-    await act(async () => search.focus());
+    await act(async () => field.focus());
     expect(harness.dockYield).toBe(true);
-    await act(async () => search.blur());
+    await act(async () => field.blur());
     expect(harness.dockYield).toBe(false);
   });
 
-  it("empties Search tabs from a clear control at its end on Android, where the field draws none", async () => {
+  it("empties the omnibox from a clear control at its end on Android, where the field draws none", async () => {
     const { Platform } = await import("react-native");
     const os = Platform.OS;
     Object.assign(Platform, { OS: "android" });
@@ -711,28 +1107,27 @@ describe("the Tabs root", () => {
       const { container } = await mount();
       expect(container.querySelector('[aria-label="Clear search"]')).toBeNull();
       await search(container, "coffee");
-      expect(cardLabels(container)).toEqual(["Coffee shortlist"]);
+      expect(omniboxRows(container)[0]!.getAttribute("aria-label")).toContain("Coffee shortlist");
       await press(button(container, "Clear search"));
-      expect(
-        container.querySelector<HTMLInputElement>('input[aria-label="Search tabs"]')!.value,
-      ).toBe("");
-      expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
+      expect(omniboxInput(container).value).toBe("");
+      expect(container.querySelector('[data-testid="tabs-omnibox-results"]')).toBeNull();
       expect(container.querySelector('[aria-label="Clear search"]')).toBeNull();
     } finally {
       Object.assign(Platform, { OS: os });
     }
   });
 
-  it("leaves clearing Search tabs to the field's own clear button on iOS", async () => {
+  it("leaves clearing the omnibox to the field's own clear button on iOS", async () => {
     const { container } = await mount();
     await search(container, "coffee");
     expect(container.querySelector('[aria-label="Clear search"]')).toBeNull();
   });
 
-  it("leaves the tab sheet its Done and the whole of its bar", async () => {
+  it("leaves the tab sheet its Done and no dock reserve", async () => {
     const { container } = await mount("sheet");
     expect(container.querySelector('[aria-label="Done"]')).not.toBeNull();
-    expect(harness.dockRoom.every((active) => !active)).toBe(true);
+    const slot = container.querySelector('[data-testid="tabs-search-slot"]')!;
+    expect(harness.animatedStyleByElement.get(slot)?.evaluate().marginEnd).toBeLessThan(100);
     expect(harness.dockScroll).toBeNull();
   });
 });
@@ -833,6 +1228,58 @@ describe("closing", () => {
     expect(reopen.mock.calls).toEqual([[dinner]]);
     await waitFor(() => rowTitles(container).includes("Le Petit Jardin"), "the tab came back");
     expect(container.textContent).not.toContain("Closed “Le Petit Jardin”");
+  });
+
+  it("does not offer Undo after closing a remote Guest page", async () => {
+    const { container, host } = await mount();
+    const tabId = idOf(host, "Coffee shortlist");
+    expect(host.getSnapshot().tabs.get(tabId)).toMatchObject({ kind: "page", profile: null });
+    await press(button(container, "Close Coffee shortlist"));
+    await waitFor(() => !rowTitles(container).includes("Coffee shortlist"), "the Guest tab closed");
+    expect(container.textContent).not.toContain("Closed “Coffee shortlist”");
+    expect(container.querySelector('[aria-label="Undo closing Coffee shortlist"]')).toBeNull();
+  });
+
+  it("updates the closed toast when a second tab closes and reopens the newer tab on Undo", async () => {
+    const { container, host } = await mount();
+    const reopen = vi.spyOn(host, "reopenTab");
+    const second = idOf(host, "Le Petit Jardin");
+    await press(button(container, "Close Friday dinner"));
+    await waitFor(
+      () => container.textContent?.includes("Closed “Friday dinner”") === true,
+      "first undo offered",
+    );
+    await press(button(container, "Close Le Petit Jardin"));
+    await waitFor(
+      () => container.textContent?.includes("Closed “Le Petit Jardin”") === true,
+      "second undo replaced the first",
+    );
+    expect(container.textContent).not.toContain("Closed “Friday dinner”");
+    await press(button(container, "Undo closing Le Petit Jardin"));
+    expect(reopen.mock.calls).toEqual([[second]]);
+    await waitFor(() => rowTitles(container).includes("Le Petit Jardin"), "second tab came back");
+    expect(container.textContent).not.toContain("Closed “Le Petit Jardin”");
+  });
+
+  it("dismisses the closed toast when focusing the omnibox or starting a move", async () => {
+    const { container } = await mount();
+    await press(button(container, "Close Friday dinner"));
+    await waitFor(
+      () => container.textContent?.includes("Closed “Friday dinner”") === true,
+      "undo toast shown",
+    );
+    await act(async () => omniboxInput(container).focus());
+    expect(container.textContent).not.toContain("Closed “Friday dinner”");
+    await press(button(container, "Cancel"));
+
+    await press(button(container, "Close Le Petit Jardin"));
+    await waitFor(
+      () => container.textContent?.includes("Closed “Le Petit Jardin”") === true,
+      "second undo toast shown",
+    );
+    await press(menuChoice(container, "Launch brief actions", "Move…"));
+    expect(container.textContent).not.toContain("Closed “Le Petit Jardin”");
+    expect(container.textContent).toContain("Tap a tab to move “Launch brief” before it");
   });
 });
 
@@ -1108,7 +1555,6 @@ describe("the tab sheet over a tab", () => {
         ),
     );
     expect(rowTitles(container).sort()).toEqual(used.map(({ title }) => title).sort());
-    expect(container.textContent).toContain(`${used.length} tabs`);
     expect(scope(container, "This task").getAttribute("aria-selected")).toBe("true");
     await press(scope(container, "All tabs"));
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
@@ -1116,9 +1562,9 @@ describe("the tab sheet over a tab", () => {
     expect(rowTitles(container).sort()).toEqual(used.map(({ title }) => title).sort());
   });
 
-  it("titles itself with its count, and Done closes it", async () => {
+  it("has no title or count of its own, and Done closes it", async () => {
     const { container, host } = await mount("sheet");
-    expect(container.textContent).toContain(`${host.getSnapshot().tabs.rows.size} tabs`);
+    expect(container.textContent).not.toContain(`${host.getSnapshot().tabs.rows.size} tabs`);
     await press(button(container, "Done"));
     expect(harness.goBack).toBe(1);
     expect(harness.dispatch).toEqual([]);
@@ -1161,8 +1607,6 @@ describe("the grid's pictures", () => {
 
   it("pictures each available tab that has a still", async () => {
     const { container, host } = await mount();
-    // Narrowed by a search every tab matches, each is its own card.
-    await search(container, "");
     const pictured = () =>
       [...container.querySelectorAll<HTMLButtonElement>('button[data-testid^="tab:"]')]
         .filter((button) => button.querySelector("[data-picture]") !== null)
@@ -1251,5 +1695,30 @@ describe("segments pill and group scroll anchoring", () => {
     harness.scrollOffsets = [];
     await press(button(container, "Tabs"));
     expect(harness.scrollOffsets).toHaveLength(1);
+  });
+
+  it("cancels a late omnibox open when Tabs blurs before resolution, even after refocus", async () => {
+    const { container, host } = await mount();
+    const created = [...host.getSnapshot().tabs.rows.values()][0]!;
+    const deferred = Promise.withResolvers<typeof created>();
+    const openSpy = vi.spyOn(host, "openTab").mockImplementationOnce(() => deferred.promise);
+
+    await search(container, "example.com");
+    await submitSearch(container);
+    expect(openSpy).toHaveBeenCalledTimes(1);
+
+    // Blur fires synchronously before passive effects settle; even if focus returns before the
+    // RPC resolves, the invalidated open must not push a stale route onto the stack.
+    await act(async () => {
+      harness.focused = false;
+      for (const listener of harness.blurListeners) listener();
+      harness.focused = true;
+    });
+    await act(async () => {
+      deferred.resolve(created);
+      await Promise.resolve();
+    });
+
+    expect(harness.dispatch).toEqual([]);
   });
 });

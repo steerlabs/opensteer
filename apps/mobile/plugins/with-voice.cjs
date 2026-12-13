@@ -12,9 +12,15 @@ module.exports = function withVoice(config) {
 `;
     if (!next.modResults.contents.includes(anchor))
       throw new Error("Voice: missing AppDelegate anchor");
-    next.modResults.contents = next.modResults.contents
-      .replace("import Expo", "import Expo\ninternal import WebRTC")
-      .replace(anchor, code + anchor);
+    if (!next.modResults.contents.includes("internal import WebRTC")) {
+      next.modResults.contents = next.modResults.contents.replace(
+        "import Expo",
+        "import Expo\ninternal import WebRTC",
+      );
+    }
+    if (!next.modResults.contents.includes("RTCAudioSessionConfiguration.webRTC()")) {
+      next.modResults.contents = next.modResults.contents.replace(anchor, code + anchor);
+    }
     return next;
   });
   return withMainApplication(config, (next) => {
@@ -29,7 +35,13 @@ module.exports = function withVoice(config) {
 `;
     if (!next.modResults.contents.includes(anchor))
       throw new Error("Voice: missing MainApplication anchor");
-    next.modResults.contents = next.modResults.contents.replace(anchor, anchor + "\n" + code);
+    if (
+      !next.modResults.contents.includes(
+        "com.oney.WebRTCModule.WebRTCModuleOptions.getInstance().audioDeviceModule",
+      )
+    ) {
+      next.modResults.contents = next.modResults.contents.replace(anchor, anchor + "\n" + code);
+    }
     return next;
   });
 };

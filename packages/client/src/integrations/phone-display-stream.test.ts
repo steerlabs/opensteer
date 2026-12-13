@@ -1398,45 +1398,52 @@ describe("display editing receipt adapter", () => {
     }
   });
 
-  it("paces continuous batches by receipts and settles merged callers together", async () => {
+  it("pipelines four moves, retains the newest unsent sample and settles only the answered sequence", async () => {
     const { socket, editing } = await editingFixture();
-    const first = editing.input(1, [pointer(0.1)]);
-    const second = editing.input(1, [pointer(0.2)]);
-    const third = editing.input(1, [pointer(0.9)]);
-    expect(socket.messages("display.input")).toHaveLength(1);
-    socket.json({ type: "display.input.result", sequence: 0, outcome: "dispatched" });
-    await first;
-    expect(socket.messages("display.input").map((batch) => batch.events)).toEqual([
-      [pointer(0.1)],
-      [pointer(0.9)],
-    ]);
-    socket.json({ type: "display.input.result", sequence: 1, outcome: "dispatched" });
-    await Promise.all([second, third]);
+    const notify = vi.fn();
+    editing.subscribe(notify);
+    const before = editing.getSnapshot();
+    const calls = [0.1, 0.2, 0.3, 0.4, 0.5, 0.9].map((x) => editing.input(1, [pointer(x)]));
+    const sent = () => socket.messages("display.input").map((batch) => batch.events);
+    expect(sent()).toEqual([0.1, 0.2, 0.3, 0.4].map((x) => [pointer(x)]));
+    const first = vi.fn();
+    void calls[0]!.then(first);
+    socket.json({ type: "display.input.result", sequence: 2, outcome: "dispatched" });
+    await calls[2];
+    expect(first).not.toHaveBeenCalled();
+    expect(sent().at(-1)).toEqual([pointer(0.9)]);
+    for (const sequence of [1, 0, 3, 4])
+      socket.json({ type: "display.input.result", sequence, outcome: "dispatched" });
+    await Promise.all(calls);
+    expect(notify).not.toHaveBeenCalled();
+    expect(editing.getSnapshot()).toBe(before);
     editing.dispose();
   });
-  it("keeps held movement in order before a press and proxy copy while pacing by receipts", async () => {
+  it("drains prior motion before a press, then waits for copy and clipboard before later motion", async () => {
     const { socket, editing } = await editingFixture();
-    const calls = [editing.input(1, [pointer(0.1)]), editing.input(1, [pointer(0.7)])];
-    expect(socket.messages("display.input")).toHaveLength(1);
     const press = { kind: "pointer", phase: "down", x: 0.7, y: 0.5, t: 2 } as const;
-    calls.push(editing.input(1, [press]));
-    calls.push(editing.input(1, [pointer(0.8)]));
     const contextId = "00000000-0000-4000-8000-000000000001";
-    calls.push(editing.send({ kind: "copy", contextId }));
-    expect(socket.messages("display.input").map((batch) => batch.events)).toEqual([[pointer(0.1)]]);
-    socket.json({ type: "display.input.result", sequence: 0, outcome: "dispatched" });
-    expect(socket.messages("display.input").map((batch) => batch.events)).toEqual([
-      [pointer(0.1)],
-      [pointer(0.7), press, pointer(0.8)],
-    ]);
-    socket.json({ type: "display.input.result", sequence: 1, outcome: "dispatched" });
-    expect(socket.messages("display.input").map((batch) => batch.events)).toEqual([
-      [pointer(0.1)],
-      [pointer(0.7), press, pointer(0.8)],
-      [{ kind: "copy", contextId }],
-    ]);
-    socket.json({ type: "display.input.result", sequence: 2, outcome: "dispatched" });
-    socket.json({ type: "display.clipboard", sequence: 2, outcome: "empty" });
+    const calls = [
+      editing.input(1, [pointer(0.1)]),
+      editing.input(1, [pointer(0.7)]),
+      editing.input(1, [press]),
+      editing.send({ kind: "copy", contextId }),
+      editing.input(1, [pointer(0.8)]),
+    ];
+    const sent = () => socket.messages("display.input").map((batch) => batch.events);
+    const ack = (sequence: number) =>
+      socket.json({ type: "display.input.result", sequence, outcome: "dispatched" });
+    ack(1);
+    expect(sent()).toEqual([[pointer(0.1)], [pointer(0.7)]]);
+    ack(0);
+    expect(sent().at(-1)).toEqual([press]);
+    ack(2);
+    expect(sent().at(-1)).toEqual([{ kind: "copy", contextId }]);
+    ack(3);
+    expect(sent()).toHaveLength(4);
+    socket.json({ type: "display.clipboard", sequence: 3, outcome: "empty" });
+    expect(sent().at(-1)).toEqual([pointer(0.8)]);
+    ack(4);
     await Promise.all(calls);
     editing.dispose();
   });
@@ -1450,7 +1457,7 @@ describe("display editing receipt adapter", () => {
         expect(first).rejects.toThrow("changed"),
         expect(held).rejects.toThrow("changed"),
       ];
-      expect(socket.messages("display.input")).toHaveLength(1);
+      expect(socket.messages("display.input")).toHaveLength(2);
       if (cancel === "dispose") editing.dispose();
       else if (cancel === "geometry") editing.setGeometry(null);
       else
@@ -1465,7 +1472,7 @@ describe("display editing receipt adapter", () => {
         });
       await Promise.all(rejected);
       socket.json({ type: "display.input.result", sequence: 0, outcome: "dispatched" });
-      expect(socket.messages("display.input")).toHaveLength(1);
+      expect(socket.messages("display.input")).toHaveLength(2);
       expect(editing.getSnapshot().receipt).toBeNull();
       editing.dispose();
     },
@@ -1476,9 +1483,10 @@ describe("display editing receipt adapter", () => {
       const { socket, editing } = await editingFixture();
       const first = editing.input(1, [pointer(0.1)]);
       const rejected = expect(first).rejects.toThrow();
+      if (outcome === "timeout") vi.advanceTimersByTime(1000);
       const held = editing.input(1, [pointer(0.8)]);
-      expect(socket.messages("display.input")).toHaveLength(1);
-      if (outcome === "timeout") vi.advanceTimersByTime(10000);
+      expect(socket.messages("display.input")).toHaveLength(2);
+      if (outcome === "timeout") vi.advanceTimersByTime(9000);
       else
         socket.json({ type: "display.input.result", sequence: 0, outcome, reason: "unavailable" });
       await rejected;
@@ -1491,35 +1499,21 @@ describe("display editing receipt adapter", () => {
       editing.dispose();
     },
   );
-  it("keeps the whole held wheel turn and drains a long held run one batch per receipt", async () => {
+  it("accumulates compatible scroll behind the window without merging across a reversal or location change", async () => {
     const { socket, editing } = await editingFixture();
-    const scroll = (dy: number) => ({ kind: "scroll", x: 0.5, y: 0.5, dx: 0, dy }) as const;
-    const calls = [editing.input(1, [pointer(0.1)])];
-    for (let turn = 0; turn < 3; turn++) calls.push(editing.input(1, [scroll(0.5)]));
+    const scroll = (dy: number, x = 0.5) => ({ kind: "scroll", x, y: 0.5, dx: 0, dy }) as const;
+    const calls = Array.from({ length: 6 }, () => editing.input(1, [scroll(0.5)]));
+    calls.push(editing.input(1, [scroll(-0.2)]), editing.input(1, [scroll(-0.2, 0.1)]));
+    expect(socket.messages("display.input")).toHaveLength(4);
     socket.json({ type: "display.input.result", sequence: 0, outcome: "dispatched" });
-    expect(socket.messages("display.input")[1]?.events).toEqual([scroll(1), scroll(0.5)]);
-    socket.json({ type: "display.input.result", sequence: 1, outcome: "dispatched" });
-    await Promise.all(calls);
-    // Movement and wheel turns that alternate cannot merge; a run of them still goes
-    // one wire batch per answer, not all at once into the producer's short lane.
-    const run = [editing.input(1, [pointer(0.1)])];
-    for (let index = 0; index < 50; index++)
-      run.push(editing.input(1, [pointer(index / 100)]), editing.input(1, [scroll(0.01)]));
-    const sizes = () =>
-      socket
-        .messages("display.input")
-        .slice(2)
-        .map((batch) => (batch.events as unknown[]).length);
-    expect(sizes()).toEqual([1]);
-    for (const [sequence, expected] of [
-      [2, [1, 64]],
-      [3, [1, 64, 36]],
-    ] as const) {
+    expect(socket.messages("display.input")[4]?.events).toEqual([
+      scroll(1),
+      scroll(-0.2),
+      scroll(-0.2, 0.1),
+    ]);
+    for (const sequence of [1, 2, 3, 4])
       socket.json({ type: "display.input.result", sequence, outcome: "dispatched" });
-      expect(sizes()).toEqual(expected);
-    }
-    socket.json({ type: "display.input.result", sequence: 4, outcome: "dispatched" });
-    await Promise.all(run);
+    await Promise.all(calls);
     editing.dispose();
   });
   it("waits for the outstanding receipt before releasing queued nav and movement in order", async () => {
@@ -2398,13 +2392,13 @@ describe("display editing receipt adapter", () => {
       const first = editing.input(1, [pointer(0.1)]);
       const moves: Promise<unknown>[] = [];
       for (let i = 0; i < 9_000; i++) moves.push(editing.input(1, [pointer((i % 100) / 100)]));
-      // Cancel batch 0: superseded moves already settled, so only the final move rejects.
+      // Cancel the window and its one unsent move. Superseded callers have already settled.
       const settled = Promise.allSettled([first, ...moves]);
       editing.setGeometry(null);
       const results = await settled;
       const rejected = results.filter((r) => r.status === "rejected");
-      expect(rejected).toHaveLength(2); // `first` + the single latest coalesced move
-      expect(socket.messages("display.input")).toHaveLength(1);
+      expect(rejected).toHaveLength(5);
+      expect(socket.messages("display.input")).toHaveLength(4);
       editing.dispose();
     }
 

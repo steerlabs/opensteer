@@ -64,7 +64,7 @@ export function ConnectChrome({
   const [handedOff, setHandedOff] = useState(false);
   const [popupBlocked, setPopupBlocked] = useState(false);
   const [hostState, setHostState] = useState<BrowserSourcesState | null>(sourcesState ?? null);
-  const known = useRef<ReadonlySet<string> | null>(null);
+  const initialSources = useRef<BrowserSourcesState["sources"] | null>(null);
   const minimumVersion = bundledExtensionVersion ?? hostState?.bundledExtensionVersion ?? null;
   const extensionDirectory =
     (client
@@ -80,16 +80,14 @@ export function ConnectChrome({
   const statusRef = useRef<HTMLParagraphElement>(null);
 
   useEffect(() => {
-    known.current = null;
+    initialSources.current = null;
   }, [client]);
 
   useEffect(() => {
     let active = true;
     const receive = (state: BrowserSourcesState) => {
       if (!active) return;
-      known.current ??= new Set(
-        state.sources.filter((source) => source.connected).map((source) => source.id),
-      );
+      initialSources.current ??= state.sources;
       setHostState(state);
     };
     if (sourcesState) {
@@ -138,19 +136,24 @@ export function ConnectChrome({
         .then(unwrapRpcResult)
         .then((state) => {
           if (!active) return;
-          known.current ??= new Set(
-            state.sources.filter((source) => source.connected).map((source) => source.id),
-          );
+          const initial = (initialSources.current ??= state.sources);
           const minimum = verify.current.minimumVersion ?? state.bundledExtensionVersion ?? null;
+          const { requireUpdate, replaceSourceId } = verify.current;
+          const target = state.sources.find((source) => source.id === replaceSourceId);
           const added = state.sources.find((source) => {
             if (!source.connected) return false;
-            if (verify.current.requireUpdate && browserSourceNeedsUpdate(source, minimum)) {
+            if (
+              requireUpdate &&
+              minimum &&
+              (!source.extensionVersion || browserSourceNeedsUpdate(source, minimum))
+            )
               return false;
-            }
-            if (verify.current.replaceSourceId && source.id === verify.current.replaceSourceId) {
-              return !known.current?.has(source.id);
-            }
-            return !known.current?.has(source.id);
+            // A worker reload keeps the profile ID, even if polling missed the brief disconnect.
+            if (target?.connected) return source.id === target.id;
+            // Reinstalling can leave the old profile offline. Accept a fresh pairing, but
+            // don't mistake a different saved profile coming online for the replacement.
+            const previous = initial.find((item) => item.id === source.id);
+            return replaceSourceId ? !previous : !previous?.connected;
           });
           if (!added) return;
           active = false;
@@ -203,8 +206,7 @@ export function ConnectChrome({
         />
         {client ? (
           <p className="connect-chrome__status" role="status">
-            <span aria-hidden className="spinner" /> Waiting for Chrome to reconnect. This updates
-            by itself.
+            <span aria-hidden className="spinner" /> Waiting for your browser to reconnect…
           </p>
         ) : null}
       </div>
@@ -247,13 +249,12 @@ export function ConnectChrome({
       <div className="connect-chrome__ready">
         {intro ? <p className="connect-chrome__lead">{intro}</p> : null}
         <p className="connect-chrome__lead">
-          The Opensteer Chrome extension is installed. It connects by itself while Opensteer is open
-          and you’re signed in on this Mac.
+          The extension is installed. Keep this browser open and sign in to Opensteer on this Mac.
         </p>
+        <ReconnectHelp />
         {client ? (
           <p className="connect-chrome__status" role="status">
-            <span aria-hidden className="spinner" /> Waiting for Chrome to connect. This updates by
-            itself.
+            <span aria-hidden className="spinner" /> Waiting for your browser to connect…
           </p>
         ) : null}
       </div>
@@ -286,7 +287,21 @@ export function ConnectChrome({
   );
 }
 
-/* ---- Update: reload the extension; it reconnects by itself ---- */
+function ReconnectHelp({ installed = true }: { readonly installed?: boolean }) {
+  return (
+    <details className="connect-chrome__help">
+      <summary>{installed ? "Still waiting?" : "Already installed?"}</summary>
+      <p>
+        Older versions may need one reload. In <code>{extensionsPage}</code>, choose{" "}
+        <strong>Reload</strong> on Opensteer.
+      </p>
+      <p>
+        Open the Opensteer extension in your browser’s toolbar. If it says you’re disconnected,
+        choose <strong>Try again</strong>.
+      </p>
+    </details>
+  );
+}
 
 function UpdateStep({
   directory,
@@ -298,20 +313,33 @@ function UpdateStep({
   readonly version: string | null;
 }) {
   const [copied, setCopied] = useState(false);
+  if (!directory) {
+    return (
+      <div className="connect-chrome__ready">
+        <p className="connect-chrome__lead">
+          Update the extension{version ? ` to v${version}` : ""}. If you installed it from a ZIP,
+          unzip the update into the same folder.
+        </p>
+        <a className="btn btn--small" download href="/browser-extension.zip">
+          Download update
+        </a>
+        <ReconnectHelp />
+      </div>
+    );
+  }
   return (
     <div className="connect-chrome__update">
       <p>
-        Update the extension{version ? ` to v${version}` : ""}. In <code>{extensionsPage}</code>,
-        choose <strong>Reload</strong> on Opensteer
-        {directory ? (
-          <>
-            , or <strong>Load unpacked</strong> and pick this folder:
-          </>
-        ) : (
-          "."
-        )}
+        Keep your browser open. Extensions loaded from Opensteer’s folder check every minute and
+        update automatically.
       </p>
-      {directory ? (
+      <details className="connect-chrome__help">
+        <summary>Still waiting?</summary>
+        <p>
+          In <code>{extensionsPage}</code>, choose <strong>Reload</strong> on Opensteer. If you
+          installed a downloaded copy, choose <strong>Load unpacked</strong> and select this folder
+          for automatic updates.
+        </p>
         <div className="connect-chrome__omnibox">
           <code>{directory}</code>
           <button
@@ -323,8 +351,10 @@ function UpdateStep({
             {copied ? "Copied" : "Copy"}
           </button>
         </div>
-      ) : null}
-      <p className="connect-chrome__hint">It reconnects by itself once updated.</p>
+        <p>
+          If the extension says you’re disconnected, open it and choose <strong>Try again</strong>.
+        </p>
+      </details>
     </div>
   );
 }
@@ -354,6 +384,7 @@ function InstallSteps({
         Install the Opensteer Chrome extension on this Mac. It connects by itself while Opensteer is
         open and you’re signed in.
       </p>
+      <ReconnectHelp installed={false} />
       {compact ? null : (
         <p className="connect-chrome__hint">
           If you use multiple Chrome profiles, install it in each profile you want to use.
@@ -367,9 +398,7 @@ function InstallSteps({
           <div className="connect-chrome__step-body">
             {extensionDirectory ? (
               <>
-                <p>
-                  Choose <strong>Load unpacked</strong> and pick this folder:
-                </p>
+                <p>Copy the extension folder path.</p>
                 <div className="connect-chrome__omnibox">
                   <code>{extensionDirectory}</code>
                   <button
@@ -445,8 +474,7 @@ function InstallSteps({
       </ol>
       {waiting ? (
         <p className="connect-chrome__status" role="status">
-          <span aria-hidden className="spinner" /> Waiting for Chrome to connect. This updates by
-          itself.
+          <span aria-hidden className="spinner" /> Waiting for your browser to connect…
         </p>
       ) : null}
     </div>

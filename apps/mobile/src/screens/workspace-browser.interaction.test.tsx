@@ -62,6 +62,12 @@ const state = vi.hoisted(() => ({
   drawn: true,
   /** Whether this page is still the screen in front, as the stack says when an answer arrives. */
   navigationFocused: true,
+  zoom: null as {
+    readonly activeId: () => number | null;
+    readonly arrived: (id?: number) => void;
+    readonly cancel: (id?: number) => void;
+    readonly open: () => void;
+  } | null,
   refresh: vi.fn(async () => {}),
   realAppView: false,
   hostClient: {} as Record<string, unknown>,
@@ -136,6 +142,10 @@ const state = vi.hoisted(() => ({
     readonly tab: { readonly sessionId: string; readonly tabId: string } | null;
     readonly follow: (tabId: string) => void;
   } | null,
+  metrics: null as import("../../modules/native-layout/index.js").NativeLayoutMetrics | null,
+  paneBars: {} as Record<string, import("../../modules/native-layout/index.js").NativeEdgeInsets>,
+  lastChrome: null as import("../browser/floating-page.js").PageChrome | null,
+  screenReader: false,
 }));
 
 vi.mock("@react-navigation/native", async () => {
@@ -258,12 +268,18 @@ vi.mock("../sidebar/sidebar-context.js", async (importOriginal) => ({
 vi.mock("../phone-browser/runtime.js", () => ({
   usePhoneBrowserManager: () => state.phoneManager,
 }));
-// This phone's own page: the native view stands in as a probe of how often it mounts.
+// This phone's own page: the native view stands in as a probe of how often it mounts and captures
+// `usePageChrome()` (barInsets + onPageScroll) so scroll-collapse and veil tests can drive it.
 vi.mock("../phone-browser/local-tab.js", async () => {
   const React = await vi.importActual<typeof import("react")>("react");
+  const { usePageChrome } = await vi.importActual<typeof import("../browser/floating-page.js")>(
+    "../browser/floating-page.js",
+  );
   return {
     LocalPhoneTab: (props: { admission: { sessionId: string } }) => {
       state.localRenders += 1;
+      const chrome = usePageChrome();
+      state.lastChrome = chrome;
       React.useEffect(() => {
         state.localMounts += 1;
       }, []);
@@ -273,7 +289,11 @@ vi.mock("../phone-browser/local-tab.js", async () => {
 });
 vi.mock("react-native", () => ({
   PixelRatio: { get: () => 3 },
-  AccessibilityInfo: { announceForAccessibility: vi.fn(async () => undefined) },
+  AccessibilityInfo: {
+    addEventListener: () => ({ remove: () => undefined }),
+    announceForAccessibility: vi.fn(async () => undefined),
+    isScreenReaderEnabled: async () => state.screenReader,
+  },
   ActivityIndicator: () => null,
   Alert: { alert: vi.fn() },
   Image: () => null,
@@ -388,16 +408,20 @@ vi.mock("react-native", () => ({
   StyleSheet: { create: (styles: object) => styles, flatten, hairlineWidth: 1 },
   useWindowDimensions: () => ({ fontScale: state.fontScale, ...state.window }),
   View: ({
+    accessibilityElementsHidden,
     children,
     accessibilityLabel,
     accessibilityValue,
+    importantForAccessibility,
     onLayout,
     style,
     testID,
   }: {
+    accessibilityElementsHidden?: boolean;
     children?: ReactNode;
     accessibilityLabel?: string;
     accessibilityValue?: { now: number };
+    importantForAccessibility?: string;
     onLayout?: (event: { nativeEvent: { layout: { height: number; width: number } } }) => void;
     style?: unknown;
     testID?: string;
@@ -406,8 +430,10 @@ vi.mock("react-native", () => ({
       ref={(node) => {
         if (node && onLayout && state.layout) onLayout({ nativeEvent: { layout: state.layout } });
       }}
+      aria-hidden={accessibilityElementsHidden === true || undefined}
       aria-label={accessibilityLabel}
       aria-valuenow={accessibilityValue?.now}
+      data-a11y={importantForAccessibility}
       data-style={JSON.stringify(flatten(style))}
       data-testid={testID}
     >
@@ -443,9 +469,45 @@ vi.mock("react-native-safe-area-context", () => ({
   SafeAreaProvider: ({ children, style }: { children?: ReactNode; style?: unknown }) => (
     <div data-pane-style={JSON.stringify(flatten(style))}>{children}</div>
   ),
-  useSafeAreaFrame: () => ({ height: 844, width: 390, x: 0, y: 0 }),
+  useSafeAreaFrame: () => ({ ...state.window, x: 0, y: 0 }),
   useSafeAreaInsets: () => state.safeArea,
 }));
+vi.mock("../../modules/native-layout/index.js", async () => {
+  const React = await vi.importActual<typeof import("react")>("react");
+  return {
+    NativeLayoutMetricsView: null,
+    NativePaneBarInsetsView: (props: {
+      readonly onBarInsetsChange?: (event: {
+        nativeEvent: {
+          bottom: number | null;
+          top: import("../../modules/native-layout/index.js").NativeEdgeInsets;
+        };
+      }) => void;
+      readonly testID?: string;
+    }) => {
+      const { onBarInsetsChange, testID } = props;
+      const own = testID ? state.paneBars[testID] : undefined;
+      React.useEffect(() => {
+        if (own && onBarInsetsChange) {
+          onBarInsetsChange({ nativeEvent: { bottom: null, top: own } });
+        }
+      }, [onBarInsetsChange, own]);
+      return null;
+    },
+    NativeScrollEdgeView: null,
+  };
+});
+vi.mock("../ui/native-layout.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../ui/native-layout.js")>();
+  return {
+    ...actual,
+    useDuoBottomBarInset: () => {
+      const inset = state.metrics?.bottomBarInset;
+      return typeof inset === "number" && Number.isFinite(inset) && inset >= 0 ? inset : null;
+    },
+    useNativeLayoutMetrics: () => state.metrics,
+  };
+});
 vi.mock("../ui/keyboard.js", () => ({ useKeyboardVisible: () => state.keyboard }));
 vi.mock("../ui/foreground.js", () => ({
   useAppForeground: () => state.foreground,
@@ -457,7 +519,6 @@ vi.mock("../browser/toolbar.js", async () => ({
   ...(await import("../../test-support/native-chrome.js")).toolbar,
   // A page on this phone floats its bar, which shrinks as the page is read.
   ToolbarShrinkProvider: ({ children }: { children?: ReactNode }) => <>{children}</>,
-  shrunkTravel: 0,
 }));
 vi.mock("../ui/glass.js", async () => (await import("../../test-support/native-chrome.js")).glass);
 vi.mock("react-native-gesture-handler", async () => ({
@@ -479,10 +540,34 @@ vi.mock(
   "react-native-worklets",
   async () => (await import("../../test-support/native-chrome.js")).worklets,
 );
-vi.mock(
-  "react-native-reanimated",
-  async () => (await import("../../test-support/native-chrome.js")).reanimated,
-);
+vi.mock("react-native-reanimated", async () => {
+  const base = (await import("../../test-support/native-chrome.js")).reanimated;
+  return {
+    ...base,
+    default: {
+      View: (props: {
+        accessibilityElementsHidden?: boolean;
+        children?: ReactNode;
+        importantForAccessibility?: string;
+        style?: unknown;
+        testID?: string;
+      }) => (
+        <div
+          aria-hidden={props.accessibilityElementsHidden === true || undefined}
+          data-a11y={props.importantForAccessibility}
+          data-style={JSON.stringify(flatten(props.style))}
+          data-testid={props.testID}
+        >
+          {props.children}
+        </div>
+      ),
+    },
+    useEvent:
+      <E,>(handler: (event: E) => void) =>
+      (event: E) =>
+        handler(event),
+  };
+});
 vi.mock("../ui/motion.js", () => ({
   appear: undefined,
   duration: { enter: 0, exit: 0 },
@@ -540,6 +625,7 @@ vi.mock("../ui/primitives.js", () => ({
 vi.mock("../ui/screen.js", () => ({
   Screen: ({ children }: { children?: ReactNode }) => <main>{children}</main>,
   useCenteredContentInsets: () => ({ paddingLeft: 16, paddingRight: 16 }),
+  useLayout: () => ({ gutter: 16, kind: "compact", readingWidth: null }),
 }));
 vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null }));
 vi.mock("../voice/use-voice-value.js", () => ({ useVoiceValue: () => false }));
@@ -560,8 +646,8 @@ vi.mock(
   "../ui/placeholder.js",
   async () => (await import("../../test-support/tab-screen-mocks.js")).placeholder,
 );
-// No shell draws a zoom here: a tab that arrives out of its card is tab-zoom's own journey.
-vi.mock("../shell/tab-zoom.js", () => ({ useTabZoom: () => null }));
+// No shell draws a zoom by default; individual tests can supply a mock TabZoom to exercise arrival.
+vi.mock("../shell/tab-zoom.js", () => ({ useTabZoom: () => state.zoom }));
 vi.mock("./deployment-gate.js", () => ({
   DeploymentGate: () => <p data-gate="deployment">Deployment gate</p>,
 }));
@@ -822,6 +908,7 @@ afterEach(() => {
   state.focused = true;
   state.drawn = true;
   state.navigationFocused = true;
+  state.zoom = null;
   state.refresh.mockClear();
   state.hostClient = {};
   state.dispatch.mockReset();
@@ -864,6 +951,10 @@ afterEach(() => {
   state.tabsComplete = true;
   state.activate = null;
   state.swipe = null;
+  state.metrics = null;
+  state.paneBars = {};
+  state.lastChrome = null;
+  state.screenReader = false;
   tabs = new TabStore();
   clientListeners.clear();
 });
@@ -1410,6 +1501,7 @@ describe("mobile pages", () => {
     expect(state.goBack).not.toHaveBeenCalled();
     state.focused = true;
     state.navigationFocused = true;
+    state.zoom = null;
     await render();
     // A popup returns to the page that opened it, not to the tab beside it.
     expect(state.goBack).toHaveBeenCalledOnce();
@@ -1954,6 +2046,66 @@ describe("the page's bar", () => {
     expect(state.setParams).not.toHaveBeenCalledWith({ arrival: undefined });
     ended(false);
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({ arrival: undefined });
+  });
+
+  it("scopes card-zoom arrival and cancellation to the captured zoomId and never calls cancel(undefined)", async () => {
+    let nextRafId = 1;
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    const rafSpy = vi
+      .spyOn(globalThis, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        const id = nextRafId++;
+        rafQueue.set(id, cb);
+        return id;
+      });
+    const cancelRafSpy = vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation((id) => {
+      if (typeof id === "number") rafQueue.delete(id);
+    });
+    try {
+      // 1. When no zoom is active (`activeId() === null`), useArrivalSettled bails out and never calls cancel(undefined).
+      const idleZoom = {
+        activeId: vi.fn(() => null),
+        arrived: vi.fn(),
+        cancel: vi.fn(),
+        open: vi.fn(),
+      };
+      state.zoom = idleZoom;
+      await openPage([], { arrival: "card" });
+      act(() => {
+        for (const root of roots.splice(0)) root.unmount();
+      });
+      expect(idleZoom.arrived).not.toHaveBeenCalled();
+      expect(idleZoom.cancel).not.toHaveBeenCalled();
+
+      // 2. When a zoom is active (`activeId() === 7`), passes 7 to both arrived(7) and cancel(7).
+      let currentId: number | null = 7;
+      const activeZoom = {
+        activeId: vi.fn(() => currentId),
+        arrived: vi.fn(),
+        cancel: vi.fn(),
+        open: vi.fn(),
+      };
+      state.zoom = activeZoom;
+      await openPage([], { arrival: "card" });
+      // Even if activeId later changes to another zoom, this screen stays scoped to zoomId 7.
+      currentId = 9;
+      act(() => {
+        const pending = [...rafQueue.values()];
+        rafQueue.clear();
+        for (const cb of pending) cb(16);
+      });
+      expect(activeZoom.arrived).toHaveBeenCalledExactlyOnceWith(7);
+      act(() => {
+        for (const root of roots.splice(0)) root.unmount();
+      });
+      expect(activeZoom.cancel).toHaveBeenCalled();
+      for (const call of activeZoom.cancel.mock.calls) {
+        expect(call).toEqual([7]);
+      }
+    } finally {
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+    }
   });
 
   it("shows who is in the tab from Ask, and opens an agent's Thread from there, back to it when it is under the page", async () => {
@@ -3258,11 +3410,10 @@ describe("a page and its agent's thread around what the system reserves", () => 
     state.pair = { height: 1000, width: 744 };
     state.regions = [{ frame: { height: 30, width: 30, x: 0, y: 300 }, kind: "occlusion" }];
     const { container } = await openPage();
-    expect(styleOf(container, '[data-testid="page-content"]')).toMatchObject({
-      paddingBottom: 0,
-      paddingLeft: 30,
-      paddingRight: 0,
-      paddingTop: 0,
+    expect(styleOf(container, '[data-testid="page-content"]')).not.toHaveProperty("paddingLeft");
+    expect(styleOf(container, '[data-testid="page-column"]')).toMatchObject({
+      marginEnd: 0,
+      marginStart: 30,
     });
   });
 
@@ -4223,6 +4374,7 @@ describe("a page this phone draws itself", () => {
 
   it("follows a Host close after its row disappears before native teardown", async () => {
     const { manager, host, container, tabId } = await openDeviceGuest();
+    await vi.waitFor(() => expect(container.textContent).toContain("Local page"));
     act(() => host.markLocalClosed(tabId));
     expect(container.textContent).toContain("Local page");
     expect(state.goBack).not.toHaveBeenCalled();
@@ -4676,26 +4828,332 @@ describe("a page this phone draws itself", () => {
       state.safeArea = { bottom: 21, left: 59, right: 59, top: 0 };
       state.layout = { height: 390, width: 844 };
       const { container } = await openLocal();
-      const head = container
-        .querySelector('[data-testid="page-toolbar"]')!
-        .closest<HTMLElement>('[data-style*="paddingTop"]');
-      expect(JSON.parse(head!.dataset["style"]!)).toMatchObject({
-        paddingLeft: 59,
-        paddingRight: 59,
-        paddingTop: 0,
+      const head = styleOf(container, '[data-testid="page-head-floating"]');
+      expect(head).toMatchObject({
+        paddingEnd: 59,
+        paddingStart: 59,
+        paddingTop: 4,
         top: 0,
       });
     });
 
-    it("an iPad: the bar stands over the page, with Back and Forward beside the address", async () => {
+    it("an iPad: the bar floats at the head with Back and Forward beside the address", async () => {
       state.window = { height: 1180, width: 820 };
       state.pair = { height: 1180, width: 820 };
       state.safeArea = { bottom: 20, left: 0, right: 0, top: 24 };
       state.layout = { height: 1180, width: 820 };
       const { container } = await openLocal();
-      expect(styleOf(container, '[data-testid="page-head"]')).toMatchObject({ paddingTop: 24 });
+      expect(container.querySelector('[data-testid="page-head"]')).toBeNull();
+      expect(styleOf(container, '[data-testid="page-head-floating"]')).toMatchObject({
+        paddingTop: 28,
+        top: 0,
+      });
       expect(container.querySelector('[aria-label="Back"]')).not.toBeNull();
       expect(menu().textContent).not.toContain("Back");
+    });
+
+    it("iPhone Duo unfolded (local & streamed): sits in the 82pt top band clear of the status cluster", async () => {
+      state.window = { height: 1000, width: 704 };
+      state.pair = { height: 1000, width: 704 };
+      state.safeArea = { bottom: 20, left: 0, right: 0, top: 82 };
+      state.layout = { height: 72, width: 704 };
+      state.metrics = {
+        bottomBarInset: 14,
+        hasHinge: true,
+        height: 1000,
+        horizontalSizeClass: "regular",
+        reservedRegions: [],
+        safeArea: { bottom: 20, left: 0, right: 0, top: 82 },
+        topBarInsets: { bottom: 0, left: 0, right: 122, top: 28 },
+        verticalBarEdge: "none",
+        width: 704,
+      };
+      // Local page: floats in top band, barInsets.top is at least band.under (82).
+      const local = await openLocal();
+      expect(styleOf(local.container, '[data-testid="page-content"]')).not.toHaveProperty(
+        "paddingTop",
+      );
+      expect(styleOf(local.container, '[data-testid="page-head-floating"]')).toMatchObject({
+        minHeight: 82,
+        paddingEnd: 122,
+        paddingTop: 28,
+      });
+      expect(state.lastChrome?.barInsets?.top).toBe(82);
+
+      // Streamed page: stands in top band, zero padding on page-content.
+      state.phoneManager = null;
+      const streamed = await setup(
+        { sessionId: "chosen" },
+        { snapshot: snapshot([session("chosen", "ready", [listedPage])]) },
+      );
+      expect(styleOf(streamed.container, '[data-testid="page-content"]')).not.toHaveProperty(
+        "paddingTop",
+      );
+      expect(styleOf(streamed.container, '[data-testid="page-head"]')).toMatchObject({
+        minHeight: 82,
+        paddingEnd: 122,
+        paddingTop: 28,
+      });
+    });
+
+    it("iPhone Duo unfolded side-by-side pair: leading page pane keeps right=0 while trailing conversation clears 122", async () => {
+      state.window = { height: 1000, width: 744 };
+      state.pair = { height: 1000, width: 744 };
+      state.safeArea = { bottom: 20, left: 0, right: 0, top: 82 };
+      state.layout = { height: 1000, width: 384 };
+      state.metrics = {
+        bottomBarInset: 14,
+        hasHinge: true,
+        height: 1000,
+        horizontalSizeClass: "regular",
+        reservedRegions: [],
+        safeArea: { bottom: 20, left: 0, right: 0, top: 82 },
+        topBarInsets: { bottom: 0, left: 0, right: 122, top: 28 },
+        verticalBarEdge: "none",
+        width: 744,
+      };
+      const geometry = "side:384:0,0,744,1000:set";
+      state.paneBars = {
+        [`pane-bar:/${geometry}:page`]: { bottom: 0, left: 0, right: 0, top: 28 },
+        [`pane-bar:/${geometry}:conversation`]: { bottom: 0, left: 0, right: 122, top: 28 },
+      };
+      const opened = await setup({ sessionId: "chosen", tabId: "page-1" });
+      state.snapshot = withAgents([
+        occupied("chosen", [{ acting: true, threadId: "thread-agent" }]),
+      ]);
+      await opened.render();
+      await settle();
+      expect(styleOf(opened.container, '[data-testid="page-head"]')).toMatchObject({
+        minHeight: 82,
+        paddingEnd: 0,
+        paddingTop: 28,
+      });
+      expect(styleOf(opened.container, '[data-testid="conversation-name"]')).toMatchObject({
+        minHeight: 82,
+        paddingEnd: 122,
+        paddingTop: 28,
+      });
+    });
+
+    it("iPhone Duo cover rail (local & streamed): moves More and Tabs to page-rail, hides on edit, and supports left rail", async () => {
+      state.window = { height: 678, width: 466 };
+      state.pair = { height: 678, width: 466 };
+      state.safeArea = { bottom: 20, left: 0, right: 84, top: 0 };
+      state.layout = { height: 678, width: 466 };
+      state.metrics = {
+        bottomBarInset: 14,
+        hasHinge: true,
+        height: 678,
+        horizontalSizeClass: "compact",
+        reservedRegions: [],
+        safeArea: { bottom: 20, left: 0, right: 84, top: 0 },
+        verticalBarEdge: "right",
+        width: 466,
+      };
+      const local = await openLocal();
+      const rail = local.container.querySelector<HTMLElement>('[data-testid="page-rail"]')!;
+      const toolbar = local.container.querySelector<HTMLElement>('[data-testid="page-toolbar"]')!;
+      expect(rail).not.toBeNull();
+      expect(rail.querySelector('[aria-label="More"]')).not.toBeNull();
+      expect(rail.querySelector('[aria-label^="Tabs"]')).not.toBeNull();
+      // More stands before Tabs inside the upright rail capsule.
+      const controls = [...rail.querySelectorAll('[aria-label="More"], [aria-label^="Tabs"]')];
+      expect(controls[0]?.getAttribute("aria-label")).toBe("More");
+      expect(controls[1]?.getAttribute("aria-label")).toMatch(/^Tabs/);
+      // Neither More nor Tabs remains in the bottom toolbar, and local content reserves the 84pt rail.
+      expect(toolbar.querySelector('[aria-label="More"]')).toBeNull();
+      expect(toolbar.querySelector('[aria-label^="Tabs"]')).toBeNull();
+      expect(JSON.parse(rail.dataset["style"]!)).toHaveProperty("end");
+      expect(JSON.parse(rail.dataset["style"]!)).not.toHaveProperty("start");
+      const localContent = local.container.querySelector<HTMLElement>(
+        '[data-testid="local-content"]',
+      )!;
+      expect(JSON.parse(localContent.dataset["style"]!)).toMatchObject({
+        marginEnd: 84,
+        marginStart: 0,
+      });
+
+      // Opening the address editor hides the rail from accessibility.
+      press(local.container, "Address, local.example");
+      const hiddenRail = local.container.querySelector<HTMLElement>('[data-testid="page-rail"]')!;
+      expect(hiddenRail.getAttribute("aria-hidden")).toBe("true");
+      expect(hiddenRail.dataset["a11y"]).toBe("no-hide-descendants");
+
+      // Left vertical bar places the rail on the physical left (streamed page too).
+      state.phoneManager = null;
+      state.safeArea = { bottom: 20, left: 84, right: 0, top: 0 };
+      state.metrics = {
+        ...state.metrics,
+        safeArea: { bottom: 20, left: 84, right: 0, top: 0 },
+        verticalBarEdge: "left",
+      };
+      const streamed = await setup(
+        { sessionId: "chosen" },
+        { snapshot: snapshot([session("chosen", "ready", [listedPage])]) },
+      );
+      const leftRail = streamed.container.querySelector<HTMLElement>('[data-testid="page-rail"]')!;
+      expect(leftRail).not.toBeNull();
+      expect(JSON.parse(leftRail.dataset["style"]!)).toHaveProperty("start");
+      expect(JSON.parse(leftRail.dataset["style"]!)).not.toHaveProperty("end");
+    });
+
+    it("veils the status bar only in Duo unfolded top band on scroll, and restores on scroll-up, editor, dialog, blur, or unmount", async () => {
+      const scrollDown = () => {
+        act(() => {
+          const onScroll = state.lastChrome?.onPageScroll as unknown as
+            ((event: { end: number; person: boolean; y: number }) => void) | null;
+          onScroll?.({ end: 4000, person: true, y: 0 });
+          onScroll?.({ end: 4000, person: true, y: 40 });
+          onScroll?.({ end: 4000, person: true, y: 80 });
+        });
+      };
+      const scrollUp = () => {
+        act(() => {
+          const onScroll = state.lastChrome?.onPageScroll as unknown as
+            ((event: { end: number; person: boolean; y: number }) => void) | null;
+          onScroll?.({ end: 4000, person: true, y: 40 });
+          onScroll?.({ end: 4000, person: true, y: 0 });
+        });
+      };
+      const statusBarCalls = () =>
+        state.setOptions.mock.calls
+          .map(([options]) => options as { statusBarHidden?: boolean })
+          .filter((options) => "statusBarHidden" in options)
+          .map((options) => options.statusBarHidden);
+
+      // 1. Standard iPhone, iPad, and Duo cover NEVER touch statusBarHidden.
+      for (const device of [
+        {
+          layout: { height: 844, width: 390 },
+          metrics: null,
+          safe: { bottom: 34, left: 0, right: 0, top: 59 },
+          window: { height: 844, width: 390 },
+        },
+        {
+          layout: { height: 1180, width: 820 },
+          metrics: null,
+          safe: { bottom: 20, left: 0, right: 0, top: 24 },
+          window: { height: 1180, width: 820 },
+        },
+        {
+          layout: { height: 678, width: 466 },
+          metrics: {
+            bottomBarInset: 14,
+            hasHinge: true,
+            height: 678,
+            horizontalSizeClass: "compact" as const,
+            reservedRegions: [],
+            safeArea: { bottom: 20, left: 0, right: 84, top: 0 },
+            verticalBarEdge: "right" as const,
+            width: 466,
+          },
+          safe: { bottom: 20, left: 0, right: 84, top: 0 },
+          window: { height: 678, width: 466 },
+        },
+      ]) {
+        state.setOptions.mockClear();
+        state.window = device.window;
+        state.pair = device.window;
+        state.safeArea = device.safe;
+        state.layout = device.layout;
+        state.metrics = device.metrics;
+        const opened = await openLocal();
+        scrollDown();
+        expect(statusBarCalls()).toEqual([]);
+        act(() => roots.pop()?.unmount());
+        opened.container.remove();
+      }
+
+      // 2. Duo unfolded in band: veils on scroll down and unveils on every exit path.
+      state.setOptions.mockClear();
+      state.window = { height: 1000, width: 704 };
+      state.pair = { height: 1000, width: 704 };
+      state.safeArea = { bottom: 20, left: 0, right: 0, top: 82 };
+      state.layout = { height: 72, width: 704 };
+      state.metrics = {
+        bottomBarInset: 14,
+        hasHinge: true,
+        height: 1000,
+        horizontalSizeClass: "regular",
+        reservedRegions: [],
+        safeArea: { bottom: 20, left: 0, right: 0, top: 82 },
+        topBarInsets: { bottom: 0, left: 0, right: 122, top: 28 },
+        verticalBarEdge: "none",
+        width: 704,
+      };
+      const duo = await openLocal();
+      expect(statusBarCalls()).toEqual([]);
+
+      // Scroll down -> veil on, UIKit drops safeArea.top to 0 -> expand -> stays held at 82pt
+      // during the restoration phase until UIKit restores safeArea.top back to 82pt!
+      scrollDown();
+      expect(statusBarCalls().at(-1)).toBe(true);
+      state.safeArea = { bottom: 20, left: 0, right: 0, top: 0 };
+      state.metrics = {
+        ...state.metrics!,
+        safeArea: { bottom: 20, left: 0, right: 0, top: 0 },
+        topBarInsets: { bottom: 0, left: 0, right: 0, top: 0 },
+      };
+      duo.update({});
+      // Still veiled, native barInsets stay frozen at 82pt.
+      expect(statusBarCalls().at(-1)).toBe(true);
+      expect(state.lastChrome?.barInsets?.top).toBe(82);
+
+      // Expand bar -> veil clears, yet UIKit has not yet emitted restored safeArea=82:
+      // committed 82pt top band geometry MUST remain held (never drops to 0 / y=4!).
+      scrollUp();
+      expect(statusBarCalls().at(-1)).toBe(false);
+      expect(state.lastChrome?.barInsets?.top).toBe(82);
+
+      // UIKit confirms restoration -> returns smoothly to live 82pt geometry.
+      state.safeArea = { bottom: 20, left: 0, right: 0, top: 82 };
+      state.metrics = {
+        ...state.metrics!,
+        safeArea: { bottom: 20, left: 0, right: 0, top: 82 },
+        topBarInsets: { bottom: 0, left: 0, right: 122, top: 28 },
+      };
+      duo.update({});
+      expect(state.lastChrome?.barInsets?.top).toBe(82);
+
+      // Scroll down -> open address editor -> momentum scroll while editing cannot re-collapse/veil.
+      scrollDown();
+      expect(statusBarCalls().at(-1)).toBe(true);
+      press(duo.container, "Address, local.example");
+      expect(statusBarCalls().at(-1)).toBe(false);
+      const callsBeforeMomentum = statusBarCalls().length;
+      scrollDown();
+      expect(statusBarCalls().length).toBe(callsBeforeMomentum);
+      press(duo.container, "Cancel");
+
+      // Scroll down -> dialog appears -> veil off.
+      scrollDown();
+      expect(statusBarCalls().at(-1)).toBe(true);
+      duo.update({
+        dialog: { id: "d-1", message: "Continue?", surfaceId: "page-1", type: "confirm" },
+      });
+      expect(statusBarCalls().at(-1)).toBe(false);
+      duo.update({ dialog: null });
+
+      // Scroll down -> blur -> veil off.
+      scrollDown();
+      expect(statusBarCalls().at(-1)).toBe(true);
+      act(() => {
+        state.focused = false;
+        state.focusEpoch += 1;
+        for (const listener of state.focusListeners) listener();
+      });
+      expect(statusBarCalls().at(-1)).toBe(false);
+      act(() => {
+        state.focused = true;
+        state.focusEpoch += 1;
+        for (const listener of state.focusListeners) listener();
+      });
+
+      // Scroll down -> unmount -> veil off.
+      scrollDown();
+      expect(statusBarCalls().at(-1)).toBe(true);
+      act(() => roots.pop()?.unmount());
+      expect(statusBarCalls().at(-1)).toBe(false);
     });
   });
 });
@@ -4854,5 +5312,82 @@ describe("opening a tab while its device is away", () => {
     state.foreground = true;
     await render();
     expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
+  });
+
+  it("never pairs a retained previous page viewer with a newly selected tabId during activation", async () => {
+    const first = session("first", "ready", [
+      { id: "tab-first", title: "First", url: "https://first.example" },
+    ]);
+    const second = session("second", "ready", [
+      { id: "tab-second", title: "Second", url: "https://second.example" },
+    ]);
+    const pendingSecond = Promise.withResolvers<TabViewer>();
+    const snap = snapshot([first, second]);
+
+    const { container, render, route } = await setup({ tabId: "tab-first" }, { snapshot: snap });
+    expect(
+      container.querySelector("[data-expected-surface]")?.getAttribute("data-expected-surface"),
+    ).toBe("tab-first");
+    expect(container.textContent).toContain("Viewing first");
+
+    // Switch to tab-second while tab-second's activation is still in flight.
+    state.activate = () => pendingSecond.promise;
+    route.params = { ...route.params, tabId: "tab-second" };
+    await render();
+
+    // Retained viewer must remain paired with tab-first, NEVER (session=first, tabId=tab-second).
+    const surfaceEl = container.querySelector("[data-expected-surface]");
+    expect(surfaceEl?.getAttribute("data-expected-surface")).toBe("tab-first");
+    expect(container.textContent).toContain("Viewing first");
+
+    // Once tab-second's activation resolves, viewer switches cleanly to (session=second, tabId=tab-second).
+    await act(async () => {
+      pendingSecond.resolve({
+        kind: "page",
+        sessionId: second.id,
+        surfaceId: TabIdSchema.parse("tab-second"),
+      } as TabViewer);
+      await Promise.resolve();
+    });
+    await settle();
+    expect(
+      container.querySelector("[data-expected-surface]")?.getAttribute("data-expected-surface"),
+    ).toBe("tab-second");
+    expect(container.textContent).toContain("Viewing second");
+  });
+
+  it("seeds initial page aspect ratio from a matching portrait still before first frame arrives", async () => {
+    state.layout = { height: 760, width: 390 };
+    // Without a still, the default 16:9 aspect leaves generous room below on a 390x760 phone,
+    // so BrowserPage offers Fit to screen.
+    const defaultSession = session("default-aspect", "ready", [
+      { id: "tab-default", title: "Default", url: "https://default.example" },
+    ]);
+    const withoutStill = await setup(
+      { tabId: "tab-default" },
+      { snapshot: snapshot([defaultSession]) },
+    );
+    expect(withoutStill.container.querySelector('[aria-label="Fit to screen"]')).not.toBeNull();
+
+    // With a matching portrait still (390x760), initial aspect seeds directly from the still
+    // before any live frame or native poster reports size, so the picture already fits full height.
+    state.hostClient.readBrowserTabStill = vi.fn(async () => ({
+      unchanged: false,
+      still: {
+        revision: "rev-portrait",
+        image: "data:image/jpeg;base64,portrait",
+        width: 390,
+        height: 760,
+      },
+    }));
+    const portraitSession = session("portrait", "ready", [
+      { id: "tab-portrait", title: "Portrait", url: "https://portrait.example" },
+    ]);
+    const withStill = await setup(
+      { tabId: "tab-portrait" },
+      { snapshot: snapshot([portraitSession]) },
+    );
+    await settle();
+    expect(withStill.container.querySelector('[aria-label="Fit to screen"]')).toBeNull();
   });
 });

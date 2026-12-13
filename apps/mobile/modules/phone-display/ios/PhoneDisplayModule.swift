@@ -2,6 +2,8 @@ import AVFoundation
 import ExpoModulesCore
 
 public final class PhoneDisplayModule: Module {
+  private var backgroundObserver: NSObjectProtocol?
+
   public func definition() -> ModuleDefinition {
     Name("PhoneDisplay")
     // JavaScript reads this before using decodeBytes: an older binary keeps the base64 path.
@@ -12,6 +14,28 @@ public final class PhoneDisplayModule: Module {
     // which deadlocks while React holds the main thread in a synchronous event beat waiting for
     // JavaScript. These take the tag, a number, and find the view on the main queue they run on.
     Constant("viewTagFunctions") { 1 }
+    OnCreate {
+      self.backgroundObserver = NotificationCenter.default.addObserver(
+        forName: UIApplication.didEnterBackgroundNotification,
+        object: nil,
+        queue: .main
+      ) { _ in
+        NativeMediaLinkPool.shared.closeIdleClients()
+      }
+    }
+    OnDestroy {
+      if let observer = self.backgroundObserver {
+        NotificationCenter.default.removeObserver(observer)
+        self.backgroundObserver = nil
+      }
+    }
+    AsyncFunction("preconnectMediaLink") { (endpointUrl: String, authHeader: String, apiVersion: String?) -> Void in
+      NativeMediaLinkPool.shared.preconnect(
+        endpointUrl: endpointUrl,
+        authHeader: authHeader,
+        apiVersion: apiVersion ?? ""
+      )
+    }
     AsyncFunction("resetForView") { (tag: Int, epoch: String) -> Void in
       self.view(tag, PhoneDisplayView.self)?.reset(epoch)
     }.runOnQueue(.main)
@@ -208,6 +232,133 @@ final class PhoneDisplayView: ExpoView {
   }
 }
 
+extension AVSampleBufferDisplayLayer: SampleBufferDisplayTarget {
+  var isFailed: Bool { status == .failed }
+}
+
+/// Non-UIView worker owning off-thread JPEG/poster decode queueing so `decodeQueue` and link
+/// callbacks never retain `PhoneMediaSurfaceView` off the main thread.
+private final class PictureDecodeWorker {
+  enum Job {
+    case frame(
+      gen: UInt64,
+      fence: UInt64,
+      header: MediaFrameHeader,
+      payload: Data,
+      config: MediaConfigBody?,
+      token: MediaSubscriptionToken?
+    )
+    case poster(gen: UInt64, fence: UInt64, header: MediaPosterHeader, payload: Data)
+  }
+
+  private let decodeQueue = DispatchQueue(label: "com.opensteer.media-surface.decode", qos: .userInteractive)
+  private let lock = NSLock()
+  private let gate = LatestPictureDecodeGate<Job>()
+  private var currentGen: UInt64 = 0
+  private var currentFence: UInt64 = 0
+  private var hasLiveVideo = false
+
+  var onPosterDecoded: ((UInt64, UInt64, MediaPosterHeader, CGImage) -> Void)?
+  var onFrameDecoded: ((UInt64, UInt64, MediaFrameHeader, MediaConfigBody?, MediaSubscriptionToken?, CGImage) -> Void)?
+
+  func updateState(
+    gen: UInt64,
+    fence: UInt64,
+    hasLiveVideo: Bool,
+    dropPending: Bool,
+    dropPostersOnly: Bool = false
+  ) {
+    var dropped: Job?
+    lock.lock()
+    if gen > currentGen || (gen == currentGen && fence >= currentFence) {
+      currentGen = gen
+      currentFence = fence
+      self.hasLiveVideo = hasLiveVideo
+    }
+    if dropPending || dropPostersOnly {
+      dropped = gate.dropPending(postersOnly: !dropPending && dropPostersOnly)
+    }
+    lock.unlock()
+    if case .frame(_, _, let header, _, _, let jobToken)? = dropped {
+      jobToken?.released(header)
+    }
+  }
+
+  func submit(_ job: Job, isPoster: Bool) {
+    let outcome: LatestPictureDecodeGate<Job>.SubmitResult
+    lock.lock()
+    let rejected: Bool
+    switch job {
+    case .poster(let gen, let fence, _, _):
+      rejected = hasLiveVideo || gen != currentGen || fence != currentFence
+    case .frame(let gen, let fence, _, _, _, _):
+      rejected = gen != currentGen || fence != currentFence
+    }
+    if !isPoster && rejected {
+      lock.unlock()
+      if case .frame(_, _, let header, _, _, let jobToken) = job {
+        jobToken?.released(header)
+      }
+      return
+    }
+    outcome = gate.submit(job, isPoster: isPoster, hasLiveVideo: rejected)
+    lock.unlock()
+
+    switch outcome {
+    case .dropped:
+      if case .frame(_, _, let header, _, _, let jobToken) = job {
+        jobToken?.released(header)
+      }
+    case .queued(let superseded):
+      if case .frame(_, _, let oldHeader, _, _, let oldToken)? = superseded {
+        oldToken?.released(oldHeader)
+      }
+    case .startNow:
+      decodeQueue.async { [self] in
+        self.runDecodeLoop(initial: job)
+      }
+    }
+  }
+
+  private func runDecodeLoop(initial: Job) {
+    var current: Job? = initial
+    while let job = current {
+      execute(job)
+      lock.lock()
+      current = gate.finishActive()
+      lock.unlock()
+    }
+  }
+
+  private func execute(_ job: Job) {
+    switch job {
+    case .poster(let gen, let fence, let header, let payload):
+      lock.lock()
+      let valid = gen == currentGen && fence == currentFence && !hasLiveVideo
+      lock.unlock()
+      guard valid else { return }
+      guard let image = PictureDecoder.decode(payload, width: Int(header.width), height: Int(header.height)) else {
+        return
+      }
+      onPosterDecoded?(gen, fence, header, image)
+
+    case .frame(let gen, let fence, let header, let payload, let frameConfig, let jobToken):
+      lock.lock()
+      let valid = gen == currentGen && fence == currentFence
+      lock.unlock()
+      guard valid else {
+        jobToken?.released(header)
+        return
+      }
+      guard let image = PictureDecoder.decode(payload, width: Int(header.width), height: Int(header.height)) else {
+        jobToken?.released(header)
+        return
+      }
+      onFrameDecoded?(gen, fence, header, frameConfig, jobToken, image)
+    }
+  }
+}
+
 /// Unified native `/v1/media` surface for iOS: subscribes through the shared `NativeMediaLinkPool`,
 /// decodes hardware H.264 into `AVSampleBufferDisplayLayer` (and JPEG frames and posters into a
 /// `CALayer`), tells the link each frame it decoded, and emits ONLY lightweight state events to
@@ -217,8 +368,8 @@ final class PhoneMediaSurfaceView: ExpoView {
 
   private let displayLayer = AVSampleBufferDisplayLayer()
   private let stillLayer = CALayer()
-  private let decodeQueue = DispatchQueue(label: "com.opensteer.media-surface.decode", qos: .userInteractive)
-  private let videoQueue = DispatchQueue(label: "com.opensteer.media-surface.video", qos: .userInteractive)
+  private let videoWorker: VideoDisplayWorker
+  private let pictureWorker = PictureDecodeWorker()
 
   private var endpointUrl = ""
   private var authHeader = ""
@@ -241,12 +392,15 @@ final class PhoneMediaSurfaceView: ExpoView {
 
   private var subscriptionKey: SubscriptionKey?
   private var pictureFence: UInt64 = 0
-  private var awaitingDisplay: (MediaFrameHeader, MediaConfigBody)?
+  private var awaitingDisplay: (
+    gen: UInt64,
+    fence: UInt64,
+    header: MediaFrameHeader,
+    config: MediaConfigBody?,
+    token: MediaSubscriptionToken?
+  )?
   private var subscriptionGen: UInt64 = 0
   private var token: MediaSubscriptionToken?
-  /// Main-thread atomic keyframe gate so samples already queued from `videoQueue`
-  /// cannot enqueue deltas after main rejects a sample or flushes `displayLayer`.
-  private var mainWaitingForKey = true
   /// What the media link last said about this view's subscription.
   private var phase = MediaViewPhase.connecting.rawValue
   private var reason: String?
@@ -262,19 +416,11 @@ final class PhoneMediaSurfaceView: ExpoView {
   private var posterSize: CGSize?
   private var published: NSDictionary?
 
-  // Owned exclusively by `videoQueue` so Annex-B parsing, CMSampleBuffer creation,
-  // and link-token keyframe requests run off main without cross-thread ARC races.
-  private var workerGen: UInt64 = 0
-  private var workerToken: MediaSubscriptionToken?
-  private let workerBuilder = H264SampleBuilder()
-  private var workerConfig: MediaConfigBody?
-  private var workerWaitingForKey = true
-  private var workerLastKeyReqAt: TimeInterval = 0
-  private var workerCanRender = false
   private var observers: [NSObjectProtocol] = []
   private var statusObservation: NSKeyValueObservation?
 
   required init(appContext: AppContext? = nil) {
+    self.videoWorker = VideoDisplayWorker(displayTarget: displayLayer)
     super.init(appContext: appContext)
     backgroundColor = .clear
     isOpaque = false
@@ -290,6 +436,75 @@ final class PhoneMediaSurfaceView: ExpoView {
     displayLayer.isHidden = true
     layer.addSublayer(displayLayer)
 
+    let pictures = pictureWorker
+    videoWorker.onJpegFrame = { gen, fence, header, payload, frameConfig, frameToken in
+      pictures.submit(
+        .frame(gen: gen, fence: fence, header: header, payload: payload, config: frameConfig, token: frameToken),
+        isPoster: false
+      )
+    }
+    videoWorker.onSamplesEnqueued = { [weak self] entries in
+      DispatchQueue.main.async { [weak self] in
+        guard let self else {
+          for entry in entries {
+            entry.token?.released(entry.header)
+          }
+          return
+        }
+        for entry in entries {
+          self.onVideoSampleEnqueued(
+            gen: entry.gen,
+            fence: entry.fence,
+            header: entry.header,
+            frameConfig: entry.config,
+            frameToken: entry.token
+          )
+        }
+      }
+    }
+    videoWorker.onRecoveryStarted = { [weak self] gen in
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.subscriptionGen == gen else { return }
+        self.releaseAwaitingDisplay()
+      }
+    }
+    videoWorker.onRecoveryClearedPicture = { [weak self] gen in
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.subscriptionGen == gen else { return }
+        self.clearPictureVisuals()
+        self.publishState()
+      }
+    }
+    pictureWorker.onPosterDecoded = { [weak self] gen, fence, header, image in
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.subscriptionGen == gen, self.pictureFence == fence,
+          !self.hasFrame, !self.showingVideo
+        else { return }
+        self.posterSize = CGSize(width: Int(header.width), height: Int(header.height))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        self.stillLayer.contents = image
+        self.showingStill = true
+        self.placeLayers()
+        CATransaction.commit()
+        self.publishState()
+      }
+    }
+    pictureWorker.onFrameDecoded = { [weak self] gen, fence, header, frameConfig, jobToken, image in
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.subscriptionGen == gen, self.pictureFence == fence else {
+          jobToken?.released(header)
+          return
+        }
+        jobToken?.decoded(header)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        self.stillLayer.contents = image
+        self.showFrame(frameConfig, video: false)
+        CATransaction.commit()
+      }
+    }
+
     let center = NotificationCenter.default
     inBackground = UIApplication.shared.applicationState == .background
     observers = [
@@ -302,31 +517,30 @@ final class PhoneMediaSurfaceView: ExpoView {
         self?.handleForeground()
       },
       center.addObserver(forName: .AVSampleBufferDisplayLayerFailedToDecode, object: displayLayer, queue: .main) { [weak self] _ in
-        self?.recoverVideoDecoder()
+        self?.recoverVideoDecoder(expectedGen: nil, onlyIfFailedOrNeedsFlush: false)
       },
       center.addObserver(forName: .AVSampleBufferDisplayLayerRequiresFlushToResumeDecodingDidChange, object: displayLayer, queue: .main) { [weak self] _ in
-        if self?.displayLayer.requiresFlushToResumeDecoding == true {
-          self?.recoverVideoDecoder()
-        }
+        self?.recoverVideoDecoder(expectedGen: nil, onlyIfFailedOrNeedsFlush: true)
       },
     ]
     if #available(iOS 17.4, *) {
       observers.append(center.addObserver(forName: .AVSampleBufferDisplayLayerReadyForDisplayDidChange,
-        object: displayLayer, queue: .main) { [weak self] _ in self?.showReadyWindowFrame() })
+        object: displayLayer, queue: .main) { [weak self] _ in self?.showReadyVideoFrame() })
     }
-    statusObservation = displayLayer.observe(\.status, options: [.new]) { [weak self] layer, _ in
-      guard layer.status == .failed else { return }
+    statusObservation = displayLayer.observe(\.status, options: [.new]) { [weak self] _, change in
+      guard change.newValue == .failed else { return }
       DispatchQueue.main.async { [weak self] in
-        if self?.displayLayer.status == .failed {
-          self?.recoverVideoDecoder()
-        }
+        self?.recoverVideoDecoder(expectedGen: nil, onlyIfFailedOrNeedsFlush: true)
       }
     }
   }
 
   deinit {
     observers.forEach(NotificationCenter.default.removeObserver)
+    statusObservation?.invalidate()
+    statusObservation = nil
     token?.unsubscribe()
+    videoWorker.shutdown()
   }
 
   func setEndpointUrl(_ value: String) { endpointUrl = value; syncSubscription() }
@@ -371,9 +585,7 @@ final class PhoneMediaSurfaceView: ExpoView {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     let canRender = window != nil && !inBackground
-    videoQueue.async { [weak self] in
-      self?.workerCanRender = canRender
-    }
+    videoWorker.setCanRender(canRender)
     if window == nil {
       flushDisplayForHidden()
     }
@@ -397,100 +609,81 @@ final class PhoneMediaSurfaceView: ExpoView {
     if nextKey == subscriptionKey { return }
 
     // A Retry is this too: the old subscription goes, then a new one starts.
+    releaseAwaitingDisplay()
     token?.unsubscribe()
     token = nil
-    mainWaitingForKey = true
-    awaitingDisplay = nil
-    pictureFence = 0
     subscriptionKey = nextKey
     subscriptionGen &+= 1
     let gen = subscriptionGen
+    pictureFence = 0
+    pictureWorker.updateState(gen: gen, fence: 0, hasLiveVideo: false, dropPending: true)
     let canRender = window != nil && !inBackground
-    videoQueue.async { [weak self] in
-      guard let self else { return }
-      self.workerGen = gen
-      self.workerToken = nil
-      self.workerBuilder.format = nil
-      self.workerConfig = nil
-      self.workerWaitingForKey = true
-      self.workerCanRender = canRender
-    }
+    let shouldClearPicture = nextKey != nil && !(preserve && (showingVideo || showingStill))
+    let flushMode: VideoDisplayWorker.FlushMode = shouldClearPicture ? .flushAndRemoveImage : .flush
+    // Strictly serialize generation reset + flush/flushAndRemoveImage on `videoQueue` before
+    // starting the next subscription so no old frame can enqueue after target switch.
+    videoWorker.resetForNewGeneration(gen: gen, canRender: canRender, flushMode: flushMode)
     // Nothing on screen is from a subscription that has not decoded a frame yet.
     phase = MediaViewPhase.connecting.rawValue
     reason = nil
     stale = true
 
-    guard let nextKey else {
-      publishState()
-      return
-    }
-
-    // Preserve the last shown picture across session rebinds when `preserve` is enabled;
-    // otherwise clear immediately before subscribing to a different surface.
-    if preserve && (showingVideo || showingStill) {
-      displayLayer.flush()
-    } else {
+    if shouldClearPicture {
       config = nil
-      clearPicture()
+      clearPictureVisuals()
     }
     publishState()
 
-    // Callbacks run in order on the link queue. Async decode results carry this fence back to main.
+    guard let nextKey else { return }
+
+    // Callbacks run in order on the link queue. Capture only non-UIView workers on background
+    // queues so `PhoneMediaSurfaceView` is never retained or deallocated off the main thread.
     var receivedPictureFence: UInt64 = 0
+    let video = videoWorker
+    let pictures = pictureWorker
     let callbacks = MediaSubscriptionCallbacks(
-      onAttached: { [weak self] attachedToken in
-        self?.videoQueue.async { [weak self] in
-          guard let self, self.workerGen == gen else { return }
-          self.workerToken = attachedToken
-        }
+      onAttached: { attachedToken in
+        video.attachToken(gen: gen, token: attachedToken)
       },
       onState: { [weak self] state in
         if state.phase == .protected {
           receivedPictureFence &+= 1
-          self?.videoQueue.async { [weak self] in
-            guard let self, self.workerGen == gen else { return }
-            self.workerBuilder.format = nil
-            self.workerWaitingForKey = true
-          }
+          let protectedFence = receivedPictureFence
+          pictures.updateState(gen: gen, fence: protectedFence, hasLiveVideo: false, dropPending: true)
+          video.applyProtectedFence(gen: gen, fence: protectedFence)
         }
         let fence = receivedPictureFence
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
           guard let self, self.subscriptionGen == gen else { return }
           self.phase = state.phase.rawValue
           self.reason = state.reason
           self.stale = state.stale
           if state.phase == .protected {
             self.pictureFence = fence
-            self.clearPicture()
+            self.clearPictureVisuals()
           }
           self.publishState()
         }
       },
       onConfig: { [weak self] cfg in
-        self?.videoQueue.async { [weak self] in
-          guard let self, self.workerGen == gen else { return }
-          self.handleConfigOnVideoQueue(cfg)
-        }
-        DispatchQueue.main.async {
+        video.handleConfig(gen: gen, config: cfg)
+        DispatchQueue.main.async { [weak self] in
           guard let self, self.subscriptionGen == gen else { return }
           self.config = cfg
           // A poster takes the page's shape until a frame brings its own CONFIG.
           if !self.hasFrame { self.placeLayers() }
         }
       },
-      onFrame: { [weak self] header, payload in
+      onFrame: { header, payload in
         let fence = receivedPictureFence
-        self?.videoQueue.async { [weak self] in
-          guard let self, self.workerGen == gen else { return }
-          self.handleFrameOnVideoQueue(gen: gen, fence: fence, header: header, payload: payload)
-        }
+        video.handleFrame(gen: gen, fence: fence, header: header, payload: payload)
       },
-      onPoster: { [weak self] header, payload in
+      onPoster: { header, payload in
         let fence = receivedPictureFence
-        DispatchQueue.main.async {
-          guard let self, self.subscriptionGen == gen else { return }
-          self.handlePoster(header, payload: payload, fence: fence)
-        }
+        pictures.submit(
+          .poster(gen: gen, fence: fence, header: header, payload: payload),
+          isPoster: true
+        )
       }
     )
 
@@ -505,9 +698,10 @@ final class PhoneMediaSurfaceView: ExpoView {
     )
   }
 
-  private func clearPicture() {
+  /// Main-thread visual clearing only; `AVSampleBufferDisplayLayer` media flushes run strictly on `videoQueue`.
+  private func clearPictureVisuals() {
     releaseAwaitingDisplay()
-    mainWaitingForKey = true
+    pictureWorker.updateState(gen: subscriptionGen, fence: pictureFence, hasLiveVideo: false, dropPending: true)
     displayedConfig = nil
     hasFrame = false
     showingVideo = false
@@ -519,19 +713,11 @@ final class PhoneMediaSurfaceView: ExpoView {
     stillLayer.isHidden = true
     stillLayer.contents = nil
     CATransaction.commit()
-    displayLayer.flushAndRemoveImage()
   }
 
   private func flushDisplayForHidden() {
-    mainWaitingForKey = true
-    videoQueue.async { [weak self] in
-      guard let self else { return }
-      self.workerWaitingForKey = true
-      self.workerBuilder.format = nil
-      self.workerConfig = nil
-      self.workerCanRender = false
-    }
-    displayLayer.flush()
+    releaseAwaitingDisplay()
+    videoWorker.flushForHidden()
   }
 
   private func handleBackground() {
@@ -542,163 +728,60 @@ final class PhoneMediaSurfaceView: ExpoView {
 
   private func handleForeground() {
     inBackground = false
-    let canRender = window != nil
-    videoQueue.async { [weak self] in
-      self?.workerCanRender = canRender
-    }
+    videoWorker.setCanRender(window != nil)
     syncSubscription()
   }
 
-  private func handleConfigOnVideoQueue(_ cfg: MediaConfigBody) {
-    let prev = workerConfig
-    workerConfig = cfg
-    let changed =
-      prev == nil
-      || prev?.epoch != cfg.epoch
-      || prev?.codec != cfg.codec
-      || prev?.captureWidth != cfg.captureWidth
-      || prev?.captureHeight != cfg.captureHeight
-    if workerBuilder.format == nil || changed {
-      workerWaitingForKey = true
-    }
-  }
-
-  private func handlePoster(_ header: MediaPosterHeader, payload: Data, fence: UInt64) {
-    guard !hasFrame, fence == pictureFence else { return }
-    let gen = subscriptionGen
-    decodeQueue.async { [weak self] in
-      guard let image = PictureDecoder.decode(payload, width: Int(header.width), height: Int(header.height)) else {
-        return
-      }
-      DispatchQueue.main.async {
-        guard let self, self.subscriptionGen == gen, self.pictureFence == fence, !self.hasFrame else { return }
-        self.posterSize = CGSize(width: Int(header.width), height: Int(header.height))
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        self.stillLayer.contents = image
-        self.showingStill = true
-        self.placeLayers()
-        CATransaction.commit()
-        self.publishState()
-      }
-    }
-  }
-
-  /// Asks for a keyframe at most once a second while the decoder waits for one.
-  private func requestKeyframeOnVideoQueue() {
-    let now = CACurrentMediaTime()
-    guard now - workerLastKeyReqAt >= 1.0 else { return }
-    workerLastKeyReqAt = now
-    workerToken?.requestKeyframe()
-  }
-
-  private func handleFrameOnVideoQueue(gen: UInt64, fence: UInt64, header: MediaFrameHeader, payload: Data) {
-    let frameConfig = workerConfig.flatMap { $0.epoch == header.epoch ? $0 : nil }
-    if header.codec == .jpeg {
-      handleJpegFrameOnWorker(gen: gen, fence: fence, header: header, payload: payload, frameConfig: frameConfig)
-      return
-    }
-
-    guard workerCanRender else {
-      workerWaitingForKey = true
-      workerToken?.released(header)
-      return
-    }
-
-    if workerWaitingForKey && !header.isKey {
-      workerToken?.released(header)
-      requestKeyframeOnVideoQueue()
-      return
-    }
-
-    let sample = payload.withUnsafeBytes {
-      workerBuilder.build($0, key: header.isKey, pts: Int64(header.ptsMicros))
-    }
-    guard let sample else {
-      workerToken?.released(header)
-      workerWaitingForKey = true
-      workerBuilder.format = nil
-      workerLastKeyReqAt = CACurrentMediaTime()
-      workerToken?.requestKeyframe()
-      DispatchQueue.main.async { [weak self] in
-        guard let self, self.subscriptionGen == gen else { return }
-        self.mainWaitingForKey = true
-        self.displayLayer.flush()
-      }
-      return
-    }
-
-    workerWaitingForKey = false
-    DispatchQueue.main.async { [weak self] in
-      guard let self, self.subscriptionGen == gen else { return }
-      guard self.pictureFence == fence else {
-        self.token?.released(header)
-        return
-      }
-      self.enqueuePreparedH264Sample(sample: sample, header: header, frameConfig: frameConfig)
-    }
-  }
-
-  private func enqueuePreparedH264Sample(
-    sample: CMSampleBuffer,
+  /// Unified first-frame readiness for both browser and Mac window video: hold the still layer
+  /// until `AVSampleBufferDisplayLayer.isReadyForDisplay` confirms pixels are ready to show.
+  private func onVideoSampleEnqueued(
+    gen: UInt64,
+    fence: UInt64,
     header: MediaFrameHeader,
-    frameConfig: MediaConfigBody?
+    frameConfig: MediaConfigBody?,
+    frameToken: MediaSubscriptionToken?
   ) {
-    guard window != nil, !inBackground, !(mainWaitingForKey && !header.isKey) else {
-      token?.released(header)
+    guard subscriptionGen == gen, pictureFence == fence, window != nil, !inBackground else {
+      frameToken?.released(header)
       return
     }
-    if displayLayer.status == .failed || displayLayer.requiresFlushToResumeDecoding {
-      token?.released(header)
-      recoverVideoDecoder()
-      return
-    }
-    if !displayLayer.isReadyForMoreMediaData {
-      token?.released(header)
-      mainWaitingForKey = true
-      let gen = subscriptionGen
-      videoQueue.async { [weak self] in
-        guard let self, self.workerGen == gen else { return }
-        self.workerWaitingForKey = true
-        self.requestKeyframeOnVideoQueue()
-      }
-      return
-    }
-
-    // The picture on screen stays until this frame is displayed: a Mac window's geometry, and
-    // input, move with `displayedConfig` only then.
-    displayLayer.enqueue(sample)
-    if displayLayer.status == .failed || displayLayer.requiresFlushToResumeDecoding {
-      token?.released(header)
-      recoverVideoDecoder()
-      return
-    }
-    mainWaitingForKey = false
-    if let frameConfig, frameConfig.displayWindow == true {
-      releaseAwaitingDisplay()
-      awaitingDisplay = (header, frameConfig)
-      showReadyWindowFrame()
-    } else {
-      showVideoFrame(header, config: frameConfig)
-    }
+    releaseAwaitingDisplay()
+    awaitingDisplay = (gen, fence, header, frameConfig, frameToken)
+    showReadyVideoFrame()
   }
 
-  /// A window frame enqueued but not yet displayed never will be: its acknowledgement goes on.
+  /// A frame enqueued but superseded/cleared before display: return its credit so other views go on.
   private func releaseAwaitingDisplay() {
-    guard let (header, _) = awaitingDisplay else { return }
+    guard let pending = awaitingDisplay else { return }
     awaitingDisplay = nil
-    token?.released(header)
+    pending.token?.released(pending.header)
   }
 
-  private func showReadyWindowFrame() {
-    guard let (header, config) = awaitingDisplay, window != nil, !inBackground else { return }
+  private func showReadyVideoFrame() {
+    guard let pending = awaitingDisplay, window != nil, !inBackground else { return }
+    guard pending.gen == subscriptionGen, pending.fence == pictureFence else {
+      awaitingDisplay = nil
+      pending.token?.released(pending.header)
+      return
+    }
     if #available(iOS 17.4, *), !displayLayer.isReadyForDisplay { return }
     awaitingDisplay = nil
-    showVideoFrame(header, config: config)
+    showVideoFrame(pending.header, config: pending.config, token: pending.token)
   }
 
-  private func showVideoFrame(_ header: MediaFrameHeader, config: MediaConfigBody?) {
-    token?.decoded(header)
+  private func showVideoFrame(
+    _ header: MediaFrameHeader,
+    config: MediaConfigBody?,
+    token frameToken: MediaSubscriptionToken?
+  ) {
+    frameToken?.decoded(header)
+    pictureWorker.updateState(
+      gen: subscriptionGen,
+      fence: pictureFence,
+      hasLiveVideo: true,
+      dropPending: false,
+      dropPostersOnly: true
+    )
     if hasFrame && showingVideo && !showingStill && posterSize == nil && displayedConfig == config {
       return
     }
@@ -707,31 +790,6 @@ final class PhoneMediaSurfaceView: ExpoView {
     stillLayer.contents = nil
     showFrame(config, video: true)
     CATransaction.commit()
-  }
-
-  private func handleJpegFrameOnWorker(
-    gen: UInt64,
-    fence: UInt64,
-    header: MediaFrameHeader,
-    payload: Data,
-    frameConfig: MediaConfigBody?
-  ) {
-    decodeQueue.async { [weak self] in
-      let image = PictureDecoder.decode(payload, width: Int(header.width), height: Int(header.height))
-      DispatchQueue.main.async {
-        guard let self, self.subscriptionGen == gen else { return }
-        guard self.pictureFence == fence, let image else {
-          self.token?.released(header)
-          return
-        }
-        self.token?.decoded(header)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        self.stillLayer.contents = image
-        self.showFrame(frameConfig, video: false)
-        CATransaction.commit()
-      }
-    }
   }
 
   /// A decoded frame is on screen, in the video layer or (JPEG) the still layer.
@@ -745,21 +803,11 @@ final class PhoneMediaSurfaceView: ExpoView {
     publishState()
   }
 
-  private func recoverVideoDecoder() {
-    if case .display? = target {
-      clearPicture()
-      publishState()
-    }
-    mainWaitingForKey = true
-    let gen = subscriptionGen
-    videoQueue.async { [weak self] in
-      guard let self, self.workerGen == gen else { return }
-      self.workerWaitingForKey = true
-      self.workerBuilder.format = nil
-      self.workerLastKeyReqAt = CACurrentMediaTime()
-    }
-    displayLayer.flush()
-    token?.requestKeyframe()
+  /// Generation-aware decoder recovery: checks status/flush state and flushes strictly on `videoQueue`.
+  private func recoverVideoDecoder(expectedGen: UInt64?, onlyIfFailedOrNeedsFlush: Bool) {
+    if let expectedGen, expectedGen != subscriptionGen { return }
+    guard subscriptionKey != nil, active, !inBackground, window != nil else { return }
+    videoWorker.recover(gen: subscriptionGen, onlyIfFailedOrNeedsFlush: onlyIfFailedOrNeedsFlush)
   }
 
   private func placeLayers() {
@@ -779,10 +827,11 @@ final class PhoneMediaSurfaceView: ExpoView {
       return
     }
     let rad = layout.radius(in: bounds.size)
+    // Keep `displayLayer` framed even while hidden awaiting `isReadyForDisplay` for first frame.
+    if displayLayer.frame != rect { displayLayer.frame = rect }
+    if displayLayer.cornerRadius != rad { displayLayer.cornerRadius = rad }
     if showingVideo {
       if displayLayer.isHidden { displayLayer.isHidden = false }
-      if displayLayer.frame != rect { displayLayer.frame = rect }
-      if displayLayer.cornerRadius != rad { displayLayer.cornerRadius = rad }
     } else if !displayLayer.isHidden {
       displayLayer.isHidden = true
     }

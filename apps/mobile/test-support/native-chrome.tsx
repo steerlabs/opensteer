@@ -45,6 +45,14 @@ export const toolbar = {
     </button>
   ),
   ToolbarCapsule: (props: Children) => <div>{props.children}</div>,
+  ToolbarGroup: (props: Children & { readonly accessibilityLabel?: string }) => (
+    <div aria-label={props.accessibilityLabel} role="toolbar">
+      {props.children}
+    </div>
+  ),
+  ShrinkFade: (props: Children) => <>{props.children}</>,
+  ShrinkLabel: (props: Children) => <>{props.children}</>,
+  MiniLayer: () => null,
   // The bar's own arithmetic, so a width a test sets moves controls exactly as the bar does.
   toolbarRoom,
   ToolbarMenu: (props: {

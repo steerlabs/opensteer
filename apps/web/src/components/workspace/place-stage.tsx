@@ -1,3 +1,4 @@
+import { clientScopeKey } from "@opensteer/client/connections";
 import {
   actingOccupants,
   tabAskStep,
@@ -12,6 +13,7 @@ import type { HostClient, PlaceItem, PlaceListSource } from "@opensteer/client/h
 import { placeOf } from "@opensteer/client/host";
 import { BrowserSurfaceIdSchema, type TabId, type WorkOwner } from "@opensteer/core";
 import {
+  useClientConnection,
   useHostSelector,
   useOwnerViewReconnect,
   usePlace,
@@ -19,9 +21,11 @@ import {
   useTabRead,
   useTabSource,
 } from "@opensteer/client/react";
+import { preconnectWebMediaViewer } from "../../media/media-viewer-registry.js";
 import { usePageVisible } from "../../ui-utils.js";
 import {
   BrowserOpening,
+  BrowserOpeningStill,
   PlaceBrowserView,
   type BrowserChromeSignIn,
 } from "../browser/browser-view.js";
@@ -73,6 +77,7 @@ export const PlaceStage = memo(function PlaceStage({
 }) {
   const { drawer, phone, work } = useWorkspace();
   const directory = useTaskDirectory(hostClient);
+  const login = clientScopeKey(useClientConnection(hostClient.connection).scope);
   // The sidebar put away on a wide window: the tabs stand across the top, and the way back to the
   // sidebar and the conversation's toggle stand at the strip's two ends instead of the place's bar.
   const tabStrip = useSidebarPutAway() && work && !phone;
@@ -85,6 +90,7 @@ export const PlaceStage = memo(function PlaceStage({
         <TabStrip directory={directory} hostClient={hostClient} trailing={toggle} />
       ) : null}
       <SelectedPlace
+        key={login}
         chromeSignIn={chromeSignIn}
         directory={directory}
         hostClient={hostClient}
@@ -175,7 +181,7 @@ function SelectedPlace({
   readonly onReportError: (error: unknown) => void;
   readonly trailing: ReactNode;
 }) {
-  const { drawer, nav, phone, selection } = useWorkspace();
+  const { drawer, nav, phone, selection, localMachine } = useWorkspace();
   const toolbarRef = useToastToolbar();
   const presentations = useListedBrowserPresentations(hostClient);
   const pageVisible = usePageVisible();
@@ -194,9 +200,10 @@ function SelectedPlace({
     () => (live ? actingOccupants(live.occupants, activity) : null),
     [live, activity],
   );
-  const viewer = useHostSelector(hostClient, () =>
-    placeKey === null ? null : hostClient.tabViewer(placeKey),
-  );
+  const viewer = useHostSelector(hostClient, () => {
+    const bound = placeKey === null ? null : hostClient.tabViewer(placeKey);
+    return bound?.kind === "page" && bound.surfaceId !== placeKey ? null : bound;
+  });
   const here = useHereId();
   const opening = placeKey ? localOpening(hostClient, placeKey) : undefined;
   const local =
@@ -228,10 +235,6 @@ function SelectedPlace({
     viewer?.kind === "page"
       ? viewer.sessionId
       : (opening?.sessionId ?? retained.current?.session ?? null);
-  // The page view stays mounted from page to page, as a browser's does: while a newly selected
-  // page activates, it holds the last page's picture and waits for this page's own binding.
-  const lastPageSession = useRef<string | null>(null);
-  if (pageSession) lastPageSession.current = pageSession;
   const [activation, setActivation] = useState<{
     readonly tabId: string;
     readonly state: "activating" | "failed";
@@ -363,6 +366,17 @@ function SelectedPlace({
       : step === "asleep" && !(activation?.tabId === placeKey && activation.state === "activating")
         ? tabAsleepAfterAnswer
         : null;
+  // Keep the handshake through activation and the first layout of the bound target.
+  const remotePage =
+    pageVisible &&
+    live?.kind === "page" &&
+    tabState !== "unavailable" &&
+    live.tab.computer.computerId !== localMachine?.machineId &&
+    !activationError;
+  useLayoutEffect(() => {
+    if (remotePage) return preconnectWebMediaViewer(hostClient);
+    return undefined;
+  }, [hostClient, remotePage, placeKey]);
   const reopenView = useCallback(async () => {
     reconnect.reset();
     if (placeKey !== null) await hostClient.activateTab(placeKey, { wake: true });
@@ -561,7 +575,7 @@ function SelectedPlace({
           }
           trailing={trailing}
         />
-      ) : place?.kind === "page" && tabId && !(pageSession ?? lastPageSession.current) ? (
+      ) : place?.kind === "page" && tabId && !pageSession ? (
         <div className="browser-view">
           <div className="browser-toolbar surface-row" ref={toolbarRef}>
             {leading}
@@ -569,6 +583,9 @@ function SelectedPlace({
             {trailing}
           </div>
           <div className="browser-stage">
+            {live && pageVisible && !place.unavailableReason && !activationError ? (
+              <BrowserOpeningStill hostClient={hostClient} tabId={tabId} />
+            ) : null}
             <div className="place-state" role="status">
               {place.unavailableReason || activationError ? (
                 <>
@@ -595,10 +612,9 @@ function SelectedPlace({
             </div>
           </div>
         </div>
-      ) : place?.kind === "page" && tabId ? (
+      ) : place?.kind === "page" && tabId && pageSession ? (
         <PlaceBrowserView
           activationError={activationError}
-          awaitingBinding={pageSession === null}
           localSessionId={opening?.sessionId}
           chromeSignIn={chromeSignIn}
           connected={hostConnected}
@@ -619,7 +635,7 @@ function SelectedPlace({
           onReportError={onReportError}
           place={place}
           presentation={presentations.byTab.get(tabId) ?? null}
-          sessionId={(pageSession ?? lastPageSession.current)!}
+          sessionId={pageSession}
           tabId={tabId}
           trailing={trailing}
           visible={pageVisible}

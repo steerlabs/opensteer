@@ -15,6 +15,7 @@ const dataFile = "packages/plugin-engine/upstream-names.json";
 const exempt = new Set(["THIRD_PARTY_NOTICES.md", dataFile]);
 const pluginPrefixes = [
   "packages/plugin-engine/",
+  "packages/plugin-credentials/",
   "packages/plugin-framework/",
   "packages/plugin-host/",
   "packages/plugin-source/",

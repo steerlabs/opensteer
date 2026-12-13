@@ -1,3 +1,4 @@
+import { createId, type DeploymentId } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import type {
   BaseWindow,
@@ -177,40 +178,42 @@ describe("update menu", () => {
 });
 
 describe("View → Standard Opensteer", () => {
-  it("switches between the Home's own UI and Opensteer's own from the menu", () => {
-    const setStandard = vi.fn();
-    const reload = vi.fn();
-    createDesktopApplicationMenu({
-      workspaceContents: () => null,
-      homeUi: { setStandard, reload },
-    });
+  it("offers recovery for the selected build and a review shortcut after the Home switches to Standard", () => {
+    const homeUi = { useStandard: vi.fn(), settings: vi.fn(), reload: vi.fn() };
+    createDesktopApplicationMenu({ workspaceContents: () => null, homeUi });
     const template = build.mock.calls.at(-1)![0] as MenuItemConstructorOptions[];
     const view = template.find((item) => item.label === "View")!
       .submenu as MenuItemConstructorOptions[];
-    const standard = view.find((item) => item.id === "standard-opensteer")!;
-    expect(standard).toMatchObject({
-      label: "Standard for this session",
-      type: "checkbox",
-      visible: false,
-    });
-    standard.click!({ checked: true } as MenuItem, undefined, {} as KeyboardEvent);
-    standard.click!({ checked: false } as MenuItem, undefined, {} as KeyboardEvent);
-    expect(setStandard.mock.calls).toEqual([[true], [false]]);
-    view.find((item) => item.id === "reload-home-ui")!.click!(
-      {} as MenuItem,
-      undefined,
-      {} as KeyboardEvent,
-    );
-    expect(reload).toHaveBeenCalledOnce();
-  });
-
-  it("shows the item only while the Home has its own UI, checked while Opensteer's own is shown", () => {
-    const item = { visible: false, enabled: false, checked: false };
-    const menu = { getMenuItemById: (id: string) => (id === "standard-opensteer" ? item : null) };
-    showDesktopHomeUiMenu(menu as unknown as Menu, { available: true, standard: true });
-    expect(item).toEqual({ visible: true, enabled: true, checked: true });
-    showDesktopHomeUiMenu(menu as unknown as Menu, { available: false, standard: false });
-    expect(item).toEqual({ visible: false, enabled: false, checked: false });
+    const find = (id: string) => view.find((item) => item.id === id)!;
+    const menu = { getMenuItemById: find } as unknown as Menu;
+    const visible = () => view.filter((item) => item.visible !== false).map((item) => item.label);
+    const click = (id: string) => find(id).click!({} as MenuItem, undefined, {} as KeyboardEvent);
+    const deploymentId = createId("deployment") as DeploymentId;
+    const id = "uib_" + crypto.randomUUID();
+    showDesktopHomeUiMenu(menu, { deploymentId, activeBuildId: id, restoreBuildId: null });
+    expect(visible()).toEqual([
+      "Use Standard Interface…",
+      "Interface Settings…",
+      "Reload Opensteer",
+    ]);
+    expect(find("standard-opensteer").type).not.toBe("checkbox");
+    click("standard-opensteer");
+    expect(homeUi.useStandard).toHaveBeenCalledOnce();
+    showDesktopHomeUiMenu(menu, { deploymentId, activeBuildId: null, restoreBuildId: id });
+    expect(visible()).toEqual([
+      "Restore Custom Interface…",
+      "Interface Settings…",
+      "Reload Opensteer",
+    ]);
+    click("restore-opensteer");
+    click("interface-settings");
+    expect(homeUi.settings.mock.calls).toEqual([[true], [false]]);
+    click("reload-home-ui");
+    expect(homeUi.reload).toHaveBeenCalledOnce();
+    showDesktopHomeUiMenu(menu, { deploymentId, activeBuildId: null, restoreBuildId: null });
+    expect(visible()).toEqual(["Interface Settings…", "Reload Opensteer"]);
+    showDesktopHomeUiMenu(menu, { deploymentId: null, activeBuildId: null, restoreBuildId: null });
+    expect(visible()).toEqual(["Reload Opensteer"]);
   });
 
   it("has no View menu where nothing switches the window's UI", () => {

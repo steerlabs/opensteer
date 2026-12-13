@@ -397,6 +397,12 @@ public enum WindowCapture {
     return resized
   }
 
+  /// Exact UTF-8 byte length of RFC 4648 padded base64 for `rawByteCount` bytes.
+  static func base64ByteCount(forRawBytes rawByteCount: Int) -> Int {
+    guard rawByteCount > 0 else { return 0 }
+    return ((rawByteCount + 2) / 3) * 4
+  }
+
   /// Encode under the protocol's hard byte bound. Quality is reduced once;
   /// incompressible content is then scaled down deterministically until the
   /// actual base64 payload fits. The bound is checked on every returned path.
@@ -409,15 +415,18 @@ public enum WindowCapture {
       guard let data = encodeJPEG(image, quality: quality) else {
         throw HelperError(.failed, "This app's window could not be encoded as an image.")
       }
-      let base64 = data.base64EncodedString()
-      if base64.utf8.count <= maxBase64Bytes { return (image, base64) }
+      let encodedBytes = base64ByteCount(forRawBytes: data.count)
+      if encodedBytes <= maxBase64Bytes {
+        let base64 = data.base64EncodedString()
+        if base64.utf8.count <= maxBase64Bytes { return (image, base64) }
+      }
 
       if quality != reducedQuality {
         quality = reducedQuality
         continue
       }
 
-      let ratio = sqrt(CGFloat(maxBase64Bytes) / CGFloat(base64.utf8.count)) * 0.94
+      let ratio = sqrt(CGFloat(maxBase64Bytes) / CGFloat(encodedBytes)) * 0.94
       let currentLongerSide = max(image.width, image.height)
       let nextLongerSide = max(
         1, min(currentLongerSide - 1, Int(CGFloat(currentLongerSide) * ratio)))

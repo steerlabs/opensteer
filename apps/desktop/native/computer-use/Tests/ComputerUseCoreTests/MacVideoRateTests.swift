@@ -115,4 +115,29 @@ final class MacVideoRateTests: XCTestCase {
     XCTAssertNil(rate.uplink.estimate, "The estimate gives way to the ceiling")
     XCTAssertEqual(rate.plan(width: 1180, height: 766).bitrate, 4_000_000)
   }
+
+  /// `unprovenCeiling` matches `MEDIA_UNPROVEN_CEILING_BPS` (14 Mbps) so Retina Mac windows
+  /// sustain 60 fps before saturation proof, and `isConstrained` tracks viewer/uplink throttling.
+  func testUnprovenCeilingAllowsRetinaSixtyFpsAndIsConstrainedFlagsThrottle() {
+    XCTAssertEqual(MacVideoRate.unprovenCeiling, 14_000_000)
+    var rate = MacVideoRate(maxFps: 60, mode: .negotiated(cap: MacVideoRate.unprovenCeiling))
+    let retina = rate.plan(width: 1920, height: 1248)
+    XCTAssertEqual(retina.fps, 60)
+    XCTAssertEqual(retina.bitrate, 14_000_000)
+    XCTAssertTrue(rate.isConstrained(width: 1920, height: 1248))
+
+    // Uncapped healthy negotiated stream is unconstrained.
+    rate.setLinkCap(nil)
+    XCTAssertFalse(rate.isConstrained(width: 1920, height: 1248))
+
+    // Legacy streams are never flagged constrained for post-motion refine.
+    let legacy = MacVideoRate(maxFps: 30, mode: .legacy)
+    XCTAssertFalse(legacy.isConstrained(width: 1920, height: 1248))
+
+    // Uplink queueing constrains even an uncapped negotiated stream.
+    _ = rate.acknowledged(delay: 0.02, now: 0, width: 1180, height: 766)
+    _ = rate.acknowledged(delay: 0.35, now: 0.4, width: 1180, height: 766)
+    XCTAssertTrue(rate.acknowledged(delay: 0.35, now: 0.85, width: 1180, height: 766))
+    XCTAssertTrue(rate.isConstrained(width: 1180, height: 766))
+  }
 }

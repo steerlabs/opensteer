@@ -23,6 +23,7 @@ import { useAppForeground } from "../ui/foreground.js";
 export const ActivityLine = memo(function ActivityLine(props: {
   readonly tone: "acting" | "loading";
   readonly progress?: number | null;
+  readonly inset?: number | undefined;
 }): ReactNode {
   const reduceMotion = useReducedMotion();
   const foreground = useAppForeground();
@@ -62,6 +63,7 @@ export const ActivityLine = memo(function ActivityLine(props: {
     transform: [{ translateX: (-0.38 + run.value * 1.38) * trackWidth.value }],
   }));
   const tint = props.tone === "loading" ? color.blue : color.green;
+  const inset = props.inset ?? space[20];
   return (
     <View
       accessible={progress !== null}
@@ -74,7 +76,7 @@ export const ActivityLine = memo(function ActivityLine(props: {
         trackWidth.value = event.nativeEvent.layout.width;
       }}
       pointerEvents="none"
-      style={styles.track}
+      style={[styles.track, { end: inset, start: inset }]}
     >
       {progress !== null ? (
         <Animated.View
@@ -106,10 +108,8 @@ const styles = StyleSheet.create({
   light: { borderRadius: 2, bottom: 0, position: "absolute", top: 0 },
   track: {
     bottom: 1.5,
-    end: space[20],
-    height: 2,
+    height: 1.5,
     overflow: "hidden",
     position: "absolute",
-    start: space[20],
   },
 });

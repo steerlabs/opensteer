@@ -189,6 +189,43 @@ describe.runIf(process.platform === "darwin")("ComputerUseHelperClient", () => {
     }
   });
 
+  it("forwards raw display attachment bytes without re-decoding and guards display.ack sequences", async () => {
+    // Deliberately non-JSON/non-attachment bytes: helper-client must forward without decoding.
+    const opaqueFrame = Uint8Array.of(0xde, 0xad, 0xbe, 0xef, 0x01, 0x02);
+    const harness = await helperHarness({ poster: opaqueFrame });
+    const onFrame = vi.fn();
+    const onLost = vi.fn();
+    const attachment = await harness.client.attachDisplay(
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      onFrame,
+      onLost,
+    );
+    try {
+      await vi.waitFor(() =>
+        expect(onFrame).toHaveBeenCalledExactlyOnceWith(Buffer.from(opaqueFrame)),
+      );
+      expect(onLost).not.toHaveBeenCalled();
+
+      // Invalid sequences are ignored without writing to the socket; valid sequences are forwarded.
+      attachment.ack(0);
+      attachment.ack(-1);
+      attachment.ack(1.5);
+      attachment.ack(Number.NaN);
+      attachment.ack(Number.MAX_SAFE_INTEGER + 1);
+      attachment.ack(7);
+      await vi.waitFor(() =>
+        expect(
+          harness.received.filter((f) => (f as { readonly type?: unknown }).type === "display.ack"),
+        ).toEqual([
+          { type: "display.ack", sequence: 0 },
+          { type: "display.ack", sequence: 7 },
+        ]),
+      );
+    } finally {
+      attachment.close();
+    }
+  });
+
   it("sends the remaining native owner input budget and rejects a late receipt", async () => {
     const h = await helperHarness({
       hello: {
@@ -623,6 +660,7 @@ describe.runIf(process.platform === "darwin")("ComputerUseHelperClient", () => {
     await expect(harness.client.handshake()).resolves.toMatchObject({ helperVersion: "1" });
     expect(harness.commands()).toContain(`/usr/bin/open -g -a ${harness.helperAppPath}`);
     // The signature is checked before anything is launched.
+    expect(harness.commands()).toContain("/usr/bin/codesign");
     expect(harness.commands().indexOf("/usr/bin/codesign")).toBeLessThan(
       harness.commands().indexOf("/usr/bin/open"),
     );
@@ -650,6 +688,17 @@ describe.runIf(process.platform === "darwin")("ComputerUseHelperClient", () => {
     expect(harness.commands()).not.toContain("/usr/bin/open");
   });
 
+  it("verifies the live peer on every reconnect without checking the installed bundle", async () => {
+    const verifyPeer = vi.fn(async () => undefined);
+    const harness = await helperHarness({ verifyPeer });
+    await harness.client.handshake();
+    await harness.client.disconnect();
+    await harness.client.handshake();
+    expect(verifyPeer).toHaveBeenCalledTimes(2);
+    expect(harness.commands()).not.toContain("/usr/bin/codesign");
+    expect(harness.commands()).not.toContain("/usr/bin/open");
+  });
+
   it("verifies the connected socket peer before sending hello", async () => {
     const verifyPeer = vi.fn(async () => {
       throw new Error("wrong peer");
@@ -671,6 +720,7 @@ describe.runIf(process.platform === "darwin")("ComputerUseHelperClient", () => {
 
     await expect(harness.client.handshake()).resolves.toMatchObject({ helperVersion: "1" });
 
+    expect(harness.commands()).toContain("/usr/bin/codesign");
     expect(harness.commands()).toContain(`/usr/bin/open -n -g -a ${harness.helperAppPath}`);
     // The listener that held the socket at launch was never spoken to: the
     // new instance's was, once it had bound the path again.

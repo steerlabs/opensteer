@@ -360,6 +360,37 @@ describe("BrowserSignInRequestBody, one line per Chrome", () => {
     expect(allowedSources()).toEqual([newId]);
   });
 
+  it("finishes a reinstall while the old profile stays offline and waits for Allow", async () => {
+    const old = source(macId, "Helium on Mac", { connected: false });
+    const work = source(workId, "Work Chrome", { extensionVersion: "1.4.0" });
+    bundledExtensionVersion = "1.4.0";
+    candidates = [
+      {
+        name: "Helium on Mac",
+        reconnectReason: "update-required",
+        sourceId: macId,
+        status: "offline",
+      },
+    ];
+    connectedSources = [old, { ...work, connected: false }];
+    await render({ environment: desktop() });
+    await click("Reconnect");
+
+    // Another saved profile coming online cannot satisfy this reconnect.
+    connectedSources = [old, work];
+    await tick(1);
+    expect(buttonLabels()).toContain("Cancel");
+
+    // After a reinstall the extension has no record of the old ID to retire it.
+    connectedSources = [old, work, source(newId, "Helium", { extensionVersion: "1.4.0" })];
+    candidates = [...candidates, { name: "Helium", sourceId: newId, status: "available" }];
+    await tick(1);
+    expect(buttonLabels()).not.toContain("Cancel");
+    expect(allowedSources()).toEqual([]);
+    await click("Allow");
+    expect(allowedSources()).toEqual([newId]);
+  });
+
   it("makes Reconnect the answer when Opensteer’s address changed", async () => {
     candidates = [
       {

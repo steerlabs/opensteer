@@ -9,6 +9,7 @@ import { MockHostClient } from "../mock/mock-host-client.js";
 import type { TranscriptFixtureSnapshot } from "./client.js";
 import { placeList, samePlaceListSource } from "./places.js";
 import {
+  startPageEnterRow,
   startPageIndex,
   startPageModel,
   startPageResults,
@@ -546,6 +547,386 @@ describe("start page projection", () => {
           { kind: "guest" },
         ),
       ).toMatchObject({ available: false, presentation: { name: "Profile unavailable" } });
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("ranks best open tab or starting app first under lead: open-tab, with web row second", async () => {
+    const client = new MockHostClient({ latencyMs: 0, now });
+    try {
+      await client.load();
+      const snapshot = client.getSnapshot();
+      const approvedApps = await client.listApprovedComputerApps();
+      const pluginsResult = await client.rpc["plugins.installed.list"]({ hasPage: true });
+      const plugins = pluginsResult.ok ? (pluginsResult.data.plugins ?? []) : [];
+      const index = startPageIndex({ snapshot, approvedApps, plugins });
+
+      // Words matching a tab put that tab first, then Search the web, then remaining matches.
+      const launch = startPageResults(index, {
+        query: "launch",
+        choice: { kind: "guest" },
+        lead: "open-tab",
+        limit: 12,
+        history: [
+          {
+            profileId: work,
+            url: "https://launch.example/",
+            title: "Launch guide",
+            typedCount: 1,
+            visitCount: 1,
+            lastVisitAt: now().toISOString(),
+          },
+        ],
+      });
+      expect(launch[0]?.kind).toBe("tab");
+      expect(launch[1]?.kind).toBe("search");
+      // Remaining open tabs come before Recent under lead: "open-tab".
+      const firstRecent = launch.findIndex((row) => row.kind === "recent");
+      const lastTab = launch.findLastIndex((row) => row.kind === "tab");
+      expect(firstRecent).toBeGreaterThan(lastTab);
+      expect(startPageEnterRow(launch)).toBe(launch[0]);
+
+      // An exact-address open tab wins over Go; a partial host match does not.
+      const exactPage = index.places.find(
+        (entry) =>
+          entry.place.kind === "page" &&
+          entry.place.availability !== "unavailable" &&
+          typeof entry.place.tab.url === "string" &&
+          entry.place.tab.url.startsWith("https://"),
+      )!.place;
+      const exactUrl = exactPage.tab.url!;
+      const exactHost = new URL(exactUrl).host;
+      const exactRows = startPageResults(index, {
+        query: exactUrl,
+        choice: { kind: "guest" },
+        lead: "open-tab",
+      });
+      expect(exactRows[0]).toMatchObject({ kind: "tab", key: exactPage.key });
+      expect(exactRows[1]).toMatchObject({ kind: "address", action: { kind: "open-url" } });
+
+      // Under lead: "exact-tab" (New tab), exact address also switches to the open tab,
+      // while plain words still lead with Search the web.
+      const exactNewTab = startPageResults(index, {
+        query: exactUrl,
+        choice: { kind: "guest" },
+        lead: "exact-tab",
+      });
+      expect(exactNewTab[0]).toMatchObject({ kind: "tab", key: exactPage.key });
+      expect(exactNewTab[1]).toMatchObject({ kind: "address", action: { kind: "open-url" } });
+      expect(
+        startPageResults(index, {
+          query: "coffee",
+          choice: { kind: "guest" },
+          lead: "exact-tab",
+        })[0]?.kind,
+      ).toBe("search");
+      // Default lead: "web" keeps navigate first for desktop address bars.
+      expect(startPageResults(index, { query: exactUrl, choice: { kind: "guest" } })[0]?.kind).toBe(
+        "address",
+      );
+
+      // A different path/host (partial match) keeps Go first even under lead: "open-tab".
+      const subHost = `sub.${exactHost}`;
+      const partialRows = startPageResults(index, {
+        query: subHost,
+        choice: { kind: "guest" },
+        lead: "open-tab",
+      });
+      expect(partialRows[0]).toMatchObject({
+        kind: "address",
+        action: { kind: "open-url", url: `https://${subHost}/` },
+      });
+
+      // No matching tab: an app whose name starts with the phrase leads; inside-word matches do not.
+      const calendar = startPageResults(index, {
+        query: "calendar",
+        choice: { kind: "guest" },
+        lead: "open-tab",
+      });
+      expect(calendar[0]).toMatchObject({ kind: "app", title: "Calendar" });
+      expect(calendar[1]?.kind).toBe("search");
+
+      const budget = startPageResults(index, {
+        query: "budget",
+        choice: { kind: "guest" },
+        lead: "open-tab",
+      });
+      expect(budget[0]?.kind).toBe("search");
+      expect(budget.some((row) => row.title === "Trip budget")).toBe(true);
+
+      const trip = startPageResults(index, {
+        query: "trip",
+        choice: { kind: "guest" },
+        lead: "open-tab",
+      });
+      expect(trip[0]).toMatchObject({ kind: "app", title: "Trip budget" });
+      expect(trip[1]?.kind).toBe("search");
+
+      // Unavailable tabs are never the best match ahead of Search the web.
+      const unavailable = startPageResults(index, {
+        query: "old draft",
+        choice: { kind: "guest" },
+        lead: "open-tab",
+      });
+      expect(unavailable[0]?.kind).toBe("search");
+      expect(unavailable[1]).toMatchObject({ kind: "tab", title: "Old draft", available: false });
+
+      // includeWeb: false omits web, suggestion and recent rows; unavailable-only yields null enter row.
+      const noWebUnavailable = startPageResults(index, {
+        query: "old draft",
+        choice: { kind: "guest" },
+        lead: "open-tab",
+        includeWeb: false,
+      });
+      expect(noWebUnavailable).toHaveLength(1);
+      expect(noWebUnavailable[0]).toMatchObject({ title: "Old draft", available: false });
+      expect(startPageEnterRow(noWebUnavailable)).toBeNull();
+
+      const noWebApps = startPageResults(index, {
+        query: "budget",
+        choice: { kind: "guest" },
+        lead: "open-tab",
+        includeWeb: false,
+        history: [
+          {
+            profileId: work,
+            url: "https://budget.example/",
+            title: "Budget",
+            typedCount: 1,
+            visitCount: 1,
+            lastVisitAt: now().toISOString(),
+          },
+        ],
+      });
+      expect(noWebApps.some((row) => row.kind === "search" || row.kind === "recent")).toBe(false);
+      expect(startPageEnterRow(noWebApps)).toMatchObject({ title: "Trip budget" });
+
+      // preferredPlaceKeys stable-partitions equal-scoring tab matches (e.g. tabs in the same group).
+      const group = snapshot.tabs.layout.items.flatMap((item) =>
+        item.kind === "group" ? [item.group] : [],
+      )[0]!;
+      const lastInGroup = group.tabIds.at(-1)!;
+      const byGroup = startPageResults(index, {
+        query: "prep",
+        choice: { kind: "guest" },
+        lead: "open-tab",
+        preferredPlaceKeys: new Set([lastInGroup]),
+      });
+      expect(byGroup[0]).toMatchObject({ kind: "tab", key: lastInGroup });
+
+      // limit is honoured (Tabs passes 12; default caps at 8).
+      const manyHistory: BrowserHistoryPage[] = Array.from({ length: 15 }, (_, at) => ({
+        profileId: work,
+        url: `https://alpha-${at}.example/`,
+        title: `Alpha ${at}`,
+        typedCount: 1,
+        visitCount: 1,
+        lastVisitAt: now().toISOString(),
+      }));
+      expect(
+        startPageResults(index, {
+          query: "alpha",
+          choice: { kind: "guest" },
+          lead: "open-tab",
+          history: manyHistory,
+        }),
+      ).toHaveLength(8);
+      expect(
+        startPageResults(index, {
+          query: "alpha",
+          choice: { kind: "guest" },
+          lead: "open-tab",
+          limit: 12,
+          history: manyHistory,
+        }),
+      ).toHaveLength(12);
+
+      // Non-page tabs (windows/plugins/phones) whose title resembles a URL never win as exact URL.
+      const places = placeList(snapshot);
+      const pagePlace = places.find((each) => each.kind === "page" && each.tab.url)!;
+      const tabKey = (id: string) => id as (typeof places)[number]["key"];
+      const windowNamedLikeUrl = {
+        ...places[0]!,
+        kind: "window" as const,
+        key: tabKey("window:example"),
+        title: "example.com",
+        site: null,
+        tab: { ...places[0]!.tab, tabId: tabKey("window:example"), url: undefined },
+      };
+      const mixedIndex = startPageIndex({
+        snapshot,
+        places: [windowNamedLikeUrl, ...places],
+        approvedApps,
+      });
+      for (const lead of ["exact-tab", "open-tab"] as const) {
+        const rows = startPageResults(mixedIndex, {
+          query: "example.com",
+          choice: { kind: "guest" },
+          lead,
+        });
+        expect(rows[0]).toMatchObject({
+          kind: "address",
+          action: { kind: "open-url", url: "https://example.com/" },
+        });
+      }
+
+      // Explicit typed URL preserves host and case-sensitive path instead of silently snapping to a
+      // historical www./lowercased entry; accepted autocomplete completion still resolves history.
+      const wwwDocsPlace = {
+        ...pagePlace,
+        key: tabKey("tab:www-docs"),
+        title: "Example Docs",
+        site: "example.com",
+        tab: {
+          ...pagePlace.tab,
+          tabId: tabKey("tab:www-docs"),
+          url: "https://www.example.com/docs",
+          title: "Example Docs",
+        },
+      };
+      const docsIndex = startPageIndex({ snapshot, places: [wwwDocsPlace, ...places] });
+      const typedHistory: BrowserHistoryPage[] = [
+        {
+          profileId: work,
+          url: "https://www.example.com/docs",
+          title: "Example Docs",
+          typedCount: 3,
+          visitCount: 5,
+          lastVisitAt: now().toISOString(),
+        },
+      ];
+      const explicitCase = startPageResults(docsIndex, {
+        query: "example.com/Docs",
+        choice: { kind: "guest" },
+        history: typedHistory,
+        lead: "exact-tab",
+      });
+      expect(explicitCase[0]).toMatchObject({
+        kind: "address",
+        action: { kind: "open-url", url: "https://example.com/Docs" },
+      });
+      const explicitScheme = startPageResults(docsIndex, {
+        query: "https://example.com/docs",
+        choice: { kind: "guest" },
+        history: typedHistory,
+        lead: "web",
+      });
+      expect(explicitScheme[0]).toMatchObject({
+        kind: "address",
+        action: { kind: "open-url", url: "https://example.com/docs" },
+      });
+      const acceptedCompletion = startPageResults(docsIndex, {
+        query: "example.com/do",
+        completion: "example.com/docs",
+        choice: { kind: "guest" },
+        history: typedHistory,
+        lead: "web",
+      });
+      expect(acceptedCompletion[0]).toMatchObject({
+        kind: "address",
+        action: { kind: "open-url", url: "https://www.example.com/docs" },
+      });
+      // After ArrowRight/End accepts the completion (raw = completion, completion = null), the
+      // historical www. URL is still preserved until the user edits it.
+      const committedCompletion = startPageResults(docsIndex, {
+        query: "example.com/docs",
+        completion: null,
+        choice: { kind: "guest" },
+        history: typedHistory,
+        lead: "web",
+      });
+      expect(committedCompletion[0]).toMatchObject({
+        kind: "address",
+        action: { kind: "open-url", url: "https://www.example.com/docs" },
+      });
+
+      // Colliding page tabs across profiles/devices include provenance in `detail`.
+      const workProfile = snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
+      const tabWork = {
+        ...pagePlace,
+        key: tabKey("tab:collide-work"),
+        title: "Billing",
+        site: "billing.example",
+        identity: {
+          kind: "profile" as const,
+          profileId: workProfile.id,
+          name: "Work",
+          initial: "W",
+          tint: "#6e77c7",
+          available: true,
+        },
+        device: { machineId: "dev_1", name: "Mac mini" },
+        tab: {
+          ...pagePlace.tab,
+          tabId: tabKey("tab:collide-work"),
+          url: "https://billing.example/",
+        },
+      };
+      const tabGuestA = {
+        ...tabWork,
+        key: tabKey("tab:collide-guest-a"),
+        identity: { kind: "guest" as const, name: "Guest" as const },
+        tab: { ...tabWork.tab, tabId: tabKey("tab:collide-guest-a") },
+      };
+      const tabGuestB = {
+        ...tabGuestA,
+        key: tabKey("tab:collide-guest-b"),
+        device: { machineId: "dev_2", name: "Alex's iPhone" },
+        tab: { ...tabGuestA.tab, tabId: tabKey("tab:collide-guest-b") },
+      };
+      const collidingIndex = startPageIndex({
+        snapshot,
+        places: [tabWork, tabGuestA, tabGuestB],
+      });
+      const collidingRows = startPageResults(collidingIndex, {
+        query: "billing",
+        choice: { kind: "guest" },
+        lead: "open-tab",
+      }).filter((row) => row.kind === "tab");
+      expect(collidingRows.map((row) => row.detail)).toEqual([
+        "https://billing.example/ · Work",
+        "https://billing.example/ · Guest · Mac mini",
+        "https://billing.example/ · Guest · Alex's iPhone",
+      ]);
+
+      // Exact URL with Guest selected still switches to an existing Work tab at that exact URL.
+      const guestExactWork = startPageResults(startPageIndex({ snapshot, places: [tabWork] }), {
+        query: "billing.example",
+        choice: { kind: "guest" },
+        lead: "open-tab",
+      });
+      expect(guestExactWork[0]).toMatchObject({ kind: "tab", key: tabKey("tab:collide-work") });
+
+      // preferredPlaceKeys wins equal-score ties, but loses to a genuinely stronger outside match.
+      const scopedWeak = {
+        ...pagePlace,
+        key: tabKey("tab:scoped-weak"),
+        title: "Quarterly report notes",
+        tab: {
+          ...pagePlace.tab,
+          tabId: tabKey("tab:scoped-weak"),
+          url: "https://docs.example/notes",
+        },
+      };
+      const outsideStrong = {
+        ...pagePlace,
+        key: tabKey("tab:outside-strong"),
+        title: "Notes",
+        tab: {
+          ...pagePlace.tab,
+          tabId: tabKey("tab:outside-strong"),
+          url: "https://notes.example/",
+        },
+      };
+      const strengthIndex = startPageIndex({ snapshot, places: [scopedWeak, outsideStrong] });
+      const strengthRows = startPageResults(strengthIndex, {
+        query: "notes",
+        choice: { kind: "guest" },
+        lead: "open-tab",
+        preferredPlaceKeys: new Set([tabKey("tab:scoped-weak")]),
+      });
+      expect(strengthRows[0]).toMatchObject({ kind: "tab", key: tabKey("tab:outside-strong") });
     } finally {
       client.dispose();
     }

@@ -1,4 +1,5 @@
 import CoreMedia
+import CoreVideo
 import Foundation
 import VideoToolbox
 
@@ -59,10 +60,25 @@ enum MacVideoEncoder {
       VTCompressionSessionInvalidate(session)
       return nil
     }
-    // Best-effort zero internal frame delay; applied outside the required guard so encoders
-    // that do not expose this property keep the preferred low-latency configuration.
+    // Best-effort zero internal frame delay, explicit BT.709 VUI color signaling, and
+    // burst-capping DataRateLimits on non-low-latency fallback configs. Applied outside
+    // the required guard so encoders that do not expose a property keep the preferred profile.
     _ = VTSessionSetProperty(
       session, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: NSNumber(value: 0))
+    _ = VTSessionSetProperty(
+      session, key: kVTCompressionPropertyKey_ColorPrimaries,
+      value: kCVImageBufferColorPrimaries_ITU_R_709_2)
+    _ = VTSessionSetProperty(
+      session, key: kVTCompressionPropertyKey_TransferFunction,
+      value: kCVImageBufferTransferFunction_ITU_R_709_2)
+    _ = VTSessionSetProperty(
+      session, key: kVTCompressionPropertyKey_YCbCrMatrix,
+      value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+    if !configuration.lowLatency {
+      _ = VTSessionSetProperty(
+        session, key: kVTCompressionPropertyKey_DataRateLimits,
+        value: dataRateLimits(for: plan.bitrate))
+    }
     guard VTCompressionSessionPrepareToEncodeFrames(session) == noErr,
       usesRequiredHardware(session)
     else {
@@ -85,11 +101,26 @@ enum MacVideoEncoder {
     status == kVTPropertyNotSupportedErr || (status == noErr && reportedHardware == true)
   }
 
+  static func dataRateLimits(for bitrate: Int) -> CFArray {
+    let bytesPerSecond = max(1, Int((Double(bitrate) / 8.0 * 1.25).rounded()))
+    return [NSNumber(value: bytesPerSecond), NSNumber(value: 1.0)] as CFArray
+  }
+
   /// Retargets a live session; both properties change without a new session.
-  static func retarget(_ session: VTCompressionSession, _ plan: MacVideoRate.Plan) -> Bool {
-    VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate,
-      value: NSNumber(value: plan.bitrate)) == noErr
-      && VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate,
+  static func retarget(
+    _ session: VTCompressionSession, _ plan: MacVideoRate.Plan, lowLatency: Bool = true
+  ) -> Bool {
+    guard
+      VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate,
+        value: NSNumber(value: plan.bitrate)) == noErr,
+      VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate,
         value: NSNumber(value: plan.fps)) == noErr
+    else { return false }
+    if !lowLatency {
+      _ = VTSessionSetProperty(
+        session, key: kVTCompressionPropertyKey_DataRateLimits,
+        value: dataRateLimits(for: plan.bitrate))
+    }
+    return true
   }
 }

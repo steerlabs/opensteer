@@ -130,7 +130,8 @@ import type { RootParamList } from "../navigation.js";
 import type { NativeMenuOption, NativeMenuSection } from "../thread/composer-menu.js";
 import { ThreadPane, type ThreadHeaderState } from "../thread/thread-pane.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
-import { Pane, useContentInsets } from "../ui/pane.js";
+import { InsetView, Pane, TopBandRow, useContentInsets, useTopBand } from "../ui/pane.js";
+import { topRowRegion } from "../ui/top-band.js";
 import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
 import { ActionLine } from "../ui/action-line.js";
 import { useConnectionReady } from "../ui/connection-live.js";
@@ -198,15 +199,22 @@ function useArrivalSettled(arrival: TabRoute["arrival"]): void {
       if (!event.data.closing) navigation.setParams({ arrival: undefined });
     });
   }, [arrival, navigation]);
-  // The card this tab opened out of lets go once the tab is drawn under it: it arrived with no
-  // transition to wait out, so that is the frame after its first. Decided as it mounts, so the
-  // arrival being let go above, in whatever order, never takes the card's release with it.
+  // The card this tab opened out of overlaps its expansion with mounting this screen and lets go
+  // once both the expansion completes and this screen has drawn. Leaving early cancels the overlay.
   const [fromCard] = useState(arrival === "card");
+  const [zoomId] = useState<number | undefined>(() =>
+    fromCard ? (zoom?.activeId?.() ?? undefined) : undefined,
+  );
   useEffect(() => {
-    if (!fromCard || zoom === null) return;
-    const frame = requestAnimationFrame(() => zoom.arrived());
-    return () => cancelAnimationFrame(frame);
-  }, [fromCard, zoom]);
+    if (!fromCard || zoom === null || zoomId === undefined) return;
+    const frame = requestAnimationFrame(() => zoom.arrived(zoomId));
+    const remove = navigation.addListener("beforeRemove", () => zoom.cancel(zoomId));
+    return () => {
+      cancelAnimationFrame(frame);
+      remove();
+      zoom.cancel(zoomId);
+    };
+  }, [fromCard, navigation, zoom, zoomId]);
 }
 
 const selectAuthorizedUserId = (snapshot: HostSnapshot): string | null =>
@@ -466,6 +474,7 @@ type WorkspaceViewer =
   | {
       readonly kind: "page";
       readonly sessionId: string;
+      readonly surfaceId: TabId;
     };
 
 /**
@@ -503,7 +512,7 @@ function ViewedTab(
   // Native creation is asynchronous. Draw the local bar immediately, with no Host activation
   // during the interval between inserting the provisional row and the first native snapshot.
   const viewer: WorkspaceViewer | null = local
-    ? { kind: "page", sessionId: localSessionId ?? tab.tabId }
+    ? { kind: "page", sessionId: localSessionId ?? tab.tabId, surfaceId: tab.tabId }
     : state.status === "ready"
       ? state.viewer
       : (state.status === "activating" || state.status === "waiting") &&
@@ -513,12 +522,7 @@ function ViewedTab(
         ? last.current.viewer
         : null;
   if (viewer && !starting) last.current = { viewer, localTabId: local ? tab.tabId : null };
-  const nativeOffline =
-    (tab.kind === "window" || tab.kind === "phone") && tab.unavailableCode === "computer-offline";
-  if (
-    !available &&
-    !(nativeOffline && (reconnect.state === "reconnecting" || reconnect.state === "timed-out"))
-  )
+  if (!available && reconnect.state !== "reconnecting" && reconnect.state !== "timed-out")
     return (
       <Screen>
         <UnavailableTab
@@ -715,7 +719,8 @@ function Focused(
     [navigation],
   );
 
-  // A new tab of this page's profile, over this one, so Back returns here.
+  // A new tab asked for from this page's bar answers over the page.
+  const hereId = useHereDeviceId(deploymentId);
   const opening = useScreenAction(
     hostClient,
     tabActionKey("newTab", tab.tabId),
@@ -736,6 +741,7 @@ function Focused(
           navigation,
           hostClient,
           deploymentId,
+          localMachineId: hereId,
           target,
           address: url,
           ...(route.threadId === undefined ? {} : { threadId: route.threadId }),
@@ -753,6 +759,7 @@ function Focused(
     [
       deploymentId,
       hostClient,
+      hereId,
       navigation,
       opening,
       route.threadId,
@@ -812,13 +819,6 @@ function Focused(
   // Closing only takes the tab off the list: an app's server and an agent's work go on.
   const closing = useTabClose(hostClient, tab.tabId);
   const appId = viewer.kind === "plugin" ? viewer.pluginId : null;
-  // A page this phone draws itself runs edge to edge, as Safari's does: under the status bar and
-  // the home indicator, with its own bar keeping clear of them.
-
-  const localPage =
-    viewer.kind === "page" &&
-    (phoneManager?.localPresentation(deploymentId, tab.tabId) != null ||
-      localTabStarting(hostClient, tab.tabId));
   const appReload = useRef<(() => void) | null>(null);
   const reloadApp = useCallback(() => appReload.current?.(), []);
   const openAppThread = useCallback(() => {
@@ -874,7 +874,6 @@ function Focused(
   const companionShown = companion !== null;
   const pairedChrome = paired && companionShown && viewer.kind === "page";
   const place = useMemo(() => ({ hostClient, tabId: tab.tabId }), [hostClient, tab.tabId]);
-  const hereId = useHereDeviceId(deploymentId);
   const placeAction = useMemo(
     () => ({ onAsk: () => onAsk("task"), onShowAgents }),
     [onAsk, onShowAgents],
@@ -931,6 +930,13 @@ function Focused(
     label: "Close tab",
     onPress: closing.close,
   };
+  // A new tab asked for from this page's bar answers over the page.
+  const notices =
+    opening.line === null ? null : (
+      <View style={styles.pageLine}>
+        <ActionLine line={opening.line} onDismiss={opening.dismiss} />
+      </View>
+    );
   const body =
     viewer.kind === "plugin" ? (
       <ConversationLinksProvider
@@ -977,6 +983,7 @@ function Focused(
         hereId={hereId}
         editAddress={route.editAddress === true}
         hostClient={hostClient}
+        notices={notices}
         onOpenTab={onOpenTab}
         onPopup={onPopup}
         onReactivate={props.onReactivate}
@@ -985,7 +992,7 @@ function Focused(
         onViewing={setPage}
         pair={pair}
         sessionId={viewer.sessionId}
-        tabId={route.tabId}
+        tabId={viewer.surfaceId}
       />
     ) : null;
   const companionActions = (threadId: string): readonly NativeMenuOption[] => [
@@ -1061,13 +1068,6 @@ function Focused(
                 />
               ),
           };
-  // A new tab asked for from this page's bar answers over the page.
-  const notices =
-    opening.line === null ? null : (
-      <View style={styles.pageLine}>
-        <ActionLine line={opening.line} onDismiss={opening.dismiss} />
-      </View>
-    );
   return (
     <PlaceBarProvider
       action={placeAction}
@@ -1090,7 +1090,7 @@ function Focused(
         verticalBar={verticalBar}
       />
       <PagePairSurface
-        bleed={appId !== null ? "app" : localPage ? "page" : null}
+        bleed={appId !== null ? "app" : viewer.kind === "page" ? "page" : null}
         body={body}
         companion={second}
         // Only Android's app bar is in the room's way: on iOS an app runs under a
@@ -1232,6 +1232,7 @@ function BrowserTab(props: {
   readonly hereId: string | null;
   readonly editAddress: boolean;
   readonly hostClient: HostClient;
+  readonly notices?: ReactNode;
   readonly onOpenTab: (url: string) => void;
   readonly onPopup: (tabId: string) => void;
   /** Ask the Host to open this tab again, as the person's own Open. */
@@ -1387,52 +1388,63 @@ function BrowserTab(props: {
   const [trying, setTrying] = useState(false);
   if (!local && !starting && closeUnconfirmed) {
     return (
-      <TabStatus
-        action={{
-          label: closeUnconfirmed.action,
-          onPress: () => {
-            if (dismissingUnconfirmed) return;
-            setDismissingUnconfirmed(true);
-            void dismissBrowserSession(hostClient, closeUnconfirmed.sessionId)
-              .catch(() => Alert.alert(closeUnconfirmed.title, "Try again in a moment."))
-              .finally(() => setDismissingUnconfirmed(false));
-          },
-        }}
-        detail={closeUnconfirmed.detail}
-        title={closeUnconfirmed.title}
-      />
+      <InsetView style={styles.fill}>
+        {props.notices}
+        <TabStatus
+          action={{
+            label: closeUnconfirmed.action,
+            onPress: () => {
+              if (dismissingUnconfirmed) return;
+              setDismissingUnconfirmed(true);
+              void dismissBrowserSession(hostClient, closeUnconfirmed.sessionId)
+                .catch(() => Alert.alert(closeUnconfirmed.title, "Try again in a moment."))
+                .finally(() => setDismissingUnconfirmed(false));
+            },
+          }}
+          detail={closeUnconfirmed.detail}
+          title={closeUnconfirmed.title}
+        />
+      </InsetView>
     );
   }
   if (!local && !starting && startFailure && sleep.browser.kind === "failed") {
     const computerId = sleep.browser.computerId;
     return (
-      <TabStatus
-        action={{
-          label: trying ? browserSleepWords.trying : browserSleepWords.tryAgain,
-          onPress: () => {
-            if (trying) return;
-            setTrying(true);
-            void restartPooledBrowser(hostClient, computerId)
-              .catch((error: unknown) =>
-                Alert.alert(browserSleepWords.failedTitle, browserRestartFailure(error)),
-              )
-              .finally(() => setTrying(false));
-          },
-        }}
-        also={
-          startFailure.contactSupport
-            ? { label: browserSleepWords.contactSupport, onPress: () => contactSupport() }
-            : undefined
-        }
-        detail={startFailure.detail}
-        title={startFailure.title}
-      />
+      <InsetView style={styles.fill}>
+        {props.notices}
+        <TabStatus
+          action={{
+            label: trying ? browserSleepWords.trying : browserSleepWords.tryAgain,
+            onPress: () => {
+              if (trying) return;
+              setTrying(true);
+              void restartPooledBrowser(hostClient, computerId)
+                .catch((error: unknown) =>
+                  Alert.alert(browserSleepWords.failedTitle, browserRestartFailure(error)),
+                )
+                .finally(() => setTrying(false));
+            },
+          }}
+          also={
+            startFailure.contactSupport
+              ? { label: browserSleepWords.contactSupport, onPress: () => contactSupport() }
+              : undefined
+          }
+          detail={startFailure.detail}
+          title={startFailure.title}
+        />
+      </InsetView>
     );
   }
   // Nothing the person does helps a browser being set up or paused: its words, and no action.
   const notReady = browserNotReady(sleep.browser);
   if (!local && !starting && notReady)
-    return <TabStatus detail={notReady.detail} title={notReady.title} waiting={notReady.waiting} />;
+    return (
+      <InsetView style={styles.fill}>
+        {props.notices}
+        <TabStatus detail={notReady.detail} title={notReady.title} waiting={notReady.waiting} />
+      </InsetView>
+    );
 
   // One page per tab: a new session under the same tab (the Host restoring it, a reconnect) is
   // followed in place, so the page, its address and this phone's own view never remount.
@@ -1440,6 +1452,7 @@ function BrowserTab(props: {
     <BrowserPage
       localExpired={expired}
       nativeContent={nativeContent}
+      notices={props.notices}
       presence={props.presence}
       arrival={shown.current.arrival}
       connected={props.connected}
@@ -1490,13 +1503,21 @@ function BrowserTab(props: {
   if (live && session !== null) return page(undefined);
   if (session?.state === "closed" || session?.state === "failed")
     return (
-      <TabStatus
-        action={{ label: "Open again", onPress: props.onReactivate }}
-        detail={session.state === "failed" ? session.error : null}
-        title={session.state === "failed" ? "This page stopped working" : "This page is asleep"}
-      />
+      <InsetView style={styles.fill}>
+        {props.notices}
+        <TabStatus
+          action={{ label: "Open again", onPress: props.onReactivate }}
+          detail={session.state === "failed" ? session.error : null}
+          title={session.state === "failed" ? "This page stopped working" : "This page is asleep"}
+        />
+      </InsetView>
     );
-  return <TabStatus title="Opening…" waiting />;
+  return (
+    <InsetView style={styles.fill}>
+      {props.notices}
+      <TabStatus title="Opening…" waiting />
+    </InsetView>
+  );
 }
 
 /** An app's menu, beside the way out in its pane's own top row while a Thread is beside it. */
@@ -1547,6 +1568,7 @@ const AppTab = memo(function AppTab(props: {
     hostClient,
   );
   const insets = useContentInsets();
+  const band = useTopBand();
   const headerHeight = useHeaderHeight();
   const known = useHostSelector(hostClient, (snapshot) => snapshot.deploymentShape !== null);
   // What the pane's own row covers, its top inset included, as last measured.
@@ -1557,7 +1579,7 @@ const AppTab = memo(function AppTab(props: {
   }, []);
   const top =
     pair !== null
-      ? (row ?? insets.top + space[4] + touchTarget + space[8])
+      ? (row ?? topRowRegion(band, appRowGap))
       : // Under a transparent bar, the pane's safe area is the bar's height.
         Platform.OS === "ios"
         ? Math.max(insets.top, headerHeight)
@@ -1617,32 +1639,28 @@ const AppTab = memo(function AppTab(props: {
         </View>
       )}
       {pair === null ? null : (
-        <View
+        <TopBandRow
+          band={band}
+          gap={appRowGap}
           onLayout={onRowLayout}
-          pointerEvents="box-none"
-          style={[
-            styles.appRow,
-            {
-              paddingLeft: space[12] + insets.left,
-              paddingRight: space[12] + insets.right,
-              paddingTop: insets.top + space[4],
-            },
-          ]}
+          style={styles.appRowBand}
           testID="app-pane-bar"
         >
-          <ToolbarLeave ownRow />
-          <View pointerEvents="box-none" style={styles.appRowTitle}>
-            <AppPill
-              floating
-              maxWidth={companionPillWidth}
-              place={props.place}
-              sections={pair.sections}
-              title={props.title}
-            />
+          <View pointerEvents="box-none" style={styles.appRow}>
+            <ToolbarLeave ownRow />
+            <View pointerEvents="box-none" style={styles.appRowTitle}>
+              <AppPill
+                floating
+                maxWidth={companionPillWidth}
+                place={props.place}
+                sections={pair.sections}
+                title={props.title}
+              />
+            </View>
+            {/* Balances Back, so the name is centred over the pane as a bar's title is. */}
+            <View style={styles.appRowBalance} />
           </View>
-          {/* Balances Back, so the name is centred over the pane as a bar's title is. */}
-          <View style={styles.appRowBalance} />
-        </View>
+        </TopBandRow>
       )}
     </View>
   );
@@ -1838,16 +1856,11 @@ function PagePair(
               <NoticesOver>{props.notices}</NoticesOver>
             </View>
           ) : (
-            // The page's own controls and picture keep to the pane's insets: its address, its
-            // dialogs and the remote picture a tap is mapped into. A page on this phone runs
-            // under them instead and keeps its own bar clear; the view is the same either way,
-            // so the page never remounts as it starts or stops being drawn here.
+            // Browser pages (local or streamed) own all four edges, placing their own top band,
+            // side columns, foot bar, rail capsule and notices without double padding. Other
+            // surfaces (Mac apps, phone displays) stay inside the pane's insets.
             <PageInsetView bled={props.bleed === "page"} style={styles.fill} testID="page-content">
-              {props.bleed === "page" ? (
-                <NoticesAbove>{props.notices}</NoticesAbove>
-              ) : (
-                props.notices
-              )}
+              {props.bleed === "page" ? null : props.notices}
               {props.body}
             </PageInsetView>
           )}
@@ -1942,20 +1955,6 @@ function PageInsetView(props: {
   );
 }
 
-/** Lines over a page that runs under the status bar: kept clear of it, and of the notch beside. */
-function NoticesAbove(props: { readonly children: ReactNode }): ReactNode {
-  const insets = useContentInsets();
-  if (props.children === null || props.children === undefined) return null;
-  return (
-    <View
-      style={{ paddingLeft: insets.left, paddingRight: insets.right, paddingTop: insets.top }}
-      testID="page-notices"
-    >
-      {props.children}
-    </View>
-  );
-}
-
 /** What the pair's reserved regions ask of each pane's edges, in its own place. */
 function pairClearances(
   bounds: Size,
@@ -2001,14 +2000,17 @@ function pairClearances(
   return { conversationClearance: clearance, pageClearance: clearance };
 }
 
+const appRowGap = { above: space[4], below: space[8] } as const;
+const companionPillGap = { above: space[8], below: space[4] } as const;
+
 /**
- * The pane beside a page under its pill: the pill in the pane's own top safe
- * area, and a transcript that starts below it and scrolls beneath it, as the
- * standalone Thread's does under its bar.
+ * The pane beside a page under its pill: the pill in the pane's own top band
+ * or safe area, and a transcript that starts below it and scrolls beneath it,
+ * as the standalone Thread's does under its bar.
  */
 function CompanionPane(props: { readonly companion: PairCompanion }): ReactNode {
   const { companion } = props;
-  const insets = useContentInsets();
+  const band = useTopBand();
   // What the pill covers, top inset and gaps included, as last measured.
   const [covered, setCovered] = useState<number | null>(null);
   const onPillLayout = useCallback((event: LayoutChangeEvent) => {
@@ -2016,23 +2018,17 @@ function CompanionPane(props: { readonly companion: PairCompanion }): ReactNode 
     if (height > 0) setCovered(height);
   }, []);
   const pill = (
-    <View
+    <TopBandRow
+      band={band}
+      gap={companionPillGap}
       onLayout={onPillLayout}
-      pointerEvents="box-none"
-      style={[
-        styles.pill,
-        companion.floating ? styles.floatingPill : null,
-        // A vertical bar or a notch stands at one side of the pane, as at its top.
-        {
-          paddingLeft: insets.left + space[12],
-          paddingRight: insets.right + space[12],
-          paddingTop: insets.top + space[8],
-        },
-      ]}
+      style={companion.floating ? styles.floatingPill : undefined}
       testID="conversation-name"
     >
-      {companion.pill}
-    </View>
+      <View pointerEvents="box-none" style={styles.pill}>
+        {companion.pill}
+      </View>
+    </TopBandRow>
   );
   if (!companion.floating)
     return (
@@ -2043,7 +2039,7 @@ function CompanionPane(props: { readonly companion: PairCompanion }): ReactNode 
     );
   return (
     <>
-      {companion.content(covered ?? insets.top + space[8] + touchTarget + space[4])}
+      {companion.content(covered ?? topRowRegion(band, companionPillGap))}
       {pill}
     </>
   );
@@ -2053,13 +2049,10 @@ const styles = StyleSheet.create({
   // Over the app, which scrolls under it; Back and a balancing slot keep the name centred.
   appRow: {
     alignItems: "center",
-    end: 0,
     flexDirection: "row",
-    paddingBottom: space[8],
-    position: "absolute",
-    start: 0,
-    top: 0,
+    paddingHorizontal: space[12],
   },
+  appRowBand: { end: 0, position: "absolute", start: 0, top: 0 },
   appRowBalance: { width: touchTarget },
   appRowTitle: { alignItems: "center", flex: 1, minWidth: 0, paddingHorizontal: space[8] },
   // Beside the page, the second pane is a column of its own, edged by one hairline.
@@ -2097,7 +2090,7 @@ const styles = StyleSheet.create({
     padding: space[12],
   },
   // Centred over the pane, clear of its edges.
-  pill: { alignItems: "center", paddingBottom: space[4] },
+  pill: { alignItems: "center", paddingHorizontal: space[12] },
   row: { flexDirection: "row" },
   // Tabletop with the composer typing: the second pane keeps at least its
   // composer, and the page above gives up height to make room.

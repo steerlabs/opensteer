@@ -42,6 +42,7 @@ export const stackScreenOptions: NativeStackNavigationOptions = {
   headerStyle: { backgroundColor: color.background },
   headerTintColor: color.ember,
   headerTitleStyle: { color: color.text, fontSize: 17, fontWeight: "600" },
+  statusBarStyle: "light",
 };
 
 /**

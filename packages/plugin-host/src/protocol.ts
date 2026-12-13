@@ -2,6 +2,7 @@
  * bytes. Only the loader needs to know what kind of entrypoint those bytes contain. */
 import { z } from "zod";
 import { CONTRACT_VERSION, EVENTS_PER_ANSWER } from "@opensteer/plugin-framework/contract";
+import type { CredentialGrant } from "@opensteer/plugin-credentials";
 
 /** The worker's own date, which each plugin it loads runs at too. */
 export const compatibilityDate = "2026-07-30";
@@ -520,8 +521,8 @@ export const credentialGrant = z.object({
   managed: z.boolean().optional(),
   expiresAt: time.nullish(),
   scopes: z.array(z.string()).optional(),
-});
-export type CredentialGrant = z.infer<typeof credentialGrant>;
+}) satisfies z.ZodType<CredentialGrant>;
+export type { CredentialGrant };
 
 /** The Home looks up its issued invocation and checks plugin, build and allowed
  * links on every callback. Account selectors in the payload grant no authority. */

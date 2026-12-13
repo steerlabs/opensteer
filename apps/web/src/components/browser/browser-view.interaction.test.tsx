@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { expect, it, vi } from "vitest";
-import { webSearchUrl, type BrowserCommand } from "@opensteer/client/host";
+import { placeList, webSearchUrl, type BrowserCommand } from "@opensteer/client/host";
 import {
   DesktopBrowserPresentationIdSchema,
   type DesktopBrowserPresentationBridge,
@@ -10,6 +10,7 @@ import {
 import {
   client,
   element,
+  goTo,
   mount,
   pageTab,
   tabSearch,
@@ -363,3 +364,45 @@ it.each(["X", "middle-click"])(
     expect(client.getSnapshot().tabs.get(surfaceId)).toBeUndefined();
   },
 );
+
+it("shows only the selected tab's still while its binding is pending", async () => {
+  const pictures = viewerPictures();
+  let second = "";
+  await mount(
+    (source) => {
+      const first = pageTab(source);
+      second = placeList(source.getSnapshot()).find(
+        (place) => place.kind === "page" && place.key !== first.key,
+      )!.key;
+      const activate = source.activateTab.bind(source);
+      vi.spyOn(source, "activateTab").mockImplementation((id, opts) =>
+        id === second ? new Promise(() => {}) : activate(id, opts),
+      );
+      vi.spyOn(source, "readBrowserTabStill").mockImplementation(async (id) => ({
+        still: {
+          width: 200,
+          height: 100,
+          revision: "r1",
+          image: id === second ? "data:image/jpeg;base64,BBBB" : "data:image/jpeg;base64,AAAA",
+        },
+      }));
+      return `/${tabSearch(first)}`;
+    },
+    { pictures: () => pictures.source },
+  );
+  await until("first page never attached", () =>
+    expect(pictures.attached().some((a) => a.mode === "control")).toBe(true),
+  );
+  await act(async () => pictures.draw({ width: 800, height: 400, geometryRevision: 1 }));
+  await act(async () => goTo!(`/?panel=browser&tab=${second}`));
+  await until("the second tab's still never appeared", () =>
+    expect(element<HTMLImageElement>(".browser-stage .browser-opening-still").src).toBe(
+      "data:image/jpeg;base64,BBBB",
+    ),
+  );
+  expect(document.querySelector(".browser-stage canvas")).toBeNull();
+  expect(pictures.attached().filter((a) => a.mode === "control" && !a.detached)).toEqual([]);
+  expect(
+    pictures.attached().some((a) => a.target.kind === "browser" && a.target.surfaceId === second),
+  ).toBe(false);
+});

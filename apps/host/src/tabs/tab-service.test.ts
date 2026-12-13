@@ -1022,6 +1022,52 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
     f.service.dispose();
   });
 
+  it("keeps the original page intent and membership fence through acquisition and rolls back a refused commit", async () => {
+    const f = fixture([]);
+    const target = { kind: "page", guest: true, url: "https://example.com/wanted" } as const;
+    const rollback = vi.fn();
+    const admitted = vi.fn();
+    const sessionId = BrowserSessionIdSchema.parse(`bsn_${randomUUID()}`);
+    const id = tabId();
+    let operation = "";
+    f.options.pages.admitted = admitted;
+    f.options.pages.open = async (_actor, _target, key, _typed, onRollback) => {
+      operation = key;
+      onRollback?.(rollback);
+      f.setLayout({ revision: 2, items: [] });
+      return {
+        id,
+        ownerId,
+        kind: "page",
+        computerId: DeviceIdSchema.parse(computerId),
+        title: "Redirect",
+        url: "https://example.com/redirect",
+        openedBy: "person",
+        pageBinding: { lineageId: sessionId, sessionId, surfaceId: id },
+      };
+    };
+    const tx = {} as Parameters<TabAuthorization>[0];
+    f.options.authorize = async (_actor, check, database) => {
+      if (database === tx && "pageBinding" in check) throw new Error("authority changed");
+    };
+    f.options.store.open = async (write, key, authorize, intent, revision) => {
+      expect(operation).not.toBe("");
+      expect(key).toBe(operation);
+      expect(intent).toEqual(target);
+      expect(write.url).toBe("https://example.com/redirect");
+      expect(revision).toBe(1);
+      await authorize?.(tx, [], { revision: 2, items: [] });
+      throw new Error("missing authorization");
+    };
+    try {
+      await expect(f.service.open(actor, target, "original")).rejects.toThrow("authority changed");
+      expect(rollback).toHaveBeenCalledOnce();
+      expect(admitted).not.toHaveBeenCalled();
+    } finally {
+      f.service.dispose();
+    }
+  });
+
   it("still calls pages.admitted on replayed page open and authorizes replayed reopen-latest against replayedTabIds", async () => {
     const pageRow: TabRecord = {
       ...row("phone"),

@@ -1,4 +1,5 @@
 import type { QuietTaskDays } from "@opensteer/core";
+import * as Application from "expo-application";
 import Constants from "expo-constants";
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { Linking } from "react-native";
@@ -112,7 +113,9 @@ export function GeneralSettingsController(): ReactNode {
           quietTasks={quietTasks}
           interface={interfaceSetting}
           storageError={storageFailure?.message ?? savedViewFailure}
-          version={Constants.expoConfig?.version ?? "unknown"}
+          version={
+            Application.nativeApplicationVersion ?? Constants.expoConfig?.version ?? "unknown"
+          }
         />
       </SettingsPageLayout>
     </>

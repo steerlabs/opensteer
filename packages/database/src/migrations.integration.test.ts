@@ -32,6 +32,7 @@ import {
   tabPreviewsMigrationName,
   tabsAndAppsMigrationName,
   agentHomeSettingsMigrationName,
+  browserSourceReconnectMigrationName,
   dropSpecialistsMigrationName,
   onePluginPerOwnerNameMigrationName,
   pluginPackageFormatMigrationName,
@@ -2989,6 +2990,7 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
   const origin = "http://127.0.0.1:4315";
   const liveSource = createId("browserSource");
   const signInSource = createId("browserSource");
+  const alreadyDisconnected = createId("browserSource");
   const deviceId = createId("device");
   const profileId = createId("browserProfile");
   const profile = { kind: "browser-profile", profileId } as const;
@@ -3110,6 +3112,8 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
     values
       (${liveSource}, ${userId}, 'Live source', 'old-token', ${origin}, ${retiredPairing}, ${deviceId}, true),
       (${signInSource}, ${userId}, 'Sign-in source', 'sign-in-token', ${origin}, ${signInPairing}, null, false)`);
+  await seed(sql`insert into browser_sources (id, owner_id, name, token_hash, revoked_at)
+    values (${alreadyDisconnected}, ${userId}, 'Disconnected earlier', 'disconnected-token', now())`);
   await seed(sql`insert into browser_source_pairings
     (code_hash, owner_id, expires_at, consumed_at, canonical_origin, pairing_id, device_id, replace_source_id)
     values
@@ -3195,7 +3199,12 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
     values ('legacy-attempt', ${userId}, 'person', 'connection.authorize', 'approve-chrome', 'done', now(),
       ${JSON.stringify({ status: "done", result: recorded.result })}::jsonb)`);
 
+  // Run the fix in a later startup, as on a Home that already installed Devices.
+  await migrateToLatest(database, migrationsBefore(browserSourceReconnectMigrationName));
   await migrateToLatest(database);
+  expect(await sources.retiredWithoutDevice(signInSource, "sign-in-token")).toBe(true);
+  expect(await sources.retiredWithoutDevice(alreadyDisconnected, "disconnected-token")).toBe(false);
+  expect(await sources.retiredWithoutDevice(alreadyDisconnected, "sign-in-token")).toBe(false);
 
   const rows = await database.selectFrom("agentConnections").selectAll().execute();
   const view = (id: string) => rows.find((row) => row.id === id)!;
@@ -3333,9 +3342,10 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
       name: "New sign-in source",
       origin,
       routeGeneration: null,
-      replaces: null,
+      replaces: { sourceId: signInSource, tokenHash: "sign-in-token" },
     }),
   ).resolves.toMatchObject({ deviceId });
+  expect(await sources.retiredWithoutDevice(signInSource, "sign-in-token")).toBe(false);
   expect(
     (
       await sql`select column_name from information_schema.columns

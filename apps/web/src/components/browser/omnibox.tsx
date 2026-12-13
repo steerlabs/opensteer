@@ -77,6 +77,7 @@ export function useOmnibox(options: {
   );
   const [raw, setRaw] = useState(options.initialValue ?? options.pageValue ?? "");
   const [completion, setCompletion] = useState<string | null>(null);
+  const [acceptedCompletion, setAcceptedCompletion] = useState<string | null>(null);
   const completionUrl = useRef<string | null>(null);
   const [highlight, setHighlight] = useState<StartPageResult | null>(null);
   const [frozen, setFrozen] = useState<readonly StartPageResult[] | null>(null);
@@ -103,6 +104,7 @@ export function useOmnibox(options: {
   if (rowsIdentity !== identityKey) {
     setRowsIdentity(identityKey);
     setCompletion(null);
+    setAcceptedCompletion(null);
     setHighlight(null);
     setFrozen(null);
   }
@@ -124,8 +126,14 @@ export function useOmnibox(options: {
       setFrozen(remaining.length ? remaining : null);
     }
     if (highlight && !retained(highlight)) setHighlight(null);
-    if (completion && completionUrl.current && !historyPages.has(completionUrl.current))
-      setCompletion(null);
+    if (
+      (completion || acceptedCompletion) &&
+      completionUrl.current &&
+      !historyPages.has(completionUrl.current)
+    ) {
+      if (completion) setCompletion(null);
+      if (acceptedCompletion) setAcceptedCompletion(null);
+    }
     rows =
       frozen ??
       startPageResults(index, {
@@ -133,7 +141,7 @@ export function useOmnibox(options: {
         choice,
         history,
         suggestions: provider.query === raw ? provider.rows : [],
-        completion,
+        completion: completion ?? acceptedCompletion,
         includeApps: options.includeApps ?? false,
       });
   }
@@ -175,6 +183,7 @@ export function useOmnibox(options: {
     setRaw(pageValue);
     setDirty(false);
     setCompletion(null);
+    setAcceptedCompletion(null);
     setHighlight(null);
     setFrozen(null);
     setOpen(false);
@@ -227,6 +236,7 @@ export function useOmnibox(options: {
     setRaw(text);
     setDirty(true);
     setCompletion(null);
+    setAcceptedCompletion(null);
     setHighlight(null);
     setFrozen(null);
     setOpen(!!text.trim());
@@ -245,6 +255,7 @@ export function useOmnibox(options: {
     setRaw(text);
     setDirty(true);
     setCompletion(null);
+    setAcceptedCompletion(null);
     setHighlight(null);
     setFrozen(null);
     setOpen(false);
@@ -267,6 +278,7 @@ export function useOmnibox(options: {
     setHighlight(null);
     setFrozen(null);
     setCompletion(null);
+    setAcceptedCompletion(null);
   }
   const inputProps: InputHTMLAttributes<HTMLInputElement> = {
     role: "combobox",
@@ -309,6 +321,7 @@ export function useOmnibox(options: {
     onCompositionStart: () => {
       composing.current = true;
       setCompletion(null);
+      setAcceptedCompletion(null);
     },
     onCompositionEnd: () => {
       composing.current = false;
@@ -368,10 +381,12 @@ export function useOmnibox(options: {
           setHighlight(null);
           setFrozen(null);
           setCompletion(null);
+          setAcceptedCompletion(null);
           selection.current = { start: raw.length, end: raw.length };
         } else if (open) {
           setOpen(false);
           setCompletion(null);
+          setAcceptedCompletion(null);
         } else if (dirty && raw !== pageValue) {
           setText(pageValue);
           setDirty(false);
@@ -393,11 +408,13 @@ export function useOmnibox(options: {
       ) {
         event.preventDefault();
         setCompletion(null);
+        setAcceptedCompletion(null);
         selection.current = { start: raw.length, end: raw.length };
       } else if ((event.key === "ArrowRight" || event.key === "End") && completion) {
         event.preventDefault();
         setRaw(completion);
         setCompletion(null);
+        setAcceptedCompletion(completion);
         selection.current = { start: completion.length, end: completion.length };
       } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
@@ -408,6 +425,7 @@ export function useOmnibox(options: {
         }
         setOpen(true);
         setCompletion(null);
+        setAcceptedCompletion(null);
         setFrozen(rows);
         const step = event.key === "ArrowDown" ? 1 : -1;
         const from = active ? rows.indexOf(active) : 0;

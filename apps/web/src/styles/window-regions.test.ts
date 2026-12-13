@@ -90,8 +90,7 @@ const titlebars = new Set([
   ".full-access-panel",
   ".cu-panel",
   ".cas-panel",
-  // The Point panel: its top row is the titlebar, and its controls are holes.
-  ".point-window .point-top",
+  ".point-window .point-card",
 ]);
 
 describe("the window's drag regions", () => {

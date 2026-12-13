@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 
-export const guestTabTombstonesMigrationName = "0204_guest_tab_tombstones";
+export const guestTabTombstonesMigrationName = "0206_guest_tab_tombstones";
 
 export async function applyGuestTabTombstones(database: Kysely<unknown>): Promise<void> {
   await sql`

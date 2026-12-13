@@ -126,8 +126,14 @@ export class ElectronPageBridge {
     }
     slot.frames.set(frameId, { frame, contextId, isMainFrame });
     if (isMainFrame) {
+      const previousMainFrameId = slot.mainFrameId;
       slot.mainFrameId = frameId;
-      if (previous && previous.contextId !== contextId) slot.pageScale = 1;
+      if (
+        (previous && previous.contextId !== contextId) ||
+        (previousMainFrameId !== null && previousMainFrameId !== frameId)
+      ) {
+        slot.pageScale = 1;
+      }
       if (slot.mainFrameWaiters.size > 0 && this.hasMainFrame(slot.webContents)) {
         for (const resolve of slot.mainFrameWaiters) resolve(true);
       }
@@ -327,6 +333,7 @@ export class ElectronPageBridge {
       }
       slot.frames.clear();
       slot.mainFrameId = null;
+      slot.pageScale = 1;
     };
     const onDestroyed = () => {
       this.#disposeSlot(slot);
@@ -555,7 +562,9 @@ export class ElectronPageBridge {
       if (displayUrl(details.url) !== previousDisplay) milestone(progress, true);
     };
     const onDidNavigate = (_event: unknown, url?: string) => {
-      const nextUrl = url || webContents.getURL() || "about:blank";
+      slot.pageScale = 1;
+      const nextUrl =
+        typeof url === "string" && url.length > 0 ? url : webContents.getURL() || "about:blank";
       if (nextUrl.startsWith("chrome-error:")) return;
       invalidateHistory();
       loaderId = pending?.loader ?? randomUUID();

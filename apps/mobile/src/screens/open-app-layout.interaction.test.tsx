@@ -141,6 +141,7 @@ vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
 vi.mock("react-native-webview", () => ({ WebView: () => null }));
 
 const { OpenAppScreen } = await import("./open-app.js");
+const { layoutReactNative } = await import("../../test-support/yoga-frames.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
@@ -151,6 +152,7 @@ afterEach(() => {
   live = null;
   document.body.replaceChildren();
   layoutWindow.fontScale = 1;
+  layoutReactNative.I18nManager.isRTL = false;
 });
 
 const largePhone: LayoutPhone = {
@@ -524,4 +526,19 @@ describe("New tab's section names and foot", () => {
           covered - 0.5,
         );
       });
+
+  it("keeps New tab clear of iPhone Duo's physical right rail in RTL", async () => {
+    const duoCover = pane("iPhone Duo beside its vertical bar");
+    const railLeft = duoCover.window.width - duoCover.insets.right;
+    layoutReactNative.I18nManager.isRTL = true;
+    const { container, frames } = await newTab(duoCover, 1);
+
+    const bar = frames.frame(one(container, '[data-testid="new-tab-bar"]'));
+    const field = frames.frame(one(container, '[data-testid="new-tab-field"]'));
+    const scroll = frames.frame(one(container, '[data-rn="ScrollView"]'));
+    expect(bar.x + bar.width).toBeLessThanOrEqual(railLeft + 0.5);
+    expect(field.x + field.width).toBeLessThanOrEqual(railLeft + 0.5);
+    expect(scroll.x + scroll.width).toBeLessThanOrEqual(railLeft + 0.5);
+    expect(scroll.x).toBeGreaterThanOrEqual(duoCover.insets.left - 0.5);
+  });
 });

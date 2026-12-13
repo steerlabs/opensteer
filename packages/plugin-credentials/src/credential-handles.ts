@@ -35,7 +35,6 @@
  * carries a handle is never sent with `TRACE`, which asks the service to echo the request, and the
  * outbound's own error messages never contain a substituted value.
  */
-import type { CredentialGrant } from "../protocol.ts";
 import { Clock, Effect, Option, Result, Schema } from "effect";
 import { Base64, Hex } from "effect/encoding";
 import {
@@ -1015,6 +1014,36 @@ const redactResponse = async (response: Response, values: ReadonlyMap<string, st
 };
 
 export const pluginCredentialKey = (secret: string) => Effect.runPromise(credentialKey(secret));
+
+/** Literal text or one of the account's own fields, as a grant's placement writes it. */
+type GrantText = string | { field: string };
+
+/**
+ * What the Home resolved for one linked account of a plugin on the plugin host, the only source
+ * of its credential's exposure, placements and hosts. The host's protocol checks its wire schema
+ * against this type; `pluginCredential` decodes the account it describes again before sealing.
+ */
+export interface CredentialGrant {
+  accountId: string;
+  generation: number;
+  label: string;
+  method: string;
+  provider: string;
+  fields: Record<string, string>;
+  primary: string;
+  hosts: string[];
+  plain?: string[] | undefined;
+  request?:
+    | {
+        in: "header" | "query";
+        name: string;
+        value: (GrantText | { base64: GrantText[] })[];
+      }[]
+    | undefined;
+  managed?: boolean | undefined;
+  expiresAt?: number | null | undefined;
+  scopes?: string[] | undefined;
+}
 
 /** The plugin and its running invocation a plugin host handle is sealed for. */
 export interface PluginCredentialHolder {

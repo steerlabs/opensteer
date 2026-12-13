@@ -8,6 +8,7 @@ import {
   mayConnectByItself,
   migrateConnection,
   rememberDisconnect,
+  removeConnection,
   updateConnection,
 } from "./storage.js";
 
@@ -117,6 +118,14 @@ it("reconnecting after quarantine keeps that Deployment's spent budget once, and
   await loadConnections();
   expect((await reconnect("bsr_66666666-6666-4666-8666-666666666666")).newShares).toHaveLength(20);
 });
+it("does not restore a profile disconnected while a replacement was in flight", async () => {
+  stored.connections = [legacy()];
+  const previous = (await loadConnections())[0]!;
+  await removeConnection(previous.sourceId);
+  await expect(addConnection(previous, previous.sourceId)).rejects.toThrow("removed");
+  expect(await loadConnections()).toEqual([]);
+});
+
 it("never defaults unreadable consent to empty", () => {
   expect(migrateConnection({ ...legacy(), stoppedSites: "broken" })).toBeNull();
   expect(migrateConnection({ ...legacy(), newShares: null })).toBeNull();
@@ -142,8 +151,10 @@ it("waits for the person after the Home ends a connection, unless it ended for h
     result: true,
   }));
   expect(await mayConnectByItself()).toBe(false);
+  stored.connections = [{ ...legacy(), held: { state: "ended", connectAgain: true } }];
+  expect(await mayConnectByItself()).toBe(false);
   await updateConnection(connection!.sourceId, (item) => ({
-    connection: { ...item, held: { state: "ended", connectAgain: true } },
+    connection: { ...item, held: { state: "ended", endReason: "upgrade" } },
     result: true,
   }));
   expect(await mayConnectByItself()).toBe(true);

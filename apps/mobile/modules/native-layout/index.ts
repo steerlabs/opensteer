@@ -12,20 +12,36 @@ export interface NativeReservedRegion {
   readonly height: number;
 }
 
+export interface NativeEdgeInsets {
+  readonly top: number;
+  readonly left: number;
+  readonly bottom: number;
+  readonly right: number;
+}
+
 export interface NativeLayoutMetrics {
   readonly width: number;
   readonly height: number;
   readonly hasHinge: boolean;
   readonly horizontalSizeClass: HorizontalSizeClass;
   readonly verticalBarEdge: VerticalBarEdge;
-  readonly safeArea: {
-    readonly top: number;
-    readonly bottom: number;
-    readonly left: number;
-    readonly right: number;
-  };
+  readonly safeArea: NativeEdgeInsets;
   readonly reservedRegions: readonly NativeReservedRegion[];
   readonly bottomBarInset?: number | undefined;
+  readonly topBarInsets?: NativeEdgeInsets | undefined;
+}
+
+export interface NativePaneBarInsets {
+  readonly top: NativeEdgeInsets;
+  readonly bottom: number | null;
+}
+
+export interface NativePaneBarInsetsViewProps {
+  readonly geometry?: string;
+  readonly onBarInsetsChange?: (event: NativeSyntheticEvent<NativePaneBarInsets>) => void;
+  readonly pointerEvents?: "none" | "box-none" | "auto" | "box-only";
+  readonly style?: StyleProp<ViewStyle>;
+  readonly testID?: string;
 }
 
 export interface NativeLayoutMetricsViewProps {
@@ -63,6 +79,9 @@ function loadNativeView<P>(viewName: string): ComponentType<P> | null {
 
 export const NativeLayoutMetricsView: ComponentType<NativeLayoutMetricsViewProps> | null =
   loadNativeView<NativeLayoutMetricsViewProps>("LayoutMetrics");
+
+export const NativePaneBarInsetsView: ComponentType<NativePaneBarInsetsViewProps> | null =
+  loadNativeView<NativePaneBarInsetsViewProps>("PaneBarInsets");
 
 export const NativeScrollEdgeView: ComponentType<NativeScrollEdgeViewProps> | null =
   loadNativeView<NativeScrollEdgeViewProps>("ScrollEdge");

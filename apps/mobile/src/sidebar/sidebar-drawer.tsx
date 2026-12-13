@@ -21,16 +21,15 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
+import { color } from "../theme.js";
 import { SidebarBackdrop, useSidebarStageStyle } from "./backdrop.js";
 import {
   blend,
   drawerTravel,
-  frost,
   opensOnRelease,
   overpull,
   panelFade,
   settleTiming,
-  sink,
 } from "./sidebar-motion.js";
 
 export interface SidebarDrawerMethods {
@@ -45,16 +44,10 @@ export interface SidebarDrawerMethods {
  * the same interruptible movement as a release.
  */
 export function SidebarDrawer(props: {
-  /** The screen, or a renderer given the drawer's progress from 0 (closed) to 1 (open). */
-  readonly children: ReactNode | ((progress: SharedValue<number>) => ReactNode);
+  /** The screen held stationary beneath the drawer's glass. */
+  readonly children: ReactNode;
   /** Told when a gesture or visible drawer takes or releases the screen. */
   readonly onShownChanged: (shown: boolean) => void;
-  /**
-   * Whether the screen sinks back under the glass. Beside iPhone Duo's vertical bar, where UIKit
-   * pins that bar and the screen's own bar items to the window, it stays where it is: a screen
-   * moved under that bar would pull its Menu away from it.
-   */
-  readonly recede: boolean;
   readonly ref?: Ref<SidebarDrawerMethods>;
   /** The drawer's contents, given its progress, to bring in with it. */
   readonly renderPanel: (progress: SharedValue<number>) => ReactNode;
@@ -65,7 +58,7 @@ export function SidebarDrawer(props: {
   /** How wide the list stands: the window, or up to a fold nearer than its far side. */
   readonly width: number;
 }): ReactNode {
-  const { recede, swipeOpen } = props;
+  const { swipeOpen } = props;
   const width = Number.isFinite(props.width) ? Math.max(0, props.width) : 0;
   const sign = props.side === "left" ? 1 : -1;
   const travel = drawerTravel(width);
@@ -223,20 +216,6 @@ export function SidebarDrawer(props: {
     },
   });
 
-  // The screen sinks back under the glass and drifts away from the list in step with it, its
-  // corners rounding off the window's as soon as it leaves them.
-  const stageStyle = useAnimatedStyle(() => {
-    if (!recede) return { borderRadius: 0, transform: [{ translateX: 0 }, { scale: 1 }] };
-    const p = progress.value;
-    const sunk = blend(p, frost.start, 1);
-    return {
-      borderRadius: sink.corner * blend(p, frost.start, sink.cornerEnd),
-      transform: [
-        { translateX: sign * width * sink.shift * sunk },
-        { scale: 1 - sink.scale * sunk },
-      ],
-    };
-  });
   const stageBlur = useSidebarStageStyle(progress);
   // The list where the finger has it: as far in as the drawer is open, and a little past open
   // while it is pulled there. Closed, it is not drawn at all, so the screen costs nothing more.
@@ -252,14 +231,18 @@ export function SidebarDrawer(props: {
   return (
     <GestureDetector gesture={pan}>
       <View style={styles.root}>
-        <Animated.View style={[styles.stage, stageStyle, stageBlur]}>
-          <View
-            accessibilityElementsHidden={shown}
-            importantForAccessibility={shown ? "no-hide-descendants" : "auto"}
-            style={styles.fill}
-          >
-            {typeof props.children === "function" ? props.children(progress) : props.children}
-          </View>
+        {/* Keep the live screen stationary inside a single non-collapsing native host: scaling or
+            shifting an ancestor of Pane/ScreenStack corrupts UIKit and Android safe-area/bar
+            geometry, and toggling accessibility props on a collapsable wrapper reparents the
+            stack in Fabric on open and close. */}
+        <Animated.View
+          accessibilityElementsHidden={shown}
+          collapsable={false}
+          importantForAccessibility={shown ? "no-hide-descendants" : "auto"}
+          style={[styles.stage, stageBlur]}
+          testID="sidebar-drawer-stage"
+        >
+          {props.children}
         </Animated.View>
         <SidebarBackdrop progress={progress} ready={ready} />
         {/* Beyond a list that stops at a fold, the glass over the screen closes it too. */}
@@ -304,7 +287,6 @@ const styles = StyleSheet.create({
   left: { left: 0 },
   panel: { bottom: 0, position: "absolute", top: 0 },
   right: { right: 0 },
-  // What the screen sinks back from: a shade deeper than any page, at its rounded corners.
-  root: { backgroundColor: "#000", flex: 1, overflow: "hidden" },
-  stage: { borderCurve: "continuous", flex: 1, overflow: "hidden" },
+  root: { backgroundColor: color.background, flex: 1, overflow: "hidden" },
+  stage: { flex: 1 },
 });

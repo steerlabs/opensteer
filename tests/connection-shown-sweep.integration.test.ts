@@ -291,13 +291,24 @@ integration("what a connection is shown", () => {
         return true;
       });
       const seen = { a: 0, b: 0, c: 0 };
+      // A connection's browser code runs in one context for each profile, which takes one call at
+      // a time and refuses a second. Two of one connection's calls at once would race for it, and
+      // which of them is refused would differ between grants, so each connection sends its
+      // browser code one call after another.
+      const browserCode: Record<"a" | "b" | "c", Promise<unknown>> = {
+        a: Promise.resolve(),
+        b: Promise.resolve(),
+        c: Promise.resolve(),
+      };
       for (let start = 0; start < swept.length; start += 16)
         await Promise.all(
           swept.slice(start, start + 16).map(async ([name, args]) => {
             const replyOf = async (key: "a" | "b" | "c") => {
               const values = grants[key].values;
-              const raw = await reply(agents[key], name, resolve(args, values) as Args);
-              return normalised(raw, values, agents[key].id);
+              const turn = name === "browser_use" ? browserCode[key] : Promise.resolve();
+              const sent = turn.then(() => reply(agents[key], name, resolve(args, values) as Args));
+              if (name === "browser_use") browserCode[key] = sent;
+              return normalised(await sent, values, agents[key].id);
             };
             const [a, b, c] = await Promise.all([replyOf("a"), replyOf("b"), replyOf("c")]);
             const label = `${name} ${JSON.stringify(resolve(args, grants.a.values))}`;

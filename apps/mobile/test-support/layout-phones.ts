@@ -74,3 +74,13 @@ export const layoutPanes: readonly LayoutPhone[] = [
     insets: { bottom: 20, left: 0, right: 0, top: 24 },
   },
 ];
+
+/** iPhone Duo unfolded inner screen when UIKit reports its 82pt top status band and 44pt bar row. */
+export const duoUnfoldedStatusBand = {
+  bottomBarInset: 14,
+  header: 82,
+  insets: { bottom: 20, left: 0, right: 0, top: 82 },
+  name: "iPhone Duo unfolded (status band)",
+  topBar: { bottom: 0, left: 0, right: 122, top: 28 },
+  window: { height: 1000, width: 704 },
+} as const;

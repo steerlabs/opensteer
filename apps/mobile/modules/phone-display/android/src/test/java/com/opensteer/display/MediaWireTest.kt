@@ -8,7 +8,10 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -46,7 +49,11 @@ class MediaWireTest {
     assertTrue(frame.header.isKey)
     assertEquals(1920, frame.header.width)
     assertEquals(1080, frame.header.height)
-    assertArrayEquals(byteArrayOf(0, 0, 0, 1, 0x65, 0x88.toByte()), frame.payload)
+    assertArrayEquals(byteArrayOf(0, 0, 0, 1, 0x65, 0x88.toByte()), frame.payload.toByteArray())
+    // Zero-copy slice points directly into the decoded backing buffer without copyOfRange.
+    assertSame(frameBytes, frame.payload.bytes)
+    assertEquals(MediaWireConstants.FRAME_HEADER_BYTES, frame.payload.offset)
+    assertEquals(6, frame.payload.length)
     assertArrayEquals(frameBytes, MediaWire.encodeFrame(frame.header, frame.payload))
 
     val ackBytes = fromHex(v["ackHex"] as String)
@@ -67,7 +74,10 @@ class MediaWireTest {
     assertEquals(MediaPosterMime.JPEG, poster.header.mime)
     assertEquals(640, poster.header.width)
     assertEquals(360, poster.header.height)
-    assertArrayEquals(byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xd9.toByte()), poster.payload)
+    assertArrayEquals(byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xd9.toByte()), poster.payload.toByteArray())
+    assertSame(posterBytes, poster.payload.bytes)
+    assertEquals(MediaWireConstants.POSTER_HEADER_BYTES, poster.payload.offset)
+    assertEquals(4, poster.payload.length)
 
     val configBytes = fromHex(v["configHex"] as String)
     val config = MediaWire.decode(configBytes) as MediaWireRecord.Config
@@ -132,7 +142,9 @@ class MediaWireTest {
     assertArrayEquals(frameBytes, MediaWire.encodeFrame(header, jpeg))
     val frame = MediaWire.decode(frameBytes) as MediaWireRecord.Frame
     assertEquals(header, frame.header)
-    assertArrayEquals(jpeg, frame.payload)
+    assertSame(frameBytes, frame.payload.bytes)
+    assertEquals(MediaWireConstants.FRAME_HEADER_BYTES, frame.payload.offset)
+    assertArrayEquals(jpeg, frame.payload.toByteArray())
 
     val close = fromHex(v["closeHex"] as String)
     assertArrayEquals(close, MediaWire.encodeClose(stream, "tab-closed"))
@@ -222,10 +234,10 @@ class MediaWireTest {
             states.add(state)
           }
           override fun onConfig(config: MediaConfigBody) { configs.add(config) }
-          override fun onFrame(header: MediaFrameHeader, payload: ByteArray) {
+          override fun onFrame(header: MediaFrameHeader, payload: MediaByteSlice) {
             frames.add(header)
           }
-          override fun onPoster(header: MediaPosterHeader, payload: ByteArray) { posters.add(header) }
+          override fun onPoster(header: MediaPosterHeader, payload: MediaByteSlice) { posters.add(header) }
         },
       )
 
@@ -724,6 +736,492 @@ class MediaWireTest {
     assertEquals(1, h.keyRequests)
     h.advance(6_000L)
     assertEquals(MediaViewState(MediaViewPhase.FAILED, "no-picture", true), states.last())
+  }
+
+  /** Deferred scheduler allowing tests to simulate queued link-thread work without blocking UI. */
+  private class QueuedScheduler : MediaLinkScheduler {
+    private val queue = ArrayDeque<Runnable>()
+    private val timers = ArrayList<Pair<Long, Runnable>>()
+    private var nowMs = 0L
+
+    override fun post(runnable: Runnable) {
+      queue.addLast(runnable)
+    }
+
+    override fun postDelayed(runnable: Runnable, delayMs: Long) {
+      timers.add(Pair(nowMs + delayMs, runnable))
+    }
+
+    override fun removeCallbacks(runnable: Runnable) {
+      timers.removeAll { it.second === runnable }
+    }
+
+    fun drainAll() {
+      while (queue.isNotEmpty()) {
+        queue.removeFirst().run()
+      }
+    }
+
+    fun advance(ms: Long) {
+      nowMs += ms
+      val due = timers.filter { it.first <= nowMs }
+      timers.removeAll { it.first <= nowMs }
+      for (timer in due) timer.second.run()
+      drainAll()
+    }
+  }
+
+  @Test
+  fun asyncPoolSubscribeReturnsImmediatelyAndCancelsBeforeAttach() {
+    val scheduler = QueuedScheduler()
+    val sockets = Sockets()
+    var createdClients = 0
+    val pool = NativeMediaLinkPoolCore(
+      httpClient = sockets,
+      scheduler = scheduler,
+      maxLongSide = { 4096 },
+      clientFactory = { url, auth, api, onEmpty ->
+        createdClients += 1
+        NativeMediaLinkClient(sockets, scheduler, url, auth, api, 4096, onEmpty)
+      },
+    )
+
+    var callbackCount = 0
+    val token = pool.subscribe(
+      endpointUrl = "wss://media.invalid/v1/media",
+      authHeader = "Bearer tok",
+      apiVersion = "1",
+      target = MediaSubscribeTarget.Browser("bsn_1", "tab_1"),
+      mode = "control",
+      viewLongSide = 1280,
+      callbacks = object : MediaSubscriptionCallbacks {
+        override fun onAttached(token: MediaSubscriptionToken) { callbackCount += 1 }
+        override fun onState(state: MediaViewState) { callbackCount += 1 }
+        override fun onConfig(config: MediaConfigBody) { callbackCount += 1 }
+        override fun onFrame(header: MediaFrameHeader, payload: MediaByteSlice) { callbackCount += 1 }
+        override fun onPoster(header: MediaPosterHeader, payload: MediaByteSlice) { callbackCount += 1 }
+      },
+    )
+    // Cancel before link scheduler executes the queued subscribe runnable.
+    token.unsubscribe()
+    scheduler.drainAll()
+
+    assertEquals(0, createdClients)
+    assertEquals(0, callbackCount)
+    assertEquals(0, pool.pooledClientCount)
+    assertEquals(0, sockets.calls.size)
+  }
+
+  @Test
+  fun asyncPoolSubscribePreservesOrderingAndReplaysPreAttachDemand() {
+    val scheduler = QueuedScheduler()
+    val sent = ArrayList<MediaWireRecord>()
+    var capturedClient: NativeMediaLinkClient? = null
+    val pool = NativeMediaLinkPoolCore(
+      httpClient = null,
+      scheduler = scheduler,
+      maxLongSide = { 4096 },
+      clientFactory = { url, auth, api, onEmpty ->
+        NativeMediaLinkClient(null, scheduler, url, auth, api, 4096, onEmpty).also {
+          it.socketOpen = true
+          it.sendOverrideForTesting = { raw -> sent.add(MediaWire.decode(raw)) }
+          capturedClient = it
+        }
+      },
+    )
+
+    val events = ArrayList<String>()
+    var attachedToken: MediaSubscriptionToken? = null
+    val token = pool.subscribe(
+      endpointUrl = "wss://media.invalid/v1/media",
+      authHeader = "Bearer tok",
+      apiVersion = "1",
+      target = MediaSubscribeTarget.Browser("bsn_1", "tab_1"),
+      mode = "control",
+      viewLongSide = 800,
+      callbacks = object : MediaSubscriptionCallbacks {
+        override fun onAttached(token: MediaSubscriptionToken) {
+          attachedToken = token
+          events.add("attached")
+        }
+        override fun onState(state: MediaViewState) { events.add("state") }
+        override fun onConfig(config: MediaConfigBody) { events.add("config") }
+        override fun onFrame(header: MediaFrameHeader, payload: MediaByteSlice) { events.add("frame") }
+        override fun onPoster(header: MediaPosterHeader, payload: MediaByteSlice) { events.add("poster") }
+      },
+    )
+    // Invoked before async attach runs: must replay in order once attached.
+    token.setViewLongSide(1600)
+    scheduler.drainAll()
+
+    assertSame(token, attachedToken)
+    assertEquals(listOf("attached", "state"), events)
+    val client = capturedClient!!
+    val reqId = sent.filterIsInstance<MediaWireRecord.Subscribe>().last().body.requestId
+    val openJson = """{"requestId":"$reqId"}""".toByteArray()
+    val openBuf = java.nio.ByteBuffer.allocate(12 + openJson.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    openBuf.put(0, 1).put(1, MediaRecordType.OPEN.toByte()).putInt(4, 4).putInt(8, openJson.size)
+    System.arraycopy(openJson, 0, openBuf.array(), 12, openJson.size)
+    client.handleRecordLocked(openBuf.array())
+    client.handleRecordLocked(
+      MediaWire.encodeConfig(
+        4L,
+        MediaConfigBody(1L, 1, 1280.0, 800.0, 1280.0, 800.0, 1.0, 1L),
+      ),
+    )
+    client.handleRecordLocked(
+      MediaWire.encodeFrame(
+        MediaFrameHeader(MediaFrameFlags.KEY, 1, 4L, 1L, 1L, 1L, 5, 1_000L, 1280, 800),
+        byteArrayOf(0, 0, 0, 1, 0x65),
+      ),
+    )
+
+    assertEquals(listOf("attached", "state", "config", "frame"), events)
+    val rates = sent.filterIsInstance<MediaWireRecord.Rate>().map { it.maxLongSide }
+    assertEquals(1600, rates.last())
+    token.unsubscribe()
+    scheduler.drainAll()
+  }
+
+  @Test
+  fun preconnectWarmsSocketWithoutSubscribingAdoptsCleanlyAndCleansUp() {
+    val scheduler = QueuedScheduler()
+    val sockets = Sockets()
+    val sent = ArrayList<MediaWireRecord>()
+    val pool = NativeMediaLinkPoolCore(
+      httpClient = sockets,
+      scheduler = scheduler,
+      maxLongSide = { 4096 },
+      clientFactory = { url, auth, api, onEmpty ->
+        NativeMediaLinkClient(sockets, scheduler, url, auth, api, 4096, onEmpty).also {
+          it.sendOverrideForTesting = { raw -> sent.add(MediaWire.decode(raw)) }
+        }
+      },
+    )
+
+    // 1. Preconnect opens authenticated WebSocket without sending SUBSCRIBE.
+    pool.preconnect("wss://media.invalid/v1/media", "Bearer pre-1", "1")
+    scheduler.drainAll()
+    assertEquals(1, pool.pooledClientCount)
+    assertEquals(1, sockets.calls.size)
+    assertEquals("Bearer pre-1", sockets.calls[0].request().header("Authorization"))
+    assertEquals(0, sent.filterIsInstance<MediaWireRecord.Subscribe>().size)
+
+    // 2. Subsequent subscribe adopts the preconnected open socket directly.
+    sockets.calls[0].open()
+    scheduler.drainAll()
+    val token = pool.subscribe(
+      endpointUrl = "wss://media.invalid/v1/media",
+      authHeader = "Bearer pre-1",
+      apiVersion = "1",
+      target = MediaSubscribeTarget.Browser("bsn_1", "tab_1"),
+      mode = "control",
+      viewLongSide = 1280,
+      callbacks = object : MediaSubscriptionCallbacks {
+        override fun onState(state: MediaViewState) = Unit
+        override fun onConfig(config: MediaConfigBody) = Unit
+        override fun onFrame(header: MediaFrameHeader, payload: MediaByteSlice) = Unit
+        override fun onPoster(header: MediaPosterHeader, payload: MediaByteSlice) = Unit
+      },
+    )
+    scheduler.drainAll()
+    assertEquals(1, sockets.calls.size)
+    assertEquals(1, sent.filterIsInstance<MediaWireRecord.Subscribe>().size)
+
+    // Unsubscribe retains for 15 s idle window then evicts.
+    token.unsubscribe()
+    scheduler.drainAll()
+    scheduler.advance(14_999L)
+    assertEquals(1, pool.pooledClientCount)
+    scheduler.advance(1L)
+    assertEquals(0, pool.pooledClientCount)
+
+    // 3. Backgrounding closes idle preconnected clients immediately.
+    pool.preconnect("wss://media.invalid/v1/media", "Bearer pre-2", "1")
+    scheduler.drainAll()
+    assertEquals(1, pool.pooledClientCount)
+    pool.closeIdleClients()
+    scheduler.drainAll()
+    assertEquals(0, pool.pooledClientCount)
+    assertTrue(sockets.calls[1].closed)
+
+    // 4. Logout (empty token) closes and evicts idle preconnected client immediately.
+    pool.preconnect("wss://media.invalid/v1/media", "Bearer pre-3", "1")
+    scheduler.drainAll()
+    assertEquals(1, pool.pooledClientCount)
+    pool.preconnect("wss://media.invalid/v1/media", "", "1")
+    scheduler.drainAll()
+    assertEquals(0, pool.pooledClientCount)
+    assertTrue(sockets.calls[2].closed)
+  }
+
+  @Test
+  fun burstDecodedCompletionsCoalesceIntoSingleHighestCumulativeAck() {
+    val scheduler = QueuedScheduler()
+    val sent = ArrayList<MediaWireRecord>()
+    val client = NativeMediaLinkClient(null, scheduler, "", "", "1", 4096) {}
+    client.socketOpen = true
+    client.sendOverrideForTesting = { raw -> sent.add(MediaWire.decode(raw)) }
+
+    val frames = ArrayList<MediaFrameHeader>()
+    val token = client.subscribeLocked(
+      authHeader = "",
+      target = MediaSubscribeTarget.Browser("bsn_1", "tab_1"),
+      mode = "control",
+      viewLongSide = 1280,
+      callbacks = object : MediaSubscriptionCallbacks {
+        override fun onState(state: MediaViewState) = Unit
+        override fun onConfig(config: MediaConfigBody) = Unit
+        override fun onFrame(header: MediaFrameHeader, payload: MediaByteSlice) { frames.add(header) }
+        override fun onPoster(header: MediaPosterHeader, payload: MediaByteSlice) = Unit
+      },
+    )
+    val reqId = sent.filterIsInstance<MediaWireRecord.Subscribe>().last().body.requestId
+    val openJson = """{"requestId":"$reqId"}""".toByteArray()
+    val openBuf = java.nio.ByteBuffer.allocate(12 + openJson.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    openBuf.put(0, 1).put(1, MediaRecordType.OPEN.toByte()).putInt(4, 7).putInt(8, openJson.size)
+    System.arraycopy(openJson, 0, openBuf.array(), 12, openJson.size)
+    client.handleRecordLocked(openBuf.array())
+
+    for (seq in 1L..5L) {
+      client.handleRecordLocked(
+        MediaWire.encodeFrame(
+          MediaFrameHeader(
+            flags = if (seq == 1L) MediaFrameFlags.KEY else 0,
+            codec = MediaCodecId.H264_ANNEX_B,
+            stream = 7L,
+            epoch = 1L,
+            sequence = seq,
+            keySequence = 1L,
+            payloadLength = 5,
+            ptsMicros = seq * 1_000L,
+            width = 1280,
+            height = 800,
+          ),
+          byteArrayOf(0, 0, 0, 1, if (seq == 1L) 0x65 else 0x41),
+        ),
+      )
+    }
+
+    // Burst 5 completions before the link thread drains: coalesces into ONE ACK(seq=5).
+    for (frame in frames) token.decoded(frame)
+    scheduler.drainAll()
+
+    val acks = sent.filterIsInstance<MediaWireRecord.Ack>().map { it.sequence }
+    assertEquals(listOf(5L), acks)
+  }
+
+  @Test
+  fun mediaByteSliceRejectsIntegerOverflowInBoundsCheck() {
+    val backing = ByteArray(10)
+    assertThrows(IllegalArgumentException::class.java) {
+      MediaByteSlice(backing, Int.MAX_VALUE, 1)
+    }
+    assertThrows(IllegalArgumentException::class.java) {
+      MediaByteSlice(backing, 1, Int.MAX_VALUE)
+    }
+    assertThrows(IllegalArgumentException::class.java) {
+      MediaByteSlice(backing, 0, Int.MAX_VALUE)
+    }
+    val empty = MediaByteSlice(ByteArray(0), 0, 0)
+    assertEquals(0, empty.length)
+  }
+
+  @Test
+  fun cancelBetweenPoolAcquisitionAndBindNeverOrphansClientsOrLeaksIdleSockets() {
+    val scheduler = QueuedScheduler()
+    val sockets = Sockets()
+    val created = ArrayList<NativeMediaLinkClient>()
+    var cancelDuringFactory: (() -> Unit)? = null
+    val pool = NativeMediaLinkPoolCore(
+      httpClient = sockets,
+      scheduler = scheduler,
+      maxLongSide = { 4096 },
+      clientFactory = { url, auth, api, onEmpty ->
+        NativeMediaLinkClient(sockets, scheduler, url, auth, api, 4096, onEmpty).also {
+          created.add(it)
+          cancelDuringFactory?.invoke()
+          cancelDuringFactory = null
+        }
+      },
+    )
+    val noopCallbacks = object : MediaSubscriptionCallbacks {
+      override fun onState(state: MediaViewState) = Unit
+      override fun onConfig(config: MediaConfigBody) = Unit
+      override fun onFrame(header: MediaFrameHeader, payload: MediaByteSlice) = Unit
+      override fun onPoster(header: MediaPosterHeader, payload: MediaByteSlice) = Unit
+    }
+
+    // 1. Fresh client created in pool.subscribe, then token cancelled right before subscribeLocked:
+    //    must immediately evict the empty client instead of leaking it in the pool.
+    var firstToken: MediaSubscriptionToken? = null
+    cancelDuringFactory = { firstToken?.unsubscribe() }
+    firstToken = pool.subscribe(
+      endpointUrl = "wss://media.invalid/v1/media",
+      authHeader = "Bearer tok-1",
+      apiVersion = "1",
+      target = MediaSubscribeTarget.Browser("bsn_1", "tab_1"),
+      mode = "control",
+      viewLongSide = 1280,
+      callbacks = noopCallbacks,
+    )
+    scheduler.drainAll()
+    assertEquals(1, created.size)
+    assertEquals(0, sockets.calls.size)
+    assertEquals(0, pool.pooledClientCount)
+
+    // 2. Existing idle preconnected client (same auth): subscribe cancels idle close timer, then
+    //    token cancels right before bindLocked -> must re-arm 15 s idle close so socket closes & evicts.
+    pool.preconnect("wss://media.invalid/v1/media", "Bearer pre-same", "1")
+    scheduler.drainAll()
+    assertEquals(1, pool.pooledClientCount)
+    sockets.calls.last().open()
+    scheduler.drainAll()
+    val preconnectedSame = created.last()
+    var secondToken: MediaSubscriptionToken? = null
+    preconnectedSame.beforeBindOverrideForTesting = {
+      secondToken?.unsubscribe()
+      preconnectedSame.beforeBindOverrideForTesting = null
+    }
+    secondToken = pool.subscribe(
+      endpointUrl = "wss://media.invalid/v1/media",
+      authHeader = "Bearer pre-same",
+      apiVersion = "1",
+      target = MediaSubscribeTarget.Browser("bsn_1", "tab_1"),
+      mode = "control",
+      viewLongSide = 1280,
+      callbacks = noopCallbacks,
+    )
+    scheduler.drainAll()
+    assertEquals(1, pool.pooledClientCount)
+    scheduler.advance(14_999L)
+    assertEquals(1, pool.pooledClientCount)
+    scheduler.advance(1L)
+    assertEquals(0, pool.pooledClientCount)
+    assertTrue(sockets.calls.last().closed)
+
+    // 3. Existing idle preconnected client with CHANGED auth: updateAuthHeaderLocked(subscribing = true)
+    //    closes the old socket without calling onEmpty, then token cancels right before bindLocked ->
+    //    must immediately evict the socketless client from the pool.
+    pool.preconnect("wss://media.invalid/v1/media", "Bearer pre-old", "1")
+    scheduler.drainAll()
+    assertEquals(1, pool.pooledClientCount)
+    val preconnectedChanged = created.last()
+    var thirdToken: MediaSubscriptionToken? = null
+    preconnectedChanged.beforeBindOverrideForTesting = {
+      thirdToken?.unsubscribe()
+      preconnectedChanged.beforeBindOverrideForTesting = null
+    }
+    thirdToken = pool.subscribe(
+      endpointUrl = "wss://media.invalid/v1/media",
+      authHeader = "Bearer pre-new",
+      apiVersion = "1",
+      target = MediaSubscribeTarget.Browser("bsn_1", "tab_1"),
+      mode = "control",
+      viewLongSide = 1280,
+      callbacks = noopCallbacks,
+    )
+    scheduler.drainAll()
+    assertEquals(0, pool.pooledClientCount)
+    assertTrue(sockets.calls.last().closed)
+  }
+
+  @Test
+  fun lateOldStreamDecodedCallbackNeverOverwritesNewStreamProgressAndCoalescesInSingleHop() {
+    var postedCount = 0
+    val innerScheduler = QueuedScheduler()
+    val countingScheduler = object : MediaLinkScheduler {
+      override fun post(runnable: Runnable) {
+        postedCount += 1
+        innerScheduler.post(runnable)
+      }
+      override fun postDelayed(runnable: Runnable, delayMs: Long) = innerScheduler.postDelayed(runnable, delayMs)
+      override fun removeCallbacks(runnable: Runnable) = innerScheduler.removeCallbacks(runnable)
+    }
+
+    val sent = ArrayList<MediaWireRecord>()
+    var capturedClient: NativeMediaLinkClient? = null
+    val pool = NativeMediaLinkPoolCore(
+      httpClient = null,
+      scheduler = countingScheduler,
+      maxLongSide = { 4096 },
+      clientFactory = { url, auth, api, onEmpty ->
+        NativeMediaLinkClient(null, countingScheduler, url, auth, api, 4096, onEmpty).also {
+          it.socketOpen = true
+          it.sendOverrideForTesting = { raw -> sent.add(MediaWire.decode(raw)) }
+          capturedClient = it
+        }
+      },
+    )
+
+    val states = ArrayList<MediaViewState>()
+    val frames = ArrayList<MediaFrameHeader>()
+    val token = pool.subscribe(
+      endpointUrl = "wss://media.invalid/v1/media",
+      authHeader = "Bearer tok",
+      apiVersion = "1",
+      target = MediaSubscribeTarget.Browser("bsn_1", "tab_1"),
+      mode = "control",
+      viewLongSide = 1280,
+      callbacks = object : MediaSubscriptionCallbacks {
+        override fun onState(state: MediaViewState) { states.add(state) }
+        override fun onConfig(config: MediaConfigBody) = Unit
+        override fun onFrame(header: MediaFrameHeader, payload: MediaByteSlice) { frames.add(header) }
+        override fun onPoster(header: MediaPosterHeader, payload: MediaByteSlice) = Unit
+      },
+    )
+    innerScheduler.drainAll()
+    val client = capturedClient!!
+    val reqId = sent.filterIsInstance<MediaWireRecord.Subscribe>().last().body.requestId
+
+    fun openStream(stream: Long) {
+      val openJson = """{"requestId":"$reqId"}""".toByteArray()
+      val openBuf = java.nio.ByteBuffer.allocate(12 + openJson.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+      openBuf.put(0, 1).put(1, MediaRecordType.OPEN.toByte()).putInt(4, stream.toInt()).putInt(8, openJson.size)
+      System.arraycopy(openJson, 0, openBuf.array(), 12, openJson.size)
+      client.handleRecordLocked(openBuf.array())
+      val stateJson = """{"state":"live","epoch":1}""".toByteArray()
+      val stateBuf = java.nio.ByteBuffer.allocate(12 + stateJson.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+      stateBuf.put(0, 1).put(1, MediaRecordType.STATE.toByte()).putInt(4, stream.toInt()).putInt(8, stateJson.size)
+      System.arraycopy(stateJson, 0, stateBuf.array(), 12, stateJson.size)
+      client.handleRecordLocked(stateBuf.array())
+    }
+
+    // Stream 1 delivers frame seq 9, then stream switches to stream 2 and delivers seq 1.
+    openStream(1L)
+    client.handleRecordLocked(
+      MediaWire.encodeFrame(
+        MediaFrameHeader(MediaFrameFlags.KEY, 1, 1L, 1L, 9L, 9L, 5, 9_000L, 1280, 800),
+        byteArrayOf(0, 0, 0, 1, 0x65),
+      ),
+    )
+    openStream(2L)
+    client.handleRecordLocked(
+      MediaWire.encodeFrame(
+        MediaFrameHeader(MediaFrameFlags.KEY, 1, 2L, 1L, 1L, 1L, 5, 1_000L, 1280, 800),
+        byteArrayOf(0, 0, 0, 1, 0x65),
+      ),
+    )
+    assertEquals(2, frames.size)
+    assertEquals(live(stale = true), states.last())
+
+    // New stream 2 decoded(seq=1) followed by late old stream 1 decoded(seq=9) before drain:
+    // must schedule ONLY ONE scheduler hop (direct coalescing on AsyncSubscriptionHandle),
+    // clear stream 2's stale flag, and emit ACK for stream 2 seq 1!
+    val postsBefore = postedCount
+    token.decoded(frames[1]) // stream 2, seq 1
+    token.decoded(frames[0]) // late stream 1, seq 9
+    assertEquals(postsBefore + 1, postedCount)
+
+    innerScheduler.drainAll()
+    // Single hop: draining must NOT re-post onto scheduler!
+    assertEquals(postsBefore + 1, postedCount)
+    assertEquals(live(stale = false), states.last())
+    val acks = sent.filterIsInstance<MediaWireRecord.Ack>()
+    assertEquals(listOf(MediaWireRecord.Ack(stream = 2L, epoch = 1L, sequence = 1L)), acks)
+
+    token.unsubscribe()
+    innerScheduler.drainAll()
   }
 
 }

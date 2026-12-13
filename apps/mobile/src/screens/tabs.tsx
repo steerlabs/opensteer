@@ -12,10 +12,10 @@ import { StyleSheet, View } from "react-native";
 import { tabRoute } from "../browser/surface-route.js";
 import type { RootParamList } from "../navigation.js";
 import { useHereDeviceId } from "../computers/here-device.js";
-import { useTabZoom, type ZoomOrigin } from "../shell/tab-zoom.js";
+import { useTabZoom } from "../shell/tab-zoom.js";
 import { useLastShownTab } from "../tabs/last-tab.js";
 import { tabActionKey, tabActionSpecs } from "../tabs/tab-actions.js";
-import { TabList } from "../tabs/tab-list.js";
+import { TabList, type TabOpenVia } from "../tabs/tab-list.js";
 import { useTaskTabScope } from "../tabs/use-tabs.js";
 import { space } from "../theme.js";
 import { Gated } from "../ui/connection-gate.js";
@@ -145,16 +145,30 @@ function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): 
     () => void runReopen(() => hostClient.reopenTab()),
     [hostClient, runReopen],
   );
-  // A tab opens out of its card: the card grows to fill the screen, and only then is the tab
-  // pushed under it, with no transition of its own (`tab-zoom.tsx`). Where the card cannot grow
-  // (Reduce Motion, a card not yet measured) the tab is pushed as any screen is.
+  // A tab opens out of its card: the destination is pushed immediately underneath the expanding
+  // card overlay so activation and first-frame load overlap with the transition (`tab-zoom.tsx`).
+  // Where the card cannot grow (Reduce Motion, a card not yet measured) it pushes as any screen is.
   const zoom = useTabZoom();
   const open = useCallback(
-    (tabId: TabId, from?: ZoomOrigin) => {
+    (tabId: TabId, via: TabOpenVia) => {
+      const stillFocused =
+        typeof navigation.isFocused === "function" ? navigation.isFocused() : focused;
+      if (!stillFocused) return;
+      if (via.kind === "bar") {
+        navigation.dispatch(
+          StackActions.push("WorkspaceBrowser", {
+            ...tabRoute(deploymentId, tabId),
+            arrival: "new-tab",
+          }),
+        );
+        return;
+      }
       const push = (arrival?: "card") => {
-        // The person went elsewhere while the card grew: the tab is not pushed over that.
-        if (arrival === "card" && !navigation.isFocused()) {
-          zoom?.arrived();
+        const currentFocused =
+          typeof navigation.isFocused === "function" ? navigation.isFocused() : focused;
+        // The person went elsewhere before pushing: do not push over the new screen.
+        if (arrival === "card" && !currentFocused) {
+          zoom?.cancel();
           return;
         }
         navigation.dispatch(
@@ -164,10 +178,10 @@ function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): 
           }),
         );
       };
-      if (from === undefined || zoom === null) push();
-      else zoom.open(from, push);
+      if (via.from === undefined || zoom === null) push();
+      else zoom.open(via.from, push);
     },
-    [deploymentId, navigation, zoom],
+    [deploymentId, focused, navigation, zoom],
   );
   const openAgent = useCallback(
     (owner: WorkOwner) => {
@@ -195,6 +209,7 @@ function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): 
   return (
     <Screen edgeToEdge>
       <TabList
+        deploymentId={deploymentId}
         empty={
           syncing ? (
             <PlaceholderRows />

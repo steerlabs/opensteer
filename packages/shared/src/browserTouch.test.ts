@@ -190,38 +190,138 @@ describe("streamed finger input", () => {
     expect(cancelPointer).toHaveBeenCalledExactlyOnceWith("end");
     expect(onDragEnd).toHaveBeenCalledOnce();
   });
-  it("coalesces rapid same-direction scroll moves to one wheel per frame and flushes on reversal or release", () => {
+  it("sends leading scroll immediately and flushes only compatible trailing samples together", () => {
     const { gesture, start, wheel } = setup();
     start();
-    // Three rapid 120 Hz touch moves inside a single 16 ms animation frame.
-    vi.advanceTimersByTime(4);
-    gesture.move({ point: "page", x: 50, y: 140 }); // dy = +20 (crosses 8 px slop)
-    vi.advanceTimersByTime(4);
-    gesture.move({ point: "page", x: 50, y: 130 }); // dy = +20
-    vi.advanceTimersByTime(4);
-    gesture.move({ point: "page", x: 50, y: 120 }); // dy = +20
-    expect(wheel).not.toHaveBeenCalled();
-
-    // Animation frame fires once with the summed delta (+60).
-    vi.advanceTimersByTime(8);
-    expect(wheel.mock.calls).toEqual([["page", 0, 60]]);
-
-    // Direction reversal flushes the queued downward scroll before queueing upward scroll.
-    vi.advanceTimersByTime(4);
-    gesture.move({ point: "page", x: 50, y: 115 }); // dy = +10
-    vi.advanceTimersByTime(4);
-    gesture.move({ point: "page", x: 50, y: 125 }); // dy = -20
+    const move = (y: number) => gesture.move({ point: "page", x: 50, y });
+    move(140);
+    move(130);
+    move(120);
+    expect(wheel.mock.calls).toEqual([["page", 0, 20]]);
+    vi.advanceTimersByTime(16);
     expect(wheel.mock.calls).toEqual([
-      ["page", 0, 60],
-      ["page", 0, 10],
+      ["page", 0, 20],
+      ["page", 0, 40],
     ]);
-
-    // Release synchronously flushes the pending upward scroll delta before fling.
+    move(115);
+    move(110);
+    expect(wheel).toHaveBeenCalledTimes(2);
+    move(125);
+    expect(wheel).toHaveBeenLastCalledWith("page", 0, 20);
     gesture.release();
-    expect(wheel.mock.calls).toEqual([
-      ["page", 0, 60],
-      ["page", 0, 10],
-      ["page", 0, -20],
+    expect(wheel).toHaveBeenLastCalledWith("page", 0, -30);
+  });
+  it.each(["scroll", "drag"])(
+    "sends one %s update per frame throughout continuous motion",
+    (mode) => {
+      const { gesture, start, wheel, pointer } = setup();
+      start(mode === "drag");
+      pointer.mockClear();
+      const updates = mode === "drag" ? pointer : wheel;
+      const move = (y: number) => gesture.move({ point: String(y), x: 50, y });
+      move(140);
+      expect(updates).toHaveBeenCalledOnce();
+      for (let frame = 1; frame <= 4; frame++) {
+        const y = 140 - frame * 10;
+        move(y + 5);
+        vi.advanceTimersByTime(8);
+        move(y);
+        expect(updates).toHaveBeenCalledTimes(frame);
+        vi.advanceTimersByTime(8);
+        expect(updates).toHaveBeenCalledTimes(frame + 1);
+        if (mode === "drag") expect(pointer).toHaveBeenLastCalledWith(String(y), "move", "none");
+        else expect(wheel).toHaveBeenLastCalledWith("page", 0, 20);
+      }
+      vi.advanceTimersByTime(16);
+      move(90);
+      expect(updates).toHaveBeenCalledTimes(6);
+      gesture.cancel();
+    },
+  );
+  it("revalidates eligibility on release before flushing or flinging", () => {
+    const { gesture, start, wheel, disconnect } = setup();
+    start();
+    gesture.move({ point: "page", x: 50, y: 135 });
+    gesture.move({ point: "page", x: 50, y: 110 });
+    disconnect();
+    gesture.release();
+    vi.advanceTimersByTime(1500);
+    expect(wheel).toHaveBeenCalledExactlyOnceWith("page", 0, 30);
+  });
+  it("uses event timestamps even when JS receives the whole gesture together", () => {
+    const { gesture, wheel } = setup();
+    gesture.start({ point: "page", x: 50, y: 150, scale: 1, drag: false, timeStamp: 4000 });
+    gesture.move({ point: "page", x: 50, y: 130, timeStamp: 4020 });
+    gesture.release();
+    vi.advanceTimersByTime(16);
+    expect(wheel.mock.calls[1]?.[2]).toBeCloseTo(500 * (1 - Math.exp(-16 / 500)));
+  });
+  it.each([NaN, Infinity, -Infinity])(
+    "stays on receipt time after an invalid start (%s)",
+    (timeStamp) => {
+      const { gesture, wheel } = setup();
+      gesture.start({ point: "page", x: 50, y: 150, scale: 1, drag: false, timeStamp });
+      vi.advanceTimersByTime(20);
+      gesture.move({ point: "page", x: 50, y: 130, timeStamp: 4000 });
+      gesture.release();
+      vi.advanceTimersByTime(16);
+      expect(wheel.mock.calls[1]?.[2]).toBeCloseTo(500 * (1 - Math.exp(-16 / 500)));
+    },
+  );
+  it.each([NaN, Infinity, -Infinity, undefined])(
+    "ignores a missing or invalid event time (%s) without switching clocks",
+    (timeStamp) => {
+      const { gesture, wheel } = setup();
+      gesture.start({ point: "page", x: 50, y: 150, scale: 1, drag: false, timeStamp: 4000 });
+      gesture.move({ point: "page", x: 50, y: 130, ...(timeStamp !== undefined && { timeStamp }) });
+      gesture.move({ point: "page", x: 50, y: 110, timeStamp: 4020 });
+      gesture.release();
+      vi.advanceTimersByTime(16);
+      expect(wheel.mock.calls[2]?.[2]).toBeCloseTo(500 * (1 - Math.exp(-16 / 500)));
+    },
+  );
+  it.each([4005, 4101, NaN, Infinity])(
+    "discards stale velocity on a bad final interval ending at %s",
+    (timeStamp) => {
+      const { gesture, wheel } = setup();
+      gesture.start({ point: "page", x: 50, y: 150, scale: 1, drag: false, timeStamp: 4000 });
+      gesture.move({ point: "page", x: 50, y: 130, timeStamp: 4020 });
+      gesture.move({ point: "page", x: 50, y: 110, timeStamp });
+      gesture.release();
+      vi.advanceTimersByTime(100);
+      expect(wheel.mock.calls).toEqual([
+        ["page", 0, 20],
+        ["page", 0, 20],
+      ]);
+    },
+  );
+  it.each([NaN, Infinity])("never forwards non-finite motion (%s) as a wheel delta", (x) => {
+    const { gesture, start, wheel } = setup();
+    start();
+    gesture.move({ point: "page", x, y: 130 });
+    gesture.release();
+    vi.advanceTimersByTime(100);
+    expect(wheel).not.toHaveBeenCalled();
+  });
+  it("does not fling when a finite interval overflows velocity", () => {
+    const { gesture, wheel } = setup();
+    gesture.start({ point: "page", x: 50, y: 150, scale: 1, drag: false, timeStamp: 0 });
+    gesture.move({ point: "page", x: 50, y: 130, timeStamp: Number.MIN_VALUE });
+    gesture.release();
+    vi.advanceTimersByTime(100);
+    expect(wheel).toHaveBeenCalledExactlyOnceWith("page", 0, 20);
+  });
+  it("sends the leading drag, then only the newest move before up", () => {
+    const { gesture, start, pointer } = setup();
+    start(true);
+    for (const point of ["first", "skip", "last"]) gesture.move({ point, x: 50, y: 110 });
+    expect(pointer).toHaveBeenCalledTimes(2);
+    gesture.release();
+    vi.advanceTimersByTime(16);
+    expect(pointer.mock.calls.slice(1)).toEqual([
+      ["first", "move", "none"],
+      ["last", "move", "none"],
+      ["last", "up", "left"],
     ]);
   });
 });

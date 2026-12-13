@@ -103,11 +103,20 @@ const clientMessageSchemas = {
     sourceId: BrowserSourceIdSchema,
     nonce: z.uuid(),
   }),
+  // A legacy "ended" record may ask why it ended, never become a live peer. An old Host
+  // closes on an unknown pre-auth frame instead of accidentally accepting a normal hello.
+  "source.check": z.object({
+    type: z.literal("source.check"),
+    sourceId: BrowserSourceIdSchema,
+    token: TokenSchema,
+  }),
   "source.hello": z.object({
     type: z.literal("source.hello"),
     sourceId: BrowserSourceIdSchema,
     token: TokenSchema,
     version: z.number().int().positive(),
+    // Early wire-5 readers strip unknown fields, including connectAgain.
+    canConnectAgain: z.literal(true).optional(),
     extensionVersion: z.string().min(1).max(64).optional(),
     installType: BrowserExtensionInstallTypeSchema.optional(),
   }),

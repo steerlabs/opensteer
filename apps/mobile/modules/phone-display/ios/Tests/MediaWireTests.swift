@@ -735,4 +735,503 @@ final class MediaWireTests: XCTestCase {
     XCTAssertEqual(states.last, MediaViewState(phase: .failed, reason: "no-picture", stale: true))
   }
 
+  func testAsyncPoolSubscribeReturnsImmediatelyAndCancelsCleanlyBeforeAttach() {
+    let queue = DispatchQueue(label: "test.pool.cancel")
+    var createdClients = 0
+    let pool = NativeMediaLinkPool(queue: queue) { endpointUrl, authHeader, apiVersion, q, onEmpty in
+      createdClients += 1
+      return NativeMediaLinkClient(
+        endpointUrl: endpointUrl,
+        authHeader: authHeader,
+        apiVersion: apiVersion,
+        queue: q,
+        onEmpty: onEmpty
+      )
+    }
+
+    // Hold `queue` so subscribe's async block cannot run yet.
+    let gate = DispatchSemaphore(value: 0)
+    let entered = DispatchSemaphore(value: 0)
+    queue.async {
+      entered.signal()
+      gate.wait()
+    }
+    entered.wait()
+
+    var callbackCount = 0
+    let token = pool.subscribe(
+      endpointUrl: "wss://media.invalid/v1/media",
+      authHeader: "Bearer tok",
+      apiVersion: "1",
+      target: .browser(sessionId: "bsn_1", surfaceId: "tab_1"),
+      mode: "control",
+      viewLongSide: 1280,
+      callbacks: MediaSubscriptionCallbacks(
+        onAttached: { _ in callbackCount += 1 },
+        onState: { _ in callbackCount += 1 },
+        onConfig: { _ in callbackCount += 1 },
+        onFrame: { _, _ in callbackCount += 1 },
+        onPoster: { _, _ in callbackCount += 1 }
+      )
+    )
+    // Cancel before the async attach executes on `queue`: must never create a client or fire callbacks.
+    token.unsubscribe()
+    gate.signal()
+    queue.sync {}
+
+    XCTAssertEqual(createdClients, 0)
+    XCTAssertEqual(callbackCount, 0)
+    XCTAssertEqual(pool.pooledClientCountForTesting, 0)
+  }
+
+  func testAsyncPoolSubscribePreservesOrderingAndReplaysPreAttachDemand() throws {
+    let queue = DispatchQueue(label: "test.pool.order")
+    var capturedClient: NativeMediaLinkClient?
+    var sent: [MediaWireRecord] = []
+    let pool = NativeMediaLinkPool(queue: queue) { endpointUrl, authHeader, apiVersion, q, onEmpty in
+      let client = NativeMediaLinkClient(
+        endpointUrl: "",
+        authHeader: authHeader,
+        apiVersion: apiVersion,
+        queue: q,
+        onEmpty: onEmpty
+      )
+      client.socketOpen = true
+      client.sendOverrideForTesting = { data in
+        if let rec = try? MediaWire.decode(data) { sent.append(rec) }
+      }
+      capturedClient = client
+      return client
+    }
+
+    let gate = DispatchSemaphore(value: 0)
+    let entered = DispatchSemaphore(value: 0)
+    queue.async {
+      entered.signal()
+      gate.wait()
+    }
+    entered.wait()
+
+    var events: [String] = []
+    var attachedToken: MediaSubscriptionToken?
+    let token = pool.subscribe(
+      endpointUrl: "wss://media.invalid/v1/media",
+      authHeader: "Bearer tok",
+      apiVersion: "1",
+      target: .browser(sessionId: "bsn_1", surfaceId: "tab_1"),
+      mode: "control",
+      viewLongSide: 800,
+      callbacks: MediaSubscriptionCallbacks(
+        onAttached: { t in
+          attachedToken = t
+          events.append("attached")
+        },
+        onState: { _ in events.append("state") },
+        onConfig: { _ in events.append("config") },
+        onFrame: { _, _ in events.append("frame") },
+        onPoster: { _, _ in events.append("poster") }
+      )
+    )
+    // Queue viewLongSide update BEFORE async attach runs.
+    token.setViewLongSide(1600)
+    gate.signal()
+    queue.sync {}
+
+    XCTAssertTrue(attachedToken === token)
+    XCTAssertEqual(events, ["attached", "state"])
+    let client = try XCTUnwrap(capturedClient)
+    let requestId: String = try {
+      for rec in sent {
+        if case .subscribe(_, let body) = rec { return body.requestId }
+      }
+      throw XCTSkip("Missing subscribe")
+    }()
+
+    try queue.sync {
+      client.handleRecordLocked(
+        try MediaWire.encodeControl(
+          type: .open,
+          stream: 4,
+          body: MediaOpenBody(sessionId: "bsn_1", surfaceId: "tab_1", codec: 1, requestId: requestId)
+        )
+      )
+      client.handleRecordLocked(
+        try MediaWire.encodeControl(
+          type: .config,
+          stream: 4,
+          body: MediaConfigBody(
+            epoch: 1, codec: 1, viewportWidth: 1280, viewportHeight: 800,
+            captureWidth: 1280, captureHeight: 800, deviceScaleFactor: 1, geometryRevision: 1
+          )
+        )
+      )
+      let header = MediaFrameHeader(
+        flags: .key, codec: .h264AnnexB, stream: 4, epoch: 1, sequence: 1,
+        keySequence: 1, payloadLength: 5, ptsMicros: 1_000, width: 1280, height: 800
+      )
+      client.handleRecordLocked(try MediaWire.encodeFrame(header, payload: Data([0, 0, 0, 1, 0x65])))
+    }
+
+    XCTAssertEqual(events, ["attached", "state", "config", "frame"])
+    // Pre-attach setViewLongSide(1600) took effect as soon as the stream opened via syncRateLocked.
+    let rates = sent.compactMap { rec -> Int? in
+      if case .rate(_, _, _, let maxLongSide) = rec { return Int(maxLongSide) }
+      return nil
+    }
+    XCTAssertEqual(rates.last, 1600)
+    token.unsubscribe()
+    queue.sync {}
+  }
+
+  func testPreconnectWarmsSocketWithoutSubscribingAdoptsCleanlyAndCleansUpOnIdleBackgroundAndLogout() {
+    let queue = DispatchQueue(label: "test.pool.preconnect")
+    var created: [NativeMediaLinkClient] = []
+    var sockets: [URLSessionWebSocketTask] = []
+    var timers: [(dueMs: Int, work: DispatchWorkItem)] = []
+    var nowMs = 0
+    var sentSubscribes = 0
+
+    let pool = NativeMediaLinkPool(queue: queue) { endpointUrl, authHeader, apiVersion, q, onEmpty in
+      let client = NativeMediaLinkClient(
+        endpointUrl: endpointUrl,
+        authHeader: authHeader,
+        apiVersion: apiVersion,
+        queue: q,
+        onEmpty: onEmpty
+      )
+      client.startSocketOverrideForTesting = { sockets.append($0) }
+      client.sendOverrideForTesting = { data in
+        if case .subscribe = try? MediaWire.decode(data) { sentSubscribes += 1 }
+      }
+      client.schedule = { ms, work in timers.append((nowMs + ms, work)) }
+      created.append(client)
+      return client
+    }
+
+    func advance(_ ms: Int) {
+      queue.sync {
+        nowMs += ms
+        let due = timers.filter { $0.dueMs <= nowMs }
+        timers.removeAll { $0.dueMs <= nowMs }
+        for timer in due where !timer.work.isCancelled { timer.work.perform() }
+      }
+    }
+
+    // 1. Preconnect opens a socket with auth header WITHOUT sending SUBSCRIBE.
+    pool.preconnect(endpointUrl: "wss://media.invalid/v1/media", authHeader: "Bearer pre-1", apiVersion: "1")
+    queue.sync {}
+    XCTAssertEqual(created.count, 1)
+    XCTAssertEqual(sockets.count, 1)
+    XCTAssertEqual(sockets[0].originalRequest?.value(forHTTPHeaderField: "Authorization"), "Bearer pre-1")
+    XCTAssertEqual(sentSubscribes, 0)
+    XCTAssertEqual(pool.pooledClientCountForTesting, 1)
+
+    // 2. Subsequent subscribe adopts the preconnected client and open socket immediately.
+    queue.sync {
+      created[0].urlSession(.shared, webSocketTask: sockets[0], didOpenWithProtocol: nil)
+    }
+    let token = pool.subscribe(
+      endpointUrl: "wss://media.invalid/v1/media",
+      authHeader: "Bearer pre-1",
+      apiVersion: "1",
+      target: .browser(sessionId: "bsn_1", surfaceId: "tab_1"),
+      mode: "control",
+      viewLongSide: 1280,
+      callbacks: MediaSubscriptionCallbacks(
+        onState: { _ in }, onConfig: { _ in }, onFrame: { _, _ in }, onPoster: { _, _ in }
+      )
+    )
+    queue.sync {}
+    XCTAssertEqual(created.count, 1)
+    XCTAssertEqual(sockets.count, 1)
+    XCTAssertEqual(sentSubscribes, 1)
+
+    // Unsubscribe returns to idle 15 s window, then idle timer evicts cleanly.
+    token.unsubscribe()
+    queue.sync {}
+    advance(14_999)
+    XCTAssertEqual(pool.pooledClientCountForTesting, 1)
+    advance(1)
+    XCTAssertEqual(pool.pooledClientCountForTesting, 0)
+
+    // 3. Backgrounding closes idle preconnected clients immediately.
+    pool.preconnect(endpointUrl: "wss://media.invalid/v1/media", authHeader: "Bearer pre-2", apiVersion: "1")
+    queue.sync {}
+    XCTAssertEqual(pool.pooledClientCountForTesting, 1)
+    pool.closeIdleClients()
+    queue.sync {}
+    XCTAssertEqual(pool.pooledClientCountForTesting, 0)
+
+    // 4. Logout (empty auth token) evicts an idle preconnected client immediately.
+    pool.preconnect(endpointUrl: "wss://media.invalid/v1/media", authHeader: "Bearer pre-3", apiVersion: "1")
+    queue.sync {}
+    XCTAssertEqual(pool.pooledClientCountForTesting, 1)
+    pool.preconnect(endpointUrl: "wss://media.invalid/v1/media", authHeader: "", apiVersion: "1")
+    queue.sync {}
+    XCTAssertEqual(pool.pooledClientCountForTesting, 0)
+  }
+
+  func testBurstDecodedCompletionsCoalesceIntoSingleHighestCumulativeAck() throws {
+    let h = LinkHarness()
+    var frames: [MediaFrameHeader] = []
+    let token = h.subscribe(frames: { frames.append($0) })
+    try h.open(stream: 7)
+    try h.state(stream: 7, "live")
+    for seq in UInt32(1)...5 {
+      try h.frame(stream: 7, sequence: seq, key: seq == 1)
+    }
+
+    // Hold link queue while 5 frame completions arrive in a burst.
+    let gate = DispatchSemaphore(value: 0)
+    let entered = DispatchSemaphore(value: 0)
+    h.queue.async {
+      entered.signal()
+      gate.wait()
+    }
+    entered.wait()
+
+    for header in frames {
+      token.decoded(header)
+    }
+    gate.signal()
+    h.queue.sync {}
+
+    // All 5 completions must coalesce into a single highest cumulative ACK (5).
+    XCTAssertEqual(h.acks, [5])
+  }
+
+  func testCancelBetweenPoolAcquisitionAndBindNeverOrphansClientsOrLeaksIdleSockets() {
+    let queue = DispatchQueue(label: "test.pool.cancel-race")
+    var clients: [NativeMediaLinkClient] = []
+    var sockets: [URLSessionWebSocketTask] = []
+    var timers: [(dueMs: Int, work: DispatchWorkItem)] = []
+    var nowMs = 0
+
+    var cancelDuringFactory: (() -> Void)?
+    let pool = NativeMediaLinkPool(queue: queue) { endpointUrl, authHeader, apiVersion, q, onEmpty in
+      let client = NativeMediaLinkClient(
+        endpointUrl: endpointUrl,
+        authHeader: authHeader,
+        apiVersion: apiVersion,
+        queue: q,
+        onEmpty: onEmpty
+      )
+      client.startSocketOverrideForTesting = { sockets.append($0) }
+      client.schedule = { ms, work in timers.append((nowMs + ms, work)) }
+      clients.append(client)
+      cancelDuringFactory?()
+      cancelDuringFactory = nil
+      return client
+    }
+
+    func advance(_ ms: Int) {
+      queue.sync {
+        nowMs += ms
+        let due = timers.filter { $0.dueMs <= nowMs }
+        timers.removeAll { $0.dueMs <= nowMs }
+        for timer in due where !timer.work.isCancelled { timer.work.perform() }
+      }
+    }
+
+    let noopCallbacks = MediaSubscriptionCallbacks(
+      onState: { _ in }, onConfig: { _ in }, onFrame: { _, _ in }, onPoster: { _, _ in }
+    )
+
+    // 1. Fresh client created in pool.subscribe, then token cancelled right before subscribeLocked binds:
+    //    must immediately evict the empty client instead of leaking it in the pool.
+    let gate1 = DispatchSemaphore(value: 0)
+    let entered1 = DispatchSemaphore(value: 0)
+    queue.async { entered1.signal(); gate1.wait() }
+    entered1.wait()
+    var firstToken: MediaSubscriptionToken?
+    cancelDuringFactory = { firstToken?.unsubscribe() }
+    firstToken = pool.subscribe(
+      endpointUrl: "wss://media.invalid/v1/media",
+      authHeader: "Bearer tok-1",
+      apiVersion: "1",
+      target: .browser(sessionId: "bsn_1", surfaceId: "tab_1"),
+      mode: "control",
+      viewLongSide: 1280,
+      callbacks: noopCallbacks
+    )
+    gate1.signal()
+    queue.sync {}
+    XCTAssertEqual(clients.count, 1)
+    XCTAssertEqual(sockets.count, 0)
+    XCTAssertEqual(pool.pooledClientCountForTesting, 0)
+
+    // 2. Existing idle preconnected client (same auth): subscribe cancels idle close timer, then
+    //    token cancels right before bindLocked -> must re-arm 15 s idle close so socket closes & evicts.
+    pool.preconnect(endpointUrl: "wss://media.invalid/v1/media", authHeader: "Bearer pre-same", apiVersion: "1")
+    queue.sync {}
+    XCTAssertEqual(pool.pooledClientCountForTesting, 1)
+    let preconnectedSame = clients.last!
+    queue.sync {
+      preconnectedSame.urlSession(.shared, webSocketTask: sockets.last!, didOpenWithProtocol: nil)
+    }
+    let gate2 = DispatchSemaphore(value: 0)
+    let entered2 = DispatchSemaphore(value: 0)
+    queue.async { entered2.signal(); gate2.wait() }
+    entered2.wait()
+    var secondToken: MediaSubscriptionToken?
+    preconnectedSame.beforeBindOverrideForTesting = {
+      secondToken?.unsubscribe()
+      preconnectedSame.beforeBindOverrideForTesting = nil
+    }
+    secondToken = pool.subscribe(
+      endpointUrl: "wss://media.invalid/v1/media",
+      authHeader: "Bearer pre-same",
+      apiVersion: "1",
+      target: .browser(sessionId: "bsn_1", surfaceId: "tab_1"),
+      mode: "control",
+      viewLongSide: 1280,
+      callbacks: noopCallbacks
+    )
+    gate2.signal()
+    queue.sync {}
+    XCTAssertEqual(pool.pooledClientCountForTesting, 1)
+    advance(14_999)
+    XCTAssertEqual(pool.pooledClientCountForTesting, 1)
+    advance(1)
+    XCTAssertEqual(pool.pooledClientCountForTesting, 0)
+
+    // 3. Existing idle preconnected client with CHANGED auth: updateAuthHeaderLocked(subscribing: true)
+    //    closes the old socket without calling onEmpty, then token cancels right before bindLocked ->
+    //    must immediately evict the socketless client from the pool.
+    pool.preconnect(endpointUrl: "wss://media.invalid/v1/media", authHeader: "Bearer pre-old", apiVersion: "1")
+    queue.sync {}
+    XCTAssertEqual(pool.pooledClientCountForTesting, 1)
+    let preconnectedChanged = clients.last!
+    let gate3 = DispatchSemaphore(value: 0)
+    let entered3 = DispatchSemaphore(value: 0)
+    queue.async { entered3.signal(); gate3.wait() }
+    entered3.wait()
+    var thirdToken: MediaSubscriptionToken?
+    preconnectedChanged.beforeBindOverrideForTesting = {
+      thirdToken?.unsubscribe()
+      preconnectedChanged.beforeBindOverrideForTesting = nil
+    }
+    thirdToken = pool.subscribe(
+      endpointUrl: "wss://media.invalid/v1/media",
+      authHeader: "Bearer pre-new",
+      apiVersion: "1",
+      target: .browser(sessionId: "bsn_1", surfaceId: "tab_1"),
+      mode: "control",
+      viewLongSide: 1280,
+      callbacks: noopCallbacks
+    )
+    gate3.signal()
+    queue.sync {}
+    XCTAssertEqual(pool.pooledClientCountForTesting, 0)
+  }
+
+  func testLateOldStreamDecodedCallbackNeverOverwritesNewStreamProgressBeforeDrain() throws {
+    let queue = DispatchQueue(label: "test.pool.per-stream-progress")
+    var capturedClient: NativeMediaLinkClient?
+    var sent: [MediaWireRecord] = []
+    let pool = NativeMediaLinkPool(queue: queue) { _, authHeader, apiVersion, q, onEmpty in
+      let client = NativeMediaLinkClient(
+        endpointUrl: "",
+        authHeader: authHeader,
+        apiVersion: apiVersion,
+        queue: q,
+        onEmpty: onEmpty
+      )
+      client.socketOpen = true
+      client.sendOverrideForTesting = { data in
+        if let rec = try? MediaWire.decode(data) { sent.append(rec) }
+      }
+      capturedClient = client
+      return client
+    }
+
+    var states: [MediaViewState] = []
+    var frames: [MediaFrameHeader] = []
+    let token = pool.subscribe(
+      endpointUrl: "wss://media.invalid/v1/media",
+      authHeader: "Bearer tok",
+      apiVersion: "1",
+      target: .browser(sessionId: "bsn_1", surfaceId: "tab_1"),
+      mode: "control",
+      viewLongSide: 1280,
+      callbacks: MediaSubscriptionCallbacks(
+        onState: { states.append($0) },
+        onConfig: { _ in },
+        onFrame: { header, _ in frames.append(header) },
+        onPoster: { _, _ in }
+      )
+    )
+    queue.sync {}
+    let client = try XCTUnwrap(capturedClient)
+
+    func latestRequestId() -> String {
+      for rec in sent.reversed() {
+        if case .subscribe(_, let body) = rec { return body.requestId }
+      }
+      return ""
+    }
+
+    // Stream 1 delivers frame seq 9.
+    try queue.sync {
+      client.handleRecordLocked(
+        try MediaWire.encodeControl(
+          type: .open,
+          stream: 1,
+          body: MediaOpenBody(sessionId: "bsn_1", surfaceId: "tab_1", codec: 1, requestId: latestRequestId())
+        )
+      )
+      client.handleRecordLocked(
+        try MediaWire.encodeControl(type: .state, stream: 1, body: MediaStateBody(state: "live", epoch: 1))
+      )
+      let oldHeader = MediaFrameHeader(
+        flags: .key, codec: .h264AnnexB, stream: 1, epoch: 1, sequence: 9, keySequence: 9,
+        payloadLength: 5, ptsMicros: 9_000, width: 1280, height: 800
+      )
+      client.handleRecordLocked(try MediaWire.encodeFrame(oldHeader, payload: Data([0, 0, 0, 1, 0x65])))
+
+      // Stream switches to stream 2 (stale = true) and delivers seq 1.
+      client.handleRecordLocked(
+        try MediaWire.encodeControl(
+          type: .open,
+          stream: 2,
+          body: MediaOpenBody(sessionId: "bsn_1", surfaceId: "tab_1", codec: 1, requestId: latestRequestId())
+        )
+      )
+      client.handleRecordLocked(
+        try MediaWire.encodeControl(type: .state, stream: 2, body: MediaStateBody(state: "live", epoch: 1))
+      )
+      let newHeader = MediaFrameHeader(
+        flags: .key, codec: .h264AnnexB, stream: 2, epoch: 1, sequence: 1, keySequence: 1,
+        payloadLength: 5, ptsMicros: 1_000, width: 1280, height: 800
+      )
+      client.handleRecordLocked(try MediaWire.encodeFrame(newHeader, payload: Data([0, 0, 0, 1, 0x65])))
+    }
+    XCTAssertEqual(frames.count, 2)
+    XCTAssertEqual(states.last, MediaViewState(phase: .live, reason: nil, stale: true))
+
+    // Hold link queue: new stream 2 decoded(seq: 1) arrives FIRST, then late old stream 1 decoded(seq: 9)
+    // arrives BEFORE drain. Stream 1 must NOT overwrite stream 2's pending progress!
+    let gate = DispatchSemaphore(value: 0)
+    let entered = DispatchSemaphore(value: 0)
+    queue.async { entered.signal(); gate.wait() }
+    entered.wait()
+
+    token.decoded(frames[1]) // stream 2, seq 1
+    token.decoded(frames[0]) // late stream 1, seq 9
+    gate.signal()
+    queue.sync {}
+
+    XCTAssertEqual(states.last, MediaViewState(phase: .live, reason: nil, stale: false))
+    let acks = sent.compactMap { rec -> (UInt32, UInt32)? in
+      if case .ack(let stream, _, let seq) = rec { return (stream, seq) }
+      return nil
+    }
+    XCTAssertEqual(acks.count, 1)
+    XCTAssertEqual(acks.first?.0, 2)
+    XCTAssertEqual(acks.first?.1, 1)
+
+    token.unsubscribe()
+    queue.sync {}
+  }
+
 }

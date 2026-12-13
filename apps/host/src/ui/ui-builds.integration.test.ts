@@ -381,6 +381,23 @@ it("refuses invalid bundles and prunes unreferenced blobs", async () => {
     await writeFile(join(buildsDirectory, "phone-runtime-versions.json"), "{}");
     await activate(host, null);
     expect((await state()).platforms.web.builds).toHaveLength(10);
+    expect((await state()).platforms.web.restoreBuildId).toBe(a.buildId);
+    expect(await readdir(buildsDirectory)).toContain(digest(firstIndex));
+    await activate(host, null);
+    await writeFile(index, "a newer unapproved draft");
+    await publish(host, "build", false);
+    expect((await state()).platforms.web.restoreBuildId).toBe(a.buildId);
+    await activate(host, a.buildId);
+    expect((await state()).platforms.web.restoreBuildId).toBeUndefined();
+    expect(await (await page(host)).text()).toBe(firstIndex);
+    // Once another version replaces it and is itself left, only that version is pinned.
+    await writeFile(index, "replacement");
+    const replacement = await publish(host, "build");
+    await activate(host, null);
+    expect((await state()).platforms.web.restoreBuildId).toBe(replacement.buildId);
+    await writeFile(index, "next draft");
+    await publish(host, "build", false);
+    expect((await state()).platforms.web.builds).toHaveLength(10);
     expect(await readdir(buildsDirectory)).not.toContain(digest(firstIndex));
     expect(await readdir(buildsDirectory)).not.toContain("phone-runtime-versions.json");
   });

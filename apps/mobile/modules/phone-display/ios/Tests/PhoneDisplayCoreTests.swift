@@ -136,3 +136,263 @@ final class PictureDecoderTests: XCTestCase {
     XCTAssertNil(PictureDecoder.decode(data.prefix(data.count / 2), width: 32, height: 24))
   }
 }
+
+final class VideoReadinessStateTests: XCTestCase {
+  private func header(seq: UInt32, key: Bool) -> MediaFrameHeader {
+    MediaFrameHeader(
+      flags: key ? .key : [],
+      codec: .h264AnnexB,
+      stream: 1,
+      epoch: 1,
+      sequence: seq,
+      keySequence: key ? seq : 1,
+      payloadLength: 16,
+      ptsMicros: UInt64(seq) * 1_000,
+      width: 1280,
+      height: 720
+    )
+  }
+
+  func testReadinessQueueBuffersPFramesAcrossTransientBackpressureAndSupersedesOnIdr() {
+    let queue = VideoReadinessQueue<String>(maxPending: 3)
+
+    func entry(_ seq: UInt32, key: Bool) -> VideoReadinessQueue<String>.Entry {
+      .init(gen: 1, fence: 0, header: header(seq: seq, key: key), config: nil, sample: "f\(seq)")
+    }
+
+    // Backpressure: layer not ready, queue buffers IDR + 2 P-frames without dropping.
+    if case .queued(let released) = queue.enqueue(entry(1, key: true)) {
+      XCTAssertTrue(released.isEmpty)
+    } else { XCTFail("Expected queued") }
+    if case .queued(let released) = queue.enqueue(entry(2, key: false)) {
+      XCTAssertTrue(released.isEmpty)
+    } else { XCTFail("Expected queued") }
+    if case .queued(let released) = queue.enqueue(entry(3, key: false)) {
+      XCTAssertTrue(released.isEmpty)
+    } else { XCTFail("Expected queued") }
+    XCTAssertEqual(queue.count, 3)
+
+    // Draining while ready admits in strict FIFO order without breaking the P-frame chain.
+    var admitted: [UInt32] = []
+    var readyBudget = 2
+    if case .drained(let items, let hasPending) = queue.drain(
+      whileReady: {
+        guard readyBudget > 0 else { return false }
+        readyBudget -= 1
+        return true
+      },
+      admit: { item in
+        admitted.append(item.header.sequence)
+        return true
+      }
+    ) {
+      XCTAssertEqual(items.map(\.header.sequence), [1, 2])
+      XCTAssertTrue(hasPending)
+    } else { XCTFail("Expected drained") }
+    XCTAssertEqual(admitted, [1, 2])
+
+    // Newer IDR supersedes remaining queued delta frame and returns its credit.
+    if case .queued(let released) = queue.enqueue(entry(4, key: true)) {
+      XCTAssertEqual(released.map(\.header.sequence), [3])
+    } else { XCTFail("Expected queued with superseded") }
+
+    // Overflow on a delta frame returns all queued entries + incoming entry so credit is preserved.
+    _ = queue.enqueue(entry(5, key: false))
+    _ = queue.enqueue(entry(6, key: false))
+    if case .overflow(let released) = queue.enqueue(entry(7, key: false)) {
+      XCTAssertEqual(released.map(\.header.sequence), [4, 5, 6, 7])
+    } else { XCTFail("Expected overflow") }
+    XCTAssertTrue(queue.isEmpty)
+  }
+
+  func testThrottledKeyframeRequestSchedulesTrailingRetryAndCancelsWhenSatisfied() {
+    var throttle = KeyframeRequestThrottle(minIntervalSeconds: 1.0)
+    XCTAssertEqual(throttle.request(now: 10.0), .sendNow)
+
+    // Second request 250ms later is throttled and schedules a trailing retry in 750ms.
+    XCTAssertEqual(throttle.request(now: 10.25), .scheduleTrailing(afterSeconds: 0.75))
+    // Third request while trailing is already armed does not duplicate timers.
+    XCTAssertEqual(throttle.request(now: 10.5), .alreadyScheduled)
+
+    // Trailing timer fires while still waiting -> sends KEYREQ and updates clock.
+    XCTAssertTrue(throttle.fireTrailing(now: 11.0, stillWaiting: true))
+    // Immediately throttled again for next 1.0s.
+    XCTAssertEqual(throttle.request(now: 11.25), .scheduleTrailing(afterSeconds: 0.75))
+
+    // Keyframe arrives before trailing retry -> cancels trailing retry cleanly.
+    throttle.markSatisfied()
+    XCTAssertFalse(throttle.fireTrailing(now: 12.0, stillWaiting: true))
+  }
+
+  func testLatestPictureDecodeGateBoundsToOneActiveOnePendingAndDiscardsLatePosters() {
+    let gate = LatestPictureDecodeGate<String>()
+
+    // First JPEG starts immediately.
+    if case .startNow = gate.submit("jpeg-1", isPoster: false, hasLiveVideo: false) {} else {
+      XCTFail("Expected startNow")
+    }
+    // Second JPEG queues as pending; third supersedes second and returns it for credit release.
+    if case .queued(let superseded) = gate.submit("jpeg-2", isPoster: false, hasLiveVideo: false) {
+      XCTAssertNil(superseded)
+    } else { XCTFail("Expected queued") }
+    if case .queued(let superseded) = gate.submit("jpeg-3", isPoster: false, hasLiveVideo: false) {
+      XCTAssertEqual(superseded, "jpeg-2")
+    } else { XCTFail("Expected superseded jpeg-2") }
+
+    // A lower-priority poster must never evict a pending live JPEG frame.
+    if case .dropped = gate.submit("poster-1", isPoster: true, hasLiveVideo: false) {} else {
+      XCTFail("Expected poster dropped behind pending jpeg")
+    }
+
+    // Completing active advances directly to newest pending ("jpeg-3").
+    XCTAssertEqual(gate.finishActive(), "jpeg-3")
+    XCTAssertNil(gate.finishActive())
+    XCTAssertFalse(gate.hasActive)
+
+    // Late posters are always discarded once live video is active.
+    if case .dropped = gate.submit("poster-late", isPoster: true, hasLiveVideo: true) {} else {
+      XCTFail("Expected late poster dropped")
+    }
+  }
+
+  private final class RecordingToken: MediaSubscriptionToken {
+    var decodedSequences: [UInt32] = []
+    var releasedSequences: [UInt32] = []
+    var keyRequests = 0
+
+    func decoded(_ header: MediaFrameHeader) { decodedSequences.append(header.sequence) }
+    func released(_ header: MediaFrameHeader) { releasedSequences.append(header.sequence) }
+    func requestKeyframe() { keyRequests += 1 }
+    func setViewLongSide(_ longSide: Int) {}
+    func unsubscribe() {}
+  }
+
+  private final class StrictQueueDisplayTarget: SampleBufferDisplayTarget {
+    let queue: DispatchQueue
+    var events: [String] = []
+    var isReady = true
+    var failed = false
+    var needsFlush = false
+    var clearFailOnFlush = false
+
+    init(queue: DispatchQueue) {
+      self.queue = queue
+    }
+
+    var isReadyForMoreMediaData: Bool {
+      dispatchPrecondition(condition: .onQueue(queue))
+      return isReady
+    }
+
+    var isFailed: Bool {
+      dispatchPrecondition(condition: .onQueue(queue))
+      return failed
+    }
+
+    var requiresFlushToResumeDecoding: Bool {
+      dispatchPrecondition(condition: .onQueue(queue))
+      return needsFlush
+    }
+
+    func enqueue(_ sample: CMSampleBuffer) {
+      dispatchPrecondition(condition: .onQueue(queue))
+      events.append("enqueue:\(CMSampleBufferGetPresentationTimeStamp(sample).value)")
+    }
+
+    func flush() {
+      dispatchPrecondition(condition: .onQueue(queue))
+      events.append("flush")
+      needsFlush = false
+      if clearFailOnFlush { failed = false }
+    }
+
+    func flushAndRemoveImage() {
+      dispatchPrecondition(condition: .onQueue(queue))
+      events.append("flushAndRemoveImage")
+      needsFlush = false
+    }
+
+    func requestMediaDataWhenReady(
+      on targetQueue: DispatchQueue, using block: @escaping @Sendable () -> Void
+    ) {
+      dispatchPrecondition(condition: .onQueue(queue))
+      XCTAssertTrue(targetQueue === queue)
+      events.append("requestMediaDataWhenReady")
+    }
+
+    func stopRequestingMediaData() {
+      dispatchPrecondition(condition: .onQueue(queue))
+      events.append("stopRequestingMediaData")
+    }
+  }
+
+  func testVideoDisplayWorkerSerializesAllDisplayTargetCallsAndPreventsPostProtectedEnqueue() throws {
+    let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../tests/native/fixtures")
+    let keyPayload = try Data(contentsOf: fixtures.appendingPathComponent("lime-key-128x128.h264"))
+    let deltaPayload = try Data(contentsOf: fixtures.appendingPathComponent("blue-delta-128x128.h264"))
+
+    let videoQueue = DispatchQueue(label: "test.video-display-worker")
+    let target = StrictQueueDisplayTarget(queue: videoQueue)
+    let worker = VideoDisplayWorker(displayTarget: target, videoQueue: videoQueue, now: { 10.0 })
+    let token1 = RecordingToken()
+    var enqueuedSequences: [UInt32] = []
+    var clearedPictures: [UInt64] = []
+    worker.onSamplesEnqueued = { entries in
+      enqueuedSequences.append(contentsOf: entries.map(\.header.sequence))
+    }
+    worker.onRecoveryClearedPicture = { gen in
+      clearedPictures.append(gen)
+    }
+
+    // 1. New generation with target switch clears image strictly on videoQueue.
+    worker.resetForNewGeneration(gen: 1, canRender: true, flushMode: .flushAndRemoveImage)
+    worker.attachToken(gen: 1, token: token1)
+    let keyHeader = MediaFrameHeader(
+      flags: .key, codec: .h264AnnexB, stream: 1, epoch: 1, sequence: 1, keySequence: 1,
+      payloadLength: UInt32(keyPayload.count), ptsMicros: 1_000, width: 128, height: 128
+    )
+    let deltaHeader = MediaFrameHeader(
+      flags: [], codec: .h264AnnexB, stream: 1, epoch: 1, sequence: 2, keySequence: 1,
+      payloadLength: UInt32(deltaPayload.count), ptsMicros: 2_000, width: 128, height: 128
+    )
+
+    // 2. Enqueue pre-protected frame, then STATE: protected fence, then stale-fence frame:
+    //    flushAndRemoveImage runs strictly after pre-protected enqueue, and stale-fence frame is rejected.
+    worker.handleFrame(gen: 1, fence: 0, header: keyHeader, payload: keyPayload)
+    worker.applyProtectedFence(gen: 1, fence: 1)
+    worker.handleFrame(gen: 1, fence: 0, header: deltaHeader, payload: deltaPayload)
+    videoQueue.sync {}
+
+    XCTAssertEqual(target.events, ["flushAndRemoveImage", "enqueue:1000", "flushAndRemoveImage"])
+    XCTAssertEqual(enqueuedSequences, [1])
+    XCTAssertEqual(token1.releasedSequences, [2])
+
+    // 3. Target switch (gen 2) with flushAndRemoveImage blocks stale gen 1 frames after flush.
+    let token2 = RecordingToken()
+    worker.resetForNewGeneration(gen: 2, canRender: true, flushMode: .flushAndRemoveImage)
+    worker.attachToken(gen: 2, token: token2)
+    worker.handleFrame(gen: 1, fence: 1, header: keyHeader, payload: keyPayload)
+    worker.handleFrame(gen: 2, fence: 0, header: keyHeader, payload: keyPayload)
+    videoQueue.sync {}
+
+    XCTAssertEqual(
+      target.events,
+      ["flushAndRemoveImage", "enqueue:1000", "flushAndRemoveImage", "flushAndRemoveImage", "enqueue:1000"]
+    )
+
+    // 4. Recovery checks status on videoQueue; unrecoverable failure runs flushAndRemoveImage on videoQueue.
+    videoQueue.sync { target.failed = true }
+    worker.recover(gen: 2, onlyIfFailedOrNeedsFlush: true)
+    videoQueue.sync {}
+    XCTAssertEqual(clearedPictures, [2])
+    XCTAssertEqual(target.events.suffix(2), ["flush", "flushAndRemoveImage"])
+    XCTAssertEqual(token2.keyRequests, 1)
+
+    // 5. Hidden flush and shutdown execute exclusively on videoQueue without touching target on caller thread.
+    worker.flushForHidden()
+    worker.shutdown(releaseTargetOnMain: false)
+    videoQueue.sync {}
+    XCTAssertEqual(target.events.suffix(3), ["flush", "stopRequestingMediaData", "flushAndRemoveImage"])
+  }
+}

@@ -1,0 +1,25 @@
+# Expo and EAS artifacts
+.expo/
+.eas/
+
+# Generated native projects and build outputs
+android/
+ios/
+dist/
+web-build/
+
+# Test files
+**/*.test.ts
+**/*.test.tsx
+**/*.test.mjs
+
+# Docs
+*.md
+
+# Local env
+.env
+.env.local
+.env*.local
+
+# TypeScript build cache
+*.tsbuildinfo

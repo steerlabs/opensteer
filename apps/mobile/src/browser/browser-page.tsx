@@ -3,7 +3,6 @@ import { presentClientIssue } from "@opensteer/client/feedback";
 import { useTabSuggestions } from "./tab-suggestions.js";
 import { BrowserErrorPage } from "./browser-error-page.js";
 import { HistorySheet, type HistoryDirection } from "./history-sheet.js";
-import { useAppForeground } from "../ui/foreground.js";
 import { closeOnPhone, deviceOwnsTab, useTabChrome } from "./local-tabs.js";
 import { BrowserPageMenu, type BrowserPageMenuAction } from "./browser-page-menu.js";
 import { editingClipboardMaxBytes } from "@opensteer/protocol/editing";
@@ -43,11 +42,13 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { useIsFocused } from "@react-navigation/native";
 import {
   AccessibilityInfo,
   Alert,
   I18nManager,
   Linking,
+  Platform,
   Pressable,
   Share,
   StyleSheet,
@@ -55,6 +56,7 @@ import {
   View,
   type LayoutChangeEvent,
 } from "react-native";
+import { useSafeAreaFrame } from "react-native-safe-area-context";
 import {
   GestureDetector,
   usePanGesture,
@@ -82,14 +84,30 @@ import {
 } from "../../modules/remote-text-input/src/editing-proxy.js";
 import { LegacyInput } from "../../modules/remote-text-input/src/legacy-input.js";
 import type { EditingTargetAbilities } from "@opensteer/client/editing";
+import { tapFloor } from "../layout.js";
+import { bottomBarHeight, useBottomBar } from "../shell/bottom-bar.js";
+import { useRailDock } from "../shell/rail-dock.js";
 import { color, material, radius, space, touchTarget } from "../theme.js";
 import type { ComputerSymbol } from "../screens/settings-model.js";
 import type { NativeMenuOption, NativeMenuSection } from "../thread/composer-menu.js";
+import { useAppForeground } from "../ui/foreground.js";
 import { GlassSurface } from "../ui/glass.js";
+import { useHeld, useVeiledGeometry } from "../ui/held.js";
 import { appear, duration, exit, move } from "../ui/motion.js";
+import {
+  TopBandRow,
+  useContentInsets,
+  usePaneGeometry,
+  usePaneInView,
+  useTopBand,
+} from "../ui/pane.js";
+import { physicalInset, physicalMargin } from "../ui/physical-edges.js";
 import { AppText, Notice } from "../ui/primitives.js";
+import { useStatusBarVeil } from "../ui/status-bar-veil.js";
 import { Symbol } from "../ui/symbol.js";
-import { AddressCapsule, AddressEditor } from "./address-bar.js";
+import { topBarExtent, topRowRegion } from "../ui/top-band.js";
+import { AddressCapsule, AddressEditor, AddressField, OpenTabSuggestions } from "./address-bar.js";
+import { miniPillHeight } from "./bar-collapse.js";
 import { BrowserStream, submitBrowserCommand, useBrowserFeedState } from "./browser-stream.js";
 import {
   regularWidth,
@@ -101,12 +119,19 @@ import { LoginChips } from "./login-chips.js";
 import { PasswordSaveBanner } from "./password-save-banner.js";
 import { createPageAutofill } from "./page-autofill.js";
 import { pageSite, viewedPage } from "./surface-route.js";
+import { usePlaceStanding } from "./place-agents.js";
 import { ToolbarLeave, ToolbarTabs, useNativeBarAway, useTabsInMore } from "./place-bar.js";
 import { FitToScreenChip } from "./fit-chip.js";
 import { FloatingPlaceBanner, PlaceVoiceDock, usePlaceBanner } from "./place-foot.js";
 import { barFloats } from "./floating-bar.js";
-import { PageChromeProvider, PageEdge, useFloatingBar, type PageChrome } from "./floating-page.js";
-import { useContentInsets } from "../ui/pane.js";
+import {
+  headBarGap,
+  PageChromeProvider,
+  PageEdge,
+  useFloatingBar,
+  type PageChrome,
+} from "./floating-page.js";
+import { PageRail } from "./page-rail.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
 import type { PagePresence } from "../ui/page-presence.js";
 import { Toolbar, ToolbarButton, ToolbarCapsule, ToolbarMenu } from "./toolbar.js";
@@ -208,6 +233,8 @@ export function BrowserPage(props: {
   readonly arrival?: -1 | 0 | 1;
   /** The device the page runs on, where that is not this one. */
   readonly device?: PageDevice | null;
+  /** Transient page-level action notices rendered under the top chrome rather than pushing it down. */
+  readonly notices?: ReactNode;
   readonly pair?: PagePairChrome | null;
 }): ReactNode {
   const { hostClient, onSwitchTab, onTyping, onViewing, session, sessionId, tabId } = props;
@@ -392,14 +419,18 @@ export function BrowserPage(props: {
   const [inputEpoch, setInputEpoch] = useState(0);
   const [signingIn, setSigningIn] = useState(false);
   useEffect(() => () => onTyping(false), [onTyping]);
-  const [aspect, setAspect] = useState(defaultPageAspect);
+  // The Home's still of the page: what the view shows while the media link has drawn nothing yet,
+  // and what seeds initial aspect ratio before the first live frame or native poster reports size.
+  const still = useTabStill(hostClient, tabId, catalogTab?.documentId ?? "");
+  const [reportedAspect, setReportedAspect] = useState<number | null>(null);
   const [drawnGeometry, setDrawnGeometry] = useState<number | null>(null);
   const onPageSize = useCallback((size: { readonly height: number; readonly width: number }) => {
-    if (size.width > 0 && size.height > 0) setAspect(size.width / size.height);
+    if (size.width > 0 && size.height > 0) setReportedAspect(size.width / size.height);
   }, []);
+  const stillAspect =
+    still !== null && still.width > 0 && still.height > 0 ? still.width / still.height : null;
+  const aspect = reportedAspect ?? stillAspect ?? defaultPageAspect;
   const feed = useBrowserFeedState(hostClient, sessionId, tabId);
-  // The Home's still of the page: what the view shows while the media link has drawn nothing yet.
-  const still = useTabStill(hostClient, tabId, catalogTab?.documentId ?? "");
   const subscribePasskeys = useCallback(
     (listener: () => void) =>
       hostClient.browserPasskeys?.subscribe(sessionId, tabId, listener) ?? (() => {}),
@@ -558,11 +589,11 @@ export function BrowserPage(props: {
   const ready = local ? localReady : channelReady;
   // A locally created page doesn't need a separate browser channel. A borrowed page's
   // channel can be down even when the app is connected.
-  const standing = localPresentation?.offlineStanding ?? null;
+  const offlineStanding = localPresentation?.offlineStanding ?? null;
   const offline = useOfflineStanding(
-    standing === "offline-covered" && props.connected && deviceOwnsTab(hostClient, surfaceId)
+    offlineStanding === "offline-covered" && props.connected && deviceOwnsTab(hostClient, surfaceId)
       ? "online"
-      : standing,
+      : offlineStanding,
   );
   // A tap the page answers by focusing a field brings the keyboard up, as a
   // tap on a field does in Safari. Only a page that reports its fields can say
@@ -926,61 +957,172 @@ export function BrowserPage(props: {
   const pair = props.pair ?? null;
   // The bar is over the page where it is wide, and always while a Thread is beside it.
   const top = regular || pair !== null;
-  const { height: windowHeight } = useWindowDimensions();
+  const { fontScale } = useWindowDimensions();
+  const frame = useSafeAreaFrame();
+  const pageWidth = width > 0 ? width : frame.width;
   const reduceMotion = useReducedMotion();
   const arrival = props.arrival ?? 0;
   const edge = top ? "top" : "bottom";
-  const floats = local && barFloats({ edge, height: windowHeight, paired: pair !== null });
+  const floats = local && barFloats({ paired: pair !== null });
   const floating = useFloatingBar(
     edge,
     !floats || addressOpen || dialog !== null || signingIn || offline.cover || failed,
   );
-  // A page on this phone runs edge to edge, under the status bar and the home indicator, and its
-  // bars keep clear of them and of a notch or rounded corner beside: the room the pane leaves it.
-  const insets = useContentInsets();
+  const shrunk = useSyncExternalStore(
+    floating.shrunk.subscribe,
+    floating.shrunk.get,
+    floating.shrunk.get,
+  );
+  const focused = useIsFocused();
+  const paneInView = usePaneInView();
+  const paneGeometry = usePaneGeometry();
+  const screenReaderEnabled = useScreenReaderEnabled();
+  const liveBand = useTopBand();
+  const liveInsets = useContentInsets();
+  const veilEligible =
+    Platform.OS === "ios" &&
+    local &&
+    floats &&
+    top &&
+    focused &&
+    paneInView &&
+    !addressOpen &&
+    dialog === null &&
+    !signingIn &&
+    !offline.cover &&
+    !screenReaderEnabled &&
+    foreground;
+  const {
+    band,
+    holding: veilHolding,
+    insets: heldInsets,
+    veil,
+  } = useVeiledGeometry({
+    geometry: paneGeometry,
+    liveBand,
+    liveInsets,
+    wantVeil: veilEligible && shrunk,
+  });
+  useStatusBarVeil(veil);
+  const bottomBar = useBottomBar();
+  const rail = useRailDock();
+  const standing = usePlaceStanding(hostClient, tabId);
   const keyboardUp = useKeyboardVisible();
-  // The foot keeps clear of the home indicator, which the keyboard covers while it is up.
-  const footOutset = local && !keyboardUp ? insets.bottom : 0;
-  const headOutset = local ? insets.top : 0;
+  // One bottom baseline across all phones: level with TabDock, PageRail and Home's composer.
+  const footOutset = keyboardUp ? 0 : bottomBar.bottom;
   const sides = useMemo(
-    () => ({ left: local ? insets.left : 0, right: local ? insets.right : 0 }),
-    [insets.left, insets.right, local],
+    () => ({ left: heldInsets.left, right: heldInsets.right }),
+    [heldInsets.left, heldInsets.right],
   );
-  const [footHeight, setFootHeight] = useState(0);
-  const [headHeight, setHeadHeight] = useState(0);
-  // The editor stands where the bar was without moving the page's own edges.
-  const onFootHeight = useCallback(
-    (height: number) => {
-      if (!addressOpen) setFootHeight(height);
-    },
-    [addressOpen],
-  );
-  const onHeadHeight = useCallback(
-    (height: number) => {
-      if (!addressOpen) setHeadHeight(height);
-    },
-    [addressOpen],
-  );
+  const [liveFootHeight, setLiveFootHeight] = useState(0);
+  const [liveHeadHeight, setLiveHeadHeight] = useState(0);
+  // Keep latest chrome measurements across address editing / veiling and commit them as soon as
+  // the hold releases so layout changes during a hold (e.g. voice dock appearing) are never lost.
+  const onFootHeight = useCallback((height: number) => {
+    setLiveFootHeight((current) => (current === height ? current : height));
+  }, []);
+  const onHeadHeight = useCallback((height: number) => {
+    setLiveHeadHeight((current) => (current === height ? current : height));
+  }, []);
+  const holdChromeHeight = addressOpen || veilHolding;
+  const footHeight = useHeld(liveFootHeight, holdChromeHeight);
+  const headHeight = useHeld(liveHeadHeight, holdChromeHeight);
+  const headRegion = band.inBand
+    ? band.under
+    : headHeight > 0
+      ? headHeight
+      : topRowRegion(band, headBarGap);
+  const wouldVeil =
+    Platform.OS === "ios" && local && floats && top && band.inBand && !screenReaderEnabled;
+  const rtl = I18nManager.isRTL;
+  const syncTarget = floating.syncTarget;
+  useEffect(() => {
+    if (!floats) return;
+    const miniH = miniPillHeight(fontScale);
+    const restCenterFromEdge = top
+      ? band.inBand
+        ? band.rowTop + topBarExtent / 2
+        : band.rowTop + headBarGap.above + topBarExtent / 2
+      : bottomBar.bottom + bottomBarHeight / 2;
+    const collapsedEdgeOffset = top
+      ? band.inBand
+        ? wouldVeil
+          ? space[12]
+          : band.rowTop + (topBarExtent - miniH) / 2
+        : band.rowTop + headBarGap.above
+      : Math.max(
+          space[4],
+          Math.min(bottomBar.bottom, tapFloor(heldInsets.bottom, Platform.OS === "ios")),
+        );
+    const barOriginX = top ? band.left : heldInsets.left;
+    const column =
+      top && band.inBand && !wouldVeil
+        ? { left: band.left, right: Math.max(band.left, pageWidth - band.right) }
+        : { left: heldInsets.left, right: Math.max(heldInsets.left, pageWidth - heldInsets.right) };
+    syncTarget({
+      barOriginX,
+      collapsedEdgeOffset,
+      column,
+      fontScale,
+      hasStandingDot: standing !== null,
+      restCenterFromEdge,
+      rtl,
+    });
+  }, [
+    band.inBand,
+    band.left,
+    band.right,
+    band.rowTop,
+    bottomBar.bottom,
+    floats,
+    fontScale,
+    heldInsets.bottom,
+    heldInsets.left,
+    heldInsets.right,
+    pageWidth,
+    rtl,
+    standing,
+    syncTarget,
+    top,
+    wouldVeil,
+  ]);
   const chrome = useMemo(
     (): PageChrome | null =>
       local
         ? {
             barInsets: {
               bottom: footHeight,
-              // A bar floating at the head covers the page's top; with the bar at the foot, the
-              // page starts clear of the status bar and scrolls on under it, as Safari's does.
-              // A bar standing over the page leaves the page below it.
-              top: top ? (floats ? headHeight : 0) : headOutset,
+              // A bar floating at the head covers the page's top (at least the full top band on Duo);
+              // with the bar at the foot, the page starts clear of the status bar and scrolls under it.
+              // A paired standing head puts the page below it in flow.
+              top: top
+                ? floats
+                  ? Math.max(headRegion, band.inBand ? band.under : 0)
+                  : 0
+                : heldInsets.top,
             },
             onPageScroll: floats ? floating.onPageScroll : null,
           }
         : null,
-    [floating.onPageScroll, floats, footHeight, headHeight, headOutset, local, top],
+    [
+      band.inBand,
+      band.under,
+      floating.onPageScroll,
+      floats,
+      footHeight,
+      headRegion,
+      heldInsets.top,
+      local,
+      top,
+    ],
   );
   // On the narrowest phones Tabs waits in More so the capsule keeps room for both the site and its pill.
-  const barWidth = width > 0 ? width : null;
+  const barWidth =
+    width > 0
+      ? Math.max(0, width - (top ? band.left + band.right : heldInsets.left + heldInsets.right))
+      : null;
   const voice = useVoiceAction();
-  const tabsInMore = useTabsInMore(barWidth);
+  const tabsInMore = useTabsInMore(barWidth, rail ? "rail" : "bar");
   const device = props.device ?? null;
   const menu: NativeMenuSection[] = [
     [
@@ -1163,30 +1305,70 @@ export function BrowserPage(props: {
     <Toolbar edge={top ? "top" : "bottom"} testID="page-toolbar">
       <ToolbarLeave />
       {addressCapsule}
-      <ToolbarTabs width={barWidth} />
-      {more}
+      {rail ? null : <ToolbarTabs width={barWidth} />}
+      {rail ? null : more}
     </Toolbar>
+  );
+  const draftValue = addressDraft ?? (addressUrl === "about:blank" ? "" : addressUrl);
+  const cancelAddress = () => {
+    setAddressDraft(null);
+    setAddressOpen(false);
+  };
+  const switchFromEditor = (next: string) => {
+    setAddressDraft(null);
+    setAddressOpen(false);
+    onSwitchTab(next);
+  };
+  const topAddressField = (
+    <AddressField
+      draft={draftValue}
+      editable
+      inTopRow
+      onCancel={cancelAddress}
+      onChange={setAddressDraft}
+      onGo={navigate}
+    />
   );
   const editor = (
     <AddressEditor
-      draft={addressDraft ?? (addressUrl === "about:blank" ? "" : addressUrl)}
+      draft={draftValue}
       editable
-      onCancel={() => {
-        setAddressDraft(null);
-        setAddressOpen(false);
-      }}
+      onCancel={cancelAddress}
       onChange={setAddressDraft}
       onGo={navigate}
-      onSwitch={(next) => {
-        setAddressDraft(null);
-        setAddressOpen(false);
-        onSwitchTab(next);
-      }}
+      onSwitch={switchFromEditor}
       tabs={otherTabs}
-      under={top}
+      under={false}
     />
   );
+  const topSuggestionsOverlay =
+    top && addressOpen ? (
+      <View
+        pointerEvents="box-none"
+        style={[
+          styles.suggestionsOverlay,
+          {
+            left: heldInsets.left + space[12],
+            right: heldInsets.right + space[12],
+            top: headRegion + space[8],
+          },
+        ]}
+        testID="address-suggestions-overlay"
+      >
+        <OpenTabSuggestions draft={draftValue} onSwitch={switchFromEditor} tabs={otherTabs} />
+      </View>
+    ) : null;
   const keyboardOpen = typing && ready && editable && tab !== undefined;
+  const railShown = rail !== null && !keyboardUp && !addressOpen && !keyboardOpen;
+  const railNode =
+    rail === null ? null : (
+      <PageRail
+        more={more}
+        rail={rail}
+        shown={railShown}
+        tabs={<ToolbarTabs placement="rail" width={null} />}
+      />
+    );
 
   const slide = useSharedValue(0);
   const caret = editingState.context?.caret ?? null;
@@ -1215,6 +1397,13 @@ export function BrowserPage(props: {
   }));
 
   const label = site === null ? title : `${title}, ${site}`;
+  const expandBase = site ?? title;
+  const expandLabel =
+    standing === "needs-you"
+      ? `${expandBase}, agent asking`
+      : standing === "acting"
+        ? `${expandBase}, agent working`
+        : expandBase;
   const pageDialog =
     dialog === null ? null : (
       <PageDialog
@@ -1261,47 +1450,68 @@ export function BrowserPage(props: {
     return (
       <View onLayout={onPageLayout} style={styles.page} testID="browser-page">
         {top && !floats ? (
-          // Standing over the page, as Safari's does on iPad and beside a Thread: clear of the
-          // status bar, the notch and the rounded corners.
-          <View
-            style={{ paddingLeft: sides.left, paddingRight: sides.right, paddingTop: headOutset }}
+          // Standing over the page beside a Thread: inside iPhone Duo's top band or clear of safe top.
+          <TopBandRow
+            band={band}
+            gap={headBarGap}
+            onLayout={(event) => onHeadHeight(event.nativeEvent.layout.height)}
             testID="page-head"
           >
-            {addressOpen ? editor : bar}
-          </View>
+            {addressOpen ? topAddressField : bar}
+          </TopBandRow>
         ) : null}
         <View style={styles.native} testID="local-page">
-          <PageChromeProvider value={chrome}>{props.nativeContent}</PageChromeProvider>
-          {errorPage}
-          {offline.cover ? <OfflineCover onRetry={() => hostClient.connection.retry()} /> : null}
+          <View
+            style={[
+              styles.native,
+              !top ? physicalMargin(heldInsets.left, heldInsets.right, rtl) : null,
+            ]}
+            testID="local-content"
+          >
+            <PageChromeProvider value={chrome}>{props.nativeContent}</PageChromeProvider>
+            {errorPage}
+            {offline.cover ? <OfflineCover onRetry={() => hostClient.connection.retry()} /> : null}
+            {pageDialog}
+          </View>
+          {props.notices === null || props.notices === undefined ? null : (
+            <View
+              pointerEvents="box-none"
+              style={[
+                styles.localTopNotice,
+                physicalInset(heldInsets.left, heldInsets.right, rtl),
+                {
+                  top: top ? (floats ? headRegion : 0) : heldInsets.top,
+                },
+              ]}
+              testID="page-notices"
+            >
+              {props.notices}
+            </View>
+          )}
           {addressOpen ? (
             <Pressable
               accessibilityLabel="Keep this page"
               accessibilityRole="button"
-              onPress={() => {
-                setAddressDraft(null);
-                setAddressOpen(false);
-              }}
+              onPress={cancelAddress}
               style={styles.dim}
             />
           ) : null}
-          {pageDialog}
           {floats && top ? (
             <PageEdge
-              bar={addressOpen ? editor : bar}
+              band={band}
+              bar={addressOpen ? topAddressField : bar}
               edge="top"
               floating={addressOpen ? null : floating}
-              label={label}
+              label={expandLabel}
               onHeight={onHeadHeight}
-              outset={headOutset}
-              sides={sides}
+              testID="page-head-floating"
             />
           ) : null}
           <PageEdge
             bar={top ? null : addressOpen ? editor : bar}
             edge="bottom"
             floating={floats && !top && !addressOpen ? floating : null}
-            label={label}
+            label={expandLabel}
             lead={
               <>
                 {offline.pill && !failed ? <OfflinePill /> : null}
@@ -1322,8 +1532,11 @@ export function BrowserPage(props: {
             onHeight={onFootHeight}
             outset={footOutset}
             sides={sides}
+            testID="page-foot-edge"
           />
         </View>
+        {topSuggestionsOverlay}
+        {railNode}
         {historySheet}
         {shield ? (
           <View style={styles.shield} accessibilityViewIsModal testID="guest-privacy-shield">
@@ -1349,240 +1562,307 @@ export function BrowserPage(props: {
           onDismiss={editing.dismissMenu}
         />
       ) : null}
-      {top ? (addressOpen ? editor : bar) : null}
-      {props.nativeContent ?? (
-        <GestureDetector gesture={zoom.gesture}>
-          <View onLayout={onStage} style={styles.stage}>
-            <Animated.View
-              {...(arrival === 0 || reduceMotion ? {} : { entering: arriveFrom(arrival) })}
-              pointerEvents="box-none"
-              style={styles.arrival}
-            >
-              <Animated.View style={[styles.picture, box, placed]}>
-                <BrowserStream
-                  // The device check takes the app inactive; keeping the stream keeps
-                  // its connection, and with it the offer the person chose from.
-                  active={props.presence.shown || confirmingLogin !== null}
-                  held={props.presence.held || confirmingLogin !== null}
-                  tabId={tabId}
-                  documentId={liveTab?.documentId}
-                  hostClient={hostClient}
-                  interactive
-                  inputEnabled={interactive && !addressOpen && !failed && pageMenu === null}
-                  inputEpoch={`${navigationKey}:${keyboardOpen}:${slideTo}`}
-                  label={label}
-                  onPageSize={onPageSize}
-                  onPresentedGeometry={setDrawnGeometry}
-                  onPointerDown={() => {
-                    if (sleep.note) sleep.seen();
-                    setPageFocused(true);
-                    menuInteraction.current++;
-                    editing.dismissMenu();
-                    proxy.current?.interrupt();
-                  }}
-                  zoom={zoom.scale}
-                  zoomScale={zoom.zoomBucket}
-                  onScroll={() => {
-                    clearTapReopen();
-                    setMayType(false);
-                  }}
-                  onTap={() => {
-                    setAddressOpen(false);
-                    setAddressDraft(null);
-                    setPageFocused(true);
-                    // A page that reports its fields keeps the keyboard up from one
-                    // field to the next and puts it away when nothing has focus.
-                    if (!editing.get().negotiated) setTyping(false);
-                    tapContextId.current = editing.get().context?.contextId ?? null;
-                    if (typing) tapReopenUntil.current = Date.now() + 500;
-                    setMayType(true);
-                  }}
-                  session={session}
-                  stalePulse={refusals}
-                  still={still}
-                />
-              </Animated.View>
-            </Animated.View>
-            {offer !== null ? (
+      {top ? (
+        <TopBandRow
+          band={band}
+          gap={headBarGap}
+          onLayout={(event) => onHeadHeight(event.nativeEvent.layout.height)}
+          testID="page-head"
+        >
+          {addressOpen ? topAddressField : bar}
+        </TopBandRow>
+      ) : band.under > 0 ? (
+        <View style={{ height: band.under }} />
+      ) : null}
+      <View
+        style={[
+          styles.column,
+          physicalMargin(heldInsets.left, heldInsets.right, rtl),
+          {
+            paddingBottom: footOutset,
+          },
+        ]}
+        testID="page-column"
+      >
+        {props.nativeContent ?? (
+          <GestureDetector gesture={zoom.gesture}>
+            <View onLayout={onStage} style={styles.stage} testID="page-stage">
               <Animated.View
-                entering={appear}
-                exiting={exit}
+                {...(arrival === 0 || reduceMotion ? {} : { entering: arriveFrom(arrival) })}
                 pointerEvents="box-none"
-                style={[
-                  styles.fitBand,
-                  offer.place === "below"
-                    ? {
-                        bottom: banner.height,
-                        height: rested.height - picture.height,
-                        left: 0,
-                        right: 0,
-                      }
-                    : { bottom: banner.height, right: 0, top: 0, width: picture.left },
-                ]}
+                style={styles.arrival}
               >
-                <FitToScreenChip onPress={fit} words={offer.words} />
-              </Animated.View>
-            ) : null}
-            {errorPage}
-            {addressOpen ? (
-              <Pressable
-                accessibilityLabel="Keep this page"
-                accessibilityRole="button"
-                onPress={() => {
-                  setAddressDraft(null);
-                  setAddressOpen(false);
-                }}
-                style={styles.dim}
-              />
-            ) : null}
-            {pageProblem === null &&
-            !feed.inputError &&
-            !passkey &&
-            !fillNotice &&
-            !saveNotice &&
-            !sleep.note ? null : (
-              <View pointerEvents="box-none" style={styles.top}>
-                {passkey ? (
-                  <View style={styles.card}>
-                    <AppText role="secondary">{passkeyNotice}</AppText>
-                  </View>
-                ) : null}
-                {pageProblem !== null ? (
-                  <Notice detail={pageProblem} title="Page unavailable" tone="neutral" />
-                ) : feed.inputError ? (
-                  // The page refused a touch or key, and says why; the next one clears it.
-                  <Notice
-                    detail={presentClientIssue(feed.inputError).title}
-                    title="That didn’t reach the page"
-                    tone="neutral"
+                <Animated.View style={[styles.picture, box, placed]}>
+                  <BrowserStream
+                    // The device check takes the app inactive; keeping the stream keeps
+                    // its connection, and with it the offer the person chose from.
+                    active={props.presence.shown || confirmingLogin !== null}
+                    held={props.presence.held || confirmingLogin !== null}
+                    tabId={tabId}
+                    documentId={liveTab?.documentId}
+                    hostClient={hostClient}
+                    interactive
+                    inputEnabled={interactive && !addressOpen && !failed && pageMenu === null}
+                    inputEpoch={`${navigationKey}:${keyboardOpen}:${slideTo}`}
+                    label={label}
+                    onPageSize={onPageSize}
+                    onPresentedGeometry={setDrawnGeometry}
+                    onPointerDown={() => {
+                      if (sleep.note) sleep.seen();
+                      setPageFocused(true);
+                      menuInteraction.current++;
+                      editing.dismissMenu();
+                      proxy.current?.interrupt();
+                    }}
+                    zoom={zoom.scale}
+                    zoomScale={zoom.zoomBucket}
+                    onScroll={() => {
+                      clearTapReopen();
+                      setMayType(false);
+                    }}
+                    onTap={() => {
+                      setAddressOpen(false);
+                      setAddressDraft(null);
+                      setPageFocused(true);
+                      // A page that reports its fields keeps the keyboard up from one
+                      // field to the next and puts it away when nothing has focus.
+                      if (!editing.get().negotiated) setTyping(false);
+                      tapContextId.current = editing.get().context?.contextId ?? null;
+                      if (typing) tapReopenUntil.current = Date.now() + 500;
+                      setMayType(true);
+                    }}
+                    session={session}
+                    stalePulse={refusals}
+                    still={still}
                   />
-                ) : fillNotice !== null ? (
-                  <Animated.View entering={appear} exiting={exit}>
-                    <Notice detail={fillNotice} title="Your login wasn’t filled" tone="neutral" />
-                  </Animated.View>
-                ) : saveNotice !== null ? (
-                  <Animated.View entering={appear} exiting={exit}>
-                    <Notice detail={saveNotice.detail} title={saveNotice.title} tone="neutral" />
-                  </Animated.View>
-                ) : sleep.note !== null ? (
-                  <Animated.View entering={appear} exiting={exit}>
-                    <Notice
-                      action={{ label: browserSleepWords.dismiss, onPress: sleep.seen }}
-                      detail={sleep.note.detail}
-                      title={sleep.note.title}
-                      tone="neutral"
-                    />
-                  </Animated.View>
-                ) : null}
-              </View>
-            )}
-            {pageDialog}
-            {passwordSave &&
-            !passwordSave.result &&
-            passwordSave.offer.offer.kind === "save" &&
-            !signingIn &&
-            !keyboardOpen ? (
-              <PasswordSaveBanner
-                bottom={space[12] + banner.height}
-                onAnswer={(save) => {
-                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  editing.answerPasswordSave(save);
-                }}
-                save={passwordSave}
-              />
-            ) : null}
-            {signingIn && signInSite !== null && tab !== undefined ? (
-              <View style={[styles.card, styles.bottom, { bottom: space[12] + banner.height }]}>
-                <View style={styles.row}>
-                  <View style={styles.grow}>
-                    <ChromeSignInAction
-                      connected={props.connected}
-                      hostClient={hostClient}
-                      key={`${sessionId}:${signInSite}`}
-                      sessionId={sessionId}
-                      tabId={tabId}
-                      site={signInSite}
-                      url={tab.url}
-                    />
-                  </View>
-                  <Pressable
-                    accessibilityLabel="Close"
-                    accessibilityRole="button"
-                    hitSlop={space[8]}
-                    onPress={() => setSigningIn(false)}
-                    style={styles.iconButton}
-                  >
-                    <Symbol name="xmark" size={13} tint={color.muted} weight="semibold" />
-                  </Pressable>
-                </View>
-              </View>
-            ) : !keyboardOpen && mayType && ready && editable && !editingState.negotiated ? (
-              <Animated.View
-                entering={appear}
-                exiting={exit}
-                style={[styles.keyboard, { bottom: space[12] + banner.height }]}
-              >
+                </Animated.View>
+              </Animated.View>
+              {offer !== null ? (
+                <Animated.View
+                  entering={appear}
+                  exiting={exit}
+                  pointerEvents="box-none"
+                  style={[
+                    styles.fitBand,
+                    offer.place === "below"
+                      ? {
+                          bottom: banner.height,
+                          height: rested.height - picture.height,
+                          left: 0,
+                          right: 0,
+                        }
+                      : { bottom: banner.height, right: 0, top: 0, width: picture.left },
+                  ]}
+                >
+                  <FitToScreenChip onPress={fit} words={offer.words} />
+                </Animated.View>
+              ) : null}
+              {errorPage}
+              {addressOpen ? (
                 <Pressable
-                  accessibilityHint="Types into the page"
-                  accessibilityLabel="Keyboard"
+                  accessibilityLabel="Keep this page"
                   accessibilityRole="button"
                   onPress={() => {
-                    setPageFocused(true);
-                    setTyping(true);
+                    setAddressDraft(null);
+                    setAddressOpen(false);
                   }}
-                  style={({ pressed }) => pressed && styles.pressed}
+                  style={styles.dim}
+                />
+              ) : null}
+              {(props.notices === null || props.notices === undefined) &&
+              pageProblem === null &&
+              !feed.inputError &&
+              !passkey &&
+              !fillNotice &&
+              !saveNotice &&
+              !sleep.note ? null : (
+                <View pointerEvents="box-none" style={styles.stageTopStack}>
+                  {props.notices === null || props.notices === undefined ? null : (
+                    <View pointerEvents="box-none" testID="page-notices">
+                      {props.notices}
+                    </View>
+                  )}
+                  {pageProblem === null &&
+                  !feed.inputError &&
+                  !passkey &&
+                  !fillNotice &&
+                  !saveNotice &&
+                  !sleep.note ? null : (
+                    <View pointerEvents="box-none" style={styles.top}>
+                      {passkey ? (
+                        <View style={styles.card}>
+                          <AppText role="secondary">{passkeyNotice}</AppText>
+                        </View>
+                      ) : null}
+                      {pageProblem !== null ? (
+                        <Notice detail={pageProblem} title="Page unavailable" tone="neutral" />
+                      ) : feed.inputError ? (
+                        // The page refused a touch or key, and says why; the next one clears it.
+                        <Notice
+                          detail={presentClientIssue(feed.inputError).title}
+                          title="That didn’t reach the page"
+                          tone="neutral"
+                        />
+                      ) : fillNotice !== null ? (
+                        <Animated.View entering={appear} exiting={exit}>
+                          <Notice
+                            detail={fillNotice}
+                            title="Your login wasn’t filled"
+                            tone="neutral"
+                          />
+                        </Animated.View>
+                      ) : saveNotice !== null ? (
+                        <Animated.View entering={appear} exiting={exit}>
+                          <Notice
+                            detail={saveNotice.detail}
+                            title={saveNotice.title}
+                            tone="neutral"
+                          />
+                        </Animated.View>
+                      ) : sleep.note !== null ? (
+                        <Animated.View entering={appear} exiting={exit}>
+                          <Notice
+                            action={{ label: browserSleepWords.dismiss, onPress: sleep.seen }}
+                            detail={sleep.note.detail}
+                            title={sleep.note.title}
+                            tone="neutral"
+                          />
+                        </Animated.View>
+                      ) : null}
+                    </View>
+                  )}
+                </View>
+              )}
+              {pageDialog}
+              {passwordSave &&
+              !passwordSave.result &&
+              passwordSave.offer.offer.kind === "save" &&
+              !signingIn &&
+              !keyboardOpen ? (
+                <PasswordSaveBanner
+                  bottom={space[12] + banner.height}
+                  onAnswer={(save) => {
+                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    editing.answerPasswordSave(save);
+                  }}
+                  save={passwordSave}
+                />
+              ) : null}
+              {signingIn && signInSite !== null && tab !== undefined ? (
+                <View style={[styles.card, styles.bottom, { bottom: space[12] + banner.height }]}>
+                  <View style={styles.row}>
+                    <View style={styles.grow}>
+                      <ChromeSignInAction
+                        connected={props.connected}
+                        hostClient={hostClient}
+                        key={`${sessionId}:${signInSite}`}
+                        sessionId={sessionId}
+                        tabId={tabId}
+                        site={signInSite}
+                        url={tab.url}
+                      />
+                    </View>
+                    <Pressable
+                      accessibilityLabel="Close"
+                      accessibilityRole="button"
+                      hitSlop={space[8]}
+                      onPress={() => setSigningIn(false)}
+                      style={styles.iconButton}
+                    >
+                      <Symbol name="xmark" size={13} tint={color.muted} weight="semibold" />
+                    </Pressable>
+                  </View>
+                </View>
+              ) : !keyboardOpen && mayType && ready && editable && !editingState.negotiated ? (
+                <Animated.View
+                  entering={appear}
+                  exiting={exit}
+                  style={[styles.keyboard, { bottom: space[12] + banner.height }]}
                 >
-                  <GlassSurface interactive shape="capsule" style={styles.keyboardFace}>
-                    <Symbol name="keyboard" size={19} tint={color.text} />
-                  </GlassSurface>
-                </Pressable>
-              </Animated.View>
-            ) : null}
-            {banner.row}
-          </View>
-        </GestureDetector>
-      )}
-      {!props.nativeContent &&
-      ready &&
-      tab !== undefined &&
-      !addressOpen &&
-      !dialog &&
-      !signingIn ? (
-        <PageTyping
-          ref={proxy}
-          focused={pageFocused}
-          softKeyboard={keyboardOpen}
-          onBlur={() => {
-            clearTapReopen();
-            setPageFocused(false);
-            setTyping(false);
-            setMayType(false);
-          }}
-          onDone={() => {
-            clearTapReopen();
-            setTyping(false);
-            setMayType(false);
-          }}
-          context={editingState.context}
-          abilities={editingState.abilities}
-          legacy={!editingState.negotiated}
-          sendOperation={(operation) => editing.send(operation)}
-          autofill={editingState.autofill}
-          confirmingLogin={confirmingLogin}
-          onChooseLogin={chooseLogin}
-        />
-      ) : null}
-      {keyboardOpen || top ? null : addressOpen ? (
-        editor
-      ) : (
-        <>
-          <PlaceVoiceDock />
-          {bar}
-        </>
-      )}
-      {top && !keyboardOpen ? <PlaceVoiceDock /> : null}
+                  <Pressable
+                    accessibilityHint="Types into the page"
+                    accessibilityLabel="Keyboard"
+                    accessibilityRole="button"
+                    onPress={() => {
+                      setPageFocused(true);
+                      setTyping(true);
+                    }}
+                    style={({ pressed }) => pressed && styles.pressed}
+                  >
+                    <GlassSurface interactive shape="capsule" style={styles.keyboardFace}>
+                      <Symbol name="keyboard" size={19} tint={color.text} />
+                    </GlassSurface>
+                  </Pressable>
+                </Animated.View>
+              ) : null}
+              {banner.row}
+            </View>
+          </GestureDetector>
+        )}
+        {!props.nativeContent &&
+        ready &&
+        tab !== undefined &&
+        !addressOpen &&
+        !dialog &&
+        !signingIn ? (
+          <PageTyping
+            ref={proxy}
+            focused={pageFocused}
+            softKeyboard={keyboardOpen}
+            onBlur={() => {
+              clearTapReopen();
+              setPageFocused(false);
+              setTyping(false);
+              setMayType(false);
+            }}
+            onDone={() => {
+              clearTapReopen();
+              setTyping(false);
+              setMayType(false);
+            }}
+            context={editingState.context}
+            abilities={editingState.abilities}
+            legacy={!editingState.negotiated}
+            sendOperation={(operation) => editing.send(operation)}
+            autofill={editingState.autofill}
+            confirmingLogin={confirmingLogin}
+            onChooseLogin={chooseLogin}
+          />
+        ) : null}
+        {keyboardOpen || top ? null : addressOpen ? (
+          editor
+        ) : (
+          <>
+            <PlaceVoiceDock />
+            {bar}
+          </>
+        )}
+        {top && !keyboardOpen ? <PlaceVoiceDock /> : null}
+      </View>
+      {topSuggestionsOverlay}
+      {railNode}
     </View>
   );
+}
+
+function useScreenReaderEnabled(): boolean {
+  const [enabled, setEnabled] = useState(false);
+  useEffect(() => {
+    let mounted = true;
+    void Promise.resolve(AccessibilityInfo.isScreenReaderEnabled?.())
+      .then((value) => {
+        if (mounted && typeof value === "boolean") setEnabled(value);
+      })
+      .catch(() => undefined);
+    const subscription = AccessibilityInfo.addEventListener?.("screenReaderChanged", (value) =>
+      setEnabled(value),
+    );
+    return () => {
+      mounted = false;
+      subscription?.remove?.();
+    };
+  }, []);
+  return enabled;
 }
 
 /**
@@ -1701,10 +1981,9 @@ function arriveFrom(direction: -1 | 1): () => LayoutAnimation {
     const timing = { duration: 180, easing: Easing.out(Easing.quad) };
     return {
       animations: {
-        opacity: withTiming(1, timing),
         transform: [{ translateX: withTiming(0, timing) }],
       },
-      initialValues: { opacity: 0, transform: [{ translateX: from }] },
+      initialValues: { transform: [{ translateX: from }] },
     };
   };
 }
@@ -1897,7 +2176,9 @@ const styles = StyleSheet.create({
     width: touchTarget + space[4],
   },
   arrival: { ...StyleSheet.absoluteFill },
+  column: { flex: 1, minHeight: 0 },
   localNotice: { paddingBottom: space[8], paddingHorizontal: space[12] },
+  localTopNotice: { position: "absolute" },
   native: { flex: 1, minHeight: 0 },
   page: { flex: 1, minHeight: 0 },
   // Zoom grows the picture from its top-leading corner, where its offset is measured from.
@@ -1905,7 +2186,9 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.7 },
   row: { alignItems: "center", flexDirection: "row", gap: space[8] },
   stage: { backgroundColor: color.background, flex: 1, minHeight: 0, overflow: "hidden" },
-  top: { gap: space[8], left: space[12], position: "absolute", right: space[12], top: space[12] },
+  stageTopStack: { left: 0, position: "absolute", right: 0, top: 0 },
+  suggestionsOverlay: { position: "absolute" },
+  top: { gap: space[8], paddingHorizontal: space[12], paddingTop: space[12] },
   typingField: { flex: 1, minWidth: 0 },
   typingRound: { width: touchTarget },
   typingGlyph: { paddingEnd: space[4], paddingStart: space[14] },

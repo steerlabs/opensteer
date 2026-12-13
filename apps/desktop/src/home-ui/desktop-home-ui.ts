@@ -1,4 +1,9 @@
 import type { DeploymentId } from "@opensteer/core";
+import type {
+  DesktopHomeUiTarget,
+  DesktopOpenHomeUiResult,
+  DesktopStandardUiReason,
+} from "@opensteer/protocol/desktop";
 import {
   desktopAppEntryUrl,
   desktopAppOrigin,
@@ -10,17 +15,11 @@ import {
 import { ZodError } from "zod";
 import {
   HomeUiCacheError,
-  homeUiBuildKey,
   type HomeUiBuildCache,
   type HomeUiCachedBuild,
 } from "./home-ui-cache.js";
 import { usableWebBuild, type UiBuildId } from "./home-ui-contract.js";
-import {
-  lastBuild,
-  preferredStandard,
-  type HomeUiPreferences,
-  type HomeUiPreferencesFile,
-} from "./home-ui-preferences.js";
+import { type HomeUiPreferences, type HomeUiPreferencesFile } from "./home-ui-preferences.js";
 import type { HomeUiSource } from "./home-ui-source.js";
 
 /** The main window, as this needs it: where it is, and loading another page. */
@@ -30,13 +29,15 @@ export interface HomeUiWindow {
 }
 
 export interface DesktopHomeUiState {
-  /** The attached Home has a build of its own this computer can show, or the window shows one. */
-  readonly available: boolean;
-  /** The window shows Opensteer's own UI although the Home has its own. */
-  readonly standard: boolean;
+  readonly deploymentId: DeploymentId | null;
+  readonly activeBuildId: UiBuildId | null;
+  readonly restoreBuildId: UiBuildId | null;
 }
 
 type Log = (event: string, fields: Readonly<Record<string, string | number | boolean>>) => void;
+
+/** null means the Home serves Standard. An interrupted or unsuccessful check confirms nothing. */
+type CheckedBuild = UiBuildId | null | undefined;
 
 /** What the window shows when Opensteer's own UI cannot load: nothing, and no Home's code. */
 const emptyPage = "about:blank";
@@ -59,8 +60,8 @@ export function isHomeUiUrl(url: string): boolean {
 /**
  * Which UI the main window shows for the attached Home: the Home's own build
  * (`app://home-ui-<Home>`, an origin per Home), when it has an active
- * compatible web build that is fully on this computer and the person has not
- * chosen Opensteer's own UI; otherwise Opensteer's own (`app://opensteer`).
+ * compatible web build available on this computer. Otherwise the window loads
+ * the bundled interface (`app://opensteer`).
  *
  * A Home's own UI is this app to the person at this computer: it is given the
  * whole desktop bridge, as Opensteer's own UI is. That is sound only because
@@ -75,10 +76,8 @@ export function isHomeUiUrl(url: string): boolean {
  * attached Home: the moment it stops being that, its origin reaches no Host,
  * bridge or file, and the window is replaced. Whenever a check finds a new
  * active compatible build (or finds none), it applies right away while keeping
- * the window's place and respecting View → Standard for this session and a blocking
- * system state. A build that does not load, or does not start within
- * `bootTimeoutMs`, is not shown again this session, and anything that fails
- * leaves Opensteer's own UI.
+ * the window's place. Built-in pages and setup are local navigation. Recovery
+ * only stops the exact version that failed or that we could not switch away from.
  */
 export class DesktopHomeUi {
   readonly #cache: Pick<HomeUiBuildCache, "load" | "store">;
@@ -89,9 +88,12 @@ export class DesktopHomeUi {
   readonly #checkIntervalMs: number;
   readonly #bootTimeoutMs: number;
   readonly #listeners = new Set<(state: DesktopHomeUiState) => void>();
-  /** Builds that failed on this computer this session, keyed by (Home, buildId); never shown again until relaunch. */
-  readonly #failed = new Set<string>();
-  #preferences: Promise<HomeUiPreferences>;
+  #preferences: HomeUiPreferences = { lastBuild: {}, recovery: {} };
+  readonly #loaded: Promise<void>;
+  #activeBuildId: UiBuildId | null = null;
+  #supportsReview = false;
+  #restoreBuildId: UiBuildId | null = null;
+  #retry: DesktopHomeUiTarget | null = null;
   #window: HomeUiWindow | null = null;
   #attached: DeploymentId | null = null;
   /** The attached Home's build to show, once found and fully cached. */
@@ -113,16 +115,17 @@ export class DesktopHomeUi {
     readonly timer: ReturnType<typeof setTimeout>;
   } | null = null;
   /** The Home's own UI asked for Opensteer's own; holds until the next attachment. */
-  #standardForNow = false;
+  #stockPage: "settings" | "page" | null = null;
   /** Main requires Opensteer's own UI while a blocking system state (setup, sign-in, removal) holds. */
   #systemRequired = false;
-  /** Persistent choice from before the session-only View command. */
-  #standardPreferred = false;
+  /** A later local choice takes precedence over a switch still fetching its build. */
+  #choice = 0;
   #restoring: Promise<void> = Promise.resolve();
   #switching: Promise<void> = Promise.resolve();
   #loadGeneration = 0;
   #entryGeneration: number | null = null;
-  #checking: { readonly controller: AbortController; readonly done: Promise<void> } | null = null;
+  #checking: { readonly controller: AbortController; readonly done: Promise<CheckedBuild> } | null =
+    null;
   #recheckNeeded = false;
   #recheckApply = false;
   #lastCheckAt = Number.NEGATIVE_INFINITY;
@@ -144,7 +147,9 @@ export class DesktopHomeUi {
     this.#now = options.now ?? Date.now;
     this.#checkIntervalMs = options.checkIntervalMs ?? 60_000;
     this.#bootTimeoutMs = options.bootTimeoutMs ?? 15_000;
-    this.#preferences = options.preferences.read();
+    this.#loaded = options.preferences.read().then((value) => {
+      this.#preferences = value;
+    });
   }
 
   /** What `deploymentId`'s own UI origin serves now, or null: its pages then open in the stock UI. */
@@ -222,8 +227,9 @@ export class DesktopHomeUi {
 
   state(): DesktopHomeUiState {
     return {
-      available: this.#ready !== null || this.#served !== null,
-      standard: this.#ready !== null && !this.#wantsHomeUi(),
+      deploymentId: this.#attached,
+      activeBuildId: this.#activeBuildId,
+      restoreBuildId: this.#restoreBuildId,
     };
   }
 
@@ -297,14 +303,17 @@ export class DesktopHomeUi {
   async attach(deploymentId: DeploymentId | null): Promise<void> {
     if (this.#disposed) return;
     if (deploymentId !== this.#attached) {
+      ++this.#choice;
       ++this.#loadGeneration;
-      this.#checking?.controller.abort();
-      this.#checking = null;
-      this.#recheckNeeded = false;
-      this.#recheckApply = false;
+      this.#stopCheck();
+      this.#activeBuildId = null;
+      this.#supportsReview = false;
+      this.#restoreBuildId = null;
+      this.#retry = null;
       this.#attached = deploymentId;
-      this.#standardForNow = false;
+      this.#stockPage = null;
       this.#ready = null;
+      this.#emit();
       if (this.#served && this.#served.home !== deploymentId) this.#serve(null);
       const transition = (async () => {
         this.#restoring = deploymentId ? this.#restore(deploymentId) : Promise.resolve();
@@ -347,31 +356,118 @@ export class DesktopHomeUi {
     await this.#trackSwitch(this.#apply("reload", true));
   }
 
-  /** Session recovery never changes the Home's shared selection. Acknowledging a legacy
-   * override clears its persisted flag. Until then it still protects the existing choice. */
-  async setStandard(standard: boolean): Promise<void> {
-    const deploymentId = this.#attached;
-    if (deploymentId === null) return;
-    const preferences = await this.#preferences;
-    const next: HomeUiPreferences = {
-      ...preferences,
-      standard: Object.fromEntries(
-        Object.entries(preferences.standard).filter(([id]) => id !== deploymentId),
-      ),
-    };
+  standardUiReason({ deploymentId, buildId }: DesktopHomeUiTarget): DesktopStandardUiReason {
+    if (this.#disposed || this.#attached !== deploymentId) return null;
+    if (this.#systemRequired) return "blocked";
+    const recovery = this.#preferences.recovery[deploymentId];
+    if (recovery?.buildId === buildId) return recovery.reason;
+    return this.#stockPage ? "stock-page" : null;
+  }
 
-    this.#preferences = Promise.resolve(next);
-    if (!this.#disposed && this.#attached === deploymentId) {
-      this.#standardPreferred = false;
-      this.#standardForNow = standard;
-      if (!this.#wantsHomeUi() && this.#served) this.#serve(null);
-      this.#emit();
-      await this.#trackSwitch(this.#apply("menu"));
+  /** Apply, restore and a deliberate retry must refer to the Home's current approved build. */
+  async openHomeUi(target: DesktopHomeUiTarget): Promise<DesktopOpenHomeUiResult> {
+    const { deploymentId, buildId } = target;
+    const window = this.#window;
+    if (this.#disposed || !window || this.#attached !== deploymentId) return "changed";
+    if (this.#systemRequired) return "blocked";
+    const choice = ++this.#choice;
+    // Only an explicit retry can load a held build. A failed check keeps the hold in place.
+    this.#retry = target;
+    const active = await this.#check({ apply: this.#served !== null, rerunIfInFlight: true });
+    if (this.#retry === target) this.#retry = null;
+    if (
+      choice !== this.#choice ||
+      this.#disposed ||
+      this.#window !== window ||
+      this.#attached !== deploymentId
+    )
+      return "changed";
+    if (this.#systemRequired) return "blocked";
+    if (active === undefined) return "unavailable";
+    if (active !== buildId) return "changed";
+    if (this.#ready?.buildId !== buildId)
+      return this.standardUiReason(target) === "failed" ? "failed" : "unavailable";
+    this.#stockPage = null;
+    this.#remember(deploymentId, buildId);
+    await this.#trackSwitch(this.#apply("selection"));
+    if (choice !== this.#choice) return "changed";
+    return this.#served?.build.buildId === buildId ? "opened" : "failed";
+  }
+
+  /** From the native menu after confirmation. Never depend on a working renderer or
+   * a round trip to leave Custom. The expected build guards concurrent changes. */
+  async useStandard({
+    deploymentId,
+    buildId,
+  }: DesktopHomeUiTarget): Promise<"saved" | "changed" | "unsaved"> {
+    if (this.#disposed || this.#attached !== deploymentId || this.#activeBuildId !== buildId)
+      return "changed";
+    const choice = ++this.#choice;
+    this.#retry = null;
+    this.#stopCheck();
+    this.#stockPage = null;
+    this.#ready = null;
+    this.#serve(null);
+    this.#remember(deploymentId, buildId, "unsaved");
+    // A document commit cancels old forwarded requests. Start the command on the new document.
+    await this.#trackSwitch(this.#apply("menu"));
+    // Older Homes reject conditional commands. Re-read before a legacy write, including
+    // when we only know the selection from disk. Current Homes check it atomically.
+    if (!this.#supportsReview && choice === this.#choice) {
+      const checked = await this.#check({ rerunIfInFlight: true });
+      if (choice !== this.#choice) return "changed";
+      if (this.#activeBuildId === null) return "saved";
+      if (checked === undefined && this.#activeBuildId === buildId) return "unsaved";
     }
-    if (preferredStandard(preferences, deploymentId))
-      await this.#preferencesFile
-        .write(next)
-        .catch((error: unknown) => this.#log("desktop.home-ui.preferences-failed", fields(error)));
+    if (
+      choice !== this.#choice ||
+      this.#attached !== deploymentId ||
+      this.#activeBuildId !== buildId
+    )
+      return "changed";
+    try {
+      await this.#source(deploymentId).useStandard(this.#supportsReview ? buildId : undefined);
+      if (choice === this.#choice && this.#activeBuildId === buildId) {
+        this.#stopCheck();
+        this.#activeBuildId = null;
+        this.#restoreBuildId = null;
+        this.#remember(deploymentId, null);
+        this.#emit();
+        // Only the Home knows if this version can be restored. The renderer we
+        // just replaced may have missed the settings event.
+        await this.homeChanged(deploymentId);
+      }
+      return "saved";
+    } catch (error) {
+      this.#log("desktop.home-ui.standard-unconfirmed", fields(error));
+      if (choice !== this.#choice) return "changed";
+      // A reply can be lost after commit, or a newer selection may have won.
+      await this.homeChanged(deploymentId);
+      if (choice !== this.#choice) return "changed";
+      if (!this.#activeBuildId) return "saved";
+      return this.#activeBuildId === buildId ? "unsaved" : "changed";
+    }
+  }
+
+  async interfaceSettings(restore = false): Promise<void> {
+    const id = restore ? this.#restoreBuildId : null;
+    const query = id ? "?restoreInterface=" + encodeURIComponent(id) : "";
+    await this.openStandard(
+      "/settings/general" + query + "#settings-general-interface",
+      "settings",
+    );
+  }
+
+  /** The native settings shortcut must never turn into a lasting local UI choice. */
+  async navigatedInPage(url: string): Promise<void> {
+    if (
+      this.#stockPage !== "settings" ||
+      desktopUrlOrigin(url) !== desktopAppOrigin ||
+      /^\/settings(?:\/|$)/u.test(new URL(url).pathname)
+    )
+      return;
+    this.#stockPage = null;
+    await this.#trackSwitch(this.#apply("selection"));
   }
 
   /**
@@ -386,19 +482,20 @@ export class DesktopHomeUi {
     this.#systemRequired = required;
     if (required && this.#served) {
       this.#serve(null);
-      this.#emit();
       await this.#trackSwitch(this.#apply("system"));
-      return;
     }
-    this.#emit();
   }
 
   /** Opensteer's own UI at `path`, when the Home's own UI asks for it. */
-  async openStandard(pathname: string | undefined): Promise<void> {
+  async openStandard(
+    pathname: string | undefined,
+    page: "settings" | "page" = "page",
+  ): Promise<void> {
+    ++this.#choice;
+    this.#retry = null;
     const generation = ++this.#loadGeneration;
-    this.#standardForNow = true;
+    this.#stockPage = this.#activeBuildId ? page : null;
     this.#serve(null);
-    this.#emit();
     const window = this.#window;
     if (!window) {
       this.#pending = null;
@@ -413,7 +510,7 @@ export class DesktopHomeUi {
 
   /**
    * The served Home UI crashed, failed to load, or failed its preload script:
-   * stop serving that build this session and open Opensteer's own UI.
+   * keep that build out of automatic startup until a retry or selection change.
    */
   async rendererFailed(url: string, error: unknown): Promise<void> {
     if (this.#disposed || !this.#served) return;
@@ -442,20 +539,16 @@ export class DesktopHomeUi {
 
   dispose(): void {
     this.#disposed = true;
-    this.#checking?.controller.abort();
-    this.#recheckNeeded = false;
-    this.#recheckApply = false;
+    this.#stopCheck();
     if (this.#booting) clearTimeout(this.#booting.timer);
     this.#booting = null;
     this.#listeners.clear();
   }
 
-  #wantsHomeUi(): boolean {
-    return !this.#systemRequired && !this.#standardForNow && !this.#standardPreferred;
-  }
-
   #desired(): HomeUiCachedBuild | null {
-    return this.#ready && this.#wantsHomeUi() ? this.#ready : null;
+    if (!this.#ready || this.#systemRequired || this.#stockPage) return null;
+    const recovery = this.#preferences.recovery[this.#ready.deploymentId];
+    return recovery?.buildId === this.#ready.buildId ? null : this.#ready;
   }
 
   /** What a Home's own UI origin serves from now on: `build` of the attached Home, or nothing. */
@@ -469,21 +562,29 @@ export class DesktopHomeUi {
   }
 
   async #restore(deploymentId: DeploymentId): Promise<void> {
-    const preferences = await this.#preferences;
+    await this.#loaded;
     if (this.#attached !== deploymentId) return;
-    this.#standardPreferred = preferredStandard(preferences, deploymentId);
-    const buildId = lastBuild(preferences, deploymentId);
-    if (!buildId || this.#failed.has(homeUiBuildKey(deploymentId, buildId))) return;
+    const recovery = this.#preferences.recovery[deploymentId];
+    const buildId = this.#preferences.lastBuild[deploymentId];
+    this.#activeBuildId = recovery?.buildId ?? buildId ?? null;
+    if (!buildId || recovery) return;
     const build = await this.#cache.load(deploymentId, buildId).catch(() => null);
     if (this.#attached === deploymentId && build) this.#ready = build;
+  }
+
+  #stopCheck(): void {
+    this.#checking?.controller.abort();
+    this.#checking = null;
+    this.#recheckNeeded = false;
+    this.#recheckApply = false;
   }
 
   /** Asks the attached Home for its active build, caches it, and applies it when requested. */
   #check(
     options: { readonly apply?: boolean; readonly rerunIfInFlight?: boolean } = {},
-  ): Promise<void> {
+  ): Promise<CheckedBuild> {
     const deploymentId = this.#attached;
-    if (deploymentId === null || this.#disposed) return Promise.resolve();
+    if (deploymentId === null || this.#disposed) return Promise.resolve(undefined);
     const apply = options.apply ?? true;
     if (this.#checking) {
       if (options.rerunIfInFlight) {
@@ -495,16 +596,19 @@ export class DesktopHomeUi {
     const controller = new AbortController();
     this.#lastCheckAt = this.#now();
     const done = (async () => {
+      // A realtime notification can arrive while startup is still reading the local cache.
+      await this.#restoring;
+      if (controller.signal.aborted || this.#attached !== deploymentId) return;
       let nextApply = apply;
       for (;;) {
-        await this.#checkOnce(deploymentId, controller.signal, nextApply);
+        const checked = await this.#checkOnce(deploymentId, controller.signal, nextApply);
         if (
           !this.#recheckNeeded ||
           controller.signal.aborted ||
           this.#disposed ||
           this.#attached !== deploymentId
         )
-          break;
+          return checked;
         this.#recheckNeeded = false;
         nextApply = this.#recheckApply;
         this.#recheckApply = false;
@@ -517,7 +621,11 @@ export class DesktopHomeUi {
     return done;
   }
 
-  async #checkOnce(deploymentId: DeploymentId, signal: AbortSignal, apply: boolean): Promise<void> {
+  async #checkOnce(
+    deploymentId: DeploymentId,
+    signal: AbortSignal,
+    apply: boolean,
+  ): Promise<CheckedBuild> {
     const current = () => !signal.aborted && this.#attached === deploymentId;
     const source = this.#source(deploymentId);
     let found: Awaited<ReturnType<HomeUiSource["get"]>>;
@@ -529,9 +637,26 @@ export class DesktopHomeUi {
       return;
     }
     if (!current()) return;
+    const web = found.platforms.web;
+    this.#supportsReview = !!web.supportsReview;
+    const selected = web.active?.buildId ?? null;
+    const recovery = this.#preferences.recovery[deploymentId];
+    if (recovery && recovery.buildId !== selected) this.#remember(deploymentId, null);
+    if (!selected) this.#stockPage = null;
+    const restore =
+      !selected &&
+      web.restoreBuildId &&
+      web.builds.some((b) => b.buildId === web.restoreBuildId && !b.draft && b.compatible)
+        ? web.restoreBuildId
+        : null;
+    if (this.#activeBuildId !== selected || this.#restoreBuildId !== restore) {
+      this.#activeBuildId = selected;
+      this.#restoreBuildId = restore;
+      this.#emit();
+    }
     const build = usableWebBuild(found);
     let ready: HomeUiCachedBuild | null = null;
-    if (build && !this.#failed.has(homeUiBuildKey(deploymentId, build.buildId))) {
+    if (build && (recovery?.buildId !== build.buildId || this.#retry?.buildId === build.buildId)) {
       try {
         ready =
           this.#ready?.deploymentId === deploymentId && this.#ready.buildId === build.buildId
@@ -553,10 +678,10 @@ export class DesktopHomeUi {
       } catch (error) {
         if (!current()) return;
         this.#log("desktop.home-ui.build-failed", { buildId: build.buildId, ...fields(error) });
-        // A build that does not match its own manifest is not tried again this session;
-        // a transient fetch failure keeps the working ready build until the next check.
+        // Invalid content needs an explicit retry. A transient fetch failure
+        // keeps the working build until the next check.
         if (error instanceof HomeUiCacheError || error instanceof ZodError) {
-          this.#failed.add(homeUiBuildKey(deploymentId, build.buildId));
+          this.#remember(deploymentId, build.buildId, "failed");
           ready = null;
         } else {
           return;
@@ -575,41 +700,51 @@ export class DesktopHomeUi {
       // Revoke the served UI's authority before reloading the window.
       this.#serve(null);
     }
-    this.#emit();
     if (apply && (removed || changed)) {
       await this.#trackSwitch(this.#apply(removed ? "removed" : "updated"));
     }
     if (!current()) return;
-    await this.#remember(deploymentId, this.#ready?.buildId ?? null);
+    if (!this.#preferences.recovery[deploymentId])
+      this.#remember(deploymentId, this.#ready?.buildId ?? null);
+    return build?.buildId ?? null;
   }
 
-  async #remember(deploymentId: DeploymentId, buildId: UiBuildId | null): Promise<void> {
-    const preferences = await this.#preferences;
-    if (lastBuild(preferences, deploymentId) === buildId) return;
-    const others = Object.fromEntries(
-      Object.entries(preferences.lastBuild).filter(([id]) => id !== deploymentId),
-    );
-    const next = {
-      ...preferences,
-      lastBuild: buildId ? { ...others, [deploymentId]: buildId } : others,
-    };
-    this.#preferences = Promise.resolve(next);
-    await this.#preferencesFile
-      .write(next)
+  /** Persist either a bootable cache entry or a reason to skip that specific build.
+   * Update memory synchronously so a later navigation always wins an outstanding write. */
+  #remember(
+    deploymentId: DeploymentId,
+    buildId: UiBuildId | null,
+    reason?: "failed" | "unsaved",
+  ): void {
+    const previous = this.#preferences;
+    const held = previous.recovery[deploymentId];
+    if (
+      (held?.buildId ?? previous.lastBuild[deploymentId] ?? null) === buildId &&
+      held?.reason === reason
+    )
+      return;
+    const lastBuild = { ...previous.lastBuild };
+    const recovery = { ...previous.recovery };
+    delete lastBuild[deploymentId];
+    delete recovery[deploymentId];
+    if (buildId && reason) recovery[deploymentId] = { buildId, reason };
+    else if (buildId) lastBuild[deploymentId] = buildId;
+    this.#preferences = { lastBuild, recovery };
+    void this.#preferencesFile
+      .write(this.#preferences)
       .catch((error: unknown) => this.#log("desktop.home-ui.preferences-failed", fields(error)));
   }
 
   /** Switches the window when what it shows (or is loading) is not what it should, keeping its place. */
   async #apply(
-    reason: "attach" | "focus" | "menu" | "reload" | "removed" | "system" | "updated",
+    reason: "attach" | "focus" | "menu" | "selection" | "reload" | "removed" | "system" | "updated",
     force = false,
   ): Promise<void> {
     const window = this.#window;
     if (!window || this.#disposed) return;
     const attached = this.#attached;
-    const preferences = await this.#preferences;
+    await this.#loaded;
     if (this.#disposed || this.#attached !== attached) return;
-    this.#standardPreferred = attached !== null && preferredStandard(preferences, attached);
     const desired = this.#desired();
     const url = window.url();
     const origin = desktopUrlOrigin(url);
@@ -744,11 +879,10 @@ export class DesktopHomeUi {
 
   #fail(build: HomeUiCachedBuild | null, error: unknown): void {
     if (!build) return;
-    this.#failed.add(homeUiBuildKey(build.deploymentId, build.buildId));
+    this.#remember(build.deploymentId, build.buildId, "failed");
     if (this.#ready?.deploymentId === build.deploymentId && this.#ready.buildId === build.buildId)
       this.#ready = null;
     this.#log("desktop.home-ui.load-failed", { buildId: build.buildId, ...fields(error) });
-    this.#emit();
   }
 
   #emit(): void {

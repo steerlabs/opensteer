@@ -27,18 +27,24 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { viewerPictureStatus } from "../components/browser/browser-picture.js";
 import { drawnMediaPicture, mediaSnapshotToFrameView } from "./browser-frame-layout.js";
 import { WebMediaViewerClient } from "./media-viewer-client.js";
-import { acquireWebMediaViewer, disposeWebMediaViewer } from "./media-viewer-registry.js";
+import {
+  acquireWebMediaViewer,
+  disposeWebMediaViewer,
+  preconnectPage,
+  subscribeWebMediaViewer,
+} from "./media-viewer-registry.js";
 import { StreamCanvasDecoder, type ViewerSurfaceSnapshot } from "./media-viewer.worker.js";
 
 function makeFakeCanvas() {
   const drawImage = vi.fn();
   const clearRect = vi.fn();
-  const canvas = {
+  const isContextLost = vi.fn(() => false);
+  const canvas = Object.assign(new EventTarget(), {
     width: 0,
     height: 0,
-    getContext: vi.fn(() => ({ drawImage, clearRect })),
-  };
-  return { canvas: canvas as unknown as OffscreenCanvas, drawImage, clearRect };
+    getContext: vi.fn(() => ({ drawImage, clearRect, isContextLost })),
+  });
+  return { canvas: canvas as unknown as OffscreenCanvas, drawImage, clearRect, isContextLost };
 }
 
 /** A stand-in subscription: records what the decoder tells the link. */
@@ -119,7 +125,9 @@ function stubWebCodecs(outputAfterChunks?: number) {
       this.error = init.error;
       decoders.push(this);
     }
-    configure() {
+    config?: VideoDecoderConfig;
+    configure(config: VideoDecoderConfig) {
+      this.config = config;
       this.state = "configured";
     }
     addEventListener(_type: "dequeue", listener: () => void) {
@@ -212,6 +220,7 @@ const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () => {
@@ -227,7 +236,7 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
       link.subscribe,
       1280,
     );
-    link.callbacks.onConfig!(sampleConfig);
+    link.callbacks.onConfig!({ ...sampleConfig, epoch: 1 });
 
     // Without a reference picture a delta is dropped, releases credit and asks for a keyframe.
     decoder.onFrame(h264Header(0, false), new Uint8Array([0, 0, 0, 1, 0x41]));
@@ -241,7 +250,7 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
     expect(decoders[0]!.decoded.map((c) => c.type)).toEqual(["key", "delta", "delta"]);
     expect(link.acknowledged.map((d) => d.sequence)).toEqual([0]);
     decoders[0]!.dequeue(2);
-    expect(link.acknowledged.map((d) => d.sequence)).toEqual([0, 1, 2]);
+    expect(link.acknowledged.map((d) => d.sequence)).toEqual([0, 2]);
     expect(link.decoded).toEqual([]);
     expect(rafQueue).toEqual([]);
 
@@ -254,15 +263,16 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
     // The last picture arrives before the dequeue event.
     decoders[0]!.dequeue(1, false);
     decoders[0]!.output(f3);
-    expect(link.acknowledged.map((d) => d.sequence)).toEqual([0, 1, 2, 3]);
-    expect(link.decoded.map((d) => d.sequence)).toEqual([1, 2, 3]);
+    expect(link.acknowledged.map((d) => d.sequence)).toEqual([0, 2, 3]);
+    expect(link.decoded.map((d) => d.sequence)).toEqual([1]);
     expect(f1.close).toHaveBeenCalledOnce();
     expect(f2.close).toHaveBeenCalledOnce();
-    expect(drawImage).not.toHaveBeenCalled();
+    expect(drawImage).toHaveBeenCalledExactlyOnceWith(f1, 0, 0, 2560, 1600);
     expect(rafQueue).toHaveLength(1);
 
     rafQueue[0]!();
-    expect(drawImage).toHaveBeenCalledExactlyOnceWith(f3, 0, 0, 2560, 1600);
+    expect(link.decoded.map((d) => d.sequence)).toEqual([1, 3]);
+    expect(drawImage).toHaveBeenLastCalledWith(f3, 0, 0, 2560, 1600);
     expect(f3.close).toHaveBeenCalledOnce();
     expect(snapshots.at(-1)).toMatchObject({
       picture: "frame",
@@ -289,11 +299,11 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
       // Output of the dead decoder acknowledges nothing.
       decoders[0]!.output(videoFrame(2));
       expect(link.decoded).toEqual([]);
-      expect(link.acknowledged.map((d) => d.sequence)).toEqual([1, 2]);
+      expect(link.acknowledged.map((d) => d.sequence)).toEqual([2]);
 
       decoder.onFrame(h264Header(3, false), new Uint8Array([0, 0, 0, 1, 0x41]));
       expect(decoders).toHaveLength(1);
-      expect(link.acknowledged.map((d) => d.sequence)).toEqual([1, 2, 3]);
+      expect(link.acknowledged.map((d) => d.sequence)).toEqual([2, 3]);
       decoder.onFrame(h264Header(4, true), new Uint8Array([0, 0, 0, 1, 0x65]));
       expect(decoders).toHaveLength(2);
       decoders[0]!.error(new Error("late error"));
@@ -350,21 +360,21 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
     first.resolve(firstBitmap as unknown as ImageBitmap);
     await first.promise;
     await Promise.resolve();
-    // Next pending JPEG (2, 1) immediately starts decoding; firstBitmap waits for rAF.
+    // First JPEG paints immediately while the newest one starts decoding.
     expect(createBitmap).toHaveBeenCalledTimes(2);
-    expect(drawImage).not.toHaveBeenCalled();
-    expect(rafQueue).toHaveLength(1);
+    expect(drawImage).toHaveBeenCalledExactlyOnceWith(firstBitmap, 0, 0, 1280, 800);
+    expect(rafQueue).toHaveLength(0);
 
-    // Before rAF fires, second JPEG finishes -> supersedes firstBitmap and closes it unseen.
+    // Sustained playback coalesces the next JPEG until rAF.
     second.resolve(secondBitmap as unknown as ImageBitmap);
     await second.promise;
     await Promise.resolve();
     expect(firstBitmap.close).toHaveBeenCalledOnce();
-    expect(drawImage).not.toHaveBeenCalled();
+    expect(drawImage).toHaveBeenCalledTimes(1);
     expect(rafQueue).toHaveLength(1);
 
     rafQueue[0]!();
-    expect(drawImage).toHaveBeenCalledExactlyOnceWith(secondBitmap, 0, 0, 1280, 800);
+    expect(drawImage).toHaveBeenLastCalledWith(secondBitmap, 0, 0, 1280, 800);
     expect(secondBitmap.close).toHaveBeenCalledOnce();
     expect(link.decoded).toEqual([
       { epoch: 1, sequence: 10 },
@@ -446,14 +456,14 @@ describe("StreamCanvasDecoder (off-main-thread Web/Desktop Viewer Worker)", () =
     }
     expect(createBitmap).toHaveBeenCalledTimes(1);
     link.callbacks.onState!({ phase: "protected", stale: true, reason: "minimized" });
-    expect(link.acknowledged.map((header) => header.sequence)).toEqual([1, 2]);
+    expect(link.acknowledged.map((header) => header.sequence)).toEqual([2]);
 
     const bitmap = { width: 1280, height: 800, close: vi.fn() };
     bitmapDecode.resolve(bitmap as unknown as ImageBitmap);
     await bitmapDecode.promise;
     expect(bitmap.close).toHaveBeenCalledTimes(1);
     expect(drawImage).not.toHaveBeenCalled();
-    expect(link.acknowledged).toHaveLength(2);
+    expect(link.acknowledged).toHaveLength(1);
     decoder.dispose();
   });
 
@@ -622,6 +632,187 @@ function workerSurface(
 }
 
 describe("a worker surface is stale until a frame of its subscription is decoded", () => {
+  it("ACKs the highest contiguous chunk once per burst, independently of presentation", () => {
+    const stubs = stubWebCodecs();
+    const s = workerSurface(stubs);
+    s.show();
+    s.deliver(s.record.open());
+    s.deliver(s.record.state());
+    s.deliver(s.record.config());
+    for (let i = 1; i <= 60; i++) s.deliver(s.record.keyframe(i));
+    const acks = () => s.sent.filter((r) => r.type === MediaRecordType.ACK).map((r) => r.sequence);
+    stubs.decoders[0]!.dequeue(60);
+    expect(acks()).toEqual([60]);
+    expect(s.snapshots.at(-1)?.stale).toBe(true);
+    const before = s.snapshots.length;
+    s.output();
+    expect(s.snapshots.slice(before)).toEqual([
+      expect.objectContaining({
+        picture: "frame",
+        stale: false,
+        displayedEpoch: 1,
+        displayedGeometryRevision: 7,
+      }),
+    ]);
+    expect(stubs.rafQueue).toHaveLength(0);
+    for (let i = 61; i <= 120; i++) s.deliver(s.record.keyframe(i));
+    stubs.decoders[0]!.error(new Error("lost"));
+    expect(acks()).toEqual([60, 120]);
+    s.decoder.dispose();
+  });
+
+  it.each(["null", "lost", "throw"])(
+    "never marks an undrawn picture fresh on %s context",
+    (condition) => {
+      const stubs = stubWebCodecs();
+      const { canvas, drawImage, isContextLost } = makeFakeCanvas();
+      if (condition === "null") vi.mocked(canvas.getContext).mockReturnValue(null);
+      else if (condition === "throw")
+        drawImage.mockImplementation(() => {
+          throw new Error("draw failed");
+        });
+      const link = makeFakeLink();
+      const snapshots: ViewerSurfaceSnapshot[] = [];
+      const surface = new StreamCanvasDecoder(
+        "test",
+        canvas,
+        (snap) => snapshots.push(snap),
+        link.subscribe,
+        900,
+      );
+      link.callbacks.onState!({ phase: "live", stale: true });
+      surface.onFrame(h264Header(1, true), jpegBytes);
+      if (condition === "lost") isContextLost.mockReturnValue(true);
+      stubs.decoders[0]!.dequeue(1);
+      const picture = stubs.videoFrame(1);
+      stubs.decoders[0]!.output(picture);
+      expect(picture.close).toHaveBeenCalledOnce();
+      expect(link.decoded).toEqual([]);
+      expect(link.acknowledged).toHaveLength(1);
+      expect(link.keyRequests()).toBe(condition === "lost" ? 0 : 1);
+      expect(snapshots.at(-1)).toMatchObject({
+        picture: "none",
+        stale: true,
+        displayedEpoch: null,
+      });
+      surface.dispose();
+    },
+  );
+
+  it("retains the last picture and requests an immediate repaint after a transient draw error", () => {
+    const stubs = stubWebCodecs();
+    const s = workerSurface(stubs);
+    s.show();
+    s.deliver(s.record.open());
+    s.deliver(s.record.keyframe());
+    s.output();
+    s.drawImage.mockImplementationOnce(() => {
+      throw new Error("bad frame");
+    });
+    s.deliver(s.record.keyframe(2));
+    s.output();
+    stubs.rafQueue.shift()!();
+    expect(s.clearRect).not.toHaveBeenCalled();
+    expect(s.sent.filter((r) => r.type === MediaRecordType.KEYREQ)).toHaveLength(1);
+    s.deliver(s.record.keyframe(3));
+    s.output();
+    expect(s.drawImage).toHaveBeenCalledTimes(3);
+    expect(stubs.decoders[1]!.config).toEqual(stubs.decoders[0]!.config);
+    s.decoder.dispose();
+  });
+
+  it("credits keyframes during context loss and keeps a throttled restore request alive", () => {
+    vi.useFakeTimers();
+    const { decoders, videoFrame } = stubWebCodecs();
+    const { canvas, isContextLost } = makeFakeCanvas();
+    const link = makeFakeLink();
+    const surface = new StreamCanvasDecoder("test", canvas, () => {}, link.subscribe, 900);
+    isContextLost.mockReturnValue(true);
+    canvas.dispatchEvent(new Event("contextlost"));
+    surface.onFrame(h264Header(1, true), jpegBytes);
+    expect(link.acknowledged).toEqual([{ epoch: 1, sequence: 1 }]);
+    expect(decoders).toHaveLength(0);
+    isContextLost.mockReturnValue(false);
+    // A delta and then a key can also race the delayed contextrestored event.
+    surface.onFrame(h264Header(2, false), jpegBytes);
+    expect(link.keyRequests()).toBe(1);
+    surface.onFrame(h264Header(3, true), jpegBytes);
+    decoders[0]!.dequeue(1);
+    decoders[0]!.output(videoFrame(1));
+    canvas.dispatchEvent(new Event("contextrestored"));
+    vi.advanceTimersByTime(1_000);
+    expect(link.keyRequests()).toBe(2);
+    surface.dispose();
+  });
+
+  it("only applies late geometry to a frame drawn by the current subscription", () => {
+    const stubs = stubWebCodecs();
+    const s = workerSurface(stubs);
+    s.show();
+    s.deliver(s.record.open());
+    s.deliver(s.record.state());
+    s.deliver(s.record.keyframe());
+    s.output();
+    expect(s.snapshots.at(-1)).toMatchObject({ picture: "frame", config: null });
+    s.deliver(s.record.config());
+    expect(s.snapshots.at(-1)).toMatchObject({ displayedGeometryRevision: 7, stale: false });
+    s.decoder.setVisible(false);
+    s.show();
+    s.deliver(s.record.open());
+    s.deliver(s.record.state());
+    s.deliver(s.record.keyframe());
+    s.output();
+    expect(s.snapshots.at(-1)).toMatchObject({ config: null, stale: false });
+    s.decoder.dispose();
+  });
+
+  it("recovers a busy stalled decoder once, retaining pixels and requiring a key before immediate repaint", () => {
+    vi.useFakeTimers();
+    const stubs = stubWebCodecs();
+    const s = workerSurface(stubs);
+    s.show();
+    s.deliver(s.record.open());
+    s.deliver(s.record.state());
+    s.deliver(s.record.keyframe());
+    s.output();
+    const delta = (sequence: number) =>
+      encodeFrameRecord({ ...h264Header(sequence, false), stream: 7 }, jpegBytes);
+    for (let i = 2; i < 14; i++) {
+      s.deliver(delta(i));
+      vi.advanceTimersByTime(100);
+    }
+    expect(stubs.decoders[0]!.state).toBe("closed");
+    expect(stubs.decoders[0]!.flush).not.toHaveBeenCalled();
+    expect(s.clearRect).not.toHaveBeenCalled();
+    expect(s.sent.filter((r) => r.type === MediaRecordType.KEYREQ)).toHaveLength(1);
+    s.deliver(s.record.keyframe(14));
+    s.output();
+    expect(stubs.decoders).toHaveLength(2);
+    expect(stubs.decoders[1]!.config?.hardwareAcceleration).toBe("prefer-hardware");
+    expect(s.drawImage).toHaveBeenCalledTimes(2);
+    expect(stubs.rafQueue).toHaveLength(0);
+    s.decoder.dispose();
+  });
+
+  it("drains a held static tail only after inactivity, without flushing a stream still receiving frames", async () => {
+    vi.useFakeTimers();
+    const stubs = stubWebCodecs(5);
+    const s = workerSurface(stubs);
+    s.show();
+    s.deliver(s.record.open());
+    for (let i = 1; i <= 4; i++) {
+      s.deliver(s.record.keyframe(i));
+      stubs.decoders[0]!.dequeue(1);
+      await vi.advanceTimersByTimeAsync(150);
+    }
+    expect(stubs.decoders[0]!.flush).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(stubs.decoders[0]!.flush).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(s.sent.filter((r) => r.type === MediaRecordType.KEYREQ)).toHaveLength(0);
+    s.decoder.dispose();
+  });
+
   it("keeps returning credit while the decoder holds pictures", () => {
     const stubs = stubWebCodecs();
     const s = workerSurface(stubs);
@@ -658,8 +849,7 @@ describe("a worker surface is stale until a frame of its subscription is decoded
 
       await vi.advanceTimersByTimeAsync(250);
       expect(decoder.flush).toHaveBeenCalledOnce();
-      expect(stubs.rafQueue).toHaveLength(1);
-      stubs.rafQueue[0]!();
+      expect(stubs.rafQueue).toHaveLength(0);
       expect(s.drawImage).toHaveBeenCalledOnce();
       expect(s.snapshots.at(-1)).toMatchObject({ phase: "live", picture: "frame", stale: false });
 
@@ -688,11 +878,11 @@ describe("a worker surface is stale until a frame of its subscription is decoded
       expect(
         s.sent.filter((record) => record.type === MediaRecordType.ACK).map((ack) => ack.sequence),
       ).toEqual([1, 2, 3]);
-      expect(stubs.rafQueue).toHaveLength(1);
+      expect(stubs.rafQueue).toHaveLength(0);
       await vi.advanceTimersByTimeAsync(250);
       expect(decoder.flush).toHaveBeenCalledTimes(2);
-      expect(stubs.rafQueue).toHaveLength(2);
-      stubs.rafQueue[1]!();
+      expect(stubs.rafQueue).toHaveLength(1);
+      stubs.rafQueue[0]!();
       expect(s.drawImage).toHaveBeenCalledTimes(2);
       expect(s.snapshots.at(-1)).toMatchObject({ phase: "live", picture: "frame", stale: false });
 
@@ -714,8 +904,8 @@ describe("a worker surface is stale until a frame of its subscription is decoded
       decoder.dequeue(1);
       await vi.advanceTimersByTimeAsync(250);
       expect(decoder.flush).toHaveBeenCalledTimes(3);
-      expect(stubs.rafQueue).toHaveLength(3);
-      stubs.rafQueue[2]!();
+      expect(stubs.rafQueue).toHaveLength(2);
+      stubs.rafQueue[1]!();
       expect(s.drawImage).toHaveBeenCalledTimes(3);
 
       // A keyframe arriving before a deferred KEYREQ fires cancels the pending retry.
@@ -731,8 +921,8 @@ describe("a worker surface is stale until a frame of its subscription is decoded
       await vi.advanceTimersByTimeAsync(1_000);
       expect(keyRequests()).toHaveLength(2);
       expect(decoder.flush).toHaveBeenCalledTimes(4);
-      expect(stubs.rafQueue).toHaveLength(4);
-      stubs.rafQueue[3]!();
+      expect(stubs.rafQueue).toHaveLength(3);
+      stubs.rafQueue[2]!();
       expect(s.drawImage).toHaveBeenCalledTimes(4);
       s.decoder.dispose();
     } finally {
@@ -752,8 +942,7 @@ describe("a worker surface is stale until a frame of its subscription is decoded
       const decoder = stubs.decoders[0]!;
       expect(decoder.decodeQueueSize).toBe(1);
 
-      // While the chunk is still actively queued in the decoder, the 250 ms timer reschedules
-      // instead of calling flush() (which would set waitingForKey and drop the next delta).
+      // A nonempty queue waits for dequeue or the independent progress deadline.
       await vi.advanceTimersByTimeAsync(250);
       expect(decoder.flush).not.toHaveBeenCalled();
 
@@ -767,7 +956,7 @@ describe("a worker surface is stale until a frame of its subscription is decoded
       expect(decoder.decoded.map((c) => c.type)).toEqual(["key", "delta"]);
       expect(s.sent.filter((r) => r.type === MediaRecordType.KEYREQ)).toEqual([]);
 
-      // Once the decoder drains its input queue and holds the picture, the rescheduled timer flushes.
+      // Once the decoder drains its input queue and holds the picture, the inactivity timer flushes.
       decoder.dequeue(2);
       expect(decoder.decodeQueueSize).toBe(0);
       await vi.advanceTimersByTimeAsync(250);
@@ -856,7 +1045,6 @@ describe("a hidden worker surface", () => {
     s.deliver(s.record.open());
     s.deliver(s.record.keyframe());
     s.output();
-    stubs.rafQueue.at(-1)!();
     expect(s.snapshots.at(-1)).toMatchObject({ stale: false, picture: "frame" });
 
     s.decoder.setVisible(false);
@@ -917,6 +1105,92 @@ describe("a browser that cannot decode the stream", () => {
     s.decoder.dispose();
   });
 
+  it("keeps a supported profile across corruption and resize epochs", () => {
+    const stubs = stubWebCodecs();
+    const s = workerSurface(stubs);
+    s.show();
+    s.deliver(s.record.open());
+    s.deliver(s.record.config());
+    s.deliver(s.record.keyframe());
+    stubs.decoders[0]!.error(new DOMException("profile", "NotSupportedError"));
+    s.deliver(s.record.keyframe(2));
+    s.output();
+    const working = stubs.decoders[1]!.config;
+    expect(working?.hardwareAcceleration).toBe("no-preference");
+    stubs.decoders[1]!.error(new DOMException("corruption", "EncodingError"));
+    s.deliver(s.record.keyframe(3));
+    expect(stubs.decoders[2]!.config).toEqual(working);
+    s.decoder.onConfig({ ...sampleConfig, epoch: 2 });
+    s.decoder.onFrame(h264Header(1, true, 2), jpegBytes);
+    expect(stubs.decoders[3]!.config).toEqual(working);
+    s.decoder.dispose();
+  });
+
+  it.each(["silent stall", "synchronous throw"])(
+    "tries hardware, automatic, then software on a %s before first output",
+    (failure) => {
+      vi.useFakeTimers();
+      const stubs = stubWebCodecs();
+      const s = workerSurface(stubs);
+      s.show();
+      s.deliver(s.record.open());
+      for (const sequence of [1, 3]) {
+        s.deliver(s.record.keyframe(sequence));
+        const decoder = stubs.decoders.at(-1)!;
+        if (failure === "silent stall") {
+          decoder.dequeue(1);
+          vi.advanceTimersByTime(899);
+          expect(decoder.state).toBe("configured");
+          vi.advanceTimersByTime(1);
+        } else {
+          decoder.throwOnDecode = true;
+          s.decoder.onFrame(h264Header(sequence + 1, false), jpegBytes);
+        }
+        expect(decoder.state).toBe("closed");
+      }
+      s.deliver(s.record.keyframe(5));
+      expect(stubs.decoders.map((d) => d.config?.hardwareAcceleration)).toEqual([
+        "prefer-hardware",
+        "no-preference",
+        "prefer-software",
+      ]);
+      s.output();
+      expect(s.drawImage).toHaveBeenCalledOnce();
+      s.decoder.dispose();
+    },
+  );
+
+  it("falls back past a hardware profile that errors before producing any frame", () => {
+    const stubs = stubWebCodecs();
+    const s = workerSurface(stubs);
+    s.show();
+    s.deliver(s.record.open());
+    s.deliver(s.record.config());
+    s.deliver(s.record.keyframe(1));
+    expect(stubs.decoders[0]!.config?.hardwareAcceleration).toBe("prefer-hardware");
+    stubs.decoders[0]!.error(new DOMException("hw-decode-failed", "EncodingError"));
+    s.deliver(s.record.keyframe(2));
+    expect(stubs.decoders[1]!.config?.hardwareAcceleration).toBe("no-preference");
+    s.output();
+    // Once a profile has produced output, a later EncodingError recovers on the same profile.
+    stubs.decoders[1]!.error(new DOMException("corrupt-delta", "EncodingError"));
+    s.deliver(s.record.keyframe(3));
+    expect(stubs.decoders[2]!.config?.hardwareAcceleration).toBe("no-preference");
+    s.decoder.dispose();
+  });
+
+  it("plays JPEG without VideoDecoder", async () => {
+    vi.stubGlobal("VideoDecoder", undefined);
+    stubImageBitmaps();
+    const { canvas, drawImage } = makeFakeCanvas();
+    const link = makeFakeLink();
+    const surface = new StreamCanvasDecoder("jpeg", canvas, () => {}, link.subscribe, 900);
+    surface.onFrame({ ...h264Header(1, true), codec: MediaCodec.JPEG }, jpegBytes);
+    await Promise.resolve();
+    expect(drawImage).toHaveBeenCalledOnce();
+    expect(link.decoded).toHaveLength(1);
+    surface.dispose();
+  });
   it("says so without WebCodecs at all", () => {
     const stubs = stubWebCodecs();
     vi.stubGlobal("VideoDecoder", undefined);
@@ -986,7 +1260,6 @@ describe("a worker surface of a Mac window's display target", () => {
     s.deliver(control(MediaRecordType.STATE, { state: "live", epoch: 5 }));
     s.deliver(keyframe(1));
     s.output();
-    stubs.rafQueue.at(-1)!();
     return s;
   }
 
@@ -1044,7 +1317,6 @@ describe("a worker surface of a Mac window's display target", () => {
     s.deliver(control(MediaRecordType.STATE, { state: "live", epoch: 5 }));
     s.deliver(keyframe(4));
     s.output();
-    stubs.rafQueue.at(-1)!();
     expect(s.snapshots.at(-1)).toMatchObject({ phase: "live", picture: "frame" });
     s.decoder.dispose();
   });
@@ -1063,6 +1335,248 @@ describe("a worker surface of a Mac window's display target", () => {
 });
 
 describe("acquireWebMediaViewer", () => {
+  it("retains the Desktop port for 15 s after detach and rejects a cancelled late port", async () => {
+    vi.useFakeTimers();
+    const worker = {
+      postMessage: vi.fn(),
+      onmessage: null as null | ((event: { data: unknown }) => void),
+    };
+    vi.stubGlobal("self", worker);
+    vi.resetModules();
+    await import("./media-viewer.worker.js");
+    const send = (data: unknown) => worker.onmessage!({ data });
+    const makePort = () => ({ postMessage: vi.fn(), start: vi.fn(), close: vi.fn() });
+    send({ type: "init-port-mode" });
+    send({ type: "preconnect", key: "abort" });
+    const cancelled = worker.postMessage.mock.lastCall![0];
+    expect(cancelled.type).toBe("port-needed");
+    send({ type: "release-preconnect", key: "abort" });
+    const late = makePort();
+    send({ type: "connect-port", request: cancelled.request, port: late });
+    expect(late.postMessage).toHaveBeenCalledExactlyOnceWith({
+      type: "close",
+      code: 1000,
+      reason: "stale-port",
+    });
+    expect(late.postMessage).toHaveBeenCalledBefore(late.close);
+    expect(late.close).toHaveBeenCalledOnce();
+    const broken = makePort();
+    broken.postMessage.mockImplementation(() => {
+      throw new Error("port unavailable");
+    });
+    send({ type: "connect-port", request: cancelled.request, port: broken });
+    expect(broken.close).toHaveBeenCalledOnce();
+    send({ type: "preconnect", key: "warm" });
+    const port = makePort();
+    send({ type: "connect-port", request: worker.postMessage.mock.lastCall![0].request, port });
+    await Promise.resolve();
+    expect(port.postMessage).not.toHaveBeenCalled();
+    send({
+      type: "attach",
+      key: "s",
+      visible: true,
+      viewLongSide: 900,
+      mode: "control",
+      canvas: makeFakeCanvas().canvas,
+      target: { kind: "browser", sessionId: "s1", surfaceId: "tab" },
+    });
+    send({ type: "release-preconnect", key: "warm" });
+    send({ type: "detach", key: "s" });
+    expect(port.postMessage.mock.calls.map(([bytes]) => decodeMediaRecord(bytes).type)).toEqual([
+      MediaRecordType.SUBSCRIBE,
+      MediaRecordType.UNSUBSCRIBE,
+    ]);
+    vi.advanceTimersByTime(14_999);
+    expect(port.close).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(port.close).toHaveBeenCalledOnce();
+    send({ type: "dispose" });
+  });
+
+  it.each(["dispose", "worker error"])("closes a Desktop port arriving after %s", async (end) => {
+    const worker = {
+      onmessage: null as null | ((event: { data: unknown }) => void),
+      onerror: null as null | (() => void),
+      postMessage: vi.fn(),
+      terminate: vi.fn(),
+    };
+    vi.stubGlobal(
+      "Worker",
+      vi.fn(function () {
+        return worker;
+      }),
+    );
+    const port = { postMessage: vi.fn(), close: vi.fn() };
+    const client = new WebMediaViewerClient({
+      openDesktopPort: async () => port as unknown as MessagePort,
+    });
+    worker.onmessage!({ data: { type: "port-needed", request: 1 } });
+    if (end === "dispose") client.dispose();
+    else worker.onerror!();
+    await Promise.resolve();
+    expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({
+      type: "close",
+      code: 1000,
+      reason: "stale-port",
+    });
+    expect(port.postMessage).toHaveBeenCalledBefore(port.close);
+    expect(port.close).toHaveBeenCalledOnce();
+    client.dispose();
+  });
+
+  it.each([
+    { session: "authentication-required" },
+    { user: { id: "other" } },
+    { deploymentId: "other" },
+    { sessionId: "other" },
+    { accountLoginId: "other" },
+  ])("drops a warm worker on authority change %j", (change) => {
+    vi.stubGlobal("HTMLCanvasElement", { prototype: { transferControlToOffscreen: vi.fn() } });
+    vi.stubGlobal("createImageBitmap", vi.fn());
+    const postMessage = vi.fn();
+    const terminate = vi.fn();
+    vi.stubGlobal(
+      "Worker",
+      class {
+        postMessage = postMessage;
+        terminate = terminate;
+      },
+    );
+    const snapshot = {
+      session: "authenticated",
+      user: { id: "user" },
+      deploymentId: "deploy",
+      sessionId: "login",
+      accountLoginId: "initial",
+    };
+    let check = () => {};
+    let checkLogin = () => {};
+    const host = {
+      connection: {
+        getSnapshot: () => ({ scope: { accountLoginId: snapshot.accountLoginId } }),
+        subscribe: (callback: () => void) => {
+          checkLogin = callback;
+          return () => {};
+        },
+      },
+      getSnapshot: () => snapshot,
+      subscribe: (callback: () => void) => {
+        check = callback;
+        return () => {};
+      },
+      mediaWebSocketUrl: () => "wss://host.test/v1/media",
+    } as unknown as HostClient;
+    const target = { kind: "page", guest: true, url: "https://example.com" } as const;
+    const cancel = preconnectPage(host, target, null);
+    expect(postMessage.mock.calls.map(([cmd]) => cmd.type)).toEqual(["connect-ws", "preconnect"]);
+    cancel?.();
+    expect(postMessage).toHaveBeenLastCalledWith({
+      type: "release-preconnect",
+      key: expect.any(String),
+    });
+    preconnectPage(host, target, null);
+    const canvas = { transferControlToOffscreen: () => ({}), remove: vi.fn() };
+    acquireWebMediaViewer(host)!.attachCanvas(canvas as unknown as HTMLCanvasElement, {
+      target: { kind: "browser", sessionId: "session", surfaceId: "tab" },
+      mode: "control",
+      visible: true,
+      viewLongSide: 1000,
+      onState: vi.fn(),
+    });
+    Object.assign(snapshot, change);
+    checkLogin();
+    check();
+    expect(canvas.remove).toHaveBeenCalledOnce();
+    expect(terminate).toHaveBeenCalledOnce();
+    disposeWebMediaViewer(host);
+  });
+
+  it("preserves the live viewer across same-login checking and notifies subscribers on logout/re-login replacement", () => {
+    vi.stubGlobal("HTMLCanvasElement", { prototype: { transferControlToOffscreen: vi.fn() } });
+    vi.stubGlobal("createImageBitmap", vi.fn());
+    const workers: Array<{
+      postMessage: ReturnType<typeof vi.fn>;
+      terminate: ReturnType<typeof vi.fn>;
+    }> = [];
+    vi.stubGlobal(
+      "Worker",
+      class {
+        postMessage = vi.fn();
+        terminate = vi.fn();
+        constructor() {
+          workers.push(this);
+        }
+      },
+    );
+    const snapshot = {
+      session: "authenticated" as "authenticated" | "checking" | "authentication-required",
+      user: { id: "user" } as { id: string } | null,
+      deploymentId: "deploy",
+      sessionId: "login-1",
+      accountLoginId: "acct-1",
+    };
+    const sessionListeners = new Set<() => void>();
+    const notifySession = () => {
+      for (const listener of Array.from(sessionListeners)) listener();
+    };
+    const host = {
+      connection: {
+        getSnapshot: () => ({ scope: { accountLoginId: snapshot.accountLoginId } }),
+        subscribe: () => () => {},
+      },
+      getSnapshot: () => snapshot,
+      subscribe: (callback: () => void) => {
+        sessionListeners.add(callback);
+        return () => sessionListeners.delete(callback);
+      },
+      mediaWebSocketUrl: () => "wss://host.test/v1/media",
+    } as unknown as HostClient;
+
+    const viewerChanges = vi.fn();
+    const unsub = subscribeWebMediaViewer(host, viewerChanges);
+    const first = acquireWebMediaViewer(host)!;
+    const canvas = { transferControlToOffscreen: () => ({}), remove: vi.fn() };
+    first.attachCanvas(canvas as unknown as HTMLCanvasElement, {
+      target: { kind: "browser", sessionId: "session", surfaceId: "tab" },
+      mode: "control",
+      visible: true,
+      viewLongSide: 1000,
+      onState: vi.fn(),
+    });
+
+    // Same-login HostClient.reauthenticate() temporarily enters "checking": keep the live viewer!
+    snapshot.session = "checking";
+    notifySession();
+    expect(workers[0]!.terminate).not.toHaveBeenCalled();
+    expect(canvas.remove).not.toHaveBeenCalled();
+    expect(acquireWebMediaViewer(host)).toBe(first);
+    snapshot.session = "authenticated";
+    notifySession();
+    expect(acquireWebMediaViewer(host)).toBe(first);
+    expect(viewerChanges).not.toHaveBeenCalled();
+
+    // Real auth loss disposes the viewer, notifies subscribers, and refuses new viewers until re-authenticated.
+    snapshot.session = "authentication-required";
+    notifySession();
+    expect(workers[0]!.terminate).toHaveBeenCalledOnce();
+    expect(canvas.remove).toHaveBeenCalledOnce();
+    expect(viewerChanges).toHaveBeenCalledTimes(1);
+    expect(acquireWebMediaViewer(host)).toBeNull();
+
+    // Signing back in notifies subscribers so mounted views acquire a fresh working viewer.
+    snapshot.session = "authenticated";
+    snapshot.sessionId = "login-2";
+    notifySession();
+    expect(viewerChanges).toHaveBeenCalledTimes(2);
+    const second = acquireWebMediaViewer(host);
+    expect(second).not.toBeNull();
+    expect(second).not.toBe(first);
+    expect(workers).toHaveLength(2);
+
+    unsub();
+    disposeWebMediaViewer(host);
+  });
+
   it("returns null when Worker construction throws and reports an async worker.onerror", async () => {
     vi.stubGlobal("HTMLCanvasElement", {
       prototype: { transferControlToOffscreen: () => ({}) },
@@ -1100,6 +1614,7 @@ describe("acquireWebMediaViewer", () => {
     const client = new WebMediaViewerClient({ wsUrl: "wss://host.test/v1/media" });
     const received: ViewerSurfaceSnapshot[] = [];
     const fakeDomCanvas = {
+      remove: vi.fn(),
       transferControlToOffscreen: () => ({}),
     } as unknown as HTMLCanvasElement;
     const attachment = client.attachCanvas(fakeDomCanvas, {

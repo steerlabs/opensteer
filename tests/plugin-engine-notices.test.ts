@@ -22,5 +22,6 @@ test("the plugin engine and framework share the MIT source notice", async () => 
   const section = notices.split(/^## /mu).find((text) => text.includes("`packages/plugin-engine`"));
   expect(section).toMatch(/`packages\/plugin-framework` derives from snapshot `[0-9a-f]{40}`/u);
   expect(section).toMatch(/`packages\/plugin-host` derive from snapshot `[0-9a-f]{40}`/u);
+  expect(section).toMatch(/`packages\/plugin-credentials` derives from snapshot `[0-9a-f]{40}`/u);
   expect(section?.split("###")[0]).toContain("MIT License");
 });

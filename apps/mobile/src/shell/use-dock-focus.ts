@@ -17,5 +17,10 @@ export function useDockFocus(active: boolean, editor?: RefObject<{ blur(): void 
     });
     return () => hide.remove();
   }, [active, editor, focused]);
-  return { focused, onFocus: () => setFocused(true), onBlur: () => setFocused(false) };
+  return {
+    focused,
+    onBlur: () => setFocused(false),
+    onFocus: () => setFocused(true),
+    reset: () => setFocused(false),
+  };
 }

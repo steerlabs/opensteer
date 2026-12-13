@@ -124,7 +124,7 @@ export function ChromeSection() {
                     environment={environment}
                     intro={
                       reconnectUpdate
-                        ? `Reconnect ${reconnecting.name} to update its Opensteer extension. Its allowed sites stay.`
+                        ? `Update Opensteer in ${reconnecting.name}. Your allowed sites stay the same.`
                         : `Reconnect ${reconnecting.name}. Its allowed sites stay.`
                     }
                     onConnected={(next) => {
@@ -237,9 +237,7 @@ function ChromeProfileRow({
   const renameRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const outdated = browserSourceNeedsUpdate(source, bundledExtensionVersion);
-  // An outdated extension is updated the same way an offline Chrome comes back:
-  // a new connection that replaces this one and keeps its sites.
-  const reconnectLabel = outdated ? "Reconnect & update" : source.connected ? null : "Reconnect";
+  const reconnectLabel = outdated ? "Update extension" : source.connected ? null : "Reconnect";
   const presence = outdated
     ? `Outdated · v${source.extensionVersion ?? ""}`
     : chromeProfilePresence(source);

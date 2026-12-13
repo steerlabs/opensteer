@@ -1,5 +1,5 @@
 import { openInChrome } from "./app/open-in-chrome.js";
-import { DesktopPoint, pointMenu } from "./app/point.js";
+import { DesktopPoint, DesktopPointSettings, syncPointMenu } from "./app/point.js";
 import { IphoneService } from "./iphone/iphone-service.js";
 import { IphoneStore } from "./iphone/iphone-store.js";
 import { IphoneSetup } from "./iphone/iphone-setup.js";
@@ -89,6 +89,7 @@ import {
   dialog,
   ipcMain,
   Menu,
+  globalShortcut,
   nativeImage,
   net,
   Notification,
@@ -2231,7 +2232,16 @@ async function runDesktop(
     transport: loaded.config.accountUrl ? accountDirectory : null,
   });
   const nudgedWaitingCloudComputers = new Set<string>();
-  const point = new DesktopPoint({
+  const pointSettings = new DesktopPointSettings({
+    available: process.platform === "darwin" && computerUse.supported,
+    filePath: path.join(loaded.config.dataDirectory, "point-settings.json"),
+    shortcutRegistrar: globalShortcut,
+    signal: shutdown.signal,
+    pick: () => void point.pick(),
+    clear: () => point.clear(),
+  });
+  const point: DesktopPoint = new DesktopPoint({
+    settings: pointSettings,
     computer: computerUse,
     home: () => access.snapshot().selectedDeploymentId ?? null,
     admits: admitsHomeUi,
@@ -2241,6 +2251,9 @@ async function runDesktop(
     workspaceFocused: () => Boolean(appWindow && !appWindow.isDestroyed() && appWindow.isFocused()),
     openSettings: () => computerUsePermissionsPanel.openSystemSettings("screen-recording"),
   });
+  const detachPointMenu = pointSettings.subscribe((state) =>
+    syncPointMenu(Menu.getApplicationMenu(), state),
+  );
   const detachPointLock = localVisibility.screenLock.subscribe((locked) => {
     if (locked) point.clear();
   });
@@ -2254,6 +2267,7 @@ async function runDesktop(
   shutdown.signal.addEventListener(
     "abort",
     () => {
+      detachPointMenu();
       detachPointLock();
       detachPointHome();
       point.clear();
@@ -2261,6 +2275,7 @@ async function runDesktop(
     { once: true },
   );
   const unregisterBridge = registerDesktopBridge({
+    pointSettings,
     pointSubscription: (sender, input) => point.subscribe(sender, input),
     updates: {
       state: () => updater.state(),
@@ -2319,6 +2334,7 @@ async function runDesktop(
     mcpAuthorizationLinks,
     isWorkspaceContents: (sender) => sender === workspaceContents,
     openStandardUi: (pathname) => desktopHomeUi.openStandard(pathname),
+    interfaceWindow: desktopHomeUi,
     homeUi: {
       admits: (origin) => desktopHomeUi.admits(origin),
       booted: (origin, documentToken) =>
@@ -2561,7 +2577,9 @@ async function runDesktop(
       });
       contents.once("destroyed", () => {
         point.documentEnded(contents);
-        if (workspaceContents === contents) workspaceContents = null;
+        if (workspaceContents === contents) {
+          workspaceContents = null;
+        }
         detachMcpAuthorization();
       });
       // Electron never tells main's Host route its page went away, so neither does the page's
@@ -2572,6 +2590,12 @@ async function runDesktop(
         point.documentEnded(contents);
         abandonHostRequests();
         desktopHomeUi.committed(url);
+      });
+      contents.on("did-navigate-in-page", (_event, url, mainFrame) => {
+        if (mainFrame)
+          void desktopHomeUi
+            .navigatedInPage(url)
+            .catch((error: unknown) => reportNonFatal("desktop.home-ui.navigation-failed", error));
       });
       window.webContents.on(
         "did-fail-load",
@@ -2906,26 +2930,50 @@ async function runDesktop(
     log: reportEvent,
   });
   quitRouting.attach(background);
+  const useStandardInterface = async () => {
+    const { deploymentId, activeBuildId } = desktopHomeUi.state();
+    if (!deploymentId || !activeBuildId) return;
+    const { response } = await dialog.showMessageBox({
+      type: "question",
+      message: "Use Standard on desktop and web?",
+      detail:
+        "You can review your custom interface again in Settings. Your phone sidebar stays the same.",
+      buttons: ["Use Standard", "Cancel"],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response !== 0) return;
+    const result = await desktopHomeUi.useStandard({ deploymentId, buildId: activeBuildId });
+    if (result === "saved" || desktopHomeUi.state().deploymentId !== deploymentId) return;
+    await dialog.showMessageBox({
+      type: "info",
+      message:
+        result === "changed"
+          ? "The interface selection changed."
+          : "Couldn’t confirm the change for desktop and web.",
+      detail:
+        result === "changed"
+          ? "Check Interface Settings before switching."
+          : "This Mac can use Standard offline. Check Interface Settings when connected to try again.",
+    });
+  };
   Menu.setApplicationMenu(
     createDesktopApplicationMenu({
       quit: quitRouting.actions,
-      ...(process.platform === "darwin" && computerUse.supported
-        ? {
-            pointItems: pointMenu(
-              point,
-              path.join(loaded.config.dataDirectory, "point-shortcut"),
-              shutdown.signal,
-            ),
-          }
-        : {}),
+      pointSettings,
       displayName: resolveDesktopAppBranding(app.getVersion()).displayName,
       workspaceContents: (window) => (mainWindows.owns(window) ? window.webContents : null),
       browserKey: (key) => browserPresentation.menuKey(key),
       homeUi: {
-        setStandard: (standard) =>
-          void desktopHomeUi
-            .setStandard(standard)
-            .catch((error: unknown) => reportNonFatal("desktop.home-ui.menu-failed", error)),
+        useStandard: () =>
+          void useStandardInterface().catch((error: unknown) =>
+            reportNonFatal("desktop.home-ui.menu-failed", error),
+          ),
+        settings: (restore) =>
+          void mainProcess
+            .activate()
+            .then(() => desktopHomeUi.interfaceSettings(restore))
+            .catch((error: unknown) => reportNonFatal("desktop.home-ui.settings-failed", error)),
         reload: () =>
           void desktopHomeUi
             .reload()
@@ -3387,6 +3435,11 @@ async function runDesktop(
   const starting = mainProcess.start({ openWindow });
   if (webLinks.pending || mcpAuthorizationLinks.pending) void mainProcess.activate();
   await starting;
+  if (!shutdown.requested) {
+    // Pre-warm the hidden encoder renderer and codec probe off the launch critical path so
+    // the first opened tab avoids hidden-window cold-start latency.
+    void tabCapture.start().catch(() => undefined);
+  }
 
   function handleAsyncFatal(error: unknown): void {
     if (shutdown.requested || fatal) return;

@@ -11,7 +11,7 @@ import type {
   ManagedPlacement,
 } from "../contracts/oauth.ts";
 import type { StoredAccount } from "../contracts/storage.ts";
-import { intersectCredentialHosts } from "@opensteer/plugin-host/credentials";
+import { intersectCredentialHosts } from "@opensteer/plugin-credentials";
 import { AuthMethodInvalid, ProviderDefinition } from "../contracts/provider.ts";
 import { ProviderId, StorageError, type Json } from "../contracts/shared.ts";
 import { JsonObject } from "../contracts/shared.ts";

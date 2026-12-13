@@ -35,6 +35,9 @@ export {
   credentialKey,
   type AppEgress,
   type CredentialOutbound,
-} from "@opensteer/plugin-host/credentials";
-export { NetworkUnreachable, networkUnreachableResponse } from "@opensteer/plugin-host/network";
+} from "@opensteer/plugin-credentials";
+export {
+  NetworkUnreachable,
+  networkUnreachableResponse,
+} from "@opensteer/plugin-credentials/network";
 export { HostApiCheck } from "./contracts/host-api.ts";

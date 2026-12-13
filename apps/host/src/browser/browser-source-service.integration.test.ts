@@ -778,6 +778,9 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     paired: { sourceId: string; token: string },
     options: {
       readonly query?: string;
+      readonly check?: boolean;
+      readonly canConnectAgain?: boolean;
+      readonly extensionVersion?: string;
       readonly destination?: { readonly origin: string; readonly routeGeneration: number | null };
       readonly version?: number;
     } = {},
@@ -798,8 +801,14 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
             JSON.stringify({
               sourceId: paired.sourceId,
               token: paired.token,
-              type: "source.hello",
-              version: options.version ?? browserSourceProtocolVersion,
+              ...(options.check
+                ? { type: "source.check" }
+                : {
+                    type: "source.hello",
+                    version: options.version ?? browserSourceProtocolVersion,
+                    ...(options.canConnectAgain ? { canConnectAgain: true } : {}),
+                    extensionVersion: options.extensionVersion,
+                  }),
             }),
           );
         }
@@ -3320,10 +3329,16 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     const disconnected = await pairChrome(ownerId, "Chrome disconnected");
     // As 0153 left a connection made before connections belonged to a device.
     await sql`update browser_sources set revoked_at = now(), generation = generation + 1,
-      device_id = null where id = ${legacy.sourceId}`.execute(database);
+      device_id = null, reconnect_after_upgrade = true where id = ${legacy.sourceId}`.execute(
+      database,
+    );
     expect(await sourceStore.revoke({ ownerId, sourceId: disconnected.sourceId })).toBe(true);
     const wire = `wire=${browserSourceWireCurrent}`;
-    const legacyEnd = await handshake(legacy, { query: wire, version: browserSourceWireCurrent });
+    const legacyEnd = await handshake(legacy, {
+      query: wire,
+      version: browserSourceWireCurrent,
+      canConnectAgain: true,
+    });
     expect(legacyEnd.outcome).toBe("closed");
     expect(legacyEnd.frames.at(-1)).toEqual({
       type: "source.error",
@@ -3336,7 +3351,42 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     });
     expect(personEnd.frames.at(-1)).toEqual({ type: "source.error", code: "source-unauthorized" });
     const v4 = await handshake(legacy);
-    expect(v4.frames.at(-1)).toEqual({ type: "source.error", code: "source-unauthorized" });
+    expect(v4.frames.at(-1)).toEqual({
+      type: "source.error",
+      code: "unsupported-version",
+      supportedVersion: 5,
+    });
+    const earlyV5 = await handshake(legacy, {
+      query: wire,
+      version: 5,
+      extensionVersion: "0.1.820",
+    });
+    expect(earlyV5.frames.map((frame) => frame.type)).toEqual(["source.proof"]);
+    expect(await earlyV5.closed).toMatchObject({ code: 1012 });
+
+    const devices = await handshake(legacy, {
+      query: wire,
+      version: 5,
+      extensionVersion: "0.1.822",
+    });
+    expect(devices.frames.at(-1)).toEqual(legacyEnd.frames.at(-1));
+
+    const check = { query: wire, check: true };
+    expect((await handshake(legacy, check)).frames.at(-1)).toEqual(legacyEnd.frames.at(-1));
+    expect((await handshake(disconnected, check)).frames.at(-1)).toEqual(personEnd.frames.at(-1));
+    const active = await pairChrome(ownerId, "Active");
+    const peer = await connectChrome(active, "available", browserSourceWireCurrent);
+    for (const denied of [
+      active,
+      { ...legacy, sourceId: active.sourceId },
+      { ...legacy, token: active.token },
+    ]) {
+      expect((await handshake(denied, check)).frames.at(-1)).toEqual(personEnd.frames.at(-1));
+    }
+    expect((await service.listState({ ownerId })).sources).toContainEqual(
+      expect.objectContaining({ id: active.sourceId, connected: true }),
+    );
+    await peer.close();
   });
 
   it("bounds unauthenticated frames before parsing source state", async () => {

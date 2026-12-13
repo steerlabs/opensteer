@@ -107,7 +107,24 @@
   font-size: var(--text-md);
 }
 
-/* Reconnect & update: reload the extension before the button. */
+/* Keep manual steps out of the normal automatic update path. */
+.connect-chrome__help {
+  min-width: 0;
+  color: var(--text-soft);
+  font-size: var(--text-md);
+  line-height: 1.5;
+}
+
+.connect-chrome__help summary {
+  cursor: pointer;
+  font-weight: var(--weight-medium);
+}
+
+.connect-chrome .connect-chrome__help p {
+  margin: var(--space-8) 0;
+  font-size: inherit;
+}
+
 .connect-chrome__update {
   display: flex;
   flex-direction: column;

@@ -233,12 +233,14 @@ export function EnginePickerPanel({
     <div
       className="execution-menu"
       onKeyDown={(event) => {
+        const Input =
+          event.currentTarget.ownerDocument.defaultView?.HTMLInputElement ?? HTMLInputElement;
         if (
           view === null &&
           event.key.length === 1 &&
           !event.ctrlKey &&
           !event.metaKey &&
-          !(event.target instanceof HTMLInputElement) &&
+          !(event.target instanceof Input) &&
           event.key !== " "
         ) {
           setQuery((value) => value + event.key);

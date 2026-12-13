@@ -17,6 +17,8 @@ import {
   encodeKeyReqRecord,
   encodePosterRecord,
   encodeRateRecord,
+  normalizeH264ZeroReorder,
+  readFrameHeader,
   type MediaCodecValue,
   type MediaRecord,
   type MediaDisplaySource,
@@ -39,6 +41,7 @@ const userB = "usr_00000000-0000-4000-8000-000000000002" as UserId;
 function controlledViewer(hub: MediaHub, userId = userA) {
   const received: MediaRecord[] = [];
   let ping = "";
+  let pings = 0;
   const writes: Array<() => void> = [];
   const socket = Object.assign(new EventEmitter(), {
     OPEN: WebSocket.OPEN,
@@ -46,6 +49,7 @@ function controlledViewer(hub: MediaHub, userId = userA) {
     bufferedAmount: 0,
     ping: (payload: string) => {
       ping = payload;
+      pings++;
     },
     send: (bytes: Uint8Array, _options: unknown, done: () => void) => {
       received.push(decodeMediaRecord(bytes));
@@ -63,6 +67,7 @@ function controlledViewer(hub: MediaHub, userId = userA) {
       socket.bufferedAmount = bytes;
       if (!bytes) for (const done of writes.splice(0)) done();
     },
+    pings: () => pings,
     pong: () => socket.emit("pong", Buffer.from(ping)),
     send: (record: Uint8Array) => socket.emit("message", Buffer.from(record), true),
     close: socket.close,
@@ -1326,6 +1331,157 @@ describe("MediaHub + registerMediaRoutes", () => {
     expect(h.hub.streamCount).toBe(1);
   });
 
+  async function subscribeControlled(
+    viewer: ReturnType<typeof controlledViewer>,
+    surfaceId: string,
+    mode: "control" | "watch" = "control",
+  ) {
+    viewer.send(
+      encodeControlRecord({
+        type: MediaRecordType.SUBSCRIBE,
+        stream: 0,
+        body: {
+          requestId: surfaceId,
+          mode,
+          maxLongSide: 2560,
+          viewLongSide: 2560,
+          target: { kind: "browser", sessionId: "bsn_1", surfaceId },
+        },
+      }),
+    );
+    const opened = () =>
+      viewer.received.find(
+        (r) => r.type === MediaRecordType.OPEN && r.body.requestId === surfaceId,
+      );
+    await vi.waitFor(() => expect(opened()).toBeDefined());
+    const record = opened()!;
+    if (record.type !== MediaRecordType.OPEN) throw new Error("Missing OPEN");
+    return record.stream;
+  }
+
+  it("forwards decoder retries without moving either picture deadline", async () => {
+    const h = await createHarness();
+    const viewer = controlledViewer(h.hub);
+    const stream = await subscribeControlled(viewer, "retry");
+    h.ingest(frame(stream, 1, 1, { key: true }));
+    const retry = () => viewer.send(encodeKeyReqRecord(stream, 1));
+    retry();
+    h.advance(1499);
+    retry();
+    expect(h.sent(MediaRecordType.KEYREQ)).toHaveLength(1);
+    h.advance(1);
+    retry();
+    expect(h.sent(MediaRecordType.KEYREQ)).toHaveLength(2);
+    h.advance(2000);
+    h.hub.sweep();
+    expect(viewer.received.at(-1)).toMatchObject({
+      body: { state: "failed", reason: "no-picture" },
+    });
+    h.advance(11_500);
+    h.hub.sweep();
+    expect(viewer.received.at(-1)).toMatchObject({
+      type: MediaRecordType.CLOSE,
+      body: { reason: "no-picture" },
+    });
+    viewer.close();
+  });
+
+  it("flushes a coalesced request at 300 ms without a sweep and cancels it on shutdown", async () => {
+    const h = await createHarness();
+    const viewer = controlledViewer(h.hub);
+    const other = controlledViewer(h.hub);
+    const stream = await subscribeControlled(viewer, "timer");
+    await subscribeControlled(other, "timer");
+    h.ingest(frame(stream, 1, 1, { key: true }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      viewer.send(encodeKeyReqRecord(stream, 1));
+      h.advance(80);
+      other.send(encodeKeyReqRecord(stream, 1));
+      h.advance(219);
+      vi.advanceTimersByTime(219);
+      expect(h.sent(MediaRecordType.KEYREQ)).toHaveLength(1);
+      h.advance(1);
+      vi.advanceTimersByTime(1);
+      expect(h.sent(MediaRecordType.KEYREQ)).toHaveLength(2);
+      h.ingest(frame(stream, 1, 2, { key: true }));
+      viewer.send(encodeKeyReqRecord(stream, 1));
+      expect(vi.getTimerCount()).toBe(1);
+      h.hub.close();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("promotes a controller before first input and samples RTT during continuous delivery", async () => {
+    const h = await createHarness();
+    const watch = controlledViewer(h.hub, userB);
+    const stream = await subscribeControlled(watch, "priority", "watch");
+    const control = controlledViewer(h.hub);
+    control.pong();
+    await subscribeControlled(control, "priority");
+    const rate = () => h.sent(MediaRecordType.RATE).at(-1);
+    expect(rate()).toMatchObject({ maxBitrateBps: 14_000_000 });
+    h.advance(2_000);
+    for (let seq = 1; seq <= 3; seq++) h.ingest(frame(stream, 1, seq, { key: seq === 1 }));
+    control.send(encodeAckRecord(stream, 1, 1));
+    control.send(encodeAckRecord(stream, 1, 2));
+    expect(control.pings()).toBe(2);
+    control.close();
+    expect(rate()).toMatchObject({ maxBitrateBps: 2_500_000 });
+    watch.close();
+  });
+
+  it("charges each large key to its own stream while two keys are being written", async () => {
+    const h = await createHarness();
+    const viewer = controlledViewer(h.hub);
+    const a = await subscribeControlled(viewer, "a");
+    const b = await subscribeControlled(viewer, "b");
+    const c = await subscribeControlled(viewer, "c");
+    h.ingest(frame(a, 1, 1, { key: true, bytes: 200_000 }));
+    viewer.buffer(200_000);
+    h.ingest(frame(b, 1, 1, { key: true, bytes: 200_000 }));
+    viewer.buffer(400_000);
+    h.ingest(frame(c, 1, 1, { key: true }));
+    h.ingest(frame(a, 1, 2));
+    expect(viewer.received.filter((r) => r.type === MediaRecordType.FRAME).map(sequenceOf)).toEqual(
+      [1, 1, 1],
+    );
+    expect(viewer.received.at(-1)).toMatchObject({ header: { stream: c } });
+    viewer.close();
+  });
+
+  it("normalizes H.264 SPS once for all viewers and forwards compliant records by reference", async () => {
+    const h = await createHarness();
+    const a = controlledViewer(h.hub);
+    const b = controlledViewer(h.hub);
+    const stream = await subscribeControlled(a, "sps");
+    await subscribeControlled(b, "sps");
+    const payload = Buffer.from(
+      "0000000127420028ab300be0fbcb320000000128ce3c80000000016501",
+      "hex",
+    );
+    const patched = normalizeH264ZeroReorder(payload);
+    expect(patched).not.toBe(payload);
+    for (const [index, data] of [payload, patched].entries()) {
+      const record = encodeFrameRecord(
+        readFrameHeader(frame(stream, 1, index + 1, { key: true })),
+        data,
+      );
+      h.ingest(record);
+      const first = a.received.at(-1)!;
+      const second = b.received.at(-1)!;
+      if (first.type !== MediaRecordType.FRAME || second.type !== MediaRecordType.FRAME)
+        throw new Error("Missing frame");
+      expect(first.payload).toEqual(patched);
+      expect(second.payload.buffer).toBe(first.payload.buffer);
+      if (index) expect(first.payload.buffer).toBe(record.buffer);
+    }
+    a.close();
+    b.close();
+  });
+
   it("shares socket credit across streams and reserves room for control during a large key write", async () => {
     const h = await createHarness();
     const viewer = controlledViewer(h.hub);
@@ -1654,15 +1810,15 @@ describe("MediaHub + registerMediaRoutes", () => {
     phone.send(
       encodeControlRecord({ type: MediaRecordType.UNSUBSCRIBE, stream, body: { stream } }),
     );
-    expect(rate()).toMatchObject({ maxBitrateBps: 8_000_000 });
+    expect(rate()).toMatchObject({ maxBitrateBps: 14_000_000 });
     h.advance(11_000);
     h.hub.sweep();
-    expect(rate()).toMatchObject({ maxBitrateBps: 8_000_000 });
+    expect(rate()).toMatchObject({ maxBitrateBps: 14_000_000 });
 
     desktop.send(
       encodeControlRecord({ type: MediaRecordType.UNSUBSCRIBE, stream, body: { stream } }),
     );
-    expect(rate()).toMatchObject({ maxBitrateBps: 8_000_000 });
+    expect(rate()).toMatchObject({ maxBitrateBps: 14_000_000 });
     driverWatch.close();
     expect(rate()).toMatchObject({ maxBitrateBps: 2_500_000 });
     desktop.close();
@@ -1717,12 +1873,14 @@ describe("MediaHub + registerMediaRoutes", () => {
       viewer.send(encodeRateRecord({ stream, maxBitrateBps: 0, maxFps: 0, maxLongSide }));
     const rate = () => h.sent(MediaRecordType.RATE).at(-1);
     deliver(1, 30);
-    // Clear ACKs on the tunnel climb out of 2.5 Mbps up to 8 Mbps and promote resolution to full 2560.
+    // Clear ACKs on the tunnel climb out of 2.5 Mbps up to 14 Mbps and promote resolution to full 2560.
     let seq = 2;
     for (let step = 0; step < 12; step += 1) {
       h.advance(500);
       deliver(seq++, 30, 1_000);
       h.hub.sweep();
+      if (step === 0) expect(rate()).toMatchObject({ maxBitrateBps: 3_125_000 });
+      if (step === 1) expect(rate()).toMatchObject({ maxBitrateBps: 3_906_250 });
     }
     const promoted = rate();
     expect(promoted?.type).toBe(MediaRecordType.RATE);
@@ -1747,7 +1905,7 @@ describe("MediaHub + registerMediaRoutes", () => {
 
     // Viewer shrinking view below current cap applies after profile hysteresis.
     view(1120);
-    h.advance(399);
+    h.advance(149);
     h.hub.sweep();
     expect(rate()).toMatchObject({ maxLongSide: 1280 });
     h.advance(1);

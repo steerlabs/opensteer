@@ -1,3 +1,4 @@
+import { AsyncResource } from "node:async_hooks";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { requireNoBrowserStandardCdpLease } from "./browser-standard-cdp-lease.js";
 import {
@@ -68,7 +69,7 @@ import {
   recordBrowserProfileDeletion,
 } from "./browser-profile-storage-store.js";
 
-import { databaseOperationOptions } from "./operation-budget.js";
+import { databaseOperationOptions, withoutDatabaseOperationSignal } from "./operation-budget.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
 import { agentWorkBinding, parseAgentWorkBinding } from "./agent-work-store.js";
 import { executionEnvironmentAdmitted } from "./resource-access.js";
@@ -1743,10 +1744,13 @@ export async function getBrowserSessionForOwner(
 export async function listBrowserSessions(
   database: Kysely<DatabaseSchema>,
   ownerId: UserId,
-  options?: { readonly pooled?: boolean },
+  options?: {
+    readonly pooled?: boolean;
+    readonly ready?: { readonly runnerId: RunnerId; readonly profileId: BrowserProfileId | null };
+  },
 ): Promise<readonly BrowserSessionRecord[]> {
   if (!options?.pooled) {
-    return database
+    let query = database
       .selectFrom("browserSessions")
       .leftJoin("browserProfiles", "browserProfiles.id", "browserSessions.profileId")
       .select([
@@ -1761,7 +1765,15 @@ export async function listBrowserSessions(
         "browserSessions.state",
         "browserSessions.updatedAt",
       ])
-      .where((expression) => ownedBrowserSession(expression, ownerId))
+      .where((expression) => ownedBrowserSession(expression, ownerId));
+    if (options?.ready) {
+      const { runnerId, profileId } = options.ready;
+      query = query
+        .where("browserSessions.state", "=", "ready")
+        .where("browserSessions.runnerId", "=", runnerId)
+        .where("browserSessions.profileId", profileId === null ? "is" : "=", profileId);
+    }
+    return query
       .orderBy(
         sql<number>`case when ${sql.ref("browserSessions.state")} in ('starting', 'ready', 'closing') then 0 else 1 end`,
       )
@@ -2421,6 +2433,33 @@ export async function getBrowserTabOpen(
   return row ? BrowserTabOpenBindingSchema.parse(row.binding) : null;
 }
 
+// At most one bounded pass per owner per database per minute. No timer or connection is kept between opens.
+const nextOpenPrune = new WeakMap<Kysely<DatabaseSchema>, Map<UserId, number>>();
+const maxTrackedPruneOwners = 1_024;
+// Detaches fire-and-forget maintenance from any foreground request's AsyncLocalStorage context.
+const detachedOpenPrune = new AsyncResource("opensteer.browser-tab-open-prune");
+
+function reserveOpenPruneSlot(
+  database: Kysely<DatabaseSchema>,
+  ownerId: UserId,
+  now: number,
+): boolean {
+  let byOwner = nextOpenPrune.get(database);
+  if (!byOwner) {
+    byOwner = new Map();
+    nextOpenPrune.set(database, byOwner);
+  }
+  if (now < (byOwner.get(ownerId) ?? 0)) return false;
+  if (byOwner.size >= maxTrackedPruneOwners) {
+    for (const [id, dueAt] of byOwner) {
+      if (now >= dueAt || byOwner.size >= maxTrackedPruneOwners) byOwner.delete(id);
+      if (byOwner.size < maxTrackedPruneOwners) break;
+    }
+  }
+  byOwner.set(ownerId, now + 60_000);
+  return true;
+}
+
 /** The operation is durable before a runtime is allowed to create or navigate a page. */
 export async function bindBrowserTabOpen(
   database: Kysely<DatabaseSchema>,
@@ -2429,6 +2468,7 @@ export async function bindBrowserTabOpen(
     readonly identityKey: string | null;
     readonly runnerId: RunnerId;
     readonly pooled?: true;
+    readonly closing?: AbortSignal;
   },
 ): Promise<void> {
   const insert = (target: Kysely<DatabaseSchema>) =>
@@ -2450,27 +2490,54 @@ export async function bindBrowserTabOpen(
       await insert(tx);
     });
   await insert(database);
+  const now = Date.now();
+  if (
+    database.isTransaction ||
+    input.closing?.aborted ||
+    !reserveOpenPruneSlot(database, input.binding.callerUserId, now)
+  )
+    return;
+  const timeout = AbortSignal.timeout(5_000);
+  const signal = input.closing ? AbortSignal.any([input.closing, timeout]) : timeout;
+  // Maintenance has its own budget and runs outside the foreground request's async scope.
+  // Failure leaves extra history for the next pass.
+  detachedOpenPrune.runInAsyncScope(() => {
+    void withoutDatabaseOperationSignal(() =>
+      pruneBrowserTabOpens(database, input.binding.callerUserId, signal),
+    ).catch(() => undefined);
+  });
+}
+
+async function pruneBrowserTabOpens(
+  database: Kysely<DatabaseSchema>,
+  ownerId: UserId,
+  signal: AbortSignal,
+) {
   // Keep the guaranteed replay window and one successful placement preference per identity.
   await sql`
     with remembered as (
       select distinct on (identity_key) idempotency_key
       from browser_tab_opens
-      where owner_id = ${input.binding.callerUserId} and identity_key is not null
+      where owner_id = ${ownerId} and identity_key is not null
         and binding->'outcome'->>'kind' = 'opened'
       order by identity_key, created_at desc, idempotency_key desc
+    ), expired as (
+      select idempotency_key from browser_tab_opens
+      where owner_id = ${ownerId}
+        and created_at < now() - ${browserTabOpenReplayWindowMs} * interval '1 millisecond'
+        and idempotency_key not in (select idempotency_key from remembered)
+      order by created_at limit 512
     )
     delete from browser_tab_opens
-    where owner_id = ${input.binding.callerUserId}
-      and created_at < now() - ${browserTabOpenReplayWindowMs} * interval '1 millisecond'
-      and idempotency_key not in (select idempotency_key from remembered)
-  `.execute(database, databaseOperationOptions());
+    where owner_id = ${ownerId} and idempotency_key in (select idempotency_key from expired)
+  `.execute(database, { signal, inflightQueryAbortStrategy: "cancel query" });
 }
 
 export async function settleBrowserTabOpen(
   database: Kysely<DatabaseSchema>,
   binding: BrowserTabOpenBinding,
-): Promise<void> {
-  await database
+): Promise<BrowserTabOpenBinding | null> {
+  const settled = await database
     .updateTable("browserTabOpens")
     .set({ binding })
     .where("ownerId", "=", binding.callerUserId)
@@ -2479,7 +2546,11 @@ export async function settleBrowserTabOpen(
     .where(sql<boolean>`binding ->> 'requestFingerprint' = ${binding.requestFingerprint}`)
     .where(sql<boolean>`binding ->> 'chosenSessionId' = ${binding.chosenSessionId}`)
     .where(sql<boolean>`binding ->> 'initialPageOperationKey' = ${binding.initialPageOperationKey}`)
-    .executeTakeFirstOrThrow(databaseOperationOptions());
+    .returning("binding")
+    .executeTakeFirst(databaseOperationOptions());
+  return settled
+    ? BrowserTabOpenBindingSchema.parse(settled.binding)
+    : getBrowserTabOpen(database, binding.callerUserId, binding.idempotencyKey);
 }
 
 export async function rememberedBrowserPlacement(

@@ -44,6 +44,7 @@ import {
 import type { DeploymentId } from "@opensteer/core";
 import { z } from "zod";
 import { PointCropSchema } from "./point.js";
+import { UiBuildIdSchema } from "./ui-builds.js";
 import {
   CloudComputerIdSchema,
   CloudComputerListResponseSchema,
@@ -2387,11 +2388,54 @@ export const DesktopOpenStandardUiInputSchema = z.strictObject({
 });
 export type DesktopOpenStandardUiInput = z.infer<typeof DesktopOpenStandardUiInputSchema>;
 
-export const DesktopPointSubscriptionSchema = z.strictObject({
+/** The exact Home and build the person chose. Main verifies both before leaving Standard. */
+export const DesktopHomeUiTargetSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
-  generation: z.uuid(),
-  action: z.enum(["listen", "release", "show"]),
+  buildId: UiBuildIdSchema,
 });
+export type DesktopHomeUiTarget = z.infer<typeof DesktopHomeUiTargetSchema>;
+export const DesktopStandardUiReasonSchema = z
+  .enum(["stock-page", "unsaved", "blocked", "failed"])
+  .nullable();
+export type DesktopStandardUiReason = z.infer<typeof DesktopStandardUiReasonSchema>;
+export const DesktopOpenHomeUiResultSchema = z.enum([
+  "opened",
+  "changed",
+  "blocked",
+  "unavailable",
+  "failed",
+]);
+export type DesktopOpenHomeUiResult = z.infer<typeof DesktopOpenHomeUiResultSchema>;
+
+export const DesktopPointShortcutSchema = z.enum(["Alt+Space", "Control+Alt+P", ""]);
+export type DesktopPointShortcut = z.infer<typeof DesktopPointShortcutSchema>;
+
+export const DesktopPointStateSchema = z.strictObject({
+  available: z.boolean(),
+  enabled: z.boolean(),
+  shortcut: DesktopPointShortcutSchema,
+  activeShortcut: DesktopPointShortcutSchema,
+  conflict: z.boolean(),
+});
+export type DesktopPointState = z.infer<typeof DesktopPointStateSchema>;
+
+export interface DesktopPointBridge {
+  get(): Promise<DesktopPointState>;
+  setEnabled(enabled: boolean): Promise<DesktopPointState>;
+  setShortcut(shortcut: DesktopPointShortcut): Promise<DesktopPointState>;
+  onChanged(listener: (state: DesktopPointState) => void): () => void;
+}
+
+export const DesktopPointSubscriptionSchema = z
+  .strictObject({
+    deploymentId: DeploymentIdSchema,
+    generation: z.uuid(),
+    action: z.enum(["listen", "release", "show", "fit"]),
+    height: z.number().int().min(96).max(640).optional(),
+  })
+  .refine((input) => (input.action === "fit") === (input.height !== undefined), {
+    message: "Point panel fit requires a clamped height.",
+  });
 export type DesktopPointSubscription = z.infer<typeof DesktopPointSubscriptionSchema>;
 export const DesktopPointEventSchema = z.strictObject({
   generation: z.uuid(),
@@ -2405,8 +2449,14 @@ export interface OpensteerDesktopBridge {
   /** Subscribe for this login. Only a native menu or shortcut can initiate a pick. */
   onPoint?(
     deploymentId: DeploymentId,
-    listener: (event: DesktopPointEvent, showWorkspace: () => void) => void,
+    listener: (
+      event: DesktopPointEvent,
+      showWorkspace: () => void,
+      fitPanel: (height: number) => void,
+    ) => void,
   ): () => void;
+  /** Point and Ask feature toggle and global shortcut on this Mac. */
+  readonly point?: DesktopPointBridge;
   readonly clipboard?: { writeText(text: string): Promise<void> };
   readonly passkeys?: {
     available(): Promise<boolean>;
@@ -2445,6 +2495,10 @@ export interface OpensteerDesktopBridge {
    * desktop app.
    */
   openStandardUi?(path?: string): Promise<void>;
+  /** Why this window is staying on Standard while the Home has a compatible build. */
+  standardUiReason?(target: DesktopHomeUiTarget): Promise<DesktopStandardUiReason>;
+  /** Follow the Home's selection in this window after an explicit Apply or local retry. */
+  openHomeUi?(input: DesktopHomeUiTarget): Promise<DesktopOpenHomeUiResult>;
   dismissMcpAuthorization?(requestId: string): Promise<void>;
   onMcpAuthorization?(listener: (target: AgentConnectionAuthorizationTarget) => void): () => void;
   /** The person's Cloud Computers, from the Account this app is signed in to. */

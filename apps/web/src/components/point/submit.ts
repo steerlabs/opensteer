@@ -1,4 +1,5 @@
 import {
+  pointBody,
   pointImageName,
   pointPlaces,
   pointTasks,
@@ -14,13 +15,20 @@ import {
   type ExecutionSelection,
   type HostClient,
 } from "@opensteer/client/host";
-import type { ArtifactContentPart, ThreadAccessMode } from "@opensteer/core";
+import {
+  messageTextPartMaxLength,
+  type ArtifactContentPart,
+  type ThreadAccessMode,
+} from "@opensteer/core";
 import { sendMessageCommand, storageUnavailable } from "../../host/message-outbox.js";
 import type { ShellContext } from "../app-shell.js";
 import { artifactPart } from "../attachments/attachment-parts.js";
 import { composerDraftKey, composerDrafts } from "../composer-drafts.js";
 
+/** A frozen area (an image) or explicitly confirmed text, local until Send. */
 export type Picked = PointSelection<Blob>;
+type ImagePick = Picked & { readonly image: Blob };
+export const hasImage = (pick: Picked): pick is ImagePick => pick.image !== undefined;
 export type Destination =
   { threadId: string } | { selection: ExecutionSelection; accessMode: ThreadAccessMode };
 
@@ -44,7 +52,7 @@ export function pointDraft(client: HostClient, scope: ClientScope) {
     reservations.clear();
   };
 
-  async function stage(picked: Picked): Promise<ArtifactContentPart> {
+  async function stage(picked: ImagePick): Promise<ArtifactContentPart> {
     current();
     const file = await stageAttachment(client, {
       attachmentId: reservations.get(picked.id) ?? null,
@@ -72,11 +80,17 @@ export function pointDraft(client: HostClient, scope: ClientScope) {
       controller.abort();
       if (!sending) discard();
     },
+    /**
+     * Sends the picks with the question. Selected text travels as Markdown
+     * quotes ahead of it, attributed only when the person included sources;
+     * only pictures are uploaded.
+     */
     async send(
       picks: readonly Picked[],
-      body: string,
+      question: string,
       to: Destination,
       start: ShellContext["createThreadAndSend"],
+      includeSources = false,
     ): Promise<string> {
       const outbox = hostMessageOutbox(client);
       if (!outbox) throw storageUnavailable();
@@ -96,8 +110,18 @@ export function pointDraft(client: HostClient, scope: ClientScope) {
             throw new Error("Choose an available personal task.");
         };
         assertCurrent();
+        const { body, exceedsMaxLength } = pointBody(
+          picks,
+          question,
+          includeSources,
+          messageTextPartMaxLength,
+        );
+        if (exceedsMaxLength) {
+          throw new Error("This message is too long. Shorten your question or remove a quote.");
+        }
+        const images = picks.filter(hasImage);
         const attachments: ArtifactContentPart[] = [];
-        for (const pick of picks) attachments.push(await stage(pick));
+        for (const pick of images) attachments.push(await stage(pick));
         assertCurrent();
         const places = pointPlaces(picks);
         const request = JSON.stringify([to, body, places, attachments]);
@@ -129,7 +153,7 @@ export function pointDraft(client: HostClient, scope: ClientScope) {
               files: attachments.map((part, i) => ({
                 mediaType: part.mediaType,
                 name: part.name,
-                sizeBytes: picks[i]!.image.size,
+                sizeBytes: images[i]!.image.size,
                 part,
               })),
             })

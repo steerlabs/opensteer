@@ -46,6 +46,10 @@ export const desktopBridgeChannels = {
   appLink: "opensteer.desktop.app-link.open",
   pointSubscription: "opensteer.desktop.point.subscription",
   pointPicked: "opensteer.desktop.point.picked",
+  getPointSettings: "opensteer.desktop.point.settings.get",
+  setPointEnabled: "opensteer.desktop.point.settings.set-enabled",
+  setPointShortcut: "opensteer.desktop.point.settings.set-shortcut",
+  pointSettingsChanged: "opensteer.desktop.point.settings.changed",
   browserNavigationAvailable: "opensteer.desktop.browser.navigationAvailable",
   browserIsLocal: "opensteer.desktop.browser.browserIsLocal",
   browserPresent: "opensteer.desktop.browser.browserPresent",
@@ -182,4 +186,6 @@ export const desktopBridgeChannels = {
   unlinkPersonal: "opensteer.desktop.access.unlink-personal",
   usbDeviceChoice: "opensteer.desktop.usb.device-choice",
   openStandardUi: "opensteer.desktop.ui.open-standard",
+  standardUiReason: "opensteer.desktop.ui.standard-reason",
+  openHomeUi: "opensteer.desktop.ui.open-home",
 } as const;

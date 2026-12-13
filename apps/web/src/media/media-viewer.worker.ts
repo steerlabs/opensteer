@@ -37,7 +37,8 @@ import {
 export type ViewerWorkerCommand =
   | { readonly type: "connect-ws"; readonly url: string }
   | { readonly type: "init-port-mode" }
-  | { readonly type: "connect-port"; readonly port: MessagePort }
+  | { readonly type: "connect-port"; readonly request: number; readonly port: MessagePort | null }
+  | { readonly type: "preconnect" | "release-preconnect"; readonly key: string }
   | {
       readonly type: "attach";
       readonly key: string;
@@ -66,7 +67,7 @@ export interface ViewerSurfaceSnapshot {
    * (the decode worker failed), or the Host's reason; when `protected`, the Host's reason.
    */
   readonly reason?: string;
-  /** No frame of the current subscription has been decoded: what the canvas shows is an earlier picture. */
+  /** No frame of the current subscription has been drawn: what the canvas shows is an earlier picture. */
   readonly stale: boolean;
   /**
    * What the canvas shows: nothing yet (or nothing again: a protected picture is cleared), the
@@ -75,6 +76,7 @@ export interface ViewerSurfaceSnapshot {
   readonly picture: "none" | "poster" | "frame";
   /** The CONFIG of the frame drawn, once one is; before that, the newest CONFIG. */
   readonly config: MediaConfigBody | null;
+  readonly posterSize?: { readonly width: number; readonly height: number };
   readonly displayedEpoch: number | null;
   readonly displayedGeometryRevision: number | null;
 }
@@ -86,22 +88,20 @@ export type ViewerWorkerEvent =
     }
   | {
       readonly type: "port-needed";
-    }
-  | {
-      readonly type: "port-closed";
-      readonly code: number;
-      readonly reason: string;
+      readonly request: number;
     };
 
 /** This browser has no decoder for the stream's H.264: `readMediaPicture` offers no Retry. */
 const decoderUnsupportedReason = "decoder-unsupported";
 
 const bufferedPictureSettleMs = 250;
+const decoderStallMs = 900;
+const maxDecodeAgeMs = 1_800;
 
 const H264_DECODER_CONFIGS: readonly VideoDecoderConfig[] = [
   { codec: "avc1.640033", hardwareAcceleration: "prefer-hardware", optimizeForLatency: true },
   { codec: "avc1.640033", hardwareAcceleration: "no-preference", optimizeForLatency: true },
-  { codec: "avc1.42e033", hardwareAcceleration: "no-preference", optimizeForLatency: true },
+  { codec: "avc1.42e033", hardwareAcceleration: "prefer-software", optimizeForLatency: true },
 ];
 
 type FramePosition = Pick<MediaFrameHeader, "epoch" | "sequence">;
@@ -224,6 +224,8 @@ export class StreamCanvasDecoder {
   #viewLongSide: number;
   #state: MediaViewState = { phase: "connecting", stale: true };
   #picture: ViewerSurfaceSnapshot["picture"] = "none";
+  #paintImmediately = true;
+  #recovering = false;
   #config: MediaConfigBody | null = null;
   #displayedConfig: MediaConfigBody | null = null;
   #displayedEpoch: number | null = null;
@@ -231,6 +233,7 @@ export class StreamCanvasDecoder {
 
   #decoder: VideoDecoder | null = null;
   #decoderConfigIndex = 0;
+  #decoderProducedFrame = false;
   #decodeTimestamp = 0;
   #waitingForKey = true;
   #lastKeyReqMs = -Infinity;
@@ -238,15 +241,22 @@ export class StreamCanvasDecoder {
   readonly #queued: MediaFrameHeader[] = [];
   readonly #decodedMeta = new Map<
     number,
-    { readonly header: MediaFrameHeader; readonly config: MediaConfigBody | null }
+    {
+      readonly submitted: number;
+      readonly header: MediaFrameHeader;
+      readonly config: MediaConfigBody | null;
+    }
   >();
+  #lastArrival = 0;
+  #lastOutput = 0;
+  #progressTimer: ReturnType<typeof setTimeout> | null = null;
   #settleTimer: ReturnType<typeof setTimeout> | null = null;
 
   #pendingPaint: {
     readonly picture: VideoFrame | ImageBitmap;
     readonly width: number;
     readonly height: number;
-    readonly epoch: number;
+    readonly header: MediaFrameHeader;
     readonly config: MediaConfigBody | null;
   } | null = null;
   #rafId: number | null = null;
@@ -275,6 +285,8 @@ export class StreamCanvasDecoder {
     this.key = key;
     this.#canvas = canvas;
     this.#ctx = canvas.getContext("2d", { alpha: false });
+    canvas.addEventListener?.("contextlost", this.#contextLost);
+    canvas.addEventListener?.("contextrestored", this.#contextRestored);
     this.#emit = emit;
     this.#subscribe = subscribe;
     this.#viewLongSide = viewLongSide;
@@ -294,7 +306,10 @@ export class StreamCanvasDecoder {
       this.#handle = this.#subscribe(
         {
           onState: (state) => this.onState(state),
-          onReset: () => this.#resetPictureDecodes(),
+          onReset: () => {
+            this.#config = null;
+            this.#resetPictureDecodes();
+          },
           onConfig: (config) => this.onConfig(config),
           onFrame: (header, payload) => this.onFrame(header, payload),
           onPoster: (header, payload) => this.onPoster(header, payload),
@@ -303,9 +318,10 @@ export class StreamCanvasDecoder {
       );
       return;
     }
+    this.#resetPictureDecodes();
+    this.#config = null;
     this.#handle?.unsubscribe();
     this.#handle = null;
-    this.#resetPictureDecodes();
     this.#state = { phase: "connecting", stale: true };
     this.#publish();
   }
@@ -319,10 +335,17 @@ export class StreamCanvasDecoder {
 
   onConfig(config: MediaConfigBody): void {
     if (this.#closed) return;
-    // Retry the preferred hardware profile on a fresh epoch instead of staying downgraded.
-    if (this.#config?.epoch !== config.epoch) this.#decoderConfigIndex = 0;
+    // Resize changes the stream epoch, not the device's supported decoder profiles.
+    if (this.#config && this.#config.epoch !== config.epoch) this.#resetPictureDecodes();
     this.#config = config;
-    if (this.#picture !== "frame") this.#publish();
+    if (this.#picture === "frame") {
+      // A late CONFIG can describe a frame already drawn by this subscription.
+      if (this.#displayedConfig || this.#state.stale || this.#displayedEpoch !== config.epoch)
+        return;
+      this.#displayedConfig = config;
+      this.#displayedGeometryRevision = config.geometryRevision;
+    }
+    this.#publish();
   }
 
   onPoster(header: MediaPosterHeader, payload: Uint8Array): void {
@@ -353,7 +376,7 @@ export class StreamCanvasDecoder {
           ) {
             return;
           }
-          this.#drawBitmap(bitmap, header.width, header.height);
+          if (!this.#draw(bitmap, header.width, header.height)) return;
           this.#picture = "poster";
           this.#publish();
         } finally {
@@ -365,8 +388,9 @@ export class StreamCanvasDecoder {
 
   onFrame(header: MediaFrameHeader, payload: Uint8Array): void {
     if (this.#closed) return;
-    // A protected picture stays off screen: a frame still in flight for it is acknowledged unseen.
-    if (this.#protected()) {
+    // Frames that cannot be shown still return credit. Restoration needs a fresh keyframe.
+    if (this.#protected() || this.#ctx?.isContextLost?.()) {
+      this.#waitingForKey = true;
       this.#handle?.acknowledged(header);
       return;
     }
@@ -380,16 +404,25 @@ export class StreamCanvasDecoder {
     // can require another keyframe during the same subscription.
     if (this.#waitingForKey && !key) {
       this.#handle?.acknowledged(header);
-      this.#askForKeyframe();
+      if (!this.#recovering) this.#askForKeyframe();
       return;
     }
-    if (!this.#ensureH264Decoder()) return;
+    if (!this.#ensureH264Decoder()) {
+      this.#handle?.acknowledged(header);
+      return;
+    }
+    this.#recovering = false;
 
     this.#waitingForKey = false;
     this.#cancelKeyReqTimer();
     const decoder = this.#decoder!;
     const timestamp = ++this.#decodeTimestamp;
-    this.#decodedMeta.set(timestamp, { header, config: this.#config });
+    this.#lastArrival = performance.now();
+    this.#decodedMeta.set(timestamp, {
+      submitted: this.#lastArrival,
+      header,
+      config: this.#config,
+    });
     this.#queued.push(header);
     try {
       const normalized = key ? normalizeH264ZeroReorder(payload) : payload;
@@ -400,43 +433,36 @@ export class StreamCanvasDecoder {
       decoder.decode(
         new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp, data: chunkBytes }),
       );
-    } catch {
-      this.#recoverDecoder();
+    } catch (error) {
+      this.#recoverDecoder(error);
       return;
     }
+    this.#watchProgress(decoder);
     this.#scheduleSettleFlush(decoder);
   }
 
   dispose(): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#canvas.removeEventListener?.("contextlost", this.#contextLost);
+    this.#canvas.removeEventListener?.("contextrestored", this.#contextRestored);
+    this.#resetPictureDecodes();
     this.#handle?.unsubscribe();
     this.#handle = null;
-    if (this.#rafId !== null) {
-      cancelAnimationFrame(this.#rafId);
-      this.#rafId = null;
-    }
-    this.#resetPictureDecodes();
   }
 
   #ensureH264Decoder(): boolean {
     if (this.#decoder && this.#decoder.state === "configured") return true;
     this.#closeDecoder();
-    if (typeof VideoDecoder === "undefined") return this.#cannotPlay();
+    if (typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined")
+      return this.#cannotPlay();
     // Each profile this browser refuses outright falls back to the next; refusing all of them
     // means it cannot play the stream at all.
     for (;;) {
       const decoder: VideoDecoder = new VideoDecoder({
         output: (frame) => this.#onDecodedVideoFrame(decoder, frame),
         error: (error) => {
-          if (decoder !== this.#decoder) return;
-          if (this.#decoderConfigIndex + 1 < H264_DECODER_CONFIGS.length) {
-            this.#decoderConfigIndex += 1;
-          } else if ((error as { name?: unknown } | null)?.name === "NotSupportedError") {
-            this.#cannotPlay();
-            return;
-          }
-          this.#recoverDecoder();
+          if (decoder === this.#decoder) this.#recoverDecoder(error);
         },
       });
       try {
@@ -445,12 +471,20 @@ export class StreamCanvasDecoder {
         );
         decoder.addEventListener("dequeue", () => this.#releaseCredit(decoder));
         this.#decoder = decoder;
+        this.#decoderProducedFrame = false;
         return true;
-      } catch {
+      } catch (error) {
         try {
           decoder.close();
         } catch {
           // Ignore.
+        }
+        if (!(
+          error instanceof TypeError ||
+          (error instanceof DOMException && error.name === "NotSupportedError")
+        )) {
+          this.#recoverDecoder();
+          return false;
         }
         if (this.#decoderConfigIndex + 1 >= H264_DECODER_CONFIGS.length) return this.#cannotPlay();
         this.#decoderConfigIndex += 1;
@@ -474,33 +508,63 @@ export class StreamCanvasDecoder {
 
   #releaseCredit(decoder: VideoDecoder): void {
     if (decoder !== this.#decoder) return;
-    // A decoder may hold accepted chunks for several frames before producing a picture.
-    while (this.#queued.length > decoder.decodeQueueSize) {
-      const header = this.#queued.shift()!;
-      this.#handle?.acknowledged(header);
+    // Credit is cumulative. One dequeue can take the entire replay in one turn.
+    const taken = this.#queued.length - decoder.decodeQueueSize;
+    if (taken > 0) {
+      const last = this.#queued[taken - 1]!;
+      if (taken === this.#queued.length) this.#queued.length = 0;
+      else this.#queued.splice(0, taken);
+      this.#handle?.acknowledged(last);
     }
+    if (decoder.decodeQueueSize === 0) this.#scheduleSettleFlush(decoder);
+  }
+
+  #watchProgress(decoder: VideoDecoder): void {
+    if (decoder !== this.#decoder || this.#progressTimer !== null) return;
+    const oldest = this.#decodedMeta.values().next().value;
+    if (!oldest) return;
+    const deadline = Math.min(
+      oldest.submitted + maxDecodeAgeMs,
+      Math.max(oldest.submitted, this.#lastOutput) + decoderStallMs,
+    );
+    const delay = deadline - performance.now();
+    if (delay <= 0) {
+      this.#recoverDecoder();
+      return;
+    }
+    this.#progressTimer = setTimeout(() => {
+      this.#progressTimer = null;
+      this.#watchProgress(decoder);
+    }, Math.ceil(delay));
   }
 
   #scheduleSettleFlush(decoder: VideoDecoder): void {
-    if (this.#settleTimer !== null || this.#decodedMeta.size === 0) return;
-    this.#settleTimer = setTimeout(() => {
-      this.#settleTimer = null;
-      if (
-        decoder !== this.#decoder ||
-        decoder.state !== "configured" ||
-        this.#decodedMeta.size === 0
-      ) {
-        return;
-      }
-      if (decoder.decodeQueueSize > 0) {
-        this.#scheduleSettleFlush(decoder);
-        return;
-      }
-      // Static captures may stop before the decoder emits a held picture. Flush drains the
-      // buffer and makes WebCodecs require a key chunk again as soon as it is called.
-      this.#waitingForKey = true;
-      void decoder.flush().catch(() => undefined);
-    }, bufferedPictureSettleMs);
+    if (
+      decoder !== this.#decoder ||
+      this.#settleTimer !== null ||
+      !this.#decodedMeta.size ||
+      this.#waitingForKey
+    )
+      return;
+    // Drain only after both input and output have been quiet. A busy queue wakes this
+    // check on dequeue. The independent progress deadline handles a wedged queue.
+    const quietSince = Math.max(this.#lastArrival, this.#lastOutput);
+    this.#settleTimer = setTimeout(
+      () => {
+        this.#settleTimer = null;
+        if (decoder !== this.#decoder || !this.#decodedMeta.size || decoder.decodeQueueSize > 0)
+          return;
+        if (Math.max(this.#lastArrival, this.#lastOutput) !== quietSince) {
+          this.#scheduleSettleFlush(decoder);
+          return;
+        }
+        this.#waitingForKey = true;
+        void decoder.flush().catch(() => {
+          if (decoder === this.#decoder) this.#recoverDecoder();
+        });
+      },
+      Math.max(0, Math.ceil(quietSince + bufferedPictureSettleMs - performance.now())),
+    );
   }
 
   #cancelSettleTimer(): void {
@@ -516,21 +580,21 @@ export class StreamCanvasDecoder {
       frame.close();
       return;
     }
-    this.#cancelSettleTimer();
+    this.#decoderProducedFrame = true;
+    this.#lastOutput = performance.now();
     // An older chunk can no longer supply the newest picture.
     for (const timestamp of this.#decodedMeta.keys()) {
       if (timestamp > frame.timestamp) break;
       this.#decodedMeta.delete(timestamp);
     }
-    if (this.#decodedMeta.size > 0) this.#scheduleSettleFlush(decoder);
-    this.#handle?.decoded(meta.header);
+    if (this.#decodedMeta.size === 0) this.#cancelSettleTimer();
     // Coalesce to the single newest decoded frame per animation frame.
     this.#pendingPaint?.picture.close();
     this.#pendingPaint = {
       picture: frame,
       width: frame.displayWidth || frame.codedWidth,
       height: frame.displayHeight || frame.codedHeight,
-      epoch: meta.header.epoch,
+      header: meta.header,
       config: meta.config,
     };
     this.#schedulePaint();
@@ -543,25 +607,17 @@ export class StreamCanvasDecoder {
       const pending = this.#pendingPaint;
       this.#pendingPaint = null;
       if (!pending) return;
-      const { picture, width, height } = pending;
-      if (this.#closed) {
-        picture.close();
-        return;
-      }
+      const { picture, width, height, header, config } = pending;
       try {
-        if (this.#ctx && width > 0 && height > 0) {
-          if (this.#canvas.width !== width || this.#canvas.height !== height) {
-            this.#canvas.width = width;
-            this.#canvas.height = height;
-          }
-          this.#ctx.drawImage(picture, 0, 0, width, height);
-        }
-        this.#shown(pending.epoch, pending.config);
+        if (this.#closed) return;
+        if (this.#draw(picture, width, height)) this.#shown(header, config);
+        else if (this.#ctx?.isContextLost?.()) this.#contextLost();
+        else this.#recoverDecoder();
       } finally {
         picture.close();
       }
     };
-    if (typeof requestAnimationFrame === "function") {
+    if (!this.#paintImmediately && typeof requestAnimationFrame === "function") {
       this.#rafId = requestAnimationFrame(paint);
     } else {
       paint();
@@ -614,13 +670,13 @@ export class StreamCanvasDecoder {
               this.#failedJpeg = null;
               this.#cancelKeyReqTimer();
             }
-            this.#handle?.decoded(header);
+            this.#handle?.acknowledged(header);
             this.#pendingPaint?.picture.close();
             this.#pendingPaint = {
               picture: bitmap,
               width: header.width,
               height: header.height,
-              epoch: header.epoch,
+              header,
               config: frameConfig,
             };
             handedOff = true;
@@ -662,28 +718,51 @@ export class StreamCanvasDecoder {
     this.#startJpegDecode(next);
   }
 
-  #shown(epoch: number, config: MediaConfigBody | null): void {
-    const nextConfig = config ?? this.#displayedConfig;
+  #shown(header: MediaFrameHeader, config: MediaConfigBody | null): void {
+    const { epoch } = header;
+    const current = config?.epoch === epoch ? config : this.#config;
+    const nextConfig = current?.epoch === epoch ? current : null;
     const geometryRevision = nextConfig?.geometryRevision ?? 0;
     const changed =
       this.#picture !== "frame" ||
       this.#displayedConfig !== nextConfig ||
       this.#displayedEpoch !== epoch ||
       this.#displayedGeometryRevision !== geometryRevision;
+    this.#paintImmediately = false;
     this.#picture = "frame";
     this.#displayedConfig = nextConfig;
     this.#displayedEpoch = epoch;
     this.#displayedGeometryRevision = geometryRevision;
-    if (changed) this.#publish();
+    // decoded() can synchronously publish the transition to fresh. All fields must
+    // already name the drawn picture when that callback runs.
+    const previous = this.#state;
+    this.#handle?.decoded(header);
+    if (changed && this.#state === previous) this.#publish();
   }
 
-  #drawBitmap(bitmap: ImageBitmap, width: number, height: number): void {
-    if (!this.#ctx || width < 1 || height < 1) return;
-    if (this.#canvas.width !== width || this.#canvas.height !== height) {
-      this.#canvas.width = width;
-      this.#canvas.height = height;
+  readonly #contextLost = () => {
+    if (this.#closed) return;
+    this.#clearPicture();
+    this.#publish();
+  };
+
+  readonly #contextRestored = () => {
+    if (this.#closed || this.#protected()) return;
+    this.#waitingForKey = true;
+    this.#askForKeyframe();
+  };
+
+  #draw(picture: VideoFrame | ImageBitmap, width: number, height: number): boolean {
+    const ctx = this.#ctx;
+    if (!ctx || width < 1 || height < 1 || ctx.isContextLost?.()) return false;
+    try {
+      if (this.#canvas.width !== width) this.#canvas.width = width;
+      if (this.#canvas.height !== height) this.#canvas.height = height;
+      ctx.drawImage(picture, 0, 0, width, height);
+      return !ctx.isContextLost?.();
+    } catch {
+      return false;
     }
-    this.#ctx.drawImage(bitmap, 0, 0, width, height);
   }
 
   #protected(): boolean {
@@ -730,24 +809,31 @@ export class StreamCanvasDecoder {
     this.#keyReqTimer = null;
   }
 
-  #recoverDecoder(): void {
+  #recoverDecoder(error?: unknown): void {
     if (this.#closed) return;
+    const unsupported = error instanceof Error && error.name === "NotSupportedError";
+    // A stall before first output is as much a reason to try the next profile as a decode error.
+    if (this.#decoder && (unsupported || !this.#decoderProducedFrame)) {
+      if (this.#decoderConfigIndex + 1 < H264_DECODER_CONFIGS.length) {
+        this.#decoderConfigIndex += 1;
+      } else if (unsupported) {
+        this.#cannotPlay();
+        return;
+      }
+    }
     this.#closeDecoder();
-    this.#lastKeyReqMs = -Infinity;
+    this.#recovering = true;
     this.#askForKeyframe();
   }
 
   #resetPictureDecodes(): void {
     this.#pictureRevision += 1;
     this.#closeDecoder();
-    if (this.#activeJpeg) {
-      this.#handle?.acknowledged(this.#activeJpeg);
-      this.#activeJpeg = null;
-    }
-    if (this.#queuedJpeg) {
-      this.#handle?.acknowledged(this.#queuedJpeg.header);
-      this.#queuedJpeg = null;
-    }
+    this.#recovering = false;
+    const last = this.#queuedJpeg?.header ?? this.#activeJpeg;
+    if (last) this.#handle?.acknowledged(last);
+    this.#activeJpeg = null;
+    this.#queuedJpeg = null;
     this.#displayedJpeg = null;
     this.#failedJpeg = null;
     this.#cancelKeyReqTimer();
@@ -755,6 +841,11 @@ export class StreamCanvasDecoder {
   }
 
   #closeDecoder(): void {
+    this.#paintImmediately = true;
+    if (this.#rafId !== null) cancelAnimationFrame(this.#rafId);
+    this.#rafId = null;
+    if (this.#progressTimer !== null) clearTimeout(this.#progressTimer);
+    this.#progressTimer = null;
     this.#cancelSettleTimer();
     this.#cancelKeyReqTimer();
     this.#waitingForKey = true;
@@ -763,7 +854,9 @@ export class StreamCanvasDecoder {
     this.#pendingPaint = null;
     const decoder = this.#decoder;
     this.#decoder = null;
-    for (const header of this.#queued.splice(0)) this.#handle?.acknowledged(header);
+    const last = this.#queued.at(-1);
+    this.#queued.length = 0;
+    if (last) this.#handle?.acknowledged(last);
     if (!decoder || decoder.state === "closed") return;
     try {
       decoder.close();
@@ -781,9 +874,12 @@ export class StreamCanvasDecoder {
       key: this.key,
       phase: state.phase,
       ...(state.reason !== undefined ? { reason: state.reason } : {}),
-      stale: state.stale,
+      stale: state.stale || this.#picture !== "frame",
       picture: this.#picture,
-      config: this.#displayedConfig ?? this.#config,
+      ...(this.#picture === "poster"
+        ? { posterSize: { width: this.#canvas.width, height: this.#canvas.height } }
+        : {}),
+      config: this.#picture === "frame" ? this.#displayedConfig : this.#config,
       displayedEpoch: this.#displayedEpoch,
       displayedGeometryRevision: this.#displayedGeometryRevision,
     });
@@ -793,8 +889,9 @@ export class StreamCanvasDecoder {
 let linkClient: MediaLinkClient | null = null;
 const surfaces = new Map<string, StreamCanvasDecoder>();
 const queuedAttachments: Array<Extract<ViewerWorkerCommand, { type: "attach" }>> = [];
-let pendingPort: MessagePort | null = null;
-let waitingForPortBind: ((port: MessagePort) => void) | null = null;
+let nextPortRequest = 0;
+let waitingForPort: { request: number; bind: (port: MessagePort | null) => void } | null = null;
+const preconnects = new Map<string, () => void>();
 
 function emitState(snapshot: ViewerSurfaceSnapshot): void {
   self.postMessage({ type: "state", snapshot } satisfies ViewerWorkerEvent);
@@ -836,64 +933,24 @@ function createDeferredPortTransport(
   callbacks: BinaryMediaTransportCallbacks,
 ): BinaryMediaTransport {
   let inner: BinaryMediaTransport | null = null;
-  let closed = false;
-  let explicitClose = false;
-  const queuedSends: Uint8Array[] = [];
-
-  const bindPort = (port: MessagePort) => {
-    if (closed) {
-      try {
-        port.close();
-      } catch {
-        // Ignore.
-      }
-      return;
-    }
-    inner = createPortTransport(port, {
-      onOpen: () => {
-        if (closed) return;
-        for (const rec of queuedSends.splice(0)) inner?.send(rec);
-        callbacks.onOpen();
-      },
-      onMessage: (record) => callbacks.onMessage(record),
-      onClose: (code, reason) => {
-        if (closed) return;
-        closed = true;
-        callbacks.onClose(code, reason);
-        // Any remote/Main-initiated close (even code 1000) must request a fresh port
-        // whenever subscriptions are still active; only suppress on explicit client close or 4010.
-        if (!explicitClose && code !== 4010) {
-          self.postMessage({ type: "port-closed", code, reason } satisfies ViewerWorkerEvent);
-        }
-      },
-    });
+  const request = ++nextPortRequest;
+  waitingForPort = {
+    request,
+    bind(port) {
+      if (port) inner = createPortTransport(port, callbacks);
+      else callbacks.onClose(1006, "port-unavailable");
+    },
   };
-
-  if (pendingPort) {
-    const port = pendingPort;
-    pendingPort = null;
-    bindPort(port);
-  } else {
-    waitingForPortBind = bindPort;
-    self.postMessage({ type: "port-needed" } satisfies ViewerWorkerEvent);
-  }
-
+  self.postMessage({ type: "port-needed", request } satisfies ViewerWorkerEvent);
   return {
     get readyState() {
-      if (closed) return "closed";
-      return inner ? inner.readyState : "connecting";
+      return inner?.readyState ?? "connecting";
     },
     send(record) {
-      if (closed) return;
-      if (inner) inner.send(record);
-      else if (queuedSends.length < 128) queuedSends.push(record);
+      inner?.send(record);
     },
     close(code, reason) {
-      if (closed) return;
-      closed = true;
-      explicitClose = true;
-      queuedSends.length = 0;
-      if (waitingForPortBind === bindPort) waitingForPortBind = null;
+      if (waitingForPort?.request === request) waitingForPort = null;
       inner?.close(code, reason);
     },
   };
@@ -907,7 +964,7 @@ function initPortModeClient(): void {
   setLinkClient(
     new MediaLinkClient((cb) => createDeferredPortTransport(cb), {
       maxLongSide: maxDecodableLongSide,
-      autoReconnect: false,
+      idleDisconnectMs: 15_000,
     }),
   );
 }
@@ -934,18 +991,29 @@ if (isDedicatedWorker) {
         initPortModeClient();
         return;
       case "connect-port": {
-        initPortModeClient();
-        if (waitingForPortBind) {
-          const bind = waitingForPortBind;
-          waitingForPortBind = null;
-          bind(cmd.port);
+        if (waitingForPort?.request !== cmd.request) {
+          try {
+            cmd.port?.postMessage({ type: "close", code: 1000, reason: "stale-port" });
+          } catch {
+            // The port may already be disconnected.
+          }
+          cmd.port?.close();
           return;
         }
-        pendingPort?.close();
-        pendingPort = cmd.port;
-        linkClient?.reconnect();
+        const { bind } = waitingForPort;
+        waitingForPort = null;
+        bind(cmd.port);
         return;
       }
+      case "preconnect": {
+        const release = linkClient?.preconnect(() => preconnects.delete(cmd.key));
+        if (release) preconnects.set(cmd.key, release);
+        return;
+      }
+      case "release-preconnect":
+        preconnects.get(cmd.key)?.();
+        preconnects.delete(cmd.key);
+        return;
       case "attach":
         attachSurface(cmd);
         return;
@@ -976,9 +1044,8 @@ if (isDedicatedWorker) {
         linkClient?.nudgeReconnect();
         return;
       case "dispose":
-        waitingForPortBind = null;
-        pendingPort?.close();
-        pendingPort = null;
+        waitingForPort = null;
+        preconnects.clear();
         for (const s of surfaces.values()) s.dispose();
         surfaces.clear();
         linkClient?.dispose();

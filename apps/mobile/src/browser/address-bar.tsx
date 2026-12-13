@@ -1,5 +1,5 @@
 import type { HostClient } from "@opensteer/client/host";
-import { memo, useCallback, useRef, type ReactNode } from "react";
+import { memo, useCallback, useRef, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, TextInput, View, useWindowDimensions } from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
@@ -10,6 +10,7 @@ import Animated, {
   withSpring,
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
+import { bottomBarHeight } from "../shell/bottom-bar-metrics.js";
 import {
   color,
   controlFontScaleLimit,
@@ -18,14 +19,15 @@ import {
   space,
   touchTarget,
 } from "../theme.js";
+import { HostLine } from "../ui/address-text.js";
 import { FaviconImage } from "../ui/favicon-image.js";
-import { AppText } from "../ui/primitives.js";
+import { AppText, StatusDot } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { ActivityLine } from "./activity-line.js";
 import { useTabProgress } from "./local-tabs.js";
 import { PlaceAgentPill } from "./place-agent-pill.js";
-import { ToolbarCapsule } from "./toolbar.js";
-import { HostLine } from "../ui/address-text.js";
+import { leadPlaceStanding, useRankedPlaceAgents } from "./place-agents.js";
+import { MiniLayer, ShrinkFade, ShrinkLabel, ToolbarCapsule } from "./toolbar.js";
 import type { PhoneBrowserManager } from "../phone-browser/manager.js";
 import { selectTabProgress, usePhoneTabSelector } from "../phone-browser/presentation.js";
 
@@ -114,6 +116,9 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
   });
   const moved = useAnimatedStyle(() => ({ transform: [{ translateX: drag.value }] }));
   const reduceMotion = useReducedMotion();
+  const [visibleHostWidth, setVisibleHostWidth] = useState<number | null>(null);
+  const ranked = useRankedPlaceAgents(props.place.hostClient, props.place.tabId);
+  const standing = leadPlaceStanding(ranked);
   const placeholder = "Search or enter address";
   const address = props.site === null ? "Address" : `Address, ${props.site}`;
   const glyph =
@@ -122,27 +127,60 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
     ) : props.secure ? (
       <Symbol name="lock" size={12} tint={color.muted} weight="semibold" />
     ) : null;
+  const miniLabelNode =
+    props.site === null ? (
+      <AppText
+        maxFontSizeMultiplier={headerFontScaleLimit}
+        numberOfLines={1}
+        role="captionMedium"
+        style={styles.siteText}
+        tone="muted"
+      >
+        {placeholder}
+      </AppText>
+    ) : (
+      <HostLine
+        host={props.site}
+        maxFontSizeMultiplier={headerFontScaleLimit}
+        oneLine
+        role="captionMedium"
+        style={styles.siteText}
+      />
+    );
+  const miniDot =
+    standing === null ? null : (
+      <StatusDot size={6} tone={standing === "needs-you" ? "amber" : "green"} />
+    );
+  const miniLine = props.loading ? (
+    <ActivityLine inset={space[8]} tone="loading" />
+  ) : props.acting || standing === "acting" ? (
+    <ActivityLine inset={space[8]} tone="acting" />
+  ) : null;
   return (
     <GestureDetector gesture={swipe}>
       <View style={styles.slot}>
         <ToolbarCapsule>
           {props.back === null ? null : (
-            <PageHistoryButton
-              enabled={props.back.enabled}
-              label="Previous page"
-              onPress={props.back.onPress}
-              onLongPress={props.back.onLongPress}
-              symbol="arrow.left"
-            />
+            <ShrinkFade>
+              <PageHistoryButton
+                enabled={props.back.enabled}
+                label="Previous page"
+                onPress={props.back.onPress}
+                onLongPress={props.back.onLongPress}
+                symbol="arrow.left"
+              />
+            </ShrinkFade>
           )}
           {props.forward === null ? null : (
-            <PageHistoryButton
-              enabled={props.forward.enabled}
-              label="Next page"
-              onPress={props.forward.onPress}
-              onLongPress={props.forward.onLongPress}
-              symbol="arrow.right"
-            />
+            <ShrinkFade>
+              <PageHistoryButton
+                enabled={props.forward.enabled}
+                label="Next page"
+                onPress={props.forward.onPress}
+                onLongPress={props.forward.onLongPress}
+                symbol="arrow.right"
+              />
+            </ShrinkFade>
           )}
           <Pressable
             accessibilityHint={
@@ -163,47 +201,61 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
               {...(props.arriving === true && !reduceMotion ? { entering: arrive } : {})}
               style={[styles.site, moved]}
             >
-              {glyph}
-              {props.site === null ? (
-                <AppText
-                  maxFontSizeMultiplier={headerFontScaleLimit}
-                  numberOfLines={1}
-                  role="secondaryMedium"
-                  style={styles.siteText}
-                  tone="muted"
-                >
-                  {placeholder}
-                </AppText>
-              ) : (
-                // One line, as a browser's bar: the host plain, giving up its start and
-                // keeping the end that says whose it is. The whole address is in the field
-                // it opens.
-                <HostLine
-                  host={props.site}
-                  maxFontSizeMultiplier={headerFontScaleLimit}
-                  oneLine
-                  role="secondaryMedium"
-                  style={styles.siteText}
-                />
-              )}
+              {glyph === null ? null : <ShrinkFade>{glyph}</ShrinkFade>}
+              <ShrinkLabel
+                style={styles.siteText}
+                visibleWidth={props.site === null ? null : visibleHostWidth}
+              >
+                {props.site === null ? (
+                  <AppText
+                    maxFontSizeMultiplier={headerFontScaleLimit}
+                    numberOfLines={1}
+                    role="secondaryMedium"
+                    style={styles.siteText}
+                    tone="muted"
+                  >
+                    {placeholder}
+                  </AppText>
+                ) : (
+                  // One line, as a browser's bar: the host plain, giving up its start and
+                  // keeping the end that says whose it is. The whole address is in the field
+                  // it opens.
+                  <HostLine
+                    host={props.site}
+                    maxFontSizeMultiplier={headerFontScaleLimit}
+                    oneLine
+                    onVisibleWidth={setVisibleHostWidth}
+                    role="secondaryMedium"
+                    style={styles.siteText}
+                  />
+                )}
+              </ShrinkLabel>
             </Animated.View>
           </Pressable>
-          <PlaceAgentPill
-            hidden={props.hideAgentPill}
-            hostClient={props.place.hostClient}
-            tabId={props.place.tabId}
-            wide={props.wide}
-          />
-          {props.loading ? (
-            <LoadingProgressLine
+          <ShrinkFade style={props.wide === true ? styles.agentFadeWide : undefined}>
+            <PlaceAgentPill
+              hidden={props.hideAgentPill}
               hostClient={props.place.hostClient}
-              localManager={props.localManager ?? null}
-              progress={props.progress ?? null}
+              ranked={ranked}
               tabId={props.place.tabId}
+              wide={props.wide}
             />
+          </ShrinkFade>
+          {props.loading ? (
+            <ShrinkFade pointerEvents="none" style={StyleSheet.absoluteFill}>
+              <LoadingProgressLine
+                hostClient={props.place.hostClient}
+                localManager={props.localManager ?? null}
+                progress={props.progress ?? null}
+                tabId={props.place.tabId}
+              />
+            </ShrinkFade>
           ) : props.acting ? (
-            <ActivityLine tone="acting" />
+            <ShrinkFade pointerEvents="none" style={StyleSheet.absoluteFill}>
+              <ActivityLine tone="acting" />
+            </ShrinkFade>
           ) : null}
+          <MiniLayer dot={miniDot} label={miniLabelNode} line={miniLine} probe={miniLabelNode} />
         </ToolbarCapsule>
       </View>
     </GestureDetector>
@@ -250,69 +302,23 @@ export interface OpenTabSuggestion {
 }
 
 /**
- * Editing the address, as Safari does: the field takes the bar's place above
- * the keyboard, and what is already open in this browser is offered over it,
- * so a page the agent has open is switched to rather than opened twice.
+ * The address input capsule plus Cancel button, usable both inside a top band row
+ * (where suggestions overlay full-width below the band) and composed inside `AddressEditor`.
  */
-export function AddressEditor(props: {
+export function AddressField(props: {
   readonly draft: string;
   readonly editable: boolean;
+  /** Inside a top band row, the field keeps horizontal gutter padding with zero vertical padding. */
+  readonly inTopRow?: boolean;
   readonly onCancel: () => void;
   readonly onChange: (text: string) => void;
   readonly onGo: () => void;
-  readonly onSwitch: (tabId: string) => void;
-  readonly tabs: readonly OpenTabSuggestion[];
-  /** The field is over the page, so what is open is offered under it. */
-  readonly under?: boolean;
 }): ReactNode {
-  const { fontScale } = useWindowDimensions();
-  const query = props.draft.trim().toLowerCase();
-  const matches = (
-    query === ""
-      ? props.tabs
-      : props.tabs.filter(
-          ({ site, title }) =>
-            title.toLowerCase().includes(query) || (site?.toLowerCase().includes(query) ?? false),
-        )
-  ).slice(0, fontScale > 1.3 ? 2 : 4);
-  const suggestions =
-    matches.length === 0 ? null : (
-      <View accessibilityLabel="Tabs in this browser" style={styles.suggestions}>
-        {matches.map((tab) => (
-          <Pressable
-            accessibilityHint="Switches to this tab"
-            accessibilityLabel={[tab.title, tab.site].filter(Boolean).join(", ")}
-            accessibilityRole="button"
-            key={tab.id}
-            onPress={() => props.onSwitch(tab.id)}
-            style={({ pressed }) => [styles.suggestion, pressed && styles.suggestionPressed]}
-          >
-            {tab.favicon === null ? (
-              <View style={styles.suggestionIcon}>
-                <Symbol name="globe" size={15} tint={color.textSoft} />
-              </View>
-            ) : (
-              <FaviconImage favicon={tab.favicon} style={styles.suggestionIcon} />
-            )}
-            <View style={styles.suggestionWords}>
-              <AppText numberOfLines={1} role="secondaryMedium">
-                {tab.title}
-              </AppText>
-              {tab.site === null ? (
-                <AppText numberOfLines={1} role="caption" tone="muted">
-                  Switch to tab
-                </AppText>
-              ) : (
-                <HostLine before="Switch to tab · " host={tab.site} role="caption" tone="muted" />
-              )}
-            </View>
-            <Symbol name="square.on.square" size={15} tint={color.muted} />
-          </Pressable>
-        ))}
-      </View>
-    );
-  const field = (
-    <View style={styles.editRow}>
+  return (
+    <View
+      style={[styles.editRow, props.inTopRow === true ? styles.editRowTop : null]}
+      testID="address-field"
+    >
       <ToolbarCapsule style={styles.grow}>
         <View style={styles.searchGlyph}>
           <Symbol name="magnifyingglass" size={15} tint={color.muted} weight="medium" />
@@ -354,8 +360,92 @@ export function AddressEditor(props: {
       </Pressable>
     </View>
   );
+}
+
+/** Open-tab suggestions filtered by the current address draft. */
+export function OpenTabSuggestions(props: {
+  readonly draft: string;
+  readonly onSwitch: (tabId: string) => void;
+  readonly tabs: readonly OpenTabSuggestion[];
+}): ReactNode {
+  const { fontScale } = useWindowDimensions();
+  const query = props.draft.trim().toLowerCase();
+  const matches = (
+    query === ""
+      ? props.tabs
+      : props.tabs.filter(
+          ({ site, title }) =>
+            title.toLowerCase().includes(query) || (site?.toLowerCase().includes(query) ?? false),
+        )
+  ).slice(0, fontScale > 1.3 ? 2 : 4);
+  if (matches.length === 0) return null;
   return (
-    <View style={styles.editor}>
+    <View accessibilityLabel="Tabs in this browser" style={styles.suggestions}>
+      {matches.map((tab) => (
+        <Pressable
+          accessibilityHint="Switches to this tab"
+          accessibilityLabel={[tab.title, tab.site].filter(Boolean).join(", ")}
+          accessibilityRole="button"
+          key={tab.id}
+          onPress={() => props.onSwitch(tab.id)}
+          style={({ pressed }) => [styles.suggestion, pressed && styles.suggestionPressed]}
+        >
+          {tab.favicon === null ? (
+            <View style={styles.suggestionIcon}>
+              <Symbol name="globe" size={15} tint={color.textSoft} />
+            </View>
+          ) : (
+            <FaviconImage favicon={tab.favicon} style={styles.suggestionIcon} />
+          )}
+          <View style={styles.suggestionWords}>
+            <AppText numberOfLines={1} role="secondaryMedium">
+              {tab.title}
+            </AppText>
+            {tab.site === null ? (
+              <AppText numberOfLines={1} role="caption" tone="muted">
+                Switch to tab
+              </AppText>
+            ) : (
+              <HostLine before="Switch to tab · " host={tab.site} role="caption" tone="muted" />
+            )}
+          </View>
+          <Symbol name="square.on.square" size={15} tint={color.muted} />
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+/**
+ * Editing the address, as Safari does: the field takes the bar's place above
+ * the keyboard, and what is already open in this browser is offered over it,
+ * so a page the agent has open is switched to rather than opened twice.
+ */
+export function AddressEditor(props: {
+  readonly draft: string;
+  readonly editable: boolean;
+  readonly onCancel: () => void;
+  readonly onChange: (text: string) => void;
+  readonly onGo: () => void;
+  readonly onSwitch: (tabId: string) => void;
+  readonly tabs: readonly OpenTabSuggestion[];
+  /** The field is over the page, so what is open is offered under it. */
+  readonly under?: boolean;
+}): ReactNode {
+  const suggestions = (
+    <OpenTabSuggestions draft={props.draft} onSwitch={props.onSwitch} tabs={props.tabs} />
+  );
+  const field = (
+    <AddressField
+      draft={props.draft}
+      editable={props.editable}
+      onCancel={props.onCancel}
+      onChange={props.onChange}
+      onGo={props.onGo}
+    />
+  );
+  return (
+    <View style={[styles.editor, props.under === true ? null : styles.editorBottom]}>
       {props.under === true ? field : suggestions}
       {props.under === true ? suggestions : field}
     </View>
@@ -373,13 +463,20 @@ const styles = StyleSheet.create({
     paddingStart: space[4],
   },
   addressLeading: { paddingStart: space[12] },
+  agentFadeWide: { flexShrink: 1, minWidth: 0 },
   cancel: { justifyContent: "center", minHeight: touchTarget, paddingHorizontal: space[4] },
   editRow: { alignItems: "center", flexDirection: "row", gap: space[8] },
+  editRowTop: { minHeight: touchTarget, paddingHorizontal: space[12] },
   editor: {
     gap: space[8],
     paddingBottom: space[4],
     paddingHorizontal: space[12],
     paddingTop: space[8],
+  },
+  editorBottom: {
+    minHeight: bottomBarHeight + space[6],
+    paddingBottom: 0,
+    paddingTop: space[6],
   },
   favicon: { borderRadius: 3, height: 15, width: 15 },
   grow: { flex: 1, minWidth: 0 },

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createId, type DeploymentId } from "@opensteer/core";
@@ -8,7 +8,7 @@ import { desktopHomeUiOrigin } from "@opensteer/protocol/desktop";
 import { DesktopHomeUi, type HomeUiWindow } from "./desktop-home-ui.js";
 import { HomeUiBuildCache } from "./home-ui-cache.js";
 import type { UiBuild, UiBuildId, UiBuildManifest, UiState } from "./home-ui-contract.js";
-import type { HomeUiPreferences } from "./home-ui-preferences.js";
+import { HomeUiPreferencesFile, type HomeUiPreferences } from "./home-ui-preferences.js";
 import type { HomeUiSource } from "./home-ui-source.js";
 
 const directories: string[] = [];
@@ -23,6 +23,16 @@ const buildId = (n: number) =>
 class FakeHome implements HomeUiSource {
   active: { readonly n: number; readonly compatible: boolean } | null = null;
   failGet = false;
+  supportsReview = true;
+  readonly useStandard = vi.fn(async (expected: UiBuildId | undefined) => {
+    if (
+      this.failGet ||
+      !this.active ||
+      (expected !== undefined && buildId(this.active.n) !== expected)
+    )
+      throw new Error("could not save");
+    this.active = null;
+  });
   tamper = false;
   readonly get = vi.fn(async (): Promise<UiState> => {
     if (this.failGet) throw new Error("unreachable");
@@ -41,7 +51,11 @@ class FakeHome implements HomeUiSource {
       sourceRevision: null,
       hostApiVersion: 1,
       platforms: {
-        web: { active: build, builds: build ? [build] : [] },
+        web: {
+          active: build,
+          builds: build ? [build] : [],
+          ...(this.supportsReview ? { supportsReview: true as const } : {}),
+        },
         mobile: { active: null, builds: [] },
       },
     };
@@ -86,7 +100,7 @@ class FakeWindow implements HomeUiWindow {
 }
 
 class MemoryPreferences {
-  value: HomeUiPreferences = { standard: {}, lastBuild: {} };
+  value: HomeUiPreferences = { recovery: {}, lastBuild: {} };
   readonly write = vi.fn(async (next: HomeUiPreferences) => {
     this.value = structuredClone(next);
   });
@@ -150,7 +164,11 @@ describe("the main window's UI for its Home", () => {
     home.active = { n: 1, compatible: true };
     await ui.attach(deployment);
     expect(window.loads).toEqual([`${origin}/workspaces/one?tab=2`]);
-    expect(ui.state()).toEqual({ available: true, standard: false });
+    expect(ui.state()).toEqual({
+      deploymentId: deployment,
+      activeBuildId: buildId(1),
+      restoreBuildId: null,
+    });
     expect(ui.files(deployment)?.file("index.html")).not.toBeNull();
     expect(ui.files(createId("deployment") as DeploymentId)).toBeNull();
     expect(ui.admits(origin)).toBe(true);
@@ -278,6 +296,7 @@ describe("the main window's UI for its Home", () => {
         }
         return home.get();
       },
+      useStandard: home.useStandard,
       manifest: home.manifest,
       file: home.file,
     };
@@ -313,6 +332,7 @@ describe("the main window's UI for its Home", () => {
         }
         return home.get();
       },
+      useStandard: home.useStandard,
       manifest: home.manifest,
       file: home.file,
     };
@@ -331,61 +351,339 @@ describe("the main window's UI for its Home", () => {
     expect(ui.admits(origin)).toBe(true);
   });
 
-  it("keeps Standard Opensteer and system screens intact when homeChanged fires", async () => {
-    const { ui, home, window } = await setup();
+  it("switches locally before the Home responds, persists Standard and follows later changes", async () => {
+    const { ui, home, window, preferences, directory } = await setup();
     const { deployment, origin } = newHome();
     home.active = { n: 1, compatible: true };
     await ui.attach(deployment);
-    expect(window.current).toBe(`${origin}/workspaces/one?tab=2`);
-
-    // Explicit View → Standard Opensteer stays on stock when a new build publishes.
-    await ui.setStandard(true);
-    home.active = { n: 2, compatible: true };
-    await ui.homeChanged(deployment);
+    const waiting = Promise.withResolvers<void>();
+    const after = await home.get();
+    after.platforms.web.active = null;
+    after.platforms.web.restoreBuildId = buildId(1);
+    home.useStandard.mockImplementationOnce(async () => {
+      expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
+      await waiting.promise;
+      home.active = null;
+      home.get.mockResolvedValueOnce(after);
+    });
+    const switching = ui.useStandard({ deploymentId: deployment, buildId: buildId(1) });
+    await ui.settled();
     expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
     expect(ui.admits(origin)).toBe(false);
-
-    // Switching back to custom uses the freshly cached build 2; opening a system screen stays on stock too.
-    await ui.setStandard(false);
-    expect(window.current).toBe(`${origin}/workspaces/one?tab=2`);
+    expect(home.useStandard).toHaveBeenCalledWith(buildId(1));
+    waiting.resolve();
+    expect(await switching).toBe("saved");
+    expect(ui.state()).toEqual({
+      deploymentId: deployment,
+      activeBuildId: null,
+      restoreBuildId: buildId(1),
+    });
+    expect(preferences.value).toEqual({ lastBuild: {}, recovery: {} });
+    const next = await setup({ preferences, directory });
+    next.home.failGet = true;
+    await next.ui.attach(deployment);
+    expect(await next.ui.entryUrl()).toBe("app://opensteer/");
+    home.active = { n: 2, compatible: true };
+    await ui.homeChanged(deployment);
+    expect(window.current).toBe(origin + "/workspaces/one?tab=2");
     await ui.openStandard("/settings/passwords");
     home.active = { n: 3, compatible: true };
     await ui.homeChanged(deployment);
     expect(window.current).toBe("app://opensteer/settings/passwords");
-    expect(ui.admits(origin)).toBe(false);
+    expect(home.useStandard).toHaveBeenCalledOnce();
+    expect(ui.standardUiReason({ deploymentId: deployment, buildId: buildId(3) })).toBe(
+      "stock-page",
+    );
   });
 
-  it("uses Standard for this session and follows the shared choice on relaunch", async () => {
-    const preferences = new MemoryPreferences();
-    const first = await setup({ preferences });
+  it("rechecks an older Home before sending its legacy reset and skips a stale selection", async () => {
+    const { ui, home, window } = await setup();
     const { deployment, origin } = newHome();
+    home.supportsReview = false;
+    home.active = { n: 1, compatible: true };
+    await ui.attach(deployment);
+    home.active = { n: 2, compatible: true };
+    expect(await ui.useStandard({ deploymentId: deployment, buildId: buildId(1) })).toBe("changed");
+    expect(home.useStandard).not.toHaveBeenCalled();
+    expect(ui.admits(origin)).toBe(true);
+
+    const target = { deploymentId: deployment, buildId: buildId(2) };
+    home.failGet = true;
+    expect(await ui.useStandard(target)).toBe("unsaved");
+    expect(home.useStandard).not.toHaveBeenCalled();
+    expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
+    home.failGet = false;
+    expect(await ui.useStandard(target)).toBe("saved");
+    expect(home.useStandard).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(ui.state().activeBuildId).toBeNull();
+  });
+
+  it("does not overwrite a competing activation or replay a lost response", async () => {
+    const { ui, home, preferences } = await setup();
+    const { deployment } = newHome();
+    home.active = { n: 1, compatible: true };
+    await ui.attach(deployment);
+    home.active = { n: 2, compatible: true };
+    expect(await ui.useStandard({ deploymentId: deployment, buildId: buildId(1) })).toBe("changed");
+    expect(ui.files(deployment)).toMatchObject({ buildId: buildId(2) });
+    expect(preferences.value.recovery).toEqual({});
+    home.useStandard.mockImplementationOnce(async () => {
+      home.active = null;
+      throw new Error("lost reply");
+    });
+    expect(await ui.useStandard({ deploymentId: deployment, buildId: buildId(2) })).toBe("saved");
+    expect(home.useStandard).toHaveBeenCalledTimes(2);
+    expect(ui.state()).toEqual({
+      deploymentId: deployment,
+      activeBuildId: null,
+      restoreBuildId: null,
+    });
+    expect(preferences.value.recovery).toEqual({});
+  });
+
+  it("leaving built-in Interface Settings follows the Home without changing its selection", async () => {
+    const { ui, home, window } = await setup();
+    const { deployment, origin } = newHome();
+    home.active = { n: 1, compatible: true };
+    await ui.attach(deployment);
+    await ui.interfaceSettings();
+    window.current = "app://opensteer/settings/account";
+    await ui.navigatedInPage(window.current);
+    expect(ui.servedOrigin()).toBeNull();
+    window.current = "app://opensteer/tasks/one?tab=2#work";
+    await ui.navigatedInPage(window.current);
+    expect(window.current).toBe(origin + "/tasks/one?tab=2#work");
+    expect(home.useStandard).not.toHaveBeenCalled();
+  });
+
+  it("holds a failed version until an explicit retry or a different Home selection", async () => {
+    const { ui, home, window, preferences } = await setup();
+    const { deployment, origin } = newHome();
+    home.active = { n: 1, compatible: true };
+    await ui.attach(deployment);
+    await ui.rendererFailed(window.current, new Error("crash"));
+    const target = { deploymentId: deployment, buildId: buildId(1) };
+    expect(ui.standardUiReason(target)).toBe("failed");
+    home.failGet = true;
+    expect(await ui.openHomeUi(target)).toBe("unavailable");
+    expect(preferences.value.recovery[deployment]?.buildId).toBe(target.buildId);
+    home.failGet = false;
+    await ui.homeChanged(deployment);
+    expect(ui.admits(origin)).toBe(false);
+    home.active = { n: 2, compatible: true };
+    await ui.homeChanged(deployment);
+    expect(ui.admits(origin)).toBe(true);
+    expect(ui.files(deployment)).toMatchObject({ buildId: buildId(2) });
+    expect(preferences.value.recovery).toEqual({});
+    expect(home.useStandard).not.toHaveBeenCalled();
+  });
+
+  it("never applies a late native reset response to another Home", async () => {
+    const { ui, home, window } = await setup();
+    const first = newHome();
+    const second = newHome();
+    home.active = { n: 1, compatible: true };
+    await ui.attach(first.deployment);
+    const waiting = Promise.withResolvers<void>();
+    home.useStandard.mockReturnValueOnce(waiting.promise);
+    const saving = ui.useStandard({ deploymentId: first.deployment, buildId: buildId(1) });
+    await ui.settled();
+    expect(home.useStandard).toHaveBeenCalledOnce();
+    home.active = { n: 2, compatible: true };
+    await ui.attach(second.deployment);
+    waiting.resolve();
+    await saving;
+    expect(ui.state().activeBuildId).toBe(buildId(2));
+    expect(ui.admits(second.origin)).toBe(true);
+    expect(window.current).toBe(second.origin + "/workspaces/one?tab=2");
+  });
+
+  it("migrates the legacy preference once without blindly running a previously suppressed cached build", async () => {
+    const { deployment } = newHome();
+    const other = newHome().deployment;
+    const file = path.join(await cacheDirectory(), "preferences.json");
+    await writeFile(
+      file,
+      JSON.stringify({
+        standard: { [deployment]: true },
+        lastBuild: { [deployment]: buildId(1), [other]: buildId(2) },
+      }),
+    );
+    const prefs = new HomeUiPreferencesFile(file);
+    const value = await prefs.read();
+    expect(value).toEqual({ lastBuild: { [other]: buildId(2) }, recovery: {} });
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual(value);
+    const preferences = new MemoryPreferences();
+    preferences.value = value;
+    const { ui, home } = await setup({ preferences });
+    home.active = { n: 1, compatible: true };
+    await ui.attach(deployment);
+    expect(ui.files(deployment)).toMatchObject({ buildId: buildId(1) });
+    expect(home.useStandard).not.toHaveBeenCalled();
+  });
+
+  it("opens the approved version before the settings event arrives and navigates only once", async () => {
+    const { deployment, origin } = newHome();
+    const { ui, home, window } = await setup();
+    await ui.attach(deployment);
+    home.active = { n: 2, compatible: true };
+    expect(await ui.openHomeUi({ deploymentId: deployment, buildId: buildId(2) })).toBe("opened");
+    await ui.homeChanged(deployment);
+    expect(window.loads).toEqual([`${origin}/workspaces/one?tab=2`]);
+  });
+
+  it("does not navigate to a different build from a stale Apply", async () => {
+    const { deployment } = newHome();
+    const { ui, home, window } = await setup();
+    await ui.attach(deployment);
+    home.active = { n: 2, compatible: true };
+    expect(await ui.openHomeUi({ deploymentId: deployment, buildId: buildId(1) })).toBe("changed");
+    expect(window.loads).toEqual([]);
+  });
+
+  it("waits for a check newer than Apply before leaving Standard during a settings refresh", async () => {
+    const { deployment, origin } = newHome();
+    const { ui, home, window } = await setup();
+    home.active = { n: 3, compatible: true };
+    await ui.attach(deployment);
+    await ui.openStandard("/workspaces/one?tab=2");
+    window.loads.length = 0;
+    home.active = { n: 1, compatible: true };
+    const stale = await home.get();
+    const waiting = Promise.withResolvers<UiState>();
+    home.get.mockReturnValueOnce(waiting.promise);
+    const refreshing = ui.homeChanged(deployment);
+    home.active = { n: 2, compatible: true };
+    const opening = ui.openHomeUi({ deploymentId: deployment, buildId: buildId(2) });
+    waiting.resolve(stale);
+    await refreshing;
+    expect(await opening).toBe("opened");
+    expect(window.loads).toEqual([`${origin}/workspaces/one?tab=2`]);
+    expect(ui.files(deployment)).toMatchObject({ buildId: buildId(2) });
+  });
+
+  it("keeps Standard when setup, an offline cache, another Home or a stale choice prevents switching", async () => {
+    const { deployment } = newHome();
+    const { ui, home, window } = await setup();
+    const target = { deploymentId: deployment, buildId: buildId(1) };
+    home.active = { n: 3, compatible: true };
+    await ui.attach(deployment);
+    await ui.openStandard("/workspaces/one?tab=2");
+    window.loads.length = 0;
+    home.active = { n: 1, compatible: true };
+    await ui.homeChanged(deployment);
+    expect(ui.standardUiReason(target)).toBe("stock-page");
+    await ui.setSystemRequired(true);
+    expect(ui.standardUiReason(target)).toBe("blocked");
+    expect(await ui.openHomeUi(target)).toBe("blocked");
+    await ui.setSystemRequired(false);
+    expect(await ui.openHomeUi({ ...target, deploymentId: newHome().deployment })).toBe("changed");
+    home.failGet = true;
+    expect(await ui.openHomeUi(target)).toBe("unavailable");
+    home.failGet = false;
+    home.active = { n: 1, compatible: false };
+    expect(await ui.openHomeUi(target)).toBe("changed");
+    home.active = { n: 2, compatible: true };
+    expect(await ui.openHomeUi(target)).toBe("changed");
+    expect(ui.servedOrigin()).toBeNull();
+    expect(window.loads).toEqual([]);
+  });
+
+  it("respects a later local recovery choice while Custom is downloading", async () => {
+    const { deployment } = newHome();
+    const { ui, home, window } = await setup();
+    home.active = { n: 3, compatible: true };
+    await ui.attach(deployment);
+    await ui.openStandard("/workspaces/one?tab=2");
+    window.loads.length = 0;
+    home.active = { n: 1, compatible: true };
+    const waiting = Promise.withResolvers<UiState>();
+    home.get.mockReturnValueOnce(waiting.promise);
+    const opening = ui.openHomeUi({ deploymentId: deployment, buildId: buildId(1) });
+    await ui.openStandard(undefined);
+    window.loads.length = 0;
+    waiting.resolve(await home.get());
+    expect(await opening).toBe("changed");
+    expect(window.loads).toEqual([]);
+    expect(ui.servedOrigin()).toBeNull();
+  });
+
+  it("skips just a crashed build across restarts and permits an explicit retry", async () => {
+    const { deployment, origin } = newHome();
+    const { ui, home, window, preferences, directory } = await setup();
+    const target = { deploymentId: deployment, buildId: buildId(1) };
+    await ui.attach(deployment);
+    home.active = { n: 1, compatible: true };
+    window.failHomeUi = true;
+    expect(await ui.openHomeUi(target)).toBe("failed");
+    expect(ui.standardUiReason(target)).toBe("failed");
+    await ui.homeChanged(deployment);
+    expect(window.loads).toHaveLength(2);
+    const next = await setup({ preferences, directory });
+    next.home.active = home.active;
+    await next.ui.attach(deployment);
+    expect(next.window.loads).toHaveLength(0);
+    expect(next.ui.standardUiReason(target)).toBe("failed");
+    expect(next.ui.state().activeBuildId).toBe(buildId(1));
+    expect(await next.ui.openHomeUi(target)).toBe("opened");
+    expect(next.ui.admits(origin)).toBe(true);
+    expect(preferences.value.recovery).toEqual({});
+    expect(next.home.useStandard).not.toHaveBeenCalled();
+  });
+
+  it("keeps an offline escape across restart, without overriding an update or re-sending a write", async () => {
+    const { deployment, origin } = newHome();
+    const target = { deploymentId: deployment, buildId: buildId(1) };
+    const first = await setup();
     first.home.active = { n: 1, compatible: true };
     await first.ui.attach(deployment);
-    await first.ui.focus();
-    await first.ui.setStandard(true);
-    expect(first.window.current).toBe("app://opensteer/workspaces/one?tab=2");
-    expect(first.ui.admits(origin)).toBe(false);
-    expect(first.ui.state()).toEqual({ available: true, standard: true });
-    expect(preferences.value.standard[deployment]).toBeUndefined();
-    // Focus does not undo the person's choice.
-    first.advance(61_000);
-    await first.ui.focus();
-    expect(first.window.current.startsWith("app://opensteer/")).toBe(true);
+    first.home.failGet = true;
+    expect(await first.ui.useStandard(target)).toBe("unsaved");
+    expect(first.ui.standardUiReason(target)).toBe("unsaved");
+    const next = await setup({ preferences: first.preferences, directory: first.directory });
+    next.home.failGet = true;
+    await next.ui.attach(deployment);
+    expect(await next.ui.entryUrl()).toBe("app://opensteer/");
+    next.home.failGet = false;
+    next.home.active = { n: 1, compatible: true };
+    await next.ui.homeChanged(deployment);
+    expect(next.ui.standardUiReason(target)).toBe("unsaved");
+    expect(next.ui.admits(origin)).toBe(false);
+    next.home.active = { n: 2, compatible: true };
+    await next.ui.homeChanged(deployment);
+    expect(next.ui.admits(origin)).toBe(true);
+    expect(next.preferences.value.recovery).toEqual({});
+    expect(next.home.useStandard).not.toHaveBeenCalled();
+    expect(await next.ui.useStandard(target)).toBe("changed");
+    expect(next.home.useStandard).not.toHaveBeenCalled();
+  });
 
-    // The next launch follows the Home again, even while offline.
-    const second = await setup({ preferences, directory: first.directory });
-    second.home.failGet = true;
-    void second.ui.attach(deployment);
-    expect(await second.ui.entryUrl()).toBe(`${origin}/`);
-    // A pre-upgrade override must never silently opt someone back into custom code.
-    preferences.value.standard[deployment] = true;
-    const legacy = await setup({ preferences, directory: first.directory });
-    legacy.home.active = { n: 1, compatible: true };
-    await legacy.ui.attach(deployment);
-    expect(await legacy.ui.entryUrl()).toBe("app://opensteer/");
-    await legacy.ui.setStandard(false);
-    expect(legacy.window.current).toBe(`${origin}/workspaces/one?tab=2`);
-    expect(preferences.value.standard[deployment]).toBeUndefined();
+  it("opens review for the saved target and ignores newer previews", async () => {
+    const { ui, home, window } = await setup();
+    const { deployment } = newHome();
+    home.active = { n: 1, compatible: true };
+    const state = await home.get();
+    const selected = state.platforms.web.active!;
+    state.platforms.web = {
+      active: null,
+      restoreBuildId: selected.buildId,
+      builds: [{ ...selected, buildId: buildId(2), draft: true }, selected],
+    };
+    home.get.mockResolvedValue(state);
+    await ui.attach(deployment);
+    expect(ui.state().restoreBuildId).toBe(selected.buildId);
+    await ui.interfaceSettings(true);
+    expect(window.current).toBe(
+      "app://opensteer/settings/general?restoreInterface=" +
+        selected.buildId +
+        "#settings-general-interface",
+    );
+    expect(home.useStandard).not.toHaveBeenCalled();
+    selected.compatible = false;
+    await ui.homeChanged(deployment);
+    expect(ui.state().restoreBuildId).toBeNull();
+    await ui.interfaceSettings();
+    expect(window.current).toBe("app://opensteer/settings/general#settings-general-interface");
   });
 
   it("replaces the Home's UI when Standard Opensteer is chosen, even if Opensteer's own UI cannot load", async () => {
@@ -395,7 +693,7 @@ describe("the main window's UI for its Home", () => {
     await ui.attach(deployment);
     await ui.focus();
     window.failStandard = true;
-    await ui.setStandard(true);
+    await ui.useStandard({ deploymentId: deployment, buildId: buildId(1) });
     // Nothing of the Home's code stays in the window, and it holds no authority.
     expect(window.current).toBe("about:blank");
     expect(ui.admits(origin)).toBe(false);
@@ -438,7 +736,7 @@ describe("the main window's UI for its Home", () => {
     await ui.openStandard("/settings/passwords");
     expect(window.current).toBe("app://opensteer/settings/passwords");
     expect(ui.admits(origin)).toBe(false);
-    expect(ui.state().standard).toBe(true);
+    expect(ui.servedOrigin()).toBeNull();
     advance(61_000);
     await ui.focus();
     expect(window.current).toBe("app://opensteer/settings/passwords");
@@ -520,7 +818,7 @@ describe("the main window's UI for its Home", () => {
     expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
     expect(ui.admits(origin)).toBe(false);
     expect(ui.files(deployment)).toBeNull();
-    expect(ui.state()).toEqual({ available: false, standard: false });
+    expect(ui.state().activeBuildId).toBeNull();
   });
 
   it("takes another Home's UI out of the window before the new Home answers", async () => {
@@ -531,6 +829,7 @@ describe("the main window's UI for its Home", () => {
         await new Promise<void>((resolve) => (answer = resolve));
         return held.get();
       },
+      useStandard: held.useStandard,
       manifest: held.manifest,
       file: held.file,
     };
@@ -573,7 +872,7 @@ describe("the main window's UI for its Home", () => {
     expect(ui.admits(origin)).toBe(false);
     expect(ui.files(deployment)).toBeNull();
     expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
-    expect(ui.state()).toEqual({ available: false, standard: false });
+    expect(ui.state().activeBuildId).toBeNull();
   });
 
   it("ends a served UI's authority when the Home's next build is one it cannot use", async () => {
@@ -742,7 +1041,7 @@ describe("the main window's UI for its Home", () => {
     }
   });
 
-  it("keeps the working ready build on a transient fetch failure and re-checks attachment in setStandard", async () => {
+  it("keeps the working ready build on a transient fetch failure and re-checks attachment before a menu reset", async () => {
     const dir = await cacheDirectory();
     const cache = new HomeUiBuildCache({ directory: dir });
     const homeA = newHome();
@@ -785,7 +1084,7 @@ describe("the main window's UI for its Home", () => {
       { signal: new AbortController().signal },
     );
 
-    // setStandard(true) on Home A that settles after attachment already moved to Home B does not flip Home B to standard.
+    // A stale reset on Home A that settles after attachment already moved to Home B does not flip Home B to standard.
     let finishRead!: (prefs: HomeUiPreferences) => void;
     const delayedPrefs = {
       read: () =>
@@ -802,11 +1101,11 @@ describe("the main window's UI for its Home", () => {
     controllers.push(ui2);
     ui2.setWindow(win);
     const a = ui2.attach(homeA.deployment);
-    const setting = ui2.setStandard(true);
+    const setting = ui2.useStandard({ deploymentId: homeA.deployment, buildId: buildId(1) });
     const b = ui2.attach(homeB.deployment);
-    finishRead({ standard: {}, lastBuild: { [homeB.deployment]: buildId(2) } });
+    finishRead({ recovery: {}, lastBuild: { [homeB.deployment]: buildId(2) } });
     await Promise.all([a, setting, b]);
-    expect(ui2.state().standard).toBe(false);
+    expect(ui2.state().activeBuildId).toBe(buildId(2));
     expect(ui2.servedOrigin()).toBe(homeB.origin);
   });
 
@@ -840,6 +1139,7 @@ describe("the main window's UI for its Home", () => {
             mobile: { active: null, builds: [] },
           },
         })),
+        useStandard: vi.fn(async () => undefined),
         manifest: vi.fn(async (id: UiBuildId) => ({
           buildId: id,
           platform: "web" as const,
@@ -951,7 +1251,7 @@ describe("the main window's UI for its Home", () => {
     expect(ui.admits(homeA.origin)).toBe(true);
 
     // Choose Standard Opensteer while the custom load is still pending.
-    await ui.setStandard(true);
+    await ui.openStandard(undefined);
     await attaching;
     await ui.settled();
 
@@ -963,7 +1263,7 @@ describe("the main window's UI for its Home", () => {
 
     // Switching back to custom UI still works because the superseded ERR_ABORTED did not fail build 1.
     holdCustom = true;
-    const customAgain = ui.setStandard(false);
+    const customAgain = ui.openHomeUi({ deploymentId: homeA.deployment, buildId: buildId(1) });
     await vi.waitFor(() => expect(loads).toHaveLength(3));
     // Now switch to Home B (no custom UI) while Home A's custom load is pending from stock: must also cancel it.
     await ui.attach(homeB.deployment);
@@ -1111,8 +1411,8 @@ it("immediately switches a served Home UI to Standard Opensteer when main requir
   expect(window.current).toBe(`${origin}/workspaces/one?tab=2`);
   expect(ui.admits(origin)).toBe(true);
 
-  // If Standard Opensteer is explicitly preferred, clearing systemRequired + focusing stays on Standard.
-  await ui.setStandard(true);
+  // While viewing a built-in page, clearing systemRequired + focusing stays on Standard.
+  await ui.openStandard(undefined);
   await ui.setSystemRequired(true);
   await ui.setSystemRequired(false);
   await ui.focus();

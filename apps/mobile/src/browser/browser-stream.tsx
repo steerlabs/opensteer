@@ -3,6 +3,7 @@ import { browserViewState, browserWakeLine, tabWakingWords } from "@opensteer/cl
 import { BrowserSurfaceIdSchema } from "@opensteer/protocol/browser";
 import { createBrowserTouchGesture } from "@opensteer/shared/browserTouch";
 import {
+  forgetTabStill,
   useBrowserPresentationWait,
   useBrowserSleep,
   useBrowserTabAwake,
@@ -124,7 +125,9 @@ export function BrowserStream(props: BrowserStreamProps) {
   const reader = useRef({ client: props.hostClient, epoch: 0 });
   if (reader.current.client !== props.hostClient)
     reader.current = { client: props.hostClient, epoch: reader.current.epoch + 1 };
-  return <BrowserStreamView key={`${reader.current.epoch}:${props.session.id}`} {...props} />;
+  // Key by hostClient + tabId (not session.id) so recoverable session rebinds keep the same
+  // native surface mounted and preserve its last picture across re-subscription.
+  return <BrowserStreamView key={`${reader.current.epoch}:${props.tabId}`} {...props} />;
 }
 
 function BrowserStreamView({
@@ -173,15 +176,73 @@ function BrowserStreamView({
     [session.id, tabId],
   );
   const mediaIdentity = `${session.id}:${tabId}:${attempt}`;
+  const surfaceKey = `${tabId}:${attempt}`;
+  const surfaceMounted = requestedActive || kept;
   // What the media surface last reported, kept only for the surface that reported it.
   const [reported, setReported] = useState<{
     readonly identity: string;
     readonly state: NativeMediaStatePayload;
   } | null>(null);
+  // Tracks whether the mounted native surface holds a preserved non-protected picture across
+  // same-tabId session rebinds, and suppresses cached stills after `protected` until live resumes.
+  const [surfaceMemory, setSurfaceMemory] = useState<{
+    readonly surfaceKey: string;
+    readonly hasPreservedPicture: boolean;
+    readonly protectedUntilLive: boolean;
+  }>({
+    surfaceKey,
+    hasPreservedPicture: false,
+    protectedUntilLive: false,
+  });
+  const currentSurfaceMemory =
+    surfaceMemory.surfaceKey === surfaceKey
+      ? surfaceMemory
+      : { surfaceKey, hasPreservedPicture: false, protectedUntilLive: false };
+  useEffect(() => {
+    if (!surfaceMounted) {
+      setSurfaceMemory((previous) =>
+        previous.hasPreservedPicture ? { ...previous, hasPreservedPicture: false } : previous,
+      );
+    }
+  }, [surfaceMounted]);
   const mediaState = reported?.identity === mediaIdentity ? reported.state : null;
   const onMediaState = useCallback(
-    (state: NativeMediaStatePayload) => setReported({ identity: mediaIdentity, state }),
-    [mediaIdentity],
+    (state: NativeMediaStatePayload) => {
+      if (state.phase === "protected") {
+        forgetTabStill(hostClient as HostClient, tabId);
+      }
+      setReported({ identity: mediaIdentity, state });
+      setSurfaceMemory((previous) => {
+        const base =
+          previous.surfaceKey === surfaceKey
+            ? previous
+            : { surfaceKey, hasPreservedPicture: false, protectedUntilLive: false };
+        if (state.phase === "protected") {
+          return {
+            surfaceKey,
+            hasPreservedPicture: false,
+            protectedUntilLive: true,
+          };
+        }
+        const isNonProtectedLive =
+          state.phase === "live" && (!state.stale || state.hasPicture === true);
+        const hasPreservedPicture = state.hasPicture === true;
+        const protectedUntilLive = base.protectedUntilLive && !isNonProtectedLive;
+        if (
+          previous.surfaceKey === surfaceKey &&
+          base.hasPreservedPicture === hasPreservedPicture &&
+          base.protectedUntilLive === protectedUntilLive
+        ) {
+          return previous;
+        }
+        return {
+          surfaceKey,
+          hasPreservedPicture,
+          protectedUntilLive,
+        };
+      });
+    },
+    [hostClient, mediaIdentity, surfaceKey, tabId],
   );
   const feed = useBrowserFeedState(hostClient, session.id, tabId, interactive);
   // Taps on a stale picture, which its chip acknowledges.
@@ -244,11 +305,25 @@ function BrowserStreamView({
   );
 
   // The frame the media surface shows, which input maps onto, and what the view rules make of it.
+  // Visual priority: current live frame > preserved/current native picture > matching cached still > empty.
   const shownFrame = useMemo(() => browserMediaPicture(mediaState, tabId), [mediaState, tabId]);
   const isCropped = isBrowserPictureCropped(shownFrame?.header);
+  const hasPreservedNativePicture =
+    surfaceMounted &&
+    currentSurfaceMemory.hasPreservedPicture &&
+    !currentSurfaceMemory.protectedUntilLive;
+  const hasNativePicture =
+    mediaState !== null
+      ? mediaState.hasPicture === true && mediaState.phase !== "protected"
+      : hasPreservedNativePicture;
   const showsStill =
-    shownFrame === null && still !== null && ready && mediaState?.phase !== "protected";
-  const picture = mediaPictureStatus(mediaState, showsStill);
+    shownFrame === null &&
+    !hasNativePicture &&
+    !currentSurfaceMemory.protectedUntilLive &&
+    still !== null &&
+    ready &&
+    mediaState?.phase !== "protected";
+  const picture = mediaPictureStatus(mediaState, showsStill || hasNativePicture);
   const view = browserViewState(feed, picture, interactive ? "control" : "watch");
   useEffect(() => {
     if (shownFrame !== null) presentationPresented();
@@ -258,9 +333,18 @@ function BrowserStreamView({
   const [stageSize, setStageSize] = useState(size.current);
   const geometryRevision = shownFrame?.header.geometryRevision ?? null;
   useEffect(() => onPresentedGeometry?.(geometryRevision), [geometryRevision, onPresentedGeometry]);
-  const shownWidth = shownFrame?.header.capture?.width ?? shownFrame?.header.viewportWidth ?? null;
+  const shownWidth =
+    shownFrame?.header.capture?.width ??
+    shownFrame?.header.viewportWidth ??
+    (hasNativePicture && mediaState?.posterWidth && mediaState.posterWidth > 0
+      ? mediaState.posterWidth
+      : null);
   const shownHeight =
-    shownFrame?.header.capture?.height ?? shownFrame?.header.viewportHeight ?? null;
+    shownFrame?.header.capture?.height ??
+    shownFrame?.header.viewportHeight ??
+    (hasNativePicture && mediaState?.posterHeight && mediaState.posterHeight > 0
+      ? mediaState.posterHeight
+      : null);
   useEffect(() => {
     if (shownWidth !== null && shownHeight !== null)
       onPageSize?.({ height: shownHeight, width: shownWidth });
@@ -337,7 +421,16 @@ function BrowserStreamView({
     opacity: contactVisible.value,
     transform: [{ translateX: contactX.value }, { translateY: contactY.value }],
   }));
-  const touchOrigin = useRef({ x: 0, y: 0 });
+  // Snapshot geometry and zoom at gesture grant so moves map stably until an actual geometry change.
+  const activeGesture = useRef<{
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+    readonly frame: BrowserFrameView;
+    readonly fence: string;
+    readonly zoom: number;
+  } | null>(null);
   const touchGesture = useMemo(() => {
     const send = (command: BrowserCommand) => submitBrowserCommand(hostClient, session.id, command);
     return createBrowserTouchGesture<NonNullable<ReturnType<typeof mobileBrowserPoint>>>({
@@ -365,6 +458,7 @@ function BrowserStreamView({
   const geometry = usePaneGeometry();
   const drawnGeometry = shownFrame ? browserPictureFence(shownFrame) : null;
   useLayoutEffect(() => {
+    activeGesture.current = null;
     touchGesture.cancel();
     if (!active || !inputEnabled || !view.pointer) trackContacts(0);
   }, [
@@ -423,7 +517,13 @@ function BrowserStreamView({
     resetCursor,
   ]);
 
-  useEffect(() => () => touchGesture.cancel(), [touchGesture]);
+  useEffect(
+    () => () => {
+      activeGesture.current = null;
+      touchGesture.cancel();
+    },
+    [touchGesture],
+  );
   const gestures = useMemo(
     () =>
       PanResponder.create({
@@ -436,49 +536,82 @@ function BrowserStreamView({
           const count = event.nativeEvent.touches?.length ?? 1;
           trackContacts(count);
           if (count > 1) return;
+          activeGesture.current = null;
           touchGesture.cancel();
           const current = input.current;
           const source = pointerUsable() ? current.shownFrame : null;
+          const stage = { width: size.current.width, height: size.current.height };
           const { locationX: x, locationY: y } = event.nativeEvent;
-          const point = mobileBrowserPoint({ frame: source, ...size.current, x, y });
+          const point = mobileBrowserPoint({ frame: source, ...stage, x, y });
           if (!point || !source) return;
           current.onPointerDown?.();
-          touchOrigin.current = { x, y };
-          const rect = mobileBrowserFrameContentRect(
-            { ...size.current, left: 0, top: 0 },
-            source.header,
-          );
+          const capturedZoom = Math.max(1, current.zoom?.value ?? 1);
+          activeGesture.current = {
+            x,
+            y,
+            width: stage.width,
+            height: stage.height,
+            frame: source,
+            fence: browserPictureFence(source),
+            zoom: capturedZoom,
+          };
+          const rect = mobileBrowserFrameContentRect({ ...stage, left: 0, top: 0 }, source.header);
+          const timeStamp = event.nativeEvent.timestamp;
           touchGesture.start({
             point,
             x,
             y,
             drag: false,
+            ...(Number.isFinite(timeStamp) ? { timeStamp } : {}),
             scale:
               (source.header.capture?.height ?? source.header.viewportHeight) /
               (rect?.height ?? 1) /
-              Math.max(1, current.zoom?.value ?? 1),
+              capturedZoom,
           });
         },
         onPanResponderMove: (event, state) => {
           trackContacts(event.nativeEvent.touches?.length ?? 1);
           if ((event.nativeEvent.touches?.length ?? 1) > 1) return;
-          const x = touchOrigin.current.x + state.dx;
-          const y = touchOrigin.current.y + state.dy;
-          const pinched = Math.max(1, input.current.zoom?.value ?? 1);
+          const captured = activeGesture.current;
+          if (!captured) return;
+          const liveFrame = input.current.shownFrame;
+          const liveFence = liveFrame ? browserPictureFence(liveFrame) : null;
+          if (
+            !pointerUsable() ||
+            liveFence !== captured.fence ||
+            size.current.width !== captured.width ||
+            size.current.height !== captured.height
+          ) {
+            activeGesture.current = null;
+            touchGesture.cancel();
+            return;
+          }
+          const x = captured.x + state.dx;
+          const y = captured.y + state.dy;
           const point = mobileBrowserPoint({
-            frame: input.current.shownFrame,
-            ...size.current,
-            x: touchOrigin.current.x + state.dx / pinched,
-            y: touchOrigin.current.y + state.dy / pinched,
+            frame: captured.frame,
+            width: captured.width,
+            height: captured.height,
+            x: captured.x + state.dx / captured.zoom,
+            y: captured.y + state.dy / captured.zoom,
             clampOutside: true,
           });
-          if (point) touchGesture.move({ point, x, y });
+          const timeStamp = event.nativeEvent.timestamp;
+          if (point)
+            touchGesture.move({
+              point,
+              x,
+              y,
+              ...(Number.isFinite(timeStamp) ? { timeStamp } : {}),
+            });
         },
         onPanResponderRelease: () => {
+          activeGesture.current = null;
           touchGesture.release();
           trackContacts(0);
         },
         onPanResponderTerminate: (event) => {
+          activeGesture.current = null;
           touchGesture.cancel();
           trackContacts(event.nativeEvent.touches?.length ?? 0);
         },
@@ -550,6 +683,7 @@ function BrowserStreamView({
       }}
       onTouchEnd={(event) => trackContacts(event.nativeEvent.touches.length)}
       onTouchCancel={(event) => {
+        activeGesture.current = null;
         touchGesture.cancel();
         trackContacts(event.nativeEvent.touches.length);
       }}
@@ -567,6 +701,7 @@ function BrowserStreamView({
           origin.current.y !== y
         ) {
           resetCursor();
+          activeGesture.current = null;
           touchGesture.cancel();
         }
         size.current = { width, height };
@@ -577,17 +712,20 @@ function BrowserStreamView({
       }}
       style={[styles.stage, style]}
     >
-      <View key={`media:${mediaIdentity}`} pointerEvents="none" style={styles.image}>
+      <View key={`media:${tabId}:${attempt}`} pointerEvents="none" style={styles.image}>
         <MobileMediaSurface
-          accessibilityLabel={shownFrame ? label : undefined}
-          accessibilityElementsHidden={!shownFrame}
+          accessibilityLabel={shownFrame || hasNativePicture ? label : undefined}
+          accessibilityElementsHidden={!(shownFrame || hasNativePicture)}
           accessibilityIgnoresInvertColors
           active={active && ready}
           cornerRadius={browserCropCue.radius}
           hostClient={hostClient}
-          importantForAccessibility={shownFrame ? "auto" : "no-hide-descendants"}
+          importantForAccessibility={
+            shownFrame || hasNativePicture ? "auto" : "no-hide-descendants"
+          }
           mode={interactive ? "control" : "watch"}
           onState={onMediaState}
+          preserve
           style={styles.image}
           target={target}
           upscale={!isCropped}
@@ -678,6 +816,7 @@ function BrowserStreamView({
           }}
           onPointerCancel={() => {
             resetCursor();
+            activeGesture.current = null;
             touchGesture.cancel();
           }}
           {...gestures.panHandlers}

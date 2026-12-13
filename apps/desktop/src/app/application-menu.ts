@@ -11,6 +11,8 @@ import type {
   DesktopPersonalTabCommand,
 } from "@opensteer/protocol/desktop";
 import { desktopBridgeChannels } from "../bridge/desktop-bridge-channels.js";
+import type { DesktopHomeUiState } from "../home-ui/desktop-home-ui.js";
+import { pointMenu, type DesktopPointSettings } from "./point.js";
 import { desktopQuitShortcut } from "./electron-window.js";
 
 type ShortcutInput = Pick<Input, "alt" | "control" | "key" | "meta" | "shift">;
@@ -125,33 +127,44 @@ function updateItems(updates: {
   ];
 }
 
-/** The View menu's escape hatch: the Home's own UI or Opensteer's own, at any time. */
-export function showDesktopHomeUiMenu(
-  menu: Menu | null,
-  state: { readonly available: boolean; readonly standard: boolean },
-): void {
-  const item = menu?.getMenuItemById("standard-opensteer");
-  if (!item) return;
-  item.visible = state.available;
-  item.enabled = state.available;
-  item.checked = state.standard;
+/** Keep recovery reachable even when the selected build cannot be downloaded or started. */
+export function showDesktopHomeUiMenu(menu: Menu | null, state: DesktopHomeUiState): void {
+  const visible = (id: string, value: boolean) => {
+    const item = menu?.getMenuItemById(id);
+    if (item) item.visible = value;
+  };
+  visible("standard-opensteer", !!state.activeBuildId);
+  visible("restore-opensteer", !state.activeBuildId && !!state.restoreBuildId);
+  visible("interface-settings", !!state.deploymentId);
 }
 
-function homeUiItems(homeUi: {
-  readonly setStandard: (standard: boolean) => void;
+interface HomeUiActions {
+  readonly useStandard: () => void;
+  readonly settings: (restore: boolean) => void;
   readonly reload: () => void;
-}): MenuItemConstructorOptions[] {
+}
+
+function homeUiItems(homeUi: HomeUiActions): MenuItemConstructorOptions[] {
   return [
     {
       id: "standard-opensteer",
-      label: "Standard for this session",
-      type: "checkbox",
-      checked: false,
+      label: "Use Standard Interface…",
       visible: false,
-      enabled: false,
-      click: (item) => homeUi.setStandard(item.checked),
+      click: homeUi.useStandard,
     },
-    { id: "reload-home-ui", label: "Reload Opensteer", click: () => homeUi.reload() },
+    {
+      id: "restore-opensteer",
+      label: "Restore Custom Interface…",
+      visible: false,
+      click: () => homeUi.settings(true),
+    },
+    {
+      id: "interface-settings",
+      label: "Interface Settings…",
+      visible: false,
+      click: () => homeUi.settings(false),
+    },
+    { id: "reload-home-ui", label: "Reload Opensteer", click: homeUi.reload },
   ];
 }
 
@@ -173,13 +186,9 @@ export function createDesktopApplicationMenu(options: {
     readonly completely: () => void;
   };
   readonly workspaceContents: (window: BaseWindow) => WebContents | null;
-  readonly pointItems?: readonly MenuItemConstructorOptions[];
+  readonly pointSettings?: DesktopPointSettings;
   readonly browserKey?: (key: DesktopForwardedKey) => void;
-  /** Switches the window between the Home's own UI and Opensteer's own. */
-  readonly homeUi?: {
-    readonly setStandard: (standard: boolean) => void;
-    readonly reload: () => void;
-  };
+  readonly homeUi?: HomeUiActions;
 }): Menu {
   const mac = process.platform === "darwin";
   const name = options.displayName ?? "Opensteer";
@@ -259,7 +268,7 @@ export function createDesktopApplicationMenu(options: {
       label: "File",
       submenu: [
         command("New Tab", "CommandOrControl+T", { type: "new-tab" }),
-        ...(options.pointItems ?? []),
+        ...(options.pointSettings ? pointMenu(options.pointSettings) : []),
         {
           ...command("Reopen Closed Tab", "CommandOrControl+Shift+T", {
             type: "reopen-closed-tab",

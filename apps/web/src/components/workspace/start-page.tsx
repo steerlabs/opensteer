@@ -38,7 +38,6 @@ import {
   threadMark,
   webSearchUrl,
   type BrowserIdentityChoice,
-  type BrowserIdentityOpenInput,
   type HostClient,
   type HostSnapshot,
   type StartPageItem,
@@ -68,6 +67,7 @@ import { deviceRoute, devicesRoute } from "../devices/device-routes.js";
 import { OwnAppMark } from "../apps/app-cover.js";
 import { computerIcon } from "../computers/device-art.js";
 import { DeviceLabel } from "../computers/device-label.js";
+import { preconnectPage } from "../../media/media-viewer-registry.js";
 import { useHereId } from "../computers/here.js";
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
@@ -156,12 +156,18 @@ export function openWorkspaceWebLink(
     return;
   }
   const show = nav.beginPlaceOperation({ address: url });
+  const release = preconnectPage(hostClient, target, hereId);
   void hostClient.openTab(target, { typed: true }).then(
-    (tab) => show({ kind: "tab", tabId: tab.tabId }),
+    (tab) => {
+      if (!show.standing()) release?.();
+      show({ kind: "tab", tabId: tab.tabId });
+    },
     // The start page explains a refusal and offers its way through (a computer, a profile);
     // an outcome it cannot know is never repeated, only kept for the person to send again.
-    (error: unknown) =>
-      show.launcher({ address: url, open: classifyClientFailure(error).kind === "rejection" }),
+    (error: unknown) => {
+      release?.();
+      show.launcher({ address: url, open: classifyClientFailure(error).kind === "rejection" });
+    },
   );
 }
 
@@ -351,11 +357,13 @@ export const StartPage = memo(function StartPage({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [menu, setMenu] = useState<TileMenu | null>(null);
   const pickerRef = useRef<HTMLButtonElement | null>(null);
+  const cancelPreconnect = useRef<(() => void) | undefined>(undefined);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      cancelPreconnect.current?.();
     };
   }, []);
 
@@ -671,27 +679,35 @@ export const StartPage = memo(function StartPage({
     const show = nav.beginPlaceOperation({ replace: true });
     setPending(result.key);
     try {
-      if (action.kind === "open-tab") {
-        const tab = await hostClient.openTab(action.target);
-        show({ kind: "tab", tabId: tab.tabId });
-        return;
-      }
-      const url = action.kind === "open-url" ? action.url : webSearchUrl(action.query);
-      const target: BrowserIdentityOpenInput = placement
-        ? { ...action.target, placement }
-        : localRunner && action.target.identity.kind === "guest"
-          ? { ...action.target, placement: { kind: "runner", runnerId: localRunner } }
-          : newTabTarget(hostClient.getSnapshot(), action.target.identity, localMachineId);
-      rememberBrowsingChoice(scope, choice);
-      const page = pageOpenTarget(target, url, hostClient.getSnapshot().machines);
-      const local = beginLocalPage(hostClient, page, localMachineId);
+      const target =
+        action.kind === "open-tab"
+          ? action.target
+          : pageOpenTarget(
+              placement
+                ? { ...action.target, placement }
+                : localRunner && action.target.identity.kind === "guest"
+                  ? { ...action.target, placement: { kind: "runner", runnerId: localRunner } }
+                  : newTabTarget(hostClient.getSnapshot(), action.target.identity, localMachineId),
+              action.kind === "open-url" ? action.url : webSearchUrl(action.query),
+              hostClient.getSnapshot().machines,
+            );
+      if (action.kind !== "open-tab") rememberBrowsingChoice(scope, choice);
+      const local = beginLocalPage(hostClient, target, localMachineId);
       if (local) {
         show({ kind: "tab", tabId: local });
         return;
       }
-      const tab = await hostClient.openTab(page, { typed: result.kind === "address" });
+      cancelPreconnect.current = preconnectPage(hostClient, target, localMachineId);
+      const tab =
+        action.kind === "open-tab"
+          ? await hostClient.openTab(target)
+          : await hostClient.openTab(target, { typed: result.kind === "address" });
+      if (!show.standing()) cancelPreconnect.current?.();
+      cancelPreconnect.current = undefined;
       show({ kind: "tab", tabId: tab.tabId });
     } catch (error) {
+      cancelPreconnect.current?.();
+      cancelPreconnect.current = undefined;
       fail(error, result);
     } finally {
       if (mounted.current) setPending(null);

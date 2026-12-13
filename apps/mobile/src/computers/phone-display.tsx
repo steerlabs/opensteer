@@ -177,6 +177,8 @@ export function ComputerDisplay({
     [kind, sessionId, appKey, viewId, generation],
   );
   const { observe, picture: recovered } = ownerReconnect ?? {};
+  const observeRef = useRef(observe);
+  observeRef.current = observe;
   const restarting = ownerReconnect?.state === "reconnecting";
   const timedOut = ownerReconnect?.state === "timed-out";
   const controls = useRef<DisplayControlsHandle>(null);
@@ -188,7 +190,17 @@ export function ComputerDisplay({
   const decoder = useRef<NativeDecoder | null>(null);
   const [binary] = useState(() => phone && phoneDisplayBinary());
   const foreground = useAppForeground();
-  const [words, setWords] = useState<string | null>("Connecting…");
+  const [phoneStatusReason, setPhoneStatusReason] = useState<
+    ReturnType<typeof computerDisplayStatus>["reason"] | "connecting" | "decoder-unavailable"
+  >("connecting");
+  const words =
+    phoneStatusReason === "decoder-unavailable"
+      ? "Video sharing is unavailable"
+      : phoneStatusReason === "connecting"
+        ? "Connecting…"
+        : phoneStatusReason !== null
+          ? computerReasonWords(phoneStatusReason, { machine: label, target: label, phone })
+          : null;
   const [phoneShown, setShown] = useState(false);
   const drawn = useRef(phoneShown);
   drawn.current = phoneShown;
@@ -233,7 +245,7 @@ export function ComputerDisplay({
       // removal can reject after that view's tag is gone.
       if (!mounted.current || decoder.current !== instance || epoch.current !== next) return;
       setShown(false);
-      setWords("Video sharing is unavailable");
+      setPhoneStatusReason("decoder-unavailable");
     });
   }, []);
   const selectScope = useCallback(
@@ -312,7 +324,7 @@ export function ComputerDisplay({
       );
     const changed = () => {
       const snapshot = lease.getSnapshot();
-      if (source.kind === "owner-view") observe?.(source, snapshot);
+      if (source.kind === "owner-view") observeRef.current?.(source, snapshot);
       setDisplayState(snapshot);
       setTerminal(snapshot.connection === "closed");
       return snapshot;
@@ -366,11 +378,7 @@ export function ComputerDisplay({
     const phoneChanged = () => {
       const snapshot = changed();
       const status = computerDisplayStatus(snapshot, phone);
-      setWords(
-        status.reason
-          ? computerReasonWords(status.reason, { machine: label, target: label, phone })
-          : null,
-      );
+      setPhoneStatusReason(status.reason);
       if (
         snapshot.connection === "closed" ||
         snapshot.closeCode === displayViewerCloseCodes.loginEnded ||
@@ -513,11 +521,9 @@ export function ComputerDisplay({
     attached,
     foreground,
     hostClient,
-    observe,
     resetDecoder,
     scope,
     source,
-    label,
     phone,
     interactive,
     binary,
@@ -534,6 +540,28 @@ export function ComputerDisplay({
     [source],
   );
   const [mediaAttempt, setMediaAttempt] = useState(0);
+  // Keep same-target native surfaces mounted across recoverable authority rebinds while
+  // still remounting on principal/client changes or explicit Retry.
+  const mediaSurfaceOwner = useRef({ hostClient, authority: authorityKey, epoch: 0 });
+  if (
+    mediaSurfaceOwner.current.hostClient !== hostClient ||
+    (authorityKey !== null &&
+      mediaSurfaceOwner.current.authority !== null &&
+      mediaSurfaceOwner.current.authority !== authorityKey)
+  ) {
+    mediaSurfaceOwner.current = {
+      hostClient,
+      authority: authorityKey,
+      epoch: mediaSurfaceOwner.current.epoch + 1,
+    };
+  } else if (authorityKey !== null) {
+    mediaSurfaceOwner.current.authority = authorityKey;
+  }
+  const mediaSurfaceKey = JSON.stringify([
+    mediaSurfaceOwner.current.epoch,
+    sourceKey,
+    mediaAttempt,
+  ]);
   const mediaIdentity = JSON.stringify([sourceKey, authorityKey, mediaAttempt]);
   const [reported, setReported] = useState<{
     readonly identity: string;
@@ -636,13 +664,13 @@ export function ComputerDisplay({
           />
         ) : (
           <MobileMediaSurface
-            key={mediaIdentity}
-            active={active && foreground && !timedOut}
+            key={mediaSurfaceKey}
+            active={active && foreground && !timedOut && authorityKey !== null}
             cornerRadius={0}
             hostClient={hostClient}
             mode={interactive ? "control" : "watch"}
             onState={onMediaState}
-            preserve
+            preserve={authorityKey !== null || restarting}
             style={[StyleSheet.absoluteFill, (restarting || timedOut) && { opacity: 0 }]}
             target={mediaTarget}
             upscale

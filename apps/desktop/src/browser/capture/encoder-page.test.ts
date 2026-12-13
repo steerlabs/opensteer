@@ -32,7 +32,12 @@ function makeMedia() {
   return { track, getVideoTracks: () => [track], getTracks: () => [track] };
 }
 
-async function setupPage(options: { withGetUserMedia?: boolean } = {}) {
+async function setupPage(
+  options: {
+    withGetUserMedia?: boolean;
+    isConfigSupported?: (config: VideoEncoderConfig) => Promise<{ supported?: boolean }>;
+  } = {},
+) {
   vi.useFakeTimers();
   const events: unknown[] = [];
   let onMessage: (event: unknown) => void;
@@ -73,6 +78,11 @@ async function setupPage(options: { withGetUserMedia?: boolean } = {}) {
     },
   );
   vi.stubGlobal("Worker", FakeWorker);
+  if (options.isConfigSupported) {
+    vi.stubGlobal("VideoEncoder", {
+      isConfigSupported: options.isConfigSupported,
+    });
+  }
   await import("./encoder-page.js");
 
   function message(
@@ -113,6 +123,50 @@ async function setupPage(options: { withGetUserMedia?: boolean } = {}) {
 }
 
 describe("encoder page", () => {
+  it("closes the port and reports a synchronous worker construction failure immediately", async () => {
+    const { events, start, getDisplayMedia } = await setupPage();
+    vi.stubGlobal(
+      "Worker",
+      class {
+        constructor() {
+          throw new Error("worker unavailable");
+        }
+      },
+    );
+    const port = start(10);
+    expect(port.close).toHaveBeenCalledOnce();
+    expect(getDisplayMedia).not.toHaveBeenCalled();
+    expect(events).toEqual([
+      { type: "ready" },
+      { type: "start-failed", captureId: 10, stream: 4, reason: "worker unavailable" },
+    ]);
+  });
+
+  it("defers a worker error during acquisition until capture settles and releases a late track once", async () => {
+    const { events, start, getDisplayMedia, workers } = await setupPage();
+    const pending = Promise.withResolvers<ReturnType<typeof makeMedia>>();
+    getDisplayMedia.mockReturnValueOnce(pending.promise);
+    const port = start(13);
+    workers[0]!.onerror?.({ message: "worker failed" });
+    expect(port.close).toHaveBeenCalledOnce();
+    expect(workers[0]!.terminate).toHaveBeenCalledOnce();
+    expect(events).toEqual([{ type: "ready" }]);
+    const media = makeMedia();
+    pending.resolve(media);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(media.track.stop).toHaveBeenCalledOnce();
+    expect(events).toEqual([
+      { type: "ready" },
+      {
+        type: "start-failed",
+        captureId: 13,
+        stream: 4,
+        reason: "worker failed",
+      },
+    ]);
+    expect(workers[0]!.postMessage).not.toHaveBeenCalled();
+  });
+
   it("waits for the worker before acknowledging start and reports constraint failures", async () => {
     const { events, start, getDisplayMedia, workers } = await setupPage();
     const media = makeMedia();
@@ -202,7 +256,7 @@ describe("encoder page", () => {
     expect(first.track.stop).toHaveBeenCalledOnce();
     expect(other.track.stop).not.toHaveBeenCalled();
     expect(workers[0]!.postMessage.mock.calls.slice(1)).toEqual([
-      [{ type: "still", captureId: 31, jpeg }],
+      [{ type: "still", captureId: 31, jpeg }, [jpeg.buffer]],
       [{ type: "stop", captureId: 31 }],
     ]);
     expect(workers[1]!.postMessage.mock.calls.slice(1)).toEqual([
@@ -229,7 +283,9 @@ describe("encoder page", () => {
     pending.resolve(media);
     await Promise.resolve();
     expect(media.track.stop).toHaveBeenCalledOnce();
-    expect(workers).toHaveLength(0);
+    expect(workers).toHaveLength(1);
+    expect(workers[0]!.terminate).toHaveBeenCalledOnce();
+    expect(workers[0]!.postMessage).not.toHaveBeenCalled();
     expect(events).toContainEqual({
       type: "start-failed",
       captureId: 41,
@@ -357,6 +413,100 @@ describe("encoder page", () => {
       stream: 4,
       reason: "track-ended",
     });
+  });
+
+  it("caches the boot-time VideoEncoder codec probe once and passes cachedCodec to every worker", async () => {
+    const isConfigSupported = vi.fn(async (config: VideoEncoderConfig) => {
+      // Reject High profile candidates, accept CBR on Main profile (avc1.4d4028).
+      if (config.codec.startsWith("avc1.64")) return { supported: false };
+      return {
+        supported: config.codec === "avc1.4d4028" && config.bitrateMode === "constant",
+      };
+    });
+    const { start, workers } = await setupPage({ isConfigSupported });
+    await vi.advanceTimersByTimeAsync(0);
+
+    const probesAfterBoot = isConfigSupported.mock.calls.length;
+    expect(probesAfterBoot).toBeGreaterThan(0);
+
+    start(81);
+    await vi.advanceTimersByTimeAsync(0);
+    start(82);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(isConfigSupported).toHaveBeenCalledTimes(probesAfterBoot);
+    expect(workers).toHaveLength(2);
+    for (const worker of workers) {
+      expect(worker.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "start",
+          cachedCodec: {
+            codec: "avc1.4d4028",
+            hardwareAcceleration: "prefer-hardware",
+            bitrateMode: "constant",
+          },
+        }),
+        expect.any(Array),
+      );
+    }
+  });
+
+  it("creates the worker concurrently with source acquisition and terminates unadopted workers on failure", async () => {
+    const { events, start, getDisplayMedia, workers } = await setupPage();
+    const pending = Promise.withResolvers<ReturnType<typeof makeMedia>>();
+    getDisplayMedia.mockReturnValueOnce(pending.promise);
+
+    start(91);
+    // Worker is already constructed while getDisplayMedia is still pending.
+    expect(workers).toHaveLength(1);
+    expect(workers[0]!.postMessage).not.toHaveBeenCalled();
+
+    pending.reject(new Error("permission denied"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(workers[0]!.terminate).toHaveBeenCalledOnce();
+    expect(workers[0]!.postMessage).not.toHaveBeenCalled();
+    expect(events).toContainEqual({
+      type: "start-failed",
+      captureId: 91,
+      stream: 4,
+      reason: "permission denied",
+    });
+  });
+
+  it("defers start-failed and skips getDisplayMedia fallback if worker crashes during getUserMedia", async () => {
+    const { events, start, getUserMedia, getDisplayMedia, workers } = await setupPage({
+      withGetUserMedia: true,
+    });
+    const pending = Promise.withResolvers<ReturnType<typeof makeMedia>>();
+    getUserMedia.mockReturnValueOnce(pending.promise);
+
+    const port = start(92, undefined, origin, {
+      mediaSourceId: "web-contents-media-stream://tab-92",
+    });
+    expect(workers).toHaveLength(1);
+
+    // Worker fails while getUserMedia is still in flight.
+    workers[0]!.onerror?.({ message: "worker-boot-crash" });
+    expect(port.close).toHaveBeenCalledOnce();
+    expect(workers[0]!.terminate).toHaveBeenCalledOnce();
+    // Main must NOT see start-failed yet so it does not grant the next capture's display slot early.
+    expect(events).toEqual([{ type: "ready" }]);
+
+    // When getUserMedia later rejects with a non-NotReadableError, fallback getDisplayMedia must NOT run.
+    pending.reject(new Error("transient tab capture error"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(getDisplayMedia).not.toHaveBeenCalled();
+    expect(events).toEqual([
+      { type: "ready" },
+      {
+        type: "start-failed",
+        captureId: 92,
+        stream: 4,
+        reason: "worker-boot-crash",
+      },
+    ]);
   });
 });
 

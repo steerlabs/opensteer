@@ -388,6 +388,16 @@
   --browser-region-radius: 0px;
 }
 
+.browser-opening-still {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center top;
+  pointer-events: none;
+}
+
 .browser-stage > .place-state {
   position: absolute;
   inset: 0;
@@ -1220,7 +1230,8 @@ button.surface-chip:hover {
   border-radius: var(--browser-region-radius, 0px);
 }
 .browser-frame > canvas {
-  object-fit: fill;
+  object-fit: contain;
+  object-position: center top;
 }
 
 .omnibox-results.omnibox-results--toolbar {

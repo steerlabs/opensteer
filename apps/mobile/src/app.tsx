@@ -736,7 +736,7 @@ export function App(): ReactNode {
   if (startupFailure !== null) {
     return (
       <SafeAreaProvider>
-        <StatusBar style="light" />
+        {Platform.OS === "ios" ? null : <StatusBar style="light" />}
         <StartupFailureView detail={startupFailure.detail} title={startupFailure.title} />
       </SafeAreaProvider>
     );
@@ -773,7 +773,7 @@ export function App(): ReactNode {
                   <MobileNotificationsProvider notifications={notifications}>
                     <SafeAreaProvider>
                       <NativeLayoutProvider>
-                        <StatusBar style="light" />
+                        {Platform.OS === "ios" ? null : <StatusBar style="light" />}
                         <IphoneAppsNotice controller={iphone} />
                         <DeviceConnectedNotice controller={iphone} />
                         {linkFailure === null ? null : (

@@ -14,6 +14,7 @@ import {
   occlusionClearance,
   sidebarBottom,
   sidebarTop,
+  tapFloor,
   type PagePair,
   type PairInput,
   type ShellInput,
@@ -295,23 +296,29 @@ describe("occlusion clearance", () => {
 });
 
 describe("the sidebar's ends", () => {
-  it("stays under any status bar, and rises only into iPhone Duo's band", () => {
-    // iPhone 17 Pro and iPhone Air: the clock stands over the sidebar.
-    expect(sidebarTop(62, 0, true)).toBe(62);
-    expect(sidebarTop(68, 0, true)).toBe(68);
-    // iPhone Duo's inner screen, level with the Menu button.
-    expect(sidebarTop(82, 0, true)).toBe(26);
+  it("stays under any status bar, and rises only into iPhone Duo's top band", () => {
+    // iPhone 17 Pro and iPhone Air: out of band, clock stands over the sidebar.
+    expect(sidebarTop({ inBand: false, rowTop: 62 }, 0)).toBe(62);
+    expect(sidebarTop({ inBand: false, rowTop: 68 }, 0)).toBe(68);
+    // iPhone Duo's inner screen: in band, level with UIKit's band row.
+    expect(sidebarTop({ inBand: true, rowTop: 28 }, 0)).toBe(28);
     // Its cover, whose status bar stands aside: only the screen's corner is left.
-    expect(sidebarTop(0, 0, true)).toBe(8);
-    // An Android status bar is always over the sidebar, however tall its cutout.
-    expect(sidebarTop(82, 0, false)).toBe(82);
+    expect(sidebarTop({ inBand: false, rowTop: 0 }, 0)).toBe(8);
+    // An Android status bar is always out of band, however tall its cutout.
+    expect(sidebarTop({ inBand: false, rowTop: 82 }, 0)).toBe(82);
   });
 
-  it("drops below a reported obstruction wherever the head would rise to", () => {
-    expect(sidebarTop(82, 60, true)).toBe(60);
+  it("drops below a reported obstruction out of the band, and keeps the band's row in it", () => {
+    expect(sidebarTop({ inBand: false, rowTop: 28 }, 60)).toBe(60);
+    // In band the band already stands clear of what is reserved inside it, beside the status
+    // items: dropping the row under it while keeping the band's sides strands the head's controls.
+    expect(sidebarTop({ inBand: true, rowTop: 28 }, 60)).toBe(28);
   });
 
   it("gives back only the empty part of iOS's indicator zone, and none of Android's bar", () => {
+    expect(tapFloor(34, true)).toBe(20);
+    expect(tapFloor(14, true)).toBe(14);
+    expect(tapFloor(48, false)).toBe(48);
     expect(sidebarBottom(34, 0, true)).toBe(20);
     expect(sidebarBottom(20, 0, true)).toBe(20);
     expect(sidebarBottom(0, 0, true)).toBe(8);

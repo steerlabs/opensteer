@@ -1,3 +1,4 @@
+import type { DesktopPointSettings } from "../app/point.js";
 import type { DesktopWebLinks } from "../app/web-links.js";
 import type { DesktopPasskeyRequests } from "../passkeys/passkey-requests.js";
 import type { DesktopDownloads } from "../downloads/desktop-downloads.js";
@@ -41,6 +42,10 @@ export interface BridgeEnvelope {
 }
 
 export interface DesktopBridgeOptions {
+  readonly pointSettings?: Pick<
+    DesktopPointSettings,
+    "state" | "subscribe" | "setEnabled" | "setShortcut"
+  >;
   readonly pointSubscription?: (sender: WebContents, input: DesktopPointSubscription) => void;
   readonly iphone?: {
     readonly service: import("../iphone/iphone-service.js").IphoneService;
@@ -85,6 +90,10 @@ export interface DesktopBridgeOptions {
   readonly relaunchApp?: () => void;
   /** Shows Opensteer's own UI in the window at `path`, in place of the Home's own UI. */
   readonly openStandardUi?: (path: string | undefined) => void | Promise<void>;
+  readonly interfaceWindow?: Pick<
+    import("../home-ui/desktop-home-ui.js").DesktopHomeUi,
+    "standardUiReason" | "openHomeUi"
+  >;
   /** The Home's own UI the window shows; without it no Home's own UI is admitted. */
   readonly homeUi?: {
     /** Whether the Home's own UI at `origin` is the one the window may show now. */
@@ -286,6 +295,7 @@ export interface DesktopBridgeOptions {
 export interface DesktopBridgeContext {
   readonly downloadsSenders: Set<WebContents>;
   readonly updatesSenders: Set<WebContents>;
+  readonly pointSettingsSenders: Set<WebContents>;
   readonly telemetrySenders: Set<WebContents>;
   readonly linkedAndroidDevices: Set<string>;
   readonly accessSenders: Set<WebContents>;

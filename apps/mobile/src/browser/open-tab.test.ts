@@ -1,7 +1,8 @@
 import type { HostClient } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
-import { BrowserProfileIdSchema } from "@opensteer/core";
-import { expect, it, vi } from "vitest";
+import { BrowserProfileIdSchema, DeviceIdSchema } from "@opensteer/core";
+import { afterEach, expect, it, vi } from "vitest";
+import { registerMobileMediaHost } from "./media-host-registry.js";
 
 vi.mock("@react-navigation/native", () => ({
   StackActions: {
@@ -18,7 +19,30 @@ vi.mock("@react-navigation/native", () => ({
 }));
 
 const { StackActions } = await import("@react-navigation/native");
-const { openMobileTab } = await import("./open-tab.js");
+const { openMobileTab, preconnectRemotePageMedia } = await import("./open-tab.js");
+
+const globalWithExpo = globalThis as {
+  expo?: {
+    modules?: {
+      PhoneDisplay?: {
+        preconnectMediaLink?: (
+          url: string,
+          authHeader: string,
+          apiVersion?: string,
+        ) => Promise<void> | void;
+      };
+    };
+  };
+};
+const originalExpo = globalWithExpo.expo;
+
+afterEach(() => {
+  if (originalExpo === undefined) {
+    delete globalWithExpo.expo;
+  } else {
+    globalWithExpo.expo = originalExpo;
+  }
+});
 
 it("replaces OpeningTab with WorkspaceBrowser without prematurely retaining the browser viewer", async () => {
   const host = new MockHostClient({ latencyMs: 0 });
@@ -92,6 +116,242 @@ it("replaces OpeningTab with WorkspaceBrowser without prematurely retaining the 
         target: "stack",
       }),
     );
+  } finally {
+    host.dispose();
+  }
+});
+
+it("preconnects the native media link concurrently with openTab for foreground remote webpages only", async () => {
+  const preconnectMediaLink = vi.fn();
+  globalWithExpo.expo = { modules: { PhoneDisplay: { preconnectMediaLink } } };
+
+  const host = new MockHostClient({ latencyMs: 0 });
+  await host.load();
+  try {
+    const work = host.getSnapshot().browserProfiles.find((profile) => profile.name === "Work")!;
+    const current = vi.fn(async () => "Bearer async-token");
+    registerMobileMediaHost(host, {
+      origin: "https://media.example",
+      authorization: {
+        cached: () => "Bearer cached-token",
+        current,
+      },
+    });
+
+    const events: string[] = [];
+    preconnectMediaLink.mockImplementation(() => {
+      events.push("preconnect");
+    });
+    const realOpenTab = host.openTab.bind(host);
+    vi.spyOn(host, "openTab").mockImplementation(async (target) => {
+      events.push("openTab");
+      return realOpenTab(target);
+    });
+
+    const routes: { key: string; name: string; params?: Record<string, unknown> | undefined }[] = [
+      { key: "home", name: "Home" },
+    ];
+    const navigation = {
+      dispatch: (action: {
+        type: string;
+        payload?: { name?: string; params?: Record<string, unknown> };
+        source?: string;
+      }) => {
+        if (action.type === "PUSH" && action.payload?.name) {
+          routes.push({
+            key: `route-${routes.length}`,
+            name: action.payload.name,
+            params: action.payload.params,
+          });
+        }
+      },
+      getState: () => ({ key: "stack", index: routes.length - 1, routes }),
+    };
+
+    await openMobileTab({
+      address: "https://example.com/",
+      deploymentId: "dep_1",
+      failed: vi.fn(),
+      hostClient: host as unknown as HostClient,
+      navigation: navigation as never,
+      target: {
+        kind: "page",
+        profileId: BrowserProfileIdSchema.parse(work.id),
+        url: "https://example.com/",
+      },
+    });
+
+    expect(events).toEqual(["preconnect", "openTab"]);
+    expect(preconnectMediaLink).toHaveBeenCalledTimes(1);
+    expect(preconnectMediaLink).toHaveBeenCalledWith(
+      "wss://media.example/v1/media",
+      "Bearer cached-token",
+      expect.any(String),
+    );
+    expect(current).not.toHaveBeenCalled();
+
+    // Skips preconnect when backgrounded, targeting this phone locally, or opening a non-page target.
+    preconnectMediaLink.mockClear();
+    preconnectRemotePageMedia(
+      host as unknown as HostClient,
+      {
+        kind: "page",
+        profileId: BrowserProfileIdSchema.parse(work.id),
+        url: "https://example.com/",
+      },
+      { foreground: false },
+    );
+    preconnectRemotePageMedia(
+      host as unknown as HostClient,
+      {
+        kind: "page",
+        profileId: BrowserProfileIdSchema.parse(work.id),
+        url: "https://example.com/",
+      },
+      { foreground: true, localMachineId: work.homeRunnerId },
+    );
+    preconnectRemotePageMedia(
+      host as unknown as HostClient,
+      {
+        kind: "page",
+        guest: true,
+        computerId: DeviceIdSchema.parse(work.homeRunnerId),
+        url: "https://example.com/",
+      },
+      { foreground: true, localMachineId: work.homeRunnerId },
+    );
+    preconnectRemotePageMedia(
+      host as unknown as HostClient,
+      {
+        kind: "window",
+        computerId: DeviceIdSchema.parse(work.homeRunnerId),
+        bundleId: "com.apple.Notes",
+      },
+      { foreground: true },
+    );
+    expect(preconnectMediaLink).not.toHaveBeenCalled();
+
+    // Falls back to async current() authorization when no cached credential is present yet.
+    const coldHost = new MockHostClient({ latencyMs: 0 });
+    await coldHost.load();
+    try {
+      const coldCurrent = vi.fn(async () => "Bearer cold-token");
+      registerMobileMediaHost(coldHost, {
+        origin: "https://cold-media.example",
+        authorization: { cached: () => null, current: coldCurrent },
+      });
+      preconnectRemotePageMedia(
+        coldHost as unknown as HostClient,
+        {
+          kind: "page",
+          profileId: BrowserProfileIdSchema.parse(work.id),
+          url: "https://example.com/",
+        },
+        { foreground: true },
+      );
+      await vi.waitFor(() => expect(preconnectMediaLink).toHaveBeenCalledTimes(1));
+      expect(coldCurrent).toHaveBeenCalledTimes(1);
+      expect(preconnectMediaLink).toHaveBeenCalledWith(
+        "wss://cold-media.example/v1/media",
+        "Bearer cold-token",
+        expect.any(String),
+      );
+    } finally {
+      coldHost.dispose();
+    }
+  } finally {
+    host.dispose();
+  }
+});
+
+it("skips preconnectRemotePageMedia when unauthenticated or when logout/deployment-switch occurs while auth is in flight", async () => {
+  const preconnectMediaLink = vi.fn();
+  globalWithExpo.expo = { modules: { PhoneDisplay: { preconnectMediaLink } } };
+
+  const host = new MockHostClient({ latencyMs: 0 });
+  await host.load();
+  try {
+    const work = host.getSnapshot().browserProfiles.find((profile) => profile.name === "Work")!;
+    const baseSnapshot = host.getSnapshot();
+    const target = {
+      kind: "page" as const,
+      profileId: BrowserProfileIdSchema.parse(work.id),
+      url: "https://example.com/",
+    };
+
+    // 1. Unauthenticated / missing user / missing deploymentId: skips preconnect and never calls current().
+    let snapshotOverride = {
+      ...baseSnapshot,
+      session: "authentication-required" as const,
+      user: null,
+    };
+    const snapshotSpy = vi
+      .spyOn(host, "getSnapshot")
+      .mockImplementation(() => snapshotOverride as unknown as typeof baseSnapshot);
+    const unauthCurrent = vi.fn(async () => "Bearer should-not-run");
+    registerMobileMediaHost(host, {
+      origin: "https://unauth-media.example",
+      authorization: { cached: () => "Bearer cached-token", current: unauthCurrent },
+    });
+    preconnectRemotePageMedia(host as unknown as HostClient, target, { foreground: true });
+    snapshotOverride = { ...baseSnapshot, user: null } as unknown as typeof snapshotOverride;
+    preconnectRemotePageMedia(host as unknown as HostClient, target, { foreground: true });
+    snapshotOverride = {
+      ...baseSnapshot,
+      deploymentId: null,
+    } as unknown as typeof snapshotOverride;
+    preconnectRemotePageMedia(host as unknown as HostClient, target, { foreground: true });
+    expect(preconnectMediaLink).not.toHaveBeenCalled();
+    expect(unauthCurrent).not.toHaveBeenCalled();
+
+    // 2. Logout while authorization.current() is in flight: must NOT preconnect when token resolves.
+    snapshotOverride = baseSnapshot as unknown as typeof snapshotOverride;
+    let resolveLogoutAuth!: (header: string | null) => void;
+    registerMobileMediaHost(host, {
+      origin: "https://logout-media.example",
+      authorization: {
+        cached: () => null,
+        current: () =>
+          new Promise<string | null>((resolve) => {
+            resolveLogoutAuth = resolve;
+          }),
+      },
+    });
+    preconnectRemotePageMedia(host as unknown as HostClient, target, { foreground: true });
+    snapshotOverride = {
+      ...baseSnapshot,
+      session: "authentication-required" as const,
+      user: null,
+    };
+    resolveLogoutAuth("Bearer stale-after-logout");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(preconnectMediaLink).not.toHaveBeenCalled();
+
+    // 3. Deployment switch while authorization.current() is in flight: must NOT preconnect.
+    snapshotOverride = baseSnapshot as unknown as typeof snapshotOverride;
+    let resolveSwitchAuth!: (header: string | null) => void;
+    registerMobileMediaHost(host, {
+      origin: "https://switch-media.example",
+      authorization: {
+        cached: () => null,
+        current: () =>
+          new Promise<string | null>((resolve) => {
+            resolveSwitchAuth = resolve;
+          }),
+      },
+    });
+    preconnectRemotePageMedia(host as unknown as HostClient, target, { foreground: true });
+    snapshotOverride = {
+      ...baseSnapshot,
+      deploymentId: "dep_other_deployment",
+    } as unknown as typeof snapshotOverride;
+    resolveSwitchAuth("Bearer stale-after-switch");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(preconnectMediaLink).not.toHaveBeenCalled();
+
+    snapshotSpy.mockRestore();
   } finally {
     host.dispose();
   }

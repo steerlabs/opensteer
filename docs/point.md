@@ -1,22 +1,29 @@
 # Point and ask
 
-Point puts a picture of what you mean into a task. For example, select a row on your
+Point and Ask adds a picture or highlighted text to a task. For example, select a row on your
 MacBook, ask the agent on your Mac mini to look into it, and open the task on your
 iPhone to read the answer or reply.
 
 ## Picking on a Mac
 
 1. Open the desktop app and sign in to your Home. Move your pointer to the display you want.
-2. Press **⌥ Space** or choose **File → Point and Ask**. You can change or turn off
-   the global shortcut under **File → Point Shortcut**. If another app already has
-   the shortcut, use the menu or select **⌃ ⌥ P**.
-3. Click an outlined item or drag across an area of the frozen display. Escape or a
-   right-click cancels. Screen Recording is required for Opensteer Computer Use.
-   Accessibility lets the picker suggest a box when the app exposes the item.
-   You can always draw the box yourself.
-4. Review the picture. Click its thumbnail to enlarge it. Use the shortcut again to
-   include another area, even in the same app. Remove any picture you don't want.
+2. To ask about text, highlight it in the source app first. Press **⌥ Space** or
+   choose **File → Point and Ask…**.
+3. When the selected-text chip appears, press **Return** or click the chip to include
+   the text. For a picture, click an outlined item or drag across the frozen display.
+   Escape or a right-click cancels.
+4. Review your selection. Click a picture to enlarge it. Use the shortcut again to
+   include another selection. Remove anything you don't want.
 5. Type your question. Confirm the destination, then press Return. Shift-Return adds a line.
+
+In **Settings → General → Behavior**, turn off **Point and Ask** to disable both
+the global shortcut and viewer picker on this Mac. To keep the picker, change
+**Point shortcut** to **⌃ ⌥ P** or **No shortcut**. You can also change the
+shortcut under **File → Point Shortcut**.
+
+Opensteer Computer Use needs Screen Recording to freeze the display. Accessibility
+lets the picker suggest an outline or offer highlighted text when the app exposes it.
+You can always draw the box yourself.
 
 In the web or desktop workspace, choose **Point and ask** in a live streamed page,
 Mac window, or phone viewer. Drag with a mouse or finger on the frozen picture.
@@ -42,7 +49,8 @@ Sign in to the same Home as the same person on another device to continue it.
 
 ## What you share
 
-The standard interface keeps the crop local until you send. The attachment name
+The standard interface keeps selections local until you send. Highlighted text
+appears as a quote above your question. The image attachment name
 uses the source label you see, such as `Notes selection.jpg`. The image follows
 normal attachment storage and task history. Check for private information before
 sending. A suggested outline uses only geometry. A hand-drawn area can include
@@ -54,20 +62,23 @@ identity matches the viewed page. A page reference includes its address. The usu
 device access and approval checks still apply. An image is a moment in time.
 It carries no durable locator for an item that moves or changes.
 
-A custom Home interface receives a Mac crop only after you confirm sharing it
+A custom Home interface receives a picture or selected text only after you confirm sharing it
 with that interface. Once shared, the interface decides how to handle it.
 
 ## Custom interfaces
 
 Subscribe through the optional desktop bridge method `onPoint(deploymentId, listener)`
 while signed in. Dispose the returned subscription when the login changes. A pick
-comes from a native action. The callback receives an event and a function that
-raises the workspace. A null crop dismisses the preview. The optional panel permit
-is reserved for the bundled interface. A custom build can use its own composer.
+comes from a native action. The callback receives the event, a function to raise
+the workspace and a function to resize the bundled panel. Each crop contains
+either `jpeg` or `selectedText` with an optional `trimmed` flag. A null crop
+dismisses the preview. The panel permit is reserved for the bundled interface.
+A custom build can use its own composer.
 
 The `@opensteer/client/composer-shelf` package exports `PointSelection<Image>`,
 `pointPixels`, `pointImageName`, `pointPlaces` and `pointTasks`. A picker supplies a
-local image, a unique ID, a source label and optionally a standard place reference.
-Each image gets an attachment. References to the same place can be combined.
+local image or text, a unique ID, a source label and optionally a standard place
+reference. Use `pointBody` to quote text. Each image gets an attachment.
+References to the same place can be combined.
 Use the existing task creation and reply paths. A point needs no new model tool,
 agent session, transport or database record.

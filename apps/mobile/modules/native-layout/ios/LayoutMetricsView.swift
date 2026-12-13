@@ -67,7 +67,8 @@ final class LayoutMetricsView: ExpoView {
     guard window != nil, bounds.width > 0, bounds.height > 0, let hasHinge else { return }
     var verticalBarEdge = "none"
     var regions: [[String: Any]] = []
-    var bottomBarInset: CGFloat?
+    let bottomBarInset = BarRegions.bottom(of: self)
+    let topBarInsets = BarRegions.top(of: self)
     #if canImport(UIKit, _version: 9127.0.85)
     if #available(iOS 27.1, *) {
       let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
@@ -76,8 +77,6 @@ final class LayoutMetricsView: ExpoView {
       case .trailing: verticalBarEdge = rtl ? "left" : "right"
       default: break
       }
-      // Where UIKit floats a bar as tall as the composer capsule (48pt), level with its tab bar.
-      bottomBarInset = edgeInsets(for: .bar(onEdge: UIRectEdge.bottom, extent: 48)).bottom
       for kind in [UIView.ReservedRegion.Kind.division, .occlusion] {
         for region in reservedRegions(kind: kind) where region.isActive {
           let frame = region.frame.intersection(bounds)
@@ -109,6 +108,14 @@ final class LayoutMetricsView: ExpoView {
     ]
     if let bottomBarInset {
       metrics["bottomBarInset"] = bottomBarInset
+    }
+    if let topBarInsets {
+      metrics["topBarInsets"] = [
+        "top": topBarInsets.top,
+        "left": topBarInsets.left,
+        "bottom": topBarInsets.bottom,
+        "right": topBarInsets.right,
+      ]
     }
     let next = metrics as NSDictionary
     guard lastMetrics?.isEqual(next) != true else { return }

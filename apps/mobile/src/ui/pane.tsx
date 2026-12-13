@@ -1,11 +1,33 @@
-import { createContext, useContext, useMemo, type ReactNode } from "react";
-import { View, type StyleProp, type ViewStyle } from "react-native";
-import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import {
+  I18nManager,
+  StyleSheet,
+  View,
+  type LayoutChangeEvent,
+  type NativeSyntheticEvent,
+  type StyleProp,
+  type ViewProps,
+  type ViewStyle,
+} from "react-native";
+import {
+  SafeAreaProvider,
+  useSafeAreaFrame,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
+import {
+  NativePaneBarInsetsView,
+  type NativeEdgeInsets,
+  type NativePaneBarInsets,
+} from "../../modules/native-layout/index.js";
 import { noInsets, type EdgeInsets } from "../layout.js";
+import { useNativeLayoutMetrics } from "./native-layout.js";
+import { physicalPadding } from "./physical-edges.js";
+import { deriveTopBand, topBarExtent, type TopBand } from "./top-band.js";
 
 const ClearanceContext = createContext<EdgeInsets>(noInsets);
 const GeometryContext = createContext("");
 const InViewContext = createContext(true);
+const PaneBarContext = createContext<NativeEdgeInsets | null | undefined>(undefined);
 
 /**
  * One pane of a layout surface: a sidebar column, the stack beside it, a page
@@ -45,15 +67,74 @@ export function Pane(props: {
   const parent = useContext(GeometryContext);
   const geometry = props.geometry === undefined ? parent : `${parent}/${props.geometry}`;
   const inView = useContext(InViewContext) && props.hidden !== true;
+  const root = useNativeLayoutMetrics();
+  const rootInBand =
+    root !== null &&
+    deriveTopBand({
+      bar: root.topBarInsets ?? null,
+      clearance: noInsets,
+      safe: root.safeArea,
+      width: root.width,
+    }).inBand;
+  const [ownBar, setOwnBar] = useState<NativeEdgeInsets | null>(null);
+  const onBarInsetsChange = useCallback((event: NativeSyntheticEvent<NativePaneBarInsets>) => {
+    const next = event.nativeEvent.top;
+    setOwnBar((prev) =>
+      prev !== null &&
+      prev.top === next.top &&
+      prev.left === next.left &&
+      prev.bottom === next.bottom &&
+      prev.right === next.right
+        ? prev
+        : next,
+    );
+  }, []);
+  // Keep the passive observer mounted whenever native layout metrics are active so a transient
+  // status-bar veil never tears it down or drops its restoration event. Seed from root until
+  // this pane's own observer reports where it stands in the window.
+  const paneBar = rootInBand ? (ownBar ?? root.topBarInsets ?? null) : null;
   return (
     <SafeAreaProvider style={props.style} testID={props.testID}>
+      {root !== null && NativePaneBarInsetsView !== null ? (
+        <NativePaneBarInsetsView
+          geometry={geometry}
+          onBarInsetsChange={onBarInsetsChange}
+          pointerEvents="none"
+          style={StyleSheet.absoluteFill}
+          testID={`pane-bar:${geometry}`}
+        />
+      ) : null}
       <GeometryContext.Provider value={geometry}>
         <InViewContext.Provider value={inView}>
-          <ClearanceContext.Provider value={clearance}>{props.children}</ClearanceContext.Provider>
+          <ClearanceContext.Provider value={clearance}>
+            <PaneBarContext.Provider value={paneBar}>{props.children}</PaneBarContext.Provider>
+          </ClearanceContext.Provider>
         </InViewContext.Provider>
       </GeometryContext.Provider>
     </SafeAreaProvider>
   );
+}
+
+/**
+ * Hands a layer the clearance its surface measured over it where the layer
+ * cannot be a pane of its own: the drawer, which slides over the screen, so a
+ * native view measuring where it stands would read a place it is only passing
+ * through. Its safe area and bar band stay the window's; this joins them the
+ * way a pane's clearance does, so its top band and content insets account for
+ * what the surface reserves over it in one place.
+ */
+export function PaneClearance(props: {
+  readonly children: ReactNode;
+  readonly clearance: EdgeInsets;
+}): ReactNode {
+  const { bottom, left, right, top } = props.clearance;
+  const clearance = useMemo(() => ({ bottom, left, right, top }), [bottom, left, right, top]);
+  return <ClearanceContext.Provider value={clearance}>{props.children}</ClearanceContext.Provider>;
+}
+
+/** The obstructions over this pane as edge distances, apart from its safe area. */
+export function usePaneClearance(): EdgeInsets {
+  return useContext(ClearanceContext);
 }
 
 /**
@@ -85,6 +166,90 @@ export function useContentInsets(): EdgeInsets {
 }
 
 /**
+ * Where a pane's own top row stands: inside iPhone Duo's top bar band beside its
+ * status items when UIKit places a 44pt bar there, or below the pane's top inset.
+ */
+export function useTopBand(): TopBand {
+  const safe = useSafeAreaInsets();
+  const clearance = useContext(ClearanceContext);
+  const paneBar = useContext(PaneBarContext);
+  const root = useNativeLayoutMetrics();
+  const bar = paneBar === undefined ? (root?.topBarInsets ?? null) : paneBar;
+  const { width } = useSafeAreaFrame();
+  const barTop = bar?.top;
+  const barLeft = bar?.left;
+  const barBottom = bar?.bottom;
+  const barRight = bar?.right;
+  return useMemo(
+    () =>
+      deriveTopBand({
+        bar:
+          barTop === undefined ||
+          barLeft === undefined ||
+          barBottom === undefined ||
+          barRight === undefined
+            ? null
+            : { bottom: barBottom, left: barLeft, right: barRight, top: barTop },
+        clearance,
+        safe: { bottom: safe.bottom, left: safe.left, right: safe.right, top: safe.top },
+        width,
+      }),
+    [
+      barBottom,
+      barLeft,
+      barRight,
+      barTop,
+      clearance,
+      safe.bottom,
+      safe.left,
+      safe.right,
+      safe.top,
+      width,
+    ],
+  );
+}
+
+/**
+ * Places a single 44pt top row either inside iPhone Duo's 82pt top band (beside
+ * the status items) or under the pane's top inset with its vertical gaps.
+ */
+export function TopBandRow(props: {
+  readonly band?: TopBand | undefined;
+  readonly children: ReactNode;
+  readonly gap: { readonly above: number; readonly below: number };
+  readonly onLayout?: ((event: LayoutChangeEvent) => void) | undefined;
+  /** Optional absolute overlay anchored to the full TopBandRow frame (e.g. collapsed expand pill). */
+  readonly overlay?: ReactNode;
+  readonly pointerEvents?: ViewProps["pointerEvents"];
+  readonly style?: StyleProp<ViewStyle>;
+  readonly testID?: string | undefined;
+}): ReactNode {
+  const live = useTopBand();
+  const band = props.band ?? live;
+  const rtl = I18nManager?.isRTL === true;
+  const place: ViewStyle = band.inBand
+    ? { minHeight: band.under, paddingTop: band.rowTop }
+    : { paddingBottom: props.gap.below, paddingTop: band.rowTop + props.gap.above };
+  return (
+    <View
+      onLayout={props.onLayout}
+      pointerEvents={props.pointerEvents ?? "box-none"}
+      style={[props.style, place, physicalPadding(band.left, band.right, rtl)]}
+      testID={props.testID}
+    >
+      <View pointerEvents="box-none" style={topBandRowStyles.row}>
+        {props.children}
+      </View>
+      {props.overlay}
+    </View>
+  );
+}
+
+const topBandRowStyles = StyleSheet.create({
+  row: { justifyContent: "center", minHeight: topBarExtent },
+});
+
+/**
  * The arrangement this pane was placed by, as a key. A pane can move without
  * changing size — a sidebar or a vertical bar appearing, a posture change — and
  * anything aimed at where it was, such as a touch held on a remote picture,
@@ -105,14 +270,14 @@ export function InsetView(props: {
   readonly testID?: string;
 }): ReactNode {
   const insets = useContentInsets();
+  const rtl = I18nManager?.isRTL === true;
   return (
     <View
       style={[
         props.style,
+        physicalPadding(insets.left, insets.right, rtl),
         {
           paddingBottom: insets.bottom,
-          paddingLeft: insets.left,
-          paddingRight: insets.right,
           paddingTop: insets.top,
         },
       ]}

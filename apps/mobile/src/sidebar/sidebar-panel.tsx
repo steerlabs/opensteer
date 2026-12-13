@@ -85,7 +85,6 @@ import { sidebarBottom, sidebarTop } from "../layout.js";
 import { deriveComposerBottomInset, useDuoBottomBarInset } from "../ui/native-layout.js";
 import {
   color,
-  controlBorderWidth,
   controlFontScaleLimit,
   heroFontScaleLimit,
   material,
@@ -107,7 +106,8 @@ import {
   type TaskShelf,
 } from "../threads/task-row.js";
 import { tabsGlanceLabel, useTabsGlance } from "../tabs/use-tabs-at-work.js";
-import { useContentInsets } from "../ui/pane.js";
+import { useContentInsets, usePaneClearance, useTopBand } from "../ui/pane.js";
+import { physicalPadding, physicalSide } from "../ui/physical-edges.js";
 import { useRetainedScroll, type ScrollMemory } from "../ui/retained-scroll.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
 import { Symbol, type SymbolName } from "../ui/symbol.js";
@@ -289,7 +289,7 @@ function useFooterIdentity(
  */
 const compactWidth = 340;
 
-/** New task's capsule at the head and the glass capsule at the foot. */
+/** The glass capsule at the foot. */
 const capsuleHeight = 48;
 
 /** A place to go's row: a large label with room to breathe, or a step down where it is narrow. */
@@ -300,9 +300,6 @@ const controlGutter = space[16];
 
 /** How far the list stands from the side, before a row's own inset. */
 const listGutter = space[8];
-
-/** How far New task's pill steps in from the list's edge to stand on the controls' gutter. */
-const newTaskInset = controlGutter - listGutter;
 
 /**
  * Beside iPhone Duo's vertical bar UIKit stands the status items at the head of that column and
@@ -315,8 +312,8 @@ const railHead = 172;
 const drawerFadeTint = "rgba(8, 8, 8, 0.9)";
 
 /**
- * The sidebar, where the person's tasks are: New task above the places to go
- * (Tabs and the external agents), the open tasks under "Recent", and round
+ * The sidebar, where the person's tasks are: the places to go (New task, Tabs
+ * and the external agents, one kind of row), the open tasks under "Recent", and round
  * controls that float over them — Close at the top trailing corner level with
  * New task, and a glass capsule of Search and the person at the foot. Home is
  * a new task's composer, so New task is the way back to it. As the drawer it
@@ -336,10 +333,6 @@ const drawerFadeTint = "rgba(8, 8, 8, 0.9)";
  */
 export const SidebarPanel = memo(function SidebarPanel(props: {
   readonly actions: SidebarActions;
-  /** How far an obstruction over this panel reaches in from its bottom edge. */
-  readonly clearanceBottom: number;
-  /** How far down an obstruction over this panel reaches, measured where it is drawn. */
-  readonly clearanceTop: number;
   readonly deploymentId: string | null;
   readonly destination: SidebarDestination | null;
   /**
@@ -362,6 +355,10 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   readonly width: number;
 }): ReactNode {
   const insets = useContentInsets();
+  // What the surface reserves over this panel. The band below is derived with it, so the head
+  // stands in the band beside the status items or under the obstruction, never half of each.
+  const clearance = usePaneClearance();
+  const band = useTopBand();
   const { actions, deploymentId, destination, docked, selectedThreadId, visible } = props;
   const selectHost = useCallback(
     ({ rows, selection }: MobileClientState) =>
@@ -549,11 +546,11 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     model === null || seen === null || model.quietScope === null
       ? 0
       : quietlyMoved(model.done, seen[model.quietScope] ?? null, Date.now()).length;
-  const top = sidebarTop(insets.top, props.clearanceTop, Platform.OS === "ios");
+  const top = sidebarTop(band, clearance.top);
   // Beside the vertical bar the capsule stands where the tab dock stood, level with its foot.
   const bottom = rail
-    ? Math.max(deriveComposerBottomInset(insets.bottom, duoBarInset), props.clearanceBottom)
-    : sidebarBottom(insets.bottom, props.clearanceBottom, Platform.OS === "ios");
+    ? Math.max(deriveComposerBottomInset(insets.bottom, duoBarInset), clearance.bottom)
+    : sidebarBottom(insets.bottom, clearance.bottom, Platform.OS === "ios");
   const footRoom = rail ? space[16] : capsuleHeight + space[24];
   const taskRows = useWorkspaceSidebar({
     hostClient: visible ? hostClient : null,
@@ -565,9 +562,19 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     top,
     bottom: bottom + footRoom,
   });
-  const closeEnd = (rtl ? sideLeft : sideRight) + controlGutter;
-  const closeClearance = controlGutter - listGutter + touchTarget + space[8];
+  // In iPhone Duo's top band the head stands beside the status cluster, so it takes the band's
+  // sides exactly when it takes the band's row (`sidebarTop`), drawer, column or beside the
+  // vertical bar alike. The footer keeps ordinary edge insets.
+  const headLeft = band.inBand ? Math.max(sideLeft, band.left) : sideLeft;
+  const headRight = band.inBand ? Math.max(sideRight, band.right) : sideRight;
+  const closeEnd = (rtl ? headLeft : headRight) + controlGutter;
+  const footEnd = (rtl ? sideLeft : sideRight) + controlGutter;
+  const headStartExtra = Math.max(0, (rtl ? headRight : headLeft) - (rtl ? sideRight : sideLeft));
+  const headEndExtra = Math.max(0, (rtl ? headLeft : headRight) - (rtl ? sideLeft : sideRight));
+  const closeClearance = headEndExtra + controlGutter - listGutter + touchTarget + space[8];
   const fadeTint = docked ? color.background : drawerFadeTint;
+  // Close stands level with the head's row, New task.
+  const headHeight = compact ? placeHeight.compact : placeHeight.regular;
 
   const close = docked ? null : (
     <GlassSurface interactive shape="capsule" style={styles.disc}>
@@ -880,10 +887,9 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           onPress={actions.close}
           style={[
             styles.ground,
+            physicalPadding(listLeft, listRight, rtl),
             {
               paddingBottom: bottom + footRoom,
-              paddingLeft: listLeft,
-              paddingRight: listRight,
               paddingTop: top,
             },
           ]}
@@ -897,10 +903,21 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             <Arrive
               order={0}
               progress={progress}
-              // Clear of Close, which stands level with it.
-              style={[styles.newTaskRow, !docked && !rail && { paddingEnd: closeClearance }]}
+              // Clear of Close and any top-band status cluster standing level with it.
+              style={[
+                styles.newTaskRow,
+                headStartExtra > 0 && { paddingStart: headStartExtra },
+                !docked && !rail && { paddingEnd: closeClearance },
+              ]}
             >
-              <NewTaskCapsule onPress={actions.onHome} />
+              <DestinationRow
+                accessibilityHint="Opens a new task"
+                compact={compact}
+                current={false}
+                icon="square.and.pencil"
+                label="New task"
+                onPress={actions.onHome}
+              />
             </Arrive>
           )}
           <SidebarBlocksContext value={blocks}>
@@ -946,7 +963,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             style={[
               styles.railHead,
               { top: Math.max(railHead, top), width: barColumn },
-              barOnRight ? { right: 0 } : { left: 0 },
+              physicalSide(barOnRight ? "right" : "left", 0, rtl),
             ]}
           >
             {close}
@@ -957,7 +974,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             style={[
               styles.railFoot,
               { bottom, width: barColumn },
-              barOnRight ? { right: 0 } : { left: 0 },
+              physicalSide(barOnRight ? "right" : "left", 0, rtl),
             ]}
           >
             {capsule}
@@ -969,15 +986,12 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             <Lift
               from="top"
               progress={progress}
-              style={[
-                styles.close,
-                { end: closeEnd, top: top + (capsuleHeight - touchTarget) / 2 },
-              ]}
+              style={[styles.close, { end: closeEnd, top: top + (headHeight - touchTarget) / 2 }]}
             >
               {close}
             </Lift>
           )}
-          <Lift from="bottom" progress={progress} style={[styles.foot, { bottom, end: closeEnd }]}>
+          <Lift from="bottom" progress={progress} style={[styles.foot, { bottom, end: footEnd }]}>
             {capsule}
           </Lift>
         </>
@@ -1036,31 +1050,6 @@ function Lift(props: {
     <Animated.View pointerEvents="box-none" style={[props.style, arrive]}>
       {props.children}
     </Animated.View>
-  );
-}
-
-/**
- * New task: the drawer's one accent control, a capsule with its words above Tabs. Its glyph stands
- * on the same line as the places' glyphs below it.
- */
-function NewTaskCapsule(props: { readonly onPress: () => void }): ReactNode {
-  return (
-    <Pressable
-      accessibilityLabel="New task"
-      accessibilityRole="button"
-      onPress={props.onPress}
-      style={({ pressed }) => [styles.newTask, styles.accent, pressed && styles.accentPressed]}
-    >
-      <Symbol name="square.and.pencil" size={19} tint={color.inkOnEmber} weight="semibold" />
-      <AppText
-        maxFontSizeMultiplier={controlFontScaleLimit}
-        numberOfLines={1}
-        role="bodyMedium"
-        style={styles.newTaskWords}
-      >
-        New task
-      </AppText>
-    </Pressable>
   );
 }
 
@@ -1386,8 +1375,6 @@ function RoundButton(props: {
 }
 
 const styles = StyleSheet.create({
-  accent: { ...material.accent, borderRadius: radius.full },
-  accentPressed: { ...material.accentPressed },
   askingDot: { backgroundColor: color.amber, borderRadius: radius.full, height: 8, width: 8 },
   capsule: {
     alignItems: "center",
@@ -1470,25 +1457,8 @@ const styles = StyleSheet.create({
   },
   movedPressed: { backgroundColor: color.emberLine },
   movedText: { color: color.ember, fontVariant: ["tabular-nums"], fontWeight: "600" },
-  // Pill edge mirrors the controls' gutter; its glyph still lands on plainTaskTextInset.
-  newTask: {
-    alignItems: "center",
-    cursor: "pointer",
-    flexDirection: "row",
-    flexShrink: 1,
-    gap: space[8],
-    height: capsuleHeight,
-    maxWidth: "100%",
-    minWidth: 0,
-    paddingEnd: space[20],
-    paddingStart: plainTaskTextInset - newTaskInset - controlBorderWidth,
-  },
-  newTaskRow: {
-    alignItems: "flex-start",
-    marginBottom: space[12],
-    paddingStart: newTaskInset,
-  },
-  newTaskWords: { color: color.inkOnEmber, flexShrink: 1 },
+  // The first place, ahead of the rest; its end keeps clear of Close.
+  newTaskRow: { alignItems: "flex-start" },
   // No ground of its own: it stands on the glass over the screen.
   panel: { flex: 1, overflow: "hidden" },
   // On the face's lower trailing edge, ringed in the capsule's glass so it reads apart from it.
