@@ -14,6 +14,7 @@ import {
 } from "./methods/personal-data-reset.js";
 import {
   DesktopIntegrationAuthorizationSubscriptionSchema,
+  DesktopPointStateSchema,
   DesktopPointSubscriptionSchema,
   DesktopFinishIntegrationAuthorizationInputSchema,
 } from "@opensteer/protocol/desktop";
@@ -28,6 +29,7 @@ import { passkeyHandlers } from "./methods/passkeys.js";
 import { viewerClipboardHandlers } from "./methods/viewer-clipboard.js";
 import { downloadsHandlers } from "./methods/downloads.js";
 import { deploymentUpdatesHandlers } from "./methods/deployment-updates.js";
+import { pointSettingsHandlers } from "./methods/point-settings.js";
 import { telemetryHandlers } from "./methods/telemetry.js";
 import { updatesHandlers } from "./methods/updates.js";
 import { browserPresentationHandlers } from "./methods/browser-presentation.js";
@@ -169,6 +171,7 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   const context: DesktopBridgeContext = {
     downloadsSenders: new Set(),
     updatesSenders: new Set(),
+    pointSettingsSenders: new Set(),
     telemetrySenders: new Set(),
     linkedAndroidDevices: new Set(),
     accessSenders: new Set(),
@@ -199,6 +202,14 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     for (const sender of context.updatesSenders) {
       if (senderAuthority(sender) !== null) {
         sender.send(desktopBridgeChannels.updateChanged, parsed);
+      }
+    }
+  });
+  const unsubscribePointSettings = options.pointSettings?.subscribe((state) => {
+    const parsed = DesktopPointStateSchema.parse(state);
+    for (const sender of context.pointSettingsSenders) {
+      if (senderAuthority(sender) !== null) {
+        sender.send(desktopBridgeChannels.pointSettingsChanged, parsed);
       }
     }
   });
@@ -369,6 +380,7 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   for (const [channel, handler] of iphone.handlers) register(channel, handler);
   for (const [channel, handler] of downloadsHandlers(context)) register(channel, handler);
   for (const [channel, handler] of updatesHandlers(context)) register(channel, handler);
+  for (const [channel, handler] of pointSettingsHandlers(context)) register(channel, handler);
   for (const [channel, handler] of telemetryHandlers(context)) register(channel, handler);
   for (const [channel, handler] of deploymentUpdatesHandlers(context)) register(channel, handler);
   for (const [channel, handler] of browserPresentationHandlers(context)) register(channel, handler);
@@ -603,6 +615,8 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     context.downloadsSenders.clear();
     unsubscribeUpdates?.();
     context.updatesSenders.clear();
+    unsubscribePointSettings?.();
+    context.pointSettingsSenders.clear();
     unsubscribeTelemetry?.();
     context.telemetrySenders.clear();
     context.linkedAndroidDevices.clear();

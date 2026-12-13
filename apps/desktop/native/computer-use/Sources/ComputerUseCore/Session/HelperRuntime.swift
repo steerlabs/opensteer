@@ -220,6 +220,7 @@ public final class HelperRuntime {
   /// Calls answered outside the serial lane and still running, which an exit
   /// waits for as it does the lane.
   private var outOfBandInFlight = 0
+  private var activePointPickConnectionID: Int?
   /// `Stop` ends the session at once; the Run learns it on its next call.
   private var stoppedSessions: [String: Date] = [:]
   private var idleSince: Date? = Date()
@@ -481,6 +482,7 @@ public final class HelperRuntime {
   }
 
   public func stop() {
+    PointPicker.cancelActive()
     releaseAllOwnerInput(reason: "stream-lost")
     videoStorage?.close()
     trackedVideoStreams.removeAll()
@@ -688,6 +690,12 @@ public final class HelperRuntime {
     case "permissions.get":
       return Wire.PermissionsResult(permissions: refreshPermissions(deferRestart: true))
     case "point.pick":
+      activePointPickConnectionID = connection.id
+      defer {
+        if activePointPickConnectionID == connection.id {
+          activePointPickConnectionID = nil
+        }
+      }
       return try await PointPicker.pick {
         try budget.check()
         try Self.requireUnlocked()
@@ -2335,6 +2343,9 @@ public final class HelperRuntime {
     syncVideoTicker()
     closedConnectionIDs.insert(connection.id)
     connections[connection.id] = nil
+    if activePointPickConnectionID == connection.id {
+      PointPicker.cancelActive(error: HelperError(.unsupported, "Point is no longer available."))
+    }
     for pending in pendingSessionOpens.values where pending.connectionID == connection.id {
       pending.cancel()
     }

@@ -2,13 +2,84 @@ import type { PlaceContentPart } from "@opensteer/core";
 import type { TaskList, TaskRow } from "../host/task-list.js";
 import { withPlace } from "./places.js";
 
-/** A picker owns its local image until the person sends. Nothing here grants
- * access to the source. A custom composer can omit the place or the image. */
+/** A picker owns its local image or selected text until the person sends.
+ * Nothing here grants access to the source. A custom composer can omit the place or image. */
 export interface PointSelection<Image> {
   readonly id: string;
   readonly label: string;
-  readonly image: Image;
+  readonly image?: Image;
+  readonly text?: string;
+  readonly trimmed?: boolean;
   readonly place?: PlaceContentPart;
+}
+
+function quoteLines(text: string): string {
+  return text
+    .replace(/\r\n?/gu, "\n")
+    .split("\n")
+    .map((line) => (line.length > 0 ? `> ${line}` : ">"))
+    .join("\n");
+}
+
+function clipUtf16(value: string, budget: number): string {
+  if (budget <= 1) return "…";
+  if (value.length <= budget) return value;
+  let end = budget - 1;
+  // Never split a UTF-16 surrogate pair.
+  if (end > 0) {
+    const code = value.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+  return value.slice(0, Math.max(0, end)).trimEnd() + "…";
+}
+
+/** Combine selected text quotes as Markdown blockquotes ahead of the question,
+ * trimming quotes evenly if needed so the resulting body fits within `maxLength`. */
+export function pointBody(
+  picks: readonly PointSelection<unknown>[],
+  question: string,
+  includeSources: boolean,
+  maxLength: number,
+): { readonly body: string; readonly trimmedIds: ReadonlySet<string> } {
+  const quotes = picks.filter(
+    (pick): pick is PointSelection<unknown> & { readonly text: string } =>
+      typeof pick.text === "string" && pick.text.trim().length > 0,
+  );
+  if (quotes.length === 0) return { body: question, trimmedIds: new Set() };
+
+  const formatAll = (texts: readonly string[]) => {
+    const blocks = quotes.map((pick, index) => {
+      const quoted = quoteLines(texts[index]!);
+      if (includeSources && pick.label.trim()) return `${quoted}\n> — ${pick.label.trim()}`;
+      return quoted;
+    });
+    return question ? `${blocks.join("\n\n")}\n\n${question}` : blocks.join("\n\n");
+  };
+
+  const current = quotes.map((pick) => pick.text.trim());
+  const trimmedIds = new Set<string>(
+    quotes.filter((pick) => pick.trimmed === true).map((pick) => pick.id),
+  );
+  let body = formatAll(current);
+  while (body.length > maxLength) {
+    let longestIndex = -1;
+    let longestLength = 0;
+    for (let i = 0; i < current.length; i++) {
+      if (current[i]!.length > longestLength) {
+        longestLength = current[i]!.length;
+        longestIndex = i;
+      }
+    }
+    if (longestIndex < 0 || longestLength <= 1) {
+      return { body: clipUtf16(body, maxLength), trimmedIds };
+    }
+    const overflow = body.length - maxLength;
+    const nextLength = Math.max(1, longestLength - Math.max(overflow, Math.ceil(overflow / 2)) - 1);
+    current[longestIndex] = clipUtf16(current[longestIndex]!, nextLength);
+    trimmedIds.add(quotes[longestIndex]!.id);
+    body = formatAll(current);
+  }
+  return { body, trimmedIds };
 }
 
 /** Two picks in one tab are two pictures, even though the tab is named once. */

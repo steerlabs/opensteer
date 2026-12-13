@@ -1,15 +1,24 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import {
   dialog,
-  globalShortcut,
   screen,
+  systemPreferences,
+  type GlobalShortcut,
+  type Menu,
   type BrowserWindow,
   type MenuItemConstructorOptions,
   type WebContents,
 } from "electron";
 import type { DeploymentId } from "@opensteer/core";
-import type { DesktopPointSubscription } from "@opensteer/protocol/desktop";
+import {
+  DesktopPointShortcutSchema,
+  DesktopPointStateSchema,
+  type DesktopPointShortcut,
+  type DesktopPointState,
+  type DesktopPointSubscription,
+} from "@opensteer/protocol/desktop";
 import type { ComputerUseService } from "../computer-use/computer-use-service.js";
 import { desktopBridgeChannels } from "../bridge/desktop-bridge-channels.js";
 import { admittedDesktopUi } from "./app-protocol.js";
@@ -17,6 +26,7 @@ import { desktopPanelOptions } from "./auxiliary-window.js";
 
 type Receiver = DesktopPointSubscription & { sender: WebContents; frame: Electron.WebFrameMain };
 interface Options {
+  settings: Pick<DesktopPointSettings, "state">;
   computer: Pick<ComputerUseService, "permissions" | "requestPermissions" | "pickPoint">;
   home: () => DeploymentId | null;
   admits: (origin: string) => boolean;
@@ -27,17 +37,38 @@ interface Options {
   openSettings: () => Promise<void>;
 }
 
-export function pointBounds(area: Electron.Rectangle, at: Electron.Point): Electron.Rectangle {
-  const width = Math.min(460, area.width);
-  const height = Math.min(300, area.height);
+function clamp(value: number, min: number, max: number) {
+  return Math.max(min, Math.min(value, max));
+}
+
+export function pointBounds(
+  area: Electron.Rectangle,
+  at: Electron.Point,
+  height = 156,
+): Electron.Rectangle {
+  const width = Math.min(440, area.width - 16);
+  height = Math.min(height, area.height - 16);
+  const below = at.y + 18;
+  const maxY = area.y + area.height - height - 8;
   return {
     width,
     height,
-    x: Math.max(area.x, Math.min(at.x + 12, area.x + area.width - width)),
-    y: Math.max(
-      area.y,
-      at.y + height + 12 <= area.y + area.height ? at.y + 12 : at.y - height - 12,
-    ),
+    x: clamp(at.x - 28, area.x + 8, area.x + area.width - width - 8),
+    y: clamp(below <= maxY ? below : at.y - 18 - height, area.y + 8, maxY),
+  };
+}
+
+export function fitPointBounds(
+  current: Electron.Rectangle,
+  area: Electron.Rectangle,
+  requestedHeight: number,
+): Electron.Rectangle {
+  const height = Math.min(clamp(requestedHeight, 96, 480), area.height - 16);
+  return {
+    width: current.width,
+    height,
+    x: clamp(current.x, area.x + 8, area.x + area.width - current.width - 8),
+    y: Math.max(area.y + 8, current.y + current.height - height),
   };
 }
 
@@ -48,6 +79,8 @@ export class DesktopPoint {
   #opening: { name: string; receiver: Receiver; expires: number } | null = null;
   #ready: (() => void) | null = null;
   #panel: BrowserWindow | null = null;
+  #panelShown = false;
+  #revealTimer: ReturnType<typeof setTimeout> | undefined;
   #cancelOpen: (() => void) | null = null;
   #busy = false;
   #epoch = 0;
@@ -64,13 +97,39 @@ export class DesktopPoint {
       this.#ready?.();
     } else if (
       this.#receiver?.generation === input.generation &&
+      this.#receiver.deploymentId === input.deploymentId &&
       sender === this.#receiver.sender
     ) {
       if (input.action === "release") {
         this.clear();
         this.#receiver = null;
-      } else if (this.#current(this.#receiver)) this.options.show();
+      } else if (this.#current(this.#receiver)) {
+        if (input.action === "show") this.options.show();
+        else if (input.action === "fit" && input.height !== undefined) this.#fit(input.height);
+      }
     }
+  }
+
+  #fit(height: number) {
+    const panel = this.#panel;
+    if (!panel || panel.isDestroyed()) return;
+    const current = panel.getBounds();
+    const next = fitPointBounds(current, screen.getDisplayMatching(current).workArea, height);
+    const animate =
+      this.#panelShown &&
+      Math.abs(next.height - current.height) > 48 &&
+      !systemPreferences.getAnimationSettings().prefersReducedMotion;
+    panel.setBounds(next, animate);
+    this.#reveal();
+  }
+
+  #reveal() {
+    const panel = this.#panel;
+    if (this.#panelShown || !panel || panel.isDestroyed()) return;
+    clearTimeout(this.#revealTimer);
+    this.#panelShown = true;
+    panel.show();
+    panel.focus();
   }
 
   #current(receiver: Receiver) {
@@ -96,6 +155,8 @@ export class DesktopPoint {
     this.#epoch++;
     this.#cancelOpen?.();
     this.#opening = null;
+    clearTimeout(this.#revealTimer);
+    this.#panelShown = false;
     this.#panel?.destroy();
     this.#panel = null;
     const receiver = this.#receiver;
@@ -145,11 +206,18 @@ export class DesktopPoint {
         visibleOnFullScreen: true,
         skipTransformProcessType: true,
       });
+      if (process.platform === "darwin") window.setAlwaysOnTop(true, "floating");
       this.#panel = window;
+      this.#panelShown = false;
+      this.#revealTimer = setTimeout(() => {
+        if (this.#current(permit.receiver)) this.#reveal();
+      }, 150);
       window.once("closed", () => {
-        if (this.#panel === window) this.#panel = null;
+        if (this.#panel !== window) return;
+        clearTimeout(this.#revealTimer);
+        this.#panelShown = false;
+        this.#panel = null;
       });
-      window.show();
     };
     sender.once("did-create-window", created);
     const expiry = setTimeout(() => this.#cancelOpen?.(), 5000);
@@ -163,19 +231,37 @@ export class DesktopPoint {
       overrideBrowserWindowOptions: {
         ...desktopPanelOptions(),
         ...pointBounds(screen.getDisplayNearestPoint(at).workArea, at),
+        show: false,
         alwaysOnTop: true,
         focusable: true,
         resizable: false,
         maximizable: false,
         minimizable: false,
+        hasShadow: true,
+        roundedCorners: true,
+        backgroundColor: "#00000000",
+        ...(process.platform === "darwin"
+          ? { vibrancy: "hud", visualEffectState: "active" }
+          : { transparent: true }),
         title: "Point and ask",
-        backgroundColor: "#202020",
       },
     };
   }
 
+  async #needsScreenRecording(error: unknown) {
+    if (typeof error !== "object" || error === null) return false;
+    if ("screenRecording" in error && error.screenRecording !== "granted") return true;
+    if (!("code" in error)) return false;
+    if (error.code === "permission-required") return true;
+    // Older pickers also report missing screen access as "unsupported".
+    return (
+      error.code === "unsupported" &&
+      (await this.options.computer.permissions()).screenRecording !== "granted"
+    );
+  }
+
   async pick() {
-    if (this.#busy || this.options.locked()) return;
+    if (this.#busy || !this.options.settings.state().enabled || this.options.locked()) return;
     this.#busy = true;
     const inWorkspace = this.options.workspaceFocused();
     let delivered = false;
@@ -191,20 +277,23 @@ export class DesktopPoint {
         });
         this.#ready = null;
       }
+      if (!this.options.settings.state().enabled) return;
       const receiver = this.#receiver;
       const authority = receiver && this.#current(receiver);
       if (!receiver || !authority) {
         if (this.options.locked()) return;
         this.options.show();
         await dialog.showMessageBox({
-          message: "Open your workspace to use Point",
+          message: "Open a Home to use Point",
           detail: "Sign in and open a workspace that supports Point, then try again.",
         });
         return;
       }
       const epoch = this.#epoch;
       const current = () => epoch === this.#epoch && this.#current(receiver);
-      if ((await this.options.computer.permissions()).screenRecording !== "granted") {
+      this.#panel?.hide();
+      const crop = await this.options.computer.pickPoint().catch(async (error: unknown) => {
+        if (!(await this.#needsScreenRecording(error))) throw error;
         if (!current()) return;
         const { response } = await dialog.showMessageBox({
           message: "Allow Screen Recording to select an area",
@@ -214,22 +303,23 @@ export class DesktopPoint {
           cancelId: 1,
         });
         if (response !== 0 || !current()) return;
-        if (
-          (await this.options.computer.requestPermissions("screen-recording")).screenRecording !==
-          "granted"
-        ) {
+        const permissions = await this.options.computer.requestPermissions("screen-recording");
+        if (!current()) return;
+        if (permissions.screenRecording !== "granted") {
           await this.options.openSettings();
           return;
         }
-      }
-      if (!current()) return;
-      this.#panel?.hide();
-      const crop = await this.options.computer.pickPoint();
+        return this.options.computer.pickPoint();
+      });
       if (!crop || !current()) return;
       if (authority.kind === "home") {
         const { response } = await dialog.showMessageBox({
-          message: "Share this selection with your custom interface?",
-          detail: "This interface can read the selected image as soon as you share it.",
+          message: crop.selectedText
+            ? "Share this selected text with your Home’s custom interface?"
+            : "Share this selection with your Home’s custom interface?",
+          detail: crop.selectedText
+            ? "This interface can read the selected text as soon as you share it."
+            : "This interface can read the selected image as soon as you share it.",
           buttons: ["Share selection", "Cancel"],
           cancelId: 1,
         });
@@ -254,8 +344,10 @@ export class DesktopPoint {
         });
     } finally {
       this.#busy = false;
-      if (delivered) this.#panel?.show();
-      else if (this.#panel && !this.#panel.isVisible()) this.#panel.showInactive();
+      if (this.#panelShown && this.#panel) {
+        if (delivered) this.#panel.show();
+        else if (!this.#panel.isVisible()) this.#panel.showInactive();
+      }
     }
   }
 }
@@ -266,57 +358,164 @@ const shortcuts = [
   ["", "Off"],
 ] as const;
 
-export function pointMenu(
-  point: DesktopPoint,
-  path: string,
-  signal: AbortSignal,
-): MenuItemConstructorOptions[] {
-  let chosen = "";
-  const release = () => {
-    if (chosen) globalShortcut.unregister(chosen);
-    chosen = "";
-  };
-  const pick = () => void point.pick();
-  const select = (key: string) => {
-    if (chosen === key) return true;
-    if (key && !globalShortcut.register(key, pick)) return false;
-    release();
-    chosen = key;
-    return true;
-  };
-  let preferred = "Alt+Space";
+const preferencesSchema = DesktopPointStateSchema.pick({ enabled: true, shortcut: true });
+type Preferences = Pick<DesktopPointState, "enabled" | "shortcut">;
+
+interface SettingsOptions {
+  available: boolean;
+  filePath: string;
+  shortcutRegistrar: Pick<GlobalShortcut, "register" | "unregister">;
+  signal: AbortSignal;
+  pick: () => void;
+  clear: () => void;
+}
+
+function savePreferences(file: string, preferences: Preferences) {
+  const temporary = file + "." + randomUUID();
   try {
-    const saved = readFileSync(path, "utf8");
-    if (shortcuts.some(([key]) => key === saved)) preferred = saved;
-  } catch {
-    /* First launch. */
+    writeFileSync(temporary, JSON.stringify(preferences), { flag: "wx", mode: 0o600 });
+    renameSync(temporary, file);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
   }
-  select(preferred);
-  signal.addEventListener("abort", release, { once: true });
+}
+
+function loadPreferences(file: string): Preferences {
+  const defaults: Preferences = { enabled: true, shortcut: "Alt+Space" };
+  try {
+    return preferencesSchema.parse(JSON.parse(readFileSync(file, "utf8")));
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) return defaults;
+  }
+  const legacy = path.join(path.dirname(file), "point-shortcut");
+  let shortcut: DesktopPointShortcut;
+  try {
+    shortcut = DesktopPointShortcutSchema.parse(readFileSync(legacy, "utf8"));
+  } catch {
+    return defaults;
+  }
+  const migrated = { enabled: shortcut !== "", shortcut: shortcut || defaults.shortcut };
+  try {
+    savePreferences(file, migrated);
+  } catch {
+    // Keep honoring the legacy preference even on a read-only volume.
+  }
+  return migrated;
+}
+
+export class DesktopPointSettings {
+  readonly #options: SettingsOptions;
+  readonly #listeners = new Set<(state: DesktopPointState) => void>();
+  #preferences: Preferences;
+  #active: DesktopPointShortcut = "";
+
+  constructor(options: SettingsOptions) {
+    this.#options = options;
+    this.#preferences = options.available
+      ? loadPreferences(options.filePath)
+      : { enabled: false, shortcut: "Alt+Space" };
+    this.#register();
+    options.signal.addEventListener("abort", () => this.#release(), { once: true });
+  }
+
+  state(): DesktopPointState {
+    const { enabled, shortcut } = this.#preferences;
+    return {
+      available: this.#options.available,
+      enabled,
+      shortcut,
+      activeShortcut: this.#active,
+      conflict: enabled && shortcut !== "" && this.#active !== shortcut,
+    };
+  }
+
+  subscribe(listener: (state: DesktopPointState) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  pick() {
+    if (this.#preferences.enabled) this.#options.pick();
+  }
+
+  setEnabled(enabled: boolean) {
+    return this.#update({ ...this.#preferences, enabled });
+  }
+
+  setShortcut(shortcut: DesktopPointShortcut) {
+    return this.#update({ ...this.#preferences, shortcut });
+  }
+
+  #update(preferences: Preferences) {
+    if (!this.#options.available || this.#options.signal.aborted) return this.state();
+    const disabling = this.#preferences.enabled && !preferences.enabled;
+    savePreferences(this.#options.filePath, preferences);
+    this.#preferences = preferences;
+    this.#register();
+    if (disabling) this.#options.clear();
+    const state = this.state();
+    for (const listener of this.#listeners) listener(state);
+    return state;
+  }
+
+  #release() {
+    if (this.#active) this.#options.shortcutRegistrar.unregister(this.#active);
+    this.#active = "";
+  }
+
+  #register() {
+    const { enabled, shortcut } = this.#preferences;
+    if (!enabled || !shortcut || this.#options.signal.aborted) return this.#release();
+    if (shortcut === this.#active) return;
+    // Retain the last working shortcut until the replacement is registered.
+    if (!this.#options.shortcutRegistrar.register(shortcut, this.#options.pick)) return;
+    this.#release();
+    this.#active = shortcut;
+  }
+}
+
+function checkedShortcut(state: DesktopPointState) {
+  return state.enabled ? state.shortcut : "";
+}
+
+export function syncPointMenu(menu: Menu | null, state: DesktopPointState) {
+  const pick = menu?.getMenuItemById("point-pick");
+  if (pick) pick.enabled = state.enabled;
+  const radio = menu?.getMenuItemById("point-" + checkedShortcut(state));
+  if (radio) radio.checked = true;
+}
+
+export function pointMenu(settings: DesktopPointSettings): MenuItemConstructorOptions[] {
+  const state = settings.state();
+  if (!state.available) return [];
   return [
-    { label: "Point and Ask…", click: pick },
+    {
+      id: "point-pick",
+      label: "Point and Ask…",
+      enabled: state.enabled,
+      click: () => settings.pick(),
+    },
     {
       label: "Point Shortcut",
       submenu: shortcuts.map(([key, label]) => ({
         label,
         id: "point-" + key,
         type: "radio",
-        checked: key === chosen,
+        checked: key === checkedShortcut(state),
         click(item) {
-          if (!select(key)) {
-            const previous = item.menu.getMenuItemById("point-" + chosen);
-            if (previous) previous.checked = true;
-            void dialog.showMessageBox({
-              message: "This shortcut is already in use. Choose another shortcut.",
-            });
-            return;
-          }
           try {
-            writeFileSync(path, chosen, { mode: 0o600 });
+            let next = settings.state();
+            if (!next.enabled && !key) return;
+            if (next.enabled || next.shortcut !== key) next = settings.setShortcut(key);
+            if (key && !next.enabled) next = settings.setEnabled(true);
+            if (next.conflict)
+              void dialog.showMessageBox({
+                message: "This shortcut is already in use. Choose another shortcut.",
+              });
           } catch {
-            void dialog.showMessageBox({
-              message: "This shortcut will reset when Opensteer restarts.",
-            });
+            syncPointMenu(item.menu, settings.state());
+            void dialog.showMessageBox({ message: "Couldn’t save the Point shortcut. Try again." });
           }
         },
       })),

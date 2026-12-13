@@ -1,226 +1,661 @@
-.point-composer {
-  width: min(460px, calc(100vw - 24px));
-  max-width: none;
-  max-height: calc(100dvh - 24px);
-  margin: auto;
-  padding: 16px;
-  color: var(--text, CanvasText);
-  background: var(--surface-elevated, Canvas);
-  border: 1px solid var(--line-strong);
-  border-radius: 20px;
-  box-shadow: 0 20px 80px #0004;
-  font: inherit;
-}
-.point-composer::backdrop {
-  background: #0004;
-}
-.point-window .point-composer {
-  width: 100vw;
-  height: 100dvh;
-  max-height: none;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-}
-.point-composer form {
+/* Point and ask: a compact composer for what the person pointed at, and the
+   frozen frame they point in. The card is the desktop composer in miniature:
+   the shelf (composer-shelf.css), the words, and one footer of controls. Its
+   menus are sheets drawn in the card in place of the words, never floats. */
+
+/* ---- The card ---- */
+
+.point-card {
+  --composer-radius: 18px;
+  position: relative;
   display: flex;
   flex-direction: column;
-  min-height: 100%;
-  margin: 0;
-  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--text-root);
+  line-height: 1.45;
 }
-.point-top,
-.point-actions,
-.point-picks,
-.point-place,
-.point-pick {
+
+.point-card [hidden] {
+  display: none !important;
+}
+
+/* In the workspace: the float's own glass, rising over a soft dim. */
+.point-composer {
+  position: fixed;
+  inset: auto 0 22vh;
+  width: min(440px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(78dvh - 12px);
+  margin: 0 auto;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+.point-composer::backdrop {
+  background: rgb(0 0 0 / 28%);
+  animation: point-fade var(--duration-med) var(--ease-out);
+}
+
+.point-composer .point-card {
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--composer-radius);
+  background: var(--sheen) var(--fill-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  backdrop-filter: var(--blur-glass);
+  box-shadow:
+    var(--edge-plate),
+    0 4px 12px -4px rgb(0 0 0 / 42%),
+    var(--lift-float);
+  animation: point-rise var(--duration-med) var(--ease-spring);
+}
+
+/* A desktop panel window: the system's vibrant glass is the material, and
+   draws the corners and shadow. The card adds only a tint and a top light. */
+html:has(> body.point-window),
+body.point-window {
+  height: 100%;
+  background: transparent;
+}
+
+body.point-window {
+  --point-tint: color-mix(in srgb, var(--surface-elevated) 62%, transparent);
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: hidden;
+  background-image: none;
 }
-.point-top,
-.point-actions {
-  justify-content: space-between;
+
+@media (prefers-reduced-transparency: reduce) {
+  body.point-window {
+    --point-tint: var(--surface-elevated);
+  }
 }
-.point-window .point-top {
+
+.point-window .point-card {
+  flex: none;
+  border-radius: 0;
+  background: var(--sheen) var(--point-tint);
+  box-shadow: var(--edge-plate);
+}
+
+/* A panel window with no titlebar of its own: the card is the whole window,
+   and moves it by its surface (desktop.css, "Moving the window"). Outside
+   #root every box is a hole there; here only what takes the pointer is. */
+.point-window .point-card {
   app-region: drag;
 }
-.point-composer :is(select, button) {
+
+.point-window .point-card * {
+  app-region: initial;
+}
+
+.point-window .point-card :is(button, input, textarea, select, a, label, ul, [tabindex]),
+.point-window .point-card .point-sheet-slot,
+.point-window .point-card .point-sheet-slot * {
   app-region: no-drag;
-  background: transparent;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-  border: 0;
-  border-radius: 8px;
-  min-height: 28px;
-  padding: 0 6px;
 }
-.point-composer select {
-  field-sizing: content;
-  max-width: 86%;
-  text-overflow: ellipsis;
+
+/* ---- Close: quiet until the card is in use ---- */
+
+.point-close {
+  position: absolute;
+  top: var(--space-8);
+  right: var(--space-8);
+  z-index: var(--layer-raised);
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-full);
+  background: var(--fill-quiet);
+  color: var(--muted);
+  opacity: 0;
+  transition:
+    opacity var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
 }
-.point-actions select {
-  min-width: 0;
-  max-width: 49%;
+
+.point-close svg {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2.4;
 }
-.point-actions select:first-child {
+
+.point-card:hover .point-close,
+.point-close:focus-visible {
+  opacity: 1;
+}
+
+.point-close:hover:not(:disabled) {
+  background: var(--fill-plate-hover);
+  color: var(--text);
+}
+
+.point-card[data-sheet] .point-close {
+  display: none;
+}
+
+@media (any-pointer: coarse) {
+  .point-close {
+    opacity: 1;
+  }
+}
+
+/* ---- What is asked about, and the words ---- */
+
+.point-compose {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Clear of the close mark at the row's end. */
+.point-card .composer-shelf__pieces {
+  padding-inline-end: calc(var(--shelf-inset) + 26px);
+}
+
+.point-card .shelf-piece--image {
+  width: clamp(40px, calc(var(--shelf-tile) * var(--aspect, 1)), 156px);
+}
+
+.point-card .shelf-piece__frame img {
+  object-fit: cover;
+}
+
+/* A quote: its mark, its first line, where it came from. The whole tile opens it. */
+.point-quote {
+  max-width: 232px;
+  padding-left: 0;
+}
+
+.point-quote__open {
+  display: flex;
   flex: 1;
-  max-width: none;
-}
-.point-actions select + select {
-  flex-shrink: 0;
-}
-.point-place {
-  cursor: pointer;
-}
-.point-place span {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.point-composer option {
-  color: CanvasText;
-  background: Canvas;
-}
-.point-composer button {
-  font-size: 19px;
-  line-height: 1;
-  min-width: 28px;
-}
-.point-composer :is(select, button):hover {
-  background: var(--line);
-}
-.point-top {
-  font-size: 14px;
-  font-weight: 550;
-}
-.point-picks {
-  overflow-x: auto;
-  padding: 2px;
-}
-.point-pick {
-  flex: none;
-  max-width: 94%;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  font-size: 13px;
-}
-.point-pick img {
-  height: 60px;
-  max-width: 152px;
-  object-fit: contain;
-  border-radius: 8px;
-}
-.point-composer .point-thumb {
-  padding: 0;
+  align-items: center;
+  gap: var(--space-10);
+  min-width: 0;
+  height: 100%;
+  padding: 0 0 0 calc((var(--shelf-tile) - var(--shelf-well)) / 2 - 1px);
+  border-radius: inherit;
+  color: inherit;
+  text-align: left;
   cursor: zoom-in;
 }
-.point-thumb img {
-  display: block;
+
+.point-quote .shelf-piece__well svg {
+  width: 15px;
+  height: 15px;
+  color: var(--ember-dim);
 }
-.point-review {
-  max-width: 100vw;
-  max-height: 100dvh;
-  padding: 0;
-  border: 0;
-  margin: auto;
-  background: transparent;
-}
-.point-review::backdrop {
-  background: #101010df;
-}
-.point-review button {
-  cursor: zoom-out;
+
+/* Whether the sources go too: off is an offer, drawn as one; on is a piece. */
+.point-source {
   padding: 0;
 }
-.point-review button img {
-  max-width: 98vw;
-  max-height: 96dvh;
-  width: auto;
-  height: auto;
-}
-.point-pick span {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.point-composer textarea {
-  flex: 1;
-  width: 100%;
-  min-height: 44px;
-  resize: none;
+
+.point-source__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  height: 100%;
+  min-width: 0;
+  max-width: 180px;
+  padding: 0 var(--space-10) 0 var(--space-8);
+  border-radius: inherit;
   color: inherit;
-  font: inherit;
-  font-size: 16px;
-  line-height: 1.45;
-  background: transparent;
-  border: 0;
-  padding: 4px;
-  outline: none;
+  font-size: var(--text-md);
 }
-.point-actions,
-.point-place,
-.point-composer p {
-  margin: 0;
-  font-size: 12px;
+
+.point-source__toggle svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+
+.point-source:not(.is-on) {
+  border: 1px dashed rgb(var(--light) / 16%);
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+
+.point-source:not(.is-on):hover {
+  border-color: rgb(var(--light) / 28%);
   color: var(--text-soft);
 }
-.point-composer .point-send {
-  background: var(--text, CanvasText);
-  color: var(--surface, Canvas);
-  font-weight: 600;
-  font-size: 13px;
-  padding: 0 15px;
-  height: 34px;
+
+.point-source.is-on {
+  color: var(--text);
+}
+
+.point-source.is-on svg {
+  color: var(--ember);
+  stroke-width: 2.2;
+}
+
+.point-source .shelf-piece__title {
+  font-weight: var(--weight-medium);
+}
+
+.point-card .composer-shelf__status {
+  padding-top: var(--space-8);
+}
+
+.point-card .composer__notice {
+  margin: var(--space-8) var(--space-14) 0;
+}
+
+.point-card .composer__error {
+  margin: var(--space-8) var(--space-14) 0;
+}
+
+/* One line to six, growing with what is written. */
+.point-input.composer__input {
+  display: block;
+  min-height: calc(1.5em + var(--space-10) + var(--space-4));
+  max-height: calc(1.5em * 6 + var(--space-10) + var(--space-4));
+  padding: var(--space-10) var(--space-14) var(--space-4);
+  overflow-y: auto;
+  field-sizing: content;
+  font: inherit;
+  font-size: var(--text-2xl);
+  line-height: 1.5;
+}
+
+/* ---- Sheets: a menu in place of the words ---- */
+
+.point-sheet-slot:empty {
+  display: none;
+}
+
+.point-sheet-slot {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.point-card .point-sheet {
+  display: flex;
+  flex-direction: column;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  max-height: 360px;
+  overflow-y: auto;
+  padding: var(--space-6);
+  outline: none;
+  overscroll-behavior: contain;
+  animation: point-sheet-in var(--duration-fast) var(--ease-out);
+}
+
+.point-card .point-sheet.popover--execution,
+.point-card .point-sheet.popover--review {
+  padding: 0;
+  overflow: hidden;
+}
+
+.point-card .point-sheet.popover--review {
+  overflow-y: auto;
+}
+
+/* The AI menu at its desktop shape in any window: the AIs down the side. */
+.point-card .point-sheet .execution-menu {
+  height: 340px;
+}
+
+.point-card .point-sheet .execution-menu__engines {
+  flex-basis: 152px;
+}
+
+.point-destinations {
+  padding: 0;
+}
+
+.point-card .point-sheet.point-destinations {
+  padding: 0;
+  overflow: hidden;
+}
+
+.point-destinations .picker__list {
+  max-height: 300px;
+}
+
+.point-destinations .picker__search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.point-destinations .picker__glyph svg {
+  width: 13px;
+  height: 13px;
+}
+
+.point-destinations [aria-label="Working"] .picker__glyph {
+  color: var(--ember-dim);
+}
+
+/* A pick, larger. */
+.point-preview__figure {
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: var(--space-6);
+  border-radius: var(--radius-sm);
+  background: rgb(0 0 0 / 18%);
+}
+
+.point-preview__figure img {
+  display: block;
+  max-width: 100%;
+  max-height: 300px;
+  object-fit: contain;
+  border-radius: var(--radius-xs);
+  box-shadow: 0 0 0 1px rgb(var(--light) / 10%);
+}
+
+.point-preview__quote {
+  margin: 0;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: var(--space-10) var(--space-12) var(--space-10) var(--space-14);
+  border-left: 2px solid var(--ember-line);
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  outline: none;
+}
+
+.point-preview__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-8) var(--space-2) var(--space-2);
+}
+
+.point-preview__caption {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
   white-space: nowrap;
-  border-radius: 18px;
 }
-.point-composer .point-send:hover {
-  background: var(--text-soft);
+
+/* ---- Footer: where it goes, what runs it, Send ---- */
+
+.point-card .point-footer {
+  padding: var(--space-6) var(--space-8) var(--space-8);
 }
-.point-composer :disabled {
-  cursor: default;
-  opacity: 0.5;
+
+.point-destination {
+  max-width: 11rem;
+  min-width: 0;
+  color: var(--text-soft);
 }
+
+.point-destination .exec-pill__label {
+  flex: 0 1 auto;
+  max-width: none;
+}
+
+.point-destination > svg:first-child {
+  color: var(--muted);
+}
+
+.point-destination.is-unavailable > svg:first-child {
+  color: var(--red);
+}
+
+.point-destination .exec-pill__chevron {
+  width: 10px;
+  height: 10px;
+}
+
+.point-queue {
+  margin-left: auto;
+  padding: 0 var(--space-6);
+  white-space: nowrap;
+}
+
+.point-card .composer__send .spinner {
+  width: 14px;
+  height: 14px;
+  border-color: color-mix(in srgb, var(--ink-on-ember) 25%, transparent);
+  border-top-color: var(--ink-on-ember);
+}
+
+/* ---- The frozen frame ----
+   The picture stays exactly where it was shown. Selecting moves transforms
+   only: four scrim quads around the area, its ring and its size. */
+
 .point-region {
-  margin: auto;
+  --point-ring: color-mix(in srgb, var(--ember), #c8674b 80%);
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
   border: 0;
   background: transparent;
-  color: white;
-  padding: 0;
-  max-width: 100vw;
-  max-height: 100dvh;
+  color: var(--text);
   user-select: none;
-}
-.point-region::backdrop {
-  background: #111e;
-}
-.point-region__bar {
-  display: flex;
-  gap: 12px;
-  padding: 12px;
-  align-items: center;
-  justify-content: center;
-}
-.point-region__picture {
-  position: relative;
-  overflow: hidden;
-  width: fit-content;
-  margin: auto;
-  cursor: crosshair;
   touch-action: none;
+  cursor: default;
 }
-.point-region__picture canvas {
+
+.point-region::backdrop {
+  background: rgb(0 0 0 / 22%);
+  animation: point-fade var(--duration-fast) var(--ease-out);
+}
+
+.point-region__picture {
+  position: fixed;
+  top: 0;
+  left: 0;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  box-shadow: 0 0 0 1px var(--ember-line);
+  contain: layout paint;
+  /* A precision reticle, black on a white halo, readable on any picture. */
+  cursor:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32' shape-rendering='crispEdges'%3E%3Cpath d='M16.5 4v9M16.5 20v9M4 16.5h9M20 16.5h9' stroke='%23fff' stroke-width='3'/%3E%3Cpath d='M16.5 5v8M16.5 20v8M5 16.5h8M20 16.5h8' stroke='%23000' stroke-width='1'/%3E%3Crect x='15' y='15' width='3' height='3' fill='%23fff'/%3E%3Crect x='16' y='16' width='1' height='1' fill='%23000'/%3E%3C/svg%3E")
+      16 16,
+    crosshair;
+  animation: point-freeze 160ms var(--ease-out);
+}
+
+.point-region[data-busy] .point-region__picture {
+  cursor: progress;
+}
+
+.point-region__canvas {
   display: block;
-  max-width: 96vw;
-  max-height: calc(100dvh - 88px);
-}
-.point-region__outline {
-  position: absolute;
-  outline: 2px solid #76adff;
-  box-shadow: 0 0 0 200vmax #0006;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
+}
+
+.point-region__scrim {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  background: rgb(0 0 0 / 32%);
+  transform: scale(0);
+  transform-origin: 0 0;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.point-region__box {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 3px;
+  box-shadow:
+    0 0 0 1.5px var(--point-ring),
+    0 0 0 2.5px rgb(0 0 0 / 38%);
+  contain: strict;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.point-region__box[data-flash] {
+  animation: point-flash 180ms var(--ease-out);
+}
+
+.point-size {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  background: rgb(10 10 10 / 72%);
+  box-shadow: 0 0 0 0.5px rgb(255 255 255 / 18%);
+  color: #fff;
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  white-space: nowrap;
+  contain: layout paint;
+  will-change: transform;
+  pointer-events: none;
+}
+
+/* The bar that says what to do, inside the frame's top, out of the pointer's way. */
+.point-hud {
+  position: fixed;
+  top: calc(var(--frame-top, 0px) + var(--space-12));
+  left: var(--frame-x, 50vw);
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  height: 32px;
+  padding: 0 var(--space-4) 0 var(--space-14);
+  border: 1px solid rgb(var(--light) / 12%);
+  border-radius: var(--radius-full);
+  background: var(--sheen) color-mix(in srgb, var(--surface) 72%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(1.6);
+  backdrop-filter: blur(20px) saturate(1.6);
+  box-shadow:
+    var(--edge-plate),
+    0 8px 24px -10px rgb(0 0 0 / 60%);
+  color: var(--text-soft);
+  font-size: var(--text-md);
+  white-space: nowrap;
+  transform: translateX(-50%);
+  animation: point-fade var(--duration-med) var(--ease-out);
+}
+
+.point-hud[data-edge="bottom"] {
+  top: calc(var(--frame-bottom, 100dvh) - var(--space-12) - 32px);
+}
+
+.point-hud kbd {
+  padding: 1px 5px;
+  border: 1px solid rgb(var(--light) / 14%);
+  border-radius: 4px;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-3xs);
+  line-height: 14px;
+}
+
+.point-hud .spinner {
+  width: 12px;
+  height: 12px;
+}
+
+.point-hud__close {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-full);
+  color: var(--muted);
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.point-hud__close:hover {
+  background: var(--fill-quiet);
+  color: var(--text);
+}
+
+.point-hud__close svg {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2.4;
+}
+
+/* ---- Motion ---- */
+
+@keyframes point-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+}
+
+@keyframes point-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes point-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes point-freeze {
+  from {
+    filter: brightness(1.15);
+  }
+  to {
+    filter: brightness(1);
+  }
+}
+
+@keyframes point-flash {
+  from {
+    background-color: rgb(255 255 255 / 22%);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .point-composer .point-card,
+  .point-composer::backdrop,
+  .point-card .point-sheet,
+  .point-region::backdrop,
+  .point-region__picture,
+  .point-region__box[data-flash],
+  .point-hud {
+    animation: none;
+  }
 }

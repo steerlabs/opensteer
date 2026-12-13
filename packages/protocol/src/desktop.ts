@@ -2293,11 +2293,35 @@ export const DesktopOpenStandardUiInputSchema = z.strictObject({
 });
 export type DesktopOpenStandardUiInput = z.infer<typeof DesktopOpenStandardUiInputSchema>;
 
-export const DesktopPointSubscriptionSchema = z.strictObject({
-  deploymentId: DeploymentIdSchema,
-  generation: z.uuid(),
-  action: z.enum(["listen", "release", "show"]),
+export const DesktopPointShortcutSchema = z.enum(["Alt+Space", "Control+Alt+P", ""]);
+export type DesktopPointShortcut = z.infer<typeof DesktopPointShortcutSchema>;
+
+export const DesktopPointStateSchema = z.strictObject({
+  available: z.boolean(),
+  enabled: z.boolean(),
+  shortcut: DesktopPointShortcutSchema,
+  activeShortcut: DesktopPointShortcutSchema,
+  conflict: z.boolean(),
 });
+export type DesktopPointState = z.infer<typeof DesktopPointStateSchema>;
+
+export interface DesktopPointBridge {
+  get(): Promise<DesktopPointState>;
+  setEnabled(enabled: boolean): Promise<DesktopPointState>;
+  setShortcut(shortcut: DesktopPointShortcut): Promise<DesktopPointState>;
+  onChanged(listener: (state: DesktopPointState) => void): () => void;
+}
+
+export const DesktopPointSubscriptionSchema = z
+  .strictObject({
+    deploymentId: DeploymentIdSchema,
+    generation: z.uuid(),
+    action: z.enum(["listen", "release", "show", "fit"]),
+    height: z.number().int().min(96).max(640).optional(),
+  })
+  .refine((input) => (input.action === "fit") === (input.height !== undefined), {
+    message: "Point panel fit requires a clamped height.",
+  });
 export type DesktopPointSubscription = z.infer<typeof DesktopPointSubscriptionSchema>;
 export const DesktopPointEventSchema = z.strictObject({
   generation: z.uuid(),
@@ -2311,8 +2335,14 @@ export interface OpensteerDesktopBridge {
   /** Subscribe for this login. Only a native menu or shortcut can initiate a pick. */
   onPoint?(
     deploymentId: DeploymentId,
-    listener: (event: DesktopPointEvent, showWorkspace: () => void) => void,
+    listener: (
+      event: DesktopPointEvent,
+      showWorkspace: () => void,
+      fitPanel: (height: number) => void,
+    ) => void,
   ): () => void;
+  /** Point and Ask feature toggle and global shortcut on this Mac. */
+  readonly point?: DesktopPointBridge;
   readonly clipboard?: { writeText(text: string): Promise<void> };
   readonly passkeys?: {
     available(): Promise<boolean>;

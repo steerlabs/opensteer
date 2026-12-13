@@ -64,6 +64,61 @@ enum OverlayStyle {
   static let ringWidth: CGFloat = 1.5
   static let ringDuration: TimeInterval = 0.5
 
+  // MARK: - Point
+
+  static let pointScrim: CGFloat = 0.32
+  static let pointRing: CGFloat = 1.5
+  static let pointRingLocked: CGFloat = 2.25
+  static let pointHalo: CGFloat = 3.5
+  static let pointHaloOpacity: CGFloat = 0.35
+  static let pointRadius: CGFloat = 6
+  static let pointOutset: CGFloat = 1.5
+  static let pointLinePad = CGSize(width: 3, height: 1)
+  /// Critically damped spring (settles in ~0.19s).
+  static let pointSpring: (mass: CGFloat, stiffness: CGFloat, damping: CGFloat) = (
+    mass: 1.0, stiffness: 600.0, damping: 49.0
+  )
+  static let pointEnter: TimeInterval = 0.16
+  static let pointShutter: TimeInterval = 0.18
+  static let pointExit: TimeInterval = 0.12
+  static let pointFrameRate = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+  static let hudHeight: CGFloat = 32
+  static let hudInset: CGFloat = 16
+  static let hudAvoid: CGFloat = 88
+
+  /// Precision vector reticle cursor (32×32pt, black & white so user pointer stays distinct from ember).
+  @MainActor
+  static let pointCursor: NSCursor = {
+    let image = NSImage(size: NSSize(width: 32, height: 32), flipped: true) { _ in
+      let arms = NSBezierPath()
+      arms.lineCapStyle = .round
+      arms.move(to: NSPoint(x: 16, y: 4.75))
+      arms.line(to: NSPoint(x: 16, y: 11.25))
+      arms.move(to: NSPoint(x: 16, y: 20.75))
+      arms.line(to: NSPoint(x: 16, y: 27.25))
+      arms.move(to: NSPoint(x: 4.75, y: 16))
+      arms.line(to: NSPoint(x: 11.25, y: 16))
+      arms.move(to: NSPoint(x: 20.75, y: 16))
+      arms.line(to: NSPoint(x: 27.25, y: 16))
+
+      NSColor.black.withAlphaComponent(0.50).setStroke()
+      arms.lineWidth = 3.5
+      arms.stroke()
+
+      NSColor.white.setStroke()
+      arms.lineWidth = 1.5
+      arms.stroke()
+
+      NSColor.black.withAlphaComponent(0.50).setFill()
+      NSBezierPath(ovalIn: NSRect(x: 16 - 1.75, y: 16 - 1.75, width: 3.5, height: 3.5)).fill()
+
+      NSColor.white.setFill()
+      NSBezierPath(ovalIn: NSRect(x: 16 - 1.0, y: 16 - 1.0, width: 2.0, height: 2.0)).fill()
+      return true
+    }
+    return NSCursor(image: image, hotSpot: NSPoint(x: 16, y: 16))
+  }()
+
   // MARK: - Colors
 
   static func rgb(_ hex: UInt32, alpha: CGFloat = 1) -> NSColor {

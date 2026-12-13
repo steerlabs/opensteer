@@ -1,5 +1,11 @@
-import { useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+
+/**
+ * The document a window layer is drawn in, when that is not this window's: a panel window
+ * opened from it, such as Point and ask's, draws its dialogs, menus and toasts in its own body.
+ */
+export const LayerDocument = createContext<Document | null>(null);
 
 /**
  * Draws a layer over the whole window, such as a dialog, a menu, a toast or the theater, at the
@@ -26,8 +32,13 @@ export function WindowLayer({
    */
   readonly inPlace?: boolean;
 }) {
+  const layerDocument = useContext(LayerDocument);
   const drawn = useSyncExternalStore(subscribe, inDocument, onServer);
-  return drawn && !inPlace ? createPortal(children, document.body) : <>{children}</>;
+  return drawn && !inPlace ? (
+    createPortal(children, layerDocument?.body ?? document.body)
+  ) : (
+    <>{children}</>
+  );
 }
 
 const subscribe = () => () => {};

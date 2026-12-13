@@ -147,6 +147,9 @@ import {
   DesktopPersonalTabCommandSchema,
   DesktopAppLinkSchema,
   DesktopPointEventSchema,
+  DesktopPointStateSchema,
+  DesktopPointShortcutSchema,
+  type DesktopPointBridge,
   type DesktopPointEvent,
   type DesktopPointSubscription,
   DeploymentAccessSnapshotSchema,
@@ -495,19 +498,31 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
   },
   onPoint: (
     deploymentId: DesktopPointSubscription["deploymentId"],
-    listener: (event: DesktopPointEvent, showWorkspace: () => void) => void,
+    listener: (
+      event: DesktopPointEvent,
+      showWorkspace: () => void,
+      fitPanel: (height: number) => void,
+    ) => void,
   ) => {
     const generation = globalThis.crypto.randomUUID();
-    const send = (action: DesktopPointSubscription["action"]) => {
+    const send = (action: DesktopPointSubscription["action"], height?: number) => {
       void invoke(desktopBridgeChannels.pointSubscription, {
         deploymentId,
         generation,
         action,
+        ...(height === undefined ? {} : { height }),
       }).catch(() => {});
     };
     const receive = (_event: Electron.IpcRendererEvent, value: unknown) => {
       const point = DesktopPointEventSchema.parse(value);
-      if (point.generation === generation) listener(point, () => send("show"));
+      if (point.generation !== generation) return;
+      listener(
+        point,
+        () => send("show"),
+        (height) => {
+          if (Number.isFinite(height)) send("fit", Math.max(96, Math.min(640, Math.round(height))));
+        },
+      );
     };
     ipcRenderer.on(desktopBridgeChannels.pointPicked, receive);
     send("listen");
@@ -750,6 +765,27 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
         await invoke(desktopBridgeChannels.runUpdate, DesktopUpdateModeSchema.parse(mode)),
       ),
   } satisfies DesktopUpdatesBridge,
+  point: Object.freeze({
+    get: async () =>
+      DesktopPointStateSchema.parse(await invoke(desktopBridgeChannels.getPointSettings)),
+    setEnabled: async (enabled) =>
+      DesktopPointStateSchema.parse(
+        await invoke(desktopBridgeChannels.setPointEnabled, z.boolean().parse(enabled)),
+      ),
+    setShortcut: async (shortcut) =>
+      DesktopPointStateSchema.parse(
+        await invoke(
+          desktopBridgeChannels.setPointShortcut,
+          DesktopPointShortcutSchema.parse(shortcut),
+        ),
+      ),
+    onChanged: (listener) => {
+      const receive = (_event: Electron.IpcRendererEvent, value: unknown) =>
+        listener(DesktopPointStateSchema.parse(value));
+      ipcRenderer.on(desktopBridgeChannels.pointSettingsChanged, receive);
+      return () => ipcRenderer.removeListener(desktopBridgeChannels.pointSettingsChanged, receive);
+    },
+  } satisfies DesktopPointBridge),
   telemetry: {
     get: async () =>
       DesktopTelemetryStateSchema.parse(await invoke(desktopBridgeChannels.getTelemetry)),

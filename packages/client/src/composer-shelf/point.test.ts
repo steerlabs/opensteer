@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { AttachmentNameSchema, createId, type PlaceContentPart } from "@opensteer/core";
 import type { TaskRow } from "../host/task-list.js";
-import { pointImageName, pointPixels, pointPlaces, pointTasks } from "./point.js";
+import { pointBody, pointImageName, pointPixels, pointPlaces, pointTasks } from "./point.js";
 
 it("keeps two independent images but names the same source once", () => {
   const place: PlaceContentPart = {
@@ -46,4 +46,23 @@ it("turns a display label into a bounded, single-line attachment name", () => {
   expect(AttachmentNameSchema.safeParse(pointImageName("📘".repeat(200), "png")).success).toBe(
     true,
   );
+});
+
+it("formats selected text quotes as Markdown blockquotes and trims within max length", () => {
+  const picks = [
+    { id: "q1", label: "Notes", text: "Line one\n\nLine two" },
+    { id: "img1", label: "Chrome", image: "blob" },
+  ];
+  expect(pointBody(picks, "Explain this", false, 500)).toEqual({
+    body: "> Line one\n>\n> Line two\n\nExplain this",
+    trimmedIds: new Set(),
+  });
+  expect(pointBody(picks, "Explain this", true, 500)).toEqual({
+    body: "> Line one\n>\n> Line two\n> — Notes\n\nExplain this",
+    trimmedIds: new Set(),
+  });
+  const tight = pointBody([{ id: "q2", label: "Docs", text: "A".repeat(100) }], "Why?", false, 40);
+  expect(tight.body.length).toBeLessThanOrEqual(40);
+  expect(tight.body.endsWith("\n\nWhy?")).toBe(true);
+  expect(tight.trimmedIds.has("q2")).toBe(true);
 });

@@ -11,6 +11,7 @@ import type {
   DesktopPersonalTabCommand,
 } from "@opensteer/protocol/desktop";
 import { desktopBridgeChannels } from "../bridge/desktop-bridge-channels.js";
+import { pointMenu, type DesktopPointSettings } from "./point.js";
 import { desktopQuitShortcut } from "./electron-window.js";
 
 type ShortcutInput = Pick<Input, "alt" | "control" | "key" | "meta" | "shift">;
@@ -173,7 +174,7 @@ export function createDesktopApplicationMenu(options: {
     readonly completely: () => void;
   };
   readonly workspaceContents: (window: BaseWindow) => WebContents | null;
-  readonly pointItems?: readonly MenuItemConstructorOptions[];
+  readonly pointSettings?: DesktopPointSettings;
   readonly browserKey?: (key: DesktopForwardedKey) => void;
   /** Switches the window between the Home's own UI and Opensteer's own. */
   readonly homeUi?: {
@@ -259,7 +260,7 @@ export function createDesktopApplicationMenu(options: {
       label: "File",
       submenu: [
         command("New Tab", "CommandOrControl+T", { type: "new-tab" }),
-        ...(options.pointItems ?? []),
+        ...(options.pointSettings ? pointMenu(options.pointSettings) : []),
         {
           ...command("Reopen Closed Tab", "CommandOrControl+Shift+T", {
             type: "reopen-closed-tab",

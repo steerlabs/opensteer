@@ -13,6 +13,7 @@ interface SearchAvailability {
   readonly quietTasks: boolean;
   readonly suggestions: boolean;
   readonly privacy: boolean;
+  readonly point: boolean;
   readonly export: boolean;
   readonly name: boolean;
 }
@@ -58,6 +59,13 @@ const destinations: readonly SearchTarget[] = [
     label: "Notifications",
     suffix: "#settings-notifications",
     keywords: "alerts replies",
+  },
+  {
+    section: "general",
+    label: "Point and Ask",
+    suffix: "#settings-point",
+    keywords: "shortcut hotkey option space screen pick select capture screenshot ask text",
+    requires: "point",
   },
   {
     section: "general",
