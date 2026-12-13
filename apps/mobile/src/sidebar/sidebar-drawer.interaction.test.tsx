@@ -51,6 +51,7 @@ vi.mock("expo-haptics", () => ({
   impactAsync: async () => undefined,
 }));
 vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
   Pressable: (props: { onPress?: () => void; pointerEvents?: string; testID?: string }) => (
     <button
       data-pointer-events={props.pointerEvents}
@@ -111,14 +112,29 @@ vi.mock("react-native-reanimated", async () => {
   return {
     default: {
       View: (props: {
+        accessibilityElementsHidden?: boolean;
         children?: ReactNode;
+        collapsable?: boolean;
+        importantForAccessibility?: string;
         pointerEvents?: string;
         style?: unknown;
         testID?: string;
       }) => {
         if (props.testID !== undefined) harness.styles.set(props.testID, props.style);
         return (
-          <div data-pointer-events={props.pointerEvents} data-testid={props.testID}>
+          <div
+            data-accessibility-hidden={
+              props.accessibilityElementsHidden === undefined
+                ? undefined
+                : String(props.accessibilityElementsHidden)
+            }
+            data-collapsable={
+              props.collapsable === undefined ? undefined : String(props.collapsable)
+            }
+            data-important-for-accessibility={props.importantForAccessibility}
+            data-pointer-events={props.pointerEvents}
+            data-testid={props.testID}
+          >
             {props.children}
           </div>
         );
@@ -190,15 +206,24 @@ afterEach(() => {
   harness.pan = null;
 });
 
+/** Evaluates every static and animated style part on a view by testID. */
+function resolvedStyle(testID: string): Record<string, unknown> {
+  const parts = [harness.styles.get(testID)].flat(Infinity);
+  const out: Record<string, unknown> = {};
+  for (const part of parts) {
+    if (part == null || typeof part !== "object") continue;
+    const animated = (part as { animated?: () => Record<string, unknown> }).animated;
+    Object.assign(out, animated ? animated() : (part as Record<string, unknown>));
+  }
+  return out;
+}
+
 /** Where the list stands across, in points from where it rests open. */
 function listAt(): number {
-  const parts = [harness.styles.get("sidebar-drawer-panel")].flat(Infinity);
-  for (const part of parts) {
-    const animated = (part as { animated?: () => { transform?: { translateX?: number }[] } })
-      ?.animated;
-    const shift = animated?.().transform?.find((step) => "translateX" in step)?.translateX;
-    if (shift !== undefined) return shift;
-  }
+  const transform = resolvedStyle("sidebar-drawer-panel")["transform"] as
+    { translateX?: number }[] | undefined;
+  const shift = transform?.find((step) => "translateX" in step)?.translateX;
+  if (shift !== undefined) return shift;
   throw new Error("The list draws no slide");
 }
 
@@ -226,7 +251,6 @@ function mount(options: { swipeOpen?: boolean; side?: "left" | "right" } = {}) {
       root!.render(
         <SidebarDrawer
           onShownChanged={onShownChanged}
-          recede
           ref={ref}
           renderPanel={(value) => {
             progress = value;
@@ -236,7 +260,7 @@ function mount(options: { swipeOpen?: boolean; side?: "left" | "right" } = {}) {
           swipeOpen={options.swipeOpen ?? true}
           width={width}
         >
-          {() => null}
+          <span data-testid="stage-child" />
         </SidebarDrawer>,
       ),
     );
@@ -665,5 +689,43 @@ describe("the sidebar drawer under a finger", () => {
     pull(30, 1400);
     thrown.finish();
     expect(thrown.shown()).toBe(true);
+  });
+
+  it("keeps the screen stationary in one non-collapsing host across drags, overpull and closes", () => {
+    const drawer = mount();
+    const initialStage = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-drawer-stage"]',
+    )!;
+    const initialChild = container.querySelector<HTMLElement>('[data-testid="stage-child"]')!;
+    const expectStationary = (hidden: boolean) => {
+      const stage = container.querySelector<HTMLElement>('[data-testid="sidebar-drawer-stage"]')!;
+      const child = container.querySelector<HTMLElement>('[data-testid="stage-child"]')!;
+      const style = resolvedStyle("sidebar-drawer-stage");
+      expect(stage).toBe(initialStage);
+      expect(child).toBe(initialChild);
+      expect(style["transform"]).toBeUndefined();
+      expect(style["borderRadius"]).toBeUndefined();
+      expect(stage.dataset["collapsable"]).toBe("false");
+      expect(stage.dataset["accessibilityHidden"]).toBe(String(hidden));
+      expect(stage.dataset["importantForAccessibility"]).toBe(
+        hidden ? "no-hide-descendants" : "auto",
+      );
+      expect(child.parentElement).toBe(stage);
+    };
+
+    expectStationary(false);
+    pull(120);
+    expectStationary(true);
+    act(() => harness.pan!.onUpdate({ translationX: 16 + reach + 80 }));
+    expectStationary(true);
+    act(() => harness.pan!.onDeactivate({ canceled: false, velocityX: 0 }));
+    drawer.finish();
+    expectStationary(true);
+    act(() => drawer.ref.current!.close());
+    const closing = [...harness.running.keys()][0] as { advance: (to: number) => void };
+    act(() => closing.advance(reach / 2));
+    expectStationary(true);
+    drawer.finish();
+    expectStationary(false);
   });
 });

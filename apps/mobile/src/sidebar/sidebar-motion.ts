@@ -72,7 +72,6 @@ export const panelFade = { start: 0.02, end: 0.1 } as const;
 /** The controls and the glass leave together. The list still follows the last few points. */
 export const lift = { delay: 0.06, rise: 10, scale: 0.92, span: 0.54 } as const;
 export const frost = { start: lift.delay, end: 0.7 } as const;
-export const sink = { corner: 38, cornerEnd: 0.3, scale: 0.06, shift: 0.06 } as const;
 
 /** Stagger the first few rows and bring the rest in together. */
 export const arrival = { deepest: 8, span: 0.45, step: 0.03 } as const;
