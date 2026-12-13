@@ -3452,6 +3452,61 @@ describe("MobileClient and this iPhone's apps", () => {
     return { controller, fake };
   }
 
+  it.each(["same", "different"] as const)(
+    "after Account expiry, signs into the %s Account with an enrolled iPhone",
+    async (identity) => {
+      const phone = iphoneOn(serverId);
+      const records = createSecureRecordStore({
+        keyPrefix: "opensteer.auth",
+        secureStore: new MemorySecureStore(),
+      });
+      await records.write(
+        "account",
+        JSON.stringify(legacyAccountCredential(accountSubject, "2020-01-01T00:00:00.000Z")),
+      );
+      const subject =
+        identity === "same"
+          ? accountSubject
+          : ControlPlaneAccountIdSchema.parse("acct_0192f4a1-8888-4000-8000-000000000008");
+      const login = accountFetch(() => subject);
+      const { client, opened } = open(testPort({ held: false }).factory, undefined, {
+        accountOrigin,
+        records,
+        iphoneApps: phone.controller.owner,
+        fetch: async (input, init) =>
+          new URLSearchParams(String(init?.body ?? "")).get("grant_type") === "refresh_token"
+            ? Response.json({ error: "invalid_grant" }, { status: 400 })
+            : login(input, init),
+      });
+      try {
+        vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+          ownedDeploymentIds: [],
+          mainComputers: [],
+          syncedDeploymentIds: [],
+          unavailable: [],
+        });
+        await client.catalog.upsertAndSelect({
+          ...connectComputer(1),
+          source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+        });
+        await client.initialize();
+        expect(await client.oauth.accountAuthorizationHeader()).toBeNull();
+        expect(client.oauth.accountIdentity()).toBeNull();
+        expect(phone.controller.owner.enrolledDeploymentId()).toBe(serverId);
+        await signInTestAccount(client, opened);
+        await settle();
+        expect(client.oauth.accountIdentity()?.subject).toBe(subject);
+        expect(phone.fake.device.calls).toEqual(identity === "same" ? [] : ["leave", "disconnect"]);
+        expect(phone.controller.owner.enrolledDeploymentId()).toBe(
+          identity === "same" ? serverId : null,
+        );
+      } finally {
+        phone.controller.dispose();
+        client.dispose();
+      }
+    },
+  );
+
   it("stops Account sharing synchronously before push cleanup can await or fail", async () => {
     const phone = iphoneOn(serverId);
     const { client } = open(testPort({ held: false }).factory, undefined, {
