@@ -2,7 +2,7 @@
 
 Only for changing a plugin whose `package.json` already pins `apps` to `0.0.1-beta.…`. Keep its pin and `export default defineApp(...)`. The current classic reference is `0.0.1-beta.138`. A [new sandbox plugin](plugin-format.md) uses a different format.
 
-Keep `router` tool paths stable. Use `query` for reads and `mutation` for writes. A write needs `approval: always()` from `apps/operations/approval` to ask in Approval required or Auto-accept edits. An unruled mutation can run without asking. Return JSON values and keep the existing input and output schemas compatible.
+Keep `router` tool paths stable. Use `query` for reads and `mutation` for writes. A write needs `approval: always()`, imported from the pinned package's `operations/approval` module, to ask in Approval required or Auto-accept edits. An unruled mutation can run without asking. Return JSON values and keep the existing input and output schemas compatible.
 
 Declare destinations in `defineProvider` with `hosts`. Use `user.accounts` or `app.accounts` in the requirements, then `ctx.user.accounts` or `ctx.app.accounts` and `ctx.fetch` in handlers. A provider without hosts can expose a real secret to code. Widening destinations needs fresh consent.
 

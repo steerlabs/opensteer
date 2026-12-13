@@ -258,21 +258,21 @@ test("a publication and its replay return the compiler warnings", async () => {
 
 test("the plugin's list and detail reflect host availability and start failures", async () => {
   const { pluginId } = await published("Availability", plugin("availability"));
-  const assertStatus = async (status: string) => {
-    expect(await api()["plugins.installed.list"]({ pluginId })).toMatchObject({
-      ok: true,
-      data: { plugins: [{ id: pluginId, status }] },
-    });
-    expect(await api()["plugins.get"]({ pluginId })).toMatchObject({
-      ok: true,
-      data: { plugin: { id: pluginId, status } },
-    });
+  // An unavailable host is its own optional field: an app released before it reads the status.
+  const assertStatus = async (status: string, unavailable?: true) => {
+    const list = await api()["plugins.installed.list"]({ pluginId });
+    expect(list).toMatchObject({ ok: true, data: { plugins: [{ id: pluginId, status }] } });
+    const detail = await api()["plugins.get"]({ pluginId });
+    expect(detail).toMatchObject({ ok: true, data: { plugin: { id: pluginId, status } } });
+    if (!list.ok || !detail.ok || !Array.isArray(list.data.plugins)) throw new Error("no plugin");
+    expect(list.data.plugins[0]?.unavailable).toBe(unavailable);
+    expect(detail.data.plugin.unavailable).toBe(unavailable);
   };
   const state = vi
     .spyOn(runtime().pluginHost.process, "state")
     .mockReturnValue({ status: "unavailable", generation: 1 });
   try {
-    await assertStatus("unavailable");
+    await assertStatus("ready", true);
   } finally {
     state.mockRestore();
   }

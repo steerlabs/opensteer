@@ -266,12 +266,8 @@ export class PluginCatalogue {
         author: item.author,
         access: item.access,
         activeVersion: String(item.version),
-        status:
-          item.host && this.#options.hostUnavailable?.()
-            ? "unavailable"
-            : item.host && item.hostStartFailed
-              ? "not-built"
-              : "ready",
+        status: item.host && item.hostStartFailed ? "not-built" : "ready",
+        ...(item.host && this.#options.hostUnavailable?.() ? { unavailable: true } : {}),
         accounts: { required: 0, linked: 0 },
         version: item.version,
         hasPage: item.pageSource !== null,

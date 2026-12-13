@@ -152,7 +152,7 @@ function PluginContent({
           action={<RenamePlugin key={plugin.name} plugin={plugin} reload={reload} />}
         />
       </div>
-      {plugin.status === "unavailable" ? (
+      {plugin.unavailable ? (
         <p className="notice notice--error" role="status">
           The plugin host is unavailable. Try again when it is running.
         </p>

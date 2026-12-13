@@ -125,9 +125,9 @@ const pluginIconRef = PluginIconRefSchema.nullable().optional();
 
 /**
  * `needs-account`: a required link is missing or an existing link needs review.
- * `not-built`: a build failed or could not start. An unavailable host can recover without a new build.
+ * `not-built`: no version is active, or its build could not start.
  */
-export const PluginStatusSchema = z.enum(["ready", "needs-account", "not-built", "unavailable"]);
+export const PluginStatusSchema = z.enum(["ready", "needs-account", "not-built"]);
 export type PluginStatus = z.infer<typeof PluginStatusSchema>;
 
 export const PluginAccountReadinessSchema = z.enum([
@@ -156,6 +156,11 @@ export const PluginSummaryViewSchema = z.object({
   access: PluginAccessSchema,
   activeVersion: name.nullable(),
   status: PluginStatusSchema,
+  /**
+   * True while what runs this plugin cannot run it; it can recover without a new build. Its own
+   * field, so an app released before it still reads the plugin.
+   */
+  unavailable: z.boolean().optional(),
   accountReadiness: PluginAccountReadinessSchema.optional(),
   /** Account requirements, and how many of them have at least one linked account. */
   accounts: z.object({
