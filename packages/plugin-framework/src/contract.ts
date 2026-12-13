@@ -245,7 +245,7 @@ export interface AppEntrypoint {
    * runs, and reports. The host runs at most one at a time, and calls it once when a build
    * becomes active: a runner's start is what schedules the app's jobs.
    */
-  wake(db: AppInvocation): Promise<void>;
+  wake(db: AppInvocation, onlyJob?: string): Promise<void>;
   /**
    * The platform's own cleanup and nothing else: removes ended runs past their retention from
    * the app's database, as {@link wake} does, but starts none of the app's code and runs no due

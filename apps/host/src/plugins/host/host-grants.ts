@@ -64,10 +64,10 @@ const ended = () => new Error("The plugin invocation ended.");
 
 export class HostGrants {
   readonly invocations: HostInvocations;
-  readonly #engine: Engine;
+  readonly #engine: Engine | undefined;
   readonly #live = new Map<string, Live>();
 
-  constructor(invocations: HostInvocations, engine: Engine) {
+  constructor(invocations: HostInvocations, engine?: Engine) {
     this.invocations = invocations;
     this.#engine = engine;
   }
@@ -86,9 +86,10 @@ export class HostGrants {
       issued.release();
     };
     try {
-      const accounts =
-        grant.accounts ??
-        new PluginAccounts(this.#engine, {
+      let accounts = grant.accounts;
+      if (!accounts) {
+        if (!this.#engine) throw new Error("This host needs a private account service.");
+        accounts = new PluginAccounts(this.#engine, {
           plugin: grant.plugin,
           build: grant.build,
           invocation: invocation.id,
@@ -98,6 +99,7 @@ export class HostGrants {
           slots: grant.slots,
           links: grant.links,
         });
+      }
       this.#live.set(invocation.id, { invocation, accounts, authorize: grant.authorize });
     } catch (error) {
       release();

@@ -19,6 +19,10 @@ const pluginPrefixes = [
   "packages/plugin-host/",
   "packages/plugin-source/",
   "apps/host/src/plugins/",
+  "apps/runner/agent-skills/skills/plugins/",
+  "packages/agent-tools/src/tools/plugins.ts",
+  "apps/host/src/mcp/handlers/plugins.ts",
+  "evals/agent-tools/cases/plugins.ndjson",
   "scripts/plugin-engine/",
 ];
 

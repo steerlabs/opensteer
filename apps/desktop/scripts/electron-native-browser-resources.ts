@@ -9,7 +9,7 @@ import { z } from "zod";
 import { personalWebBuildId } from "@opensteer/protocol";
 import { writeWebDistributionManifest } from "../../../scripts/write-web-distribution-manifest.mjs";
 import {
-  stageDataTree,
+  stageAgentSkills,
   pluginBridgeArtifacts,
   pluginHostArtifacts,
   stageNativeFsHelper,
@@ -183,11 +183,7 @@ await rm(skills, { recursive: true, force: true });
 manifest.files = manifest.files.filter(
   (file) => !file.path.startsWith(`${personalRuntimeLayout.agentSkills}/`),
 );
-for (const artifact of await stageDataTree(
-  path.join(repository, "apps/runner/agent-skills"),
-  release,
-  personalRuntimeLayout.agentSkills,
-)) {
+for (const artifact of await stageAgentSkills(release)) {
   const absolute = path.join(release, artifact.path);
   manifest.files.push({
     mode: artifact.mode,

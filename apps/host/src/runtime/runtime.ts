@@ -70,6 +70,7 @@ import { HostProviders } from "../plugins/host-providers.js";
 import { pluginSourceFiles, exportPluginSource } from "../plugins/plugin-source.js";
 import { PluginService, PluginServiceError } from "../plugins/plugin-service.js";
 import { hasUnfinishedPluginWorkflows } from "../plugins/engine-storage.js";
+import { HostTry } from "../plugins/host/host-try.js";
 import { PluginStopCoordinator } from "../plugins/plugin-stop-coordinator.js";
 import {
   PluginOwnerApi,
@@ -4504,6 +4505,13 @@ export async function createHostRuntime(
       onError: (error) => app.log.error({ err: error }, "Default plugin provisioning failed"),
     });
     const pluginTools = new PluginToolHandlers({
+      tryPlugin: new HostTry({
+        selfOrigin: config.canonicalOrigin.origin,
+        folder: (directory) => sandboxPart.source(directory),
+        ...(options.pluginEngine?.npmRegistry === undefined
+          ? {}
+          : { npmRegistry: options.pluginEngine.npmRegistry }),
+      }),
       service: pluginService,
       host: hostServices.tools,
       localProviders: providerNames,

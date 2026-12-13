@@ -1,3 +1,4 @@
+import type { HostTry } from "../../plugins/host/host-try.js";
 import { hostSkills } from "../../plugins/host/host-skills.js";
 import { hostBackgroundResources } from "../../plugins/host/host-resources.js";
 import { hostVersion, type HostTools } from "../../plugins/host/host-tools.js";
@@ -69,6 +70,7 @@ export class PluginToolHandlers {
   readonly options: {
     service: PluginService;
     host?: HostTools;
+    tryPlugin?: HostTry;
     /** Device data apps and local servers, which list beside plugins. */
     localProviders?: Pick<HostProviders, "providers">;
     authority: PluginAuthority;
@@ -1021,6 +1023,14 @@ export class PluginToolHandlers {
           ? this.#directExecution(c.caller, c)
           : o.executions.resume(c.caller, c.input.executionId, c.signal),
       opensteer_plugin_list: (c) => this.list(c),
+      opensteer_plugin_try: async (c) => {
+        if (!o.tryPlugin)
+          throw new OpensteerError({
+            code: "conflict",
+            message: "This Home cannot try plugin drafts.",
+          });
+        return o.tryPlugin.run(c, o.authority);
+      },
       opensteer_plugin_install: async (c) => {
         await c.checkLive?.();
         return this.#door({

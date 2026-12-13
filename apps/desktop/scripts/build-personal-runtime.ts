@@ -393,13 +393,7 @@ async function main(): Promise<void> {
         )),
       );
     }
-    artifacts.push(
-      ...(await stageDataTree(
-        path.join(repositoryRoot, "apps/runner/agent-skills"),
-        staging,
-        layout.agentSkills,
-      )),
-    );
+    artifacts.push(...(await stageAgentSkills(staging)));
 
     if (targetOs === "darwin") {
       await assertNoExternalDarwinDependencies(staging, artifacts);
@@ -560,6 +554,16 @@ export async function stageNativeFsHelper(
     targetOs,
   });
   return { mode: "executable", path: nativeFsHelper };
+}
+
+// Both release builders bundle the Runner directly, outside its package scripts.
+export async function stageAgentSkills(staging: string) {
+  await run(process.execPath, ["packages/plugin-framework/scripts/authoring.mjs"], repositoryRoot);
+  return stageDataTree(
+    path.join(repositoryRoot, "apps/runner/agent-skills"),
+    staging,
+    layout.agentSkills,
+  );
 }
 
 export async function stageDataTree(

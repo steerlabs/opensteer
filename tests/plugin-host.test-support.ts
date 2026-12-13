@@ -4,6 +4,8 @@ import type { AdministrationToolHandlers } from "../apps/host/src/mcp/handlers/a
 import { hostBackgroundCommand } from "../apps/host/src/plugins/host/host-resources.js";
 import { EventEmitter } from "node:events";
 import type { CallbackInput } from "../packages/plugin-host/src/protocol.js";
+import { HostTry } from "../apps/host/src/plugins/host/host-try.js";
+import { pluginSourceFiles } from "../apps/host/src/plugins/plugin-source.js";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -195,6 +197,10 @@ export async function hostFixture(
       settings: records,
       executions,
       host: host.tools,
+      tryPlugin: new HostTry({
+        selfOrigin: "https://home.example.com",
+        folder: (path) => pluginSourceFiles(join(directory, path)),
+      }),
       owner: () => {
         throw new Error("No owner inventory");
       },
@@ -336,13 +342,13 @@ export async function hostFixture(
       background.release();
     }
   }
-  async function install(name: string) {
+  async function install(name: string, sites?: string[]) {
     const engine = new EngineHome(database, owner);
     const installed = await home.service.install(
       {
         kind: "files",
         name,
-        files: pluginFixtureFiles(1),
+        files: pluginFixtureFiles(1, sites),
         publication: await engine.publication(name),
       },
       { caller: "personal", mode: "automatic" },
@@ -431,6 +437,7 @@ export async function hostFixture(
       return executions;
     },
     database,
+    directory,
     storage,
     events,
     build,

@@ -2,7 +2,7 @@
 
 Publish every plugin you write with `opensteer_plugin_publish`: a `name`, its `parts`, and `pluginId` when it is a new version of an existing plugin. A version has one or more parts:
 
-- **sandbox:** TypeScript tools, storage, schedules, webhooks, workflows and an optional `ui/` page, built and run on the Home. It reaches only the public internet.
+- **sandbox:** TypeScript tools, storage, schedules and workflows, built and run on the Home. It reaches only the public internet.
 - **pages:** a static page: one UTF-8 HTML file, or a folder with `index.html` plus JS, CSS and assets (a path ending `.html` or `.htm` is one page, any other path a folder; at most 500 files and 20 MiB, without `node_modules` or a root `package.json`).
 - **server:** a program on one computer: an HTTP server (`start`), an MCP server over stdio (`launch`), or an MCP server already listening on that computer's loopback (`attach`).
 
@@ -16,55 +16,16 @@ Sandbox code and pages run on the Home and reach only the public internet. Anyth
 
 ## Sandbox part
 
-Write TypeScript source in a folder inside Agent home and publish `{parts:{sandbox:{path:"my-plugin"}}}`. Start with index.ts and package.json; pin the framework exactly:
+For a new sandbox part, use [A new sandbox plugin](plugin-format.md). The folder contains `index.ts` and `package.json` with `apps` 2 and Effect 4. `opensteer_plugin_try` can run the draft in isolation. Publish it with `{parts:{sandbox:{path:"my-plugin"}}}`. For a page, publish a pages part alongside it.
 
-```json
-{ "name": "my-plugin", "type": "module", "dependencies": { "apps": "0.0.1-beta.138" } }
-```
-
-```ts
-import { defineApp, object, string, query, mutation, router } from "apps";
-import { always } from "apps/operations/approval";
-
-export default defineApp(
-  {},
-  {
-    tools: router({
-      greet: query({ input: object({ name: string() }) }, async (_ctx, { name }) => ({
-        message: `Hello, ${name}!`,
-      })),
-      change: mutation(
-        { input: object({ name: string() }), approval: always() },
-        async (_ctx, { name }) => ({ changed: name }),
-      ),
-    }),
-  },
-);
-```
-
-Replace the sample change handler with the requested operation. Mark reads as query and writes as mutation. Give writes `approval: always()` so ask-mode Runs ask the person (the person's own calls, from a page or the interface, don't ask). The access mode alone does not impose a read ceiling or make an unruled write ask. Return JSON-compatible values; not Date, Response, streams, undefined or BigInt. Use input/output schemas and descriptions that say what changes. Nested routers form tool paths. Never embed credentials in source or browser code.
-
-Declare credential destinations with each provider's hosts. This is the consent the person reviews:
-
-```ts
-import { defineProvider, secrets, object, string } from "apps";
-const service = defineProvider({
-  name: "Example service",
-  hosts: ["api.example.com"],
-  auth: { key: secrets({ label: "API key", fields: object({ token: string() }) }) },
-});
-```
-
-Put service under `user: {accounts: {service}}` or `app: {accounts: {service}}` in defineApp's requirements. Use the linked account from ctx.user.accounts.service or ctx.app.accounts.service and ctx.fetch. With supported protocols and hosts, fields are sealed handles used only at those destinations. Without hosts, plugin code receives the real value. Widening hosts requires the person to review the link again. Linking trusts the code, whose setup can run with the account before any tool approval.
-
-Use async framework APIs for storage, workflows, schedules and webhook definitions; consult the pinned apps package's framework-reference.json for exact contracts and examples. Packaged skills live under skills/<name>/SKILL.md with frontmatter; reference files sit beside them. Keep only source files in the folder, without node_modules, caches or build output. Binary page assets belong under ui/public/; code and skill files must be UTF-8 text. Do not use the old plugin.json/mcp.json Agent Plugins format.
+An existing plugin keeps its format for life. Check its exported `dependencies.apps`. Keep a major version of 2 or higher in the new format. For `0.0.1-beta.…`, see [Maintaining a classic plugin](plugin-format-classic.md). To change formats, publish a new plugin. Its data and account links start empty.
 
 ## Data and looks
 
 A plugin is data: tools other code calls as the person (the custom web interface, a phone
 interface's sidebar and screens). Give it a page when it alone brings both data and looks;
 otherwise the interface draws it (opensteer:interface). To serve the phone's sidebar, add a read
-tool returning `{ tree }` and call `changed()` when its answer changes.
+tool returning `{ tree }`. In classic code, call `ctx.opensteer.changed()` when its answer changes.
 
 ## Pages part
 
@@ -72,18 +33,7 @@ tool returning `{ tree }` and call `changed()` when its answer changes.
 
 ## Server part
 
-**start**, an HTTP server and usually a page:
-
-```json
-{
-  "kind": "start",
-  "targetDeviceId": "rnr_…",
-  "source": "inventory",
-  "start": "node server.js",
-  "page": true,
-  "mcpPath": "/mcp"
-}
-```
+**start** runs an HTTP server. For a page with tools, use `{kind:"start",targetDeviceId:"rnr_…",source:"inventory",start:"node server.js",page:true,mcpPath:"/mcp"}`.
 
 - Listen on `127.0.0.1` at the `PORT` environment variable and serve the page at `/` (`page: true`). If another program holds the port at a start, the Home moves the server to a free one: read `localUrl` from `opensteer_plugin_list` rather than remembering a port.
 - `start` runs in the computer's shell: `/bin/sh -c` on macOS and Linux, `cmd.exe /d /s /c` on Windows (join with `&&`; set a variable with `set "NAME=value" && next`). Use portable commands such as `node`, `python3` or `npm start`.
@@ -92,23 +42,9 @@ tool returning `{ tree }` and call `changed()` when its answer changes.
 - `prepare` is an install or build command the target runs before start, for a snapshot placed on a computer other than the Home's (Agent home's dependencies stay behind).
 - Publishing starts the server and verifies its port. It keeps running across Runs, restarts and reconnects until `opensteer_plugin_stop`; `opensteer_plugin_start` runs it again. Opening its page does not start it. Only a 16 KiB log tail is kept; redirect output in `start` for persistent logs.
 
-**launch**, an MCP server over stdio, such as one for a device:
+**launch** runs an MCP server over stdio. A light controller might use `{kind:"launch",targetDeviceId:"dev_…",source:"office-light",launch:{command:"uvx",args:["--python","3.13","--with","mcp>=2,<3","python","${PLUGIN_ROOT}/server.py"],env:{PATH:"/opt/homebrew/bin:/usr/bin:/bin"},secrets:[{name:"LIGHT_TOKEN",title:"Light token"}]}}`.
 
-```json
-{
-  "kind": "launch",
-  "targetDeviceId": "dev_…",
-  "source": "office-light",
-  "launch": {
-    "command": "uvx",
-    "args": ["--python", "3.13", "--with", "mcp>=2,<3", "python", "${PLUGIN_ROOT}/server.py"],
-    "env": { "PATH": "/opt/homebrew/bin:/usr/bin:/bin" },
-    "secrets": [{ "name": "LIGHT_TOKEN", "title": "Light token" }]
-  }
-}
-```
-
-`command` is a bare executable or a `./` path inside the source. The process starts with a minimal environment, so set `PATH` in `env` to the directory `command -v` shows. Declare passwords and tokens in `launch.secrets` by environment variable name; the person enters them in Settings › Plugins, never in chat. Test it the way the computer will start it: launch the exact `command` and `args` from a small MCP stdio client, list its tools and call a read.
+`command` is a bare executable or a `./` path inside the source. The process starts with a minimal environment, so set `PATH` in `env` to the directory `command -v` shows. Declare passwords and tokens in `launch.secrets` by environment variable name; the person enters them in Settings › Plugins, never in chat. To check how it will start, launch the exact `command` and `args` from a small MCP stdio client, list its tools and call a read.
 
 **attach**, an MCP server the computer already runs: `{kind:"attach",targetDeviceId,url:"http://127.0.0.1:8765/mcp"}`. Opensteer connects to it but never starts or stops that program.
 
@@ -122,19 +58,17 @@ Write state to the folder named by `PLUGIN_DATA` (in `launch` arguments, `${PLUG
 
 ## Page selection
 
-A version shows at most one page: the sandbox's `ui/`, the pages part, or a `start` server with `page: true`. When more than one part could serve it, pass `pageSource: "sandbox" | "pages" | "server"`.
+A version shows at most one page: a classic sandbox's `ui/`, the pages part, or a `start` server with `page: true`. When more than one part could serve it, pass `pageSource: "sandbox" | "pages" | "server"`.
 
 ## Connection
 
 A plugin without a connection can use only its own storage. To let its page or code use Opensteer (read tasks, open tabs, start work), declare `connection: {grant, accessMode}`: the same grant a connected agent holds (`{scope:"selected",tasks:true,resources:[…]}` or `{scope:"everything"}`) and a mode ceiling such as `"approval-required"`. It can never be wider than your own. The person sees it under Connected agents and can disconnect it; `connection: null` removes it. Ask for the narrowest grant the plugin needs.
 
-Sandbox code reaches Opensteer through `ctx.opensteer` in tools, schedules, webhooks and workflow steps (`step.do` included; a step's calls are named by the step, so a retried attempt repeats the same calls): `home.tools.list()` and `home.tools.call(name, input, {idempotencyKey?})` call the Home as the plugin's connection, `tools.call(name, input)` runs the plugin's own tool under the current caller and answers with the owner's `plugins.call` result (`status` `completed` with its `value`, or `refused`, `failed`, `unknown` or `pending` with a `reason`), and `changed()` tells the plugin's open pages, the interface's screens and the phone's sidebar that its data changed, so they read again. Without a connection, every Home tool reads as unavailable (`not_found`). A call that needs the person's answer returns `pending` with a `requestId` at once instead of waiting; call again later with the same `idempotencyKey` to read the outcome. Nothing retries for you. A failure throws `OpensteerCallFailed` with its `code`; `outcome_unknown` means the call may have happened, so read before acting again. Pass `idempotencyKey` when the same work can arrive twice (a redelivered webhook).
-
-Plugin tool calls can nest at most eight levels through `tools.call` and Home tool calls. Deeper calls are refused with `resource_exhausted`. Each level allows any number of parallel calls.
+The page SDK uses the plugin's connection. The sandbox `ctx.opensteer` API belongs to [classic plugins](plugin-format-classic.md).
 
 ## Verify, update and roll back
 
-Test the published behavior before claiming success: a safe read through `plugin_search` and `plugin_call`, a request to the server's `localUrl` from `opensteer_plugin_list`, or the page itself. Build errors are data: fix the indicated source and publish again.
+You can check the published version with a safe read through `plugin_search` and `plugin_call`, a request to the server's `localUrl` from `opensteer_plugin_list`, or the page itself. Build errors are data: fix the indicated source and publish again.
 
 To update, publish with the same `pluginId`; every publication creates a new numeric version and every card updates. Publishing a version without a server part retires the server. For a sandbox plugin whose source is not in Agent home, `opensteer_plugin_export` writes a version into a new folder; preserve unrelated files, edit, and publish with that `pluginId`. A page or server part is not exported: publish it again from its folder. `opensteer_plugin_list` with `pluginId` lists its versions; `opensteer_plugin_activate` with `{pluginId,version}` rolls back code and page, not plugin data.
 
