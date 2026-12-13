@@ -16,6 +16,7 @@ import type {
   DesktopOpenComputerAppSetupResult,
   DesktopComputerUseSettingsPane,
   DesktopPasswordsStatus,
+  DesktopPointSubscription,
   DesktopUseComputerViewInput,
   DesktopUseComputerViewResult,
   DesktopAgentPhoneArtifact,
@@ -40,6 +41,7 @@ export interface BridgeEnvelope {
 }
 
 export interface DesktopBridgeOptions {
+  readonly pointSubscription?: (sender: WebContents, input: DesktopPointSubscription) => void;
   readonly iphone?: {
     readonly service: import("../iphone/iphone-service.js").IphoneService;
     readonly setup: import("../iphone/iphone-setup.js").IphoneSetup;

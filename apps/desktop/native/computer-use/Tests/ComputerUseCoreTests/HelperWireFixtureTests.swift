@@ -259,6 +259,9 @@ final class HelperWireFixtureTests: XCTestCase {
         permissions: PermissionsState(accessibility: .granted, screenRecording: .denied)
       ),
       "permissions.request": Wire.PermissionsResult(permissions: permissions),
+      "point.pick": PointPicker.Result(
+        crop: PointPicker.Crop(jpeg: "/9j/2Q==", label: "Notes", bundleId: "com.apple.Notes")
+      ),
       "apps.installed": Wire.InstalledAppsResult(
         apps: [
           InstalledApp(
@@ -703,7 +706,7 @@ final class HelperWireFixtureTests: XCTestCase {
     XCTAssertEqual(
       Set(results.keys),
       [
-        "hello", "permissions.get", "permissions.request", "apps.installed", "app.resolve",
+        "hello", "permissions.get", "permissions.request", "point.pick", "apps.installed", "app.resolve",
         "window.resolve", "view.windows", "view.open", "view.renew", "view.close", "view.activate",
         "session.open", "session.close", "session.windows", "session.windowsExisting", "session.bind", "session.bindExisting", "session.observe",
         "session.act", "helper.exit",

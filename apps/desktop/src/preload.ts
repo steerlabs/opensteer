@@ -144,6 +144,9 @@ import {
   RendererFailureDiagnosticSchema,
   DesktopPersonalTabCommandSchema,
   DesktopAppLinkSchema,
+  DesktopPointEventSchema,
+  type DesktopPointEvent,
+  type DesktopPointSubscription,
   DeploymentAccessSnapshotSchema,
   DesktopPersonalOldDataStateSchema,
   DesktopCloudComputerActInputSchema,
@@ -485,6 +488,29 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
       listener(DesktopPersonalTabCommandSchema.parse(value));
     ipcRenderer.on(desktopBridgeChannels.workspaceTabCommand, receive);
     return () => ipcRenderer.removeListener(desktopBridgeChannels.workspaceTabCommand, receive);
+  },
+  onPoint: (
+    deploymentId: DesktopPointSubscription["deploymentId"],
+    listener: (event: DesktopPointEvent, showWorkspace: () => void) => void,
+  ) => {
+    const generation = globalThis.crypto.randomUUID();
+    const send = (action: DesktopPointSubscription["action"]) => {
+      void invoke(desktopBridgeChannels.pointSubscription, {
+        deploymentId,
+        generation,
+        action,
+      }).catch(() => {});
+    };
+    const receive = (_event: Electron.IpcRendererEvent, value: unknown) => {
+      const point = DesktopPointEventSchema.parse(value);
+      if (point.generation === generation) listener(point, () => send("show"));
+    };
+    ipcRenderer.on(desktopBridgeChannels.pointPicked, receive);
+    send("listen");
+    return () => {
+      ipcRenderer.removeListener(desktopBridgeChannels.pointPicked, receive);
+      send("release");
+    };
   },
   onAppLink: (listener: (link: DesktopAppLink) => void) => {
     const receive = (_event: Electron.IpcRendererEvent, value: unknown) =>

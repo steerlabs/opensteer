@@ -52,6 +52,7 @@ import {
   type ShellConnectionSource,
 } from "./connection-shell.js";
 import { desktopBridge } from "../desktop/desktop-bridge.js";
+import { PointProvider } from "./point/point.js";
 import { observeLocalExecutionStatus } from "../desktop/local-execution-status.js";
 import { onNotificationActivated, showNotification } from "../desktop/notifications.js";
 import { isReadingThread } from "./thread-reading.js";
@@ -1135,7 +1136,7 @@ export function AppShell({
         openWebLink={openWebLink}
         toggleSidebar={toggleSidebarShortcut}
       >
-        <WorkspaceVoice hostClient={hostClient}>
+        <WorkspaceInteractions hostClient={hostClient}>
           {webLinkFailure ? (
             <DesktopWebLinkFailureNotice
               {...webLinkFailure}
@@ -1313,7 +1314,7 @@ export function AppShell({
               )}
             </TabCloserProvider>
           </AppIconProvider>
-        </WorkspaceVoice>
+        </WorkspaceInteractions>
       </WorkspaceProvider>
     </ThisDeviceProvider>
   );
@@ -1321,6 +1322,20 @@ export function AppShell({
     <ShellContext value={shell}>
       <ConnectionGateScope>{workspace}</ConnectionGateScope>
     </ShellContext>
+  );
+}
+
+function WorkspaceInteractions({
+  hostClient,
+  children,
+}: {
+  hostClient: HostClient;
+  children: ReactNode;
+}) {
+  return (
+    <PointProvider>
+      <WorkspaceVoice hostClient={hostClient}>{children}</WorkspaceVoice>
+    </PointProvider>
   );
 }
 

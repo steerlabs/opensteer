@@ -358,6 +358,7 @@ describe("desktop bridge", () => {
       desktopBridgeChannels.telemetryChanged,
       desktopBridgeChannels.workspaceTabCommand,
       desktopBridgeChannels.appLink,
+      desktopBridgeChannels.pointPicked,
       desktopBridgeChannels.deploymentAccessSnapshotChanged,
       desktopBridgeChannels.hostWebSocketEvent,
       desktopBridgeChannels.hostMediaPort,
@@ -1037,6 +1038,30 @@ describe("a Home's own UI", () => {
         },
       ],
     });
+
+  it("binds Point to the workspace and the Home that published its UI", async () => {
+    const home = ipcEvent(homeOrigin + "/");
+    const pointSubscription = vi.fn();
+    const handlers = registerWith(passwordsPort(), {}, undefined, {
+      homeUi: servedHome(),
+      isWorkspaceContents: (sender) => sender === home.sender,
+      pointSubscription,
+    });
+    const input = { action: "listen", deploymentId: homeId, generation: crypto.randomUUID() };
+    const listen = (event: IpcMainInvokeEvent, deploymentId = homeId) =>
+      handlers.invoke(desktopBridgeChannels.pointSubscription, event, {
+        ...envelope,
+        input: { ...input, deploymentId },
+      });
+    try {
+      expect(await settle(() => listen(ipcEvent(homeOrigin + "/")))).toBeInstanceOf(Error);
+      expect(await settle(() => listen(home, otherId))).toBeInstanceOf(Error);
+      await listen(home);
+      expect(pointSubscription).toHaveBeenCalledExactlyOnceWith(home.sender, input);
+    } finally {
+      handlers.unregister();
+    }
+  });
 
   it("is given the whole bridge: what Opensteer's own UI may ask, it may ask", async () => {
     const access = { ...accessOperationMocks(), snapshot, subscribe: vi.fn(() => () => undefined) };
