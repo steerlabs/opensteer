@@ -64,7 +64,7 @@ export function ConnectChrome({
   const [handedOff, setHandedOff] = useState(false);
   const [popupBlocked, setPopupBlocked] = useState(false);
   const [hostState, setHostState] = useState<BrowserSourcesState | null>(sourcesState ?? null);
-  const known = useRef<ReadonlySet<string> | null>(null);
+  const initialSources = useRef<BrowserSourcesState["sources"] | null>(null);
   const minimumVersion = bundledExtensionVersion ?? hostState?.bundledExtensionVersion ?? null;
   const extensionDirectory =
     (client
@@ -80,16 +80,14 @@ export function ConnectChrome({
   const statusRef = useRef<HTMLParagraphElement>(null);
 
   useEffect(() => {
-    known.current = null;
+    initialSources.current = null;
   }, [client]);
 
   useEffect(() => {
     let active = true;
     const receive = (state: BrowserSourcesState) => {
       if (!active) return;
-      known.current ??= new Set(
-        state.sources.filter((source) => source.connected).map((source) => source.id),
-      );
+      initialSources.current ??= state.sources;
       setHostState(state);
     };
     if (sourcesState) {
@@ -138,9 +136,7 @@ export function ConnectChrome({
         .then(unwrapRpcResult)
         .then((state) => {
           if (!active) return;
-          known.current ??= new Set(
-            state.sources.filter((source) => source.connected).map((source) => source.id),
-          );
+          const initial = (initialSources.current ??= state.sources);
           const minimum = verify.current.minimumVersion ?? state.bundledExtensionVersion ?? null;
           const { requireUpdate, replaceSourceId } = verify.current;
           const target = state.sources.find((source) => source.id === replaceSourceId);
@@ -153,8 +149,11 @@ export function ConnectChrome({
             )
               return false;
             // A worker reload keeps the profile ID, even if polling missed the brief disconnect.
-            if (target) return source.id === target.id;
-            return !known.current?.has(source.id);
+            if (target?.connected) return source.id === target.id;
+            // Reinstalling can leave the old profile offline. Accept a fresh pairing, but
+            // don't mistake a different saved profile coming online for the replacement.
+            const previous = initial.find((item) => item.id === source.id);
+            return replaceSourceId ? !previous : !previous?.connected;
           });
           if (!added) return;
           active = false;
