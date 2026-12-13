@@ -1915,6 +1915,7 @@
     "apps/host/src/plugins/default-plugins.integration.test.ts": 40181,
     "apps/host/src/plugins/engine-home-transaction.integration.test.ts": 3780,
     "apps/host/src/plugins/folder-plugin-package.integration.test.ts": 6509,
+    "apps/host/src/plugins/host/host-network.integration.test.ts": 5370,
     "apps/host/src/plugins/host/host-process.integration.test.ts": 28630,
     "apps/host/src/plugins/parts/server-lifecycle.integration.test.ts": 26550,
     "apps/host/src/plugins/parts/server-package-upgrade.integration.test.ts": 3884,

@@ -49,9 +49,16 @@ function port(value: number) {
 }
 
 /**
+ * The network plugins reach: workerd connects only to public addresses, checked on the address a
+ * name resolved to. It refuses loopback, private, link-local and carrier-grade NAT (100.64.0.0/10,
+ * which Tailscale uses) addresses, the Home's included; see host-network.integration.test.ts.
+ */
+export const publicNetwork =
+  'network = (allow = ["public"], tlsOptions = (trustBrowserCas = true))';
+
+/**
  * The host listens on an ephemeral loopback port and announces it on workerd's control descriptor.
- * Plugins reach the network only through `internet`, which connects to public addresses only: its
- * name resolution never lands on loopback, private or link-local addresses, the Home's included.
+ * Plugins reach the network only through `internet` (`publicNetwork`).
  * `enable_request_signal` carries a Home caller's cancellation to the plugin's request.
  */
 export function hostConfig(input: HostConfigInput): string {
@@ -62,7 +69,7 @@ export function hostConfig(input: HostConfigInput): string {
   // code can even resolve an external name. No network service is installed.
   const internet = input.offline
     ? `worker = (compatibilityDate = ${capnpText(compatibilityDate)}, modules = [(name = "offline.js", esModule = ${capnpText('export default { fetch() { return new Response("Network disabled for this plugin try.", { status: 403 }) } }')})])`
-    : 'network = (allow = ["public"], tlsOptions = (trustBrowserCas = true))';
+    : publicNetwork;
   return `using Workerd = import "/workerd/workerd.capnp";
 
 const config :Workerd.Config = (
