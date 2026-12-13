@@ -1,13 +1,15 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
   ControlPlaneAccountIdSchema,
   type ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
 import {
   opensteerAccountNativeOAuthClients,
-  opensteerDesktopAccountOAuthCallback,
   opensteerAccountDeleteOAuthScopes,
   opensteerDesktopOAuthClientId,
+  opensteerDesktopClient,
+  opensteerMobileClient,
+  opensteerAccountOAuthScopes,
 } from "@opensteer/core";
 import { handleOAuthUserInfo } from "better-auth/oauth2";
 import { sql } from "kysely";
@@ -690,6 +692,182 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
     }
   });
 
+  it.each([
+    "brief",
+    "suspended",
+    "signed out",
+    "different operation",
+    "missing operation",
+    "legacy grant without code",
+    "unreadable result",
+    "legacy",
+    "expired",
+    "concurrent",
+    "write failure",
+    "repeated",
+  ] as const)("handles an interrupted mobile renewal (%s)", async (scenario) => {
+    // Signing may itself need the pool. Holding a transaction across signing
+    // would starve a busy pool, which a single connection reproduces reliably.
+    const single =
+      scenario === "repeated"
+        ? createControlPlaneDatabase({
+            connectionString: databaseUrl!,
+            maxConnections: 1,
+            connectionTimeoutMs: 2_000,
+          })
+        : undefined;
+    const auth = createControlPlaneAuth(single ?? database, config);
+    const server = await createControlPlaneServer({
+      auth,
+      authenticator: new ControlPlaneAuthenticator(auth, database, publicOrigin),
+      connectLifecycle,
+      portalOrigin: config.portalOrigin,
+      publicOrigin,
+      store,
+    });
+    try {
+      const session = await sessionCookie(auth, accountId);
+      const page = await beginAuthorization(
+        server,
+        session.cookie,
+        "consent",
+        undefined,
+        opensteerMobileClient,
+      );
+      const initial = await consentAndExchange(server, session.cookie, page, opensteerMobileClient);
+      const operation = scenario === "legacy" ? undefined : randomBytes(32).toString("base64url");
+      const renew = (id: string | undefined) =>
+        requestRefresh(server, initial.refreshToken, opensteerMobileClient, id);
+      if (scenario === "repeated") {
+        let current = initial.refreshToken;
+        for (let i = 0; i < 12; i++) {
+          const reply = await requestRefresh(
+            server,
+            current,
+            opensteerMobileClient,
+            randomBytes(32).toString("base64url"),
+          );
+          expect(reply.statusCode).toBe(200);
+          current = reply.json().refresh_token;
+        }
+        const receipts = await database
+          .selectFrom("oauthRefreshToken")
+          .select(["revoked", "rotationReplayFor"])
+          .where("rotationReplayResponse", "is not", null)
+          .execute();
+        expect(receipts).toEqual([{ revoked: null, rotationReplayFor: expect.any(String) }]);
+        return;
+      }
+      if (scenario === "concurrent") {
+        const replies = await Promise.all([renew(operation), renew(operation)]);
+        // The second caller may be asked to retry, but must never be signed out.
+        const statuses = replies.map((reply) => reply.statusCode);
+        expect(statuses).toContain(200);
+        expect(statuses.every((code) => code === 200 || code === 503)).toBe(true);
+        expect((await renew(operation)).statusCode).toBe(200);
+        return;
+      }
+      if (scenario === "write failure") {
+        // A failed write of the result must also roll back the rotation.
+        await sql`alter table oauth_refresh_token add constraint test_renewal_interruption
+            check (rotation_replay_response is null)`.execute(database);
+        try {
+          const failed = await renew(operation);
+          expect(failed.statusCode).toBeGreaterThanOrEqual(500);
+        } finally {
+          await sql`alter table oauth_refresh_token drop constraint test_renewal_interruption`.execute(
+            database,
+          );
+        }
+        expect((await renew(operation)).statusCode).toBe(200);
+        return;
+      }
+      if (scenario === "legacy grant without code")
+        await database
+          .updateTable("oauthRefreshToken")
+          .set({ authorizationCodeId: null })
+          .execute();
+      // Simulate a completed renewal whose response never made it to the phone.
+      const lost = await renew(operation);
+      expect(lost.statusCode).toBe(200);
+      if (scenario === "unreadable result")
+        await database
+          .updateTable("oauthRefreshToken")
+          .set({ rotationReplayResponse: "damaged" })
+          .where("rotationReplayFor", "is not", null)
+          .execute();
+      if (scenario === "expired") {
+        expect(await store.purgeExpiredRenewals()).toBe(0);
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(Date.now() + 25 * 60 * 60_000);
+        expect(await store.purgeExpiredRenewals()).toBe(1);
+      }
+      if (scenario === "signed out") {
+        const signOut = await server.inject({
+          method: "POST",
+          url: "/sign-out",
+          headers: { cookie: session.cookie, origin: publicOrigin.origin },
+        });
+        expect(signOut.statusCode).toBe(303);
+      }
+      if (scenario === "suspended") {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(Date.now() + 35 * 60_000);
+      }
+      // A refused recovery must retire its own login. A separate login on the
+      // same account must keep working when the grant has a code identifier.
+      const isolated =
+        scenario === "different operation" ||
+        scenario === "missing operation" ||
+        scenario === "unreadable result";
+      const other = isolated ? await sessionCookie(auth, accountId) : undefined;
+      if (other) {
+        const page = await beginAuthorization(
+          server,
+          other.cookie,
+          "consent",
+          undefined,
+          opensteerMobileClient,
+        );
+        await consentAndExchange(server, other.cookie, page, opensteerMobileClient);
+      }
+      const retryId =
+        scenario === "different operation" || scenario === "legacy grant without code"
+          ? randomBytes(32).toString("base64url")
+          : operation;
+      const resumed = await renew(scenario === "missing operation" ? undefined : retryId);
+      if (scenario !== "brief" && scenario !== "suspended") {
+        expect(resumed.statusCode).toBe(400);
+        const live = await database
+          .selectFrom("oauthRefreshToken")
+          .select("sessionId")
+          .where("revoked", "is", null)
+          .execute();
+        expect(live.length).toBe(other ? 1 : 0);
+        if (other) expect(live[0]?.sessionId === other.sessionId).toBe(true);
+        return;
+      }
+      expect(resumed.statusCode).toBe(200);
+      const body = resumed.json<{ expires_in: number; refresh_token: string }>();
+      expect(body.refresh_token === lost.json().refresh_token).toBe(true);
+      if (scenario === "suspended") expect(body.expires_in).toBe(0);
+      else expect(body.expires_in).toBeGreaterThan(0);
+      const next = await requestRefresh(
+        server,
+        body.refresh_token,
+        opensteerMobileClient,
+        randomBytes(32).toString("base64url"),
+      );
+      expect(next.statusCode).toBe(200);
+      expect(next.json().expires_in).toBeGreaterThan(0);
+      expect((await renew(operation)).statusCode).toBe(400);
+    } finally {
+      vi.useRealTimers();
+      await server.close();
+      await single?.destroy();
+    }
+  });
+
   it("revokes offline credentials when the Account browser session signs out", async () => {
     const auth = createControlPlaneAuth(database, config);
     const authenticator = new ControlPlaneAuthenticator(auth, database, publicOrigin);
@@ -775,10 +953,11 @@ async function beginAuthorization(
   cookie: string,
   prompt: "consent" | "login consent",
   maxAge?: string,
+  client = opensteerDesktopClient,
 ): Promise<URL> {
   const verifier = `desktop-pkce-${crypto.randomUUID()}-${crypto.randomUUID()}`;
   const authorization = new URL("/api/auth/oauth2/authorize", publicOrigin);
-  authorization.searchParams.set("client_id", opensteerDesktopOAuthClientId);
+  authorization.searchParams.set("client_id", client.clientId);
   authorization.searchParams.set(
     "code_challenge",
     createHash("sha256").update(verifier).digest("base64url"),
@@ -788,10 +967,14 @@ async function beginAuthorization(
     authorization.searchParams.set("max_age", maxAge ?? "0");
   }
   authorization.searchParams.set("prompt", prompt);
-  authorization.searchParams.set("redirect_uri", opensteerDesktopAccountOAuthCallback);
+  authorization.searchParams.set("redirect_uri", client.accountCallback);
   authorization.searchParams.set("resource", publicOrigin.origin);
   authorization.searchParams.set("response_type", "code");
-  authorization.searchParams.set("scope", opensteerAccountDeleteOAuthScopes.join(" "));
+  const scopes =
+    client === opensteerMobileClient
+      ? opensteerAccountOAuthScopes
+      : opensteerAccountDeleteOAuthScopes;
+  authorization.searchParams.set("scope", scopes.join(" "));
   authorization.searchParams.set("state", crypto.randomUUID());
   const response = await server.inject({
     headers: { accept: "application/json", cookie },
@@ -808,6 +991,7 @@ async function consentAndExchange(
   server: Awaited<ReturnType<typeof createControlPlaneServer>>,
   cookie: string,
   authorizationPage: URL,
+  client = opensteerDesktopClient,
 ) {
   const verifier = authorizationPage.searchParams.get("test_verifier");
   authorizationPage.searchParams.delete("test_verifier");
@@ -827,7 +1011,7 @@ async function consentAndExchange(
   });
   expect(consent.statusCode, consent.body).toBe(302);
   const callback = new URL(String(consent.headers.location));
-  expect(`${callback.protocol}${callback.pathname}`).toBe(opensteerDesktopAccountOAuthCallback);
+  expect(`${callback.protocol}${callback.pathname}`).toBe(client.accountCallback);
   expect(callback.searchParams.get("iss")).toBe(publicOrigin.origin);
   const code = callback.searchParams.get("code");
   expect(code).toBeTruthy();
@@ -835,11 +1019,11 @@ async function consentAndExchange(
     headers: { "content-type": "application/x-www-form-urlencoded" },
     method: "POST",
     payload: new URLSearchParams({
-      client_id: opensteerDesktopOAuthClientId,
+      client_id: client.clientId,
       code: code ?? "",
       code_verifier: verifier ?? "",
       grant_type: "authorization_code",
-      redirect_uri: opensteerDesktopAccountOAuthCallback,
+      redirect_uri: client.accountCallback,
       resource: publicOrigin.origin,
     }).toString(),
     url: "/api/auth/oauth2/token",
@@ -870,13 +1054,19 @@ async function refreshTokens(
 function requestRefresh(
   server: Awaited<ReturnType<typeof createControlPlaneServer>>,
   refreshToken: string,
+  client = opensteerDesktopClient,
+  operation?: string,
 ) {
   return server.inject({
-    headers: { "content-type": "application/x-www-form-urlencoded" },
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      ...(operation ? { "x-opensteer-renewal": operation } : {}),
+    },
     method: "POST",
     payload: new URLSearchParams({
-      client_id: opensteerDesktopOAuthClientId,
+      client_id: client.clientId,
       grant_type: "refresh_token",
+      ...(client === opensteerMobileClient ? { scope: opensteerAccountOAuthScopes.join(" ") } : {}),
       refresh_token: refreshToken,
       resource: publicOrigin.origin,
     }).toString(),

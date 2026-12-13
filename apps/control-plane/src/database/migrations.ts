@@ -609,6 +609,17 @@ const migrationProvider = {
       [deploymentTransferReplacedTokensMigrationName]: deploymentTransferReplacedTokensMigration,
       [mainComputerLeaseStartMigrationName]: mainComputerLeaseStartMigration,
       [deploymentTransferArchiveMigrationName]: deploymentTransferArchiveMigration,
+      "0065_mobile_renewal_cleanup": {
+        async up(database) {
+          await sql`
+            alter table public.oauth_refresh_token add column if not exists rotation_replay_for text;
+            create unique index if not exists oauth_refresh_rotation_parent
+              on public.oauth_refresh_token (rotation_replay_for) where rotation_replay_for is not null;
+            create index if not exists oauth_refresh_rotation_cleanup
+              on public.oauth_refresh_token (rotation_replay_expires_at) where rotation_replay_for is not null
+          `.execute(database);
+        },
+      },
     };
   },
 };

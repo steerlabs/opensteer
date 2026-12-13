@@ -83,6 +83,8 @@ export interface ProtectedAuthStore {
   clearHost(deploymentId: DeploymentId | string): Promise<ProtectedAuthState>;
   clearHosts(deploymentIds: readonly (DeploymentId | string)[]): Promise<ProtectedAuthState>;
   load(): Promise<ProtectedAuthState>;
+  /** Stable, protected randomness for identifying interrupted mobile renewals. */
+  accountRenewalKey?(): Promise<string>;
   setAccount(credential: AccountCredential): Promise<ProtectedAuthState>;
   setHost(credential: HostCredential): Promise<ProtectedAuthState>;
 }

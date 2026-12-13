@@ -551,7 +551,7 @@ export class MobileClient {
     this.oauth = new NativeOAuthManager({
       // Previews end with the login itself (sign-out, removal, a replaced session),
       // not when a sign-in flow starts: a cancelled flow keeps the live login.
-      beforeAccountIdentityChange: () => this.#leaveAccountIphoneApps(),
+      beforeAccountIdentityChange: (next) => this.#leaveAccountIphoneApps(next),
       beforeAccountChange: () => this.#invalidateAccountSavedViews(),
       beforeHostChange: (connection) =>
         this.#invalidateSavedView(connection.authority.document.deploymentId),
@@ -1369,26 +1369,29 @@ export class MobileClient {
 
   readonly #accountPhoneLeaves: IphoneAppsStopped[] = [];
 
-  #queueAccountIphoneLeave(): void {
-    const stopped = this.#stopAccountIphoneApps();
+  #queueAccountIphoneLeave(next: DeploymentConnection["source"] | null = null): void {
+    const stopped = this.#stopAccountIphoneApps(next);
     if (stopped) this.#accountPhoneLeaves.push(stopped);
   }
 
-  async #leaveAccountIphoneApps(): Promise<void> {
-    this.#queueAccountIphoneLeave();
+  async #leaveAccountIphoneApps(next: DeploymentConnection["source"] | null = null): Promise<void> {
+    this.#queueAccountIphoneLeave(next);
     const leaving = this.#accountPhoneLeaves.splice(0);
     for (const stopped of leaving)
       await this.#tellHostIphoneStopped(DeploymentIdSchema.parse(stopped.deploymentId), stopped);
   }
 
-  #stopAccountIphoneApps(): IphoneAppsStopped | null {
+  #stopAccountIphoneApps(next: DeploymentConnection["source"] | null): IphoneAppsStopped | null {
     const enrolled = this.#iphoneApps?.enrolledDeploymentId() ?? null;
     const account = this.#state.catalog.deployments.find(
       (connection) =>
         connection.source.kind === "account" &&
         connection.authority.document.deploymentId === enrolled,
     );
-    return account ? this.#stopIphoneApps(account.authority.document.deploymentId) : null;
+    // After expiry the login is gone, but the enrolled Home still records its owner.
+    // Signing back into that same Account must not remove this phone from the Home.
+    if (!account || (next && sameConnectionSource(account.source, next))) return null;
+    return this.#stopIphoneApps(account.authority.document.deploymentId);
   }
 
   signOutAccount(): Promise<void> {

@@ -707,6 +707,18 @@ export class ControlPlaneStore {
     });
   }
 
+  // Successful rotation removes the previous receipt as part of the same write.
+  // This sweep only needs to touch idle phones that passed the recovery window.
+  async purgeExpiredRenewals(now = new Date()): Promise<number> {
+    const result = await this.#database
+      .updateTable("oauthRefreshToken")
+      .set({ rotationReplayFor: null, rotationReplayResponse: null, rotationReplayExpiresAt: null })
+      .where("rotationReplayFor", "is not", null)
+      .where("rotationReplayExpiresAt", "<=", now)
+      .executeTakeFirst();
+    return Number(result.numUpdatedRows);
+  }
+
   async purgeExpiredAdoptionResults(now = new Date()): Promise<number> {
     const result = await this.#database
       .updateTable("deploymentAdoptionOperations")

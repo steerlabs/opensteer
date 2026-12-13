@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import { AccountProfiles } from "../account/account-profiles.js";
 import { resolveSigningKey } from "better-auth/plugins/jwt";
 import { SignJWT } from "jose";
+import { z } from "zod";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import {
   ControlPlaneAccountIdSchema,
@@ -9,6 +11,8 @@ import {
 } from "@opensteer/control-plane-protocol";
 import {
   NativeOAuthRegistrationMetadataSchema,
+  opensteerMobileOAuthClientId,
+  opensteerAccountOAuthScopes,
   normalizeIdentityEmail,
   personNameFromSignIn,
   type AccountSignInProvider,
@@ -28,6 +32,8 @@ import {
   type AppReviewSignInConfig,
 } from "./app-review-sign-in.js";
 import { parseSignInProvider, signInProviderFromAuthContext } from "./sign-in-provider.js";
+
+const RenewalId = z.base64url().length(43);
 
 const accountJwks = {
   gracePeriod: 30 * 24 * 60 * 60,
@@ -238,6 +244,22 @@ export function createControlPlaneAuth(
         grantTypes: ["authorization_code", "refresh_token"],
         idTokenExpiresIn: 10 * 60,
         loginPage: "/sign-in",
+        // A suspended phone can miss the reply after a rotation commits. Only the
+        // original mobile operation can collect it while its successor is still active.
+        // Keep the general provider reuse interval at zero, including for old builds.
+        refreshOperation: (clientId, headers, scope) => {
+          if (
+            clientId !== opensteerMobileOAuthClientId ||
+            scope !== opensteerAccountOAuthScopes.join(" ")
+          )
+            return;
+          const id = RenewalId.safeParse(headers?.get("x-opensteer-renewal")).data;
+          if (!id) return;
+          return {
+            binding: createHash("sha256").update(id).digest("base64url"),
+            seconds: 24 * 60 * 60,
+          };
+        },
         refreshTokenExpiresIn: 30 * 24 * 60 * 60,
         schema: {
           oauthAccessToken: { modelName: "oauthAccessTokens" },

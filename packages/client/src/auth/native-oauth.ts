@@ -1,5 +1,6 @@
 import { AccountRuntimeOwner } from "./account-runtime-owner.js";
 import { HostSignInOutcomeError } from "./host-sign-in-outcome.js";
+import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { encodeBase64Url, decodeBase64Url } from "@opensteer/shared/base64url";
 import { readBoundedJson } from "@opensteer/shared/boundedJson";
@@ -172,6 +173,13 @@ const OAuthTokenResponseSchema = z
     token_type: z.string().refine((value) => value.toLowerCase() === "bearer"),
   })
   .passthrough();
+
+// Only the result of an interrupted renewal can arrive after its access lifetime.
+// Its rotated credential must be saved before another renewal can start.
+const MobileRenewalSchema = OAuthTokenResponseSchema.extend({
+  expires_in: z.number().int().min(0).max(31_536_000),
+  refresh_token: z.string().min(16).max(65_536),
+});
 
 export class NativeOAuthManager implements HostCredentialProvider {
   readonly #beforeAccountIdentityChange: (
@@ -535,11 +543,13 @@ export class NativeOAuthManager implements HostCredentialProvider {
   }
 
   hostEntryFence(deploymentId: DeploymentId, claim = false): HostEntryFence {
+    this.#accountRuntime.assertCurrent();
     if (claim) this.#advanceHostEntry(deploymentId);
     let controller = this.#hostControllers.get(deploymentId);
     if (!controller) this.#hostControllers.set(deploymentId, (controller = new AbortController()));
-    const owner = this.#accountRuntime;
-    const signal = AbortSignal.any([controller.signal, owner.signal]);
+    // The Account owns these controllers directly. Every reader observes the
+    // same signal, including cleanup that only checks it after an await.
+    const signal = controller.signal;
     return { signal, assertCurrent: () => signal.throwIfAborted() };
   }
 
@@ -1082,9 +1092,27 @@ export class NativeOAuthManager implements HostCredentialProvider {
     return refreshed?.controller === session.controller ? refreshed : null;
   }
 
-  async #refreshAccountSession(session: AccountSession): Promise<string | null> {
+  async #refreshAccountSession(session: AccountSession, followUp = true): Promise<string | null> {
     const credential = session.credential;
     const issuerOrigin = credential.issuerOrigin;
+    // A second rotation would make the last durable credential unrecoverable.
+    if (this.#pendingAccountWrite && this.#store.accountRenewalKey)
+      throw credentialStorageError(undefined);
+    const key = await this.#store.accountRenewalKey?.().catch((error: unknown) => {
+      throw credentialStorageError(error);
+    });
+    // Retrying the same rotation after a crash derives the exact same operation
+    // without another storage write or any dependency on the device clock.
+    const operation =
+      key &&
+      encodeBase64Url(
+        hmac(
+          sha256,
+          new TextEncoder().encode(key),
+          new TextEncoder().encode(credential.refreshToken),
+        ),
+      );
+    if (this.#accountSession !== session || session.controller.signal.aborted) return null;
     let refreshed: OAuthCredentialFields;
     try {
       refreshed = await this.#refreshCredential(
@@ -1092,6 +1120,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
         credential.refreshToken,
         issuerOrigin,
         opensteerAccountOAuthScopes,
+        operation,
       );
     } catch (error) {
       // Only the Account refusing the grant says the credential is dead. A
@@ -1146,6 +1175,15 @@ export class NativeOAuthManager implements HostCredentialProvider {
     // A rotated token is invisible state: listeners hear from a refresh only
     // when it cleared something they were showing.
     if (detailCleared) await this.#emitAccount();
+    if (
+      operation &&
+      Date.parse(next.accessTokenExpiresAt) <= this.#now().getTime() + accessTokenRefreshSkewMs
+    ) {
+      const current = this.#accountSession;
+      if (current?.credential !== next || current.controller.signal.aborted) return null;
+      if (!followUp) throw new OAuthTokenEndpointFailedError();
+      return this.#refreshAccountSession(current, false);
+    }
     return `Bearer ${next.accessToken}`;
   }
 
@@ -1320,10 +1358,8 @@ export class NativeOAuthManager implements HostCredentialProvider {
 
   dispose(): void {
     this.#disposed = true;
-    this.#accountRuntime.retire();
+    this.#retireAccountRuntime();
     this.#replaceAccountSession(null);
-    for (const controller of this.#hostControllers.values()) controller.abort();
-    this.#hostControllers.clear();
     for (const cancel of this.#flowExpiries.values()) cancel();
     this.#flowExpiries.clear();
     for (const state of this.#reverifying.keys()) this.#settleReverify(state, false);
@@ -1415,17 +1451,24 @@ export class NativeOAuthManager implements HostCredentialProvider {
     refreshToken: string,
     resource: string,
     scopes: readonly string[],
+    operation?: string,
   ): Promise<OAuthCredentialFields> {
     // RFC 6749 §6: a refresh without an explicit scope inherits whatever the
     // grant carries, so one elevated re-verification would otherwise elevate
     // the long-lived credential forever.
-    const response = await this.#tokenRequest(endpoints.token, {
-      client_id: this.#oauth.clientId,
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-      resource,
-      scope: scopes.join(" "),
-    });
+    const response = await this.#tokenRequest(
+      endpoints.token,
+      {
+        client_id: this.#oauth.clientId,
+        grant_type: "refresh_token",
+        refresh_token: refreshToken,
+        resource,
+        scope: scopes.join(" "),
+      },
+      operation,
+    );
+    if (response.expires_in === 0 && response.refresh_token === refreshToken)
+      throw new OAuthTokenEndpointFailedError();
     return tokenCredentialFields(
       response,
       response.refresh_token ?? refreshToken,
@@ -1434,10 +1477,10 @@ export class NativeOAuthManager implements HostCredentialProvider {
     );
   }
 
-  async #tokenRequest(endpoint: string, form: Record<string, string>) {
-    const response = await this.#postForm(endpoint, form, true);
+  async #tokenRequest(endpoint: string, form: Record<string, string>, operation?: string) {
+    const response = await this.#postForm(endpoint, form, true, operation);
     if (response.ok && response.body !== undefined) {
-      return OAuthTokenResponseSchema.parse(response.body);
+      return (operation ? MobileRenewalSchema : OAuthTokenResponseSchema).parse(response.body);
     }
     // RFC 6749 §5.2 answers a refused grant with 400, or 401 for the client. A
     // bare 400 or 401 can come from a proxy or a misconfigured server instead.
@@ -1470,6 +1513,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     endpoint: string,
     form: Record<string, string>,
     acceptJson: boolean,
+    operation?: string,
   ): Promise<{ readonly body?: unknown; readonly ok: boolean; readonly status: number }> {
     const controller = new AbortController();
     const timeout = setTimeout(
@@ -1484,6 +1528,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
         credentials: "omit",
         headers: {
           ...(acceptJson ? { accept: "application/json" } : {}),
+          ...(operation ? { "x-opensteer-renewal": operation } : {}),
           "content-type": "application/x-www-form-urlencoded",
         },
         method: "POST",
@@ -1653,11 +1698,18 @@ export class NativeOAuthManager implements HostCredentialProvider {
     return this.#accountFlowGeneration;
   }
 
+  #retireAccountRuntime(): void {
+    this.#accountRuntime.retire();
+    for (const controller of this.#hostControllers.values())
+      controller.abort(this.#accountRuntime.signal.reason);
+    this.#hostControllers.clear();
+  }
+
   #replaceAccountRuntime(
     identity: { readonly issuer: string; readonly subject: string } | null,
   ): void {
     if (this.#accountRuntime.matches(identity)) return;
-    this.#accountRuntime.retire();
+    this.#retireAccountRuntime();
     this.#accountRuntime = new AccountRuntimeOwner(identity);
     this.#notifyIdentityChange();
   }

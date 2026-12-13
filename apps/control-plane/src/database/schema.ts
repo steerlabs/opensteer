@@ -209,6 +209,7 @@ interface OAuthRefreshTokenTable {
   resources: Generated<JsonStringArray | null>;
   requestedUserInfoClaims: Generated<JsonStringArray | null>;
   rotatedAt: NullableTimestamp;
+  rotationReplayFor: Generated<string | null>;
   rotationReplayResponse: Generated<string | null>;
   rotationReplayExpiresAt: NullableTimestamp;
   confirmation: Generated<JsonValue | null>;

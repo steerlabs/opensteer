@@ -48,6 +48,44 @@ const store = () => {
 };
 
 describe("createSecureAuthStore", () => {
+  it("persists renewal randomness once and removes it on sign out", async () => {
+    const { auth, secureStore } = store();
+    const [first, second] = await Promise.all([
+      auth.accountRenewalKey!(),
+      auth.accountRenewalKey!(),
+    ]);
+    expect(first === second).toBe(true);
+    const writes = vi.fn();
+    secureStore.interrupt = writes;
+    for (let i = 0; i < 100; i++) expect((await auth.accountRenewalKey!()) === first).toBe(true);
+    expect(writes).not.toHaveBeenCalled();
+    await auth.clearAccount();
+    expect((await auth.accountRenewalKey!()) === first).toBe(false);
+  });
+
+  it("replaces a malformed renewal key without removing the saved Account", async () => {
+    const { auth, secureStore } = store();
+    const records = createSecureRecordStore({ keyPrefix: "opensteer.auth", secureStore });
+    await auth.setAccount(accountCredential());
+    await records.write("account.renewal", "damaged");
+    const replacement = await auth.accountRenewalKey!();
+    expect(replacement !== "damaged" && replacement === (await auth.accountRenewalKey!())).toBe(
+      true,
+    );
+    expect((await auth.load()).account?.subject).toBe(accountCredential().subject);
+  });
+
+  it("retries protected storage before allowing the first renewal", async () => {
+    const { auth, secureStore } = store();
+    secureStore.interrupt = () => {
+      throw new Error("write interrupted");
+    };
+    await expect(auth.accountRenewalKey!()).rejects.toThrow("write interrupted");
+    secureStore.interrupt = () => undefined;
+    const key = await auth.accountRenewalKey!();
+    expect((await auth.accountRenewalKey!()) === key).toBe(true);
+  });
+
   it("keeps the previous strict Host record format and ignores missing binding metadata", async () => {
     const records = createSecureRecordStore({
       keyPrefix: "opensteer.auth",

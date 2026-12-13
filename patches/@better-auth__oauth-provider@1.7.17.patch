@@ -1,0 +1,203 @@
+diff --git a/dist/oauth-m0aNFIHP.d.mts b/dist/oauth-m0aNFIHP.d.mts
+--- a/dist/oauth-m0aNFIHP.d.mts
++++ b/dist/oauth-m0aNFIHP.d.mts
+@@ -1289,4 +1289,6 @@
+    */
+   refreshTokenReuseInterval?: number;
++  /** Bind recovery to one operation on a JWT refresh grant. */
++  refreshOperation?: (clientId: string, headers: Headers | undefined, scope: string | undefined) => { binding: string; seconds: number } | undefined;
+   /**
+    * The amount of time in seconds that the authorization code is valid for.
+diff --git a/dist/authorize-CtcUpVnZ.mjs b/dist/authorize-CtcUpVnZ.mjs
+--- a/dist/authorize-CtcUpVnZ.mjs
++++ b/dist/authorize-CtcUpVnZ.mjs
+@@ -1720,5 +1720,5 @@
+ 	await deleteIssuedTokens("oauthRefreshToken");
+ }
+-async function createRefreshToken(ctx, opts, user, referenceId, authorizationCodeId, client, scopes, payload, originalRefresh, authTime, resources, confirmation, requestedUserInfoClaims) {
++async function createRefreshToken(ctx, opts, user, referenceId, authorizationCodeId, client, scopes, payload, originalRefresh, authTime, resources, confirmation, requestedUserInfoClaims, operation) {
+ 	const iat = payload.iat ?? Math.floor(Date.now() / 1e3);
+ 	const exp = payload?.exp ?? iat + (opts.refreshTokenExpiresIn ?? 2592e3);
+@@ -1752,27 +1752,49 @@
+ 		rotatedAt
+ 	};
+-	const reuseInterval = opts.refreshTokenReuseInterval ?? 0;
++	// The only recoverable result belongs to the live successor. Consume its
++	// receipt with it, even if the caller has since downgraded.
++	if (originalRefresh.rotationReplayFor) {
++		rotationUpdate.rotationReplayFor = null;
++		rotationUpdate.rotationReplayResponse = null;
++		rotationUpdate.rotationReplayExpiresAt = null;
++	}
++	const reuseInterval = operation?.seconds ?? opts.refreshTokenReuseInterval ?? 0;
+ 	if (reuseInterval > 0) rotationUpdate.rotationReplayExpiresAt = /* @__PURE__ */ new Date((iat + reuseInterval) * 1e3);
+-	if (!await ctx.context.adapter.incrementOne({
+-		model: "oauthRefreshToken",
+-		where: [{
+-			field: "id",
+-			value: originalRefresh.id
+-		}, {
+-			field: "revoked",
+-			operator: "eq",
+-			value: null
+-		}],
+-		increment: {},
+-		set: rotationUpdate
+-	})) throw new APIError("BAD_REQUEST", {
+-		error_description: "invalid refresh token",
+-		error: "invalid_grant"
+-	});
++	const rotate = async (adapter) => {
++		if (!await adapter.incrementOne({
++			model: "oauthRefreshToken",
++			where: [{
++				field: "id",
++				value: originalRefresh.id
++			}, {
++				field: "revoked",
++				operator: "eq",
++				value: null
++			}],
++			increment: {},
++			set: rotationUpdate
++		})) throw new APIError(operation ? "SERVICE_UNAVAILABLE" : "BAD_REQUEST", operation ? {
++			error: "temporarily_unavailable"
++		} : {
++			error_description: "invalid refresh token",
++			error: "invalid_grant"
++		});
++		return adapter.create({ model: "oauthRefreshToken", data: newRow });
++	};
++	if (operation) return {
++		token: await encodeRefreshToken(opts, token, sessionId),
++		// Sign and encrypt before borrowing a connection. A failed insert must
++		// roll back consumption of the previous grant.
++		commit: async (request, response) => {
++			newRow.rotationReplayFor = originalRefresh.id;
++			newRow.rotationReplayExpiresAt = rotationUpdate.rotationReplayExpiresAt;
++			newRow.rotationReplayResponse = await encryptRefreshTokenRotationReplay(ctx, {
++				request, response, binding: operation.binding
++			});
++			await runWithTransaction(ctx.context.adapter, async () => rotate(await getCurrentAdapter(ctx.context.adapter)));
++		}
++	};
+ 	return {
+-		id: (await ctx.context.adapter.create({
+-			model: "oauthRefreshToken",
+-			data: newRow
+-		})).id,
++		id: (await rotate(ctx.context.adapter)).id,
+ 		token: await encodeRefreshToken(opts, token, sessionId)
+ 	};
+@@ -1885,5 +1907,6 @@
+ 	return symmetricEncrypt({
+ 		key: ctx.context.secretConfig,
+-		data: JSON.stringify(replay)
++		// Older providers must never interpret a bound result as an ordinary replay.
++		data: JSON.stringify(replay.binding ? { bound: replay } : replay)
+ 	});
+ }
+@@ -1894,4 +1917,5 @@
+ 	});
+ 	const parsed = JSON.parse(decrypted);
++	if (parsed?.bound?.binding && isRefreshTokenRotationReplay(parsed.bound)) return parsed.bound;
+ 	if (!isRefreshTokenRotationReplay(parsed)) return;
+ 	return parsed;
+@@ -1914,12 +1938,23 @@
+ 	});
+ }
+-async function getRefreshTokenRotationReplay(ctx, refreshToken, request) {
++async function getRefreshTokenRotationReplay(ctx, refreshToken, request, operation) {
+ 	if (!isWithinRefreshTokenReuseInterval(refreshToken)) return;
++	if (operation) {
++		const successor = await ctx.context.adapter.findOne({
++			model: "oauthRefreshToken",
++			where: [{ field: "rotationReplayFor", value: refreshToken.id }]
++		});
++		if (!successor || successor.revoked || successor.expiresAt <= new Date()
++			|| successor.clientId !== refreshToken.clientId || successor.userId !== refreshToken.userId
++			|| successor.sessionId !== refreshToken.sessionId || successor.authorizationCodeId !== refreshToken.authorizationCodeId) return;
++		refreshToken = successor;
++	}
+ 	if (!refreshToken.rotationReplayResponse) return;
+ 	try {
+ 		const replay = await decryptRefreshTokenRotationReplay(ctx, refreshToken.rotationReplayResponse);
+-		if (!replay || !sameRefreshTokenRotationReplayRequest(replay.request, request)) return;
++		if (!replay || replay.binding !== operation?.binding || !sameRefreshTokenRotationReplayRequest(replay.request, request)) return;
+ 		return replay.response;
+ 	} catch (error) {
++		if (operation) return; // An unreadable receipt cannot be recovered. Database failures propagate above.
+ 		ctx.context.logger.error("refresh token rotation replay failed", error);
+ 		return;
+@@ -2043,5 +2078,5 @@
+ 		exp: refreshTokenExp,
+ 		sid: sessionId
+-	}, existingRefreshToken, authTime, refreshResources, confirmation, requestedUserInfoClaims) : void 0]);
++	}, existingRefreshToken, authTime, refreshResources, confirmation, requestedUserInfoClaims, params.operation) : void 0]);
+ 	const idToken = isIdToken ? await createIdToken(ctx, opts, user, client, effectiveScopes, nonce, sessionId, authTime, accessToken, additionalIdTokenClaims) : void 0;
+ 	const responseBody = {
+@@ -2056,12 +2091,16 @@
+ 		id_token: idToken
+ 	};
+-	if (existingRefreshToken?.id && refreshToken?.id) try {
+-		await storeRefreshTokenRotationReplay(ctx, opts, existingRefreshToken, buildRefreshTokenRotationReplayRequest({
++	if (existingRefreshToken?.id && refreshToken) {
++		const request = buildRefreshTokenRotationReplayRequest({
+ 			effectiveScopes,
+ 			requestedResources: params.resources,
+ 			confirmation
+-		}), responseBody);
+-	} catch (error) {
+-		ctx.context.logger.error("failed to store refresh token rotation replay", error);
++		});
++		if (refreshToken.commit) await refreshToken.commit(request, responseBody);
++		else try {
++			await storeRefreshTokenRotationReplay(ctx, opts, existingRefreshToken, request, responseBody);
++		} catch (error) {
++			ctx.context.logger.error("failed to store refresh token rotation replay", error);
++		}
+ 	}
+ 	return ctx.json(responseBody);
+@@ -2332,4 +2371,5 @@
+ 	}
+ 	validateClientScopes(client, requestedScopes ?? scopes);
++	const operation = resources?.length ? opts.refreshOperation?.(client_id, ctx.headers, scope) : void 0;
+ 	if (refreshToken.revoked) {
+ 		if (isWithinRefreshTokenReuseInterval(refreshToken)) {
+@@ -2339,6 +2379,12 @@
+ 				scopes: requestedScopes ?? scopes,
+ 				resources: resources ?? refreshToken.resources
+-			}));
++			}), operation);
+ 			if (replay) return replayRefreshTokenRotationResponse(ctx, replay);
++			// A failed bound recovery is a refused grant. Retire only this login
++			// when it can be identified, retaining the upstream fallback for older grants.
++			if (opts.refreshOperation && !refreshToken.rotationReplayResponse) {
++				if (refreshToken.authorizationCodeId) await revokeTokensIssuedForAuthorizationCode(ctx, refreshToken.authorizationCodeId);
++				else await invalidateRefreshFamily(ctx, client_id, refreshToken.userId);
++			}
+ 			throw new APIError("BAD_REQUEST", {
+ 				error_description: "invalid refresh token",
+@@ -2359,4 +2405,5 @@
+ 	const authTime = refreshToken.authTime != null ? normalizeTimestampValue(refreshToken.authTime) : void 0;
+ 	return createUserTokens(ctx, opts, {
++		operation,
+ 		client,
+ 		scopes: requestedScopes ?? scopes,
+@@ -6340,4 +6387,9 @@
+ //#endregion
+ //#region src/schema.ts
++function refreshSchema(opts) {
++	const copy = structuredClone(schema);
++	if (opts?.refreshOperation) copy.oauthRefreshToken.fields.rotationReplayFor = { type: "string", required: false };
++	return copy;
++}
+ const schema = {
+ 	oauthClient: {
+@@ -7972,5 +8024,5 @@
+ 			adminUnlinkClientResource: adminUnlinkClientResource(opts)
+ 		},
+-		schema: mergeSchema(structuredClone(schema), opts?.schema),
++		schema: mergeSchema(refreshSchema(opts), opts?.schema),
+ 		rateLimit: [
+ 			...opts.rateLimit?.token !== false ? [{

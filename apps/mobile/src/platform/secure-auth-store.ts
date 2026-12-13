@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { DeploymentIdSchema, type DeploymentId } from "@opensteer/core";
 import {
   AccountCredentialSchema,
@@ -13,6 +14,10 @@ import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import type { SecureRecordStore } from "./secure-record-store.js";
 
 const accountRecord = "account";
+// Keep the strict Account format readable by older builds. This random value
+// is created once, never rewritten on rotation, and removed at sign out.
+const renewalRecord = "account.renewal";
+const RenewalKey = z.uuidv4();
 const hostIndexRecord = "hosts";
 const hostRecord = (deploymentId: DeploymentId): string => `host.${deploymentId}`;
 
@@ -166,9 +171,19 @@ export function createSecureAuthStore(
         return load();
       }),
 
+    accountRenewalKey: () =>
+      mutations.run(async () => {
+        const saved = RenewalKey.safeParse(await records.read(renewalRecord));
+        if (saved.success) return saved.data;
+        const key = globalThis.crypto.randomUUID();
+        await records.write(renewalRecord, key);
+        return key;
+      }),
+
     clearAccount: () =>
       mutations.run(async () => {
         await records.remove(accountRecord);
+        await records.remove(renewalRecord);
         return { ...(await load()), account: null };
       }),
 

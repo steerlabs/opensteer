@@ -1,2 +1,3 @@
 # Patch context must match the patched dependency byte for byte.
 patches/plugin-engine-*.patch -whitespace
+patches/@better-auth__oauth-provider@1.7.17.patch -whitespace
