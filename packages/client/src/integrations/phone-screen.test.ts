@@ -106,6 +106,13 @@ it("tells a Mac that cannot show a window why, never that it will come", () => {
   expect(computerReasonWords("unsupported", names)).toBe(
     "Live view isn’t available for Safari on Studio Mac.",
   );
+  expect(
+    computerReasonWords("browser-tab-open-failed", {
+      machine: "Studio Mac",
+      target: "The new tab",
+      phone: false,
+    }),
+  ).toBe("Couldn’t open this page. Try again.");
 });
 
 it("keeps owner viewing independent of the agent Apps switch", () => {

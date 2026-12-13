@@ -13,6 +13,14 @@ import {
   WindowIdSchema,
 } from "./ids.js";
 import { IsoDateTimeSchema } from "./models.js";
+import {
+  BrowserNavigationErrorSchema,
+  BrowserNavigationErrorViewSchema,
+  BrowserSecurityStateSchema,
+  BrowserTabHistorySchema,
+  BrowserTabHistoryViewSchema,
+  BrowserTabResidencySchema,
+} from "./browser-navigation.js";
 import { workOwnerKey, type WorkOwner } from "./work-owner.js";
 export {
   TabIdSchema,
@@ -242,6 +250,13 @@ export const TabSchema = z
     pluginId: PluginIdSchema.optional(),
     iconRef: z.string().max(128).nullable().optional(),
     preview: TabPreviewSchema.nullable().optional(),
+    loading: z.boolean().optional(),
+    pendingUrl: z.string().max(16_384).nullable().optional(),
+    progress: z.number().min(0).max(1).nullable().optional(),
+    navigationError: BrowserNavigationErrorSchema.nullable().optional(),
+    residency: BrowserTabResidencySchema.optional(),
+    security: BrowserSecurityStateSchema.optional(),
+    history: BrowserTabHistorySchema.optional(),
   })
   .superRefine((tab, ctx) => {
     const invalid = (message: string) => ctx.addIssue({ code: "custom", message });
@@ -283,6 +298,8 @@ export const TabViewSchema = z
       )
       .max(128),
     openedBy: z.union([z.literal("person"), z.object(tabTask), z.object(tabAgent)]),
+    navigationError: BrowserNavigationErrorViewSchema.nullable().optional(),
+    history: BrowserTabHistoryViewSchema.optional(),
   })
   .superRefine((tab, ctx) => {
     const result = TabSchema.safeParse(tab);

@@ -12,6 +12,7 @@
  * that changes as the wait grows. A page that came back by reloading, or not at all, says so
  * once, in that page.
  */
+import type { BrowserTabResidency } from "@opensteer/core";
 import type { TabViewer } from "@opensteer/protocol";
 import { cloudWords } from "../computers/cloud-computer-copy.js";
 import type { HostSnapshot } from "./client.js";
@@ -274,7 +275,23 @@ export function browserTabReturnOf(
 export function tabViewerStands(
   viewer: TabViewer | null,
   tabState: "open" | "asleep" | "unavailable" | undefined,
+  options?: {
+    readonly local?: boolean | undefined;
+    readonly residency?: BrowserTabResidency | undefined;
+  },
 ): boolean {
+  if (options?.local) {
+    // A locally-owned live tab stands across Host syncs and reconnects unless
+    // explicitly sleeping, discarded, or crashed on this device.
+    if (
+      options.residency === "sleeping" ||
+      options.residency === "discarded" ||
+      options.residency === "crashed"
+    ) {
+      return false;
+    }
+    return tabState !== "unavailable";
+  }
   if (viewer === null) return false;
   if (viewer.kind === "page") return tabState === "open";
   if (viewer.kind === "plugin") return true;

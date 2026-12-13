@@ -870,9 +870,35 @@ integration("session-scoped browser agent backends", () => {
     expect(await f.act(socket, { type: "page.info" }, { documentId: "stale" })).toMatchObject({
       error: { code: "stale-document" },
     });
-    expect(
-      await f.act(socket, { type: "pointer.tap", x: 10, y: 10, count: 1 }, { geometryRevision: 0 }),
-    ).toMatchObject({ error: { code: "stale-geometry" } });
+    // Transient geometry revision checks are delegated to the executing runtime rather than
+    // pre-rejected on the Host.
+    const staleGeometryPending = f.act(
+      socket,
+      { type: "pointer.tap", x: 10, y: 10, count: 1 },
+      { geometryRevision: 0 },
+    );
+    await vi.waitFor(
+      () =>
+        expect(
+          f.phone.receivedCommands().filter((message) => message.type === "agent.action"),
+        ).toHaveLength(2),
+      { timeout: 2_000 },
+    );
+    const staleGeometryAction = f.phone
+      .receivedCommands()
+      .filter((message) => message.type === "agent.action")
+      .at(-1) as { requestId: string; attachmentId: string };
+    f.phone.sendServer({
+      type: "agent.error",
+      requestId: staleGeometryAction.requestId,
+      attachmentId: staleGeometryAction.attachmentId,
+      error: {
+        code: "stale-geometry",
+        message: "The tab geometry changed.",
+        retryable: true,
+      },
+    });
+    expect(await staleGeometryPending).toMatchObject({ error: { code: "stale-geometry" } });
     expect(await f.act(socket, { type: "page.info" }, { surfaceId: "closed" })).toMatchObject({
       error: { code: "target-closed" },
     });
@@ -931,7 +957,7 @@ integration("session-scoped browser agent backends", () => {
     );
     expect(
       f.phone.receivedCommands().filter((message) => message.type === "agent.action"),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
     expect(f.phone.protocolErrors()).toEqual([]);
   });
 

@@ -3890,6 +3890,8 @@ async function executeMockCommand(
     case "tab.group.update":
     case "tab.group.delete":
     case "tab.group.close":
+    case "tab.registerLocal":
+    case "tab.syncLocal":
       return rpcSuccess(await client.tabCommand(command));
     case "browser.session.close":
       await client.closeBrowser(command.sessionId);
@@ -4399,6 +4401,11 @@ export class MockHostClient implements HostClient {
   readonly updateTabGroup: TabsClient["updateTabGroup"];
   readonly deleteTabGroup: TabsClient["deleteTabGroup"];
   readonly closeTabGroup: TabsClient["closeTabGroup"];
+  readonly registerLocalTab: TabsClient["registerLocalTab"];
+  readonly syncLocalTabs: TabsClient["syncLocalTabs"];
+  readonly upsertLocalTab: TabsClient["upsertLocalTab"];
+  readonly patchLocalTab: TabsClient["patchLocalTab"];
+  readonly markLocalClosed: TabsClient["markLocalClosed"];
 
   readonly renewComputerView: HostClient["renewComputerView"];
   readonly listComputerAppWindows: HostClient["listComputerAppWindows"];
@@ -4624,6 +4631,11 @@ export class MockHostClient implements HostClient {
     this.updateTabGroup = tabs.updateTabGroup;
     this.deleteTabGroup = tabs.deleteTabGroup;
     this.closeTabGroup = tabs.closeTabGroup;
+    this.registerLocalTab = tabs.registerLocalTab;
+    this.syncLocalTabs = tabs.syncLocalTabs;
+    this.upsertLocalTab = tabs.upsertLocalTab;
+    this.patchLocalTab = tabs.patchLocalTab;
+    this.markLocalClosed = tabs.markLocalClosed;
     this.renewComputerView = views.renewComputerView;
     this.listApprovedComputerApps = views.listApprovedComputerApps;
     this.listComputerAppWindows = views.listComputerAppWindows;
@@ -6462,6 +6474,28 @@ class MockHostState {
         const result = catalog.closeGroup(command.groupId);
         republish();
         return { type: command.type, ...result, layout: catalog.layout() };
+      }
+      case "tab.registerLocal": {
+        const { type, idempotencyKey: _key, runnerId, ...tab } = command;
+        const result = catalog.syncLocal({ runnerId, tabs: [tab] }, this.snapshot);
+        republish();
+        return {
+          type,
+          tabs: [...catalog.store.rows.values()],
+          layout: catalog.layout(),
+          closeTabIds: result.closeTabIds,
+        };
+      }
+      case "tab.syncLocal": {
+        const { type, idempotencyKey: _key, ...input } = command;
+        const result = catalog.syncLocal(input, this.snapshot);
+        republish();
+        return {
+          type,
+          tabs: [...catalog.store.rows.values()],
+          layout: catalog.layout(),
+          closeTabIds: result.closeTabIds,
+        };
       }
     }
   }

@@ -6,6 +6,10 @@ import {
   TabIdSchema,
   TabSchema,
   DeviceTabTargetSchema,
+  deriveBrowserSecurityState,
+  type BrowserNavigationError,
+  type BrowserProfileId,
+  type BrowserTabResidency,
   type DeviceId,
   type RunnerId,
   type Tab,
@@ -28,6 +32,8 @@ import {
   TabGroupUpdateInputSchema,
   TabListInputSchema,
   TabOrganizeInputSchema,
+  TabRegisterLocalInputSchema,
+  TabSyncLocalInputSchema,
   type TabBootstrap,
   type TabCloseResult,
   type TabCommand,
@@ -35,8 +41,11 @@ import {
   type TabGroupUpdateInput,
   type TabListInput,
   type TabListResult,
+  type TabLocalSyncResult,
   type TabOrganizeInput,
   type TabOrganizeResult,
+  type TabRegisterLocalInput,
+  type TabSyncLocalInput,
   type TabViewer,
 } from "@opensteer/protocol";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
@@ -44,6 +53,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   TabStore,
+  isGuestPageTab,
   tabGroupOf,
   tabLayoutIds,
   tabMutationMeta,
@@ -212,10 +222,65 @@ interface OwnerTabCatalog {
   pending?: Promise<void>;
 }
 
+const guestTombstoneTtlMs = 7 * 24 * 60 * 60 * 1000;
+const guestTombstoneMaxEntries = 4_096;
+
+interface LocalTabRuntimeMeta {
+  readonly pendingUrl?: string | null | undefined;
+  readonly progress?: number | null | undefined;
+  readonly navigationError?: BrowserNavigationError | null | undefined;
+  readonly residency?: BrowserTabResidency | undefined;
+}
+
 export class TabService implements TabServicePort {
   readonly #stopAcquired: () => void;
   readonly options: TabServiceOptions;
   readonly #catalogs = new Map<UserId, OwnerTabCatalog>();
+  /**
+   * Opaque ID-only in-memory tombstones for closed Guest page tabs.
+   * Holds ZERO URL, title, profile, or browsing data; prevents offline device sync
+   * from resurrecting a Guest tab that was hard-deleted while its device was offline.
+   */
+  readonly #closedGuestTabIds = new Map<TabId, number>();
+  /** Transient local-device navigation metadata (in-memory only; never persisted for Guests). */
+  readonly #localTabMeta = new Map<TabId, LocalTabRuntimeMeta>();
+
+  recordClosedGuestTab(tabId: TabId): void {
+    const now = Date.now();
+    this.#pruneGuestTombstones(now);
+    this.#closedGuestTabIds.delete(tabId);
+    this.#closedGuestTabIds.set(tabId, now);
+    while (this.#closedGuestTabIds.size > guestTombstoneMaxEntries) {
+      const oldest = this.#closedGuestTabIds.keys().next().value;
+      if (oldest === undefined) break;
+      this.#closedGuestTabIds.delete(oldest);
+    }
+  }
+
+  isGuestTabTombstoned(tabId: TabId): boolean {
+    const recordedAt = this.#closedGuestTabIds.get(tabId);
+    if (recordedAt === undefined) return false;
+    if (Date.now() - recordedAt > guestTombstoneTtlMs) {
+      this.#closedGuestTabIds.delete(tabId);
+      return false;
+    }
+    return true;
+  }
+
+  acknowledgeClosedGuestTabs(tabIds: readonly TabId[]): void {
+    for (const tabId of tabIds) this.#closedGuestTabIds.delete(tabId);
+  }
+
+  #pruneGuestTombstones(now = Date.now()): void {
+    for (const [tabId, recordedAt] of this.#closedGuestTabIds) {
+      if (now - recordedAt > guestTombstoneTtlMs) this.#closedGuestTabIds.delete(tabId);
+    }
+  }
+
+  #activeGuestTombstones(): ReadonlySet<TabId> {
+    this.#pruneGuestTombstones();
+    return new Set(this.#closedGuestTabIds.keys());
+  }
   async acquired(target: DeviceNativeTargetAcquired): Promise<TabId> {
     if (target.ownerId !== target.runClaims.requestedBy) notFound();
     const intent =
@@ -283,6 +348,8 @@ export class TabService implements TabServicePort {
   dispose(): void {
     this.#stopAcquired();
     this.#catalogs.clear();
+    this.#closedGuestTabIds.clear();
+    this.#localTabMeta.clear();
   }
   async #layoutRevision(ownerId: UserId): Promise<number> {
     if (typeof this.options.store.resourceLayout === "function") {
@@ -756,9 +823,20 @@ export class TabService implements TabServicePort {
               (await this.options.devices.requireDeviceSelfRunnerId(row.computerId, database)),
             database,
           );
-    else if (row.kind === "page")
+    else if (row.kind === "page") {
       live = facts.live ?? (await this.options.pages.state(ownerId, row, database));
-    else {
+      const localMeta = this.#localTabMeta.get(row.id);
+      if (
+        live.state === "asleep" &&
+        row.pageBinding === null &&
+        localMeta?.residency &&
+        (localMeta.residency === "starting" ||
+          localMeta.residency === "live" ||
+          localMeta.residency === "retained")
+      ) {
+        live = { ...live, state: "open" };
+      }
+    } else {
       const page =
         facts.plugin !== undefined
           ? facts.plugin
@@ -811,6 +889,7 @@ export class TabService implements TabServicePort {
         const { owner: work, at } = since.get(key)!;
         return tabHolder(work, at);
       });
+    const localMeta = row.kind === "page" ? this.#localTabMeta.get(row.id) : undefined;
     return TabSchema.parse({
       tabId: row.id,
       kind: row.kind,
@@ -833,6 +912,22 @@ export class TabService implements TabServicePort {
             profile: row.profileId
               ? { profileId: row.profileId, name: facts.profile ?? row.profileName! }
               : null,
+            ...(localMeta
+              ? {
+                  ...(localMeta.pendingUrl !== undefined
+                    ? { pendingUrl: localMeta.pendingUrl }
+                    : {}),
+                  ...(localMeta.progress !== undefined ? { progress: localMeta.progress } : {}),
+                  ...(localMeta.navigationError !== undefined
+                    ? { navigationError: localMeta.navigationError }
+                    : {}),
+                  ...(localMeta.residency !== undefined ? { residency: localMeta.residency } : {}),
+                  security: deriveBrowserSecurityState(
+                    row.url ?? "about:blank",
+                    localMeta.navigationError,
+                  ),
+                }
+              : {}),
           }
         : {}),
       ...(row.kind === "window"
@@ -1193,11 +1288,17 @@ export class TabService implements TabServicePort {
       ownerId,
       tabIds,
       operationKey(actor, key),
-      async (tx, rows) => {
+      async (tx, rows, _layout, replayedTabIds) => {
         const denied = (await this.options.deniedRows?.(actor, rows, tx)) ?? new Set<TabId>();
         for (const tabId of tabIds) {
           try {
             const row = rows.find((row) => row.id === tabId);
+            if (!row && replayedTabIds?.includes(tabId)) {
+              // Idempotent replay of a Guest page tab that was hard-deleted on first close.
+              await this.options.authorizeMembership(actor, tx);
+              permitted.add(tabId);
+              continue;
+            }
             if (!row || row.ownerId !== ownerId || denied.has(row.id)) notFound();
             if (expectedGeneration !== undefined && row.generation !== expectedGeneration)
               conflict();
@@ -1226,6 +1327,8 @@ export class TabService implements TabServicePort {
       const ending = cleanup
         .filter(({ row }) => result.tabIds.includes(row.id))
         .map(async ({ row, closePage }) => {
+          this.#localTabMeta.delete(row.id);
+          if (isGuestPageTab(row)) this.recordClosedGuestTab(row.id);
           this.options.closed?.(ownerId, row.id);
           if (row.kind === "page" && actor.kind === "person")
             this.options.pages.personClosed?.(row);
@@ -1303,6 +1406,8 @@ export class TabService implements TabServicePort {
       const ending = cleanup
         .filter(({ row }) => result.tabIds.includes(row.id))
         .map(async ({ row, closePage }) => {
+          this.#localTabMeta.delete(row.id);
+          if (isGuestPageTab(row)) this.recordClosedGuestTab(row.id);
           this.options.closed?.(owner(actor), row.id);
           if (row.kind === "page" && actor.kind === "person")
             this.options.pages.personClosed?.(row);
@@ -1341,11 +1446,11 @@ export class TabService implements TabServicePort {
           ? (rows.find((row) => row.id === targetId) ??
             (await this.options.store.get(ownerId, targetId, true, tx)))
           : rows
-              .filter((row) => row.closedAt)
+              .filter((row) => row.closedAt && !isGuestPageTab(row))
               .sort(
                 (a, b) => b.closedAt!.getTime() - a.closedAt!.getTime() || a.id.localeCompare(b.id),
               )[0];
-        if (!row || !(await this.options.canRead(actor, row, tx))) notFound();
+        if (!row || isGuestPageTab(row) || !(await this.options.canRead(actor, row, tx))) notFound();
         await this.options.authorize(actor, row, tx);
       },
     );
@@ -1598,6 +1703,210 @@ export class TabService implements TabServicePort {
       layout: meta.replayed && meta.currentLayout ? meta.currentLayout : result.layout,
     };
   }
+  async registerLocal(
+    ownerId: UserId,
+    input: TabRegisterLocalInput,
+    key: string,
+  ): Promise<TabLocalSyncResult> {
+    const parsed = TabRegisterLocalInputSchema.parse(input);
+    const { runnerId, ...tab } = parsed;
+    return this.#syncLocal(
+      { kind: "person", ownerId },
+      { runnerId, tabs: [tab] },
+      key,
+      "tab.registerLocal",
+      parsed,
+    );
+  }
+
+  async syncLocal(
+    ownerId: UserId,
+    input: TabSyncLocalInput,
+    key: string,
+  ): Promise<TabLocalSyncResult> {
+    const parsed = TabSyncLocalInputSchema.parse(input);
+    return this.#syncLocal(
+      { kind: "person", ownerId },
+      parsed,
+      key,
+      "tab.syncLocal",
+      parsed,
+    );
+  }
+
+  async #validateLocalSyncTarget(
+    actor: Extract<TabActor, { kind: "person" }>,
+    runnerId: RunnerId,
+    profileIds: readonly BrowserProfileId[],
+    database: TabDatabase,
+  ): Promise<{ computerId: DeviceId; profileNames: Map<BrowserProfileId, string> }> {
+    const ownerId = actor.ownerId;
+    await this.options.authorizeMembership(actor, database);
+    const hasSelectFrom =
+      typeof (database as { selectFrom?: unknown }).selectFrom === "function";
+    const computerId = hasSelectFrom
+      ? await requireSelfDeviceId(database, runnerId)
+      : await this.options.devices.requireSelfDeviceId(runnerId);
+    const computer = await this.options.computer(ownerId, computerId, database);
+    if (computer.removed) {
+      throw new OpensteerError({
+        code: "forbidden",
+        message: "This device has been removed.",
+      });
+    }
+    const profileNames = new Map<BrowserProfileId, string>();
+    if (hasSelectFrom) {
+      const runner = await database
+        .selectFrom("runners")
+        .select(["id", "ownerKind", "ownerUserId", "revokedAt"])
+        .where("id", "=", runnerId)
+        .executeTakeFirst();
+      if (
+        !runner ||
+        runner.revokedAt !== null ||
+        (runner.ownerKind === "user" && runner.ownerUserId !== ownerId)
+      ) {
+        throw new OpensteerError({
+          code: "forbidden",
+          message: "This device is not enrolled or has been revoked.",
+        });
+      }
+      if (profileIds.length) {
+        const [profiles, deletions] = await Promise.all([
+          database
+            .selectFrom("browserProfiles")
+            .select(["id", "name", "homeRunnerId", "storageRunnerId", "archivedAt"])
+            .where("ownerId", "=", ownerId)
+            .where("id", "in", profileIds)
+            .execute(),
+          database
+            .selectFrom("browserProfileDeletions")
+            .select(["profileId"])
+            .where("profileId", "in", profileIds)
+            .execute(),
+        ]);
+        const deletedIds = new Set(deletions.map((entry) => entry.profileId));
+        const byId = new Map(profiles.map((entry) => [entry.id, entry]));
+        for (const profileId of profileIds) {
+          const profile = byId.get(profileId);
+          if (!profile || profile.archivedAt !== null || deletedIds.has(profileId)) {
+            throw new OpensteerError({
+              code: "not_found",
+              message: "This browser profile is unavailable.",
+            });
+          }
+          const owningRunnerId = profile.homeRunnerId ?? profile.storageRunnerId;
+          if (
+            owningRunnerId !== runnerId ||
+            (profile.storageRunnerId !== null && profile.storageRunnerId !== runnerId)
+          ) {
+            throw new OpensteerError({
+              code: "forbidden",
+              message: "This browser profile does not belong to this device.",
+            });
+          }
+          profileNames.set(profileId, profile.name);
+        }
+      }
+    }
+    return { computerId, profileNames };
+  }
+
+  async #syncLocal(
+    actor: Extract<TabActor, { kind: "person" }>,
+    input: TabSyncLocalInput,
+    key: string,
+    commandType: "tab.registerLocal" | "tab.syncLocal",
+    intent: unknown,
+  ): Promise<TabLocalSyncResult> {
+    const ownerId = actor.ownerId;
+    const database = this.options.store.database;
+    const profileIds = [
+      ...new Set(input.tabs.flatMap((tab) => (tab.profileId ? [tab.profileId] : []))),
+    ];
+    const { computerId, profileNames } = await this.#validateLocalSyncTarget(
+      actor,
+      input.runnerId,
+      profileIds,
+      database,
+    );
+    const closedRowsToCleanup: TabRecord[] = [];
+    const closedInputSet = new Set(input.closedTabIds ?? []);
+    const result = await this.options.store.syncLocal(
+      {
+        ownerId,
+        computerId,
+        tabs: input.tabs.map((tab) => ({
+          tabId: tab.tabId,
+          profileId: tab.profileId,
+          profileName: tab.profileId ? (profileNames.get(tab.profileId) ?? "Profile") : null,
+          url: tab.url,
+          title: tab.title,
+          ...(tab.openerTabId !== undefined ? { openerTabId: tab.openerTabId } : {}),
+          ...(tab.afterTabId !== undefined ? { afterTabId: tab.afterTabId } : {}),
+          ...(tab.generation !== undefined ? { generation: tab.generation } : {}),
+        })),
+        ...(input.closedTabIds?.length ? { closedTabIds: input.closedTabIds } : {}),
+        tombstonedTabIds: this.#activeGuestTombstones(),
+      },
+      operationKey(actor, key),
+      commandType,
+      async (tx, rows) => {
+        await this.#validateLocalSyncTarget(actor, input.runnerId, profileIds, tx);
+        if (closedInputSet.size) {
+          for (const row of rows) {
+            if (
+              !row.closedAt &&
+              row.kind === "page" &&
+              row.computerId === computerId &&
+              closedInputSet.has(row.id)
+            ) {
+              closedRowsToCleanup.push(row);
+            }
+          }
+        }
+      },
+      intent,
+    );
+    const meta = tabMutationMeta(result);
+    if (!meta.replayed) {
+      for (const tabId of result.closedGuestTabIds) this.recordClosedGuestTab(tabId);
+      for (const tabId of result.closedTabIds) this.#localTabMeta.delete(tabId);
+      for (const tabId of result.closeTabIds) this.#localTabMeta.delete(tabId);
+      const syncedSet = new Set(result.tabIds);
+      for (const entry of input.tabs) {
+        if (!syncedSet.has(entry.tabId)) continue;
+        const nextMeta: LocalTabRuntimeMeta = {
+          ...(entry.pendingUrl !== undefined ? { pendingUrl: entry.pendingUrl } : {}),
+          ...(entry.progress !== undefined ? { progress: entry.progress } : {}),
+          ...(entry.navigationError !== undefined
+            ? { navigationError: entry.navigationError }
+            : {}),
+          ...(entry.residency !== undefined ? { residency: entry.residency } : {}),
+        };
+        if (Object.keys(nextMeta).length > 0) this.#localTabMeta.set(entry.tabId, nextMeta);
+      }
+      if (input.ackedClosedTabIds?.length) {
+        const incomingIds = new Set(input.tabs.map((tab) => tab.tabId));
+        this.acknowledgeClosedGuestTabs(
+          input.ackedClosedTabIds.filter((tabId) => !incomingIds.has(tabId)),
+        );
+      }
+      const ending = closedRowsToCleanup
+        .filter((row) => result.closedTabIds.includes(row.id))
+        .map(async (row) => {
+          this.options.closed?.(ownerId, row.id);
+          this.options.pages.personClosed?.(row);
+          await this.options.pages.closeViewers(ownerId, row, true);
+        });
+      this.changed(ownerId);
+      for (const outcome of await Promise.allSettled(ending))
+        if (outcome.status === "rejected") this.options.onError(outcome.reason);
+    }
+    const { tabs, layout } = await this.project(actor);
+    return { tabs, layout, closeTabIds: result.closeTabIds };
+  }
+
   /** `readmit`: an approved proposal's last admission, run where a group's change is made. */
   async executeCommand(
     /** The person by their id, or an agent the command door admitted, as its tab actor. */
@@ -1664,6 +1973,22 @@ export class TabService implements TabServicePort {
             command.tabIds,
           )),
         };
+      case "tab.registerLocal": {
+        if (actor.kind !== "person") notFound();
+        const { type, idempotencyKey, ...input } = command;
+        return {
+          type,
+          ...(await this.registerLocal(ownerId, input, idempotencyKey)),
+        };
+      }
+      case "tab.syncLocal": {
+        if (actor.kind !== "person") notFound();
+        const { type, idempotencyKey, ...input } = command;
+        return {
+          type,
+          ...(await this.syncLocal(ownerId, input, idempotencyKey)),
+        };
+      }
     }
   }
   async bootstrap(ownerId: UserId, maxBytes: number): Promise<TabBootstrap> {

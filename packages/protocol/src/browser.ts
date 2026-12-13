@@ -2,8 +2,12 @@ import { StandardCdpAttemptSchema, StandardCdpModeSchema } from "./standard-cdp.
 import {
   browserPersonalTabUrlMaxLength,
   BrowserFaviconSchema,
+  BrowserNavigationErrorSchema,
   BrowserPlacementSelectorSchema,
   BrowserPlacementSelectorViewSchema,
+  BrowserSecurityStateSchema,
+  BrowserTabHistorySchema,
+  BrowserTabResidencySchema,
   HostedBrowserSessionStateSchema,
   browserSessionMaxAttachedRuns,
   browserSessionMaxThreads,
@@ -311,12 +315,26 @@ export const BrowserSurfaceSchema = z.strictObject({
    */
   loading: z.boolean().optional(),
   navigationFailed: z.boolean().optional(),
+  pendingUrl: z.string().max(browserPersonalTabUrlMaxLength).nullable().optional(),
+  progress: z.number().min(0).max(1).nullable().optional(),
+  navigationError: BrowserNavigationErrorSchema.nullable().optional(),
+  residency: BrowserTabResidencySchema.optional(),
+  security: BrowserSecurityStateSchema.optional(),
+  history: BrowserTabHistorySchema.optional(),
   documentId: z.string().min(1).max(255).optional(),
   geometryRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   order: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   openerId: BrowserSurfaceIdSchema.nullable().optional(),
   title: z.string().max(1_000),
   url: z.string().max(16_384),
+}).superRefine((surface, context) => {
+  if (surface.navigationError != null && surface.navigationFailed === false) {
+    context.addIssue({
+      code: "custom",
+      path: ["navigationFailed"],
+      message: "navigationFailed must be true when navigationError is present.",
+    });
+  }
 });
 export type BrowserSurface = z.infer<typeof BrowserSurfaceSchema>;
 
@@ -569,6 +587,12 @@ const BaselineBrowserClientMessageSchema = z
       ...browserBase,
       surfaceId: BrowserSurfaceIdSchema.optional(),
       type: z.literal("navigation.forward"),
+    }),
+    z.strictObject({
+      ...browserBase,
+      surfaceId: BrowserSurfaceIdSchema.optional(),
+      type: z.literal("navigation.goToHistory"),
+      index: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     }),
     z.strictObject({
       ...browserBase,
@@ -1485,6 +1509,7 @@ export const TargetedBrowserClientMessageSchema = BrowserClientMessageSchema.sup
         "navigation.go",
         "navigation.back",
         "navigation.forward",
+        "navigation.goToHistory",
         "navigation.reload",
         "navigation.stop",
         "dialog.respond",

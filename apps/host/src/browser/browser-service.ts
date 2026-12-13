@@ -536,6 +536,7 @@ const consumerMessageTypes: ReadonlySet<BrowserClientMessage["type"]> = new Set(
   "navigation.go",
   "navigation.back",
   "navigation.forward",
+  "navigation.goToHistory",
   "navigation.reload",
   "navigation.stop",
   "input.pointer",
@@ -1038,6 +1039,8 @@ interface BrowserServiceOptions {
   readonly passkeyOwnOrigins?: () => readonly string[];
   readonly onProfilesChanged?: (ownerId: UserId) => void;
   readonly tabs?: TabStore;
+  readonly isGuestTabTombstoned?: (tabId: TabId) => boolean;
+  readonly recordClosedGuestTab?: (tabId: TabId) => void;
   readonly tabPlaces?: TabPlaceHooks;
   readonly onTabsChanged?: (
     ownerId?: UserId,
@@ -1171,6 +1174,8 @@ export class BrowserService {
   readonly #historyTails = new Map<BrowserProfileId, Promise<unknown>>();
   readonly #onHistoryChanged: NonNullable<BrowserServiceOptions["onHistoryChanged"]>;
   readonly #workspaceTabs: TabStore | undefined;
+  readonly #isGuestTabTombstoned: ((tabId: TabId) => boolean) | undefined;
+  readonly #recordClosedGuestTab: ((tabId: TabId) => void) | undefined;
   readonly #tabStills: TabStills;
   readonly #readWindowStill: BrowserServiceOptions["readWindowStill"];
   /** Every picture of this service's tabs reaches viewers through this hub (`/v1/media`). */
@@ -1428,6 +1433,8 @@ export class BrowserService {
         : undefined);
     this.#onHistoryChanged = options.onHistoryChanged ?? (() => undefined);
     this.#workspaceTabs = options.tabs;
+    this.#isGuestTabTombstoned = options.isGuestTabTombstoned;
+    this.#recordClosedGuestTab = options.recordClosedGuestTab;
     this.#onTabsChanged = options.onTabsChanged ?? (() => undefined);
     this.#onHoldsDropped = options.onHoldsDropped ?? (() => undefined);
     this.#onMissingActor = options.onMissingActor ?? (() => undefined);
@@ -4922,6 +4929,7 @@ export class BrowserService {
   #flushTabDescriptors(
     sessionId: BrowserSessionId,
     broker = this.#brokers.get(sessionId),
+    options?: { readonly skipClosed?: boolean },
   ): Promise<void> {
     const timer = this.#tabDescriptorTimers.get(sessionId);
     if (timer) clearTimeout(timer);
@@ -4930,6 +4938,7 @@ export class BrowserService {
       if (broker && this.#workspaceTabs) {
         if (!broker.hasTabChanges) return;
         const changes = broker.tabChanges();
+        const closed = options?.skipClosed ? [] : changes.closed;
         let ownerId: UserId | undefined;
         let record: BrowserSessionRecord | null = null;
         try {
@@ -4945,16 +4954,17 @@ export class BrowserService {
         }
         const pending =
           record && ownerId
-            ? await this.#writeWorkspacePages(record, ownerId, broker, changes.tabs, changes.closed)
+            ? await this.#writeWorkspacePages(record, ownerId, broker, changes.tabs, closed)
             : new Set<BrowserSurfaceId>();
         broker.acknowledgeTabChanges({
           ...changes,
+          closed,
           tabs: changes.tabs.filter((tab) => !pending.has(tab.id)),
         });
         if (record)
           this.#onTabsChanged(
             ownerId,
-            [...changes.tabs.map((tab) => tab.id), ...changes.closed],
+            [...changes.tabs.map((tab) => tab.id), ...closed],
             changes.stateDirty,
           );
       }
@@ -5960,6 +5970,11 @@ export class BrowserService {
           continue;
         }
       } else row = await tabs.get(ownerId, descriptor.id, true);
+      if (!row && record.profileId === null && this.#isGuestTabTombstoned?.(descriptor.id)) {
+        // Tombstoned Guest tab must never be resurrected; ask the runtime to close its stale page.
+        void this.#queuePhysicalPageClose(record.id, descriptor.id);
+        continue;
+      }
       if (!row && !descriptor.openerId && record.origin === "person") {
         const opens = this.#taskPageOpens.get(record.id);
         const openedBy = opens?.openers.get(descriptor.id);
@@ -6104,7 +6119,10 @@ export class BrowserService {
             throw new OpensteerError({ code: "conflict", message: "The page binding changed." });
         },
       );
-      if (result.tabIds.includes(tabId)) this.#dropSessionHolds(record.id, { ownerId, tabId });
+      if (result.tabIds.includes(tabId)) {
+        if (row.profileId === null) this.#recordClosedGuestTab?.(tabId);
+        this.#dropSessionHolds(record.id, { ownerId, tabId });
+      }
       pagesAwaitingNavigation.delete(tabId);
     }
     if (pending.size && pending.size < descriptors.length)
@@ -8448,6 +8466,7 @@ export class BrowserService {
                     // the access the close command needed; lacking it, the row stays and the page's
                     // absence is the shadow inventory's to report. Recording it never fails the close.
                     try {
+                      let closedGuest = false;
                       const closed = await tabs.close(
                         input.ownerId,
                         [tabId],
@@ -8464,13 +8483,16 @@ export class BrowserService {
                               code: "not_found",
                               message: "Tab not found.",
                             });
+                          if (row.profileId === null) closedGuest = true;
                         },
                         (row) =>
                           row.pageBinding?.sessionId === record.id &&
                           row.pageBinding.surfaceId === tabId,
                       );
-                      if (closed.tabIds.includes(tabId))
+                      if (closed.tabIds.includes(tabId)) {
+                        if (closedGuest) this.#recordClosedGuestTab?.(tabId);
                         this.#dropSessionHolds(record.id, { ownerId: input.ownerId, tabId });
+                      }
                     } catch (error) {
                       this.#onError(error);
                     }
@@ -10308,14 +10330,17 @@ export class BrowserService {
                 ? withDatabaseOperationSignal(budget.signal, budget.expiresAt, transition)
                 : transition();
             },
-            onTerminal: async () => {
+            onTerminal: async (terminal) => {
               for (const actor of this.#actors.values())
                 if (actor.sessionId === sessionId) this.#clearActor(actor);
               // Its holds go with it first: nothing below (a flush of a row a deleted profile took
               // with it) may keep a tab named as held or worked in.
               this.#dropSessionHolds(sessionId);
               try {
-                await this.#flushTabDescriptors(sessionId, broker);
+                // Never infer local device tab closure from an ephemeral WebSocket disconnect.
+                await this.#flushTabDescriptors(sessionId, broker, {
+                  skipClosed: terminal?.transportDisconnect === true,
+                });
               } finally {
                 const current = this.#brokers.get(sessionId);
                 if (!current || current === broker) {
@@ -11599,7 +11624,7 @@ interface HostedBrowserBrokerOptions {
   readonly signIn: boolean;
   readonly stateImport: boolean;
   readonly onState: (state: HostedBrowserSessionState) => Promise<BrowserSessionRecord>;
-  readonly onTerminal: () => void | Promise<void>;
+  readonly onTerminal: (info?: { readonly transportDisconnect: boolean }) => void | Promise<void>;
   readonly validateInitialReady?: (surfaces: readonly BrowserSurface[]) => void;
   readonly sessionId: BrowserSessionId;
   readonly socket: BrowserRuntimeConnection;
@@ -11790,7 +11815,7 @@ export class HostedBrowserBroker {
   readonly #consumers = new Map<string, BrowserConsumerOutlet>();
   readonly #connectTimeoutMs: number;
   readonly #onState: HostedBrowserBrokerOptions["onState"];
-  readonly #onTerminal: () => void | Promise<void>;
+  readonly #onTerminal: (info?: { readonly transportDisconnect: boolean }) => void | Promise<void>;
   readonly #validateInitialReady: HostedBrowserBrokerOptions["validateInitialReady"];
   #readyPromise: Promise<void>;
   #reconnectReady: PromiseWithResolvers<void> | null = null;
@@ -12676,11 +12701,6 @@ export class HostedBrowserBroker {
       throw browserActionFailure("target-suspended", "The tab is suspended.");
     if (request.documentId !== undefined && request.documentId !== surface.documentId)
       throw browserActionFailure("stale-document", "The tab has another document.");
-    if (
-      request.geometryRevision !== undefined &&
-      request.geometryRevision !== surface.geometryRevision
-    )
-      throw browserActionFailure("stale-geometry", "The tab geometry changed.");
   }
 
   requestAction(
@@ -14338,6 +14358,7 @@ export class HostedBrowserBroker {
           "navigation.go",
           "navigation.back",
           "navigation.forward",
+          "navigation.goToHistory",
           "navigation.reload",
           "navigation.stop",
           "dialog.respond",
@@ -14777,7 +14798,9 @@ export class HostedBrowserBroker {
         });
       } finally {
         try {
-          await this.#onTerminal();
+          const transportDisconnect =
+            state === "failed" && !this.#stopping && !this.#runtimeEnded && !this.#poolAdmission;
+          await this.#onTerminal({ transportDisconnect });
         } finally {
           this.pageGenerations.clear();
           this.pagesAwaitingNavigation.clear();

@@ -1036,10 +1036,14 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
       },
     };
     pageRow.id = pageRow.pageBinding!.surfaceId;
-    const f = fixture([pageRow]);
+    const reopenRow = row("window");
+    const f = fixture([pageRow, reopenRow]);
     const layout: TabLayout = {
       revision: 3,
-      items: [{ kind: "tab", tabId: pageRow.id }],
+      items: [
+        { kind: "tab", tabId: pageRow.id },
+        { kind: "tab", tabId: reopenRow.id },
+      ],
     };
     f.setLayout(layout);
     const admitted = vi.fn(async () => {});
@@ -1088,9 +1092,9 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
           replayedTabIds?: readonly TabRecord["id"][],
         ) => Promise<void>,
       ) => {
-        await authorize(f.options.store.database, [pageRow], layout, [pageRow.id]);
+        await authorize(f.options.store.database, [reopenRow], layout, [reopenRow.id]);
         return {
-          tabIds: [pageRow.id],
+          tabIds: [reopenRow.id],
           layout: structuredClone(layout),
           replayed: true,
           currentLayout: structuredClone(layout),
@@ -1101,7 +1105,7 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
       type: "tab.reopen",
       idempotencyKey: "reopen-latest-replay",
     });
-    expect(reopened).toMatchObject({ type: "tab.reopen", tab: { tabId: pageRow.id } });
+    expect(reopened).toMatchObject({ type: "tab.reopen", tab: { tabId: reopenRow.id } });
     f.service.dispose();
   });
 
@@ -1320,5 +1324,255 @@ describe("closing a group", () => {
     expect("sessionId" in (byId.get(asleepPage.id) ?? {})).toBe(false);
     expect("sessionId" in (byId.get(windowTab.id) ?? {})).toBe(false);
     f.service.dispose();
+  });
+
+  it("tombstones closed Guest tabs, supports idempotent replay after hard-delete, and refuses Guest reopen", async () => {
+    const guest: TabRecord = {
+      ...row("phone"),
+      id: TabIdSchema.parse(`bsf_${randomUUID()}`),
+      kind: "page",
+      title: "Private Search",
+      url: "https://private.example/secret",
+      profileId: null,
+      profileName: null,
+      openedBy: "person",
+      pageBinding: null,
+    };
+    const saved: TabRecord = {
+      ...row("phone"),
+      id: TabIdSchema.parse(`bsf_${randomUUID()}`),
+      kind: "page",
+      title: "Saved Page",
+      url: "https://saved.example/",
+      profileId: createId("browserProfile"),
+      profileName: "Default",
+      openedBy: "person",
+      pageBinding: null,
+    };
+    const rows = [guest, saved];
+    let currentLayout: TabLayout = {
+      revision: 1,
+      items: [
+        { kind: "tab", tabId: guest.id },
+        { kind: "tab", tabId: saved.id },
+      ],
+    };
+    const f = fixture(rows);
+    let closedGuestOnce = false;
+    f.options.store.close = async (_owner, ids, _key, authorize, include) => {
+      if (closedGuestOnce) {
+        // Hard-deleted Guest row is gone from DB; replay passes replayedTabIds to authorize.
+        await authorize?.({} as never, rows, currentLayout, [guest.id]);
+        return { tabIds: [guest.id], layout: currentLayout };
+      }
+      await authorize?.({} as never, rows, currentLayout);
+      const closing = rows.filter((entry) => ids.includes(entry.id) && (!include || include(entry)));
+      for (const entry of closing) {
+        if (entry.profileId === null) {
+          rows.splice(rows.indexOf(entry), 1);
+          closedGuestOnce = true;
+        } else {
+          entry.closedAt = new Date();
+        }
+      }
+      currentLayout = {
+        revision: currentLayout.revision + 1,
+        items: currentLayout.items.filter(
+          (item) => item.kind !== "tab" || !closing.some((entry) => entry.id === item.tabId),
+        ),
+      };
+      return { tabIds: closing.map((entry) => entry.id), layout: currentLayout };
+    };
+    f.options.store.reopen = async (_owner, _id, _key, authorize) => {
+      await authorize?.({} as never, [guest], currentLayout);
+      return { tabIds: [], layout: currentLayout };
+    };
+    try {
+      expect(f.service.isGuestTabTombstoned(guest.id)).toBe(false);
+      const first = await f.service.close(actor, [guest.id], "close-guest");
+      expect(first).toEqual({ closed: [guest.id], failed: [] });
+      expect(f.service.isGuestTabTombstoned(guest.id)).toBe(true);
+
+      // Replaying the close after Guest row hard-deletion succeeds cleanly.
+      const replay = await f.service.close(actor, [guest.id], "close-guest");
+      expect(replay).toEqual({ closed: [guest.id], failed: [] });
+
+      // Explicit or latest reopen refuses a Guest page tab even if a legacy closed row were present.
+      guest.closedAt = new Date();
+      await expect(f.service.reopen(actor, guest.id, "reopen-guest")).rejects.toMatchObject({
+        code: "not_found",
+      });
+      await expect(f.service.reopen(actor, undefined, "reopen-latest")).rejects.toMatchObject({
+        code: "not_found",
+      });
+    } finally {
+      f.service.dispose();
+    }
+  });
+
+  it("registers and declaratively syncs local tabs, blocks tombstoned Guest resurrection, and projects local metadata", async () => {
+    const guestId = TabIdSchema.parse(`bsf_${randomUUID()}`);
+    const liveId = TabIdSchema.parse(`bsf_${randomUUID()}`);
+    const rows: TabRecord[] = [];
+    let currentLayout: TabLayout = { revision: 1, items: [] };
+    const f = fixture(rows);
+    f.options.store.snapshot = async () => ({
+      rows: rows.filter((entry) => !entry.closedAt),
+      layout: structuredClone(currentLayout),
+    });
+    f.options.store.rows = async (_owner, ids) =>
+      rows.filter((entry) => ids.includes(entry.id) && !entry.closedAt).map((entry) => structuredClone(entry));
+    f.options.store.syncLocal = async (input, _key, _type, authorize) => {
+      await authorize?.({} as never, rows, currentLayout);
+      const tabIds: TabRecord["id"][] = [];
+      const closeTabIds: TabRecord["id"][] = [];
+      for (const entry of input.tabs) {
+        if (input.tombstonedTabIds?.has(entry.tabId)) {
+          closeTabIds.push(entry.tabId);
+          continue;
+        }
+        const record: TabRecord = {
+          ...row("phone"),
+          id: entry.tabId,
+          kind: "page",
+          computerId: input.computerId,
+          title: entry.title,
+          url: entry.url,
+          profileId: entry.profileId,
+          profileName: entry.profileName,
+          openedBy: "person",
+          pageBinding: null,
+        };
+        const existingIndex = rows.findIndex((candidate) => candidate.id === entry.tabId);
+        if (existingIndex >= 0) rows[existingIndex] = record;
+        else {
+          rows.push(record);
+          currentLayout = {
+            revision: currentLayout.revision + 1,
+            items: [...currentLayout.items, { kind: "tab", tabId: entry.tabId }],
+          };
+        }
+        tabIds.push(entry.tabId);
+      }
+      return {
+        tabIds,
+        closedTabIds: [],
+        closedGuestTabIds: [],
+        closeTabIds,
+        layout: structuredClone(currentLayout),
+      };
+    };
+
+    try {
+      // Non-person actor cannot call tab.registerLocal / tab.syncLocal.
+      await expect(
+        f.service.executeCommand(
+          {
+            kind: "run",
+            claims: {
+              aud: "opensteer-run-tools",
+              iss: "opensteer-host",
+              iat: 0,
+              exp: 9_999_999_999,
+              jti: randomUUID(),
+              requestedBy: ownerId,
+              threadId: taskId,
+              runId: createId("run"),
+              environmentId: createId("environment"),
+              runnerId: computerId,
+              runnerBootId: `rbt_${randomUUID()}`,
+              bindingGeneration: 1,
+            },
+          },
+          {
+            type: "tab.registerLocal",
+            idempotencyKey: "agent-denied",
+            runnerId: computerId,
+            tabId: liveId,
+            profileId: null,
+            url: "https://example.com/",
+            title: "Example",
+          },
+        ),
+      ).rejects.toMatchObject({ code: "not_found" });
+
+      // Tombstone guestId before offline device attempts to sync it back.
+      f.service.recordClosedGuestTab(guestId);
+      expect(f.service.isGuestTabTombstoned(guestId)).toBe(true);
+
+      const synced = await f.service.syncLocal(
+        ownerId,
+        {
+          runnerId: computerId,
+          tabs: [
+            {
+              tabId: guestId,
+              profileId: null,
+              url: "https://stale-guest.example/",
+              title: "Stale Guest",
+              residency: "live",
+            },
+            {
+              tabId: liveId,
+              profileId: null,
+              url: "https://docs.example/",
+              title: "Docs",
+              pendingUrl: "https://docs.example/next",
+              progress: 0.5,
+              residency: "live",
+            },
+          ],
+        },
+        "sync-1",
+      );
+      expect(synced.closeTabIds).toEqual([guestId]);
+      expect(synced.tabs.map((tab) => tab.tabId)).toEqual([liveId]);
+      expect(synced.tabs[0]).toMatchObject({
+        tabId: liveId,
+        state: "open",
+        pendingUrl: "https://docs.example/next",
+        progress: 0.5,
+        residency: "live",
+        security: "https",
+      });
+
+      // Device acknowledges closing guestId -> tombstone clears cleanly.
+      await f.service.syncLocal(
+        ownerId,
+        {
+          runnerId: computerId,
+          tabs: [
+            {
+              tabId: liveId,
+              profileId: null,
+              url: "https://docs.example/next",
+              title: "Next",
+              residency: "live",
+            },
+          ],
+          ackedClosedTabIds: [guestId],
+        },
+        "sync-2",
+      );
+      expect(f.service.isGuestTabTombstoned(guestId)).toBe(false);
+
+      // Removed device is refused.
+      f.options.computer = async () => ({ name: "Old Mac", connected: false, removed: true });
+      await expect(
+        f.service.registerLocal(
+          ownerId,
+          {
+            runnerId: computerId,
+            tabId: TabIdSchema.parse(`bsf_${randomUUID()}`),
+            profileId: null,
+            url: "https://example.com/",
+            title: "Blocked",
+          },
+          "removed-device",
+        ),
+      ).rejects.toMatchObject({ code: "forbidden" });
+    } finally {
+      f.service.dispose();
+    }
   });
 });

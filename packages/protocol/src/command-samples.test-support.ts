@@ -98,6 +98,24 @@ const overrides: Partial<Record<CommandType, Record<string, unknown>>> = {
   "machine.revoke": { machineId: `dev_${randomUUID()}` },
   "personal.remoteAccess.request": { intent: { action: "rotate" } },
   "tab.group.update": { name: "Group" },
+  "tab.registerLocal": {
+    tabId: `bsf_${randomUUID()}`,
+    runnerId: `rnr_${randomUUID()}`,
+    profileId: null,
+    url: "about:blank",
+    title: "New tab",
+  },
+  "tab.syncLocal": {
+    runnerId: `rnr_${randomUUID()}`,
+    tabs: [
+      {
+        tabId: `bsf_${randomUUID()}`,
+        profileId: null,
+        url: "about:blank",
+        title: "New tab",
+      },
+    ],
+  },
 };
 
 /**

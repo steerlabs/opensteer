@@ -2,10 +2,14 @@ import type { Tab, TabGroup, TabGroupId, TabId, TabLayout, TabTarget } from "@op
 import type {
   TabCloseResult,
   TabGroupUpdateInput,
+  TabLocalSyncResult,
   TabOrganizeInput,
   TabOrganizeResult,
+  TabRegisterLocalInput,
+  TabSyncLocalInput,
   TabViewer,
 } from "@opensteer/protocol";
+import type { LocalTabInsertOptions, LocalTabPatch } from "./tab-store.js";
 export interface TabsClient {
   /** `typed`: the person typed a page's address, which their browsing history ranks. */
   openTab(target: TabTarget, options?: { readonly typed?: boolean }): Promise<Tab>;
@@ -30,6 +34,16 @@ export interface TabsClient {
   deleteTabGroup(groupId: TabGroupId): Promise<void>;
   /** The Home closes the group's members as they are then, and the group once none is left. */
   closeTabGroup(groupId: TabGroupId): Promise<TabCloseResult & { readonly groupClosed: boolean }>;
+  /** Registers one locally-opened device page tab asynchronously into the Host's shared strip. */
+  registerLocalTab(input: TabRegisterLocalInput): Promise<TabLocalSyncResult>;
+  /** Declaratively syncs this device's local tabs & local closures into the Host's shared strip. */
+  syncLocalTabs(input: TabSyncLocalInput): Promise<TabLocalSyncResult>;
+  /** Projects a locally-opened tab into `TabStore` at 0 ms without mutating Host `layout.revision`. */
+  upsertLocalTab(tab: Tab, options?: LocalTabInsertOptions): void;
+  /** Patches local tab metadata (title, url, loading, progress, navigationError) at 0 ms. */
+  patchLocalTab(tabId: TabId, patch: LocalTabPatch): void;
+  /** Immediately removes a locally closed tab from the local strip at 0 ms while Host sync finishes. */
+  markLocalClosed(tabId: TabId): void;
 }
 export interface TabsReadModel {
   readonly rows: ReadonlyMap<TabId, Tab>;

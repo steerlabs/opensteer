@@ -1680,6 +1680,7 @@ export class BrowserController {
         return message.surfaceId;
       case "navigation.back":
       case "navigation.forward":
+      case "navigation.goToHistory":
       case "navigation.go":
       case "navigation.reload":
       case "navigation.stop":
@@ -2326,6 +2327,21 @@ export class BrowserController {
         throw new BrowserRuntimeError(
           "conflict",
           "There is no browser history entry in that direction.",
+        );
+      }
+      this.ledger.recordHumanActivity(active.surface.id, { kind: "navigation" });
+      await cdp.send("Page.navigateToHistoryEntry", { entryId });
+      return;
+    }
+    if (message.type === "navigation.goToHistory") {
+      const history = await cdp.send<{
+        entries?: Array<{ id?: unknown }>;
+      }>("Page.getNavigationHistory");
+      const entryId = history.entries?.[message.index]?.id;
+      if (!Number.isInteger(entryId)) {
+        throw new BrowserRuntimeError(
+          "conflict",
+          "There is no browser history entry at that index.",
         );
       }
       this.ledger.recordHumanActivity(active.surface.id, { kind: "navigation" });

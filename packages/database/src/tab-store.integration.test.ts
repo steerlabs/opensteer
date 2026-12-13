@@ -838,4 +838,200 @@ integration("workspace tabs", () => {
     const afterCross = await tabs.get(ownerId, pageId);
     expect(afterCross?.previewRef).toBeNull();
   });
+
+  it("hard-deletes Guest tabs on close with zero trace in personal_tabs or commands and skips Guest on reopen", async () => {
+    const { tabs, ownerId, computerId, database } = await fixture();
+    const profileId = createId("browserProfile");
+    await sql`insert into browser_profiles(id,owner_id,name) values (${profileId},${ownerId},'Personal')`.execute(
+      database,
+    );
+    const profileSession = createBrowserSessionId();
+    const guestSession = createBrowserSessionId();
+    await sql`insert into browser_sessions(id,tab_group_id,origin,profile_id,placement_key,runner_id,runtime_id,state)
+      values
+        (${profileSession},${profileSession},'person',${profileId},'personal',${computerId},'browser','ready'),
+        (${guestSession},${guestSession},'person',null,'guest',${computerId},'browser','ready')`.execute(
+      database,
+    );
+
+    const savedId = TabIdSchema.parse(`bsf_${randomUUID()}`);
+    const guestId = TabIdSchema.parse(`bsf_${randomUUID()}`);
+    const secretUrl = "https://zero-trace-guest.invalid/top-secret";
+
+    await tabs.open(
+      {
+        id: savedId,
+        ownerId,
+        computerId: DeviceIdSchema.parse(computerId),
+        kind: "page",
+        title: "Saved",
+        url: "https://saved.example/",
+        profileId,
+        profileName: "Personal",
+        openedBy: "person",
+        pageBinding: { lineageId: profileSession, sessionId: profileSession, surfaceId: savedId },
+      },
+      "zero-trace-saved-open",
+    );
+    await tabs.open(
+      {
+        id: guestId,
+        ownerId,
+        computerId: DeviceIdSchema.parse(computerId),
+        kind: "page",
+        title: "Secret Guest Page",
+        url: secretUrl,
+        profileId: null,
+        profileName: null,
+        openedBy: "person",
+        pageBinding: { lineageId: guestSession, sessionId: guestSession, surfaceId: guestId },
+      },
+      "zero-trace-guest-open",
+    );
+
+    expect(await tabs.allowsPreview(ownerId, guestId)).toBe(false);
+    expect(await tabs.allowsPreview(ownerId, savedId)).toBe(true);
+
+    // Close saved tab first, then Guest tab most recently.
+    await tabs.close(ownerId, [savedId], "zero-trace-close-saved");
+    await tabs.close(ownerId, [guestId], "zero-trace-close-guest");
+
+    // Guest row is hard-deleted (not even includeClosed finds it).
+    expect(await tabs.get(ownerId, guestId, true)).toBeNull();
+    const rawGuest = await database
+      .selectFrom("personalTabs")
+      .selectAll()
+      .where("id", "=", guestId)
+      .executeTakeFirst();
+    expect(rawGuest).toBeUndefined();
+
+    // Commands ledger stores only hashed intent for Guest tab.open (no plaintext Guest URL).
+    const cmdRows = await database
+      .selectFrom("commands")
+      .select(["idempotencyKey", "payload"])
+      .where("requestedBy", "=", ownerId)
+      .execute();
+    expect(JSON.stringify(cmdRows)).not.toContain(secretUrl);
+    expect(JSON.stringify(cmdRows)).not.toContain("Secret Guest Page");
+
+    // Explicit Guest reopen fails; latest reopen skips Guest and reopens the saved profile tab.
+    await expect(tabs.reopen(ownerId, guestId, "reopen-guest-explicit")).rejects.toMatchObject({
+      code: "not_found",
+    });
+    const reopened = await tabs.reopen(ownerId, undefined, "reopen-latest");
+    expect(reopened.tabIds).toEqual([savedId]);
+  });
+
+  it("declaratively registers and syncs local tabs via syncLocal without resurrecting closed or tombstoned tabs", async () => {
+    const { tabs, ownerId, computerId, database } = await fixture();
+    const profileId = createId("browserProfile");
+    await sql`insert into browser_profiles(id,owner_id,name) values (${profileId},${ownerId},'Work')`.execute(
+      database,
+    );
+    const deviceId = DeviceIdSchema.parse(computerId);
+    const firstId = TabIdSchema.parse(`bsf_${randomUUID()}`);
+    const secondId = TabIdSchema.parse(`bsf_${randomUUID()}`);
+    const guestId = TabIdSchema.parse(`bsf_${randomUUID()}`);
+    const tombstonedGuestId = TabIdSchema.parse(`bsf_${randomUUID()}`);
+
+    const firstSync = await tabs.syncLocal(
+      {
+        ownerId,
+        computerId: deviceId,
+        tabs: [
+          {
+            tabId: firstId,
+            profileId,
+            profileName: "Work",
+            url: "https://first.example/",
+            title: "First",
+          },
+          {
+            tabId: guestId,
+            profileId: null,
+            profileName: null,
+            url: "https://guest-live.example/",
+            title: "Guest Live",
+            afterTabId: firstId,
+          },
+          {
+            tabId: tombstonedGuestId,
+            profileId: null,
+            profileName: null,
+            url: "https://do-not-resurrect.example/",
+            title: "Stale Guest",
+          },
+        ],
+        tombstonedTabIds: new Set([tombstonedGuestId]),
+      },
+      "sync-local-1",
+      "tab.syncLocal",
+    );
+
+    expect(firstSync.tabIds).toEqual([firstId, guestId]);
+    expect(firstSync.closeTabIds).toEqual([tombstonedGuestId]);
+    expect(tabLayoutIds(firstSync.layout)).toEqual([firstId, guestId]);
+    expect(await tabs.get(ownerId, tombstonedGuestId, true)).toBeNull();
+
+    // Insert secondId right after firstId and update firstId's title/url.
+    const secondSync = await tabs.syncLocal(
+      {
+        ownerId,
+        computerId: deviceId,
+        tabs: [
+          {
+            tabId: firstId,
+            profileId,
+            profileName: "Work",
+            url: "https://first.example/docs",
+            title: "First Docs",
+          },
+          {
+            tabId: secondId,
+            profileId,
+            profileName: "Work",
+            url: "https://second.example/",
+            title: "Second",
+            afterTabId: firstId,
+          },
+        ],
+      },
+      "sync-local-2",
+      "tab.syncLocal",
+    );
+    expect(tabLayoutIds(secondSync.layout)).toEqual([firstId, secondId, guestId]);
+    expect(await tabs.get(ownerId, firstId)).toMatchObject({
+      title: "First Docs",
+      url: "https://first.example/docs",
+    });
+
+    // Close firstId on Host (soft-close bumps generation to 2) and close guestId via syncLocal closedTabIds.
+    await tabs.close(ownerId, [firstId], "close-first-remotely");
+    const closeAndRetrySync = await tabs.syncLocal(
+      {
+        ownerId,
+        computerId: deviceId,
+        tabs: [
+          {
+            tabId: firstId,
+            profileId,
+            profileName: "Work",
+            url: "https://first.example/stale",
+            title: "Stale Local Copy",
+            generation: 1,
+          },
+        ],
+        closedTabIds: [guestId],
+      },
+      "sync-local-3",
+      "tab.syncLocal",
+    );
+    // firstId is already closed at a newer generation -> rejected via closeTabIds, never resurrected!
+    expect(closeAndRetrySync.closeTabIds).toEqual([firstId]);
+    // guestId was closed via closedTabIds -> hard-deleted and returned in closedGuestTabIds!
+    expect(closeAndRetrySync.closedTabIds).toEqual([guestId]);
+    expect(closeAndRetrySync.closedGuestTabIds).toEqual([guestId]);
+    expect(await tabs.get(ownerId, guestId, true)).toBeNull();
+    expect(tabLayoutIds(closeAndRetrySync.layout)).toEqual([secondId]);
+  });
 });

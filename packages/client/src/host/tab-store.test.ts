@@ -1,7 +1,9 @@
 import { TabSchema, createId, type Tab, type TabLayout } from "@opensteer/core";
 import type { TabStream } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
+import { tabViewerStands } from "./browser-sleep.js";
 import { TabStore } from "./tab-store.js";
+import { createTabsClient } from "./tabs-client.js";
 
 const computer = { computerId: createId("runner"), name: "Studio Mac" };
 const at = "2026-11-15T12:00:00.000Z";
@@ -164,6 +166,176 @@ describe("TabStore", () => {
     store.apply({ op: "rows", rows: [tab("a"), tab("b")] });
     store.apply({ op: "end", revision: 0, count: 2, meta: { layout: layout(2, "a", "b") } });
     expect(store.strip.ordered).toEqual(["a", "b"]);
+  });
+
+  it("projects local provisional tabs at 0 ms without mutating layout.revision and merges cleanly on Host confirmation", () => {
+    const store = new TabStore();
+    const a = tab("a");
+    const b = tab("b");
+    store.seed({ tabs: [a, b], layout: layout(5, "a", "b"), complete: true });
+    store.apply(begin());
+    store.apply({ op: "rows", rows: [a, b] });
+    store.apply({ op: "end", revision: 0, count: 2, meta: { layout: layout(5, "a", "b") } });
+
+    const local = tab("bsf_local1", "New Tab", {
+      url: "https://docs.example/",
+      loading: true,
+      pendingUrl: "https://docs.example/",
+      progress: 0.25,
+      residency: "starting",
+      security: "https",
+    });
+    const onStructure = vi.fn();
+    store.subscribeStructure(onStructure);
+
+    // 0 ms projection right after `a`, keeping Host layout.revision untouched at 5.
+    store.upsertLocalTab(local, { afterTabId: a.tabId });
+    expect(store.layout.revision).toBe(5);
+    expect(store.strip.ordered).toEqual(["a", "bsf_local1", "b"]);
+    expect(store.get(local.tabId)?.loading).toBe(true);
+    expect(store.isLocalProvisional(local.tabId)).toBe(true);
+    expect(onStructure).toHaveBeenCalledTimes(1);
+
+    // Survives disconnect, reconnect before Host sees it, and replaceLayout.
+    store.disconnected();
+    expect(store.strip.ordered).toEqual(["a", "bsf_local1", "b"]);
+    expect(store.replaceLayout(layout(5, "a", "b"))).toBe(true);
+    expect(store.strip.ordered).toEqual(["a", "bsf_local1", "b"]);
+    expect(store.isLocalProvisional(local.tabId)).toBe(true);
+
+    // Local navigation patch while still provisional does not flicker when Host confirms earlier URL.
+    store.patchLocalTab(local.tabId, {
+      title: "Guide",
+      url: "https://docs.example/guide",
+      loading: false,
+      pendingUrl: null,
+      progress: 1,
+      residency: "live",
+    });
+    expect(store.get(local.tabId)).toMatchObject({
+      title: "Guide",
+      url: "https://docs.example/guide",
+      loading: false,
+      progress: 1,
+    });
+
+    // Host stream confirms the tab at revision 6 with the initial URL/title: provisional insert clears,
+    // while the newer local patch remains in effect without flickering back to stale Host values.
+    store.apply(begin("g2"));
+    store.apply({ op: "rows", rows: [a, local, b] });
+    store.apply({
+      op: "end",
+      revision: 0,
+      count: 3,
+      meta: { layout: layout(6, "a", "bsf_local1", "b") },
+    });
+    expect(store.layout.revision).toBe(6);
+    expect(store.isLocalProvisional(local.tabId)).toBe(false);
+    expect(store.strip.ordered).toEqual(["a", "bsf_local1", "b"]);
+    expect(store.get(local.tabId)?.url).toBe("https://docs.example/guide");
+
+    // Once Host catches up to the local URL/title, patch keys prune cleanly.
+    const confirmedLocal = tab("bsf_local1", "Guide", {
+      url: "https://docs.example/guide",
+      loading: false,
+      pendingUrl: null,
+      progress: 1,
+      residency: "live",
+      security: "https",
+    });
+    store.apply({
+      op: "change",
+      generation: "g2",
+      base: 0,
+      revision: 1,
+      update: [confirmedLocal],
+    });
+    expect(store.get(local.tabId)).toMatchObject({
+      title: "Guide",
+      url: "https://docs.example/guide",
+      progress: 1,
+    });
+  });
+
+  it("removes locally closed tabs at 0 ms via markLocalClosed and drops stale local tabs on closeTabIds", async () => {
+    const store = new TabStore();
+    const a = tab("a");
+    const b = tab("b");
+    store.seed({ tabs: [a, b], layout: layout(3, "a", "b"), complete: true });
+    store.apply(begin());
+    store.apply({ op: "rows", rows: [a, b] });
+    store.apply({ op: "end", revision: 0, count: 2, meta: { layout: layout(3, "a", "b") } });
+
+    const onA = vi.fn();
+    store.subscribeTab(a.tabId, onA);
+
+    // Patching b does not spuriously notify a.
+    store.patchLocalTab(b.tabId, {
+      navigationError: {
+        kind: "offline",
+        code: "ERR_INTERNET_DISCONNECTED",
+        failedUrl: "https://b.example/",
+      },
+      security: "error",
+    });
+    expect(onA).not.toHaveBeenCalled();
+    expect(store.get(b.tabId)?.navigationError?.kind).toBe("offline");
+
+    // Closing b locally removes it at 0 ms without bumping authoritative revision 3.
+    store.markLocalClosed(b.tabId);
+    expect(store.layout.revision).toBe(3);
+    expect(store.strip.ordered).toEqual(["a"]);
+    expect(store.get(b.tabId)).toBeUndefined();
+
+    // Host confirms removal at revision 4.
+    store.apply({
+      op: "change",
+      generation: "g1",
+      base: 0,
+      revision: 1,
+      remove: [b.tabId],
+      meta: { layout: layout(4, "a") },
+    });
+    expect(store.layout.revision).toBe(4);
+    expect(store.strip.ordered).toEqual(["a"]);
+
+    // TabsClient.syncLocalTabs marks Host-rejected closeTabIds closed at 0 ms.
+    const stale = tab("bsf_stale_guest");
+    const runnerId = createId("runner");
+    const client = createTabsClient({
+      store,
+      dispatch: async (command) => {
+        expect(command.type).toBe("tab.syncLocal");
+        return {
+          type: "tab.syncLocal",
+          tabs: [a],
+          layout: layout(5, "a"),
+          closeTabIds: [stale.tabId],
+        };
+      },
+    });
+    client.upsertLocalTab(stale);
+    expect(store.strip.ordered).toEqual(["a", stale.tabId]);
+    const synced = await client.syncLocalTabs({
+      runnerId,
+      tabs: [{ tabId: stale.tabId, profileId: null, url: stale.url!, title: stale.title }],
+    });
+    expect(synced.closeTabIds).toEqual([stale.tabId]);
+    expect(store.strip.ordered).toEqual(["a"]);
+    expect(store.get(stale.tabId)).toBeUndefined();
+  });
+
+  it("keeps locally-owned tabs standing across Host syncs and reconnects via tabViewerStands", () => {
+    expect(tabViewerStands(null, "asleep", { local: true, residency: "live" })).toBe(true);
+    expect(tabViewerStands(null, undefined, { local: true, residency: "starting" })).toBe(true);
+    expect(tabViewerStands(null, "open", { local: true, residency: "retained" })).toBe(true);
+    expect(tabViewerStands(null, "open", { local: true })).toBe(true);
+    expect(tabViewerStands(null, "asleep", { local: true, residency: "sleeping" })).toBe(false);
+    expect(tabViewerStands(null, "open", { local: true, residency: "discarded" })).toBe(false);
+    expect(tabViewerStands(null, "open", { local: true, residency: "crashed" })).toBe(false);
+    expect(tabViewerStands(null, "unavailable", { local: true, residency: "live" })).toBe(false);
+    // Remote viewer behavior stays unchanged.
+    expect(tabViewerStands(null, "open")).toBe(false);
   });
 });
 

@@ -2,6 +2,7 @@ import {
   TabSchema,
   TabGroupColorSchema,
   createId,
+  deriveBrowserSecurityState,
   tabWorkRef,
   workOwnerKey,
   type Tab,
@@ -16,8 +17,10 @@ import type {
   PluginSummaryView,
   TabCloseResult,
   TabGroupUpdateInput,
+  TabLocalSyncResult,
   TabOrganizeInput,
   TabStream,
+  TabSyncLocalInput,
 } from "@opensteer/protocol";
 import { KeyedStreamPublisher } from "@opensteer/protocol/keyed-stream";
 import { HostClientRequestError, type HostSnapshot } from "../host/client.js";
@@ -55,6 +58,8 @@ export class MockTabCatalog {
   readonly store = new TabStore();
 
   readonly #native = new Map<TabId, MockNativeTab>();
+  readonly #localPages = new Map<TabId, Tab>();
+  readonly #closedGuestIds = new Set<TabId>();
   /** Page tabs closed from the list; the browser world keeps their pages. */
   readonly #hiddenPages = new Set<TabId>();
   readonly #closed: {
@@ -118,6 +123,9 @@ export class MockTabCatalog {
       for (const tab of this.#pageTabs(source)) {
         if (this.#hiddenPages.has(tab.tabId)) continue;
         rows.set(tab.tabId, tab);
+      }
+      for (const [tabId, local] of this.#localPages) {
+        if (!rows.has(tabId)) rows.set(tabId, local);
       }
       for (const native of this.#native.values())
         rows.set(native.tabId, this.#nativeTab(source, native));
@@ -196,10 +204,17 @@ export class MockTabCatalog {
         });
         continue;
       }
+      const existing = this.#rows.get(tabId);
+      const isGuest = existing?.kind === "page" && existing.profile === null;
       const position = this.#position(tabId);
       const native = this.#native.get(tabId);
-      this.#closed.unshift({ tabId, ...position, ...(native ? { native } : {}) });
+      if (isGuest) {
+        this.#closedGuestIds.add(tabId);
+      } else {
+        this.#closed.unshift({ tabId, ...position, ...(native ? { native } : {}) });
+      }
       if (native) this.#native.delete(tabId);
+      else if (this.#localPages.has(tabId)) this.#localPages.delete(tabId);
       else this.#hiddenPages.add(tabId);
       this.#remove(new Set([tabId]));
       closed.push(tabId);
@@ -223,6 +238,90 @@ export class MockTabCatalog {
     this.#place(entry!.tabId, entry!.groupId, entry!.beforeTabId);
     return entry!.tabId;
   }
+  syncLocal(input: TabSyncLocalInput, source: HostSnapshot): TabLocalSyncResult {
+    const closeTabIds: TabId[] = [];
+    const closedSet = new Set(input.closedTabIds ?? []);
+    if (closedSet.size) this.close([...closedSet]);
+    const now = new Date().toISOString();
+    const machine =
+      source.machines.find((candidate) => candidate.id === input.runnerId) ??
+      source.machines[0];
+    const computer = {
+      computerId: machine?.id ?? input.runnerId,
+      name: machine?.name ?? "This device",
+    };
+    const listed = new Set(layoutTabIds(this.layout()));
+    let changed = false;
+    for (const entry of input.tabs) {
+      if (closedSet.has(entry.tabId)) continue;
+      if (
+        this.#closedGuestIds.has(entry.tabId) ||
+        this.#closed.some((closed) => closed.tabId === entry.tabId)
+      ) {
+        closeTabIds.push(entry.tabId);
+        continue;
+      }
+      const existing = this.#localPages.get(entry.tabId) ?? this.#rows.get(entry.tabId);
+      const profile = entry.profileId
+        ? {
+            profileId: entry.profileId,
+            name:
+              source.browserProfiles.find((p) => p.id === entry.profileId)?.name ?? "Profile",
+          }
+        : null;
+      const tab = TabSchema.parse({
+        tabId: entry.tabId,
+        kind: "page",
+        title: entry.title || entry.url,
+        url: entry.url,
+        profile,
+        computer,
+        groupId: existing?.groupId ?? null,
+        state:
+          entry.residency === "sleeping" ||
+          entry.residency === "discarded" ||
+          entry.residency === "crashed"
+            ? "asleep"
+            : "open",
+        openedBy: "person",
+        usedBy: [],
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+        ...(entry.pendingUrl !== undefined ? { pendingUrl: entry.pendingUrl } : {}),
+        ...(entry.progress !== undefined ? { progress: entry.progress } : {}),
+        ...(entry.navigationError !== undefined ? { navigationError: entry.navigationError } : {}),
+        ...(entry.residency !== undefined ? { residency: entry.residency } : {}),
+        security: deriveBrowserSecurityState(entry.url, entry.navigationError),
+      });
+      this.#localPages.set(entry.tabId, tab);
+      if (!listed.has(entry.tabId)) {
+        if (entry.afterTabId && listed.has(entry.afterTabId)) {
+          const idx = this.#items.findIndex(
+            (item) => item.kind === "tab" && item.tabId === entry.afterTabId,
+          );
+          if (idx >= 0) this.#items.splice(idx + 1, 0, { kind: "tab", tabId: entry.tabId });
+          else this.#items.push({ kind: "tab", tabId: entry.tabId });
+        } else {
+          this.#items.push({ kind: "tab", tabId: entry.tabId });
+        }
+        listed.add(entry.tabId);
+      }
+      changed = true;
+    }
+    if (input.ackedClosedTabIds?.length) {
+      const incoming = new Set(input.tabs.map((t) => t.tabId));
+      for (const id of input.ackedClosedTabIds) {
+        if (!incoming.has(id)) this.#closedGuestIds.delete(id);
+      }
+    }
+    if (changed) this.#revision++;
+    return {
+      tabs: [...this.#rows.values(), ...[...this.#localPages.values()].filter((t) => !this.#rows.has(t.tabId))],
+      layout: this.layout(),
+      closeTabIds,
+    };
+  }
+
   /** Forgets every open and closed tab of a removed plugin. */
   removePlugin(pluginId: string): void {
     for (const tab of this.#native.values())

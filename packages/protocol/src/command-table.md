@@ -200,7 +200,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `browser.pool.restart` | a Cloud Computer's pooled browser ← `runnerId` | destroy | now | ask | now | nf |  |
 | `browser.pool.notice.seen` | a notice shown to the person | person-view | nf | nf | nf | nf |  |
 
-## Tabs and apps (8)
+## Tabs and apps (10)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -212,6 +212,8 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `tab.group.update` | a tab group ← `groupId` | preference | now | now | now | now | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `tab.group.delete` | a tab group ← `groupId` | preference | now | now | now | now | `deleteGroup(ownerId, …)` (`tab-service.ts:913`) |
 | `tab.group.close` | a tab group ← `groupId` | narrow | now | now | now | now | `closeGroup(actor, …)` (`tab-service.ts:1208`): closes the tabs the group has, so it answers as `tab.close` of them (added with the Electron smokes branch's command) |
+| `tab.registerLocal` | a local device tab synced into the shared tab strip ← `tabId`,`runnerId` | person-view | nf | nf | nf | nf | person-only local device tab registration into the shared tab strip (`tab-service.ts:1706`) |
+| `tab.syncLocal` | local device tabs synced into the shared tab strip ← `runnerId` | person-view | nf | nf | nf | nf | person-only declarative local device tab batch sync (`tab-service.ts:1722`) |
 
 ## Automations (6)
 

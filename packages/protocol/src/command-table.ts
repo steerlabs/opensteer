@@ -1549,6 +1549,25 @@ export const commandTable: CommandTable = {
     governsKinds: ["tab-group"],
     governs: (c) => resource("tab-group", c.groupId),
   },
+  "tab.registerLocal": {
+    family: "tabs-apps",
+    scope: "task",
+    faces: [personView],
+    governsKinds: ["tabs"],
+    governs: (c) => ({ ...resource("tabs"), ids: [c.tabId] }),
+    effect: "database",
+  },
+  "tab.syncLocal": {
+    family: "tabs-apps",
+    scope: "task",
+    faces: [personView],
+    governsKinds: ["tabs"],
+    governs: (c) => ({
+      ...resource("tabs"),
+      ids: sorted([...c.tabs.map((tab) => tab.tabId), ...(c.closedTabIds ?? [])]),
+    }),
+    effect: "database",
+  },
 
   // Automations
   "trigger.create": {
