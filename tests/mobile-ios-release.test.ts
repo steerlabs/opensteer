@@ -176,6 +176,24 @@ describe("planning a release", () => {
     });
   });
 
+  it("ships main's newest passed commit when CI finished out of order and its run was replaced", () => {
+    const tags = [updateTag("beta", "0.1.5", fpA, groupA)];
+    const git = history({ head: 9, tags });
+    expect(
+      planRelease({ mode: "auto", sourceSha: sha(7), latestPassedSha: sha(8) }, git),
+    ).toMatchObject({ kind: "beta", sha: sha(8), version: "0.1.8" });
+    // An older or unrelated "latest" never takes the place of the commit CI passed on.
+    expect(
+      planRelease({ mode: "auto", sourceSha: sha(8), latestPassedSha: sha(7) }, git),
+    ).toMatchObject({ kind: "beta", sha: sha(8) });
+    expect(
+      planRelease({ mode: "auto", sourceSha: sha(8), latestPassedSha: "" }, git),
+    ).toMatchObject({ kind: "beta", sha: sha(8) });
+    expect(() =>
+      planRelease({ mode: "auto", sourceSha: sha(8), latestPassedSha: "main" }, git),
+    ).toThrow("40-hex SHA");
+  });
+
   it("refuses an automatic release without the exact commit", () => {
     expect(() => planRelease({ mode: "auto" }, history({ head: 1, tags: [] }))).toThrow(
       "40-hex SHA",
@@ -225,22 +243,28 @@ describe("planning a release", () => {
     });
   });
 
-  it("promotes a beta stable has only with a new store build, which it can always ask for", () => {
+  it("promotes a beta stable had before, so stable can roll back and forward again", () => {
+    // 0.1.6 was promoted, then 0.1.4 to roll back: promoting 0.1.6 again must still happen.
     const tags = [
       updateTag("beta", "0.1.4", fpA, groupA),
+      updateTag("beta", "0.1.6", fpA, groupB),
       buildTag("stable", "0.1.4", fpA),
-      updateTag("stable", "0.1.4", fpA, groupS),
+      updateTag("stable", "0.1.6", fpA, groupS),
+      updateTag("stable", "0.1.4", fpA, "dddddddd-dddd-4ddd-8ddd-dddddddddddd"),
     ];
     const git = history({ head: 9, tags });
-    expect(planRelease({ mode: "promote-stable" }, git)).toStrictEqual({
-      kind: "skip",
-      reason: "Stable already has beta 0.1.4",
-    });
-    expect(planRelease({ mode: "promote-stable", storeBuild: true }, git)).toMatchObject({
+    expect(planRelease({ mode: "promote-stable", betaVersion: "0.1.6" }, git)).toStrictEqual({
       kind: "stable",
-      version: "0.1.4",
-      needsBinary: true,
+      sha: sha(6),
+      version: "0.1.6",
+      fingerprint: fpA,
+      group: groupB,
+      needsBinary: false,
+      reason: "Promote beta 0.1.6",
     });
+    expect(
+      planRelease({ mode: "promote-stable", betaVersion: "0.1.6", storeBuild: true }, git),
+    ).toMatchObject({ kind: "stable", version: "0.1.6", needsBinary: true });
   });
 
   it("never promotes a beta that was not published", () => {

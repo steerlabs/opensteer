@@ -317,6 +317,12 @@ export function planRelease(
     readonly mode: ReleaseMode;
     /** The commit CI passed on, for `auto`; dispatches release main's head. */
     readonly sourceSha?: string | undefined;
+    /**
+     * For `auto`: main's newest commit whose CI passed when this run started. GitHub keeps only the
+     * newest waiting run of a group, and CI runs finish out of order, so the run that waited may
+     * carry an older commit than one whose run it replaced: the newer one ships instead.
+     */
+    readonly latestPassedSha?: string | undefined;
     /** The beta version to promote; blank promotes the newest. */
     readonly betaVersion?: string | undefined;
     /** Promote with a new App Store build even when one has the beta's fingerprint. */
@@ -339,10 +345,8 @@ export function planRelease(
           : `Beta ${wanted} was never published (no mobile-ios-update/beta/${wanted}/* tag)`,
       );
     }
-    const current = trackRecords(tags, "stable", "update")[0];
-    if (!input.storeBuild && current?.version === chosen.version) {
-      return { kind: "skip", reason: `Stable already has beta ${chosen.version}` };
-    }
+    // Every approved promotion republishes, even of a beta stable had before: that is how stable
+    // rolls back to an older beta, and back again. Tags say what shipped, not what stable has now.
     const needsBinary = input.storeBuild === true || !hasBinary(tags, "stable", chosen.fingerprint);
     return {
       kind: "stable",
@@ -357,7 +361,7 @@ export function planRelease(
     };
   }
 
-  const sha = input.mode === "auto" ? requireSha(input.sourceSha) : git.commit("HEAD");
+  const sha = input.mode === "auto" ? newestPassed(input, git) : git.commit("HEAD");
   const version = git.version(sha);
   if (input.mode === "build-beta") {
     return {
@@ -392,6 +396,17 @@ export function planRelease(
     forceBuild: false,
     reason: last ? `Changes since beta ${last.version}` : "The first beta",
   };
+}
+
+/** The commit an automatic beta ships: the one CI passed on, or a newer one CI passed on since. */
+function newestPassed(
+  input: { readonly sourceSha?: string | undefined; readonly latestPassedSha?: string | undefined },
+  git: ReleaseGit,
+): string {
+  const source = requireSha(input.sourceSha);
+  if (!input.latestPassedSha?.trim()) return source;
+  const latest = requireSha(input.latestPassedSha);
+  return latest !== source && git.isAncestor(source, latest) ? latest : source;
 }
 
 function requireSha(raw: string | undefined): string {
@@ -797,6 +812,7 @@ function plan(): void {
     {
       mode: parseMode(process.env.MODE),
       sourceSha: process.env.SOURCE_SHA,
+      latestPassedSha: process.env.LATEST_PASSED_SHA,
       betaVersion: process.env.BETA_VERSION,
       storeBuild: process.env.STORE_BUILD === "true",
     },

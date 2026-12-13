@@ -19,14 +19,16 @@ The iPhone app ships on two tracks of one App Store listing, run by
 - **Beta (TestFlight, EAS channel `beta`).** Every main push whose CI succeeds and that changes what
   the app is built from (the app, the workspace packages it depends on, the lockfile and patches).
   If no TestFlight build has the commit's fingerprint, the release builds one and uploads it first.
-  It then publishes the update to `beta`. To force a TestFlight build, run the workflow with
-  `build-beta`.
+  It then publishes the update to `beta`. Merges that land while a beta release runs ship together
+  in the next one, from main's newest commit whose CI passed. To force a TestFlight build, run the
+  workflow with `build-beta`.
 - **Stable (App Store, EAS channel `stable`).** Only when you run the workflow with
   `promote-stable` (the newest beta, or the `beta_version` you name), and only after a reviewer of
   the `mobile-stable` environment approves. Stable then gets the beta's exact update group,
   republished unchanged: what testers ran is what stable users run. If no App Store build has that
   fingerprint, the release first builds one and uploads it, and you submit it for App Review.
-  `store_build` forces that build, for example after App Review rejects one.
+  `store_build` forces that build, for example after App Review rejects one. Promoting an older
+  beta rolls stable back; every approved promotion republishes, even a beta stable had before.
 
 Who gets an update and which binaries can run it are kept apart. The channel decides who gets it:
 EAS writes the profile's channel into each build. The fingerprint decides which binaries can run it,
