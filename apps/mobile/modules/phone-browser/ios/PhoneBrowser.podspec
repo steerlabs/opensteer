@@ -20,7 +20,7 @@ Pod::Spec.new do |s|
   raise 'Phone browser helper build failed' unless system('node', helper, '--swift-output', File.join(__dir__, 'Generated/AgentHelper.swift'))
   s.script_phase = {
     :name => 'Build phone browser helper',
-    :script => 'set -e; export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"; node "${PODS_TARGET_SRCROOT}/../../../src/phone-browser/agent-helper/build.mjs" --swift-output "${PODS_TARGET_SRCROOT}/Generated/AgentHelper.swift"',
+    :script => 'set -e; export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"; [ -f "$PODS_ROOT/../.xcode.env" ] && source "$PODS_ROOT/../.xcode.env"; [ -f "$PODS_ROOT/../.xcode.env.local" ] && source "$PODS_ROOT/../.xcode.env.local"; "${NODE_BINARY:-node}" "${PODS_TARGET_SRCROOT}/../../../src/phone-browser/agent-helper/build.mjs" --swift-output "${PODS_TARGET_SRCROOT}/Generated/AgentHelper.swift"',
     :execution_position => :before_compile,
     :always_out_of_date => '1'
   }
