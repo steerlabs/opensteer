@@ -20,8 +20,8 @@ import { PluginHostClient, type HostCall } from "./host-client.js";
 import { PluginHostError } from "./host-error.js";
 import { PluginHostProcess, pluginHostArtifact, type PluginHostState } from "./host-process.js";
 
-// The supervisor builds and launches real workerd processes.
-vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
+// A stalled workerd must miss a full minute of probes before the supervisor restarts it.
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 });
 
 const fixtures = resolve(import.meta.dirname, "../../../../../packages/plugin-host/test/fixtures");
 

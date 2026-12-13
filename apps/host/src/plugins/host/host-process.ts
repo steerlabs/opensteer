@@ -97,6 +97,7 @@ const idleCheckMs = 60_000;
 const keepForMs = 120_000;
 const healthyAfterMs = 60_000;
 const stopGraceMs = 10_000;
+const probeMs = 15_000;
 
 /** Where the worker's modules are: the package's build output from source, else beside the Home. */
 export function pluginHostArtifact(from: string = import.meta.url): string {
@@ -309,33 +310,38 @@ export class PluginHostProcess {
     // A liveness probe is not activity and must not keep an idle child alive.
     const probe = new AbortController();
     running.leases.add(probe);
-    const deadline = AbortSignal.timeout(10_000);
-    const until = AbortSignal.any([probe.signal, this.#closed.signal, deadline]);
-    running.checking = waitForHost(running.child.url, running.token, until)
-      .catch(async (cause: unknown) => {
-        if (probe.signal.aborted) return;
-        this.#closed.signal.throwIfAborted();
-        if (deadline.aborted && !this.#stopping && this.#running === running) {
-          // A synchronous loop blocks every isolate, including health and alarms.
-          // Wait for proof of exit before the replacement can acquire the store.
-          running.unresponsive = true;
-          running.child.kill("SIGKILL");
-          await running.child.exited;
-          return;
-        }
-        throw new PluginHostError(
-          "not-started",
-          "The plugin host did not answer its health check",
-          {
-            cause,
-          },
-        );
-      })
-      .finally(() => {
-        delete running.checking;
-        running.leases.delete(probe);
-      });
+    running.checking = this.#probe(running, probe.signal).finally(() => {
+      delete running.checking;
+      running.leases.delete(probe);
+    });
     return running.checking;
+  }
+
+  async #probe(running: Running, exited: AbortSignal) {
+    // A busy host can miss several probes. Require a full minute without a
+    // reply, and discard the evidence if the Home's own timer ran late.
+    for (let missed = 0; missed < 4; missed++) {
+      const started = performance.now();
+      const deadline = AbortSignal.timeout(probeMs);
+      const until = AbortSignal.any([exited, this.#closed.signal, deadline]);
+      try {
+        return await waitForHost(running.child.url, running.token, until);
+      } catch (cause) {
+        if (exited.aborted || this.#running !== running || this.#stopping) return;
+        this.#closed.signal.throwIfAborted();
+        if (!deadline.aborted || performance.now() - started > probeMs + 1_000)
+          throw new PluginHostError(
+            "not-started",
+            "The plugin host did not answer its health check",
+            { cause },
+          );
+      }
+    }
+    // A synchronous loop blocks every isolate, including health and alarms.
+    // Wait for proof of exit before the replacement can acquire the store.
+    running.unresponsive = true;
+    running.child.kill("SIGKILL");
+    await running.child.exited;
   }
 
   async #stop(running: Running) {
@@ -486,7 +492,7 @@ export class PluginHostProcess {
     // An alarm can wedge workerd without a Home request to observe a timeout.
     running.watchdog = setInterval(() => {
       if (!this.#stopping) void this.#check(running).catch(() => {});
-    }, 15_000).unref();
+    }, probeMs).unref();
     void child.exited.then((exit) => this.#exited(running, generation, exit));
     if (this.#closed.signal.aborted) {
       await this.#stop(running);

@@ -111,7 +111,7 @@ export async function waitForHost(url: string, token: string, signal: AbortSigna
     const ok = await hostFetch(
       `${url}/__host/health`,
       { method: "GET", headers: { authorization: `Bearer ${token}` } },
-      AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
+      signal,
     )
       .then(async (response) => {
         if (!response.ok) {

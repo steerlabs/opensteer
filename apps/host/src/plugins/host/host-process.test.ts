@@ -79,7 +79,7 @@ const lastState = () => states.at(-1)!;
 
 beforeEach(async () => {
   vi.useFakeTimers({
-    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
   });
   directory = await mkdtemp(join(tmpdir(), "host-process-"));
   launches = [];
@@ -262,26 +262,53 @@ describe("PluginHostProcess", () => {
     }
   });
 
-  it("kills an unresponsive child, confirms exit and restarts even with no caller", async () => {
-    const old = await host.lease();
-    old.release();
-    const child = last();
-    const timedOut = Promise.withResolvers<void>();
-    vi.spyOn(launch, "waitForHost").mockImplementationOnce(async (_url, _token, signal) => {
-      signal.throwIfAborted();
-      await new Promise<void>((resolve) =>
-        signal.addEventListener("abort", () => resolve(), { once: true }),
-      );
-      timedOut.resolve();
-      signal.throwIfAborted();
-    });
-    vi.spyOn(AbortSignal, "timeout").mockImplementationOnce((ms) => {
+  function stalledProbe() {
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
       const controller = new AbortController();
       setTimeout(() => controller.abort(), ms);
       return controller.signal;
     });
-    await vi.advanceTimersByTimeAsync(25_000);
-    await timedOut.promise;
+    return vi.spyOn(launch, "waitForHost").mockImplementation(async (_url, _token, signal) => {
+      signal.throwIfAborted();
+      await new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true }),
+      );
+      signal.throwIfAborted();
+    });
+  }
+
+  it("keeps a slow host that answers a later probe", async () => {
+    const first = await host.lease();
+    const check = stalledProbe();
+    void first.check().catch(() => {});
+    await vi.advanceTimersByTimeAsync(44_000);
+    expect(first.lost.aborted).toBe(false);
+    check.mockResolvedValueOnce(undefined);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(check.mock.calls.length).toBeGreaterThanOrEqual(4);
+    expect(last().signals).toEqual([]);
+    expect(first.lost.aborted).toBe(false);
+  });
+
+  it("discards missed probes when the Home itself was starved", async () => {
+    const first = await host.lease();
+    stalledProbe();
+    void first.check().catch(() => {});
+    await vi.advanceTimersByTimeAsync(59_000);
+    vi.advanceTimersByTime(11_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(last().signals).toEqual([]);
+    expect(first.lost.aborted).toBe(false);
+  });
+
+  it("kills an unresponsive child, confirms exit and restarts even with no caller", async () => {
+    const old = await host.lease();
+    old.release();
+    const child = last();
+    stalledProbe();
+    await vi.advanceTimersByTimeAsync(74_999);
+    expect(child.signals).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
     expect(child.signals).toEqual(["SIGKILL"]);
     expect(host.state().status).toBe("restarting");
     await vi.advanceTimersByTimeAsync(250);
