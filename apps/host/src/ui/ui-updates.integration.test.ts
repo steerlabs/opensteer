@@ -410,6 +410,19 @@ it("carries the publisher through a reviewed update and reverts on disconnect", 
     await expect(activate(host, next.buildId)).rejects.toThrow(/connected/u);
   });
 });
+it("withdraws the restore shortcut when the publisher disconnects while Standard is active", async () => {
+  await withSharedHome(async (host, home) => {
+    const agent = await publishAs(host, home, "remembered", "Previously approved", shipped());
+    const build = (await uiState(host)).web.active!;
+    await activate(host, null);
+    expect((await uiState(host)).web.restoreBuildId).toBe(build.buildId);
+    await disconnect(host, agent.id);
+    const web = (await uiState(host)).web;
+    expect(web.active).toBeNull();
+    expect(web.restoreBuildId).toBeUndefined();
+    await expect(activate(host, build.buildId)).rejects.toThrow(/connected/u);
+  });
+});
 it("rejects a late update after the person has chosen another interface", async () => {
   await withSharedHome(async (host, home) => {
     await writeWeb(home, "prior", "Prior");

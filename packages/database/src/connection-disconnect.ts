@@ -562,7 +562,7 @@ export async function publishEndedConnections(
   const interfaces = await database
     .selectFrom("uiBuilds")
     .select("buildId")
-    .where("active", "=", true)
+    .where((eb) => eb.or([eb("active", "=", true), eb("restoreOnStandard", "=", true)]))
     .where(behind)
     .orderBy("buildId")
     .forNoKeyUpdate()
@@ -574,7 +574,7 @@ export async function publishEndedConnections(
     if (!mutation) throw new Error("An interface is put back only inside a personal mutation");
     await database
       .updateTable("uiBuilds")
-      .set({ active: false, activatorConnectionId: null })
+      .set({ active: false, activatorConnectionId: null, restoreOnStandard: false })
       .where(
         "buildId",
         "in",

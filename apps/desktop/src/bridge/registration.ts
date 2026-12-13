@@ -38,13 +38,14 @@ import type { DeploymentId } from "@opensteer/core";
 import { isRealtimeFrameMetadata } from "@opensteer/protocol";
 import { admittedDesktopUi } from "../app/app-protocol.js";
 import { assertAuthorizedRenderer, bindHomeDeployment, trackRenderer } from "./context.js";
-import { clipboard, type WebContents } from "electron";
+import { clipboard, type IpcMainInvokeEvent, type WebContents } from "electron";
 import {
   DesktopDeviceAskDismissInputSchema,
   DesktopDeviceAskOpenSettingsInputSchema,
   DesktopDeviceAskOpenSettingsResultSchema,
   DesktopDeviceAsksResultSchema,
   DesktopDownloadsSnapshotSchema,
+  DesktopHomeUiTargetSchema,
   DesktopOpenStandardUiInputSchema,
   DesktopTelemetryStateSchema,
   DesktopUpdateStateSchema,
@@ -56,7 +57,7 @@ import {
   DesktopPasswordsStatusSchema,
 } from "@opensteer/protocol/desktop";
 import { desktopBridgeChannels } from "./desktop-bridge-channels.js";
-import type { DesktopBridgeContext, DesktopBridgeOptions } from "./context.js";
+import type { BridgeEnvelope, DesktopBridgeContext, DesktopBridgeOptions } from "./context.js";
 import {
   handleAgentPhoneAdbOpen,
   handleAgentPhoneAdbCall,
@@ -287,6 +288,22 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     assertAuthorizedRenderer(context, event, envelope);
     const input = DesktopOpenStandardUiInputSchema.parse(envelope.input ?? {});
     await options.openStandardUi?.(input.path);
+  });
+  const workspaceTarget = (event: IpcMainInvokeEvent, envelope: BridgeEnvelope) => {
+    const caller = assertAuthorizedRenderer(context, event, envelope);
+    if (!options.isWorkspaceContents?.(event.sender))
+      throw new Error("Only the workspace can access its interface.");
+    const input = DesktopHomeUiTargetSchema.parse(envelope.input);
+    bindHomeDeployment(caller, input.deploymentId);
+    return input;
+  };
+  register(desktopBridgeChannels.standardUiReason, (event, envelope) => {
+    const target = workspaceTarget(event, envelope);
+    return options.interfaceWindow?.standardUiReason(target) ?? null;
+  });
+  register(desktopBridgeChannels.openHomeUi, async (event, envelope) => {
+    const target = workspaceTarget(event, envelope);
+    return options.interfaceWindow?.openHomeUi(target) ?? "unavailable";
   });
   register(desktopBridgeChannels.pointSubscription, (event, envelope) => {
     const caller = assertAuthorizedRenderer(context, event, envelope);

@@ -33,6 +33,7 @@ import {
   uiReviewMigrationName,
   hostPluginsMigrationName,
   browserSourceReconnectMigrationName,
+  uiRestoreMigrationName,
 } from "./migrations.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
 import { PluginStore } from "./plugin-store.js";
@@ -1510,6 +1511,7 @@ it("cuts over a staged Home, carrying tab membership, transcript references and 
     { migrationName: uiReviewMigrationName, direction: "Up", status: "Success" },
     { migrationName: hostPluginsMigrationName, direction: "Up", status: "Success" },
     { migrationName: browserSourceReconnectMigrationName, direction: "Up", status: "Success" },
+    { migrationName: uiRestoreMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await database.selectFrom("personalTabs").select(["kind", "pluginId"]).execute()).toEqual([
     { kind: "plugin", pluginId: id },
@@ -1988,6 +1990,7 @@ it("turns a plugin the person set to Read-only into All, and holds Off or All af
     { migrationName: uiReviewMigrationName, direction: "Up", status: "Success" },
     { migrationName: hostPluginsMigrationName, direction: "Up", status: "Success" },
     { migrationName: browserSourceReconnectMigrationName, direction: "Up", status: "Success" },
+    { migrationName: uiRestoreMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database

@@ -90,6 +90,10 @@ export interface DesktopBridgeOptions {
   readonly relaunchApp?: () => void;
   /** Shows Opensteer's own UI in the window at `path`, in place of the Home's own UI. */
   readonly openStandardUi?: (path: string | undefined) => void | Promise<void>;
+  readonly interfaceWindow?: Pick<
+    import("../home-ui/desktop-home-ui.js").DesktopHomeUi,
+    "standardUiReason" | "openHomeUi"
+  >;
   /** The Home's own UI the window shows; without it no Home's own UI is admitted. */
   readonly homeUi?: {
     /** Whether the Home's own UI at `origin` is the one the window may show now. */

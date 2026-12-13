@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router";
 import { ThreadIdSchema } from "@opensteer/core";
+import type { DesktopOpenHomeUiResult } from "@opensteer/protocol/desktop";
 import { uiSafeModeCookie, type UiBuild, type UiState } from "@opensteer/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -28,7 +29,10 @@ const hostClient = {
 };
 const reload = vi.fn();
 let state: UiState;
-vi.mock("../../app-shell.js", () => ({ useShell: () => ({ hostClient }) }));
+const deploymentId = "dep_40000000-0000-4000-8000-000000000001";
+vi.mock("../../app-shell.js", () => ({
+  useShell: () => ({ hostClient, desktopDeployment: { id: deploymentId } }),
+}));
 vi.mock("../use-settings-read.js", () => ({
   useSettingsRead: () => ({ data: state, error: null, reload }),
 }));
@@ -45,6 +49,8 @@ afterEach(() => {
   reload.mockClear();
   readPreview.mockClear();
   sessionStorage.clear();
+  vi.unstubAllGlobals();
+  document.cookie = `${uiSafeModeCookie}=; max-age=0`;
 });
 
 const build: UiBuild = {
@@ -65,14 +71,20 @@ function Location() {
   return <output>{location.pathname}</output>;
 }
 
-async function render(web: UiState["platforms"]["web"], noticeAt?: string, legacy = false) {
+async function render(
+  web: UiState["platforms"]["web"],
+  noticeAt?: string,
+  options: { mobile?: UiState["platforms"]["mobile"]; settingsUrl?: string; legacy?: boolean } = {},
+) {
+  const {
+    mobile = { active: null, builds: [] },
+    settingsUrl = "/settings/general",
+    legacy,
+  } = options;
   state = {
     sourceRevision: null,
     hostApiVersion: 78,
-    platforms: {
-      web: legacy ? web : { ...web, supportsReview: true },
-      mobile: { active: null, builds: [] },
-    },
+    platforms: { web: legacy ? web : { ...web, supportsReview: true }, mobile },
   };
   const container = document.createElement("div");
   document.body.append(container);
@@ -80,7 +92,7 @@ async function render(web: UiState["platforms"]["web"], noticeAt?: string, legac
   roots.push(root);
   await act(async () =>
     root.render(
-      <MemoryRouter initialEntries={[noticeAt ?? "/settings/general"]}>
+      <MemoryRouter initialEntries={[noticeAt ?? settingsUrl]}>
         {noticeAt ? <StandardInterfaceNotice /> : <InterfaceGroup />}
         <Location />
       </MemoryRouter>,
@@ -94,13 +106,213 @@ const button = (label: string) =>
   null;
 const update = () => button("Start update task");
 
+function standardDesktop() {
+  const openHomeUi = vi.fn(async (): Promise<DesktopOpenHomeUiResult> => "opened");
+  vi.stubGlobal("opensteerDesktop", { openHomeUi });
+  vi.stubGlobal("location", new URL("app://opensteer/settings/general"));
+  return openHomeUi;
+}
+
+describe("The interface in this window and the Home selection", () => {
+  const draft = {
+    ...build,
+    draft: true,
+    review: { replaces: null, taskId, hasPreview: true as const },
+  };
+  const selected = { active: build, builds: [build] };
+
+  it("reveals the mismatch even after dismissal and switches locally without changing the Home", async () => {
+    const open = standardDesktop();
+    const standardUiReason = vi.fn(async () => "unsaved");
+    vi.stubGlobal("opensteerDesktop", { openHomeUi: open, standardUiReason });
+    await render(selected, "/");
+    expect(button("Back to Custom")).not.toBeNull();
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="Dismiss"]')!.click(),
+    );
+    expect(button("Back to Custom")).toBeNull();
+    const settings = await render(selected);
+    expect(settings.querySelector(".settings-disclosure__status")?.textContent).toBe(
+      "Standard here",
+    );
+    expect(
+      settings.querySelector(".settings-disclosure__toggle")?.getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(settings.textContent).toContain("This window is using Standard");
+    expect(settings.textContent).toContain(
+      "Opensteer hasn’t confirmed the change for desktop and web",
+    );
+    expect(standardUiReason).toHaveBeenCalledWith({ deploymentId, buildId: build.buildId });
+    expect(settings.textContent).toContain("Desktop & web");
+    expect(button("Use Standard on desktop and web")).not.toBeNull();
+    await act(async () => button("Back to Custom")!.click());
+    expect(open).toHaveBeenCalledWith({ deploymentId, buildId: build.buildId });
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("allows an explicit local retry after a crash without changing the Home", async () => {
+    const openHomeUi = standardDesktop();
+    vi.stubGlobal("opensteerDesktop", { openHomeUi, standardUiReason: async () => "failed" });
+    const page = await render(selected);
+    expect(page.textContent).toContain("Custom couldn’t start.");
+    expect(button("Back to Custom")).toBeNull();
+    expect(openHomeUi).not.toHaveBeenCalled();
+    await act(async () => button("Try again here")!.click());
+    expect(openHomeUi).toHaveBeenCalledWith({ deploymentId, buildId: build.buildId });
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the local recovery action out of a window already running Custom", async () => {
+    const open = standardDesktop();
+    vi.stubGlobal("location", new URL("app://home-ui-40000000-0000-4000-8000-000000000001/"));
+    const page = await render(selected);
+    expect(page.querySelector(".settings-disclosure__status")?.textContent).toBe("Custom");
+    expect(button("Back to Custom")).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("opens the build from the task only after the Home accepts the preview", async () => {
+    const open = standardDesktop();
+    await render({ active: null, builds: [draft] }, "/tasks/" + taskId);
+    await act(async () => button("Preview interface")!.click());
+    expect(document.body.textContent).toContain("This window will switch from Standard to Custom.");
+    await act(async () => document.querySelector("img")!.dispatchEvent(new Event("load")));
+    expect(open).not.toHaveBeenCalled();
+    dispatch.mockRejectedValueOnce(new Error("Selection changed"));
+    await act(async () => button("Enable & use interface")!.click());
+    expect(open).not.toHaveBeenCalled();
+    await act(async () => button("Enable & use interface")!.click());
+    expect(open).toHaveBeenCalledWith({ deploymentId, buildId: build.buildId });
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it("retries only the window switch if the Home saved the change", async () => {
+    const open = standardDesktop();
+    open.mockRejectedValueOnce(new Error("offline"));
+    await render({ active: null, builds: [build] });
+    await act(async () => button("Review")!.click());
+    await act(async () => button("Restore interface")!.click());
+    expect(document.body.textContent).toContain("Opensteer saved your choice for desktop and web.");
+    expect(button("Restore interface")).toBeNull();
+    await act(async () => button("Try again here")!.click());
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(reload).toHaveBeenCalledOnce();
+    expect(button("Try again here")).toBeNull();
+  });
+
+  it("offers recovery in the workspace and explains when a build failed to start", async () => {
+    const open = standardDesktop();
+    open.mockResolvedValueOnce("failed");
+    await render(selected, "/");
+    await act(async () => button("Back to Custom")!.click());
+    expect(document.body.textContent).toContain("Custom couldn’t start.");
+    expect(button("Try again here")).not.toBeNull();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("opens the same review from Settings and View, never silently activating a preview", async () => {
+    const open = standardDesktop();
+    const last = {
+      ...build,
+      buildId: "previous",
+      review: { replaces: null, hasPreview: true as const },
+    };
+    const web = { active: null, restoreBuildId: last.buildId, builds: [draft, last] };
+    const waiting = Promise.withResolvers<Awaited<ReturnType<typeof readPreview>>>();
+    readPreview.mockReturnValueOnce(waiting.promise);
+    await render(web, undefined, {
+      settingsUrl: "/settings/general?restoreInterface=previous#settings-general-interface",
+    });
+    expect(document.querySelector(".settings-disclosure__status")?.textContent).toBe(
+      "Standard · Preview ready",
+    );
+    expect(readPreview).toHaveBeenCalledWith({ previewBuildId: last.buildId }, expect.anything());
+    expect(button("Restore interface")?.disabled).toBe(true);
+    expect(dispatch).not.toHaveBeenCalled();
+    await act(async () => button("Cancel")!.click());
+    await act(async () =>
+      waiting.resolve({
+        ok: true,
+        data: { ...state, preview: { buildId: last.buildId, png: "c2FtcGxl" } },
+      }),
+    );
+    expect(button("Restore interface")).toBeNull();
+    await act(async () => button("Restore Custom Interface…")!.click());
+    expect(dispatch).not.toHaveBeenCalled();
+    await act(async () => document.querySelector("img")!.dispatchEvent(new Event("load")));
+    await act(async () => button("Restore interface")!.click());
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "ui.activate",
+        platform: "web",
+        buildId: last.buildId,
+        expectedActiveBuildId: null,
+      }),
+    );
+    expect(open).toHaveBeenCalledWith({ deploymentId, buildId: last.buildId });
+  });
+
+  it("never redirects an outdated restore request to a different version", async () => {
+    standardDesktop();
+    await render({ active: null, restoreBuildId: build.buildId, builds: [build] }, undefined, {
+      settingsUrl: "/settings/general?restoreInterface=old",
+    });
+    expect(button("Restore interface")).toBeNull();
+    expect(button("Restore Custom Interface…")).not.toBeNull();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("keeps phone changes separate and never reports a phone-only build as Custom here", async () => {
+    const open = standardDesktop();
+    const phone = { ...build, platform: "mobile" as const };
+    const page = await render({ active: null, builds: [] }, undefined, {
+      mobile: { active: phone, builds: [phone] },
+    });
+    expect(page.querySelector(".settings-disclosure__status")?.textContent).toBe("Custom on phone");
+    expect(button("Back to Custom")).toBeNull();
+    await act(async () => button("Use Standard on phones")!.click());
+    await act(async () => button("Use Standard")!.click());
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ platform: "mobile", buildId: null }),
+    );
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("explains how to get back on older desktop releases", async () => {
+    standardDesktop();
+    vi.stubGlobal("opensteerDesktop", {});
+    const page = await render(selected);
+    expect(page.textContent).toContain("View → Standard for this session");
+    expect(button("Back to Custom")).toBeNull();
+  });
+
+  it("clearly leaves browser safe mode on explicit Apply and keeps the current page", async () => {
+    document.cookie = `${uiSafeModeCookie}=1`;
+    const replace = vi.fn();
+    vi.stubGlobal("location", {
+      href: "https://home.test/tasks/one?panel=browser&safe-mode=1#top",
+      replace,
+    });
+    const page = await render({ active: null, builds: [draft] });
+    expect(page.textContent).toContain("This browser is using Standard");
+    await act(async () => button("Review")!.click());
+    await act(async () => document.querySelector("img")!.dispatchEvent(new Event("load")));
+    expect(replace).not.toHaveBeenCalled();
+    await act(async () => button("Apply and leave safe mode")!.click());
+    expect(replace).toHaveBeenCalledWith(
+      "https://home.test/tasks/one?panel=browser&safe-mode=0#top",
+    );
+  });
+});
+
 describe("Settings → Interface on the web", () => {
   it("keeps recovery available without offering a preview on an older Home", async () => {
     const old = { ...build, compatible: false };
-    await render({ active: old, builds: [old] }, undefined, true);
+    await render({ active: old, builds: [old] }, undefined, { legacy: true });
     expect(update()).toBeNull();
     expect(document.body.textContent).toContain("Update Opensteer on your main computer");
-    await act(async () => button("Use Standard")!.click());
+    await act(async () => button("Use Standard on desktop and web")!.click());
     expect(document.body.textContent).toContain("Use Standard on desktop and web?");
     expect(document.body.textContent).toContain("Your phone sidebar stays the same.");
     const confirm = [...document.querySelectorAll("button")].find(

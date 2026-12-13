@@ -21,6 +21,11 @@ describe("Settings search", () => {
     expect(searchSettings("diagnostics", available)).toMatchObject([
       { section: "general", suffix: "#settings-general-problems" },
     ]);
+    for (const term of ["custom interface", "standard", "desktop preview"]) {
+      expect(searchSettings(term, available)).toContainEqual(
+        expect.objectContaining({ section: "general", suffix: "#settings-general-interface" }),
+      );
+    }
     expect(searchSettings("sign ins", available)[0]).toMatchObject({ section: "sign-ins" });
     expect(searchSettings("work location", available)).toMatchObject([{ section: "ai" }]);
   });

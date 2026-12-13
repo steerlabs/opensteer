@@ -26,6 +26,7 @@ import {
   uiReviewMigrationName,
   hostPluginsMigrationName,
   browserSourceReconnectMigrationName,
+  uiRestoreMigrationName,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
@@ -308,6 +309,7 @@ it("migrates engine tables that predate the product tables, then installs the re
     { migrationName: uiReviewMigrationName, direction: "Up", status: "Success" },
     { migrationName: hostPluginsMigrationName, direction: "Up", status: "Success" },
     { migrationName: browserSourceReconnectMigrationName, direction: "Up", status: "Success" },
+    { migrationName: uiRestoreMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await versions(id, "current")).toMatchObject([{ version: 1, publishKey: "install-key" }]);
 });

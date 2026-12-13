@@ -17,7 +17,11 @@ an iframe. Both act as the signed-in person. A call answers `{ version, result }
 is `completed` with the tool's `value`, or `refused`, `failed`, `unknown` (it may have taken
 effect: read before trying again) or `pending`, with a `reason` (a refusal's `code` too).
 
-For recovery the person can choose Standard for the Home in Settings. A browser can use `/?safe-mode=1` for this session and `/?safe-mode=0` to return. On Mac, **View → Standard for this session** is local.
+If the window shows **Standard here**, open **View → Interface Settings…** for the
+reason and a local retry. **View → Use Standard Interface…** switches desktop and
+web together after confirmation. **Restore Custom Interface…** opens the previous
+version for review. Browser recovery is local to the session. Use `/?safe-mode=1`
+to enter and `/?safe-mode=0` to leave.
 
 ## Let Voice understand a custom page
 
