@@ -90,7 +90,7 @@ export class Accounts extends RpcTarget {
     try {
       const value = await pluginCredential(
         await pluginCredentialKey(env.CREDENTIAL_SECRET),
-        stamp.plugin,
+        { app: stamp.plugin, invocation: stamp.invocation },
         answer.value,
       );
       live();
@@ -112,7 +112,7 @@ export class Accounts extends RpcTarget {
     const { env, stamp } = this.#call;
     const rejection = await rejectedCredential(
       await pluginCredentialKey(env.CREDENTIAL_SECRET),
-      stamp.plugin,
+      { app: stamp.plugin, invocation: stamp.invocation },
       token,
     );
     if (
@@ -180,9 +180,13 @@ export class Outbound extends WorkerEntrypoint<Env, { plugin: string }> {
     const url = new URL(request.url);
     if (!["https:", "http:"].includes(url.protocol) || url.origin === this.env.SELF_ORIGIN)
       return new Response("Destination refused", { status: 403 });
+    const { plugin } = this.ctx.props;
     const response = await credentialFetch(request, {
-      app: this.ctx.props.plugin,
+      app: plugin,
       key: await pluginCredentialKey(this.env.CREDENTIAL_SECRET),
+      // A handle is sealed for the invocation that obtained it; see PluginHost.live.
+      live: (invocation) =>
+        this.env.PLUGINS.get(this.env.PLUGINS.idFromName(plugin)).live(invocation),
       egress: {
         refusePrivateAddresses: true,
         requireSecureCredentials: true,

@@ -211,7 +211,7 @@ class Interrupted extends Error {
 }
 
 export class PluginHost extends DurableObject<Env> {
-  #calls = new Map<string, Call & { done: Promise<void> }>();
+  #calls = new Map<string, Call & { done: Promise<void>; stopped?: true }>();
   #waking: Promise<void> | undefined;
   #wakeStop: AbortController | undefined;
   #pending: { source: "wake" | "alarm" | "queued"; invocation: string | undefined } | undefined;
@@ -259,6 +259,18 @@ export class PluginHost extends DurableObject<Env> {
       case "files":
         return new Files(this.ctx.storage, call);
     }
+  }
+
+  /**
+   * Whether a call of this plugin under `invocation` runs and has not been stopped, cancelled or
+   * interrupted. Its outbound opens a credential handle only while this holds for the invocation
+   * that obtained it.
+   */
+  live(invocation: string) {
+    for (const call of this.#calls.values())
+      if (call.stamp.invocation === invocation && !call.stopped && !call.signal.aborted)
+        return true;
+    return false;
   }
 
   #entry({ plugin, build }: Stamp, key: string) {
@@ -343,6 +355,8 @@ export class PluginHost extends DurableObject<Env> {
     const { promise: done, resolve } = Promise.withResolvers<void>();
     this.#calls.set(key, { stamp, caller, env: this.env, live, done, track: this.#track, signal });
     const stop = () => {
+      const call = this.#calls.get(key);
+      if (call) call.stopped = true;
       bridge.stop();
       interrupt();
     };

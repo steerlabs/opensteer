@@ -84,6 +84,11 @@ const Sealed = Schema.Struct({
   app: Schema.String,
   account: Schema.String,
   generation: Schema.optionalKey(Schema.Int),
+  /**
+   * The plugin host's invocation that obtained the handle. Its outbound opens the handle only
+   * while that invocation runs; see `CredentialOutbound.live`.
+   */
+  invocation: Schema.optionalKey(Schema.String),
   provider: Schema.String,
   hosts: Schema.Array(Schema.String),
   expires: Schema.Number,
@@ -210,6 +215,7 @@ const sealAccount = (
     readonly key: CryptoKey;
     readonly expires: number;
     readonly generation?: number;
+    readonly invocation?: string;
   },
 ): Effect.Effect<ResolvedAccount> =>
   Effect.gen(function* () {
@@ -234,6 +240,7 @@ const sealAccount = (
         app: context.app,
         account: account.id,
         ...(context.generation === undefined ? {} : { generation: context.generation }),
+        ...(context.invocation === undefined ? {} : { invocation: context.invocation }),
         provider: account.provider.name,
         hosts: hosts ?? [],
         expires: context.expires,
@@ -720,6 +727,13 @@ export interface CredentialOutbound {
   readonly send: (request: Request) => Promise<Response>;
   /** The host API revision the invocation's cache belongs to; see `hostApiDocument`. */
   readonly hostApi?: HostApiCheck;
+  /**
+   * Whether the plugin host's invocation a handle was sealed for still runs. The plugin host seals
+   * each handle for the invocation that obtained it and has this outbound refuse it once that
+   * invocation ends, so a saved handle never carries authority into a later call or background
+   * work. An outbound without it refuses such handles; the engine's handles carry no invocation.
+   */
+  readonly live?: (invocation: string) => Promise<boolean>;
 }
 
 /**
@@ -851,14 +865,25 @@ const forward = async (request: Request, outbound: CredentialOutbound): Promise<
   const now = Date.now();
   const values = new Map<string, string>();
   const opened = new Map<string, Sealed>();
+  const running = new Map<string, Promise<boolean>>();
+  const live = (invocation: string | undefined) => {
+    const { live } = outbound;
+    if (invocation === undefined || live === undefined) return false;
+    const answer = running.get(invocation) ?? live(invocation);
+    running.set(invocation, answer);
+    return answer;
+  };
   for (const handle of found) {
     const sealed = await Effect.runPromise(open(outbound.key, handle));
     if (Option.isNone(sealed) || sealed.value.app !== outbound.app)
       return networkRefusalResponse(
         new NetworkRefused({ host: url.host, refusal: { reason: "credential_app" } }),
       );
-    const { provider, hosts, expires, value } = sealed.value;
-    if (expires <= now)
+    const { provider, hosts, expires, value, invocation } = sealed.value;
+    if (
+      expires <= now ||
+      ((invocation !== undefined || outbound.live !== undefined) && !(await live(invocation)))
+    )
       return networkRefusalResponse(
         new NetworkRefused({
           host: url.host,
@@ -987,9 +1012,19 @@ const redactResponse = async (response: Response, values: ReadonlyMap<string, st
 
 export const pluginCredentialKey = (secret: string) => Effect.runPromise(credentialKey(secret));
 
+/** The plugin and its running invocation a plugin host handle is sealed for. */
+export interface PluginCredentialHolder {
+  readonly app: string;
+  readonly invocation: string;
+}
+
 /** Only the Home's resolved grant supplies exposure, placements and hosts. Never use a
  * plugin's own description as the grant or fall back to unsealed fields for a missing host. */
-export async function pluginCredential(key: CryptoKey, app: string, grant: CredentialGrant) {
+export async function pluginCredential(
+  key: CryptoKey,
+  { app, invocation }: PluginCredentialHolder,
+  grant: CredentialGrant,
+) {
   if (
     !grant.hosts.length ||
     !Object.hasOwn(grant.fields, grant.primary) ||
@@ -1012,7 +1047,7 @@ export async function pluginCredential(key: CryptoKey, app: string, grant: Crede
   });
   const expires = Math.min(Date.now() + handleLifetime, grant.expiresAt ?? Infinity);
   const resolved = await Effect.runPromise(
-    sealAccount(account, { app, key, expires, generation: grant.generation }),
+    sealAccount(account, { app, key, expires, generation: grant.generation, invocation }),
   );
   // Every field on this wire is a string and sealing preserves its type.
   const fields = resolved.fields as Record<string, string>;
@@ -1026,12 +1061,22 @@ export async function pluginCredential(key: CryptoKey, app: string, grant: Crede
   };
 }
 
-export async function rejectedCredential(key: CryptoKey, app: string, handle: string) {
+/** A rejected handle names its account only to the invocation that obtained it. */
+export async function rejectedCredential(
+  key: CryptoKey,
+  holder: PluginCredentialHolder,
+  handle: string,
+) {
   if (!new RegExp(`^${handleSource}$`, "u").test(handle)) return undefined;
   const result = await Effect.runPromise(open(key, handle));
   if (Option.isNone(result)) return undefined;
-  const { account, generation, app: owner, expires } = result.value;
-  if (generation !== undefined && owner === app && expires > Date.now())
+  const { account, generation, app, invocation, expires } = result.value;
+  if (
+    generation !== undefined &&
+    app === holder.app &&
+    invocation === holder.invocation &&
+    expires > Date.now()
+  )
     return { accountId: account, generation };
   return undefined;
 }

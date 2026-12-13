@@ -78,7 +78,7 @@ export const app = McpServer.toolkit(tools).pipe(
 );
 ```
 
-`crm.http` sends the key as `Authorization: Bearer <key>`. For another header use a plain `HttpClient` with `Redacted.value(yield* crm.accessToken)` in that header. The Home substitutes the secret only at a declared host. See [accounts, OAuth and multiple links](plugin-accounts.md).
+`crm.http` sends the key as `Authorization: Bearer <key>`. For another header use a plain `HttpClient` with `Redacted.value(yield* crm.accessToken)` in that header. The Home substitutes the secret only at a declared host. A credential obtained during a call works only during that call. See [accounts, OAuth and multiple links](plugin-accounts.md).
 
 `Tool.Readonly` tells Opensteer the call makes no changes. The person's Read-only setting blocks writes. In Approval required and Auto-accept edits, an unmarked tool normally waits for approval. Auto and Full access allow it. A wrapper can decide per call. A declared `failure` lets `Effect.fail` return a useful message, as on the 409 above.
 

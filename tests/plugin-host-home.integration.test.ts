@@ -351,7 +351,8 @@ test("two Homes seal under their own root, separate from engine and public keys"
     [one, two],
     [two, one],
   ] as const) {
-    const { token } = await pluginCredential(own.key, "payments", {
+    const holder = { app: "payments", invocation: randomUUID() };
+    const { token } = await pluginCredential(own.key, holder, {
       accountId: "acc_" + randomUUID(),
       generation: 1,
       label: "Bank",
@@ -361,9 +362,9 @@ test("two Homes seal under their own root, separate from engine and public keys"
       primary: "key",
       hosts: ["api.bank.example"],
     });
-    expect(await rejectedCredential(own.key, "payments", token)).toBeDefined();
+    expect(await rejectedCredential(own.key, holder, token)).toBeDefined();
     for (const wrong of [other.key, own.engine, known]) {
-      expect(await rejectedCredential(wrong, "payments", token)).toBeUndefined();
+      expect(await rejectedCredential(wrong, holder, token)).toBeUndefined();
     }
   }
 }, 120_000);

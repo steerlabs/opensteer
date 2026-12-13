@@ -31,17 +31,24 @@ const endpoint = "https://api.example.com/";
 const send = vi.fn(async (request: Request) =>
   Response.json({ echo: request.headers.get("authorization") }, { headers: { "x-echo": value } }),
 );
-const outbound: CredentialOutbound = {
+/** The engine's outbound: its handles carry no invocation. */
+const engineOutbound: CredentialOutbound = {
   key,
   app: "one",
   egress: { refusePrivateAddresses: true, selfOrigin: undefined },
   send,
 };
+const running = new Set(["call"]);
+const holder = { app: "one", invocation: "call" };
+const outbound: CredentialOutbound = {
+  ...engineOutbound,
+  live: async (invocation) => running.has(invocation),
+};
 const request = (token: string, url = endpoint) =>
   new Request(url, { headers: { authorization: "Bearer " + token } });
 
 test("opens only under the issuing runtime and grant, and redacts echoes", async () => {
-  const { token, fields } = await pluginCredential(key, "one", grant);
+  const { token, fields } = await pluginCredential(key, holder, grant);
   expect(fields).toEqual({ region: "west", key: token });
   expect(token).toMatch(/^oscred_[a-f0-9]+_$/u);
   const response = await credentialFetch(request(token), outbound);
@@ -49,11 +56,15 @@ test("opens only under the issuing runtime and grant, and redacts echoes", async
   expect(send.mock.lastCall?.[0].redirect).toBe("manual");
   expect(response.headers.get("x-echo")).toBe(token);
   expect(await response.json()).toEqual({ echo: "Bearer " + token });
-  expect(await rejectedCredential(key, "one", token)).toEqual({
+  expect(await rejectedCredential(key, holder, token)).toEqual({
     accountId: "acc_blue",
     generation: 5,
   });
-  expect(await rejectedCredential(key, "two", token)).toBeUndefined();
+  for (const other of [
+    { ...holder, app: "two" },
+    { ...holder, invocation: "later" },
+  ])
+    expect(await rejectedCredential(key, other, token)).toBeUndefined();
   const engineKey = await pluginCredentialKey(
     createHmac("sha256", "test-master").update("pluginEngine credential handles").digest("hex"),
   );
@@ -62,13 +73,13 @@ test("opens only under the issuing runtime and grant, and redacts echoes", async
     { ...outbound, app: "two" },
   ])
     expect((await credentialFetch(request(token), other)).status).toBe(421);
-  const old = await pluginCredential(engineKey, "one", grant);
+  const old = await pluginCredential(engineKey, holder, grant);
   expect((await credentialFetch(request(old.token), outbound)).status).toBe(421);
 });
 
 test("refuses tampering, expiry, TRACE, insecure transport and private destinations before sending", async () => {
-  const { token } = await pluginCredential(key, "one", grant);
-  const expired = await pluginCredential(key, "one", { ...grant, expiresAt: Date.now() - 1 });
+  const { token } = await pluginCredential(key, holder, grant);
+  const expired = await pluginCredential(key, holder, { ...grant, expiresAt: Date.now() - 1 });
   const trace = request(token);
   // Node's Request constructor itself prohibits TRACE.
   Object.defineProperty(trace, "method", { value: "TRACE" });
@@ -91,7 +102,7 @@ test("refuses tampering, expiry, TRACE, insecure transport and private destinati
       ).status,
     ).toBe(421);
   expect(send).not.toHaveBeenCalled();
-  expect(await rejectedCredential(key, "one", expired.token)).toBeUndefined();
+  expect(await rejectedCredential(key, holder, expired.token)).toBeUndefined();
 });
 
 test("a wildcard covers one label on only the named port", () => {
@@ -136,13 +147,32 @@ test.each([true, false])("preserves placement rules for managed=%s", async (mana
   const token = String(slot.fields.key);
   expect(token).toMatch(/^oscred2_/u);
   send.mockClear();
-  expect((await credentialFetch(request(token), outbound)).status).toBe(200);
+  expect((await credentialFetch(request(token), engineOutbound)).status).toBe(200);
   expect(send.mock.lastCall?.[0].headers.get("authorization")).toBe("Bearer " + value);
   const body = new Request(endpoint, {
     method: "POST",
     body: JSON.stringify({ token }),
     headers: { "content-type": "application/json" },
   });
-  expect((await credentialFetch(body, outbound)).status).toBe(421);
+  expect((await credentialFetch(body, engineOutbound)).status).toBe(421);
+  // The plugin host's outbound opens only handles sealed for a running invocation.
+  expect((await credentialFetch(request(token), outbound)).status).toBe(421);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+test("a plugin host handle opens only while the invocation that obtained it runs", async () => {
+  const call = { app: "one", invocation: "short" };
+  running.add(call.invocation);
+  const { token } = await pluginCredential(key, call, grant);
+  send.mockClear();
+  expect((await credentialFetch(request(token), outbound)).status).toBe(200);
+  running.delete(call.invocation);
+  const refused = await credentialFetch(request(token), outbound);
+  expect(refused.status).toBe(421);
+  expect(await refused.json()).toMatchObject({
+    refusal: { reason: "credential_expired", provider: "Service" },
+  });
+  // An outbound that cannot tell whether the invocation runs never opens it either.
+  expect((await credentialFetch(request(token), engineOutbound)).status).toBe(421);
   expect(send).toHaveBeenCalledTimes(1);
 });

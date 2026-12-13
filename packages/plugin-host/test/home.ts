@@ -60,6 +60,8 @@ export class Home {
   builds = new Map<string, string>();
   registry?: (url: URL, res: ServerResponse) => void;
   beforeCallback?: (path: Callback, plugin: string) => Promise<void>;
+  /** Runs once the worker has been sent the answer to a callback. */
+  answered?: (path: Callback, input: CallbackInput<Callback>) => void;
   worker = new Workerd(
     (req, res) => {
       void text(req)
@@ -90,11 +92,13 @@ export class Home {
               ref?.owner ?? ("owner" in input ? account.shape.owner.parse(input.owner) : undefined);
             const requested = owner?.kind === "user" ? owner.userId : owner?.kind;
             const slot = ref?.name ?? ("name" in input ? input.name : null);
+            // An app account belongs to no person, so background work without a caller uses it.
+            const holder = requested === "app" ? "app" : ticket.user;
             const visible = this.links.filter(
               (link) =>
                 link.plugin === ticket.plugin &&
                 link.slot === slot &&
-                link.owner === ticket.user &&
+                link.owner === holder &&
                 (requested === undefined || requested === link.owner),
             );
             const selected = visible.find(
@@ -128,6 +132,7 @@ export class Home {
             else answer = { ok: true, value: selected.grant };
           }
           res.end(JSON.stringify(callbacks[path].output.parse(answer)));
+          this.answered?.(path, input);
         })
         .catch((error) => res.writeHead(500).end(String(error)));
     },

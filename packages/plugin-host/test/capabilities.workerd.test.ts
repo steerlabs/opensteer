@@ -227,3 +227,113 @@ test("retiring idle code preserves recent workers, and removal discards module s
   await home.control("/__host/remove", undefined, { plugin: "cached-32" });
   expect(await request(32)).toBe(1);
 });
+
+// Every handle this plugin obtains is kept in its database, where later invocations, later
+// builds and background work find it, as a plugin that saved one would.
+const keeper = "keeper";
+home.link(keeper, "alice", "personal");
+home.link(keeper, "app", "shared");
+const keeperSource = (version: number) => `
+  import {WorkerEntrypoint} from "cloudflare:workers";
+  // Build ${version}.
+  const use=async(token)=>(await fetch("https://api.bank.example/balance",
+    {headers:{authorization:"Bearer "+token}})).status;
+  export default class extends WorkerEntrypoint {
+    async keep(db,owner){
+      const {accounts,settings}=this.env.OPENSTEER;
+      await db.exec({sql:"CREATE TABLE IF NOT EXISTS saved (token TEXT)"});
+      const before=(await db.exec({sql:"SELECT token FROM saved"})).rows.map((row)=>row[0]);
+      const {value}=await accounts.token({name:"bank",owner});
+      const first=await use(value.token);
+      await settings.read();
+      await db.exec({sql:"INSERT INTO saved VALUES (?)",params:[value.token]});
+      const output={own:[first,await use(value.token)],saved:await Promise.all(before.map(use))};
+      return {output,token:value.token};
+    }
+    report(db){
+      return db.report({nextWakeAt:null,pagesChanged:false,batch:null,
+        status:{build:this.env.OPENSTEER_APP_BUILD,parked:[],failure:null}});
+    }
+    async serve(request,db){
+      const {output,token}=await this.keep(db,{kind:"user",userId:"alice"});
+      if(new URL(request.url).pathname==="/hold"){
+        await this.env.OPENSTEER.pages.changed();
+        await db.stopped();
+        // The call still runs after its caller cancelled it: what does its own handle do now?
+        await db.exec({sql:"CREATE TABLE IF NOT EXISTS stopped (status INTEGER)"});
+        await db.exec({sql:"INSERT INTO stopped VALUES (?)",params:[await use(token)]});
+        await this.report(db);
+        // Nobody reads a cancelled call's response.
+        return new Response(null,{status:204});
+      }
+      await this.report(db);
+      return Response.json(output);
+    }
+    async wake(db){
+      const {output}=await this.keep(db,{kind:"app"});
+      await db.exec({sql:"CREATE TABLE IF NOT EXISTS wakes (output TEXT)"});
+      await db.exec({sql:"INSERT INTO wakes VALUES (?)",params:[JSON.stringify(output)]});
+      await this.report(db);
+    }
+  }`;
+
+test("a credential handle works only while the invocation that obtained it runs", async () => {
+  const keep = async (path = "/keep", init: RequestInit = {}, invocation?: string) =>
+    home.decode(
+      await home.request(path, init, {
+        plugin: keeper,
+        user: "alice",
+        ...(invocation ? { invocation } : {}),
+      }),
+    );
+  const wakes = async () =>
+    (await home.rows(keeper, "SELECT output FROM wakes")).map(([output]) =>
+      JSON.parse(String(output)),
+    );
+  const activate = async (version: number) =>
+    home.control(
+      "/__host/activate",
+      { build: await home.stageModule(keeper, keeperSource(version)) },
+      { plugin: keeper },
+    );
+  try {
+    // Activation wakes the plugin: the background work's own handle works across its awaits.
+    await activate(1);
+    expect(await wakes()).toEqual([{ own: [200, 200], saved: [] }]);
+    // Within a call, across a Home callback and a database write; refused once the call ended.
+    expect(await keep()).toEqual({ own: [200, 200], saved: [403] });
+    expect(await keep()).toEqual({ own: [200, 200], saved: [403, 403] });
+
+    // A cancelled call's handle is refused from the moment the call is stopped, even in the
+    // call's own code that still runs.
+    const held = Promise.withResolvers<void>();
+    const ended = Promise.withResolvers<void>();
+    home.beforeCallback = async (path, id) => {
+      if (id === keeper && path === "/capabilities/pages/changed") held.resolve();
+    };
+    home.answered = (path, input) => {
+      if (path === "/report" && input.invocation === "cancelled") ended.resolve();
+    };
+    const cancel = new AbortController();
+    const call = keep("/hold", { signal: cancel.signal }, "cancelled").catch(() => "cancelled");
+    await held.promise;
+    cancel.abort();
+    expect(await call).toBe("cancelled");
+    await ended.promise;
+    expect(await home.rows(keeper, "SELECT status FROM stopped")).toEqual([[403]]);
+    expect(await keep()).toEqual({ own: [200, 200], saved: [403, 403, 403, 403] });
+
+    // A new build ends every invocation of the old one: neither its next background work nor a
+    // call under the new build can use what the old build saved.
+    const sent = home.provider.length;
+    await activate(2);
+    expect((await wakes()).at(-1)).toEqual({ own: [200, 200], saved: [403, 403, 403, 403, 403] });
+    expect(await keep()).toEqual({ own: [200, 200], saved: Array(6).fill(403) });
+    // Each refused handle stayed in the host: only the fresh handles reached the provider.
+    expect(home.provider.length - sent).toBe(4);
+  } finally {
+    delete home.beforeCallback;
+    delete home.answered;
+    await home.control("/__host/remove", undefined, { plugin: keeper });
+  }
+});

@@ -443,8 +443,11 @@ test("the same providers offer one saved account in either direction, while chan
   });
 });
 
+/** The worker seals each handle for the invocation that obtained it; one stands in for it here. */
+const sealing = randomUUID();
+const sealedFor = () => ({ app: hosted.id, invocation: sealing });
 async function seal(grant: CredentialGrant, value: string) {
-  const credential = await pluginCredential(key, hosted.id, grant);
+  const credential = await pluginCredential(key, sealedFor(), grant);
   expect(credential.token).not.toContain(value);
   expect(credential.fields[grant.primary]).toBe(credential.token);
   const send = vi.fn(
@@ -460,6 +463,7 @@ async function seal(grant: CredentialGrant, value: string) {
         app: hosted.id,
         egress: { refusePrivateAddresses: true, selfOrigin: undefined },
         send,
+        live: async (invocation) => invocation === sealing,
       },
     );
   expect((await fetch("other.example.org")).status).toBe(421);
@@ -583,8 +587,10 @@ test("a refused OAuth handle renews once, a stale report reuses the renewal, and
     expect(result.value.fields).toEqual({ access_token: value });
     expect(result.value.expiresAt!).toBeGreaterThan(Date.now());
     const credential = await seal(result.value, value);
-    expect(await rejectedCredential(key, authored.id, credential.token)).toBeUndefined();
-    const refused = await rejectedCredential(key, hosted.id, credential.token);
+    expect(
+      await rejectedCredential(key, { ...sealedFor(), app: authored.id }, credential.token),
+    ).toBeUndefined();
+    const refused = await rejectedCredential(key, sealedFor(), credential.token);
     if (!refused) throw new Error("Could not open the rejected handle");
     return { ...stamp, account: request.account, ...refused };
   }
