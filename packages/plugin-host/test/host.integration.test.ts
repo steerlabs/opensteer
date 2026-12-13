@@ -366,50 +366,66 @@ const heldBuild = `
     }
   }`;
 
-/** A build that answers `/late-*` once its call is stopped, with a body that writes one chunk
- * and stays open; `-fixed` declares the body's length, `-open` does not. Its wake reports. */
-const lateBuild = `
+/** A build whose answer writes one chunk and then waits on `/hold`, which the test keeps open;
+ * `-fixed` declares the body's length, `-open` does not. Its stream reports its cancel. */
+const holdingBuild = `
   import { WorkerEntrypoint } from "cloudflare:workers";
-  const report = (db, build) => db.report({ nextWakeAt:null, pagesChanged:false, batch:null,
-    status:{build, parked:[], failure:null} });
+  const notify = path => fetch("https://api.bank.example/" + path);
   export default class extends WorkerEntrypoint {
-    async wake(db) { await report(db, this.env.OPENSTEER_APP_BUILD); }
+    async wake(db) {}
     async serve(request, db) {
-      await fetch("https://api.bank.example/held");
-      await db.stopped();
-      await report(db, this.env.OPENSTEER_APP_BUILD);
+      await db.report({ nextWakeAt:null, pagesChanged:false, batch:null,
+        status:{build:this.env.OPENSTEER_APP_BUILD, parked:[], failure:null} });
       const fixed = new URL(request.url).pathname.endsWith("fixed");
       return new Response(new ReadableStream({
-        start(controller) { controller.enqueue(new Uint8Array([1])); }
+        start(controller) { controller.enqueue(new Uint8Array([1])); },
+        async pull(controller) { await notify("hold"); controller.enqueue(new Uint8Array([2])); },
+        cancel() { return notify("cancelled"); },
       }), fixed ? { headers: { "Content-Length": "2" } } : {});
     }
   }`;
 
-test.each(["/late-fixed", "/late-open"])(
-  "a call its caller cancelled, whose plugin then answers %s with a streamed body, ends at once, so the next activation does not wait on it",
+test.each(["/holding-fixed", "/holding-open"])(
+  "a streamed answer (%s) the Home stops after its headers ends at once, so the next activation does not wait, and the plugin's stream is cancelled",
   async (path) => {
-    const plugin = "cancelled" + path.replace("/", "-");
+    const plugin = "stopped" + path.replace("/", "-");
     await home.control(
       "/__host/activate",
-      { build: await home.stageModule(plugin, lateBuild) },
+      { build: await home.stageModule(plugin, holdingBuild) },
       { plugin },
     );
-    const held = Promise.withResolvers<void>();
+    const holding = Promise.withResolvers<void>();
+    const cancelled = Promise.withResolvers<void>();
+    const held: (() => void)[] = [];
     home.registry = (url, res) => {
-      if (url.pathname === "/held") held.resolve();
+      if (url.pathname === "/hold") {
+        held.push(() => res.end());
+        return holding.resolve();
+      }
+      if (url.pathname === "/cancelled") cancelled.resolve();
       res.end();
     };
-    const cancel = new AbortController();
-    const call = home.request(path, { signal: cancel.signal }, { plugin }).catch(() => "cancelled");
-    await held.promise;
-    cancel.abort();
-    expect(await call).toBe("cancelled");
-    // Nobody will read the body the plugin returns after its caller left.
-    const replacement = await home.stageModule(plugin, lateBuild + "\n// replaced");
-    const started = performance.now();
-    await home.control("/__host/activate", { build: replacement }, { plugin });
-    // Well before the stop grace that bounds a call which ignores its stop.
-    expect(performance.now() - started).toBeLessThan(limits.stopGraceMs / 2);
+    try {
+      const invocation = "stopped-" + plugin;
+      const response = await home.request(path, {}, { plugin, invocation });
+      await holding.promise;
+      // The Home drops the answer before reading it. workerd tells the worker nothing of it.
+      await response.body!.cancel();
+      expect(await home.control("/__host/stop-call", { invocation }, { plugin })).toEqual({
+        ok: true,
+      });
+      const replacement = await home.stageModule(plugin, holdingBuild + "\n// replaced");
+      const started = performance.now();
+      await home.control("/__host/activate", { build: replacement }, { plugin });
+      // Well before the stop grace that bounds a call which ignores its stop.
+      expect(performance.now() - started).toBeLessThan(limits.stopGraceMs / 2);
+      // workerd hands the plugin its stream's cancel once the plugin next writes to it.
+      for (const release of held.splice(0)) release();
+      await cancelled.promise;
+    } finally {
+      for (const release of held) release();
+      delete home.registry;
+    }
   },
 );
 

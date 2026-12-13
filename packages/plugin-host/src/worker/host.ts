@@ -188,8 +188,14 @@ function responsePipe(headers: Headers) {
   }
   const exact = new FixedLengthStream(left);
   const writer = exact.writable.getWriter();
+  // A write waits for the Home to read; a cut must not wait for it.
+  const cutting = Promise.withResolvers<never>();
+  cutting.promise.catch(() => {});
+  const send = (chunk: Uint8Array) => Promise.race([writer.write(chunk), cutting.promise]);
   let last: Uint8Array | undefined;
+  let sink!: WritableStreamDefaultController;
   const writable = new WritableStream<Uint8Array>({
+    start: (controller) => void (sink = controller),
     async write(chunk) {
       if (!chunk.byteLength) return;
       left -= chunk.byteLength;
@@ -199,10 +205,10 @@ function responsePipe(headers: Headers) {
         throw error;
       }
       if (left === 0) last = chunk;
-      else await writer.write(chunk);
+      else await send(chunk);
     },
     async close() {
-      if (last) await writer.write(last);
+      if (last) await send(last);
       await writer.close();
     },
     abort: (reason) => writer.abort(reason),
@@ -211,7 +217,12 @@ function responsePipe(headers: Headers) {
     readable: exact.readable,
     writable,
     framed: false,
-    cut: (reason: unknown) => void writer.abort(reason).catch(() => {}),
+    // Error this side too: aborting it would abort the cut stream again, which never settles.
+    cut: (reason: unknown) => {
+      cutting.reject(reason);
+      sink.error(reason);
+      void writer.abort(reason).catch(() => {});
+    },
   };
 }
 
@@ -241,6 +252,9 @@ interface Running extends Call {
   readonly expire: () => void;
   /** Set once the invocation is asked to stop: its credential handles stop working at once. */
   stopped?: true;
+  /** Ends the invocation because the Home no longer wants its answer: stops the plugin code and
+   * fails a body already streaming. workerd cancels the plugin's own stream when it next writes. */
+  abandon: () => void;
 }
 
 export class PluginHost extends DurableObject<Env> {
@@ -401,7 +415,13 @@ export class PluginHost extends DurableObject<Env> {
       clearTimeout(deadline);
       expired.reject(reason());
     };
-    this.#calls.set(key, {
+    const stop = () => {
+      running.stopped = true;
+      bridge.stop();
+      endsAt = Math.min(endsAt, Date.now() + (source === "migrate" ? 0 : limits.stopGraceMs));
+      schedule();
+    };
+    const running: Running = {
       stamp,
       caller,
       env: this.env,
@@ -411,15 +431,10 @@ export class PluginHost extends DurableObject<Env> {
       signal,
       isolate,
       expire,
-    });
-    schedule();
-    const stop = () => {
-      const call = this.#calls.get(key);
-      if (call) call.stopped = true;
-      bridge.stop();
-      endsAt = Math.min(endsAt, Date.now() + (source === "migrate" ? 0 : limits.stopGraceMs));
-      schedule();
+      abandon: stop,
     };
+    this.#calls.set(key, running);
+    schedule();
     signal.addEventListener("abort", stop, { once: true });
     request.signal.addEventListener("abort", stop, { once: true });
     stopped?.addEventListener("abort", stop, { once: true });
@@ -450,6 +465,13 @@ export class PluginHost extends DurableObject<Env> {
         // and keep the invocation live through both the body and its report.
         const { readable, writable, framed, cut } = responsePipe(result.headers);
         const pipe = new AbortController();
+        running.abandon = () => {
+          const error = new Error("The Home stopped reading the plugin's answer.");
+          stop();
+          // Fail the body first: aborting the pipe waits for a write the Home will never read.
+          cut(error);
+          pipe.abort(error);
+        };
         const body = result.body.pipeTo(writable, {
           preventClose: true,
           signal: AbortSignal.any([signal, pipe.signal]),
@@ -672,6 +694,12 @@ export class PluginHost extends DurableObject<Env> {
         this.#wakeStop?.abort();
         await this.#waking;
         return accepted();
+      case "/__host/stop-call": {
+        const { invocation } = routes[path].input.parse(body);
+        for (const call of this.#calls.values())
+          if (call.stamp.invocation === invocation) call.abandon();
+        return accepted();
+      }
       case "/__host/query":
         return Response.json(
           await this.#track(this.#db().readOnly(routes[path].input.parse(body))),

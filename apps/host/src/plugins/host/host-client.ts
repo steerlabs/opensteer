@@ -200,7 +200,8 @@ export class PluginHostClient {
   /**
    * Sends one HTTP request to the plugin and answers its response as it streams. The host stays
    * leased until the body is read or cancelled; the body fails with an `interrupted` error when
-   * the host stops under it. Any status is the plugin's own answer. The worker ends the call at
+   * the host stops under it or the plugin's answer is cut short. Cancelling the body, or the
+   * caller's signal before the body is read, ends the invocation in the worker. Any status is the plugin's own answer. The worker ends the call at
    * `timeoutMs` (at most `limits.invocationMs.call`), whatever its plugin code does.
    */
   async serve(
@@ -221,6 +222,23 @@ export class PluginHostClient {
       JSON.stringify({ ...call.context, build: call.build, endsBy: Date.now() + ms }),
     );
     if (call.caller !== null) own.set(headers.caller, call.caller);
+    // workerd does not tell the worker when the Home drops a response, so the Home says it: a
+    // caller that leaves, or stops reading, ends the invocation and its credential handles now.
+    let finished = false;
+    const finish = () => {
+      finished = true;
+      options.signal?.removeEventListener("abort", abandon);
+    };
+    const abandon = () => {
+      if (finished) return;
+      finish();
+      void this.#route(
+        "/__host/stop-call",
+        { invocation: call.context.invocation },
+        { plugin, signal: undefined, timeoutMs: answerMs },
+      ).catch(() => {});
+    };
+    options.signal?.addEventListener("abort", abandon, { once: true });
     const { response, release, settle, cancel } = await this.#exchange({
       path: request.path,
       method: request.method as "GET" | "POST",
@@ -230,8 +248,12 @@ export class PluginHostClient {
       timeoutMs: ms + answerMs,
       maximumBytes: 0,
       signal: options.signal,
+    }).catch((error: unknown) => {
+      if (!options.signal?.aborted) finish();
+      throw error;
     });
     if (!response.body) {
+      finish();
       release();
       return response;
     }
@@ -246,10 +268,12 @@ export class PluginHostClient {
         try {
           const { done, value } = await reader.read();
           if (done) {
+            finish();
             release();
             controller.close();
           } else controller.enqueue(value);
         } catch (error) {
+          if (!options.signal?.aborted) finish();
           controller.error(
             settle(error, error === cut ? "The plugin's answer was cut short." : undefined),
           );
@@ -257,6 +281,7 @@ export class PluginHostClient {
         }
       },
       async cancel(reason) {
+        abandon();
         cancel();
         release();
         await reader.cancel(reason);

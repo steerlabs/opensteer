@@ -338,6 +338,9 @@ export const routes = {
   "/__host/activate": route(named, ok),
   "/__host/wake": route(named, ok),
   "/__host/stop-wake": route(z.undefined(), ok),
+  /** The Home no longer wants the answer to `invocation` (its caller left or stopped reading):
+   * the worker ends it now. workerd does not tell the worker when the Home drops a response. */
+  "/__host/stop-call": route(z.object({ invocation: name }), ok),
   "/__host/account-event": route(
     named.extend({ event }),
     z.discriminatedUnion("ok", [

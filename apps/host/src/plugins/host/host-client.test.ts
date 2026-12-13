@@ -370,6 +370,64 @@ describe("the plugin host client", () => {
     expect(fake.events).toEqual(["lease 1", "release 1"]);
   });
 
+  it.each(["body", "signal"])(
+    "tells the worker to stop a call whose answer is dropped by %s cancellation after its headers",
+    async (how) => {
+      const stopped = Promise.withResolvers<unknown>();
+      const paths: string[] = [];
+      const url = await listen((request, response) => {
+        paths.push(request.url!);
+        if (request.url === "/__host/stop-call") {
+          let body = "";
+          request.setEncoding("utf8").on("data", (part) => {
+            body += part;
+          });
+          request.once("end", () => {
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify({ ok: true }));
+            stopped.resolve(JSON.parse(body));
+          });
+          return;
+        }
+        request.resume();
+        response.write("first");
+      });
+      const controller = new AbortController();
+      const answer = await new PluginHostClient(host(url, url)).serve(
+        "p",
+        call,
+        { path: "/stream", method: "GET" },
+        { signal: controller.signal },
+      );
+      if (how === "body") await answer.body!.cancel();
+      else controller.abort(new Error("cancelled"));
+      await expect(stopped.promise).resolves.toEqual({ invocation: "inv" });
+      expect(paths).toEqual(["/stream", "/__host/stop-call"]);
+    },
+  );
+
+  it("does not stop a call whose answer was read whole", async () => {
+    const paths: string[] = [];
+    const url = await listen((request, response) => {
+      paths.push(request.url!);
+      request.resume();
+      response.end("whole");
+    });
+    const controller = new AbortController();
+    const worker = host(url, url);
+    const answer = await new PluginHostClient(worker).serve(
+      "p",
+      call,
+      { path: "/read", method: "GET" },
+      { signal: controller.signal },
+    );
+    expect(await answer.text()).toBe("whole");
+    controller.abort(new Error("late"));
+    // A stop would lease the host again at once.
+    expect(worker.events).toEqual(["lease 1", "release 1"]);
+    expect(paths).toEqual(["/read"]);
+  });
+
   it("tells a refusal from a plugin failure and from an answer out of shape", async () => {
     const refusing = new PluginHostClient(host(await serve(409, { error: "Not active" })));
     await expect(refusing.health()).rejects.toEqual(new PluginHostError("refused", "Not active"));
