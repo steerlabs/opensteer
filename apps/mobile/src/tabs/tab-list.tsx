@@ -80,7 +80,7 @@ import { PlaceMark } from "../thread/shelf/place-mark.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { HostLine } from "../ui/address-text.js";
 import { screenAction, useScreenAction } from "../ui/client-feedback.js";
-import { usePressScale } from "../ui/press-scale.js";
+import { pressedScale, usePressScale } from "../ui/press-scale.js";
 import { useTabDockScroll } from "../shell/tab-dock-room.js";
 import type { ZoomOrigin } from "../shell/tab-zoom.js";
 import { GlassSurface } from "../ui/glass.js";
@@ -1540,9 +1540,11 @@ const TabCard = memo(function TabCard(
   useEffect(() => {
     leaving.value = withTiming(going ? 1 : 0, { duration: duration.exit });
   }, [going, leaving]);
-  const leave = useAnimatedStyle(() => ({
+  // Pressed and leaving in one transform: two styles' transforms on one view do not combine.
+  const { pressed } = press;
+  const motion = useAnimatedStyle(() => ({
     opacity: 1 - 0.8 * leaving.value,
-    transform: [{ scale: 1 - 0.06 * leaving.value }],
+    transform: [{ scale: (1 - (1 - pressedScale) * pressed.value) * (1 - 0.06 * leaving.value) }],
   }));
   const { menu, onOpenAgent } = props;
   // The chip over the picture opens whoever leads the tab; with several in it, each is in the
@@ -1567,7 +1569,7 @@ const TabCard = memo(function TabCard(
   const frame = { height: size.picture, width: size.width };
   const card = (
     <View collapsable={false} ref={face} style={frame}>
-      <Animated.View style={[frame, styles.lift, press.style, leave]}>
+      <Animated.View style={[frame, styles.lift, motion]}>
         <Pressable
           accessibilityActions={held.actions}
           accessibilityHint={
