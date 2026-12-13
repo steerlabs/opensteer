@@ -445,10 +445,14 @@ function acceptSocket(origin, client) {
       } else {
         assert.deepEqual(
           Object.keys(message)
-            .filter((key) => key !== "extensionVersion" && key !== "installType")
+            .filter(
+              (key) =>
+                key !== "extensionVersion" && key !== "installType" && key !== "canConnectAgain",
+            )
             .sort(),
           ["sourceId", "token", "type", "version"],
         );
+        assert.equal(message.canConnectAgain, true);
         assert.equal(typeof message.extensionVersion, "string");
         assert.ok(message.extensionVersion.length > 0);
       }
@@ -507,6 +511,19 @@ function acceptSocket(origin, client) {
           ...(host.wire === 4 ? {} : { wire: host.wire, future: true }),
         }),
       );
+      return;
+    }
+    if (message.type === "source.check") {
+      const source = host.sources.get(message.sourceId);
+      assert.equal(source.token, message.token);
+      client.send(
+        JSON.stringify({
+          type: "source.error",
+          code: "source-unauthorized",
+          ...(source.retiredByUpgrade ? { connectAgain: true } : {}),
+        }),
+      );
+      client.close(1008, "Connection ended");
       return;
     }
     if (message.type === "source.hello" && host.refuseVersion !== null) {
@@ -1213,9 +1230,20 @@ try {
   assert.equal(host.frames.length, framesNow);
   await openPopup();
   await popup.getByText("Extension update needed").waitFor();
-  await popup.getByText("Update the Opensteer extension: download it from Home").waitFor();
-  await popup.getByRole("link", { name: "Download update" }).waitFor();
+  await popup
+    .getByText("Extensions loaded from Opensteer’s folder update automatically.")
+    .waitFor();
+  const download = popup.getByRole("link", { name: "Download update" });
+  assert.equal(await download.isVisible(), false);
   await shoot(popup, "popup-extension-outdated", "body");
+  await popup.getByText("Installed from a ZIP?").click();
+  await download.waitFor();
+  assert.equal(
+    await download.getAttribute("href"),
+    new URL("/browser-extension.zip", (await connections())[0].origin).href,
+  );
+  await shoot(popup, "popup-zip-update", "body");
+  passed("managed updates need no download and a ZIP install still has a manual update");
   await popup.getByRole("button", { name: "Try again" }).click();
   await popup.getByText("Connected", { exact: true }).waitFor();
   passed("a newer Opensteer asks to update the extension from it, until Try again");
@@ -1484,6 +1512,39 @@ try {
   await sleep(2_500);
   assert.equal(host.frames.length, framesAfterOnlineDisconnect);
   passed("Disconnect while connected sends source.disconnect, then forgets without reconnecting");
+
+  // Reproduce the pre-Devices worker's saved end in a separate synthetic profile. Even a
+  // schema-2 worker could have lost the reason before it understood connectAgain.
+  const previous = {
+    ...beforeReload[0],
+    sourceId: `bsr_${randomUUID()}`,
+    held: { state: "ended" },
+  };
+  host.sources.set(previous.sourceId, {
+    token: previous.token,
+    revoked: true,
+    retiredByUpgrade: true,
+  });
+  const pairsBeforeUpgrade = host.pairRequests.length;
+  const framesBeforeUpgrade = host.frames.length;
+  nativeHost.next = { ok: true, invitation: invitation().text };
+  await worker.evaluate(async (profile) => {
+    await chrome.storage.local.set({ connections: [profile], disconnected: [], quarantined: [] });
+    await chrome.alarms.create("reconnect", { when: Date.now() + 100 });
+  }, previous);
+  await waitUntil(async () => {
+    const [replacement] = await connections();
+    return replacement && host.clients.get(replacement.sourceId)?.readyState === 1;
+  }, "automatic recovery of a saved legacy end");
+  const [recovered] = await connections();
+  assert.deepEqual(host.frames[framesBeforeUpgrade].messages, ["source.challenge", "source.check"]);
+  assert.equal(host.pairRequests.length, pairsBeforeUpgrade + 1);
+  assert.equal(host.pairRequests.at(-1).replaces.sourceId, previous.sourceId);
+  assert.deepEqual(recovered.newShares, previous.newShares);
+  assert.deepEqual(recovered.stoppedSites, previous.stoppedSites);
+  assert.deepEqual(recovered.sharedSites, previous.sharedSites);
+  assert.equal(recovered.held, undefined);
+  passed("an upgrade recovers a saved end automatically and keeps site choices and budget once");
 
   const archive = await readFile(
     fileURLToPath(new URL("../../web/public/browser-extension.zip", import.meta.url)),

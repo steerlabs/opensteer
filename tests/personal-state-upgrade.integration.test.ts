@@ -29,6 +29,7 @@ import { agentSessionsMigrationName } from "../packages/database/src/agent-sessi
 import { agentDirectoryMigrationName } from "../packages/database/src/agent-directory-migration.js";
 import { uiReviewMigrationName } from "../packages/database/src/ui-review-migration.js";
 import { hostPluginsMigrationName } from "../packages/database/src/host-plugins-migration.js";
+import { browserSourceReconnectMigrationName } from "../packages/database/src/browser-source-reconnect-migration.js";
 import { agentEntityMigrationName } from "../packages/database/src/agent-entity-migration.js";
 import {
   removeOrganizationsMigrationName,
@@ -357,6 +358,7 @@ test("carries a person's work from a database the released Home last migrated th
       agentEntityMigrationName,
       uiReviewMigrationName,
       hostPluginsMigrationName,
+      browserSourceReconnectMigrationName,
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

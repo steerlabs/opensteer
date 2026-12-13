@@ -1,5 +1,6 @@
-import { DeploymentIdSchema, HostInstanceIdSchema } from "@opensteer/core";
+import { BrowserSourceIdSchema, DeploymentIdSchema, HostInstanceIdSchema } from "@opensteer/core";
 import {
+  browserSourceChallengeBytes,
   browserSourceInvitationSigningBytes,
   browserSourcePairChallengeBytes,
   encodeBrowserSourceInvitation,
@@ -115,12 +116,14 @@ describe("worker native messaging auto-connect", () => {
     typeof vi.fn<(input: URL | string, init?: RequestInit) => Promise<Response>>
   >;
   let openedSockets: string[];
+  let answer: ((frame: Record<string, unknown>) => Promise<unknown>) | undefined;
 
   beforeEach(() => {
     vi.resetModules();
     stored = {};
     messageListener = null;
     openedSockets = [];
+    answer = undefined;
     sendNativeMessage = vi.fn<() => Promise<unknown>>(async () => ({
       ok: false,
       reason: "not-signed-in",
@@ -133,11 +136,12 @@ describe("worker native messaging auto-connect", () => {
       static readonly CONNECTING = 0;
       static readonly OPEN = 1;
       readyState = FakeWebSocket.CONNECTING;
-      readonly #listeners = new Map<string, Array<() => void>>();
+      readonly #listeners = new Map<string, Array<(event?: unknown) => void>>();
       constructor(url: string) {
         openedSockets.push(url);
         queueMicrotask(() => {
-          for (const listener of this.#listeners.get("close") ?? []) listener();
+          if (answer) this.readyState = FakeWebSocket.OPEN;
+          for (const listener of this.#listeners.get(answer ? "open" : "close") ?? []) listener();
         });
       }
       addEventListener(event: string, listener: () => void): void {
@@ -146,7 +150,13 @@ describe("worker native messaging auto-connect", () => {
         this.#listeners.set(event, list);
       }
       close(): void {}
-      send(): void {}
+      send(raw: string): void {
+        void answer!(JSON.parse(raw)).then((reply) => {
+          for (const listener of this.#listeners.get("message") ?? []) {
+            listener({ data: JSON.stringify(reply) });
+          }
+        });
+      }
     }
 
     vi.stubGlobal("WebSocket", FakeWebSocket);
@@ -212,6 +222,163 @@ describe("worker native messaging auto-connect", () => {
       );
     });
   }
+
+  const origin = "http://127.0.0.1:4310";
+  const deploymentId = "dep_11111111-1111-4111-8111-111111111111";
+  const sourceId = BrowserSourceIdSchema.parse("bsr_11111111-1111-4111-8111-111111111111");
+
+  function savedEnd(schema: number, spki: string) {
+    return {
+      schema,
+      origin,
+      sourceId,
+      token: "T".repeat(43),
+      name: "Helium",
+      connectedAt: 1,
+      deploymentName: "Home",
+      stoppedSites: [],
+      newShares: [],
+      sharedSites: {},
+      ...(schema === 1
+        ? {
+            ended: true,
+            authority: { publicKey: { spki }, document: { deploymentId, canonicalOrigin: origin } },
+          }
+        : { held: { state: "ended" }, publicKey: spki, deploymentId, canonicalOrigin: origin }),
+    };
+  }
+
+  async function proof(signed: Awaited<ReturnType<typeof makeSignedInvitation>>, nonce: string) {
+    const signature = await signed.signBytes(
+      browserSourceChallengeBytes({ nonce, origin, routeGeneration: null, sourceId }),
+    );
+    return { type: "source.proof", nonce, signature, wire: 5 };
+  }
+
+  it.each([
+    { schema: 1, upgrade: true },
+    { schema: 2, upgrade: true },
+    { schema: 1, upgrade: false },
+    { schema: 2, upgrade: false },
+    { schema: 2, upgrade: false, hint: "stored" },
+    { schema: 2, upgrade: true, hint: "stored" },
+    { schema: 2, upgrade: false, hint: "hello" },
+    { schema: 2, upgrade: true, hint: "hello" },
+  ])(
+    "checks a schema $schema end once, including across restarts (upgrade=$upgrade, hint=$hint)",
+    async ({ schema, upgrade, hint }) => {
+      const signed = await makeSignedInvitation(origin, deploymentId);
+      const saved = savedEnd(schema, signed.spki);
+      stored.connections = [
+        hint === "stored"
+          ? { ...saved, held: { state: "ended", connectAgain: true } }
+          : hint === "hello"
+            ? { ...saved, held: undefined }
+            : saved,
+      ];
+      const frames: unknown[] = [];
+      answer = async (frame) => {
+        frames.push(frame.type);
+        if (frame.type === "source.challenge") {
+          return proof(signed, String(frame.nonce));
+        }
+        return {
+          type: "source.error",
+          code: "source-unauthorized",
+          ...(upgrade || frame.type === "source.hello" ? { connectAgain: true } : {}),
+        };
+      };
+      for (const boot of [1, 2]) {
+        vi.resetModules();
+        await import("./worker.js");
+        await vi.waitFor(async () => {
+          expect(await ask({ type: "ui.status" })).toMatchObject({
+            value: { connections: [{ state: upgrade ? "waiting-for-desktop" : "ended" }] },
+          });
+          expect(sendNativeMessage).toHaveBeenCalledTimes(upgrade ? boot : 0);
+        });
+        expect(stored.connections).toMatchObject([
+          { held: { state: "ended", endReason: upgrade ? "upgrade" : "disconnected" } },
+        ]);
+        expect(frames).toEqual([
+          ...(hint === "hello" ? ["source.challenge", "source.hello"] : []),
+          "source.challenge",
+          "source.check",
+        ]);
+        expect(chrome.notifications?.create).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("keeps an unanswered check pending until a later wake, even if the Host sends ready", async () => {
+    const signed = await makeSignedInvitation(origin, deploymentId);
+    stored.connections = [savedEnd(2, signed.spki)];
+    let checks = 0;
+    answer = async (frame) => {
+      if (frame.type === "source.challenge") return proof(signed, String(frame.nonce));
+      expect(frame.type).toBe("source.check");
+      checks += 1;
+      return checks === 1
+        ? { type: "source.ready", sourceId }
+        : { type: "source.error", code: "source-unauthorized", connectAgain: true };
+    };
+    await import("./worker.js");
+    await vi.waitFor(async () => {
+      expect(await ask({ type: "ui.status" })).toMatchObject({
+        value: { connections: [{ state: "offline" }] },
+      });
+    });
+    expect(sendNativeMessage).not.toHaveBeenCalled();
+    expect(stored.connections).toMatchObject([{ held: { state: "ended" } }]);
+    const wake = vi.mocked(chrome.alarms.onAlarm.addListener).mock.calls[0]![0];
+    wake({ name: "reconnect" });
+    await vi.waitFor(() => expect(sendNativeMessage).toHaveBeenCalledOnce());
+    expect(checks).toBe(2);
+  });
+
+  it("keeps a legacy end on an unproven request to connect again", async () => {
+    stored.connections = [savedEnd(2, "A".repeat(59))];
+    answer = vi.fn(async () => ({
+      type: "source.error",
+      code: "source-unauthorized",
+      connectAgain: true,
+    }));
+    await import("./worker.js");
+    await vi.waitFor(() => expect(answer).toHaveBeenCalledOnce());
+    expect(await ask({ type: "ui.status" })).toMatchObject({
+      value: { connections: [{ state: "offline" }] },
+    });
+    expect(sendNativeMessage).not.toHaveBeenCalled();
+    expect(stored.connections).toMatchObject([{ held: { state: "ended" } }]);
+  });
+
+  it("keeps recovery pinned to the same Opensteer when another desktop answers", async () => {
+    stored.connections = [
+      { ...savedEnd(2, "A".repeat(59)), held: { state: "ended", endReason: "upgrade" } },
+    ];
+    const other = await makeSignedInvitation(origin, deploymentId);
+    sendNativeMessage.mockResolvedValue({ ok: true, invitation: other.invitation });
+    await import("./worker.js");
+    await vi.waitFor(async () => {
+      expect(await ask({ type: "ui.status" })).toMatchObject({
+        value: { nativeState: "needs-desktop" },
+      });
+    });
+    expect(fetchMock).toHaveBeenCalledOnce(); // Only the local manifest, no pairing.
+    expect(openedSockets).toEqual([]);
+  });
+
+  it("adopts the on-disk worker before a stale worker can check or pair", async () => {
+    stored.connections = [savedEnd(1, "A".repeat(59))];
+    fetchMock.mockImplementation(async () =>
+      Response.json({ background: { service_worker: "b/replacement/worker.js" } }),
+    );
+    await import("./worker.js");
+    await vi.waitFor(() => expect(chrome.runtime.reload).toHaveBeenCalledOnce());
+    expect(openedSockets).toEqual([]);
+    expect(sendNativeMessage).not.toHaveBeenCalled();
+    expect(stored.connections).toEqual([savedEnd(1, "A".repeat(59))]);
+  });
 
   it("reports needs-desktop when native host is unavailable and connects when it succeeds, preserving earlier connections", async () => {
     const earlier = {

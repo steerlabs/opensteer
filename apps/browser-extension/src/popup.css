@@ -275,3 +275,13 @@ body {
   color: var(--text);
   font-weight: var(--weight-strong);
 }
+
+.update-help summary {
+  cursor: pointer;
+  color: var(--text);
+  font-weight: var(--weight-strong);
+}
+
+.update-help p {
+  margin: 8px 0;
+}

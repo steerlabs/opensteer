@@ -86,8 +86,6 @@ const maxPairChallengesPerAddress = 30;
 const drainPageSize = 64;
 /** The first wire whose peers read frames tolerantly; wire-4 peers keep today's strict schemas. */
 const tolerantWire = 5;
-/** The refusal of a connection retired only for belonging to no device. */
-const connectAgainReason = "connect-again";
 
 type AgentCopyInput = {
   readonly ownerId: UserId;
@@ -102,6 +100,16 @@ type AgentCopyInput = {
 
 /** A wire-4 peer's frames parse strictly; a newer peer's tolerantly. */
 type ClientMessage = BrowserSourceClientMessage | BrowserSourceClientFrame;
+// Wire 5 predates Devices. Released 0.1 builds from 822 onward understood the reason
+// before they could advertise it. New builds advertise it independently of version numbers.
+function understandsConnectAgain(
+  message: Extract<ClientMessage, { type: "source.hello" }>,
+): boolean {
+  if ("canConnectAgain" in message && message.canConnectAgain) return true;
+  const release = "extensionVersion" in message && message.extensionVersion;
+  return !!release && /^0\.1\.\d+$/u.test(release) && Number(release.split(".")[2]) >= 822;
+}
+
 type SourceReply = Extract<ClientMessage, { operationId: string }>;
 type SourceSocket = {
   readonly sourceId: BrowserSourceId;
@@ -442,7 +450,7 @@ export class BrowserSourceService {
           return;
         }
         if (
-          message.type !== "source.hello" ||
+          (message.type !== "source.hello" && message.type !== "source.check") ||
           authenticating ||
           !challengeAdmitted ||
           challengedSourceId !== message.sourceId ||
@@ -460,10 +468,14 @@ export class BrowserSourceService {
             clearTimeout(helloTimer);
             this.#sourceReady(connected);
           })
-          .catch((error: unknown) => this.#rejectHandshake(socket, error, challenge, tolerant));
+          .catch((error: unknown) => this.#rejectHandshake(socket, error, challenge));
         return;
       }
-      if (message.type === "source.hello" || message.type === "source.challenge") {
+      if (
+        message.type === "source.hello" ||
+        message.type === "source.challenge" ||
+        message.type === "source.check"
+      ) {
         socket.close(1008, "Duplicate authentication");
         return;
       }
@@ -1570,7 +1582,6 @@ export class BrowserSourceService {
     socket: WebSocket,
     error: unknown,
     challenge: BrowserSourceChallenge | null,
-    tolerant = false,
   ): void {
     if (
       error instanceof OpensteerError &&
@@ -1583,12 +1594,8 @@ export class BrowserSourceService {
     }
     if (error instanceof OpensteerError && error.code === "forbidden") {
       if (error.message === "Invalid source credential") {
-        const connectAgain = tolerant && error.reason === connectAgainReason;
-        this.#log("browser_source.rejected", {
-          reason: "source-unauthorized",
-          ...(connectAgain ? { connectAgain } : {}),
-        });
-        this.#sourceUnauthorized(socket, connectAgain);
+        this.#log("browser_source.rejected", { reason: "source-unauthorized" });
+        this.#sourceUnauthorized(socket);
         return;
       }
       this.#log("browser_source.rejected", { reason: "forbidden" });
@@ -1607,23 +1614,49 @@ export class BrowserSourceService {
    */
   async #authenticateSocket(
     socket: WebSocket,
-    message: Extract<ClientMessage, { type: "source.hello" }>,
+    message: Extract<ClientMessage, { type: "source.hello" | "source.check" }>,
     destination: { readonly origin: string; readonly routeGeneration: number | null },
     ingressOrigin: string,
     wire: WireNegotiation,
   ): Promise<SourceSocket | null> {
     await this.#admitDestination(destination, ingressOrigin);
     const tokenHash = digest(message.token);
-    const source = await this.#store.authenticate(tokenHash);
-    if (!source || source.id !== message.sourceId)
-      throw new OpensteerError({
-        code: "forbidden",
-        message: "Invalid source credential",
-        // Ended only for belonging to no device: Chrome connects again through its Mac.
-        ...(!source && (await this.#store.retiredWithoutDevice(tokenHash))
-          ? { reason: connectAgainReason }
-          : {}),
+    // A check can only resolve an old refusal. It cannot bind a route, replace a socket,
+    // or make a source ready, even when the supplied connection is still valid.
+    const source =
+      message.type === "source.check" ? null : await this.#store.authenticate(tokenHash);
+    if (message.type === "source.check" || !source || source.id !== message.sourceId) {
+      const reconnect =
+        !source && (await this.#store.retiredWithoutDevice(message.sourceId, tokenHash));
+      if (reconnect && message.type === "source.hello" && !understandsConnectAgain(message)) {
+        // A permanent refusal would outlive the upgrade. Wire 4 understands an update request.
+        // Early wire 5 would pin that request to the same wire, so let its updater retry instead.
+        this.#log("browser_source.rejected", {
+          reason: "extension-upgrade",
+          wire: message.version,
+        });
+        if (socket.readyState === WebSocket.OPEN) {
+          if (message.version < tolerantWire) {
+            socket.send(
+              JSON.stringify({
+                type: "source.error",
+                code: "unsupported-version",
+                supportedVersion: tolerantWire,
+              } satisfies BrowserSourceHostMessage),
+            );
+          }
+          socket.close(1012, "Browser extension update required");
+        }
+        return null;
+      }
+      this.#log("browser_source.rejected", {
+        reason: "source-unauthorized",
+        ...(reconnect ? { connectAgain: true } : {}),
+        ...(message.type === "source.check" ? { check: true } : {}),
       });
+      this.#sourceUnauthorized(socket, reconnect);
+      return null;
+    }
     if (!(await this.#store.claimDestination({ sourceId: source.id, ...destination })))
       throw new OpensteerError({ code: "forbidden", message: "Browser source route changed" });
     if (wire.kind !== "negotiated" || message.version !== wire.wire) {

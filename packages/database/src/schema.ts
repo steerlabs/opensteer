@@ -1635,6 +1635,7 @@ interface BrowserSessionUseTable {
 }
 
 interface BrowserSourceTable {
+  reconnectAfterUpgrade: Generated<boolean>;
   deviceId: Generated<DeviceId | null>;
   id: BrowserSourceId;
   ownerId: UserId;

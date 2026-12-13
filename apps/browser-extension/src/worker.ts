@@ -139,7 +139,7 @@ function reconcileAlerts(options?: {
           if (!id.startsWith(heldNotificationPrefix)) continue;
           const sourceId = id.slice(heldNotificationPrefix.length);
           const connection = byId.get(sourceId);
-          const state = connection ? persistedState(connection) : null;
+          const state = connection ? displayState(connection) : null;
           if (!connection || !state || !heldNotificationCopy(connection.deploymentName, state)) {
             await chrome.notifications.clear(id).catch(() => undefined);
           }
@@ -150,7 +150,7 @@ function reconcileAlerts(options?: {
     }
     if (options?.notifySourceId && chrome.notifications) {
       const connection = byId.get(options.notifySourceId);
-      const state = connection ? persistedState(connection) : null;
+      const state = connection ? displayState(connection) : null;
       const copy =
         connection && state ? heldNotificationCopy(connection.deploymentName, state) : null;
       if (connection && copy) {
@@ -173,7 +173,7 @@ function reconcileAlerts(options?: {
     try {
       let severity: "none" | "warn" | "bad" = "none";
       for (const connection of connections) {
-        const state = persistedState(connection) ?? links.get(connection.sourceId)?.state ?? null;
+        const state = displayState(connection);
         if (state === "ended") {
           severity = "bad";
           break;
@@ -238,7 +238,7 @@ async function defaultChromeName(): Promise<string> {
   }
 }
 
-async function connectAll(options?: { readonly ensureLocal?: boolean }): Promise<void> {
+async function connectAll(): Promise<void> {
   const connections = await loadConnections();
   for (const connection of connections) {
     const current = link(connection.sourceId);
@@ -247,8 +247,10 @@ async function connectAll(options?: { readonly ensureLocal?: boolean }): Promise
       scheduleReconnect(current);
     });
   }
-  if (!options?.ensureLocal) return;
-  if (connections.every((item) => persistedState(item) !== null)) {
+  if (
+    connections.some(needsReplacement) ||
+    connections.every((item) => persistedState(item) !== null)
+  ) {
     await connectViaNativeHost();
     return;
   }
@@ -277,10 +279,15 @@ function scheduleReconnect(current: Link): void {
   current.backoffAttempt += 1;
   current.reconnectTimer = setTimeout(() => {
     current.reconnectTimer = null;
-    void connectLink(current).catch(() => {
-      dropSocket(current, "offline");
-      scheduleReconnect(current);
-    });
+    // A desktop restart can beat the alarm by a full minute.
+    void checkForUpdate()
+      .then(async (reloading) => {
+        if (!reloading && links.get(current.sourceId) === current) await connectLink(current);
+      })
+      .catch(() => {
+        dropSocket(current, "offline");
+        scheduleReconnect(current);
+      });
   }, delay);
 }
 
@@ -316,6 +323,25 @@ function persistedState(connection: Connection): HeldState | null {
   return held.state;
 }
 
+function needsEndCheck(connection: Connection): boolean {
+  const held = connection.held;
+  return held?.state === "ended" && held.endReason === undefined;
+}
+
+function needsReplacement(connection: Connection): boolean {
+  return connection.held?.state === "ended" && connection.held.endReason === "upgrade";
+}
+
+// The popup, badge and notifications all distinguish automatic recovery from a real disconnect.
+function displayState(connection: Connection): ConnectionState {
+  if (needsReplacement(connection)) {
+    return nativeState === "connecting" ? "connecting" : "waiting-for-desktop";
+  }
+  const live = links.get(connection.sourceId)?.state ?? "connecting";
+  if (needsEndCheck(connection)) return live === "ended" ? "connecting" : live;
+  return persistedState(connection) ?? live;
+}
+
 function pause(
   current: Link,
   generation: number,
@@ -334,12 +360,12 @@ async function connectLink(current: Link): Promise<void> {
     return;
   }
   const held = persistedState(connection);
-  if (held) {
+  if (held && !needsEndCheck(connection)) {
     current.state = held;
     void reconcileAlerts();
     return;
   }
-  if (connection.held !== undefined) {
+  if (!held && connection.held !== undefined) {
     // A newer build than the one the Host refused may try again.
     await updateConnection(connection.sourceId, (item) => {
       const { held: _held, ...rest } = item;
@@ -403,7 +429,8 @@ async function connectLink(current: Link): Promise<void> {
     current.socket = null;
     current.ready = false;
     current.state = "offline";
-    scheduleReconnect(current);
+    // A failed check keeps the saved end intact. The next alarm can ask a newer Host.
+    if (!needsEndCheck(connection)) scheduleReconnect(current);
   };
   socket.addEventListener("close", onClosed);
   socket.addEventListener("error", onClosed);
@@ -433,13 +460,13 @@ function reject(current: Link, generation: number, reason: string): void {
   scheduleReconnect(current);
 }
 
-/** A proven Host refusal stops retries until the person acts; the marker survives restarts. */
+/** Save the refusal and its reason before deciding whether to retry, even across restarts. */
 async function hold(
   connection: Connection,
   current: Link,
   generation: number,
   state: HeldState,
-  connectAgain = false,
+  endReason?: "upgrade" | "disconnected",
 ): Promise<void> {
   if (generation !== current.generation) return;
   clearReconnect(current);
@@ -448,7 +475,7 @@ async function hold(
     held: {
       state,
       ...(state === "update-required" ? { version: browserSourceWireCurrent } : {}),
-      ...(connectAgain ? { connectAgain: true as const } : {}),
+      ...(endReason ? { endReason } : {}),
     },
   };
   const changed = await updateConnection(
@@ -459,7 +486,10 @@ async function hold(
     }),
     connection.token,
   );
-  await reconcileAlerts(changed === true ? { notifySourceId: connection.sourceId } : undefined);
+  if (state === "ended" && endReason !== "disconnected")
+    await reconcileAlerts({ clearSourceId: connection.sourceId });
+  else
+    await reconcileAlerts(changed === true ? { notifySourceId: connection.sourceId } : undefined);
 }
 
 /** Which side has to update: only the older one can fix a version refusal. */
@@ -489,6 +519,20 @@ async function receive(
     return;
   }
   if (message.type === "unknown") return;
+  const checking = needsEndCheck(connection);
+  if (
+    checking &&
+    message.type !== "source.proof" &&
+    !(
+      handshake.proofAccepted &&
+      message.type === "source.error" &&
+      message.code === "source-unauthorized"
+    )
+  ) {
+    // No alternate response, including ready or a changed route, can turn an end into access.
+    dropSocket(current, "offline");
+    return;
+  }
   if (message.type === "source.error") {
     // Anyone answering on this address could send an error; only a Host that
     // proved the pinned identity may end or pause the connection. A Host that
@@ -513,12 +557,18 @@ async function receive(
     }
     const refused = refusal(message);
     if (refused === "host-outdated") pause(current, generation, refused);
-    else {
-      const connectAgain =
-        message.code === "source-unauthorized" && "connectAgain" in message && message.connectAgain;
-      await hold(connection, current, generation, refused, connectAgain === true);
-      // Ended only for belonging to no device: connect again through this Mac's app now.
-      if (connectAgain === true) void connectViaNativeHost().catch(() => undefined);
+    else if (message.code !== "source-unauthorized") {
+      await hold(connection, current, generation, refused);
+    } else if (!message.connectAgain) {
+      await hold(connection, current, generation, "ended", "disconnected");
+    } else if (checking) {
+      await hold(connection, current, generation, "ended", "upgrade");
+      await connectViaNativeHost();
+    } else {
+      // Older Hosts also sent connectAgain for deliberate disconnects. Only source.check
+      // verifies that a migration retired this profile. Persist the pending check first.
+      await hold(connection, current, generation, "ended");
+      await connectLink(current);
     }
     return;
   }
@@ -542,6 +592,16 @@ async function receive(
     handshake.nonce = null;
     handshake.proofAccepted = true;
     const negotiated = message.wire ?? 4;
+    if (checking) {
+      if (negotiated < 5 || negotiated > browserSourceWireCurrent) dropSocket(current, "offline");
+      else
+        send(current, generation, {
+          type: "source.check",
+          sourceId: connection.sourceId,
+          token: connection.token,
+        });
+      return;
+    }
     if (negotiated < browserSourceWireFloor) {
       pause(current, generation, "host-outdated");
       return;
@@ -553,6 +613,7 @@ async function receive(
     const version = negotiated >= 5 ? extensionVersion() : undefined;
     const installType = negotiated >= 5 ? await extensionInstallType() : undefined;
     send(current, generation, {
+      ...(negotiated >= 5 ? { canConnectAgain: true } : {}),
       ...(version ? { extensionVersion: version } : {}),
       ...(installType ? { installType } : {}),
       sourceId: connection.sourceId,
@@ -758,7 +819,7 @@ const heldNotificationPrefix = "held\n";
 
 function heldNotificationCopy(
   deploymentName: string,
-  state: HeldState,
+  state: ConnectionState,
 ): { readonly title: string; readonly message: string } | null {
   switch (state) {
     case "route-changed":
@@ -774,7 +835,7 @@ function heldNotificationCopy(
     case "ended":
       return {
         title: `${deploymentName} disconnected this Chrome`,
-        message: "Open Opensteer on this Mac and sign in to connect again.",
+        message: "To reconnect, open the Opensteer extension and choose Try again.",
       };
     default:
       return null;
@@ -837,7 +898,6 @@ async function setSiteStopped(
 function view(connection: Connection): ConnectionView {
   const now = Date.now();
   const recent = recentNewShares(connection, now);
-  const held = persistedState(connection);
   return {
     budget: {
       limit: dailyNewSiteBudget,
@@ -857,7 +917,7 @@ function view(connection: Connection): ConnectionView {
       }))
       .sort((left, right) => right.lastSharedAt - left.lastSharedAt),
     sourceId: connection.sourceId,
-    state: held ?? links.get(connection.sourceId)?.state ?? "connecting",
+    state: displayState(connection),
   };
 }
 
@@ -883,9 +943,12 @@ async function waitForState(
 }
 
 /** The connection a new pairing replaces: one Deployment keeps one signing key. */
-async function existingFor(invitation: BrowserSourceInvitation): Promise<Connection | null> {
+function existingFor(
+  connections: readonly Connection[],
+  invitation: BrowserSourceInvitation,
+): Connection | null {
   return (
-    (await loadConnections()).find(
+    connections.find(
       (item) =>
         item.deploymentId === invitation.authority.document.deploymentId &&
         item.publicKey === invitation.authority.publicKey.spki,
@@ -916,7 +979,8 @@ async function connectViaNativeHost(options?: { readonly force?: boolean }): Pro
     if (!options?.force) {
       // The person's Disconnect, and an end the Home made, hold until the person chooses Connect.
       if (!(await mayConnectByItself())) return;
-      if (hasWorkingConnection(await loadConnections())) {
+      const connections = await loadConnections();
+      if (!connections.some(needsReplacement) && hasWorkingConnection(connections)) {
         nativeState = "idle";
         return;
       }
@@ -928,9 +992,23 @@ async function connectViaNativeHost(options?: { readonly force?: boolean }): Pro
       return;
     }
     const invitation = readInvitation(reply.invitation);
-    const existing = await existingFor(invitation);
+    const saved = await loadConnections();
+    const existing = existingFor(saved, invitation);
+    // An upgrade may replace only its own profile on the same, pinned Opensteer.
+    if (
+      !options?.force &&
+      saved.some(needsReplacement) &&
+      !(existing && needsReplacement(existing))
+    ) {
+      nativeState = "needs-desktop";
+      return;
+    }
     const destination = await chooseDestination(invitation);
     const name = existing?.name ?? reply.defaultName ?? (await defaultChromeName());
+    if (!options?.force && !(await mayConnectByItself())) {
+      nativeState = "idle";
+      return;
+    }
     const paired = await requestPairing({
       code: invitation.code,
       deploymentName: invitation.deploymentName,
@@ -961,12 +1039,13 @@ async function connectViaNativeHost(options?: { readonly force?: boolean }): Pro
         connectedAt: Date.now(),
         deploymentName: invitation.deploymentName,
         name,
-        newShares: existing ? [...existing.newShares] : [],
+        // addConnection merges the latest site choices and spent budget once, under its lock.
+        newShares: [],
         origin: destination.origin,
         routeGeneration: destination.route?.document.route.generation ?? null,
-        sharedSites: existing ? { ...existing.sharedSites } : {},
+        sharedSites: {},
         sourceId: paired.sourceId,
-        stoppedSites: existing ? [...existing.stoppedSites] : [],
+        stoppedSites: [],
         token: paired.token,
       },
       existing?.sourceId ?? null,
@@ -1011,15 +1090,23 @@ async function handle(request: UiRequest): Promise<unknown> {
       return await status();
     case "ui.retry": {
       const connection = await loadConnection(request.sourceId);
-      if (
+      if (connection && needsReplacement(connection)) {
+        await connectViaNativeHost();
+      } else if (
         connection &&
-        connection.held?.state !== "ended" &&
+        (connection.held?.state !== "ended" || needsEndCheck(connection)) &&
         connection.held?.state !== "route-changed"
       ) {
-        await updateConnection(request.sourceId, (item) => {
-          const { held: _held, ...rest } = item;
-          return { connection: rest, result: true };
-        });
+        if (!needsEndCheck(connection)) {
+          await updateConnection(
+            request.sourceId,
+            (item) => {
+              const { held: _held, ...rest } = item;
+              return { connection: rest, result: true };
+            },
+            connection.token,
+          );
+        }
         const current = link(request.sourceId);
         clearReconnect(current);
         dropSocket(current, "connecting");
@@ -1095,38 +1182,41 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   return true;
 });
 
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === "reconnect") {
-    void checkForUpdate()
-      .then(() => connectAll({ ensureLocal: true }))
-      .catch(() => undefined);
-  }
-});
-chrome.runtime.onStartup.addListener(() => {
-  void connectAll({ ensureLocal: true }).catch(() => undefined);
-});
-chrome.runtime.onInstalled.addListener(() => {
-  void restrictCredentialStorage()
-    .then(() => connectAll({ ensureLocal: true }))
-    .catch(() => undefined);
-});
-void (async () => {
-  await restrictCredentialStorage();
-  // Chrome stops an idle service worker; the alarm wakes it to reconnect.
-  await chrome.alarms.create("reconnect", { periodInMinutes: 1 });
-  await checkForUpdate();
-  await reconcileAlerts({ pruneOrphans: true });
-  await connectAll({ ensureLocal: true });
-})().catch(() => undefined);
+// Startup, install and the alarm may wake the same worker together. Check the bundle before
+// reconnecting on every path, and leave all work to the replacement once reload starts.
+let checkingUpdate: Promise<boolean> | undefined;
+let waking: Promise<void> | undefined;
+function wake(): void {
+  waking ??= (async () => {
+    await restrictCredentialStorage();
+    if (await checkForUpdate()) return;
+    await reconcileAlerts({ pruneOrphans: true });
+    await connectAll();
+  })()
+    .catch(() => undefined)
+    .finally(() => {
+      waking = undefined;
+    });
+}
 
-async function checkForUpdate(): Promise<void> {
-  await reloadWhenReplaced({
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === "reconnect") wake();
+});
+chrome.runtime.onStartup.addListener(wake);
+chrome.runtime.onInstalled.addListener(wake);
+void chrome.alarms.create("reconnect", { periodInMinutes: 1 }).catch(() => undefined);
+wake();
+
+function checkForUpdate(): Promise<boolean> {
+  return (checkingUpdate ??= reloadWhenReplaced({
     self: import.meta.url,
     replacement: workerOnDisk,
     pairing: () => (pairingInProgress ? pairingEnded : null),
     storageTurn,
     reload: () => chrome.runtime.reload(),
-  });
+  }).finally(() => {
+    checkingUpdate = undefined;
+  }));
 }
 
 /** The service worker the manifest on disk names, or null when it cannot be read. */
