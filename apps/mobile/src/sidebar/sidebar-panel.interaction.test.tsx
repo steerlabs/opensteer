@@ -378,7 +378,7 @@ it("keeps task rows mounted when the drawer opens and closes", async () => {
   expect(tasks().every((row, index) => row === held[index])).toBe(true);
 });
 
-it("keeps task rows mounted without remounting when reordering across index 5 and 6", async () => {
+it("keeps task rows mounted without remounting when reordering across the stagger boundary", async () => {
   const client = hostWaiting(0);
   const base = client.getSnapshot();
   const templateEntry = base.tasks!.entries[0]!;
@@ -477,6 +477,8 @@ it("keeps task rows mounted without remounting when reordering across index 5 an
     "Task 7",
   ]);
   const before = byThread();
+  const row3Id = initialEntries[3]!.thread.id;
+  const row4Id = initialEntries[4]!.thread.id;
   const row5Id = initialEntries[5]!.thread.id;
   const row6Id = initialEntries[6]!.thread.id;
   // Every task row shares the exact same parent container (same React tree depth).
@@ -485,8 +487,11 @@ it("keeps task rows mounted without remounting when reordering across index 5 an
     expect(node.parentElement!.parentElement).toBe(listParent);
   }
 
-  // Reorder Task 6 above Task 5 (crossing index 6 -> 5 and 5 -> 6).
+  // Reorder across the stagger boundary (3 <-> 4, where rowArrive3 hands off to deepestArrive)
+  // and within the shared deepest shelf (5 <-> 6).
   const swapped = [...initialEntries];
+  swapped[3] = makeEntry(4, new Date(baseTime - 3 * 60_000).toISOString());
+  swapped[4] = makeEntry(3, new Date(baseTime - 4 * 60_000).toISOString());
   swapped[5] = makeEntry(6, new Date(baseTime - 5 * 60_000).toISOString());
   swapped[6] = makeEntry(5, new Date(baseTime - 6 * 60_000).toISOString());
   snapshot = {
@@ -502,14 +507,16 @@ it("keeps task rows mounted without remounting when reordering across index 5 an
     "Task 0",
     "Task 1",
     "Task 2",
-    "Task 3",
     "Task 4",
+    "Task 3",
     "Task 6",
     "Task 5",
     "Task 7",
   ]);
   const after = byThread();
-  // Crossing the 5 <-> 6 boundary must preserve the exact mounted row instances.
+  // Crossing the 3 <-> 4 stagger boundary and 5 <-> 6 must preserve the exact mounted instances.
+  expect(after.get(row3Id)).toBe(before.get(row3Id));
+  expect(after.get(row4Id)).toBe(before.get(row4Id));
   expect(after.get(row5Id)).toBe(before.get(row5Id));
   expect(after.get(row6Id)).toBe(before.get(row6Id));
   for (const [id, node] of before) {
@@ -705,17 +712,17 @@ describe("the drawer's head and recent tasks", () => {
     expect(chosen.onOpenScheduled).toHaveBeenCalledOnce();
   });
 
-  it("is read in order: the list, then its controls from the top: Close, New task, Search, the person", async () => {
+  it("is read in order: New task, the places and tasks, then the floating controls: Close, Search, the person", async () => {
     const { container } = await panel();
     const labels = [...container.querySelectorAll("button")].map(labelOf);
     const at = (pattern: RegExp) => labels.findIndex((label) => pattern.test(label));
     const firstTask = at(new RegExp(container.querySelector("[data-task]")!.textContent!, "u"));
     const order = [
+      at(/^New task$/u),
       at(/^Tabs\b/u),
       at(/^External agents\b/u),
       firstTask,
       at(/^Close$/u),
-      at(/^New task$/u),
       at(/^Search tasks$/u),
       at(/^Tim Jang$/u),
     ];
@@ -789,7 +796,7 @@ describe("the foot", () => {
     }
   });
 
-  it("holds Search and the person in one glass capsule, beside New task in the accent", async () => {
+  it("holds Search and the person in one glass capsule at the foot, and keeps New task labelled above Tabs", async () => {
     const { actions: chosen, container } = await panel();
     const capsule = [...container.querySelectorAll("[data-glass]")].find(
       (glass) => glass.querySelector('[aria-label="Search tasks"]') !== null,
@@ -803,9 +810,9 @@ describe("the foot", () => {
     expect(chosen.onSearch).toHaveBeenCalledOnce();
     act(() => control(container, /^New task$/u).click());
     expect(chosen.onHome).toHaveBeenCalledOnce();
-    // In a narrow column New task is a disc with no words.
+    // Above Tabs, New task has the row to itself and keeps its words even in a narrow column.
     const narrow = await panel({ docked: true, width: 260 });
-    expect(control(narrow.container, /^New task$/u).textContent).toBe("");
+    expect(control(narrow.container, /^New task$/u).textContent).toBe("New task");
   });
 
   it("opens Settings, and nothing else, when no Opensteer is selected", async () => {
