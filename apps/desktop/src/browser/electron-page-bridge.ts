@@ -120,8 +120,14 @@ export class ElectronPageBridge {
     }
     slot.frames.set(frameId, { frame, contextId, isMainFrame });
     if (isMainFrame) {
+      const previousMainFrameId = slot.mainFrameId;
       slot.mainFrameId = frameId;
-      if (previous && previous.contextId !== contextId) slot.pageScale = 1;
+      if (
+        (previous && previous.contextId !== contextId) ||
+        (previousMainFrameId !== null && previousMainFrameId !== frameId)
+      ) {
+        slot.pageScale = 1;
+      }
       if (slot.mainFrameWaiters.size > 0 && this.hasMainFrame(slot.webContents)) {
         for (const resolve of slot.mainFrameWaiters) resolve(true);
       }
@@ -321,6 +327,7 @@ export class ElectronPageBridge {
       }
       slot.frames.clear();
       slot.mainFrameId = null;
+      slot.pageScale = 1;
     };
     const onDestroyed = () => {
       this.#disposeSlot(slot);
@@ -508,6 +515,7 @@ export class ElectronPageBridge {
     };
 
     const onDidNavigate = (_event: unknown, url?: string) => {
+      slot.pageScale = 1;
       const nextUrl =
         typeof url === "string" && url.length > 0 ? url : webContents.getURL() || "about:blank";
       loaderId = pendingNavLoaderId ?? randomUUID();

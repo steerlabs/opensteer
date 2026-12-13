@@ -171,7 +171,9 @@ export function useComputerDisplay({
   readonly streamable: boolean;
   readonly macWindow: boolean;
 }): ComputerDisplayView {
-  const [decoding, setDecoding] = useState(knownPhoneDisplayDecoding);
+  const [probe, setDecoding] = useState(knownPhoneDisplayDecoding);
+  // A different view may have completed the shared probe while this one was hidden.
+  const decoding = probe === undefined ? knownPhoneDisplayDecoding() : probe;
   useEffect(() => {
     if (macWindow || !enabled || !streamable || decoding !== undefined) return;
     let current = true;
@@ -552,6 +554,7 @@ function DisplayWindowCanvas({ picture }: { readonly picture: DisplayWindowPictu
       key={picture.attempt}
       className="phone-display__media"
       mediaViewer={picture.source}
+      foreground={picture.mode === "control" ? true : undefined}
       mode={picture.mode}
       onState={(snapshot) => {
         key.current = snapshot.key;

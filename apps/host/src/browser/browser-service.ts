@@ -46,6 +46,7 @@ import type { PageTabsPort, TabActor } from "../tabs/ports.js";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
 import {
   TabStore,
+  tabMutationMeta,
   pageDescriptorBatchLimit,
   type PageUpdate,
   storablePageUrl,
@@ -601,8 +602,9 @@ export interface BrowserSessionRepository {
     identityKey: string | null;
     runnerId: RunnerId;
     pooled?: true;
+    closing?: AbortSignal;
   }): Promise<void>;
-  settleBrowserTabOpen(binding: BrowserTabOpenBinding): Promise<void>;
+  settleBrowserTabOpen(binding: BrowserTabOpenBinding): Promise<BrowserTabOpenBinding | null>;
   rememberedBrowserPlacement(ownerId: UserId, identityKey: string): Promise<RunnerId | null>;
   browserSessionOpenerForBinding(
     agentBindingId: string,
@@ -766,7 +768,10 @@ export interface BrowserSessionRepository {
   assertActiveGrant?: OpensteerStore["assertActiveGrant"];
   listBrowserSessions(
     ownerId: UserId,
-    options?: { readonly pooled?: boolean },
+    options?: {
+      readonly pooled?: boolean;
+      readonly ready?: { readonly runnerId: RunnerId; readonly profileId: BrowserProfileId | null };
+    },
   ): Promise<readonly BrowserSessionRecord[]>;
   /** The conversations using each session that the reader can open, bounded per session. */
   listBrowserSessionThreads(input: {
@@ -901,7 +906,10 @@ type BrowserSessionIdentityInput =
   | { readonly fresh: true; readonly profileId?: never };
 
 export type StartBrowserSessionInput = {
-  readonly operationBudget?: Pick<BrowserTabOpenBudget, "signal" | "expiresAt" | "initialSocket">;
+  readonly operationBudget?: Pick<
+    BrowserTabOpenBudget,
+    "signal" | "expiresAt" | "initialSocket" | "claimPage"
+  >;
   readonly initialPageOperationKey?: string;
   readonly sessionId?: BrowserSessionId;
   readonly tabGroupId?: BrowserSessionId;
@@ -1676,10 +1684,8 @@ export class BrowserService {
           try {
             await this.#readyBrowserSessions(
               scope.ownerId,
-              (row) =>
-                row.profileId === scope.profileId &&
-                row.runnerId === runnerId &&
-                row.runtimeId === runtimeId,
+              { runnerId, profileId: scope.profileId },
+              (row) => row.runtimeId === runtimeId,
               {
                 pool,
                 signal: reservation.ended ? AbortSignal.any([signal, reservation.ended]) : signal,
@@ -1709,13 +1715,20 @@ export class BrowserService {
   /** Read again after a matching session reattaches or ends. Other identities can go ahead. */
   async #readyBrowserSessions(
     ownerId: UserId,
+    readyFor: { runnerId: RunnerId; profileId: BrowserProfileId | null },
     matches: (row: BrowserSessionRecord) => boolean,
     wait?: { readonly pool: BrowserPoolCoordinator; readonly signal: AbortSignal },
   ): Promise<BrowserSessionRecord[]> {
     for (;;) {
       wait?.signal.throwIfAborted();
-      const ready = (await this.#repository.listBrowserSessions(ownerId)).filter(
-        (row) => row.state === "ready" && matches(row),
+      const ready = (
+        await this.#repository.listBrowserSessions(ownerId, { ready: readyFor })
+      ).filter(
+        (row) =>
+          row.state === "ready" &&
+          row.runnerId === readyFor.runnerId &&
+          row.profileId === readyFor.profileId &&
+          matches(row),
       );
       if (!wait) return ready;
       wait.signal.throwIfAborted();
@@ -3267,6 +3280,7 @@ export class BrowserService {
     input: BrowserTabOpenCommand,
     agent?: BrowserTabOpenAgent,
     confirmedSignal?: AbortSignal,
+    claimPage?: BrowserTabOpenBudget["claimPage"],
   ): Promise<BrowserTabOpenResult> {
     confirmedSignal?.throwIfAborted();
     const expiresAt = Date.now() + 20_000;
@@ -3278,6 +3292,7 @@ export class BrowserService {
       expiresAt: expiresAt - 2_000,
       abort: (reason) => cancellation.abort(reason),
       ...(confirmedSignal ? { confirmed: true } : {}),
+      ...(claimPage ? { claimPage } : {}),
       ...(agent?.browserSend ? { browserSend: agent.browserSend } : {}),
     };
     const timeout = () => {
@@ -3331,7 +3346,7 @@ export class BrowserService {
           const settled = await withDatabaseOperationSignal(settlement, expiresAt, () =>
             withTimeout(
               (async () => {
-                await this.#repository.settleBrowserTabOpen({
+                const result = await this.#repository.settleBrowserTabOpen({
                   ...budget.admitted!,
                   outcome: { kind: "failed", reason: "failed" },
                 });
@@ -3341,7 +3356,7 @@ export class BrowserService {
                     sessionId: budget.admitted!.chosenSessionId,
                     state: "failed",
                   }).catch(() => undefined);
-                return this.#repository.getBrowserTabOpen(ownerId, budget.admitted!.idempotencyKey);
+                return result;
               })(),
               remaining,
               { timeoutError: timeout },
@@ -3391,7 +3406,7 @@ export class BrowserService {
       budget.signal.throwIfAborted();
       let admitted: BrowserTabOpenBinding | undefined;
       try {
-        let pendingFinish: (() => Promise<void>) | undefined;
+        let pendingFinish: (() => Promise<BrowserTabOpenBinding | null>) | undefined;
         const select = async () => {
           budget.signal.throwIfAborted();
           if (agent) await this.admitAgentBrowser(agent);
@@ -3483,15 +3498,14 @@ export class BrowserService {
             runnerId = placement.runnerId;
             const sessions = await this.#readyBrowserSessions(
               ownerId,
+              { runnerId, profileId },
               (candidate) =>
-                (agent
+                agent
                   ? candidate.origin !== "trigger" &&
                     (profileId !== null || openedFor(candidate.opener, agent.owner))
                   : candidate.origin === "person" &&
                     candidate.opener?.kind === "person" &&
-                    candidate.opener.userId === ownerId) &&
-                candidate.profileId === profileId &&
-                samePlacement(placement, placementOf(candidate)),
+                    candidate.opener.userId === ownerId,
               resolved.pool && { pool: resolved.pool.target, signal: budget.signal },
             );
             const candidates = sessions
@@ -3617,7 +3631,7 @@ export class BrowserService {
             binding,
             identityKey,
             runnerId,
-            ...(pooled ? { pooled: true } : {}),
+            ...(pooled ? { pooled: true } : { closing: this.#closing.signal }),
           });
           admitted = binding;
           budget.admitted = binding;
@@ -3666,7 +3680,7 @@ export class BrowserService {
                   "browser-tab-open-outcome-unknown",
                   "The browser opened without a confirmed page. Inspect the browser before trying again.",
                 );
-              await this.#repository.settleBrowserTabOpen({
+              return this.#repository.settleBrowserTabOpen({
                 ...openingBinding,
                 outcome: { kind: "opened", tabId },
               });
@@ -3675,16 +3689,10 @@ export class BrowserService {
           return binding;
         };
         const selectAndStart = async () => {
-          let binding = await select();
+          const binding = await select();
           // Another open of this identity must see the admitted session ready
           // before selecting reuse. Different identities have independent lanes.
-          if (pendingFinish) {
-            await pendingFinish();
-            binding =
-              (await this.#repository.getBrowserTabOpen(ownerId, command.idempotencyKey)) ??
-              binding;
-          }
-          return binding;
+          return pendingFinish ? ((await pendingFinish()) ?? binding) : binding;
         };
         const binding =
           command.identity === undefined
@@ -3704,11 +3712,10 @@ export class BrowserService {
           (!budget.pool || !budget.pageRequested) &&
           (admitted.browserStarted || error instanceof BrowserCdpRefusal)
         ) {
-          await this.#repository.settleBrowserTabOpen({
+          const settled = await this.#repository.settleBrowserTabOpen({
             ...admitted,
             outcome: { kind: "failed", reason: "failed" },
           });
-          const settled = await this.#repository.getBrowserTabOpen(ownerId, command.idempotencyKey);
           // A refusal of the task's authority stays a refusal; anything else failed to open.
           if (settled?.outcome.kind === "failed")
             throw error instanceof OpensteerError && error.code === "forbidden"
@@ -3829,6 +3836,13 @@ export class BrowserService {
               code: "conflict",
               message: "Update the browser computer to run browser scripts.",
             });
+          // A restoring runtime accepts a Host-selected surface. Claim exactly that
+          // id before the send: its descriptor can precede the CDP reply.
+          const surfaceId =
+            budget.claimPage && broker.tabRestoreVersion
+              ? BrowserSurfaceIdSchema.parse(`surface_${binding.initialPageOperationKey}`)
+              : undefined;
+          if (surfaceId) budget.claimPage?.(record.id, surfaceId);
           const navigationId =
             command.url && !agent
               ? broker.beginHistoryNavigation(ownerId, command.typed === true)
@@ -3860,6 +3874,7 @@ export class BrowserService {
                     },
                   }),
                   idempotencyKey: binding.initialPageOperationKey,
+                  ...(surfaceId ? { surfaceId } : {}),
                   ...(command.url === undefined ? {} : { url: command.url }),
                   ...(command.viewport === undefined ? {} : { viewport: command.viewport }),
                 },
@@ -3950,10 +3965,11 @@ export class BrowserService {
           }
         }
         broker.bindHistoryNavigation(navigationId, tabId);
-        binding = { ...binding, outcome: { kind: "opened", tabId } };
-        await this.#repository.settleBrowserTabOpen(binding);
         binding =
-          (await this.#repository.getBrowserTabOpen(ownerId, command.idempotencyKey)) ?? binding;
+          (await this.#repository.settleBrowserTabOpen({
+            ...binding,
+            outcome: { kind: "opened", tabId },
+          })) ?? binding;
         if (binding.outcome.kind === "failed") throw this.#tabOpenFailure(binding);
       }
       if (binding.outcome.kind !== "opened")
@@ -3964,8 +3980,10 @@ export class BrowserService {
       if (budget.pool && agent && !agent.browserSend)
         await this.#holdForAgent(agent, record, { accessGeneration, recheck: true });
       if (!budget.signal.aborted) agent?.noteOpenHold?.(record.id, binding.outcome.tabId);
+      // A settled browser operation can outlive a failed catalog commit.
+      budget.claimPage?.(record.id, binding.outcome.tabId);
       await this.#flushTabDescriptors(record.id);
-      this.#onTabsChanged();
+      if (!budget.claimPage) this.#onTabsChanged();
       const visible = await this.#visibleOpenerThreads(ownerId, [record]);
       return {
         type: "browser.tab.open",
@@ -4930,6 +4948,13 @@ export class BrowserService {
       if (broker && this.#workspaceTabs) {
         if (!broker.hasTabChanges) return;
         const changes = broker.tabChanges();
+        if (!changes.tabs.length && !changes.closed.length) {
+          // No rows to reconcile. Preserve notifications for state-only changes
+          // even if a different page is still waiting for its command to commit.
+          broker.acknowledgeTabChanges(changes);
+          if (changes.stateDirty) this.#onTabsChanged(undefined, [], true);
+          return;
+        }
         let ownerId: UserId | undefined;
         let record: BrowserSessionRecord | null = null;
         try {
@@ -5228,17 +5253,18 @@ export class BrowserService {
           ? write
           : await this.#workspaceTabs?.get(write.ownerId, write.id);
       const broker = this.#brokers.get(sessionId);
+      if (!broker) return;
       if (
-        !broker ||
         !row ||
         row.closedAt ||
         row.pageBinding?.sessionId !== sessionId ||
         row.pageBinding.surfaceId !== row.id ||
         row.pageBinding.lineageId !== broker.groupId
-      )
+      ) {
+        if (broker.openingPages.delete(write.id)) this.#queueTabDescriptors(sessionId);
         return;
-      broker.pageGenerations.set(row.id, row.generation);
-      if (row.url && row.url !== "about:blank") broker.pagesAwaitingNavigation.add(row.id);
+      }
+      broker.admitPage(row);
       await this.#flushTabDescriptors(sessionId, broker);
     },
     states: (ownerId, rows, database, profiles) =>
@@ -5440,6 +5466,24 @@ export class BrowserService {
       });
     let rollbackHold: (() => void) | undefined;
     let rolledBack = false;
+    const claim = { key };
+    const claimPage = (sessionId: BrowserSessionId, id: BrowserSurfaceId) => {
+      const broker = this.#brokers.get(sessionId);
+      if (
+        rolledBack ||
+        !broker?.tabRestoreVersion ||
+        broker.pageGenerations.has(id) ||
+        broker.openingPages.get(id) === claim
+      )
+        return;
+      rollbackHold?.();
+      broker.openingPages.set(id, claim);
+      rollbackHold = () => {
+        if (broker.openingPages.get(id) !== claim) return;
+        broker.openingPages.delete(id);
+        if (!this.#closed) this.#queueTabDescriptors(sessionId);
+      };
+    };
     const rollback = () => {
       rolledBack = true;
       rollbackHold?.();
@@ -5518,49 +5562,39 @@ export class BrowserService {
         },
         agent,
         actor.kind === "browser-binding" ? actor.signal : undefined,
+        actor.kind === "person" ? claimPage : undefined,
       );
-      const record = await this.#repository.getBrowserSessionForOwner(opened.sessionId, ownerId);
-      if (!record)
-        throw new OpensteerError({
-          code: "not_found",
-          message: "The browser ended before opening its tab.",
-        });
+      const { sessionId, tabId } = opened;
       if (agent) {
-        await this.#admitAgentBackend(
-          { ...agent, sessionId: record.id },
-          undefined,
-          !agent.browserSend,
-        );
-        await this.#recordAgentTabPlace(agent, record, opened.tabId);
+        const record = await this.#repository.getBrowserSessionForOwner(sessionId, ownerId);
+        if (!record)
+          throw new OpensteerError({
+            code: "not_found",
+            message: "The browser ended before opening its tab.",
+          });
+        await this.#admitAgentBackend({ ...agent, sessionId }, undefined, !agent.browserSend);
+        await this.#recordAgentTabPlace(agent, record, tabId);
       }
-      const descriptor = this.#brokers
-        .get(record.id)
-        ?.clientRows(this.#presence(record.id))
-        .records.get(opened.tabId);
-      const openedBy = tabOpenedBy(agent?.owner ?? null);
-      this.#brokers.get(record.id)?.pageGenerations.set(opened.tabId, 1);
+      const broker = this.#brokers.get(sessionId);
+      const computerId = await this.#selfDeviceId(opened.session.placement.runnerId);
+      const rows = broker?.clientRows(this.#presence(sessionId));
+      const descriptor = rows?.records.get(tabId);
+      const ref = rows?.iconRef(tabId);
       const write: TabWrite = {
-        id: opened.tabId,
+        id: tabId,
         ownerId,
         kind: "page",
-        computerId: await this.#selfDeviceId(record.runnerId),
+        computerId,
         title: descriptor?.title ?? target.url,
-        url:
-          descriptor?.url === "about:blank" && target.url !== "about:blank"
-            ? target.url
-            : (descriptor?.url ?? target.url),
-        favicon: (() => {
-          const broker = this.#brokers.get(record.id);
-          const ref = broker?.clientRows(this.#presence(record.id)).iconRef(opened.tabId);
-          return ref ? (broker?.icon(ref) ?? null) : null;
-        })(),
-        profileId: record.profileId,
+        url: descriptor?.url && descriptor.url !== "about:blank" ? descriptor.url : target.url,
+        favicon: ref ? (broker?.icon(ref) ?? null) : null,
+        profileId: opened.session.profileId,
         profileName: profile?.name ?? null,
-        openedBy,
+        openedBy: tabOpenedBy(agent?.owner ?? null),
         pageBinding: {
-          lineageId: opened.groupId ?? record.id,
-          sessionId: record.id,
-          surfaceId: opened.tabId,
+          lineageId: opened.groupId ?? sessionId,
+          sessionId,
+          surfaceId: tabId,
         },
       };
       if (rollbackHold) onRollback?.(rollback);
@@ -5950,6 +5984,7 @@ export class BrowserService {
       if (!storablePageUrl(descriptor.url)) continue;
       const binding: PageBinding = { lineageId, sessionId: record.id, surfaceId: descriptor.id };
       let row: TabRecord | null;
+      let inserted: TabRecord | undefined;
       if (descriptor.creatorAttachmentId) {
         try {
           row = await this.#recordStandardCdpPage(record, descriptor, binding, ownerId, tabs);
@@ -5985,9 +6020,12 @@ export class BrowserService {
           pageBinding: binding,
           ...(descriptor.favicon !== undefined ? { favicon: descriptor.favicon } : {}),
         };
-        await tabs.open(write, `person-page:${record.id}:${descriptor.id}`, async (tx) =>
-          authorizeTabTarget({ kind: "person", ownerId }, write, tx),
+        const opened = await tabs.open(
+          write,
+          `person-page:${record.id}:${descriptor.id}`,
+          async (tx) => authorizeTabTarget({ kind: "person", ownerId }, write, tx),
         );
+        inserted = tabMutationMeta(opened).insertedPage;
         if (opens) {
           opens.openers.delete(descriptor.id);
           if (!opens.inFlight && !opens.openers.size) this.#taskPageOpens.delete(record.id);
@@ -6017,7 +6055,7 @@ export class BrowserService {
               })
             : undefined;
         try {
-          await tabs.open(
+          const opened = await tabs.open(
             {
               id: descriptor.id,
               ownerId,
@@ -6034,13 +6072,14 @@ export class BrowserService {
             },
             `popup:${record.id}:${descriptor.id}`,
           );
+          inserted = tabMutationMeta(opened).insertedPage;
         } catch (error) {
           rollback?.();
           throw error;
         }
       }
       if (!row) {
-        row = await tabs.get(ownerId, descriptor.id, true);
+        row = inserted ?? (await tabs.get(ownerId, descriptor.id, true));
         if (row) {
           pageGenerations.set(descriptor.id, row.generation);
           // A new page was just written with this descriptor. A replay or
@@ -10339,9 +10378,10 @@ export class BrowserService {
             socket,
             validateInitialReady: (surfaces) => {
               if (socket.initialPage !== undefined) {
-                validateInitialPage((surfaceId) =>
+                const initialId = validateInitialPage((surfaceId) =>
                   surfaces.some((surface) => surface.id === surfaceId),
                 );
+                input.operationBudget?.claimPage?.(sessionId, initialId);
               }
             },
           }),
@@ -11736,6 +11776,33 @@ export class HostedBrowserBroker {
   #storedTabStateRevision = 0;
   // Session-scoped witnesses survive the last descriptor flush and retire with the broker.
   readonly pageGenerations = new Map<BrowserSurfaceId, number>();
+  /** Only these pages await a command's catalog commit. Their changes stay dirty in the meantime. */
+  readonly openingPages = new Map<BrowserSurfaceId, { readonly key: string }>();
+  // A catalog rollback releases the claim, but a retry of that operation still
+  // owes the physical close. Ordinary descriptor flushes cannot consume it.
+  readonly #closedOpenings = new Map<BrowserSurfaceId, string>();
+
+  admitPage(row: TabRecord): void {
+    const opening = this.openingPages.get(row.id);
+    this.openingPages.delete(row.id);
+    if (opening && this.#closedOpenings.get(row.id) === opening.key) {
+      this.#closedOpenings.delete(row.id);
+      this.#closedTabs.add(row.id);
+    }
+    this.pageGenerations.set(row.id, row.generation);
+    const descriptor = this.#dirtyTabs.get(row.id);
+    if (row.url && row.url !== "about:blank" && (!descriptor || descriptor.url === "about:blank"))
+      this.pagesAwaitingNavigation.add(row.id);
+    if (
+      opening &&
+      descriptor &&
+      ((descriptor.url === "about:blank" && row.url !== "about:blank") ||
+        (descriptor.url === row.url &&
+          descriptor.title === row.title &&
+          (descriptor.favicon ?? null) === row.favicon))
+    )
+      this.#dirtyTabs.delete(row.id);
+  }
   /**
    * Pages whose saved URL is a destination their runtime has not committed yet (an intended
    * open or a restore); the runtime's interim about:blank must not replace it.
@@ -11758,8 +11825,8 @@ export class HostedBrowserBroker {
   }
   tabChanges() {
     return {
-      tabs: [...this.#dirtyTabs.values()],
-      closed: [...this.#closedTabs],
+      tabs: [...this.#dirtyTabs.values()].filter((tab) => !this.openingPages.has(tab.id)),
+      closed: [...this.#closedTabs].filter((id) => !this.openingPages.has(id)),
       stateRevision: this.#tabStateRevision,
       stateDirty: this.#tabStateRevision !== this.#storedTabStateRevision,
     };
@@ -12938,6 +13005,7 @@ export class HostedBrowserBroker {
     this.#readyPromise = reconnectReady.promise;
     this.#lastSessionState = undefined;
     ++this.#runtimeConnectionGeneration;
+    for (const outlet of this.#consumers.values()) outlet.queuedInput = null;
     this.#snapshot = null;
     for (const surfaceId of Array.from(this.#dialogs.keys())) this.#setDialog(surfaceId, null);
     this.#editingContexts.clear();
@@ -13443,7 +13511,9 @@ export class HostedBrowserBroker {
         this.#tabStateRevision++;
         if (this.#restoreTabs && stream.op === "change") {
           this.#dirtyTabs.delete(id);
-          this.#closedTabs.add(tabId);
+          const opening = this.openingPages.get(tabId);
+          if (opening) this.#closedOpenings.set(tabId, opening.key);
+          else this.#closedTabs.add(tabId);
         }
       }
       const active = this.#tabs.meta?.activeId ?? null;
@@ -14114,10 +14184,7 @@ export class HostedBrowserBroker {
         outlet.failedClipboardOperations.has(message.part.operationId)
       )
         return Promise.resolve();
-      if ("consumerToken" in message) {
-        const { consumerToken: _consumerToken, ...input } = message;
-        message = input;
-      }
+      if ("consumerToken" in message) delete message.consumerToken;
       if (
         !outlet.editing &&
         !outlet.basicInput &&
@@ -14381,7 +14448,7 @@ export class HostedBrowserBroker {
       message.type === "input.pointer" ||
       message.type === "input.wheel"
     ) {
-      message = { ...message, targeted: true };
+      message.targeted = true;
       if (outlet.userId && addressedSurface) {
         this.#onViewerInput?.(outlet.userId, addressedSurface);
       }
@@ -14401,7 +14468,16 @@ export class HostedBrowserBroker {
     // Released on every path, once handed off or refused: a count never released holds every
     // later seal's drain.
     try {
-      return this.#sendAdmittedViewerMessage(outlet, message, handedOff).finally(handedOff);
+      const previous = outlet.queuedInput;
+      const drain = outlet.commands.tail;
+      const delivery = this.#sendAdmittedViewerMessage(outlet, message, handedOff).finally(
+        handedOff,
+      );
+      if (!outlet.queuedInput) return delivery;
+      // The socket reader awaits each handle. Let it read ahead into one replaceable
+      // slot, applying backpressure when an incompatible run has to queue behind it.
+      void delivery.catch(() => undefined); // sendText already ends the viewer on failure
+      if (!outlet.commands.writing || (previous && previous !== outlet.queuedInput)) return drain;
     } catch (error) {
       handedOff();
       throw error;
@@ -14416,17 +14492,27 @@ export class HostedBrowserBroker {
     // The Host is the one source of a viewer's identity, sequence and generation: a viewer says
     // none of them, and anything it says is replaced. Its generation advances on its cancel and
     // on each re-target, here and nowhere else.
-    message = {
-      ...message,
-      producerId: outlet.clipboardToken,
-      inputGeneration: outlet.inputGeneration,
-      inputSequence: ++outlet.inputSequence,
-      inputSequenceStart: undefined,
-    };
+    // The schema produced a fresh message for this outlet.
+    message.producerId = outlet.clipboardToken;
+    message.inputGeneration = outlet.inputGeneration;
+    message.inputSequence = ++outlet.inputSequence;
+    message.inputSequenceStart = undefined;
     if (message.type === "input.cancel") {
-      message = { ...message, ended: undefined, releaseViewport: undefined };
+      delete message.ended;
+      delete message.releaseViewport;
       outlet.inputGeneration++;
     }
+    const continuous =
+      message.type === "input.wheel" ||
+      (message.type === "input.pointer" && message.action === "move");
+    if (
+      continuous &&
+      outlet.commands.writing &&
+      outlet.queuedInput &&
+      mergeViewerInput(outlet.queuedInput, message)
+    )
+      return Promise.resolve();
+    outlet.queuedInput = continuous ? message : null;
     if (message.type === "clipboard.paste-data") {
       if (outlet.clipboardOperations.size >= 32)
         return outlet.sendText(
@@ -14451,9 +14537,9 @@ export class HostedBrowserBroker {
             ),
           )
         : undefined;
-      message = { ...message, navigationId };
+      message.navigationId = navigationId;
     }
-    const outgoing =
+    if (
       message.type === "input.key" ||
       ((this.#snapshot?.editingVersion !== undefined || outlet.editing || outlet.basicInput) &&
         (message.type === "input.pointer" ||
@@ -14461,15 +14547,16 @@ export class HostedBrowserBroker {
           message.type === "clipboard.copy" ||
           message.type === "clipboard.cut" ||
           message.type === "clipboard.paste-data"))
-        ? { ...message, consumerToken: outlet.clipboardToken }
-        : message;
+    )
+      message.consumerToken = outlet.clipboardToken;
     // On this viewer's own lane: in the order it sent them, never behind another viewer's write
     // or an agent's access check. One still waiting when its socket ends is never written.
     let submitted = false;
     return this.#sendCommand(
-      outgoing,
+      message,
       undefined,
       () => {
+        if (outlet.queuedInput === message) outlet.queuedInput = null;
         submitted = true;
         handedOff();
       },
@@ -14478,9 +14565,10 @@ export class HostedBrowserBroker {
       undefined,
       outlet.commands,
     ).catch((error: unknown) => {
+      if (outlet.queuedInput === message) outlet.queuedInput = null;
       if (navigationId) this.#historyNavigations.delete(navigationId);
       // Written and then lost: it may have reached the page (rule 4).
-      return this.#refuseViewer(outlet, outgoing, submitted ? browserViewerInputUnknown() : error);
+      return this.#refuseViewer(outlet, message, submitted ? browserViewerInputUnknown() : error);
     });
   }
 
@@ -14587,7 +14675,7 @@ export class HostedBrowserBroker {
     recheck?: () => Promise<void>,
     shouldSend?: () => boolean,
     beforeWrite?: () => void,
-    lane: { tail: Promise<void> } = this.#hostCommands,
+    lane: { tail: Promise<void>; writing?: boolean } = this.#hostCommands,
   ): Promise<void> {
     if (
       message.type === "navigation.reload" &&
@@ -14686,9 +14774,17 @@ export class HostedBrowserBroker {
           }
           beforeWrite?.();
           onSubmit?.();
-          this.#socket.send(frame, { binary: false }, (error) =>
-            error ? reject(error) : resolve(),
-          );
+          lane.writing = true;
+          try {
+            this.#socket.send(frame, { binary: false }, (error) => {
+              lane.writing = false;
+              if (error) reject(error);
+              else resolve();
+            });
+          } catch (error) {
+            lane.writing = false;
+            reject(error);
+          }
         }),
     );
     const settled = admission ? operation.finally(() => poolHold?.release()) : operation;
@@ -14811,6 +14907,52 @@ export class BrowserConsumerAttachment {
   }
 }
 
+type ContinuousInput = Extract<BrowserClientMessage, { type: "input.pointer" | "input.wheel" }>;
+
+/** Only the unsent tail can change. Wheel runs retain the original scroll target. */
+function mergeViewerInput(queued: ContinuousInput, next: ContinuousInput): boolean {
+  if (
+    queued.type !== next.type ||
+    queued.surfaceId !== next.surfaceId ||
+    queued.inputGeneration !== next.inputGeneration ||
+    queued.subscriptionRevision !== next.subscriptionRevision ||
+    queued.geometryRevision !== next.geometryRevision ||
+    queued.captureRevision !== next.captureRevision ||
+    queued.viewportWidth !== next.viewportWidth ||
+    queued.viewportHeight !== next.viewportHeight ||
+    (queued.modifiers ?? []).join() !== (next.modifiers ?? []).join()
+  )
+    return false;
+  if (queued.type === "input.pointer" && next.type === "input.pointer") {
+    if (
+      queued.buttons !== next.buttons ||
+      queued.button !== next.button ||
+      queued.clickCount !== next.clickCount
+    )
+      return false;
+    queued.x = next.x;
+    queued.y = next.y;
+    queued.cursorSequence = next.cursorSequence;
+  } else if (queued.type === "input.wheel" && next.type === "input.wheel") {
+    const dx = queued.deltaX + next.deltaX;
+    const dy = queued.deltaY + next.deltaY;
+    // Match the runtime's boundaries for zoom, direction changes and wire limits.
+    if (
+      queued.modifiers?.includes("control") ||
+      Math.sign(queued.deltaX) !== Math.sign(next.deltaX) ||
+      Math.sign(queued.deltaY) !== Math.sign(next.deltaY) ||
+      Math.abs(dx) > 100_000 ||
+      Math.abs(dy) > 100_000
+    )
+      return false;
+    queued.deltaX = dx;
+    queued.deltaY = dy;
+  } else return false;
+  queued.inputSequenceStart ??= queued.inputSequence;
+  queued.inputSequence = next.inputSequence;
+  return true;
+}
+
 /** How often a viewer's access to its session is read again. */
 const consumerAccessRecheckMs = 5_000;
 
@@ -14845,7 +14987,8 @@ export class BrowserConsumerOutlet {
   inputGeneration = 0;
   subscriptionInputGeneration = 0;
   /** This viewer's own command lane to the runtime (`HostedBrowserBroker.#sendCommand`). */
-  readonly commands = { tail: Promise.resolve() };
+  readonly commands = { tail: Promise.resolve(), writing: false };
+  queuedInput: ContinuousInput | null = null;
   readonly peer: BrowserConsumerPeer;
   readonly mode: BrowserConsumerMode;
   readonly #stillVisible: () => Promise<boolean>;
@@ -15295,6 +15438,7 @@ const editingServerKinds = new Set<string>([
 ]);
 
 interface BrowserTabOpenBudget {
+  readonly claimPage?: (sessionId: BrowserSessionId, id: BrowserSurfaceId) => void;
   readonly confirmed?: true;
   readonly signal: AbortSignal;
   readonly expiresAt: number;

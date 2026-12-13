@@ -984,15 +984,9 @@ export class TabService implements TabServicePort {
     let rollbackOpen: (() => void) | undefined;
     let pageFence: PluginPageActivation | undefined;
     if (target.kind === "page")
-      write = await this.options.pages.open(
-        actor,
-        target,
-        operationKey(actor, key),
-        typed,
-        (rollback) => {
-          rollbackOpen = rollback;
-        },
-      );
+      write = await this.options.pages.open(actor, target, hash, typed, (rollback) => {
+        rollbackOpen = rollback;
+      });
     else if (target.kind === "plugin") {
       const page = await pluginPage(this.options.store.database, ownerId, target.pluginId);
       pageFence = page.activation;
@@ -1041,7 +1035,7 @@ export class TabService implements TabServicePort {
     try {
       result = await this.options.store.open(
         write,
-        operationKey(actor, key),
+        hash,
         async (tx) => {
           const authority = await this.#writeAuthority(actor, tx);
           await authority.authorize(target);
@@ -1067,10 +1061,16 @@ export class TabService implements TabServicePort {
     const meta = tabMutationMeta(result);
     const responseLayout = meta.replayed && meta.currentLayout ? meta.currentLayout : result.layout;
     try {
-      if (write.kind === "page") await this.options.pages.admitted?.(write);
+      if (write.kind === "page") {
+        const inserted = meta.insertedPage;
+        if (inserted?.pageBinding)
+          await this.options.pages.admitted?.(inserted, inserted.pageBinding.sessionId);
+        else await this.options.pages.admitted?.(write);
+      }
       const openedId = result.tabIds[0];
       if (!openedId) notFound();
       const baseVersion = this.#catalogs.get(ownerId)?.version ?? 0;
+      // Admission can reconcile a newer descriptor or a physical close.
       const row = await this.options.store.get(ownerId, openedId);
       if (!row) notFound();
       if (!meta.replayed && actor.kind === "person") {

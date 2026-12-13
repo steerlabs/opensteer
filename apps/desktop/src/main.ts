@@ -3388,6 +3388,11 @@ async function runDesktop(
   const starting = mainProcess.start({ openWindow });
   if (webLinks.pending || mcpAuthorizationLinks.pending) void mainProcess.activate();
   await starting;
+  if (!shutdown.requested) {
+    // Pre-warm the hidden encoder renderer and codec probe off the launch critical path so
+    // the first opened tab avoids hidden-window cold-start latency.
+    void tabCapture.start().catch(() => undefined);
+  }
 
   function handleAsyncFatal(error: unknown): void {
     if (shutdown.requested || fatal) return;

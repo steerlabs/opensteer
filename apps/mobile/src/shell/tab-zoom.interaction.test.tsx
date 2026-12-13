@@ -5,16 +5,19 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /*
- * A tab opening out of its card: the card grows over the pane, its page is pushed under it only
- * once it fills the pane, and it lets go when the page says it is there.
+ * A tab opening out of its card: the destination is pushed immediately underneath the growing
+ * card overlay so activation, media subscription, and first frame overlap with the 320 ms grow
+ * transition; the overlay releases once both the grow animation has finished and the page has
+ * arrived (or the fallback timer fires).
  *
  * What can go wrong:
- * - the page is pushed while the card is still growing, so building it holds the card's frames;
- * - the page is never pushed, or is pushed twice, or a second card opens while one grows;
- * - the card stays over a page that is there, or over one that never says so;
- * - where a page takes more room than the grid (the shell turns the zoom off), under Reduce
- *   Motion, or before the pane can be measured, the tab does not open at all;
- * - Android's Back during the grow leaves the grid while the page is pushed anyway.
+ * - pushing waits for the 320 ms grow animation instead of overlapping with it;
+ * - the overlay releases before the grow finishes or before the destination arrives;
+ * - the page is pushed twice, or a second card opens while one grows;
+ * - the card stays over a page that never arrives, or stays after cancelling on back navigation;
+ * - where the shell turns the zoom off, under Reduce Motion, or before the pane can be measured,
+ *   the tab does not open at all;
+ * - Android's Back during the grow leaves the grid behind while the overlay stays stuck.
  */
 
 const harness = vi.hoisted(() => ({
@@ -124,21 +127,61 @@ async function finish(): Promise<void> {
 const growing = (container: HTMLElement) => container.querySelector("[data-picture]") !== null;
 
 describe("a tab opening out of its card", () => {
-  it("grows the card alone, pushes its page once it fills the pane, and lets go when the page is there", async () => {
+  it("pushes immediately underneath the expanding card and releases once both grow and arrival finish", async () => {
     const { container, zoom } = await mount();
     const push = vi.fn();
     await act(async () => zoom.open(card, push));
-    expect(growing(container)).toBe(true);
-    // Still growing: nothing is built under it yet.
-    expect(push).not.toHaveBeenCalled();
-    await finish();
+    // Destination mounts immediately without waiting 320 ms for the grow animation.
     expect(push.mock.calls).toEqual([["card"]]);
-    // The page is being built: the card holds its picture over it.
     expect(growing(container)).toBe(true);
+    // Grow finishes before destination arrives: overlay holds until arrival.
+    await finish();
+    expect(growing(container)).toBe(true);
+    expect(push).toHaveBeenCalledOnce();
     await act(async () => zoom.arrived());
     await finish();
     expect(growing(container)).toBe(false);
     expect(push).toHaveBeenCalledOnce();
+  });
+
+  it("holds the expanding overlay until the grow finishes even when the destination arrives early", async () => {
+    const { container, zoom } = await mount();
+    const push = vi.fn();
+    await act(async () => zoom.open(card, push));
+    expect(push.mock.calls).toEqual([["card"]]);
+    expect(growing(container)).toBe(true);
+    // Destination arrives while the 320 ms grow is still running.
+    await act(async () => zoom.arrived());
+    expect(growing(container)).toBe(true);
+    // Grow completes -> fade starts -> fade completes -> overlay released.
+    await finish();
+    expect(growing(container)).toBe(true);
+    await finish();
+    expect(growing(container)).toBe(false);
+  });
+
+  it("cancels an in-flight zoom cleanly on back navigation without affecting a newer zoom", async () => {
+    const { container, zoom } = await mount();
+    const first = vi.fn();
+    const second = vi.fn();
+    await act(async () => zoom.open(card, first));
+    const firstId = zoom.activeId?.() ?? null;
+    expect(firstId).not.toBeNull();
+    expect(growing(container)).toBe(true);
+
+    // Mismatched ID does nothing.
+    await act(async () => zoom.cancel?.((firstId ?? 0) + 99));
+    expect(growing(container)).toBe(true);
+
+    // Matching ID releases the overlay immediately and unlocks the next open.
+    await act(async () => zoom.cancel?.(firstId!));
+    expect(growing(container)).toBe(false);
+    expect(zoom.activeId?.() ?? null).toBeNull();
+    expect(harness.back).toEqual([]);
+
+    await act(async () => zoom.open(card, second));
+    expect(second.mock.calls).toEqual([["card"]]);
+    expect(growing(container)).toBe(true);
   });
 
   it("lets go of a page that never says it is there", async () => {
@@ -174,17 +217,109 @@ describe("a tab opening out of its card", () => {
     const second = vi.fn();
     await act(async () => zoom.open(card, first));
     await act(async () => zoom.open({ ...card, x: 203 }, second));
-    expect(harness.back.at(-1)?.()).toBe(true);
-    await finish();
     expect(first.mock.calls).toEqual([["card"]]);
     expect(second).not.toHaveBeenCalled();
+    expect(harness.back.at(-1)?.()).toBe(true);
+    await finish();
     await act(async () => zoom.arrived());
     await finish();
     // Gone, the card gives Back back, and the next card opens.
     expect(harness.back).toEqual([]);
     await act(async () => zoom.open(card, second));
-    await finish();
     expect(second.mock.calls).toEqual([["card"]]);
+    await finish();
+  });
+
+  it("keeps TabZoom context identity stable across enabled and reduceMotion flips after zoom completion", async () => {
+    const seenZooms: TabZoom[] = [];
+    function Observer(): ReactNode {
+      const zoom = useTabZoom();
+      if (zoom !== null) seenZooms.push(zoom);
+      return null;
+    }
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+
+    await act(async () =>
+      root.render(
+        <TabZoomLayer enabled>
+          <Observer />
+        </TabZoomLayer>,
+      ),
+    );
+    const initialZoom = seenZooms.at(-1)!;
+
+    // Complete an initial zoom.
+    await act(async () => initialZoom.open(card, () => undefined));
+    const firstId = initialZoom.activeId?.() ?? undefined;
+    expect(firstId).toBeDefined();
+    await finish();
+    await act(async () => initialZoom.arrived(firstId));
+    await finish();
+    expect(growing(container)).toBe(false);
+
+    // Flip `enabled` and `reduceMotion`: context object identity MUST stay identical so mounted
+    // screens never re-run arrival effects or emit `cancel(undefined)`.
+    harness.reduceMotion = true;
+    await act(async () =>
+      root.render(
+        <TabZoomLayer enabled={false}>
+          <Observer />
+        </TabZoomLayer>,
+      ),
+    );
+    expect(seenZooms.at(-1)).toBe(initialZoom);
+
+    harness.reduceMotion = false;
+    await act(async () =>
+      root.render(
+        <TabZoomLayer enabled>
+          <Observer />
+        </TabZoomLayer>,
+      ),
+    );
+    expect(seenZooms.at(-1)).toBe(initialZoom);
+
+    // Subsequent open still works cleanly and reads the updated refs.
+    const push = vi.fn();
+    await act(async () => initialZoom.open(card, push));
+    expect(push.mock.calls).toEqual([["card"]]);
+    expect(growing(container)).toBe(true);
+  });
+
+  it("ignores stale arrived(firstId) callbacks from a cancelled zoom after a second card opens", async () => {
+    const { container, zoom } = await mount();
+    const first = vi.fn();
+    const second = vi.fn();
+
+    await act(async () => zoom.open(card, first));
+    const firstId = zoom.activeId?.() ?? undefined;
+    expect(firstId).toBeDefined();
+    expect(growing(container)).toBe(true);
+
+    // Rapid cancel of card 1 + immediate tap of card 2 before card 1's rAF fires.
+    await act(async () => zoom.cancel(firstId));
+    expect(growing(container)).toBe(false);
+
+    await act(async () => zoom.open({ ...card, x: 203 }, second));
+    const secondId = zoom.activeId?.() ?? undefined;
+    expect(secondId).toBeDefined();
+    expect(secondId).not.toBe(firstId);
+    expect(growing(container)).toBe(true);
+
+    // Card 1's late rAF arrives with firstId, then card 2 finishes growing:
+    // card 2 MUST stay up until its own `arrived(secondId)` fires.
+    await act(async () => zoom.arrived(firstId));
+    await finish();
+    expect(growing(container)).toBe(true);
+    expect(harness.ends).toEqual([]);
+
+    // Card 2 arrives with its own ID -> fade starts and overlay releases cleanly.
+    await act(async () => zoom.arrived(secondId));
+    await finish();
+    expect(growing(container)).toBe(false);
   });
 });
 

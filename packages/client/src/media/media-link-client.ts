@@ -236,6 +236,7 @@ export class MediaLinkClient {
   readonly #channelsByRequest = new Map<string, SharedStreamChannel>();
   readonly #handles = new Map<number, StreamHandle>();
 
+  readonly #preconnects = new Set<() => void>();
   #transport: BinaryMediaTransport | null = null;
   #nextId = 1;
   #reconnectAttempts = 0;
@@ -258,6 +259,29 @@ export class MediaLinkClient {
       total += ch.subscribers.size;
     }
     return total;
+  }
+
+  /** A short hold on the authenticated transport alone. No target or viewer is created. */
+  preconnect(onEnd?: () => void): () => void {
+    if (this.#disposed || this.#paused || this.#updateRequired) {
+      if (onEnd) queueMicrotask(onEnd);
+      return () => {};
+    }
+    this.#ensureConnected();
+    const release = () => {
+      if (!this.#preconnects.delete(release)) return;
+      clearTimeout(timer);
+      onEnd?.();
+      if (!this.#preconnects.size && !this.#channelsByKey.size && this.#idleTimer === null)
+        this.#disconnectIdle();
+    };
+    const timer = setTimeout(release, 15_000);
+    this.#preconnects.add(release);
+    return release;
+  }
+
+  #endPreconnects(): void {
+    for (const release of this.#preconnects) release();
   }
 
   subscribe(request: MediaSubscriptionRequest): MediaSubscriptionHandle {
@@ -350,6 +374,8 @@ export class MediaLinkClient {
       },
       requestKeyframe: () => {
         if (local.closed || !channel.handle) return;
+        // An explicit decoder recovery supersedes this OPEN's first-picture request.
+        if (local.watchdog?.keyframe != null) clearTimeout(local.watchdog.keyframe);
         this.#sendKeyRequest(channel.handle);
       },
       setViewLongSide: (longSide) => {
@@ -394,6 +420,7 @@ export class MediaLinkClient {
   pause(): void {
     if (this.#disposed || this.#paused) return;
     this.#paused = true;
+    this.#endPreconnects();
     for (const ch of this.#channelsByKey.values()) {
       this.#clearResubscribeTimer(ch);
       this.#endHostSubscription(ch);
@@ -417,7 +444,7 @@ export class MediaLinkClient {
   /** Forces an immediate reconnect (e.g. after network change or tab wake). */
   reconnect(): void {
     if (this.#disposed || this.#updateRequired || this.#paused) return;
-    if (this.#channelsByKey.size === 0) return this.#disconnectIdle();
+    if (!this.#channelsByKey.size && !this.#preconnects.size) return this.#disconnectIdle();
     if (this.#reconnectTimer !== null) {
       clearTimeout(this.#reconnectTimer);
       this.#reconnectTimer = null;
@@ -460,6 +487,7 @@ export class MediaLinkClient {
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
+    this.#endPreconnects();
     if (this.#reconnectTimer !== null) {
       clearTimeout(this.#reconnectTimer);
       this.#reconnectTimer = null;
@@ -516,6 +544,7 @@ export class MediaLinkClient {
         if (this.#transport !== transport) return;
         this.#clearIdleTimer();
         this.#transport = null;
+        this.#endPreconnects();
         if (code === updateRequiredCloseCode) {
           this.#requireUpdate();
           return;
@@ -541,6 +570,7 @@ export class MediaLinkClient {
 
   #requireUpdate(): void {
     this.#updateRequired = true;
+    this.#endPreconnects();
     for (const ch of this.#channelsByKey.values()) {
       this.#clearResubscribeTimer(ch);
       this.#endHostSubscription(ch);
@@ -987,7 +1017,7 @@ export class MediaLinkClient {
 
   #scheduleIdleDisconnect(): void {
     if (
-      this.#idleDisconnectMs <= 0 ||
+      (this.#idleDisconnectMs <= 0 && !this.#preconnects.size) ||
       this.#disposed ||
       this.#paused ||
       this.#updateRequired ||
@@ -999,7 +1029,7 @@ export class MediaLinkClient {
     this.#clearIdleTimer();
     this.#idleTimer = setTimeout(() => {
       this.#idleTimer = null;
-      if (this.#channelsByKey.size === 0) this.#disconnectIdle();
+      if (!this.#channelsByKey.size && !this.#preconnects.size) this.#disconnectIdle();
     }, this.#idleDisconnectMs);
   }
 

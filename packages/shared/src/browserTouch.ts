@@ -1,4 +1,6 @@
 interface Contact {
+  /** Native event clock, when supplied. Only differences between samples are used. */
+  readonly timeStamp?: number;
   readonly x: number;
   readonly y: number;
 }
@@ -33,6 +35,7 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
         lastX: number;
         lastY: number;
         time: number;
+        received: number;
         mode: "tap" | "scroll" | "menu" | "drag";
         vx: number;
         vy: number;
@@ -42,7 +45,8 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
   let generation = 0;
   let longPress: ReturnType<typeof setTimeout> | null = null;
   let stopFrame: (() => void) | null = null;
-  let stopWheelFrame: (() => void) | null = null;
+  let stopMotionFrame: (() => void) | null = null;
+  let pendingDrag = false;
   let pendingWheel: { point: Point; dx: number; dy: number } | null = null;
   const schedule =
     options.schedule ??
@@ -54,29 +58,45 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
     if (longPress !== null) clearTimeout(longPress);
     longPress = null;
   };
-  const discardWheel = () => {
-    stopWheelFrame?.();
-    stopWheelFrame = null;
+  const discardMotion = () => {
+    stopMotionFrame?.();
+    stopMotionFrame = null;
     pendingWheel = null;
+    pendingDrag = false;
   };
-  const flushWheel = (): boolean => {
-    stopWheelFrame?.();
-    stopWheelFrame = null;
+  const flushMotion = (): boolean => {
     const queued = pendingWheel;
+    const drag = pendingDrag;
     pendingWheel = null;
-    if (!queued) return true;
-    const ok = options.wheel(
-      queued.point,
-      Math.max(-100000, Math.min(100000, queued.dx)),
-      Math.max(-100000, Math.min(100000, queued.dy)),
-    );
+    pendingDrag = false;
+    if (!held || !options.usable()) {
+      cancel();
+      return false;
+    }
+    const ok = drag
+      ? options.pointer(held.lastPoint, "move", "none")
+      : !queued ||
+        options.wheel(
+          queued.point,
+          Math.max(-100000, Math.min(100000, queued.dx)),
+          Math.max(-100000, Math.min(100000, queued.dy)),
+        );
     if (!ok) cancel();
     return ok;
+  };
+  const sendMotion = () => {
+    if (stopMotionFrame || !flushMotion()) return;
+    const epoch = generation;
+    stopMotionFrame = schedule(() => {
+      if (epoch !== generation) return;
+      stopMotionFrame = null;
+      if (pendingWheel || pendingDrag) sendMotion();
+    });
   };
   const cancel = () => {
     generation++;
     stopLongPress();
-    discardWheel();
+    discardMotion();
     stopFrame?.();
     stopFrame = null;
     const previous = held;
@@ -94,8 +114,9 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
     return false;
   };
   const fling = (point: Point, vx: number, vy: number) => {
+    if (!Number.isFinite(vx) || !Number.isFinite(vy)) return;
     const speed = Math.hypot(vx, vy);
-    if (speed < 0.05) return;
+    if (!Number.isFinite(speed) || speed < 0.05) return;
     const bound = Math.min(1, 6 / speed);
     vx *= bound;
     vy *= bound;
@@ -133,12 +154,17 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
     start(start: TouchStart<Point>) {
       cancel();
       if (blocked || !options.usable()) return;
+      const received = performance.now();
       held = {
         ...start,
         lastPoint: start.point,
         lastX: start.x,
         lastY: start.y,
-        time: performance.now(),
+        time:
+          start.timeStamp !== undefined && Number.isFinite(start.timeStamp)
+            ? start.timeStamp
+            : received,
+        received,
         mode: start.drag ? "drag" : "tap",
         vx: 0,
         vy: 0,
@@ -171,7 +197,8 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
       if (current.mode === "menu") return;
       if (current.mode === "drag") {
         current.lastPoint = next.point;
-        if (!options.pointer(next.point, "move", "none")) cancel();
+        pendingDrag = true;
+        sendMotion();
         return;
       }
       if (current.mode === "tap") {
@@ -183,13 +210,24 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
       }
       const dx = (current.lastX - next.x) * current.scale;
       const dy = (current.lastY - next.y) * current.scale;
-      const now = performance.now();
-      const dt = now - current.time;
-      if (dt > 0) {
-        current.vx = dt <= 80 ? dx / dt : 0;
-        current.vy = dt <= 80 ? dy / dt : 0;
+      if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+        cancel();
+        return;
       }
-      current.time = now;
+      current.received = performance.now();
+      // The start sample selects one clock for the entire gesture.
+      const now = Number.isFinite(current.timeStamp) ? next.timeStamp : current.received;
+      if (now === undefined || !Number.isFinite(now)) {
+        current.vx = 0;
+        current.vy = 0;
+      } else {
+        const dt = now - current.time;
+        if (dt !== 0) {
+          current.vx = dt > 0 && dt <= 80 ? dx / dt : 0;
+          current.vy = dt > 0 && dt <= 80 ? dy / dt : 0;
+        }
+        current.time = now;
+      }
       current.lastX = next.x;
       current.lastY = next.y;
       if (
@@ -197,31 +235,20 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
         ((pendingWheel.dx !== 0 && dx !== 0 && Math.sign(pendingWheel.dx) !== Math.sign(dx)) ||
           (pendingWheel.dy !== 0 && dy !== 0 && Math.sign(pendingWheel.dy) !== Math.sign(dy)))
       ) {
-        if (!flushWheel()) return;
+        if (!flushMotion()) return;
       }
       if (pendingWheel) {
         pendingWheel.dx += dx;
         pendingWheel.dy += dy;
       } else {
         pendingWheel = { point: current.point, dx, dy };
-        const epoch = generation;
-        stopWheelFrame = schedule(() => {
-          if (epoch !== generation) return;
-          if (!options.usable()) {
-            cancel();
-            return;
-          }
-          flushWheel();
-        });
       }
+      sendMotion();
     },
     release() {
       const current = held;
-      if (current?.mode === "scroll") {
-        if (!flushWheel()) return;
-      } else {
-        discardWheel();
-      }
+      if ((pendingWheel || pendingDrag) && !flushMotion()) return;
+      discardMotion();
       held = null;
       stopLongPress();
       options.contact(null);
@@ -238,7 +265,7 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
         if (!options.pointer(current.lastPoint, "up", "left"))
           options.cancelPointer(current.lastPoint);
         options.onDragEnd?.();
-      } else if (current.mode === "scroll" && performance.now() - current.time <= 80)
+      } else if (current.mode === "scroll" && performance.now() - current.received <= 80)
         fling(current.point, current.vx, current.vy);
     },
   };

@@ -4,6 +4,7 @@ import { MediaCodec, type MediaConfigBody } from "@opensteer/media";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
+import * as workspace from "../components/workspace/workspace-context.js";
 import { MediaStreamCanvas } from "./media-stream-canvas.js";
 import type { ViewerSurfaceSnapshot, WebMediaViewerClient } from "./media-viewer-client.js";
 
@@ -46,7 +47,11 @@ function mount() {
     setVisible: vi.fn(),
   }));
   const mediaViewer = { attachCanvas };
-  const render = (zoomScale = 1, allowUpscale = false) =>
+  const render = (
+    zoomScale = 1,
+    allowUpscale = false,
+    props: Partial<Parameters<typeof MediaStreamCanvas>[0]> = {},
+  ) =>
     act(() =>
       root!.render(
         <MediaStreamCanvas
@@ -56,6 +61,7 @@ function mount() {
           onState={onState}
           target={{ kind: "browser", sessionId: "browser-a", surfaceId }}
           zoomScale={zoomScale}
+          {...props}
         />,
       ),
     );
@@ -136,4 +142,110 @@ it("debounces zoomed resolution requests, clamps them, and keeps the canvas atta
   expect(resize).toHaveBeenLastCalledWith(256);
   expect(attachCanvas).toHaveBeenCalledOnce();
   expect(detach).not.toHaveBeenCalled();
+});
+
+it("starts a selected nonempty stage immediately, then follows intersection without reattaching for cosmetic changes", () => {
+  let intersect!: (isIntersecting: boolean) => void;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(cb: (entries: { isIntersecting: boolean }[]) => void) {
+        intersect = (isIntersecting) => cb([{ isIntersecting }]);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const { render, attachCanvas, stage, detach, draw } = mount();
+  render(1, false, { foreground: true, ariaLabel: "Page", role: "img" });
+  expect(attachCanvas.mock.calls[0]![1].visible).toBe(true);
+  const canvas = stage.querySelector("canvas");
+  draw({ ...config, crop: { x: 0, y: 0, width: 200, height: 100 } });
+  expect(stage.style.getPropertyValue("--browser-frame-width")).toBe("200px");
+  render(1, true, { foreground: true, ariaLabel: "Renamed", role: "presentation" });
+  expect(stage.querySelector("canvas")).toBe(canvas);
+  expect(canvas?.getAttribute("aria-label")).toBe("Renamed");
+  expect(canvas?.getAttribute("role")).toBe("presentation");
+  expect(stage.style.getPropertyValue("--browser-frame-width")).toBe("600px");
+  expect(attachCanvas).toHaveBeenCalledOnce();
+  expect(detach).not.toHaveBeenCalled();
+  const attachment = attachCanvas.mock.results[0]!.value;
+  intersect(false);
+  intersect(true);
+  expect(vi.mocked(attachment.setVisible).mock.calls).toEqual([[false], [true]]);
+});
+
+it("waits for bounds and never starts a hidden or unobserved watch surface eagerly", () => {
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const { render, attachCanvas, stage } = mount();
+  vi.mocked(stage.getBoundingClientRect).mockReturnValue(new DOMRect(0, 0, 0, 0));
+  render(1, false, { foreground: true });
+  expect(attachCanvas.mock.calls[0]![1].visible).toBe(false);
+  vi.mocked(stage.getBoundingClientRect).mockReturnValue(new DOMRect(0, 0, 500, 300));
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(attachCanvas.mock.results[0]!.value.setVisible).toHaveBeenCalledWith(true);
+  render(1, false, { foreground: false });
+  expect(attachCanvas.mock.results[0]!.value.setVisible).toHaveBeenLastCalledWith(false);
+  render(1, false, { mode: "watch" });
+  expect(attachCanvas.mock.lastCall![1].visible).toBe(false);
+});
+
+it("uses the same rect for a poster and live frame, without granting poster input or rewriting CSS", () => {
+  const { render, attachCanvas, stage, onState, draw } = mount();
+  render();
+  const poster = {
+    key: "poster",
+    phase: "connecting",
+    stale: true,
+    picture: "poster",
+    config: null,
+    displayedEpoch: null,
+    displayedGeometryRevision: null,
+    posterSize: { width: 200, height: 100 },
+  } as const;
+  const options = attachCanvas.mock.lastCall![1];
+  act(() => options.onState(poster));
+  expect(onState).toHaveBeenLastCalledWith(poster, null);
+  expect(stage.style.getPropertyValue("--browser-frame-width")).toBe("600px");
+  act(() => options.onState({ ...poster, config }));
+  const write = vi.spyOn(stage.style, "setProperty");
+  draw();
+  expect(write).not.toHaveBeenCalled();
+  expect(stage.style.getPropertyValue("--browser-frame-left")).toBe("150.25px");
+});
+
+it("rejects late snapshots from a detached target before reporting a replacement", () => {
+  const { render, attachCanvas, stage, onState, draw } = mount();
+  render();
+  draw();
+  const canvas = stage.querySelector("canvas");
+  const previous = attachCanvas.mock.lastCall![1];
+  render(1, false, { target: { kind: "browser", sessionId: "next", surfaceId } });
+  expect(stage.querySelector("canvas")).not.toBe(canvas);
+  expect(stage.style.getPropertyValue("--browser-frame-width")).toBe("");
+  previous.onState(onState.mock.lastCall![0]);
+  expect(onState).toHaveBeenCalledOnce();
+});
+
+it("reports the final demand as soon as both the seam and dock have settled", () => {
+  const layout = new workspace.LayoutPhaseStore();
+  vi.spyOn(workspace, "useOptionalWorkspace").mockReturnValue({
+    layout,
+  } as workspace.WorkspaceState);
+  const { render, stage, resize, attachCanvas } = mount();
+  render();
+  layout.hold(true);
+  layout.set("settling");
+  vi.mocked(stage.getBoundingClientRect).mockReturnValue(new DOMRect(0, 0, 1000, 500));
+  layout.hold(false);
+  expect(resize).not.toHaveBeenCalled();
+  layout.set("settled");
+  expect(resize.mock.calls).toEqual([[2000]]);
+  expect(attachCanvas).toHaveBeenCalledOnce();
 });

@@ -21,6 +21,7 @@ import {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const batchEnvelopeOverheadBytes = 128;
+const motionWindow = 4;
 const maxQueuedEvents = 8_192;
 const maxQueuedBytes = 2 * 1_024 * 1_024;
 const stoppedWords = "Typing stopped. Some of it may not have arrived: check the text.";
@@ -69,6 +70,7 @@ interface Pending {
   readonly atomic: boolean;
   readonly eventCount: number;
   readonly onlyMove: boolean;
+  readonly motion: boolean;
   readonly mayHaveEffect: boolean;
   readonly affectsHold: boolean;
   readonly deadline: number;
@@ -176,6 +178,11 @@ export class DisplayEditingSession {
     });
   }
   #set(patch: Partial<DisplayEditingSnapshot>): void {
+    if (
+      (!("context" in patch) || patch.context === this.#state.context) &&
+      (!("receipt" in patch) || patch.receipt === this.#state.receipt)
+    )
+      return;
     this.#state = { ...this.#state, ...patch };
     for (const listener of this.#listeners) listener();
   }
@@ -200,7 +207,7 @@ export class DisplayEditingSession {
       caller.remainingEvents -= eventsTaken;
       if (caller.remainingEvents <= 0) this.#settle(caller, undefined, result);
     }
-    if (!this.#pending.size && this.#queue.length) this.#drain();
+    this.#drain();
   }
   /**
    * One stop path for timeout, refusal, send failure, the queue bound, blur, layout/scope change
@@ -213,6 +220,7 @@ export class DisplayEditingSession {
     options: {
       readonly reason?: string;
       readonly settledRefusal?: boolean;
+      readonly failedBatch?: Pending;
       readonly recordReceipt?: boolean;
       readonly resetLease?: boolean;
       readonly releaseGeometry?: number | null;
@@ -221,6 +229,31 @@ export class DisplayEditingSession {
   ): boolean {
     const pendingList = [...new Set(this.#pending.values())];
     if (options.unregistered) pendingList.push(options.unregistered);
+    // Pure pointer/mouse moves with nothing held recover on a live refusal or timeout.
+    if (
+      (cause === "timeout" || cause === "refused") &&
+      !this.#disposed &&
+      this.#scope !== null &&
+      this.#geometry !== null &&
+      this.#held.size === 0 &&
+      pendingList.length > 0 &&
+      pendingList.every((pending) => pending.onlyMove) &&
+      options.failedBatch &&
+      this.#queue.every((entry) => !entry.atomic && !entry.copy && entry.events.every(isMove))
+    ) {
+      const error = this.#refuse(
+        options.reason ?? "timeout",
+        message,
+        options.settledRefusal === true,
+      );
+      const failed = options.failedBatch;
+      clearTimeout(failed.timer);
+      for (const sequence of failed.sequences) this.#pending.delete(sequence);
+      for (const { caller } of failed.callers) this.#settle(caller, error);
+      this.#drain();
+      return true;
+    }
+
     for (const pending of pendingList) {
       clearTimeout(pending.timer);
       for (const sequence of pending.sequences) this.#pending.delete(sequence);
@@ -231,31 +264,12 @@ export class DisplayEditingSession {
     );
     const unknown = pendingList.some(
       (pending) =>
-        pending.sent && pending.mayHaveEffect && (pending.dispatched || !options.settledRefusal),
+        pending.sent &&
+        pending.mayHaveEffect &&
+        (pending.dispatched ||
+          !options.settledRefusal ||
+          (options.failedBatch && pending !== options.failedBatch)),
     );
-    // Pure pointer/mouse moves with nothing held recover on a live refusal or timeout.
-    if (
-      (cause === "timeout" || cause === "refused") &&
-      !this.#disposed &&
-      this.#scope !== null &&
-      this.#geometry !== null &&
-      this.#held.size === 0 &&
-      pendingList.length > 0 &&
-      pendingList.every((pending) => pending.onlyMove) &&
-      this.#queue.length > 0 &&
-      this.#queue.every((entry) => !entry.atomic && !entry.copy && entry.events.every(isMove))
-    ) {
-      const error = this.#refuse(
-        options.reason ?? "timeout",
-        message,
-        options.settledRefusal === true,
-      );
-      for (const pending of pendingList)
-        for (const { caller } of pending.callers) this.#settle(caller, error);
-      this.#drain();
-      return true;
-    }
-
     const dropped = this.#queue.splice(0);
     this.#queuedEvents = 0;
     this.#queuedBytes = 0;
@@ -402,6 +416,7 @@ export class DisplayEditingSession {
       const reason = message.reason ?? (message.outcome === "stale" ? "stale" : "unsupported");
       this.#stop("refused", refusalWords[reason], {
         reason,
+        failedBatch: pending,
         settledRefusal: true,
         recordReceipt: true,
       });
@@ -534,6 +549,7 @@ export class DisplayEditingSession {
       this.#disposed ||
       !this.#scope ||
       geometry === null ||
+      geometry !== this.#geometry ||
       snapshot.display?.state !== "live" ||
       geometry !== snapshot.display.generation
     )
@@ -554,8 +570,7 @@ export class DisplayEditingSession {
       tail.mutatesClipboard === mutatesClipboard &&
       tail.events.length === 1 &&
       events.length === 1 &&
-      merges(tail.events[0]!) &&
-      merges(events[0]!)
+      compatibleMotion(tail.events[0]!, events[0]!)
         ? mergeDisplayInput(tail.events[0]!, events[0]!)
         : null;
     const eventBytes = merged ? [serializedEventBytes(merged)] : events.map(serializedEventBytes);
@@ -594,12 +609,16 @@ export class DisplayEditingSession {
       }
       this.#queuedEvents = nextEvents;
       this.#queuedBytes = nextBytes;
-      if (!this.#pending.size) this.#drain();
+      this.#drain();
     });
   }
   /** Packs the head of `#queue` into one wire batch and sends it at the device's pace. */
   #drain(): void {
-    if (this.#pending.size || !this.#queue.length) return;
+    if (!this.#queue.length || this.#pending.size >= motionWindow) return;
+    // A batch containing any non-motion input runs alone. The lease preserves wire order
+    // within a batch, including presses/releases packed together after an earlier barrier.
+    if (this.#pending.size)
+      for (const pending of this.#pending.values()) if (!pending.motion) return;
     const geometry = this.#queue[0]!.geometry;
     const batchEvents: DisplayInputEvent[] = [];
     const batchCallers: { readonly caller: Caller; readonly eventsTaken: number }[] = [];
@@ -613,6 +632,7 @@ export class DisplayEditingSession {
     while (this.#queue.length) {
       const entry = this.#queue[0]!;
       if (entry.geometry !== geometry) break;
+      if (this.#pending.size && (entry.atomic || entry.copy || !entry.events.every(merges))) break;
       if (entry.copy || entry.atomic) {
         if (batchEvents.length) break;
         this.#queue.shift();
@@ -701,7 +721,8 @@ export class DisplayEditingSession {
       copy,
       atomic,
       eventCount: events.length,
-      onlyMove: events.length > 0 && events.every(isMove),
+      motion: !copy && !atomic && events.every(merges),
+      onlyMove: !copy && !atomic && events.length > 0 && events.every(isMove),
       affectsHold:
         this.#held.size > 0 ||
         events.some(
@@ -720,6 +741,7 @@ export class DisplayEditingSession {
         () =>
           this.#stop("timeout", "This device didn’t respond. Try again.", {
             reason: "timeout",
+            failedBatch: pending,
             recordReceipt: true,
           }),
         displayInputPatienceMs,
@@ -791,6 +813,13 @@ function isMove(event: DisplayInputEvent): boolean {
 }
 function merges(event: DisplayInputEvent): boolean {
   return event.kind === "scroll" || isMove(event);
+}
+function compatibleMotion(last: DisplayInputEvent, next: DisplayInputEvent): boolean {
+  if (last.kind === "scroll" && next.kind === "scroll")
+    return (
+      last.x === next.x && last.y === next.y && last.dx * next.dx >= 0 && last.dy * next.dy >= 0
+    );
+  return isMove(last) && isMove(next);
 }
 function releasesHeld(held: ReadonlySet<string>, event: DisplayInputEvent): boolean {
   if (event.kind === "pointer")

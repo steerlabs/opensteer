@@ -1665,3 +1665,28 @@ it("moves a window's Keyboard into More where its bar would leave its name no ro
   expect(inBar()).toBeNull();
   expect(inMore()).toContain("Keyboard");
 });
+
+it("does not resubscribe or reset the decoder when only the cosmetic label prop changes", async () => {
+  const view = await setup(true, "android", true, false, "live");
+  const connectsBefore = view.connect.mock.calls.length;
+  const resetsBefore = state.resets.length;
+  const epochBefore = state.epoch;
+
+  await act(async () => {
+    root!.render(
+      <ComputerDisplay
+        active
+        hostClient={view.client}
+        label="Renamed Phone"
+        machineId={view.client.getSnapshot().machines[0]!.id}
+        phone
+        preserveLastFrame
+        source={{ kind: "task-session", sessionId }}
+      />,
+    );
+  });
+
+  expect(view.connect.mock.calls.length).toBe(connectsBefore);
+  expect(state.resets.length).toBe(resetsBefore);
+  expect(state.epoch).toBe(epochBefore);
+});

@@ -1383,3 +1383,43 @@ it("invalidates an in-flight open on blur even if New tab regains focus before i
 
   expect(state.dispatch).not.toHaveBeenCalled();
 });
+
+it("preconnects native media only on webpage submit, never speculatively on keystrokes", async () => {
+  const { registerMobileMediaHost } = await import("../browser/media-host-registry.js");
+  const preconnectMediaLink = vi.fn();
+  const g = globalThis as {
+    expo?: { modules?: { PhoneDisplay?: { preconnectMediaLink?: typeof preconnectMediaLink } } };
+  };
+  const prevExpo = g.expo;
+  g.expo = { modules: { PhoneDisplay: { preconnectMediaLink } } };
+  try {
+    const w = await setup();
+    registerMobileMediaHost(w.host, {
+      origin: "https://media-open.example",
+      authorization: {
+        cached: () => "Bearer tok-submit",
+        current: async () => "Bearer tok-submit",
+      },
+    });
+    await w.render();
+    await press("Work · Mac mini");
+
+    // Typing keystrokes must never trigger speculative preconnect.
+    await type("e");
+    await type("example.com");
+    expect(preconnectMediaLink).not.toHaveBeenCalled();
+
+    // Submitting a foreground remote webpage preconnects concurrently with openTab.
+    await submit();
+    await waitFor(() => state.dispatch.mock.calls.length === 1, "the tab was shown");
+    expect(preconnectMediaLink).toHaveBeenCalledTimes(1);
+    expect(preconnectMediaLink).toHaveBeenCalledWith(
+      "wss://media-open.example/v1/media",
+      "Bearer tok-submit",
+      expect.any(String),
+    );
+  } finally {
+    if (prevExpo === undefined) delete g.expo;
+    else g.expo = prevExpo;
+  }
+});

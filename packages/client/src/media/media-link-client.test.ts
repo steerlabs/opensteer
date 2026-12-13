@@ -50,6 +50,9 @@ function harness(options?: { readonly idleDisconnectMs?: number }) {
   return {
     client,
     sent,
+    get readyState() {
+      return readyState;
+    },
     get connects() {
       return connects;
     },
@@ -169,6 +172,84 @@ describe("MediaLinkClient", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("warms only a transport, sharing overlapping holds until cancellation or expiry", () => {
+    const h = harness({ idleDisconnectMs: 15_000 });
+    const release = h.client.preconnect();
+    h.open();
+    vi.advanceTimersByTime(500);
+    h.client.preconnect();
+    release();
+    release();
+    expect(h.connects).toBe(1);
+    expect(h.client.subscriptionCount).toBe(0);
+    expect(h.sent).toEqual([]);
+    vi.advanceTimersByTime(14_999);
+    expect(h.readyState).toBe("open");
+    vi.advanceTimersByTime(1);
+    expect(h.readyState).toBe("closed");
+    const cancel = h.client.preconnect();
+    cancel();
+    expect(h.readyState).toBe("closed");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("hands off an in-progress handshake to a real subscription without cutting idle retention short", () => {
+    const h = harness({ idleDisconnectMs: 15_000 });
+    const release = h.client.preconnect();
+    const sub = h.client.subscribe({
+      target: tabTarget("warm"),
+      mode: "control",
+      viewLongSide: 900,
+      callbacks: {},
+    });
+    h.open();
+    expect(h.connects).toBe(1);
+    expect(h.of(MediaRecordType.SUBSCRIBE)).toHaveLength(1);
+    sub.unsubscribe();
+    release();
+    vi.advanceTimersByTime(14_999);
+    expect(h.readyState).toBe("open");
+    vi.advanceTimersByTime(1);
+    expect(h.readyState).toBe("closed");
+  });
+  it.each(["pause", "dispose", "close"])("drops transport-only holds on %s", (end) => {
+    const h = harness();
+    const ended = vi.fn();
+    h.client.preconnect(ended);
+    h.open();
+    if (end === "close") h.drop();
+    else if (end === "pause") h.client.pause();
+    else h.client.dispose();
+    expect(ended).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(h.readyState).toBe("closed");
+  });
+
+  it("returns cumulative burst credit at the slower view's progress, including the static tail", () => {
+    const h = harness();
+    const watch = (consumer: ReturnType<typeof view>) =>
+      h.client.subscribe({
+        target: tabTarget("shared"),
+        mode: "watch",
+        viewLongSide: 900,
+        callbacks: consumer.callbacks,
+      });
+    const a = view();
+    const b = view();
+    const fast = watch(a);
+    const slow = watch(b);
+    h.open();
+    h.deliver(open(7, h.lastRequestId()));
+    for (let n = 1; n <= 60; n++) h.deliver(frame(7, n, n === 1));
+    fast.acknowledged(a.frames[59]!);
+    expect(h.of(MediaRecordType.ACK)).toHaveLength(0);
+    slow.acknowledged(b.frames[19]!);
+    slow.acknowledged(b.frames[59]!);
+    fast.decoded(a.frames[59]!);
+    slow.decoded(b.frames[59]!);
+    expect(h.of(MediaRecordType.ACK).map((ack) => ack.sequence)).toEqual([20, 60]);
+    h.client.dispose();
   });
 
   it("multiplexes streams, advertises the decode limit and view size, and forwards frames zero-copy", () => {

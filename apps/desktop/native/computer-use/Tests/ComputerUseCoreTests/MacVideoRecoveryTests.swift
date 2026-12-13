@@ -4,6 +4,7 @@ import CoreMedia
 import CoreVideo
 import Darwin
 import ImageIO
+import ScreenCaptureKit
 import VideoToolbox
 import XCTest
 @testable import ComputerUseCore
@@ -243,7 +244,8 @@ final class MacVideoRecoveryTests: XCTestCase {
 
   @MainActor
   private func open(
-    _ producer: MacWindowVideoProducer, width: Int, height: Int
+    _ producer: MacWindowVideoProducer, width: Int, height: Int,
+    streamUpdater: MacWindowVideoProducer.StreamUpdater? = nil
   ) async throws -> OwnerSampleFence.Incarnation {
     let root = WindowIdentity(windowID: 1, title: nil,
       frame: CGRect(x: 0, y: 0, width: width, height: height))
@@ -256,7 +258,12 @@ final class MacVideoRecoveryTests: XCTestCase {
     try await producer.prepareEncoder(width: width, height: height)
     return try XCTUnwrap(producer.beginPublication(generation: producer.generation,
       revision: producer.binding.window.lifecycleRevision,
-      topology: group, composition: .init(windowIDs: [1], displayID: nil, crop: root.frame)))
+      topology: group, composition: .init(windowIDs: [1], displayID: nil, crop: root.frame),
+      raster: MacVideoRaster(source: root.frame.size, cropLongSide: CGFloat(width), nativeScale: 2),
+      streamTemplate: .init(sourceRect: .zero, scalesToFit: true, showsCursor: false,
+        captureResolution: .best, capturesAudio: false, queueDepth: 3,
+        pixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+      streamUpdater: streamUpdater, streamFps: 60))
   }
 
   private func submit(
@@ -410,5 +417,351 @@ final class MacVideoRecoveryTests: XCTestCase {
     XCTAssertTrue(producer.ended)
     XCTAssertFalse(producer.needsResume)
     XCTAssertEqual(states.current.last?.reason, "owner-ended")
+  }
+
+  @MainActor
+  func testNextEncodePtsUsesRealWallClockDeltaOnReencode() async throws {
+    let base = CMTime(value: 1_000_000, timescale: 1_000_000)
+    // Forward motion PTS passes through unchanged.
+    let forward = MacWindowVideoProducer.nextEncodePts(
+      capturePts: CMTime(value: 1_033_333, timescale: 1_000_000),
+      previousPts: base,
+      previousSubmissionAt: 10.0,
+      now: 10.033)
+    XCTAssertEqual(CMTimeConvertScale(forward, timescale: 1_000_000, method: .default).value, 1_033_333)
+
+    // Same-PTS re-encode after 250ms advances by 250_000us (not +1ms).
+    let reencoded = MacWindowVideoProducer.nextEncodePts(
+      capturePts: base, previousPts: base, previousSubmissionAt: 10.0, now: 10.25)
+    XCTAssertEqual(CMTimeConvertScale(reencoded, timescale: 1_000_000, method: .default).value, 1_250_000)
+
+    // Immediate retry clamps floor to 1/60s (~16_667us).
+    let floored = MacWindowVideoProducer.nextEncodePts(
+      capturePts: base, previousPts: base, previousSubmissionAt: 10.0, now: 10.001)
+    XCTAssertEqual(CMTimeConvertScale(floored, timescale: 1_000_000, method: .default).value, 1_016_667)
+
+    // Long idle refresh clamps ceiling to 1.0s (1_000_000us).
+    let capped = MacWindowVideoProducer.nextEncodePts(
+      capturePts: base, previousPts: base, previousSubmissionAt: 10.0, now: 15.0)
+    XCTAssertEqual(CMTimeConvertScale(capped, timescale: 1_000_000, method: .default).value, 2_000_000)
+
+    // End-to-end refresh with advancing clock emits real elapsed ΔPTS on the wire.
+    let clock = Locked<TimeInterval>(10.0)
+    let (producer, _, _) = await fixture(uptime: { clock.current })
+    let (connection, fd) = try attach(producer)
+    defer { producer.stop(); connection.close(); Darwin.close(fd) }
+    let incarnation = try await open(producer, width: 320, height: 240)
+    try submit(producer, width: 320, height: 240, incarnation: incarnation)
+    let (first, _) = try XCTUnwrap(readRecord(fd))
+    let firstPts = try XCTUnwrap(first["ptsUs"] as? Int)
+    producer.acknowledge(try XCTUnwrap(first["sequence"] as? Int))
+
+    clock.withLock { $0 = 10.3 }
+    producer.refresh()
+    let (refreshed, _) = try XCTUnwrap(readRecord(fd))
+    let refreshedPts = try XCTUnwrap(refreshed["ptsUs"] as? Int)
+    XCTAssertEqual(refreshedPts - firstPts, 300_000, accuracy: 2_000)
+  }
+
+  @MainActor
+  func testResizeReversalWhileBuildingKeepsTheInstalledEncoder() async throws {
+    let building = expectation(description: "building 1920")
+    let release = DispatchSemaphore(value: 0)
+    let (producer, _, _) = await fixture(makeEncoder: { width, height, _, _, output, refcon in
+      if width == 1920 {
+        building.fulfill()
+        guard release.wait(timeout: .now() + 5) == .success else { return nil }
+      }
+      return Self.makeTestEncoder(width, height, output, refcon)
+    })
+    let (connection, fd) = try attach(producer)
+    defer { release.signal(); producer.stop(); connection.close(); Darwin.close(fd) }
+    producer.configureRate(maxFps: 60, mode: .negotiated(cap: nil))
+    let updated = expectation(description: "latest cadence applied after construction")
+    let incarnation = try await open(producer, width: 1280, height: 720) { config in
+      XCTAssertEqual(config.width, 1280)
+      XCTAssertEqual(config.minimumFrameInterval.timescale, 15)
+      updated.fulfill()
+    }
+    let generation = producer.generation
+    producer.resize(maxLongSide: 1920)
+    await fulfillment(of: [building], timeout: 2)
+    producer.resize(maxLongSide: 1280)
+    // This cadence change runs on the same stream lane, after the suspended build.
+    producer.setLinkCap(800_000)
+    await settle(producer)
+    release.signal()
+    await fulfillment(of: [updated], timeout: 2)
+    XCTAssertEqual(producer.generation, generation)
+    try submit(producer, width: 1280, height: 720, incarnation: incarnation)
+    let (header, _) = try XCTUnwrap(readRecord(fd))
+    XCTAssertEqual(header["width"] as? Int, 1280)
+  }
+
+  @MainActor
+  func testCapDropDuringResizeRetargetsTheReplacementBeforeUpdatingTheStream() async throws {
+    let building = expectation(description: "building at the original rate")
+    let release = DispatchSemaphore(value: 0)
+    let replacement = Locked<VTCompressionSession?>(nil)
+    let (producer, _, _) = await fixture(makeEncoder: { width, height, plan, _, output, refcon in
+      let session = Self.makeTestEncoder(width, height, output, refcon)
+      if width == 1920 {
+        XCTAssertGreaterThan(plan.bitrate, 800_000)
+        replacement.withLock { $0 = session }
+        building.fulfill()
+        guard release.wait(timeout: .now() + 5) == .success else { return nil }
+      }
+      return session
+    })
+    defer { release.signal(); producer.stop() }
+    producer.configureRate(maxFps: 60, mode: .negotiated(cap: nil))
+    let updated = expectation(description: "new raster at capped rate")
+    _ = try await open(producer, width: 1280, height: 720) { config in
+      XCTAssertEqual(config.width, 1920)
+      XCTAssertEqual(config.minimumFrameInterval.timescale, 10)
+      updated.fulfill()
+    }
+    producer.resize(maxLongSide: 1920)
+    await fulfillment(of: [building], timeout: 2)
+    producer.setLinkCap(800_000)
+    await settle(producer)
+    release.signal()
+    await fulfillment(of: [updated], timeout: 2)
+    let session = try XCTUnwrap(replacement.current)
+    var bitrate: Unmanaged<CFTypeRef>?
+    XCTAssertEqual(VTSessionCopyProperty(session, key: kVTCompressionPropertyKey_AverageBitRate,
+      allocator: nil, valueOut: &bitrate), noErr)
+    XCTAssertEqual(bitrate?.takeRetainedValue() as? Int, 800_000)
+  }
+
+  @MainActor
+  func testResizeReversalRecomputesCadenceAfterStreamUpdate() async throws {
+    let (producer, _, _) = await fixture()
+    defer { producer.stop() }
+    producer.configureRate(maxFps: 60, mode: .negotiated(cap: nil))
+    let updating = expectation(description: "1920 update in flight")
+    let restored = expectation(description: "1280 restored with its own cadence")
+    let release = Locked<CheckedContinuation<Void, Never>?>(nil)
+    _ = try await open(producer, width: 1280, height: 720) { config in
+      if config.width == 1920 {
+        await withCheckedContinuation { continuation in
+          release.withLock { $0 = continuation }
+          updating.fulfill()
+        }
+      } else {
+        XCTAssertEqual(config.width, 1280)
+        XCTAssertEqual(config.minimumFrameInterval.timescale, 15)
+        restored.fulfill()
+      }
+    }
+    producer.resize(maxLongSide: 1920)
+    await fulfillment(of: [updating], timeout: 2)
+    producer.resize(maxLongSide: 1280)
+    producer.setLinkCap(800_000)
+    await settle(producer)
+    release.current?.resume()
+    await fulfillment(of: [restored], timeout: 2)
+    XCTAssertFalse(producer.needsResume)
+  }
+
+  @MainActor
+  func testCadenceReversalWhileStreamUpdateIsInFlightRestoresSixtyFps() async throws {
+    let (producer, _, _) = await fixture()
+    defer { producer.stop() }
+    producer.configureRate(maxFps: 60, mode: .negotiated(cap: nil))
+    let updating = expectation(description: "15 fps update in flight")
+    let restored = expectation(description: "60 fps restored")
+    let release = Locked<CheckedContinuation<Void, Never>?>(nil)
+    _ = try await open(producer, width: 1280, height: 720) { config in
+      if config.minimumFrameInterval.timescale == 15 {
+        await withCheckedContinuation { continuation in
+          release.withLock { $0 = continuation }
+          updating.fulfill()
+        }
+      } else {
+        XCTAssertEqual(config.minimumFrameInterval.timescale, 60)
+        restored.fulfill()
+      }
+    }
+    producer.setLinkCap(800_000)
+    await fulfillment(of: [updating], timeout: 2)
+    producer.setLinkCap(nil)
+    await settle(producer)
+    release.current?.resume()
+    await fulfillment(of: [restored], timeout: 2)
+    XCTAssertFalse(producer.needsResume)
+  }
+
+  @MainActor
+  func testLiveStreamReconfigureResizesInPlaceDropsOldSizeBuffersAndFallsBackOnError() async throws {
+    let clock = Locked<TimeInterval>(10.0)
+    let (producer, _, _) = await fixture(uptime: { clock.current })
+    let (connection, fd) = try attach(producer)
+    defer { producer.stop(); connection.close(); Darwin.close(fd) }
+    producer.configureRate(maxFps: 60, mode: .negotiated(cap: nil))
+
+    let applied = Locked<[(width: Int, height: Int, fps: Int, srgb: Bool)]>([])
+    let shouldFail = Locked(false)
+    let updated = Locked<XCTestExpectation?>(nil)
+    let template = MacWindowVideoProducer.StreamConfigurationTemplate(
+      sourceRect: .zero,
+      scalesToFit: true,
+      showsCursor: false,
+      captureResolution: .best,
+      capturesAudio: false,
+      queueDepth: 3,
+      pixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+    let raster = MacVideoRaster(
+      source: CGSize(width: 640, height: 480), cropLongSide: 640, nativeScale: 1)
+    let root = WindowIdentity(windowID: 1, title: nil, frame: CGRect(x: 0, y: 0, width: 640, height: 480))
+    let entry = AppWindows.Entry(window: ObservedWindow(windowID: 1, frame: root.frame),
+      layer: 0, onScreen: true, alpha: 1)
+    let group = WindowGroup(revision: 0, root: root, members: [entry], crop: root.frame,
+      displayID: nil, nativeScale: 1, alone: true, blockedBy: [],
+      signature: .init(associated: [1], windows: [entry], modalIDs: [], blockers: [], focused: 1,
+        menuBarOpen: false, hidden: false, lifecycle: 0))
+    try await producer.prepareEncoder(width: 640, height: 480)
+    let incarnation = try XCTUnwrap(producer.beginPublication(
+      generation: producer.generation,
+      revision: producer.binding.window.lifecycleRevision,
+      topology: group,
+      composition: .init(windowIDs: [1], displayID: nil, crop: root.frame),
+      raster: raster,
+      streamTemplate: template,
+      streamUpdater: { config in
+        let fps = config.minimumFrameInterval.timescale > 0
+          ? Int(Int64(config.minimumFrameInterval.timescale) / max(1, config.minimumFrameInterval.value))
+          : 0
+        let srgb = (config.colorSpaceName as String?) == (CGColorSpace.sRGB as String)
+        applied.withLock { $0.append((config.width, config.height, fps, srgb)) }
+        let exp = updated.withLock { current -> XCTestExpectation? in
+          let e = current; current = nil; return e
+        }
+        exp?.fulfill()
+        if shouldFail.current {
+          throw HelperError(.failed, "updateConfiguration rejected")
+        }
+      },
+      streamFps: 60))
+
+    try submit(producer, width: 640, height: 480, incarnation: incarnation)
+    let (initial, _) = try XCTUnwrap(readRecord(fd))
+    let initialGen = try XCTUnwrap(initial["generation"] as? Int)
+    producer.acknowledge(try XCTUnwrap(initial["sequence"] as? Int))
+
+    // Live resize to maxLongSide 320 updates SCStream in place without retiring the stream.
+    let resizedExp = expectation(description: "live resize updated SCStream")
+    updated.withLock { $0 = resizedExp }
+    producer.resize(maxLongSide: 320)
+    await fulfillment(of: [resizedExp], timeout: 2)
+    XCTAssertFalse(producer.needsResume)
+    XCTAssertEqual(applied.current.last?.width, 320)
+    XCTAssertEqual(applied.current.last?.height, 240)
+    XCTAssertEqual(applied.current.last?.srgb, true)
+    XCTAssertGreaterThan(producer.generation, initialGen)
+
+    // In-flight pre-resize pixel buffer at old 640x480 drops cleanly without retiring the stream.
+    try submit(producer, width: 640, height: 480, incarnation: incarnation)
+    XCTAssertFalse(producer.needsResume)
+    XCTAssertNil(try readRecord(fd, waitMs: 120))
+
+    // First post-resize 320x240 buffer emits a keyframe on the new generation.
+    try submit(producer, width: 320, height: 240, incarnation: incarnation)
+    let (resized, _) = try XCTUnwrap(readRecord(fd))
+    XCTAssertEqual(resized["generation"] as? Int, producer.generation)
+    XCTAssertEqual(resized["width"] as? Int, 320)
+    XCTAssertEqual(resized["height"] as? Int, 240)
+    XCTAssertEqual(resized["key"] as? Bool, true)
+    producer.acknowledge(try XCTUnwrap(resized["sequence"] as? Int))
+
+    // Link cap change drops plan.fps (60 -> 15) -> live updateConfiguration updates minimumFrameInterval!
+    let fpsExp = expectation(description: "live fps updated SCStream")
+    updated.withLock { $0 = fpsExp }
+    producer.setLinkCap(200_000)
+    await fulfillment(of: [fpsExp], timeout: 2)
+    XCTAssertFalse(producer.needsResume)
+    XCTAssertLessThan(applied.current.last?.fps ?? 60, 60)
+
+    // If updateConfiguration throws on a resize, fall back cleanly to retireGeometry().
+    shouldFail.withLock { $0 = true }
+    let failExp = expectation(description: "live resize threw")
+    updated.withLock { $0 = failExp }
+    producer.resize(maxLongSide: 640)
+    await fulfillment(of: [failExp], timeout: 2)
+    // Wait briefly for catch block to run retireGeometry().
+    let deadline = Date().addingTimeInterval(1.0)
+    while !producer.needsResume && Date() < deadline {
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    XCTAssertTrue(producer.needsResume)
+  }
+
+  func testIdleTopologyPollingStretchesToFiveSecondsWhenQuiet() {
+    // Active (within 1s of last activity): polls every 0.5s.
+    XCTAssertFalse(MacWindowVideoProducer.shouldPollTopology(
+      now: 10.4, changed: false, needsDiscovery: false, minimized: false,
+      lastActivityAt: 10.0, lastPollAt: 10.0))
+    XCTAssertTrue(MacWindowVideoProducer.shouldPollTopology(
+      now: 10.5, changed: false, needsDiscovery: false, minimized: false,
+      lastActivityAt: 10.0, lastPollAt: 10.0))
+
+    // Quiet (> 1s since last activity): stretches poll interval to 5.0s.
+    XCTAssertFalse(MacWindowVideoProducer.shouldPollTopology(
+      now: 14.9, changed: false, needsDiscovery: false, minimized: false,
+      lastActivityAt: 10.0, lastPollAt: 10.0))
+    XCTAssertTrue(MacWindowVideoProducer.shouldPollTopology(
+      now: 15.0, changed: false, needsDiscovery: false, minimized: false,
+      lastActivityAt: 10.0, lastPollAt: 10.0))
+
+    // Any AX change, discovery need, or minimized state overrides idle stretch immediately.
+    XCTAssertTrue(MacWindowVideoProducer.shouldPollTopology(
+      now: 11.5, changed: true, needsDiscovery: false, minimized: false,
+      lastActivityAt: 10.0, lastPollAt: 11.4))
+    XCTAssertTrue(MacWindowVideoProducer.shouldPollTopology(
+      now: 11.5, changed: false, needsDiscovery: true, minimized: false,
+      lastActivityAt: 10.0, lastPollAt: 11.4))
+    XCTAssertTrue(MacWindowVideoProducer.shouldPollTopology(
+      now: 11.5, changed: false, needsDiscovery: false, minimized: true,
+      lastActivityAt: 10.0, lastPollAt: 11.4))
+  }
+
+  @MainActor
+  func testPostMotionRefineFiresOnceOnConstrainedLinkAndPurgesOnProtection() async throws {
+    let clock = Locked<TimeInterval>(10.0)
+    let protection = Locked<String?>(nil)
+    let (producer, _, _) = await fixture(
+      protection: { protection.current }, uptime: { clock.current })
+    let (connection, fd) = try attach(producer)
+    defer { producer.stop(); connection.close(); Darwin.close(fd) }
+
+    // Constrained negotiated link (400 kbps on 640x480 -> below targetCeiling).
+    producer.configureRate(maxFps: 60, mode: .negotiated(cap: 400_000))
+    let incarnation = try await open(producer, width: 640, height: 480)
+    try submit(producer, width: 640, height: 480, incarnation: incarnation)
+    let (initial, _) = try XCTUnwrap(readRecord(fd))
+    XCTAssertEqual(initial["key"] as? Bool, true)
+    let initialPts = try XCTUnwrap(initial["ptsUs"] as? Int)
+    producer.acknowledge(try XCTUnwrap(initial["sequence"] as? Int))
+
+    // Advance fake clock 260ms so when the 250ms quiescence refine timer fires, real ΔPTS is reflected.
+    clock.withLock { $0 = 10.26 }
+    let (refined, _) = try XCTUnwrap(readRecord(fd, waitMs: 700))
+    XCTAssertEqual(refined["key"] as? Bool, false, "Quiescence refine should emit a delta frame")
+    XCTAssertEqual(refined["generation"] as? Int, producer.generation)
+    let refinedPts = try XCTUnwrap(refined["ptsUs"] as? Int)
+    XCTAssertEqual(refinedPts - initialPts, 260_000, accuracy: 2_000)
+    producer.acknowledge(try XCTUnwrap(refined["sequence"] as? Int))
+
+    // Next quiet record is the poster (not a looping refine frame).
+    let (poster, _) = try XCTUnwrap(readRecord(fd, waitMs: 1200))
+    XCTAssertEqual(poster["poster"] as? String, "jpeg")
+
+    // Entering protection purges retained pixels and cancels any pending refine pass.
+    clock.withLock { $0 = 11.5 }
+    try submit(producer, width: 640, height: 480, incarnation: incarnation)
+    _ = try XCTUnwrap(readRecord(fd))
+    protection.withLock { $0 = "screen-off" }
+    XCTAssertFalse(producer.checkAvailability())
+    XCTAssertNil(try readRecord(fd, waitMs: 400), "Protected state must not emit refine or poster frames")
   }
 }

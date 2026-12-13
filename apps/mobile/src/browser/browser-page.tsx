@@ -393,14 +393,18 @@ export function BrowserPage(props: {
   const [inputEpoch, setInputEpoch] = useState(0);
   const [signingIn, setSigningIn] = useState(false);
   useEffect(() => () => onTyping(false), [onTyping]);
-  const [aspect, setAspect] = useState(defaultPageAspect);
+  // The Home's still of the page: what the view shows while the media link has drawn nothing yet,
+  // and what seeds initial aspect ratio before the first live frame or native poster reports size.
+  const still = useTabStill(hostClient, tabId, catalogTab?.documentId ?? "");
+  const [reportedAspect, setReportedAspect] = useState<number | null>(null);
   const [drawnGeometry, setDrawnGeometry] = useState<number | null>(null);
   const onPageSize = useCallback((size: { readonly height: number; readonly width: number }) => {
-    if (size.width > 0 && size.height > 0) setAspect(size.width / size.height);
+    if (size.width > 0 && size.height > 0) setReportedAspect(size.width / size.height);
   }, []);
+  const stillAspect =
+    still !== null && still.width > 0 && still.height > 0 ? still.width / still.height : null;
+  const aspect = reportedAspect ?? stillAspect ?? defaultPageAspect;
   const feed = useBrowserFeedState(hostClient, sessionId, tabId);
-  // The Home's still of the page: what the view shows while the media link has drawn nothing yet.
-  const still = useTabStill(hostClient, tabId, catalogTab?.documentId ?? "");
   const subscribePasskeys = useCallback(
     (listener: () => void) =>
       hostClient.browserPasskeys?.subscribe(sessionId, tabId, listener) ?? (() => {}),
@@ -1843,10 +1847,9 @@ function arriveFrom(direction: -1 | 1): () => LayoutAnimation {
     const timing = { duration: 180, easing: Easing.out(Easing.quad) };
     return {
       animations: {
-        opacity: withTiming(1, timing),
         transform: [{ translateX: withTiming(0, timing) }],
       },
-      initialValues: { opacity: 0, transform: [{ translateX: from }] },
+      initialValues: { transform: [{ translateX: from }] },
     };
   };
 }

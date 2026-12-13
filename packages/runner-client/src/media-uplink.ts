@@ -21,7 +21,9 @@ import {
   MediaRecordType,
   encodeControlRecord,
   encodeKeyReqRecord,
+  isKeyFrame,
   peekMediaRecord,
+  readFrameHeader,
 } from "@opensteer/media";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
 import WebSocket from "ws";
@@ -29,6 +31,7 @@ import type { LocalBrowserRuntimeBridge } from "./browser-bridge.js";
 import { createHostTransport, type HostTransport } from "./host-transport.js";
 import type { RunnerTransportPolicy } from "./transport.js";
 
+const softUplinkBufferedBytes = 2 * 1_024 * 1_024;
 const maxUplinkBufferedBytes = 8 * 1_024 * 1_024;
 const reconnectBaseMs = 250;
 const reconnectMaxMs = 2_000;
@@ -72,6 +75,9 @@ export class MediaUplink {
   readonly #onLog: MediaUplinkOptions["onLog"];
 
   readonly #streams = new Map<number, AttachedStream>();
+  readonly #refreshPorts = new Set<number>();
+  readonly #pipeNeedsKey = new Set<number>();
+  readonly #refreshPipeStreams = new Set<number>();
   #runtimePipe: RuntimeMediaPipe | null = null;
   #socket: WebSocket | null = null;
   #connecting = false;
@@ -224,10 +230,13 @@ export class MediaUplink {
    */
   attachStreamPort(stream: number, port: MediaMessagePort): void {
     this.#streams.get(stream)?.dispose();
+    this.#pipeNeedsKey.delete(stream);
+    this.#refreshPipeStreams.delete(stream);
     let disposed = false;
     const dispose = () => {
       if (disposed) return;
       disposed = true;
+      this.#refreshPorts.delete(stream);
       if (this.#streams.get(stream)?.dispose === dispose) {
         this.#streams.delete(stream);
       }
@@ -261,15 +270,29 @@ export class MediaUplink {
       },
       dispose,
     });
+    let needsKey = false;
     port.on("message", (event) => {
       const raw = asUint8Array(event.data);
-      if (!raw) return;
+      if (!raw || disposed) return;
+      let type;
       try {
-        if (peekMediaRecord(raw).stream !== stream) return;
+        const header = peekMediaRecord(raw);
+        if (header.stream !== stream) return;
+        type = header.type;
+        if (needsKey && type === MediaRecordType.FRAME) {
+          if (!isKeyFrame(readFrameHeader(raw))) return;
+          this.#refreshPorts.delete(stream);
+          needsKey = false;
+        }
       } catch {
         return;
       }
-      this.sendRecord(raw);
+      // Unlike local callers, a port cannot see sendRecord's return value. A
+      // dropped reference also leaves the worker waiting on unpayable credit.
+      if (!this.sendRecord(raw) && type === MediaRecordType.FRAME && this.connected) {
+        needsKey = true;
+        this.#refreshPorts.add(stream);
+      }
     });
     port.on("close", dispose);
     port.start?.();
@@ -292,12 +315,18 @@ export class MediaUplink {
     if (this.#runtimePipe && this.#runtimePipe !== pipe) {
       this.#runtimePipe.close();
     }
+    if (this.#runtimePipe !== pipe) {
+      this.#pipeNeedsKey.clear();
+      this.#refreshPipeStreams.clear();
+    }
     this.#runtimePipe = pipe;
   }
 
   /** Registers an in-process or local-runtime producer stream (e.g. Linux Playwright JPEG). */
   registerLocalStream(stream: number, onHostControl: (record: Uint8Array) => void): () => void {
     this.#streams.get(stream)?.dispose();
+    this.#pipeNeedsKey.delete(stream);
+    this.#refreshPipeStreams.delete(stream);
     const dispose = () => {
       if (this.#streams.get(stream)?.dispose === dispose) {
         this.#streams.delete(stream);
@@ -311,13 +340,66 @@ export class MediaUplink {
   sendRecord(record: Uint8Array): boolean {
     const ws = this.#socket;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    if (ws.bufferedAmount + record.byteLength > maxUplinkBufferedBytes) {
+    let header: ReturnType<typeof peekMediaRecord> | null = null;
+    const peek = () => {
+      header ??= peekMediaRecord(record);
+      return header;
+    };
+    if (this.#pipeNeedsKey.size > 0) {
+      try {
+        const h = peek();
+        if (this.#pipeNeedsKey.has(h.stream)) {
+          if (h.type === MediaRecordType.FRAME) {
+            if (!isKeyFrame(readFrameHeader(record))) return false;
+            this.#pipeNeedsKey.delete(h.stream);
+            this.#refreshPipeStreams.delete(h.stream);
+          } else if (h.type === MediaRecordType.CLOSE) {
+            this.#pipeNeedsKey.delete(h.stream);
+            this.#refreshPipeStreams.delete(h.stream);
+          }
+        }
+      } catch {
+        return false;
+      }
+    }
+    const buffered = ws.bufferedAmount;
+    if (buffered > softUplinkBufferedBytes) {
+      try {
+        const h = peek();
+        if (h.type === MediaRecordType.FRAME && !isKeyFrame(readFrameHeader(record))) {
+          if (this.#runtimePipe !== null && !this.#streams.has(h.stream)) {
+            this.#pipeNeedsKey.add(h.stream);
+            this.#refreshPipeStreams.add(h.stream);
+          }
+          return false;
+        }
+      } catch {
+        return false;
+      }
+    }
+    if (buffered + record.byteLength > maxUplinkBufferedBytes) {
       ws.close(1013, "Media uplink buffer exceeded");
       return false;
     }
     ws.send(record, { binary: true }, (error) => {
       if (error && ws.readyState === WebSocket.OPEN) {
         ws.close(1013, "Media uplink send failed");
+      } else if (
+        (this.#refreshPorts.size > 0 || this.#refreshPipeStreams.size > 0) &&
+        ws.readyState === WebSocket.OPEN &&
+        ws === this.#socket &&
+        ws.bufferedAmount <= softUplinkBufferedBytes
+      ) {
+        for (const stream of this.#refreshPorts) {
+          this.#refreshPorts.delete(stream);
+          this.#streams.get(stream)?.onHostControl(encodeKeyReqRecord(stream, 0));
+        }
+        for (const stream of this.#refreshPipeStreams) {
+          this.#refreshPipeStreams.delete(stream);
+          if (!this.#streams.has(stream)) {
+            this.#runtimePipe?.send(encodeKeyReqRecord(stream, 0));
+          }
+        }
       }
     });
     return true;
@@ -334,6 +416,9 @@ export class MediaUplink {
   }
 
   #notifyDisconnected(): void {
+    this.#refreshPorts.clear();
+    this.#pipeNeedsKey.clear();
+    this.#refreshPipeStreams.clear();
     for (const listener of Array.from(this.#disconnectListeners)) {
       try {
         listener();

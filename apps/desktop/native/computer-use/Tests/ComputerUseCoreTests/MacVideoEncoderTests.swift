@@ -88,6 +88,27 @@ final class MacVideoEncoderTests: XCTestCase {
     XCTAssertFalse(MacWindowVideoProducer.convertAvccToAnnexBInPlace(&emptyTail, from: prefix.count))
   }
 
+  func testDataRateLimitsAndFallbackRetarget() throws {
+    let limits = try XCTUnwrap(MacVideoEncoder.dataRateLimits(for: 8_000_000) as? [NSNumber])
+    XCTAssertEqual(limits.count, 2)
+    XCTAssertEqual(limits[0].intValue, 1_250_000)
+    XCTAssertEqual(limits[1].doubleValue, 1.0, accuracy: 0.001)
+
+    let fallbackConfig = MacVideoEncoder.Configuration(
+      lowLatency: false, profile: kVTProfileLevel_H264_Baseline_AutoLevel)
+    guard let session = MacVideoEncoder.make(
+      width: 320, height: 240, plan: .init(bitrate: 2_000_000, fps: 30),
+      configuration: fallbackConfig,
+      output: { _, _, _, _, _ in },
+      refcon: nil)
+    else {
+      throw XCTSkip("Requires hardware H.264 encoder for fallback session creation.")
+    }
+    defer { VTCompressionSessionInvalidate(session) }
+    XCTAssertTrue(
+      MacVideoEncoder.retarget(session, .init(bitrate: 1_200_000, fps: 20), lowLatency: false))
+  }
+
   private func supportsLowLatencyConstrainedHigh() -> Bool {
     // Probe the required encoder and profile independently of the production hardware check.
     var created: VTCompressionSession?

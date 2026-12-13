@@ -35,10 +35,11 @@ enum class MediaViewPhase(val value: String) {
 data class MediaViewState(val phase: MediaViewPhase, val reason: String?, val stale: Boolean)
 
 interface MediaSubscriptionCallbacks {
+  fun onAttached(token: MediaSubscriptionToken) = Unit
   fun onState(state: MediaViewState)
   fun onConfig(config: MediaConfigBody)
-  fun onFrame(header: MediaFrameHeader, payload: ByteArray)
-  fun onPoster(header: MediaPosterHeader, payload: ByteArray)
+  fun onFrame(header: MediaFrameHeader, payload: MediaByteSlice)
+  fun onPoster(header: MediaPosterHeader, payload: MediaByteSlice)
 }
 
 internal interface MediaLinkScheduler {
@@ -101,8 +102,6 @@ internal val maxDecodableLongSide: Int by lazy {
  * short-lived Bearer access token updates the pooled link in place.
  */
 object NativeMediaLinkPool {
-  private data class PoolKey(val url: String, val apiVersion: String)
-
   private class NoDelaySocketFactory(
     private val delegate: SocketFactory = getDefault(),
   ) : SocketFactory() {
@@ -136,13 +135,97 @@ object NativeMediaLinkPool {
     .readTimeout(0, TimeUnit.MILLISECONDS)
     .build()
 
+  private val core = NativeMediaLinkPoolCore(
+    httpClient = httpClient,
+    scheduler = HandlerMediaLinkScheduler(handler),
+    maxLongSide = { maxDecodableLongSide },
+  )
+
+  fun preconnect(endpointUrl: String, authHeader: String, apiVersion: String = "") {
+    core.preconnect(endpointUrl, authHeader, apiVersion)
+  }
+
+  fun closeIdleClients() {
+    core.closeIdleClients()
+  }
+
+  fun updateAuthHeader(endpointUrl: String, apiVersion: String, authHeader: String) {
+    core.updateAuthHeader(endpointUrl, apiVersion, authHeader)
+  }
+
+  fun subscribe(
+    endpointUrl: String,
+    authHeader: String,
+    apiVersion: String,
+    target: MediaSubscribeTarget,
+    mode: String,
+    viewLongSide: Int,
+    callbacks: MediaSubscriptionCallbacks,
+  ): MediaSubscriptionToken =
+    core.subscribe(endpointUrl, authHeader, apiVersion, target, mode, viewLongSide, callbacks)
+}
+
+/**
+ * Pure JVM-testable pool coordinator backing [NativeMediaLinkPool].
+ * Never blocks the calling thread: `subscribe` returns a lightweight cancellable handle immediately
+ * and performs pool acquisition, client creation, and SUBSCRIBE asynchronously on `scheduler`.
+ */
+internal class NativeMediaLinkPoolCore(
+  private val httpClient: WebSocket.Factory?,
+  private val scheduler: MediaLinkScheduler,
+  private val maxLongSide: () -> Int,
+  private val clientFactory: (
+    endpointUrl: String,
+    initialAuthHeader: String,
+    apiVersion: String,
+    onEmpty: (NativeMediaLinkClient) -> Unit,
+  ) -> NativeMediaLinkClient = { endpointUrl, initialAuthHeader, apiVersion, onEmpty ->
+    NativeMediaLinkClient(
+      httpClient = httpClient,
+      scheduler = scheduler,
+      endpointUrl = endpointUrl,
+      initialAuthHeader = initialAuthHeader,
+      apiVersion = apiVersion,
+      maxLongSide = maxLongSide(),
+      onEmpty = onEmpty,
+    )
+  },
+) {
+  private data class PoolKey(val url: String, val apiVersion: String)
+
   private val clients = HashMap<PoolKey, NativeMediaLinkClient>()
+
+  internal val pooledClientCount: Int get() = clients.size
+
+  private fun isWebSocketUrl(url: String): Boolean {
+    val lower = url.lowercase()
+    return lower.startsWith("wss://") || lower.startsWith("ws://")
+  }
+
+  fun preconnect(endpointUrl: String, authHeader: String, apiVersion: String = "") {
+    if (endpointUrl.isEmpty() || !isWebSocketUrl(endpointUrl)) return
+    val key = PoolKey(endpointUrl, apiVersion)
+    if (authHeader.isEmpty()) {
+      scheduler.post(Runnable { clients[key]?.updateAuthHeaderLocked("") })
+      return
+    }
+    scheduler.post(Runnable { preconnectLocked(key, authHeader) })
+  }
+
+  fun closeIdleClients() {
+    scheduler.post(Runnable {
+      val snapshot = clients.entries.toList()
+      for ((key, client) in snapshot) {
+        if (client.closeIfIdleLocked() && clients[key] === client) {
+          clients.remove(key)
+        }
+      }
+    })
+  }
 
   fun updateAuthHeader(endpointUrl: String, apiVersion: String, authHeader: String) {
     val key = PoolKey(endpointUrl, apiVersion)
-    handler.post {
-      clients[key]?.updateAuthHeaderLocked(authHeader)
-    }
+    scheduler.post(Runnable { clients[key]?.updateAuthHeaderLocked(authHeader) })
   }
 
   fun subscribe(
@@ -155,27 +238,226 @@ object NativeMediaLinkPool {
     callbacks: MediaSubscriptionCallbacks,
   ): MediaSubscriptionToken {
     val key = PoolKey(endpointUrl, apiVersion)
-    var token: MediaSubscriptionToken? = null
-    val latch = java.util.concurrent.CountDownLatch(1)
-    handler.post {
-      val client = clients.getOrPut(key) {
-        NativeMediaLinkClient(
-          httpClient = httpClient,
-          scheduler = HandlerMediaLinkScheduler(handler),
-          endpointUrl = endpointUrl,
-          initialAuthHeader = authHeader,
-          apiVersion = apiVersion,
-          maxLongSide = maxDecodableLongSide,
-          onEmpty = { empty ->
-            if (clients[key] === empty) clients.remove(key)
-          },
-        )
-      }
-      token = client.subscribeLocked(authHeader, target, mode, viewLongSide, callbacks)
-      latch.countDown()
+    val handle = AsyncSubscriptionHandle(scheduler)
+    scheduler.post(Runnable {
+      if (handle.isCancelled()) return@Runnable
+      val client = getOrCreateClientLocked(key, authHeader)
+      client.subscribeLocked(
+        authHeader = authHeader,
+        target = target,
+        mode = mode,
+        viewLongSide = viewLongSide,
+        callbacks = callbacks,
+        outerToken = handle,
+      )
+    })
+    return handle
+  }
+
+  private fun preconnectLocked(key: PoolKey, authHeader: String) {
+    val existing = clients[key]
+    if (existing != null) {
+      existing.preconnectLocked(authHeader)
+      return
     }
-    latch.await()
-    return token!!
+    val idleEntries = clients.entries.filter { it.value.isIdleLocked }
+    if (idleEntries.size >= MAX_IDLE_PRECONNECT_CLIENTS) {
+      for ((idleKey, idleClient) in idleEntries) {
+        if (idleClient.closeIfIdleLocked() && clients[idleKey] === idleClient) {
+          clients.remove(idleKey)
+        }
+      }
+    }
+    val client = getOrCreateClientLocked(key, authHeader)
+    client.preconnectLocked(authHeader)
+  }
+
+  private fun getOrCreateClientLocked(key: PoolKey, authHeader: String): NativeMediaLinkClient =
+    clients.getOrPut(key) {
+      clientFactory(key.url, authHeader, key.apiVersion) { empty ->
+        if (clients[key] === empty) clients.remove(key)
+      }
+    }
+
+  private companion object {
+    const val MAX_IDLE_PRECONNECT_CLIENTS = 2
+  }
+}
+
+/**
+ * Lock-protected per-stream coalescer for `decoded`/`released` completions.
+ * Tracks at most [MAX_STREAMS] distinct streams so a late callback from an older
+ * stream can never overwrite progress for the current stream before drain.
+ */
+internal class PendingProgressCoalescer {
+  private val lock = Any()
+  private val decodedByStream = ArrayList<Pair<Long, MediaFrameHeader>>(MAX_STREAMS)
+  private val releasedByStream = ArrayList<Pair<Long, MediaFrameHeader>>(MAX_STREAMS)
+  private var drainScheduled = false
+
+  private fun isNewerSameStream(candidate: MediaFrameHeader, existing: MediaFrameHeader): Boolean =
+    existing.epoch < candidate.epoch ||
+      (existing.epoch == candidate.epoch && existing.sequence <= candidate.sequence)
+
+  private fun upsert(header: MediaFrameHeader, list: ArrayList<Pair<Long, MediaFrameHeader>>) {
+    for (i in 0 until list.size) {
+      val (stream, existing) = list[i]
+      if (stream == header.stream) {
+        if (isNewerSameStream(header, existing)) {
+          list[i] = Pair(header.stream, header)
+        }
+        return
+      }
+    }
+    if (list.size >= MAX_STREAMS) {
+      list.removeAt(0)
+    }
+    list.add(Pair(header.stream, header))
+  }
+
+  fun enqueue(header: MediaFrameHeader, decoded: Boolean): Boolean =
+    synchronized(lock) {
+      if (decoded) upsert(header, decodedByStream) else upsert(header, releasedByStream)
+      val first = !drainScheduled
+      if (first) drainScheduled = true
+      first
+    }
+
+  fun take(): Pair<List<MediaFrameHeader>, List<MediaFrameHeader>> =
+    synchronized(lock) {
+      val decoded = if (decodedByStream.isEmpty()) emptyList() else decodedByStream.map { it.second }
+      val released = if (releasedByStream.isEmpty()) emptyList() else releasedByStream.map { it.second }
+      decodedByStream.clear()
+      releasedByStream.clear()
+      drainScheduled = false
+      Pair(decoded, released)
+    }
+
+  fun clear() {
+    synchronized(lock) {
+      decodedByStream.clear()
+      releasedByStream.clear()
+      drainScheduled = false
+    }
+  }
+
+  private companion object {
+    const val MAX_STREAMS = 4
+  }
+}
+
+/**
+ * Lightweight cancellable handle returned immediately by [NativeMediaLinkPoolCore.subscribe] so
+ * the UI thread never blocks on `CountDownLatch.await()`.
+ */
+internal class AsyncSubscriptionHandle(
+  private val scheduler: MediaLinkScheduler,
+) : MediaSubscriptionToken {
+  private val lock = Any()
+  @Volatile private var cancelled = false
+  private val progress = PendingProgressCoalescer()
+
+  // Accessed only on `scheduler` thread:
+  private var owner: NativeMediaLinkClient? = null
+  private var inner: NativeMediaLinkClient.ListenerHandle? = null
+  private var pendingViewLongSide: Int? = null
+  private var pendingKeyframeRequest = false
+
+  fun isCancelled(): Boolean = cancelled
+
+  fun bindLocked(owner: NativeMediaLinkClient, inner: NativeMediaLinkClient.ListenerHandle): Boolean {
+    synchronized(lock) {
+      if (cancelled) return false
+    }
+    this.owner = owner
+    this.inner = inner
+    return true
+  }
+
+  fun flushPendingPreAttachLocked() {
+    if (cancelled) return
+    val currentOwner = owner ?: return
+    val currentInner = inner ?: return
+    val side = pendingViewLongSide
+    if (side != null) {
+      pendingViewLongSide = null
+      currentOwner.setViewLongSideLocked(currentInner, side)
+    }
+    if (pendingKeyframeRequest) {
+      pendingKeyframeRequest = false
+      currentOwner.requestKeyframeLocked(currentInner)
+    }
+  }
+
+  override fun decoded(header: MediaFrameHeader) {
+    if (cancelled) return
+    if (progress.enqueue(header, decoded = true)) {
+      scheduler.post(Runnable { drainPendingProgressLocked() })
+    }
+  }
+
+  override fun released(header: MediaFrameHeader) {
+    if (cancelled) return
+    if (progress.enqueue(header, decoded = false)) {
+      scheduler.post(Runnable { drainPendingProgressLocked() })
+    }
+  }
+
+  private fun drainPendingProgressLocked() {
+    val (decodedHeaders, releasedHeaders) = progress.take()
+    if (cancelled) return
+    val currentOwner = owner ?: return
+    val currentInner = inner ?: return
+    currentOwner.applyCoalescedProgressLocked(currentInner, decodedHeaders, releasedHeaders)
+  }
+
+  override fun requestKeyframe() {
+    if (cancelled) return
+    scheduler.post(Runnable {
+      if (cancelled) return@Runnable
+      val currentOwner = owner
+      val currentInner = inner
+      if (currentOwner != null && currentInner != null) {
+        currentOwner.requestKeyframeLocked(currentInner)
+      } else {
+        pendingKeyframeRequest = true
+      }
+    })
+  }
+
+  override fun setViewLongSide(longSide: Int) {
+    if (cancelled) return
+    scheduler.post(Runnable {
+      if (cancelled) return@Runnable
+      val currentOwner = owner
+      val currentInner = inner
+      if (currentOwner != null && currentInner != null) {
+        currentOwner.setViewLongSideLocked(currentInner, longSide)
+      } else {
+        pendingViewLongSide = longSide
+      }
+    })
+  }
+
+  override fun unsubscribe() {
+    val already = synchronized(lock) {
+      val prev = cancelled
+      cancelled = true
+      prev
+    }
+    if (already) return
+    progress.clear()
+    scheduler.post(Runnable {
+      val currentOwner = owner
+      val currentInner = inner
+      owner = null
+      inner = null
+      pendingViewLongSide = null
+      pendingKeyframeRequest = false
+      if (currentOwner != null && currentInner != null) {
+        currentOwner.unsubscribeTokenLocked(currentInner)
+      }
+    })
   }
 }
 
@@ -189,12 +471,12 @@ internal class NativeMediaLinkClient(
   private val maxLongSide: Int,
   private val onEmpty: (NativeMediaLinkClient) -> Unit,
 ) {
-  private data class FramePosition(val stream: Long, val epoch: Long, val sequence: Long) {
+  internal data class FramePosition(val stream: Long, val epoch: Long, val sequence: Long) {
     fun precedes(epoch: Long, sequence: Long): Boolean =
       this.epoch < epoch || (this.epoch == epoch && this.sequence <= sequence)
   }
 
-  private class ListenerHandle(
+  internal class ListenerHandle(
     val owner: NativeMediaLinkClient,
     val channel: SharedChannel,
     val mode: String,
@@ -211,22 +493,31 @@ internal class NativeMediaLinkClient(
     var lastAck: FramePosition? = null
     var emitted: MediaViewState? = null
 
-    override fun decoded(header: MediaFrameHeader) = owner.decoded(this, header)
-    override fun released(header: MediaFrameHeader) = owner.released(this, header)
+    // Coalesces burst decoded/released completions per stream into a single queue hop and single highest ACK.
+    private val progress = PendingProgressCoalescer()
+
+    fun enqueueProgress(header: MediaFrameHeader, decoded: Boolean) {
+      if (progress.enqueue(header, decoded)) owner.scheduleProgressDrain(this)
+    }
+
+    fun takePendingProgress(): Pair<List<MediaFrameHeader>, List<MediaFrameHeader>> = progress.take()
+
+    override fun decoded(header: MediaFrameHeader) = enqueueProgress(header, decoded = true)
+    override fun released(header: MediaFrameHeader) = enqueueProgress(header, decoded = false)
     override fun requestKeyframe() = owner.requestKeyframe(this)
     override fun setViewLongSide(longSide: Int) = owner.setViewLongSide(this, longSide)
     override fun unsubscribe() = owner.unsubscribe(this)
   }
 
-  private class StreamHandle(val stream: Long, var sentViewLongSide: Int) {
+  internal class StreamHandle(val stream: Long, var sentViewLongSide: Int) {
     val channels = ArrayList<SharedChannel>()
     var config: MediaConfigBody? = null
-    var poster: Pair<MediaPosterHeader, ByteArray>? = null
+    var poster: Pair<MediaPosterHeader, MediaByteSlice>? = null
     var state: MediaStateBody? = null
     var acknowledged: FramePosition? = null
   }
 
-  private class SharedChannel(
+  internal class SharedChannel(
     val target: MediaSubscribeTarget,
     var requestId: String,
     var mode: String,
@@ -277,6 +568,7 @@ internal class NativeMediaLinkClient(
   internal var socketOpen = false
   internal var sendOverrideForTesting: ((ByteArray) -> Unit)? = null
   internal var authRotationOverrideForTesting: ((String) -> Unit)? = null
+  internal var beforeBindOverrideForTesting: (() -> Unit)? = null
   private var updateRequired = false
   private var nextRequestId = 1L
   private var reconnectAttempts = 0
@@ -285,6 +577,39 @@ internal class NativeMediaLinkClient(
   private val channelsByTarget = HashMap<MediaSubscribeTarget, SharedChannel>()
   private val channelsByRequest = HashMap<String, SharedChannel>()
   private val handles = HashMap<Long, StreamHandle>()
+
+  internal val isIdleLocked: Boolean get() = channelsByTarget.isEmpty()
+
+  /** Opens or refreshes an authenticated WebSocket while idle without subscribing to any target. */
+  internal fun preconnectLocked(nextHeader: String) {
+    if (nextHeader.isEmpty() || updateRequired) return
+    if (channelsByTarget.isNotEmpty()) {
+      updateAuthHeaderLocked(nextHeader)
+      return
+    }
+    if (socket != null) {
+      if (authHeader == nextHeader && openedAuthHeader == nextHeader) {
+        scheduleIdleCloseLocked()
+        return
+      }
+      cancelIdleCloseLocked()
+      closeSocketLocked(1000, "Auth changed while preconnecting")
+    }
+    authHeader = nextHeader
+    reconnectAttempts = 0
+    ensureConnectedLocked()
+    if (socket != null) {
+      scheduleIdleCloseLocked()
+    }
+  }
+
+  /** Closes and reports eviction if this client currently has no active subscriptions. */
+  internal fun closeIfIdleLocked(): Boolean {
+    if (channelsByTarget.isNotEmpty()) return false
+    cancelIdleCloseLocked()
+    closeSocketLocked(1000, "Backgrounded while idle")
+    return true
+  }
 
   fun updateAuthHeaderLocked(nextHeader: String, subscribing: Boolean = false) {
     val changed = nextHeader != authHeader
@@ -548,7 +873,12 @@ internal class NativeMediaLinkClient(
     mode: String,
     viewLongSide: Int,
     callbacks: MediaSubscriptionCallbacks,
+    outerToken: AsyncSubscriptionHandle? = null,
   ): MediaSubscriptionToken {
+    if (outerToken != null && outerToken.isCancelled()) {
+      reconcileIdleLocked()
+      return outerToken
+    }
     cancelIdleCloseLocked()
     updateAuthHeaderLocked(authHeader, subscribing = true)
     val clamped = max(128, min(4096, viewLongSide))
@@ -556,6 +886,13 @@ internal class NativeMediaLinkClient(
     val existing = channelsByTarget[target]
     if (existing != null && !existing.closed) {
       val handle = ListenerHandle(this, existing, mode, clamped, callbacks)
+      beforeBindOverrideForTesting?.invoke()
+      if (outerToken != null && !outerToken.bindLocked(this, handle)) {
+        reconcileIdleLocked()
+        return outerToken
+      }
+      val exposedToken: MediaSubscriptionToken = outerToken ?: handle
+      callbacks.onAttached(exposedToken)
       existing.listeners.add(handle)
       val (modeChanged, _) = existing.recomputeDemand()
       publishLocked(handle)
@@ -577,7 +914,8 @@ internal class NativeMediaLinkClient(
       } else if (!updateRequired) {
         ensureConnectedLocked()
       }
-      return handle
+      outerToken?.flushPendingPreAttachLocked()
+      return exposedToken
     }
 
     val requestId = "and_sub_${nextRequestId++}"
@@ -587,6 +925,13 @@ internal class NativeMediaLinkClient(
       channel.reason = UPDATE_REQUIRED_REASON
     }
     val handle = ListenerHandle(this, channel, mode, clamped, callbacks)
+    beforeBindOverrideForTesting?.invoke()
+    if (outerToken != null && !outerToken.bindLocked(this, handle)) {
+      reconcileIdleLocked()
+      return outerToken
+    }
+    val exposedToken: MediaSubscriptionToken = outerToken ?: handle
+    callbacks.onAttached(exposedToken)
     channel.listeners.add(handle)
     channelsByTarget[target] = channel
     channelsByRequest[requestId] = channel
@@ -597,28 +942,44 @@ internal class NativeMediaLinkClient(
       ensureConnectedLocked()
       if (socketOpen) sendSubscribeLocked(channel)
     }
-    return handle
+    outerToken?.flushPendingPreAttachLocked()
+    return exposedToken
   }
 
-  private fun decoded(handle: ListenerHandle, header: MediaFrameHeader) {
-    scheduler.post(Runnable { decodedLocked(handle, header) })
+  private fun scheduleProgressDrain(handle: ListenerHandle) {
+    scheduler.post(Runnable { drainPendingProgressLocked(handle) })
   }
 
-  private fun released(handle: ListenerHandle, header: MediaFrameHeader) {
-    scheduler.post(Runnable { finishedLocked(handle, header, decoded = false) })
+  /** Drains coalesced decoded/released progress for one listener and emits at most one cumulative ACK. */
+  private fun drainPendingProgressLocked(handle: ListenerHandle) {
+    val (decodedHeaders, releasedHeaders) = handle.takePendingProgress()
+    applyCoalescedProgressLocked(handle, decodedHeaders, releasedHeaders)
   }
 
-  private fun decodedLocked(handle: ListenerHandle, header: MediaFrameHeader) =
-    finishedLocked(handle, header, decoded = true)
+  internal fun applyCoalescedProgressLocked(
+    handle: ListenerHandle,
+    decoded: List<MediaFrameHeader>,
+    released: List<MediaFrameHeader>,
+  ) {
+    if (decoded.isEmpty() && released.isEmpty()) return
+    var changed = false
+    for (header in decoded) {
+      if (applyProgressLocked(handle, header, decoded = true)) changed = true
+    }
+    for (header in released) {
+      if (applyProgressLocked(handle, header, decoded = false)) changed = true
+    }
+    if (changed) flushAckLocked(handle.channel.handle)
+  }
 
-  /** A view is done with a delivered frame: it drew it (`decoded`) or will not (released). */
-  private fun finishedLocked(handle: ListenerHandle, header: MediaFrameHeader, decoded: Boolean) {
+  /** Records a view's progress on a delivered frame; returns true if cumulative ACK may advance. */
+  private fun applyProgressLocked(handle: ListenerHandle, header: MediaFrameHeader, decoded: Boolean): Boolean {
     val channel = handle.channel
-    val first = handle.firstFrame ?: return
+    val first = handle.firstFrame ?: return false
     if (handle.closed || channel.closed || header.stream != first.stream || header.stream != channel.stream ||
       !first.precedes(header.epoch, header.sequence)
     ) {
-      return
+      return false
     }
     if (decoded) {
       clearRotationLocked(channel)
@@ -631,8 +992,9 @@ internal class NativeMediaLinkClient(
     }
     if (handle.lastAck?.precedes(header.epoch, header.sequence) != false) {
       handle.lastAck = FramePosition(header.stream, header.epoch, header.sequence)
-      flushAckLocked(channel.handle)
+      return true
     }
+    return false
   }
 
   /** Acknowledge the common decoder progress once, including across distinct requests. */
@@ -665,9 +1027,11 @@ internal class NativeMediaLinkClient(
   }
 
   private fun requestKeyframe(handle: ListenerHandle) {
-    scheduler.post(Runnable {
-      if (!handle.closed && !handle.channel.closed) sendKeyRequestLocked(handle.channel)
-    })
+    scheduler.post(Runnable { requestKeyframeLocked(handle) })
+  }
+
+  internal fun requestKeyframeLocked(handle: ListenerHandle) {
+    if (!handle.closed && !handle.channel.closed) sendKeyRequestLocked(handle.channel)
   }
 
   private fun sendKeyRequestLocked(channel: SharedChannel) {
@@ -678,13 +1042,15 @@ internal class NativeMediaLinkClient(
   }
 
   private fun setViewLongSide(handle: ListenerHandle, longSide: Int) {
+    scheduler.post(Runnable { setViewLongSideLocked(handle, longSide) })
+  }
+
+  internal fun setViewLongSideLocked(handle: ListenerHandle, longSide: Int) {
     val clamped = max(128, min(4096, longSide))
-    scheduler.post(Runnable {
-      if (handle.closed || handle.channel.closed || handle.targetLongSide == clamped) return@Runnable
-      handle.targetLongSide = clamped
-      handle.channel.recomputeDemand()
-      syncRateLocked(handle.channel.handle)
-    })
+    if (handle.closed || handle.channel.closed || handle.targetLongSide == clamped) return
+    handle.targetLongSide = clamped
+    handle.channel.recomputeDemand()
+    syncRateLocked(handle.channel.handle)
   }
 
   internal fun unsubscribeTokenLocked(token: MediaSubscriptionToken) {
@@ -727,16 +1093,19 @@ internal class NativeMediaLinkClient(
     }
     sendUnsubscribeLocked(channel)
     endHostSubscriptionLocked(channel)
-    if (channelsByTarget.isEmpty()) {
-      // Only a primary authenticated with the current token may linger.
-      if (socket != null && !updateRequired && authHeader == openedAuthHeader) {
-        cancelRotatingSocketLocked()
-        scheduleIdleCloseLocked()
-      } else {
-        cancelIdleCloseLocked()
-        closeSocketLocked(1000, "Idle")
-        onEmpty(this)
-      }
+    reconcileIdleLocked()
+  }
+
+  private fun reconcileIdleLocked() {
+    if (channelsByTarget.isNotEmpty()) return
+    // Only a primary authenticated with the current token may linger.
+    if (socket != null && !updateRequired && authHeader == openedAuthHeader) {
+      cancelRotatingSocketLocked()
+      scheduleIdleCloseLocked()
+    } else {
+      cancelIdleCloseLocked()
+      closeSocketLocked(1000, "Idle")
+      onEmpty(this)
     }
   }
 

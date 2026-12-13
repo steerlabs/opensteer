@@ -7,7 +7,10 @@ import {
   type NavigationState,
   type ParamListBase,
 } from "@react-navigation/native";
+import { preconnectRemotePageMedia } from "./preconnect-remote-page-media.js";
 import { tabRoute } from "./surface-route.js";
+
+export { preconnectRemotePageMedia };
 
 let openings = 0;
 export type OpeningTabRoute = { deploymentId: string; address: string; openingId: number };
@@ -26,6 +29,7 @@ export async function openMobileTab(input: {
   target: TabTarget;
   address: string;
   threadId?: string;
+  localMachineId?: string | null;
   failed: (error: unknown) => void;
 }): Promise<void> {
   const { navigation } = input;
@@ -47,6 +51,11 @@ export async function openMobileTab(input: {
     );
     return state && route ? { source: route.key, target: state.key } : null;
   };
+  preconnectRemotePageMedia(
+    input.hostClient,
+    input.target,
+    input.localMachineId === undefined ? undefined : { localMachineId: input.localMachineId },
+  );
   let tab: Awaited<ReturnType<HostClient["openTab"]>>;
   try {
     tab = await input.hostClient.openTab(input.target);

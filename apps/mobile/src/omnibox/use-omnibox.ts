@@ -43,6 +43,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { preconnectRemotePageMedia } from "../browser/preconnect-remote-page-media.js";
 import { useHereDeviceId } from "../computers/here-device.js";
 import type { ActionLineValue } from "../ui/action-line.js";
 import { useScreenAction, useScreenRead } from "../ui/client-feedback.js";
@@ -367,6 +368,9 @@ export function useTabOpener(config: {
     [],
   );
 
+  const hereIdRef = useRef(sources.hereId);
+  hereIdRef.current = sources.hereId;
+
   const opener = useScreenAction<
     {
       readonly input: TabTarget | (() => Promise<TabTarget | null> | TabTarget | null);
@@ -385,6 +389,9 @@ export function useTabOpener(config: {
           : input;
       if (target === cancelledOpen || target === null) return;
       if (token !== generationRef.current || !latestIsCurrentRef.current()) return;
+      preconnectRemotePageMedia(hostClient, target, {
+        localMachineId: hereIdRef.current,
+      });
       const tab = await raceCancellation(hostClient.openTab(target), token);
       if (tab === cancelledOpen) return;
       if (token !== generationRef.current || !latestIsCurrentRef.current()) return;

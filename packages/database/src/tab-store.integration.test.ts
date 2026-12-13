@@ -8,7 +8,8 @@ import type { DatabaseSchema } from "./schema.js";
 import { personalFixtureOwner } from "./personal-run-fixture.test-support.js";
 import { cloneTestDatabase, ownTestDatabaseProducer } from "./test-database.test-support.js";
 import { OpensteerStore } from "./store.js";
-import { TabStore, tabLayoutIds, type TabWrite } from "./tab-store.js";
+import { createBrowserSession, listBrowserSessions } from "./browser-session-store.js";
+import { TabStore, tabLayoutIds, tabMutationMeta, type TabWrite } from "./tab-store.js";
 
 // The integration launcher supplies an isolated PostgreSQL database.
 const integration = process.env.OPENSTEER_TEST_DATABASE_URL ? describe : describe.skip;
@@ -354,6 +355,68 @@ integration("workspace tabs", () => {
       { kind: "tab", tabId: b!.id },
       { kind: "group", group: { ...group.group, tabIds: [c!.id] } },
     ]);
+  });
+  it("returns the inserted page from the one authorized commit and never readmits its generation on replay", async () => {
+    const { tabs, legacy, database, ownerId, computerId, write } = await fixture();
+    const store = new OpensteerStore(legacy);
+    const sessionId = createBrowserSessionId();
+    await createBrowserSession(database, {
+      id: sessionId,
+      runnerId: computerId,
+      ownerId,
+      origin: "person",
+      opener: { kind: "person", userId: ownerId },
+      placementKey: "guest",
+      profileId: null,
+      runtimeId: "test",
+    });
+    const candidates = () =>
+      listBrowserSessions(database, ownerId, { ready: { runnerId: computerId, profileId: null } });
+    expect(await candidates()).toEqual([]);
+    await store.transitionBrowserSession({ sessionId, state: "ready", from: ["starting"] });
+    expect((await candidates()).map((row) => row.id)).toEqual([sessionId]);
+    const tabId = id();
+    const page = write("page", {
+      id: tabId,
+      pageBinding: { sessionId, lineageId: sessionId, surfaceId: tabId },
+      url: "https://example.com/",
+    });
+    const intent = { kind: "page", guest: true, url: page.url };
+    const sequence = async () =>
+      Number(
+        (await database.selectFrom("clientSyncState").select("sequence").executeTakeFirstOrThrow())
+          .sequence,
+      );
+    const before = await sequence();
+    await expect(
+      tabs.open(
+        page,
+        "explicit",
+        async () => {
+          throw new Error("revoked");
+        },
+        intent,
+        0,
+      ),
+    ).rejects.toThrow("revoked");
+    expect(await tabs.get(ownerId, tabId)).toBeNull();
+    const opened = await tabs.open(page, "explicit", undefined, intent, 0);
+    expect(tabMutationMeta(opened).insertedPage).toEqual(await tabs.get(ownerId, tabId));
+    expect(opened.layout).toEqual({ revision: 1, items: [{ kind: "tab", tabId }] });
+    expect(await sequence()).toBe(before + 1);
+    await tabs.close(ownerId, [tabId], "close");
+    const replay = await tabs.open({ ...page, title: "Later" }, "explicit", undefined, intent, 0);
+    expect(replay).toEqual(opened);
+    expect(tabMutationMeta(replay).insertedPage).toBeUndefined();
+    expect(tabMutationMeta(replay).currentLayout?.items).toEqual([]);
+    await expect(tabs.open(page, "late", undefined, intent, 0)).rejects.toMatchObject({
+      code: "conflict",
+    });
+    await expect(
+      tabs.open(page, "explicit", undefined, { ...intent, url: "https://other.test/" }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(await tabs.get(ownerId, tabId)).toBeNull();
+    expect(await sequence()).toBe(before + 2);
   });
   it("commits one descriptor revision per batch, fencing stale generations and ignoring no-ops", async () => {
     const { tabs, legacy, database, ownerId, computerId, write } = await fixture();

@@ -296,6 +296,7 @@ describe("browser text entry through the presented page", async () => {
           );
         });
       pointer("pointerdown");
+      pointer("pointermove", 210); // The leading move has already gone out.
       commands.length = 0;
       pointer("pointermove", 220);
       pointer(ending, 220);
@@ -914,8 +915,8 @@ describe("browser viewport finger input", () => {
       vi.advanceTimersByTime(16);
     });
     await present();
-    // Both pre-release touch moves coalesce into 1 wheel on release, plus 1 fling wheel after present().
-    expect(inputs().filter((command) => command.type === "input.wheel")).toHaveLength(2);
+    // Leading motion, the trailing sample at release, then the first fling frame.
+    expect(inputs().filter((command) => command.type === "input.wheel")).toHaveLength(3);
     if (reason === "new touch") finger("pointerdown");
     if (reason === "pinch") {
       finger("pointerdown");
@@ -1045,7 +1046,7 @@ describe("browser viewport finger input", () => {
       vi.advanceTimersByTime(16);
     });
     await present();
-    expect(inputs().filter((command) => command.type === "input.wheel")).toHaveLength(2);
+    expect(inputs().filter((command) => command.type === "input.wheel")).toHaveLength(3);
     expect(
       inputs().every((command) => "surfaceId" in command && command.surfaceId === secondSurface),
     ).toBe(true);
@@ -1070,32 +1071,109 @@ describe("browser viewport finger input", () => {
     expect(inputs()).toHaveLength(1);
   });
 
-  it("coalesces same-direction desktop wheel events per animation frame and flushes on reversal or press", async () => {
+  it.each(["move", "wheel"])(
+    "sends one continuous mouse %s update per animation frame",
+    async (kind) => {
+      const { viewport, inputs, present } = await ready();
+      const sample = (x: number) =>
+        viewport.dispatchEvent(
+          kind === "wheel"
+            ? wheelEvent(200, 150, 5)
+            : new PointerEvent("pointermove", {
+                bubbles: true,
+                pointerType: "mouse",
+                clientX: x,
+                clientY: 150,
+              }),
+        );
+      act(() => {
+        sample(40);
+      });
+      expect(inputs()).toHaveLength(1);
+      for (let frame = 1; frame <= 4; frame++) {
+        const x = 40 + frame * 40;
+        act(() => {
+          sample(x - 20);
+          sample(x);
+        });
+        expect(inputs()).toHaveLength(frame);
+        await present();
+        expect(inputs()).toHaveLength(frame + 1);
+        expect(inputs().at(-1)).toMatchObject(
+          kind === "wheel" ? { type: "input.wheel", deltaY: 10 } : { action: "move", x: x / 400 },
+        );
+      }
+      await present();
+      act(() => {
+        sample(240);
+      });
+      expect(inputs()).toHaveLength(6);
+    },
+  );
+
+  it("sends a leading move and preserves move/wheel order across queued trailing samples", async () => {
     const { viewport, inputs, present } = await ready();
-    // 4 trackpad wheel ticks in the same animation frame -> coalesced into ONE summed input.wheel
-    // anchored at the FIRST event's pointer position so moving across a nested scroller never retargets!
-    void act(() => {
+    const move = (x: number) =>
+      viewport.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          pointerType: "mouse",
+          clientX: x,
+          clientY: 150,
+        }),
+      );
+    act(() => {
+      move(40);
+      move(60);
+      move(80);
+    });
+    expect(inputs()).toMatchObject([{ type: "input.pointer", action: "move", x: 0.1 }]);
+    act(() => {
+      viewport.dispatchEvent(wheelEvent(80, 150, 5));
+      viewport.dispatchEvent(wheelEvent(80, 150, 6));
+      viewport.dispatchEvent(wheelEvent(80, 150, 7));
+      move(120);
+      move(200);
+    });
+    expect(inputs()).toMatchObject([
+      { type: "input.pointer", x: 0.1 },
+      { type: "input.pointer", x: 0.2 },
+      { type: "input.wheel", deltaY: 5 },
+      { type: "input.wheel", deltaY: 13 },
+      { type: "input.pointer", x: 0.3 },
+    ]);
+    await present();
+    expect(inputs().at(-1)).toMatchObject({ type: "input.pointer", x: 0.5 });
+    expect(inputs()).toHaveLength(6);
+  });
+
+  it("sends leading wheel immediately and merges only matching trailing direction and location", async () => {
+    const { viewport, inputs, present } = await ready();
+    act(() => {
       viewport.dispatchEvent(wheelEvent(200, 150, 12));
       viewport.dispatchEvent(wheelEvent(260, 210, 18));
-      viewport.dispatchEvent(wheelEvent(300, 240, 10));
+      viewport.dispatchEvent(wheelEvent(260, 210, 10));
+    });
+    expect(inputs()).toMatchObject([{ type: "input.wheel", deltaY: 12, x: 0.5 }]);
+    act(() => {
       viewport.dispatchEvent(wheelEvent(320, 260, 20));
     });
-    expect(inputs()).toHaveLength(0);
-    act(() => {
-      vi.advanceTimersByTime(16);
-    });
     await present();
-    expect(inputs()).toMatchObject([{ type: "input.wheel", deltaY: 60, x: 0.5, y: 0.5 }]);
-
-    // Reversing direction flushes the first accumulated batch immediately before queueing the reversal!
-    void act(() => {
+    expect(inputs()).toMatchObject([
+      { type: "input.wheel", deltaY: 12, x: 0.5 },
+      { type: "input.wheel", deltaY: 28, x: 0.65 },
+      { type: "input.wheel", deltaY: 20, x: 0.8 },
+    ]);
+    act(() => {
       viewport.dispatchEvent(wheelEvent(200, 150, 15));
       viewport.dispatchEvent(wheelEvent(200, 150, 25));
       viewport.dispatchEvent(wheelEvent(200, 150, -30));
+      viewport.dispatchEvent(wheelEvent(200, 150, -3));
     });
-    expect(inputs()).toMatchObject([
-      { type: "input.wheel", deltaY: 60 },
-      { type: "input.wheel", deltaY: 40 },
+    expect(inputs().slice(-3)).toMatchObject([
+      { type: "input.wheel", deltaY: 15 },
+      { type: "input.wheel", deltaY: 25 },
+      { type: "input.wheel", deltaY: -30 },
     ]);
     // Pressing pointerDown flushes the queued reversal BEFORE pointerDown goes out!
     void act(() => {
@@ -1112,10 +1190,8 @@ describe("browser viewport finger input", () => {
         }),
       );
     });
-    expect(inputs()).toMatchObject([
-      { type: "input.wheel", deltaY: 60 },
-      { type: "input.wheel", deltaY: 40 },
-      { type: "input.wheel", deltaY: -30 },
+    expect(inputs().slice(-2)).toMatchObject([
+      { type: "input.wheel", deltaY: -3 },
       { type: "input.pointer", action: "down" },
     ]);
   });

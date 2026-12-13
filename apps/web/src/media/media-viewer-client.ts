@@ -32,15 +32,17 @@ export type DesktopMediaPortOpener = () => Promise<MessagePort>;
 
 export class WebMediaViewerClient {
   readonly #worker: Worker;
-  readonly #listeners = new Map<string, (snapshot: ViewerSurfaceSnapshot) => void>();
+  readonly #listeners = new Map<
+    string,
+    {
+      canvas: HTMLCanvasElement;
+      onState: (snapshot: ViewerSurfaceSnapshot) => void;
+    }
+  >();
   readonly #openDesktopPort: DesktopMediaPortOpener | undefined;
   #nextKey = 1;
   #disposed = false;
   #workerFailed = false;
-  #reconnectAttempts = 0;
-  #reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  #openingPort = false;
-
   constructor(
     init: { readonly wsUrl: string } | { readonly openDesktopPort: DesktopMediaPortOpener },
   ) {
@@ -52,12 +54,10 @@ export class WebMediaViewerClient {
     this.#worker.onerror = () => {
       if (this.#disposed || this.#workerFailed) return;
       this.#workerFailed = true;
-      if (this.#reconnectTimer !== null) {
-        clearTimeout(this.#reconnectTimer);
-        this.#reconnectTimer = null;
-      }
-      for (const [key, listener] of Array.from(this.#listeners.entries())) {
-        listener(unavailableWorkerSnapshot(key));
+      this.#worker.terminate();
+      for (const [key, { canvas, onState }] of this.#listeners) {
+        canvas.remove();
+        onState(unavailableWorkerSnapshot(key));
       }
       this.#listeners.clear();
     };
@@ -66,12 +66,9 @@ export class WebMediaViewerClient {
       const msg = event.data;
       if (!msg) return;
       if (msg.type === "state") {
-        this.#listeners.get(msg.snapshot.key)?.(msg.snapshot);
+        this.#listeners.get(msg.snapshot.key)?.onState(msg.snapshot);
       } else if (msg.type === "port-needed" && this.#openDesktopPort && !this.#disposed) {
-        void this.#connectDesktopPort();
-      } else if (msg.type === "port-closed" && this.#openDesktopPort && !this.#disposed) {
-        if (msg.code === 4010) return; // update-required: do not reconnect
-        this.#scheduleDesktopPortReconnect();
+        void this.#connectDesktopPort(msg.request);
       }
     };
 
@@ -91,8 +88,17 @@ export class WebMediaViewerClient {
       typeof Worker !== "undefined" &&
       typeof HTMLCanvasElement !== "undefined" &&
       typeof HTMLCanvasElement.prototype.transferControlToOffscreen === "function" &&
-      typeof VideoDecoder !== "undefined"
+      (typeof VideoDecoder !== "undefined" || typeof createImageBitmap === "function")
     );
+  }
+
+  preconnect(): () => void {
+    if (this.#disposed || this.#workerFailed) return () => {};
+    const key = `warm_${this.#nextKey++}`;
+    this.#post({ type: "preconnect", key });
+    return () => {
+      if (!this.#disposed) this.#post({ type: "release-preconnect", key });
+    };
   }
 
   attachCanvas(
@@ -116,8 +122,8 @@ export class WebMediaViewerClient {
         detach: () => undefined,
       };
     }
-    this.#listeners.set(key, options.onState);
     const offscreen = canvas.transferControlToOffscreen();
+    this.#listeners.set(key, { canvas, onState: options.onState });
     this.#worker.postMessage(
       {
         type: "attach",
@@ -149,89 +155,54 @@ export class WebMediaViewerClient {
   }
 
   pause(): void {
-    if (this.#disposed) return;
-    if (this.#reconnectTimer !== null) {
-      clearTimeout(this.#reconnectTimer);
-      this.#reconnectTimer = null;
-    }
-    this.#post({ type: "pause" });
+    if (!this.#disposed) this.#post({ type: "pause" });
   }
 
   resume(): void {
-    if (this.#disposed) return;
-    this.#post({ type: "resume" });
+    if (!this.#disposed) this.#post({ type: "resume" });
   }
 
   reconnect(): void {
-    if (this.#disposed) return;
-    if (this.#openDesktopPort) {
-      if (this.#reconnectTimer !== null) {
-        clearTimeout(this.#reconnectTimer);
-        this.#reconnectTimer = null;
-      }
-      this.#reconnectAttempts = 0;
-      void this.#connectDesktopPort();
-    } else {
-      this.#post({ type: "reconnect" });
-    }
+    if (!this.#disposed) this.#post({ type: "reconnect" });
   }
 
   nudgeReconnect(): void {
-    if (this.#disposed) return;
-    if (this.#openDesktopPort) {
-      if (this.#reconnectTimer !== null) {
-        clearTimeout(this.#reconnectTimer);
-        this.#reconnectTimer = null;
-        this.#reconnectAttempts = 0;
-        void this.#connectDesktopPort();
-      } else {
-        this.#post({ type: "nudge-reconnect" });
-      }
-    } else {
-      this.#post({ type: "nudge-reconnect" });
-    }
+    if (!this.#disposed) this.#post({ type: "nudge-reconnect" });
   }
 
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
-    if (this.#reconnectTimer !== null) {
-      clearTimeout(this.#reconnectTimer);
-      this.#reconnectTimer = null;
-    }
+    // A terminated worker leaves the last transferred bitmap on its DOM canvas.
+    for (const { canvas } of this.#listeners.values()) canvas.remove();
     this.#listeners.clear();
     this.#post({ type: "dispose" });
     this.#worker.terminate();
   }
 
-  async #connectDesktopPort(): Promise<void> {
-    if (this.#disposed || !this.#openDesktopPort || this.#openingPort) return;
-    this.#openingPort = true;
+  // The worker owns reconnect policy for both transports. A late port can only bind
+  // to its original request, never to a subsequent login or subscription.
+  async #connectDesktopPort(request: number): Promise<void> {
+    if (!this.#openDesktopPort) return;
+    let port: MessagePort | null;
     try {
-      const port = await this.#openDesktopPort();
-      if (this.#disposed) {
-        port.close();
-        return;
-      }
-      this.#reconnectAttempts = 0;
-      this.#worker.postMessage({ type: "connect-port", port } satisfies ViewerWorkerCommand, [
-        port,
-      ]);
+      port = await this.#openDesktopPort();
     } catch {
-      if (!this.#disposed) this.#scheduleDesktopPortReconnect();
-    } finally {
-      this.#openingPort = false;
+      port = null;
     }
-  }
-
-  #scheduleDesktopPortReconnect(): void {
-    if (this.#disposed || this.#reconnectTimer !== null || !this.#openDesktopPort) return;
-    const delay = Math.min(4_000, 250 * 2 ** Math.min(this.#reconnectAttempts, 4));
-    this.#reconnectAttempts += 1;
-    this.#reconnectTimer = setTimeout(() => {
-      this.#reconnectTimer = null;
-      void this.#connectDesktopPort();
-    }, delay);
+    if (this.#disposed || this.#workerFailed) {
+      try {
+        port?.postMessage({ type: "close", code: 1000, reason: "stale-port" });
+      } catch {
+        // The port may already be disconnected.
+      }
+      port?.close();
+      return;
+    }
+    this.#worker.postMessage(
+      { type: "connect-port", request, port } satisfies ViewerWorkerCommand,
+      port ? [port] : [],
+    );
   }
 
   #post(cmd: ViewerWorkerCommand): void {

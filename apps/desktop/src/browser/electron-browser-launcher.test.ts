@@ -28,7 +28,9 @@ type MockViewWebContents = {
   executeJavaScriptInIsolatedWorld: ReturnType<
     typeof vi.fn<(...args: unknown[]) => Promise<unknown>>
   >;
+  getTitle?: ReturnType<typeof vi.fn<() => string>>;
   getURL: ReturnType<typeof vi.fn<() => string>>;
+  getZoomFactor: ReturnType<typeof vi.fn<() => number>>;
   isDestroyed: ReturnType<typeof vi.fn<() => boolean>>;
   isBeingCaptured: ReturnType<typeof vi.fn<() => boolean>>;
   beginFrameSubscription: ReturnType<typeof vi.fn>;
@@ -195,6 +197,7 @@ vi.mock("electron", () => {
     readonly stopFindInPage = vi.fn();
     readonly getTitle = vi.fn(() => "");
     readonly getURL = vi.fn(() => "about:blank");
+    readonly getZoomFactor = vi.fn(() => 1);
     readonly isDestroyed = vi.fn(() => false);
     readonly loadURL = vi.fn(async (url: string) =>
       url === "about:blank" ? electron.blankLoad?.() : undefined,
@@ -780,17 +783,25 @@ it("hands each page off at its handle and gives a create that fails while loadin
   browser.context.handOff((page, opener) => handed.push([page, opener]));
   expect(handed).toEqual([[browser.context.pages()[0], null]]);
   const owned: unknown[] = [];
-  electron.blankLoad = async () => {
-    throw new Error("load failed");
+  electron.restore = async () => {
+    throw new Error("restore failed");
   };
   try {
-    await expect(browser.context.createPage({ own: (page) => owned.push(page) })).rejects.toThrow(
-      "load failed",
-    );
+    await expect(
+      browser.context.createPage({
+        own: (page) => owned.push(page),
+        restore: {
+          version: 1,
+          entries: [{ url: "https://restore.test/", title: "Saved" }],
+          index: 0,
+          sessionStorage: { origin: "https://restore.test", items: [] },
+        },
+      }),
+    ).rejects.toThrow("restore failed");
     expect(owned, "The owner holds the handle before the create fails").toHaveLength(1);
     expect(handed.at(-1)).toEqual([owned[0], null]);
   } finally {
-    electron.blankLoad = undefined;
+    electron.restore = undefined;
     await browser.close();
     launcher.close();
   }
@@ -2627,6 +2638,7 @@ describe("Electron debugger teardown", () => {
       const person = await hub.page.cdp();
       const personSaw = seen(person);
       const resized = { ...view, maxWidth: 1_200 };
+      await person.send("Page.enable");
       await person.send("Page.startScreencast", view);
       hub.deliver("Page.screencastFrame", frame("opened", 1));
       await person.send("Page.screencastFrameAck", { sessionId: 1 });
@@ -7354,6 +7366,262 @@ it("does not block channel release or other channels' domain work behind a held 
     await keep.detach();
   } finally {
     await hub.browser.close();
+  }
+});
+
+it("scales mouseWheel deltas synchronously from getZoomFactor and cached pageScale without Page.getLayoutMetrics", async () => {
+  const hub = await hubPage("98");
+  const contents = hub.contents;
+  const unbind = hub.page.bindGeometry!(
+    (operation) => operation(),
+    async () => undefined,
+  );
+  try {
+    await hub.page.applyGeometry!({ person: { width: 800, height: 600 }, agent: null });
+    const person = await hub.page.cdp();
+
+    // 1. Preload not ready yet, default zoom === 1 and no deviceScaleFactor override -> zero Page.getLayoutMetrics RPC!
+    await person.send("Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      x: 100,
+      y: 100,
+      deltaX: 10,
+      deltaY: 20,
+    });
+    expect(hub.sent("Page.getLayoutMetrics")).toHaveLength(0);
+    expect(hub.sent("Input.dispatchMouseEvent").at(-1)?.[1]).toMatchObject({
+      deltaX: 10,
+      deltaY: 20,
+    });
+
+    // 2. Preload not ready yet, zoom !== 1 -> falls back to Page.getLayoutMetrics once.
+    contents.getZoomFactor.mockReturnValue(1.5);
+    const originalSend = contents.debugger.sendCommand.getMockImplementation()!;
+    contents.debugger.sendCommand.mockImplementation(async (method, params, sessionId) => {
+      if (method === "Page.getLayoutMetrics") {
+        return { cssVisualViewport: { zoom: 1.5, scale: 2 } };
+      }
+      return originalSend(method, params, sessionId);
+    });
+    await person.send("Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      x: 100,
+      y: 100,
+      deltaX: 10,
+      deltaY: 20,
+    });
+    expect(hub.sent("Page.getLayoutMetrics")).toHaveLength(1);
+    expect(hub.sent("Input.dispatchMouseEvent").at(-1)?.[1]).toMatchObject({
+      deltaX: 30,
+      deltaY: 60,
+    });
+
+    // 3. Once preload reports main-frame readiness and visualViewport scale, even zoom !== 1 uses zero RPCs!
+    const fakeMainFrame = {
+      frameTreeNodeId: 1,
+      processId: 10,
+      routingId: 1,
+      isDestroyed: () => false,
+    };
+    Object.assign(contents, { mainFrame: fakeMainFrame });
+    const ipcCalls = vi.mocked(ipcMain.on).mock.calls;
+    const onFrameReady = ipcCalls.findLast(([ch]) => ch === "opensteer:frame-ready")?.[1] as
+      ((event: unknown, payload: unknown) => void) | undefined;
+    const onPageScale = ipcCalls.findLast(([ch]) => ch === "opensteer:page-scale")?.[1] as
+      ((event: unknown, scale: unknown) => void) | undefined;
+    expect(onFrameReady).toBeDefined();
+    expect(onPageScale).toBeDefined();
+    onFrameReady!(
+      { sender: contents, senderFrame: fakeMainFrame },
+      { contextId: 1, isMainFrame: true },
+    );
+    onPageScale!({ sender: contents, senderFrame: fakeMainFrame }, 2.5);
+    contents.getZoomFactor.mockReturnValue(2);
+
+    await person.send("Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      x: 100,
+      y: 100,
+      deltaX: 4,
+      deltaY: 8,
+    });
+    expect(hub.sent("Page.getLayoutMetrics")).toHaveLength(1);
+    expect(hub.sent("Input.dispatchMouseEvent").at(-1)?.[1]).toMatchObject({
+      deltaX: 20,
+      deltaY: 40,
+    });
+  } finally {
+    unbind();
+    await hub.browser.close();
+  }
+});
+
+it("keeps paint and page scale across live resizes but resets both at a document commit", async () => {
+  const startCapture = vi.fn(async (_contents: unknown, releaseRender: () => void) => ({
+    updateConfig: vi.fn(),
+    nudge: vi.fn(),
+    close: vi.fn(async () => {
+      releaseRender();
+    }),
+  }));
+  const launcher = new ElectronBrowserLauncher({
+    downloads: { accept: vi.fn() },
+    pagePolicyPreloadPath: "/opensteer/browser-page-preload.cjs",
+    mediaCapture: {
+      startCapture,
+      release: vi.fn(),
+    } as unknown as NonNullable<
+      ConstructorParameters<typeof ElectronBrowserLauncher>[0]["mediaCapture"]
+    >,
+  });
+  const browser = await launcher.launch({
+    partitionKey: "session:input-paint-skip",
+    initialViewport: { width: 800, height: 600, devicePixelRatio: 1 },
+    storage: { kind: "guest" },
+  });
+  const page = browser.context.pages()[0]!;
+  const view = electron.views.at(-1)!;
+  const contents = view.webContents;
+  contents.beginFrameSubscription.mockImplementation(
+    (callback: (image: { getSize(): { width: number; height: number } }) => void) =>
+      setImmediate(() => {
+        const { width, height } = view.getBounds();
+        callback({ getSize: () => ({ width, height }) });
+      }),
+  );
+  const unbind = page.bindGeometry!(
+    (operation) => operation(),
+    async () => undefined,
+  );
+  try {
+    await page.applyGeometry!({ person: { width: 800, height: 600 }, agent: null });
+    const person = await page.cdp();
+
+    // First input triggers one initial paint wait so #paintedRendererGeneration matches #rendererGeneration.
+    await person.send("Input.dispatchKeyEvent", { type: "keyDown", key: "a" });
+    expect(contents.beginFrameSubscription).toHaveBeenCalledTimes(1);
+
+    const onPageScale = vi
+      .mocked(ipcMain.on)
+      .mock.calls.findLast(([channel]) => channel === "opensteer:page-scale")![1];
+    onPageScale({ sender: contents } as unknown as Electron.IpcMainEvent, 2.5);
+    expect(page.media!.readPageScale?.()).toBe(2.5);
+
+    // Start an active media capture session and resize the viewport (which invalidates #inputReady).
+    const session = await page.media!.start({
+      stream: 1,
+      epoch: 1,
+      maxLongSide: 1920,
+      maxBitrateBps: 4_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 900,
+        viewportHeight: 640,
+        deviceScaleFactor: 1,
+        geometryRevision: 2,
+      },
+      onPicture: vi.fn(),
+      onEnded: vi.fn(),
+    });
+    await page.applyGeometry!({ person: { width: 900, height: 640 }, agent: null });
+
+    // Input after resize while media capture is active skips beginFrameSubscription CPU bitmap readback!
+    await person.send("Input.dispatchKeyEvent", { type: "keyDown", key: "b" });
+    expect(contents.beginFrameSubscription).toHaveBeenCalledTimes(1);
+
+    expect(page.media!.readPageScale?.()).toBe(2.5);
+
+    // A main-frame commit can keep the renderer, frame and preload context IDs.
+    for (const [event, listener] of contents.on.mock.calls) {
+      if (event === "did-navigate") listener({}, "https://example.test/next");
+    }
+    expect(page.media!.readPageScale?.()).toBe(1);
+    await person.send("Input.dispatchKeyEvent", { type: "keyDown", key: "c" });
+    expect(contents.beginFrameSubscription).toHaveBeenCalledTimes(2);
+
+    // Renderer crash bumps #rendererGeneration -> after recovery, input waits for paint again.
+    for (const [event, listener] of contents.on.mock.calls) {
+      if (event === "render-process-gone") listener({}, { reason: "crashed" });
+    }
+    for (const [event, listener] of contents.on.mock.calls) {
+      if (event === "did-navigate") listener({}, "https://example.test/");
+    }
+    await person.send("Input.dispatchKeyEvent", { type: "keyDown", key: "d" });
+    expect(contents.beginFrameSubscription).toHaveBeenCalledTimes(3);
+
+    await session.close();
+  } finally {
+    unbind();
+    await browser.close();
+    launcher.close();
+  }
+});
+
+it("detaches the debugger immediately after one-shot commands and stopped screencasts on human-only tabs", async () => {
+  const hub = await hubPage("99");
+  const debug = hub.contents.debugger;
+  try {
+    const person = await hub.page.cdp();
+    // Simulate a human-only tab starting detached.
+    (debug.detach as () => void)();
+    debug.attach.mockClear();
+    debug.detach.mockClear();
+
+    // One-shot command attaches and immediately detaches once on settle (no permanent leak).
+    await person.send("Page.captureScreenshot");
+    expect(debug.attach).toHaveBeenCalledTimes(1);
+    expect(debug.detach).toHaveBeenCalledTimes(1);
+
+    // Screencast without Page.enable stays attached while casting, then detaches once on stopScreencast.
+    await person.send("Page.startScreencast", { format: "jpeg", quality: 80 });
+    expect(debug.attach).toHaveBeenCalledTimes(2);
+    expect(debug.detach).toHaveBeenCalledTimes(1);
+    await person.send("Page.stopScreencast");
+    expect(debug.detach).toHaveBeenCalledTimes(2);
+  } finally {
+    await hub.browser.close();
+  }
+});
+
+it("overlaps Guest about:blank navigation strictly after clearing Guest cache and storage without blocking page creation", async () => {
+  const launcher = new ElectronBrowserLauncher({
+    downloads: { accept: vi.fn() },
+    pagePolicyPreloadPath: "/policy.cjs",
+  });
+  const loaded = Promise.withResolvers<void>();
+  electron.blankLoad = () => loaded.promise;
+  try {
+    const launching = launcher.launch({
+      partitionKey: "session:guest-blank-overlap",
+      initialViewport: { width: 800, height: 600, devicePixelRatio: 1 },
+      storage: { kind: "guest" },
+    });
+    const browser = await launching;
+    const profileSession = vi.mocked(session.fromPartition).mock.results.at(-1)!.value as {
+      clearCache: ReturnType<typeof vi.fn>;
+      clearStorageData: ReturnType<typeof vi.fn>;
+    };
+    const view = electron.views.at(-1)!;
+    const host = electron.hosts.at(-1)!;
+    expect(profileSession.clearCache).toHaveBeenCalledOnce();
+    expect(profileSession.clearStorageData).toHaveBeenCalledOnce();
+    expect(view.webContents.loadURL).toHaveBeenCalledExactlyOnceWith("about:blank");
+    // Clearing finishes strictly before blank navigation starts, and blank navigation starts before resting host finishes setup.
+    expect(profileSession.clearCache.mock.invocationCallOrder[0]).toBeLessThan(
+      view.webContents.loadURL.mock.invocationCallOrder[0]!,
+    );
+    expect(profileSession.clearStorageData.mock.invocationCallOrder[0]).toBeLessThan(
+      view.webContents.loadURL.mock.invocationCallOrder[0]!,
+    );
+    expect(view.webContents.loadURL.mock.invocationCallOrder[0]).toBeLessThan(
+      host.setIgnoreMouseEvents.mock.invocationCallOrder[0]!,
+    );
+    loaded.reject(new Error("ERR_ABORTED: superseded by navigation"));
+    await browser.close();
+  } finally {
+    loaded.resolve();
+    electron.blankLoad = undefined;
+    launcher.close();
   }
 });
 

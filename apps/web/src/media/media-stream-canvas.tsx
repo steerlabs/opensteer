@@ -3,9 +3,13 @@ import { mediaTargetKey, type MediaSubscribeTarget } from "@opensteer/client/med
 import type { BrowserSurfaceId } from "@opensteer/core";
 import type { BrowserFrameRect } from "@opensteer/shared/browserPresentation";
 import { observeResize } from "@opensteer/shared/resizeObserver";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useOptionalWorkspace } from "../components/workspace/workspace-context.js";
-import { applyBrowserFrameLayout, mediaSnapshotToFrameView } from "./browser-frame-layout.js";
+import {
+  applyBrowserFrameLayout,
+  mediaSnapshotToFrameView,
+  posterFrameLayout,
+} from "./browser-frame-layout.js";
 import type {
   MediaSurfaceAttachment,
   ViewerSurfaceSnapshot,
@@ -28,6 +32,7 @@ export function MediaStreamCanvas({
   allowUpscale = false,
   ariaLabel,
   className,
+  foreground,
   mediaViewer,
   mode,
   onState,
@@ -38,6 +43,8 @@ export function MediaStreamCanvas({
   readonly allowUpscale?: boolean;
   readonly ariaLabel?: string;
   readonly className?: string;
+  /** Selected foreground surfaces can start before the first intersection report. */
+  readonly foreground?: boolean | undefined;
   readonly mediaViewer: Pick<WebMediaViewerClient, "attachCanvas">;
   readonly mode: "control" | "watch";
   /** `frame` is a browser tab's picture geometry; null for a display target. */
@@ -48,11 +55,11 @@ export function MediaStreamCanvas({
 }) {
   const layoutPhase = useOptionalWorkspace()?.layout ?? null;
   const anchorRef = useRef<HTMLSpanElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const updateRef = useRef<(() => void) | null>(null);
   const reportedZoom = useRef(zoomScale);
   const reportSizeRef = useRef<(() => void) | null>(null);
-  const classNameRef = useRef(className);
-  classNameRef.current = className;
+  const presentation = useRef({ allowUpscale, ariaLabel, className, foreground, role });
+  presentation.current = { allowUpscale, ariaLabel, className, foreground, role };
   const onStateRef = useRef(onState);
   onStateRef.current = onState;
   // Subscribed by what it names, not by the object a render passed.
@@ -60,13 +67,7 @@ export function MediaStreamCanvas({
   targetRef.current = target;
   const targetKey = mediaTargetKey(target);
 
-  useEffect(() => {
-    if (canvasRef.current) {
-      canvasRef.current.className = className ?? "";
-    }
-  }, [className]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     const anchor = anchorRef.current;
     const parent = anchor?.parentElement;
     if (!anchor || !parent) return;
@@ -74,17 +75,17 @@ export function MediaStreamCanvas({
     const surfaceId = current.kind === "browser" ? (current.surfaceId as BrowserSurfaceId) : null;
 
     const canvas = document.createElement("canvas");
-    if (ariaLabel) canvas.setAttribute("aria-label", ariaLabel);
-    if (role) canvas.setAttribute("role", role);
-    if (classNameRef.current) canvas.className = classNameRef.current;
-    canvasRef.current = canvas;
     parent.insertBefore(canvas, anchor);
 
     let latestFrame: BrowserFrameView | null = null;
     let displayedRect: BrowserFrameRect | null = null;
     const layout = () => {
-      if (surfaceId !== null)
-        displayedRect = applyBrowserFrameLayout(canvas, latestFrame, allowUpscale);
+      if (surfaceId !== null && (latestFrame || displayedRect))
+        displayedRect = applyBrowserFrameLayout(
+          canvas,
+          latestFrame,
+          presentation.current.allowUpscale,
+        );
     };
 
     const readViewLongSide = (): number => {
@@ -121,53 +122,83 @@ export function MediaStreamCanvas({
       reportSize();
     };
 
-    // Starts hidden where visibility is observable: the first report subscribes an on-screen surface.
+    let intersecting: boolean | undefined;
     const observer =
       typeof IntersectionObserver === "function"
         ? new IntersectionObserver((entries) => {
             const entry = entries.at(-1);
-            if (entry) attachment?.setVisible(entry.isIntersecting);
+            if (!entry || !attachment) return;
+            intersecting = entry.isIntersecting;
+            syncVisibility();
           })
         : null;
+    const isVisible = () => {
+      const { foreground } = presentation.current;
+      if (foreground === false || document.hidden || intersecting === false) return false;
+      if (foreground !== true) return intersecting ?? observer === null;
+      const bounds = parent.getBoundingClientRect();
+      return bounds.width > 0 && bounds.height > 0;
+    };
+    let visible = isVisible();
+    const syncVisibility = () => {
+      const next = isVisible();
+      if (visible === next) return;
+      visible = next;
+      if (visible) reportSizeRef.current?.();
+      attachment?.setVisible(visible);
+    };
+    updateRef.current = () => {
+      const { ariaLabel, role, className } = presentation.current;
+      if (ariaLabel) canvas.setAttribute("aria-label", ariaLabel);
+      else canvas.removeAttribute("aria-label");
+      if (role) canvas.setAttribute("role", role);
+      else canvas.removeAttribute("role");
+      if (canvas.className !== (className ?? "")) canvas.className = className ?? "";
+      layout();
+      reportSize();
+      syncVisibility();
+    };
+    let detached = false;
     attachment = mediaViewer.attachCanvas(canvas, {
       target: current,
       mode,
       viewLongSide: reportedSide,
-      visible: observer === null,
+      visible,
       onState: (snapshot) => {
+        if (detached) return;
         canvas.toggleAttribute(
           "data-point-frame",
           snapshot.picture === "frame" && !snapshot.stale && snapshot.phase !== "protected",
         );
-        latestFrame = surfaceId === null ? null : mediaSnapshotToFrameView(surfaceId, snapshot);
+        const frame = surfaceId === null ? null : mediaSnapshotToFrameView(surfaceId, snapshot);
+        latestFrame = frame ?? (surfaceId === null ? null : posterFrameLayout(surfaceId, snapshot));
         layout();
         clearResizeTimer();
         reportSize();
-        onStateRef.current(snapshot, latestFrame);
+        onStateRef.current(snapshot, frame);
       },
     });
     // A source can report the initial picture synchronously during attachment.
-    reportSize();
+    updateRef.current();
     observer?.observe(parent);
+    document.addEventListener("visibilitychange", syncVisibility);
 
     // During drag/window resize, CSS scales the existing canvas at 120fps immediately while
     // remote resolution requests coalesce onto a trailing debounce (flushed immediately on settle).
     const handleResize = () => {
       layout();
+      syncVisibility();
       scheduleReportSize();
     };
     const stopResize = observeResize([parent], handleResize);
 
-    let wasDragging = layoutPhase?.get() === "dragging";
     const stopPhase =
       layoutPhase?.subscribe(() => {
-        const dragging = layoutPhase.get() === "dragging";
-        if (wasDragging && !dragging) {
+        if (layoutPhase.get() === "settled") {
           clearResizeTimer();
           layout();
           reportSize();
         }
-        wasDragging = dragging;
       }) ?? (() => undefined);
 
     let dprQuery: MediaQueryList | null = null;
@@ -186,6 +217,8 @@ export function MediaStreamCanvas({
     watchDpr();
 
     return () => {
+      detached = true;
+      document.removeEventListener("visibilitychange", syncVisibility);
       clearResizeTimer();
       stopPhase();
       stopResize();
@@ -194,12 +227,16 @@ export function MediaStreamCanvas({
       attachment?.detach();
       attachment = undefined;
       reportSizeRef.current = null;
-      latestFrame = null;
-      layout();
+      updateRef.current = null;
+      if (surfaceId !== null) applyBrowserFrameLayout(canvas, null);
       canvas.remove();
-      if (canvasRef.current === canvas) canvasRef.current = null;
     };
-  }, [allowUpscale, ariaLabel, layoutPhase, mediaViewer, mode, role, targetKey]);
+  }, [layoutPhase, mediaViewer, mode, targetKey]);
+
+  useLayoutEffect(
+    () => updateRef.current?.(),
+    [allowUpscale, ariaLabel, className, foreground, role],
+  );
 
   useEffect(() => {
     if (zoomScale === reportedZoom.current) return;

@@ -10,9 +10,9 @@ export const MEDIA_MAX_BITRATE_BPS = 20_000_000;
 export const MEDIA_INITIAL_BITRATE_BPS = 2_500_000;
 /**
  * Maximum cap an idle/app-limited link may probe up to before saturated traffic
- * proves higher capacity (covers 2560x1600 @ 30 fps = 6.14 Mbps with headroom).
+ * proves higher capacity (covers 2560x1600 @ 60 fps = 12.29 Mbps with headroom).
  */
-export const MEDIA_UNPROVEN_CEILING_BPS = 8_000_000;
+export const MEDIA_UNPROVEN_CEILING_BPS = 14_000_000;
 export const MEDIA_CEILING_BPP = 0.15;
 export const MEDIA_CADENCE_BPP = 0.05;
 export const MEDIA_CADENCES_FPS = [60, 30, 20, 15, 10] as const;
@@ -246,8 +246,8 @@ export const defaultLinkEstimatorLimits: MediaLinkEstimatorLimits = {
 const QUEUED_MS = 120;
 const LAN_INITIAL_BITRATE_BPS = MEDIA_UNPROVEN_CEILING_BPS;
 const BANDWIDTH_SAMPLES = 10;
-const BASE_RTT_WINDOW_MS = 10_000;
-const CEILING_RELAX_MS = 15_000;
+const BASE_RTT_WINDOW_MS = 30_000;
+const CEILING_RELAX_MS = 4_000;
 
 interface BandwidthSample {
   readonly number: number;
@@ -318,10 +318,17 @@ export class MediaLinkEstimator {
     while (this.#rtts.length > 1 && nowMs - this.#rtts[0]!.atMs > BASE_RTT_WINDOW_MS) {
       this.#rtts.shift();
     }
-    if (this.#rtts.length === 0) return 400;
-    let min = this.#rtts[0]!.ms;
-    for (const r of this.#rtts) if (r.ms < min) min = r.ms;
-    return min;
+    return this.#rtts[0]?.ms ?? 400;
+  }
+
+  hasLanRtt(nowMs: number): boolean {
+    return this.baseRttMs(nowMs) < 20;
+  }
+
+  #recordRtt(ms: number, nowMs: number): void {
+    // A newer, lower RTT outlives every higher sample it replaces.
+    while (this.#rtts.length && this.#rtts.at(-1)!.ms >= ms) this.#rtts.pop();
+    this.#rtts.push({ atMs: nowMs, ms });
   }
 
   creditBytes(nowMs: number, ceilingBytes: number, bw = this.bandwidthBytesPerMs()): number {
@@ -358,12 +365,12 @@ export class MediaLinkEstimator {
 
   roundTrip(ms: number, nowMs: number): void {
     if (ms >= 0 && Number.isFinite(ms)) {
-      this.#rtts.push({ atMs: nowMs, ms });
+      this.#recordRtt(ms, nowMs);
       if (
         this.#decidedAtMs === -Infinity &&
         this.#limits.initialBitrateBps === MEDIA_INITIAL_BITRATE_BPS &&
         this.capBps === MEDIA_INITIAL_BITRATE_BPS &&
-        this.baseRttMs(nowMs) < 20
+        this.hasLanRtt(nowMs)
       ) {
         this.capBps = Math.min(LAN_INITIAL_BITRATE_BPS, this.#limits.maximumBitrateBps);
       }
@@ -397,7 +404,7 @@ export class MediaLinkEstimator {
       if (samples.length > BANDWIDTH_SAMPLES) samples.shift();
       this.#latest = sample;
     }
-    this.#rtts.push({ atMs: nowMs, ms: Math.max(0, nowMs - frame.atMs) });
+    this.#recordRtt(Math.max(0, nowMs - frame.atMs), nowMs);
     this.#lastAckMs = nowMs;
     const baseRtt = this.baseRttMs(nowMs);
     const queue = nowMs - frame.atMs - baseRtt;
@@ -410,8 +417,10 @@ export class MediaLinkEstimator {
       this.#queue = null;
       if (queue < CLEAR_MS) {
         if (sample !== null && !frame.appLimited) {
-          const peak = peakBandwidth(this.#saturated) ?? sample;
-          this.#provenCeiling = { bitrateBps: peak * 8_000, atMs: nowMs };
+          const bitrateBps = (peakBandwidth(this.#saturated) ?? sample) * 8_000;
+          // Repeating a cap-limited measurement cannot restart the recovery clock.
+          if (!this.#provenCeiling || bitrateBps > this.#provenCeiling.bitrateBps)
+            this.#provenCeiling = { bitrateBps, atMs: nowMs };
         }
         this.#clear(nowMs, baseRtt, frame.appLimited);
       }
@@ -508,7 +517,10 @@ export class MediaLinkEstimator {
     // Sparse ACKs do not erase measured capacity. After CEILING_RELAX_MS of clear delivery,
     // the ceiling grows gradually so a static page can recover from a transient cut.
     const clearForMs = proven ? nowMs - Math.max(proven.atMs, this.#clearSinceMs) : 0;
-    const relaxation = 2 ** (Math.max(0, clearForMs - CEILING_RELAX_MS) / CEILING_RELAX_MS);
+    const relaxMs = fast ? CEILING_RELAX_MS / 2 : CEILING_RELAX_MS;
+    // On an idle WAN a few small ACKs give little evidence that a bottleneck cleared.
+    const doublingMs = !fast && appLimited ? 2 * relaxMs : relaxMs;
+    const relaxation = 2 ** (Math.max(0, clearForMs - relaxMs) / doublingMs);
     let next = Math.round(
       proven ? Math.min(probe, proven.bitrateBps * (fast ? 2 : 1.25) * relaxation) : probe,
     );
