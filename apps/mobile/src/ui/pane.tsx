@@ -116,6 +116,28 @@ export function Pane(props: {
 }
 
 /**
+ * Hands a layer the clearance its surface measured over it where the layer
+ * cannot be a pane of its own: the drawer, which slides over the screen, so a
+ * native view measuring where it stands would read a place it is only passing
+ * through. Its safe area and bar band stay the window's; this joins them the
+ * way a pane's clearance does, so its top band and content insets account for
+ * what the surface reserves over it in one place.
+ */
+export function PaneClearance(props: {
+  readonly children: ReactNode;
+  readonly clearance: EdgeInsets;
+}): ReactNode {
+  const { bottom, left, right, top } = props.clearance;
+  const clearance = useMemo(() => ({ bottom, left, right, top }), [bottom, left, right, top]);
+  return <ClearanceContext.Provider value={clearance}>{props.children}</ClearanceContext.Provider>;
+}
+
+/** The obstructions over this pane as edge distances, apart from its safe area. */
+export function usePaneClearance(): EdgeInsets {
+  return useContext(ClearanceContext);
+}
+
+/**
  * Whether this pane is drawn where the reader can see it. A pane kept mounted
  * out of view is like a screen under another in the stack: it claims nothing,
  * marks nothing read and lets go of the keyboard and microphone, so what reads

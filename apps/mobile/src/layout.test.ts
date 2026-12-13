@@ -308,8 +308,11 @@ describe("the sidebar's ends", () => {
     expect(sidebarTop({ inBand: false, rowTop: 82 }, 0)).toBe(82);
   });
 
-  it("drops below a reported obstruction wherever the head would rise to", () => {
-    expect(sidebarTop({ inBand: true, rowTop: 28 }, 60)).toBe(60);
+  it("drops below a reported obstruction out of the band, and keeps the band's row in it", () => {
+    expect(sidebarTop({ inBand: false, rowTop: 28 }, 60)).toBe(60);
+    // In band the band already stands clear of what is reserved inside it, beside the status
+    // items: dropping the row under it while keeping the band's sides strands the head's controls.
+    expect(sidebarTop({ inBand: true, rowTop: 28 }, 60)).toBe(28);
   });
 
   it("gives back only the empty part of iOS's indicator zone, and none of Android's bar", () => {
