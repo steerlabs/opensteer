@@ -556,17 +556,22 @@ class PhoneMediaSurfaceView(
     }
     val name = decoders.findDecoderForFormat(format)
     val next = if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-    next.configure(format, targetSurface, null, 0)
-    if (reportsPresentedFrames) {
-      next.setOnFrameRenderedListener({ decoder, ptsUs, _ ->
-        if (codec === decoder) {
-          val frame = presentingFrames[ptsUs]
-          presentingFrames.keys.removeAll { it <= ptsUs }
-          if (frame != null) presentVideo(frame)
-        }
-      }, worker)
+    try {
+      next.configure(format, targetSurface, null, 0)
+      if (reportsPresentedFrames) {
+        next.setOnFrameRenderedListener({ decoder, ptsUs, _ ->
+          if (codec === decoder) {
+            val frame = presentingFrames[ptsUs]
+            presentingFrames.keys.removeAll { it <= ptsUs }
+            if (frame != null) presentVideo(frame)
+          }
+        }, worker)
+      }
+      next.start()
+    } catch (error: Exception) {
+      runCatching { next.release() }
+      throw error
     }
-    next.start()
     codec = next
     codecWidth = width
     codecHeight = height

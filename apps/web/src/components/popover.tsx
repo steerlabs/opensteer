@@ -172,14 +172,23 @@ function PopoverContent({
       panel.style.top = `${top}px`;
       panel.style.visibility = "visible";
     };
+    let scrollFrame = 0;
+    const schedulePosition = () => {
+      if (scrollFrame !== 0) return;
+      scrollFrame = requestAnimationFrame(() => {
+        scrollFrame = 0;
+        position();
+      });
+    };
     position();
     const stopResize = observeResize([panel, anchor], position);
-    window.addEventListener("resize", position);
-    window.addEventListener("scroll", position, true);
+    window.addEventListener("resize", schedulePosition);
+    window.addEventListener("scroll", schedulePosition, { capture: true, passive: true });
     return () => {
+      if (scrollFrame !== 0) cancelAnimationFrame(scrollFrame);
       stopResize();
-      window.removeEventListener("resize", position);
-      window.removeEventListener("scroll", position, true);
+      window.removeEventListener("resize", schedulePosition);
+      window.removeEventListener("scroll", schedulePosition, { capture: true });
     };
   }, [align, anchor, atX, atY, below, matchAnchorWidth, parent]);
 

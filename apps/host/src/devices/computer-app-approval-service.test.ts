@@ -326,6 +326,24 @@ describe("owner-session computer app approvals", () => {
     );
   });
 
+  it("allows the owner's installed app listing while UI control is locked", async () => {
+    const { service, computerUse } = fixture();
+    const installedApps = vi.fn(async () => ({ apps: [], total: 0 }));
+    Object.assign(computerUse, { installedApps });
+    const machine = {
+      name: "Studio",
+      deviceId,
+      definitionId: "macos-app" as const,
+      ready: false,
+      state: "unavailable" as const,
+    };
+    const input = { actorUserId: ownerUserId, runnerId };
+    await service.installedComputerApps(input, [machine]);
+    expect(installedApps).not.toHaveBeenCalled();
+    await service.installedComputerApps(input, [{ ...machine, macSession: "locked" }]);
+    expect(installedApps).toHaveBeenCalledTimes(1);
+  });
+
   it("names an app that has no Mac identity by its catalog title, not its id", async () => {
     const { service } = fixture({ ...request, app: null, definitionId: "iphone-location" });
     const review = await service.reviewComputerAppSetup({

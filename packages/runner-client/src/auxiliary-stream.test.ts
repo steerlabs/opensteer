@@ -152,6 +152,15 @@ describe("openRunnerAuxiliaryStream", () => {
     modern.close();
   });
 
+  it("enables Mac session reports only on a negotiated integrations stream", async () => {
+    const legacy = await openTestStream({ leaseMs: 60_000, passwords: true });
+    expect(legacy.stream).not.toHaveProperty("macSessionVersion");
+    legacy.close();
+    const modern = await openTestStream({ leaseMs: 60_000, macSession: true });
+    expect(modern.stream).toHaveProperty("macSessionVersion", 1);
+    modern.close();
+  });
+
   it("exposes screen drivers only after the integrations welcome opts in", async () => {
     const legacy = await openTestStream({ leaseMs: 60_000, passwords: true });
     try {
@@ -392,6 +401,7 @@ describe("openRunnerAuxiliaryStream", () => {
 async function openTestStream(options: {
   readonly leaseMs: number;
   readonly passwords?: boolean;
+  readonly macSession?: boolean;
   readonly screenDrivers?: boolean;
   readonly browser?: boolean;
   readonly afterWelcome?: (fence: {
@@ -424,7 +434,7 @@ async function openTestStream(options: {
 }): Promise<OpenedAuxiliaryStream> {
   const module = options.browser
     ? ("browser" as const)
-    : options.passwords || options.screenDrivers
+    : options.passwords || options.screenDrivers || options.macSession
       ? ("integrations" as const)
       : ("shell" as const);
   const bootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
@@ -475,6 +485,7 @@ async function openTestStream(options: {
         ...fence,
         heartbeatIntervalMs: 1_000,
         ...(options.passwords ? { loginText: 1, passwordSignIn: 2 } : {}),
+        ...(options.macSession ? { macSessionVersion: 1 } : {}),
         ...(options.screenDrivers ? { screenDrivers: 1 } : {}),
         serverTime: new Date().toISOString(),
         streamLeaseExpiresAt: new Date(Date.now() + options.leaseMs).toISOString(),

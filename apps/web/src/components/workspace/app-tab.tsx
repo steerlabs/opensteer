@@ -1,5 +1,5 @@
 import { Link, useLocation } from "react-router";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { threadMark, type HostClient, type PlaceItem } from "@opensteer/client/host";
 import { useAppView, usePlugin } from "@opensteer/client/react";
 import { AppFrame, AppLoadFailure, AppLoading, useAppTheme } from "../apps/app-frame.js";
@@ -11,7 +11,7 @@ import { conversationAt, type TaskDirectory } from "./task-directory.js";
 import { TaskMark } from "./task-mark.js";
 import { useWorkspace } from "./workspace-context.js";
 
-export function AppTab({
+export const AppTab = memo(function AppTab({
   directory,
   hostClient,
   leading,
@@ -19,7 +19,7 @@ export function AppTab({
   selected,
   trailing,
 }: {
-  readonly directory: TaskDirectory;
+  readonly directory: TaskDirectory | null;
   readonly hostClient: HostClient;
   readonly leading: ReactNode;
   readonly place: PlaceItem;
@@ -44,7 +44,7 @@ export function AppTab({
       data-place-key={place.key}
       hidden={!selected}
     >
-      {selected ? (
+      {selected && directory ? (
         <AppTabBar
           directory={directory}
           leading={leading}
@@ -82,7 +82,7 @@ export function AppTab({
       )}
     </section>
   );
-}
+});
 
 /** What the person can do about a plugin page that cannot show: only where something helps. */
 function unavailableNext(code: PlaceItem["tab"]["unavailableCode"]): string | null {

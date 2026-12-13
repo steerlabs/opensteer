@@ -256,6 +256,7 @@ export class ChromiumTabLifecycleBridge {
   private readonly browserCdp: PlaywrightCdpSession;
   private readonly privatePage: Page | undefined;
   private serviceWorkerUrl: string | undefined;
+  private cachedWorker: Worker | null = null;
   private wakeInFlight: Promise<void> | null = null;
   private stopped = false;
   /** Calls to the worker still running; a stop waits for them (R6). */
@@ -267,6 +268,7 @@ export class ChromiumTabLifecycleBridge {
    */
   async stop(): Promise<void> {
     this.stopped = true;
+    this.cachedWorker = null;
     await Promise.allSettled(this.working);
   }
 
@@ -488,12 +490,21 @@ export class ChromiumTabLifecycleBridge {
         ).catch(() => false);
         if (ready) {
           this.serviceWorkerUrl = worker.url();
+          this.cacheWorker(worker);
           return worker;
         }
       }
       await new Promise((resolve) => setTimeout(resolve, 40));
     }
     throw new Error("Opensteer tab lifecycle helper worker did not become ready.");
+  }
+
+  private cacheWorker(worker: Worker): void {
+    if (this.cachedWorker === worker) return;
+    this.cachedWorker = worker;
+    worker.once?.("close", () => {
+      if (this.cachedWorker === worker) this.cachedWorker = null;
+    });
   }
 
   /**
@@ -513,19 +524,22 @@ export class ChromiumTabLifecycleBridge {
     kind: "read" | "change",
   ): Promise<T> {
     if (this.stopped) throw new Error("The tab lifecycle helper was stopped.");
+    if (this.cachedWorker && !this.context.serviceWorkers().includes(this.cachedWorker)) {
+      this.cachedWorker = null;
+    }
     let lastError: unknown;
     for (let attempt = 0; attempt < 2; attempt++) {
-      let asked = false;
+      let worker: Worker | null = null;
       try {
-        const worker = await this.ensureWorker();
+        worker = this.cachedWorker ?? (await this.ensureWorker());
         if (this.stopped) throw new Error("The tab lifecycle helper was stopped.");
-        asked = true;
         return await withTimeout(fn(worker), workerCallMs, {
           timeoutError: () => new Error("Opensteer tab lifecycle helper call timed out."),
         });
       } catch (error) {
+        if (this.cachedWorker === worker) this.cachedWorker = null;
+        if (this.stopped || (worker && kind === "change")) throw error;
         lastError = error;
-        if (asked && kind === "change") break;
       }
     }
     throw lastError;

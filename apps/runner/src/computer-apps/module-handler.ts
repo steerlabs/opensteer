@@ -105,6 +105,7 @@ export interface ComputerAppModuleHandlerOptions {
 
 interface InFlightInvoke {
   readonly abort: AbortController;
+  act?: { readonly sessionId: string; readonly sent: Promise<void> };
   readonly target?: DeviceDriverTarget;
 }
 
@@ -217,6 +218,7 @@ export class ComputerAppModuleHandler {
   #detachComputerUseEvents: (() => void) | undefined;
 
   #detachPasswordEvents: (() => void) | undefined;
+  #detachMacSession: (() => void) | undefined;
   #detachGrantEvents: (() => void) | undefined;
   #inspectionWaiting: RunnerModuleStream | undefined;
   #inspection: Promise<void> = Promise.resolve();
@@ -277,15 +279,35 @@ export class ComputerAppModuleHandler {
     }
     this.#detachComputerUseEvents = this.#computerUse?.onEvent((event) => {
       const { kind: _kind, ...helperEvent } = event;
-      void this.#send(stream, {
-        event: helperEvent,
-        type: "runner.integrations.computer-use-event",
-      }).catch((error: unknown) => {
+      // WebSocket messages can arrive in one read. A non-user end must
+      // not overtake the final receipt while its async handler is unwinding.
+      const forward = async () => {
+        if (event.event === "session.stopped" && event.params.reason !== "user") {
+          const receipts = [...this.#inFlight.values()].flatMap(({ act }) =>
+            act?.sessionId === event.params.sessionId ? [act.sent] : [],
+          );
+          if (receipts.length) await Promise.all(receipts);
+        }
+        if (stream !== this.#stream) return;
+        await this.#send(stream, {
+          event: helperEvent,
+          type: "runner.integrations.computer-use-event",
+        });
+      };
+      void forward().catch((error: unknown) => {
         this.#logger.error("Computer use event could not be sent", {
           reason: error instanceof Error ? error.message : String(error),
         });
       });
     });
+    if (stream.macSessionVersion === 1) {
+      this.#detachMacSession = this.#computerUse?.onMacSessionChanged(() => {
+        // Reuse the existing report only for live transitions. On disconnect
+        // the grants listener invalidates credentials and refreshes all providers.
+        if (this.#publishedStatus && this.#stream === stream && this.#computerUse?.macSession())
+          void this.#publishStatus(stream, this.#publishedStatus).catch(() => undefined);
+      });
+    }
     this.#detachGrantEvents = this.#computerUse?.onGrantsChanged(() => {
       this.#invalidatePasswordStatus(stream);
       this.#queueInspection(stream);
@@ -1068,8 +1090,9 @@ export class ComputerAppModuleHandler {
       return;
     }
     const abort = new AbortController();
-    calls.set(key, { abort, ...(target ? { target } : {}) });
-    void this.#runComputerUse(stream, computerUse, message, abort, receivedAt).catch(
+    const invoke: InFlightInvoke = { abort, ...(target ? { target } : {}) };
+    calls.set(key, invoke);
+    const sent = this.#runComputerUse(stream, computerUse, message, abort, receivedAt).catch(
       (error: unknown) => {
         this.#logger.error("Computer use result could not be sent", {
           reason: error instanceof Error ? error.message : String(error),
@@ -1077,6 +1100,7 @@ export class ComputerAppModuleHandler {
         });
       },
     );
+    if (!target && message.operation === "act") invoke.act = { sessionId: message.sessionId, sent };
   }
 
   async #runComputerUse(
@@ -1277,9 +1301,7 @@ export class ComputerAppModuleHandler {
     const ownerViewVersion = ownerViewPending ? undefined : this.#computerUse?.ownerViewVersion();
     if (this.#stream !== stream) return;
     if (ownerViewPending) this.#lookAgainSoon(stream);
-    const fingerprint = JSON.stringify({ apps, ownerViewVersion, ownerViewPending, ...passwords });
-    if (fingerprint === this.#lastStatus) return;
-    const status: IntegrationsStatus = {
+    await this.#publishStatus(stream, {
       apps,
       ...passwords,
       ...(ownerViewVersion === undefined ? {} : { ownerViewVersion }),
@@ -1288,10 +1310,31 @@ export class ComputerAppModuleHandler {
       // method, and replaces any older helper before a session can open.
       ...(this.#computerUse ? { displayAvailable: ownerViewVersion === 3 } : {}),
       type: "runner.integrations.status",
+    });
+  }
+
+  async #publishStatus(stream: RunnerModuleStream, report: IntegrationsStatus): Promise<void> {
+    // Read at publication time. A slow inspection must never restore an old session.
+    const session = stream.macSessionVersion === 1 ? this.#computerUse?.macSession() : undefined;
+    const status: IntegrationsStatus = {
+      ...report,
+      apps: report.apps.map((app) => {
+        if (app.definitionId !== "macos-app" || app.macSession === session) return app;
+        const { macSession: _old, ...base } = app;
+        return session ? { ...base, macSession: session } : base;
+      }),
     };
+    const fingerprint = JSON.stringify(status);
+    if (fingerprint === this.#lastStatus) return;
+    // Reserve before sending so an unlock racing a pending lock is not deduplicated.
+    this.#lastStatus = fingerprint;
     this.#publishedStatus = status;
-    await this.#send(stream, status);
-    if (this.#stream === stream && this.#publishedStatus === status) this.#lastStatus = fingerprint;
+    try {
+      await this.#send(stream, status);
+    } catch (error) {
+      if (this.#publishedStatus === status) this.#lastStatus = undefined;
+      throw error;
+    }
   }
 
   /**
@@ -1439,6 +1482,8 @@ export class ComputerAppModuleHandler {
     this.#detachComputerUseEvents = undefined;
     this.#detachPasswordEvents?.();
     this.#detachPasswordEvents = undefined;
+    this.#detachMacSession?.();
+    this.#detachMacSession = undefined;
     this.#detachGrantEvents?.();
     this.#detachGrantEvents = undefined;
     this.#localMcp?.detach();

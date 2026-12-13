@@ -3,6 +3,7 @@
 package main
 
 import (
+	"os"
 	"syscall"
 	"unsafe"
 )
@@ -19,18 +20,27 @@ const (
 // depending on its private field layout.
 func waitWithoutReaping(processID int) error {
 	var information [16]uint64
-	_, _, callError := syscall.Syscall6(
-		syscall.SYS_WAITID,
-		darwinProcessID,
-		uintptr(processID),
-		uintptr(unsafe.Pointer(&information[0])),
-		darwinWaitExited|darwinWaitNow,
-		0,
-		0,
-	)
-	if callError != 0 {
-		return callError
+	for {
+		_, _, callError := syscall.Syscall6(
+			syscall.SYS_WAITID,
+			darwinProcessID,
+			uintptr(processID),
+			uintptr(unsafe.Pointer(&information[0])),
+			darwinWaitExited|darwinWaitNow,
+			0,
+			0,
+		)
+		if callError == syscall.EINTR {
+			continue
+		}
+		if callError != 0 {
+			return callError
+		}
+		return nil
 	}
+}
+
+func adoptedChildSignals() []os.Signal {
 	return nil
 }
 

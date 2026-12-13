@@ -1,3 +1,4 @@
+import { createId } from "@opensteer/core";
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { runnerRestartingCloseCode } from "@opensteer/protocol";
@@ -34,6 +35,91 @@ describe("Host inbound Runner WebSocket frame limit (AB7)", () => {
     expect(socket.close).toHaveBeenCalledWith(1009, "runner input queue exceeded");
     // Clean up challenge timer via close event.
     socket.emit("close", 1009);
+  });
+
+  it("reserves room for receipts and controls while a full Run lane waits", async () => {
+    const socket = Object.assign(new EventEmitter(), {
+      OPEN: 1,
+      readyState: 1,
+      bufferedAmount: 0,
+      close: vi.fn(),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      send: (_data: unknown, cb: () => void) => cb(),
+    });
+    const uuid = crypto.randomUUID();
+    const challengeId = `rch_${uuid}`;
+    const fence = {
+      bootId: `rbt_${uuid}`,
+      connectionId: `rcn_${uuid}`,
+      connectionLeaseId: `rls_${uuid}`,
+      runnerId: createId("runner"),
+      connectionGeneration: 1,
+    };
+    const gate = Promise.withResolvers<void>();
+    const seen: string[] = [];
+    const handle = async (_peer: unknown, message: { type: string }) => {
+      seen.push(message.type);
+      if (message.type === "runner.run-working") await gate.promise;
+    };
+    const error = vi.fn();
+    attachRunnerSocket(
+      socket as never,
+      {
+        issueChallenge: () => ({
+          challengeId,
+          expiresAt: new Date(Date.now() + 60000).toISOString(),
+          type: "host.challenge",
+        }),
+        authenticate: async () => fence,
+      } as never,
+      { register: async () => true, handle, disconnect: vi.fn() } as never,
+      vi.fn(),
+      { error } as never,
+      vi.fn(),
+    );
+    const send = async (message: object, bytes = 0) => {
+      socket.emit("message", Buffer.from(JSON.stringify(message).padEnd(bytes)), false);
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    try {
+      await send({
+        type: "runner.authenticate",
+        challengeId,
+        descriptor: {},
+        signature: "s".repeat(86),
+      });
+      const run = {
+        ...fence,
+        type: "runner.run-working",
+        bindingGeneration: 1,
+        runId: createId("run"),
+        threadId: createId("thread"),
+      };
+      for (let i = 0; i < 8; i++) await send(run, 1024 * 1024);
+      await send({
+        ...fence,
+        type: "runner.command-accepted",
+        commandId: createId("command"),
+        correlationId: "test",
+      });
+      await send({
+        ...fence,
+        type: "runner.heartbeat",
+        sentAt: new Date().toISOString(),
+        activeRunIds: [],
+        activeTriggerOccurrenceIds: [],
+        activeWatchActivationIds: [],
+      });
+      expect(error).not.toHaveBeenCalled();
+      expect(seen).toEqual(["runner.run-working", "runner.command-accepted", "runner.heartbeat"]);
+      expect(socket.close).not.toHaveBeenCalled();
+      await send(run);
+      expect(socket.close).toHaveBeenCalledWith(1009, "runner input queue exceeded");
+    } finally {
+      gate.resolve();
+      socket.emit("close", 1009);
+    }
   });
 
   it("takes a Runner's restart from its close when a send fails on its closing socket first", async () => {

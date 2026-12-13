@@ -124,4 +124,13 @@ final class RestartDecisionTests: XCTestCase {
       .stay
     )
   }
+
+  func testPendingLockedUseOpenOrRelockHoldsTheRestartBack() {
+    XCTAssertEqual(
+      HelperRuntime.restartDecision(
+        grantPending: true, sessionActive: false, lockedLifecycleActive: true,
+        appCallsInFlight: false),
+      .stay
+    )
+  }
 }

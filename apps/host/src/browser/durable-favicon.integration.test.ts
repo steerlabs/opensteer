@@ -865,9 +865,16 @@ integration("Durable tab icons", () => {
         .selectAll()
         .where("id", "=", TabIdSchema.parse(id))
         .executeTakeFirst();
-    const updates = vi.spyOn(TabStore.prototype, "updatePage");
+    const updates = vi.spyOn(TabStore.prototype, "updatePages");
     cleanups.push(async () => updates.mockRestore());
-    const revision = async () => updates.mock.calls.filter(([, id]) => id === "page-a").length;
+    // Count only committed changes to page-a. A batch may also contain unchanged rows.
+    const pageA = TabIdSchema.parse("page-a");
+    const revision = async () => {
+      await host.runtime.browser.flushPendingTabDescriptors();
+      return updates.mock.settledResults.filter(
+        (result) => result.type === "fulfilled" && result.value.changed.includes(pageA),
+      ).length;
+    };
     const geometry = async (expected: number) => {
       await vi.waitFor(
         () =>
@@ -939,6 +946,7 @@ integration("Durable tab icons", () => {
     );
     expect((await row("page-b"))?.favicon ?? null).toBeNull();
     const stored = await revision();
+    expect(updates.mock.calls.some(([, batch]) => batch.length === 2)).toBe(true);
     steps.push({ step: "live icon stored", revision: stored });
 
     // An icon-only change: the Runtime's durable descriptors do not change.
@@ -949,7 +957,6 @@ integration("Durable tab icons", () => {
       async () => ((await row("page-a"))?.favicon === iconB ? true : undefined),
       async () => row("page-a"),
     );
-    await host.runtime.browser.flushPendingTabDescriptors();
     expect(await revision()).toBe(stored + 1);
     steps.push({ step: "icon-only change stored", revision: await revision() });
 

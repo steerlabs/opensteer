@@ -4,7 +4,7 @@ import type { HostApiClient } from "@opensteer/protocol";
 import { voiceLeaseMs, voiceRenewIntervalMs } from "@opensteer/protocol/voice";
 import type { HostClient } from "../host/client.js";
 import { VoiceStartError, type VoiceCallEvent, type VoiceMediaPort } from "./contract.js";
-import { createCodexVoiceProvider } from "./codex-provider.js";
+import { createCodexVoiceProvider, type RealtimeVoiceProviderInput } from "./codex-provider.js";
 import { VoiceController, voiceAccount } from "./controller.js";
 import { voiceBar } from "./bar.js";
 import { settle, voiceHost, voiceTestId } from "./voice.test-support.js";
@@ -64,7 +64,10 @@ const started = {
   runId: createId("run"),
 };
 
-function setup(driverKind = "codex") {
+function setup(
+  driverKind = "codex",
+  subscribeMetering?: RealtimeVoiceProviderInput["subscribeMetering"],
+) {
   const peer = new FakePeer();
   const track = {
     enabled: true,
@@ -101,6 +104,7 @@ function setup(driverKind = "codex") {
   const provider = createCodexVoiceProvider({
     media,
     driverKind,
+    ...(subscribeMetering ? { subscribeMetering } : {}),
     rpc,
     environmentId: "environment",
     harnessInstanceId: "account",
@@ -127,6 +131,35 @@ function refusal(reason: string) {
 }
 
 describe("Codex voice provider", () => {
+  it("polls only while the active call has a meter listener and audible tracks", async () => {
+    let demand!: (active: boolean) => void;
+    const detach = vi.fn();
+    const f = setup("codex", (setActive) => {
+      demand = setActive;
+      return detach;
+    });
+    const call = await f.open();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.peer.getStats).not.toHaveBeenCalled();
+    demand(true);
+    demand(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.peer.getStats).toHaveBeenCalledOnce();
+    demand(false);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.peer.getStats).toHaveBeenCalledOnce();
+    call.setMuted(true);
+    demand(true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.peer.getStats).toHaveBeenCalledOnce();
+    call.setMuted(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.peer.getStats).toHaveBeenCalledTimes(2);
+    await call.close();
+    expect(detach).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("keeps an unconfirmed answer out of audio and captions without submitting another request", async () => {
     const f = setup();
     const { host } = voiceHost();

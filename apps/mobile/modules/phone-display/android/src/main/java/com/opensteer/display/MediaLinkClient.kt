@@ -158,11 +158,7 @@ object NativeMediaLinkPool {
     var token: MediaSubscriptionToken? = null
     val latch = java.util.concurrent.CountDownLatch(1)
     handler.post {
-      val existing = clients[key]
-      val client = if (existing != null) {
-        existing.updateAuthHeaderLocked(authHeader)
-        existing
-      } else {
+      val client = clients.getOrPut(key) {
         NativeMediaLinkClient(
           httpClient = httpClient,
           scheduler = HandlerMediaLinkScheduler(handler),
@@ -173,9 +169,9 @@ object NativeMediaLinkPool {
           onEmpty = { empty ->
             if (clients[key] === empty) clients.remove(key)
           },
-        ).also { clients[key] = it }
+        )
       }
-      token = client.subscribeLocked(target, mode, viewLongSide, callbacks)
+      token = client.subscribeLocked(authHeader, target, mode, viewLongSide, callbacks)
       latch.countDown()
     }
     latch.await()
@@ -184,7 +180,7 @@ object NativeMediaLinkPool {
 }
 
 internal class NativeMediaLinkClient(
-  private val httpClient: OkHttpClient?,
+  private val httpClient: WebSocket.Factory?,
   private val scheduler: MediaLinkScheduler,
   private val endpointUrl: String,
   initialAuthHeader: String,
@@ -285,17 +281,26 @@ internal class NativeMediaLinkClient(
   private var nextRequestId = 1L
   private var reconnectAttempts = 0
   private var reconnectRunnable: Runnable? = null
+  private var idleCloseRunnable: Runnable? = null
   private val channelsByTarget = HashMap<MediaSubscribeTarget, SharedChannel>()
   private val channelsByRequest = HashMap<String, SharedChannel>()
   private val handles = HashMap<Long, StreamHandle>()
 
-  fun updateAuthHeaderLocked(nextHeader: String) {
+  fun updateAuthHeaderLocked(nextHeader: String, subscribing: Boolean = false) {
     val changed = nextHeader != authHeader
     authHeader = nextHeader
     if (changed) rotationRetryAttempts = 0
     val needsRetry = socketOpen && nextHeader.isNotEmpty() && nextHeader != openedAuthHeader &&
       rotatingSocket == null && rotatingAuthHeader.isEmpty()
-    if ((!changed && !needsRetry) || updateRequired || channelsByTarget.isEmpty()) return
+    if (channelsByTarget.isEmpty()) {
+      if (changed && socket != null && (nextHeader.isEmpty() || nextHeader != openedAuthHeader)) {
+        cancelIdleCloseLocked()
+        closeSocketLocked(1000, "Auth changed while idle")
+        if (!subscribing) onEmpty(this)
+      }
+      return
+    }
+    if ((!changed && !needsRetry) || updateRequired) return
     if (socket == null && !socketOpen) {
       // Disconnected/waiting after auth expiry: reconnect right away with the fresh token.
       cancelRotatingSocketLocked()
@@ -336,6 +341,7 @@ internal class NativeMediaLinkClient(
 
   private fun startAuthRotationLocked(nextHeader: String) {
     cancelRotatingSocketLocked()
+    if (channelsByTarget.isEmpty()) return
     val override = authRotationOverrideForTesting
     if (override != null) {
       rotatingAuthHeader = nextHeader
@@ -441,6 +447,7 @@ internal class NativeMediaLinkClient(
 
   /** Promotes an opened successor socket onto the live link without flashing `connecting`/`stale`. */
   internal fun promoteRotatedSubscriptionsLocked(nextAuthHeader: String) {
+    if (channelsByTarget.isEmpty()) return
     cancelRotationRetryLocked()
     rotationRetryAttempts = 0
     openedAuthHeader = nextAuthHeader
@@ -478,6 +485,7 @@ internal class NativeMediaLinkClient(
 
   private fun promoteRotatingSocketLocked(ws: WebSocket) {
     if (rotatingSocket !== ws) return
+    if (channelsByTarget.isEmpty()) return cancelRotatingSocketLocked()
     val newAuth = rotatingAuthHeader
     rotatingSocket = null
     rotatingAuthHeader = ""
@@ -535,11 +543,14 @@ internal class NativeMediaLinkClient(
   }
 
   fun subscribeLocked(
+    authHeader: String,
     target: MediaSubscribeTarget,
     mode: String,
     viewLongSide: Int,
     callbacks: MediaSubscriptionCallbacks,
   ): MediaSubscriptionToken {
+    cancelIdleCloseLocked()
+    updateAuthHeaderLocked(authHeader, subscribing = true)
     val clamped = max(128, min(4096, viewLongSide))
 
     val existing = channelsByTarget[target]
@@ -717,9 +728,34 @@ internal class NativeMediaLinkClient(
     sendUnsubscribeLocked(channel)
     endHostSubscriptionLocked(channel)
     if (channelsByTarget.isEmpty()) {
-      closeSocketLocked(1000, "Idle")
-      onEmpty(this)
+      // Only a primary authenticated with the current token may linger.
+      if (socket != null && !updateRequired && authHeader == openedAuthHeader) {
+        cancelRotatingSocketLocked()
+        scheduleIdleCloseLocked()
+      } else {
+        cancelIdleCloseLocked()
+        closeSocketLocked(1000, "Idle")
+        onEmpty(this)
+      }
     }
+  }
+
+  private fun cancelIdleCloseLocked() {
+    idleCloseRunnable?.let { scheduler.removeCallbacks(it) }
+    idleCloseRunnable = null
+  }
+
+  private fun scheduleIdleCloseLocked() {
+    cancelIdleCloseLocked()
+    val r = Runnable {
+      idleCloseRunnable = null
+      if (channelsByTarget.isEmpty()) {
+        closeSocketLocked(1000, "Idle")
+        onEmpty(this)
+      }
+    }
+    idleCloseRunnable = r
+    scheduler.postDelayed(r, IDLE_DISCONNECT_MS)
   }
 
   private fun ensureConnectedLocked() {
@@ -780,6 +816,12 @@ internal class NativeMediaLinkClient(
     socketOpen = false
     handles.clear()
 
+    if (channelsByTarget.isEmpty()) {
+      cancelRotatingSocketLocked()
+      cancelIdleCloseLocked()
+      onEmpty(this)
+      return
+    }
     if (code == MediaWireConstants.UPDATE_REQUIRED_CLOSE_CODE) {
       cancelRotatingSocketLocked()
       requireUpdateLocked()
@@ -800,7 +842,7 @@ internal class NativeMediaLinkClient(
       }
     }
 
-    if (channelsByTarget.isNotEmpty() && !rotationInFlight) {
+    if (!rotationInFlight) {
       if (hasFreshToken) {
         reconnectAttempts = 0
         ensureConnectedLocked()
@@ -1108,6 +1150,7 @@ internal class NativeMediaLinkClient(
   private companion object {
     const val KEYFRAME_AFTER_MS = 1_000L
     const val NO_PICTURE_AFTER_MS = 6_000L
+    const val IDLE_DISCONNECT_MS = 15_000L
     const val UPDATE_REQUIRED_REASON = "update-required"
   }
 }

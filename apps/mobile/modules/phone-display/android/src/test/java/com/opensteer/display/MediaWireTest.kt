@@ -1,5 +1,11 @@
 package com.opensteer.display
 
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -158,7 +164,10 @@ class MediaWireTest {
   }
 
   /** A link client with an open socket, captured sends and a clock driven by hand. */
-  private class LinkHarness {
+  private class LinkHarness(
+    factory: WebSocket.Factory? = null,
+    onEmpty: (NativeMediaLinkClient) -> Unit = {},
+  ) {
     val sent = ArrayList<MediaWireRecord>()
     private val timers = ArrayList<Pair<Long, Runnable>>()
     private var nowMs = 0L
@@ -172,17 +181,17 @@ class MediaWireTest {
       }
     }
     val client = NativeMediaLinkClient(
-      httpClient = null,
+      httpClient = factory,
       scheduler = scheduler,
-      endpointUrl = "",
+      endpointUrl = if (factory == null) "" else "wss://media.invalid",
       initialAuthHeader = "",
       apiVersion = "1",
       maxLongSide = 4096,
-      onEmpty = {},
+      onEmpty = onEmpty,
     )
 
     init {
-      client.socketOpen = true
+      client.socketOpen = factory == null
       client.sendOverrideForTesting = { raw -> sent.add(MediaWire.decode(raw)) }
     }
 
@@ -201,8 +210,10 @@ class MediaWireTest {
       frames: MutableList<MediaFrameHeader> = ArrayList(),
       configs: MutableList<MediaConfigBody> = ArrayList(),
       posters: MutableList<MediaPosterHeader> = ArrayList(),
+      authHeader: String = "",
     ): MediaSubscriptionToken =
       client.subscribeLocked(
+        authHeader,
         target,
         mode,
         viewLongSide,
@@ -535,6 +546,73 @@ class MediaWireTest {
     assertEquals(listOf(2L), h.acks)
     h.advance(60_000L)
     assertEquals(listOf(2L), h.acks)
+  }
+
+  private class TestSocket(
+    private val request: Request,
+    val listener: WebSocketListener,
+  ) : WebSocket {
+    var closed = false
+    override fun request() = request
+    override fun queueSize() = 0L
+    override fun send(text: String) = !closed
+    override fun send(bytes: ByteString) = !closed
+    override fun close(code: Int, reason: String?): Boolean {
+      closed = true
+      return true
+    }
+    override fun cancel() { closed = true }
+    fun open() {
+      val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+        .code(101).message("Switching Protocols").build()
+      listener.onOpen(this, response)
+    }
+  }
+
+  private class Sockets : WebSocket.Factory {
+    val calls = mutableListOf<TestSocket>()
+    override fun newWebSocket(request: Request, listener: WebSocketListener) =
+      TestSocket(request, listener).also { calls.add(it) }
+  }
+
+  @Test
+  fun idleResubscribeWithNewAuthStaysPooledForTheNextRotation() {
+    val sockets = Sockets()
+    var pooled: NativeMediaLinkClient? = null
+    val h = LinkHarness(sockets) { pooled = null }
+    pooled = h.client
+    val first = h.subscribe(authHeader = "A")
+    sockets.calls[0].open()
+    first.unsubscribe()
+    val second = h.subscribe(authHeader = "B")
+    assertTrue(pooled === h.client)
+    assertTrue(sockets.calls[0].closed)
+    sockets.calls[1].open()
+    h.advance(15_000)
+    pooled?.updateAuthHeaderLocked("C")
+    assertEquals(listOf("A", "B", "C"), sockets.calls.map { it.request().header("Authorization") })
+    second.unsubscribe()
+  }
+
+  @Test
+  fun lastUnsubscribeCancelsRotationBeforePrimaryCloseAndLateOpen() {
+    val sockets = Sockets()
+    var evictions = 0
+    val h = LinkHarness(sockets) { evictions++ }
+    val token = h.subscribe(authHeader = "A")
+    val primary = sockets.calls.single()
+    primary.open()
+    h.client.updateAuthHeaderLocked("B")
+    val rotating = sockets.calls[1]
+    token.unsubscribe()
+    primary.listener.onClosed(primary, 1000, "Idle")
+    rotating.open()
+    h.advance(30_000)
+    assertTrue(rotating.closed)
+    assertTrue(!h.client.socketOpen)
+    assertEquals(1, evictions)
+    assertEquals(2, sockets.calls.size)
+    assertEquals(1, h.subscribes.size)
   }
 
   @Test

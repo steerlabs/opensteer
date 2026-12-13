@@ -31,12 +31,18 @@ class DisplayWindow(private val now: () -> Long) {
     val delay: Long get() = pending.firstOrNull()?.let { now() - it.at } ?: 0
     fun block() { blocked = true }
     fun check() { if (delay >= DisplayWire.UNACKED_MS) blocked = true }
-    fun sent(sequence: Long, size: Int): Boolean {
+    /** Framing is charged to credit, but the wire limit applies to the AVC payload alone. */
+    companion object {
+        fun admits(queued: Int, payload: Int, key: Boolean, framing: Int = 0): Boolean =
+            payload in 1..DisplayWire.MAX_PAYLOAD && framing in 0..(4 + DisplayWire.MAX_HEADER) &&
+                (queued + framing + payload <= DisplayWire.UNACKED_BYTES || key && queued == 0)
+    }
+    fun sent(sequence: Long, size: Int, key: Boolean = false, framing: Int = 0): Boolean {
         check()
-        if (blocked || bytes + size > DisplayWire.UNACKED_BYTES) { blocked = true; return false }
+        if (blocked || !admits(bytes, size, key, framing)) { blocked = true; return false }
         require(sequence > lastSent)
         lastSent = sequence
-        pending += Pending(sequence, size, now()); bytes += size
+        pending += Pending(sequence, size + framing, now()); bytes += size + framing
         return true
     }
     fun ack(sequence: Long): Boolean {

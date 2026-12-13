@@ -91,6 +91,32 @@ export function useListedBrowserPresentations(hostClient: HostClient): BrowserPr
   return useHostSelector(hostClient, select);
 }
 
+function samePlaceBrowserIdentity(
+  left: PlaceBrowserIdentity,
+  right: PlaceBrowserIdentity,
+): boolean {
+  if (left === right) return true;
+  if (left.kind !== right.kind) return false;
+  if (left.kind === "guest") return true;
+  return (
+    right.kind === "profile" &&
+    left.profileId === right.profileId &&
+    left.name === right.name &&
+    left.initial === right.initial &&
+    left.tint === right.tint &&
+    left.available === right.available
+  );
+}
+
+function sameBrowserPresentation(left: BrowserPresentation, right: BrowserPresentation): boolean {
+  return (
+    left === right ||
+    (left.computer === right.computer &&
+      left.computerId === right.computerId &&
+      samePlaceBrowserIdentity(left.identity, right.identity))
+  );
+}
+
 /** Unchanged words keep their objects, so their rows do not re-render. */
 function keptPresentations(
   held: BrowserPresentations | null,
@@ -101,8 +127,7 @@ function keptPresentations(
   const byTab = new Map<string, BrowserPresentation>();
   for (const [tabId, presentation] of next.byTab) {
     const before = held.byTab.get(tabId);
-    const kept =
-      before && JSON.stringify(before) === JSON.stringify(presentation) ? before : presentation;
+    const kept = before && sameBrowserPresentation(before, presentation) ? before : presentation;
     if (kept !== before) changed = true;
     byTab.set(tabId, kept);
   }

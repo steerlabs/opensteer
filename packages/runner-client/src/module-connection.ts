@@ -48,6 +48,7 @@ export interface RunnerModuleStream {
   readonly screenDrivers?: 1;
   readonly screenDriverStandby?: 1;
   readonly passwordSignIn?: 2;
+  readonly macSessionVersion?: 1;
   readonly fence: RunnerAuxiliaryFrameFence;
   /** Present on a browser stream so the relay can verify attach tickets. */
   readonly browserAttachPublicKeys:

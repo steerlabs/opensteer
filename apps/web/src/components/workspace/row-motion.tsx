@@ -68,8 +68,9 @@ export class RowMotion extends Component<{
         ? { positions: rowPositions(list, this.props.nested), keep: null }
         : null);
     if (!rows) return null;
+    const height = list.getBoundingClientRect().height;
     list.setAttribute("data-moving", "");
-    return { ...rows, height: list.getBoundingClientRect().height };
+    return { ...rows, height };
   }
 
   override componentDidUpdate(_props: unknown, _state: unknown, before: Before | null): void {

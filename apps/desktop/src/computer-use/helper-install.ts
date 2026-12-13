@@ -5,6 +5,7 @@ import {
   readBundleVersion,
   signedHelperLifecycleLockFlags,
   signedHelperSignaturePolicy,
+  verifyBundledSignedHelperSignature,
   verifySignedHelperSignature,
   withSignedHelperLifecycleLock,
   type InstalledSignedHelper,
@@ -154,9 +155,10 @@ export async function verifyBundledComputerUseHelper(options: {
   readonly run?: ComputerUseHelperProcess;
   readonly teamId: string | null;
 }): Promise<void> {
-  await verifyComputerUseHelperSignature(
+  await verifyBundledSignedHelperSignature(
     options.run ?? defaultSignedHelperRun,
     options.bundledAppPath,
+    computerUseHelperIdentity,
     signedHelperSignaturePolicy(options.teamId),
   );
 }

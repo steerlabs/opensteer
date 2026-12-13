@@ -149,14 +149,18 @@ export function attachPersonalSocket(options: {
   });
   const sink = {
     id: randomUUID(),
-    send: async (message: HostToClientMessage) => {
+    send: async (message: HostToClientMessage, encoded?: () => string) => {
       const scopes = ["shell", `session:${session.id}`];
       if ("threadId" in message && typeof message.threadId === "string")
         scopes.push(`thread:${message.threadId}`);
       if ("threadIds" in message) scopes.push(...message.threadIds.map((id) => `thread:${id}`));
       const guard = realtime.guardRead(scopes);
       try {
-        await send(JSON.stringify(message), guard.current, AbortSignal.timeout(5_000));
+        await send(
+          encoded?.() ?? JSON.stringify(message),
+          guard.current,
+          AbortSignal.timeout(5_000),
+        );
       } finally {
         guard.release();
       }

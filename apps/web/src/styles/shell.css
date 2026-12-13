@@ -159,6 +159,26 @@ html.sidebar-drawer-open body {
   box-shadow: 0 0 14px color-mix(in srgb, var(--ember) 50%, transparent);
 }
 
+.seam[data-resizing] > .seam__pill {
+  transition:
+    scale 260ms var(--ease-out),
+    opacity var(--duration-fast) var(--ease-out),
+    width 220ms var(--ease-out),
+    height 220ms var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    box-shadow 220ms var(--ease-out);
+}
+
+.seam[data-resizing] > .seam__light {
+  transition: opacity 220ms var(--ease-out);
+}
+
+.seam[data-resizing] > .seam__hint {
+  transition:
+    opacity var(--duration-fast) var(--ease-out),
+    scale 220ms var(--ease-out);
+}
+
 .seam[aria-orientation="vertical"][data-resizing] > .seam__pill {
   width: 5px;
   height: 44px;
@@ -177,8 +197,7 @@ html.sidebar-drawer-open body {
   top: 0;
   padding: var(--space-4) var(--space-10);
   border-radius: var(--radius-full);
-  background: var(--fill-glass);
-  backdrop-filter: var(--blur-glass);
+  background: var(--surface-elevated);
   box-shadow:
     inset 0 0 0 1px color-mix(in srgb, var(--ember) 30%, transparent),
     0 6px 20px rgb(0 0 0 / 40%);
@@ -227,10 +246,14 @@ html.sidebar-drawer-open body {
   }
 }
 
-.is-resizing-pane,
-.is-resizing-pane * {
+.is-resizing-pane {
   cursor: col-resize !important;
-  user-select: none !important;
+  user-select: none;
+}
+
+.is-resizing-pane :is(.sidebar, .app-shell__main, iframe, webview) {
+  pointer-events: none;
+  user-select: none;
 }
 
 .is-resizing-pane .sidebar {

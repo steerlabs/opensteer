@@ -36,6 +36,41 @@ import { databaseOperationOptions } from "./operation-budget.js";
 
 type StoredTab = Selectable<DatabaseSchema["personalTabs"]>;
 export type TabRecord = StoredTab;
+// Inventory consumers only send the content reference. The icon endpoint and
+// restore path still fetch the full row when they need the bytes.
+const inventoryColumns = [
+  "id",
+  "ownerId",
+  "kind",
+  "computerId",
+  "title",
+  "url",
+  "profileId",
+  "profileName",
+  "pluginId",
+  "windowId",
+  "windowApp",
+  "pageBinding",
+  "iconRef",
+  "previewRef",
+  "previewWidth",
+  "previewHeight",
+  "openerTabId",
+  "openedBy",
+  "generation",
+  "createdAt",
+  "updatedAt",
+  "closedAt",
+  "closedPosition",
+] as const;
+export const pageDescriptorBatchLimit = 64;
+export interface PageUpdate {
+  readonly generation: number;
+  readonly binding: PageBinding;
+  readonly descriptor: { title: string; url: string; favicon?: string | null; loading?: boolean };
+  readonly restoring?: boolean;
+}
+
 export type TabDatabase = Kysely<DatabaseSchema>;
 export type TabTransaction = Transaction<DatabaseSchema>;
 export type TabWrite = Pick<
@@ -188,12 +223,14 @@ export class TabStore {
   async snapshot(
     ownerId: UserId,
     database: TabDatabase = this.database,
+    includeFavicon = true,
   ): Promise<{ rows: TabRecord[]; layout: TabLayout }> {
     return withPersonalReadTransaction(database, async (tx) => {
       const [rows, stored] = await Promise.all([
         tx
           .selectFrom("personalTabs")
-          .selectAll()
+          .select(inventoryColumns)
+          .select(includeFavicon ? "favicon" : sql<null>`null`.as("favicon"))
           .where("ownerId", "=", ownerId)
           .where("closedAt", "is", null)
           .execute(databaseOperationOptions()),
@@ -225,7 +262,8 @@ export class TabStore {
   ) {
     const rows = await database
       .selectFrom("personalTabs")
-      .selectAll()
+      .select(inventoryColumns)
+      .select(sql<null>`null`.as("favicon"))
       .where("ownerId", "=", ownerId)
       .where("closedAt", "is", null)
       .$if(input.after !== undefined, (q) => q.where("id", ">", input.after!))
@@ -303,7 +341,8 @@ export class TabStore {
     if (!tabIds.length) return [];
     const rows = await this.database
       .selectFrom("personalTabs")
-      .selectAll()
+      .select(inventoryColumns)
+      .select(sql<null>`null`.as("favicon"))
       .where("ownerId", "=", ownerId)
       .where("id", "in", tabIds)
       .$if(!includeClosed, (query) => query.where("closedAt", "is", null))
@@ -943,6 +982,9 @@ export class TabStore {
   async #session(tx: TabTransaction, binding: PageBinding, ownerId: UserId) {
     const session = await tx
       .selectFrom("browserSessions")
+      .innerJoin("personalSettings as viewer", (join) => join.on("viewer.ownerId", "=", ownerId))
+      .innerJoin("users as account", "account.id", "viewer.ownerId")
+      .where("account.disabledAt", "is", null)
       .leftJoin("browserProfiles", "browserProfiles.id", "browserSessions.profileId")
       .select([
         "browserSessions.id",
@@ -966,14 +1008,7 @@ export class TabStore {
         (session.profileOwnerId !== ownerId || session.profileArchivedAt !== null))
     )
       return null;
-    const viewer = await tx
-      .selectFrom("personalSettings")
-      .innerJoin("users", "users.id", "personalSettings.ownerId")
-      .select("ownerId")
-      .where("ownerId", "=", ownerId)
-      .where("users.disabledAt", "is", null)
-      .executeTakeFirst(databaseOperationOptions());
-    return viewer ? session : null;
+    return session;
   }
   async bindPage(
     ownerId: UserId,
@@ -1011,57 +1046,113 @@ export class TabStore {
     tabId: TabId,
     generation: number,
     binding: PageBinding,
-    descriptor: { title: string; url: string; favicon?: string | null; loading?: boolean },
+    descriptor: PageUpdate["descriptor"],
     restoring = false,
   ): Promise<boolean> {
-    PageBindingSchema.parse(binding);
-    restoreUrl.parse(descriptor.url);
-    if (descriptor.favicon) BrowserFaviconSchema.parse(descriptor.favicon);
-    const named = outsideName(descriptor.title, 1024);
+    if (tabId !== binding.surfaceId) return false;
+    const result = await this.updatePages(ownerId, [
+      { generation, binding, descriptor, restoring },
+    ]);
+    return result.changed.length > 0;
+  }
+
+  /** One bounded, ordered set of descriptor changes from the same live browser. */
+  async updatePages(ownerId: UserId, updates: readonly PageUpdate[]) {
+    const first = updates[0]?.binding;
+    if (!first || updates.length > pageDescriptorBatchLimit)
+      failure("bad_request", "Invalid page update batch size.");
+    const byId = new Map<TabId, PageUpdate>();
+    for (const update of updates) {
+      const { binding, descriptor } = update;
+      PageBindingSchema.parse(binding);
+      if (
+        binding.sessionId !== first.sessionId ||
+        binding.lineageId !== first.lineageId ||
+        byId.has(binding.surfaceId)
+      )
+        failure("bad_request", "Invalid page update binding.");
+      restoreUrl.parse(descriptor.url);
+      if (descriptor.favicon) BrowserFaviconSchema.parse(descriptor.favicon);
+      byId.set(binding.surfaceId, update);
+    }
     return commitPersonalMutation(this.database, async (tx, mutation) => {
-      await this.#lock(tx, ownerId, [], [tabId]);
-      if (!(await this.#session(tx, binding, ownerId))) return false;
-      const row = await this.get(ownerId, tabId, false, tx);
-      if (
-        !row ||
-        row.generation !== generation ||
-        canonicalJson(row.pageBinding) !== canonicalJson(binding)
-      )
-        return false;
-      if (restoring && descriptor.url === "about:blank" && row.url !== "about:blank") return false;
-      const favicon = descriptor.favicon ?? (descriptor.url === row.url ? row.favicon : null);
-      const crossOrigin =
-        row.previewRef !== null &&
-        row.url !== null &&
-        pageOrigin(row.url) !== pageOrigin(descriptor.url);
-      // A tab keeps the title last seen at its address while a new document there loads with
-      // none yet (a reload, a restore); once it has loaded, its own title stands, empty or not.
-      const title =
-        named === "" && descriptor.loading && descriptor.url === row.url ? row.title : named;
-      if (
-        row.title === title &&
-        row.url === descriptor.url &&
-        row.favicon === favicon &&
-        !crossOrigin
-      )
-        return false;
+      // Same lock order as membership. Existing tabs already have a layout.
       await tx
-        .updateTable("personalTabs")
-        .set({
-          title,
-          url: descriptor.url,
-          favicon,
-          iconRef: favicon ? tabIconRef(binding.lineageId, favicon) : null,
-          ...(crossOrigin ? { previewRef: null, previewWidth: null, previewHeight: null } : {}),
-          updatedAt: new Date(),
-        })
-        .where("id", "=", tabId)
+        .selectFrom("tabLayouts")
+        .select("ownerId")
+        .where("ownerId", "=", ownerId)
+        .forNoKeyUpdate()
+        .executeTakeFirst(databaseOperationOptions());
+      const rows = await tx
+        .selectFrom("personalTabs")
+        .select(["id", "generation", "pageBinding", "title", "url", "iconRef", "previewRef"])
+        .where("ownerId", "=", ownerId)
+        .where("closedAt", "is", null)
+        .where("id", "in", [...byId.keys()])
+        .orderBy("id")
+        .forNoKeyUpdate()
         .execute(databaseOperationOptions());
-      mutation.bumpResource("tab");
-      mutation.changeTabs([tabId]);
-      return true;
+      const changed: TabId[] = [];
+      const unmatched = new Set(byId.keys());
+      const values = [];
+      const session = await this.#session(tx, first, ownerId);
+      for (const row of rows) {
+        const { binding, generation, descriptor, restoring } = byId.get(row.id)!;
+        if (
+          Number(row.generation) !== generation ||
+          canonicalJson(row.pageBinding) !== canonicalJson(binding)
+        )
+          continue;
+        unmatched.delete(row.id);
+        if (
+          !session ||
+          (restoring && descriptor.url === "about:blank" && row.url !== "about:blank")
+        )
+          continue;
+        // The content hash lets a title change keep the icon entirely in Postgres.
+        const icon = descriptor.favicon
+          ? tabIconRef(binding.lineageId, descriptor.favicon)
+          : descriptor.url === row.url
+            ? row.iconRef
+            : null;
+        const crossOrigin =
+          row.previewRef !== null &&
+          row.url !== null &&
+          pageOrigin(row.url) !== pageOrigin(descriptor.url);
+        // Keep an untitled load's old title until the document has loaded.
+        const named = outsideName(descriptor.title, 1024);
+        const title =
+          named === "" && descriptor.loading && descriptor.url === row.url ? row.title : named;
+        if (
+          row.title === title &&
+          row.url === descriptor.url &&
+          row.iconRef === icon &&
+          !crossOrigin
+        )
+          continue;
+        const favicon = icon === row.iconRef ? null : (descriptor.favicon ?? null);
+        changed.push(row.id);
+        values.push(
+          sql`(${row.id}, ${title}, ${descriptor.url}, ${favicon}, ${icon}, ${crossOrigin}::boolean)`,
+        );
+      }
+      if (changed.length) {
+        await sql`update personal_tabs t
+          set title = v.title, url = v.url, icon_ref = v.icon_ref,
+              favicon = case when v.icon_ref = t.icon_ref then t.favicon else v.favicon end,
+              preview_ref = case when v.clear_preview then null else t.preview_ref end,
+              preview_width = case when v.clear_preview then null else t.preview_width end,
+              preview_height = case when v.clear_preview then null else t.preview_height end,
+              updated_at = ${new Date()}
+          from (values ${sql.join(values)}) v(id, title, url, favicon, icon_ref, clear_preview)
+          where t.owner_id = ${ownerId} and t.id = v.id`.execute(tx, databaseOperationOptions());
+        mutation.bumpResource("tab");
+        mutation.changeTabs(changed);
+      }
+      return { changed, unmatched };
     });
   }
+
   async setPreview(
     ownerId: UserId,
     tabId: TabId,

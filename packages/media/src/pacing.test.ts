@@ -167,6 +167,38 @@ describe("ViewerStreamPacer", () => {
     expect(pacer.outstandingCount).toBe(12);
   });
 
+  it("keeps an opening oversized IDR and its deltas decodable before measuring bandwidth", () => {
+    const link = new MediaLinkEstimator();
+    link.roundTrip(80, 0);
+    const pacer = new ViewerStreamPacer(1, link);
+    expect(link.creditBytes(0, limits.maxCreditBytes)).toBe(128 * 1024);
+    expect(pacer.admit(frame(1, 1, true, 200 * 1024), 0, false)).toBe(true);
+    for (let seq = 2; seq <= 5; seq++) {
+      expect(pacer.admit(frame(1, seq, false, 10 * 1024), (seq - 1) * 16, false)).toBe(true);
+    }
+    expect(pacer.waitingForKey).toBe(false);
+    expect(pacer.bytesInFlight).toBe(240 * 1024);
+    expect(pacer.onAck(1, 5, 145)).toBe(true);
+    expect(pacer.admit(frame(1, 6, false, 10 * 1024), 150, false)).toBe(true);
+  });
+
+  it("bounds startup deltas by credit, age, congestion and frame count, without funding another key", () => {
+    const opening = (maxOutstandingFrames = 60) => {
+      const link = new MediaLinkEstimator();
+      link.roundTrip(80, 0);
+      const pacer = new ViewerStreamPacer(1, link, { ...limits, maxOutstandingFrames });
+      expect(pacer.admit(frame(1, 1, true, 200 * 1024), 0, false)).toBe(true);
+      return pacer;
+    };
+    const pacer = opening();
+    expect(pacer.admit(frame(1, 2, false, 128 * 1024), 10, false)).toBe(true);
+    expect(pacer.admit(frame(1, 3, false, 1), 20, false)).toBe(false);
+    expect(opening().admit(frame(1, 2, true), 10, false)).toBe(false);
+    expect(opening().admit(frame(1, 2, false), 331, false)).toBe(false);
+    expect(opening().admit(frame(1, 2, false), 10, true)).toBe(false);
+    expect(opening(1).admit(frame(1, 2, false), 10, false)).toBe(false);
+  });
+
   it("takes the deltas after a keyframe larger than its credit when the link delivers it in time", () => {
     // A 4G link that recently sent little: 125,600 bytes of credit, 357,000 deliverable in the age budget.
     const link = measuredLink(107, 1_000, 200);

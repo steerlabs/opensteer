@@ -14,6 +14,7 @@ import {
 } from "../secrets/protected-json-file.js";
 
 const maximumBytes = 16 * 1_024 * 1_024;
+const changeDebounceMs = 200;
 const sequenceSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const base64 = z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/u);
 const partitionKeySchema = z.strictObject({
@@ -93,6 +94,7 @@ export class SessionCookieMirror {
   #dirty = 0;
   #captured = 0;
   #saveFailed = false;
+  #debounceTimer: ReturnType<typeof setTimeout> | undefined;
   #retryTimer: ReturnType<typeof setTimeout> | undefined;
   #retryDelay = 1_000;
   #stopped = false;
@@ -125,7 +127,7 @@ export class SessionCookieMirror {
     // Cookie events omit partition keys. Their only authority is invalidation.
     this.#unsubscribe = options.subscribe(() => {
       this.#dirty++;
-      this.#pump();
+      this.#scheduleDebounce();
     });
   }
 
@@ -148,6 +150,7 @@ export class SessionCookieMirror {
   suspend(): void {
     this.#suspended = true;
     this.#epoch++;
+    this.#cancelDebounce();
     this.#cancelRetry();
   }
 
@@ -158,7 +161,7 @@ export class SessionCookieMirror {
       try {
         const saved = await this.#read(this.#loadKey(false));
         this.#sequence = saved.sequence;
-        this.#canonical = canonicalCookies(saved.cookies);
+        this.#canonical = canonicalCookies(saved.cookies).canonical;
         const live = parseCookieJar(await this.#options.capture());
         if (epoch !== this.#epoch) return false;
         const persistent = new Set(live.filter((cookie) => !cookie.session).map(cookieIdentity));
@@ -186,7 +189,8 @@ export class SessionCookieMirror {
     const result = new Promise<void>((resolve, reject) =>
       this.#waiters.add({ generation, resolve, reject }),
     );
-    // An explicit flush asks for a fresh attempt even during backoff.
+    // An explicit flush asks for a fresh attempt immediately, bypassing debounce and backoff.
+    this.#cancelDebounce();
     this.#cancelRetry();
     this.#pump();
     return result;
@@ -249,13 +253,19 @@ export class SessionCookieMirror {
       this.#pumping ||
       this.#suspended ||
       this.#stopped ||
+      this.#debounceTimer ||
       this.#retryTimer ||
       this.#dirty <= this.#captured
     )
       return;
     this.#pumping = true;
     void this.#enqueue(async () => {
-      while (!this.#suspended && !this.#stopped && this.#dirty > this.#captured) {
+      while (
+        !this.#suspended &&
+        !this.#stopped &&
+        !this.#debounceTimer &&
+        this.#dirty > this.#captured
+      ) {
         const generation = this.#dirty;
         const epoch = this.#epoch;
         try {
@@ -267,6 +277,7 @@ export class SessionCookieMirror {
               this.#waiters.delete(waiter);
               waiter.reject(error);
             }
+          this.#cancelDebounce();
           this.#scheduleRetry();
           if (!this.#saveFailed) {
             this.#saveFailed = true;
@@ -283,6 +294,20 @@ export class SessionCookieMirror {
         this.#pump();
       })
       .catch(() => undefined);
+  }
+
+  #scheduleDebounce(): void {
+    if (this.#debounceTimer || this.#retryTimer || this.#suspended || this.#stopped) return;
+    this.#debounceTimer = setTimeout(() => {
+      this.#debounceTimer = undefined;
+      this.#pump();
+    }, changeDebounceMs);
+    this.#debounceTimer.unref?.();
+  }
+
+  #cancelDebounce(): void {
+    if (this.#debounceTimer) clearTimeout(this.#debounceTimer);
+    this.#debounceTimer = undefined;
   }
 
   #scheduleRetry(): void {
@@ -394,22 +419,18 @@ export class SessionCookieMirror {
       throw error;
     }
     if (epoch !== this.#epoch || this.#stopped || (this.#suspended && !restoring)) return;
-    const cookies = parseCookieJar(captured).flatMap((cookie) => {
-      if (!cookie.session) return [];
-      const {
-        expires: _expires,
-        session: _session,
-        partitionKeyOpaque: _opaque,
-        ...record
-      } = cookie;
-      return [recordSchema.parse({ ...record, hostOnly: !cookie.domain.startsWith(".") })];
-    });
-    if (this.#epoch !== epoch || this.#stopped || (this.#suspended && !restoring)) return;
-    for (const cookie of required) {
-      if (!cookies.some((actual) => JSON.stringify(actual) === JSON.stringify(cookie)))
-        throw unreadable();
+    const cookies: SessionCookieRecord[] = [];
+    for (const cookie of parseCookieJar(captured)) {
+      if (cookie.session) cookies.push(toSessionCookieRecord(cookie));
     }
-    const canonical = canonicalCookies(cookies);
+    if (this.#epoch !== epoch || this.#stopped || (this.#suspended && !restoring)) return;
+    if (required.length > 0) {
+      const actualSet = new Set(cookies.map((actual) => JSON.stringify(actual)));
+      for (const cookie of required) {
+        if (!actualSet.has(JSON.stringify(cookie))) throw unreadable();
+      }
+    }
+    const { sorted, canonical } = canonicalCookies(cookies);
     if (canonical === this.#canonical) return;
     const sequence = this.#sequence + 1;
     sequenceSchema.parse(sequence);
@@ -420,7 +441,7 @@ export class SessionCookieMirror {
       version: 1,
       binding: this.#binding,
       sequence,
-      cookies: JSON.parse(canonical),
+      cookies: sorted,
     });
     const ciphertext = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
     const serialized = JSON.stringify({
@@ -471,12 +492,31 @@ function cookieIdentity(cookie: {
     cookie.partitionKey?.hasCrossSiteAncestor ?? null,
   ]);
 }
-function canonicalCookies(cookies: SessionCookieRecord[]): string {
-  return JSON.stringify(
-    cookies.sort((a, b) =>
-      cookieIdentity(a) < cookieIdentity(b) ? -1 : cookieIdentity(a) > cookieIdentity(b) ? 1 : 0,
-    ),
-  );
+function canonicalCookies(cookies: readonly SessionCookieRecord[]): {
+  readonly sorted: SessionCookieRecord[];
+  readonly canonical: string;
+} {
+  const sorted = cookies
+    .map((cookie) => ({ cookie, key: cookieIdentity(cookie) }))
+    .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
+    .map(({ cookie }) => cookie);
+  return { sorted, canonical: JSON.stringify(sorted) };
+}
+function toSessionCookieRecord(cookie: z.infer<typeof cdpCookieSchema>): SessionCookieRecord {
+  return {
+    name: cookie.name,
+    value: cookie.value,
+    domain: cookie.domain,
+    hostOnly: !cookie.domain.startsWith("."),
+    path: cookie.path,
+    secure: cookie.secure,
+    httpOnly: cookie.httpOnly,
+    ...(cookie.sameSite !== undefined ? { sameSite: cookie.sameSite } : {}),
+    priority: cookie.priority,
+    sourceScheme: cookie.sourceScheme,
+    sourcePort: cookie.sourcePort,
+    ...(cookie.partitionKey !== undefined ? { partitionKey: cookie.partitionKey } : {}),
+  };
 }
 function cookieParameters(cookie: SessionCookieRecord): Record<string, unknown> {
   const { hostOnly, domain, ...parameters } = cookie;
@@ -487,9 +527,16 @@ function cookieParameters(cookie: SessionCookieRecord): Record<string, unknown> 
 }
 
 function parseCookieJar(values: unknown[]): z.infer<typeof cdpCookieSchema>[] {
-  return values.flatMap((value) => {
-    if (z.object({ partitionKeyOpaque: z.boolean().optional() }).parse(value).partitionKeyOpaque)
-      return [];
-    return [cdpCookieSchema.parse(value)];
-  });
+  const result: z.infer<typeof cdpCookieSchema>[] = [];
+  for (const value of values) {
+    if (
+      typeof value === "object" &&
+      value !== null &&
+      (value as { partitionKeyOpaque?: unknown }).partitionKeyOpaque === true
+    ) {
+      continue;
+    }
+    result.push(cdpCookieSchema.parse(value));
+  }
+  return result;
 }

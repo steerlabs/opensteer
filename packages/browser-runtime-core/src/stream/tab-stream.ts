@@ -372,7 +372,7 @@ export class TabStream {
     this.#lastConfig = config;
 
     this.#pictureOwed = true;
-    const onPicture = (owed: boolean) => {
+    const onPicture = (owed: boolean, alreadyNudged = false) => {
       if (this.#closed || this.#sessionGen !== startGen) return;
       this.#pictureOwed = owed;
       // Backoff grows until a session delivers, so one that never can is not restarted at full rate.
@@ -382,7 +382,7 @@ export class TabStream {
         this.#attempts = 0;
         this.#lastFailureReason = null;
       }
-      this.#syncPicture();
+      this.#syncPicture(alreadyNudged);
       if (recoveredAfterAttempts > 0) {
         this.#emitDiagnostic({
           event: "browser.stream.recovered",
@@ -507,7 +507,7 @@ export class TabStream {
       cdpInstalled = true;
       this.#cdpDriver = driver;
       this.#state = "live";
-      this.#syncPicture();
+      this.#syncPicture(true);
     } catch (error) {
       if (this.#closed) return;
       this.#scheduleRetry(error instanceof Error ? error.message : String(error));
@@ -543,7 +543,7 @@ export class TabStream {
    * while a dialog is open on the page, and starts from the beginning once the dialog closes: a
    * page under a dialog is not a page that has no picture.
    */
-  #syncPicture(): void {
+  #syncPicture(alreadyNudged = false): void {
     const owed =
       this.#pictureOwed && (this.#nativeSession ?? this.#cdpDriver) !== null && !this.#dialogOpen();
     if (owed === (this.#owed !== null)) return;
@@ -551,10 +551,10 @@ export class TabStream {
     this.#ladderTimer = null;
     this.#owed?.abort();
     this.#owed = owed ? new AbortController() : null;
-    if (this.#owed) this.#escalate(this.#owed, 0);
+    if (this.#owed) this.#escalate(this.#owed, 0, alreadyNudged);
   }
 
-  #escalate(owed: AbortController, step: number): void {
+  #escalate(owed: AbortController, step: number, alreadyNudged = false): void {
     const producer = this.#nativeSession ?? this.#cdpDriver;
     if (this.#owed !== owed || !producer) return;
     if (this.#dialogOpen()) {
@@ -568,8 +568,10 @@ export class TabStream {
     }
     // Input maps onto a picture through the page's capture geometry: a page without one yet is
     // asked again to settle it, never given a still nobody could point at.
-    if (action === "nudge" || this.#boundPage?.capture?.read() === null) producer.nudge();
-    else void this.#pushStill(producer, owed.signal);
+    if (action === "nudge" || this.#boundPage?.capture?.read() === null) {
+      // Starting a CDP cast already requests the first picture. Keep every later retry.
+      if (!alreadyNudged) producer.nudge();
+    } else void this.#pushStill(producer, owed.signal);
     const next = pictureLadder[step + 1]![0];
     this.#ladderTimer = setTimeout(() => this.#escalate(owed, step + 1), next - at);
     this.#ladderTimer.unref?.();
@@ -727,7 +729,7 @@ class CdpJpegMediaDriver implements PageMediaSession {
   readonly #onHostRate: (budget: TabStreamBudget) => void;
   readonly #onPageScale: ((scale: number) => void) | undefined;
   readonly #onEnded: (reason: string) => void;
-  readonly #onPicture: (owed: boolean) => void;
+  readonly #onPicture: (owed: boolean, alreadyNudged?: boolean) => void;
   readonly #now: () => number;
   readonly #credit = new MediaCredit();
 
@@ -766,7 +768,7 @@ class CdpJpegMediaDriver implements PageMediaSession {
     readonly onHostRate: (budget: TabStreamBudget) => void;
     readonly onPageScale?: (scale: number) => void;
     readonly onEnded: (reason: string) => void;
-    readonly onPicture: (owed: boolean) => void;
+    readonly onPicture: (owed: boolean, alreadyNudged?: boolean) => void;
     readonly now: () => number;
   }) {
     this.#stream = options.stream;
@@ -842,8 +844,8 @@ class CdpJpegMediaDriver implements PageMediaSession {
     });
   }
 
-  #restartScreencastIfChanged(): void {
-    if (this.#closed) return;
+  #restartScreencastIfChanged(): boolean {
+    if (this.#closed) return false;
     const next = this.#desiredScreencastSettings();
     const current = this.#castSettings;
     if (
@@ -851,12 +853,13 @@ class CdpJpegMediaDriver implements PageMediaSession {
       next.maxWidth === current.maxWidth &&
       next.maxHeight === current.maxHeight
     )
-      return;
+      return false;
     this.#clearSettle();
     this.#flushPendingCdpAck();
     this.#startScreencast(next).catch(() => {
       if (!this.#closed) this.#onEnded("cdp-restart-failed");
     });
+    return true;
   }
 
   updateConfig(configSeq: number, config: PageMediaConfig): void {
@@ -873,9 +876,9 @@ class CdpJpegMediaDriver implements PageMediaSession {
       this.#localEpoch += 1;
       this.#sequence = 0;
     }
-    this.#restartScreencastIfChanged();
+    const restarted = this.#restartScreencastIfChanged();
     this.#flushPendingCdpAck();
-    if (outdated) this.#owe();
+    if (outdated) this.#owe(restarted);
     this.#keyframe();
   }
 
@@ -960,7 +963,9 @@ class CdpJpegMediaDriver implements PageMediaSession {
   }
 
   #canPipeline(now: number): boolean {
-    if (!this.#credit.canEncode(now)) return false;
+    // At warm cadence, leave the cast backpressured until its one-second
+    // acknowledgement timer or a live budget/key request releases it.
+    if (this.#budget.maxFps === 1 || !this.#credit.canEncode(now)) return false;
     // Cap unacknowledged JPEG bytes to ~500 ms of the link bitrate (128 KiB..1 MiB)
     // so WAN uplinks pipeline frames across RTT without queueing multi-second bursts.
     const byteBudget = Math.min(
@@ -1009,10 +1014,10 @@ class CdpJpegMediaDriver implements PageMediaSession {
     else this.#send(this.#last);
   }
 
-  #owe(): void {
+  #owe(alreadyNudged = false): void {
     if (this.#owed) return;
     this.#owed = true;
-    this.#onPicture(true);
+    this.#onPicture(true, alreadyNudged);
   }
 
   #handleScreencastFrame(rawParams: unknown): void {

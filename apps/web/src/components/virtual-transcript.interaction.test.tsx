@@ -183,4 +183,92 @@ describe("a virtual transcript's row heights", () => {
     );
     expect(back.lastSpacer()).toBeGreaterThanOrEqual(far.length * 180);
   });
+
+  it("preserves scroll anchor when ResizeObserver fires after a scroll event before rAF", () => {
+    resized.length = 0;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          resized.push(callback);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    // Hold rAF callbacks so scroll's scheduled read() has not run yet when ResizeObserver fires.
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      rafQueue.push(callback);
+      return rafQueue.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+
+    const keys = Array.from({ length: 20 }, (_, index) => `anchor-${index}`);
+    const rowSizes = new Map(keys.map((key) => [key, 100]));
+    const scroller = document.createElement("div");
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 400 });
+    scroller.scrollTop = 500;
+    document.body.append(scroller);
+
+    // Simulate realistic content-space layout rects relative to scroller.scrollTop.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this === scroller) {
+        return {
+          top: 0,
+          bottom: 400,
+          left: 0,
+          right: 600,
+          height: 400,
+          width: 600,
+          x: 0,
+          y: 0,
+        } as DOMRect;
+      }
+      const key = this.dataset.row;
+      if (key === undefined) {
+        return { top: 0, bottom: 0, left: 0, right: 0, height: 0, width: 0, x: 0, y: 0 } as DOMRect;
+      }
+      let docTop = 0;
+      for (const candidate of keys) {
+        if (candidate === key) break;
+        docTop += rowSizes.get(candidate) ?? 100;
+      }
+      const height = rowSizes.get(key) ?? 100;
+      const top = docTop - scroller.scrollTop;
+      return {
+        top,
+        bottom: top + height,
+        left: 0,
+        right: 600,
+        height,
+        width: 600,
+        x: 0,
+        y: top,
+      } as DOMRect;
+    });
+
+    const root = createRoot(scroller);
+    roots.push(root);
+    act(() => root.render(<List estimate={() => 100} keys={keys} scroller={scroller} />));
+
+    // User scrolls up to scrollTop = 300 (top visible row is anchor-3 at offset 0); rAF has NOT flushed yet!
+    scroller.scrollTop = 300;
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(rafQueue.length).toBeGreaterThan(0);
+
+    // Before rAF runs, an off-screen/above row (anchor-0) grows by +120px and triggers ResizeObserver.
+    rowSizes.set("anchor-0", 220);
+    act(() => {
+      for (const callback of resized) callback([], {} as ResizeObserver);
+    });
+
+    // Anchor must be preserved by compensating scrollTop from 300 -> 420 instead of dropping anchoring.
+    expect(scroller.scrollTop).toBe(420);
+  });
 });

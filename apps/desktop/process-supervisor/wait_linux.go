@@ -14,13 +14,22 @@ import (
 
 func waitWithoutReaping(processID int) error {
 	var information unix.Siginfo
-	return unix.Waitid(
-		unix.P_PID,
-		processID,
-		&information,
-		unix.WEXITED|unix.WNOWAIT,
-		nil,
-	)
+	for {
+		err := unix.Waitid(
+			unix.P_PID,
+			processID,
+			&information,
+			unix.WEXITED|unix.WNOWAIT,
+			nil,
+		)
+		if !errors.Is(err, unix.EINTR) {
+			return err
+		}
+	}
+}
+
+func adoptedChildSignals() []os.Signal {
+	return []os.Signal{syscall.SIGCHLD}
 }
 
 // Whether the process has already ended, without reaping it or waiting for it: a stop sent to a

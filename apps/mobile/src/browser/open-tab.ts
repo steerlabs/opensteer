@@ -58,7 +58,7 @@ export async function openMobileTab(input: {
     return;
   }
   const pending = opening();
-  if (pending)
+  if (pending) {
     navigation.dispatch({
       ...StackActions.replace(
         "WorkspaceBrowser",
@@ -66,4 +66,5 @@ export async function openMobileTab(input: {
       ),
       ...pending,
     });
+  }
 }

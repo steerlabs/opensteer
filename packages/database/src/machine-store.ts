@@ -570,6 +570,18 @@ export async function effectiveMachineOwners(
   return owners;
 }
 
+/** Resolve a live device against the owner admitted for this operation. */
+export function effectiveDeviceOwner(
+  row: {
+    ownerKind: MachineOwnershipRecord["ownerKind"];
+    ownerUserId: UserId | null;
+    kind: DeviceKind;
+  },
+  personalOwner: UserId | null,
+) {
+  return row.ownerKind === "user" ? row.ownerUserId : row.kind === "home" ? personalOwner : null;
+}
+
 export async function effectiveDeviceOwners(
   database: Kysely<DatabaseSchema>,
   ids: readonly DeviceId[],
@@ -588,8 +600,7 @@ export async function effectiveDeviceOwners(
   for (const row of rows)
     result.set(row.id, {
       ownerKind: row.ownerKind,
-      effectiveOwner:
-        row.ownerKind === "user" ? row.ownerUserId : row.kind === "home" ? owner : null,
+      effectiveOwner: effectiveDeviceOwner(row, owner),
     });
   return result;
 }

@@ -1,4 +1,9 @@
-import type { DeviceAvailability, PhoneDisplayView } from "@opensteer/protocol";
+import {
+  macSessionProblem,
+  type MacSessionState,
+  type DeviceAvailability,
+  type PhoneDisplayView,
+} from "@opensteer/protocol";
 import { sameDeviceDriver } from "./device-drivers.js";
 import type { ComputerTargetId } from "../computer-apps/computer-app-hub.js";
 import type { DeviceDisplayAuthorization, DeviceDriverRoute } from "./device-drivers.js";
@@ -352,6 +357,7 @@ export type ComputerUseDispatchResult =
     });
 
 export interface ComputerUseMachineOption {
+  readonly macSession?: MacSessionState;
   readonly name: string;
   /** Whether that computer reports the definition ready right now. */
   readonly ready: boolean;
@@ -1169,6 +1175,9 @@ export class ComputerUseService {
         return this.#hub.sendComputerUse({
           access: target.access,
           app: target.kind === "app" ? target.app : null,
+          ...(target.kind === "app" && !connected && !bindingAuthority(session.authority)
+            ? { allowLockedUse: true as const }
+            : {}),
           // Only a display names its definition: a frame to a Mac stays the
           // frame every Mac already reads.
           ...(target.kind === "display" ? { definitionId: target.definitionId } : {}),
@@ -1737,10 +1746,17 @@ export class ComputerUseService {
         )
         .map(({ name, deviceId, availability, setup }) => {
           const status = live.get(deviceId)?.status;
-          const ready =
+          const grantsReady =
             !!status?.operations.length &&
             status.operations.every((operation) => operation.state === "ready");
+          const attached = this.#hub.attached(deviceId, definitionId);
+          const macSession =
+            attached && grantsReady && definitionId === computerUseDefinitionId
+              ? status.macSession
+              : undefined;
+          const ready = attached && grantsReady && !macSessionProblem(macSession);
           return {
+            ...(macSession ? { macSession } : {}),
             name,
             deviceId,
             ...(availability ? { availability } : {}),
@@ -1748,7 +1764,7 @@ export class ComputerUseService {
             runnerId: deviceId,
             ...(isPhoneDisplayDefinitionId(definitionId) ? { definitionId } : {}),
             ready,
-            state: !this.#hub.attached(deviceId, definitionId)
+            state: !attached
               ? "offline"
               : ready
                 ? "ready"

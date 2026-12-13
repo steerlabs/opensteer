@@ -161,6 +161,13 @@ function placeOnly(search: string): URLSearchParams {
   return next;
 }
 
+/** Everything except the place parameters, preserved when building a link to another place. */
+function nonPlaceOnly(search: string): URLSearchParams {
+  const next = new URLSearchParams(search);
+  clearPlace(next);
+  return next;
+}
+
 function searchString(params: URLSearchParams): string {
   const value = params.toString();
   return value ? `?${value}` : "";
@@ -538,6 +545,8 @@ interface Address {
 
 export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNavigation {
   const navigate = useNavigate();
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
   const location = useLocation();
   const routedType = useNavigationType();
   const layer = useContext(SettingsLayerContext);
@@ -546,7 +555,6 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
   settingsOpen.current = layer?.open ?? false;
   const { search } = location;
   const { deploymentId, userId } = scope;
-  const [placeOpening, setPlaceOpening] = useState(0);
   const [pending, setPending] = useState<{
     address: string;
     operation: number;
@@ -592,22 +600,22 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
   );
   // An explicit choice of what is already shown adds no entry. Under Settings nothing of the
   // workspace is shown, so choosing even the address beneath it is a step of its own.
-  const go = useCallback(
-    (to: Address, state?: unknown, replace = false) => {
-      const current = latest.current;
-      const same =
-        !settingsOpen.current &&
-        to.pathname === current.pathname &&
-        to.search === current.search &&
-        (to.hash ?? "") === (current.hash ?? "");
-      if (same && state === undefined) return;
-      if (workspaceSide(to.pathname) !== workspaceSide(current.pathname)) placeEpoch.current += 1;
-      void navigate(to, { replace: same || replace, ...(state === undefined ? {} : { state }) });
-      // Two choices in one event build on each other, not on the render before both.
-      latest.current = { ...to, state };
-    },
-    [navigate],
-  );
+  const go = useCallback((to: Address, state?: unknown, replace = false) => {
+    const current = latest.current;
+    const same =
+      !settingsOpen.current &&
+      to.pathname === current.pathname &&
+      to.search === current.search &&
+      (to.hash ?? "") === (current.hash ?? "");
+    if (same && state === undefined) return;
+    if (workspaceSide(to.pathname) !== workspaceSide(current.pathname)) placeEpoch.current += 1;
+    void navigateRef.current(to, {
+      replace: same || replace,
+      ...(state === undefined ? {} : { state }),
+    });
+    // Two choices in one event build on each other, not on the render before both.
+    latest.current = { ...to, state };
+  }, []);
   const choosePlace = useCallback(
     (
       selection: PlaceSelection,
@@ -615,9 +623,9 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
       options: { readonly replace?: boolean; readonly state?: unknown } = {},
     ) => {
       placeEpoch.current += 1;
-      if (!options.replace) setPlaceOpening((value) => value + 1);
-      if (selection.kind === "talk") rememberTalk({ deploymentId, userId });
-      else if (selection.kind === "launcher") rememberNewTab({ deploymentId, userId });
+      const currentScope = identity.current;
+      if (selection.kind === "talk") rememberTalk(currentScope);
+      else if (selection.kind === "launcher") rememberNewTab(currentScope);
       const current = latest.current;
       const path = pathname ?? current.pathname;
       // Changing conversation leaves its message anchor behind; the place keeps everything.
@@ -626,11 +634,16 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
       writePlace(params, selection);
       go({ pathname: path, search: searchString(params) }, options.state, options.replace);
     },
-    [deploymentId, go, userId],
+    [go],
   );
 
+  const placeQuery = placeOnly(search).toString();
+  const nonPlaceQuery = nonPlaceOnly(search).toString();
   const threadPath = useCallback((threadId: string) => taskPath(threadId), []);
-  const conversationHref = useCallback((to: string): To => areaAddress(to, search), [search]);
+  const conversationHref = useCallback(
+    (to: string): To => areaAddress(to, placeQuery),
+    [placeQuery],
+  );
   const openPage = useCallback<WorkspaceNavigation["openPage"]>(
     (to, options) => {
       const target = areaAddress(to, latest.current.search);
@@ -654,8 +667,8 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
   // The workspace sees only the address beneath Settings, so that is where closing lands.
   const leaveSettings = useCallback<WorkspaceNavigation["leaveSettings"]>(() => {
     const { pathname, search: beneath, hash, state } = seen.current;
-    void navigate({ pathname, search: beneath, hash }, { state });
-  }, [navigate]);
+    void navigateRef.current({ pathname, search: beneath, hash }, { state });
+  }, []);
   const openConversation = useCallback<WorkspaceNavigation["openConversation"]>(
     (path, options) => {
       // A path may carry its own query (All tasks' filter); the place shown stays beside it.
@@ -692,11 +705,11 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
   );
   const placeSearch = useCallback(
     (destination: SurfaceDestination) => {
-      const params = new URLSearchParams(search);
+      const params = new URLSearchParams(nonPlaceQuery);
       writePlace(params, { kind: "place", destination });
       return searchString(params);
     },
-    [search],
+    [nonPlaceQuery],
   );
   const showPlace = useCallback<WorkspaceNavigation["showPlace"]>(
     (destination, options) =>
@@ -756,14 +769,14 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
   const hideComputer = useCallback(() => choosePlace({ kind: "talk" }), [choosePlace]);
   const showComputer = useCallback(
     (available: (destination: SurfaceDestination) => boolean) => {
-      const remembered = rememberedPlace({ deploymentId, userId });
+      const remembered = rememberedPlace(identity.current);
       choosePlace(
         remembered && available(remembered)
           ? { kind: "place", destination: remembered }
           : { kind: "launcher" },
       );
     },
-    [choosePlace, deploymentId, userId],
+    [choosePlace],
   );
   const beginPlaceOperation = useCallback(
     (options: { readonly replace?: boolean; readonly address?: string } = {}) => {
@@ -812,7 +825,7 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
   return useMemo(
     () => ({
       address,
-      placeOpening,
+      placeOpening: 0,
       pendingPlace,
       beginPlaceOperation,
       conversationHref,
@@ -832,7 +845,6 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
     }),
     [
       address,
-      placeOpening,
       pendingPlace,
       beginPlaceOperation,
       conversationHref,

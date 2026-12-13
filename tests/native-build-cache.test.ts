@@ -243,7 +243,7 @@ it("keys each helper by its transitive compiler inputs, independently of unrelat
       return "toolchain-identity";
     };
     const proof = (kind: (typeof kinds)[number], environment = {}) =>
-      nativeReleaseInputs(root, kind, ["arm64", "x86_64"], run, environment);
+      nativeReleaseInputs(root, kind, ["arm64", "x86_64"], {}, run, environment);
     const keys = async () => Promise.all(kinds.map(async (kind) => (await proof(kind))!.digest));
     const baseline = await keys();
     const changes = [
@@ -279,9 +279,9 @@ it("keys each helper by its transitive compiler inputs, independently of unrelat
       OPENSTEER_RELEASE_VERSION: "99.0.0",
     });
     expect(signed!.digest).toBe(beforeUnrelated[1]);
-    expect((await nativeReleaseInputs(root, "computer-use", ["arm64"], run, {}))!.digest).not.toBe(
-      beforeUnrelated[0],
-    );
+    expect(
+      (await nativeReleaseInputs(root, "computer-use", ["arm64"], {}, run, {}))!.digest,
+    ).not.toBe(beforeUnrelated[0]);
     expect(await proof("computer-use", { TOOLCHAINS: "custom" })).toBeUndefined();
     expect(await proof("computer-use", { OPENSTEER_NATIVE_BUILD_CACHE: "off" })).toBeUndefined();
     expect(baseline.every(Boolean)).toBe(true);

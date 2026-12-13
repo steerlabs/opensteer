@@ -58,17 +58,21 @@ export function knownPhoneDisplayDecoding(): HardwareAcceleration | null | undef
  * and a replay is bounded by bytes; skipping part of a replay of a static
  * screen would wait for a keyframe that never comes.
  */
+/** Frame metadata retained after compressed bytes are handed to `VideoDecoder.decode`. */
+export type DecodedDisplayFrame = Pick<DisplayFrame, "connection" | "header" | "replayed">;
+
 export class PhoneDisplayDecoder {
-  readonly #onPicture: (picture: VideoFrame, frame: DisplayFrame) => void;
+  readonly #onPicture: (picture: VideoFrame, frame: DecodedDisplayFrame) => void;
   readonly #onWaiting: () => void;
   readonly #onLost: () => void;
-  /** Frames given to the decoder and not yet off its queue, oldest first. */
-  #queued: DisplayFrame[] = [];
+  /** Credit callbacks for frames given to the decoder and not yet off its queue, oldest first. */
+  #queued: Array<() => void> = [];
   /**
-   * Frames awaiting output, by the chunk timestamp this decoder gave them:
+   * Lightweight frame metadata awaiting output, by the chunk timestamp this decoder gave them:
    * a replay repeats sequences that may still be decoding, so they cannot name frames.
+   * Compressed payloads are dropped as soon as `decoder.decode(chunk)` accepts them.
    */
-  readonly #pending = new Map<number, DisplayFrame>();
+  readonly #pending = new Map<number, DecodedDisplayFrame>();
   #chunks = 0;
   #acceleration: HardwareAcceleration;
   #decoder: VideoDecoder | null = null;
@@ -82,7 +86,7 @@ export class PhoneDisplayDecoder {
   constructor(options: {
     readonly acceleration: HardwareAcceleration;
     /** Owns the picture from here: close it once it is superseded. */
-    readonly onPicture: (picture: VideoFrame, frame: DisplayFrame) => void;
+    readonly onPicture: (picture: VideoFrame, frame: DecodedDisplayFrame) => void;
     readonly onWaiting?: () => void;
     /** The decoder failed or could not be configured: only a keyframe recovers it. */
     readonly onLost?: () => void;
@@ -99,11 +103,11 @@ export class PhoneDisplayDecoder {
   }
 
   push(frame: DisplayFrame): void {
-    const { header } = frame;
+    const { connection, header, replayed, done } = frame;
     // A new socket may be a new stream: its numbering owes nothing to the last.
-    if (frame.connection !== this.#connection) {
+    if (connection !== this.#connection) {
       this.reset();
-      this.#connection = frame.connection;
+      this.#connection = connection;
     }
     if (header.key) {
       if (
@@ -112,19 +116,19 @@ export class PhoneDisplayDecoder {
         this.#decoder?.state !== "configured"
       ) {
         if (!header.codec || !this.#configure(header.codec)) {
-          this.#drop(frame);
+          this.#drop(done);
           return;
         }
         this.#generation = header.generation;
       }
       this.#setWaiting(false);
     } else if (this.#waitingForKey || header.generation !== this.#generation) {
-      this.#drop(frame);
+      this.#drop(done);
       return;
     }
     const decoder = this.#decoder;
     if (!decoder) {
-      this.#drop(frame);
+      this.#drop(done);
       return;
     }
     const chunk = this.#chunks++;
@@ -137,10 +141,10 @@ export class PhoneDisplayDecoder {
           data,
         }),
       );
-      this.#pending.set(chunk, frame);
-      this.#queued.push(frame);
+      this.#pending.set(chunk, { connection, header, replayed });
+      this.#queued.push(done);
     } catch {
-      this.#drop(frame);
+      this.#drop(done);
       this.#failed(decoder);
     }
   }
@@ -190,7 +194,7 @@ export class PhoneDisplayDecoder {
   /** The decoder took frames off its queue: their credit goes back, oldest first. */
   #taken(decoder: VideoDecoder): void {
     if (decoder !== this.#decoder) return;
-    while (this.#queued.length > decoder.decodeQueueSize) this.#queued.shift()!.done();
+    while (this.#queued.length > decoder.decodeQueueSize) this.#queued.shift()!();
   }
 
   #output(decoder: VideoDecoder, picture: VideoFrame): void {
@@ -229,13 +233,13 @@ export class PhoneDisplayDecoder {
     const queued = this.#queued;
     this.#queued = [];
     this.#pending.clear();
-    for (const frame of queued) this.#drop(frame);
+    for (const done of queued) this.#drop(done);
     this.#setWaiting(true);
   }
 
-  #drop(frame: DisplayFrame): void {
+  #drop(done: () => void): void {
     this.stats.dropped += 1;
-    frame.done();
+    done();
   }
 
   #setWaiting(waiting: boolean): void {
@@ -438,7 +442,7 @@ export class PhoneDisplayPicture {
     this.#decoder.push(frame);
   }
 
-  #accept(picture: VideoFrame, { connection, header, replayed }: DisplayFrame): void {
+  #accept(picture: VideoFrame, { connection, header, replayed }: DecodedDisplayFrame): void {
     // A replayed frame only builds decoder state for the one the replay ends at.
     if (this.#disposed || replayed) {
       picture.close();

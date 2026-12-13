@@ -49,13 +49,20 @@ final class HelperCoreContractTests: XCTestCase {
         let record = AppResolver.record(forBundleAtPath: url.path),
         record.identity.teamId != nil
       else { continue }
-      XCTAssertTrue(
-        AppCatalog.runningApplication(
-          application, matches: record.identity, bundlePath: record.path),
-        record.identity.bundleId)
+      let matches = AppCatalog.runningApplication(
+        application, matches: record.identity, bundlePath: record.path)
+      // NSWorkspace can list an app with PID -1. Its on-disk signature alone
+      // cannot establish a live identity. Do not count it as a match.
+      guard application.processIdentifier > 0 else {
+        XCTAssertFalse(matches, record.identity.bundleId)
+        continue
+      }
+      XCTAssertTrue(matches, record.identity.bundleId)
       checked += 1
       if checked == 5 { break }
     }
-    if checked == 0 { throw XCTSkip("No team-signed app is running on this Mac.") }
+    if checked == 0 {
+      throw XCTSkip("No team-signed app with a live PID is available on this Mac.")
+    }
   }
 }

@@ -244,9 +244,9 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
                         capture.onFrame = picture@{ picture ->
                             // This callback and close/drop run under the very same encoder gate lock.
                             if (current === active && !active.protected) {
-                                if (active.waitingForKey && !picture.key) return@picture
+                                if (active.dropped || active.waitingForKey && !picture.key) return@picture
                                 active.waitingForKey = false
-                                if (active.queuedBytes + picture.payload.size <= DisplayWire.UNACKED_BYTES) {
+                                if (DisplayWindow.admits(active.queuedBytes, picture.payload.size, picture.key)) {
                                     active.queue += picture; active.queuedBytes += picture.payload.size
                                 } else active.dropped = true
                                 queuePump()
@@ -362,14 +362,8 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
         synchronized(capture.gate.lock) {
             if (active.protected) return
             active.window.check()
-            if (active.window.blocked || active.dropped) {
-                clearQueue(active)
-                if (active.bitrate.congested(SystemClock.elapsedRealtime())) runCatching { capture.bitrate(active.bitrate.value) }
-                // A dropped queued picture makes subsequent deltas undecodable, even if the socket itself was healthy.
-                if (active.window.needsSync) { recover = true }
-                else if (active.dropped && !active.window.blocked) { active.window.block(); recover = active.window.needsSync }
-                active.dropped = false
-            }
+            // A full queue can still contain the opening IDR. Publish its intact prefix
+            // before fencing the dropped picture and all later deltas.
             while (!active.window.blocked && active.queue.isNotEmpty()) {
                 val picture = active.queue.removeFirst(); active.queuedBytes -= picture.payload.size
                 if (picture.generation != active.generation) continue
@@ -380,15 +374,7 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
                     ),
                     picture.payload.size,
                 )
-                val frameBytes = 4 + headerBytes.size + picture.payload.size
-                if (!active.window.sent(active.sequence, frameBytes)) {
-                    clearQueue(active)
-                    if (active.bitrate.congested(SystemClock.elapsedRealtime())) {
-                        runCatching { capture.bitrate(active.bitrate.value) }
-                    }
-                    if (active.window.needsSync) recover = true
-                    break
-                }
+                if (!active.window.sent(active.sequence, picture.payload.size, picture.key, 4 + headerBytes.size)) break
                 val frame = okio.Buffer().writeInt(headerBytes.size).write(headerBytes).write(picture.payload).readByteString()
                 if (active.socket?.send(frame) != true) {
                     handler.post { if (current === active) stop(active, "failed", "data-socket-failed") }; break
@@ -401,10 +387,16 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
                 val changed = if (active.window.delay >= 250) active.bitrate.congested(now) else active.bitrate.healthy(now)
                 if (changed) runCatching { capture.bitrate(active.bitrate.value) }
             }
+            if (active.dropped) active.window.block()
+            if (active.window.blocked) {
+                clearQueue(active)
+                if (active.bitrate.congested(SystemClock.elapsedRealtime())) runCatching { capture.bitrate(active.bitrate.value) }
+                recover = active.window.needsSync
+            }
         }
         if (recover) recover(active)
     }
-    private fun clearQueue(active: Active?) { active?.queue?.clear(); if (active != null) active.queuedBytes = 0 }
+    private fun clearQueue(active: Active?) { active?.queue?.clear(); if (active != null) { active.queuedBytes = 0; active.dropped = false } }
     private fun state(active: Active, state: String, reason: String? = null) {
         if (active.state == state && active.reason == reason && state != "starting" && state != "live") return
         // Live is sent only for the first picture of each generation.

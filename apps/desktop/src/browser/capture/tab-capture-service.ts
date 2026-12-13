@@ -233,10 +233,6 @@ export class TabCaptureService {
     if (this.#state === "closed") throw new Error("Tab capture service is closed.");
     const lease: LeaseState = { options, captures: new Map() };
     this.#leases.add(lease);
-    this.#clearIdleTimer();
-    if (this.#state === "degraded" && this.#lastLoss !== undefined) {
-      this.#recordLoss(this.#lastLoss);
-    }
     return {
       startCapture: (webContents, releaseRender, request) =>
         this.#startCapture(lease, webContents, releaseRender, request),
@@ -300,6 +296,7 @@ export class TabCaptureService {
     const previous = previousId === undefined ? undefined : this.#captures.get(previousId);
     lease.captures.set(request.stream, capture.id);
     this.#captures.set(capture.id, capture);
+    this.#clearIdleTimer();
     if (previous) this.#endCapture(previous, "Capture was replaced.");
     if (capture.closed) return capture.result.promise;
 
@@ -644,6 +641,9 @@ export class TabCaptureService {
       this.#send(capture, { type: "stop" });
     }
     notify(capture.releaseRender);
+    if (!this.#hasActiveCaptures()) {
+      this.#scheduleIdleDestroy();
+    }
 
     if (!unexpected) return;
     this.#diagnostic(
@@ -666,6 +666,8 @@ export class TabCaptureService {
     }
     if (this.#leases.size === 0) {
       this.#cancelRespawn("Tab capture lease is released.");
+    }
+    if (!this.#hasActiveCaptures()) {
       this.#scheduleIdleDestroy();
     }
   }
@@ -958,10 +960,14 @@ export class TabCaptureService {
     renderer.dispose();
   }
 
+  #hasActiveCaptures(): boolean {
+    return this.#captures.size > 0;
+  }
+
   #recordLoss(reason: string): void {
     this.#state = "degraded";
     this.#lastLoss = reason;
-    if (this.#leases.size === 0 || this.#respawn) return;
+    if (!this.#hasActiveCaptures() || this.#respawn) return;
 
     const ready = Promise.withResolvers<void>();
     // The service reports boot failures even when nobody awaits an automatic respawn.
@@ -986,10 +992,12 @@ export class TabCaptureService {
 
   #scheduleIdleDestroy(): void {
     const renderer = this.#renderer;
-    if (!renderer || this.#leases.size > 0 || this.#idleTimer || this.#state === "closed") return;
+    if (!renderer || this.#hasActiveCaptures() || this.#idleTimer || this.#state === "closed") {
+      return;
+    }
     this.#idleTimer = setTimeout(() => {
       this.#idleTimer = null;
-      if (this.#renderer !== renderer || this.#leases.size > 0) return;
+      if (this.#renderer !== renderer || this.#hasActiveCaptures()) return;
       this.#state = "idle";
       this.#discardRenderer(renderer, "Media encoder is idle.");
     }, this.#options.idleDestroyMs ?? 30_000);

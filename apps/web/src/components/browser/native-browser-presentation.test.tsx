@@ -2,29 +2,53 @@
 import { act, useEffect, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { BrowserSessionIdSchema, BrowserSurfaceIdSchema } from "@opensteer/core";
+import { BrowserSessionIdSchema, BrowserSurfaceIdSchema, createId } from "@opensteer/core";
+import type {
+  BrowserAutofillState,
+  BrowserEditingTarget,
+  PlaceActivity,
+} from "@opensteer/client/host";
+import { MockHostClient } from "@opensteer/client/mock";
 import {
   DesktopBrowserPresentationIdSchema,
   type DesktopBrowserPresentationEvent,
 } from "@opensteer/protocol/desktop";
 import { useBrowserPresentationWait } from "@opensteer/client/react";
-import { useNativeBrowserPresentation } from "./native-browser-presentation.js";
+import { NativeAgentCursors } from "./native-agent-cursors.js";
+import { useNativeAutofill } from "./native-autofill.js";
+import {
+  nativeBrowserGeometry,
+  useNativeBrowserPresentation,
+  type NativeBrowserPlacement,
+} from "./native-browser-presentation.js";
 
 const bridge = vi.hoisted(() => {
   const listeners = new Set<(event: DesktopBrowserPresentationEvent) => void>();
   const present = vi.fn();
   const update = vi.fn();
   const release = vi.fn(async () => {});
+  const setAutofill = vi.fn();
+  const setGlass = vi.fn();
   const browserPresentation = {
     present,
     update,
     release,
+    setAutofill,
+    setGlass,
     onEvent: (listener: (event: DesktopBrowserPresentationEvent) => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
   };
-  return { present, update, release, listeners, desktop: { browserPresentation } };
+  return {
+    present,
+    update,
+    release,
+    setAutofill,
+    setGlass,
+    listeners,
+    desktop: { browserPresentation },
+  };
 });
 vi.mock("../../desktop/desktop-bridge.js", () => ({
   desktopBridge: () => bridge.desktop,
@@ -33,6 +57,7 @@ vi.mock("../native-browser-overlays.js", () => ({
   nativeBrowserPresented: vi.fn(),
   nativeBrowserPresentationPending: () => () => {},
   notifyNativeBrowserOutsidePointer: vi.fn(),
+  useNativeBrowserLayer: () => ({ overlayOpen: false, raised: false }),
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -291,3 +316,287 @@ it.each([
     }
   },
 );
+
+it("keeps host renders zero during stage-filling resize while feeding live placement to autofill and cursors and settling bounds/stage shifts", async () => {
+  vi.useFakeTimers();
+  bridge.present.mockReset();
+  bridge.setAutofill.mockClear();
+  bridge.setGlass.mockClear();
+  const sessionId = BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000001");
+  const surfaceId = BrowserSurfaceIdSchema.parse("page-1");
+  const presentationId = DesktopBrowserPresentationIdSchema.parse(crypto.randomUUID());
+  bridge.present.mockResolvedValue({ presentationId, revision: 0 });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    x: 0,
+    y: 0,
+    width: 800,
+    height: 600,
+    top: 0,
+    left: 0,
+    bottom: 600,
+    right: 800,
+    toJSON: () => ({}),
+  });
+
+  const makePlaced = (overrides: Partial<NativeBrowserPlacement> = {}): NativeBrowserPlacement => ({
+    type: "placed",
+    presentationId,
+    revision: 0,
+    sessionId,
+    surfaceId,
+    appZoomFactor: 1,
+    geometryRevision: 1,
+    viewport: { width: 800, height: 600 },
+    bounds: { x: 200, y: 40, width: 800, height: 600 },
+    stage: { x: 200, y: 40, width: 800, height: 600 },
+    croppedRight: false,
+    croppedBottom: false,
+    glass: true,
+    parked: false,
+    ...overrides,
+  });
+
+  let autofillState: BrowserAutofillState | null = null;
+  const editingListeners = new Set<() => void>();
+  const setAutofill = (next: BrowserAutofillState | null) => {
+    autofillState = next;
+    for (const listener of editingListeners) listener();
+  };
+  const editingTarget = {
+    get: () => ({
+      input: { mode: "none" },
+      negotiated: true,
+      abilities: { clipboard: false, editing: false },
+      context: null,
+      menu: null,
+      autofill: autofillState,
+      passwordSave: null,
+    }),
+    subscribe: (listener: () => void) => {
+      editingListeners.add(listener);
+      return () => {
+        editingListeners.delete(listener);
+      };
+    },
+    dismissAutofill: vi.fn(),
+    fillAutofill: vi.fn(),
+  } as unknown as BrowserEditingTarget;
+
+  const hostClient = new MockHostClient({ latencyMs: 0 });
+  await hostClient.load();
+  const threadId = createId("thread");
+  const placeKey = `browser:${sessionId}:${surfaceId}`;
+  let currentActivity: PlaceActivity[] = [];
+  const activityListeners = new Set<() => void>();
+  vi.spyOn(hostClient, "placeActivity").mockImplementation(() => currentActivity);
+  vi.spyOn(hostClient, "subscribePlaceActivity").mockImplementation((_key, listener) => {
+    activityListeners.add(listener);
+    return () => {
+      activityListeners.delete(listener);
+    };
+  });
+  const setActivity = (next: PlaceActivity[]) => {
+    currentActivity = next;
+    for (const listener of activityListeners) listener();
+  };
+
+  let hostRenders = 0;
+  let lastAutofillShown = false;
+  const committed: { current: NativeBrowserPlacement | null } = { current: null };
+  function Host() {
+    hostRenders += 1;
+    const stage = useRef<HTMLDivElement>(null);
+    const native = useNativeBrowserPresentation({
+      active: true,
+      handoff: "admitted",
+      admissionId: "adm-1",
+      sessionId,
+      surfaceId,
+      stageRef: stage,
+    });
+    committed.current = native.placement;
+    lastAutofillShown = useNativeAutofill(editingTarget, native.placement, native.placementStore);
+    const geometry = nativeBrowserGeometry(native.placement);
+    return (
+      <div ref={stage}>
+        {native.placement && geometry ? (
+          <NativeAgentCursors
+            geometry={geometry}
+            hostClient={hostClient}
+            placeKey={placeKey}
+            placement={native.placement}
+            placementStore={native.placementStore}
+          />
+        ) : null}
+      </div>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  try {
+    act(() => root!.render(<Host />));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const emit = (event: NativeBrowserPlacement) => {
+      act(() => {
+        for (const listener of bridge.listeners) listener(event);
+      });
+    };
+
+    // Initial placement commits immediately.
+    emit(makePlaced());
+    expect(committed.current?.geometryRevision).toBe(1);
+    const rendersAfterInitial = hostRenders;
+
+    // 1. With autofill closed and no cursors, a stage-filling resize tick causes ZERO host re-renders.
+    emit(
+      makePlaced({
+        geometryRevision: 2,
+        viewport: { width: 920, height: 600 },
+        bounds: { x: 200, y: 40, width: 920, height: 600 },
+        stage: { x: 200, y: 40, width: 920, height: 600 },
+      }),
+    );
+    expect(hostRenders).toBe(rendersAfterInitial);
+    expect(committed.current?.geometryRevision).toBe(1);
+
+    // 2. While still within the 150ms settle window, an agent cursor arriving uses live geometry (rev 2)
+    //    and subsequent resize ticks update bridge.setGlass immediately without re-rendering Host!
+    act(() =>
+      setActivity([
+        {
+          placeKey,
+          tabId: surfaceId,
+          threadId,
+          runId: createId("run"),
+          geometryRevision: 2,
+          generation: 1,
+          order: 1,
+          seq: 1,
+          at: 1,
+          expiresAt: 10_000,
+          pointer: { x: 0.5, y: 0.5 },
+        },
+      ]),
+    );
+    expect(bridge.setGlass).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        scene: expect.objectContaining({
+          geometryRevision: 2,
+          cursors: [expect.objectContaining({ x: 460, y: 300 })],
+        }),
+      }),
+    );
+
+    const rendersBeforeCursorDrag = hostRenders;
+    emit(
+      makePlaced({
+        geometryRevision: 3,
+        viewport: { width: 1000, height: 600 },
+        bounds: { x: 200, y: 40, width: 1000, height: 600 },
+        stage: { x: 200, y: 40, width: 1000, height: 600 },
+      }),
+    );
+    expect(hostRenders).toBe(rendersBeforeCursorDrag);
+    expect(bridge.setGlass).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        scene: expect.objectContaining({
+          geometryRevision: 3,
+          cursors: [expect.objectContaining({ x: 500, y: 300 })],
+        }),
+      }),
+    );
+
+    // 3. When autofill is open during resize, useNativeAutofill immediately receives live rev 4
+    //    and stays shown without hiding or waiting 150ms!
+    act(() =>
+      setAutofill({
+        open: true,
+        highlighted: 0,
+        pending: null,
+        result: null,
+        offer: {
+          type: "browser.autofill.offer",
+          consumerToken: "00000000-0000-4000-8000-000000000002",
+          surfaceId,
+          offerId: "offer-1",
+          geometryRevision: 3,
+          role: "username",
+          anchor: { x: 0.1, y: 0.2, width: 0.2, height: 0.05 },
+          accounts: [{ id: "acc-1", revision: 1, username: "ada", label: "Ada", ready: true }],
+        },
+      }),
+    );
+    expect(lastAutofillShown).toBe(true);
+    expect(bridge.setAutofill).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        scene: expect.objectContaining({
+          anchor: { x: 100, y: 120, width: 200, height: 30 },
+        }),
+      }),
+    );
+
+    emit(
+      makePlaced({
+        geometryRevision: 4,
+        viewport: { width: 1100, height: 600 },
+        bounds: { x: 200, y: 40, width: 1100, height: 600 },
+        stage: { x: 200, y: 40, width: 1100, height: 600 },
+      }),
+    );
+    act(() =>
+      setAutofill({
+        open: true,
+        highlighted: 0,
+        pending: null,
+        result: null,
+        offer: {
+          type: "browser.autofill.offer",
+          consumerToken: "00000000-0000-4000-8000-000000000002",
+          surfaceId,
+          offerId: "offer-1",
+          geometryRevision: 4,
+          role: "username",
+          anchor: { x: 0.1, y: 0.2, width: 0.2, height: 0.05 },
+          accounts: [{ id: "acc-1", revision: 1, username: "ada", label: "Ada", ready: true }],
+        },
+      }),
+    );
+    expect(lastAutofillShown).toBe(true);
+    expect(bridge.setAutofill).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        scene: expect.objectContaining({
+          anchor: { x: 110, y: 120, width: 220, height: 30 },
+        }),
+      }),
+    );
+
+    // Let settle complete, then emit a pure bounds/stage x/y shift with identical rev & viewport.
+    act(() => setAutofill(null));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(160);
+    });
+    expect(committed.current?.geometryRevision).toBe(4);
+    expect(committed.current?.bounds.x).toBe(200);
+
+    emit(
+      makePlaced({
+        geometryRevision: 4,
+        viewport: { width: 1100, height: 600 },
+        bounds: { x: 260, y: 64, width: 1100, height: 600 },
+        stage: { x: 260, y: 64, width: 1100, height: 600 },
+      }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(160);
+    });
+    expect(committed.current?.bounds).toEqual({ x: 260, y: 64, width: 1100, height: 600 });
+    expect(committed.current?.stage).toEqual({ x: 260, y: 64, width: 1100, height: 600 });
+  } finally {
+    hostClient.dispose();
+  }
+});

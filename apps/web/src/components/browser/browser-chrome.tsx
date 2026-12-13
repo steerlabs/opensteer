@@ -4,12 +4,14 @@ import {
   webSearchUrl,
   type BrowserIdentityChoice,
   type HostClient,
+  type HostSnapshot,
+  type StartPageIndex,
 } from "@opensteer/client/host";
 import { useHostSelector, usePlaceList } from "@opensteer/client/react";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
 import { OmniboxResults, useOmnibox } from "./omnibox.js";
 export { normalizeNavigationInput } from "@opensteer/client/host";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   browserSiteForUrl,
   browserSiteLabel,
@@ -180,6 +182,27 @@ function BrowserPageName({ onEdit, tab }: { onEdit: (() => void) | null; tab: Br
 
 /* ---- Address bar ---- */
 
+const emptyOmniboxIndex: StartPageIndex = {
+  apps: [],
+  connected: false,
+  groups: [],
+  places: [],
+  plugins: [],
+  profiles: [],
+};
+
+function sameAddressSnapshot(left: HostSnapshot | null, right: HostSnapshot | null): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.connection === right.connection &&
+    left.browserProfiles === right.browserProfiles &&
+    left.browserPlacements === right.browserPlacements &&
+    left.machines === right.machines &&
+    left.tabs.layout === right.tabs.layout
+  );
+}
+
 function BrowserAddress({
   chip,
   disabled,
@@ -208,11 +231,22 @@ function BrowserAddress({
   const inputRef = useRef<HTMLInputElement>(null);
   const anchor = useRef<HTMLFormElement>(null);
   const workspace = useOptionalWorkspace();
-  const snapshot = useHostSelector(omnibox.hostClient, (value) => value);
-  const places = usePlaceList(omnibox.hostClient);
+  const [omniboxActive, setOmniboxActive] = useState(
+    () => !disabled && (focusOnMount || url === "about:blank"),
+  );
+  const selectSnapshot = useCallback(
+    (value: HostSnapshot): HostSnapshot | null => (omniboxActive ? value : null),
+    [omniboxActive],
+  );
+  const snapshot = useHostSelector(omnibox.hostClient, selectSnapshot, sameAddressSnapshot);
+  const effectiveSnapshot = omniboxActive ? (snapshot ?? omnibox.hostClient.getSnapshot()) : null;
+  const places = usePlaceList(omnibox.hostClient, omniboxActive);
   const index = useMemo(
-    () => startPageIndex({ snapshot, places, choice: omnibox.choice }),
-    [snapshot, places, omnibox.choice],
+    () =>
+      effectiveSnapshot
+        ? startPageIndex({ snapshot: effectiveSnapshot, places, choice: omnibox.choice })
+        : emptyOmniboxIndex,
+    [effectiveSnapshot, places, omnibox.choice],
   );
   const pageValue = url === "about:blank" ? "" : url;
   const controller = useOmnibox({
@@ -238,6 +272,9 @@ function BrowserAddress({
     },
     onFocusPage: () => onNavigated?.(),
   });
+  useEffect(() => {
+    if (!controller.focused && !controller.dirty && omniboxActive) setOmniboxActive(false);
+  }, [controller.dirty, controller.focused, omniboxActive]);
   const parts = !controller.focused && !controller.dirty ? browserAddressParts(pageValue) : null;
   const lastFocusedTab = useRef<string | null>(null);
   useEffect(() => {
@@ -268,7 +305,24 @@ function BrowserAddress({
           disabled={disabled}
           onBlur={(event) => {
             controller.inputProps.onBlur?.(event);
+            if (controller.raw === pageValue && !controller.submitting) setOmniboxActive(false);
             onDone?.();
+          }}
+          onChange={(event) => {
+            if (!omniboxActive) setOmniboxActive(true);
+            controller.inputProps.onChange?.(event);
+          }}
+          onFocus={(event) => {
+            setOmniboxActive(true);
+            controller.inputProps.onFocus?.(event);
+          }}
+          onKeyDown={(event) => {
+            if (!omniboxActive) setOmniboxActive(true);
+            controller.inputProps.onKeyDown?.(event);
+          }}
+          onPointerDown={(event) => {
+            if (event.button === 0) setOmniboxActive(true);
+            controller.inputProps.onPointerDown?.(event);
           }}
           placeholder="Search or enter address"
           ref={inputRef}

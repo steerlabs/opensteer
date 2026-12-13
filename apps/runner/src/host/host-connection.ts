@@ -885,7 +885,11 @@ export class ReconnectingHostConnection {
       await waitForOpen(socket, signal);
       const iterator = inbox[Symbol.asyncIterator]();
       const { mcpClosedConfirmed, supportsUsageWindowProviderIds, welcome } =
-        await this.#authenticate(socket, iterator, signal);
+        await this.#authenticate(
+          socket,
+          iterator,
+          AbortSignal.any([signal, connectionLifetime.signal]),
+        );
       this.#authenticatedSocket = socket;
       authenticatedAt = performance.now();
       sink = new CausallyOrderedRunnerSink(
@@ -998,13 +1002,16 @@ export class ReconnectingHostConnection {
     if (first.type !== "host.challenge") {
       throw new Error("Host did not start the Runner authentication handshake");
     }
-    if (Date.parse(first.expiresAt) <= Date.now()) {
+    const expiresAt = Date.parse(first.expiresAt);
+    if (expiresAt <= Date.now()) {
       throw new Error("Host Runner challenge is expired");
     }
     if (this.#agents && first.runEventsVersion !== runEventsVersion)
       throw new Error(runEventsUpdateReason);
     const supportsUsageWindowProviderIds = first.usageWindowProviderIds === true;
-    const descriptor = await this.#descriptor();
+    const descriptor = await this.#descriptor(expiresAt, signal);
+    signal.throwIfAborted();
+    if (Date.now() >= expiresAt) throw new Error("Host Runner challenge is expired");
     const proof = this.#proof(first, descriptor);
     await sendWireMessage(socket, proof);
 
@@ -1096,18 +1103,21 @@ export class ReconnectingHostConnection {
   }
 
   /** Exactly the modules this process runs, and nothing it merely could run. */
-  async #descriptor(): Promise<RunnerDescriptor> {
+  async #descriptor(expiresAt: number, signal: AbortSignal): Promise<RunnerDescriptor> {
     const agents = this.#agents;
-    const harnessDrivers = agents ? await agents.runtime.harnessDrivers() : [];
-    await this.#computerUse?.permissions().catch(() => undefined);
-    if (this.#shellModule?.descriptor.platform === "darwin")
-      this.#fullDiskAccess = await this.#probeFullDiskAccess().catch(() => undefined);
-    const deviceFacts = await this.#collectDeviceFacts({ probeFda: false }).catch(() => undefined);
-    if (deviceFacts) this.#lastReportedDeviceFacts = deviceFacts;
     const bridge = this.#browserBridge;
-    const browserCapabilities = bridge
-      ? await new LocalBrowserRuntimeBridge(bridge).capabilities()
-      : {};
+    const [harnessDrivers, browserCapabilities, facts] = await withTimeout(
+      Promise.all([
+        agents ? agents.runtime.harnessDrivers() : [],
+        bridge ? new LocalBrowserRuntimeBridge(bridge).capabilities() : {},
+        this.#collectDeviceFacts({ startup: true }).catch(() => undefined),
+      ]),
+      Math.min(handshakeTimeoutMs, expiresAt - Date.now()),
+      { signal, timeoutError: () => new Error("Runner capability probes timed out") },
+    );
+    const deviceFacts = facts?.deviceFacts;
+    if (this.#shellModule?.descriptor.platform === "darwin") this.#fullDiskAccess = facts?.fda;
+    if (deviceFacts) this.#lastReportedDeviceFacts = deviceFacts;
     return {
       ...(this.#agentsStoppedSince === undefined
         ? {}
@@ -1212,37 +1222,37 @@ export class ReconnectingHostConnection {
     return this.#diskProbe;
   }
 
-  async #collectDeviceFacts(options: { readonly probeFda?: boolean } = {}): Promise<DeviceFacts> {
+  async #collectDeviceFacts(
+    options: { readonly probeFda?: boolean; readonly startup?: boolean } = {},
+  ) {
     const permissions: DevicePermissionsMap = {};
-    if (this.#shellModule?.descriptor.platform === "darwin") {
-      const fda =
-        options.probeFda === false
+    const [fda, cuPerms, dataGrants] = await Promise.all([
+      this.#shellModule?.descriptor.platform !== "darwin"
+        ? undefined
+        : options.probeFda === false
           ? this.#fullDiskAccess
-          : await this.#probeFullDiskAccess().catch(() => this.#fullDiskAccess);
-      if (fda !== undefined) {
-        this.#fullDiskAccess = fda;
-        permissions["full-disk-access"] = fda ? "granted" : "denied";
+          : this.#probeFullDiskAccess().catch(() =>
+              options.startup ? undefined : this.#fullDiskAccess,
+            ),
+      this.#computerUse?.permissions().catch(() => null),
+      this.#computerUse?.dataGrants().catch(() => null),
+    ]);
+    if (fda !== undefined) permissions["full-disk-access"] = fda ? "granted" : "denied";
+    if (cuPerms) {
+      permissions.accessibility = cuPerms.accessibility;
+      permissions["screen-recording"] = cuPerms.screenRecording;
+    }
+    if (dataGrants) {
+      permissions.automation = dataGrants.automation;
+      permissions.calendars = dataGrants.calendars;
+      permissions.contacts = dataGrants.contacts;
+      permissions.reminders = dataGrants.reminders;
+      // Preserve shell-level FDA if already granted; otherwise reflect helper FDA state.
+      if (permissions["full-disk-access"] !== "granted" && dataGrants["full-disk-access"]) {
+        permissions["full-disk-access"] = dataGrants["full-disk-access"];
       }
     }
-    if (this.#computerUse) {
-      const cuPerms = await this.#computerUse.permissions().catch(() => null);
-      if (cuPerms) {
-        permissions.accessibility = cuPerms.accessibility;
-        permissions["screen-recording"] = cuPerms.screenRecording;
-      }
-      const dataGrants = await this.#computerUse.dataGrants().catch(() => null);
-      if (dataGrants) {
-        permissions.automation = dataGrants.automation;
-        permissions.calendars = dataGrants.calendars;
-        permissions.contacts = dataGrants.contacts;
-        permissions.reminders = dataGrants.reminders;
-        // Preserve shell-level FDA if already granted; otherwise reflect helper FDA state.
-        if (permissions["full-disk-access"] !== "granted" && dataGrants["full-disk-access"]) {
-          permissions["full-disk-access"] = dataGrants["full-disk-access"];
-        }
-      }
-    }
-    return {
+    const deviceFacts: DeviceFacts = {
       permissions,
       power: "awake",
       asleepSince: null,
@@ -1250,6 +1260,7 @@ export class ReconnectingHostConnection {
       passwordsAvailable: Boolean(this.#browserBridge?.signIn),
       reportedAt: new Date().toISOString(),
     };
+    return { deviceFacts, fda };
   }
 
   /** This computer's live facts for a heartbeat. They are optional: failing to read them never fails one. */
@@ -1268,8 +1279,9 @@ export class ReconnectingHostConnection {
   ): void {
     if (!acceptsDeviceFacts) return;
     void this.#collectDeviceFacts(options)
-      .then(async (facts) => {
+      .then(async ({ deviceFacts: facts, fda }) => {
         if (this.#socket !== socket || socket.readyState !== WebSocket.OPEN) return;
+        if (fda !== undefined && options.probeFda !== false) this.#fullDiskAccess = fda;
         if (!deviceFactsChanged(this.#lastReportedDeviceFacts, facts)) return;
         await sendWireMessage(socket, {
           ...this.#fence.fence,
@@ -1564,10 +1576,12 @@ export class ReconnectingHostConnection {
     for (let attempts = 0; !signal.aborted; attempts += 1) {
       try {
         const opened = await this.#openModule(module, handler, socket, signal);
+        const started = performance.now();
         open.set(module, opened);
         try {
           await this.#awaitStreamEnd(opened, signal);
         } finally {
+          if (performance.now() - started >= maximumReconnectDelayMs) attempts = 0;
           if (open.get(module) === opened) open.delete(module);
           // This loop opened the stream, so this loop closes it. Nothing else
           // holds it, and the connection's teardown only has to say stop.
@@ -1585,10 +1599,8 @@ export class ReconnectingHostConnection {
         });
       }
       if (signal.aborted) return;
-      await waitForRunnerReconnect(
-        Math.min(maximumReconnectDelayMs, 500 * 2 ** Math.min(attempts, 6)),
-        signal,
-      );
+      const ceiling = Math.min(maximumReconnectDelayMs, 500 * 2 ** Math.min(attempts, 6));
+      await waitForRunnerReconnect(Math.floor(ceiling * (0.5 + Math.random() / 2)), signal);
     }
   }
 

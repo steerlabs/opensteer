@@ -109,24 +109,15 @@ export function TabStrip({
   }, [measure]);
   useLayoutEffect(measure, [measure, row]);
 
-  // The tab in the middle is never out of sight in the strip, at any width it has on its way in.
+  // Keep the newly selected active tab scrolled into view on selection changes.
   const activeKey = launcher ? NEW_TAB : shownKey;
   const hasActive =
     activeKey !== null && row.seats.includes(activeKey) && !row.leaving.has(activeKey);
   useEffect(() => {
     if (!hasActive) return;
-    const shown = scroller.current?.querySelector<HTMLElement>(".tab-strip__tab.is-active");
-    if (!shown) return;
-    shown.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    if (shown.dataset.motion !== "arriving") return;
-    const stop = observeResize([shown], () => {
-      if (shown.dataset.motion !== "arriving") {
-        stop();
-        return;
-      }
-      shown.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    });
-    return stop;
+    scroller.current
+      ?.querySelector<HTMLElement>(".tab-strip__tab.is-active")
+      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activeKey, hasActive]);
 
   const toggleGroup = (group: TabGroup) =>
@@ -193,7 +184,16 @@ export function TabStrip({
         className="tab-strip__tabs"
         data-fade-end={edges.end ? "" : undefined}
         data-fade-start={edges.start ? "" : undefined}
-        onAnimationEnd={measure}
+        onAnimationEnd={(event) => {
+          if (
+            event.target instanceof HTMLElement &&
+            event.target.classList.contains("tab-strip__tab") &&
+            event.target.classList.contains("is-active")
+          ) {
+            event.target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+          }
+          measure();
+        }}
         onWheel={(event) => {
           // A mouse wheel scrolls the tabs sideways, as a browser's strip does.
           const node = event.currentTarget;

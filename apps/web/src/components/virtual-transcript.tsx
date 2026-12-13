@@ -190,7 +190,8 @@ export function useVirtualTranscript({
 
   /** Captures the top-most visible mounted row's pixel offset from the scrollport top. */
   const captureAnchor = useRef((scrollerEl: HTMLElement): VisualAnchor | null => {
-    if ((latest.current.followTail && !tailBroken.current) || scrollerEl.scrollTop <= 0) {
+    const scrollTop = scrollerEl.scrollTop;
+    if ((latest.current.followTail && !tailBroken.current) || scrollTop <= 0) {
       return null;
     }
     const rect = scrollerEl.getBoundingClientRect();
@@ -204,7 +205,7 @@ export function useVirtualTranscript({
         best = { key, offset };
       }
     }
-    return best ? { ...best, scrollTop: scrollerEl.scrollTop } : null;
+    return best ? { ...best, scrollTop } : null;
   });
 
   /** Restores the captured visible row to its exact viewport pixel offset before paint. */
@@ -294,16 +295,32 @@ export function useVirtualTranscript({
 
     let changed = false;
     let measuredWidth: number | null = null;
+    const captureNextAnchor =
+      scrollerEl !== null && !(isFollowingTail && !tailBroken.current) && scrollerEl.scrollTop > 0;
+    const scrollerRect = captureNextAnchor ? scrollerEl.getBoundingClientRect() : null;
+    const scrollerTop = captureNextAnchor ? scrollerEl.scrollTop : 0;
+    let bestAnchor: { key: string; offset: number } | null = null;
     for (const [key, element] of elements.current) {
       if (!element.isConnected) continue;
       const box = element.getBoundingClientRect();
-      if (box.height <= 0) continue;
-      // Every row fills the list's width, so any drawn row says what width the list lays out at.
-      measuredWidth = box.width;
-      const previous = rowHeights.peek(box.width, key);
-      // Set even when unchanged: a drawn row is the most recently used, so it is never dropped.
-      rowHeights.set(box.width, key, box.height);
-      if (previous === undefined || Math.abs(previous - box.height) >= 0.5) changed = true;
+      if (box.height > 0) {
+        // Every row fills the list's width, so any drawn row says what width the list lays out at.
+        measuredWidth = box.width;
+        const previous = rowHeights.peek(box.width, key);
+        // Set even when unchanged: a drawn row is the most recently used, so it is never dropped.
+        rowHeights.set(box.width, key, box.height);
+        if (previous === undefined || Math.abs(previous - box.height) >= 0.5) changed = true;
+      }
+      if (
+        scrollerRect !== null &&
+        box.bottom > scrollerRect.top + 1 &&
+        box.top < scrollerRect.bottom
+      ) {
+        const offset = box.top - scrollerRect.top;
+        if (bestAnchor === null || offset < bestAnchor.offset) {
+          bestAnchor = { key, offset };
+        }
+      }
     }
     if (measuredWidth !== null) lastWidth = measuredWidth;
     const widthChanged =
@@ -314,7 +331,7 @@ export function useVirtualTranscript({
     const nextGap = parent ? parseFloat(getComputedStyle(parent).rowGap) || 0 : gap;
 
     if (scrollerEl) {
-      anchorRef.current = captureAnchor.current(scrollerEl);
+      anchorRef.current = bestAnchor ? { ...bestAnchor, scrollTop: scrollerTop } : null;
     }
 
     if (changed || widthChanged || Math.abs(nextGap - gap) > 0.5) {
@@ -354,11 +371,11 @@ export function useVirtualTranscript({
     };
   }, [enabled, scroller]);
 
-  // Measure mounted rows and lock visual anchor synchronously before paint after every commit.
+  // Measure mounted rows and lock visual anchor synchronously before paint after layout-affecting commits.
   useLayoutEffect(() => {
     if (!enabled) return;
     commitMeasurements.current();
-  });
+  }, [enabled, followTail, items, keys, scroller]);
 
   // Shared ResizeObserver catches async Markdown/image/collapsible height changes.
   useEffect(() => {
@@ -436,7 +453,8 @@ export function useVirtualTranscript({
           lastTailGeometry.current = null;
         }
       }
-      // Keep the anchor tracking the reader's current post-scroll position immediately.
+      // Refresh the visual anchor immediately from clean layout so a commit or
+      // ResizeObserver running before rAF still anchors the reader's post-scroll position.
       anchorRef.current = captureAnchor.current(node);
       schedule();
     };

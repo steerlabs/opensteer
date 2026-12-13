@@ -14,6 +14,7 @@ import {
   tabComputer,
   tabComputers,
   tabReadAuthority,
+  tabWriteAuthority,
 } from "./tab-authority.js";
 import { TabService } from "./tab-service.js";
 import type { NativeTargetAcquiredHandler, TabActor } from "./ports.js";
@@ -73,6 +74,7 @@ integration("production tab authority", () => {
       }),
       canRead: canReadTab,
       readAuthority: tabReadAuthority,
+      writeAuthority: tabWriteAuthority,
       readableWork: async (_actor, owners) => new Set(owners.map(workOwnerKey)),
       authorize: authorizeTabTarget,
       authorizeMembership: authorizeTabActor,
@@ -703,15 +705,16 @@ integration("tab projection database cost", () => {
         ...(await tabComputer(owner, id, db)),
         connected: true,
       }),
-      computers: async (owner, ids, db) =>
+      computers: async (owner, ids, db, admittedOwner) =>
         new Map(
-          [...(await tabComputers(owner, ids, db))].map(([id, value]) => [
+          [...(await tabComputers(owner, ids, db, admittedOwner))].map(([id, value]) => [
             id,
             { ...value, connected: true },
           ]),
         ),
       canRead: canReadTab,
       readAuthority: tabReadAuthority,
+      writeAuthority: tabWriteAuthority,
       readableWork: async () => new Set(),
       authorize: authorizeTabTarget,
       authorizeMembership: authorizeTabActor,
@@ -739,10 +742,9 @@ integration("tab projection database cost", () => {
       expect(targeted).toHaveBeenCalledExactlyOnceWith(run.userId, [rows[0]!]);
       expect(await targeted.mock.results[0]!.value).toHaveLength(1);
       expect(nativeRPCs, "rows projected through the native state port").toBe(1);
-      // Each resource read rechecks its viewer before sharing the changed row projection: the
-      // owner check reads the Deployment and its first user in one query (4 reads), then one
-      // device lookup, one ownership lookup and the one changed row.
-      expect(queries).toBe(7);
+      // Both viewers are checked independently. The shared projection admits
+      // the owner once and reads the changed row and its device once each.
+      expect(queries).toBe(5);
       for (const { tabs } of projections)
         expect(tabs.find((tab) => tab.tabId === rows[0])).toMatchObject({ title: "Changed" });
     } finally {

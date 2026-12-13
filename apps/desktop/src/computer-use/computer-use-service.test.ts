@@ -43,6 +43,7 @@ import { DesktopShutdown } from "../app/desktop-shutdown.js";
 import { ComputerUseService, computerUseShutdownStep } from "./computer-use-service.js";
 import { computerUseFrameReader, encodeComputerUseFrame } from "./helper-frames.js";
 import type { ComputerUseHelperProcess } from "./helper-install.js";
+import type { LockedUseProcess } from "./locked-use.js";
 import {
   computerUseHelperAppName,
   computerUseHelperAppPath,
@@ -700,9 +701,372 @@ describe.skipIf(!onMac)("the helper connection's lifetime", () => {
     await replacement;
     expect(started).toHaveBeenCalledWith(expect.objectContaining({ url: expect.any(URL) }));
   });
+
+  it("keeps native cleanup owned after the initiating slot is disposed", async () => {
+    const harness = await lifetimeHarness({});
+    await harness.observe();
+    harness.helper.state.closeFails = true;
+    const closes = () =>
+      harness.helper.methods.filter((method) => method === "session.close").length;
+    const before = closes();
+
+    await harness.computerUse.stopForSlot(harness.deploymentId);
+    await vi.waitFor(() => expect(closes()).toBe(before + 1));
+    harness.helper.state.closeFails = false;
+    const replacement = await harness.startSlot("dep_3f1a2b4c-5d6e-4f80-9a1b-2c3d4e5f6072");
+    await expect(
+      replacement.call("session.open", {
+        sessionId: harness.sessionId,
+        threadTitle: "Too early",
+      }),
+    ).resolves.toMatchObject({ error: { code: "no-session" } });
+
+    await vi.waitFor(() => expect(closes()).toBe(before + 2), { timeout: 3_000 });
+    await expect(
+      replacement.call("session.open", {
+        sessionId: harness.sessionId,
+        threadTitle: "Replacement",
+      }),
+    ).resolves.toEqual({ sessionId: harness.sessionId });
+  });
+
+  it("waits for a removed slot's exact drain before reopening that worker lifetime", async () => {
+    const harness = await lifetimeHarness({});
+    await harness.observe();
+    harness.helper.state.closeFails = true;
+    const closes = () =>
+      harness.helper.methods.filter((method) => method === "session.close").length;
+    const before = closes();
+
+    await harness.computerUse.stopForSlot(harness.deploymentId);
+    await vi.waitFor(() => expect(closes()).toBe(before + 1));
+    const restarted = vi.fn();
+    const restarting = harness.computerUse.startForSlot(harness.deploymentId).then((bridge) => {
+      restarted();
+      return bridge;
+    });
+    await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+    expect(restarted).not.toHaveBeenCalled();
+
+    harness.helper.state.closeFails = false;
+    await vi.waitFor(() => expect(closes()).toBe(before + 2), { timeout: 3_000 });
+    const bridge = await restarting;
+    expect(bridge).not.toBeNull();
+    expect(restarted).toHaveBeenCalledOnce();
+  });
+});
+
+describe.skipIf(!onMac)("Locked Use helper lifecycle", () => {
+  it("does not put native status discovery on ordinary bridge startup", async () => {
+    const status = gate();
+    const lockedUseRun = vi.fn<LockedUseProcess>(async (_file, arguments_) => {
+      expect(arguments_).toEqual(["status"]);
+      await status.waiting;
+      return {
+        stderr: "",
+        stdout: JSON.stringify({ state: "disabled", detail: "Locked Use is disabled." }),
+      };
+    });
+
+    const harness = await lifetimeHarness({ lockedUseRun, teamId: "ABCDE12345" });
+
+    expect(harness.computerUse).toBeDefined();
+    expect(lockedUseRun).toHaveBeenCalledTimes(1);
+    status.release();
+    await expect(harness.computerUse.lockedUseStatus()).resolves.toMatchObject({
+      state: "disabled",
+    });
+  });
+
+  it("restarts and renegotiates an already-running helper after opt-in", async () => {
+    let installed = false;
+    const lockedUseRun = vi.fn<LockedUseProcess>(async (_file, arguments_) => {
+      const command = arguments_[0];
+      if (command === "install") installed = true;
+      return {
+        stderr: "",
+        stdout: JSON.stringify({
+          state: installed ? "enabled" : "disabled",
+          detail: installed ? "Locked Use is enabled." : "Locked Use is disabled.",
+        }),
+      };
+    });
+    const harness = await lifetimeHarness({
+      idleDisconnectMs: 30,
+      lockedUseRun,
+      lockedUseVersion: 1,
+      teamId: "ABCDE12345",
+    });
+    await harness.probe();
+    const hellos = harness.helper.methods.filter((method) => method === "hello").length;
+    const exiting = gate();
+    harness.helper.state.exitGate = exiting.waiting;
+    let settled = false;
+    const enabling = harness.computerUse.setLockedUse(true).finally(() => {
+      settled = true;
+    });
+
+    await vi.waitFor(() => expect(harness.helper.methods).toContain("helper.exit"));
+    await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+    expect(settled).toBe(false);
+    expect(harness.helper.methods.filter((method) => method === "hello")).toHaveLength(hellos);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      exiting.release();
+
+      await expect(enabling).resolves.toEqual({
+        state: "enabled",
+        detail: "Locked Use is enabled.",
+      });
+
+      expect(lockedUseRun).toHaveBeenCalledWith(expect.any(String), ["install"], 5 * 60_000);
+      expect(harness.helper.methods).toContain("helper.exit");
+      expect(harness.helper.methods.filter((method) => method === "hello")).toHaveLength(
+        hellos + 1,
+      );
+      expect(harness.helper.methods.at(-1)).toBe("hello");
+
+      await vi.advanceTimersByTimeAsync(150);
+      expect(harness.helper.connections()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports repair instead of enabled when the restarted helper cannot negotiate v1", async () => {
+    const lockedUseRun = vi.fn<LockedUseProcess>(async () => ({
+      stderr: "",
+      stdout: JSON.stringify({ state: "enabled", detail: "Locked Use is enabled." }),
+    }));
+    const harness = await lifetimeHarness({ lockedUseRun, teamId: "ABCDE12345" });
+    await harness.probe();
+
+    await expect(harness.computerUse.setLockedUse(true)).resolves.toMatchObject({
+      state: "repair-required",
+    });
+    expect(harness.helper.methods).toContain("helper.exit");
+  });
+
+  it("retries a transient qualification failure and recovers the existing slot", async () => {
+    const lockedUseRun = vi.fn<LockedUseProcess>(async () => ({
+      stderr: "",
+      stdout: JSON.stringify({ state: "enabled", detail: "Locked Use is enabled." }),
+    }));
+    const harness = await lifetimeHarness({
+      launchFails: true,
+      lockedUseRun,
+      lockedUseVersion: 1,
+      running: false,
+      teamId: "ABCDE12345",
+    });
+
+    await vi.waitFor(async () => {
+      await expect(harness.computerUse.lockedUseStatus()).resolves.toMatchObject({
+        state: "repair-required",
+        detail: expect.stringContaining("could not start"),
+      });
+    });
+    await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+
+    await harness.helper.start();
+    await harness.computerUse.startForSlot("dep_2f1a2b4c-5d6e-4f80-9a1b-2c3d4e5f6071");
+
+    await vi.waitFor(async () => {
+      await expect(harness.computerUse.lockedUseStatus()).resolves.toEqual({
+        state: "enabled",
+        detail: "Locked Use is enabled.",
+      });
+    });
+    expect(harness.helper.methods).toContain("hello");
+  });
+
+  it("clears a transient qualification failure on a later healthy handshake", async () => {
+    const lockedUseRun = vi.fn<LockedUseProcess>(async () => ({
+      stderr: "",
+      stdout: JSON.stringify({ state: "enabled", detail: "Locked Use is enabled." }),
+    }));
+    const harness = await lifetimeHarness({
+      launchFails: true,
+      lockedUseRun,
+      lockedUseVersion: 1,
+      running: false,
+      teamId: "ABCDE12345",
+    });
+
+    await vi.waitFor(async () => {
+      await expect(harness.computerUse.lockedUseStatus()).resolves.toMatchObject({
+        state: "repair-required",
+      });
+    });
+    await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+
+    await harness.helper.start();
+    await expect(harness.probe()).resolves.toMatchObject({
+      permissions: { accessibility: "granted", screenRecording: "granted" },
+    });
+    await expect(harness.computerUse.lockedUseStatus()).resolves.toEqual({
+      state: "enabled",
+      detail: "Locked Use is enabled.",
+    });
+  });
+
+  it("ignores a successful qualification settlement once shutdown has begun", async () => {
+    const lockedUseRun = vi.fn<LockedUseProcess>(async () => ({
+      stderr: "",
+      stdout: JSON.stringify({ state: "enabled", detail: "Locked Use is enabled." }),
+    }));
+    const harness = await lifetimeHarness({
+      exitTimeoutMs: 200,
+      launchFails: true,
+      lockedUseRun,
+      lockedUseVersion: 1,
+      running: false,
+      teamId: "ABCDE12345",
+    });
+
+    let beforeShutdown: Awaited<ReturnType<ComputerUseService["lockedUseStatus"]>> | undefined;
+    await vi.waitFor(async () => {
+      beforeShutdown = await harness.computerUse.lockedUseStatus();
+      expect(beforeShutdown).toMatchObject({
+        state: "repair-required",
+        detail: expect.stringContaining("could not start"),
+      });
+    });
+    await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+
+    await harness.helper.start();
+    const hello = gate();
+    harness.helper.state.helloGate = hello.waiting;
+    await harness.computerUse.startForSlot("dep_4f1a2b4c-5d6e-4f80-9a1b-2c3d4e5f6073");
+    await vi.waitFor(() => expect(harness.helper.methods).toContain("hello"));
+
+    // `requestExit` deliberately replaces an establishing socket. The fake's
+    // held hello still resolves successfully after the stop fence, exercising
+    // both the retired qualification and the shutdown control connection.
+    harness.helper.state.exit = "never answers";
+    const stopping = harness.computerUse.stop();
+    hello.release();
+    await vi.waitFor(() => expect(harness.helper.state.helloSettlements).toContain("success"));
+    await stopping;
+    await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+
+    expect(harness.helper.state.helloSettlements).toContain("success");
+    await expect(harness.computerUse.lockedUseStatus()).resolves.toEqual(beforeShutdown);
+  });
+
+  it("ignores a rejected qualification settlement once shutdown has begun", async () => {
+    const status = gate();
+    const hello = gate();
+    const lockedUseRun = vi.fn<LockedUseProcess>(async () => {
+      await status.waiting;
+      return {
+        stderr: "",
+        stdout: JSON.stringify({ state: "enabled", detail: "Locked Use is enabled." }),
+      };
+    });
+    const harness = await lifetimeHarness({
+      exitTimeoutMs: 200,
+      lockedUseRun,
+      lockedUseVersion: 1,
+      teamId: "ABCDE12345",
+    });
+    harness.helper.state.helloFails = true;
+    harness.helper.state.helloGate = hello.waiting;
+    status.release();
+    await vi.waitFor(() => expect(harness.helper.methods).toContain("hello"));
+
+    harness.helper.state.exit = "never answers";
+    const stopping = harness.computerUse.stop();
+    hello.release();
+    await vi.waitFor(() => expect(harness.helper.state.helloSettlements).toContain("failure"));
+    await stopping;
+    await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+
+    expect(harness.helper.state.helloSettlements).toContain("failure");
+    await expect(harness.computerUse.lockedUseStatus()).resolves.toEqual({
+      state: "enabled",
+      detail: "Locked Use is enabled.",
+    });
+  });
+
+  it("never requalifies the old runtime when another Desktop keeps the shared helper", async () => {
+    let installed = false;
+    const lockedUseRun = vi.fn<LockedUseProcess>(async (_file, arguments_) => {
+      if (arguments_[0] === "install") installed = true;
+      return {
+        stderr: "",
+        stdout: JSON.stringify({
+          state: installed ? "enabled" : "disabled",
+          detail: installed ? "Locked Use is enabled." : "Locked Use is disabled.",
+        }),
+      };
+    });
+    const harness = await lifetimeHarness({
+      lockedUseRun,
+      lockedUseVersion: 1,
+      teamId: "ABCDE12345",
+    });
+    harness.helper.state.exit = "stays";
+    const hellos = harness.helper.methods.filter((method) => method === "hello").length;
+    expect(hellos).toBe(0);
+
+    await expect(harness.computerUse.setLockedUse(true)).resolves.toMatchObject({
+      state: "repair-required",
+      detail: expect.stringContaining("another Opensteer"),
+    });
+
+    // The one hello belongs to the no-launch exit probe. There is no second
+    // handshake that could mistake the still-running old runtime for a repair.
+    expect(harness.helper.methods.filter((method) => method === "hello")).toHaveLength(hellos + 1);
+    expect(harness.exitOutcomes()).toContain("staying");
+    await expect(harness.computerUse.lockedUseStatus()).resolves.toMatchObject({
+      state: "repair-required",
+      detail: expect.stringContaining("another Opensteer"),
+    });
+    await harness.computerUse.startForSlot("dep_2f1a2b4c-5d6e-4f80-9a1b-2c3d4e5f6071");
+    await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+    expect(harness.helper.methods.filter((method) => method === "hello")).toHaveLength(hellos + 1);
+    await expect(harness.probe()).resolves.toMatchObject({
+      permissions: { accessibility: "granted", screenRecording: "granted" },
+    });
+    await expect(harness.computerUse.lockedUseStatus()).resolves.toMatchObject({
+      state: "repair-required",
+      detail: expect.stringContaining("another Opensteer"),
+    });
+  });
 });
 
 describe.skipIf(!onMac)("quitting this app", () => {
+  it("never publishes a helper whose construction finishes after shutdown", async () => {
+    const harness = await lifetimeHarness({ running: false });
+    const install = gate();
+    harness.helper.state.installGate = install.waiting;
+    const pending = harness.computerUse.permissions().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    await vi.waitFor(() => expect(harness.helper.commands).toContain("/usr/bin/plutil"));
+
+    // Shutdown is not held hostage by installation. When that older work
+    // resumes, it must observe the stop fence before constructing or
+    // publishing a client that nobody will own or close.
+    await harness.computerUse.stop();
+    expect(harness.helper.connections()).toBe(0);
+    install.release();
+
+    await expect(pending).resolves.toMatchObject({
+      code: "failed",
+      message: "Computer use is shutting down on this Mac.",
+    });
+    await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+    expect(harness.helper.methods).toEqual([]);
+    expect(harness.helper.commands).not.toContain("/usr/bin/open");
+    expect(harness.helper.connections()).toBe(0);
+    await expect(harness.computerUse.permissions()).rejects.toThrow(
+      "Computer use is shutting down on this Mac.",
+    );
+  });
+
   it("asks the helper it used to exit, after the bridges close, and then closes", async () => {
     const harness = await lifetimeHarness({});
     await harness.observe();
@@ -865,6 +1229,43 @@ function gate(): { readonly release: () => void; readonly waiting: Promise<void>
   return { release, waiting };
 }
 
+async function connectComputerUseBridge(bridge: { readonly token: string; readonly url: URL }) {
+  const socket = new WebSocket(bridge.url, {
+    headers: { authorization: `Bearer ${bridge.token}` },
+  });
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    socket.once("open", resolvePromise);
+    socket.once("error", rejectPromise);
+  });
+  const events: unknown[] = [];
+  socket.on("message", (data: Buffer) => {
+    const frame = JSON.parse(data.toString("utf8")) as { readonly kind?: string };
+    if (frame.kind === "event") events.push(frame);
+  });
+  let nextId = 1;
+  return {
+    call: async (method: string, params: unknown, timeoutMs = 5_000): Promise<unknown> => {
+      const id = nextId++;
+      return await new Promise<unknown>((resolvePromise) => {
+        const onMessage = (data: Buffer): void => {
+          const answer = JSON.parse(data.toString("utf8")) as {
+            readonly id?: number;
+            readonly error?: unknown;
+            readonly result?: unknown;
+          };
+          if (answer.id !== id) return;
+          socket.off("message", onMessage);
+          resolvePromise(answer.error ? answer : answer.result);
+        };
+        socket.on("message", onMessage);
+        socket.send(JSON.stringify({ id, kind: "request", method, params, timeoutMs }));
+      });
+    },
+    close: () => socket.close(),
+    events,
+  };
+}
+
 /**
  * Desktop main's service with a fake helper, and one Runner's raw bridge
  * socket, for what the helper connection does between requests.
@@ -872,20 +1273,29 @@ function gate(): { readonly release: () => void; readonly waiting: Promise<void>
 async function lifetimeHarness(options: {
   readonly exitTimeoutMs?: number;
   readonly idleDisconnectMs?: number;
+  readonly launchFails?: boolean;
+  readonly lockedUseRun?: LockedUseProcess;
+  readonly lockedUseVersion?: 1;
   readonly ownerViewVersion?: number;
   readonly installed?: boolean;
   readonly running?: boolean;
+  readonly teamId?: string | null;
 }) {
   // A Unix socket path must stay under about a hundred bytes.
   const home = await mkdtemp(path.join(process.platform === "darwin" ? "/tmp" : tmpdir(), "oscu-"));
   cleanups.push(async () => rm(home, { force: true, recursive: true }));
   const helper = await fakeHelper(home, {
+    ...(options.lockedUseVersion === undefined
+      ? {}
+      : { lockedUseVersion: options.lockedUseVersion }),
     ...(options.ownerViewVersion === undefined
       ? {}
       : { ownerViewVersion: options.ownerViewVersion }),
     ...(options.installed === undefined ? {} : { installed: options.installed }),
     ...(options.running === undefined ? {} : { running: options.running }),
+    ...(options.teamId === undefined ? {} : { teamId: options.teamId }),
   });
+  if (options.launchFails) helper.state.launchFails = true;
   cleanups.push(async () => helper.stop());
   // Desktop main's clock, still unless a test moves it, so every deadline and
   // every `timeoutMs` a helper frame carries is exact.
@@ -900,49 +1310,20 @@ async function lifetimeHarness(options: {
     ...(options.idleDisconnectMs === undefined
       ? {}
       : { idleDisconnectMs: options.idleDisconnectMs }),
+    ...(options.lockedUseRun === undefined ? {} : { lockedUseRun: options.lockedUseRun }),
     log,
     now: () => clock.at,
     platform: "darwin",
     run: helper.run,
-    teamId: null,
+    teamId: options.teamId ?? null,
   });
   cleanups.push(async () => computerUse.stop());
   const deploymentId = "dep_2f1a2b4c-5d6e-4f80-9a1b-2c3d4e5f6071";
   const bridge = await computerUse.startForSlot(deploymentId);
   if (!bridge) throw new Error("The bridge did not start");
-  const socket = new WebSocket(bridge.url, {
-    headers: { authorization: `Bearer ${bridge.token}` },
-  });
-  cleanups.push(async () => {
-    socket.close();
-  });
-  await new Promise<void>((resolvePromise, rejectPromise) => {
-    socket.once("open", resolvePromise);
-    socket.once("error", rejectPromise);
-  });
-  const events: unknown[] = [];
-  socket.on("message", (data: Buffer) => {
-    const frame = JSON.parse(data.toString("utf8")) as { readonly kind?: string };
-    if (frame.kind === "event") events.push(frame);
-  });
-  let nextId = 1;
-  const call = async (method: string, params: unknown, timeoutMs = 5_000): Promise<unknown> => {
-    const id = nextId++;
-    return await new Promise<unknown>((resolvePromise) => {
-      const onMessage = (data: Buffer): void => {
-        const answer = JSON.parse(data.toString("utf8")) as {
-          readonly id?: number;
-          readonly error?: unknown;
-          readonly result?: unknown;
-        };
-        if (answer.id !== id) return;
-        socket.off("message", onMessage);
-        resolvePromise(answer.error ? answer : answer.result);
-      };
-      socket.on("message", onMessage);
-      socket.send(JSON.stringify({ id, kind: "request", method, params, timeoutMs }));
-    });
-  };
+  const runner = await connectComputerUseBridge(bridge);
+  cleanups.push(async () => runner.close());
+  const { call, events } = runner;
   const sessionId = ComputerUseSessionIdSchema.parse(`cus_${globalThis.crypto.randomUUID()}`);
   return {
     call,
@@ -952,6 +1333,13 @@ async function lifetimeHarness(options: {
     events,
     close: async () => await call("session.close", { sessionId }),
     helper,
+    startSlot: async (nextDeploymentId: string) => {
+      const next = await computerUse.startForSlot(nextDeploymentId);
+      if (!next) throw new Error("The bridge did not start");
+      const connected = await connectComputerUseBridge(next);
+      cleanups.push(async () => connected.close());
+      return connected;
+    },
     /** What the helper's exit request came to, as desktop main logged it. */
     exitOutcomes: () =>
       log.mock.calls
@@ -1028,8 +1416,10 @@ async function fakeHelper(
   home: string,
   options: {
     readonly installed?: boolean;
+    readonly lockedUseVersion?: 1;
     readonly running?: boolean;
     readonly ownerViewVersion?: number;
+    readonly teamId?: string | null;
   } = {},
 ) {
   const bundledAppPath = path.join(home, "bundle", computerUseHelperAppName);
@@ -1059,10 +1449,19 @@ async function fakeHelper(
      * another app, or it never answers.
      */
     exit: "exits" as "exits" | "stays" | "never answers",
+    /** Holds process/socket teardown after an accepted exit response. */
+    exitGate: null as Promise<void> | null,
     installFails: false,
     /** While set, reading a bundle's version — the start of installing — waits for it. */
     installGate: null as Promise<void> | null,
+    /** While set, the helper has read `hello` but does not answer until it settles. */
+    helloGate: null as Promise<void> | null,
+    /** Makes a held or immediate `hello` answer with a helper failure. */
+    helloFails: false,
+    /** The hello outcomes the fake actually wrote after any gate settled. */
+    helloSettlements: [] as ("failure" | "success")[],
     launchFails: false,
+    lockedUseVersion: options.lockedUseVersion,
     permissions: {
       accessibility: "granted",
       screenRecording: "granted",
@@ -1108,6 +1507,12 @@ async function fakeHelper(
       case "hello":
         return {
           helperVersion: "1",
+          ...(state.lockedUseVersion === undefined
+            ? {}
+            : {
+                lockedUseVersion: state.lockedUseVersion,
+                lockedUseConsole: { loginId: 502, userId: 501 },
+              }),
           ...(options.ownerViewVersion === undefined
             ? {}
             : { ownerViewVersion: options.ownerViewVersion }),
@@ -1192,10 +1597,31 @@ async function fakeHelper(
           );
           continue;
         }
+        if (method === "hello" && (state.helloGate || state.helloFails)) {
+          const held = state.helloGate;
+          void (async () => {
+            await held;
+            if (state.helloFails) {
+              state.helloSettlements.push("failure");
+              writeToClient(socket, {
+                error: { code: "failed", message: "qualification failed" },
+                id,
+              });
+            } else {
+              state.helloSettlements.push("success");
+              writeToClient(socket, { id, result: answer(method, params) });
+            }
+          })();
+          continue;
+        }
         if (method === "helper.exit") {
           if (state.exit === "never answers") continue;
           writeToClient(socket, { id, result: { exiting: state.exit === "exits" } });
-          if (state.exit === "exits") void stop();
+          if (state.exit === "exits")
+            void (async () => {
+              await state.exitGate;
+              await stop();
+            })();
           continue;
         }
         if (method === "session.close" && state.closeFails) {
@@ -1232,9 +1658,14 @@ async function fakeHelper(
       return JSON.stringify({ CFBundleVersion: "1" });
     }
     if (file === "/usr/bin/codesign") {
-      return arguments_[0] === "-dv"
-        ? "Identifier=com.opensteer.computer-use\nSignature=adhoc\nCDHash=abc123\n"
-        : "";
+      if (arguments_[0] !== "-dv") return "";
+      const target = arguments_.at(-1) ?? "";
+      const identifier = target.includes("Opensteer Locked Use Installer.app")
+        ? "com.opensteer.computer-use.locked-use-installer"
+        : "com.opensteer.computer-use";
+      return options.teamId
+        ? `Identifier=${identifier}\nAuthority=Developer ID Application: Opensteer\nTeamIdentifier=${options.teamId}\nCDHash=abc123\n`
+        : `Identifier=${identifier}\nSignature=adhoc\nCDHash=abc123\n`;
     }
     if (file === "/usr/bin/open") {
       if (state.launchFails) throw new Error("LSOpenURLsWithRole() failed");

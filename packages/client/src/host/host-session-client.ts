@@ -5,6 +5,7 @@ import {
   type PresenceProver,
 } from "./presence.js";
 
+import { sameFields, transcriptWork } from "./thread-scope.js";
 import { homeFailureText } from "./failure-text.js";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { deviceAllowed, unsupportedVersionCloseCode } from "@opensteer/protocol";
@@ -456,15 +457,15 @@ export class HttpHostClient {
   readonly #tabs = new TabStore();
   /** The page session each tab's viewer is bound to (from activation or open tab resource). */
   readonly #pageSessions = new Map<string, string>();
-  /** Open page tabs whose current viewer binding came from the tab resource rather than activateTab. */
+  /** Page sessions hinted by the catalog or an open command, invalidatable on a stale target. */
   readonly #resourceBoundPages = new Map<string, string>();
   /** Resource bindings rejected as stale (tabId -> rejected sessionIds) so in-flight reads cannot reinstall them. */
   readonly #rejectedResourceBindings = new Map<string, Set<string>>();
-  /** Monotonic counter incremented when a tab resource read begins or activateTab answers. */
+  /** Monotonic counter incremented when a tab resource read begins or a command binds a page. */
   #tabBindingEpoch = 0;
   /** Epoch at which the currently applying tab resource read began. */
   #currentTabReadEpoch = 0;
-  /** Epoch of the latest authoritative activateTab answer per page tab. */
+  /** Epoch of the latest command binding per page tab. */
   readonly #activatedPageEpoch = new Map<string, number>();
   readonly #viewers = new TabViewers();
   tabViewer(tabId: string) {
@@ -662,19 +663,22 @@ export class HttpHostClient {
         });
       return result as Awaited<ReturnType<TabsClientPort["dispatch"]>>;
     },
-    activated: (tab, viewer, wake) => {
+    activated: (tab, viewer, wake, source) => {
       // A tab the stream closed while its activation was answering stays closed;
       // one a still-loading list has not reached yet is bound as answered.
       if (this.#tabs.complete && !this.#tabs.get(tab.tabId)) return;
-      this.#resourceBoundPages.delete(tab.tabId);
-      if (viewer.kind === "page") {
+      if (source === "open" && viewer.kind === "page") {
+        if (this.#rejectedResourceBindings.get(tab.tabId)?.has(viewer.sessionId)) return;
+        this.#resourceBoundPages.set(tab.tabId, viewer.sessionId);
+      } else {
+        this.#resourceBoundPages.delete(tab.tabId);
         const rejected = this.#rejectedResourceBindings.get(tab.tabId);
-        if (rejected) {
+        if (viewer.kind === "page" && rejected) {
           rejected.delete(viewer.sessionId);
           if (!rejected.size) this.#rejectedResourceBindings.delete(tab.tabId);
         }
-        this.#activatedPageEpoch.set(tab.tabId, ++this.#tabBindingEpoch);
       }
+      if (viewer.kind === "page") this.#activatedPageEpoch.set(tab.tabId, ++this.#tabBindingEpoch);
       this.#viewers.set(tab.tabId, viewer, this.#snapshot.machines);
       if (viewer.kind === "page") this.#bindPage(tab, viewer.sessionId);
       else if (viewer.kind === "window" || viewer.kind === "phone")
@@ -954,6 +958,7 @@ export class HttpHostClient {
     this.#readCapabilities =
       typeof options.capabilities === "function" ? options.capabilities : null;
     this.#capabilities = Array.isArray(options.capabilities) ? [...options.capabilities] : null;
+    this.#flags = capabilityFlags(this.#capabilities);
     this.browserPreferences = new BrowserPreferences(options.browserPreferencesStorage);
     this.browserHistory = new BrowserHistoryClient({
       get: async (profileId) =>
@@ -1106,29 +1111,7 @@ export class HttpHostClient {
       ...this.#snapshot,
       network: this.#network,
       savedViewReadiness: this.#savedViewReadiness,
-      threadRenameAvailable: this.#capabilities?.includes("thread-titles-v1") === true,
-      taskMarksAvailable: this.#capabilities?.includes("task-marks-v1") === true,
-      integrationAppFinishAvailable:
-        this.#capabilities?.includes("integration-app-finish-v1") === true,
-      integrationAppReturnPortAvailable:
-        this.#capabilities?.includes("integration-app-return-port-v1") === true,
-
-      quietTasksAvailable: this.#capabilities?.includes("quiet-tasks-v1") === true,
-      harnessUpdateAvailable: this.#capabilities?.includes("harness-update-v1") === true,
-      agentImagesAvailable: this.#capabilities?.includes("agent-images-v1") === true,
-      tabReopenAvailable: this.#capabilities?.includes("tab-reopen-v1") === true,
-      browserProfileManageAvailable:
-        this.#capabilities?.includes("browser-profile-manage-v1") === true,
-      programmableAppsAvailable: this.#capabilities?.includes("programmable-apps-v1") === true,
-      searchSuggestionsAvailable:
-        this.#capabilities?.includes("browser-search-suggestions-v1") === true,
-      iphoneAppsAvailable: this.#capabilities?.includes("iphone-apps-v1") === true,
-      devicesAvailable: this.#capabilities?.includes("devices-v1") === true,
-      multiMacScreenDriversAvailable:
-        this.#capabilities?.includes("multi-mac-screen-drivers-v1") === true,
-      voiceAvailable: this.#capabilities?.includes("voice-run-v1") === true,
-
-      ownerViewWindowsAvailable: this.#capabilities?.includes("ownerViewWindows") === true,
+      ...this.#flags.snapshot,
     };
     this.#visibility = lifecycle?.visibility ?? "foreground";
     this.#stream.setBackground(this.#visibility === "background");
@@ -1455,11 +1438,11 @@ export class HttpHostClient {
     }
     if (result.type === "execution.preferences.remember")
       this.#update({ ...this.#snapshot, executionPreferences: result.preferences });
-    if (result.type === "assignment.cancel")
-      this.#update({
-        ...this.#snapshot,
-        assignments: mergeAssignments(this.#snapshot.assignments, [result.assignment]),
-      });
+    if (result.type === "assignment.cancel") {
+      const assignments = mergeAssignments(this.#snapshot.assignments, [result.assignment]);
+      if (assignments !== this.#snapshot.assignments)
+        this.#update({ ...this.#snapshot, assignments });
+    }
     if (result.type === "browser.profile.delete" && command.type === result.type)
       this.browserHistory.drop(command.profileId);
     if (
@@ -1760,8 +1743,34 @@ export class HttpHostClient {
     }
     if (dropped.size) {
       const patch = this.#dropBrowserUsage(dropped);
-      if (patch) this.#update({ ...this.#snapshot, ...patch });
+      const assignments = this.#retainAssignments(this.#snapshot);
+      if (patch || assignments !== this.#snapshot.assignments)
+        this.#update({ ...this.#snapshot, ...patch, assignments });
     }
+  }
+
+  /** A parked transcript still needs its newest summaries, including a worker's last one. */
+  #retainAssignments({ assignments: prior, waitingRequests }: HostSnapshot) {
+    let referenced: Set<string> | undefined;
+    const retained = (id: string) =>
+      this.#threadDeployment.has(id) || this.#scopeReaders.has(id) || this.#showsThread(id);
+    let assignments = prior;
+    for (const id in prior) {
+      const held = prior[id]!;
+      if (held.status === "open" || retained(held.parentThreadId) || retained(held.workerThread.id))
+        continue;
+      if (!referenced) {
+        referenced = new Set(waitingRequests.flatMap((row) => row.assignments.map(({ id }) => id)));
+        for (const reader of this.#scopeReaders.values())
+          for (const id of transcriptWork(reader.getSnapshot().entries).assignmentIds)
+            referenced.add(id);
+      }
+      if (referenced.has(id)) continue;
+      if (assignments === prior) assignments = { ...prior };
+      delete assignments[id];
+      this.#assignmentPushes.delete(id);
+    }
+    return assignments;
   }
 
   #watchDetail(threadId: string) {
@@ -1820,9 +1829,10 @@ export class HttpHostClient {
           const assignments = mergeAssignments(
             this.#snapshot.assignments,
             changed.flatMap(([, value]) => value ?? []),
+            changed.flatMap(([id, value]) => (value === null ? [id] : [])),
           );
-          for (const [id, value] of changed) if (value === null) delete assignments[id];
-          this.#update({ ...this.#snapshot, assignments });
+          if (assignments !== this.#snapshot.assignments)
+            this.#update({ ...this.#snapshot, assignments });
         }
       }
       const row = state.snapshot?.thread;
@@ -3031,11 +3041,7 @@ export class HttpHostClient {
   }
 
   #ensureAutomations(threadId: string): void {
-    if (
-      this.#disposed ||
-      this.#snapshot.session !== "authenticated" ||
-      !this.#capabilities?.includes("task-family-v1")
-    )
+    if (this.#disposed || this.#snapshot.session !== "authenticated" || !this.#flags.taskFamily)
       return;
     const signal = this.#detailReadSignal(threadId);
     if (!signal) return;
@@ -3133,7 +3139,7 @@ export class HttpHostClient {
     const newest = await list(false, null);
     const found = [...newest.assignments];
     let complete = !newest.window.hasMore;
-    if (newest.window.hasMore && this.#capabilities?.includes("task-family-v1")) {
+    if (newest.window.hasMore && this.#flags.taskFamily) {
       let before: string | null = null;
       do {
         const page = await list(true, before);
@@ -3144,8 +3150,7 @@ export class HttpHostClient {
     }
     if (signal.aborted || !read.current()) return;
     const prior = this.#snapshot.assignments;
-    const assignments = mergeAssignments(prior, found);
-    let changed = found.some(({ id }) => assignments[id] !== prior[id]);
+    let assignments = mergeAssignments(prior, found);
     if (complete) {
       const returned = new Set<string>(found.map(({ id }) => id));
       for (const [id, held] of Object.entries(assignments))
@@ -3156,12 +3161,12 @@ export class HttpHostClient {
           // Pushed after this read began: newer than what the read could have returned.
           (this.#assignmentPushes.get(id) ?? 0) <= startedAt
         ) {
+          if (assignments === prior) assignments = { ...prior };
           delete assignments[id];
           this.#assignmentPushes.delete(id);
-          changed = true;
         }
     }
-    if (changed) this.#update({ ...this.#snapshot, assignments });
+    if (assignments !== prior) this.#update({ ...this.#snapshot, assignments });
   }
 
   /** Every Run whose browser use this Thread shows: its own, and its tasks' workers'. */
@@ -3746,6 +3751,7 @@ export class HttpHostClient {
   }
 
   #capabilities: readonly HostCapability[] | null;
+  #flags: ReturnType<typeof capabilityFlags>;
   readonly #readCapabilities: HostCapabilityReader | null;
   #capabilityReadGeneration = 0;
   readonly automaticModelsAvailable = () =>
@@ -5076,33 +5082,14 @@ export class HttpHostClient {
       this.#capabilities === null ||
       capabilities.length !== this.#capabilities.length ||
       capabilities.some((capability) => !this.#capabilities?.includes(capability));
+    if (!changed) return;
     const workspaceAvailable = this.#capabilities?.includes("workspace-v1");
     this.#capabilities = [...capabilities];
+    this.#flags = capabilityFlags(this.#capabilities);
     if (this.#workspace && !workspaceAvailable) this.#publishWorkspace();
-    this.#update({
-      ...this.#snapshot,
-      threadRenameAvailable: capabilities.includes("thread-titles-v1"),
-      taskMarksAvailable: capabilities.includes("task-marks-v1"),
-      integrationAppFinishAvailable: capabilities.includes("integration-app-finish-v1"),
-      integrationAppReturnPortAvailable: capabilities.includes("integration-app-return-port-v1"),
-
-      quietTasksAvailable: capabilities.includes("quiet-tasks-v1"),
-      harnessUpdateAvailable: capabilities.includes("harness-update-v1"),
-      agentImagesAvailable: capabilities.includes("agent-images-v1"),
-      tabReopenAvailable: capabilities.includes("tab-reopen-v1"),
-      browserProfileManageAvailable: capabilities.includes("browser-profile-manage-v1"),
-      programmableAppsAvailable: capabilities.includes("programmable-apps-v1"),
-      searchSuggestionsAvailable: capabilities.includes("browser-search-suggestions-v1"),
-      iphoneAppsAvailable: capabilities.includes("iphone-apps-v1"),
-      devicesAvailable: capabilities.includes("devices-v1"),
-      multiMacScreenDriversAvailable: capabilities.includes("multi-mac-screen-drivers-v1"),
-      voiceAvailable: capabilities.includes("voice-run-v1"),
-      ownerViewWindowsAvailable: capabilities.includes("ownerViewWindows"),
-    });
-    if (changed) {
-      this.#targetedControl.capabilitiesChanged();
-      this.#targetedWatch.capabilitiesChanged();
-    }
+    this.#update(this.#snapshot);
+    this.#targetedControl.capabilitiesChanged();
+    this.#targetedWatch.capabilitiesChanged();
   }
 
   #connectionChanged(state: ClientConnectionState, old: ClientConnectionState) {
@@ -5909,10 +5896,7 @@ export class HttpHostClient {
 
     if (snapshot.session !== "authenticated" && this.#savedViewReadiness.tasksReady)
       this.#savedViewReadiness = emptySavedViewReadiness();
-    if (
-      !this.#capabilities?.includes("task-family-v1") &&
-      Object.keys(snapshot.threadAutomations).length > 0
-    )
+    if (!this.#flags.taskFamily && Object.keys(snapshot.threadAutomations).length > 0)
       snapshot = { ...snapshot, threadAutomations: {} };
     const tabRows = this.#tabs.rows;
     const tabsChanged = tabRows !== this.#tabRows;
@@ -5945,9 +5929,11 @@ export class HttpHostClient {
     // A dropped connection pauses the views being watched; it does not end them.
     this.#computerViews.setConnected(scope !== null && snapshot.connection === "connected");
     this.browserHistory.setScope(scope);
-    for (const profile of this.#snapshot.browserProfiles)
-      if (!snapshot.browserProfiles.some((value) => value.id === profile.id))
-        this.browserHistory.drop(profile.id);
+    if (this.#snapshot.browserProfiles !== snapshot.browserProfiles) {
+      const current = new Set(snapshot.browserProfiles.map((profile) => profile.id));
+      for (const profile of this.#snapshot.browserProfiles)
+        if (!current.has(profile.id)) this.browserHistory.drop(profile.id);
+    }
     this.browserPreferences.setScope(scope);
     let reconcileBrowserTargets: (() => void) | undefined;
     if (snapshot.session !== "authenticated") {
@@ -6002,6 +5988,8 @@ export class HttpHostClient {
       for (const list of [snapshot.tasks, ...Object.values(snapshot.doneTasks)])
         for (const { thread } of list?.entries ?? [])
           this.#threadDeployment.set(thread.id, snapshot.deploymentId!);
+      const assignments = this.#retainAssignments(snapshot);
+      if (assignments !== snapshot.assignments) snapshot = { ...snapshot, assignments };
       const hiddenAssignments = new Set(this.#deniedAssignments);
       if (hiddenAssignments.size > 0) snapshot = withoutAssignments(snapshot, hiddenAssignments);
       const incoming = [
@@ -6061,28 +6049,7 @@ export class HttpHostClient {
     this.#snapshot = {
       ...snapshot,
       savedViewReadiness: this.#savedViewReadiness,
-      threadRenameAvailable: this.#capabilities?.includes("thread-titles-v1") === true,
-      taskMarksAvailable: this.#capabilities?.includes("task-marks-v1") === true,
-      integrationAppFinishAvailable:
-        this.#capabilities?.includes("integration-app-finish-v1") === true,
-      integrationAppReturnPortAvailable:
-        this.#capabilities?.includes("integration-app-return-port-v1") === true,
-
-      quietTasksAvailable: this.#capabilities?.includes("quiet-tasks-v1") === true,
-      harnessUpdateAvailable: this.#capabilities?.includes("harness-update-v1") === true,
-      agentImagesAvailable: this.#capabilities?.includes("agent-images-v1") === true,
-      tabReopenAvailable: this.#capabilities?.includes("tab-reopen-v1") === true,
-      browserProfileManageAvailable:
-        this.#capabilities?.includes("browser-profile-manage-v1") === true,
-      programmableAppsAvailable: this.#capabilities?.includes("programmable-apps-v1") === true,
-      searchSuggestionsAvailable:
-        this.#capabilities?.includes("browser-search-suggestions-v1") === true,
-      iphoneAppsAvailable: this.#capabilities?.includes("iphone-apps-v1") === true,
-      devicesAvailable: this.#capabilities?.includes("devices-v1") === true,
-      multiMacScreenDriversAvailable:
-        this.#capabilities?.includes("multi-mac-screen-drivers-v1") === true,
-      voiceAvailable: this.#capabilities?.includes("voice-run-v1") === true,
-      ownerViewWindowsAvailable: this.#capabilities?.includes("ownerViewWindows") === true,
+      ...this.#flags.snapshot,
       network: this.#network,
       revision: this.#snapshot.revision + 1,
     };
@@ -6103,21 +6070,64 @@ export class HttpHostClient {
   }
 }
 
+function capabilityFlags(capabilities: readonly HostCapability[] | null) {
+  const available = new Set(capabilities);
+  return {
+    taskFamily: available.has("task-family-v1"),
+    snapshot: {
+      threadRenameAvailable: available.has("thread-titles-v1"),
+      taskMarksAvailable: available.has("task-marks-v1"),
+      integrationAppFinishAvailable: available.has("integration-app-finish-v1"),
+      integrationAppReturnPortAvailable: available.has("integration-app-return-port-v1"),
+
+      quietTasksAvailable: available.has("quiet-tasks-v1"),
+      harnessUpdateAvailable: available.has("harness-update-v1"),
+      agentImagesAvailable: available.has("agent-images-v1"),
+      tabReopenAvailable: available.has("tab-reopen-v1"),
+      browserProfileManageAvailable: available.has("browser-profile-manage-v1"),
+      programmableAppsAvailable: available.has("programmable-apps-v1"),
+      searchSuggestionsAvailable: available.has("browser-search-suggestions-v1"),
+      iphoneAppsAvailable: available.has("iphone-apps-v1"),
+      devicesAvailable: available.has("devices-v1"),
+      multiMacScreenDriversAvailable: available.has("multi-mac-screen-drivers-v1"),
+      voiceAvailable: available.has("voice-run-v1"),
+      ownerViewWindowsAvailable: available.has("ownerViewWindows"),
+    },
+  };
+}
+
+function sameAssignment(a: AssignmentSummary, b: AssignmentSummary) {
+  // A worker's title, mark or pending requests can change at the same assignment revision.
+  if (!sameFields(a.workerThread, b.workerThread)) return false;
+  for (const key of Object.keys(a) as (keyof AssignmentSummary)[])
+    if (key !== "workerThread" && a[key] !== b[key]) return false;
+  return true;
+}
+
 function mergeAssignments(
-  prior: Readonly<Record<string, AssignmentSummary>>,
+  prior: HostSnapshot["assignments"],
   incoming: readonly AssignmentSummary[],
-): Record<string, AssignmentSummary> {
-  const merged = { ...prior };
+  removed?: readonly string[],
+): HostSnapshot["assignments"] {
+  let merged = prior;
   for (const assignment of incoming) {
     const existing = merged[assignment.id];
     if (
-      !existing ||
-      assignment.revision > existing.revision ||
-      (assignment.revision === existing.revision &&
-        JSON.stringify(assignment) !== JSON.stringify(existing))
+      existing === assignment ||
+      (existing &&
+        (assignment.revision < existing.revision ||
+          (assignment.revision === existing.revision && sameAssignment(assignment, existing))))
     )
-      merged[assignment.id] = assignment;
+      continue;
+    if (merged === prior) merged = { ...prior };
+    merged[assignment.id] = assignment;
   }
+  if (removed)
+    for (const id of removed) {
+      if (!merged[id]) continue;
+      if (merged === prior) merged = { ...prior };
+      delete merged[id];
+    }
   return merged;
 }
 

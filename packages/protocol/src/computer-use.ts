@@ -568,6 +568,32 @@ export const ComputerUseSessionSummarySchema = z
   });
 export type ComputerUseSessionSummary = z.infer<typeof ComputerUseSessionSummarySchema>;
 
+/** Live UI readiness only. This is never a permission or an input authorization. */
+export const MacSessionStateSchema = z.enum([
+  "interactive",
+  "locked",
+  /** The screen is locked, but this Mac has explicitly enabled turn-scoped Locked Use. */
+  "locked-available",
+  "inactive",
+  "unknown",
+]);
+export type MacSessionState = z.infer<typeof MacSessionStateSchema>;
+
+export function macSessionProblem(state: MacSessionState | undefined): string | null {
+  switch (state) {
+    case "locked":
+      return "The screen on this Mac is locked. The owner can unlock it to allow app control.";
+    case "locked-available":
+      return null;
+    case "inactive":
+      return "This Mac session is inactive. Ask the person to return to it.";
+    case "unknown":
+      return "Waiting for the Mac to confirm its desktop is available.";
+    default:
+      return null;
+  }
+}
+
 export const ComputerUseMachineStateSchema = z.enum([
   "unavailable",
   "permission-required",
@@ -581,6 +607,7 @@ export type ComputerUseMachineState = z.infer<typeof ComputerUseMachineStateSche
  * all, which is not the same as both grants being denied.
  */
 export const MachineComputerUseSchema = z.object({
+  macSession: MacSessionStateSchema.optional(),
   ownerViewVersion: z.number().int().positive().max(1000).optional(),
   ownerViews: z
     .array(z.lazy(() => ComputerViewSchema))
@@ -652,8 +679,20 @@ export type ComputerUseHelperMethod = z.infer<typeof ComputerUseHelperMethodSche
 
 const EmptyParamsSchema = z.strictObject({});
 
+/**
+ * The exact local graphical login that a Locked Use lease belongs to.
+ * Desktop carries this opaque native identity only for fail-closed cleanup;
+ * it is never sufficient to grant use or initiate an unlock.
+ */
+export const ComputerUseLockedConsoleSchema = z.strictObject({
+  loginId: z.number().int().nonnegative().max(0xffff_ffff),
+  userId: z.number().int().nonnegative().max(0xffff_ffff),
+});
+export type ComputerUseLockedConsole = z.infer<typeof ComputerUseLockedConsoleSchema>;
+
 export const ComputerUseHelloParamsSchema = z.strictObject({
   loginText: z.literal(1).optional(),
+  lockedUseVersion: z.literal(1).optional(),
   ownerInputVersion: MacOwnerInputVersionSchema,
   videoProfile: MacVideoProfileSchema,
   ownerViewVersion: z.literal(3).optional(),
@@ -670,6 +709,12 @@ export const ComputerUseHelloParamsSchema = z.strictObject({
  */
 export const ComputerUseHelloResultSchema = z.strictObject({
   loginText: LoginReceiverKeySchema.optional(),
+  /** Whether a new Locked Use turn can start on this login without a manual unlock. */
+  lockedUseAvailable: z.boolean().optional(),
+  /** Save the exact login before a locked open can reach the helper, even if its reply is lost. */
+  lockedUseConsole: ComputerUseLockedConsoleSchema.optional(),
+  /** Present only when offered and the helper has qualified every native Locked Use component. */
+  lockedUseVersion: z.literal(1).optional(),
   ownerInputVersion: MacOwnerInputVersionSchema,
   videoProfile: MacVideoProfileSchema,
   ownerViewVersion: z.number().int().positive().max(1000).optional(),
@@ -915,18 +960,56 @@ export const ComputerUseResolveAppResultSchema = z.strictObject({
  * app set; each observe and act carries the app and access it may touch.
  */
 export const ComputerUseSessionOpenParamsSchema = z.strictObject({
+  /** Host Run eligibility. Desktop still requires its own opt-in and a qualified helper. */
+  allowLockedUse: z.literal(true).optional(),
+  /** Requests cleanup metadata without changing older clients' strict replies. */
+  cleanupVersion: z.literal(1).optional(),
   runId: RunIdSchema.optional(),
   threadTitle: z.string().max(240).nullable(),
   sessionId: ComputerUseSessionIdSchema,
 });
 
-export const ComputerUseSessionOpenResultSchema = z.strictObject({
-  sessionId: ComputerUseSessionIdSchema,
-});
+export const ComputerUseSessionOpenResultSchema = z
+  .strictObject({
+    /** Present only with cleanupVersion 1 when this session owns a Locked Use lease. */
+    lockedUse: z.literal(true).optional(),
+    /** Required with lockedUse so a replacement helper can prove the same console secure. */
+    lockedUseConsole: ComputerUseLockedConsoleSchema.optional(),
+    sessionId: ComputerUseSessionIdSchema,
+  })
+  .superRefine((value, context) => {
+    if ((value.lockedUse === true) !== (value.lockedUseConsole !== undefined))
+      context.addIssue({
+        code: "custom",
+        message: "lockedUse and lockedUseConsole must be present together",
+      });
+  });
 
-export const ComputerUseSessionParamsSchema = z.strictObject({
-  sessionId: ComputerUseSessionIdSchema,
-});
+export const ComputerUseSessionParamsSchema = z
+  .strictObject({
+    /** Requests an explicit native cleanup receipt. */
+    cleanupVersion: z.literal(1).optional(),
+    /** Fail closed: absence alone is not proof that the console was secured. */
+    requireSecureRelock: z.literal(true).optional(),
+    /** Exact original graphical login; required for successor secure relock. */
+    lockedUseConsole: ComputerUseLockedConsoleSchema.optional(),
+    sessionId: ComputerUseSessionIdSchema,
+  })
+  .superRefine((value, context) => {
+    if (
+      (value.requireSecureRelock === true) !== (value.lockedUseConsole !== undefined) ||
+      (value.requireSecureRelock && value.cleanupVersion !== 1)
+    )
+      context.addIssue({
+        code: "custom",
+        message: "Secure relock requires cleanupVersion 1 and the original lockedUseConsole",
+      });
+  });
+
+export const ComputerUseSessionCloseResultSchema = z.union([
+  EmptyParamsSchema,
+  z.strictObject({ cleanupConfirmed: z.literal(true) }),
+]);
 
 export const ComputerUseSessionWindowsParamsSchema = ComputerUseWindowsParamsSchema.omit({
   noLaunch: true,
@@ -1193,7 +1276,7 @@ export const computerUseHelperResults = {
   "point.pick": z.strictObject({ crop: PointCropSchema.optional() }),
   "permissions.request": ComputerUsePermissionsResultSchema,
   "session.act": ComputerUseActResultSchema,
-  "session.close": EmptyParamsSchema,
+  "session.close": ComputerUseSessionCloseResultSchema,
   "session.windows": ComputerUseWindowsResultSchema,
   "session.windowsExisting": ComputerUseWindowsResultSchema,
   "session.bind": ComputerUseBindResultSchema,
@@ -1209,10 +1292,23 @@ export const ComputerUseHelperResponseSchema = z.strictObject({
 });
 export type ComputerUseHelperResponse = z.infer<typeof ComputerUseHelperResponseSchema>;
 
-export const ComputerUseHelperErrorSchema = z.strictObject({
-  error: ComputerUseErrorSchema.shape.error,
-  id: helperRequestIdSchema,
-});
+export const ComputerUseHelperErrorSchema = z
+  .strictObject({
+    error: ComputerUseErrorSchema.shape.error.extend({
+      /** Native retained secure cleanup after refusing this request. */
+      cleanupPending: z.literal(true).optional(),
+      /** Original console identity for fail-closed successor cleanup. */
+      lockedUseConsole: ComputerUseLockedConsoleSchema.optional(),
+    }),
+    id: helperRequestIdSchema,
+  })
+  .superRefine((value, context) => {
+    if ((value.error.lockedUseConsole !== undefined) !== (value.error.cleanupPending === true))
+      context.addIssue({
+        code: "custom",
+        message: "lockedUseConsole and cleanupPending must be present together",
+      });
+  });
 export type ComputerUseHelperError = z.infer<typeof ComputerUseHelperErrorSchema>;
 
 /** Why a session ended without anybody asking it to. */
@@ -1234,25 +1330,46 @@ const computerUseEventVariants = [
   }),
   z.strictObject({
     event: z.literal("session.stopped"),
-    params: z.strictObject({
-      reason: ComputerUseStopReasonSchema,
-      /** A local fence announced without a receipt from the helper. */
-      unconfirmed: z.literal(true).optional(),
-      /**
-       * The Run the stopped session belonged to. A phone names it, because
-       * its owner's Stop can reach the Host only on a later stream, after the
-       * Host forgot the sessions of the one that dropped; a Mac's desktop
-       * ends its sessions with that connection and leaves it out.
-       */
-      runId: RunIdSchema.optional(),
-      sessionId: ComputerUseSessionIdSchema,
-    }),
+    params: z
+      .strictObject({
+        /** Native is still securing the exact ended session epoch. */
+        cleanupPending: z.literal(true).optional(),
+        /** Original console identity for fail-closed successor cleanup. */
+        lockedUseConsole: ComputerUseLockedConsoleSchema.optional(),
+        reason: ComputerUseStopReasonSchema,
+        /** A local fence announced without a receipt from the helper. */
+        unconfirmed: z.literal(true).optional(),
+        /**
+         * The Run the stopped session belonged to. A phone names it, because
+         * its owner's Stop can reach the Host only on a later stream, after the
+         * Host forgot the sessions of the one that dropped; a Mac's desktop
+         * ends its sessions with that connection and leaves it out.
+         */
+        runId: RunIdSchema.optional(),
+        sessionId: ComputerUseSessionIdSchema,
+      })
+      .superRefine((value, context) => {
+        if ((value.lockedUseConsole !== undefined) !== (value.cleanupPending === true))
+          context.addIssue({
+            code: "custom",
+            message: "lockedUseConsole and cleanupPending must be present together",
+          });
+      }),
   }),
   z.strictObject({
     event: z.literal("display.owner-input"),
     params: z.lazy(() => MacOwnerInputEventSchema),
   }),
 ] as const;
+/** An additive helper event consumed only by Desktop, never relayed to the Host. */
+export const ComputerUseLockedUseAvailabilityEnvelopeSchema = z.strictObject({
+  event: z.literal("locked-use.availability"),
+  params: z.strictObject({ available: z.boolean() }),
+});
+export type ComputerUseLockedUseAvailabilityEnvelope = z.infer<
+  typeof ComputerUseLockedUseAvailabilityEnvelopeSchema
+>;
+
 export const ComputerUseHelperEventSchema = z.discriminatedUnion("event", computerUseEventVariants);
 export type ComputerUseHelperEvent = z.infer<typeof ComputerUseHelperEventSchema>;
 
@@ -1287,6 +1404,7 @@ function helperFrameFits(value: unknown): boolean {
 export const computerUseBridgeMaxFrameBytes = 4 * 1_024 * 1_024;
 /** Connection opt-in keeps readiness replies readable by previous strict Runners. */
 export const computerUseBridgeVideoProfileHeader = "x-opensteer-mac-video-profile";
+export const computerUseBridgeMacSessionHeader = "x-opensteer-mac-session";
 export const computerUseBridgeOwnerInputHeader = "x-opensteer-mac-owner-input";
 export const ComputerUseBridgeTokenSchema = z.string().min(32).max(4_096);
 
@@ -1415,6 +1533,11 @@ export type ComputerUseBridgeResponse = z.infer<typeof ComputerUseBridgeResponse
  * so every app's readiness is read again now rather than on its next round.
  */
 const MacComputerUseBridgeEventSchema = z.discriminatedUnion("event", [
+  z.strictObject({
+    kind: z.literal("event"),
+    event: z.literal("mac.session"),
+    state: MacSessionStateSchema,
+  }),
   z.strictObject({
     event: z.literal("passwords.event"),
     kind: z.literal("event"),

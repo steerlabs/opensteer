@@ -74,9 +74,11 @@ import {
   handleCloseComputerUsePermissionsPanel,
   handleUseComputerViewOnThisMac,
   handleGetComputerUsePermissions,
+  handleGetComputerUseLockedUse,
   handleOpenComputerUsePermissionsPanel,
   handleOpenComputerUseSystemSettings,
   handleRequestComputerUsePermissions,
+  handleSetComputerUseLockedUse,
 } from "./methods/computer-use.js";
 import {
   handleAddDirect,
@@ -388,6 +390,8 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     desktopBridgeChannels.getComputerUsePermissions,
     handleGetComputerUsePermissions(context),
   );
+  register(desktopBridgeChannels.getComputerUseLockedUse, handleGetComputerUseLockedUse(context));
+  register(desktopBridgeChannels.setComputerUseLockedUse, handleSetComputerUseLockedUse(context));
   register(
     desktopBridgeChannels.requestComputerUsePermissions,
     handleRequestComputerUsePermissions(context),

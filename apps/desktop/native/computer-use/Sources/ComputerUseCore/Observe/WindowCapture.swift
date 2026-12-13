@@ -179,12 +179,18 @@ public enum WindowCapture {
 
     let configuration = SCStreamConfiguration()
     configuration.sourceRect = sourcePoints
-    let rounding: FloatingPointRoundingRule = outputMaxLongSide == nil ? .up : .down
-    configuration.width = max(1, Int((sourcePoints.width * captureScale).rounded(rounding)))
-    configuration.height = max(1, Int((sourcePoints.height * captureScale).rounded(rounding)))
+    if outputMaxLongSide == nil {
+      let target = targetSize(points: sourcePoints.size, captureScale: captureScale)
+      configuration.width = target.width
+      configuration.height = target.height
+      configuration.scalesToFit = true
+    } else {
+      configuration.width = max(1, Int((sourcePoints.width * captureScale).rounded(.down)))
+      configuration.height = max(1, Int((sourcePoints.height * captureScale).rounded(.down)))
+      configuration.scalesToFit = true
+    }
     configuration.showsCursor = false
     configuration.captureResolution = .best
-    configuration.scalesToFit = outputMaxLongSide != nil
 
     return Plan(
       cropPoints: cropPoints, keyWindowFrame: keyWindow.frame, alone: false,
@@ -211,12 +217,18 @@ public enum WindowCapture {
         min(nativeScale, CGFloat($0) / max(keyWindow.frame.width, keyWindow.frame.height))
       } ?? nativeScale
     let configuration = SCStreamConfiguration()
-    let rounding: FloatingPointRoundingRule = outputMaxLongSide == nil ? .up : .down
-    configuration.width = max(1, Int((keyWindow.frame.width * captureScale).rounded(rounding)))
-    configuration.height = max(1, Int((keyWindow.frame.height * captureScale).rounded(rounding)))
+    if outputMaxLongSide == nil {
+      let target = targetSize(points: keyWindow.frame.size, captureScale: captureScale)
+      configuration.width = target.width
+      configuration.height = target.height
+      configuration.scalesToFit = true
+    } else {
+      configuration.width = max(1, Int((keyWindow.frame.width * captureScale).rounded(.down)))
+      configuration.height = max(1, Int((keyWindow.frame.height * captureScale).rounded(.down)))
+      configuration.scalesToFit = true
+    }
     configuration.showsCursor = false
     configuration.captureResolution = .best
-    configuration.scalesToFit = outputMaxLongSide != nil
     return Plan(
       cropPoints: keyWindow.frame, keyWindowFrame: keyWindow.frame, alone: true,
       composition: Composition(windowIDs: [window.windowID], displayID: nil, crop: keyWindow.frame),
@@ -226,6 +238,18 @@ public enum WindowCapture {
       try await SCScreenshotManager.captureImage(
         contentFilter: filter, configuration: configuration)
     }
+  }
+
+  /// Coordinate mapping derived directly from a resolved `WindowGroup`,
+  /// without enumerating ScreenCaptureKit when no screenshot is requested.
+  static func coordinates(for group: WindowGroup) -> ObservationCoordinates {
+    let cropPoints = group.alone ? group.root.frame : group.crop
+    let captureScale = max(1, group.nativeScale)
+    let size = targetSize(points: cropPoints.size, captureScale: captureScale)
+    return ObservationCoordinates(
+      cropOrigin: cropOrigin(cropPoints, keyWindowFrame: group.root.frame),
+      scale: CGFloat(size.width) / cropPoints.width,
+      geometry: Observation.Geometry(width: size.width, height: size.height))
   }
 
   public static func take(

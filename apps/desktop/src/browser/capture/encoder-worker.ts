@@ -469,11 +469,7 @@ export class StreamEncoderWorker {
       const rawH = frame.displayHeight || frame.codedHeight;
       if (rawW < 2 || rawH < 2) return;
 
-      const longSide = Math.max(rawW, rawH);
-      const effectiveMaxLongSide = this.#effectiveMaxLongSide(rawW, rawH);
-      const scale = longSide > effectiveMaxLongSide ? effectiveMaxLongSide / longSide : 1;
-      const width = evenDimension(rawW * scale);
-      const height = evenDimension(rawH * scale);
+      const { width, height } = this.#outputSize(rawW, rawH);
       if (width < 2 || height < 2) return;
 
       const configSeqBefore = this.#hostConfigSeq;
@@ -625,22 +621,24 @@ export class StreamEncoderWorker {
     this.#notify({ type: "capture-rate", maxFps: nextFps });
   }
 
+  #outputSize(rawW: number, rawH: number): { width: number; height: number } {
+    const scale = Math.min(1, this.#effectiveMaxLongSide(rawW, rawH) / Math.max(rawW, rawH));
+    return { width: evenDimension(rawW * scale), height: evenDimension(rawH * scale) };
+  }
+
+  #retainedSizeChanged(): boolean {
+    const retained = this.#retainedFrame;
+    if (!retained) return false;
+    const rawW = retained.displayWidth || retained.codedWidth;
+    const rawH = retained.displayHeight || retained.codedHeight;
+    if (rawW < 2 || rawH < 2) return false;
+    const { width, height } = this.#outputSize(rawW, rawH);
+    return width !== this.#encoderWidth || height !== this.#encoderHeight;
+  }
+
   #shouldDrainForLiveConfigure(now: number): boolean {
     if (this.#encoderWidth <= 0 || this.#encoderHeight <= 0) return false;
-    const retained = this.#retainedFrame;
-    if (retained) {
-      const rawW = retained.displayWidth || retained.codedWidth;
-      const rawH = retained.displayHeight || retained.codedHeight;
-      if (rawW >= 2 && rawH >= 2) {
-        const longSide = Math.max(rawW, rawH);
-        const effectiveMaxLongSide = this.#effectiveMaxLongSide(rawW, rawH);
-        const scale = longSide > effectiveMaxLongSide ? effectiveMaxLongSide / longSide : 1;
-        const nextW = evenDimension(rawW * scale);
-        const nextH = evenDimension(rawH * scale);
-        // Resolution changes recreate the VideoEncoder instead of calling live configure().
-        if (nextW !== this.#encoderWidth || nextH !== this.#encoderHeight) return false;
-      }
-    }
+    if (this.#retainedSizeChanged()) return false;
     return this.#liveConfigureDue(this.#encoderWidth, this.#encoderHeight, now) !== null;
   }
 
@@ -933,8 +931,10 @@ export class StreamEncoderWorker {
         let sideChanged = false;
         if (rec.maxLongSide > 0) {
           const nextCap = clampLongSide(rec.maxLongSide);
-          sideChanged = nextCap !== this.#maxLongSide;
-          this.#maxLongSide = nextCap;
+          if (nextCap !== this.#maxLongSide) {
+            this.#maxLongSide = nextCap;
+            sideChanged = this.#retainedSizeChanged();
+          }
         }
         this.#syncCaptureConstraints();
         let qualityImproved = false;

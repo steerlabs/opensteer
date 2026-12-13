@@ -254,6 +254,43 @@ describe("the look for the helper's manifest (TS7, TS14)", () => {
   });
 });
 
+describe("cached lifecycle worker", () => {
+  function bridgeWithWorker() {
+    const url = "chrome-extension://helper/sw.js";
+    const inventory = { consistent: true, rows: [] };
+    const evaluate = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(inventory);
+    const worker = { url: () => url, evaluate };
+    const send = vi.fn(async () => ({ targetInfos: [{ type: "service_worker", url }] }));
+    const bridge = new ChromiumTabLifecycleBridge(
+      { serviceWorkers: () => [worker] } as never,
+      { send } as never,
+    );
+    return { bridge, evaluate, send, inventory };
+  }
+
+  it("propagates a lost mutation result and reacquires the worker for the next read", async () => {
+    const { bridge, evaluate, send, inventory } = bridgeWithWorker();
+    await bridge.inventory();
+    evaluate.mockRejectedValueOnce(new Error("Execution context was destroyed"));
+    await expect(bridge.activateByTabId(17)).rejects.toThrow("context was destroyed");
+    expect(evaluate).toHaveBeenCalledTimes(3);
+    evaluate.mockResolvedValueOnce(true).mockResolvedValueOnce(inventory);
+    expect(await bridge.inventory()).toEqual([]);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries an inventory read after losing the cached context", async () => {
+    const { bridge, evaluate, send, inventory } = bridgeWithWorker();
+    await bridge.inventory();
+    evaluate
+      .mockRejectedValueOnce(new Error("Execution context was destroyed"))
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(inventory);
+    expect(await bridge.inventory()).toEqual([]);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("waking the helper's worker (TS14)", () => {
   function waking() {
     const calls: string[] = [];

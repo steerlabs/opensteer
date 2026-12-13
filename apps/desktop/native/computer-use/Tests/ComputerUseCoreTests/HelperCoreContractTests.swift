@@ -372,6 +372,32 @@ final class HelperCoreContractTests: XCTestCase {
   }
 
   @WorkActor
+  func testLaunchRechecksAuthorityAfterAsynchronousFrontmostLookup() async throws {
+    var allowed = true
+    var launched = false
+    do {
+      _ = try await AppLaunch.ensureRunning(
+        running: { throw HelperError(.appNotRunning, "Not running.") },
+        launch: {
+          launched = true
+          XCTFail("Revoked authority must be observed before app launch.")
+        },
+        windowReady: { _ in false },
+        frontmost: {
+          allowed = false
+          return nil
+        },
+        check: {
+          if !allowed { throw HelperError(.unsupported, "Authority ended.") }
+        })
+      XCTFail("Revoked authority must stop the launch.")
+    } catch let error as HelperError {
+      XCTAssertEqual(error, HelperError(.unsupported, "Authority ended."))
+    }
+    XCTAssertFalse(launched)
+  }
+
+  @WorkActor
   func testLaunchWindowWaitTimesOutAndHonorsStop() async throws {
     var launched = false
     do {

@@ -1,6 +1,7 @@
 import { waitForWorkerDrain, type ComputerUseWorkerDrain } from "./worker-drain.js";
 import type { DesktopIphoneRunnerPort } from "../iphone/iphone-service.js";
 import type {
+  DesktopLockedUseStatus,
   DesktopUseComputerViewInput,
   DesktopUseComputerViewResult,
 } from "@opensteer/protocol/desktop";
@@ -14,6 +15,7 @@ import {
   computerUseOutOfTimeSentence,
   type LoginReceiverKey,
   type ComputerUseHelperEvent,
+  type ComputerUseLockedConsole,
   type ComputerUseHelperMethod,
   type ComputerUseDataGrant,
   type ComputerUseDataGrants,
@@ -23,6 +25,7 @@ import {
 } from "@opensteer/protocol";
 import {
   ComputerUseBridgeServer,
+  ComputerUseSessionCleanupCoordinator,
   ComputerUseSessionOwnership,
   type ComputerUseAgentSession,
   type ComputerUseBridgeHelperPort,
@@ -33,6 +36,7 @@ import {
   ComputerUseHelperClient,
   ComputerUseHelperFailure,
   untilComputerUseDeadline,
+  type ComputerUseHelperExit,
   type ComputerUseHelperRequestOptions,
   type ComputerUseHelperResult,
 } from "./helper-client.js";
@@ -44,6 +48,7 @@ import {
   type ComputerUseHelperProcess,
 } from "./helper-install.js";
 import { computerUseHelperLockPath, computerUseHelperSocketPath } from "./helper-paths.js";
+import { readLockedUseStatus, setLockedUseEnabled, type LockedUseProcess } from "./locked-use.js";
 
 /**
  * How long the helper connection may sit with no session and no request
@@ -57,6 +62,12 @@ const defaultIdleDisconnectMs = 60_000;
  * an approval's app lookup — which names none of its own.
  */
 const defaultRequestTimeoutMs = 30_000;
+
+interface LockedUseRuntimeFailure {
+  readonly detail: string;
+  /** A fresh signed-helper handshake may recover this without reinstalling. */
+  readonly retryable: boolean;
+}
 /**
  * How long quitting waits for the helper to take `helper.exit`. Over a live
  * connection that is one round trip; after an idle disconnect it is the
@@ -118,12 +129,14 @@ export type ComputerUseDataPermissionPort = NonNullable<
 >;
 
 export interface ComputerUseServiceOptions {
+  readonly macSession?: ComputerUseBridgeServerOptions["macSession"];
   readonly appBundleId: string;
   readonly appVersion: string;
   /** The helper this build ships, already resolved for packaged/development. */
   readonly bundledHelperPath: () => string;
   readonly homeDirectory?: string;
   readonly idleDisconnectMs?: number;
+  readonly lockedUseRun?: LockedUseProcess;
   /** How long quitting waits for the helper to take `helper.exit`. */
   readonly exitTimeoutMs?: number;
   readonly log?: (event: string, fields?: Readonly<Record<string, string>>) => void;
@@ -160,6 +173,8 @@ export class ComputerUseService {
   readonly #bridges = new Map<string, ComputerUseBridgeServer>();
   /** A removed listener can still be closing its previous worker's resources. */
   readonly #workerDrains = new Map<string, ComputerUseWorkerDrain>();
+  readonly #cleanup: ComputerUseSessionCleanupCoordinator;
+  readonly #bridgeHelper: ComputerUseBridgeHelperPort;
   readonly #now: () => number;
   readonly #options: ComputerUseServiceOptions;
   readonly #ownership = new ComputerUseSessionOwnership();
@@ -194,16 +209,216 @@ export class ComputerUseService {
   readonly #capabilityListeners = new Set<() => void>();
   #lastKnownPermissions: ComputerUsePermissions | null = null;
   #lastKnownDataGrants: ComputerUseDataGrants | null = null;
+  #lockedUse: DesktopLockedUseStatus = {
+    state: "unavailable",
+    detail: "Locked Use has not been checked on this Mac yet.",
+  };
+  #lockedUseChecked = false;
+  #lockedUseAvailable = true;
+  #lockedUseConsole: ComputerUseLockedConsole | undefined;
+  #lockedUseInstallation: DesktopLockedUseStatus = this.#lockedUse;
+  #lockedUseRuntimeFailure: LockedUseRuntimeFailure | undefined;
+  #lockedUseQueue: Promise<void> = Promise.resolve();
+  #lockedUseWarmPromise: Promise<void> | undefined;
+  /** Invalidates every asynchronous qualification started before this generation. */
+  #lockedUseQualificationEpoch = 0;
+  #lockedUseChanging = false;
   #stopped = false;
 
   constructor(options: ComputerUseServiceOptions) {
     this.#now = options.now ?? Date.now;
     this.#options = options;
     this.#platform = options.platform ?? process.platform;
+    this.#bridgeHelper = this.#createHelperPort();
+    this.#cleanup = new ComputerUseSessionCleanupCoordinator({
+      helper: this.#bridgeHelper,
+      ...(options.log === undefined ? {} : { log: options.log }),
+      now: this.#now,
+      ownership: this.#ownership,
+    });
   }
 
   get supported(): boolean {
     return this.#platform === "darwin";
+  }
+
+  /** Reads the signed native installer's view; this never prompts or changes the Mac. */
+  async lockedUseStatus(): Promise<DesktopLockedUseStatus> {
+    let answer: DesktopLockedUseStatus | undefined;
+    const operation = this.#lockedUseQueue.then(async () => {
+      answer = await this.#refreshLockedUseStatus();
+    });
+    this.#lockedUseQueue = operation.catch(() => undefined);
+    await operation;
+    return answer ?? this.#lockedUse;
+  }
+
+  /**
+   * Installs or removes the opt-in mechanism. Calls serialize because two
+   * administrator prompts must never race to rewrite one authorization rule.
+   */
+  async setLockedUse(enabled: boolean): Promise<DesktopLockedUseStatus> {
+    let answer: DesktopLockedUseStatus | undefined;
+    const operation = this.#lockedUseQueue.then(async () => {
+      if (!this.supported || this.#options.unsupported) {
+        answer = {
+          state: "unavailable",
+          detail: this.#options.unsupported ?? desktopComputerUseUnsupported,
+        };
+        this.#lockedUseRuntimeFailure = undefined;
+        this.#setLockedUseInstallation(answer);
+        this.#lockedUseChecked = true;
+        return;
+      }
+      if (this.#active > 0 || this.#ownership.size > 0 || (this.#client?.pendingRequests ?? 0) > 0)
+        throw new Error("Stop active computer use on this Mac before changing Locked Use.");
+      this.#lockedUseChanging = true;
+      try {
+        answer = await setLockedUseEnabled(
+          {
+            bundledHelperPath: this.#options.bundledHelperPath(),
+            ...(this.#options.lockedUseRun === undefined
+              ? {}
+              : { commandRun: this.#options.lockedUseRun }),
+            platform: this.#platform,
+            ...(this.#options.run === undefined ? {} : { signatureRun: this.#options.run }),
+            teamId: this.#options.teamId,
+          },
+          enabled,
+        );
+        this.#lockedUseRuntimeFailure = undefined;
+        this.#setLockedUseInstallation(answer);
+        this.#lockedUseChecked = true;
+        const restarted = await this.#restartHelperAfterLockedUseChange();
+        if (answer.state === "enabled") {
+          if (restarted) await this.#qualifyLockedUseHelper();
+          else {
+            this.#setLockedUseRuntimeRepair(
+              "Locked Use is installed, but another Opensteer is still using the previous native service. Close computer use there, then repair Locked Use.",
+            );
+          }
+        }
+        answer = this.#lockedUse;
+      } finally {
+        this.#lockedUseChanging = false;
+      }
+    });
+    this.#lockedUseQueue = operation.catch(() => undefined);
+    await operation;
+    return answer ?? this.#lockedUse;
+  }
+
+  async #refreshLockedUseStatus(): Promise<DesktopLockedUseStatus> {
+    if (!this.supported || this.#options.unsupported) {
+      this.#setLockedUseStatus({
+        state: "unavailable",
+        detail: this.#options.unsupported ?? desktopComputerUseUnsupported,
+      });
+      this.#lockedUseChecked = true;
+      return this.#lockedUse;
+    }
+    this.#setLockedUseInstallation(
+      await readLockedUseStatus({
+        bundledHelperPath: this.#options.bundledHelperPath(),
+        ...(this.#options.lockedUseRun === undefined
+          ? {}
+          : { commandRun: this.#options.lockedUseRun }),
+        platform: this.#platform,
+        ...(this.#options.run === undefined ? {} : { signatureRun: this.#options.run }),
+        teamId: this.#options.teamId,
+      }),
+    );
+    this.#lockedUseChecked = true;
+    return this.#lockedUse;
+  }
+
+  #warmLockedUseCapability(): Promise<void> {
+    const existing = this.#lockedUseWarmPromise;
+    if (existing) return existing;
+    const warming = (async () => {
+      if (!this.#lockedUseChecked) await this.lockedUseStatus();
+      if (
+        this.#lockedUseInstallation.state === "enabled" &&
+        this.#lockedUseConsole === undefined &&
+        (this.#lockedUseRuntimeFailure?.retryable ?? true)
+      ) {
+        await this.#qualifyLockedUseHelper();
+      }
+    })()
+      .catch((error: unknown) => {
+        this.#logError("desktop.computer-use.locked-use-warm-failed", error);
+      })
+      .finally(() => {
+        if (this.#lockedUseWarmPromise === warming) this.#lockedUseWarmPromise = undefined;
+      });
+    this.#lockedUseWarmPromise = warming;
+    return warming;
+  }
+
+  #log(event: string, message: string): void {
+    this.#options.log?.(event, { message });
+  }
+
+  #logError(event: string, error: unknown): void {
+    if (error instanceof Error) this.#log(event, error.message.slice(0, 500));
+    else this.#log(event, String(error).slice(0, 500));
+  }
+
+  async #qualifyLockedUseHelper(): Promise<void> {
+    const epoch = ++this.#lockedUseQualificationEpoch;
+    const deadline = this.#now() + 30_000;
+    let client: ComputerUseHelperClient | undefined;
+    try {
+      client = await this.#connect(deadline);
+      if (!this.#isCurrentLockedUseQualification(epoch, client)) return;
+      await client.handshake(deadline);
+      if (!this.#isCurrentLockedUseQualification(epoch, client)) return;
+      if (this.#lockedUseConsole === undefined) {
+        this.#setLockedUseRuntimeRepair(
+          "Locked Use is installed, but the signed native service could not qualify it. Repair or remove it.",
+        );
+      } else {
+        this.#lockedUseRuntimeFailure = undefined;
+        this.#setLockedUseStatus(this.#lockedUseInstallation);
+      }
+    } catch (error) {
+      if (!this.#isCurrentLockedUseQualification(epoch, client)) return;
+      this.#setLockedUseRuntimeRepair(
+        error instanceof Error
+          ? `Locked Use could not start: ${error.message.slice(0, 400)}`
+          : "Locked Use could not start. Repair or remove it.",
+        !(error instanceof ComputerUseHelperFailure && error.code === "incompatible-version"),
+      );
+    }
+  }
+
+  async #restartHelperAfterLockedUseChange(): Promise<boolean> {
+    this.#invalidateLockedUseQualification();
+    let client = this.#client;
+    let outcome: ComputerUseHelperExit | "failed" | "unanswered";
+    try {
+      // A disconnected Desktop can still share a helper owned by Stable,
+      // Beta or another window. Constructing the client installs nothing new
+      // when the bundle is current, and `requestExit` itself never launches.
+      client ??= await this.#connect(this.#now() + defaultRequestTimeoutMs);
+      outcome = await this.#askHelperToExit(client);
+    } catch (error) {
+      outcome = "failed";
+      this.#logError("desktop.computer-use.locked-use-helper-probe-failed", error);
+    }
+    try {
+      await client?.close();
+    } catch {
+      // The helper normally closes first after accepting exit.
+    }
+    this.#ownerViewVersion = undefined;
+    this.#ownerInputVersion = undefined;
+    this.#videoProfile = undefined;
+    this.#computerUseVersion = undefined;
+    this.#lockedUseAvailable = true;
+    this.#lockedUseConsole = undefined;
+    this.#forgetClient();
+    return outcome === "exiting" || outcome === "not-running";
   }
 
   /**
@@ -219,10 +434,18 @@ export class ComputerUseService {
     iphone?: DesktopIphoneRunnerPort,
   ): Promise<ComputerUseBridgeHandle | null> {
     if (!this.supported || this.#stopped) return null;
+    // Locked Use discovery performs signature checks and a bounded native
+    // status subprocess. It warms in the background so ordinary unlocked
+    // bridge startup retains its original latency.
+    void this.#warmLockedUseCapability();
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
-    const pending = this.#workerDrains.get(deploymentId);
-    if (pending) {
-      await waitForWorkerDrain(pending);
+    const previousDrain = this.#workerDrains.get(deploymentId);
+    if (previousDrain) {
+      // A different supervisor may have owned the old slot. Check at the
+      // service boundary too, before creating a listener or resuming a bridge.
+      await waitForWorkerDrain(previousDrain);
+      if (this.#workerDrains.get(deploymentId) === previousDrain)
+        this.#workerDrains.delete(deploymentId);
       if (this.#stopped) return null;
     }
     const existing = this.#bridges.get(deploymentId);
@@ -232,7 +455,20 @@ export class ComputerUseService {
       return { token: existing.token, url: existing.url };
     }
     const server = new ComputerUseBridgeServer({
-      helper: this.#helperPort(),
+      cleanup: this.#cleanup,
+      helper: this.#bridgeHelper,
+      lockedUse: {
+        available: () =>
+          this.#lockedUse.state === "enabled" &&
+          this.#lockedUseConsole !== undefined &&
+          this.#lockedUseAvailable,
+        console: () => (this.#lockedUse.state === "enabled" ? this.#lockedUseConsole : undefined),
+        subscribe: (listener) => {
+          this.#capabilityListeners.add(listener);
+          return () => this.#capabilityListeners.delete(listener);
+        },
+      },
+      macSession: this.#options.macSession,
       ...(iphone ? { iphone } : {}),
       ...(passwords ? { passwords } : {}),
       // Every slot's Runner shares one helper: each line says which Home's Runner asked.
@@ -301,23 +537,31 @@ export class ComputerUseService {
     };
   }
 
-  workerDisconnected(deploymentId: string): ComputerUseWorkerDrain {
+  workerDisconnected(deploymentIdInput: string): ComputerUseWorkerDrain {
+    const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
+    const existing = this.#workerDrains.get(deploymentId);
+    if (existing) return existing;
     const bridge = this.#bridges.get(deploymentId);
-    if (bridge) return bridge.workerDisconnected();
-    const pending = this.#workerDrains.get(deploymentId);
-    if (pending) return pending;
-    const settled = Promise.resolve(true);
-    return { settled, withinGrace: settled };
+    if (!bridge) {
+      const settled = Promise.resolve(true);
+      return { settled, withinGrace: settled };
+    }
+    const drain = bridge.beginWorkerShutdown();
+    this.#workerDrains.set(deploymentId, drain);
+    return drain;
   }
 
   async stopForSlot(deploymentId: string): Promise<void> {
     const server = this.#bridges.get(deploymentId);
     if (!server) return;
-    const drain = server.workerDisconnected();
-    this.#workerDrains.set(deploymentId, drain);
+    const drain = this.workerDisconnected(deploymentId);
     this.#bridges.delete(deploymentId);
     void drain.settled.then((confirmed) => {
-      if (confirmed && this.#workerDrains.get(deploymentId) === drain)
+      if (
+        confirmed &&
+        !this.#bridges.has(deploymentId) &&
+        this.#workerDrains.get(deploymentId) === drain
+      )
         this.#workerDrains.delete(deploymentId);
     });
     await server.close();
@@ -440,6 +684,7 @@ export class ComputerUseService {
    */
   async stop(): Promise<void> {
     this.#stopped = true;
+    this.#invalidateLockedUseQualification();
     this.#cancelIdleDisconnect();
     const bridges = [...this.#bridges.values()];
     this.#bridges.clear();
@@ -457,11 +702,14 @@ export class ComputerUseService {
     } catch (error) {
       errors.push(error);
     }
+    this.#cleanup.dispose();
     if (errors.length) throw new AggregateError(errors, "Computer-use shutdown failed.");
   }
 
-  /** Never throws and never outlasts `exitTimeoutMs`; the outcome is only logged. */
-  async #askHelperToExit(client: ComputerUseHelperClient): Promise<void> {
+  /** Never throws and never outlasts `exitTimeoutMs`; callers decide whether staying is acceptable. */
+  async #askHelperToExit(
+    client: ComputerUseHelperClient,
+  ): Promise<ComputerUseHelperExit | "failed" | "unanswered"> {
     const limit = this.#options.exitTimeoutMs ?? computerUseHelperExitTimeoutMs;
     const deadline = this.#now() + limit;
     let timer: NodeJS.Timeout | undefined;
@@ -477,6 +725,7 @@ export class ComputerUseService {
     ]);
     if (timer) clearTimeout(timer);
     this.#options.log?.("desktop.computer-use.helper-exit", { outcome });
+    return outcome;
   }
 
   #assertSupported(): void {
@@ -493,7 +742,7 @@ export class ComputerUseService {
    * peer for the helper to verify and a second place for a session to be
    * owned, and the helper serializes every action on the Mac either way.
    */
-  #helperPort(): ComputerUseBridgeHelperPort {
+  #createHelperPort(): ComputerUseBridgeHelperPort {
     return {
       onDisconnect: (listener) => {
         this.#helperDisconnects.add(listener);
@@ -591,12 +840,19 @@ export class ComputerUseService {
     params: unknown,
     options: ComputerUseHelperRequestOptions = {},
   ): Promise<ComputerUseHelperResult<Method>> {
+    if (this.#lockedUseChanging) {
+      throw new ComputerUseHelperFailure(
+        "failed",
+        "Locked Use is being changed on this Mac. Try again when it finishes.",
+      );
+    }
     const deadline = options.deadline ?? this.#now() + defaultRequestTimeoutMs;
     const receivedAt = performance.now();
     this.#active += 1;
     this.#cancelIdleDisconnect();
     try {
       const client = await this.#connect(deadline);
+      this.#requireCurrentClient(client);
       if (method === "session.open" || method === "session.act") {
         await client.handshake(deadline);
         const request = ComputerUseHelperRequestSchema.safeParse({ id: 0, method, params });
@@ -652,7 +908,11 @@ export class ComputerUseService {
             "This Mac's helper does not support owner input.",
           );
       }
+      // A handshake may have overlapped Desktop shutdown or a deliberate
+      // helper replacement. Never let a request leave on that retired client.
+      this.#requireCurrentClient(client);
       const result = await client.request(method, params, { ...options, deadline });
+      this.#requireCurrentClient(client);
       if (method === "permissions.get" || method === "permissions.request") {
         this.#rememberPermissions(result);
       }
@@ -670,6 +930,8 @@ export class ComputerUseService {
         this.#ownerInputVersion = undefined;
         this.#videoProfile = undefined;
         this.#computerUseVersion = undefined;
+        this.#lockedUseAvailable = true;
+        this.#lockedUseConsole = undefined;
         this.#forgetClient();
       }
       if (error instanceof ComputerUseLifecycleLockBusy) {
@@ -688,7 +950,48 @@ export class ComputerUseService {
     this.#lastKnownPermissions = permissions;
   }
 
+  #setLockedUseStatus(status: DesktopLockedUseStatus): void {
+    const changed =
+      status.state !== this.#lockedUse.state || status.detail !== this.#lockedUse.detail;
+    this.#lockedUse = status;
+    if (changed) for (const listener of this.#capabilityListeners) listener();
+  }
+
+  #setLockedUseInstallation(status: DesktopLockedUseStatus): void {
+    this.#lockedUseInstallation = status;
+    if (status.state !== "enabled") this.#lockedUseRuntimeFailure = undefined;
+    if (status.state === "enabled" && this.#lockedUseRuntimeFailure) {
+      this.#setLockedUseStatus({
+        state: "repair-required",
+        detail: this.#lockedUseRuntimeFailure.detail,
+      });
+      return;
+    }
+    this.#setLockedUseStatus(status);
+  }
+
+  #setLockedUseRuntimeRepair(detail: string, retryable = false): void {
+    this.#lockedUseRuntimeFailure = { detail, retryable };
+    this.#setLockedUseStatus({ state: "repair-required", detail });
+  }
+
+  #invalidateLockedUseQualification(): void {
+    this.#lockedUseQualificationEpoch += 1;
+  }
+
+  #isCurrentLockedUseQualification(
+    epoch: number,
+    client: ComputerUseHelperClient | undefined,
+  ): boolean {
+    return (
+      !this.#stopped &&
+      this.#lockedUseQualificationEpoch === epoch &&
+      (client === undefined || this.#client === client)
+    );
+  }
+
   #forgetClient(): void {
+    this.#invalidateLockedUseQualification();
     const client = this.#client;
     const hadReceiver = this.#loginReceiver !== null;
     this.#client = null;
@@ -710,6 +1013,15 @@ export class ComputerUseService {
       this.#idleTimer = undefined;
       const client = this.#client;
       if (!client?.connected) return;
+      // A qualified opt-in service is intentionally resident. Letting this
+      // authenticated connection go would let the helper take its ordinary
+      // idle exit; a replacement helper first launched while the console is
+      // locked must require a verified manual unlock before a new episode.
+      // Explicit Desktop quit and Locked Use repair/removal still use
+      // `helper.exit`, so residency never outlives the feature or the app.
+      if (this.#lockedUseInstallation.state === "enabled" && this.#lockedUseConsole !== undefined) {
+        return;
+      }
       // A session open anywhere, or anything in flight, is a connection in
       // use; it is looked at again once that finishes.
       if (this.#active > 0 || client.pendingRequests > 0 || this.#ownership.size > 0) {
@@ -750,7 +1062,9 @@ export class ComputerUseService {
         ...(this.#options.run === undefined ? {} : { run: this.#options.run }),
         teamId: this.#options.teamId,
       });
-      const client = new ComputerUseHelperClient({
+      if (this.#stopped) throw this.#shuttingDownFailure();
+      let client: ComputerUseHelperClient;
+      client = new ComputerUseHelperClient({
         appBundleId: this.#options.appBundleId,
         appVersion: this.#options.appVersion,
         helperAppPath: installed.path,
@@ -765,16 +1079,35 @@ export class ComputerUseService {
           ownerInputVersion,
           videoProfile,
           loginText,
+          lockedUseAvailable,
+          lockedUseConsole,
         }) => {
+          if (this.#stopped || this.#client !== client) return;
           this.#loginReceiver = loginText ?? null;
           this.#ownerViewVersion = ownerViewVersion;
           this.#ownerInputVersion = ownerInputVersion;
           this.#videoProfile = videoProfile;
+          this.#lockedUseConsole = lockedUseConsole;
+          this.#lockedUseAvailable = lockedUseAvailable ?? true;
+          if (lockedUseConsole !== undefined && this.#lockedUseRuntimeFailure?.retryable) {
+            // A signed helper advertising the exact capability is stronger
+            // evidence than an earlier transient connection failure. A helper
+            // that explicitly refused the required restart remains a repair
+            // until the repair flow proves that process actually exited.
+            this.#lockedUseRuntimeFailure = undefined;
+            this.#setLockedUseStatus(this.#lockedUseInstallation);
+          }
           // Only a helper of this app's own protocol gets this far. A Mac whose
           // macOS lacks window groups still speaks it; the helper refuses each
           // window call with the sentence that says why.
           this.#computerUseVersion = 2;
           this.#lastKnownPermissions = permissions;
+          for (const listener of this.#capabilityListeners) listener();
+        },
+        onLockedUseAvailability: (available) => {
+          if (this.#stopped || this.#client !== client) return;
+          if (this.#lockedUseAvailable === available) return;
+          this.#lockedUseAvailable = available;
           for (const listener of this.#capabilityListeners) listener();
         },
         ...(this.#options.run === undefined ? {} : { run: this.#options.run }),
@@ -783,14 +1116,24 @@ export class ComputerUseService {
         verifierAppPath: bundledAppPath,
       });
       client.onEvent((event) => {
+        if (this.#stopped || this.#client !== client) return;
         for (const listener of Array.from(this.#helperEvents)) listener(event);
         // A session the person stopped may have been the last one.
         this.#scheduleIdleDisconnect();
       });
       client.onDisconnect(() => {
+        if (this.#stopped || this.#client !== client) return;
         this.#loginReceiver = null;
+        const hadLockedUse = this.#lockedUseConsole !== undefined;
+        this.#lockedUseAvailable = true;
+        this.#lockedUseConsole = undefined;
         for (const listener of Array.from(this.#helperDisconnects)) listener();
+        if (hadLockedUse) for (const listener of this.#capabilityListeners) listener();
       });
+      if (this.#stopped) {
+        await client.close().catch(() => undefined);
+        throw this.#shuttingDownFailure();
+      }
       this.#client = client;
       return client;
     })();
@@ -806,5 +1149,13 @@ export class ComputerUseService {
       },
     );
     return await untilComputerUseDeadline(creating, deadline, this.#now);
+  }
+
+  #requireCurrentClient(client: ComputerUseHelperClient): void {
+    if (this.#stopped || this.#client !== client) throw this.#shuttingDownFailure();
+  }
+
+  #shuttingDownFailure(): ComputerUseHelperFailure {
+    return new ComputerUseHelperFailure("failed", "Computer use is shutting down on this Mac.");
   }
 }

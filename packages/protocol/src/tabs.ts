@@ -139,8 +139,18 @@ export const TabCommandSchema = z.discriminatedUnion("type", [
 ]);
 export type TabCommand = z.infer<typeof TabCommandSchema>;
 export const TabCommandResultSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("tab.open"), tab: TabViewSchema, layout: TabLayoutViewSchema }),
-  z.object({ type: z.literal("tab.reopen"), tab: TabViewSchema, layout: TabLayoutViewSchema }),
+  z.object({
+    type: z.literal("tab.open"),
+    tab: TabViewSchema,
+    layout: TabLayoutViewSchema,
+    viewer: TabViewerSchema.optional(),
+  }),
+  z.object({
+    type: z.literal("tab.reopen"),
+    tab: TabViewSchema,
+    layout: TabLayoutViewSchema,
+    viewer: TabViewerSchema.optional(),
+  }),
   TabCloseResultSchema.extend({ type: z.literal("tab.close"), layout: TabLayoutViewSchema }),
   z.object({
     type: z.literal("tab.organize"),

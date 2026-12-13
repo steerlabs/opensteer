@@ -6,13 +6,13 @@ import {
   snapComposerSelection,
   type ComposerEditorHandle,
   type ComposerSelection,
-  type ComposerSnapshot,
   type ComposerToken,
 } from "@opensteer/client/references";
 import {
   memo,
   useLayoutEffect,
   useImperativeHandle,
+  useMemo,
   useReducer,
   useRef,
   useState,
@@ -181,15 +181,6 @@ export const ComposerEditor = memo(function ComposerEditor(props: ComposerEditor
     return true;
   };
 
-  const snapshot = (): ComposerSnapshot => ({
-    ...latest.current,
-    generation: revision.generation,
-  });
-
-  // Offsets for the text native holds now, which can run ahead of the last render.
-  const tokensNow = (): readonly ComposerToken[] =>
-    collectComposerTokens(latest.current.text, { previous: tokens });
-
   const show = (shown: string | null, at: ComposerSelection): void => {
     preview.current = shown;
     requestedSelection.current = at;
@@ -197,52 +188,94 @@ export const ComposerEditor = memo(function ComposerEditor(props: ComposerEditor
     render();
   };
 
-  useImperativeHandle(props.ref, (): ComposerEditorHandle => ({
-    focus: () =>
-      void editorFunctions(native.current)
-        ?.focus()
-        .catch(() => undefined),
-    blur: () =>
-      void editorFunctions(native.current)
-        ?.blur()
-        .catch(() => undefined),
-    containsFocus: () => focused.current,
-    readSnapshot: snapshot,
-    replace: (range, insert) => {
-      const current = latest.current.text;
-      const next = replaceComposerRange(current, range, insert, tokensNow());
-      requestedSelection.current = next.selection;
-      latest.current = { text: next.text, selection: next.selection, composing: false };
-      props.onChangeText(next.text);
-      props.onSelectionChange?.(next.selection);
-      render();
-    },
-    setSelection: (range) => {
-      const snapped = snapComposerSelection(latest.current.text, range, tokensNow());
-      void editorFunctions(native.current)
-        ?.setSelection(snapped.start, snapped.end)
-        .catch(() => undefined);
-    },
-    preview: (next) => show(next.text, next.selection),
-    // `value` is the draft, and the parent has already set it; a newer generation makes
-    // this a reset, which native applies over keystrokes it sent before.
-    restore: (next) => {
-      if (next.generation > revision.generation) revision.adopt(next.generation);
-      show(null, next.selection);
-    },
-    flushPendingInput: async (generation) => {
-      if (generation !== revision.generation) throw new Error("The composer was reset.");
-      const state = await editorFunctions(native.current)
-        ?.readState()
-        .catch(() => undefined);
-      if (generation !== revision.generation) throw new Error("The composer was reset.");
-      // Native has not applied the latest reset yet: what JS holds is the answer.
-      if (state === undefined || state.generation < generation) return snapshot();
-      if (state.eventCount < revision.eventCount) return snapshot();
-      deliver(state);
-      return { ...latest.current, generation };
-    },
-  }));
+  const callbacks = useRef({
+    deliver,
+    onChangeText: props.onChangeText,
+    onSelectionChange: props.onSelectionChange,
+    show,
+    tokens,
+  });
+  callbacks.current = {
+    deliver,
+    onChangeText: props.onChangeText,
+    onSelectionChange: props.onSelectionChange,
+    show,
+    tokens,
+  };
+
+  useImperativeHandle(
+    props.ref,
+    (): ComposerEditorHandle => ({
+      focus: () =>
+        void editorFunctions(native.current)
+          ?.focus()
+          .catch(() => undefined),
+      blur: () =>
+        void editorFunctions(native.current)
+          ?.blur()
+          .catch(() => undefined),
+      containsFocus: () => focused.current,
+      readSnapshot: () => ({
+        ...latest.current,
+        generation: revision.generation,
+      }),
+      replace: (range, insert) => {
+        const current = latest.current.text;
+        const currentTokens = collectComposerTokens(current, {
+          previous: callbacks.current.tokens,
+        });
+        const next = replaceComposerRange(current, range, insert, currentTokens);
+        requestedSelection.current = next.selection;
+        latest.current = { text: next.text, selection: next.selection, composing: false };
+        callbacks.current.onChangeText(next.text);
+        callbacks.current.onSelectionChange?.(next.selection);
+        render();
+      },
+      setSelection: (range) => {
+        const currentTokens = collectComposerTokens(latest.current.text, {
+          previous: callbacks.current.tokens,
+        });
+        const snapped = snapComposerSelection(latest.current.text, range, currentTokens);
+        void editorFunctions(native.current)
+          ?.setSelection(snapped.start, snapped.end)
+          .catch(() => undefined);
+      },
+      preview: (next) => callbacks.current.show(next.text, next.selection),
+      // `value` is the draft, and the parent has already set it; a newer generation makes
+      // this a reset, which native applies over keystrokes it sent before.
+      restore: (next) => {
+        if (next.generation > revision.generation) revision.adopt(next.generation);
+        callbacks.current.show(null, next.selection);
+      },
+      flushPendingInput: async (generation) => {
+        if (generation !== revision.generation) throw new Error("The composer was reset.");
+        const state = await editorFunctions(native.current)
+          ?.readState()
+          .catch(() => undefined);
+        if (generation !== revision.generation) throw new Error("The composer was reset.");
+        // Native has not applied the latest reset yet: what JS holds is the answer.
+        if (state === undefined || state.generation < generation) {
+          return { ...latest.current, generation: revision.generation };
+        }
+        if (state.eventCount < revision.eventCount) {
+          return { ...latest.current, generation: revision.generation };
+        }
+        callbacks.current.deliver(state);
+        return { ...latest.current, generation };
+      },
+    }),
+    [revision],
+  );
+
+  const typographyJson = useMemo(
+    () =>
+      JSON.stringify({
+        fontSize: type.body.fontSize * scale,
+        lineHeight,
+        paddingVertical: props.paddingVertical,
+      }),
+    [lineHeight, props.paddingVertical, scale],
+  );
 
   const minHeight = lineHeight + props.paddingVertical * 2;
   return (
@@ -276,11 +309,7 @@ export const ComposerEditor = memo(function ComposerEditor(props: ComposerEditor
         props.style,
       ]}
       themeJson={theme}
-      typographyJson={JSON.stringify({
-        fontSize: type.body.fontSize * scale,
-        lineHeight,
-        paddingVertical: props.paddingVertical,
-      })}
+      typographyJson={typographyJson}
     />
   );
 });

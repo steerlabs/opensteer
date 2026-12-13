@@ -192,38 +192,51 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
   // on the threshold does not flip it. A page borrows the sidebar's room
   // without changing that, so leaving it finds the sidebar as room left it.
   const previous = useRef<SidebarArrangement>({ mode: "drawer" });
-  const shell = deriveShell({
-    bounds: props.bounds,
-    fontScale,
-    insets,
-    page,
-    previous: previous.current,
-    ready,
-    regions,
-    rtl,
-  });
+  const shell = useMemo(
+    () =>
+      deriveShell({
+        bounds: props.bounds,
+        fontScale,
+        insets,
+        page,
+        previous: previous.current,
+        ready,
+        regions,
+        rtl,
+      }),
+    [fontScale, insets, page, props.bounds, ready, regions, rtl],
+  );
   useLayoutEffect(() => {
     if (!page) previous.current = shell.sidebar;
   });
   const column = shell.sidebar.mode === "column" ? shell.sidebar : null;
   const measured = props.bounds.width > 0 && props.bounds.height > 0;
-  const contentEdges = edgesAround(props.bounds, shell.content, rtl);
-  const sidebarEdges =
-    shell.sidebarRect === null ? null : edgesAround(props.bounds, shell.sidebarRect, rtl);
+  const contentEdges = useMemo(
+    () => edgesAround(props.bounds, shell.content, rtl),
+    [props.bounds, rtl, shell.content],
+  );
+  const sidebarEdges = useMemo(
+    () => (shell.sidebarRect === null ? null : edgesAround(props.bounds, shell.sidebarRect, rtl)),
+    [props.bounds, rtl, shell.sidebarRect],
+  );
   // The stack keeps to its own span: after the column, or alone on the larger
   // side of any fold it is not beside. Margins, not a new parent, so the stack
   // keeps its place in the tree.
-  const contentPlace = measured
-    ? {
-        flex: 0,
-        marginBottom: contentEdges.bottom,
-        marginStart:
-          contentEdges.start -
-          (sidebarEdges === null ? 0 : sidebarEdges.start + (column?.width ?? 0)),
-        marginTop: contentEdges.top,
-        width: shell.content.width,
-      }
-    : styles.fill;
+  const contentPlace = useMemo(
+    () =>
+      measured
+        ? {
+            flex: 0,
+            marginBottom: contentEdges.bottom,
+            marginStart:
+              contentEdges.start -
+              (sidebarEdges === null ? 0 : sidebarEdges.start + (column?.width ?? 0)),
+            marginTop: contentEdges.top,
+            width: shell.content.width,
+          }
+        : styles.fill,
+    [column?.width, contentEdges, measured, shell.content.width, sidebarEdges],
+  );
   const geometry = `${shell.sidebar.mode}:${shell.content.x},${shell.content.y},${shell.content.width},${shell.content.height}`;
   const docked = column !== null;
   // A tab opens out of its card only where its page takes the very room the grid has: the whole
@@ -457,6 +470,88 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     ],
   );
 
+  // Memoized independently of `visible` so frame 1 of a drawer swipe never re-renders the stack.
+  const stage = useMemo(
+    () => (
+      /* The children keep their place in this row whatever the window
+         does: the column and its gap come and go before them. */
+      <View style={styles.row}>
+        {column === null ? null : (
+          <Animated.View
+            entering={appear}
+            exiting={exit}
+            style={[
+              styles.column,
+              {
+                marginBottom: sidebarEdges?.bottom ?? 0,
+                marginStart: sidebarEdges?.start ?? 0,
+                marginTop: sidebarEdges?.top ?? 0,
+                width: column.width,
+              },
+            ]}
+          >
+            <Pane clearance={shell.sidebarClearance} style={styles.fill} testID="sidebar-column">
+              <SidebarPanel
+                actions={actions}
+                clearanceBottom={shell.sidebarClearance.bottom}
+                clearanceTop={shell.sidebarClearance.top}
+                deploymentId={deploymentId}
+                destination={destination}
+                docked
+                key={deploymentId}
+                scroll={scrollMemory}
+                shelves={shelfMemory}
+                selectedThreadId={selectedThreadId}
+                viewedThreadId={viewedThreadId}
+                visible
+                width={column.width}
+              />
+            </Pane>
+          </Animated.View>
+        )}
+        <Pane
+          clearance={shell.contentClearance}
+          geometry={geometry}
+          style={contentPlace}
+          testID="stack-column"
+        >
+          <TabZoomLayer enabled={wholeSurface}>
+            <TabDockLayer
+              covered={covered}
+              current={dock}
+              onSelect={switchPlace}
+              placement={deploymentId === null || docked ? null : verticalBar ? "rail" : "bar"}
+            >
+              {props.children}
+            </TabDockLayer>
+          </TabZoomLayer>
+        </Pane>
+      </View>
+    ),
+    [
+      actions,
+      column,
+      contentPlace,
+      covered,
+      deploymentId,
+      destination,
+      dock,
+      docked,
+      geometry,
+      props.children,
+      scrollMemory,
+      selectedThreadId,
+      shelfMemory,
+      shell.contentClearance,
+      shell.sidebarClearance,
+      sidebarEdges,
+      switchPlace,
+      verticalBar,
+      viewedThreadId,
+      wholeSurface,
+    ],
+  );
+
   return (
     <SidebarControlContext.Provider value={control}>
       <SidebarDockedContext.Provider value={docked}>
@@ -472,68 +567,7 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
             swipeOpen={atRoot && !docked}
             width={drawerWidth}
           >
-            {() => (
-              /* The children keep their place in this row whatever the window
-                 does: the column and its gap come and go before them. */
-              <View style={styles.row}>
-                {column === null ? null : (
-                  <Animated.View
-                    entering={appear}
-                    exiting={exit}
-                    style={[
-                      styles.column,
-                      {
-                        marginBottom: sidebarEdges?.bottom ?? 0,
-                        marginStart: sidebarEdges?.start ?? 0,
-                        marginTop: sidebarEdges?.top ?? 0,
-                        width: column.width,
-                      },
-                    ]}
-                  >
-                    <Pane
-                      clearance={shell.sidebarClearance}
-                      style={styles.fill}
-                      testID="sidebar-column"
-                    >
-                      <SidebarPanel
-                        actions={actions}
-                        clearanceBottom={shell.sidebarClearance.bottom}
-                        clearanceTop={shell.sidebarClearance.top}
-                        deploymentId={deploymentId}
-                        destination={destination}
-                        docked
-                        key={deploymentId}
-                        scroll={scrollMemory}
-                        shelves={shelfMemory}
-                        selectedThreadId={selectedThreadId}
-                        viewedThreadId={viewedThreadId}
-                        visible
-                        width={column.width}
-                      />
-                    </Pane>
-                  </Animated.View>
-                )}
-                <Pane
-                  clearance={shell.contentClearance}
-                  geometry={geometry}
-                  style={contentPlace}
-                  testID="stack-column"
-                >
-                  <TabZoomLayer enabled={wholeSurface}>
-                    <TabDockLayer
-                      covered={covered}
-                      current={dock}
-                      onSelect={switchPlace}
-                      placement={
-                        deploymentId === null || docked ? null : verticalBar ? "rail" : "bar"
-                      }
-                    >
-                      {props.children}
-                    </TabDockLayer>
-                  </TabZoomLayer>
-                </Pane>
-              </View>
-            )}
+            {stage}
           </SidebarDrawer>
         </SidebarVisibleContext.Provider>
       </SidebarDockedContext.Provider>

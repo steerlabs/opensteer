@@ -195,11 +195,10 @@ function OpenApp(props: {
   const [stage, setStage] = useState<number | null>(null);
   const width = stage ?? window.width - insets.left - insets.right - 2 * pageEdge;
   const metrics = useMemo(() => tileMetrics(width, window.fontScale), [width, window.fontScale]);
-  const measure = useCallback(
-    (event: LayoutChangeEvent) =>
-      setStage(Math.round(event.nativeEvent.layout.width) - 2 * pageEdge),
-    [],
-  );
+  const measure = useCallback((event: LayoutChangeEvent) => {
+    const next = Math.round(event.nativeEvent.layout.width) - 2 * pageEdge;
+    setStage((current) => (current === next ? current : next));
+  }, []);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -327,42 +326,80 @@ function OpenApp(props: {
     [choice, history, index, query, revision, typing],
   );
 
-  // Each ready Mac app's windows, asked only when approved apps or computer readiness change
-  // (never repeated on unrelated tab updates).
-  const readyApps = useMemo(
-    () =>
-      index.groups.flatMap((group) =>
-        group.kind !== "apps" || group.readiness !== null
-          ? []
-          : group.items.filter(
-              (app): app is ApprovedComputerApp & { target: { kind: "app" } } =>
-                app.target.kind === "app",
-            ),
-      ),
-    [index.groups],
+  const recent = useMemo(
+    () => library.recent.slice(0, metrics.columns * startPageRecentRows),
+    [library.recent, metrics.columns],
   );
+  // Ready Mac apps' windows for every visible Mac app tile — the chosen computer plus Pinned and
+  // Recent — batched in one commit rather than querying every computer eagerly.
+  const chosenMachineId = place?.machineId ?? null;
+  const readyApps = useMemo(() => {
+    const visibleConnections = new Set<string>();
+    for (const item of [...library.pinned, ...recent]) {
+      if (item.art.kind === "app" && item.result.available && item.result.notReady === undefined) {
+        visibleConnections.add(item.art.app.connectionId);
+      }
+    }
+    const seen = new Set<string>();
+    const apps: (ApprovedComputerApp & { target: { kind: "app" } })[] = [];
+    for (const group of index.groups) {
+      if (group.kind !== "apps" || group.readiness !== null) continue;
+      for (const app of group.items) {
+        if (app.target.kind !== "app") continue;
+        if (app.machineId !== chosenMachineId && !visibleConnections.has(app.connectionId))
+          continue;
+        if (seen.has(app.connectionId)) continue;
+        seen.add(app.connectionId);
+        apps.push(app as ApprovedComputerApp & { target: { kind: "app" } });
+      }
+    }
+    return apps;
+  }, [chosenMachineId, index.groups, library.pinned, recent]);
   const readyAppsKey = readyApps
     .map((app) => `${app.machineId}:${app.connectionId}:${app.target.app.bundleId}`)
     .join("\n");
   const readyAppsRef = useRef(readyApps);
   readyAppsRef.current = readyApps;
+  const pendingWindowsRef = useRef(new Map<string, Promise<readonly OwnerWindowInfo[] | null>>());
   useEffect(() => {
-    let current = true;
-    for (const app of readyAppsRef.current) {
+    pendingWindowsRef.current.clear();
+  }, [hostClient]);
+  const loadAppWindows = useCallback(
+    (app: ApprovedComputerApp & { target: { kind: "app" } }) => {
+      const key = `${app.machineId}:${app.connectionId}:${app.target.app.bundleId}`;
+      const existing = pendingWindowsRef.current.get(key);
+      if (existing !== undefined) return existing;
       // Each window by its opaque handle, so a pick opens exactly that window.
-      void hostClient.listComputerAppWindows(app.machineId, app.target.app).then(
-        (list) => {
-          if (current) setWindows((held) => new Map(held).set(app.connectionId, list));
-        },
-        () => {
-          if (current) setWindows((held) => new Map(held).set(app.connectionId, null));
-        },
-      );
-    }
+      const request = hostClient
+        .listComputerAppWindows(app.machineId, app.target.app)
+        .catch(() => null)
+        .finally(() => {
+          if (pendingWindowsRef.current.get(key) === request) pendingWindowsRef.current.delete(key);
+        });
+      pendingWindowsRef.current.set(key, request);
+      return request;
+    },
+    [hostClient],
+  );
+  useEffect(() => {
+    const apps = readyAppsRef.current;
+    if (apps.length === 0) return;
+    let current = true;
+    void Promise.allSettled(apps.map((app) => loadAppWindows(app))).then((settled) => {
+      if (!current) return;
+      setWindows((held) => {
+        const next = new Map(held);
+        settled.forEach((outcome, index) => {
+          const app = apps[index]!;
+          next.set(app.connectionId, outcome.status === "fulfilled" ? outcome.value : null);
+        });
+        return next;
+      });
+    });
     return () => {
       current = false;
     };
-  }, [hostClient, readyAppsKey]);
+  }, [loadAppWindows, readyAppsKey]);
 
   const stillHere = useCallback(
     () =>
@@ -412,24 +449,50 @@ function OpenApp(props: {
   const [pinRefusal, setPinRefusal] = useState<ActionLineValue | null>(null);
   const refusals = useRef(0);
   // Opening makes a tab; a lost answer may have made one, which the tab list then shows.
-  const opener = useScreenAction<TabTarget, void>(hostClient, "open-app-sheet", {
-    label: "open it",
-    done: "opened",
-    happened: "it opened",
-    execute: async (target) => {
-      const tab = await hostClient.openTab(target);
-      if (stillHere()) show(tab.tabId);
+  const opener = useScreenAction<TabTarget | (() => Promise<TabTarget | null>), void>(
+    hostClient,
+    "open-app-sheet",
+    {
+      label: "open it",
+      done: "opened",
+      happened: "it opened",
+      execute: async (input) => {
+        const target = typeof input === "function" ? await input() : input;
+        if (target === null) return;
+        const tab = await hostClient.openTab(target);
+        if (stillHere()) show(tab.tabId);
+      },
     },
-  });
-  /** Opens the target as a tab and shows it, unless the person left meanwhile. */
-  const openTarget = useCallback(
-    async (target: TabTarget, key: string, name: string, phone: boolean) => {
-      const machineId = "computerId" in target ? target.computerId : null;
-      setOpening({ key, machineId: machineId ?? null, name, phone });
+  );
+  const openingRef = useRef(false);
+  /** Resolves and opens a target as a tab, serialized so double-taps cannot race. */
+  const openResolvedTarget = useCallback(
+    async (
+      input: TabTarget | (() => Promise<TabTarget | null>),
+      key: string,
+      name: string,
+      machineId: string | null,
+      phone: boolean,
+    ) => {
+      if (openingRef.current) return;
+      openingRef.current = true;
+      setOpening({ key, machineId, name, phone });
       setPinRefusal(null);
-      await opener.run(target);
+      try {
+        await opener.run(input);
+      } finally {
+        openingRef.current = false;
+      }
     },
     [opener],
+  );
+  /** Opens the target as a tab and shows it, unless the person left meanwhile. */
+  const openTarget = useCallback(
+    (target: TabTarget, key: string, name: string, phone: boolean) => {
+      const machineId = "computerId" in target ? target.computerId : null;
+      return openResolvedTarget(target, key, name, machineId ?? null, phone);
+    },
+    [openResolvedTarget],
   );
   const { dismiss: dismissOpen } = opener;
   const dismiss = useCallback(() => {
@@ -522,18 +585,60 @@ function OpenApp(props: {
           openComputer(app.machineId);
         return;
       }
-      const only = app === null ? undefined : windows.get(app.connectionId);
       if (
         app !== null &&
+        app.target.kind === "app" &&
         openingKey === null &&
         result.available &&
-        result.action.kind === "open-tab" &&
-        only?.length === 1
-      )
-        openWindow(item, app, only[0]!);
-      else choose(result);
+        result.action.kind === "open-tab"
+      ) {
+        const known = windows.get(app.connectionId);
+        if (known !== undefined) {
+          if (known?.length === 1) openWindow(item, app, known[0]!);
+          else choose(result);
+          return;
+        }
+        const computerApp = app as ApprovedComputerApp & { target: { kind: "app" } };
+        const fallbackTarget = result.action.target;
+        void openResolvedTarget(
+          async () => {
+            const listed = await loadAppWindows(computerApp);
+            if (mounted.current) {
+              setWindows((held) => {
+                if (held.get(computerApp.connectionId) === listed) return held;
+                const next = new Map(held);
+                next.set(computerApp.connectionId, listed);
+                return next;
+              });
+            }
+            if (!stillHere()) return null;
+            return listed?.length === 1
+              ? {
+                  computerId: DeviceIdSchema.parse(computerApp.machineId),
+                  kind: "window",
+                  windowId: listed[0]!.windowId,
+                }
+              : fallbackTarget;
+          },
+          result.key,
+          computerApp.name,
+          computerApp.machineId,
+          false,
+        );
+        return;
+      }
+      choose(result);
     },
-    [choose, openComputer, openWindow, openingKey, windows],
+    [
+      choose,
+      loadAppWindows,
+      openComputer,
+      openResolvedTarget,
+      openWindow,
+      openingKey,
+      stillHere,
+      windows,
+    ],
   );
   const menuFor = useCallback(
     (item: StartPageItem): readonly TileMenuEntry[] => {
@@ -598,7 +703,6 @@ function OpenApp(props: {
     );
   };
 
-  const recent = library.recent.slice(0, metrics.columns * startPageRecentRows);
   // A line for where each lives only in a row where something says it (a Mac app's computer, a
   // phone), so a row of sites stays short and each row's names stay level.
   const rowSays = (items: readonly StartPageItem[]): readonly boolean[] =>
@@ -611,10 +715,10 @@ function OpenApp(props: {
 
   // The chrome at the foot: its height is the page's foot, so nothing is left under it.
   const [footHeight, setFootHeight] = useState(touchTarget + space[48]);
-  const measureFoot = useCallback(
-    (event: LayoutChangeEvent) => setFootHeight(Math.round(event.nativeEvent.layout.height)),
-    [],
-  );
+  const measureFoot = useCallback((event: LayoutChangeEvent) => {
+    const next = Math.round(event.nativeEvent.layout.height);
+    setFootHeight((current) => (current === next ? current : next));
+  }, []);
   const prompt = browsing ? "Search websites, apps and devices" : "Search apps and devices";
 
   return (

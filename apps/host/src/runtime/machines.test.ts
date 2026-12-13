@@ -665,6 +665,22 @@ describe("Machines projection", () => {
       expect(projected).toMatchObject({ permissions, state });
     });
 
+    it.each(["interactive", "locked-available", "locked", "inactive", "unknown"] as const)(
+      "projects %s independently of permissions",
+      (macSession) => {
+        const status = macosApp([{ operation: "observe", remedy: null, state: "ready" }]);
+        const result = project([{ ...status, macSession }]);
+        const taskReady = macSession === "interactive" || macSession === "locked-available";
+        expect(result.computerUse).toMatchObject({
+          permissions: { accessibility: "granted", screenRecording: "granted" },
+          state: taskReady ? "ready" : "unavailable",
+          detail: taskReady ? null : expect.any(String),
+          macSession,
+        });
+        expect(result.apps?.[0]?.operations).toEqual(status.operations);
+      },
+    );
+
     it("says nothing about the grants when the helper is unavailable for another reason", () => {
       expect(
         project([

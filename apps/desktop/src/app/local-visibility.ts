@@ -1,13 +1,43 @@
 import type { PowerMonitor, SystemPreferences } from "electron";
+import type { MacSessionState } from "@opensteer/protocol";
 
-/** Native facts about this viewer; they never suspend a Runner or browser host. */
+type Listener<T> = (value: T) => void;
+
+/** A projection only notifies when its own value changes. */
+function projection<T>(initial: T) {
+  let value = initial;
+  const listeners = new Set<Listener<T>>();
+  return {
+    getSnapshot: () => value,
+    subscribe(listener: Listener<T>) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    update(next: T) {
+      if (value === next) return;
+      value = next;
+      for (const listener of listeners) listener(next);
+    },
+    clear: () => listeners.clear(),
+  };
+}
+
+/** One set of OS events. Display visibility, capture policy and native readiness
+ * intentionally have different semantics, especially during a resume. */
 export class DesktopLocalVisibility {
-  readonly #listeners = new Set<(visible: boolean) => void>();
   readonly #dispose: (() => void)[] = [];
-  #locked: boolean;
-  #suspended = false;
-  #screenAwake = true;
-  #sessionActive = true;
+  readonly getSnapshot: () => boolean;
+  readonly subscribe: (listener: Listener<boolean>) => () => void;
+  readonly screenLock: {
+    isLocked(): boolean;
+    subscribe(listener: Listener<boolean>): () => void;
+  };
+  readonly macSession: {
+    getSnapshot(): MacSessionState;
+    subscribe(listener: Listener<MacSessionState>): () => void;
+  };
 
   constructor(
     power: PowerMonitor,
@@ -17,125 +47,100 @@ export class DesktopLocalVisibility {
     >,
     platform: NodeJS.Platform,
   ) {
-    this.#locked = power.getSystemIdleState(1) === "locked";
-    const events: NodeJS.EventEmitter = power;
+    const sample = (): MacSessionState => {
+      const state = power.getSystemIdleState(1);
+      if (state === "locked") return "locked";
+      return state === "active" || state === "idle" ? "interactive" : "unknown";
+    };
+    let session = sample();
+    let viewerLocked = session === "locked";
+    let suspended = false;
+    let active = true;
+    let screenAwake = true;
+    const visible = projection(!viewerLocked);
+    const capture = projection(viewerLocked);
+    const readiness = projection(session);
+    this.getSnapshot = visible.getSnapshot;
+    this.subscribe = visible.subscribe;
+    this.screenLock = { isLocked: capture.getSnapshot, subscribe: capture.subscribe };
+    const publish = () => {
+      readiness.update(!active || suspended ? "inactive" : session);
+      capture.update(session === "locked");
+      visible.update(!viewerLocked && !suspended && active && screenAwake);
+    };
+    this.macSession = {
+      getSnapshot: () => {
+        // A transient unknown at wake may recover before the next request.
+        if (session === "unknown" && active && !suspended) {
+          session = sample();
+          if (session === "locked") viewerLocked = true;
+          publish();
+        }
+        return readiness.getSnapshot();
+      },
+      subscribe: readiness.subscribe,
+    };
     const observe = (
       event:
         | "lock-screen"
         | "unlock-screen"
         | "suspend"
         | "resume"
-        | "user-did-become-active"
-        | "user-did-resign-active",
+        | "user-did-resign-active"
+        | "user-did-become-active",
       update: () => void,
     ) => {
       const changed = () => {
-        const before = this.getSnapshot();
         update();
-        if (before !== this.getSnapshot())
-          for (const listener of this.#listeners) listener(this.getSnapshot());
+        publish();
       };
+      const events: NodeJS.EventEmitter = power;
       events.on(event, changed);
-      this.#dispose.push(() => {
-        events.off(event, changed);
-      });
+      this.#dispose.push(() => events.off(event, changed));
     };
     observe("lock-screen", () => {
-      this.#locked = true;
+      session = "locked";
+      viewerLocked = true;
     });
     observe("unlock-screen", () => {
-      this.#locked = false;
+      session = "interactive";
+      viewerLocked = false;
     });
     observe("suspend", () => {
-      this.#suspended = true;
+      suspended = true;
     });
+    const resample = () => {
+      session = sample();
+      // Visibility stays conservative until the explicit unlock notification.
+      viewerLocked ||= session === "locked";
+    };
     observe("resume", () => {
-      this.#suspended = false;
-      this.#locked ||= power.getSystemIdleState(1) === "locked";
+      suspended = false;
+      resample();
     });
     if (platform === "darwin") {
       observe("user-did-resign-active", () => {
-        this.#sessionActive = false;
+        active = false;
       });
       observe("user-did-become-active", () => {
-        this.#sessionActive = true;
+        active = true;
+        resample();
       });
-      // Display sleep does not suspend the computer, so powerMonitor's suspend
-      // event alone would leave a locally visible document consuming pictures.
       for (const [notification, awake] of [
         ["NSWorkspaceScreensDidSleepNotification", false],
         ["NSWorkspaceScreensDidWakeNotification", true],
       ] as const) {
         const id = preferences.subscribeWorkspaceNotification(notification, () => {
-          const before = this.getSnapshot();
-          this.#screenAwake = awake;
-          if (before !== this.getSnapshot())
-            for (const listener of this.#listeners) listener(this.getSnapshot());
+          screenAwake = awake;
+          publish();
         });
         this.#dispose.push(() => preferences.unsubscribeWorkspaceNotification(id));
       }
     }
+    this.#dispose.push(visible.clear, capture.clear, readiness.clear);
   }
-
-  getSnapshot = (): boolean =>
-    !this.#locked && !this.#suspended && this.#screenAwake && this.#sessionActive;
-
-  subscribe = (listener: (visible: boolean) => void): (() => void) => {
-    this.#listeners.add(listener);
-    return () => {
-      this.#listeners.delete(listener);
-    };
-  };
 
   dispose(): void {
     for (const dispose of this.#dispose.splice(0)) dispose();
-    this.#listeners.clear();
-  }
-}
-
-/**
- * Tracks OS screen-lock state across macOS and Windows for capture source policy.
- * Deliberately ignores display sleep / window visibility so unlocked display sleep
- * keeps using GPU tab capture while real OS screen locks switch to trackless stills.
- */
-export class DesktopScreenLockState {
-  readonly #listeners = new Set<(locked: boolean) => void>();
-  readonly #dispose: (() => void)[] = [];
-  #locked: boolean;
-
-  constructor(power: PowerMonitor) {
-    this.#locked = power.getSystemIdleState(1) === "locked";
-    const events: NodeJS.EventEmitter = power;
-    const setLocked = (next: boolean) => {
-      if (this.#locked === next) return;
-      this.#locked = next;
-      for (const listener of this.#listeners) listener(this.#locked);
-    };
-    const onLock = () => setLocked(true);
-    const onUnlock = () => setLocked(false);
-    const onResume = () => setLocked(power.getSystemIdleState(1) === "locked");
-
-    events.on("lock-screen", onLock);
-    events.on("unlock-screen", onUnlock);
-    events.on("resume", onResume);
-    this.#dispose.push(
-      () => events.off("lock-screen", onLock),
-      () => events.off("unlock-screen", onUnlock),
-      () => events.off("resume", onResume),
-    );
-  }
-
-  isLocked = (): boolean => this.#locked;
-
-  subscribe = (listener: (locked: boolean) => void): (() => void) => {
-    this.#listeners.add(listener);
-    return () => {
-      this.#listeners.delete(listener);
-    };
-  };
-
-  dispose(): void {
-    for (const dispose of this.#dispose.splice(0)) dispose();
-    this.#listeners.clear();
   }
 }

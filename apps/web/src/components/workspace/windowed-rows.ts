@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 /** A row the list draws, or a spacer standing in for the rows between two it draws. */
 export type WindowItem = { readonly index: number } | { readonly spacer: number };
@@ -52,7 +52,7 @@ export function windowPlan(input: {
 
 interface Measured {
   readonly height: number;
-  readonly size: number;
+  readonly marginTop: number;
 }
 
 /**
@@ -71,26 +71,56 @@ export function useWindowedRows(input: {
   readonly pinned: readonly string[];
   readonly all: boolean;
 }): readonly WindowItem[] {
-  const { all, keys, list } = input;
+  const { all, estimate, keys, list, pinned: pinnedKeys } = input;
   const rows = input.rows ?? list;
   const measured = useRef(new Map<string, Measured>());
   // Where the list stands; a scroll or resize that keeps the same rows drawn renders nothing.
   const scroll = useRef({ top: 0, height: 0 });
   const [view, setView] = useState({ gap: 0, version: 0 });
-  const sizes = keys.map((key, index) => measured.current.get(key)?.size ?? input.estimate(index));
-  const at = new Map(keys.map((key, index) => [key, index]));
-  const pinned = input.pinned.flatMap((key) => (at.has(key) ? [at.get(key)!] : []));
-  const plan: readonly WindowItem[] = all
-    ? keys.map((_, index) => ({ index }))
-    : windowPlan({
-        sizes,
-        gap: view.gap,
-        top: scroll.current.top,
-        // Before the list is measured, a window as tall as the screen.
-        height: scroll.current.height || window.innerHeight,
-        overscan,
-        pinned,
-      });
+  const at = useMemo(() => {
+    const map = new Map<string, number>();
+    for (let index = 0; index < keys.length; index++) map.set(keys[index]!, index);
+    // Drop measurements for closed rows so the map never grows unbounded over a long session.
+    if (measured.current.size > map.size) {
+      for (const key of measured.current.keys()) {
+        if (!map.has(key)) measured.current.delete(key);
+      }
+    }
+    return map;
+  }, [keys]);
+  const sizes = useMemo(
+    () =>
+      keys.map((key, index) => {
+        const held = measured.current.get(key);
+        return held ? held.height + held.marginTop + view.gap : estimate(index);
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [estimate, keys, view.gap, view.version],
+  );
+  const pinned = useMemo(() => {
+    const out: number[] = [];
+    for (const key of pinnedKeys) {
+      const index = at.get(key);
+      if (index !== undefined) out.push(index);
+    }
+    return out;
+  }, [at, pinnedKeys]);
+  const plan: readonly WindowItem[] = useMemo(
+    () =>
+      all
+        ? keys.map((_, index) => ({ index }))
+        : windowPlan({
+            sizes,
+            gap: view.gap,
+            top: scroll.current.top,
+            // Before the list is measured, a window as tall as the screen.
+            height: scroll.current.height || window.innerHeight,
+            overscan,
+            pinned,
+          }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [all, keys, pinned, sizes, view.gap, view.version],
+  );
   const latest = useRef({ plan, sizes, gap: view.gap });
   latest.current = { plan, sizes, gap: view.gap };
 
@@ -104,14 +134,15 @@ export function useWindowedRows(input: {
       const key = row.dataset.motionKey;
       if (key === undefined) continue;
       const height = row.offsetHeight;
+      const marginTop = parseFloat(getComputedStyle(row).marginTop) || 0;
       const held = measured.current.get(key);
-      if (held?.height === height) continue;
-      const size = height + (parseFloat(getComputedStyle(row).marginTop) || 0) + gap;
-      measured.current.set(key, { height, size });
-      if (Math.abs((held?.size ?? -1) - size) > 0.5) changed = true;
+      if (held && held.height === height && held.marginTop === marginTop) continue;
+      measured.current.set(key, { height, marginTop });
+      if (!held || Math.abs(held.height + held.marginTop - (height + marginTop)) > 0.5)
+        changed = true;
     }
     if (changed || gap !== view.gap) setView((current) => ({ gap, version: current.version + 1 }));
-  });
+  }, [all, keys, plan, rows, view.gap]);
 
   // After commit, not in layout: a parent list's ref is attached after its children's layout effects.
   useEffect(() => {

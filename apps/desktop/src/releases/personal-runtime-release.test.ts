@@ -78,6 +78,18 @@ describe("Personal runtime release", () => {
     expect(release.identity.manifestSha256).toMatch(/^[a-f0-9]{64}$/u);
   });
 
+  it("rechecks nested executables after a successful verification", async () => {
+    const directory = await releaseDirectory();
+    const options = { architecture: "arm64", operatingSystem: "linux" };
+    const { entrypoints } = await readPersonalRuntimeRelease(directory, options);
+    await chmod(entrypoints.host, 0o755);
+    await writeFile(entrypoints.host, "tampered");
+    await chmod(entrypoints.host, 0o555);
+    await expect(readPersonalRuntimeRelease(directory, options)).rejects.toThrow(
+      /bin\/host failed release verification/u,
+    );
+  });
+
   it("rejects the wrong architecture and a changed artifact", async () => {
     const directory = await releaseDirectory();
     await expect(

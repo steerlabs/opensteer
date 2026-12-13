@@ -1,6 +1,7 @@
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import LockedUseCore
 
 /// One of the app's windows as an observation saw it, front to back.
 ///
@@ -142,6 +143,7 @@ public final class HelperSession {
   /// A session belongs to the connection that opened it and closes when that
   /// connection drops.
   let runId: String?
+  let lockedUseLease: LockedUseLease?
   public let connectionID: Int
   public private(set) var apps: [String: AppSessionState] = [:]
   /// The process each app was last observed in, so the main actor can notice
@@ -154,8 +156,12 @@ public final class HelperSession {
   /// so work that is mid-flight when the person presses `Stop` finds out.
   public let cancellation = SessionCancellation()
 
-  init(sessionId: String, connectionID: Int, runId: String? = nil) {
+  init(
+    sessionId: String, connectionID: Int, runId: String? = nil,
+    lockedUseLease: LockedUseLease? = nil
+  ) {
     self.runId = runId
+    self.lockedUseLease = lockedUseLease
     self.sessionId = sessionId
     self.connectionID = connectionID
   }
