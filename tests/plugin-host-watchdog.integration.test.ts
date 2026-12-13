@@ -110,8 +110,20 @@ test("a job that blocks workerd stops being woken after repeated watchdog kills,
   expect(due.map((row) => row.pluginId)).not.toContain(spinner);
   expect(due.map((row) => row.pluginId)).toContain(steady);
 
-  // The steady plugin goes on being woken.
-  await woken(steady);
+  // A restarted Home keeps the stop, which is stored with the plugin, not held in memory: it goes
+  // on waking the steady plugin on the same schedule, twice, and never the spinner.
+  await f.restart();
+  const admitted: string[] = [];
+  const record = (id: string) => void admitted.push(id);
+  f.events.on("admitted", record);
+  try {
+    await woken(steady);
+    await woken(steady);
+  } finally {
+    f.events.off("admitted", record);
+  }
+  expect(admitted).not.toContain(spinner);
+  expect(await f.storage.state(spinner)).toMatchObject({ backgroundStopped: killedMessage });
 
   // Activating the spinner's current version, as `plugins.version.activate` does, wakes it again.
   const resumed = woken(spinner);
