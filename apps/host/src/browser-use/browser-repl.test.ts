@@ -18,6 +18,9 @@ import {
   type BrowserUsePort,
 } from "./browser-repl-service.js";
 
+// These programs run in a real interpreter worker thread.
+vi.setConfig({ testTimeout: 30_000 });
+
 const root = { tabId: "tab-root", targetId: "target-root", sessionId: "cdp-root" };
 const other = { tabId: "tab-other", targetId: "target-other", sessionId: "cdp-other" };
 const png =
