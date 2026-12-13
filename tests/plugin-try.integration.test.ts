@@ -22,6 +22,10 @@ beforeAll(async () => {
   );
   const consent = await f.home.service.reviewAccountLink(target, owner);
   await f.home.service.linkAccount({ ...target, account: account.id, consent }, owner);
+  // An installed engine plugin has no source repository until the engine attaches one in the
+  // background. An engine attaches every missing one before it reports ready, so once a restarted
+  // Home's engine answers, no try sees that record change.
+  await f.restart();
   const [linked] = await f.home.service.installed({ plugins: [plugin.id] }, owner);
   expect(linked?.links).toMatchObject([{ account: account.id, current: true }]);
   await mkdir(join(f.directory, "draft/migrations"), { recursive: true });
