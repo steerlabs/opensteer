@@ -557,7 +557,7 @@ export class StreamEncoderWorker {
       if (this.#closed || !this.#encoder || this.#stale) return true;
       encodedFrame = this.#submitToEncoder(frame, width, height, refineGeneration);
     } catch (error) {
-      this.#fail(error instanceof Error ? error.message : "encode-failed");
+      this.#failEncode(error);
     } finally {
       encodedFrame?.close();
       frame.close();
@@ -709,7 +709,7 @@ export class StreamEncoderWorker {
 
       encodedFrame = this.#submitToEncoder(frame, width, height, refineGeneration);
     } catch (error) {
-      this.#fail(error instanceof Error ? error.message : "encode-failed");
+      this.#failEncode(error);
     } finally {
       encodedFrame?.close();
       frame.close();
@@ -1536,6 +1536,10 @@ export class StreamEncoderWorker {
       clearInterval(this.#watchdogTimer);
       this.#watchdogTimer = null;
     }
+  }
+
+  #failEncode(error: unknown): void {
+    this.#fail(error instanceof Error ? error.message : "encode-failed");
   }
 
   #fail(reason: string): void {
