@@ -10,7 +10,8 @@ name: Mobile iOS release
 # EAS Submit uploads only. Keep the App Store version on manual release when submitting
 # for App Review. After approval, publish the paired desktop, update released-api.ts,
 # rerun the candidate check at the approved SHA, then release the phone in App Store Connect.
-# A desktop and phone that cannot overlap need a bridging release before either can ship.
+# A desktop and phone that no build can bridge are listed in releasingTogether
+# (released-api.ts) so each is checked with the other counted as live.
 # Fingerprints are computed on the macOS runner that builds, because a commit fingerprints
 # differently on another OS. Nothing runs until the MOBILE_EAS_PROJECT_ID variable is set.
 on:

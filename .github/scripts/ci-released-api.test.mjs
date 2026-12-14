@@ -46,12 +46,12 @@ function fixture(t) {
   tag(buildTag("stable", "0.1.11", "b".repeat(40)));
   tag(ota("stable", "0.1.11", "b".repeat(40)));
   const releases = [
-    { surface: "desktop-stable", version: "0.1.10", minimum: 67, current: 67 },
-    { surface: "desktop-beta", version: "0.1.10", minimum: 80, current: 80 },
-    { surface: "ios-app-store", version: "0.1.8", minimum: 67, current: 67 },
-    { surface: "ios-testflight", version: "0.1.10", minimum: 80, current: 80 },
+    { surface: "desktop-stable", minimum: 67, current: 67 },
+    { surface: "desktop-beta", minimum: 80, current: 80 },
+    { surface: "ios-app-store", minimum: 67, current: 67 },
+    { surface: "ios-testflight", minimum: 80, current: 80 },
   ];
-  return { root, git, commit, tag, ota, old, current, releases };
+  return { root, git, commit, tag, ota, old, current, releases, appStore: "0.1.8", together: [] };
 }
 
 test("checks numeric tag order, historical exact APIs, and the live App Store fingerprint only", async (t) => {
@@ -67,6 +67,20 @@ test("checks numeric tag order, historical exact APIs, and the live App Store fi
   }
   f.tag(f.ota("stable", "0.1.12"));
   await assert.rejects(checkReleasedApis(f), /ios-app-store/);
+});
+
+test("needs no record change for a release that keeps its window", async (t) => {
+  const f = fixture(t);
+  f.git("commit", "--allow-empty", "-m", "same window");
+  f.tag("v0.1.11-insider");
+  f.tag(f.ota("beta", "0.1.11"));
+  await checkReleasedApis(f);
+  f.commit(81, 80);
+  f.tag("v0.1.12-insider");
+  await assert.rejects(
+    checkReleasedApis(f),
+    /v0.1.12-insider serves API 80–81. Record {"surface":"desktop-beta","minimum":80,"current":81}/,
+  );
 });
 
 test("checks published Beta releases, skips drafts and unassociated tags, and verifies Apple independently", async (t) => {
@@ -118,5 +132,33 @@ test("a candidate may close gaps but cannot swap one for a different app or Home
   assert.throws(
     () => checkCandidate("ios-testflight", current, root, closed),
     /ios-testflight -> desktop-stable/,
+  );
+});
+
+test("checks releases recorded as going live together as one step", async (t) => {
+  const f = fixture(t);
+  const check = (surface, sha, together) =>
+    checkCandidate(surface, sha, f.root, f.releases, together);
+  // No build bridges 67 and 80, so either release alone locks someone out.
+  assert.throws(() => check("desktop-stable", f.current, []), /ios-app-store -> desktop-stable/);
+  assert.throws(() => check("ios-app-store", f.current, []), /ios-app-store -> desktop-stable/);
+  const together = [
+    { surface: "desktop-stable", sha: f.current },
+    { surface: "ios-app-store", sha: f.current },
+  ];
+  check("desktop-stable", f.current, together);
+  check("ios-app-store", f.current, together);
+  // A paired release still cannot open a gap elsewhere.
+  assert.throws(
+    () => check("desktop-stable", f.old, [{ surface: "ios-app-store", sha: f.current }]),
+    /with ios-app-store \(API 80–80\).*ios-app-store -> desktop-stable/,
+  );
+  await checkReleasedApis({ ...f, together });
+  const live = f.releases.map((r) =>
+    r.surface === "desktop-stable" ? { ...r, minimum: 80, current: 80 } : r,
+  );
+  await assert.rejects(
+    checkReleasedApis({ ...f, releases: live, together }),
+    /desktop-stable is live at API 80–80. Remove it from releasingTogether/,
   );
 });

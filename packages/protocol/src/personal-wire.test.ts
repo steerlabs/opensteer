@@ -257,8 +257,7 @@ describe("personal wire compatibility", () => {
       if (
         minimumHostApiVersion === 80 &&
         release.current === 67 &&
-        ((release.surface === "desktop-stable" && release.version === "0.1.808") ||
-          (release.surface === "ios-app-store" && release.version === "0.1.803"))
+        (release.surface === "desktop-stable" || release.surface === "ios-app-store")
       )
         continue;
       expect(release.current, release.surface).toBeGreaterThanOrEqual(minimumHostApiVersion);

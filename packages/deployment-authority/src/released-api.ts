@@ -26,19 +26,32 @@ export type ReleaseSurface = keyof typeof releaseSurfaces;
 
 export interface ReleasedApi extends ServedApiVersions {
   readonly surface: ReleaseSurface;
-  readonly version: string;
 }
 
 /**
- * Only replace a record once people can get the release. A draft, an upload or approval
- * pending manual release does not count. CI checks published tags and Apple's listing.
+ * The API window each surface's live release serves. Only the window is recorded, so a
+ * release that keeps its window needs no edit here. CI reads each window from the newest
+ * published tag; a draft, an upload or an approval pending manual release does not count.
  */
 export const releasedApis: readonly ReleasedApi[] = [
-  { surface: "desktop-stable", version: "0.1.808", minimum: 67, current: 67 },
-  { surface: "desktop-beta", version: "0.1.915", minimum: 80, current: 80 },
-  { surface: "ios-app-store", version: "0.1.803", minimum: 67, current: 67 },
-  { surface: "ios-testflight", version: "0.1.915", minimum: 80, current: 80 },
+  { surface: "desktop-stable", minimum: 67, current: 67 }, // desktop-v0.1.808
+  { surface: "desktop-beta", minimum: 80, current: 80 },
+  { surface: "ios-app-store", minimum: 67, current: 67 },
+  { surface: "ios-testflight", minimum: 80, current: 80 },
 ];
+
+/** The version Apple lists as live. Tags cannot say this: builds are tagged before review. */
+export const appStoreVersion = "0.1.803";
+
+/**
+ * Releases that no build can bridge, so they must go live together. Each one's release
+ * check counts the others as live. Approve the phone with manual release, publish the
+ * desktop, then release the phone at once. Remove the entries once both are live.
+ */
+export const releasingTogether: readonly {
+  readonly surface: ReleaseSurface;
+  readonly sha: string;
+}[] = [];
 
 // App -> Home. Remove each pair as soon as it overlaps. Never add one.
 export const existingApiGaps: readonly string[] = [
@@ -51,7 +64,7 @@ export const existingApiGaps: readonly string[] = [
 /** A desktop release replaces both its app and its Home in the same comparison. */
 export function releasedApiGaps(
   releases: readonly ReleasedApi[],
-  candidate?: ServedApiVersions & { readonly surface: ReleaseSurface },
+  candidates: readonly ReleasedApi[] = [],
 ): string[] {
   const surfaces = Object.keys(releaseSurfaces) as ReleaseSurface[];
   if (
@@ -59,9 +72,11 @@ export function releasedApiGaps(
     surfaces.some((surface) => !releases.some((r) => r.surface === surface))
   )
     throw new Error("Expected exactly one live release per surface");
-  if (candidate && !surfaces.includes(candidate.surface))
+  if (candidates.some((candidate) => !surfaces.includes(candidate.surface)))
     throw new Error("Unknown release surface");
-  const live = releases.map((r) => (candidate?.surface === r.surface ? candidate : r));
+  if (new Set(candidates.map((candidate) => candidate.surface)).size !== candidates.length)
+    throw new Error("Expected one candidate per surface");
+  const live = releases.map((r) => candidates.find((c) => c.surface === r.surface) ?? r);
   for (const { minimum, current, surface } of live)
     if (
       !Number.isSafeInteger(minimum) ||

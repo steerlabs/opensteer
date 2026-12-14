@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
 import {
+  appStoreVersion,
   existingApiGaps,
   releasedApiGaps,
   releasedApis,
+  releasingTogether,
 } from "../../packages/deployment-authority/src/released-api.ts";
 import { compareVersions, trackRecords } from "../../scripts/mobile-ios-release.ts";
 
@@ -44,21 +46,33 @@ function desktopTags(tags, pattern) {
 export async function checkReleasedApis({
   root = process.cwd(),
   releases = releasedApis,
+  appStore = appStoreVersion,
+  together = releasingTogether,
   request,
 } = {}) {
   const gaps = releasedApiGaps(releases);
+  for (const { surface, sha } of together) {
+    if (!/^[0-9a-f]{40}$/u.test(sha)) throw Error("Expected an exact release SHA");
+    const { minimum, current } = apiAt(root, sha);
+    const live = releases.find((r) => r.surface === surface);
+    if (live?.minimum === minimum && live.current === current)
+      throw Error(
+        `${surface} is live at API ${minimum}–${current}. Remove it from releasingTogether.`,
+      );
+  }
   if (JSON.stringify(gaps) !== JSON.stringify(existingApiGaps))
     throw Error(`Update the shrink-only list of live API gaps. Observed ${JSON.stringify(gaps)}`);
   const tags = git(root, "tag", "--list", "desktop-v*", "v*-insider", "mobile-ios-*").split("\n");
   const check = (surface, source) => {
     if (!source)
       throw Error(`No published ${surface} tag. Fetch tags before checking released APIs.`);
-    const { tag, version } = source;
+    const { tag } = source;
     const { minimum, current } = apiAt(root, `refs/tags/${tag}`);
+    // Only the window matters: a release that keeps its window needs no record change.
     const entry = releases.find((r) => r.surface === surface);
-    if (entry.version !== version || entry.minimum !== minimum || entry.current !== current)
+    if (entry.minimum !== minimum || entry.current !== current)
       throw Error(
-        `${tag} serves API ${minimum}–${current}. Update ${surface} in released-api.ts (found ${JSON.stringify(entry)}).`,
+        `${tag} serves API ${minimum}–${current}. Record ${JSON.stringify({ surface, minimum, current })} in released-api.ts (found ${JSON.stringify(entry)}).`,
       );
   };
   check("desktop-stable", desktopTags(tags, stable)[0]);
@@ -88,13 +102,13 @@ export async function checkReleasedApis({
   check("desktop-beta", insider);
   check("ios-testflight", trackRecords(tags, "beta", "update")[0]);
 
-  const { version } = releases.find((r) => r.surface === "ios-app-store");
+  const version = appStore;
   if (request) {
     const response = await request("https://itunes.apple.com/lookup?id=6790934479");
     if (!response.ok) throw Error(`Apple lookup failed (${response.status})`);
     const live = (await response.json()).results.find((r) => r.trackId === 6790934479)?.version;
     if (!live || live !== version)
-      throw Error(`Apple lists ${live}, released-api.ts records ${version}`);
+      throw Error(`Apple lists ${live}, released-api.ts records appStoreVersion ${version}`);
   }
   // A pending build or its OTA is invisible to installed phones on another fingerprint.
   // 0.1.803 predates the mobile release tags. Its source is the matching insider.
@@ -105,19 +119,39 @@ export async function checkReleasedApis({
       (record) => record.fingerprint === build.fingerprint,
     );
   const tag = update?.tag ?? build?.tag ?? (version === "0.1.803" ? "v0.1.803-insider" : undefined);
-  check("ios-app-store", tag && { tag, version });
+  check("ios-app-store", tag && { tag });
 }
 
-export function checkCandidate(surface, sha, root = process.cwd(), releases = releasedApis) {
-  if (!/^[0-9a-f]{40}$/u.test(sha)) throw Error("Expected an exact release SHA");
-  const candidate = { surface, ...apiAt(root, sha) };
+/**
+ * A release may not add an app -> Home pair that cannot connect. Releases recorded as
+ * going live together are counted as live, so a cutover no build can bridge is checked
+ * as one step instead of two that each lock someone out.
+ */
+export function checkCandidate(
+  surface,
+  sha,
+  root = process.cwd(),
+  releases = releasedApis,
+  together = releasingTogether,
+) {
+  const candidates = [{ surface, sha }, ...together.filter((r) => r.surface !== surface)].map(
+    (release) => {
+      if (!/^[0-9a-f]{40}$/u.test(release.sha)) throw Error("Expected an exact release SHA");
+      return { surface: release.surface, ...apiAt(root, release.sha) };
+    },
+  );
+  const [candidate] = candidates;
   const before = releasedApiGaps(releases);
-  const added = releasedApiGaps(releases, candidate).filter(
+  const added = releasedApiGaps(releases, candidates).filter(
     (pair) => !existingApiGaps.includes(pair) || !before.includes(pair),
   );
+  const paired = candidates
+    .slice(1)
+    .map((r) => ` with ${r.surface} (API ${r.minimum}–${r.current})`)
+    .join("");
   if (added.length)
     throw Error(
-      `Refusing ${surface} at ${sha} (API ${candidate.minimum}–${candidate.current}). Incompatible app -> Home pairs: ${added.join(", ")}`,
+      `Refusing ${surface} at ${sha} (API ${candidate.minimum}–${candidate.current})${paired}. Incompatible app -> Home pairs: ${added.join(", ")}`,
     );
 }
 
