@@ -35,12 +35,23 @@ export class DesktopShutdown {
   #updateRejected: ((error: Error) => void) | undefined;
   /** The system is ending this session: nothing hands off to an updater or relaunches. */
   #systemTerminating = false;
+  /**
+   * Every step finished, or an updater took over the exit (the app it relaunches is this
+   * process's child): nothing left running is for `beforeExit` to stop.
+   */
+  #settled = false;
 
   constructor(options: {
     readonly application: Pick<App, "on" | "exit">;
     readonly power: Pick<PowerMonitor, "on">;
     readonly log: ShutdownLog;
     readonly hideWindow?: () => void;
+    /**
+     * Runs synchronously as the process exits, however it exits, told whether this quit settled
+     * (`settled`). For what must happen while the process still exists, such as an AppImage's
+     * children stopping before its mount goes away.
+     */
+    readonly beforeExit?: (settled: boolean) => void;
   }) {
     this.#application = options.application;
     this.#log = options.log;
@@ -61,10 +72,12 @@ export class DesktopShutdown {
     });
     options.power.on("shutdown", (event?: { preventDefault(): void }) => {
       event?.preventDefault();
-      this.#terminate("system-shutdown");
+      this.terminate("system-shutdown");
     });
-    process.on("SIGTERM", () => this.#terminate("SIGTERM"));
-    process.on("SIGINT", () => this.#terminate("SIGINT"));
+    process.on("SIGTERM", () => this.terminate("SIGTERM"));
+    process.on("SIGINT", () => this.terminate("SIGINT"));
+    const beforeExit = options.beforeExit;
+    if (beforeExit) process.once("exit", () => beforeExit(this.#settled));
   }
 
   get requested(): boolean {
@@ -100,7 +113,8 @@ export class DesktopShutdown {
     this.#begin(reason, undefined);
   }
 
-  #terminate(reason: string): void {
+  /** The system is ending this session: quit, and hand nothing off to an updater or relaunch. */
+  terminate(reason: string): void {
     this.#systemTerminating = true;
     this.#cancelUnarmedHandoff?.();
     this.request(reason);
@@ -165,6 +179,7 @@ export class DesktopShutdown {
       }
       this.#log("desktop.shutdown.finished", { failed, elapsedMs: performance.now() - started });
       if (exited) return;
+      this.#settled = !failed;
       if (install && this.#systemTerminating) {
         this.#log("desktop.shutdown.update-skipped", {});
         this.#updateRejected?.(new Error("macOS ended the app before the update could finish."));
@@ -178,6 +193,7 @@ export class DesktopShutdown {
         // Electron closes windows before before-quit. The caller destroys them
         // after cleanup; allow Squirrel's subsequent app.quit through unchanged.
         this.#installing = true;
+        this.#settled = true;
         const handoffWatchdog = setTimeout(() => {
           this.#cancelUnarmedHandoff = undefined;
           this.#log("desktop.shutdown.handoff-deadline", {

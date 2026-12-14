@@ -1,4 +1,5 @@
 import { harnessCatalog } from "@opensteer/core";
+import { stripAppImageRuntimeEnv } from "@opensteer/shared/appImageEnv";
 import { networkEnvironmentNames } from "@opensteer/shared/safeMessage";
 import { selectEnvironment } from "@opensteer/shared/userEnvironment";
 import { spawn } from "node:child_process";
@@ -780,14 +781,17 @@ export function parseLoginShellEnvironment(output: Uint8Array): Record<string, s
  * The one allowlist for every environment the Desktop hands a child process —
  * the login-shell probe, the Windows account read, and the Personal stack's
  * own base environment — plus the Windows baseline on Windows. Names outside
- * it are the person's secrets, not the Deployment's configuration.
+ * it are the person's secrets, not the Deployment's configuration. On Linux an
+ * AppImage's own search paths go first: they point into a mount that is gone
+ * once Opensteer quits, and at its libraries instead of the person's.
  */
 export function filterUserEnvironment(
   source: Readonly<Record<string, string | undefined>>,
   platform: NodeJS.Platform = process.platform,
 ): Record<string, string> {
+  const environment = platform === "linux" ? stripAppImageRuntimeEnv(source) : source;
   return Object.fromEntries(
-    Object.entries(selectEnvironment(source, allowedEnvironmentNames, platform)).filter(
+    Object.entries(selectEnvironment(environment, allowedEnvironmentNames, platform)).filter(
       ([, value]) => value.length <= 32_768,
     ),
   );

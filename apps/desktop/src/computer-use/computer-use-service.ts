@@ -143,7 +143,10 @@ export interface ComputerUseServiceOptions {
   /** The one clock every deadline on this Mac is read against. */
   readonly now?: () => number;
   readonly platform?: NodeJS.Platform;
-  /** Why computer use is off on a platform without the helper, as the person reads it. */
+  /**
+   * Why computer use is off for this launch, as the person reads it: set where the launch runs no
+   * native helpers (a trial), whatever the platform.
+   */
   readonly unsupported?: string;
   readonly run?: ComputerUseHelperProcess;
   readonly teamId: string | null;
@@ -239,7 +242,7 @@ export class ComputerUseService {
   }
 
   get supported(): boolean {
-    return this.#platform === "darwin";
+    return this.#platform === "darwin" && this.#options.unsupported === undefined;
   }
 
   /** Reads the signed native installer's view; this never prompts or changes the Mac. */
@@ -260,7 +263,7 @@ export class ComputerUseService {
   async setLockedUse(enabled: boolean): Promise<DesktopLockedUseStatus> {
     let answer: DesktopLockedUseStatus | undefined;
     const operation = this.#lockedUseQueue.then(async () => {
-      if (!this.supported || this.#options.unsupported) {
+      if (!this.supported) {
         answer = {
           state: "unavailable",
           detail: this.#options.unsupported ?? desktopComputerUseUnsupported,
@@ -309,7 +312,7 @@ export class ComputerUseService {
   }
 
   async #refreshLockedUseStatus(): Promise<DesktopLockedUseStatus> {
-    if (!this.supported || this.#options.unsupported) {
+    if (!this.supported) {
       this.#setLockedUseStatus({
         state: "unavailable",
         detail: this.#options.unsupported ?? desktopComputerUseUnsupported,

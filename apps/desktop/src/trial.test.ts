@@ -7,7 +7,7 @@ import { createId } from "@opensteer/core";
 import { afterAll, describe, expect, it } from "vitest";
 import {
   desktopApplicationName,
-  desktopNativeHelperPlatform,
+  nativeHelpersEnabled,
   readDesktopConfiguration,
 } from "./config.js";
 import { registerDesktopOAuthProtocolClient } from "./account/oauth-protocol-client.js";
@@ -143,8 +143,8 @@ describe("a trial", () => {
 
   it("runs none of the helpers an installed Opensteer shares", () => {
     const { config } = trial(path.join(home, "Opensteer Trial"));
-    expect(desktopNativeHelperPlatform(config, "darwin")).not.toBe("darwin");
-    expect(desktopNativeHelperPlatform({ trial: null }, "darwin")).toBe("darwin");
+    expect(nativeHelpersEnabled(config)).toBe(false);
+    expect(nativeHelpersEnabled({ trial: null })).toBe(true);
   });
 
   it("leaves the installed app's callback scheme where it is", () => {

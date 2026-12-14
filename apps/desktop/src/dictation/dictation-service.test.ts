@@ -56,6 +56,7 @@ describe("Mac dictation ownership", () => {
     });
     for (const overrides of [
       { platform: "linux" },
+      { enabled: false },
       { osMajor: 24 },
       { arch: "x64" },
       { translated: true },
@@ -169,6 +170,9 @@ describe("Mac dictation ownership", () => {
   });
   for (const [overrides, reason] of [
     [{ platform: "linux" }, "platform"],
+    [{ platform: "win32" }, "platform"],
+    // A trial on a Mac runs no native helper: it reads as off macOS, as it always has.
+    [{ enabled: false }, "platform"],
     [{ osMajor: 24 }, "os"],
     [{ arch: "x64" }, "hardware"],
     [{ translated: true }, "hardware"],

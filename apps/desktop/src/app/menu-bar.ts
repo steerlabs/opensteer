@@ -1,8 +1,11 @@
 import type {
   BrowserWindow,
   BrowserWindowConstructorOptions,
+  Display,
   IpcMain,
   IpcMainInvokeEvent,
+  Menu,
+  MenuItemConstructorOptions,
   NativeImage,
   Rectangle,
   Screen,
@@ -14,6 +17,7 @@ import {
   MenuBarRowTargetSchema,
   MenuBarStatusSchema,
   MenuBarSwitchInputSchema,
+  menuBarWords,
   type MenuBarStatus,
   type MenuBarRowTarget,
 } from "@opensteer/client/computers";
@@ -113,6 +117,109 @@ export function menuBarPopoverBounds(item: Rectangle, workArea: Rectangle): Rect
   };
 }
 
+/**
+ * Beside the Windows taskbar, which may sit on any edge of the display. Its edge is the one where
+ * the work area stops short of the display; a taskbar that hides itself takes no room, so then it
+ * is the display edge nearest the item. The popover opens from that edge toward the middle of the
+ * screen, centred on the item and kept inside the work area.
+ */
+export function taskbarPopoverBounds(
+  item: Rectangle,
+  display: Pick<Display, "bounds" | "workArea">,
+): Rectangle {
+  const { width, height } = menuBarPopoverSize;
+  const { bounds, workArea } = display;
+  const gap = 8;
+  const workRight = workArea.x + workArea.width;
+  const workBottom = workArea.y + workArea.height;
+  const edges = ["bottom", "top", "right", "left"] as const;
+  const reserved = {
+    bottom: bounds.y + bounds.height - workBottom,
+    top: workArea.y - bounds.y,
+    right: bounds.x + bounds.width - workRight,
+    left: workArea.x - bounds.x,
+  };
+  const distance = {
+    bottom: bounds.y + bounds.height - (item.y + item.height),
+    top: item.y - bounds.y,
+    right: bounds.x + bounds.width - (item.x + item.width),
+    left: item.x - bounds.x,
+  };
+  const edge = edges.some((side) => reserved[side] > 0)
+    ? edges.reduce((best, side) => (reserved[side] > reserved[best] ? side : best))
+    : edges.reduce((best, side) => (distance[side] < distance[best] ? side : best));
+  const centredX = Math.round(item.x + item.width / 2 - width / 2);
+  const centredY = Math.round(item.y + item.height / 2 - height / 2);
+  const position =
+    edge === "bottom"
+      ? { x: centredX, y: Math.min(item.y, workBottom) - height - gap }
+      : edge === "top"
+        ? { x: centredX, y: Math.max(item.y + item.height, workArea.y) + gap }
+        : edge === "right"
+          ? { x: Math.min(item.x, workRight) - width - gap, y: centredY }
+          : { x: Math.max(item.x + item.width, workArea.x) + gap, y: centredY };
+  return {
+    x: Math.min(Math.max(position.x, workArea.x + gap), workRight - width - gap),
+    y: Math.min(Math.max(position.y, workArea.y + gap), workBottom - height - gap),
+    width,
+    height,
+  };
+}
+
+/**
+ * The status item's own menu, for trays that show only a menu: what the popover offers that
+ * needs no page, in the popover's words. `run` carries out a choice; `refresh` reads again what a
+ * choice changed, as the popover does after the same choices.
+ */
+export function trayMenuTemplate(
+  status: MenuBarStatus,
+  actions: DesktopMenuBarOptions["actions"],
+  run: (action: () => Promise<void>) => void,
+  refresh: () => void,
+): MenuItemConstructorOptions[] {
+  const runThenRefresh = (action: () => Promise<void>) => run(() => action().finally(refresh));
+  const separator: MenuItemConstructorOptions = { type: "separator" };
+  const { needsYou, openAtLogin } = status;
+  const phase = status.stop.phase;
+  return [
+    ...(needsYou
+      ? [
+          {
+            label: needsYou.line,
+            click: () => run(() => actions.openNeedsYou(needsYou.deploymentId)),
+          },
+          separator,
+        ]
+      : []),
+    phase === "stopping"
+      ? { label: menuBarWords("menubar.stopping"), enabled: false }
+      : phase === "stopped"
+        ? {
+            label: menuBarWords("menubar.resume"),
+            click: () => runThenRefresh(() => actions.resume()),
+          }
+        : {
+            label: menuBarWords("menubar.stopAll"),
+            click: () => runThenRefresh(() => actions.stop()),
+          },
+    separator,
+    { label: menuBarWords("menubar.open"), click: () => run(() => actions.openApp()) },
+    { label: menuBarWords("menubar.settings"), click: () => run(() => actions.openSettings()) },
+    ...(openAtLogin.available
+      ? [
+          {
+            label: menuBarWords("menubar.openAtLogin"),
+            type: "checkbox" as const,
+            checked: openAtLogin.on,
+            click: () => runThenRefresh(() => actions.setOpenAtLogin(!openAtLogin.on)),
+          },
+        ]
+      : []),
+    separator,
+    { label: menuBarWords("menubar.quit"), click: () => run(() => actions.quitCompletely()) },
+  ];
+}
+
 export interface DesktopMenuBarOptions {
   readonly service: Pick<
     DesktopMenuBarService,
@@ -130,8 +237,15 @@ export interface DesktopMenuBarOptions {
   };
   readonly ipcMain: Pick<IpcMain, "handle" | "removeHandler">;
   readonly screen: Pick<Screen, "getDisplayMatching">;
+  /**
+   * Where the status item lives: macOS's menu bar and the Windows taskbar open the popover under
+   * or beside it; Linux trays, which often report neither clicks nor where the item is, show the
+   * item's own menu instead.
+   */
+  readonly platform: NodeJS.Platform;
   readonly createTray: (image: NativeImage) => Tray;
   readonly createImage: (bitmap: Buffer, size: number) => NativeImage;
+  readonly createMenu: (template: MenuItemConstructorOptions[]) => Menu;
   readonly createWindow: (options: BrowserWindowConstructorOptions) => BrowserWindow;
   readonly webPreferences: WebPreferences;
   readonly log: ShutdownLog;
@@ -168,9 +282,15 @@ export class DesktopMenuBar {
       this.#image({ attention: false, unreachable: false, stopped: false }),
     );
     tray.setToolTip("Opensteer");
+    this.#tray = tray;
+    if (this.#options.platform === "linux") {
+      this.#detach = this.#options.service.subscribe(() => this.#pushMenu());
+      this.#pushMenu();
+      void this.#options.service.refresh().catch(() => undefined);
+      return;
+    }
     tray.on("click", () => void this.toggle());
     tray.on("right-click", () => void this.toggle());
-    this.#tray = tray;
     this.#register();
     this.#detach = this.#options.service.subscribe(() => this.#redraw());
     this.#redraw();
@@ -192,8 +312,11 @@ export class DesktopMenuBar {
     this.#cancelIdleDestroy();
     const popover = this.#window();
     const item = tray.getBounds();
+    const display = this.#options.screen.getDisplayMatching(item);
     popover.setBounds(
-      menuBarPopoverBounds(item, this.#options.screen.getDisplayMatching(item).workArea),
+      this.#options.platform === "win32"
+        ? taskbarPopoverBounds(item, display)
+        : menuBarPopoverBounds(item, display.workArea),
     );
     try {
       await this.#loaded;
@@ -370,6 +493,45 @@ export class DesktopMenuBar {
 
   #pushing = false;
   #pushAgain = false;
+
+  /** The Linux tray's menu, rebuilt from one full status at a time like the popover's pushes. */
+  #pushMenu(): void {
+    if (this.#pushing) {
+      this.#pushAgain = true;
+      return;
+    }
+    this.#pushing = true;
+    const { actions, createMenu, log, service } = this.#options;
+    const run = (action: () => Promise<void>) =>
+      void action().catch((error: unknown) =>
+        log("desktop.menu-bar.action-failed", {
+          message: error instanceof Error ? error.message : "failed",
+        }),
+      );
+    const refresh = () => void service.refresh().catch(() => undefined);
+    void (async () => {
+      do {
+        this.#pushAgain = false;
+        const status = MenuBarStatusSchema.parse(await service.status());
+        const tray = this.#tray;
+        if (!tray) return;
+        this.#drawIcon(status.icon);
+        tray.setContextMenu(createMenu(trayMenuTemplate(status, actions, run, refresh)));
+      } while (this.#pushAgain);
+    })()
+      .catch((error: unknown) =>
+        log("desktop.menu-bar.redraw-failed", {
+          message: error instanceof Error ? error.message : "failed",
+        }),
+      )
+      .finally(() => {
+        this.#pushing = false;
+        if (this.#pushAgain) {
+          this.#pushAgain = false;
+          this.#pushMenu();
+        }
+      });
+  }
 
   #drawIcon(icon: MenuBarIcon): void {
     if (this.#tray && this.#glyph !== JSON.stringify(icon)) this.#tray.setImage(this.#image(icon));

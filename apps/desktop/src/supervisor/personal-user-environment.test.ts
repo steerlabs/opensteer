@@ -100,6 +100,24 @@ describe("Personal user environment", () => {
     expect(filterUserEnvironment(source, "linux")).toEqual(source);
   });
 
+  it("drops an AppImage's own mount from PATH on Linux, and only there", () => {
+    const source = {
+      APPDIR: "/tmp/.mount_OpensteXYZ",
+      APPIMAGE: "/home/ada/Opensteer.AppImage",
+      HOME: "/home/ada",
+      LD_LIBRARY_PATH: "/tmp/.mount_OpensteXYZ/usr/lib",
+      PATH: "/tmp/.mount_OpensteXYZ/usr/bin:/usr/local/bin:/usr/bin",
+    };
+    expect(filterUserEnvironment(source, "linux")).toEqual({
+      HOME: "/home/ada",
+      PATH: "/usr/local/bin:/usr/bin",
+    });
+    expect(filterUserEnvironment(source, "darwin")).toEqual({
+      HOME: "/home/ada",
+      PATH: "/tmp/.mount_OpensteXYZ/usr/bin:/usr/local/bin:/usr/bin",
+    });
+  });
+
   it("parses only bounded path/config fields after the login-shell sentinel", () => {
     const output = Buffer.from(
       [

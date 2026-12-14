@@ -58,6 +58,8 @@ export interface PasswordsServiceOptions {
   >;
   /** A development desktop uses the development broker, and only it. */
   readonly development: boolean;
+  /** False where this launch runs no native helpers (a trial): unsupported, as off macOS. */
+  readonly enabled?: boolean;
   readonly homeDirectory?: string;
   readonly log?: (event: string, fields?: Readonly<Record<string, string>>) => void;
   readonly now?: () => number;
@@ -542,7 +544,10 @@ export class PasswordsService {
   }
 
   #unsupported(): DesktopPasswordsStatus | null {
-    if ((this.#options.platform ?? process.platform) !== "darwin") {
+    if (
+      this.#options.enabled === false ||
+      (this.#options.platform ?? process.platform) !== "darwin"
+    ) {
       return { availability: "unsupported", reason: "platform" };
     }
     const major = Number.parseInt((this.#options.osRelease ?? release)().split(".")[0] ?? "", 10);

@@ -19,6 +19,8 @@ export class DictationService {
   #used = new Set<string>();
   private readonly options: {
     client: DictationHelperClient;
+    /** False where this launch runs no native helpers (a trial): unavailable, as off macOS. */
+    enabled?: boolean;
     platform: string;
     arch: string;
     osMajor: number;
@@ -38,7 +40,8 @@ export class DictationService {
     return DictationAvailabilitySchema.parse(await this.options.client.call("availability"));
   }
   #ineligible(): DictationAvailability | null {
-    if (this.options.platform !== "darwin") return { available: false, reason: "platform" };
+    if (this.options.enabled === false || this.options.platform !== "darwin")
+      return { available: false, reason: "platform" };
     if (this.options.osMajor < 25) return { available: false, reason: "os" };
     if (this.options.arch !== "arm64" || this.options.translated)
       return { available: false, reason: "hardware" };
