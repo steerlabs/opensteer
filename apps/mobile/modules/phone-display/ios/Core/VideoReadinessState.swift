@@ -477,6 +477,7 @@ final class VideoDisplayWorker: @unchecked Sendable {
     }
     guard let sample else {
       workerToken?.released(header)
+      onRecoveryStarted?(gen)
       clearQueueOnVideoQueue(releaseCredit: true)
       workerWaitingForKey = true
       sampleBuilder.format = nil
@@ -585,5 +586,54 @@ final class VideoDisplayWorker: @unchecked Sendable {
       onRecoveryClearedPicture?(gen)
     }
     requestKeyframeOnVideoQueue(gen: gen)
+  }
+}
+
+/// Thread-safe fast-path gate allowing steady-state H.264 frames (whose subscription generation,
+/// picture fence, and config match the already-visible live video layer) to acknowledge directly
+/// on `videoQueue` without bouncing through the main thread. A monotonic `rev` fenced across
+/// `invalidate()` prevents delayed main-thread completions from re-arming the gate after any
+/// decoder flush, readiness loss, protected transition, or still presentation.
+public final class SteadyVideoGate: @unchecked Sendable {
+  private let lock = NSLock()
+  private var rev: UInt64 = 0
+  private var active: (gen: UInt64, fence: UInt64, config: MediaConfigBody?)?
+
+  public init() {}
+
+  public func currentRev() -> UInt64 {
+    lock.lock()
+    defer { lock.unlock() }
+    return rev
+  }
+
+  @discardableResult
+  public func markLive(
+    gen: UInt64,
+    fence: UInt64,
+    config: MediaConfigBody?,
+    expectedRev: UInt64? = nil
+  ) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    if let expectedRev, rev != expectedRev {
+      return false
+    }
+    active = (gen, fence, config)
+    return true
+  }
+
+  public func invalidate() {
+    lock.lock()
+    active = nil
+    rev &+= 1
+    lock.unlock()
+  }
+
+  public func matches(gen: UInt64, fence: UInt64, config: MediaConfigBody?) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let active else { return false }
+    return active.gen == gen && active.fence == fence && active.config == config
   }
 }

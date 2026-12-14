@@ -32,7 +32,12 @@ import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
 import { WebSocket } from "ws";
 import type { ComputerUseHandler } from "./computer-use-handler.js";
 import { ComputerUseBridgeError } from "./computer-use-bridge-client.js";
-import { inputBytes, OrderedInputLane, releaseOnly } from "./ordered-input-lane.js";
+import {
+  inputBytes,
+  OrderedInputLane,
+  releaseOnly,
+  type OrderedInputBatch,
+} from "./ordered-input-lane.js";
 
 type VideoOperation = Extract<
   HostIntegrationsOperation,
@@ -133,7 +138,11 @@ interface Entry {
   readonly input: OrderedInputLane<OwnerInput>;
 }
 type OwnerInputMessage = Extract<VideoOperation, { type: "host.integrations.mac-owner.input" }>;
-type OwnerInput = OwnerInputMessage & { readonly inputDeadline: number };
+type OwnerInput = OwnerInputMessage & {
+  readonly arrivedAt: number;
+  readonly inputDeadline: number;
+  readonly mergedSequences?: readonly number[];
+};
 /**
  * The Home holds at most 128 unanswered batches a stream; a lane as deep never refuses what it
  * admitted, and the byte bound keeps a run of large pastes from growing without end. Releases
@@ -759,21 +768,25 @@ export class MacWindowVideoRelay {
       return;
     if (message.type === "host.integrations.mac-owner.input-reset")
       entry.input.reset(displaySourceKey(message.source));
-    else if (
-      !entry.input.input({
-        source: displaySourceKey(message.source),
-        bytes: inputBytes(message.events),
-        value: {
-          ...message,
-          inputDeadline:
-            performance.now() +
-            (message.timeoutMs ?? displayInputPatienceMs - macOwnerInputViewerReplyMs),
-        },
-        release: releaseOnly(message.events),
-      })
-    ) {
-      entry.input.reset(displaySourceKey(message.source));
-      this.#answerOwnerInput(entry, message, "unavailable");
+    else {
+      const arrivedAt = performance.now();
+      if (
+        !entry.input.input({
+          source: displaySourceKey(message.source),
+          bytes: inputBytes(message.events),
+          value: {
+            ...message,
+            arrivedAt,
+            inputDeadline:
+              arrivedAt +
+              (message.timeoutMs ?? displayInputPatienceMs - macOwnerInputViewerReplyMs),
+          },
+          release: releaseOnly(message.events),
+        })
+      ) {
+        entry.input.reset(displaySourceKey(message.source));
+        this.#answerOwnerInput(entry, message, "unavailable");
+      }
     }
   }
 
@@ -783,6 +796,7 @@ export class MacWindowVideoRelay {
       ...ownerInputLane,
       now: () => performance.now(),
       interruptOnReset: true,
+      merge: mergeQueuedOwnerInput,
       send: async (message) => {
         const current = entry();
         if (!current) return;
@@ -830,15 +844,20 @@ export class MacWindowVideoRelay {
               };
             },
           );
-        await this.#emit({
-          type: "runner.integrations.mac-owner.event",
-          streamId: message.streamId,
-          source: message.source,
-          message: result,
-        }).catch(() => {
-          const current = entry();
-          if (current) this.#stop(current, "owner-input-failed");
-        });
+        const sequences = message.mergedSequences
+          ? [...message.mergedSequences, message.sequence]
+          : [message.sequence];
+        for (const sequence of sequences) {
+          await this.#emit({
+            type: "runner.integrations.mac-owner.event",
+            streamId: message.streamId,
+            source: message.source,
+            message: { ...result, sequence },
+          }).catch(() => {
+            const current = entry();
+            if (current) this.#stop(current, "owner-input-failed");
+          });
+        }
       },
       reset: async (source) => {
         const current = entry();
@@ -859,7 +878,12 @@ export class MacWindowVideoRelay {
         const current = entry();
         if (!current) return;
         if (expired) current.input.reset(displaySourceKey(message.source));
-        this.#answerOwnerInput(current, message, "unavailable");
+        const sequences = message.mergedSequences
+          ? [...message.mergedSequences, message.sequence]
+          : [message.sequence];
+        for (const sequence of sequences) {
+          this.#answerOwnerInput(current, { ...message, sequence }, "unavailable");
+        }
       },
     });
   }
@@ -978,6 +1002,87 @@ export class MacWindowVideoRelay {
     }
     return this.#settled;
   }
+}
+
+const maxMergedOwnerSequences = 32;
+const scrollMergeAnchorTolerance = 0.005;
+const scrollMergeIntervalMs = 250;
+const mergedSequenceOverheadBytes = 16;
+
+export function mergeQueuedOwnerInput(
+  previous: OrderedInputBatch<OwnerInput>,
+  next: OrderedInputBatch<OwnerInput>,
+): OrderedInputBatch<OwnerInput> | null {
+  const prevMsg = previous.value;
+  const nextMsg = next.value;
+  const existingMerged = prevMsg.mergedSequences?.length ?? 0;
+  if (
+    existingMerged >= maxMergedOwnerSequences ||
+    prevMsg.geometry !== nextMsg.geometry ||
+    prevMsg.events.length !== 1 ||
+    nextMsg.events.length !== 1
+  ) {
+    return null;
+  }
+  const a = prevMsg.events[0]!;
+  const b = nextMsg.events[0]!;
+  let mergedEvent: (typeof prevMsg.events)[number] | null = null;
+  if (
+    a.kind === "mouse" &&
+    b.kind === "mouse" &&
+    a.phase === "move" &&
+    b.phase === "move" &&
+    a.button === b.button &&
+    a.modifiers.length === b.modifiers.length &&
+    a.modifiers.every((mod, idx) => mod === b.modifiers[idx])
+  ) {
+    mergedEvent = b;
+  } else if (a.kind === "scroll" && b.kind === "scroll") {
+    const anchorClose =
+      Math.abs(a.x - b.x) <= scrollMergeAnchorTolerance &&
+      Math.abs(a.y - b.y) <= scrollMergeAnchorTolerance;
+    const withinGesture =
+      nextMsg.arrivedAt >= prevMsg.arrivedAt &&
+      nextMsg.arrivedAt - prevMsg.arrivedAt <= scrollMergeIntervalMs;
+    const dx = a.dx + b.dx;
+    const dy = a.dy + b.dy;
+    const xSame = a.dx === 0 || b.dx === 0 || Math.sign(a.dx) === Math.sign(b.dx);
+    const ySame = a.dy === 0 || b.dy === 0 || Math.sign(a.dy) === Math.sign(b.dy);
+    const sharedAxis =
+      (a.dx !== 0 && b.dx !== 0) ||
+      (a.dy !== 0 && b.dy !== 0) ||
+      (a.dx === 0 && a.dy === 0) ||
+      (b.dx === 0 && b.dy === 0);
+    if (
+      anchorClose &&
+      withinGesture &&
+      xSame &&
+      ySame &&
+      sharedAxis &&
+      Math.abs(dx) <= 1 &&
+      Math.abs(dy) <= 1
+    ) {
+      // Keep the initial anchor `a.x, a.y` so repeated merges cannot drift across panes.
+      mergedEvent = { kind: "scroll", x: a.x, y: a.y, dx, dy };
+    }
+  }
+  if (!mergedEvent) return null;
+  const events = [mergedEvent];
+  const mergedSequences = prevMsg.mergedSequences
+    ? [...prevMsg.mergedSequences, prevMsg.sequence]
+    : [prevMsg.sequence];
+  return {
+    source: next.source,
+    bytes: inputBytes(events) + mergedSequences.length * mergedSequenceOverheadBytes,
+    logicalCount: mergedSequences.length + 1,
+    value: {
+      ...nextMsg,
+      events,
+      arrivedAt: Math.min(prevMsg.arrivedAt, nextMsg.arrivedAt),
+      inputDeadline: Math.min(prevMsg.inputDeadline, nextMsg.inputDeadline),
+      mergedSequences,
+    },
+  };
 }
 
 function inputFailure(error: unknown): DisplayInputRefusal {

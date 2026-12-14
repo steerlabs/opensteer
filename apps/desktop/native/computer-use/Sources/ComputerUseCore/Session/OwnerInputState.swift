@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// One lane for AX mutations and synthetic events in an app. Idle attachments
@@ -112,26 +113,138 @@ final class OwnerSampleFence: @unchecked Sendable {
 /// Arrivals join the scheduled drain, including while its focus guard settles.
 /// Finishing and the next append share one lock so no batch loses its wakeup.
 final class OwnerInputMailbox<Value: Sendable>: @unchecked Sendable {
-  private struct State { var values: [Value] = []; var scheduled = false }
+  private struct State {
+    var values: [Value] = []
+    var scheduled = false
+    var waiter: (id: UInt64, continuation: CheckedContinuation<Void, Never>)? = nil
+    var nextWaiterID: UInt64 = 0
+  }
   private let state = Locked(State())
-  func append(_ value: Value) -> Bool {
-    state.withLock {
-      $0.values.append(value)
-      let start = !$0.scheduled
-      $0.scheduled = true
-      return start
+
+  private func resumeWaiter(id: UInt64? = nil) {
+    let continuation = state.withLock { current -> CheckedContinuation<Void, Never>? in
+      guard let existing = current.waiter, id == nil || existing.id == id else { return nil }
+      current.waiter = nil
+      return existing.continuation
     }
+    continuation?.resume()
+  }
+
+  func append(_ value: Value) -> Bool {
+    let (start, waiter) = state.withLock { current -> (Bool, CheckedContinuation<Void, Never>?) in
+      current.values.append(value)
+      let start = !current.scheduled
+      current.scheduled = true
+      let existing = current.waiter?.continuation
+      current.waiter = nil
+      return (start, existing)
+    }
+    waiter?.resume()
+    return start
   }
   func pop() -> Value? {
     state.withLock { $0.values.isEmpty ? nil : $0.values.removeFirst() }
   }
   var hasPending: Bool { state.withLock { !$0.values.isEmpty } }
   func finishIfEmpty() -> Bool {
-    state.withLock {
-      guard $0.values.isEmpty else { return false }
-      $0.scheduled = false
-      return true
+    let (finished, waiter) = state.withLock { current -> (Bool, CheckedContinuation<Void, Never>?) in
+      guard current.values.isEmpty else { return (false, nil) }
+      current.scheduled = false
+      let existing = current.waiter?.continuation
+      current.waiter = nil
+      return (true, existing)
     }
+    waiter?.resume()
+    return finished
+  }
+  /// Suspends until a new batch arrives, `nanoseconds` elapses, or the task is cancelled.
+  /// Registers the single waiter before arming its timeout so timeout, cancellation, append,
+  /// and shutdown all share one atomic take-and-resume transition.
+  func waitForWake(nanoseconds: UInt64) async {
+    let waiterID = state.withLock { current -> UInt64 in
+      current.nextWaiterID &+= 1
+      return current.nextWaiterID
+    }
+    let timerSlot = Locked<Task<Void, Never>?>(nil)
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        let displaced: CheckedContinuation<Void, Never>?
+        let immediate: Bool
+        (immediate, displaced) = state.withLock { current in
+          if !current.values.isEmpty || Task.isCancelled {
+            return (true, nil)
+          }
+          let previous = current.waiter?.continuation
+          current.waiter = (id: waiterID, continuation: continuation)
+          return (false, previous)
+        }
+        displaced?.resume()
+        if immediate {
+          continuation.resume()
+          return
+        }
+        let task = Task { [weak self] in
+          try? await Task.sleep(nanoseconds: nanoseconds)
+          self?.resumeWaiter(id: waiterID)
+        }
+        timerSlot.withLock { $0 = task }
+      }
+      timerSlot.withLock { task in defer { task = nil }; return task }?.cancel()
+    } onCancel: {
+      timerSlot.withLock { task in defer { task = nil }; return task }?.cancel()
+      self.resumeWaiter(id: waiterID)
+    }
+  }
+}
+
+/// Preserves sub-pixel trackpad scroll residuals across consecutive events without
+/// double-counting or overshoot, resetting only on actual input direction reversal or
+/// target window change.
+struct OwnerScrollAccumulator {
+  private var remainderX = 0.0
+  private var remainderY = 0.0
+  private var lastDirX = 0
+  private var lastDirY = 0
+  private var lastTargetWindowID: CGWindowID?
+
+  mutating func reset() {
+    remainderX = 0
+    remainderY = 0
+    lastDirX = 0
+    lastDirY = 0
+    lastTargetWindowID = nil
+  }
+
+  mutating func consume(dx: Double, dy: Double, targetWindowID: CGWindowID) -> (dx: Int32, dy: Int32) {
+    if lastTargetWindowID != targetWindowID {
+      reset()
+      lastTargetWindowID = targetWindowID
+    }
+    let dirX = dx > 0 ? 1 : (dx < 0 ? -1 : 0)
+    let dirY = dy > 0 ? 1 : (dy < 0 ? -1 : 0)
+    if dirX != 0, lastDirX != 0, dirX != lastDirX { remainderX = 0 }
+    if dirY != 0, lastDirY != 0, dirY != lastDirY { remainderY = 0 }
+    if dirX != 0 { lastDirX = dirX }
+    if dirY != 0 { lastDirY = dirY }
+    let wholeX: Double
+    if dx == 0 {
+      wholeX = 0
+    } else {
+      let totalX = dx + remainderX
+      wholeX = totalX.rounded()
+      remainderX = totalX - wholeX
+    }
+    let wholeY: Double
+    if dy == 0 {
+      wholeY = 0
+    } else {
+      let totalY = dy + remainderY
+      wholeY = totalY.rounded()
+      remainderY = totalY - wholeY
+    }
+    let clampedX = Int32(max(Double(Int32.min), min(Double(Int32.max), wholeX)))
+    let clampedY = Int32(max(Double(Int32.min), min(Double(Int32.max), wholeY)))
+    return (clampedX, clampedY)
   }
 }
 

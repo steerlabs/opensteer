@@ -411,6 +411,8 @@ final class FocusEnforcer: FocusGuard, @unchecked Sendable {
     finalCheck: @escaping @Sendable () throws -> Void = {},
     check: () throws -> Void,
     hasPendingInput: () -> Bool = { false },
+    canWakeForInput: () -> Bool = { false },
+    waitForInput: ((UInt64) async -> Void)? = nil,
     releaseIfStopped: () async -> Void = {},
     deliver: (_ proceed: @escaping @Sendable () throws -> Void) async throws -> Result
   ) async throws -> (result: Result, unseen: Bool) {
@@ -535,7 +537,15 @@ final class FocusEnforcer: FocusGuard, @unchecked Sendable {
     // left in front is reported, never passed off as delivered quietly.
     do {
       if try await round.settle(check: {}, enforcement: nil, afterInput: true,
-        ownerBudget: axBudget, releaseIfStopped: releaseIfStopped, additionalInput: {
+        ownerBudget: axBudget, releaseIfStopped: releaseIfStopped, waitForInput: waitForInput,
+        canWakeOnInput: {
+          // Only wake on mailbox arrivals when the burst is eligible for more input AND
+          // the mailbox is currently empty; expired bursts or queued unconsumable input sleep normally.
+          self.personDelivery.current?.lost != true
+            && !OwnerFocusGate.shared.hasWaiters
+            && canWakeForInput()
+        },
+        additionalInput: {
         guard self.personDelivery.current?.lost != true,
           !OwnerFocusGate.shared.hasWaiters, hasPendingInput() else { return false }
         result = try await deliverGuarded(round)
@@ -1076,6 +1086,8 @@ private final class Round: @unchecked Sendable {
   func settle(isolation: isolated (any Actor)? = #isolation, check: () throws -> Void, enforcement: (any Error)?, afterInput: Bool = false,
               watch: TimeInterval = FocusEnforcer.afterInputWatch,
               ownerBudget: OwnerInputAXBudget? = nil, releaseIfStopped: () async -> Void = {},
+              waitForInput: ((UInt64) async -> Void)? = nil,
+              canWakeOnInput: () -> Bool = { true },
               additionalInput: () async throws -> Bool = { false })
     async throws -> Bool
   {
@@ -1098,6 +1110,7 @@ private final class Round: @unchecked Sendable {
       let time = Round.now()
       let elapsed = time - started
       if elapsed >= FocusEnforcer.settleDuration { throw FocusEnforcer.unsettled }
+      var allowInputWake = false
       // Reads above and below wait on apps; a person's choice made meanwhile wins.
       if front == target {
         if time - lastRestore >= 0.05, !relinquished {
@@ -1170,10 +1183,15 @@ private final class Round: @unchecked Sendable {
               continue
             }
             if ready || elapsed >= 1 { break }
+            if afterInput && !relinquished && canWakeOnInput() { allowInputWake = true }
           }
         }
       }
-      try? await Task.sleep(nanoseconds: 10_000_000)
+      if allowInputWake, let waitForInput {
+        await waitForInput(10_000_000)
+      } else {
+        try? await Task.sleep(nanoseconds: 10_000_000)
+      }
     }
     if restored {
       Log.focus.notice(

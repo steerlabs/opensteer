@@ -1422,7 +1422,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     control.pong();
     await subscribeControlled(control, "priority");
     const rate = () => h.sent(MediaRecordType.RATE).at(-1);
-    expect(rate()).toMatchObject({ maxBitrateBps: 14_000_000 });
+    expect(rate()).toMatchObject({ maxBitrateBps: 18_000_000 });
     h.advance(2_000);
     for (let seq = 1; seq <= 3; seq++) h.ingest(frame(stream, 1, seq, { key: seq === 1 }));
     control.send(encodeAckRecord(stream, 1, 1));
@@ -1810,15 +1810,15 @@ describe("MediaHub + registerMediaRoutes", () => {
     phone.send(
       encodeControlRecord({ type: MediaRecordType.UNSUBSCRIBE, stream, body: { stream } }),
     );
-    expect(rate()).toMatchObject({ maxBitrateBps: 14_000_000 });
+    expect(rate()).toMatchObject({ maxBitrateBps: 18_000_000 });
     h.advance(11_000);
     h.hub.sweep();
-    expect(rate()).toMatchObject({ maxBitrateBps: 14_000_000 });
+    expect(rate()).toMatchObject({ maxBitrateBps: 18_000_000 });
 
     desktop.send(
       encodeControlRecord({ type: MediaRecordType.UNSUBSCRIBE, stream, body: { stream } }),
     );
-    expect(rate()).toMatchObject({ maxBitrateBps: 14_000_000 });
+    expect(rate()).toMatchObject({ maxBitrateBps: 18_000_000 });
     driverWatch.close();
     expect(rate()).toMatchObject({ maxBitrateBps: 2_500_000 });
     desktop.close();
@@ -1962,6 +1962,20 @@ describe("MediaHub + registerMediaRoutes", () => {
       maxLongSide: displayMinMaxLongSide,
       maxFps: 0,
     });
+    viewer.close();
+  });
+
+  it("reconciles rate immediately when a viewer's LAN pong arrives after subscribe", async () => {
+    const h = await createHarness();
+    const viewer = controlledViewer(h.hub);
+    // Subscribe BEFORE the first WS pong arrives (starts at conservative WAN 2.5 Mbps).
+    await subscribeControlled(viewer, "late_pong");
+    const rate = () => h.sent(MediaRecordType.RATE).at(-1);
+    expect(h.starts[0]).toMatchObject({ maxLongSide: 1600 });
+    h.advance(4);
+    viewer.pong();
+    // Pong immediately promotes both bitrate and full resolution in one RATE without a delayed encoder restart.
+    expect(rate()).toMatchObject({ maxBitrateBps: 18_000_000, maxLongSide: 2560 });
     viewer.close();
   });
 
@@ -2622,5 +2636,392 @@ describe("MediaHub + registerMediaRoutes", () => {
       expect(latePoster.payload).toEqual(posterPayload);
     }
     local.detach();
+  });
+
+  it("promotes a saturated LAN stream from 18 Mbps all the way to the 20 Mbps ceiling", async () => {
+    const clock = { nowMs: 1_000 };
+    const producerOutbound: MediaRecord[] = [];
+    const hub = new MediaHub({
+      now: () => clock.nowMs,
+      verifyUplinkTicket: () => {
+        throw new Error("unused");
+      },
+      authorizeViewer: async ({ target }) =>
+        target.kind === "browser"
+          ? {
+              allowed: true,
+              targetKey: targetKeyOf(target.sessionId, target.surfaceId),
+              producerId: "runner-1:browser",
+              state: "live",
+              documentId: "doc-1",
+            }
+          : { allowed: false, reason: "unsupported", code: mediaCloseCodes.accessEnded },
+      startProducer: async () => {},
+      stopProducer: async () => {},
+    });
+    const producer = hub.attachLocalProducer("runner-1:browser", {
+      send: (rec) => producerOutbound.push(decodeMediaRecord(rec)),
+      close: () => {},
+    });
+    cleanups.push(() => producer.detach());
+
+    const viewer = controlledViewer(hub);
+    clock.nowMs += 4;
+    viewer.pong(); // 4 ms LAN RTT -> promotes initial cap to 18 Mbps
+    viewer.send(
+      encodeControlRecord({
+        type: MediaRecordType.SUBSCRIBE,
+        stream: 0,
+        body: {
+          requestId: "lan-20m",
+          mode: "control",
+          maxLongSide: 3840,
+          viewLongSide: 2880,
+          target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_lan20" },
+        },
+      }),
+    );
+
+    const findOpen = () => viewer.received.find((r) => r.type === MediaRecordType.OPEN);
+    await vi.waitFor(() => expect(findOpen()).toBeDefined());
+    const open = findOpen()!;
+    if (open.type !== MediaRecordType.OPEN) return;
+    const stream = open.stream;
+    const epoch = (1 << 16) | 1;
+    producer.ingest(config(stream, epoch));
+
+    // Stream saturated LAN frames (~16 Mbps) until link clears its unproven 18 Mbps ceiling.
+    for (let seq = 1; seq <= 80; seq += 1) {
+      clock.nowMs += 16;
+      producer.ingest(frame(stream, epoch, seq, { key: seq === 1, bytes: 32_000 }));
+      clock.nowMs += 4;
+      viewer.send(encodeAckRecord(stream, epoch, seq));
+    }
+
+    const rates = producerOutbound.filter((r) => r.type === MediaRecordType.RATE);
+    expect(
+      rates.some((r) => r.type === MediaRecordType.RATE && r.maxBitrateBps === 20_000_000),
+    ).toBe(true);
+  });
+
+  it("retains zoom debounce on an already-promoted LAN stream instead of churning RATE", async () => {
+    const clock = { nowMs: 1_000 };
+    const producerOutbound: MediaRecord[] = [];
+    const hub = new MediaHub({
+      now: () => clock.nowMs,
+      verifyUplinkTicket: () => {
+        throw new Error("unused");
+      },
+      authorizeViewer: async ({ target }) =>
+        target.kind === "browser"
+          ? {
+              allowed: true,
+              targetKey: targetKeyOf(target.sessionId, target.surfaceId),
+              producerId: "runner-1:browser",
+              state: "live",
+              documentId: "doc-1",
+            }
+          : { allowed: false, reason: "unsupported", code: mediaCloseCodes.accessEnded },
+      startProducer: async () => {},
+      stopProducer: async () => {},
+    });
+    const producer = hub.attachLocalProducer("runner-1:browser", {
+      send: (rec) => producerOutbound.push(decodeMediaRecord(rec)),
+      close: () => {},
+    });
+    cleanups.push(() => producer.detach());
+
+    const viewer = controlledViewer(hub);
+    clock.nowMs += 4;
+    viewer.pong();
+    viewer.send(
+      encodeControlRecord({
+        type: MediaRecordType.SUBSCRIBE,
+        stream: 0,
+        body: {
+          requestId: "lan-zoom",
+          mode: "control",
+          maxLongSide: 3840,
+          viewLongSide: 1200,
+          target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_zoom" },
+        },
+      }),
+    );
+
+    const findOpen = () => viewer.received.find((r) => r.type === MediaRecordType.OPEN);
+    await vi.waitFor(() => expect(findOpen()).toBeDefined());
+    const open = findOpen()!;
+    if (open.type !== MediaRecordType.OPEN) return;
+    const stream = open.stream;
+    const epoch = (1 << 16) | 1;
+    producer.ingest(config(stream, epoch));
+    producer.ingest(frame(stream, epoch, 1, { key: true, bytes: 10_000 }));
+    clock.nowMs += 4;
+    viewer.send(encodeAckRecord(stream, epoch, 1));
+
+    const beforeRateCount = producerOutbound.filter((r) => r.type === MediaRecordType.RATE).length;
+    let seq = 1;
+    // Four rapid +20/+30 px zoom increments interleaved with frame ACKs over 68 ms must
+    // preserve the 150 ms zoom debounce rather than emitting 4 RATE records immediately.
+    for (const viewLongSide of [1220, 1250, 1270, 1300]) {
+      clock.nowMs += 13;
+      viewer.send(
+        encodeRateRecord({
+          stream,
+          maxBitrateBps: 0,
+          maxFps: 0,
+          maxLongSide: viewLongSide,
+        }),
+      );
+      seq += 1;
+      producer.ingest(frame(stream, epoch, seq, { bytes: 5_000 }));
+      clock.nowMs += 4;
+      viewer.send(encodeAckRecord(stream, epoch, seq));
+    }
+    expect(producerOutbound.filter((r) => r.type === MediaRecordType.RATE).length).toBe(
+      beforeRateCount,
+    );
+
+    // Once the 150 ms hysteresis settles, one coalesced RATE updates maxLongSide to 1300.
+    clock.nowMs += 200;
+    seq += 1;
+    producer.ingest(frame(stream, epoch, seq, { bytes: 5_000 }));
+    clock.nowMs += 4;
+    viewer.send(encodeAckRecord(stream, epoch, seq));
+    const afterRates = producerOutbound
+      .filter((r) => r.type === MediaRecordType.RATE)
+      .slice(beforeRateCount);
+    expect(afterRates).toHaveLength(1);
+    expect(afterRates[0]?.type === MediaRecordType.RATE ? afterRates[0].maxLongSide : null).toBe(
+      1300,
+    );
+  });
+
+  it("keeps Mac display constrained resolution target independent of previous encoded raster dimensions", async () => {
+    const clock = { nowMs: 1_000 };
+    const producerOutbound: MediaRecord[] = [];
+    const hub = new MediaHub({
+      now: () => clock.nowMs,
+      verifyUplinkTicket: () => {
+        throw new Error("unused");
+      },
+      authorizeViewer: async ({ target }) =>
+        target.kind === "display"
+          ? {
+              allowed: true,
+              targetKey: "mac-display-floor",
+              producerId: "runner-1:integrations",
+              state: "starting",
+              warmPolicy: "provider",
+            }
+          : { allowed: false, reason: "unsupported", code: mediaCloseCodes.accessEnded },
+      startProducer: async () => {},
+      stopProducer: async () => {},
+    });
+    const producer = hub.attachLocalProducer("runner-1:integrations", {
+      send: (rec) => producerOutbound.push(decodeMediaRecord(rec)),
+      close: () => {},
+    });
+    cleanups.push(() => producer.detach());
+
+    const viewer = controlledViewer(hub);
+    clock.nowMs += 80;
+    viewer.pong(); // 80 ms WAN RTT -> starts at 2.5 Mbps
+    viewer.send(
+      encodeControlRecord({
+        type: MediaRecordType.SUBSCRIBE,
+        stream: 0,
+        body: {
+          requestId: "disp-1",
+          mode: "control",
+          maxLongSide: displayMaxMaxLongSide,
+          viewLongSide: 1920,
+          target: {
+            kind: "display",
+            source: {
+              kind: "owner-view",
+              viewId: "cvw_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              generation: 1,
+            },
+          },
+        },
+      }),
+    );
+
+    const findOpen = () => viewer.received.find((r) => r.type === MediaRecordType.OPEN);
+    await vi.waitFor(() => expect(findOpen()).toBeDefined());
+    const open = findOpen()!;
+    if (open.type !== MediaRecordType.OPEN) return;
+    const stream = open.stream;
+
+    const emitDisplayConfig = (epoch: number, w: number, h: number) =>
+      producer.ingest(
+        encodeControlRecord({
+          type: MediaRecordType.CONFIG,
+          stream,
+          body: {
+            epoch,
+            codec: MediaCodec.H264_ANNEX_B,
+            viewportWidth: w,
+            viewportHeight: h,
+            captureWidth: w,
+            captureHeight: h,
+            deviceScaleFactor: 1,
+            geometryRevision: epoch,
+            displayWindow: true,
+          },
+        }),
+      );
+
+    // Drive the link to ~800 kbps via a confirmed standing queue on an 800x500 raster.
+    const epoch1 = (1 << 16) | 1;
+    emitDisplayConfig(epoch1, 800, 500);
+    producer.ingest(
+      frame(stream, epoch1, 1, { key: true, width: 800, height: 500, bytes: 60_000 }),
+    );
+    clock.nowMs += 600;
+    viewer.send(encodeAckRecord(stream, epoch1, 1)); // observes queue
+    clock.nowMs += 20;
+    producer.ingest(
+      frame(stream, epoch1, 2, { key: true, width: 800, height: 500, bytes: 60_000 }),
+    );
+    clock.nowMs += 600;
+    viewer.send(encodeAckRecord(stream, epoch1, 2)); // confirms standing queue -> measured ~680 kbps cut
+    // Hold past downscale dwell so rateDownscale settles.
+    clock.nowMs += 1_000;
+    producer.ingest(
+      frame(stream, epoch1, 3, { key: true, width: 800, height: 500, bytes: 10_000 }),
+    );
+    clock.nowMs += 100;
+    viewer.send(encodeAckRecord(stream, epoch1, 3));
+    const rateAfterSmallRaster = producerOutbound
+      .filter((r) => r.type === MediaRecordType.RATE)
+      .at(-1);
+
+    // Now switch CONFIG to a 1920x1200 raster at the same constrained bitrate; the computed
+    // display target must stay identical rather than jumping because viewportLongSide changed.
+    const epoch2 = (1 << 16) | 2;
+    emitDisplayConfig(epoch2, 1920, 1200);
+    clock.nowMs += 1_000;
+    producer.ingest(
+      frame(stream, epoch2, 1, { key: true, width: 1920, height: 1200, bytes: 10_000 }),
+    );
+    clock.nowMs += 100;
+    viewer.send(encodeAckRecord(stream, epoch2, 1));
+    const rateAfterLargeRaster = producerOutbound
+      .filter((r) => r.type === MediaRecordType.RATE)
+      .at(-1);
+
+    expect(rateAfterSmallRaster?.type).toBe(MediaRecordType.RATE);
+    expect(rateAfterLargeRaster?.type).toBe(MediaRecordType.RATE);
+    if (
+      rateAfterSmallRaster?.type === MediaRecordType.RATE &&
+      rateAfterLargeRaster?.type === MediaRecordType.RATE
+    ) {
+      expect(rateAfterLargeRaster.maxLongSide).toBe(rateAfterSmallRaster.maxLongSide);
+      expect(rateAfterSmallRaster.maxLongSide).toBeGreaterThanOrEqual(displayMinMaxLongSide);
+    }
+  });
+
+  it("propagates WAN bandwidth expansion (3 -> 15 Mbps at 15 s) through MediaHub hysteresis cleanly by 30 s", async () => {
+    const clock = { nowMs: 1_000 };
+    let producerCapBps = 2_500_000;
+    let keyRequested = false;
+    const hub = new MediaHub({
+      now: () => clock.nowMs,
+      verifyUplinkTicket: () => {
+        throw new Error("unused");
+      },
+      authorizeViewer: async ({ target }) =>
+        target.kind === "browser"
+          ? {
+              allowed: true,
+              targetKey: targetKeyOf(target.sessionId, target.surfaceId),
+              producerId: "runner-1:browser",
+              state: "live",
+              documentId: "doc-1",
+            }
+          : { allowed: false, reason: "unsupported", code: mediaCloseCodes.accessEnded },
+      startProducer: async () => {},
+      stopProducer: async () => {},
+    });
+    const producer = hub.attachLocalProducer("runner-1:browser", {
+      send: (rec) => {
+        const decoded = decodeMediaRecord(rec);
+        if (decoded.type === MediaRecordType.RATE && decoded.maxBitrateBps > 0) {
+          producerCapBps = decoded.maxBitrateBps;
+        } else if (decoded.type === MediaRecordType.KEYREQ) {
+          keyRequested = true;
+        }
+      },
+      close: () => {},
+    });
+    cleanups.push(() => producer.detach());
+
+    const viewer = controlledViewer(hub);
+    const rttMs = 80;
+    clock.nowMs += rttMs;
+    viewer.pong(); // 80 ms WAN RTT
+    viewer.send(
+      encodeControlRecord({
+        type: MediaRecordType.SUBSCRIBE,
+        stream: 0,
+        body: {
+          requestId: "wan-expand",
+          mode: "control",
+          maxLongSide: 3840,
+          viewLongSide: 2880,
+          target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_wan_expand" },
+        },
+      }),
+    );
+
+    const findOpen = () => viewer.received.find((r) => r.type === MediaRecordType.OPEN);
+    await vi.waitFor(() => expect(findOpen()).toBeDefined());
+    const open = findOpen()!;
+    if (open.type !== MediaRecordType.OPEN) return;
+    const stream = open.stream;
+    const epoch = (1 << 16) | 1;
+    producer.ingest(config(stream, epoch));
+
+    const t0 = clock.nowMs;
+    const inFlight: Array<{ sequence: number; ackAt: number }> = [];
+    let wireFreeAt = t0;
+    let seq = 0;
+    let needKey = true;
+    let deliveredCursor = viewer.received.length;
+
+    const drainAcks = (now: number) => {
+      while (inFlight[0] && inFlight[0].ackAt <= now) {
+        const ack = inFlight.shift()!;
+        clock.nowMs = ack.ackAt;
+        viewer.send(encodeAckRecord(stream, epoch, ack.sequence));
+      }
+      clock.nowMs = now;
+    };
+
+    for (let elapsed = 20; elapsed <= 30_000; elapsed += 20) {
+      const now = t0 + elapsed;
+      drainAcks(now);
+      const bottleneckBps = elapsed >= 15_000 ? 15_000_000 : 3_000_000;
+      const key = needKey || keyRequested;
+      const deltaBytes = Math.round((producerCapBps * 0.9) / 400);
+      const bytes = key ? deltaBytes * 4 : deltaBytes;
+      seq += 1;
+      producer.ingest(frame(stream, epoch, seq, { key, bytes }));
+      if (key) {
+        needKey = false;
+        keyRequested = false;
+      }
+      while (deliveredCursor < viewer.received.length) {
+        const rec = viewer.received[deliveredCursor++]!;
+        if (rec.type === MediaRecordType.FRAME) {
+          wireFreeAt = Math.max(now, wireFreeAt) + (rec.payload.byteLength * 8_000) / bottleneckBps;
+          inFlight.push({ sequence: rec.header.sequence, ackAt: wireFreeAt + rttMs });
+        }
+      }
+    }
+    drainAcks(t0 + 30_000);
+    expect(producerCapBps).toBeGreaterThanOrEqual(12_000_000);
   });
 });

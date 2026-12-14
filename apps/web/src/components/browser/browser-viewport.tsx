@@ -713,7 +713,7 @@ export function BrowserViewport({
         ...point,
         type: "input.wheel",
       };
-      if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) {
+      if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY) || modifiers.includes("control")) {
         flushWheel();
         sendWheel(onCommandRef.current, command);
         return;
@@ -721,15 +721,11 @@ export function BrowserViewport({
       const queued = pendingWheel.current;
       if (
         queued &&
-        queued.deltaMode === event.deltaMode &&
-        queued.modifiersKey === modifiersKey &&
-        queued.command.surfaceId === point.surfaceId &&
-        queued.command.geometryRevision === point.geometryRevision &&
-        queued.command.captureRevision === point.captureRevision &&
-        queued.command.x === point.x &&
-        queued.command.y === point.y &&
-        sameWheelDirection(queued.command.deltaX, deltaX) &&
-        sameWheelDirection(queued.command.deltaY, deltaY)
+        canMergeQueuedWheel(queued, {
+          deltaMode: event.deltaMode,
+          modifiersKey,
+          command,
+        })
       ) {
         queued.command = {
           ...queued.command,
@@ -1391,9 +1387,54 @@ function scheduleMotionFrame(frame: { current: number | null }, flush: () => boo
   });
 }
 
-/** True when two wheel deltas on an axis do not reverse direction. */
-function sameWheelDirection(previous: number, next: number): boolean {
-  return previous === 0 || next === 0 || Math.sign(previous) === Math.sign(next);
+export interface QueuedWheelCommand {
+  readonly deltaMode: number;
+  readonly modifiersKey: string;
+  readonly command: Extract<BrowserCommand, { type: "input.wheel" }>;
+}
+
+/**
+ * Whether two queued frontend wheel commands may coalesce within one animation frame.
+ * Ctrl-wheel (pinch zoom) and perpendicular single-axis gestures are never merged.
+ */
+export function canMergeQueuedWheel(queued: QueuedWheelCommand, next: QueuedWheelCommand): boolean {
+  if (
+    queued.command.modifiers?.includes("control") ||
+    next.command.modifiers?.includes("control")
+  ) {
+    return false;
+  }
+  return (
+    queued.deltaMode === next.deltaMode &&
+    queued.modifiersKey === next.modifiersKey &&
+    queued.command.surfaceId === next.command.surfaceId &&
+    queued.command.geometryRevision === next.command.geometryRevision &&
+    queued.command.captureRevision === next.command.captureRevision &&
+    queued.command.x === next.command.x &&
+    queued.command.y === next.command.y &&
+    canMergeWheelDirection(
+      queued.command.deltaX,
+      queued.command.deltaY,
+      next.command.deltaX,
+      next.command.deltaY,
+    )
+  );
+}
+
+/** True when two wheel deltas share an active scroll axis without reversing primary direction. */
+function canMergeWheelDirection(bx: number, by: number, nx: number, ny: number): boolean {
+  const sharedActiveAxis = (bx !== 0 && nx !== 0) || (by !== 0 && ny !== 0);
+  if (!sharedActiveAxis) return bx === 0 && by === 0 && nx === 0 && ny === 0;
+  const xSame = bx === 0 || nx === 0 || Math.sign(bx) === Math.sign(nx);
+  const ySame = by === 0 || ny === 0 || Math.sign(by) === Math.sign(ny);
+  if (xSame && ySame) return true;
+  if (ySame && Math.abs(by) >= 4 && Math.abs(ny) >= 4 && Math.abs(bx) <= 3 && Math.abs(nx) <= 3) {
+    return true;
+  }
+  if (xSame && Math.abs(bx) >= 4 && Math.abs(nx) >= 4 && Math.abs(by) <= 3 && Math.abs(ny) <= 3) {
+    return true;
+  }
+  return false;
 }
 
 /** Keep each wire delta representable without losing a large native scroll. */

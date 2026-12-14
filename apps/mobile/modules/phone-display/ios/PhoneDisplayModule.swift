@@ -370,6 +370,7 @@ final class PhoneMediaSurfaceView: ExpoView {
   private let stillLayer = CALayer()
   private let videoWorker: VideoDisplayWorker
   private let pictureWorker = PictureDecodeWorker()
+  private let steadyVideoGate = SteadyVideoGate()
 
   private var endpointUrl = ""
   private var authHeader = ""
@@ -395,6 +396,7 @@ final class PhoneMediaSurfaceView: ExpoView {
   private var awaitingDisplay: (
     gen: UInt64,
     fence: UInt64,
+    gateRev: UInt64,
     header: MediaFrameHeader,
     config: MediaConfigBody?,
     token: MediaSubscriptionToken?
@@ -437,24 +439,37 @@ final class PhoneMediaSurfaceView: ExpoView {
     layer.addSublayer(displayLayer)
 
     let pictures = pictureWorker
+    let steadyGate = steadyVideoGate
     videoWorker.onJpegFrame = { gen, fence, header, payload, frameConfig, frameToken in
+      steadyGate.invalidate()
       pictures.submit(
         .frame(gen: gen, fence: fence, header: header, payload: payload, config: frameConfig, token: frameToken),
         isPoster: false
       )
     }
     videoWorker.onSamplesEnqueued = { [weak self] entries in
+      var pendingForMain: [VideoReadinessQueue<CMSampleBuffer>.Entry] = []
+      for entry in entries {
+        if steadyGate.matches(gen: entry.gen, fence: entry.fence, config: entry.config) {
+          entry.token?.decoded(entry.header)
+        } else {
+          pendingForMain.append(entry)
+        }
+      }
+      guard !pendingForMain.isEmpty else { return }
+      let gateRev = steadyGate.currentRev()
       DispatchQueue.main.async { [weak self] in
         guard let self else {
-          for entry in entries {
+          for entry in pendingForMain {
             entry.token?.released(entry.header)
           }
           return
         }
-        for entry in entries {
+        for entry in pendingForMain {
           self.onVideoSampleEnqueued(
             gen: entry.gen,
             fence: entry.fence,
+            gateRev: gateRev,
             header: entry.header,
             frameConfig: entry.config,
             frameToken: entry.token
@@ -463,6 +478,7 @@ final class PhoneMediaSurfaceView: ExpoView {
       }
     }
     videoWorker.onRecoveryStarted = { [weak self] gen in
+      steadyGate.invalidate()
       DispatchQueue.main.async { [weak self] in
         guard let self, self.subscriptionGen == gen else { return }
         self.releaseAwaitingDisplay()
@@ -480,6 +496,7 @@ final class PhoneMediaSurfaceView: ExpoView {
         guard let self, self.subscriptionGen == gen, self.pictureFence == fence,
           !self.hasFrame, !self.showingVideo
         else { return }
+        self.steadyVideoGate.invalidate()
         self.posterSize = CGSize(width: Int(header.width), height: Int(header.height))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -525,7 +542,13 @@ final class PhoneMediaSurfaceView: ExpoView {
     ]
     if #available(iOS 17.4, *) {
       observers.append(center.addObserver(forName: .AVSampleBufferDisplayLayerReadyForDisplayDidChange,
-        object: displayLayer, queue: .main) { [weak self] _ in self?.showReadyVideoFrame() })
+        object: displayLayer, queue: .main) { [weak self] _ in
+          guard let self else { return }
+          if !self.displayLayer.isReadyForDisplay {
+            self.steadyVideoGate.invalidate()
+          }
+          self.showReadyVideoFrame()
+        })
     }
     statusObservation = displayLayer.observe(\.status, options: [.new]) { [weak self] _, change in
       guard change.newValue == .failed else { return }
@@ -536,6 +559,7 @@ final class PhoneMediaSurfaceView: ExpoView {
   }
 
   deinit {
+    steadyVideoGate.invalidate()
     observers.forEach(NotificationCenter.default.removeObserver)
     statusObservation?.invalidate()
     statusObservation = nil
@@ -609,6 +633,7 @@ final class PhoneMediaSurfaceView: ExpoView {
     if nextKey == subscriptionKey { return }
 
     // A Retry is this too: the old subscription goes, then a new one starts.
+    steadyVideoGate.invalidate()
     releaseAwaitingDisplay()
     token?.unsubscribe()
     token = nil
@@ -641,12 +666,14 @@ final class PhoneMediaSurfaceView: ExpoView {
     var receivedPictureFence: UInt64 = 0
     let video = videoWorker
     let pictures = pictureWorker
+    let steadyGate = steadyVideoGate
     let callbacks = MediaSubscriptionCallbacks(
       onAttached: { attachedToken in
         video.attachToken(gen: gen, token: attachedToken)
       },
       onState: { [weak self] state in
         if state.phase == .protected {
+          steadyGate.invalidate()
           receivedPictureFence &+= 1
           let protectedFence = receivedPictureFence
           pictures.updateState(gen: gen, fence: protectedFence, hasLiveVideo: false, dropPending: true)
@@ -700,6 +727,7 @@ final class PhoneMediaSurfaceView: ExpoView {
 
   /// Main-thread visual clearing only; `AVSampleBufferDisplayLayer` media flushes run strictly on `videoQueue`.
   private func clearPictureVisuals() {
+    steadyVideoGate.invalidate()
     releaseAwaitingDisplay()
     pictureWorker.updateState(gen: subscriptionGen, fence: pictureFence, hasLiveVideo: false, dropPending: true)
     displayedConfig = nil
@@ -716,6 +744,7 @@ final class PhoneMediaSurfaceView: ExpoView {
   }
 
   private func flushDisplayForHidden() {
+    steadyVideoGate.invalidate()
     releaseAwaitingDisplay()
     videoWorker.flushForHidden()
   }
@@ -737,6 +766,7 @@ final class PhoneMediaSurfaceView: ExpoView {
   private func onVideoSampleEnqueued(
     gen: UInt64,
     fence: UInt64,
+    gateRev: UInt64,
     header: MediaFrameHeader,
     frameConfig: MediaConfigBody?,
     frameToken: MediaSubscriptionToken?
@@ -746,7 +776,7 @@ final class PhoneMediaSurfaceView: ExpoView {
       return
     }
     releaseAwaitingDisplay()
-    awaitingDisplay = (gen, fence, header, frameConfig, frameToken)
+    awaitingDisplay = (gen, fence, gateRev, header, frameConfig, frameToken)
     showReadyVideoFrame()
   }
 
@@ -766,13 +796,19 @@ final class PhoneMediaSurfaceView: ExpoView {
     }
     if #available(iOS 17.4, *), !displayLayer.isReadyForDisplay { return }
     awaitingDisplay = nil
-    showVideoFrame(pending.header, config: pending.config, token: pending.token)
+    showVideoFrame(
+      pending.header,
+      config: pending.config,
+      token: pending.token,
+      gateRev: pending.gateRev
+    )
   }
 
   private func showVideoFrame(
     _ header: MediaFrameHeader,
     config: MediaConfigBody?,
-    token frameToken: MediaSubscriptionToken?
+    token frameToken: MediaSubscriptionToken?,
+    gateRev: UInt64
   ) {
     frameToken?.decoded(header)
     pictureWorker.updateState(
@@ -782,7 +818,21 @@ final class PhoneMediaSurfaceView: ExpoView {
       dropPending: false,
       dropPostersOnly: true
     )
+    let canArmGate: Bool
+    if #available(iOS 17.4, *) {
+      canArmGate = displayLayer.isReadyForDisplay
+    } else {
+      canArmGate = true
+    }
     if hasFrame && showingVideo && !showingStill && posterSize == nil && displayedConfig == config {
+      if canArmGate {
+        steadyVideoGate.markLive(
+          gen: subscriptionGen,
+          fence: pictureFence,
+          config: displayedConfig,
+          expectedRev: gateRev
+        )
+      }
       return
     }
     CATransaction.begin()
@@ -790,10 +840,21 @@ final class PhoneMediaSurfaceView: ExpoView {
     stillLayer.contents = nil
     showFrame(config, video: true)
     CATransaction.commit()
+    if canArmGate {
+      steadyVideoGate.markLive(
+        gen: subscriptionGen,
+        fence: pictureFence,
+        config: displayedConfig,
+        expectedRev: gateRev
+      )
+    }
   }
 
   /// A decoded frame is on screen, in the video layer or (JPEG) the still layer.
   private func showFrame(_ frameConfig: MediaConfigBody?, video: Bool) {
+    if !video {
+      steadyVideoGate.invalidate()
+    }
     hasFrame = true
     displayedConfig = frameConfig
     showingVideo = video
@@ -807,6 +868,7 @@ final class PhoneMediaSurfaceView: ExpoView {
   private func recoverVideoDecoder(expectedGen: UInt64?, onlyIfFailedOrNeedsFlush: Bool) {
     if let expectedGen, expectedGen != subscriptionGen { return }
     guard subscriptionKey != nil, active, !inBackground, window != nil else { return }
+    steadyVideoGate.invalidate()
     videoWorker.recover(gen: subscriptionGen, onlyIfFailedOrNeedsFlush: onlyIfFailedOrNeedsFlush)
   }
 

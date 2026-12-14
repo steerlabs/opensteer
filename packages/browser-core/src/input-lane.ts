@@ -308,8 +308,7 @@ function merge(entry: Entry, next: Message): boolean {
     // Native phases are unavailable here. Reversals and ctrl-wheel remain separate operations.
     if (
       before.modifiers?.includes("control") ||
-      Math.sign(before.deltaX) !== Math.sign(next.deltaX) ||
-      Math.sign(before.deltaY) !== Math.sign(next.deltaY)
+      !canMergeWheelDeltas(before.deltaX, before.deltaY, next.deltaX, next.deltaY)
     )
       return false;
     const deltaX = before.deltaX + next.deltaX;
@@ -335,6 +334,26 @@ function merge(entry: Entry, next: Message): boolean {
   return false;
 }
 
+/**
+ * Allows trackpad scroll runs to coalesce cleanly when the minor axis wobbles
+ * between 0 and +/-1..3 px while splitting genuine reversals and perpendicular gestures.
+ */
+export function canMergeWheelDeltas(bx: number, by: number, nx: number, ny: number): boolean {
+  // Never merge two perpendicular single-axis gestures (e.g. pure horizontal -> pure vertical).
+  const sharedActiveAxis = (bx !== 0 && nx !== 0) || (by !== 0 && ny !== 0);
+  if (!sharedActiveAxis) return bx === 0 && by === 0 && nx === 0 && ny === 0;
+  const xSame = bx === 0 || nx === 0 || Math.sign(bx) === Math.sign(nx);
+  const ySame = by === 0 || ny === 0 || Math.sign(by) === Math.sign(ny);
+  if (xSame && ySame) return true;
+  if (ySame && Math.abs(by) >= 4 && Math.abs(ny) >= 4 && Math.abs(bx) <= 3 && Math.abs(nx) <= 3) {
+    return true;
+  }
+  if (xSame && Math.abs(bx) >= 4 && Math.abs(nx) >= 4 && Math.abs(by) <= 3 && Math.abs(ny) <= 3) {
+    return true;
+  }
+  return false;
+}
+
 function sameInputContext(before: Message, next: Message): boolean {
   return (
     "geometryRevision" in before &&
@@ -343,6 +362,7 @@ function sameInputContext(before: Message, next: Message): boolean {
     before.inputGeneration === next.inputGeneration &&
     before.surfaceId === next.surfaceId &&
     before.geometryRevision === next.geometryRevision &&
+    before.captureRevision === next.captureRevision &&
     before.viewportWidth === next.viewportWidth &&
     before.viewportHeight === next.viewportHeight &&
     (before.modifiers ?? []).join() === (next.modifiers ?? []).join()

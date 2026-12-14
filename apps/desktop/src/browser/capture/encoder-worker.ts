@@ -477,7 +477,11 @@ export class StreamEncoderWorker {
       this.#minFrameIntervalMs > 0
     ) {
       const elapsed = now - this.#lastSubmittedMs;
-      if (elapsed < this.#minFrameIntervalMs * 0.85) {
+      // Match MacWindowVideo's cadence slack (up to half a 60 Hz frame / 25% of interval)
+      // so slight Viz IPC jitter never delays the next vsync into a setTimeout bubble.
+      const slackMs = Math.min(this.#minFrameIntervalMs * 0.25, 1_000 / 120);
+      const minGapMs = Math.max(0, this.#minFrameIntervalMs - slackMs);
+      if (elapsed < minGapMs) {
         const cadenceWaitMs = Math.max(1, Math.ceil(this.#minFrameIntervalMs - elapsed));
         this.#armCadenceTimer(cadenceWaitMs);
         return;
@@ -498,6 +502,16 @@ export class StreamEncoderWorker {
   }
 
   #startEncode(frame: VideoFrame, refineGeneration: number | null = null): void {
+    // Fast synchronous path on steady-state configured encoders: zero Promise/microtask overhead per 60 fps frame.
+    if (this.#tryEncodeSync(frame, refineGeneration)) {
+      if (this.#closed) return;
+      if (this.#pending.hasPending) {
+        this.#tryEncodeNext();
+      } else {
+        this.#resumeDeferredRefine();
+      }
+      return;
+    }
     this.#encoding = true;
     void this.#encodeFrame(frame, refineGeneration).finally(() => {
       this.#encoding = false;
@@ -508,6 +522,141 @@ export class StreamEncoderWorker {
         this.#resumeDeferredRefine();
       }
     });
+  }
+
+  #tryEncodeSync(frame: VideoFrame, refineGeneration: number | null): boolean {
+    if (
+      this.#closed ||
+      this.#needsEncoderReset ||
+      !this.#encoder ||
+      this.#encoder.state !== "configured" ||
+      !this.#codecString
+    ) {
+      return false;
+    }
+    const rawW = frame.displayWidth || frame.codedWidth;
+    const rawH = frame.displayHeight || frame.codedHeight;
+    if (rawW < 2 || rawH < 2) {
+      frame.close();
+      return true;
+    }
+    const { width, height } = this.#outputSize(rawW, rawH);
+    if (width < 2 || height < 2) {
+      frame.close();
+      return true;
+    }
+    if (this.#encoderWidth !== width || this.#encoderHeight !== height) {
+      return false;
+    }
+    let encodedFrame: VideoFrame | null = null;
+    try {
+      const rawPlan = this.#ratePlan.plan(width, height);
+      const fps = this.#softwarePinned ? Math.min(rawPlan.fps, SOFTWARE_MAX_FPS) : rawPlan.fps;
+      this.#minFrameIntervalMs = fps > 0 ? 1000 / fps : 0;
+      if (!this.#maybeLiveConfigure(width, height)) return true;
+      if (this.#closed || !this.#encoder || this.#stale) return true;
+      encodedFrame = this.#submitToEncoder(frame, width, height, refineGeneration);
+    } catch (error) {
+      this.#failEncode(error);
+    } finally {
+      encodedFrame?.close();
+      frame.close();
+    }
+    return true;
+  }
+
+  #maybeLiveConfigure(width: number, height: number): boolean {
+    if (!this.#encoder || !this.#codecString) return false;
+    const now = performance.now();
+    const due = this.#liveConfigureDue(width, height, now);
+    if (!due || this.#encoder.encodeQueueSize >= 2) return true;
+    this.#encoderBitrate = due.bitrateBps;
+    this.#encoderFps = due.fps;
+    this.#lastLiveConfigureMs = now;
+    try {
+      this.#encoder.configure(
+        this.#buildEncoderConfig(
+          this.#codecString,
+          width,
+          height,
+          due.bitrateBps,
+          due.fps,
+          this.#hardwareAcceleration,
+          this.#bitrateMode,
+        ),
+      );
+    } catch (configureError) {
+      this.#recoverEncoder(
+        configureError instanceof Error ? configureError.message : "encoder-configure-failed",
+        0,
+      );
+      return false;
+    }
+    this.#syncCaptureConstraints();
+    return true;
+  }
+
+  #submitToEncoder(
+    frame: VideoFrame,
+    width: number,
+    height: number,
+    refineGeneration: number | null,
+  ): VideoFrame | null {
+    const encoder = this.#encoder;
+    if (!encoder) return null;
+    const epoch = this.#wireEpoch;
+    if (this.#configSentEpoch !== epoch) {
+      this.#configSentEpoch = epoch;
+      this.#sendControl(
+        encodeControlRecord({
+          type: MediaRecordType.CONFIG,
+          stream: this.#stream,
+          body: {
+            epoch,
+            codec: MediaCodec.H264_ANNEX_B,
+            viewportWidth: this.#config.viewportWidth,
+            viewportHeight: this.#config.viewportHeight,
+            captureWidth: width,
+            captureHeight: height,
+            deviceScaleFactor: this.#config.deviceScaleFactor,
+            geometryRevision: this.#config.geometryRevision,
+            ...(this.#config.captureRevision !== undefined
+              ? { captureRevision: this.#config.captureRevision }
+              : {}),
+            ...(this.#config.crop ? { crop: this.#config.crop } : {}),
+          },
+        }),
+      );
+    }
+
+    const ts = this.#nextTimestamp(frame.timestamp);
+    let encodedFrame: VideoFrame | null = null;
+    let targetFrame: VideoFrame;
+    if (frame.timestamp === ts) {
+      targetFrame = frame;
+    } else {
+      encodedFrame = new VideoFrame(frame, { timestamp: ts });
+      targetFrame = encodedFrame;
+    }
+
+    const keyFrame = this.#needsKey;
+    this.#needsKey = false;
+    const submittedAtMs = performance.now();
+    this.#lastSubmittedMs = submittedAtMs;
+    this.#pendingEncodeMeta.set(ts, {
+      epoch,
+      refineGeneration: keyFrame ? null : refineGeneration,
+      width,
+      height,
+      submittedAtMs,
+    });
+    try {
+      encoder.encode(targetFrame, { keyFrame });
+    } catch (encodeError) {
+      this.#pendingEncodeMeta.delete(ts);
+      this.#recoverEncoder(encodeError instanceof Error ? encodeError.message : "encode-failed", 0);
+    }
+    return encodedFrame;
   }
 
   #nextTimestamp(preferredMicros: number): number {
@@ -558,66 +707,9 @@ export class StreamEncoderWorker {
       // arrived while #ensureEncoder awaited codec capability probes.
       if (this.#hostConfigSeq !== configSeqBefore || this.#stale) return;
 
-      const epoch = this.#wireEpoch;
-      if (this.#configSentEpoch !== epoch) {
-        this.#configSentEpoch = epoch;
-        this.#sendControl(
-          encodeControlRecord({
-            type: MediaRecordType.CONFIG,
-            stream: this.#stream,
-            body: {
-              epoch,
-              codec: MediaCodec.H264_ANNEX_B,
-              viewportWidth: this.#config.viewportWidth,
-              viewportHeight: this.#config.viewportHeight,
-              captureWidth: width,
-              captureHeight: height,
-              deviceScaleFactor: this.#config.deviceScaleFactor,
-              geometryRevision: this.#config.geometryRevision,
-              ...(this.#config.captureRevision !== undefined
-                ? { captureRevision: this.#config.captureRevision }
-                : {}),
-              ...(this.#config.crop ? { crop: this.#config.crop } : {}),
-            },
-          }),
-        );
-      }
-
-      const ts = this.#nextTimestamp(frame.timestamp);
-      // Zero-copy direct GPU encode + hardware scaling inside WebCodecs (both VideoToolbox
-      // and OpenH264 scale input VideoFrames directly to the configured encoder width/height
-      // without 2D OffscreenCanvas readback); wrap timestamp only on re-encodes so
-      // VideoToolbox never sees duplicate timestamps.
-      let targetFrame: VideoFrame;
-      if (frame.timestamp === ts) {
-        targetFrame = frame;
-      } else {
-        encodedFrame = new VideoFrame(frame, { timestamp: ts });
-        targetFrame = encodedFrame;
-      }
-
-      const keyFrame = this.#needsKey;
-      this.#needsKey = false;
-      const submittedAtMs = performance.now();
-      this.#lastSubmittedMs = submittedAtMs;
-      this.#pendingEncodeMeta.set(ts, {
-        epoch,
-        refineGeneration: keyFrame ? null : refineGeneration,
-        width,
-        height,
-        submittedAtMs,
-      });
-      try {
-        this.#encoder.encode(targetFrame, { keyFrame });
-      } catch (encodeError) {
-        this.#pendingEncodeMeta.delete(ts);
-        this.#recoverEncoder(
-          encodeError instanceof Error ? encodeError.message : "encode-failed",
-          0,
-        );
-      }
+      encodedFrame = this.#submitToEncoder(frame, width, height, refineGeneration);
     } catch (error) {
-      this.#fail(error instanceof Error ? error.message : "encode-failed");
+      this.#failEncode(error);
     } finally {
       encodedFrame?.close();
       frame.close();
@@ -761,9 +853,12 @@ export class StreamEncoderWorker {
     const bitrateCut = bitrateBps <= this.#encoderBitrate * 0.95;
     const severeCut = bitrateBps <= this.#encoderBitrate * 0.75;
     const bitrateRaise =
-      (bitrateBps - this.#encoderBitrate) / Math.max(1, this.#encoderBitrate) >= 0.15;
+      (bitrateBps - this.#encoderBitrate) / Math.max(1, this.#encoderBitrate) >= 0.1;
+    // Allow stepping all the way to the full plan ceiling (e.g. 18 -> 20 Mbps = 11.1%).
+    const hitsCeiling =
+      bitrateBps > this.#encoderBitrate && bitrateBps >= this.#ratePlan.ceilingBps(width, height);
     const fpsChanged = fps !== this.#encoderFps;
-    if (!bitrateCut && !bitrateRaise && !fpsChanged) return null;
+    if (!bitrateCut && !bitrateRaise && !hitsCeiling && !fpsChanged) return null;
     const intervalOk =
       this.#lastLiveConfigureMs === -Infinity ||
       now - this.#lastLiveConfigureMs >= ENCODER_LIVE_CONFIGURE_INTERVAL_MS;
@@ -806,26 +901,7 @@ export class StreamEncoderWorker {
       this.#encoderWidth === width &&
       this.#encoderHeight === height
     ) {
-      const now = performance.now();
-      const due = this.#liveConfigureDue(width, height, now);
-      if (due && this.#encoder.encodeQueueSize < 2) {
-        this.#encoderBitrate = due.bitrateBps;
-        this.#encoderFps = due.fps;
-        this.#lastLiveConfigureMs = now;
-        this.#encoder.configure(
-          this.#buildEncoderConfig(
-            this.#codecString!,
-            width,
-            height,
-            due.bitrateBps,
-            due.fps,
-            this.#hardwareAcceleration,
-            this.#bitrateMode,
-          ),
-        );
-        this.#syncCaptureConstraints();
-      }
-      return true;
+      return this.#maybeLiveConfigure(width, height);
     }
 
     const probeConfig = `${width}x${height}@${plan.fps}/${plan.bitrateBps}`;
@@ -839,7 +915,7 @@ export class StreamEncoderWorker {
         : H264_ACCEL_CANDIDATES;
       outer: for (const accel of accelCandidates) {
         for (const candidate of H264_CODEC_CANDIDATES) {
-          for (const mode of ["constant", undefined] as const) {
+          for (const mode of ["variable", undefined, "constant"] as const) {
             if (this.#failedCodecs.has(codecKey(candidate, accel, mode))) continue;
             try {
               const support = await VideoEncoder.isConfigSupported(
@@ -1105,7 +1181,7 @@ export class StreamEncoderWorker {
             : plan.fps;
           this.#minFrameIntervalMs = effectiveFps > 0 ? 1000 / effectiveFps : 0;
           qualityImproved =
-            (plan.bitrateBps - this.#encoderBitrate) / Math.max(1, this.#encoderBitrate) >= 0.15 ||
+            (plan.bitrateBps - this.#encoderBitrate) / Math.max(1, this.#encoderBitrate) >= 0.1 ||
             effectiveFps > this.#encoderFps;
         } else {
           const effectiveFps = this.#desiredCaptureFps();
@@ -1373,6 +1449,12 @@ export class StreamEncoderWorker {
       this.#failedCodecs.add(
         codecKey(this.#codecString, this.#hardwareAcceleration, this.#bitrateMode),
       );
+      // WebCodecs defaults omitted `bitrateMode` to `"variable"`, so rejecting either
+      // skips the equivalent variant rather than spending a recovery retry on it.
+      if (this.#bitrateMode === "variable" || this.#bitrateMode === undefined) {
+        this.#failedCodecs.add(codecKey(this.#codecString, this.#hardwareAcceleration, "variable"));
+        this.#failedCodecs.add(codecKey(this.#codecString, this.#hardwareAcceleration, undefined));
+      }
     }
     this.#codecString = null;
     this.#bitrateMode = undefined;
@@ -1456,6 +1538,10 @@ export class StreamEncoderWorker {
     }
   }
 
+  #failEncode(error: unknown): void {
+    this.#fail(error instanceof Error ? error.message : "encode-failed");
+  }
+
   #fail(reason: string): void {
     if (this.#closed) return;
     this.#notify({ type: "fatal", reason });
@@ -1475,7 +1561,7 @@ function codecKey(
   acceleration: HardwareAcceleration,
   mode?: VideoEncoderBitrateMode,
 ): string {
-  return `${codec}/${acceleration}/${mode ?? "variable"}`;
+  return `${codec}/${acceleration}/${mode ?? "default"}`;
 }
 
 /** The raster a frame of this geometry has. */

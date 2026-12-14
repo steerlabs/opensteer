@@ -1893,9 +1893,9 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     const inspector = view.webContents.debugger;
     this.#hub = new ElectronDebuggerHub(
       view.webContents,
-      (demanded) => {
+      (demanded, force = false) => {
         this.#renderingDemand = demanded;
-        this.#syncRenderingDemand();
+        this.#syncRenderingDemand(force);
       },
       () => this.#prepareInput(),
       () => this.#displayScale(),
@@ -2125,6 +2125,8 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       // A new document can reuse the same renderer. Its first input still needs a paint.
       this.#paintedRendererGeneration = -1;
       this.#paintedSurfaceRevision = -1;
+      this.#lastEffectiveDemanded = null;
+      this.#lastAttached = null;
       this.#documentMethod = this.#protection.method();
       this.#mediaPlaying = false;
       this.#invalidateCursor();
@@ -2176,6 +2178,8 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     });
     view.webContents.on("render-process-gone", () => {
       this.#invalidateCursor();
+      this.#lastEffectiveDemanded = null;
+      this.#lastAttached = null;
       // The hub rejects placement while crashed; navigation can recover it.
       this.#cancelPaint("crash");
       // No navigation is under way in a renderer that is gone: a reload is the next one.
@@ -3175,15 +3179,23 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     return screen.getDisplayMatching(owner.getBounds()).scaleFactor;
   }
 
-  #syncRenderingDemand(): void {
+  #lastEffectiveDemanded: boolean | null = null;
+  #lastAttached: boolean | null = null;
+
+  #syncRenderingDemand(force = false): void {
     if (this.isClosed() || this.#restingHost.isDestroyed()) return;
     const demanded =
       this.#renderingDemand ||
       this.#placementDemand > 0 ||
       this.#paintWaiters.size > 0 ||
       this.#activeMediaSessions > 0;
+    const attached = Boolean(this.#mount?.attached);
+    if (!force && this.#lastEffectiveDemanded === demanded && this.#lastAttached === attached)
+      return;
+    this.#lastEffectiveDemanded = demanded;
+    this.#lastAttached = attached;
     this.#webContents.backgroundThrottling = !demanded;
-    if (this.#mount?.attached) {
+    if (attached) {
       if (this.#restingHost.isVisible()) this.#restingHost.hide();
     } else if (demanded && process.platform !== "linux") {
       if (!this.#restingHost.isVisible()) this.#restingHost.showInactive();
@@ -3745,7 +3757,7 @@ class ElectronDebuggerHub {
    */
   #session = new DebuggerSessionState();
   readonly #webContents: WebContents;
-  readonly #setRenderingDemand: (demanded: boolean) => void;
+  readonly #setRenderingDemand: (demanded: boolean, force?: boolean) => void;
   readonly #prepareInput: () => Promise<void>;
   readonly #displayScale: () => number;
   readonly #readWheelMetrics:
@@ -3774,7 +3786,7 @@ class ElectronDebuggerHub {
 
   constructor(
     webContents: WebContents,
-    setRenderingDemand: (demanded: boolean) => void,
+    setRenderingDemand: (demanded: boolean, force?: boolean) => void,
     prepareInput: () => Promise<void>,
     displayScale: () => number,
     persistentPlatformDomains: readonly string[] = [],
@@ -3879,7 +3891,7 @@ class ElectronDebuggerHub {
       this.#forgetLatestFrames();
       this.#crashed = false;
       this.#inputReady = null;
-      this.#updateThrottling();
+      this.#updateThrottling(true);
       // Only re-inventory execution contexts if a channel actively subscribes to Runtime.
       if (
         !this.#closed &&
@@ -5328,13 +5340,13 @@ class ElectronDebuggerHub {
     this.#maybeDetachIdle();
   }
 
-  #updateThrottling(): void {
+  #updateThrottling(force = false): void {
     if (this.#closed || this.#webContents.isDestroyed()) return;
     // Demand hidden compositing only for active visual operations (screencasts,
     // screenshots, paint waits, or in-flight input), never for an idle agent CDP channel.
     const demanded =
       this.#castOf.size > 0 || this.#castStarts > 0 || this.#renderingOwners.size > 0;
-    this.#setRenderingDemand(demanded);
+    this.#setRenderingDemand(demanded, force);
   }
 
   #isAttached(): boolean {
