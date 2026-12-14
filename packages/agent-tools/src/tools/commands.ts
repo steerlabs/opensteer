@@ -49,7 +49,7 @@ export const opensteer_command = defineAgentTool({
   name: "opensteer_command",
   title: "Change Opensteer",
   description:
-    "Send one command from opensteer_commands. One that asks the person returns pending with a Request, which they can approve as sent, complete on their own device, or decline. Verify the result in current state. Leave secret fields out. withdraw takes back your own pending Request.",
+    "Send one command from opensteer_commands. Omit secrets. A pending Request lets the person approve as sent, finish on their device, or decline. Verify current state. Use withdraw to cancel your own Request.",
   input: z.strictObject({
     command: z
       .object({ type: z.string().min(1).max(100) })

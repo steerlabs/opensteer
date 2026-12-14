@@ -423,7 +423,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
     if (!canAddThisMac || driverGeneration === undefined) {
       setError(
         screenMacHere
-          ? "This Mac is already paired with this iPhone."
+          ? "This iPhone is already set up on this Mac."
           : "This Mac can’t be added right now. Check the paired Macs and try again from Devices.",
       );
       return;

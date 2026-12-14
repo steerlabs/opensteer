@@ -151,7 +151,7 @@ export const opensteer_plugin_list = defineAgentTool({
   access: "read",
   callers: ["run", "program", "connection"],
   description:
-    "List installed plugins you can reach. An app is a plugin with a page: pass hasPage true for those. Filter by name with query, or pass a plugin ID to see its versions. When present, accountAccess is the complete saved selection for plugins.access.set (null allows all). Copy it into expectedAccountAccess and preserve other entries when changing one. Ask the person to select any hidden accounts in Plugins. links[].access reflects your effective access. Pass the returned cursor to continue. Use the tool namespace (slug) with plugin_search. When details say load on use, use plugin_describe to check a tool's readiness. A server shows its computer and state, and a page server its localUrl to call from that computer.",
+    "List installed plugins you can reach. An app is a plugin with a page: pass hasPage true for those. Filter by name with query, or pass a plugin ID to see its versions. For plugins.access.set, copy accountAccess (null allows all) to expectedAccountAccess and preserve unrelated entries. The person selects hidden accounts in Plugins. links[].access shows effective access. Pass the returned cursor to continue. Use the tool namespace (slug) with plugin_search. When details say load on use, use plugin_describe to check a tool's readiness. A server shows its computer and state, and a page server its localUrl to call from that computer.",
   input: z.strictObject({
     pluginId: id.optional(),
     hasPage: z.boolean().optional(),
