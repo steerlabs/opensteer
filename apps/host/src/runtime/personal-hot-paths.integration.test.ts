@@ -321,6 +321,8 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * and holds its open work (`agent_work`) and the agent's Stop where a session and its task were,
  * and writes no task. A Stop's hold no longer keeps a task holding nothing from going quiet, so the
  * quiet-task read drops it. Tab membership locks read icon references without fetching favicon bytes.
+ * Shared apps follow their active versions, so Home startup reads the shared apps whose links are
+ * behind.
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",
