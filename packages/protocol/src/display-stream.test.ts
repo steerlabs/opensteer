@@ -157,6 +157,69 @@ describe("display media and viewer envelopes", () => {
       DisplayViewerFrameHeaderSchema.safeParse({ ...delta, codec: "avc1.42C01F" }).success,
     ).toBe(false);
     expect(DisplayViewerFrameHeaderSchema.safeParse(mediaKey).success).toBe(false);
+
+    // Wire-level parity: fast frame decoders must agree with the Zod schemas on every case.
+    const mediaCases: unknown[] = [
+      mediaKey,
+      { streamId, ...delta },
+      { ...mediaKey, streamId: legacyControlId },
+      { ...mediaKey, streamId: undefined },
+      { ...mediaKey, codec: undefined },
+      { ...mediaKey, codec: "h264" },
+      { ...mediaKey, codec: "avc1.12345G" },
+      { ...mediaKey, generation: 0 },
+      { ...mediaKey, generation: 1.5 },
+      { ...mediaKey, generation: Number.MAX_SAFE_INTEGER + 1 },
+      { ...mediaKey, sequence: -1 },
+      { ...mediaKey, sequence: Number.MAX_SAFE_INTEGER + 1 },
+      { ...mediaKey, ptsUs: -1 },
+      { ...mediaKey, ptsUs: Number.MAX_SAFE_INTEGER + 1 },
+      { ...mediaKey, width: 0 },
+      { ...mediaKey, height: 2.5 },
+      { ...mediaKey, key: "true" },
+      { ...mediaKey, extra: true },
+      { streamId, ...delta, codec: "avc1.42C01F" },
+      { streamId, ...delta, extra: 1 },
+      null,
+      [],
+    ];
+    for (const candidate of mediaCases) {
+      const schemaOk = DisplayMediaFrameHeaderSchema.safeParse(candidate).success;
+      if (schemaOk) {
+        expect(decodeDisplayMediaFrame(envelope(candidate)).header).toEqual(candidate);
+      } else {
+        expect(() => decodeDisplayMediaFrame(envelope(candidate))).toThrow();
+      }
+    }
+
+    const viewerCases: unknown[] = [
+      viewerKey,
+      delta,
+      mediaKey,
+      { ...viewerKey, codec: undefined },
+      { ...viewerKey, codec: "h264" },
+      { ...viewerKey, codec: "avc1.12345G" },
+      { ...viewerKey, generation: 0 },
+      { ...viewerKey, generation: 1.5 },
+      { ...viewerKey, sequence: -1 },
+      { ...viewerKey, sequence: Number.MAX_SAFE_INTEGER + 1 },
+      { ...viewerKey, ptsUs: -1 },
+      { ...viewerKey, width: 0 },
+      { ...viewerKey, height: 2.5 },
+      { ...viewerKey, extra: true },
+      { ...delta, codec: "avc1.42C01F" },
+      { ...delta, extra: 1 },
+      null,
+      [],
+    ];
+    for (const candidate of viewerCases) {
+      const schemaOk = DisplayViewerFrameHeaderSchema.safeParse(candidate).success;
+      if (schemaOk) {
+        expect(decodeDisplayViewerFrame(envelope(candidate)).header).toEqual(candidate);
+      } else {
+        expect(() => decodeDisplayViewerFrame(envelope(candidate))).toThrow();
+      }
+    }
   });
 
   it("rejects malformed framing, headers and size overflow on both sockets", () => {
