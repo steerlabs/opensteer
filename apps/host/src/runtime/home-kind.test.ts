@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { IdentityConfigSchema } from "@opensteer/core";
+import { IdentityConfigSchema, resolveHostHomeKind } from "@opensteer/core";
 import { homeHealthKind, personalHomeKind, personalHomeKindOption } from "./home-kind.js";
 
 const managedHome = {} as never;
@@ -11,8 +11,15 @@ it("says what kind of Home this is from its own configuration", () => {
   // A loopback Home is the person's own computer, whatever it runs.
   expect(personalHomeKind({ exposure: "loopback" }, "win32")).toBe("windows");
   expect(personalHomeKind({ exposure: "loopback" }, "linux")).toBe("linux");
+  expect(personalHomeKindOption({ exposure: "loopback" }, "darwin")).toEqual({
+    homeKind: "mac",
+    homePlatform: "macos",
+  });
   expect(personalHomeKindOption({ exposure: "loopback" }, "win32")).toEqual({
-    homeKind: "windows",
+    homePlatform: "windows",
+  });
+  expect(personalHomeKindOption({ exposure: "loopback" }, "linux")).toEqual({
+    homePlatform: "linux",
   });
   // Any other platform says nothing rather than guess.
   expect(personalHomeKind({ exposure: "loopback" }, "freebsd")).toBeUndefined();
@@ -26,10 +33,12 @@ it("names a Windows or Linux Home `other` in a health report, whose words predat
   expect(homeHealthKind({ exposure: "networked" }, "linux")).toBe("server");
 });
 
-it("reads a Home kind it does not know as absent", () => {
+it("keeps homeKind wire-compatible while resolving additive homePlatform", () => {
   const shape = IdentityConfigSchema.shape.homeKind;
-  expect(shape.parse("windows")).toBe("windows");
   expect(shape.parse("mac")).toBe("mac");
-  expect(shape.parse("toaster")).toBeUndefined();
   expect(shape.parse(undefined)).toBeUndefined();
+  expect(resolveHostHomeKind({ homeKind: "mac", homePlatform: "macos" })).toBe("mac");
+  expect(resolveHostHomeKind({ homePlatform: "windows" })).toBe("windows");
+  expect(resolveHostHomeKind({ homePlatform: "linux" })).toBe("linux");
+  expect(resolveHostHomeKind({ homeKind: "server" })).toBe("server");
 });

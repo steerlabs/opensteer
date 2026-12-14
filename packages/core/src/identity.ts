@@ -77,12 +77,42 @@ export const DeploymentPresentationSchema = z.strictObject({
 export type DeploymentPresentation = z.infer<typeof DeploymentPresentationSchema>;
 
 /**
- * What kind of Home this is, as its own configuration says: a managed Home is
- * a Cloud Computer, a networked one a server, and a loopback one the person's
- * own computer: a Mac, a Windows PC or a Linux computer.
+ * What kind of Home this is, as legacy and current clients both understand on the wire:
+ * a managed Home is a Cloud Computer, a networked one a server, a loopback one on macOS a Mac.
+ * Windows and Linux desktop Homes identify themselves additively through `homePlatform` so older
+ * strict clients never reject their responses.
  */
-export const HostHomeKindSchema = z.enum(["mac", "windows", "linux", "server", "cloud-computer"]);
+export const HostHomeKindSchema = z.enum(["mac", "server", "cloud-computer"]);
 export type HostHomeKind = z.infer<typeof HostHomeKindSchema>;
+
+export const HostHomePlatformSchema = z.enum(["macos", "windows", "linux"]);
+export type HostHomePlatform = z.infer<typeof HostHomePlatformSchema>;
+
+/** Resolved runtime Home kind, combining legacy `homeKind` with additive `homePlatform`. */
+export type HostRuntimeHomeKind = HostHomeKind | "windows" | "linux";
+
+export function resolveHostHomeKind(
+  identity:
+    | {
+        readonly homeKind?: HostHomeKind | undefined;
+        readonly homePlatform?: HostHomePlatform | undefined;
+      }
+    | null
+    | undefined,
+): HostRuntimeHomeKind | undefined {
+  if (!identity) return undefined;
+  if (identity.homeKind) return identity.homeKind;
+  switch (identity.homePlatform) {
+    case "windows":
+      return "windows";
+    case "linux":
+      return "linux";
+    case "macos":
+      return "mac";
+    default:
+      return undefined;
+  }
+}
 
 export const IdentityConfigSchema = z.strictObject({
   deployment: DeploymentPresentationSchema,
@@ -98,11 +128,10 @@ export const IdentityConfigSchema = z.strictObject({
   oidcProviders: z.array(IdentityProviderSummarySchema).max(16),
   passkeysEnabled: z.boolean(),
   exposure: HostExposureSchema,
-  /**
-   * Absent from Homes before it, and from a Home that is none of these. A kind a newer Home
-   * adds reads as absent, so a client never refuses a Home for being newer than it.
-   */
-  homeKind: HostHomeKindSchema.optional().catch(undefined),
+  /** Absent from Homes before it, and from a Home that is none of these. */
+  homeKind: HostHomeKindSchema.optional(),
+  /** Additive desktop Home OS so Windows and Linux Homes remain wire-compatible with older apps. */
+  homePlatform: HostHomePlatformSchema.optional(),
   /** Apex portal this Deployment belongs to, or null when it is self-hosted. */
   portalOrigin: z.url().nullable(),
   publicOrigin: z.url(),

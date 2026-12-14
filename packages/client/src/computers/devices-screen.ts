@@ -1,5 +1,5 @@
 import type { CloudComputerView } from "@opensteer/control-plane-protocol";
-import type { DeploymentShape, AuthSessionSummary, HostHomeKind } from "@opensteer/core";
+import type { DeploymentShape, AuthSessionSummary, HostRuntimeHomeKind } from "@opensteer/core";
 import type { MachineSummary } from "@opensteer/protocol";
 import { formatRelativeTime } from "../host/thread-list-model.js";
 import { phoneScreenMac, phoneScreenStatus } from "../integrations/phone-screen.js";
@@ -69,7 +69,7 @@ export function homeKind(input: {
   readonly exposure: "loopback" | "networked" | undefined;
   /** What the Home's own configuration says it is; absent from older Homes. A Windows or
    * Linux computer is a person's own computer, as a Mac is. */
-  readonly homeKind?: HostHomeKind | undefined;
+  readonly homeKind?: HostRuntimeHomeKind | undefined;
   readonly deploymentId: string | null;
   /** The Device this app runs on hosts the Home. */
   readonly hostedHere: boolean;

@@ -11,7 +11,7 @@ import {
   type RequestId,
   type RequestPresentation,
   type RequestResponse,
-  type HostHomeKind,
+  type HostRuntimeHomeKind,
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
@@ -150,7 +150,7 @@ export type CommandProposed =
 export const commandDecisionFieldId = commandRequestAnswers.field;
 const maxResultBytes = 64 * 1_024;
 /** Where a script runs on this Home's own computer, by what this Home is (T4). */
-const homeScriptPlaces: Readonly<Record<HostHomeKind, CommandScriptPlace>> = {
+const homeScriptPlaces: Readonly<Record<HostRuntimeHomeKind, CommandScriptPlace>> = {
   mac: { where: "on your Mac", name: null, as: "you" },
   windows: { where: "on your PC", name: null, as: "you" },
   linux: { where: "on your computer", name: null, as: "you" },
@@ -191,7 +191,7 @@ export class CommandRequestService {
   readonly #store: CommandRequestStore;
   readonly #database: Kysely<DatabaseSchema>;
   readonly #requests: { get(id: RequestId): Promise<Request | null> };
-  readonly #homeKind: HostHomeKind | undefined;
+  readonly #homeKind: HostRuntimeHomeKind | undefined;
   /** Runs a lost receipt's one later write: the Request's own, and its outside attempt's. */
   readonly #later: LaterWork;
   /**
@@ -213,7 +213,7 @@ export class CommandRequestService {
     readonly database: Kysely<DatabaseSchema>;
     readonly requests: { get(id: RequestId): Promise<Request | null> };
     /** What this Home's own computer is (its configuration): where its own work runs. */
-    readonly homeKind?: HostHomeKind | undefined;
+    readonly homeKind?: HostRuntimeHomeKind | undefined;
     /** When a lost receipt is written once more (default: after 30 seconds). */
     readonly later?: LaterWork;
   }) {
