@@ -546,9 +546,24 @@ describe("window video from a Windows or Linux driver", () => {
   const start = v12WireParams["display.start"];
 
   it("is offered only when the driver's media pipe carries H.264 this app can relay", async () => {
+    const waylandPortalHello = {
+      ...videoHello,
+      capabilities: {
+        ...videoHello.capabilities,
+        backend: "linux-wayland" as const,
+        capture: {
+          scopes: ["display" as const],
+          occludedWindows: false,
+          video: false,
+          consent: "per-session" as const,
+        },
+        ownerViews: true,
+      },
+    };
     for (const [hello, video] of [
       [v12WireResults.hello, false],
       [{ ...v12WireResults.hello, media: { wireVersion: 1, codecs: ["jpeg"] } }, false],
+      [waylandPortalHello, false],
       [videoHello, true],
     ] as const) {
       const { driver, fake } = await fakeDriver(hello);

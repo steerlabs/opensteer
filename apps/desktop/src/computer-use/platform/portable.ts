@@ -606,11 +606,18 @@ export class PortableComputerUseDriver {
   }): void {
     this.#description = {
       protocolVersion: 12,
-      // Live video is what this app can relay from the media pipe, which the hello's
-      // codecs say, not merely what the driver can capture.
+      // Live task-window video requires both the driver's own task-window capture capability
+      // and an H.264 media pipe this app can relay. Never elevate a Wayland portal's
+      // owner-views-only media pipe into task-window video.
       capabilities: {
         ...input.capabilities,
-        capture: { ...input.capabilities.capture, video: this.#video },
+        capture: {
+          ...input.capabilities.capture,
+          video:
+            this.#video &&
+            input.capabilities.capture.video &&
+            input.capabilities.capture.scopes.includes("window"),
+        },
       },
       remedies: [...input.remedies],
       session: input.session,

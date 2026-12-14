@@ -6,6 +6,7 @@ import {
   computerUseDriverMaxFrameBytes,
   computerUseDriverProtocolVersion,
   computerUseMaxTimeoutMs,
+  driverErrorCode,
   driverParams,
   driverResults,
   driverSpeaksThisProtocol,
@@ -367,7 +368,7 @@ export class ComputerUseDriverClient {
       pending?.onWireSettled?.();
       pending?.reject(
         new ComputerUseDriverFailure(
-          failure.data.error.code,
+          driverErrorCode(failure.data.error),
           failure.data.error.message,
           failure.data.error.remedy,
         ),

@@ -57,7 +57,7 @@ it.skipIf(!binary)("speaks v12 and media wire v1 with the Rust helper process", 
       minProtocolVersion: 12,
       seat: { state: "free", graphicalSessionId: hello.graphicalSessionId },
     });
-    if (hello.capabilities.capture.video) {
+    if (hello.capabilities.capture.video || hello.capabilities.ownerViews) {
       expect(hello.videoProfile).toBe(1);
       expect(hello.media?.wireVersion).toBe(1);
       expect([["h264", "jpeg"], ["jpeg"]]).toContainEqual(hello.media?.codecs);

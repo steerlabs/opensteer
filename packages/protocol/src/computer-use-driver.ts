@@ -670,12 +670,20 @@ export const DriverHelloResultSchema = z.strictObject({
 export type DriverHelloResult = z.infer<typeof DriverHelloResultSchema>;
 
 /**
- * Whether a driver's media pipe streams live window video the Runner's relay
- * can carry: an H.264 codec. A JPEG-only pipe has pictures but no decodable
- * stream, so it streams none.
+ * Whether a driver's media pipe streams live task-window video the Runner's relay
+ * can carry: an H.264 codec AND task-window capture enabled in the driver's
+ * capabilities. A JPEG-only pipe has pictures but no decodable stream, and a
+ * Wayland portal pipe with `ownerViews` but no task-window capture (`capture.video: false`
+ * or no `"window"` scope) streams owner views only, never task-window video.
  */
-export function driverStreamsWindowVideo(hello: Pick<DriverHelloResult, "media">): boolean {
-  return hello.media?.codecs.includes("h264") === true;
+export function driverStreamsWindowVideo(
+  hello: Pick<DriverHelloResult, "media"> & {
+    readonly capabilities?: Pick<DriverCapabilities, "capture"> | undefined;
+  },
+): boolean {
+  if (hello.media?.codecs.includes("h264") !== true) return false;
+  if (!hello.capabilities) return true;
+  return hello.capabilities.capture.video && hello.capabilities.capture.scopes.includes("window");
 }
 
 export const DriverPermissionsResultSchema = z.strictObject({
@@ -843,10 +851,20 @@ export interface DriverRequest<Method extends DriverMethod = DriverMethod> {
 export const DriverResponseSchema = z.strictObject({ id: DriverRequestIdSchema, result: z.json() });
 export type DriverResponse = z.infer<typeof DriverResponseSchema>;
 
+/**
+ * Error codes a v12 driver may return on its local control socket.
+ *
+ * `seat-busy` is driver-internal (another task holds the shared Physical Input
+ * Seat); `driverErrorCode` folds it to `"busy"` before it leaves Desktop so
+ * Hosts and older clients only ever see `ComputerUseErrorCode`.
+ */
+export const DriverErrorCodeSchema = z.union([ComputerUseErrorCodeSchema, z.literal("seat-busy")]);
+export type DriverErrorCode = z.infer<typeof DriverErrorCodeSchema>;
+
 export const DriverErrorSchema = z.strictObject({
   id: DriverRequestIdSchema,
   error: z.strictObject({
-    code: ComputerUseErrorCodeSchema,
+    code: DriverErrorCodeSchema,
     message: z.string().min(1).max(1_000),
     /** The structured reason a `permission-required` refusal names. */
     remedy: PermissionRemedySchema.optional(),
@@ -909,7 +927,7 @@ export function driverSpeaksThisProtocol(hello: {
 
 /** The refusal code for a v12 error, never wider than the protocol's own codes. */
 export function driverErrorCode(error: DriverError["error"]): ComputerUseErrorCode {
-  return error.code;
+  return error.code === "seat-busy" ? "busy" : error.code;
 }
 
 // ---------------------------------------------------------------------------

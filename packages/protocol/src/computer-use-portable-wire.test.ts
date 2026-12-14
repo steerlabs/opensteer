@@ -11,8 +11,19 @@ import {
   computerUseSessionApps,
   computerUseMaxSessionApps,
 } from "./computer-use.js";
-import { DriverEventSchema, DriverRequestSchema, driverParams } from "./computer-use-driver.js";
-import { v12WireIdentities, v12WireParams } from "./computer-use-driver-wire.test-support.js";
+import {
+  DriverErrorSchema,
+  DriverEventSchema,
+  DriverRequestSchema,
+  driverErrorCode,
+  driverParams,
+  driverStreamsWindowVideo,
+} from "./computer-use-driver.js";
+import {
+  v12WireIdentities,
+  v12WireParams,
+  v12WireResults,
+} from "./computer-use-driver-wire.test-support.js";
 
 /**
  * A computer-use session summary exactly as a client released before Windows and Linux support
@@ -194,5 +205,47 @@ describe("driver protocol 12 additions shared with the Rust driver", () => {
       params: { reason: "idle", sessionId: base.sessionId },
     };
     expect(DriverEventSchema.parse(event)).toEqual(event);
+  });
+
+  it("accepts driver-internal seat-busy errors and maps them to busy", () => {
+    const parsed = DriverErrorSchema.parse({
+      id: 7,
+      error: { code: "seat-busy", message: "Another task is using the input seat." },
+    });
+    expect(parsed.error.code).toBe("seat-busy");
+    expect(driverErrorCode(parsed.error)).toBe("busy");
+  });
+
+  it("does not advertise task-window video for a Wayland owner-views-only media pipe", () => {
+    const waylandHello = {
+      ...v12WireResults.hello,
+      capabilities: {
+        ...v12WireResults.hello.capabilities,
+        backend: "linux-wayland" as const,
+        capture: {
+          scopes: ["display" as const],
+          occludedWindows: false,
+          video: false,
+          consent: "per-session" as const,
+        },
+        ownerViews: true,
+      },
+      media: { wireVersion: 1 as const, codecs: ["h264" as const, "jpeg" as const] },
+    };
+    const x11Hello = {
+      ...waylandHello,
+      capabilities: {
+        ...waylandHello.capabilities,
+        backend: "linux-x11" as const,
+        capture: {
+          scopes: ["window" as const, "display" as const],
+          occludedWindows: true,
+          video: true,
+          consent: "none" as const,
+        },
+      },
+    };
+    expect(driverStreamsWindowVideo(waylandHello)).toBe(false);
+    expect(driverStreamsWindowVideo(x11Hello)).toBe(true);
   });
 });

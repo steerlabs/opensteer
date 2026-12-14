@@ -6,7 +6,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { computerUseDriverMaxFrameBytes, encodeDriverFrame } from "@opensteer/protocol";
-import { v12WireResults } from "@opensteer/protocol/test-support/computer-use-driver-wire";
+import {
+  v12WireParams,
+  v12WireResults,
+} from "@opensteer/protocol/test-support/computer-use-driver-wire";
 import { LengthPrefixedJsonReader } from "@opensteer/shared/lengthPrefixedJson";
 import { ComputerUseDriverClient } from "./driver-client.js";
 
@@ -197,5 +200,25 @@ describe("the v12 driver client", () => {
       .request("permissions.get", {}, { onWireSettled: () => order.push("settled") })
       .then(() => order.push("resolved"));
     expect(order).toEqual(["settled", "resolved"]);
+  });
+
+  it("folds the Rust driver's seat-busy error to busy and settles on the wire", async () => {
+    const fake = await fakeEndpoint((frame) =>
+      frame.method === "hello" ? v12WireResults.hello : new Error("seat-busy"),
+    );
+    const driver = client(fake.endpoint);
+    await driver.handshake();
+    const order: string[] = [];
+    await expect(
+      driver
+        .request("seat.acquire", v12WireParams["seat.acquire"], {
+          onWireSettled: () => order.push("settled"),
+        })
+        .catch((error: unknown) => {
+          order.push("rejected");
+          throw error;
+        }),
+    ).rejects.toMatchObject({ code: "busy", message: "Refused." });
+    expect(order).toEqual(["settled", "rejected"]);
   });
 });
