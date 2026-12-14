@@ -28,6 +28,7 @@ import {
   browserSourceReconnectMigrationName,
   uiRestoreMigrationName,
   guestTabTombstonesMigrationName,
+  hostedPreviewMigrationName,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
@@ -312,6 +313,7 @@ it("migrates engine tables that predate the product tables, then installs the re
     { migrationName: browserSourceReconnectMigrationName, direction: "Up", status: "Success" },
     { migrationName: uiRestoreMigrationName, direction: "Up", status: "Success" },
     { migrationName: guestTabTombstonesMigrationName, direction: "Up", status: "Success" },
+    { migrationName: hostedPreviewMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await versions(id, "current")).toMatchObject([{ version: 1, publishKey: "install-key" }]);
 });
