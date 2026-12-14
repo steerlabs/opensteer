@@ -80,7 +80,7 @@ it("bounds Unicode subjects and keeps the first fifty as the list draws them: pi
 });
 it("binds saved rows to the expected Host, epoch and login", () => {
   const scope = {
-    schema: 2 as const,
+    schema: 3 as const,
     epoch: 6,
     hostIdentity: {
       deploymentId: createId("deployment"),

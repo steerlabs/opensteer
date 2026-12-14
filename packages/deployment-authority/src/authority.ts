@@ -173,6 +173,7 @@ export function statesApiVersion(headers: Headers): boolean {
 export const HostCapabilitySchema = z.enum([
   /** Device setup and switches, plus explicit opt-in to device-access Request reads. */
   "devices-v1",
+  /** No longer advertised: no app a Home still serves reads it. Older Homes and saved lists carry it. */
   "device-drivers-v1",
   /**
    * One iPhone Device can be paired with multiple Mac screen drivers:
@@ -235,6 +236,7 @@ export const HostCapabilitySchema = z.enum([
    */
   "transcript-deferred-work-v1",
   "node-detail-v1",
+  /** No longer advertised: no app a Home still serves reads it. Older Homes and saved lists carry it. */
   "tool-output-detail-v1",
   "place-events-v1",
   "person-show-v1",

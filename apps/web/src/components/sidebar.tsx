@@ -390,10 +390,11 @@ export function Sidebar({
     [hostClient, toast],
   );
   // The client shows a placement at once, so the drop's render already draws the new order.
+  const tasksMovable = canArrangeTasks && view === "active";
   const taskSort = useRowSort({
     model: list,
     plan: taskSortPlan,
-    movable: canArrangeTasks && view === "active",
+    movable: tasksMovable,
     grip: ".side-task__main",
     snap: false,
     list: tasksList,
@@ -725,7 +726,7 @@ export function Sidebar({
         origin={origins.get(row.originConnectionId ?? "")}
         pinned={pinned}
         row={row}
-        sort={taskSort.handle}
+        sort={tasksMovable ? taskSort.handle : null}
         unsent={drafts.replies.has(row.threadId)}
       />
     );
@@ -1204,8 +1205,8 @@ interface TaskRowItemProps {
   /** Listed under Pinned. */
   readonly pinned: boolean;
   readonly row: TaskRow;
-  /** Drag-and-drop and ⌘↑/⌘↓ in the list. */
-  readonly sort: RowSortHandle;
+  /** Drag-and-drop and ⌘↑/⌘↓ in the list; null where the list does not move. */
+  readonly sort: RowSortHandle | null;
   /** A reply is waiting here, unsent. */
   readonly unsent: boolean;
 }
@@ -1277,8 +1278,8 @@ const TaskRowItem = memo(function TaskRowItem({
         event.preventDefault();
         setMenuAt({ x: event.clientX, y: event.clientY });
       }}
-      onKeyDown={(event) => sort.keyMove(event, threadId)}
-      onPointerDown={(event) => sort.press(event, threadId)}
+      onKeyDown={sort ? (event) => sort.keyMove(event, threadId) : undefined}
+      onPointerDown={sort ? (event) => sort.press(event, threadId) : undefined}
       onPointerEnter={() => highlight.set({ placeKey: null, threadId, threadIds: [] })}
       onPointerLeave={() => highlight.set(null)}
     >
@@ -1298,7 +1299,7 @@ const TaskRowItem = memo(function TaskRowItem({
           aria-label={label}
           className="side-task__main"
           // A press and a pull moves the row in the list, never drags the link out of it.
-          draggable={false}
+          draggable={sort ? false : undefined}
           onBlur={() => highlight.set(null)}
           onClick={(event) => {
             onNavigate();

@@ -122,7 +122,7 @@ export function taskSlotMove(
 
 /** Where a slot is, in words, for the live region. */
 export function taskSlotWords(slot: TaskSlot): string {
-  return `In ${slot.placement.pinned ? "Pinned" : "Tasks"}, ${slot.position} of ${slot.count}`;
+  return `In ${slot.placement.pinned ? "Pinned" : "Recent"}, ${slot.position} of ${slot.count}`;
 }
 
 /** The task list's rules for drag-and-drop and ⌘↑/⌘↓: only an open task moves. */

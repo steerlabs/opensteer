@@ -81,8 +81,10 @@ export function taskOrderKeyBetween(above: string | null, below: string | null):
 export function taskOrderKeyFirst(first: string | null, now: number): string {
   const top = taskOrderKeyAt(now);
   if (first === null || top < first) return taskOrderKeyBetween(top, first);
-  const time = /^[0-9a-f]{12}/u.exec(first)?.[0];
-  const above = time && time !== "0".repeat(timeKeyWidth) ? `${countDown(time)}8` : null;
+  // The time `first` stands at, read from its digits as a time key's: a shorter key, made by
+  // placements between time keys, reads as if its missing digits were zeros.
+  const time = first.slice(0, timeKeyWidth).padEnd(timeKeyWidth, "0");
+  const above = time === "0".repeat(timeKeyWidth) ? null : `${countDown(time)}8`;
   return taskOrderKeyBetween(above, first);
 }
 

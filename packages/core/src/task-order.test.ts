@@ -104,6 +104,20 @@ describe("taskOrderKeyFirst", () => {
     expect(taskOrderKeyAt(now + 60_001) < placed).toBe(true);
   });
 
+  it("goes just above a short first key dated after now, made by placements between times", () => {
+    // Placing between two time keys can leave a key shorter than one, still dated after now.
+    for (const digits of [4, 8, 10, 12]) {
+      const first = taskOrderKeyAt(now + 60_000)
+        .slice(0, digits)
+        .replace(/0+$/u, "");
+      const placed = taskOrderKeyFirst(first, now);
+      expect(placed < first, first).toBe(true);
+      expect(TaskOrderKeySchema.safeParse(placed).success).toBe(true);
+      // Tasks made once the clock passes that time still land above it.
+      expect(taskOrderKeyAt(now + 3_600_000 * 24 * 365) < placed, first).toBe(true);
+    }
+  });
+
   it("still places first above a key with no time in it", () => {
     for (const first of ["1", "08", "0000000000001", "00000000000008"]) {
       const placed = taskOrderKeyFirst(first, now);

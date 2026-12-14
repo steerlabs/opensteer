@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { describe, expect, it } from "vitest";
-import { taskList } from "@opensteer/client/host";
+import { taskList, type HostSnapshot } from "@opensteer/client/host";
 import { click, client, element, mount, until } from "./workspace.interaction.test-support.js";
 
 /** The task list's rows as drawn: tasks by id, the Pinned heading and the line under Pinned. */
@@ -84,7 +84,7 @@ describe("arranging tasks", () => {
     expect(openIds().slice(0, 2)).toEqual([second, first]);
     expect(drawn().slice(0, 2)).toEqual([second, first]);
     expect(document.activeElement).toBe(element(".side-task__main", row(first!)));
-    expect(announced()).toMatch(/^In Tasks, 2 of \d+$/u);
+    expect(announced()).toMatch(/^In Recent, 2 of \d+$/u);
     await step(first!, "ArrowUp");
     expect(drawn().slice(0, 2)).toEqual([first, second]);
     // At the top of the list there is nowhere further up to go.
@@ -102,7 +102,7 @@ describe("arranging tasks", () => {
     );
     await step(first!, "ArrowDown");
     expect(drawn().slice(0, 5)).toEqual(["Pinned", second, "—", first, third]);
-    expect(announced()).toMatch(/^In Tasks, 1 of \d+$/u);
+    expect(announced()).toMatch(/^In Recent, 1 of \d+$/u);
     await step(first!, "ArrowUp");
     expect(drawn().slice(0, 4)).toEqual(["Pinned", second, first, "—"]);
     expect(announced()).toBe("In Pinned, 2 of 2");
@@ -186,5 +186,77 @@ describe("arranging tasks", () => {
     const before = drawn();
     await step(unread.threadId, "ArrowDown");
     expect(drawn()).toEqual(before);
+  });
+
+  it("leaves ⌘↑ and ⌘↓ to the title while a task is renamed", async () => {
+    await mount("/");
+    const [, second] = openIds();
+    const before = drawn();
+    await menu(second!, "rename");
+    const title = element<HTMLInputElement>(".thread-title-editor input", row(second!));
+    for (const key of ["ArrowUp", "ArrowDown"]) {
+      const press = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        key,
+        metaKey: true,
+      });
+      await act(async () => title.dispatchEvent(press));
+      // The field moves its caret: the key is not taken from it.
+      expect(press.defaultPrevented).toBe(false);
+    }
+    await act(async () => undefined);
+    expect(drawn()).toEqual(before);
+  });
+
+  it("starts arranging when the Home says it can, though nothing in the list changed", async () => {
+    let arranges = false;
+    const listeners = new Set<() => void>();
+    let last: { readonly source: HostSnapshot; readonly arranges: boolean } | null = null;
+    let shown: HostSnapshot | null = null;
+    await mount("/", {
+      hostClient: (source) =>
+        new Proxy(source, {
+          get(target, name) {
+            if (name === "getSnapshot")
+              return () => {
+                const current = target.getSnapshot();
+                if (last?.source !== current || last.arranges !== arranges) {
+                  last = { source: current, arranges };
+                  shown = { ...current, taskArrangementAvailable: arranges };
+                }
+                return shown!;
+              };
+            if (name === "subscribe")
+              return (listener: () => void) => {
+                listeners.add(listener);
+                const stop = target.subscribe(listener);
+                return () => {
+                  listeners.delete(listener);
+                  stop();
+                };
+              };
+            const value = Reflect.get(target, name);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        }),
+    });
+    const [first, second] = openIds();
+    const link = () => element<HTMLElement>(".side-task__main", row(first!));
+    // A Home that keeps no order: its links drag out as links, and ⌘↓ moves nothing.
+    expect(link().getAttribute("draggable")).toBeNull();
+    const before = drawn();
+    await step(first!, "ArrowDown");
+    expect(drawn()).toEqual(before);
+
+    arranges = true;
+    await act(async () => {
+      for (const listener of listeners) listener();
+    });
+    expect(link().getAttribute("draggable")).toBe("false");
+    await step(first!, "ArrowDown");
+    await until("⌘↓ never moved the task once the Home could arrange", () =>
+      expect(openIds().slice(0, 2)).toEqual([second, first]),
+    );
   });
 });

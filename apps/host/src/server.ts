@@ -3917,9 +3917,7 @@ export function advertisedCapabilities(
 ): readonly HostCapability[] {
   return [
     "devices-v1",
-    ...(dependencies.deviceDrivers
-      ? ["device-drivers-v1" as const, "multi-mac-screen-drivers-v1" as const]
-      : []),
+    ...(dependencies.deviceDrivers ? ["multi-mac-screen-drivers-v1" as const] : []),
     "automatic-models-v1",
     "plugin-account-access-v1",
     "model-access-v1",
@@ -3931,7 +3929,6 @@ export function advertisedCapabilities(
     "task-family-v1",
     "transcript-deferred-work-v1",
     "programmable-apps-v1",
-    "tool-output-detail-v1",
     "person-show-v1",
     "workspace-v1",
     "quiet-tasks-v1",

@@ -6,6 +6,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
+import { typingTarget } from "../../ui-utils.js";
 import { rowPositions, type RowMotion } from "./row-motion.js";
 import { nearestSlot, type SortGeometry, type SortSlot } from "./row-sort.js";
 import { snapTop } from "./scroll-edges.js";
@@ -445,7 +446,7 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
       );
     },
     keyMove: (event, key) => {
-      if (!latest.current.movable || drag.current) return;
+      if (!latest.current.movable || drag.current || typingTarget(event.target)) return;
       if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
       event.preventDefault();

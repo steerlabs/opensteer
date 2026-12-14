@@ -12,7 +12,7 @@ afterEach(() => {
 });
 const fixture = () => savedViewFixture(cleanup);
 const scope = (): SavedViewScope => ({
-  schema: 2,
+  schema: 3,
   epoch: hostApiVersion,
   hostIdentity: {
     deploymentId: createId("deployment"),
@@ -41,7 +41,7 @@ it("uses real AEAD, fresh nonces, one small key slot and rejects other scopes/ta
   expect(f.slots()).toHaveLength(1);
   for (const changed of [
     { epoch: value.epoch + 1 },
-    { schema: 1 },
+    { schema: 2 },
     { loginId: globalThis.crypto.randomUUID() },
     { hostIdentity: { ...value.hostIdentity, hostInstanceId: createId("hostInstance") } },
     {
@@ -68,8 +68,8 @@ it("does not draw the old offline list after its membership changed", async () =
   const path = `${f.directory}/${name}`;
   const envelope = readFileSync(path).subarray(0, 9);
   const slot = JSON.parse((await f.keys.getItemAsync(f.slots()[0]!))!) as { key: string };
-  const legacy = { ...current, schema: 1 };
-  const legacyKey = savedViewScopeKey(current).replace('"schema":2', '"schema":1');
+  const legacy = { ...current, schema: 2 };
+  const legacyKey = savedViewScopeKey(current).replace('"schema":3', '"schema":2');
   const encoder = new TextEncoder();
   const aad = encoder.encode(`OSVIEW01\x01opensteer.saved-host-view:${legacyKey}`);
   const ciphertext = await crypto.encrypt(slot.key, encoder.encode(JSON.stringify(legacy)), aad);

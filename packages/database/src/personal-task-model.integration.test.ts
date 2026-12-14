@@ -958,14 +958,15 @@ it("republishes the shell row when a starting Run returns to the queue", async (
 it("never moves a task its person asks something or that works, and brings a Done one back at the top", async () => {
   const f = await fixture();
   const titles = ["First", "Second", "Third"];
-  const tasks = [];
+  type Made = Awaited<ReturnType<typeof f.task>>;
+  const tasks: Made[] = [];
   for (const title of titles) {
     // Each in a later millisecond than the last, so each new task lands above the one before.
     const last = tasks.at(-1);
     if (last) await vi.waitUntil(() => Date.now() > Date.parse(last.createdAt), { interval: 1 });
     tasks.push(await f.task(title));
   }
-  const [first, , third] = tasks as [(typeof tasks)[number], unknown, (typeof tasks)[number]];
+  const [first, , third] = tasks as [Made, Made, Made];
   const place = async (threadId: ThreadId) =>
     await f.database
       .selectFrom("threads")

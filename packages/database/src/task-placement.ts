@@ -95,88 +95,92 @@ export async function placeThread(
 ): Promise<PlaceThreadResult> {
   if (input.after === input.threadId)
     throw new OpensteerError({ code: "bad_request", message: "A task cannot go below itself." });
-  return commitPersonalMutation(database, async (tx) => {
-    await lockCommandIdempotency(tx, input.requestedBy, input.idempotencyKey);
-    const payload = { threadId: input.threadId, pinned: input.pinned, after: input.after };
-    const existing = await findCommandByIdempotency(tx, input.requestedBy, input.idempotencyKey);
-    if (
-      existing &&
-      (existing.type !== "thread.place" || !isDeepStrictEqual(existing.payload, payload))
-    )
-      throw idempotencyConflict(input.idempotencyKey);
-    await requirePersonalOwner(tx, input.requestedBy);
-    const read = await placedTask(tx, input);
-    if (existing)
-      return {
-        asOfSequence: await threadMutationHead(tx, read.id),
-        thread: threadFromRow(read),
-        wasDuplicate: true,
-      };
-    if (read.doneAt !== null)
-      throw new OpensteerError({
-        code: "conflict",
-        message: "This task is Done. Reopen it to put it in your list.",
-      });
-    const now = Date.now();
-    const plan = await placement(tx, input, read, now);
-    let thread = read;
-    let orderKey = read.orderKey;
-    if (plan) {
-      await tx
-        .selectFrom("threads")
-        .select("id")
-        .where(
-          "id",
-          "in",
-          plan.writes.map(({ id }) => id),
-        )
-        .orderBy("id")
-        .forNoKeyUpdate()
-        .execute();
-      thread = await placedTask(tx, input);
+  return commitPersonalMutation(
+    database,
+    async (tx) => {
+      await lockCommandIdempotency(tx, input.requestedBy, input.idempotencyKey);
+      const payload = { threadId: input.threadId, pinned: input.pinned, after: input.after };
+      const existing = await findCommandByIdempotency(tx, input.requestedBy, input.idempotencyKey);
       if (
-        !isDeepStrictEqual(placeOf(thread), placeOf(read)) ||
-        !isDeepStrictEqual(await placement(tx, input, thread, now), plan)
+        existing &&
+        (existing.type !== "thread.place" || !isDeepStrictEqual(existing.payload, payload))
       )
-        throw new TransactionScopeChanged("A task's list changed while it was being placed");
-      for (const write of plan.writes) {
+        throw idempotencyConflict(input.idempotencyKey);
+      await requirePersonalOwner(tx, input.requestedBy);
+      const read = await placedTask(tx, input);
+      if (existing)
+        return {
+          asOfSequence: await threadMutationHead(tx, read.id),
+          thread: threadFromRow(read),
+          wasDuplicate: true,
+        };
+      if (read.doneAt !== null)
+        throw new OpensteerError({
+          code: "conflict",
+          message: "This task is Done. Reopen it to put it in your list.",
+        });
+      const now = Date.now();
+      const plan = await placement(tx, input, read, now);
+      let thread = read;
+      let orderKey = read.orderKey;
+      if (plan) {
         await tx
-          .updateTable("threads")
-          .set(
-            write.id === thread.id
-              ? { pinned: input.pinned, orderKey: write.orderKey, updatedAt: new Date(now) }
-              : { orderKey: write.orderKey },
+          .selectFrom("threads")
+          .select("id")
+          .where(
+            "id",
+            "in",
+            plan.writes.map(({ id }) => id),
           )
-          .where("id", "=", write.id)
+          .orderBy("id")
+          .forNoKeyUpdate()
           .execute();
-        await publishThreadSummary(tx, write.id);
+        thread = await placedTask(tx, input);
+        if (
+          !isDeepStrictEqual(placeOf(thread), placeOf(read)) ||
+          !isDeepStrictEqual(await placement(tx, input, thread, now), plan)
+        )
+          throw new TransactionScopeChanged("A task's list changed while it was being placed");
+        for (const write of plan.writes) {
+          await tx
+            .updateTable("threads")
+            .set(
+              write.id === thread.id
+                ? { pinned: input.pinned, orderKey: write.orderKey, updatedAt: new Date(now) }
+                : { orderKey: write.orderKey },
+            )
+            .where("id", "=", write.id)
+            .execute();
+          await publishThreadSummary(tx, write.id);
+        }
+        orderKey = plan.writes.find(({ id }) => id === thread.id)!.orderKey;
       }
-      orderKey = plan.writes.find(({ id }) => id === thread.id)!.orderKey;
-    }
-    await tx
-      .insertInto("commands")
-      .values({
-        actorPrincipalId: await principalIdForUser(tx, input.requestedBy),
-        authoritySource: jsonValue({ kind: "user-session", userId: input.requestedBy }),
-        dispatcherId: null,
-        environmentId: thread.environmentId,
-        id: createId("command"),
-        idempotencyKey: input.idempotencyKey,
-        lastError: null,
-        payload,
-        requestedBy: input.requestedBy,
-        runId: null,
-        status: "succeeded",
-        threadId: thread.id,
-        type: "thread.place",
-      })
-      .execute();
-    return {
-      asOfSequence: await threadMutationHead(tx, thread.id),
-      thread: threadFromRow({ ...thread, pinned: input.pinned, orderKey }),
-      wasDuplicate: false,
-    };
-  });
+      await tx
+        .insertInto("commands")
+        .values({
+          actorPrincipalId: await principalIdForUser(tx, input.requestedBy),
+          authoritySource: jsonValue({ kind: "user-session", userId: input.requestedBy }),
+          dispatcherId: null,
+          environmentId: thread.environmentId,
+          id: createId("command"),
+          idempotencyKey: input.idempotencyKey,
+          lastError: null,
+          payload,
+          requestedBy: input.requestedBy,
+          runId: null,
+          status: "succeeded",
+          threadId: thread.id,
+          type: "thread.place",
+        })
+        .execute();
+      return {
+        asOfSequence: await threadMutationHead(tx, thread.id),
+        thread: threadFromRow({ ...thread, pinned: input.pinned, orderKey }),
+        wasDuplicate: false,
+      };
+    },
+    (error) => error instanceof TransactionScopeChanged,
+  );
 }
 
 /** The person's open task being placed, as a task row shows it; refused unless it is theirs. */

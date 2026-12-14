@@ -92,6 +92,7 @@ export interface TaskList {
 /** Everything a task list is drawn from, and nothing else. */
 const taskListSourceKeys = [
   "quietTasksAvailable",
+  "taskArrangementAvailable",
   "doneTasks",
   "activeTasks",
   "assignments",

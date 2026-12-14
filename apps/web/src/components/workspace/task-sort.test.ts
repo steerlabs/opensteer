@@ -111,9 +111,9 @@ describe("the task list as drag-and-drop sees it", () => {
       "In Pinned, 1 of 3",
       "In Pinned, 2 of 3",
       "In Pinned, 3 of 3",
-      "In Tasks, 1 of 3",
-      "In Tasks, 2 of 3",
-      "In Tasks, 3 of 3",
+      "In Recent, 1 of 3",
+      "In Recent, 2 of 3",
+      "In Recent, 3 of 3",
     ]);
   });
 
