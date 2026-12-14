@@ -196,58 +196,6 @@ body.point-window {
   color: var(--ember-dim);
 }
 
-/* Whether the sources go too: off is an offer, drawn as one; on is a piece. */
-.point-source {
-  padding: 0;
-}
-
-.point-source__toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-6);
-  height: 100%;
-  min-width: 0;
-  max-width: 180px;
-  padding: 0 var(--space-10) 0 var(--space-8);
-  border-radius: inherit;
-  color: inherit;
-  font-size: var(--text-md);
-}
-
-.point-source__toggle svg {
-  flex: none;
-  width: 12px;
-  height: 12px;
-}
-
-.point-source:not(.is-on) {
-  border: 1px dashed rgb(var(--light) / 16%);
-  background: transparent;
-  box-shadow: none;
-  color: var(--muted);
-  transition:
-    color var(--duration-fast) var(--ease-out),
-    border-color var(--duration-fast) var(--ease-out);
-}
-
-.point-source:not(.is-on):hover {
-  border-color: rgb(var(--light) / 28%);
-  color: var(--text-soft);
-}
-
-.point-source.is-on {
-  color: var(--text);
-}
-
-.point-source.is-on svg {
-  color: var(--ember);
-  stroke-width: 2.2;
-}
-
-.point-source .shelf-piece__title {
-  font-weight: var(--weight-medium);
-}
-
 .point-card .composer-shelf__status {
   padding-top: var(--space-8);
 }

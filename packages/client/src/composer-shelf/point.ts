@@ -34,12 +34,11 @@ function clipUtf16(value: string, budget: number): string {
 }
 
 /** Combine selected text quotes as Markdown blockquotes ahead of the question,
- * trimming quotes evenly if needed so the resulting body fits within `maxLength`
- * without ever clipping the question itself. */
+ * each attributed to its source, trimming quotes evenly if needed so the
+ * resulting body fits within `maxLength` without ever clipping the question itself. */
 export function pointBody(
   picks: readonly PointSelection<unknown>[],
   question: string,
-  includeSources: boolean,
   maxLength: number,
 ): {
   readonly body: string;
@@ -61,7 +60,7 @@ export function pointBody(
   const formatAll = (texts: readonly string[]) => {
     const blocks = quotes.map((pick, index) => {
       const quoted = quoteLines(texts[index]!);
-      if (includeSources && pick.label.trim()) return `${quoted}\n> — ${pick.label.trim()}`;
+      if (pick.label.trim()) return `${quoted}\n> — ${pick.label.trim()}`;
       return quoted;
     });
     return question ? `${blocks.join("\n\n")}\n\n${question}` : blocks.join("\n\n");

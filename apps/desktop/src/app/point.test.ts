@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { dialog, systemPreferences } from "electron";
+import { dialog } from "electron";
 import { createId } from "@opensteer/core";
 import {
   desktopHomeUiOrigin,
@@ -26,7 +26,6 @@ import {
 
 vi.mock("electron", () => ({
   dialog: { showMessageBox: vi.fn(async () => ({ response: 1 })) },
-  systemPreferences: { getAnimationSettings: vi.fn(() => ({ prefersReducedMotion: false })) },
   screen: {
     getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 800, height: 600 } }),
     getCursorScreenPoint: () => ({ x: 130, y: 30 }),
@@ -302,7 +301,7 @@ async function panelFixture() {
   return { panel, point, sender, locked, fit };
 }
 
-it("fits before revealing, ignores stale requests, and animates only large changes with motion enabled", async () => {
+it("fits before revealing, ignores stale requests, and never animates the window frame", async () => {
   const { panel, point, sender, locked, fit } = await panelFixture();
   point.subscribe(sender, { ...fit, generation: crypto.randomUUID() });
   point.subscribe(sender, { ...fit, deploymentId: createId("deployment") });
@@ -312,19 +311,12 @@ it("fits before revealing, ignores stale requests, and animates only large chang
   expect(panel.setBounds).not.toHaveBeenCalled();
   expect(panel.show).not.toHaveBeenCalled();
   point.subscribe(sender, fit);
-  expect(panel.setBounds).toHaveBeenCalledWith({ x: 102, y: 130, width: 440, height: 256 }, false);
+  expect(panel.setBounds).toHaveBeenCalledWith({ x: 102, y: 130, width: 440, height: 256 });
   expect(panel.setBounds).toHaveBeenCalledBefore(panel.show);
   expect(panel.focus).toHaveBeenCalledOnce();
-  point.subscribe(sender, { ...fit, height: 270 });
-  expect(panel.setBounds).toHaveBeenLastCalledWith(expect.anything(), false);
-  point.subscribe(sender, { ...fit, height: 350 });
-  expect(panel.setBounds).toHaveBeenLastCalledWith(expect.anything(), true);
-  vi.mocked(systemPreferences.getAnimationSettings).mockReturnValueOnce({
-    ...systemPreferences.getAnimationSettings(),
-    prefersReducedMotion: true,
-  });
-  point.subscribe(sender, fit);
-  expect(panel.setBounds).toHaveBeenLastCalledWith(expect.anything(), false);
+  // A sheet opening grows the card a lot: still one step, never AppKit's animation.
+  point.subscribe(sender, { ...fit, height: 420 });
+  expect(panel.setBounds).toHaveBeenLastCalledWith({ x: 102, y: 8, width: 440, height: 420 });
   vi.advanceTimersByTime(150);
   expect(panel.show).toHaveBeenCalledOnce();
   await point.pick();

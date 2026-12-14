@@ -81,16 +81,15 @@ export function pointDraft(client: HostClient, scope: ClientScope) {
       if (!sending) discard();
     },
     /**
-     * Sends the picks with the question. Selected text travels as Markdown
-     * quotes ahead of it, attributed only when the person included sources;
-     * only pictures are uploaded.
+     * Sends the picks with the question. Selected text travels as attributed
+     * Markdown quotes ahead of it, and each pick's source as a place reference
+     * the agent may use or ignore; only pictures are uploaded.
      */
     async send(
       picks: readonly Picked[],
       question: string,
       to: Destination,
       start: ShellContext["createThreadAndSend"],
-      includeSources = false,
     ): Promise<string> {
       const outbox = hostMessageOutbox(client);
       if (!outbox) throw storageUnavailable();
@@ -110,12 +109,7 @@ export function pointDraft(client: HostClient, scope: ClientScope) {
             throw new Error("Choose an available personal task.");
         };
         assertCurrent();
-        const { body, exceedsMaxLength } = pointBody(
-          picks,
-          question,
-          includeSources,
-          messageTextPartMaxLength,
-        );
+        const { body, exceedsMaxLength } = pointBody(picks, question, messageTextPartMaxLength);
         if (exceedsMaxLength) {
           throw new Error("This message is too long. Shorten your question or remove a quote.");
         }

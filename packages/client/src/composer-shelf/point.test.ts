@@ -48,22 +48,20 @@ it("turns a display label into a bounded, single-line attachment name", () => {
   );
 });
 
-it("formats selected text quotes as Markdown blockquotes and trims within max length", () => {
+it("formats selected text quotes as attributed Markdown blockquotes and trims within max length", () => {
   const picks = [
     { id: "q1", label: "Notes", text: "Line one\n\nLine two" },
     { id: "img1", label: "Chrome", image: "blob" },
   ];
-  expect(pointBody(picks, "Explain this", false, 500)).toEqual({
-    body: "> Line one\n>\n> Line two\n\nExplain this",
-    trimmedIds: new Set(),
-    exceedsMaxLength: false,
-  });
-  expect(pointBody(picks, "Explain this", true, 500)).toEqual({
+  expect(pointBody(picks, "Explain this", 500)).toEqual({
     body: "> Line one\n>\n> Line two\n> — Notes\n\nExplain this",
     trimmedIds: new Set(),
     exceedsMaxLength: false,
   });
-  const tight = pointBody([{ id: "q2", label: "Docs", text: "A".repeat(100) }], "Why?", false, 40);
+  expect(pointBody([{ id: "q4", label: " ", text: "Unnamed" }], "Why?", 500).body).toBe(
+    "> Unnamed\n\nWhy?",
+  );
+  const tight = pointBody([{ id: "q2", label: "Docs", text: "A".repeat(100) }], "Why?", 40);
   expect(tight.body.length).toBeLessThanOrEqual(40);
   expect(tight.body.endsWith("\n\nWhy?")).toBe(true);
   expect(tight.trimmedIds.has("q2")).toBe(true);
@@ -71,7 +69,7 @@ it("formats selected text quotes as Markdown blockquotes and trims within max le
 
   // A question that already fills maxLength is never silently clipped; overflow is reported instead.
   const fullQuestion = "Q".repeat(40);
-  const overflow = pointBody([{ id: "q3", label: "Docs", text: "Quote" }], fullQuestion, false, 40);
+  const overflow = pointBody([{ id: "q3", label: "Docs", text: "Quote" }], fullQuestion, 40);
   expect(overflow.exceedsMaxLength).toBe(true);
   expect(overflow.body.endsWith(fullQuestion)).toBe(true);
 });

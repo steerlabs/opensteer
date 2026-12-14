@@ -50,16 +50,17 @@ Sign in to the same Home as the same person on another device to continue it.
 ## What you share
 
 The standard interface keeps selections local until you send. Highlighted text
-appears as a quote above your question. The image attachment name
+appears as a quote above your question, attributed to its source. The image attachment name
 uses the source label you see, such as `Notes selection.jpg`. The image follows
 normal attachment storage and task history. Check for private information before
 sending. A suggested outline uses only geometry. A hand-drawn area can include
 anything visible inside it, including sensitive information or other windows.
 
-**Include source** adds a reference and starts off. An enrolled Mac can name an identified app. A
-viewer can name its window's app, phone display or a browser document whose
-identity matches the viewed page. A page reference includes its address. The usual
-device access and approval checks still apply. An image is a moment in time.
+Each selection also tells the agent where it came from. An enrolled Mac names an
+identified app. A viewer names its window's app, phone display or a browser document
+whose identity matches the viewed page. A page reference includes its address. A
+reference grants no access: the agent decides whether it needs the source, and the
+usual device access and approval checks still apply. An image is a moment in time.
 It carries no durable locator for an item that moves or changes.
 
 A custom Home interface receives a picture or selected text only after you confirm sharing it
@@ -78,7 +79,7 @@ A custom build can use its own composer.
 The `@opensteer/client/composer-shelf` package exports `PointSelection<Image>`,
 `pointPixels`, `pointImageName`, `pointPlaces` and `pointTasks`. A picker supplies a
 local image or text, a unique ID, a source label and optionally a standard place
-reference. Use `pointBody` to quote text. Each image gets an attachment.
+reference. Use `pointBody` to quote text with its source label. Each image gets an attachment.
 References to the same place can be combined.
 Use the existing task creation and reply paths. A point needs no new model tool,
 agent session, transport or database record.
