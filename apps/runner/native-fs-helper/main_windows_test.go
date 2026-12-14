@@ -5,11 +5,14 @@ package main
 import (
 	"encoding/base64"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -507,4 +510,106 @@ func executeWindowsTest(input request) (any, error) {
 func hasHelperCode(err error, code string) bool {
 	var typed *helperError
 	return errors.As(err, &typed) && typed.code == code
+}
+
+func TestWindowsDirectoryLockContention(t *testing.T) {
+	path := t.TempDir()
+	first, err := openFilesystemRoot(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.close()
+	second, err := openFilesystemRoot(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.close()
+	if err := lockDirectory(first.handle); err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	acquired := make(chan error, 1)
+	go func() {
+		close(ready)
+		acquired <- lockDirectory(second.handle)
+	}()
+	<-ready
+	select {
+	case err := <-acquired:
+		unlockDirectory(first.handle)
+		unlockDirectory(second.handle)
+		t.Fatalf("contender did not wait: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	go unlockDirectory(first.handle)
+	select {
+	case err := <-acquired:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("lock was not released")
+	}
+	unlockDirectory(second.handle)
+	directoryLocks.Lock()
+	defer directoryLocks.Unlock()
+	if len(directoryLocks.values) != 0 {
+		t.Fatal("leaked directory lock handles")
+	}
+}
+
+func TestWindowsDirectoryLockProcessExit(t *testing.T) {
+	const key = "OPENSTEER_TEST_LOCK_ROOT"
+	if path := os.Getenv(key); path != "" {
+		root, err := openFilesystemRoot(path, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := lockDirectory(root.handle); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = os.Stdout.Write([]byte{1})
+		time.Sleep(time.Minute)
+		return
+	}
+	path := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWindowsDirectoryLockProcessExit$")
+	cmd.Env = append(os.Environ(), key+"="+path)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill()
+	var ready [1]byte
+	if _, err = io.ReadFull(out, ready[:]); err != nil || ready[0] != 1 {
+		t.Fatalf("child did not acquire lock: %v", err)
+	}
+	root, err := openFilesystemRoot(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.close()
+	acquired := make(chan error, 1)
+	go func() { acquired <- lockDirectory(root.handle) }()
+	select {
+	case err := <-acquired:
+		t.Fatalf("lock was not process exclusive: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	select {
+	case err := <-acquired:
+		if err != nil {
+			t.Fatal(err)
+		}
+		unlockDirectory(root.handle)
+	case <-time.After(5 * time.Second):
+		t.Fatal("kernel failed to release orphaned lock")
+	}
 }

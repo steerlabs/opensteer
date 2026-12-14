@@ -50,7 +50,7 @@ type fileRenameInformation struct {
 	FileName       [1]uint16
 }
 
-var directoryMutexes = struct {
+var directoryLocks = struct {
 	sync.Mutex
 	values map[windows.Handle]windows.Handle
 }{values: make(map[windows.Handle]windows.Handle)}
@@ -594,36 +594,40 @@ func lockDirectory(handle nodeHandle) error {
 	if err != nil {
 		return err
 	}
-	name, err := windows.UTF16PtrFromString(`Local\Opensteer.NativeFs.` + stat.identity.volumeID + `.` + stat.identity.fileID)
+	// Use the directory's stable identity, not its spelling. Keep the empty
+	// lockfile outside the workspace so locking never changes a listing or a
+	// directory revision. Never unlink it under a waiter or allow replacement.
+	name := "opensteer-native-fs-" + stat.identity.volumeID + "-" + stat.identity.fileID + ".lock"
+	path, err := windows.UTF16PtrFromString(filepath.Join(os.TempDir(), name))
 	if err != nil {
 		return err
 	}
-	mutex, err := windows.CreateMutex(nil, false, name)
+	lock, err := windows.CreateFile(path, windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_ALWAYS,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
 		return err
 	}
-	result, err := windows.WaitForSingleObject(mutex, windows.INFINITE)
-	if err != nil || (result != windows.WAIT_OBJECT_0 && result != windows.WAIT_ABANDONED) {
-		windows.CloseHandle(mutex)
-		if err != nil {
-			return err
-		}
-		return windows.ERROR_LOCK_FAILED
+	// A synchronous handle waits in the kernel. The lock belongs to this
+	// open file, survives goroutine migration and is released on process exit.
+	if err := windows.LockFileEx(lock, windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &windows.Overlapped{}); err != nil {
+		closeNode(lock)
+		return err
 	}
-	directoryMutexes.Lock()
-	directoryMutexes.values[handle] = mutex
-	directoryMutexes.Unlock()
+	directoryLocks.Lock()
+	directoryLocks.values[handle] = lock
+	directoryLocks.Unlock()
 	return nil
 }
 
 func unlockDirectory(handle nodeHandle) {
-	directoryMutexes.Lock()
-	mutex := directoryMutexes.values[handle]
-	delete(directoryMutexes.values, handle)
-	directoryMutexes.Unlock()
-	if mutex != 0 {
-		_ = windows.ReleaseMutex(mutex)
-		_ = windows.CloseHandle(mutex)
+	directoryLocks.Lock()
+	lock := directoryLocks.values[handle]
+	delete(directoryLocks.values, handle)
+	directoryLocks.Unlock()
+	if lock != 0 {
+		_ = windows.UnlockFileEx(lock, 0, 1, 0, &windows.Overlapped{})
+		closeNode(lock)
 	}
 }
 

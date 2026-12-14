@@ -1,4 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -63,7 +65,22 @@ const macChromiumBrowsers: readonly ChromiumNativeMessagingBrowser[] = [
   },
 ];
 
-export function chromeNativeHostSocketPath(dataDirectory: string): string {
+export function chromeNativeHostSupported(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === "darwin" || platform === "linux" || platform === "win32";
+}
+
+export function chromeNativeHostSocketPath(
+  dataDirectory: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === "win32") {
+    // Keep in sync with desktopPipeName in the Go host.
+    const digest = createHash("sha256")
+      .update(path.win32.resolve(dataDirectory).toLowerCase())
+      .digest("hex")
+      .slice(0, 32);
+    return `\\\\.\\pipe\\opensteer-chrome-${digest}`;
+  }
   return path.join(path.resolve(dataDirectory), chromeNativeHostSocketFilename);
 }
 
@@ -71,21 +88,28 @@ export function bundledChromeNativeHostPath(input: {
   readonly arch?: string;
   readonly developmentRoot: string;
   readonly packaged: boolean;
+  readonly platform?: NodeJS.Platform;
   readonly resourcesPath?: string;
 }): string | null {
+  const platform = input.platform ?? process.platform;
+  if (!chromeNativeHostSupported(platform)) return null;
+  const binary =
+    platform === "win32" ? `${chromeNativeHostBinaryName}.exe` : chromeNativeHostBinaryName;
+  const target = platform === "win32" ? "windows" : platform;
+  const paths = platform === "win32" ? path.win32 : path.posix;
   const arch = input.arch ?? process.arch;
   if (arch !== "arm64" && arch !== "x64") return null;
   if (input.packaged) {
     if (!input.resourcesPath) return null;
-    return path.join(input.resourcesPath, "chrome-native-host", chromeNativeHostBinaryName);
+    return paths.join(input.resourcesPath, "chrome-native-host", binary);
   }
-  return path.join(
+  return paths.join(
     input.developmentRoot,
     "apps",
     "desktop",
     "generated-native",
-    `darwin-${arch === "x64" ? "amd64" : arch}`,
-    chromeNativeHostBinaryName,
+    `${target}-${arch === "x64" ? "amd64" : arch}`,
+    binary,
   );
 }
 
@@ -128,30 +152,103 @@ export function macOsNativeMessagingDirectories(options?: {
   return directories;
 }
 
-export async function verifyChromeNativeHostExecutable(helperPath: string): Promise<string> {
+export async function verifyChromeNativeHostExecutable(
+  helperPath: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<string> {
   if (!path.isAbsolute(helperPath)) {
     throw new Error("Chrome native messaging host path must be absolute.");
   }
   const metadata = await lstat(helperPath);
-  if (!metadata.isFile() || metadata.isSymbolicLink() || (metadata.mode & 0o111) === 0) {
+  if (
+    !metadata.isFile() ||
+    metadata.isSymbolicLink() ||
+    (platform === "win32"
+      ? !helperPath.toLowerCase().endsWith(".exe")
+      : (metadata.mode & 0o111) === 0)
+  ) {
     throw new Error("Chrome native messaging host must be a regular executable file.");
   }
   return await realpath(helperPath);
 }
 
-export async function registerChromeNativeMessagingManifests(options: {
+interface ManifestLocations {
   readonly appRoots?: readonly string[];
-  readonly helperPath: string;
   readonly homeDirectory?: string;
   readonly platform?: NodeJS.Platform;
-}): Promise<readonly string[]> {
-  if ((options.platform ?? process.platform) !== "darwin") return [];
-  const resolvedHelper = await verifyChromeNativeHostExecutable(options.helperPath);
+}
+
+function manifestDirectories(options: ManifestLocations, includeAll = false): readonly string[] {
+  const home = options.homeDirectory ?? os.homedir();
+  switch (options.platform ?? process.platform) {
+    case "darwin":
+      return macOsNativeMessagingDirectories({ ...options, includeAll });
+    case "linux": {
+      const config =
+        (!options.homeDirectory && process.env.XDG_CONFIG_HOME) || path.join(home, ".config");
+      const browsers = ["google-chrome", "chromium"];
+      for (const browser of [
+        "google-chrome-beta",
+        "google-chrome-unstable",
+        "BraveSoftware/Brave-Browser",
+        "microsoft-edge",
+        "vivaldi",
+      ]) {
+        if (includeAll || existsSync(path.join(config, browser))) browsers.push(browser);
+      }
+      return browsers.map((browser) => path.join(config, browser, "NativeMessagingHosts"));
+    }
+    case "win32": {
+      const local =
+        (!options.homeDirectory && process.env.LOCALAPPDATA) || path.join(home, "AppData", "Local");
+      return [path.join(local, "Opensteer", "NativeMessagingHosts")];
+    }
+    default:
+      return [];
+  }
+}
+
+const runRegistry = promisify(execFile);
+async function updateWindowsManifestRegistry(manifest: string, remove: boolean): Promise<void> {
+  const executable = path.win32.join(
+    process.env.SystemRoot ?? "C:\\Windows",
+    "System32",
+    "reg.exe",
+  );
+  for (const browser of [
+    "Google\\Chrome",
+    "Chromium",
+    "Microsoft\\Edge",
+    "BraveSoftware\\Brave-Browser",
+  ]) {
+    const key = `HKCU\\Software\\${browser}\\NativeMessagingHosts\\${opensteerChromeNativeHostName}`;
+    const run = (args: readonly string[]) =>
+      runRegistry(executable, args, { windowsHide: true, timeout: 5000, encoding: "utf8" });
+    if (!remove) {
+      await run(["add", key, "/ve", "/t", "REG_SZ", "/d", manifest, "/f"]);
+      continue;
+    }
+    // Do not remove a registration another installation has taken over.
+    const current = await run(["query", key, "/ve"]).catch((error: unknown) => {
+      if (error instanceof Error && "code" in error && error.code === 1) return null;
+      throw error;
+    });
+    if (current?.stdout.trimEnd().toLowerCase().endsWith(manifest.toLowerCase())) {
+      await run(["delete", key, "/ve", "/f"]);
+    }
+  }
+}
+
+export async function registerChromeNativeMessagingManifests(
+  options: ManifestLocations & {
+    readonly helperPath: string;
+  },
+): Promise<readonly string[]> {
+  const platform = options.platform ?? process.platform;
+  if (!chromeNativeHostSupported(platform)) return [];
+  const resolvedHelper = await verifyChromeNativeHostExecutable(options.helperPath, platform);
   const content = chromeNativeHostManifestJson(resolvedHelper);
-  const directories = macOsNativeMessagingDirectories({
-    ...(options.appRoots ? { appRoots: options.appRoots } : {}),
-    ...(options.homeDirectory ? { homeDirectory: options.homeDirectory } : {}),
-  });
+  const directories = manifestDirectories(options);
   const registered: string[] = [];
   for (const directory of directories) {
     await mkdir(directory, { recursive: true });
@@ -181,21 +278,21 @@ export async function registerChromeNativeMessagingManifests(options: {
     }
     registered.push(manifestPath);
   }
+  if (platform === "win32") {
+    for (const manifest of registered) await updateWindowsManifestRegistry(manifest, false);
+  }
   return registered;
 }
 
-export async function removeChromeNativeMessagingManifests(options?: {
-  readonly homeDirectory?: string;
-  readonly platform?: NodeJS.Platform;
-}): Promise<readonly string[]> {
-  if ((options?.platform ?? process.platform) !== "darwin") return [];
-  const directories = macOsNativeMessagingDirectories({
-    ...(options?.homeDirectory ? { homeDirectory: options.homeDirectory } : {}),
-    includeAll: true,
-  });
+export async function removeChromeNativeMessagingManifests(
+  options: ManifestLocations = {},
+): Promise<readonly string[]> {
+  const directories = manifestDirectories(options, true);
   const removed: string[] = [];
   for (const directory of directories) {
     const manifestPath = path.join(directory, chromeNativeHostManifestFilename);
+    if ((options.platform ?? process.platform) === "win32")
+      await updateWindowsManifestRegistry(manifestPath, true);
     try {
       const metadata = await lstat(manifestPath);
       if (metadata.isSymbolicLink() || !metadata.isFile()) continue;

@@ -98,11 +98,11 @@ export const RunnerShellModuleSchema = z.object({
    * and what they may reach. The helper probes actual access rather than reading
    * a setting, because macOS offers no API for the fact, and the Runner announces
    * it again whenever the probe's answer changes
-   * (`runner.shell.full-disk-access`). Linux has no such gate and omits it.
+   * (`runner.shell.full-disk-access`). Linux and Windows omit this macOS-only field.
    */
   fullDiskAccess: z.boolean().optional(),
   hostPublicKey: ShellHostPublicKeySchema,
-  platform: z.enum(["darwin", "linux"]),
+  platform: z.enum(["darwin", "linux", "win32"]),
 });
 export type RunnerShellModule = z.infer<typeof RunnerShellModuleSchema>;
 
@@ -151,14 +151,48 @@ export type MachineAccessReach = z.infer<typeof MachineAccessReachSchema>;
  * the folder with, so a path carrying one names a different folder there.
  */
 export function machineAccessShareComponents(path: string): readonly string[] | null {
-  if (!path.startsWith("/") || path.includes("\0")) return null;
+  if (path.includes("\0")) return null;
   if (machineAccessSharePathByteLength(path) > machineAccessSharePathMaxBytes) return null;
+  if (/^[A-Za-z]:[\\/]/u.test(path)) {
+    const components = path.slice(3).split(/[\\/]/u);
+    for (const component of components) {
+      if (
+        !component ||
+        component.length > 255 ||
+        /[ .]$/u.test(component) ||
+        /[<>:"|?*]/u.test(component) ||
+        Array.from(component).some((c) => c.charCodeAt(0) < 32)
+      )
+        return null;
+      const base = component.split(".", 1)[0]?.replace(/ +$/u, "");
+      if (base && /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])$/iu.test(base))
+        return null;
+    }
+    return [path.slice(0, 2), ...components];
+  }
+  if (!path.startsWith("/")) return null;
   const components = path.slice(1).split("/");
   if (components.length === 0) return null;
   for (const component of components) {
     if (component === "" || component === "." || component === "..") return null;
   }
   return components;
+}
+
+// Use a separate comparison key to preserve the path a person chose.
+// A drive root cannot be a POSIX component because it includes a slash.
+function shareComparisonComponents(path: string): readonly string[] | null {
+  const parts = machineAccessShareComponents(path);
+  if (!parts || path.startsWith("/")) return parts;
+  return parts.map((part, index) => {
+    if (index === 0) return `${part.toUpperCase()}/`;
+    // Windows compares individual characters. Expanding ß into SS could
+    // make a newly granted directory look like an existing permission.
+    return Array.from(part, (character) => {
+      const upper = character.toUpperCase();
+      return upper.length === character.length ? upper : character;
+    }).join("");
+  });
 }
 
 function shareIsInside(inner: readonly string[], outer: readonly string[]): boolean {
@@ -185,14 +219,18 @@ export function machineAccessShareIssues(shares: readonly MachineAccessShare[]):
       );
       continue;
     }
-    const components = machineAccessShareComponents(share.path);
+    const components = shareComparisonComponents(share.path);
     if (!components) {
       issues.push(
         `${share.path} must be an absolute folder path with no "." or ".." component, no repeated slash, and no trailing slash.`,
       );
       continue;
     }
-    const duplicate = accepted.find((other) => other.path === share.path);
+    const duplicate = accepted.find(
+      (other) =>
+        other.components.length === components.length &&
+        shareIsInside(components, other.components),
+    );
     if (duplicate) {
       issues.push(`${share.path} is shared twice.`);
       continue;
@@ -348,9 +386,9 @@ export function machineAccessWidens(
   if (reach.indexOf(next.reach) > reach.indexOf(stored.reach)) return true;
   if (next.forwarding && !stored.forwarding) return true;
   return next.shares.some((share) => {
-    const inner = machineAccessShareComponents(share.path);
+    const inner = shareComparisonComponents(share.path);
     return !stored.shares.some((held) => {
-      const outer = machineAccessShareComponents(held.path);
+      const outer = shareComparisonComponents(held.path);
       return (
         inner !== null &&
         outer !== null &&
@@ -606,11 +644,8 @@ export type ShellDataTicketClaims = z.infer<typeof ShellDataTicketClaimsSchema>;
 /**
  * Why a caller was refused.
  *
- * There is deliberately no "unsupported platform" code: Runner identity has no
- * general platform field and a Windows machine never publishes the shell
- * descriptor at all, so "does not advertise the module" is the only state a
- * Host can actually observe, and `module_unavailable` is the truthful name for
- * it.
+ * Runner identity has no general platform field. The Host can observe
+ * whether a machine advertises the shell module.
  */
 export const ShellConnectErrorCodeSchema = z.enum([
   "device-access-off",

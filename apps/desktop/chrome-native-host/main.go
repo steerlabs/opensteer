@@ -1,14 +1,15 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -29,7 +30,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "usage: opensteer-chrome-native-host --verify-peer <expected-executable>")
 			os.Exit(2)
 		}
-		if err := verifyUnixPeer(3, os.Args[2]); err != nil {
+		if err := verifyPeer(os.Args[2]); err != nil {
 			fmt.Fprintf(os.Stderr, "opensteer-chrome-native-host: %v\n", err)
 			os.Exit(1)
 		}
@@ -68,7 +69,7 @@ func runHost(
 	if err != nil {
 		return writeErrorResponse(stdout, "not-running")
 	}
-	conn, err := net.DialTimeout("unix", socketPath, dialTimeout)
+	conn, err := dialDesktop(socketPath)
 	if err != nil {
 		return writeErrorResponse(stdout, "not-running")
 	}
@@ -94,9 +95,9 @@ func resolveSocketPath() (string, error) {
 	if override := strings.TrimSpace(os.Getenv(socketEnvVar)); override != "" {
 		return override, nil
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return "", errors.New("home directory unavailable")
+	config, err := os.UserConfigDir()
+	if err != nil || config == "" {
+		return "", errors.New("user configuration directory unavailable")
 	}
 	executable, err := os.Executable()
 	if err == nil {
@@ -108,12 +109,23 @@ func resolveSocketPath() (string, error) {
 	if isPackagedExecutable(executable) {
 		appDir = "Opensteer"
 	}
-	return filepath.Join(home, "Library", "Application Support", appDir, socketFilename), nil
+	directory := filepath.Join(config, appDir)
+	if runtime.GOOS == "windows" {
+		return desktopPipeName(directory), nil
+	}
+	return filepath.Join(directory, socketFilename), nil
+}
+
+// Match chromeNativeHostSocketPath: one short pipe per Desktop data
+// directory, independent of the character set and length of the user path.
+func desktopPipeName(directory string) string {
+	digest := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(directory))))
+	return fmt.Sprintf(`\\.\pipe\opensteer-chrome-%x`, digest[:16])
 }
 
 func isPackagedExecutable(executable string) bool {
 	cleaned := filepath.ToSlash(filepath.Clean(executable))
-	return strings.Contains(cleaned, ".app/Contents/Resources/chrome-native-host/")
+	return strings.Contains(cleaned, packagedHelperDirectory) || strings.HasSuffix(filepath.ToSlash(filepath.Dir(executable)), "/resources/chrome-native-host")
 }
 
 func writeErrorResponse(w io.Writer, reason string) error {

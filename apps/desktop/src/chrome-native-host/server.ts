@@ -33,9 +33,9 @@ export interface ChromeNativeHostServerOptions {
 }
 
 /**
- * Verifies the Unix-domain peer by passing the accepted socket as fd 3 to the
- * registered helper's `--verify-peer` mode, which checks macOS kernel peer UID
- * (`LOCAL_PEERCRED`) and kernel executable path (`LOCAL_PEERPID` + `proc_pidpath`).
+ * Pass the paused connection itself to the registered helper. Unix uses
+ * descriptor 3. On Windows the verifier needs an inherited Win32 handle,
+ * so pass the named pipe as stdin. Neither verifier reads application data.
  */
 export async function defaultChromeNativePeerVerifier(
   helperPath: string,
@@ -44,7 +44,11 @@ export async function defaultChromeNativePeerVerifier(
 ): Promise<void> {
   return new Promise<void>((resolvePromise, rejectPromise) => {
     const child = spawn(helperPath, ["--verify-peer", helperPath], {
-      stdio: ["ignore", "ignore", "pipe", socket],
+      stdio:
+        process.platform === "win32"
+          ? [socket, "ignore", "pipe"]
+          : ["ignore", "ignore", "pipe", socket],
+      windowsHide: true,
     });
     let diagnostic = "";
     let settled = false;
@@ -82,7 +86,7 @@ export async function defaultChromeNativePeerVerifier(
 }
 
 /**
- * Private local Unix domain socket server (`0600`) that answers one-shot
+ * Local named pipe or private Unix domain socket server (`0600`) that answers one-shot
  * connection requests from Chrome's native messaging helper.
  */
 export class ChromeNativeHostServer {
@@ -102,7 +106,7 @@ export class ChromeNativeHostServer {
 
   async start(): Promise<void> {
     if (this.#closed || this.#server) return;
-    await removeStaleSocket(this.#options.socketPath);
+    if (process.platform !== "win32") await removeStaleSocket(this.#options.socketPath);
     const server = createServer((socket) => {
       void this.#handleConnection(socket);
     });
@@ -120,7 +124,7 @@ export class ChromeNativeHostServer {
       server.listen(this.#options.socketPath);
     });
     try {
-      await setFileMode(this.#options.socketPath, 0o600);
+      if (process.platform !== "win32") await setFileMode(this.#options.socketPath, 0o600);
     } catch (error) {
       server.close();
       await unlink(this.#options.socketPath).catch(() => undefined);
@@ -139,7 +143,8 @@ export class ChromeNativeHostServer {
     if (server) {
       await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
     }
-    await removeStaleSocket(this.#options.socketPath).catch(() => undefined);
+    if (process.platform !== "win32")
+      await removeStaleSocket(this.#options.socketPath).catch(() => undefined);
   }
 
   async #handleConnection(socket: Socket): Promise<void> {

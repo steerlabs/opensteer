@@ -35,7 +35,7 @@ func runSSHProxy(arguments []string, input io.Reader, output io.Writer, errorOut
 		fmt.Fprintln(errorOutput, "usage: opensteer-native-fs ssh-proxy --relay <socket> <target>")
 		return 255
 	}
-	connection, err := net.DialTimeout("unix", *relay, relayDeadline)
+	connection, err := dialShellRelay(*relay)
 	if err != nil {
 		fmt.Fprintln(errorOutput, err)
 		return 255
