@@ -22,10 +22,10 @@ import {
 
 const session = "00000000-0000-4000-8000-000000000001";
 const userData = "/home/ada/.config/Opensteer";
-const whisper = path.join(userData, "dictation", "whisper");
-const cli = path.join(whisper, "whisper-cli");
-const models = path.join(whisper, "models");
-const model = path.join(models, "ggml-base.en.bin");
+const whisper = path.posix.join(userData, "dictation", "whisper");
+const cli = path.posix.join(whisper, "whisper-cli");
+const models = path.posix.join(whisper, "models");
+const model = path.posix.join(models, "ggml-base.en.bin");
 
 function files(present: readonly string[], listed: Record<string, readonly string[]> = {}) {
   return {
@@ -79,7 +79,7 @@ describe("finding a Windows or Linux computer's speech engine", () => {
       platform: "linux",
       env: { ...env, OPENSTEER_WHISPER_CLI: "relative/whisper-cli" },
       userDataPath: userData,
-      files: files([cli, path.join(models, "ggml-small.bin"), model, "/usr/bin/arecord"], {
+      files: files([cli, path.posix.join(models, "ggml-small.bin"), model, "/usr/bin/arecord"], {
         [models]: ["README.md", "ggml-small.bin", "ggml-base.en.bin"],
       }),
     });

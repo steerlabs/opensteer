@@ -57,12 +57,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-setup
-      - name: Install Linux computer use build dependencies
+      - name: Install Linux build and launch dependencies
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libclang-dev libpipewire-0.3-dev libxkbcommon-dev nasm
+            build-essential pkg-config libclang-dev libpipewire-0.3-dev libxkbcommon-dev nasm \
+            dbus gnome-keyring xvfb
       # The Windows and Linux computer use driver is Rust (apps/desktop/native/computer-use-rs),
       # which the package build compiles and stages. Hosted runners carry rustup; the
       # workspace's own rust-toolchain file, when it has one, names the toolchain.
@@ -97,7 +98,23 @@ jobs:
         run: |
           # Chromium's sandbox needs unprivileged user namespaces, which Ubuntu restricts.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          xvfb-run -a -s "-screen 0 1280x1024x24" pnpm --filter @opensteer/desktop exec tsx scripts/smoke-desktop-app.ts --executable release/linux-unpacked/opensteer --artifacts-dir "$RUNNER_TEMP/launch-check"
+          # Headless Linux needs an unlocked libsecret keyring inside a D-Bus session so
+          # Electron's safeStorage verifies real gnome_libsecret encryption (never basic_text).
+          rt="$RUNNER_TEMP/xdg-runtime"
+          data="$RUNNER_TEMP/xdg-data"
+          mkdir -p "$rt" "$data/keyrings"
+          chmod 700 "$rt" "$data/keyrings"
+          printf 'ci' > "$data/keyrings/default"
+          printf '[keyring]\ndisplay-name=ci\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n' > "$data/keyrings/ci.keyring"
+          chmod 600 "$data/keyrings/default" "$data/keyrings/ci.keyring"
+          XDG_RUNTIME_DIR="$rt" XDG_DATA_HOME="$data" \
+            xvfb-run -a -s "-screen 0 1280x1024x24" dbus-run-session -- bash -euo pipefail -c '
+              eval "$(gnome-keyring-daemon --replace --daemonize --components=secrets 2>/dev/null)"
+              export GNOME_KEYRING_CONTROL
+              pnpm --filter @opensteer/desktop exec tsx scripts/smoke-desktop-app.ts \
+                --executable release/linux-unpacked/opensteer \
+                --artifacts-dir "$RUNNER_TEMP/launch-check"
+            '
       # Hosted runners run steps as an administrator, and PostgreSQL refuses one.
       - name: Launch check as a standard user
         if: matrix.platform == 'windows'

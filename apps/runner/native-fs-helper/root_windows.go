@@ -556,6 +556,8 @@ func renameHandleAt(handle windows.Handle, parent windows.Handle, name string) e
 	return renameHandleAtFlags(handle, parent, name, windows.FILE_RENAME_REPLACE_IF_EXISTS|windows.FILE_RENAME_POSIX_SEMANTICS)
 }
 
+const fileRenameInformationEx uint32 = 65
+
 func renameHandleAtFlags(handle windows.Handle, parent windows.Handle, name string, flags uint32) error {
 	encoded, err := windows.UTF16FromString(name)
 	if err != nil {
@@ -570,6 +572,14 @@ func renameHandleAtFlags(handle windows.Handle, parent windows.Handle, name stri
 	information.FileNameLength = uint32(nameBytes)
 	copy((*[windows.MAX_LONG_PATH]uint16)(unsafe.Pointer(&information.FileName[0]))[:nameBytes/2:nameBytes/2], encoded[:len(encoded)-1])
 	var status windows.IO_STATUS_BLOCK
+	if flags&windows.FILE_RENAME_POSIX_SEMANTICS != 0 {
+		err := normalizeWindowsError(windows.NtSetInformationFile(handle, &status, &buffer[0], uint32(len(buffer)), fileRenameInformationEx))
+		if err == nil || (!errors.Is(err, windows.ERROR_INVALID_PARAMETER) && !errors.Is(err, windows.ERROR_NOT_SUPPORTED)) {
+			return err
+		}
+		// Fall back to classic FileRenameInformation on filesystems without Ex support.
+		information.Flags = flags & windows.FILE_RENAME_REPLACE_IF_EXISTS
+	}
 	return normalizeWindowsError(windows.NtSetInformationFile(handle, &status, &buffer[0], uint32(len(buffer)), windows.FileRenameInformation))
 }
 

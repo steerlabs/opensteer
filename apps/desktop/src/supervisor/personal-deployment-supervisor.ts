@@ -3,6 +3,7 @@ import { ComputerUseWorkerCleanup, type ComputerUseSlotPort } from "./computer-u
 import { nodeTrustEnvironment } from "../../../../deploy/container/opensteer-node-trust.mjs";
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import { networkCredentialSecrets, redactNetworkCredentials } from "@opensteer/shared/safeMessage";
+import { windowsSystem32Path } from "@opensteer/shared/windowsSystem";
 import {
   confirmRunnerShutdown,
   runnerAgentsRunningSentinel,
@@ -3430,7 +3431,7 @@ async function readWindowsGroups(): Promise<string> {
   const { execFile } = await import("node:child_process");
   return new Promise((resolvePromise, rejectPromise) => {
     execFile(
-      "whoami.exe",
+      windowsSystem32Path(process.env, "whoami.exe"),
       ["/groups", "/fo", "csv", "/nh"],
       { timeout: 10_000, windowsHide: true },
       (error, stdout) => (error ? rejectPromise(error) : resolvePromise(stdout)),

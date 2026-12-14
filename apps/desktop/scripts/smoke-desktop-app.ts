@@ -11,6 +11,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { delay } from "@opensteer/shared/delay";
+import { windowsSystem32Path } from "@opensteer/shared/windowsSystem";
 
 const usage = `Usage: pnpm --filter @opensteer/desktop exec tsx scripts/smoke-desktop-app.ts --executable PATH [--artifacts-dir DIR]
 
@@ -31,6 +32,8 @@ if (process.platform !== "win32" && process.platform !== "linux")
 // Imported after the help check: it reaches the protocol and client packages.
 const { assertEphemeralRunner, personalSelectionReady, personalSetupIntent } =
   await import("../../../scripts/smoke-desktop-release-profile.js");
+const { openDesktopPrivateFilesystemSync } =
+  await import("../src/secrets/desktop-private-files.js");
 
 const { values } = parseArgs({
   options: { executable: { type: "string" }, "artifacts-dir": { type: "string" } },
@@ -46,28 +49,56 @@ const scratch = await realpath(
 const data = path.join(scratch, "userdata");
 const artifacts = path.resolve(values["artifacts-dir"] ?? path.join(scratch, "artifacts"));
 await mkdir(artifacts, { recursive: true });
-await mkdir(data, { mode: 0o700 });
 await mkdir(path.join(scratch, "tmp"), { mode: 0o700 });
 
 let app: ChildProcess | undefined;
 let passed = false;
 try {
   const [hostPort, postgresPort] = await freePorts();
+  const resources = path.join(path.dirname(executable), "resources");
   const releaseBytes = await readFile(
-    path.join(path.dirname(executable), "resources", "personal-runtime", "release.json"),
+    path.join(resources, "personal-runtime", "release.json"),
     "utf8",
   );
   const intent = personalSetupIntent(releaseBytes, hostPort, postgresPort);
-  await writeFile(path.join(data, "personal-deployment.v1.json"), JSON.stringify(intent), {
-    mode: 0o600,
-  });
+  const nativeFsHelper = path.join(
+    resources,
+    "runner",
+    process.platform === "win32" ? "opensteer-native-fs.exe" : "opensteer-native-fs",
+  );
+  // Bootstrap the isolated data root through the packaged private-filesystem authority so
+  // Windows applies the strict non-inherited ACL Desktop requires on startup.
+  const privateFiles = openDesktopPrivateFilesystemSync({ binary: nativeFsHelper, root: data });
+  await privateFiles.writeFileExclusive(
+    path.join(data, "personal-deployment.v1.json"),
+    JSON.stringify(intent),
+  );
   const stdout = openSync(path.join(artifacts, "stdout.log"), "a", 0o600);
   const stderr = openSync(path.join(artifacts, "stderr.log"), "a", 0o600);
   try {
     const temporary = path.join(scratch, "tmp");
     app = spawn(executable, [], {
       env: {
-        ...pick(process.env, ["PATH", "DISPLAY", "SystemRoot", "XDG_RUNTIME_DIR"]),
+        ...pick(process.env, [
+          "PATH",
+          "DISPLAY",
+          "XAUTHORITY",
+          "WAYLAND_DISPLAY",
+          "XDG_SESSION_TYPE",
+          "XDG_CURRENT_DESKTOP",
+          "XDG_RUNTIME_DIR",
+          "XDG_DATA_HOME",
+          "XDG_CONFIG_HOME",
+          "DBUS_SESSION_BUS_ADDRESS",
+          "GNOME_KEYRING_CONTROL",
+          "SystemRoot",
+          "WINDIR",
+          "COMSPEC",
+          "LOCALAPPDATA",
+          "APPDATA",
+          "ProgramData",
+          "PATHEXT",
+        ]),
         HOME: homedir(),
         USERPROFILE: homedir(),
         TMPDIR: temporary,
@@ -147,7 +178,13 @@ async function stop(child: ChildProcess): Promise<void> {
     child.once("exit", (code, signal) => resolve({ code, signal })),
   );
   if (process.platform === "win32") {
-    spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
+    spawnSync(
+      windowsSystem32Path(process.env, "taskkill.exe"),
+      ["/PID", String(child.pid), "/T", "/F"],
+      {
+        windowsHide: true,
+      },
+    );
     await exit;
     return;
   }

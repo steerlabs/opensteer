@@ -1,10 +1,11 @@
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   desktopEntryExecArgument,
   linuxApplicationsDirectory,
+  registerLinuxUrlSchemeHandler,
   renderAppImageDesktopEntry,
   writeAppImageDesktopEntry,
 } from "./desktop-entry.js";
@@ -86,5 +87,50 @@ describe("the AppImage's link handler", () => {
 
     await writeFile(file, "[Desktop Entry]\n");
     expect(write(input.appImage)).toBe(true);
+  });
+});
+
+describe("registerLinuxUrlSchemeHandler", () => {
+  it("refreshes the user MIME cache when given an applications directory and sets xdg-mime default", async () => {
+    const calls: Array<{ command: string; args: readonly string[] }> = [];
+    const ok = await registerLinuxUrlSchemeHandler({
+      entryName: "opensteer",
+      scheme: "com.opensteer.opensteer",
+      applicationsDirectory: "/home/ada/.local/share/applications",
+      run: async (command, args) => {
+        calls.push({ command, args });
+      },
+    });
+    expect(ok).toBe(true);
+    expect(calls).toEqual([
+      { command: "update-desktop-database", args: ["/home/ada/.local/share/applications"] },
+      {
+        command: "xdg-mime",
+        args: ["default", "opensteer.desktop", "x-scheme-handler/com.opensteer.opensteer"],
+      },
+    ]);
+  });
+
+  it("still sets xdg-mime default when update-desktop-database fails, and logs non-fatally when xdg-mime fails", async () => {
+    const log = vi.fn();
+    const ok = await registerLinuxUrlSchemeHandler({
+      entryName: "opensteer.desktop",
+      scheme: "com.opensteer.opensteer",
+      applicationsDirectory: "/home/ada/.local/share/applications",
+      run: async (command) => {
+        throw new Error(`${command} unavailable`);
+      },
+      log,
+    });
+    expect(ok).toBe(false);
+    expect(log).toHaveBeenCalledWith("desktop.linux.mime-cache-refresh-failed", {
+      applicationsDirectory: "/home/ada/.local/share/applications",
+      message: "update-desktop-database unavailable",
+    });
+    expect(log).toHaveBeenCalledWith("desktop.linux.protocol-registration-failed", {
+      desktopFile: "opensteer.desktop",
+      scheme: "com.opensteer.opensteer",
+      message: "xdg-mime unavailable",
+    });
   });
 });

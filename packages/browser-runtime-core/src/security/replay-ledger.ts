@@ -3,9 +3,13 @@ import {
   AttachTicketReplayLedgerError,
 } from "@opensteer/browser-core/attach-ticket-policy";
 export { AttachTicketReplayLedgerError } from "@opensteer/browser-core/attach-ticket-policy";
-import { setPrivateHandleMode } from "@opensteer/shared/privateFiles";
-import { noFollowFlag, readBounded } from "@opensteer/shared/privateFiles";
-import { setPrivateDirectoryMode } from "@opensteer/shared/privateFiles";
+import {
+  noFollowFlag,
+  readBounded,
+  setPrivateDirectoryMode,
+  setPrivateHandleMode,
+  syncDirectory,
+} from "@opensteer/shared/privateFiles";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, rename, type FileHandle, unlink } from "node:fs/promises";
@@ -248,7 +252,11 @@ async function ensureReplayDirectory(directory: string): Promise<boolean> {
   assertOwnedByRuntime(before.uid, "directory");
   await setPrivateDirectoryMode(directory, privateDirectoryMode);
   const after = await lstat(directory);
-  if (!after.isDirectory() || after.isSymbolicLink() || (after.mode & 0o077) !== 0) {
+  if (
+    !after.isDirectory() ||
+    after.isSymbolicLink() ||
+    (process.platform !== "win32" && (after.mode & 0o077) !== 0)
+  ) {
     throw new Error("Replay ledger directory permissions are unsafe");
   }
   return existed;
@@ -280,12 +288,7 @@ async function writeAtomic(filePath: string, content: Buffer): Promise<void> {
     await handle.close();
     handle = undefined;
     await rename(temporary, filePath);
-    const directoryHandle = await open(directory, constants.O_RDONLY);
-    try {
-      await directoryHandle.sync();
-    } finally {
-      await directoryHandle.close();
-    }
+    await syncDirectory(directory);
   } catch (error) {
     await handle?.close().catch(() => undefined);
     await unlink(temporary).catch(() => undefined);

@@ -20,17 +20,17 @@ export function linuxComputerUseBackend(
  * that user alone and never outlives the session it serves.
  */
 export function linuxComputerUseSocketPath(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(linuxRuntimeDirectory(env), "opensteer", "computer-use.sock");
+  return path.posix.join(linuxRuntimeDirectory(env), "opensteer", "computer-use.sock");
 }
 
 /** The binary media socket beside the JSON one, speaking `@opensteer/media/wire` version 1. */
 export function linuxComputerUseMediaSocketPath(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(linuxRuntimeDirectory(env), "opensteer", "computer-use-media.sock");
+  return path.posix.join(linuxRuntimeDirectory(env), "opensteer", "computer-use-media.sock");
 }
 
 function linuxRuntimeDirectory(env: NodeJS.ProcessEnv): string {
   const runtime = env.XDG_RUNTIME_DIR;
-  if (!runtime || !path.isAbsolute(runtime))
+  if (!runtime || !path.posix.isAbsolute(runtime))
     throw new ComputerUsePlatformUnavailable(
       "Computer use needs a graphical session on this computer (XDG_RUNTIME_DIR is not set).",
     );

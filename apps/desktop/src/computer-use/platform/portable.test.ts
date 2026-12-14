@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -36,6 +37,7 @@ import {
   PortableComputerUseDriver,
   linuxComputerUseStrategy,
   selectComputerUsePlatform,
+  windowsComputerUseStrategy,
 } from "./index.js";
 import { lengthPrefixedMediaRecord } from "./driver-media.js";
 import { linuxComputerUseBackend, linuxComputerUseSocketPath } from "./linux.js";
@@ -141,8 +143,10 @@ async function fakeDriver(
   readonly sockets: Set<Socket>;
 }> {
   const root = await mkdtemp(path.join(process.platform === "darwin" ? "/tmp" : tmpdir(), "oscd-"));
-  const env = { XDG_RUNTIME_DIR: root, XDG_SESSION_TYPE: "wayland" };
-  const strategy = linuxComputerUseStrategy(env);
+  const strategy =
+    process.platform === "win32"
+      ? windowsComputerUseStrategy(`test-${randomBytes(6).toString("hex")}`)
+      : linuxComputerUseStrategy({ XDG_RUNTIME_DIR: root, XDG_SESSION_TYPE: "wayland" });
   const fake: FakeDriver = {
     received: [],
     answer: (method) => (v12WireResults as Record<string, unknown>)[method],
@@ -169,8 +173,10 @@ async function fakeDriver(
       }
     });
   });
-  const { mkdir } = await import("node:fs/promises");
-  await mkdir(path.dirname(strategy.endpoint), { recursive: true });
+  if (process.platform !== "win32") {
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(path.dirname(strategy.endpoint), { recursive: true });
+  }
   let listening: Promise<void> | undefined;
   const listen = () =>
     (listening ??= new Promise<void>((resolve) => server.listen(strategy.endpoint, resolve)));

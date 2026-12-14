@@ -26,6 +26,10 @@ const home = path.join(scratch, "home");
 const appData = path.join(home, "Library", "Application Support");
 mkdirSync(appData, { recursive: true });
 
+const nativeFsFileName = platform() === "win32" ? "opensteer-native-fs.exe" : "opensteer-native-fs";
+const unpackagedNativeFsHelper = path.join(scratch, nativeFsFileName);
+writeFileSync(unpackagedNativeFsHelper, "test-unpackaged-native-fs", { mode: 0o755 });
+
 function trial(root: string, environment: NodeJS.ProcessEnv = {}, packaged = false) {
   return readDesktopConfiguration({
     appDataDirectory: appData,
@@ -33,6 +37,9 @@ function trial(root: string, environment: NodeJS.ProcessEnv = {}, packaged = fal
     environment: {
       OPENSTEER_DESKTOP_BROWSER_ENABLED: "false",
       OPENSTEER_DESKTOP_TRIAL_ROOT: root,
+      ...(!packaged && platform() === "win32"
+        ? { OPENSTEER_DESKTOP_NATIVE_FS_HELPER: unpackagedNativeFsHelper }
+        : {}),
       ...environment,
     },
     homeDirectory: home,
@@ -54,7 +61,7 @@ function packagedRunnerResources(): string {
   const runner = path.join(directory, "runner");
   mkdirSync(runner);
   const helper = "test-native-filesystem-helper";
-  writeFileSync(path.join(runner, "opensteer-native-fs"), helper, { mode: 0o555 });
+  writeFileSync(path.join(runner, nativeFsFileName), helper, { mode: 0o555 });
   writeFileSync(
     path.join(runner, "release.json"),
     JSON.stringify({
@@ -164,8 +171,37 @@ describe("a trial", () => {
     };
     registerDesktopOAuthProtocolClient({ ...common, trial: true });
     expect(registered).toEqual([]);
-    registerDesktopOAuthProtocolClient({ ...common, trial: false });
+    registerDesktopOAuthProtocolClient({ ...common, trial: false, platform: "darwin" });
     expect(registered).toEqual(["com.opensteer.opensteer"]);
+    registerDesktopOAuthProtocolClient({ ...common, trial: false, platform: "win32" });
+    expect(registered).toEqual(["com.opensteer.opensteer", "com.opensteer.opensteer"]);
+  });
+
+  it("uses FreeDesktop xdg-mime instead of Electron setAsDefaultProtocolClient on Linux", async () => {
+    const calls: Array<{ command: string; args: readonly string[] }> = [];
+    const application = {
+      setAsDefaultProtocolClient: () => false,
+    };
+    registerDesktopOAuthProtocolClient({
+      application,
+      defaultApp: false,
+      entryArgument: undefined,
+      executablePath: "/opt/Opensteer/opensteer",
+      scheme: "com.opensteer.opensteer",
+      trial: false,
+      platform: "linux",
+      linuxDesktopEntryName: "opensteer",
+      runLinuxHelper: async (command, args) => {
+        calls.push({ command, args });
+      },
+    });
+    await Promise.resolve();
+    expect(calls).toEqual([
+      {
+        command: "xdg-mime",
+        args: ["default", "opensteer.desktop", "x-scheme-handler/com.opensteer.opensteer"],
+      },
+    ]);
   });
 
   it("hands the Home its own Agent home, and a Home without a trial none", () => {

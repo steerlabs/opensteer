@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { App } from "electron";
+import { registerLinuxUrlSchemeHandler } from "../platform/linux/desktop-entry.js";
 
 type ProtocolClientApplication = Pick<App, "setAsDefaultProtocolClient">;
 
@@ -11,6 +12,11 @@ type ProtocolClientApplication = Pick<App, "setAsDefaultProtocolClient">;
  * to the running app's bundle whatever path it is given: taking it would send the installed app's
  * sign-in callbacks to this build's Electron, still after it quits. A trial has no Opensteer
  * account to sign in to.
+ *
+ * On Linux, Electron's `setAsDefaultProtocolClient` is unsupported (it shells out to
+ * `xdg-settings`, which fails without a recognized DE or installed `.desktop` file). Linux
+ * registers the scheme through FreeDesktop `.desktop` entries and `xdg-mime default` instead,
+ * without blocking Desktop startup.
  */
 export function registerDesktopOAuthProtocolClient(options: {
   readonly application: ProtocolClientApplication;
@@ -19,11 +25,33 @@ export function registerDesktopOAuthProtocolClient(options: {
   readonly executablePath: string;
   readonly scheme: string;
   readonly trial: boolean;
+  readonly platform?: NodeJS.Platform;
+  readonly linuxDesktopEntryName?: string;
+  readonly linuxApplicationsDirectory?: string;
+  readonly runLinuxHelper?: (command: string, args: readonly string[]) => Promise<void>;
+  readonly log?: (
+    event: string,
+    fields: Readonly<Record<string, string | number | boolean>>,
+  ) => void;
 }): void {
   if (!/^[a-z][a-z0-9+.-]*$/u.test(options.scheme)) {
     throw new Error("Desktop OAuth callback scheme is invalid.");
   }
   if (options.trial) return;
+  if ((options.platform ?? process.platform) === "linux") {
+    if (options.linuxDesktopEntryName) {
+      void registerLinuxUrlSchemeHandler({
+        entryName: options.linuxDesktopEntryName,
+        scheme: options.scheme,
+        ...(options.linuxApplicationsDirectory
+          ? { applicationsDirectory: options.linuxApplicationsDirectory }
+          : {}),
+        ...(options.runLinuxHelper ? { run: options.runLinuxHelper } : {}),
+        ...(options.log ? { log: options.log } : {}),
+      });
+    }
+    return;
+  }
   const registered = options.defaultApp
     ? options.entryArgument
       ? options.application.setAsDefaultProtocolClient(options.scheme, options.executablePath, [

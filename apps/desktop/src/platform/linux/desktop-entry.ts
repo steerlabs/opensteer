@@ -1,7 +1,11 @@
 // Escaping adapted from T3 Code (MIT): apps/desktop/src/app/DesktopLinuxUrlHandler.ts.
 // See THIRD_PARTY_NOTICES.md.
+import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 /** A desktop entry string value, escaped as the Desktop Entry Specification's general rules read it. */
 function desktopEntryString(value: string): string {
@@ -86,4 +90,60 @@ export function writeAppImageDesktopEntry(input: {
   mkdirSync(input.applicationsDirectory, { recursive: true });
   writeFileSync(file, entry, { encoding: "utf8", mode: 0o644 });
   return true;
+}
+
+export interface LinuxUrlSchemeRegistrationInput {
+  readonly entryName: string;
+  readonly scheme: string;
+  readonly applicationsDirectory?: string;
+  readonly run?: (command: string, args: readonly string[]) => Promise<void>;
+  readonly log?: (
+    event: string,
+    fields: Readonly<Record<string, string | number | boolean>>,
+  ) => void;
+}
+
+const linuxHelperTimeoutMs = 5_000;
+
+async function runLinuxDesktopHelper(command: string, args: readonly string[]): Promise<void> {
+  await execFileAsync(command, [...args], {
+    timeout: linuxHelperTimeoutMs,
+    windowsHide: true,
+  });
+}
+
+/**
+ * Registers `x-scheme-handler/<scheme>` with FreeDesktop (`update-desktop-database` and
+ * `xdg-mime default`), matching T3 Code's `DesktopLinuxUrlHandler`. Never throws: Linux
+ * desktops without `xdg-utils` or a desktop environment (headless/CI, minimal WMs) must
+ * still start Opensteer even when system MIME registration is unavailable.
+ */
+export async function registerLinuxUrlSchemeHandler(
+  input: LinuxUrlSchemeRegistrationInput,
+): Promise<boolean> {
+  const run = input.run ?? runLinuxDesktopHelper;
+  const desktopFile = input.entryName.endsWith(".desktop")
+    ? input.entryName
+    : `${input.entryName}.desktop`;
+  if (input.applicationsDirectory) {
+    try {
+      await run("update-desktop-database", [input.applicationsDirectory]);
+    } catch (error) {
+      input.log?.("desktop.linux.mime-cache-refresh-failed", {
+        applicationsDirectory: input.applicationsDirectory,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  try {
+    await run("xdg-mime", ["default", desktopFile, `x-scheme-handler/${input.scheme}`]);
+    return true;
+  } catch (error) {
+    input.log?.("desktop.linux.protocol-registration-failed", {
+      desktopFile,
+      scheme: input.scheme,
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
 }

@@ -139,6 +139,7 @@ import { DesktopLocalVisibility } from "./app/local-visibility.js";
 import { DesktopLoginSession } from "./app/login-session.js";
 import { DesktopShutdown } from "./app/desktop-shutdown.js";
 import { desktopEnvironment } from "./platform/desktop-environment.js";
+import { linuxApplicationsDirectory } from "./platform/linux/desktop-entry.js";
 import { stopAppImageChildrenAtExit } from "./platform/linux/exit-children.js";
 import { configureDesktopPlatformBeforeReady } from "./platform/pre-ready.js";
 import { watchWindowsSessionEnd } from "./platform/windows/session-end.js";
@@ -559,6 +560,12 @@ async function runDesktop(
     executablePath: process.execPath,
     scheme: new URL(loaded.config.release.oauth.accountCallback).protocol.slice(0, -1),
     trial: loaded.config.trial !== null,
+    platform: process.platform,
+    linuxDesktopEntryName: desktopPlatform.linuxDesktopEntryName,
+    ...(desktopPlatform.host.appImage
+      ? { linuxApplicationsDirectory: linuxApplicationsDirectory(process.env, homedir()) }
+      : {}),
+    log: reportEvent,
   });
   // The attached Home's own UI, once its build is known (`app://home-ui-<Home>`).
   let homeUi: DesktopHomeUi | null = null;

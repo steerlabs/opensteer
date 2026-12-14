@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { HostPlatform } from "@opensteer/shared/hostPlatform";
@@ -139,12 +139,15 @@ describe("configureDesktopPlatformBeforeReady", () => {
     );
   });
 
-  it("still starts when the AppImage's link handler cannot be written, and says so", () => {
+  it("still starts when the AppImage's link handler cannot be written, and says so", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "opensteer-pre-ready-err-"));
+    directories.push(dir);
+    await writeFile(path.join(dir, ".local"), "");
     const log = vi.fn();
     configure({
       app: application().app,
       host: host({ os: "linux", appImage: "/home/ada/Opensteer.AppImage" }),
-      env: { XDG_DATA_HOME: "/dev/null/data" },
+      homeDirectory: dir,
       log,
     });
     expect(log).toHaveBeenCalledWith("desktop.linux.desktop-entry-failed", {
