@@ -24,7 +24,7 @@ import {
   type ComputerUseHelperRequestOptions,
   type ComputerUseMediaAttachment,
 } from "../helper-client.js";
-import { ComputerUseDriverClient } from "./driver-client.js";
+import { ComputerUseDriverClient, type DriverResult } from "./driver-client.js";
 import { attachDriverMedia } from "./driver-media.js";
 import type { PortableComputerUseSidecar, PortableComputerUseSidecarState } from "./sidecar.js";
 import type { PortableComputerUseStrategy } from "./strategy.js";
@@ -58,6 +58,8 @@ const defaultHandshakeMs = 30_000;
 /** How often a just-launched driver is looked for until it listens. */
 const listenPollMs = [50, 100, 200, 250, 500] as const;
 const helperExitTimeoutMs = 1_000;
+/** How long letting go of a refused act's seat may take. */
+const seatReleaseTimeoutMs = 2_000;
 
 interface RequestOptions {
   readonly deadline?: number | undefined;
@@ -130,6 +132,9 @@ export class PortableComputerUseDriver {
   #reconnectAttempt = 0;
   #unavailable: string | undefined;
   #closed = false;
+  /** Permissions reads in flight, whose description changes wait for their answers. */
+  #holdingChanges = 0;
+  #changeHeld = false;
 
   constructor(options: PortableComputerUseDriverOptions) {
     this.#options = options;
@@ -348,6 +353,29 @@ export class PortableComputerUseDriver {
   ): Promise<unknown> {
     if (appleOnly.has(method))
       throw new ComputerUseHelperFailure("unsupported", "This is only available on a Mac.");
+    if (method !== "permissions.get" && method !== "permissions.request")
+      return await this.#request(method, params, options);
+    // A permissions read answers with the description itself — a first connection's hello
+    // included. What it changes is announced only once that answer has gone out: told first, the
+    // Runner that asked would set the answer aside as older than the change, and ask again.
+    this.#holdingChanges += 1;
+    try {
+      return await this.#request(method, params, options);
+    } finally {
+      this.#holdingChanges -= 1;
+      if (this.#holdingChanges === 0 && this.#changeHeld) {
+        this.#changeHeld = false;
+        // The bridge sends the answer in this same turn; the change follows it.
+        setImmediate(() => this.#announceChange());
+      }
+    }
+  }
+
+  async #request(
+    method: ComputerUseHelperMethod,
+    params: unknown,
+    options: RequestOptions,
+  ): Promise<unknown> {
     await this.handshake(options.deadline);
     // A preparatory request (the remedy read before a prompt, the seat around an act or a close)
     // carries neither wire callback: those belong to the frame of the bridge method itself.
@@ -358,7 +386,7 @@ export class PortableComputerUseDriver {
         const result =
           method === "permissions.get"
             ? await this.#client.request("permissions.get", {}, options)
-            : await this.#requestRemedy(options, prep);
+            : await this.#requestRemedy(params, options, prep);
         this.#describe({ ...result, seat: this.#description?.seat ?? null });
         return {
           computerUseVersion: 2,
@@ -426,12 +454,27 @@ export class PortableComputerUseDriver {
             "stopped-by-user",
             "Agents were stopped on this computer from Opensteer.",
           );
-        const seatLeaseId = await this.#takeSeat(tagged.sessionId, tagged.app.identity, prep);
-        return await this.#client.request(
-          "session.act",
-          seatLeaseId ? { ...tagged, seatLeaseId } : tagged,
-          options,
-        );
+        const seat = await this.#takeSeat(tagged.sessionId, tagged.app.identity, prep);
+        // A refusal that performed nothing — an error frame, or a result naming its error with
+        // no completed action (how a driver answers `stale-observation`) — is one the Host undoes
+        // this act's seat take on: a lease taken for this act alone is let go too, before the
+        // refusal is answered, so the next task's take reaches a free seat. Only an act that may
+        // have happened (`outcome-unknown`) keeps its lease, as the Host keeps its take.
+        let result: DriverResult<"session.act">;
+        try {
+          result = await this.#client.request(
+            "session.act",
+            seat ? { ...tagged, seatLeaseId: seat.leaseId } : tagged,
+            options,
+          );
+        } catch (error) {
+          if (seat?.acquired && definitelyRefused(error))
+            await this.#releaseLease(seat.leaseId, tagged.sessionId, options.deadline);
+          throw error;
+        }
+        if (seat?.acquired && refusedBeforeAnyAction(result))
+          await this.#releaseLease(seat.leaseId, tagged.sessionId, options.deadline);
+        return result;
       }
       case "window.resolve": {
         const result = await this.#client.request("window.resolve", tagApp(params), options);
@@ -470,11 +513,20 @@ export class PortableComputerUseDriver {
     }
   }
 
-  async #requestRemedy(options: RequestOptions, prep: RequestOptions) {
+  async #requestRemedy(params: unknown, options: RequestOptions, prep: RequestOptions) {
     // The protocol-11 pane names a macOS grant; a Windows or Linux driver is asked for the
-    // first remedy it says it can raise a prompt for, and otherwise only re-read.
+    // remedy it can raise a prompt for that unblocks the same part of the work — seeing for
+    // `screen-recording` (a Wayland portal's screen sharing), operating for `accessibility`
+    // (its remote control) — else the first it can, and otherwise only re-read.
     const current = await this.#client.request("permissions.get", {}, prep);
-    const requestable = current.remedies.find((remedy) => remedy.requestable);
+    const pane =
+      typeof params === "object" && params !== null && "pane" in params ? params.pane : undefined;
+    const blocks: readonly PermissionRemedy["blocks"][number][] =
+      pane === "screen-recording" ? ["capture"] : pane === "accessibility" ? ["input", "tree"] : [];
+    const requestable =
+      current.remedies.find(
+        (remedy) => remedy.requestable && remedy.blocks.some((part) => blocks.includes(part)),
+      ) ?? current.remedies.find((remedy) => remedy.requestable);
     if (!requestable) {
       // The read is the answer: its frame settled the request on the wire.
       options.onWireSettled?.();
@@ -484,7 +536,9 @@ export class PortableComputerUseDriver {
   }
 
   /**
-   * The seat this act rides on, or null for a driver that does not need one.
+   * The seat this act rides on, or null for a driver that does not need one; `acquired` says
+   * whether this act took it (fresh, or moved from another app) rather than reusing a lease the
+   * session already held for this same app.
    *
    * The consent is exactly one app: the app this act's approval names. A seat
    * held for another app is re-taken for this one rather than widened, and a
@@ -494,7 +548,7 @@ export class PortableComputerUseDriver {
     sessionId: string,
     identity: DesktopAppIdentity,
     options: RequestOptions,
-  ): Promise<string | null> {
+  ): Promise<{ readonly leaseId: string; readonly acquired: boolean } | null> {
     const description = this.#description;
     if (!description || !driverRequiresInputSeat(description.capabilities)) return null;
     const appKey = desktopAppKey(identity);
@@ -506,7 +560,7 @@ export class PortableComputerUseDriver {
       seat.leaseId &&
       Date.parse(seat.consent?.expiresAt ?? "") > this.#now()
     )
-      return seat.leaseId;
+      return { leaseId: seat.leaseId, acquired: false };
     // A seat this same holder holds for another app is re-taken for this one: the driver
     // replaces a holder's lease atomically (app A, then app B, in one task), and still refuses a
     // seat another holder has (`busy`). Nothing is released first, so no other task can slip in.
@@ -531,7 +585,29 @@ export class PortableComputerUseDriver {
         "busy",
         "Another task is using the pointer and keyboard on this computer. Nothing was performed.",
       );
-    return result.seat.leaseId;
+    return { leaseId: result.seat.leaseId, acquired: true };
+  }
+
+  /**
+   * Lets go of the one lease an act took, best-effort: only while it is still the seat this
+   * session holds, so a later take or the driver's own release is never undone. A release that
+   * cannot be sent changes nothing here; the driver ends a holder's seat with its session.
+   */
+  async #releaseLease(leaseId: string, sessionId: string, deadline?: number): Promise<void> {
+    const seat = this.#description?.seat;
+    if (seat?.state !== "held" || seat.leaseId !== leaseId || seat.holder?.sessionId !== sessionId)
+      return;
+    try {
+      const result = await this.#client.request(
+        "seat.release",
+        { leaseId },
+        // Its own short budget: the act's may be spent, and the release must not be skipped.
+        { deadline: Math.max(deadline ?? 0, this.#now() + seatReleaseTimeoutMs) },
+      );
+      this.#setSeat(result.seat);
+    } catch {
+      // Unsent or unanswered: the driver still ends this seat with its session.
+    }
   }
 
   async #releaseSeatOf(sessionId: string, options: RequestOptions): Promise<void> {
@@ -598,13 +674,20 @@ export class PortableComputerUseDriver {
     if (this.#description) this.#describe({ ...this.#description, seat });
   }
 
+  /**
+   * Adopts a description and tells listeners — each bridge, which then sends its Runner
+   * `grants.changed` — only when it says something new. A re-read that answers what was
+   * already described (every `permissions.get` a Runner's readiness probe makes) is not a
+   * change: announcing it would make that Runner discard the very answer it asked for and
+   * probe again, forever. A change a permissions read finds waits for that read's answer.
+   */
   #describe(input: {
     readonly capabilities: ComputerUseBridgeDriver["capabilities"];
     readonly remedies: readonly PermissionRemedy[];
     readonly session: ComputerUseBridgeDriver["session"];
     readonly seat: PhysicalInputSeatLease | null;
   }): void {
-    this.#description = {
+    const next: ComputerUseBridgeDriver = {
       protocolVersion: 12,
       // Live task-window video requires both the driver's own task-window capture capability
       // and an H.264 media pipe this app can relay. Never elevate a Wayland portal's
@@ -623,13 +706,50 @@ export class PortableComputerUseDriver {
       session: input.session,
       seat: input.seat,
     };
+    if (this.#description && stableJson(this.#description) === stableJson(next)) return;
+    this.#description = next;
+    if (this.#holdingChanges > 0) this.#changeHeld = true;
+    else this.#announceChange();
+  }
+
+  #announceChange(): void {
     for (const listener of this.#changes) listener();
   }
+}
+
+/** A value's JSON with every object's keys in one order, so equal descriptions compare equal. */
+function stableJson(value: unknown): string {
+  return JSON.stringify(value, (_key, field: unknown) =>
+    typeof field === "object" && field !== null && !Array.isArray(field)
+      ? Object.fromEntries(
+          Object.entries(field as Record<string, unknown>).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0,
+          ),
+        )
+      : field,
+  );
 }
 
 /** The driver is not listening: nothing answered on its endpoint. */
 function notListening(error: unknown): boolean {
   return error instanceof ComputerUseHelperFailure && error.code === "unsupported";
+}
+
+/** A refusal that says the request performed nothing: every coded failure but `outcome-unknown`. */
+function definitelyRefused(error: unknown): boolean {
+  return error instanceof ComputerUseHelperFailure && error.code !== "outcome-unknown";
+}
+
+/** An act answer that names its refusal and completed nothing: nothing reached the app. */
+function refusedBeforeAnyAction(result: {
+  readonly error: { readonly code: string } | null;
+  readonly performed: readonly unknown[];
+}): boolean {
+  return (
+    result.error !== null &&
+    result.error.code !== "outcome-unknown" &&
+    result.performed.length === 0
+  );
 }
 
 /** A session call's app, with its identity in the tagged v12 spelling. */

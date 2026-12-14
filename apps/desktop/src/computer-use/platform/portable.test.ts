@@ -472,6 +472,200 @@ describe("a Windows or Linux driver behind the bridge", () => {
     expect(fake.received.filter(({ method }) => method === "seat.acquire")).toHaveLength(acquires);
   });
 
+  it("announces the driver only when a read says something new, never on a readiness re-read", async () => {
+    const { driver, fake } = await fakeDriver();
+    const { capabilities, remedies } = v12WireResults.hello;
+    let answer: unknown = { capabilities, remedies, session: "interactive" };
+    fake.answer = (method) =>
+      method === "permissions.get" ? answer : (v12WireResults as Record<string, unknown>)[method];
+    await driver.handshake();
+    let changes = 0;
+    driver.onChanged(() => (changes += 1));
+    // Each Runner readiness probe is one of these: none of them is news.
+    for (let read = 0; read < 5; read += 1) await driver.request("permissions.get", {});
+    // The same answer in another key order is the same answer.
+    answer = {
+      session: "interactive",
+      remedies: remedies.map(({ requestable, detail, blocks, code }) => ({
+        requestable,
+        detail,
+        blocks,
+        code,
+      })),
+      capabilities: Object.fromEntries(Object.entries(capabilities).reverse()),
+    };
+    await driver.request("permissions.get", {});
+    expect(changes).toBe(0);
+
+    answer = { capabilities, remedies: [], session: "interactive" };
+    await driver.request("permissions.get", {});
+    await driver.request("permissions.get", {});
+    await vi.waitFor(() => expect(changes).toBe(1));
+    expect(driver.description()?.remedies).toEqual([]);
+  });
+
+  it("announces what a permissions read changed only after that read's answer, once", async () => {
+    // A first connection: its hello describes the driver, and the read then describes it again.
+    const { driver, sockets } = await fakeDriver();
+    const order: string[] = [];
+    driver.onChanged(() => order.push("changed"));
+    await driver.request("permissions.get", {}).then(() => order.push("answered"));
+    await vi.waitFor(() => expect(order).toEqual(["answered", "changed"]));
+    // A change no read is carrying is announced as the driver reports it.
+    order.length = 0;
+    for (const socket of sockets)
+      socket.write(encodeDriverFrame({ event: "permissions.changed", params: { remedies: [] } }));
+    await vi.waitFor(() => expect(order).toEqual(["changed"]));
+  });
+
+  it("asks a driver for the prompt that unblocks the pane the setup named", async () => {
+    const { driver, fake } = await fakeDriver();
+    const screencast = {
+      code: "linux-portal-screencast",
+      blocks: ["capture"],
+      detail: "Allow screen sharing in the desktop's prompt to let Opensteer see apps.",
+      requestable: true,
+    };
+    const remoteDesktop = { ...v12WireResults["permissions.get"].remedies[0] };
+    fake.answer = (method) =>
+      method === "permissions.get"
+        ? { ...v12WireResults["permissions.get"], remedies: [remoteDesktop, screencast] }
+        : (v12WireResults as Record<string, unknown>)[method];
+    await driver.request("permissions.request", { pane: "screen-recording" });
+    await driver.request("permissions.request", { pane: "accessibility" });
+    expect(
+      fake.received
+        .filter(({ method }) => method === "permissions.request")
+        .map(({ params }) => params),
+    ).toEqual([{ remedy: "linux-portal-screencast" }, { remedy: "linux-portal-remote-desktop" }]);
+  });
+
+  describe("a seat taken for an act the driver refused", () => {
+    const otherSession = "cus_00000000-0000-4000-8000-0000000000ba";
+    const otherRun = "run_00000000-0000-4000-8000-0000000000bb";
+    const staleMessage = "The window changed since it was observed. Observe it again.";
+
+    /** A driver with one seat: another holder's acquire is busy, and a release frees it. */
+    async function seatedDriver() {
+      const test = await fakeDriver();
+      let seat: Record<string, unknown> = { ...v12WireResults.hello.seat };
+      let leases = 0;
+      let refuse: "result" | "frame" | "unknown" | null = null;
+      test.fake.answer = (method, params) => {
+        if (method === "seat.acquire") {
+          const asking = params as {
+            sessionId: string;
+            runId: string | null;
+            consent: { appKey: string };
+          };
+          const holder = seat.holder as { sessionId: string } | null;
+          if (seat.state === "held" && holder && holder.sessionId !== asking.sessionId)
+            return new Error("busy");
+          leases += 1;
+          const grantedAt = new Date().toISOString();
+          seat = {
+            leaseId: `00000000-0000-4000-8000-00000000020${leases}`,
+            graphicalSessionId: "windows:1",
+            state: "held",
+            holder: { sessionId: asking.sessionId, runId: asking.runId },
+            consent: {
+              scope: "app",
+              appKey: asking.consent.appKey,
+              grantedAt,
+              expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+            },
+            since: grantedAt,
+          };
+          return { seat };
+        }
+        if (method === "seat.release") {
+          if ((params as { leaseId: string }).leaseId === seat.leaseId)
+            seat = {
+              leaseId: null,
+              graphicalSessionId: "windows:1",
+              state: "free",
+              holder: null,
+              consent: null,
+              since: new Date().toISOString(),
+              reason: "released",
+            };
+          return { seat };
+        }
+        if (method === "session.act") {
+          const refusal = refuse;
+          refuse = null;
+          // How a driver refuses a changed window: an answer naming it, nothing performed.
+          if (refusal === "result")
+            return { error: { code: "stale-observation", message: staleMessage }, performed: [] };
+          if (refusal === "frame") return new Error("stale-observation");
+          if (refusal === "unknown") return new Error("outcome-unknown");
+        }
+        return (v12WireResults as Record<string, unknown>)[method];
+      };
+      await test.driver.request("session.open", v12WireParams["session.open"]);
+      await test.driver.request("session.open", {
+        ...v12WireParams["session.open"],
+        sessionId: otherSession,
+        runId: otherRun,
+      });
+      return {
+        ...test,
+        refuseNext: (how: "result" | "frame" | "unknown") => (refuse = how),
+        releases: () => test.fake.received.filter(({ method }) => method === "seat.release"),
+      };
+    }
+
+    it.each([
+      ["an answer naming a stale observation", "result"],
+      ["a stale-observation refusal frame", "frame"],
+    ] as const)("is let go for %s, so a second task takes the seat at once", async (_name, how) => {
+      const test = await seatedDriver();
+      test.refuseNext(how);
+      const refused = test.driver.request("session.act", act);
+      if (how === "result")
+        await expect(refused).resolves.toMatchObject({
+          error: { code: "stale-observation" },
+          performed: [],
+        });
+      else await expect(refused).rejects.toMatchObject({ code: "stale-observation" });
+      expect(test.releases().map(({ params }) => params)).toEqual([
+        { leaseId: "00000000-0000-4000-8000-000000000201" },
+      ]);
+      expect(test.driver.description()?.seat).toMatchObject({ state: "free", holder: null });
+
+      // The second task is not told `busy`: its take reaches the free seat.
+      await expect(
+        test.driver.request("session.act", { ...act, sessionId: otherSession }),
+      ).resolves.toMatchObject({ error: null });
+      expect(test.driver.description()?.seat).toMatchObject({
+        state: "held",
+        holder: { sessionId: otherSession, runId: otherRun },
+      });
+    });
+
+    it("is kept when the act may have happened, and a lease an earlier act took is never let go", async () => {
+      const test = await seatedDriver();
+      test.refuseNext("unknown");
+      await expect(test.driver.request("session.act", act)).rejects.toMatchObject({
+        code: "outcome-unknown",
+      });
+      expect(test.releases()).toEqual([]);
+      expect(test.driver.description()?.seat).toMatchObject({
+        state: "held",
+        holder: { sessionId: act.sessionId },
+      });
+
+      // This act reuses the lease the last one took: refusing it leaves that lease held.
+      test.refuseNext("result");
+      await test.driver.request("session.act", act);
+      expect(test.releases()).toEqual([]);
+      expect(test.fake.received.filter(({ method }) => method === "seat.acquire")).toHaveLength(1);
+      await expect(
+        test.driver.request("session.act", { ...act, sessionId: otherSession }),
+      ).rejects.toMatchObject({ code: "busy" });
+    });
+  });
+
   it("refuses what only a Mac offers, and a driver of another protocol", async () => {
     const { driver } = await fakeDriver();
     await expect(driver.request("point.pick", {})).rejects.toMatchObject({ code: "unsupported" });

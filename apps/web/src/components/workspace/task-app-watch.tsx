@@ -6,26 +6,34 @@ import {
   type WatchableComputerSession,
 } from "@opensteer/client/integrations";
 import { useConnectedAgents, useHostSelector } from "@opensteer/client/react";
-import { computerAppIdentityKey } from "@opensteer/integration-core/computer-app";
-import type { ComputerAppIdentity, MachineSummary } from "@opensteer/protocol";
+import type { DesktopAppIdentity } from "@opensteer/integration-core/computer-app";
+import {
+  computerUseSessionAppKey,
+  computerUseSessionApps,
+  type MachineSummary,
+} from "@opensteer/protocol";
 import { ComputerWatchView } from "../computer-watch.js";
 import { presentFailure } from "../use-action.js";
 
-/** A Mac app a task or connected agent holds on one of the person's computers, and which one to show. */
+/** An app a task or connected agent holds on one of the person's computers, and which one to show. */
 export interface TaskAppWatch {
   readonly watch: WatchableComputerSession;
-  /** Every app the session holds, in the order the session took them. */
-  readonly apps: readonly ComputerAppIdentity[];
-  /** The one it used last: the last it acted in, else the last it took. */
+  /** Every app the session holds, in the order the session took them: Mac, Windows or Linux. */
+  readonly apps: readonly DesktopAppIdentity[];
+  /** The bounded session key of each app in `apps`, as the session's own keys name it. */
+  readonly keys: readonly string[];
+  /** The one it used last, by its key: the last it acted in, else the last it took. */
   readonly lastUsed: string;
   /** It is acting in one of them right now. */
   readonly acting: boolean;
 }
 
 /**
- * What a task or connected agent is using on the person's Macs, newest session first: only an
- * app session (a phone's whole display has its own tab), only on a Mac that streams its windows,
- * and only what the Home shows this person, which is their own computers' sessions alone.
+ * What a task or connected agent is using on the person's computers, newest session first: only
+ * an app session (a phone's whole display has its own tab), only on a computer that streams its
+ * windows, and only what the Home shows this person, which is their own computers' sessions
+ * alone. A Windows or Linux app rides in the session's `desktopApps`, and every app is named by
+ * the session's bounded key, the one `actingAppKeys`, `windows` and the Host's Watch read.
  */
 export function taskAppWatch(input: {
   readonly hostConnected: boolean;
@@ -37,16 +45,18 @@ export function taskAppWatch(input: {
     ({ machine, session }) =>
       (!input.computerId || machine.id === input.computerId) &&
       !session.display &&
-      session.apps.length > 0,
+      computerUseSessionApps(session).length > 0,
   );
   if (!watch) return null;
-  const { apps, actingAppKeys } = watch.session;
-  const held = new Set(apps.map((app) => computerAppIdentityKey(app)));
-  const acting = actingAppKeys.findLast((key) => held.has(key));
+  const apps = computerUseSessionApps(watch.session);
+  const keys = apps.map((app) => computerUseSessionAppKey(app));
+  const held = new Set(keys);
+  const acting = watch.session.actingAppKeys.findLast((key) => held.has(key));
   return {
     watch,
     apps,
-    lastUsed: acting ?? computerAppIdentityKey(apps.at(-1)!),
+    keys,
+    lastUsed: acting ?? keys.at(-1)!,
     acting: acting !== undefined,
   };
 }
@@ -112,7 +122,7 @@ function WorkStopButton({
 }
 
 /**
- * The centre of a task or connected agent's view while it uses a Mac app: that app's live
+ * The centre of a task or connected agent's view while it uses an app: that app's live
  * picture, view only, with Stop, where the launcher shows otherwise. When it no longer holds an
  * app there, it is the launcher again. The person's own view of the same window shares the
  * capture, and is how they take over.
@@ -155,8 +165,7 @@ export function TaskAppWatchPane({
     if (picked && picked.sessionId !== sessionId) setPicked(null);
   }, [picked, sessionId]);
   if (!using) return fallback;
-  const { watch, apps } = using;
-  const keys = apps.map((app) => computerAppIdentityKey(app));
+  const { watch, apps, keys } = using;
   const appKey =
     picked?.sessionId === watch.session.sessionId && keys.includes(picked.appKey)
       ? picked.appKey
@@ -169,9 +178,12 @@ export function TaskAppWatchPane({
       : "The agent in this task";
   const window = watch.session.windows?.find((entry) => entry.appKey === appKey);
   const computerId = DeviceIdSchema.parse(machine.id);
-  const takeOver: TabTarget = window
+  // A Mac app opens by its bundle id; a Windows or Linux app only by a window the session bound.
+  const takeOver: TabTarget | null = window
     ? { kind: "window", computerId, windowId: window.windowId }
-    : { kind: "window", computerId, bundleId: app.bundleId };
+    : "bundleId" in app
+      ? { kind: "window", computerId, bundleId: app.bundleId }
+      : null;
   return (
     <section aria-label={`${app.displayName} on ${machine.name}`} className="place place--watch">
       <ComputerWatchView
@@ -212,9 +224,11 @@ export function TaskAppWatchPane({
             ))}
           </ul>
         ) : null}
-        <button className="btn btn--small" onClick={() => onTakeOver(takeOver)} type="button">
-          {`Use ${app.displayName} yourself`}
-        </button>
+        {takeOver ? (
+          <button className="btn btn--small" onClick={() => onTakeOver(takeOver)} type="button">
+            {`Use ${app.displayName} yourself`}
+          </button>
+        ) : null}
       </div>
     </section>
   );

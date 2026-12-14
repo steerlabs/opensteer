@@ -705,6 +705,49 @@ describe("what a Windows or Linux computer needs, and what agents get there", ()
     expect(abilities?.[0]?.detail).toContain("screenshots only");
   });
 
+  it("says a Windows or Linux computer's state and what is live there in its own words", () => {
+    const portable = {
+      ...session([]),
+      apps: [],
+      desktopApps: [paint, textEditor],
+    } as unknown as ComputerUseSessionSummary;
+    expect(
+      computerUseMachineLine(
+        machine({
+          computerUse: report("ready", { permissions: null, sessions: [portable] }),
+        }),
+        true,
+      ),
+    ).toBe("Using Paint and Text Editor now");
+    // Never a macOS grant on Windows or Linux; a Mac keeps its own words.
+    expect(
+      computerUseMachineLine(
+        machine({
+          computerUse: report("permission-required", { permissions: null, desktop: desktop() }),
+        }),
+        true,
+      ),
+    ).toBe("Needs permissions");
+    expect(
+      computerUseMachineLine(
+        machine({
+          computerUse: report("permission-required", { permissions: null }),
+          device: { form: null, platform: "linux" },
+        }),
+        true,
+      ),
+    ).toBe("Needs permissions");
+    expect(
+      computerUseMachineLine(
+        machine({
+          computerUse: report("permission-required"),
+          device: { form: null, platform: "macos" },
+        }),
+        true,
+      ),
+    ).toBe("Needs macOS permissions");
+  });
+
   it("names a Windows or Linux session's apps from desktopApps", () => {
     const portable = {
       ...session([]),

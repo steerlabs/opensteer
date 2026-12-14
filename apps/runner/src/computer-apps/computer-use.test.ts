@@ -8,6 +8,10 @@ import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
 import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
 import {
   computerAppMaxConcurrentInvokes,
+  computerUseBridgeDriverHeader,
+  computerUseBridgeMacSessionHeader,
+  computerUseBridgeOwnerInputHeader,
+  computerUseBridgeVideoProfileHeader,
   ComputerUseBridgeRequestSchema,
   LoginReceiverKeySchema,
   SealedLoginEnvelopeSchema,
@@ -34,7 +38,7 @@ import { v12WireCapabilities } from "@opensteer/protocol/test-support/computer-u
 import type { RunnerModuleStream } from "@opensteer/runner-client";
 import { WebSocketServer, type WebSocket } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ComputerUseHandler } from "./computer-use-handler.js";
+import { ComputerUseHandler, waylandAtspiRequiredSentence } from "./computer-use-handler.js";
 import { prepareIntegrationsModule } from "./prepare.js";
 import {
   createMacosAppProvider,
@@ -367,6 +371,170 @@ describe("computer use over the desktop bridge", () => {
     expect(changed).toHaveBeenCalledTimes(1);
     expect(prepared?.currentDescriptor?.()).toHaveProperty("macWindowVideoVersion", 1);
   });
+
+  it.each([
+    { platform: "darwin", driverHeader: undefined },
+    { platform: "linux", driverHeader: "12" },
+    { platform: "win32", driverHeader: "12" },
+  ] as const)(
+    "asks a $platform desktop to name its v12 driver only off macOS",
+    async ({ platform, driverHeader }) => {
+      const bridge = await startFakeBridge();
+      teardown.push(() => bridge.close());
+      const prepared = await prepareIntegrationsModule({
+        computerUseBridge: { token: bridgeToken, url: bridge.url },
+        dataDirectory: `/tmp/opensteer-driver-header-${platform}`,
+        platform,
+      });
+      teardown.push(() => prepared?.close?.());
+      await prepared?.computerUse?.permissions();
+      expect(bridge.headers.length).toBeGreaterThan(0);
+      for (const connection of bridge.headers) {
+        expect(connection[computerUseBridgeDriverHeader]).toBe(driverHeader);
+        // Every other header a Mac's connection always sent is sent on every platform.
+        expect(connection).toMatchObject({
+          [computerUseBridgeMacSessionHeader]: "1",
+          [computerUseBridgeOwnerInputHeader]: "2",
+          [computerUseBridgeVideoProfileHeader]: "1",
+        });
+      }
+    },
+  );
+
+  it.each([
+    {
+      name: "a Wayland desktop without AT-SPI",
+      capabilities: { ...v12WireCapabilities.linuxWayland, accessibilityTree: false },
+      remedies: [],
+      observe: "permission-required",
+    },
+    {
+      name: "a Wayland desktop whose driver names AT-SPI for the tree alone",
+      capabilities: { ...v12WireCapabilities.linuxWayland, accessibilityTree: false },
+      remedies: [
+        {
+          code: "linux-atspi-disabled",
+          blocks: ["tree"],
+          detail: "Turn on assistive technologies to let agents read app structure.",
+          requestable: false,
+        },
+      ],
+      observe: "permission-required",
+    },
+    {
+      name: "a Wayland desktop with AT-SPI",
+      capabilities: v12WireCapabilities.linuxWayland,
+      remedies: [],
+      observe: "ready",
+    },
+    {
+      // X11 lists windows itself: a missing tree only means screenshots alone.
+      name: "an X11 desktop without AT-SPI",
+      capabilities: v12WireCapabilities.linuxX11ViewOnly,
+      remedies: [],
+      observe: "ready",
+    },
+  ] as const)("says $name can observe only when it can find windows", async (input) => {
+    const bridge = await startFakeBridge();
+    teardown.push(() => bridge.close());
+    bridge.answer("permissions.get", () => ({
+      result: {
+        permissions: { accessibility: "granted", screenRecording: "granted" },
+        computerUseVersion: 2,
+        driver: {
+          protocolVersion: 12,
+          capabilities: input.capabilities,
+          remedies: input.remedies,
+          session: "interactive",
+          seat: null,
+        },
+      },
+    }));
+    const prepared = await prepareIntegrationsModule({
+      computerUseBridge: { token: bridgeToken, url: bridge.url },
+      dataDirectory: "/tmp/opensteer-wayland-atspi",
+      platform: "linux",
+    });
+    teardown.push(() => prepared?.close?.());
+    const provider = prepared?.providers.find(({ definitionId }) => definitionId === "macos-app");
+    const [observe, act] = (await provider?.inspect()) ?? [];
+    expect(observe).toMatchObject({ operation: "observe", state: input.observe });
+    if (input.observe === "ready") return;
+    // The structured remedy and its sentence, never a bare "ready" or a generic failure.
+    const detail = input.remedies[0]?.detail ?? waylandAtspiRequiredSentence;
+    for (const operation of [observe, act])
+      expect(operation).toMatchObject({ remedyCode: "linux-atspi-disabled", detail, remedy: null });
+    expect(prepared?.computerUse?.driver()?.remedies.at(-1)).toMatchObject({
+      code: "linux-atspi-disabled",
+      blocks: expect.arrayContaining(["tree", "capture"]),
+    });
+  });
+
+  it.each([
+    // The desktop announces what its answer found only after sending that answer, and both can
+    // be read in one turn: the answer is still the Runner's, only no longer fresh.
+    { order: "answer, then grants.changed", eventFirst: false, adopted: true },
+    // A change announced before the answer may postdate what the answer read.
+    { order: "grants.changed, then answer", eventFirst: true, adopted: false },
+  ] as const)(
+    "reads a driver description sent as $order by which arrived first",
+    async ({ eventFirst, adopted }) => {
+      const bridge = await startFakeBridge();
+      teardown.push(() => bridge.close());
+      const result = {
+        permissions: { accessibility: "granted", screenRecording: "granted" },
+        computerUseVersion: 2,
+        driver: {
+          protocolVersion: 12,
+          capabilities: v12WireCapabilities.windows,
+          remedies: [],
+          session: "interactive",
+          seat: null,
+        },
+      };
+      let announce = true;
+      bridge.answer("permissions.get", (request, socket) => {
+        const answer = JSON.stringify({ id: request.id, kind: "response", result });
+        const event = JSON.stringify({ event: "grants.changed", kind: "event" });
+        if (!announce) socket.send(answer);
+        else if (eventFirst) {
+          socket.send(event);
+          socket.send(answer);
+        } else {
+          socket.send(answer);
+          socket.send(event);
+        }
+        announce = false;
+        return "hold";
+      });
+      const handler = new ComputerUseHandler({
+        bridge: { token: bridgeToken, url: bridge.url },
+        driverProtocol: true,
+      });
+      teardown.push(() => handler.close());
+      const grantsChanged = vi.fn();
+      handler.onGrantsChanged(grantsChanged);
+      const described = vi.fn();
+      handler.onDriverDescribed(described);
+
+      await handler.permissions();
+      await vi.waitFor(() => expect(grantsChanged).toHaveBeenCalledTimes(1));
+      const reads = () => bridge.requests.filter(({ method }) => method === "permissions.get");
+      expect(reads()).toHaveLength(1);
+      if (adopted) {
+        expect(handler.driver()).toMatchObject({ capabilities: { backend: "windows" } });
+        expect(described).toHaveBeenCalledTimes(1);
+      } else {
+        expect(handler.driver()).toBeUndefined();
+        expect(described).not.toHaveBeenCalled();
+      }
+      // Either way the announcement is heard: the next look asks again, and is adopted.
+      await handler.permissions();
+      expect(reads()).toHaveLength(2);
+      expect(handler.driver()).toMatchObject({ capabilities: { backend: "windows" } });
+      expect(described).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it.each([
     {
@@ -1873,6 +2041,8 @@ interface FakeBridge {
   answer(method: string, responder: FakeBridgeResponder): void;
   close(): Promise<void>;
   dropSockets(): void;
+  /** The upgrade headers of every connection this end admitted, in order. */
+  readonly headers: readonly Readonly<Record<string, string | string[] | undefined>>[];
   /** Leaves every new connection mid-handshake, as a desktop that is slow to answer. */
   holdConnections(): void;
   readonly heldConnections: () => number;
@@ -1900,12 +2070,14 @@ async function startFakeBridge(): Promise<FakeBridge> {
   }
   const sockets: WebSocket[] = [];
   const requests: ComputerUseBridgeRequest[] = [];
+  const headers: Readonly<Record<string, string | string[] | undefined>>[] = [];
   const responders = new Map<string, FakeBridgeResponder>();
   server.on("connection", (socket, request) => {
     if (request.headers.authorization !== `Bearer ${bridgeToken}`) {
       socket.close(1008, "unauthorized");
       return;
     }
+    headers.push({ ...request.headers });
     sockets.push(socket);
     socket.once("close", () => {
       const index = sockets.indexOf(socket);
@@ -1935,6 +2107,7 @@ async function startFakeBridge(): Promise<FakeBridge> {
     dropSockets: () => {
       for (const socket of sockets.splice(0)) socket.terminate();
     },
+    headers,
     holdConnections: () => {
       held = [];
     },

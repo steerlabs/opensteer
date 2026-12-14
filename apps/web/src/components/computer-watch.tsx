@@ -14,11 +14,12 @@ import {
   type WatchableComputerSession,
 } from "@opensteer/client/integrations";
 import { useComputerUseStop } from "@opensteer/client/react";
-import { computerAppIdentityKey } from "@opensteer/integration-core/computer-app";
-import type {
-  ComputerAppIdentity,
-  ComputerUseSessionSummary,
-  MachineSummary,
+import type { DesktopAppIdentity } from "@opensteer/integration-core/computer-app";
+import {
+  computerUseSessionAppKey,
+  computerUseSessionApps,
+  type ComputerUseSessionSummary,
+  type MachineSummary,
 } from "@opensteer/protocol";
 import { AppMark } from "./computer-apps/app-icons.js";
 import { handleModalKeyDown } from "./dialog.js";
@@ -75,7 +76,8 @@ export function ComputerWatchView({
   visible,
   hiddenReason,
 }: {
-  app?: ComputerAppIdentity | null | undefined;
+  app?: DesktopAppIdentity | null | undefined;
+  /** The app's bounded session key (`computerUseSessionAppKey`), or null for a phone's display. */
   appKey: string | null;
   /** A tile: the picture and what it is waiting for, with nothing to press. */
   compact?: boolean;
@@ -118,7 +120,11 @@ export function ComputerWatchView({
   const phone = appKey === null;
   const machineName = machine?.name ?? (phone ? "your phone" : "the computer");
   const shownApp =
-    source?.session.apps.find((candidate) => computerAppIdentityKey(candidate) === appKey) ?? app;
+    (source
+      ? computerUseSessionApps(source.session).find(
+          (candidate) => computerUseSessionAppKey(candidate) === appKey,
+        )
+      : undefined) ?? app;
   const windowTitle = source?.session.windows?.find((window) => window.appKey === appKey)?.title;
   const shownName = shownApp
     ? [shownApp.displayName, windowTitle].filter(Boolean).join(" — ")
@@ -286,8 +292,12 @@ export function ComputerWatchView({
   );
 }
 
-/** The exact session and app named, while its Mac can show it. */
-function watchableSession(
+/**
+ * The exact session and app named, while its computer can show it. An app is named by the
+ * session's bounded key, so a Windows or Linux app (in `desktopApps`, its stored key possibly
+ * longer than the wire allows) is found exactly as a Mac app is.
+ */
+export function watchableSession(
   machines: readonly MachineSummary[],
   target: {
     readonly appKey: string | null;
@@ -303,9 +313,10 @@ function watchableSession(
         candidate.sessionId === target.sessionId &&
         (target.appKey === null
           ? candidate.display
-          : !candidate.display &&
-            candidate.apps.some(
-              (candidateApp) => computerAppIdentityKey(candidateApp) === target.appKey,
+          : // Any OS: a Windows or Linux app rides in `desktopApps`, named by its bounded key.
+            !candidate.display &&
+            computerUseSessionApps(candidate).some(
+              (candidateApp) => computerUseSessionAppKey(candidateApp) === target.appKey,
             )),
     );
     if (session) return { machine, session };
@@ -330,7 +341,7 @@ function WatchNames({
 }: {
   phone: boolean;
   title?: string | null;
-  app: ComputerAppIdentity | null;
+  app: DesktopAppIdentity | null;
   machineId: string | null;
   machineName: string;
 }) {

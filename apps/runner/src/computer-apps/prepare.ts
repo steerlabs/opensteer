@@ -81,7 +81,11 @@ export async function prepareIntegrationsModule(options: {
   // reaches its Driver Protocol v12 driver. Each opens only when the desktop
   // app minted a bridge for this Runner.
   const computerUse = options.computerUseBridge
-    ? new ComputerUseHandler({ bridge: options.computerUseBridge })
+    ? new ComputerUseHandler({
+        bridge: options.computerUseBridge,
+        // Only a Windows or Linux desktop names a v12 driver; a Mac's bridge is asked as before.
+        driverProtocol: platform !== "darwin",
+      })
     : undefined;
   const portable = computerUse !== undefined && platform !== "darwin";
   // The driver the descriptor states: the boot probe's answer, then each later description, so a

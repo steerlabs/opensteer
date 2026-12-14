@@ -44,6 +44,7 @@ import {
   type ComputerUseSessionApp,
   type ComputerUseSessionId,
   type HostIntegrationsComputerUse,
+  type PermissionRemedy,
 } from "@opensteer/protocol";
 import { z } from "zod";
 import {
@@ -150,11 +151,18 @@ export class ComputerUseHandler {
   #describedDriver: string | undefined;
   readonly #now: () => number;
   #readinessEpoch = 0;
+  /** Bumped with the epoch when the bridge's readiness is dropped outright, never on a hint. */
+  #readinessResets = 0;
   #readiness: (ComputerUseReadiness & { readonly at: number }) | undefined;
   readonly #stopped = new Set<ComputerUseSessionId>();
 
   constructor(options: {
     readonly bridge: { readonly token: string; readonly url: URL };
+    /**
+     * Whether the desktop behind this bridge is a Windows or Linux one whose Driver Protocol v12
+     * driver it names on `permissions.get`; by default, whether this Runner runs off macOS.
+     */
+    readonly driverProtocol?: boolean;
     /** How long past a deadline the bridge is waited for, shortened by tests. */
     readonly graceMs?: number;
     readonly now?: () => number;
@@ -162,6 +170,7 @@ export class ComputerUseHandler {
     this.#bridge = options.bridge;
     this.#now = options.now ?? Date.now;
     this.#client = new ComputerUseBridgeClient({
+      ...(options.driverProtocol === undefined ? {} : { driverProtocol: options.driverProtocol }),
       ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }),
       now: this.#now,
       iphoneScreen: true,
@@ -277,7 +286,8 @@ export class ComputerUseHandler {
    * undefined: a Mac helper that predates v12, or a probe that has not answered yet.
    */
   driver(): ComputerUseBridgeDriver | undefined {
-    return this.#readiness?.driver;
+    const driver = this.#readiness?.driver;
+    return driver ? withWaylandWindowDiscovery(driver) : undefined;
   }
 
   /**
@@ -312,10 +322,27 @@ export class ComputerUseHandler {
 
   async #probePermissions(options: RequestOptions): Promise<ComputerUseReadiness> {
     const epoch = this.#readinessEpoch;
-    const result = await this.#request("permissions.get", {}, options);
-    if (epoch === this.#readinessEpoch) {
+    const resets = this.#readinessResets;
+    // Which came first is read as the answer arrives: a `grants.changed` the desktop sent after
+    // this answer can be read in the same turn and run before this continuation does.
+    let answeredEpoch: number | undefined;
+    const result = await this.#request(
+      "permissions.get",
+      {},
+      {
+        ...options,
+        onAnswered: () => (answeredEpoch = this.#readinessEpoch),
+      },
+    );
+    // An answer read after a `grants.changed` may predate that change, so it is not adopted. One
+    // read before it is adopted but already stale, exactly as if this continuation had run
+    // before the event: the next look asks again.
+    if (answeredEpoch === epoch && resets === this.#readinessResets) {
       const previous = this.#readiness;
-      this.#readiness = { ...result, at: this.#now() };
+      this.#readiness = {
+        ...result,
+        at: epoch === this.#readinessEpoch ? this.#now() : -Infinity,
+      };
       if (
         previous &&
         (previous.permissions.accessibility !== result.permissions.accessibility ||
@@ -686,6 +713,7 @@ export class ComputerUseHandler {
   releaseSessions(): void {
     this.#setMacSession(undefined);
     this.#readinessEpoch += 1;
+    this.#readinessResets += 1;
     this.#readiness = undefined;
     this.#forgetEverySession();
     this.#passwordCapabilities = { authority: null, receiver: null };
@@ -741,6 +769,7 @@ export class ComputerUseHandler {
   close(): void {
     this.#setMacSession(undefined);
     this.#readinessEpoch += 1;
+    this.#readinessResets += 1;
     this.#readiness = undefined;
     this.#forgetEverySession();
     this.#client.close();
@@ -870,11 +899,12 @@ export class ComputerUseHandler {
   async #request<Method extends ComputerUseBridgeMethod>(
     method: Method,
     params: unknown,
-    options: RequestOptions,
+    options: RequestOptions & { readonly onAnswered?: () => void },
   ): Promise<z.infer<(typeof bridgeResults)[Method]>> {
     const answer = await this.#client.request(method, params, {
       deadline: options.deadline,
       ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.onAnswered ? { onAnswered: options.onAnswered } : {}),
     });
     const parsed = bridgeResults[method].safeParse(answer);
     if (!parsed.success) {
@@ -959,6 +989,7 @@ export class ComputerUseHandler {
     this.#setMacSession(undefined);
     this.#passwordCapabilities = { authority: null, receiver: null };
     this.#readinessEpoch += 1;
+    this.#readinessResets += 1;
     this.#readiness = undefined;
     this.#announceReadinessChanged("readiness-unknown");
     for (const listener of this.#grantListeners) listener();
@@ -974,6 +1005,40 @@ export class ComputerUseHandler {
       });
     }
   }
+}
+
+/** What a Wayland desktop without AT-SPI is told, when its driver names no remedy of its own. */
+export const waylandAtspiRequiredSentence =
+  "Turn on assistive technologies in the desktop's accessibility settings. On Wayland, Opensteer finds app windows through them.";
+
+/**
+ * A driver description as readiness must read it on Wayland, where a window is found only
+ * through AT-SPI: the compositor lists none to anybody else. Without the accessibility tree no
+ * window can be listed, bound or observed, so seeing an app is blocked as surely as operating
+ * it, and readiness must never say `ready` for either. The `linux-atspi-disabled` remedy says so
+ * in its code and its sentence: the driver's own when it named one, widened to block capture,
+ * else one stated here. Every other backend, and a Wayland desktop with AT-SPI, is unchanged.
+ */
+export function withWaylandWindowDiscovery(
+  driver: ComputerUseBridgeDriver,
+): ComputerUseBridgeDriver {
+  if (driver.capabilities.backend !== "linux-wayland" || driver.capabilities.accessibilityTree)
+    return driver;
+  const named = driver.remedies.find((remedy) => remedy.code === "linux-atspi-disabled");
+  const blocks = [...new Set([...(named?.blocks ?? []), "tree", "capture"] as const)];
+  const remedy: PermissionRemedy = named
+    ? { ...named, blocks }
+    : {
+        code: "linux-atspi-disabled",
+        blocks,
+        detail: waylandAtspiRequiredSentence,
+        requestable: false,
+      };
+  // Last, so a portal consent that also blocks seeing is the first step the person is shown.
+  return {
+    ...driver,
+    remedies: [...driver.remedies.filter((entry) => entry !== named), remedy],
+  };
 }
 
 export interface RequestOptions {

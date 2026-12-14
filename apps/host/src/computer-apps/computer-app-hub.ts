@@ -3652,6 +3652,13 @@ function agentPendingCount(entry: AttachedIntegrations): number {
   return entry.pending.size;
 }
 
+/**
+ * Whether two status reports say the same thing, so an unchanged report is not announced again.
+ * Every fact a reader acts on counts: a Windows or Linux desktop's session, its Physical Input
+ * Seat and what its driver offers change without any operation's state changing, and a report
+ * that only moves the seat (taken, yielded, released) must still reach the Host's seat
+ * reconciliation and every page.
+ */
 function sameAppStatus(
   left: readonly MachineAppStatus[],
   right: readonly MachineAppStatus[],
@@ -3664,6 +3671,9 @@ function sameAppStatus(
         other !== undefined &&
         app.definitionId === other.definitionId &&
         app.macSession === other.macSession &&
+        app.desktopSession === other.desktopSession &&
+        sameJson(app.inputSeat, other.inputSeat) &&
+        sameJson(app.desktopCapabilities, other.desktopCapabilities) &&
         app.operations.length === other.operations.length &&
         app.operations.every((operation, operationIndex) => {
           const otherOperation = other.operations[operationIndex];
@@ -3672,11 +3682,30 @@ function sameAppStatus(
             operation.operation === otherOperation.operation &&
             operation.state === otherOperation.state &&
             operation.detail === otherOperation.detail &&
-            operation.remedy === otherOperation.remedy
+            operation.remedy === otherOperation.remedy &&
+            operation.remedyCode === otherOperation.remedyCode &&
+            operation.access === otherOperation.access
           );
         })
       );
     })
+  );
+}
+
+/** Structural equality of two parsed status values, whatever order their keys arrived in. */
+function sameJson(left: unknown, right: unknown): boolean {
+  return stableJson(left) === stableJson(right);
+}
+
+function stableJson(value: unknown): string | undefined {
+  return JSON.stringify(value, (_key, field: unknown) =>
+    typeof field === "object" && field !== null && !Array.isArray(field)
+      ? Object.fromEntries(
+          Object.entries(field as Record<string, unknown>).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0,
+          ),
+        )
+      : field,
   );
 }
 

@@ -15,7 +15,9 @@ import {
 import type { PhoneDisplayView, DeviceCapabilityReason } from "@opensteer/protocol";
 import { computerAppIdentityKey } from "@opensteer/integration-core";
 import {
+  computerUseSessionAppKey,
   computerUseSessionApps,
+  type ComputerUsePermissionPane,
   type ComputerUsePermissions,
   type ComputerUseSessionSummary,
   type MachineComputerUse,
@@ -455,7 +457,40 @@ export interface ComputerUseDesktopRemedyStep {
   readonly code: PermissionRemedyCode;
   readonly title: string;
   readonly steps: string;
+  /**
+   * Present when the desktop itself can raise the prompt that grants it — a Wayland portal's
+   * consent dialog — from a button on that computer: `permissions.request` with this pane asks
+   * the driver for exactly this remedy. Absent for what only the person's settings can change.
+   */
+  readonly request?: ComputerUseDesktopRemedyRequest;
 }
+
+/** The button that asks the desktop for one remedy's own prompt, on the computer itself. */
+export interface ComputerUseDesktopRemedyRequest {
+  /** What `permissions.request` names: seeing (`screen-recording`) or operating (`accessibility`). */
+  readonly pane: ComputerUsePermissionPane;
+  readonly label: string;
+  readonly busyLabel: string;
+}
+
+/**
+ * The remedies whose OS prompt a driver can raise on request: xdg-desktop-portal's consent
+ * dialogs. The pane is the one part of the work each unblocks, which is how the driver picks it.
+ */
+const desktopRemedyRequests: Partial<
+  Record<PermissionRemedyCode, ComputerUseDesktopRemedyRequest>
+> = {
+  "linux-portal-screencast": {
+    pane: "screen-recording",
+    label: "Open the sharing prompt",
+    busyLabel: "Opening…",
+  },
+  "linux-portal-remote-desktop": {
+    pane: "accessibility",
+    label: "Open the control prompt",
+    busyLabel: "Opening…",
+  },
+};
 
 /**
  * What a Windows or Linux driver's remedies ask of the person, in the order they matter. A
@@ -530,7 +565,8 @@ export function computerUseDesktopRemedies(
   const named = new Set(desktop.remedyCodes);
   return desktopRemedyOrder.flatMap((code) => {
     const step = desktopRemedySteps[code];
-    return named.has(code) && step ? [{ code, ...step }] : [];
+    const request = desktopRemedyRequests[code];
+    return named.has(code) && step ? [{ code, ...step, ...(request ? { request } : {}) }] : [];
   });
 }
 
@@ -681,20 +717,29 @@ export function computerUseMachineLine(machine: MachineSummary, hostConnected: b
       if (machine.computerUse?.macSession === "unknown") return "Connecting…";
       return "Not set up";
     case "permission-required":
-      return "Needs macOS permissions";
+      // A Windows or Linux computer needs a setting of its own desktop, never a macOS grant.
+      return computerUseOnDesktop(machine) ? "Needs permissions" : "Needs macOS permissions";
     case "ready": {
       const sessions = machine.computerUse?.sessions ?? [];
       if (sessions.length === 0) {
         return computerUseAppApprovalLabel[machine.computerUse?.appApproval ?? "ask"];
       }
+      // Every app a session holds, on any OS: a Windows or Linux one rides in `desktopApps`.
       const held = new Map(
         sessions
-          .flatMap((session) => session.apps)
-          .map((app) => [computerAppIdentityKey(app), app] as const),
+          .flatMap((session) => computerUseSessionApps(session))
+          .map((app) => [computerUseSessionAppKey(app), app] as const),
       );
       return `Using ${computerUseAppsPhrase([...held.values()])} now`;
     }
   }
+}
+
+/** Whether this computer's computer use is a Windows or Linux desktop's rather than a Mac's. */
+function computerUseOnDesktop(machine: MachineSummary): boolean {
+  if (machine.computerUse?.desktop) return true;
+  const platform = machine.device?.platform;
+  return platform === "windows" || platform === "linux";
 }
 
 /* ------------------------------------------------------------------------- *

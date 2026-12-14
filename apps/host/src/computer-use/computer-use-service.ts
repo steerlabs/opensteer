@@ -1310,6 +1310,16 @@ export class ComputerUseService {
           params,
           mayHaveEffect,
         );
+        // So is one the driver answered as a result naming its refusal with nothing performed
+        // (how a stale observation is refused): no action reached the app, as the driver's own
+        // lease is let go for it too.
+        if (
+          operation === "act" &&
+          result.error &&
+          result.error.code !== "outcome-unknown" &&
+          (result.performed?.length ?? 0) === 0
+        )
+          seatRollback?.();
         if (saved.size > 0 && result.performed)
           result = {
             ...result,

@@ -52,6 +52,8 @@ export interface ComputerUseDriverClientOptions {
 
 interface Pending {
   readonly method: DriverMethod;
+  /** Whether this request, once written, may have changed something on the computer. */
+  readonly mayHaveEffect: boolean;
   readonly resolve: (value: unknown) => void;
   readonly reject: (error: unknown) => void;
   /** Clears the timer and removes the abort listener; every terminal path runs it once. */
@@ -146,7 +148,7 @@ export class ComputerUseDriverClient {
 
   async close(): Promise<void> {
     this.#closed = true;
-    this.#drop(new ComputerUseHelperFailure("failed", "Computer use is shutting down."));
+    this.#drop("Computer use is shutting down.");
   }
 
   async #establish(deadline: number): Promise<DriverHelloResult> {
@@ -163,19 +165,13 @@ export class ComputerUseDriverClient {
       try {
         frames = reader.push(chunk);
       } catch {
-        this.#drop(
-          new ComputerUseHelperFailure(
-            "failed",
-            "The computer use driver sent an unreadable frame.",
-          ),
-        );
+        this.#drop("The computer use driver sent an unreadable frame.");
         return;
       }
       for (const frame of frames) this.#receive(frame);
     });
     socket.once("close", () => {
-      if (this.#socket === socket)
-        this.#drop(new ComputerUseHelperFailure("failed", "The computer use driver disconnected."));
+      if (this.#socket === socket) this.#drop(disconnectedSentence);
     });
     socket.on("error", () => undefined);
     let hello: DriverHelloResult;
@@ -194,7 +190,7 @@ export class ComputerUseDriverClient {
     } catch (error) {
       // A hello that failed — timed out, refused, cut off — leaves no half-open socket behind:
       // the next handshake opens a fresh one rather than leaking this one beside it.
-      if (this.#socket === socket) this.#drop(undefined);
+      if (this.#socket === socket) this.#drop(disconnectedSentence);
       else socket.destroy();
       throw error;
     }
@@ -204,7 +200,7 @@ export class ComputerUseDriverClient {
       throw new ComputerUseHelperFailure("failed", "The computer use driver disconnected.");
     }
     if (!driverSpeaksThisProtocol(hello)) {
-      this.#drop(undefined);
+      this.#drop(disconnectedSentence);
       throw new ComputerUseHelperFailure(
         "incompatible-version",
         hello.protocolVersion < computerUseDriverProtocolVersion
@@ -333,6 +329,7 @@ export class ComputerUseDriverClient {
       };
       this.#pending.set(id, {
         method,
+        mayHaveEffect: driverRequestMayHaveEffect(method, parsed.data),
         resolve,
         reject,
         settle,
@@ -350,7 +347,7 @@ export class ComputerUseDriverClient {
             cause: error,
           }),
         );
-        this.#drop(undefined);
+        this.#drop(disconnectedSentence);
       }
     });
   }
@@ -399,7 +396,14 @@ export class ComputerUseDriverClient {
     return pending;
   }
 
-  #drop(error: ComputerUseHelperFailure | undefined): void {
+  /**
+   * Ends the connection and every request on it. Each pending request's frame was already
+   * written, so the driver may have read it: one that may have an effect — an act, a bind that
+   * may launch, a seat take or release, a prompt, a stream started or stopped, an exit — is
+   * `outcome-unknown`, because it may already have happened and a retry could do it twice. A
+   * read-only one is `failed`: nothing happened, and it can simply be asked again.
+   */
+  #drop(sentence: string): void {
     const socket = this.#socket;
     this.#socket = undefined;
     this.#hello = undefined;
@@ -408,9 +412,48 @@ export class ComputerUseDriverClient {
       this.#pending.delete(id);
       pending.settle();
       pending.reject(
-        error ?? new ComputerUseHelperFailure("failed", "The computer use driver disconnected."),
+        pending.mayHaveEffect
+          ? new ComputerUseHelperFailure(
+              "outcome-unknown",
+              `${sentence.replace(/\.$/u, "")}; this may already have happened.`,
+            )
+          : new ComputerUseHelperFailure("failed", sentence),
       );
     }
     if (socket) for (const listener of this.#disconnects) listener();
   }
+}
+
+const disconnectedSentence = "The computer use driver disconnected.";
+
+/**
+ * The driver methods that only read: answering them changes nothing on the computer, so one
+ * whose answer was lost is asked again rather than reported as possibly done. Every other
+ * method may have an effect once written.
+ */
+const readOnlyDriverMethods: ReadonlySet<DriverMethod> = new Set<DriverMethod>([
+  "hello",
+  "permissions.get",
+  "apps.installed",
+  "app.resolve",
+  "window.resolve",
+  "view.windows",
+  "session.observe",
+  "display.resolve",
+  "seat.state",
+]);
+
+/** Whether a written driver request may have changed something on the computer. */
+export function driverRequestMayHaveEffect(method: DriverMethod, params: unknown): boolean {
+  if (readOnlyDriverMethods.has(method)) return false;
+  // A bind that may only find a window the app already has launches nothing.
+  if (
+    method === "session.bind" &&
+    typeof params === "object" &&
+    params !== null &&
+    "noLaunch" in params &&
+    params.noLaunch === true
+  )
+    return false;
+  return true;
 }

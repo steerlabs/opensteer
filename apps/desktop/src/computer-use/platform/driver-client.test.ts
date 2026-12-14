@@ -202,6 +202,55 @@ describe("the v12 driver client", () => {
     expect(order).toEqual(["settled", "resolved"]);
   });
 
+  it("calls a written act cut off by a disconnect unknown, and a cut-off read failed", async () => {
+    // The peer reads the act, then closes before answering it: the act may have happened.
+    const fake = await fakeEndpoint((frame, socket) => {
+      if (frame.method === "hello") return v12WireResults.hello;
+      if (frame.method === "session.act") {
+        socket.destroy();
+        return null;
+      }
+      return null;
+    });
+    const driver = client(fake.endpoint);
+    await driver.handshake();
+    const read = driver.request("permissions.get", {});
+    await vi.waitFor(() =>
+      expect(fake.received.map(({ method }) => method)).toContain("permissions.get"),
+    );
+    const acting = driver.request("session.act", v12WireParams["session.act"]);
+    await expect(acting).rejects.toMatchObject({
+      code: "outcome-unknown",
+      message: expect.stringContaining("may already have happened"),
+    });
+    // The read that was waiting on the same connection performed nothing.
+    await expect(read).rejects.toMatchObject({ code: "failed" });
+    expect(driver.connected).toBe(false);
+  });
+
+  it.each([
+    ["session.act", v12WireParams["session.act"], "outcome-unknown"],
+    ["seat.acquire", v12WireParams["seat.acquire"], "outcome-unknown"],
+    ["seat.release", v12WireParams["seat.release"], "outcome-unknown"],
+    ["session.bind", v12WireParams["session.bind"], "outcome-unknown"],
+    ["session.bind", { ...v12WireParams["session.bind"], noLaunch: true }, "failed"],
+    ["permissions.request", v12WireParams["permissions.request"], "outcome-unknown"],
+    ["display.start", v12WireParams["display.start"], "outcome-unknown"],
+    ["permissions.get", {}, "failed"],
+    ["apps.installed", v12WireParams["apps.installed"], "failed"],
+    ["session.observe", v12WireParams["session.observe"], "failed"],
+    ["display.resolve", v12WireParams["display.resolve"], "failed"],
+  ] as const)("ends a written %s cut off by a disconnect as %s", async (method, params, code) => {
+    const fake = await fakeEndpoint((frame, socket) => {
+      if (frame.method === "hello") return v12WireResults.hello;
+      socket.destroy();
+      return null;
+    });
+    const driver = client(fake.endpoint);
+    await driver.handshake();
+    await expect(driver.request(method, params)).rejects.toMatchObject({ code });
+  });
+
   it("folds the Rust driver's seat-busy error to busy and settles on the wire", async () => {
     const fake = await fakeEndpoint((frame) =>
       frame.method === "hello" ? v12WireResults.hello : new Error("seat-busy"),

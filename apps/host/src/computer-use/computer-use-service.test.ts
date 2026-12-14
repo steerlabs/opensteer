@@ -2988,6 +2988,42 @@ describe("Physical Input Seat", () => {
     expect(test.service.inputSeat(runnerId)?.consent?.appKey).toBe(computerAppIdentityKey(notepad));
   });
 
+  it("undoes a seat take when the driver's answer refuses a stale observation, so another task can act", async () => {
+    const test = sharedDesktop();
+    // The driver answers a stale observation as a result naming it, with nothing performed.
+    test.outcomes.push({
+      kind: "ok",
+      value: {
+        error: { code: "stale-observation", message: "The window changed. Observe it again." },
+        performed: [],
+      },
+    });
+    await expect(act(test.service, windowsApp(paint), keyBatch, context)).rejects.toMatchObject({
+      code: "stale-observation",
+    });
+    expect(test.service.inputSeat(runnerId)).toBeNull();
+    const second = otherRun();
+    await act(test.service, windowsApp(notepad), keyBatch, second);
+    expect(test.service.inputSeat(runnerId)).toMatchObject({
+      holder: { runId: second.runId },
+      consent: { appKey: computerAppIdentityKey(notepad) },
+    });
+
+    // A batch that completed an action before failing reached the app: its take stays.
+    await test.service.releaseSession(second, runnerId);
+    test.outcomes.push({
+      kind: "ok",
+      value: {
+        error: { code: "failed", message: "The second action failed." },
+        performed: ["Waited 10 ms"],
+      },
+    });
+    await expect(act(test.service, windowsApp(paint), keyBatch, context)).rejects.toMatchObject({
+      code: "failed",
+    });
+    expect(test.service.inputSeat(runnerId)?.consent?.appKey).toBe(computerAppIdentityKey(paint));
+  });
+
   it("adopts the driver's lease and expiry, and lets go of a seat the driver has since freed", async () => {
     let reported: PhysicalInputSeatLease | null = null;
     const test = harness({

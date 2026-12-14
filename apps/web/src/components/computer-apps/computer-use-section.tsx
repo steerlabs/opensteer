@@ -20,8 +20,10 @@ import type { IntegrationAccess } from "@opensteer/integration-core/access";
 import type { DesktopOpenComputerUsePermissionsPanelResult } from "@opensteer/protocol/desktop";
 import type {
   ComputerUseInstalledApp,
+  ComputerUsePermissionPane,
   ComputerUseSessionSummary,
   MachineSummary,
+  PermissionRemedyCode,
 } from "@opensteer/protocol";
 import {
   askForEachComputerUseApp,
@@ -75,6 +77,7 @@ import {
 } from "@opensteer/client/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { act, failureWords, useDisposedWithView } from "../use-action.js";
 
 import { AppMark } from "./app-icons.js";
@@ -93,6 +96,41 @@ type InstalledDesktopApp = Omit<ComputerUseInstalledApp, "identity"> & {
  */
 function pickerKey(identity: DesktopAppIdentity): string {
   return macAppIdentityOf(identity)?.bundleId ?? desktopAppKey(identity);
+}
+
+const appRequestKeyPrefix = "computer-use:request:";
+/** The Host's limit on any command's idempotency key. */
+const idempotencyKeyMaxLength = 255;
+/** `:` and the UUID `mutationIdempotencyKey` appends. */
+const idempotencyKeySuffixLength = 37;
+/** The most of an app's key an approval request's idempotency key can carry. */
+const appRequestKeyMaxLength =
+  idempotencyKeyMaxLength - appRequestKeyPrefix.length - idempotencyKeySuffixLength;
+
+/**
+ * The idempotency key prefix of one app's approval request. A Mac's bundle id and almost every
+ * Windows or Linux key fit as they are; a longer one — a Windows executable path may run past
+ * 180 characters, and up to 1,024 — is cut and ends in a digest of the whole key, so the
+ * command always fits the Host's limit and two long paths never share a prefix.
+ */
+function computerUseAppRequestKey(identity: DesktopAppIdentity): string {
+  const key = pickerKey(identity);
+  if (key.length <= appRequestKeyMaxLength) return `${appRequestKeyPrefix}${key}`;
+  const digest = `${fnv1a32(key, 0x811c9dc5)}${fnv1a32(key, 0x050c5d1f)}`;
+  let end = appRequestKeyMaxLength - digest.length - 1;
+  // Never cut a surrogate pair in half.
+  const last = key.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return `${appRequestKeyPrefix}${key.slice(0, end)}#${digest}`;
+}
+
+function fnv1a32(text: string, basis: number): string {
+  let hash = basis;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
 /** What tells apart two apps that go by one name: a bundle id, an AppUserModelID, a desktop file. */
@@ -115,7 +153,19 @@ import { unsignedBuildSentence } from "../devices/macos-permission-rows.js";
  */
 export interface ComputerUseLocalActions {
   readonly openPermissions: () => Promise<DesktopOpenComputerUsePermissionsPanelResult>;
-  /** Shows the native approval for a setup request just created; true when allowed. */
+  /**
+   * Asks this computer's own driver for one remedy's prompt (`permissions.request`): on a
+   * Wayland desktop, the portal's screen sharing or remote control consent. By default the
+   * desktop app's bridge, which only the computer itself offers; a Mac never shows it.
+   */
+  readonly requestPermission?: (pane: ComputerUsePermissionPane) => Promise<unknown>;
+}
+
+/** The desktop app's own `permissions.request`, for a page shown on the computer itself. */
+function bridgePermissionRequest(pane: ComputerUsePermissionPane): Promise<unknown> {
+  const bridge = desktopBridge();
+  if (!bridge) return Promise.reject(new Error("Open Opensteer on this computer to allow it."));
+  return bridge.computerUsePermissionsRequest({ pane });
 }
 
 /** A failed action and the key of what it was acting on, so the error sits there. */
@@ -184,7 +234,7 @@ export function ComputerUseBlock({
     // A Mac app goes in `app`, exactly as before; a Windows or Linux app in `desktopApp`.
     const mac = macAppIdentityOf(input.app);
     const result = await hostClient.dispatch({
-      idempotencyKey: mutationIdempotencyKey(`computer-use:request:${pickerKey(input.app)}`),
+      idempotencyKey: mutationIdempotencyKey(computerUseAppRequestKey(input.app)),
       input: {
         access: input.access,
         app: mac,
@@ -315,7 +365,12 @@ export function ComputerUseBlock({
         {/* A Windows or Linux computer names what it needs as its driver's remedies, and what
             agents get there as its capabilities: never an empty list of macOS grants. */}
         {view.desktop && state.kind !== "offline" ? (
-          <DesktopSetup desktop={view.desktop} ready={ready} />
+          <DesktopSetup
+            desktop={view.desktop}
+            onRequested={onChanged}
+            ready={ready}
+            request={local ? (local.requestPermission ?? bridgePermissionRequest) : null}
+          />
         ) : null}
 
         {view.sessions.map((session) => (
@@ -630,18 +685,51 @@ function PermissionSteps({
 
 /**
  * A Windows or Linux computer's remedies as steps, then what agents get there. Each step is
- * done on that computer, in its own settings or prompt: nothing here grants it remotely.
+ * done on that computer, in its own settings or prompt: nothing here grants it remotely. On the
+ * computer itself, a step whose prompt the desktop can raise — a Wayland portal's consent — has
+ * a button that raises it.
  */
 function DesktopSetup({
   desktop,
+  onRequested,
   ready,
+  request,
 }: {
   readonly desktop: ComputerUseDesktop;
+  readonly onRequested: () => Promise<void>;
   readonly ready: boolean;
+  /** This computer's own `permissions.request`; null anywhere else. */
+  readonly request: ((pane: ComputerUsePermissionPane) => Promise<unknown>) | null;
 }) {
+  const [requesting, setRequesting] = useState<PermissionRemedyCode | null>(null);
+  const [requestFailure, setRequestFailure] = useState<{
+    readonly code: PermissionRemedyCode;
+    readonly message: string;
+  } | null>(null);
   const remedies = computerUseDesktopRemedies(desktop);
   const abilities = ready ? computerUseDesktopAbilities(desktop) : null;
   if (remedies.length === 0 && !abilities) return null;
+  function ask(code: PermissionRemedyCode, pane: ComputerUsePermissionPane) {
+    if (!request || requesting) return;
+    setRequesting(code);
+    setRequestFailure(null);
+    void act(
+      null,
+      {
+        label: "open the desktop's prompt",
+        done: "opened",
+        happened: "the desktop's prompt opened",
+      },
+      () => request(pane),
+    )
+      .then(
+        // What the person answered arrives with the computer's next report; read it now too.
+        () => onRequested().catch(() => undefined),
+        (reason: unknown) =>
+          setRequestFailure({ code, message: failureWords(reason) ?? "The prompt did not open." }),
+      )
+      .finally(() => setRequesting(null));
+  }
   return (
     <div className="computer-use__setup computer-use__desktop">
       {remedies.length > 0 ? (
@@ -652,6 +740,23 @@ function DesktopSetup({
               <span className="computer-use__grant-text">
                 <span>{remedy.title}</span>
                 <span className="computer-use__grant-why">{remedy.steps}</span>
+                {remedy.request && request ? (
+                  <span className="computer-use__setup-actions">
+                    <button
+                      className="btn btn--primary btn--small"
+                      disabled={requesting !== null}
+                      onClick={() => ask(remedy.code, remedy.request!.pane)}
+                      type="button"
+                    >
+                      {requesting === remedy.code ? remedy.request.busyLabel : remedy.request.label}
+                    </button>
+                  </span>
+                ) : null}
+                {requestFailure?.code === remedy.code ? (
+                  <span className="notice notice--error" role="alert">
+                    {requestFailure.message}
+                  </span>
+                ) : null}
               </span>
             </li>
           ))}
