@@ -13,14 +13,14 @@ Not screens: Opensteer mobile app on Android lends only its browser (`opensteer:
 
 - `await p.observe()` checks live state (lock, foreground app, tree, screenshot when available); Mac-driven iPhones may return live status (`locked`, `screen`, `reason`) without coordinates. `p.actions` and `p.navigation` update after `observe()`. Each action returns the resulting observation/status.
 - Target by tree index (iPhone shows indices when qualified; `ocr` lines are recognized text) or `[x, y]` screenshot pixels when no index exists.
-- Send only advertised `p.actions` (`tap`, `longPress`, `swipe`, `drag`, `scroll`, `type(text, { into })`, `clear`, `wake`, `wait(ms)`, `navigate`, `launch`) and `p.navigation` buttons (iPhone has no system Back button — use the app's on-screen Back control). If `type`/`clear` are absent on an iPhone, tell the person and leave typing to them.
+- Send only advertised `p.actions` (`tap`, `longPress`, `swipe`, `drag`, `scroll`, `type(text, { into })`, `clear`, `wake`, `unlock(passcode)`, `wait(ms)`, `navigate`, `launch`) and `p.navigation` buttons (iPhone has no system Back button — use the app's on-screen Back control). If `type`/`clear` are absent on an iPhone, tell the person and leave typing to them.
 - `launch(appId)` requires an opaque `appId` from `await p.installedApps({ query })` or `computer_apps` — never guess package names or bundle IDs.
 - After `await p.wake()`, observe again before targeting.
 
 ## Locked
 
-- **iPhone:** only the person unlocks it. Never type, tap, or ask for its passcode, even if offered.
-- **Android Agent Phone only:** wake, open keypad, and enter the screen-lock PIN the person supplied for this phone, or read the private PIN file they explicitly asked you to keep (`opensteer:skills` `references/durable-context.md`). Never repeat the PIN in replies, never guess, stop after one rejection, and ask only if missing or unusable. This exception covers only the phone's screen lock; app and website passwords use [app sign-in](sign-in.md).
+- **Mac-driven iPhone (`iphone-screen`):** if `unlock` is advertised in `p.actions`, call `await p.unlock(passcode)` (handles waking, opening the passcode prompt, and entering the passcode atomically) using only the passcode the person supplied for this phone, or read the private passcode file they explicitly asked you to keep (`opensteer:skills` `references/durable-context.md`). Never repeat the passcode in replies, never guess, stop after one rejection, and ask the person to unlock it or provide the passcode if missing or rejected. This exception covers only the phone's screen lock; app and website passwords use [app sign-in](sign-in.md).
+- **Android Agent Phone (`android-phone`):** wake, open keypad, and enter the screen-lock PIN the person supplied for this phone, or read the private PIN file they explicitly asked you to keep (`opensteer:skills` `references/durable-context.md`). Never repeat the PIN in replies, never guess, stop after one rejection, and ask only if missing or unusable. This exception covers only the phone's screen lock; app and website passwords use [app sign-in](sign-in.md).
 
 ## Unavailable & finish
 

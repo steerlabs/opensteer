@@ -800,7 +800,9 @@ export class IphoneService {
             if (!alive && method !== "iphone.session.close" && method !== "iphone.cancel")
               throw new IphoneServiceError(
                 "no-session",
-                method === "iphone.perform" ? "unknown" : "not-started",
+                method === "iphone.perform" || method === "iphone.unlock"
+                  ? "unknown"
+                  : "not-started",
               );
             return iphoneRunnerResults[method].parse(result) as IphoneRunnerResult<M>;
           },
@@ -1054,6 +1056,25 @@ export class IphoneService {
       const receipt = await native.request(
         "phone.perform",
         { ...nativeParams, bindingToken: binding.token },
+        iphoneRunnerResults[method],
+        { timeoutMs: remaining, signal },
+      );
+      if (!authorized() || this.#sessions.get(record.udid) !== session || signal.aborted)
+        throw new IphoneServiceError("no-session", "unknown");
+      return receipt;
+    }
+    if (method === "iphone.unlock") {
+      const p = iphoneRunnerParams[method].parse(params);
+      if (session.access !== "control" || p.nativeEpoch !== binding.epoch)
+        throw new IphoneServiceError("stale-native-epoch");
+      const receipt = await native.request(
+        "phone.unlock",
+        {
+          bindingToken: binding.token,
+          sessionId: p.sessionId,
+          nativeEpoch: p.nativeEpoch,
+          passcode: p.passcode,
+        },
         iphoneRunnerResults[method],
         { timeoutMs: remaining, signal },
       );

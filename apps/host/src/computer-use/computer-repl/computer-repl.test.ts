@@ -707,6 +707,47 @@ describe("computer REPL worker boundary", () => {
     expect(output(result)).toBe('"on"');
     expect(calls).toEqual([{ operation: "act", observationId: null, actions: [{ type: "wake" }] }]);
   });
+  it("runs iPhone unlock(passcode) without a prior observation", async () => {
+    const calls: unknown[] = [];
+    const { run } = setup(async (request) => {
+      if (request.operation === "phones")
+        return {
+          value: [
+            {
+              id: "iphone",
+              name: "Work iPhone",
+              computerId: "dev_00000000-0000-4000-8000-000000000002",
+              definitionId: "iphone-screen",
+              platform: "ios",
+              navigation: ["home"],
+              actions: ["tap", "wake", "unlock"],
+              access: "read-write",
+            },
+          ],
+        };
+      if (request.operation === "bind") return { value: { tabId: "tab-iphone" } };
+      if (request.operation === "act") {
+        calls.push({
+          operation: "act",
+          observationId: request.args.observationId,
+          actions: request.args.actions,
+        });
+        return {
+          value: {
+            observation: { observationId: "obs-unlocked", screen: "on", locked: false },
+          },
+        };
+      }
+      return { value: null };
+    });
+    const result = await run(
+      'const p = await phone("Work iPhone"); const res = await p.unlock("123456"); return res.locked',
+    );
+    expect(output(result)).toBe("false");
+    expect(calls).toEqual([
+      { operation: "act", observationId: null, actions: [{ type: "unlock", passcode: "123456" }] },
+    ]);
+  });
   it("requires a new observation after explicitly reacquiring a native target", async () => {
     const snapshots: unknown[] = [];
     const { run } = setup(async (request) => {

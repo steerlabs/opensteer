@@ -34,6 +34,7 @@ func unavailableCapabilities(reason wire.Reason, mediaAvailable bool) wire.Capab
 		IndexedTargets: reasonPointer(reason),
 		LiveVideo:      liveVideo,
 		Wake:           reasonPointer(reason),
+		Unlock:         reasonPointer(reason),
 	}
 }
 func (s *Session) setDDIReason(reason wire.Reason) {
@@ -94,6 +95,7 @@ func (s *Session) capabilities() wire.Capabilities {
 		Clear:         available(deviceInfoService, hidService, deviceHubAXService),
 		LiveVideo:     reasonPointer(wire.Unsupported),
 		Wake:          available(deviceInfoService, hidService),
+		Unlock:        available(deviceInfoService, hidService),
 	}
 	result.IndexedTargets = result.Act
 	if result.IndexedTargets == nil && s.services.GetPort(deviceHubAXService) < 1 && s.visionOCR == nil {

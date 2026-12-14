@@ -528,7 +528,9 @@ export class ComputerUseBridgeClient {
     }
     return new ComputerUseBridgeError(
       "outcome-unknown",
-      pending.method === "session.act" || pending.method === "iphone.perform"
+      pending.method === "session.act" ||
+        pending.method === "iphone.perform" ||
+        pending.method === "iphone.unlock"
         ? actLostSentence
         : writeLostSentence,
     );

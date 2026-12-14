@@ -109,6 +109,10 @@ func (m *Manager) screenOperation(ctx context.Context, params interface{}) (inte
 			s.mu.Unlock()
 			return s.perform(ctx, p, guard, waitDuration)
 		})
+	case *wire.UnlockParams:
+		return m.screenCall(ctx, p.ScreenRef, true, func(ctx context.Context, s *screenSession, guard func() error) (interface{}, error) {
+			return s.unlock(ctx, p.Passcode, guard, waitDuration)
+		})
 	case *wire.AppsParams:
 		return m.installedApps(ctx, p)
 	}

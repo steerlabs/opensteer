@@ -215,7 +215,7 @@ func (m *Manager) Call(ctx context.Context, r wire.Request) (interface{}, error)
 		params := p.(*wire.CloseParams)
 		return wire.Empty{}, m.closeSession(params.BindingToken, params.SessionID)
 	// N2 screen operations.
-	case "phone.observe", "phone.perform", "phone.installedApps":
+	case "phone.observe", "phone.perform", "phone.unlock", "phone.installedApps":
 		return m.screenOperation(ctx, p)
 	case "display.start", "display.demand", "display.refresh", "display.stop", "display.input", "display.inputReset", "display.power":
 		return m.displayOperation(ctx, r.Method, p)

@@ -179,6 +179,9 @@ class Bridge implements IphoneScreenBridge {
             observationRequired: true,
           };
           break;
+        case "iphone.unlock":
+          result = { effect: "submitted", completedSteps: 1, observationRequired: true };
+          break;
         case "iphone.installedApps":
           result = { apps: [{ appId: "example.app", label: "Example" }], total: 1, offset: 0 };
           break;
@@ -1983,6 +1986,113 @@ it("forwards standby assignments, standbyPresence events, transport, and on-dema
         transport: "wifi",
       }),
     );
+  } finally {
+    await f.driver.shutdown();
+  }
+});
+
+it("unlocks a locked iPhone via iphone.unlock without echoing the passcode and maps rejections", async () => {
+  const f = fixture();
+  try {
+    f.bridge.capabilities = { ...fullCapabilities, unlock: null };
+    f.connection.replaceAssignments([f.a]);
+    await vi.waitFor(() =>
+      expect(f.events).toContainEqual(
+        expect.objectContaining({
+          type: "runner.integrations.device-status",
+          deviceId: f.a.deviceId,
+          unlock: true,
+        }),
+      ),
+    );
+    let locked = true;
+    const unlockCalls: IphoneRunnerParams<"iphone.unlock">[] = [];
+    f.bridge.replies.set("iphone.observe", async () =>
+      locked
+        ? {
+            nativeEpoch: 1,
+            state: { lock: "locked", display: "on", rotation: 0, displayId: 0 },
+            reason: "phone-locked",
+          }
+        : f.bridge.observation,
+    );
+    f.bridge.replies.set("iphone.unlock", async (params) => {
+      const p = params as IphoneRunnerParams<"iphone.unlock">;
+      unlockCalls.push(p);
+      if (p.passcode === "123456") {
+        locked = false;
+        return { effect: "submitted", completedSteps: 1, observationRequired: true };
+      }
+      return {
+        error: { code: "passcode-rejected", effect: "submitted", completedSteps: 0 },
+      };
+    });
+
+    const ctx = f.context(f.a);
+    const initial = await f.connection.observe(ctx, { includeScreenshot: true });
+    expect(initial).toEqual({
+      observation: null,
+      status: { locked: true, screen: "on", reason: "locked" },
+    });
+
+    const rejected = await f.connection.act(ctx, {
+      observationId: null,
+      actions: [{ type: "unlock", passcode: "999999" }],
+      includeScreenshot: true,
+    });
+    expect(rejected.error).toEqual({
+      code: "permission-required",
+      message:
+        "The iPhone passcode was rejected. Do not guess or retry; ask the person for the correct passcode.",
+    });
+    expect(rejected.performed).toEqual([]);
+    expect(rejected.status).toEqual({ locked: true, screen: "on", reason: "locked" });
+    expect(JSON.stringify(rejected)).not.toContain("999999");
+
+    const unlocked = await f.connection.act(ctx, {
+      observationId: null,
+      actions: [{ type: "unlock", passcode: "123456" }],
+      includeScreenshot: true,
+    });
+    expect(unlocked.error).toBeNull();
+    expect(unlocked.performed).toEqual(["Unlocked the iPhone."]);
+    expect(unlocked.observation?.locked).toBe(false);
+    expect(JSON.stringify(unlocked)).not.toContain("123456");
+    expect(unlockCalls).toHaveLength(2);
+  } finally {
+    await f.driver.shutdown();
+  }
+});
+
+it("opens a cold iPhone session before checking unlock capability", async () => {
+  const f = fixture();
+  try {
+    // Target starts with capabilities undefined (cold before iphone.session.open).
+    delete f.bridge.capabilities;
+    f.connection.replaceAssignments([f.a]);
+    await vi.waitFor(() =>
+      expect(f.events).toContainEqual(
+        expect.objectContaining({
+          type: "runner.integrations.device-status",
+          deviceId: f.a.deviceId,
+        }),
+      ),
+    );
+    const unlockCalls: IphoneRunnerParams<"iphone.unlock">[] = [];
+    f.bridge.replies.set("iphone.unlock", async (params) => {
+      unlockCalls.push(params as IphoneRunnerParams<"iphone.unlock">);
+      return { effect: "submitted", completedSteps: 1, observationRequired: true };
+    });
+
+    const result = await f.connection.act(f.context(f.a), {
+      observationId: null,
+      actions: [{ type: "unlock", passcode: "123456" }],
+      includeScreenshot: true,
+    });
+    expect(result.error).toBeNull();
+    expect(result.performed).toEqual(["Unlocked the iPhone."]);
+    expect(result.observation?.locked).toBe(false);
+    expect(unlockCalls).toHaveLength(1);
   } finally {
     await f.driver.shutdown();
   }

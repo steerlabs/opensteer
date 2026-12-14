@@ -2427,7 +2427,13 @@ function iphoneFailureDetail(code: string): {
       return {
         code: "permission-required",
         message:
-          "This iPhone is locked. Ask the person to unlock it physically, then observe again. Never enter or ask for its passcode.",
+          "This iPhone is locked. Use unlock(passcode) if the person supplied its passcode, or ask the person to unlock it physically and observe again.",
+      };
+    case "passcode-rejected":
+      return {
+        code: "permission-required",
+        message:
+          "The iPhone passcode was rejected. Do not guess or retry; ask the person for the correct passcode.",
       };
     case "screen-off":
     case "wake-on-phone-required":

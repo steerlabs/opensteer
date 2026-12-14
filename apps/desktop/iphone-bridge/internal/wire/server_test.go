@@ -146,7 +146,7 @@ func TestGoldenRequests(t *testing.T) {
 		Response{"response", 1, HelloResult("fixture-boot")},
 		Request{"request", 1, 2, 30000, "setup.inspect", json.RawMessage(`{"localPhoneId":"fixture-phone","nativeEpoch":2}`)},
 		Response{"response", 2, ErrorResult{Fail(TrustRequired)}},
-		Event{Kind: "event", BootID: "fixture-boot", Sequence: 1, Event: "roster.changed", Roster: &Roster{1, []Candidate{{Trust: "checking", LocalPhoneID: "fixture-phone", NativeEpoch: 2, Name: "Test iPhone 한글", Model: "iPhoneFixture", OSVersion: "27.0", Build: "TEST", Transport: "usb", Capabilities: &Capabilities{Observe: &reason, Act: &reason, Launch: &reason, InstalledApps: &reason, Text: reasonRef(UnsupportedText), Clear: reasonRef(UnsupportedClear), IndexedTargets: reasonRef(GeometryUnavailable), LiveVideo: reasonRef(Unsupported), Wake: &reason}}}}},
+		Event{Kind: "event", BootID: "fixture-boot", Sequence: 1, Event: "roster.changed", Roster: &Roster{1, []Candidate{{Trust: "checking", LocalPhoneID: "fixture-phone", NativeEpoch: 2, Name: "Test iPhone 한글", Model: "iPhoneFixture", OSVersion: "27.0", Build: "TEST", Transport: "usb", Capabilities: &Capabilities{Observe: &reason, Act: &reason, Launch: &reason, InstalledApps: &reason, Text: reasonRef(UnsupportedText), Clear: reasonRef(UnsupportedClear), IndexedTargets: reasonRef(GeometryUnavailable), LiveVideo: reasonRef(Unsupported), Wake: &reason, Unlock: &reason}}}}},
 	}
 	if len(fixtures) != len(expected) {
 		t.Fatal("golden count changed")

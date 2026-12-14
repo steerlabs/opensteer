@@ -66,6 +66,7 @@ export const iphoneNativeReasonSchema = z.enum([
   "screen-state-unknown",
   "app-not-launchable",
   "native-limit-exceeded",
+  "passcode-rejected",
   // Same-LAN transport availability.
   "wifi-not-enabled",
   "local-network-permission-required",
@@ -89,8 +90,14 @@ export const iphoneNativeCapabilitiesSchema = z.strictObject({
   indexedTargets: iphoneNativeReasonSchema.nullable(),
   liveVideo: iphoneNativeReasonSchema.nullable(),
   wake: iphoneNativeReasonSchema.nullable().optional(),
+  unlock: iphoneNativeReasonSchema.nullable().optional(),
 });
 const id = z.string().min(1).max(128);
+export const iphonePasscodeSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[\x20-\x7e]+$/u);
 const integer = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const positive = integer.min(1);
 export const iphonePrivateForgetBindingParamsSchema = z.strictObject({
@@ -424,6 +431,12 @@ const paramsByMethod = {
       actions: z.array(iphoneNativeActionSchema).min(1).max(32),
     })
     .strict(),
+  "phone.unlock": z
+    .object({
+      ...screenRef,
+      passcode: iphonePasscodeSchema,
+    })
+    .strict(),
   "phone.installedApps": z
     .object({
       bindingToken: id,
@@ -453,6 +466,14 @@ const iphoneNativeBaseRequestSchema = z
         method: z.literal("phone.perform"),
         timeoutMs: positive.max(30000),
         params: paramsByMethod["phone.perform"],
+      })
+      .strict(),
+    z
+      .object({
+        ...requestBase,
+        method: z.literal("phone.unlock"),
+        timeoutMs: positive.max(30000),
+        params: paramsByMethod["phone.unlock"],
       })
       .strict(),
     z
@@ -837,6 +858,7 @@ export const iphoneRunnerMethodSchema = z.enum([
   "iphone.session.open",
   "iphone.observe",
   "iphone.perform",
+  "iphone.unlock",
   "iphone.session.close",
   "iphone.installedApps",
   "iphone.cancel",
@@ -903,6 +925,11 @@ export const iphoneRunnerParams = {
     observationToken: id,
     actions: z.array(iphoneScreenNativeActionSchema).min(1).max(32),
   }),
+  "iphone.unlock": z.strictObject({
+    ...sessionRef,
+    nativeEpoch: positive,
+    passcode: iphonePasscodeSchema,
+  }),
   "iphone.session.close": z.strictObject(sessionRef),
   "iphone.installedApps": z.strictObject({
     ...driverRef,
@@ -929,6 +956,10 @@ export const iphoneRunnerResults = {
   "iphone.session.open": z.strictObject({ nativeEpoch: positive }),
   "iphone.observe": iphoneNativeObserveResultSchema,
   "iphone.perform": z.union([
+    iphoneScreenNativeReceiptSchema,
+    z.strictObject({ error: iphoneNativeFailureSchema }),
+  ]),
+  "iphone.unlock": z.union([
     iphoneScreenNativeReceiptSchema,
     z.strictObject({ error: iphoneNativeFailureSchema }),
   ]),
