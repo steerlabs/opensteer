@@ -1316,6 +1316,7 @@ export class MockPlugins {
       server: plugin.server
         ? { computerId: plugin.server.computerId, state: plugin.server.state }
         : null,
+      shared: Boolean(plugin.share?.entries.length),
       updatedAt:
         plugin.updatedAt ??
         plugin.versions.find(({ id }) => id === plugin.activeVersion)?.createdAt ??
@@ -2126,11 +2127,15 @@ export class MockPlugins {
       case "plugins.share.grant": {
         const plugin = this.#plugin(command.pluginId);
         if (!plugin.hasPage) throw refusal("conflict", "This plugin has no page to share.");
-        if (plugin.server && !plugin.hosted)
-          throw refusal(
-            "conflict",
-            "Only page plugins can be shared for now: this plugin runs a server on your computer.",
-          );
+        if (plugin.share?.hostedAvailable === false)
+          throw refusal("conflict", "Sign in to your Opensteer Account to share this plugin.");
+        // As on the Home, sharing is one step: an app with no cloud copy is published first.
+        if (!plugin.hosted?.live || plugin.hosted.status === "archived")
+          await this.command({
+            type: "plugins.hosted.deploy",
+            pluginId: plugin.id,
+            idempotencyKey: `share:${command.idempotencyKey}`,
+          });
         const accessId = `00000000-0000-4000-8000-${String(++this.#shareAccessCount).padStart(12, "0")}`;
         const slug = plugin.id.replace(/^app_/u, "").slice(0, 8) || "plugin";
         const baseOrigin = plugin.hosted ? plugin.hosted.url : `https://${slug}.apps.example.test`;

@@ -1,75 +1,109 @@
-import type { AppHostedView } from "@opensteer/core";
+import type { AppHostedBlocker, AppHostedView } from "@opensteer/core";
+import type { InstalledPluginView } from "@opensteer/protocol";
 import type { HostClient } from "./client.js";
 import { mutationIdempotencyKey } from "./host-session-client.js";
 
-/** Restore an exact release only if the one the person saw is still current. */
-export function activateAppRelease(
-  host: Pick<HostClient, "dispatch">,
-  pluginId: string,
-  hosted: AppHostedView,
-  which: "current" | "previous",
-) {
-  const current = hosted.releases?.current;
-  const target = hosted.releases?.[which];
-  if (!current || !target) throw new Error("Refresh the app before choosing a release.");
-  return host.dispatch({
-    type: "plugins.hosted.deploy",
-    pluginId,
-    idempotencyKey: mutationIdempotencyKey(`plugin-hosted-deploy:${pluginId}`),
-    version: target.sourceVersion,
-    reuse: { id: target.id, expectedCurrentId: current.id },
-  });
+/**
+ * What an app's Share control shows: who can open it, its link, and whether that link serves
+ * the app now. The Home publishes on share and keeps a shared link on the active version, so
+ * there is nothing else to choose.
+ */
+export interface AppShareView {
+  /** Whether its page can be shared at all; a page that needs this Home is never. */
+  readonly shareable: boolean;
+  /** Anyone with the link may open it. */
+  readonly shared: boolean;
+  /** The link to copy, once there is one. */
+  readonly link: string | null;
+  /** Why it cannot be shared from here now; null when it can. */
+  readonly blocker: AppHostedBlocker | null;
+  /**
+   * The shared link's state: the first version on its way (`starting`), serving (`live`), a new
+   * version on its way while the last one serves (`updating`), or the newest version failed.
+   */
+  readonly status: "private" | "starting" | "live" | "updating" | "failed";
+  /** What went wrong with the newest version, while `failed`. */
+  readonly failure: { readonly message: string; readonly version: number } | null;
 }
 
-/** Never rebuild a verified candidate when the owner selects that version. */
-export function publishAppVersion(
-  host: Pick<HostClient, "dispatch">,
-  pluginId: string,
-  version: number | null,
-  hosted: AppHostedView | null,
-  action: "test" | "publish",
-) {
-  const preview = hosted?.releases?.preview;
-  return host.dispatch({
-    type: "plugins.hosted.deploy",
-    pluginId,
-    idempotencyKey: mutationIdempotencyKey(`plugin-hosted-deploy:${pluginId}`),
-    ...(version !== null ? { version } : {}),
-    ...(action === "test"
-      ? { previewOnly: "test -w ./data" }
-      : preview?.state === "verified" && preview.sourceVersion === version
-        ? { fromPreview: preview.operationId }
-        : {}),
-  });
+export function appShareView(plugin: Pick<InstalledPluginView, "share" | "hosted">): AppShareView {
+  const { share, hosted } = plugin;
+  const entry = share?.entries[0] ?? null;
+  const shared = entry !== null;
+  // A Home from before it said whether it can publish is taken at its word when sharing.
+  const blocker =
+    shared || share?.hostedAvailable !== false ? null : (share.hostedBlocker ?? "unavailable");
+  return {
+    shareable: share !== null,
+    shared,
+    link: entry?.link ?? null,
+    blocker,
+    status: shared ? sharedStatus(hosted) : "private",
+    failure:
+      shared && hosted?.failure && !hosted.operation
+        ? { message: hosted.failure.message, version: hosted.failure.sourceVersion }
+        : null,
+  };
 }
 
-/** A local operation can be a private check even when the remote marker is unavailable. */
-export function firstSharePending(hosted: AppHostedView | null) {
-  return (
-    !hosted?.live && (Boolean(hosted?.operation) || hosted?.releases?.preview?.state === "checking")
-  );
+function sharedStatus(hosted: AppHostedView | null): AppShareView["status"] {
+  if (!hosted) return "starting";
+  const live = hosted.live !== null && hosted.status !== "archived";
+  // A private check of a newer version never touches what the link serves.
+  const publishing = hosted.operation !== null && hosted.releases?.preview?.state !== "checking";
+  if (publishing) return live ? "updating" : "starting";
+  if (hosted.failure) return "failed";
+  return live ? "live" : "starting";
 }
 
-/** Sharing an existing copy never promotes an unfinished local edit. */
-export async function shareAppWithLink(
-  host: Pick<HostClient, "dispatch">,
-  pluginId: string,
-  version: number | null,
-  hosted: AppHostedView | null,
-) {
-  if (firstSharePending(hosted))
-    throw new Error("Wait for the current operation to finish before sharing.");
-  if (!hosted?.live) {
-    if (hosted?.status === "archived" && hosted.releases?.current) {
-      await activateAppRelease(host, pluginId, hosted, "current");
-    } else {
-      await publishAppVersion(host, pluginId, version, hosted, "publish");
-    }
-  }
+/** Anyone with the link may open the app; the Home publishes it first when it needs to. */
+export function shareApp(host: Pick<HostClient, "dispatch">, pluginId: string) {
   return host.dispatch({
     type: "plugins.share.grant",
     pluginId,
     kind: "link",
     idempotencyKey: mutationIdempotencyKey(`plugin-share-grant:${pluginId}`),
+  });
+}
+
+/** Only the person may open the app again: every link stops working. */
+export function stopSharingApp(host: Pick<HostClient, "dispatch">, pluginId: string) {
+  return host.dispatch({
+    type: "plugins.share.revoke",
+    pluginId,
+    idempotencyKey: mutationIdempotencyKey(`plugin-share-revoke:${pluginId}`),
+  });
+}
+
+/** Publishes the active version again: a retry after a failure, or new cloud settings. */
+export function republishApp(
+  host: Pick<HostClient, "dispatch">,
+  pluginId: string,
+  version: number | null,
+  env?: Readonly<Record<string, string | null>>,
+) {
+  return host.dispatch({
+    type: "plugins.hosted.deploy",
+    pluginId,
+    idempotencyKey: mutationIdempotencyKey(`plugin-hosted-deploy:${pluginId}`),
+    ...(version !== null ? { version } : {}),
+    ...(env ? { env } : {}),
+  });
+}
+
+/** Restarts a server's cloud copy on its exact current release, with no rebuild. */
+export function restartHostedApp(
+  host: Pick<HostClient, "dispatch">,
+  pluginId: string,
+  hosted: AppHostedView,
+) {
+  const current = hosted.releases?.current;
+  if (!current) throw new Error("Refresh the app before restarting it.");
+  return host.dispatch({
+    type: "plugins.hosted.deploy",
+    pluginId,
+    idempotencyKey: mutationIdempotencyKey(`plugin-hosted-deploy:${pluginId}`),
+    version: current.sourceVersion,
+    reuse: { id: current.id, expectedCurrentId: current.id },
   });
 }

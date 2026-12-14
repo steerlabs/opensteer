@@ -776,6 +776,8 @@ export async function createHostRuntime(
     });
     const realtime = new RealtimeHub();
     let queuePluginSync: (identity?: RunnerIdentity) => void = () => undefined;
+    // A committed plugin change may leave a shared app's links behind its active version.
+    let followSharedApps: () => void = () => undefined;
     const resourceRevisions = new ResourceRevisions((kinds) => realtime.resourcesChanged(kinds));
     const readLiveTail = (threadId: import("@opensteer/core").ThreadId) =>
       void database
@@ -864,7 +866,10 @@ export async function createHostRuntime(
           if (notice.changedScopes.has(`thread:${threadId}`)) readLiveTail(threadId);
         resourceRevisions.committed(notice.resourceKinds, notice.head);
         // Settings and other store writes can change the inventory without a named plugin notice.
-        if (notice.resourceKinds.has("plugin")) queuePluginSync();
+        if (notice.resourceKinds.has("plugin")) {
+          queuePluginSync();
+          followSharedApps();
+        }
         browserTabsChanged(notice.changedTabs);
         if (
           notice.changedScopes.size > 0 &&
@@ -937,6 +942,7 @@ export async function createHostRuntime(
       // The Runner inventory follows committed plugin changes, independent of which client
       // resources or named plugins the notice refreshes.
       queuePluginSync();
+      followSharedApps();
       if (owner) notices.pluginChanged(owner, change);
       else notices.notify({}, change);
     };
@@ -4275,6 +4281,7 @@ export async function createHostRuntime(
     });
     // Deploys run on in the cloud while the Host is away; follow the ones it left.
     await hosting.resume().catch(() => undefined);
+    followSharedApps = () => hosting.followShared();
     const currentPluginVersions = async () => {
       const owner = await personalDeploymentOwner(database);
       return owner ? pluginVersions(owner) : [];

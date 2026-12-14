@@ -21,8 +21,8 @@ import { PlaceIdentity } from "./place-agent-line.js";
 export type AskTarget = "task" | "thread";
 
 /**
- * An Opensteer App's own actions, offered from its name. There is no Share or
- * Copy link: an app's address is a private credential.
+ * An Opensteer App's own actions, offered from its name. Share hands out the
+ * app's share link, never its address here: that is a private credential.
  */
 export interface AppMenu {
   /** Close can be chosen now: connected, still open, and not already closing. */
@@ -34,6 +34,8 @@ export interface AppMenu {
   readonly onOpenThread: (() => void) | null;
   readonly onReload: () => void;
   readonly onReport: () => void;
+  /** Who can open it and its link; null for an app whose page cannot be shared. */
+  readonly onShare: (() => void) | null;
 }
 
 /**
@@ -84,6 +86,7 @@ export function usePageHeader(props: {
   const appClosable = props.app?.closable === true;
   const appLive = props.app?.live === true;
   const appOpensThread = props.app?.onOpenThread != null;
+  const appShares = props.app?.onShare != null;
   // An app's bar holds Tabs beside Ask, and Android's More too.
   const titleWidth = useBarTitleWidth(
     isApp ? (Platform.OS === "android" ? 3 : 2) * barItemWidth : barItemWidth,
@@ -106,6 +109,7 @@ export function usePageHeader(props: {
             onOpenThread: appOpensThread ? () => latest.current.app?.onOpenThread?.() : null,
             onReload: () => latest.current.app?.onReload(),
             onReport: () => latest.current.app?.onReport(),
+            onShare: appShares ? () => latest.current.app?.onShare?.() : null,
           },
           askChoices({ asksThread, onAsk: ask }),
         )
@@ -226,6 +230,7 @@ export function usePageHeader(props: {
     appClosable,
     appLive,
     appOpensThread,
+    appShares,
     asksThread,
     glass,
     isApp,
@@ -274,6 +279,16 @@ export function appMenuSections(
       option.id === "thread" ? { ...option, label: "Ask about this app" } : option,
     ),
     [
+      ...(app.onShare === null
+        ? []
+        : [
+            {
+              icon: "square.and.arrow.up",
+              id: "share",
+              label: "Share…",
+              onPress: app.onShare,
+            } satisfies NativeMenuOption,
+          ]),
       ...(app.onOpenThread === null
         ? []
         : [

@@ -576,6 +576,21 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         },
         { timeout: 20_000, interval: 100 },
       );
+    /**
+     * The Home brings shared apps to their active versions, as it does on each plugin change, and
+     * answers the app's newest attempt once it settles.
+     */
+    const follow = async (pluginId: string) => {
+      hosting.followShared();
+      for (;;) {
+        await hosting.followed();
+        const latest = (await attempts(pluginId)).at(-1)!;
+        const settled = await settledAttempt(latest.id);
+        // A settlement follows again: done once it started nothing more.
+        await hosting.followed();
+        if ((await attempts(pluginId)).at(-1)!.id === latest.id) return settled;
+      }
+    };
     /** Opens a share link anonymously, as a visitor with no account would. */
     const visit = async (pluginId: AppId, path = "/") => {
       await hosting.grantAccess(
@@ -728,13 +743,16 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       /** The cloud loses the plugin's record behind this Home's back. */
       forget: (pluginId: AppId) => hostedApps.remove(pluginId),
       settledAttempt,
+      follow,
       visit,
+      edgePort,
       traffic,
       storage,
       builder,
       runtime,
       worker,
       cloudStore,
+      hostedApps,
       setHook(next: typeof hook) {
         hook = next;
       },
@@ -884,20 +902,33 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       // Even an in-place update retaining the Machine ID invalidates the old target.
       expect(await agent.answer({ ...exec, idempotencyKey: randomUUID() })).not.toBe("done");
       expect(h.runtime.commands).toHaveLength(1);
-      for (const which of ["current", "previous"] as const) {
-        const { current, previous } = (await h.cloud(pluginId))!.releases!;
-        const target = (which === "current" ? current : previous)!;
-        const res = await agent.publish({
+      // A restart ships the live release again: no build and no upload.
+      const { current, previous } = (await h.cloud(pluginId))!.releases!;
+      const restart = await agent.publish({
+        type: "plugins.hosted.deploy",
+        pluginId,
+        idempotencyKey: "restart",
+        version: 2,
+        reuse: { id: current!.id, expectedCurrentId: current!.id },
+      });
+      expect((await h.settledAttempt(restart.operationId)).outcome).toBe("live");
+      expect((await visit("/")).status).toBe(200);
+      await h.worker.reconcileOnce();
+      // A shared link shows the active version, so another version is made active, not shipped.
+      expect(
+        await agent.answer({
           type: "plugins.hosted.deploy",
           pluginId,
-          idempotencyKey: which,
-          version: target.sourceVersion,
-          reuse: { id: target.id, expectedCurrentId: current!.id },
-        });
-        expect((await h.settledAttempt(res.operationId)).outcome).toBe("live");
-        expect((await visit("/")).status).toBe(200);
-        await h.worker.reconcileOnce();
-      }
+          idempotencyKey: "previous",
+          version: previous!.sourceVersion,
+          reuse: { id: previous!.id, expectedCurrentId: current!.id },
+        }),
+      ).toBe("conflict");
+      // Making version 1 active again rolls the link back to its exact image and disk.
+      await h.pages.rollback(h.ownerId, pluginId, 1);
+      expect((await h.follow(pluginId)).outcome).toBe("live");
+      expect((await visit("/")).status).toBe(200);
+      await h.worker.reconcileOnce();
       expect(h.builder.builds).toHaveLength(2);
       expect(h.traffic.filter((t) => t === "PUT upload")).toHaveLength(uploads);
       const rolled = [...h.runtime.deployments.values()][0]!;
@@ -907,7 +938,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       expect(JSON.stringify(await inspect({ logs: true }))).not.toContain("private-api-value");
       expect(rolled.input.edgeSecret).not.toBe(original.input.edgeSecret);
       expect((await h.cloud(pluginId))?.live?.sourceVersion).toBe(1);
-      expect((await h.plugins.get(h.ownerId, pluginId))?.version?.version).toBe(2);
+      expect((await h.plugins.get(h.ownerId, pluginId))?.version?.version).toBe(1);
       expect(await inspect({ operationId: second.operationId })).toMatchObject({
         output: { operation: { state: "succeeded", live: false } },
       });
@@ -1120,7 +1151,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
     }
   });
 
-  it("keeps links on the live copy through a local rollback, and a hosted rollback ships the earlier version's exact bytes", async ({
+  it("keeps a shared link on the active version: a new version and a rollback follow, with the exact pinned bytes", async ({
     storeFixture,
   }) => {
     const h = await harness(storeFixture);
@@ -1129,43 +1160,14 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       await h.pageVersion("Notes", "<!doctype html><h1>Version two</h1>", pluginId);
       const agent = await h.agent();
       await agent.owns(pluginId);
-      expect(
-        await agent.send({ type: "plugins.hosted.deploy", idempotencyKey: "two", pluginId }),
-      ).toMatchObject({ status: "done", output: { version: 2 } });
-      const page = await h.visit(pluginId);
-      expect((await page()).body).toContain("Version two");
-
-      // A local rollback changes the Home's active version, never what links serve.
-      await h.pages.rollback(h.ownerId, pluginId, 1);
-      expect((await h.read(pluginId)).hosted?.live?.sourceVersion).toBe(2);
-      expect((await page()).body).toContain("Version two");
-
-      // A hosted rollback names the exact version and ships its pinned bytes, on the same link.
-      const v2 = await h.database
-        .selectFrom("pluginHostedSources")
-        .select("archiveSha256")
-        .where("pluginId", "=", pluginId)
-        .where("version", "=", 2)
-        .executeTakeFirstOrThrow();
-      expect(
-        await agent.send({
-          type: "plugins.hosted.deploy",
-          idempotencyKey: "back-to-two",
-          pluginId,
-          version: 2,
-        }),
-      ).toMatchObject({ status: "done", output: { version: 2 } });
-      expect((await h.cloud(pluginId))?.live?.sourceSha256).toBe(v2.archiveSha256);
-      // Shipping a version to the cloud never activates it here: the plugin's active version and
-      // its activation generation, which carries its connection binding, stay as they were.
       const activation = () =>
         h.database
           .selectFrom("plugins")
           .select(["activeVersion", "activationGeneration"])
           .where("id", "=", pluginId)
           .executeTakeFirstOrThrow();
+      // Unshared, any version may go to the cloud, and shipping one never activates it here.
       const active = await activation();
-      expect(active.activeVersion).toBe(1);
       expect(
         await agent.send({
           type: "plugins.hosted.deploy",
@@ -1175,33 +1177,248 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         }),
       ).toMatchObject({ status: "done", output: { version: 1 } });
       expect(await activation()).toEqual(active);
-      await agent.send({
-        type: "plugins.hosted.deploy",
-        idempotencyKey: "two-again",
-        pluginId,
-        version: 2,
-      });
-      expect(await activation()).toEqual(active);
+
+      // Sharing brings the link to the active version.
+      const page = await h.visit(pluginId);
+      expect((await h.follow(pluginId)).outcome).toBe("live");
+      expect((await h.cloud(pluginId))?.live?.sourceVersion).toBe(2);
+      expect((await page()).body).toContain("Version two");
+      const v2 = await h.database
+        .selectFrom("pluginHostedSources")
+        .select("archiveSha256")
+        .where("pluginId", "=", pluginId)
+        .where("version", "=", 2)
+        .executeTakeFirstOrThrow();
+
+      // Shared, another version is made active, never shipped behind the active one's back.
+      const sends = h.traffic.length;
       expect(
-        await agent.send({
+        await agent.answer({
           type: "plugins.hosted.deploy",
-          idempotencyKey: "one-again",
+          idempotencyKey: "back",
           pluginId,
           version: 1,
         }),
-      ).toMatchObject({ status: "done", output: { version: 1 } });
+      ).toBe("conflict");
+      expect(h.traffic.slice(sends).filter((line) => !line.startsWith("GET"))).toEqual([]);
+
+      // A rollback here is the link's rollback.
+      await h.pages.rollback(h.ownerId, pluginId, 1);
+      expect((await h.follow(pluginId)).outcome).toBe("live");
       expect((await page()).body).toContain("Version one");
       expect((await h.read(pluginId)).hosted?.live?.sourceVersion).toBe(1);
 
-      // A version links serve stays: hosted state names it by a key of the plugin's own.
+      // Forward again ships version 2's pinned bytes, on the same link.
       await h.pages.rollback(h.ownerId, pluginId, 2);
-      await expect(
-        h.database
-          .deleteFrom("pluginVersions")
-          .where("pluginId", "=", pluginId)
-          .where("version", "=", 1)
-          .execute(),
-      ).rejects.toThrow(/plugin_hosted_deployments_live_version_fkey/u);
+      await h.follow(pluginId);
+      expect((await h.cloud(pluginId))?.live?.sourceSha256).toBe(v2.archiveSha256);
+      expect((await page()).body).toContain("Version two");
+
+      // A new version publishes on its own; following again sends nothing.
+      await h.pageVersion("Notes", "<!doctype html><h1>Version three</h1>", pluginId);
+      expect((await h.follow(pluginId)).outcome).toBe("live");
+      expect((await page()).body).toContain("Version three");
+      const count = (await h.attempts(pluginId)).length;
+      await h.follow(pluginId);
+      expect(await h.attempts(pluginId)).toHaveLength(count);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("shares in one step: a page is live at once and a server's link shows Starting… until it is", async ({
+    storeFixture,
+  }) => {
+    let building: ReturnType<typeof gate> | undefined;
+    const h = await harness(storeFixture, {
+      onBuild: async () => {
+        building?.arrive();
+        await building?.opened;
+      },
+    });
+    try {
+      const person = { kind: "person", ownerId: h.ownerId } as const;
+      const share = (pluginId: AppId) =>
+        h.hosting.grantAccess(person, {
+          type: "plugins.share.grant",
+          idempotencyKey: randomUUID(),
+          pluginId,
+          kind: "link",
+        });
+      const link = async (pluginId: AppId) => (await h.read(pluginId)).share!.entries[0]!.link!;
+
+      // An agent asks; only the person shares.
+      const pageId = await h.pageVersion("Menu", "<!doctype html><h1>Menu</h1>");
+      const agent = await h.agent();
+      await agent.owns(pageId);
+      expect(
+        await agent.send({
+          type: "plugins.share.grant",
+          idempotencyKey: randomUUID(),
+          pluginId: pageId,
+          kind: "link",
+        }),
+      ).toMatchObject({ status: "ask" });
+      expect(await h.cloud(pageId)).toBeNull();
+
+      // Signed out, sharing is refused before anything leaves the Home.
+      h.signOut();
+      await expect(share(pageId)).rejects.toMatchObject({ code: expect.any(String) });
+      expect((await h.read(pageId)).share?.entries ?? []).toEqual([]);
+      expect(await h.attempts(pageId)).toEqual([]);
+      h.signIn();
+
+      // A page with no cloud copy is published and shared by the one step.
+      await share(pageId);
+      expect((await h.read(pageId)).hosted?.live?.sourceVersion).toBe(1);
+      const redeemed = await h.redeem(await link(pageId));
+      expect(redeemed.status).toBe(303);
+
+      // A server's link answers at once, and serves the app once its first build does.
+      building = gate();
+      const { pluginId } = await h.serverPlugin("Board", { "server.py": "print(1)" });
+      await share(pluginId);
+      await building.reached;
+      const detail = await h.read(pluginId);
+      expect(detail.hosted?.operation).toBeTruthy();
+      const first = await h.redeem(await link(pluginId));
+      expect(first.status).toBe(303);
+      const { host } = new URL(await link(pluginId));
+      const cookie = (first.headers["set-cookie"]?.[0] ?? "").split(";")[0]!;
+      const open = () => edgeRequest(h.edgePort, "/", { host, cookie });
+      expect(await open()).toMatchObject({
+        status: 503,
+        body: expect.stringContaining("Starting"),
+      });
+      building.release();
+      const [attempt] = await h.attempts(pluginId);
+      expect((await h.settledAttempt(attempt!.id)).outcome).toBe("live");
+      await vi.waitFor(async () => expect((await open()).status).toBe(200), {
+        timeout: 10_000,
+        interval: 100,
+      });
+
+      // Sharing again reuses the copy: nothing more is published.
+      await share(pluginId);
+      expect(await h.attempts(pluginId)).toHaveLength(1);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("leaves a failed version of a shared app on its last good one until the next version or a retry", async ({
+    storeFixture,
+  }) => {
+    const h = await harness(storeFixture);
+    try {
+      const { pluginId, folder } = await h.serverPlugin("Counter", { "server.py": "print(1)" });
+      const open = await h.visit(pluginId);
+      expect((await h.follow(pluginId)).outcome).toBe("live");
+      expect((await open("/")).status).toBe(200);
+
+      h.tree[folder + "/server.py"] = "print(2)";
+      await h.serverVersion(pluginId, folder);
+      vi.spyOn(h.builder, "build").mockRejectedValueOnce(new Error("syntax error"));
+      expect((await h.follow(pluginId)).outcome).toBe("failed");
+      expect((await h.read(pluginId)).hosted).toMatchObject({
+        live: { sourceVersion: 1 },
+        failure: { sourceVersion: 2 },
+      });
+      expect((await open("/")).status).toBe(200);
+
+      // The failed version is not tried again on its own.
+      const count = (await h.attempts(pluginId)).length;
+      await h.follow(pluginId);
+      expect(await h.attempts(pluginId)).toHaveLength(count);
+
+      // The release the link serves still restarts.
+      const current = (await h.cloud(pluginId))!.releases!.current!;
+      const restart = await h.hosting.deploy(
+        { kind: "person", ownerId: h.ownerId },
+        {
+          type: "plugins.hosted.deploy",
+          idempotencyKey: randomUUID(),
+          pluginId,
+          version: current.sourceVersion,
+          reuse: { id: current.id, expectedCurrentId: current.id },
+        },
+      );
+      expect((await h.settledAttempt(restart.operationId)).outcome).toBe("live");
+      expect((await open("/")).status).toBe(200);
+
+      // The next version follows.
+      h.tree[folder + "/server.py"] = "print(3)";
+      await h.serverVersion(pluginId, folder);
+      const next = await h.follow(pluginId);
+      expect(next.outcome).toBe("live");
+      expect((await h.cloud(pluginId))?.live?.sourceVersion).toBe(3);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("holds a shared app's version whose publish could not go out, rather than retrying it at once", async ({
+    storeFixture,
+  }) => {
+    const h = await harness(storeFixture);
+    try {
+      const { pluginId, folder } = await h.serverPlugin("Ledger", { "server.py": "print(1)" });
+      const open = await h.visit(pluginId);
+      expect((await h.follow(pluginId)).outcome).toBe("live");
+      // A new version that cannot be read now: the Files switch is off, so its publish is
+      // refused before anything is sent.
+      await h.filesSwitch(false);
+      h.tree[folder + "/server.py"] = "print(2)";
+      await h.serverVersion(pluginId, folder);
+      const tries = vi.spyOn(h.hostedApps, "get");
+      const pass = async () => {
+        h.hosting.followShared();
+        await h.hosting.followed();
+      };
+      await pass();
+      const tried = tries.mock.calls.length;
+      expect(tried).toBeGreaterThan(0);
+      // Each later change notice finds the version held: no publish is tried again.
+      await pass();
+      await pass();
+      expect(tries.mock.calls.length).toBe(tried);
+      expect(await h.attempts(pluginId)).toHaveLength(1);
+      expect((await open("/")).status).toBe(200);
+      expect((await h.cloud(pluginId))?.live?.sourceVersion).toBe(1);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("wakes a copy the cloud archived while unshared when it is shared again, from its exact release", async ({
+    storeFixture,
+  }) => {
+    const h = await harness(storeFixture);
+    try {
+      const { pluginId } = await h.serverPlugin("Diary", { "server.py": "print(1)" });
+      const person = { kind: "person", ownerId: h.ownerId } as const;
+      await h.visit(pluginId);
+      await h.follow(pluginId);
+      const original = [...h.runtime.deployments.values()][0]!;
+      await h.hosting.revokeAccess(person, {
+        type: "plugins.share.revoke",
+        idempotencyKey: randomUUID(),
+        pluginId,
+      });
+      // Past the grace period, the cloud frees the unshared server and keeps its release.
+      await cloudDatabase.database
+        .updateTable("publishedApps")
+        .set({ unsharedAt: new Date(Date.now() - 30 * 86_400_000) })
+        .execute();
+      await h.worker.reconcileOnce();
+      expect((await h.cloud(pluginId))?.status).toBe("archived");
+
+      const open = await h.visit(pluginId);
+      expect((await h.follow(pluginId)).outcome).toBe("live");
+      expect((await open("/")).status).toBe(200);
+      expect(h.builder.builds).toHaveLength(1);
+      const woken = [...h.runtime.deployments.values()].at(-1)!;
+      expect(woken.imageRef).toBe(original.imageRef);
     } finally {
       await h.close();
     }

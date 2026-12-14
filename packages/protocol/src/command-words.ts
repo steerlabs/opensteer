@@ -472,7 +472,7 @@ export function commandGives(
     case "integration.grant.create":
       return "That app could use this device's data.";
     case "plugins.share.grant":
-      return "Anyone who has the link could open this plugin's page, without an Opensteer account, until you turn the link off.";
+      return "Anyone who has the link could open this plugin's page, and each new version of it, without an Opensteer account, until you turn the link off.";
     case "plugins.hosted.exec":
       return "This can wake the server, read its secrets and change or delete live app data.";
     case "plugins.hosted.deploy":

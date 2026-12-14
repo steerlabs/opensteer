@@ -1,8 +1,7 @@
-import { markColors, type AppAccessView, type AppHostedView, type RunnerId } from "@opensteer/core";
+import { markColors, type AppAccessView, type RunnerId } from "@opensteer/core";
 import type { PluginServerView, PluginSummaryView } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import {
-  appCloudStatus,
   appCover,
   appFacts,
   appIsShared,
@@ -35,7 +34,6 @@ const unsharedAccess: AppAccessView = { available: true, entries: [] };
 interface PluginFixture extends Omit<PluginSummaryView, "server"> {
   readonly server: PluginServerView | null;
   readonly share: AppAccessView | null;
-  readonly hosted: AppHostedView | null;
 }
 
 function plugin(change: Partial<PluginFixture> = {}): PluginFixture {
@@ -54,7 +52,6 @@ function plugin(change: Partial<PluginFixture> = {}): PluginFixture {
     taskId: null,
     server: null,
     share: unsharedAccess,
-    hosted: null,
     updatedAt: at,
     ...change,
   };
@@ -74,19 +71,6 @@ function server(
     },
   });
 }
-const hosted = (change: Partial<AppHostedView>): AppHostedView => ({
-  deploymentId: "had_11111111-1111-4111-8111-111111111111" as AppHostedView["deploymentId"],
-  url: "https://k3x9q2.apps.example.test",
-  live: null,
-  operation: null,
-  failure: null,
-  persistentData: false,
-  envKeys: [],
-  updatedAt: at,
-  ...change,
-});
-const live = { sourceVersion: 1, deployedAt: at };
-
 describe("app presentation", () => {
   it("says a server's state, an action under way before it, and nothing for an idle page", () => {
     expect(appStatus(plugin(), null)).toBeNull();
@@ -108,37 +92,9 @@ describe("app presentation", () => {
     expect(controls(server("failed", "stopped"))).toEqual({ start: true, stop: false });
   });
 
-  it("calls a server shared only through a cloud copy", () => {
+  it("calls an app shared while it has a link", () => {
     expect(appIsShared(plugin({ share: sharedAccess }))).toBe(true);
     expect(appIsShared(plugin({ share: unsharedAccess }))).toBe(false);
-    expect(appIsShared({ ...server("running", "running"), share: sharedAccess })).toBe(false);
-    expect(
-      appIsShared({
-        ...server("running", "running"),
-        share: sharedAccess,
-        hosted: hosted({}),
-      }),
-    ).toBe(true);
-  });
-
-  it("speaks of a cloud copy while a deploy runs, after one failed, or while only the person can open it", () => {
-    const operation = { stage: "building" as const, sourceVersion: 2, startedAt: at };
-    const failure = { stage: "starting" as const, sourceVersion: 2, message: "x", at };
-    const cloud = (change: Partial<AppHostedView>, shared = false) =>
-      appCloudStatus({
-        ...server("stopped", "stopped"),
-        share: shared ? sharedAccess : unsharedAccess,
-        hosted: hosted(change),
-      });
-    expect(appCloudStatus(plugin())).toBeNull();
-    expect(cloud({})).toBeNull();
-    expect(cloud({ live })).toEqual({ label: "Live in cloud", tone: "ok" });
-    // Shared already says it is live.
-    expect(cloud({ live }, true)).toBeNull();
-    expect(cloud({ operation })?.label).toBe("Publishing…");
-    expect(cloud({ live, operation }, true)?.label).toBe("Updating cloud copy…");
-    expect(cloud({ failure })).toEqual({ label: "Cloud copy failed", tone: "bad" });
-    expect(cloud({ live, failure })?.label).toBe("Cloud update failed");
   });
 
   it("lists the facts after the status: shared, its computer, when it changed", () => {
@@ -149,6 +105,11 @@ describe("app presentation", () => {
       }),
     ).toEqual(["Shared", "Mac mini", "Updated 2h ago"]);
     expect(appFacts(plugin(), { computer: null, now })).toEqual(["Updated just now"]);
+    // The list's summary says it without the detail.
+    expect(appFacts({ ...plugin(), shared: true }, { computer: null, now })).toEqual([
+      "Shared",
+      "Updated just now",
+    ]);
     expect(appFacts(plugin({ updatedAt: "not a time" }), { computer: null, now })).toEqual([]);
   });
 

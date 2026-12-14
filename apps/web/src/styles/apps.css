@@ -620,3 +620,123 @@ a.app-tile__origin:hover {
 .conv-header__folder {
   font-family: var(--font-mono);
 }
+
+/* Share: one button on the app, one small panel, the way a document is shared. */
+.app-share-button[data-shared] .icon {
+  color: var(--green);
+}
+
+.app-card__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.popover.popover--share {
+  width: min(340px, calc(100vw - 20px));
+  max-height: none;
+  padding: var(--space-14);
+}
+
+.app-share {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.app-share__title {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-share__options {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 calc(var(--space-6) * -1);
+}
+
+/* Each choice's mark sits in a round badge, lit while it is the one chosen. */
+.app-share__option .picker__glyph {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--fill-quiet);
+}
+
+.app-share__option[aria-checked="true"] .picker__glyph {
+  background: var(--ember-wash);
+  color: var(--ember);
+}
+
+.app-share__option--link[aria-checked="true"] .picker__glyph {
+  background: var(--green-wash);
+  color: var(--green);
+}
+
+.app-share__option[aria-disabled="true"] {
+  cursor: default;
+}
+
+.app-share__option[aria-disabled="true"]:not([aria-checked="true"]) .picker__label {
+  color: var(--muted);
+}
+
+.app-share__status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-height: 32px;
+  margin: 0;
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-sm);
+  background: var(--fill-quiet);
+  color: var(--text-soft);
+  font-size: var(--text-md);
+}
+
+.app-share__status--bad {
+  color: var(--red-text);
+}
+
+.app-share__status .icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.app-share__words {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-share__action {
+  flex: none;
+  color: var(--ember);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+}
+
+.app-share__action:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.app-share__action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.app-share__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}

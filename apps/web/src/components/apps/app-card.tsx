@@ -20,6 +20,7 @@ import { useToast } from "../toast.js";
 import { destinationPlaceKey } from "../workspace/navigation.js";
 import { useOptionalWorkspace, type WorkspaceState } from "../workspace/workspace-context.js";
 import { AppFrame, AppLoadFailure, AppLoading, useAppTheme } from "./app-frame.js";
+import { ShareButton } from "./app-share.js";
 
 const noSubscription = () => () => undefined;
 
@@ -170,26 +171,35 @@ function LiveApp({
     <section className="app-card" ref={card}>
       <header className="app-card__header">
         <span>{title}</span>
-        {client && workspace && !off ? (
-          <button
-            type="button"
-            className="btn btn--ghost btn--small"
-            onClick={() => {
-              const show = workspace.nav.beginPlaceOperation();
-              void act(
-                client,
-                { label: "open this app", done: "opened", happened: "this app opened" },
-                () => client.openTab({ kind: "plugin", pluginId: entry.pluginId }),
-              )
-                .then((tab) => {
-                  show({ kind: "tab", tabId: tab.tabId });
-                  onOpened();
-                })
-                .catch((error: unknown) => toastFailure(toast)(error));
-            }}
-          >
-            Open
-          </button>
+        {client && !off ? (
+          <span className="app-card__actions">
+            <ShareButton
+              className="btn btn--ghost btn--small app-share-button"
+              hostClient={client}
+              pluginId={entry.pluginId}
+            />
+            {workspace ? (
+              <button
+                type="button"
+                className="btn btn--ghost btn--small"
+                onClick={() => {
+                  const show = workspace.nav.beginPlaceOperation();
+                  void act(
+                    client,
+                    { label: "open this app", done: "opened", happened: "this app opened" },
+                    () => client.openTab({ kind: "plugin", pluginId: entry.pluginId }),
+                  )
+                    .then((tab) => {
+                      show({ kind: "tab", tabId: tab.tabId });
+                      onOpened();
+                    })
+                    .catch((error: unknown) => toastFailure(toast)(error));
+                }}
+              >
+                Open
+              </button>
+            ) : null}
+          </span>
         ) : null}
       </header>
       {off ? (

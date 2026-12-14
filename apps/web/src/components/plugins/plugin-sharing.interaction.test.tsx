@@ -93,7 +93,15 @@ async function shown(
         data = { ...privateCopy(data), hosted: null };
         return { type: command.type };
       case "plugins.share.grant":
-        data = standing(data);
+        // Sharing is one step: the Home publishes an app with no cloud copy first.
+        data = standing(
+          data.hosted?.live
+            ? data
+            : hostedServer({
+                kind: data.server ? "server" : "static",
+                live: { sourceVersion: 3, deployedAt: new Date().toISOString() },
+              })(data),
+        );
         return {
           type: command.type,
           pluginId: command.pluginId,
@@ -128,12 +136,26 @@ async function shown(
   const button = (label: string) =>
     [...section.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
   const click = async (label: string) => act(async () => button(label)!.click());
-  const status = () => section.querySelector(".plugin-sharing__status")?.textContent ?? "";
+  /** One of the two audiences, by its name. */
+  const option = (label: string) =>
+    [...section.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(
+      (b) => b.querySelector(".picker__label")?.textContent === label,
+    )!;
+  const choose = async (label: string) => act(async () => option(label).click());
+  const status = () => section.querySelector(".app-share__status")?.textContent ?? "";
   const commands = () => dispatch.mock.calls.map(([command]) => command);
-  return { pluginId: data.plugin.id, section, button, click, status, commands, logs };
+  return {
+    pluginId: data.plugin.id,
+    section,
+    button,
+    click,
+    option,
+    choose,
+    status,
+    commands,
+    logs,
+  };
 }
-
-const unavailable = "Sharing uses Opensteer’s cloud and requires an Opensteer Account.";
 
 function reset() {
   act(() => root?.unmount());
@@ -165,50 +187,6 @@ const standing = (data: InstalledPluginView): InstalledPluginView => ({
   },
 });
 
-it("requires cloud availability to share both page and server plugins, and says what keeps it off", async () => {
-  const cases = [
-    {
-      name: "Trip budget",
-      hostedBlocker: "signed-out",
-      words: "Sign in to your Opensteer Account to share this plugin.",
-    },
-    {
-      name: "Ferry tracker",
-      hostedBlocker: "unavailable",
-      words: "Sharing isn’t available right now. Try again later.",
-    },
-    // A Host from before it named the reason.
-    { name: "Trip budget", hostedBlocker: undefined, words: unavailable },
-  ] as const;
-  for (const { name, hostedBlocker, words } of cases) {
-    const { button, status } = await shown(name, (data) => ({
-      ...data,
-      share: {
-        available: true,
-        hostedAvailable: false,
-        ...(hostedBlocker ? { hostedBlocker } : {}),
-        entries: [],
-      },
-    }));
-    expect(button("Share with a link")?.disabled).toBe(true);
-    expect(status()).toBe(words);
-    reset();
-  }
-});
-
-it("publishes a page plugin to the cloud before granting its link", async () => {
-  const { pluginId, button, click, commands, status } = await shown("Trip budget");
-  expect(status()).toBe("Only you can open it");
-  expect(button("Copy link")).toBeUndefined();
-  await click("Share with a link");
-  expect(commands()).toEqual([
-    expect.objectContaining({ type: "plugins.hosted.deploy", pluginId, version: 3 }),
-    expect.objectContaining({ type: "plugins.share.grant", pluginId, kind: "link" }),
-  ]);
-  expect(status()).toBe("Live");
-  expect(button("Copy link")?.disabled).toBe(false);
-});
-
 const hostedServer =
   (hosted: Partial<NonNullable<InstalledPluginView["hosted"]>>, version = 3) =>
   (data: InstalledPluginView): InstalledPluginView => ({
@@ -227,85 +205,85 @@ const hostedServer =
     },
   });
 
-it("shows a first publish in progress, with the link already copyable for visitors who see Starting", async () => {
-  const { button, status } = await shown(
-    "Ferry tracker",
-    hostedServer({
-      operation: { stage: "building", sourceVersion: 3, startedAt: new Date().toISOString() },
-    }),
-  );
-  expect(button("Stop sharing")?.disabled).toBe(false);
-  expect(status()).toMatch(/^Publishing… 0:0\dCancel$/u);
-  expect(button("Copy link")?.disabled).toBe(false);
+const at = new Date().toISOString();
+const live = { sourceVersion: 3, deployedAt: at };
+
+it("offers the link only where it can be shared, and says what keeps it off", async () => {
+  const cases = [
+    { hostedBlocker: "signed-out", words: "Sign in to share" },
+    { hostedBlocker: "unavailable", words: "Not available right now" },
+    // A Home from before it named the reason.
+    { hostedBlocker: undefined, words: "Not available right now" },
+  ] as const;
+  for (const { hostedBlocker, words } of cases) {
+    const { option, choose, commands, button } = await shown("Trip budget", (data) => ({
+      ...data,
+      share: {
+        available: true,
+        hostedAvailable: false,
+        ...(hostedBlocker ? { hostedBlocker } : {}),
+        entries: [],
+      },
+    }));
+    const link = option("Anyone with the link");
+    expect(link.getAttribute("aria-disabled")).toBe("true");
+    expect(link.textContent).toContain(words);
+    await choose("Anyone with the link");
+    expect(commands()).toEqual([]);
+    expect(button("Copy link")?.disabled).toBe(true);
+    reset();
+  }
 });
 
-it("cancels a first publish, and says so while the cloud stops it", async () => {
-  const at = new Date().toISOString();
-  const publishing = await shown(
-    "Ferry tracker",
-    hostedServer({
-      status: "draft",
-      operation: { stage: "uploading", sourceVersion: 3, startedAt: at },
-    }),
-  );
-  await publishing.click("Cancel");
-  expect(publishing.commands()).toEqual([
-    expect.objectContaining({ type: "plugins.hosted.cancel", pluginId: publishing.pluginId }),
+it("shares in one step, and the link is ready to copy", async () => {
+  const { pluginId, option, choose, button, commands, status } = await shown("Trip budget");
+  expect(option("Only you").getAttribute("aria-checked")).toBe("true");
+  expect(status()).toBe("");
+  expect(button("Copy link")?.disabled).toBe(true);
+  await choose("Anyone with the link");
+  expect(commands()).toEqual([
+    expect.objectContaining({ type: "plugins.share.grant", pluginId, kind: "link" }),
   ]);
-
-  reset();
-  const cancelling = await shown(
-    "Ferry tracker",
-    hostedServer({
-      status: "draft",
-      operation: { stage: "uploading", sourceVersion: 3, startedAt: at, cancelling: true },
-    }),
-  );
-  expect(cancelling.status()).toBe("Cancelling…");
-  expect(cancelling.button("Cancel")).toBeUndefined();
-});
-
-it("says a live copy is live", async () => {
-  const { button, status } = await shown(
-    "Ferry tracker",
-    hostedServer({ live: { sourceVersion: 3, deployedAt: new Date().toISOString() } }),
-  );
+  expect(option("Anyone with the link").getAttribute("aria-checked")).toBe("true");
   expect(status()).toBe("Live");
   expect(button("Copy link")?.disabled).toBe(false);
 });
 
-it("offers the newer version on this computer", async () => {
-  const { status } = await shown(
+it("stops sharing with Only you", async () => {
+  const { pluginId, choose, option, button, commands, status } = await shown(
     "Ferry tracker",
-    hostedServer({ live: { sourceVersion: 3, deployedAt: new Date().toISOString() } }, 4),
+    hostedServer({ live }),
   );
-  expect(status()).toBe("LiveUpdate to v4");
+  await choose("Only you");
+  expect(commands()).toEqual([expect.objectContaining({ type: "plugins.share.revoke", pluginId })]);
+  expect(option("Only you").getAttribute("aria-checked")).toBe("true");
+  expect(status()).toBe("");
+  expect(button("Copy link")?.disabled).toBe(true);
 });
 
-it("keeps saying Live while an update runs", async () => {
-  const at = new Date().toISOString();
+it("says the link is on its way while a server's first version starts, and lets it be copied", async () => {
   const { button, status } = await shown(
     "Ferry tracker",
-    hostedServer(
-      {
-        live: { sourceVersion: 3, deployedAt: at },
-        operation: { stage: "checking", sourceVersion: 4, startedAt: at },
-      },
-      4,
-    ),
+    hostedServer({ operation: { stage: "building", sourceVersion: 3, startedAt: at } }),
   );
-  // Visitors keep v3 until v4 answers, and the update can still be stopped.
-  expect(status()).toBe("Live v3·Updating to v4…Cancel");
+  expect(status()).toBe("Getting your link ready…");
   expect(button("Copy link")?.disabled).toBe(false);
 });
 
-it("keeps saying Live after an update failed, with Retry and Fix", async () => {
-  const at = new Date().toISOString();
+it("keeps the link live while the latest version publishes", async () => {
+  const { status } = await shown(
+    "Ferry tracker",
+    hostedServer({ live, operation: { stage: "checking", sourceVersion: 4, startedAt: at } }, 4),
+  );
+  expect(status()).toBe("Updating to the latest version…");
+});
+
+it("names a version that didn't publish, with Try again and Fix", async () => {
   const failed = await shown(
     "Ferry tracker",
     hostedServer(
       {
-        live: { sourceVersion: 3, deployedAt: at },
+        live,
         failure: {
           stage: "checking",
           sourceVersion: 4,
@@ -316,11 +294,8 @@ it("keeps saying Live after an update failed, with Retry and Fix", async () => {
       4,
     ),
   );
-  expect(failed.status()).toBe("Live·v4 failedRetryFix");
-  expect(failed.section.querySelector(".plugin-sharing__failure")?.getAttribute("title")).toContain(
-    "flask",
-  );
-  await failed.click("Retry");
+  expect(failed.status()).toBe("Version 4 didn't publishTry againFix");
+  await failed.click("Try again");
   expect(failed.commands()).toEqual([
     expect.objectContaining({
       type: "plugins.hosted.deploy",
@@ -328,42 +303,47 @@ it("keeps saying Live after an update failed, with Retry and Fix", async () => {
       version: 4,
     }),
   ]);
-});
 
-it("says why a first publish failed, by its stage", async () => {
-  const { status, button } = await shown(
+  reset();
+  const first = await shown(
     "Ferry tracker",
     hostedServer({
-      failure: {
-        stage: "building",
-        sourceVersion: 3,
-        message: "ERROR: No matching distribution found for torch",
-        at: new Date().toISOString(),
-      },
+      failure: { stage: "building", sourceVersion: 3, message: "No matching distribution", at },
     }),
   );
-  expect(status()).toBe("Build failedRetryFix");
-  expect(button("Copy link")?.disabled).toBe(true);
+  expect(first.status()).toBe("Didn't publishTry againFix");
 });
 
-it("manages cloud logs, environment values, revocation and deletion on the plugin page", async () => {
-  const { pluginId, section, button, click, status, commands, logs } = await shown("Ferry tracker");
-  expect(status()).toBe("Only you can open it");
-
-  await click("Share with a link");
-  expect(status()).toBe("Live");
-  expect(commands().map(({ type }) => type)).toEqual([
-    "plugins.hosted.deploy",
-    "plugins.share.grant",
-  ]);
-  expect(button("Copy link")?.disabled).toBe(false);
+it("manages a server's cloud copy: logs, environment, restart and deletion", async () => {
+  const current = {
+    id: "hdp_11111111-1111-4111-8111-111111111111",
+    sourceVersion: 3,
+    kind: "server" as const,
+    sourceSha256: "a".repeat(64),
+    persistentData: false,
+  };
+  const { pluginId, section, button, click, commands, logs } = await shown(
+    "Ferry tracker",
+    hostedServer({
+      kind: "server",
+      live,
+      releases: { current, previous: null, hasVolume: false },
+    }),
+  );
   expect(logs).not.toHaveBeenCalled();
-
   await click("Logs");
   expect(logs).toHaveBeenCalledWith({ pluginId });
   expect(section.querySelector("pre")?.textContent).toContain("Ferry tracker listening on :8080");
-  await click("Hide logs");
+  await click("Logs");
   expect(section.querySelector("pre")).toBeNull();
+
+  await click("Restart");
+  expect(commands().at(-1)).toMatchObject({
+    type: "plugins.hosted.deploy",
+    pluginId,
+    version: 3,
+    reuse: { id: current.id, expectedCurrentId: current.id },
+  });
 
   await click("Add");
   const name = section.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
@@ -385,201 +365,51 @@ it("manages cloud logs, environment values, revocation and deletion on the plugi
   });
   expect(section.textContent).toContain("API_TOKEN");
   expect(section.textContent).not.toContain("s3cret");
-
-  await click("Stop sharing");
-  expect(commands().at(-1)).toMatchObject({ type: "plugins.share.revoke", pluginId });
-  expect(button("Copy link")).toBeUndefined();
-  expect(status()).toBe("Only you can open it");
   expect(section.textContent).toContain(
     "What people save in this plugin is cleared each time you update it.",
   );
 
   await click("Delete cloud copy");
-  expect(section.querySelector('[role="switch"]')).toBeNull();
   expect(section.textContent).toContain("Delete the cloud copy? Its links stop working.");
   await click("Delete");
   expect(commands().at(-1)).toMatchObject({ type: "plugins.hosted.remove", pluginId });
   expect(button("Delete cloud copy")).toBeUndefined();
 });
 
-it("blocks first sharing while a local operation could still be a private check", async () => {
-  const { status, button } = await shown("Ferry tracker", (data) =>
-    privateCopy(
-      hostedServer({
-        operation: { stage: "building", sourceVersion: 3, startedAt: new Date().toISOString() },
-      })(data),
-    ),
-  );
-  expect(status()).toMatch(/^Only you can open it·Publishing… 0:0\dCancel$/u);
-  expect(button("Share with a link")?.disabled).toBe(true);
-});
-
-const day = (at: string) =>
-  new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "short" });
-
-it("keeps a private copy until its cleanup and shares it again without deploying", async () => {
-  const cleanupAt = new Date(Date.UTC(2026, 11, 12, 12)).toISOString();
-  const { pluginId, click, commands, status } = await shown("Ferry tracker", (data) =>
-    privateCopy(
-      hostedServer({
-        status: "unshared",
-        live: { sourceVersion: 3, deployedAt: new Date().toISOString() },
-        unsharedAt: new Date().toISOString(),
-        cleanupAt,
-      })(data),
-    ),
-  );
-  expect(status()).toBe(`Only you can open it·Cloud copy kept until ${day(cleanupAt)}`);
-  await click("Share with a link");
-  expect(commands()).toEqual([
-    expect.objectContaining({ type: "plugins.share.grant", pluginId, kind: "link" }),
-  ]);
-});
-
-it("republishes an archived private copy without changing its audience", async () => {
-  const archivedAt = new Date(Date.UTC(2026, 10, 20, 12)).toISOString();
-  const { pluginId, button, click, commands, status } = await shown("Ferry tracker", (data) =>
-    privateCopy(hostedServer({ status: "archived", archivedAt })(data)),
-  );
-  expect(status()).toBe(`Only you can open it·Archived ${day(archivedAt)}Publish again`);
-  expect(button("Copy link")).toBeUndefined();
-  expect(button("Logs")).toBeUndefined();
-  expect(button("Delete cloud copy")).toBeDefined();
-  await click("Publish again");
-  expect(commands()).toEqual([
-    expect.objectContaining({ type: "plugins.hosted.deploy", pluginId, version: 3 }),
-  ]);
-});
-
-it("wakes a shared archived copy on its existing link", async () => {
-  const archivedAt = new Date(Date.UTC(2026, 10, 20, 12)).toISOString();
-  const { pluginId, button, click, commands, status } = await shown(
-    "Ferry tracker",
-    hostedServer({ status: "archived", live: null, archivedAt }),
-  );
-  expect(status()).toBe(`Link asleep since ${day(archivedAt)}Publish again`);
-  expect(button("Copy link")?.disabled).toBe(false);
-  await click("Publish again");
-  expect(commands()).toEqual([
-    expect.objectContaining({ type: "plugins.hosted.deploy", pluginId, version: 3 }),
-  ]);
-});
-
-it("shows settings for a static hosted copy with no server environment, volume, or logs", async () => {
+it("shows a static copy without a server's environment, saved data, restart or logs", async () => {
   const { section, button, status } = await shown(
     "Trip budget",
-    hostedServer({
-      kind: "static",
-      status: "live",
-      live: { sourceVersion: 3, deployedAt: new Date().toISOString() },
-    }),
+    hostedServer({ kind: "static", status: "live", live }),
   );
   expect(status()).toBe("Live");
   expect(button("Logs")).toBeUndefined();
+  expect(button("Restart")).toBeUndefined();
   expect(section.textContent).not.toContain("Environment");
   expect(section.textContent).not.toContain("Saved data");
   expect(section.textContent).toContain("Delete cloud copy");
 });
 
-it("shows the server's persisted data and warns that deleting the hosted copy removes it", async () => {
+it("warns that deleting a server with saved data removes it", async () => {
   const { section, click } = await shown(
     "Ferry tracker",
-    hostedServer({
-      persistentData: true,
-      live: { sourceVersion: 3, deployedAt: new Date().toISOString() },
-    }),
+    hostedServer({ persistentData: true, live }),
   );
-  await click("Delete cloud copy");
   expect(section.textContent).toContain(
     "What people save in this plugin, like accounts and uploads, stays when you update it.",
   );
-  expect(section.textContent).not.toContain("./data");
-  expect(section.querySelector('[role="switch"]')).toBeNull();
+  await click("Delete cloud copy");
   expect(section.textContent).toContain("Delete the cloud copy and everything saved in it?");
 });
 
-it("tests privately and promotes the tested image through the same share action", async () => {
-  const operationId = crypto.randomUUID();
-  const initial = await shown("Server", (data) =>
-    privateCopy(hostedServer({ kind: "server" })(data)),
+it("shares an archived copy again in the one step, waking it on the Home", async () => {
+  const archivedAt = new Date(Date.UTC(2026, 10, 20, 12)).toISOString();
+  const { pluginId, button, choose, commands } = await shown("Ferry tracker", (data) =>
+    privateCopy(hostedServer({ status: "archived", archivedAt })(data)),
   );
-  await initial.click("Test v3 privately");
-  expect(initial.commands()).toEqual([
-    expect.objectContaining({
-      type: "plugins.hosted.deploy",
-      version: 3,
-      previewOnly: "test -w ./data",
-    }),
-  ]);
-  const ready = await shown("Server", (data) =>
-    privateCopy(
-      hostedServer({
-        kind: "server",
-        releases: {
-          current: null,
-          previous: null,
-          hasVolume: false,
-          preview: { state: "verified", sourceVersion: 3, operationId },
-        },
-      })(data),
-    ),
-  );
-  expect(ready.section.textContent).toContain("v3 passed its private check");
-  await ready.click("Share with a link");
-  expect(ready.commands()).toEqual([
-    expect.objectContaining({
-      type: "plugins.hosted.deploy",
-      version: 3,
-      fromPreview: operationId,
-    }),
-    expect.objectContaining({ type: "plugins.share.grant" }),
-  ]);
-});
-
-it("publishes privately and shares the selected cloud copy without pushing another version", async () => {
-  const { commands, button, click } = await shown("Trip budget");
-  await click("Publish v3 privately");
-  expect(commands().map((c) => c.type)).toEqual(["plugins.hosted.deploy"]);
-  expect(button("Copy link")).toBeUndefined();
-  await click("Share with a link");
-  expect(commands().map((c) => c.type)).toEqual(["plugins.hosted.deploy", "plugins.share.grant"]);
-});
-
-it("warns about a detached disk and rolls back the exact prior release only after confirmation", async () => {
-  const current = {
-    id: "hdp_11111111-1111-4111-8111-111111111111",
-    sourceVersion: 3,
-    kind: "static" as const,
-    sourceSha256: "a".repeat(64),
-    persistentData: false,
-  };
-  const previous = {
-    ...current,
-    id: "hdp_22222222-2222-4222-8222-222222222222",
-    kind: "server" as const,
-    sourceVersion: 2,
-    persistentData: true,
-  };
-  const { commands, click, section } = await shown(
-    "Trip budget",
-    hostedServer({
-      kind: "static",
-      live: { sourceVersion: 3, deployedAt: new Date().toISOString() },
-      releases: { current, previous, hasVolume: true },
-    }),
-  );
-  expect(section.textContent).toContain("saved disk is detached");
-  await click("Delete cloud copy");
-  expect(section.textContent).toContain("everything saved");
-  await click("Cancel");
-  await click("Roll back to v2");
-  expect(commands()).toEqual([]);
-  await click("Confirm rollback");
+  expect(button("Logs")).toBeUndefined();
+  expect(button("Delete cloud copy")).toBeDefined();
+  await choose("Anyone with the link");
   expect(commands()).toEqual([
-    expect.objectContaining({
-      type: "plugins.hosted.deploy",
-      version: 2,
-      reuse: { id: previous.id, expectedCurrentId: current.id },
-    }),
+    expect.objectContaining({ type: "plugins.share.grant", pluginId, kind: "link" }),
   ]);
 });

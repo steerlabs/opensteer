@@ -124,6 +124,11 @@ export class PluginHosting {
   readonly #hostedControllers = new Map<AppId, AbortController>();
   readonly #hostedClosing = new AbortController();
   #hostedCleanupRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  #following: Promise<void> | null = null;
+  #followAgain = false;
+  /** A follow publish that could not go out, by app: that version waits out `followCooldownMs`. */
+  readonly #followHeld = new Map<AppId, { readonly version: number; readonly until: number }>();
+  #followRetryTimer: ReturnType<typeof setTimeout> | undefined;
   readonly #revocations = new Set<(pluginId: AppId, accessIds?: readonly string[]) => void>();
   readonly #options: PluginHostingOptions;
   readonly #plugins: PluginStore;
@@ -138,9 +143,11 @@ export class PluginHosting {
   }
 
   /**
-   * Shares a cloud-published app (static or server) with anyone who has the link, recorded with
-   * who granted it. Its result holds no link, for anyone: the link exists only in the person's
-   * own reads of the app and on their screen.
+   * Shares an app with anyone who has the link, recorded with who granted it. An app with no
+   * cloud copy serving or on its way publishes its active version first, as the owner's own
+   * publish: sharing is the one step. A server's link works at once and shows "Starting…" until
+   * its first build answers. Its result holds no link, for anyone: the link exists only in the
+   * person's own reads of the app and on their screen.
    */
   async grantAccess(
     actor: HostingActor,
@@ -148,23 +155,11 @@ export class PluginHosting {
   ): Promise<PluginAccessGrant> {
     const { ownerId, identity } = accessIdentity(actor, command);
     const appId = parseAppId(command.pluginId);
-    return this.#locks.run(appId, async () => {
+    const granted = await this.#locks.run(appId, async () => {
       await this.#readmitCommandActor(actor, ownerId, command);
       const replay = await this.#replayAccessCommand<PluginAccessGrant>(identity);
       if (replay) return replay;
       const hostedApps = this.#options.hostedApps;
-      const current = await this.#plugin(ownerId, appId, "shareable");
-      if (!current.hosted) {
-        const blocker = await hostedApps.blocker();
-        if (blocker) throw raisedBeforeEffect(hostedAppsBlocked(blocker));
-        throw raisedBeforeEffect(
-          new OpensteerError({
-            code: "conflict",
-            reason: "app-share-not-published",
-            message: "Publish this app to Opensteer's cloud before sharing it.",
-          }),
-        );
-      }
       const expiresAt = command.expiresAt ? new Date(command.expiresAt) : null;
       if (expiresAt && expiresAt <= new Date()) {
         throw raisedBeforeEffect(
@@ -174,6 +169,29 @@ export class PluginHosting {
           }),
         );
       }
+      let current = await this.#plugin(ownerId, appId, "shareable");
+      const hosted = current.hosted;
+      // The cloud's own state: a copy it archived while unshared wakes rather than sleeps.
+      const cloud = hosted ? await hostedApps.get(appId).catch(() => null) : null;
+      const status = cloud?.status ?? hosted?.status;
+      if (!hosted || status === "archived" || (!hosted.live && !hosted.operation)) {
+        const blocker = await hostedApps.blocker();
+        if (blocker) throw raisedBeforeEffect(hostedAppsBlocked(blocker));
+        const version = current.version.version;
+        await this.#deployLocked(
+          { kind: "person", ownerId },
+          {
+            type: "plugins.hosted.deploy",
+            pluginId: appId,
+            idempotencyKey: `share:${createHash("sha256").update(JSON.stringify(identity)).digest("hex")}`,
+            version,
+            ...retainedRelease(cloud?.releases, version),
+          },
+        );
+        current = await this.#plugin(ownerId, appId, "shareable");
+      }
+      const copy = current.hosted;
+      if (!copy) throw outcomeUnknown("Opensteer could not confirm the cloud copy.");
       const proposedAccessId = randomUUID();
       const remote = await hostedApps.grantAccess(appId, {
         accessId: proposedAccessId,
@@ -198,10 +216,10 @@ export class PluginHosting {
       if (grant.accessId !== proposedAccessId) {
         await hostedApps.revokeAccess(appId, proposedAccessId).catch(() => undefined);
       }
-      if (current.hosted.status === "unshared" && current.hosted.live) {
+      if (copy.status === "unshared" && copy.live) {
         await this.#hosting
           .updateHostedDeployment(ownerId, appId, {
-            ...current.hosted,
+            ...copy,
             status: "live",
             unsharedAt: null,
             cleanupAt: null,
@@ -212,6 +230,9 @@ export class PluginHosting {
       this.#options.changed(ownerId, appId);
       return grant;
     });
+    // A copy kept from an earlier share may serve an older version: bring it to the active one.
+    this.followShared();
+    return granted;
   }
 
   /** Ends one entry of an app's access list, or every one: the app is private again. */
@@ -260,108 +281,135 @@ export class PluginHosting {
     actor: HostingActor,
     command: HostedDeployCommand,
   ): Promise<{ readonly version: number; readonly operationId: string }> {
+    const appId = parseAppId(command.pluginId);
+    return this.#locks.run(appId, () =>
+      this.#deployLocked(actor, command, { followsActive: true }),
+    );
+  }
+
+  /**
+   * `deploy` under the app's lock, which sharing and following hold already. A shared app's links
+   * serve its active version, so with `followsActive` a publish naming another version is refused:
+   * making that version active is what publishes it.
+   */
+  async #deployLocked(
+    actor: HostingActor,
+    command: HostedDeployCommand,
+    options?: { readonly followsActive?: boolean },
+  ): Promise<{ readonly version: number; readonly operationId: string }> {
     const ownerId = accessOwner(actor);
     const appId = parseAppId(command.pluginId);
-    return this.#locks.run(appId, async () => {
-      const hostedApps = this.#options.hostedApps;
-      const database = this.#database;
-      const operationId = hostedOperationId(ownerId, appId, actor, command);
-      const prepared = await (async () => {
-        const app = await this.#plugin(ownerId, appId);
-        const version = command.version ?? app.version.version;
-        // The same request names the same version; a replay is never a way to ship another.
-        const prior = await hostedAttempt(database, operationId);
-        if (prior) {
-          if (prior.pluginId !== app.id || prior.version !== version) throw namedAnotherVersion();
-          return { prior };
-        }
-        if (app.hosted?.operation) {
-          const own = app.hosted.operation.operationId;
-          const ended = own && (await hostedAttempt(database, own))?.terminalEvidenceAt;
-          if (!ended) throw publishInProgress();
-        }
-        return {
-          app,
-          pinned: await this.#pinHostedSource(actor, command, ownerId, app, version),
-        };
-      })().catch((error: unknown) => {
-        throw error instanceof Error ? raisedBeforeEffect(error) : error;
-      });
-      if ("prior" in prepared) return this.#hostedAnswer(ownerId, appId, prepared.prior);
-      const { app, pinned } = prepared;
-      const recorded = await recordHostedAttempt(
-        database,
-        actor.kind === "person"
-          ? { kind: "person", ownerId }
-          : { kind: "command", ownerId, subject: actor.authority.subject, command },
-        { operationId, pluginId: app.id, source: pinned.source },
-      ).catch((error: unknown) => {
-        throw error instanceof Error ? raisedBeforeEffect(error) : error;
-      });
-      if (recorded.replayed) return this.#hostedAnswer(ownerId, appId, recorded.attempt);
+    const hostedApps = this.#options.hostedApps;
+    const database = this.#database;
+    const operationId = hostedOperationId(ownerId, appId, actor, command);
+    const prepared = await (async () => {
+      const app = await this.#plugin(ownerId, appId);
+      const version = command.version ?? app.version.version;
+      if (
+        options?.followsActive &&
+        app.shared &&
+        !command.previewOnly &&
+        version !== app.version.version &&
+        // Restarting the release links serve now changes nothing they show.
+        !(command.reuse && command.reuse.id === command.reuse.expectedCurrentId)
+      )
+        throw new OpensteerError({
+          code: "conflict",
+          reason: "app-share-follows-active",
+          message: `This app is shared, so its link shows its current version. Make version ${version} current to publish it.`,
+        });
+      // The same request names the same version; a replay is never a way to ship another.
+      const prior = await hostedAttempt(database, operationId);
+      if (prior) {
+        if (prior.pluginId !== app.id || prior.version !== version) throw namedAnotherVersion();
+        return { prior };
+      }
+      if (app.hosted?.operation) {
+        const own = app.hosted.operation.operationId;
+        const ended = own && (await hostedAttempt(database, own))?.terminalEvidenceAt;
+        if (!ended) throw publishInProgress();
+      }
+      return {
+        app,
+        pinned: await this.#pinHostedSource(actor, command, ownerId, app, version),
+      };
+    })().catch((error: unknown) => {
+      throw error instanceof Error ? raisedBeforeEffect(error) : error;
+    });
+    if ("prior" in prepared) return this.#hostedAnswer(ownerId, appId, prepared.prior);
+    const { app, pinned } = prepared;
+    const recorded = await recordHostedAttempt(
+      database,
+      actor.kind === "person"
+        ? { kind: "person", ownerId }
+        : { kind: "command", ownerId, subject: actor.authority.subject, command },
+      { operationId, pluginId: app.id, source: pinned.source },
+    ).catch((error: unknown) => {
+      throw error instanceof Error ? raisedBeforeEffect(error) : error;
+    });
+    if (recorded.replayed) return this.#hostedAnswer(ownerId, appId, recorded.attempt);
 
-      const version = pinned.source.version;
-      let registered: HostedAppSummary;
-      try {
-        registered = await hostedApps.register(app.id, app.name, pinned.source.kind);
-      } catch (error) {
-        if (isRaisedBeforeEffect(error)) {
-          // Refused before anything was kept: the attempt ends here, never sent.
-          await this.#hosting.settleHostedAttempt({
-            pluginId: app.id,
-            attemptId: operationId,
-            outcome: "cancelled",
-          });
-          throw error;
-        }
-        // The cloud may have kept the registration. The attempt ends with its outcome unknown
-        // and is never sent again; a draft the cloud kept becomes this plugin's cloud copy now,
-        // or on its next publish, which registers the same record, or goes with its removal.
+    const version = pinned.source.version;
+    let registered: HostedAppSummary;
+    try {
+      registered = await hostedApps.register(app.id, app.name, pinned.source.kind);
+    } catch (error) {
+      if (isRaisedBeforeEffect(error)) {
+        // Refused before anything was kept: the attempt ends here, never sent.
         await this.#hosting.settleHostedAttempt({
           pluginId: app.id,
           attemptId: operationId,
-          outcome: "contact-lost",
+          outcome: "cancelled",
         });
-        await this.#adoptDraft(ownerId, app.id).catch(() => undefined);
-        throw outcomeUnknown(
-          "Opensteer lost contact with its cloud while registering the publish. Nothing was shipped; publish again.",
-        );
+        throw error;
       }
-      const operation = {
-        stage: "uploading" as const,
-        sourceVersion: version,
-        startedAt: new Date(),
-        operationId,
-        sourceSha256: pinned.source.archiveSha256,
-      };
-      // Written only while the attempt is still open: a Disconnect or cancel that ended it while
-      // `register()` was out leaves it ended, and it is never shipped.
-      const open = await this.#hosting
-        .upsertHostedDeployment(ownerId, app.id, hostedRecord(registered, { operation }))
-        .catch(async (error: unknown) => {
-          if (!(error instanceof OpensteerError && error.code === "not_found")) throw error;
-          // The app was deleted while `register()` was out: its cloud record, which may have
-          // just been made, is owed a removal, and this publish never ships.
-          await this.#hosting.queueHostedCleanup(app.id);
-          await this.#hosting.settleHostedAttempt({
-            pluginId: app.id,
-            attemptId: operationId,
-            outcome: "cancelled",
-          });
-          this.#scheduleHostedCleanupRetry();
-          throw confirmedCommandFailure(error);
+      // The cloud may have kept the registration. The attempt ends with its outcome unknown
+      // and is never sent again; a draft the cloud kept becomes this plugin's cloud copy now,
+      // or on its next publish, which registers the same record, or goes with its removal.
+      await this.#hosting.settleHostedAttempt({
+        pluginId: app.id,
+        attemptId: operationId,
+        outcome: "contact-lost",
+      });
+      await this.#adoptDraft(ownerId, app.id).catch(() => undefined);
+      throw outcomeUnknown(
+        "Opensteer lost contact with its cloud while registering the publish. Nothing was shipped; publish again.",
+      );
+    }
+    const operation = {
+      stage: "uploading" as const,
+      sourceVersion: version,
+      startedAt: new Date(),
+      operationId,
+      sourceSha256: pinned.source.archiveSha256,
+    };
+    // Written only while the attempt is still open: a Disconnect or cancel that ended it while
+    // `register()` was out leaves it ended, and it is never shipped.
+    const open = await this.#hosting
+      .upsertHostedDeployment(ownerId, app.id, hostedRecord(registered, { operation }))
+      .catch(async (error: unknown) => {
+        if (!(error instanceof OpensteerError && error.code === "not_found")) throw error;
+        // The app was deleted while `register()` was out: its cloud record, which may have
+        // just been made, is owed a removal, and this publish never ships.
+        await this.#hosting.queueHostedCleanup(app.id);
+        await this.#hosting.settleHostedAttempt({
+          pluginId: app.id,
+          attemptId: operationId,
+          outcome: "cancelled",
         });
-      this.#options.changed(ownerId, app.id);
-      if (open) {
-        const ship = (signal: AbortSignal) =>
-          this.#shipHosted(ownerId, app, registered, pinned, command, operation, signal);
-        if (pinned.source.kind === "server") this.#startHostedJob(app.id, ship);
-        else await this.#runHostedJob(app.id, ship);
-      }
-      const attempt = await hostedAttempt(database, operationId);
-      if (!attempt) throw outcomeUnknown("Opensteer could not confirm the cloud publish finished.");
-      return this.#hostedAnswer(ownerId, app.id, attempt, { shipped: true });
-    });
+        this.#scheduleHostedCleanupRetry();
+        throw confirmedCommandFailure(error);
+      });
+    this.#options.changed(ownerId, app.id);
+    if (open) {
+      const ship = (signal: AbortSignal) =>
+        this.#shipHosted(ownerId, app, registered, pinned, command, operation, signal);
+      if (pinned.source.kind === "server") this.#startHostedJob(app.id, ship);
+      else await this.#runHostedJob(app.id, ship);
+    }
+    const attempt = await hostedAttempt(database, operationId);
+    if (!attempt) throw outcomeUnknown("Opensteer could not confirm the cloud publish finished.");
+    return this.#hostedAnswer(ownerId, app.id, attempt, { shipped: true });
   }
 
   /** Writes the cloud's record of a plugin that has no cloud copy here, when the cloud has one. */
@@ -692,6 +740,7 @@ export class PluginHosting {
         });
       }
     }
+    this.followShared();
   }
 
   /** Stops following deploys; the cloud carries them on and the next start picks them up. */
@@ -703,6 +752,8 @@ export class PluginHosting {
     this.#hostedClosing.abort();
     for (const controller of this.#hostedControllers.values()) controller.abort();
     this.#hostedControllers.clear();
+    clearTimeout(this.#followRetryTimer);
+    await this.followed();
     await Promise.allSettled(this.#hostedJobs);
   }
 
@@ -940,6 +991,8 @@ export class PluginHosting {
     });
     const owner = ownerId ?? (await this.#plugins.owner(appId));
     if (settled && owner) this.#options.changed(owner, appId);
+    // A newer version may have arrived while this one was in flight.
+    if (settled) this.followShared();
   }
 
   /** Settles on a terminal answer, or follows the attempt until there is one. */
@@ -1508,6 +1561,91 @@ export class PluginHosting {
     );
   }
 
+  /**
+   * Brings every shared app's links to its active version: a new version publishes on its own,
+   * one at a time per app, the newest once the one in flight settles. Calls coalesce; a failed
+   * version stays failed until the next version or the person's retry. A Home that cannot
+   * publish now (signed out, cloud away) waits for the next change.
+   */
+  followShared(): void {
+    if (this.#hostedClosing.signal.aborted) return;
+    if (this.#following) {
+      this.#followAgain = true;
+      return;
+    }
+    this.#following = this.#followOnce()
+      .catch(() => undefined)
+      .finally(() => {
+        this.#following = null;
+        if (this.#followAgain) {
+          this.#followAgain = false;
+          this.followShared();
+        }
+      });
+  }
+
+  /** Settles once no follow pass runs or is owed: for tests and an orderly close. */
+  async followed(): Promise<void> {
+    while (this.#following) await this.#following;
+  }
+
+  async #followOnce(): Promise<void> {
+    const behind = await this.#hosting.listSharedBehind();
+    if (!behind.length) return;
+    // A Home that cannot publish now (signed out, cloud away) looks again in a while.
+    if (await this.#options.hostedApps.blocker()) return this.#followLater();
+    for (const { ownerId, pluginId } of behind) {
+      if (this.#hostedClosing.signal.aborted) return;
+      const appId = parseAppId(pluginId);
+      await this.#locks
+        .run(appId, async () => {
+          const app = await this.#plugin(ownerId, appId, "shareable").catch(() => null);
+          const hosted = app?.hosted;
+          if (!app?.shared || !hosted || hosted.operation) return;
+          const version = app.version.version;
+          if (hosted.live?.sourceVersion === version || hosted.failure?.sourceVersion === version)
+            return;
+          if (await openHostedAttempt(this.#database, appId)) return;
+          const held = this.#followHeld.get(appId);
+          if (held?.version === version && held.until > Date.now()) return;
+          await this.#deployLocked(
+            { kind: "person", ownerId },
+            {
+              type: "plugins.hosted.deploy",
+              pluginId: appId,
+              idempotencyKey: `follow:${randomUUID()}`,
+              version,
+              ...retainedRelease(
+                (await this.#options.hostedApps.get(appId).catch(() => null))?.releases,
+                version,
+              ),
+            },
+          ).then(
+            () => this.#followHeld.delete(appId),
+            (error: unknown) => {
+              // Refused or lost before it shipped: this version waits rather than retrying at
+              // once, which the refusal's own change notice would otherwise start.
+              this.#followHeld.set(appId, { version, until: Date.now() + followCooldownMs });
+              this.#followLater();
+              throw error;
+            },
+          );
+        })
+        // One app's refusal never holds back the others.
+        .catch(() => undefined);
+    }
+  }
+
+  /** One later pass, for an app held back or a Home that could not publish. */
+  #followLater(): void {
+    if (this.#followRetryTimer || this.#hostedClosing.signal.aborted) return;
+    this.#followRetryTimer = setTimeout(() => {
+      this.#followRetryTimer = undefined;
+      this.followShared();
+    }, followCooldownMs);
+    this.#followRetryTimer.unref?.();
+  }
+
   async drainCleanups(): Promise<void> {
     for (const pending of await this.#hosting.listPendingHostedCleanups()) {
       const appId = parseAppId(pending);
@@ -1550,6 +1688,19 @@ function accessIdentity(
       authoritySource: { kind: "user-session", userId: actor.ownerId },
     },
   };
+}
+
+/**
+ * The cloud's retained release of `version`, to start again instead of building: waking an
+ * archived copy, or a rollback to the version before, ships its exact image and keeps its disk.
+ */
+/** How long a shared app's version waits after its follow publish could not go out. */
+const followCooldownMs = 60_000;
+
+function retainedRelease(releases: HostedAppSummary["releases"], version: number) {
+  const current = releases?.current;
+  const release = [current, releases?.previous].find((each) => each?.sourceVersion === version);
+  return current && release ? { reuse: { id: release.id, expectedCurrentId: current.id } } : {};
 }
 
 /**

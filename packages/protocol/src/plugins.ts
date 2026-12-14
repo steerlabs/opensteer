@@ -175,6 +175,8 @@ export const PluginSummaryViewSchema = z.object({
   taskId: ThreadIdSchema.nullable(),
   /** Its server part; null when it has none. */
   server: PluginServerSummaryViewSchema.nullable(),
+  /** Whether anyone with a link may open its page now. Absent from a Home before it said. */
+  shared: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
 });
 export type PluginSummaryView = z.infer<typeof PluginSummaryViewSchema>;

@@ -115,7 +115,8 @@ const has = (sheet: string | undefined, label: string) => {
 };
 async function press(sheet: string | undefined, label: string) {
   const found = row(page(sheet), (candidate) => candidate.label === label);
-  if (found?.kind !== "button" && found?.kind !== "primary") throw new Error(`No button ${label}`);
+  if (found?.kind !== "button" && found?.kind !== "primary" && found?.kind !== "choice")
+    throw new Error(`No button ${label}`);
   if (found.disabled) throw new Error(`${label} is disabled`);
   await act(async () => found.onPress());
 }
@@ -268,7 +269,12 @@ it("keeps device data tools out of the plugin catalog", async () => {
   expect(rows(page()).some(({ label }) => label === "Apple Messages")).toBe(false);
 });
 
-it("makes the first link from a private version only after publishing it", async () => {
+/** Plugin detail as a Home shows it with no cloud copy yet, and `share` as it says. */
+async function privateApp(share: {
+  available: boolean;
+  hostedAvailable: boolean;
+  hostedBlocker?: "signed-out";
+}) {
   const client = await host();
   const get = client.rpc["plugins.get"];
   Object.defineProperty(client, "rpc", {
@@ -283,7 +289,7 @@ it("makes the first link from a private version only after publishing it", async
             ...read.data,
             plugin: { ...read.data.plugin, version: 3 },
             hosted: null,
-            share: { available: false, hostedAvailable: true, entries: [] },
+            share: { ...share, entries: [] },
           },
         };
       },
@@ -291,15 +297,36 @@ it("makes the first link from a private version only after publishing it", async
   });
   const dispatch = vi.spyOn(client, "dispatch").mockResolvedValue({ type: "ok" } as never);
   await render(detail("plg_linear"));
-  await until(() => has(undefined, "Make a link"), "private app loaded");
-  await press(undefined, "Make a link");
+  await until(() => has(undefined, "Anyone with the link"), "private app loaded");
+  return dispatch;
+}
+
+it("shares a private app in one step", async () => {
+  const dispatch = await privateApp({ available: false, hostedAvailable: true });
+  const choice = (label: string) => row(page(), (candidate) => candidate.label === label);
+  expect(choice("Only you")).toMatchObject({ kind: "choice", selected: true });
+  expect(has(undefined, "Copy link")).toBe(false);
+  await press(undefined, "Anyone with the link");
   expect(dispatch.mock.calls.map(([command]) => command)).toMatchObject([
-    { type: "plugins.hosted.deploy", pluginId: "plg_linear", version: 3 },
     { type: "plugins.share.grant", pluginId: "plg_linear", kind: "link" },
   ]);
 });
 
-it("manages one plugin's name, links, cloud copy and versions, and offers no approval mode", async () => {
+it("says what keeps an app from sharing", async () => {
+  const dispatch = await privateApp({
+    available: false,
+    hostedAvailable: false,
+    hostedBlocker: "signed-out",
+  });
+  expect(row(page(), (candidate) => candidate.label === "Anyone with the link")).toMatchObject({
+    disabled: true,
+    detail: "Sign in to share",
+  });
+  await expect(press(undefined, "Anyone with the link")).rejects.toThrow(/disabled/u);
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("manages one plugin's name, sharing, cloud copy and versions, and offers no approval mode", async () => {
   const client = await host();
   const get = client.rpc["plugins.get"];
   const logs = vi.fn(async () => ({
@@ -312,6 +339,13 @@ it("manages one plugin's name, links, cloud copy and versions, and offers no app
     },
   }));
   const createdAt = "2026-11-16T09:00:00.000Z";
+  const current = {
+    id: "hdp_11111111-1111-4111-8111-111111111111",
+    sourceVersion: 2,
+    kind: "server" as const,
+    sourceSha256: "a".repeat(64),
+    persistentData: false,
+  };
   Object.defineProperty(client, "rpc", {
     value: {
       ...client.rpc,
@@ -338,12 +372,14 @@ it("manages one plugin's name, links, cloud copy and versions, and offers no app
             },
             hosted: {
               deploymentId: "hst_linear",
+              kind: "server",
               url: "https://linear.cloud.example",
               live: { sourceVersion: 2, deployedAt: createdAt },
               operation: null,
               failure: null,
               persistentData: false,
               envKeys: [],
+              releases: { current, previous: null, hasVolume: false },
               updatedAt: createdAt,
             },
           },
@@ -370,22 +406,27 @@ it("manages one plugin's name, links, cloud copy and versions, and offers no app
     }),
   );
 
-  await press(undefined, "Make a link");
-  expect(dispatch).toHaveBeenLastCalledWith(
-    expect.objectContaining({ type: "plugins.share.grant", pluginId: "plg_linear", kind: "link" }),
-  );
-  const link = row(page(), (candidate) => candidate.label === "Copy link");
-  if (link?.kind !== "button") throw new Error("No link row");
-  await act(async () => link.actions!.find(({ label }) => label === "Turn off")!.onPress());
+  expect(row(page(), (candidate) => candidate.label === "Anyone with the link")).toMatchObject({
+    selected: true,
+  });
+  expect(has(undefined, "Live")).toBe(true);
+  expect(has(undefined, "Send link")).toBe(true);
+
+  await press(undefined, "Restart server");
   expect(dispatch).toHaveBeenLastCalledWith(
     expect.objectContaining({
-      type: "plugins.share.revoke",
+      type: "plugins.hosted.deploy",
       pluginId: "plg_linear",
-      accessId: "00000000-0000-4000-8000-0000000000a1",
+      version: 2,
+      reuse: { id: current.id, expectedCurrentId: current.id },
     }),
   );
 
-  expect(has(undefined, "Live · version 2")).toBe(true);
+  await press(undefined, "Only you");
+  expect(dispatch).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "plugins.share.revoke", pluginId: "plg_linear" }),
+  );
+
   await press(undefined, "Show logs");
   await until(() => has("Linear logs", "listening on 8080"), "the logs were read");
   expect(logs).toHaveBeenCalledWith({ pluginId: "plg_linear" });

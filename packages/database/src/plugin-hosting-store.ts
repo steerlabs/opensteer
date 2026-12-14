@@ -685,6 +685,40 @@ export class PluginHostingStore {
     return rows.flatMap((row) => (row.stage ? [{ ...row, stage: row.stage }] : []));
   }
 
+  /**
+   * Shared apps whose links do not serve their active version yet: a live link, a shareable page,
+   * no publish in flight, and an active version that is neither live nor the last one that failed.
+   * A failed version waits for the next version or the person's retry, never a loop.
+   */
+  async listSharedBehind(): Promise<
+    Array<{ readonly ownerId: UserId; readonly pluginId: string; readonly version: number }>
+  > {
+    const rows = await this.database
+      .selectFrom("pluginHostedDeployments as hosted")
+      .innerJoin("plugins as plugin", "plugin.id", "hosted.pluginId")
+      .innerJoin("pluginVersions as version", (join) =>
+        join
+          .onRef("version.pluginId", "=", "plugin.id")
+          .onRef("version.version", "=", "plugin.activeVersion"),
+      )
+      .select(["plugin.ownerId as ownerId", "plugin.id as pluginId", "version.version as version"])
+      .where("plugin.deleting", "=", false)
+      .where("version.pageSource", "in", ["pages", "server"])
+      .where("hosted.operationStage", "is", null)
+      .where(sql<boolean>`hosted.live_version is distinct from plugin.active_version`)
+      .where(sql<boolean>`hosted.failure_version is distinct from plugin.active_version`)
+      .where(
+        sql<boolean>`exists (
+        select 1 from plugin_access access where access.plugin_id = plugin.id
+          and access.revoked_at is null
+          and (access.expires_at is null or access.expires_at > now())
+      )`,
+      )
+      .orderBy("plugin.id")
+      .execute();
+    return rows;
+  }
+
   /** Pending cloud hosted-app removals that survived local HTML replacement, offline delete, or reconnect. */
   async listPendingHostedCleanups(): Promise<string[]> {
     const rows = await this.database
