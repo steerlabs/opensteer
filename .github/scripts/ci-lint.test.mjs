@@ -36,7 +36,7 @@ test("the lint job runs every check it ran one after another", () => {
     "pnpm audit --prod --audit-level=high",
     "node --test scripts/security/casa-readiness-check.test.mjs",
     "node scripts/security/casa-readiness-check.mjs",
-    "node .github/scripts/ci-stable-api.mjs",
+    "node .github/scripts/ci-released-api.mjs",
     "pnpm exec tsx scripts/quarantine.ts",
     "pnpm exec tsx scripts/account-wire.ts",
     "pnpm exec vitest run tests/product-name-spelling.test.ts tests/docs-references.test.ts tests/telemetry-docs.test.ts apps/control-plane/src/server/monitoring-files.test.ts",

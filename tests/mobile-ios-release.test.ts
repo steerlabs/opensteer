@@ -668,6 +668,22 @@ describe("the workflow", () => {
     for (const command of commands) expect(script).toContain(`"  ${command} `);
   });
 
+  it("uses current policy for every iPhone upload and OTA, including promotions of old commits", () => {
+    for (const job of ["beta", "approve_stable", "stable_build", "stable_publish"]) {
+      const runs = workflow.jobs[job]!.steps.map((step) => step.run ?? "").join("\n");
+      const gate = runs.indexOf(
+        `ci-released-api.mjs --candidate ${job === "beta" ? "ios-testflight" : "ios-app-store"} "$SHA"`,
+      );
+      expect(gate).toBeGreaterThanOrEqual(0);
+      if (job === "approve_stable")
+        expect(runs.indexOf("ios-manual-release.mjs")).toBeGreaterThan(gate);
+      else {
+        expect(runs.indexOf('git checkout --detach "$SHA"')).toBeGreaterThan(gate);
+        expect(runs.indexOf("mobile-ios-release.ts")).toBeGreaterThan(gate);
+      }
+    }
+  });
+
   it("puts stable behind the mobile-stable environment, and gives only the recorder write access", () => {
     expect(workflow.jobs["approve_stable"]?.environment).toBe("mobile-stable");
     for (const [name, job] of Object.entries(workflow.jobs)) {

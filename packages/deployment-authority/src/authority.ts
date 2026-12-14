@@ -1,4 +1,10 @@
 import {
+  windowCompatibility,
+  type HostApiCompatibility,
+  type ServedApiVersions,
+} from "./api-window.js";
+export type { HostApiCompatibility, ServedApiVersions } from "./api-window.js";
+import {
   CanonicalOriginSchema,
   DeploymentIdSchema,
   DeploymentKindSchema,
@@ -63,11 +69,6 @@ export const minimumHostApiVersion = 80;
  * literal.
  */
 export const interfaceEpoch = 1;
-/** The inclusive API window an app or Home understands. */
-export interface ServedApiVersions {
-  readonly minimum: number;
-  readonly current: number;
-}
 export const hostApiVersions: ServedApiVersions = {
   minimum: minimumHostApiVersion,
   current: hostApiVersion,
@@ -103,15 +104,6 @@ function statedVersion(stated: unknown): number | null {
         ? Number(stated)
         : Number.NaN;
   return Number.isSafeInteger(version) ? version : null;
-}
-
-function windowCompatibility(
-  home: ServedApiVersions,
-  app: ServedApiVersions,
-): HostApiCompatibility {
-  if (home.current < app.minimum) return "host-too-old";
-  if (home.minimum > app.current) return "client-too-old";
-  return "compatible";
 }
 
 /** Speak the highest common version, or refuse when the windows do not overlap. */
@@ -306,9 +298,6 @@ export function hostIdentityProofBytes(input: {
     })}`,
   );
 }
-
-/** Whether this tree can speak to the Host that served a descriptor. */
-export type HostApiCompatibility = "client-too-old" | "compatible" | "host-too-old";
 
 /**
  * Read a Host's epoch out of an unparsed descriptor.

@@ -30,6 +30,15 @@ The iPhone app ships on two tracks of one App Store listing, run by
   `store_build` forces that build, for example after App Review rejects one. Promoting an older
   beta rolls stable back; every approved promotion republishes, even a beta stable had before.
 
+Before a new store build, the workflow sets the iOS version to manual release through App Store
+Connect. Its team key (`APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `APPLE_API_KEY_P8`) needs permission
+to manage App Store versions. EAS uploads the IPA. When submitting for review in App Store Connect,
+keep **Manually release this version** selected. After approval, publish the paired desktop and
+refresh `packages/deployment-authority/src/released-api.ts`. From current main with all tags fetched,
+run `node .github/scripts/ci-released-api.mjs --candidate ios-app-store <approved-commit-sha>`
+before clicking **Release This Version**. If either release would break a pairing, first ship a
+version supporting both API windows. Record the phone once Apple lists it.
+
 Who gets an update and which binaries can run it are kept apart. The channel decides who gets it:
 EAS writes the profile's channel into each build. The fingerprint decides which binaries can run it,
 and the channel is not part of it. So the beta and stable builds of a commit share one fingerprint,

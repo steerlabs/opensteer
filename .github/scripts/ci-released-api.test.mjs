@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { releasedApiGaps } from "../../packages/deployment-authority/src/released-api.ts";
+import { buildTag, updateTag } from "../../scripts/mobile-ios-release.ts";
+import { checkCandidate, checkReleasedApis } from "./ci-released-api.mjs";
+
+function fixture(t) {
+  const root = mkdtempSync(path.join(tmpdir(), "released-api-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync("git", ["-C", root, ...args], { stdio: "pipe", encoding: "utf8" }).trim();
+  const file = path.join(root, "packages/deployment-authority/src/authority.ts");
+  mkdirSync(path.dirname(file), { recursive: true });
+  git("init", "-b", "main");
+  git("config", "user.name", "CI Test");
+  git("config", "user.email", "ci@opensteer.invalid");
+  git("config", "commit.gpgsign", "false");
+  const commit = (current, minimum) => {
+    writeFileSync(
+      file,
+      `export const hostApiVersion = ${current};\n` +
+        (minimum === undefined ? "" : `export const minimumHostApiVersion = ${minimum};\n`),
+    );
+    git("add", ".");
+    git("commit", "-m", `API ${current}`);
+    return git("rev-parse", "HEAD");
+  };
+  const tag = (name) => git("tag", "--no-sign", name);
+  const group = "1".repeat(8) + "-1111-4111-8111-111111111111";
+  const fingerprint = "a".repeat(40);
+  const ota = (track, version, hash = fingerprint) => updateTag(track, version, hash, group);
+  commit(66);
+  tag("desktop-v0.1.9");
+  tag(ota("beta", "0.1.9"));
+  tag("v0.1.9-insider");
+  const old = commit(67);
+  tag("desktop-v0.1.10");
+  tag(buildTag("stable", "0.1.8", fingerprint));
+  const current = commit(80, 80);
+  tag("v0.1.10-insider");
+  tag(ota("beta", "0.1.10"));
+  tag(buildTag("stable", "0.1.11", "b".repeat(40)));
+  tag(ota("stable", "0.1.11", "b".repeat(40)));
+  const releases = [
+    { surface: "desktop-stable", version: "0.1.10", minimum: 67, current: 67 },
+    { surface: "desktop-beta", version: "0.1.10", minimum: 80, current: 80 },
+    { surface: "ios-app-store", version: "0.1.8", minimum: 67, current: 67 },
+    { surface: "ios-testflight", version: "0.1.10", minimum: 80, current: 80 },
+  ];
+  return { root, git, commit, tag, ota, old, current, releases };
+}
+
+test("checks numeric tag order, historical exact APIs, and the live App Store fingerprint only", async (t) => {
+  const f = fixture(t);
+  f.commit(81, 80);
+  await checkReleasedApis(f);
+  for (const entry of f.releases) {
+    const releases = f.releases.map((r) => (r === entry ? { ...r, current: r.current + 1 } : r));
+    await assert.rejects(checkReleasedApis({ ...f, releases }), new RegExp(entry.surface));
+    const missing = f.releases.filter((r) => r !== entry);
+    for (const incomplete of [missing, [...missing, missing[0]]])
+      await assert.rejects(checkReleasedApis({ ...f, releases: incomplete }), /exactly one/);
+  }
+  f.tag(f.ota("stable", "0.1.12"));
+  await assert.rejects(checkReleasedApis(f), /ios-app-store/);
+});
+
+test("checks published Beta releases, skips drafts and unassociated tags, and verifies Apple independently", async (t) => {
+  const f = fixture(t);
+  f.tag("v0.1.12-insider");
+  f.tag("v0.1.11-insider");
+  let version = "0.1.8";
+  const request = async (url) => {
+    if (url.includes("itunes.apple.com"))
+      return Response.json({ results: [{ trackId: 6790934479, version }] });
+    const tag = url.split("/").at(-1);
+    return tag === "v0.1.12-insider"
+      ? new Response(null, { status: 404 })
+      : Response.json({ draft: tag === "v0.1.11-insider", prerelease: true, tag_name: tag });
+  };
+  await checkReleasedApis({ ...f, request });
+  version = "0.1.11";
+  await assert.rejects(checkReleasedApis({ ...f, request }), /Apple lists 0.1.11/);
+  await assert.rejects(
+    checkReleasedApis({ ...f, request: async () => new Response(null, { status: 503 }) }),
+    /503/,
+  );
+});
+
+test("fails closed on missing tags or an unreadable API", async (t) => {
+  const f = fixture(t);
+  f.git("tag", "-d", "desktop-v0.1.9", "desktop-v0.1.10");
+  await assert.rejects(checkReleasedApis(f), /No published desktop-stable/);
+  f.commit("unknown");
+  f.tag("desktop-v0.1.11");
+  await assert.rejects(checkReleasedApis(f), /Cannot read/);
+});
+
+test("a candidate may close gaps but cannot swap one for a different app or Home", (t) => {
+  const { root, old, current, commit, releases } = fixture(t);
+  const bridge = commit(80, 67);
+  const check = (surface, sha) => checkCandidate(surface, sha, root, releases);
+  for (const { surface } of releases) check(surface, bridge);
+  check("ios-testflight", current);
+  assert.throws(() => check("ios-app-store", current), /ios-app-store -> desktop-stable/);
+  assert.throws(() => check("ios-testflight", old), /ios-testflight -> desktop-beta/);
+  assert.throws(() => check("desktop-stable", current), /ios-app-store -> desktop-stable/);
+  assert.throws(() => check("desktop-beta", old), /ios-testflight -> desktop-beta/);
+  assert.throws(() => check("unknown", current), /Unknown release/);
+  assert.throws(() => check("ios-testflight", "main"), /exact release SHA/);
+  const closed = releases.map((r) => ({ ...r, minimum: 67, current: 80 }));
+  closed[0] = releases[0];
+  assert.deepEqual(releasedApiGaps(closed), []);
+  assert.throws(
+    () => checkCandidate("ios-testflight", current, root, closed),
+    /ios-testflight -> desktop-stable/,
+  );
+});

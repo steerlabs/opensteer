@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
+import { checkCandidate } from "./ci-released-api.mjs";
 import { releaseGateStep, releaseGating } from "./ci-release-gate.mjs";
 const { deriveReleaseVersion } = createRequire(import.meta.url)(
   "../../scripts/release-version.cjs",
@@ -13,6 +14,7 @@ const repo = "steerlabs/opensteer";
 /** Changes that never reach a desktop, APK or Account image: documentation and CI only. */
 export const unreleasedPaths = [
   "docs/**",
+  "packages/deployment-authority/src/released-api.ts",
   "README.md",
   "AGENTS.md",
   "CHANGELOG*.md",
@@ -398,6 +400,10 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
           : (() => {
               throw Error("Expected preflight or discover");
             })();
+    // Catch a blocked promotion before building. The publisher checks again against
+    // live releases just before making a draft public, including reused drafts.
+    if (process.argv[2] === "preflight" && !result.superseded && process.env.PUBLISH === "true")
+      checkCandidate(`desktop-${result.channel}`, result.sha);
     if (result.superseded)
       console.log(`::notice::Release source ${result.sha} superseded by ${result.supersededBy}`);
     appendFileSync(

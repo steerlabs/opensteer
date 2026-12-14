@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import {
   HostDescriptorSchema,
   existingApiGaps,
-  hostApiCompatibility,
+  releasedApiGaps,
   releasedApis,
   type ReleasedApi,
   hostApiVersion,
@@ -153,9 +153,13 @@ function windowBreaks(baseline: PersonalWire, current: PersonalWire): string[] {
   return [...new Set(breaks)];
 }
 
-function excludedByFloorMove(baseline: number, floor: number, releases: readonly ReleasedApi[]) {
+function excludedByFloorMove(
+  baseline: number,
+  floor: number,
+  releases: readonly Pick<ReleasedApi, "surface" | "current">[],
+) {
   if (floor <= baseline) return [];
-  return releases.filter(({ current }) => current < floor).map(({ release }) => release);
+  return releases.filter(({ current }) => current < floor).map(({ surface }) => surface);
 }
 
 describe("personal wire compatibility", () => {
@@ -229,33 +233,44 @@ describe("personal wire compatibility", () => {
     ).toBe(false);
   });
 
-  it("allows only the original API 80 gaps, and retires them as releases change", () => {
-    // This list can only shrink. Even a refreshed wire baseline cannot excuse a new gap.
-    const originalGaps = ["Stable desktop (desktop-v0.1.808)", "iPhone App Store 0.1.803"];
-    expect(existingApiGaps.filter((name) => !originalGaps.includes(name))).toEqual([]);
-    const gaps = releasedApis
-      .filter(
-        ({ minimum, current }) =>
-          hostApiCompatibility({
-            kind: "personal",
-            apiVersion: minimum,
-            currentApiVersion: current,
-          }) !== "compatible",
+  it("pairs every live app with both Homes and retires gaps as they close", () => {
+    const original = [
+      "desktop-beta -> desktop-stable",
+      "desktop-stable -> desktop-beta",
+      "ios-app-store -> desktop-beta",
+      "ios-testflight -> desktop-stable",
+    ];
+    expect(existingApiGaps.filter((pair) => !original.includes(pair))).toEqual([]);
+    expect(releasedApiGaps(releasedApis)).toEqual(existingApiGaps);
+    // A regenerated baseline must not bypass the floor check. Only the original
+    // 67-only releases predate this tree's 80 floor.
+    for (const release of releasedApis) {
+      expect(release.minimum).toBeLessThanOrEqual(hostApiVersion);
+      if (
+        minimumHostApiVersion === 80 &&
+        release.current === 67 &&
+        ((release.surface === "desktop-stable" && release.version === "0.1.808") ||
+          (release.surface === "ios-app-store" && release.version === "0.1.803"))
       )
-      .map(({ release }) => release);
-    expect(gaps, "Live releases outside this tree's API window").toEqual(
-      minimumHostApiVersion === 80 ? existingApiGaps : [],
-    );
+        continue;
+      expect(release.current, release.surface).toBeGreaterThanOrEqual(minimumHostApiVersion);
+    }
+    expect(releasedApis.map((r) => r.surface).sort()).toEqual([
+      "desktop-beta",
+      "desktop-stable",
+      "ios-app-store",
+      "ios-testflight",
+    ]);
   });
 
   it("checks every live release on a floor increase, including existing gaps", () => {
     const releases = [
-      { release: "behind", minimum: 67, current: 67 },
-      { release: "at floor", minimum: 80, current: 80 },
-      { release: "ahead", minimum: 80, current: 81 },
-    ];
+      { surface: "ios-app-store", current: 67 },
+      { surface: "desktop-stable", current: 80 },
+      { surface: "desktop-beta", current: 81 },
+    ] as const;
     expect(excludedByFloorMove(80, 80, releases)).toEqual([]);
-    expect(excludedByFloorMove(80, 81, releases)).toEqual(["behind", "at floor"]);
+    expect(excludedByFloorMove(80, 81, releases)).toEqual(["ios-app-store", "desktop-stable"]);
     expect(excludedByFloorMove(80, 81, releases.slice(2))).toEqual([]);
   });
 

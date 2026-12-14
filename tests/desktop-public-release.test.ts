@@ -285,6 +285,14 @@ interface FakeRelease {
 // the list grows with every push.
 function releaseApi(releases: FakeRelease | readonly FakeRelease[], args: readonly string[]) {
   const all = [releases].flat();
+  if (args[0] === ".github/scripts/ci-released-api.mjs") {
+    expect(args.slice(1)).toEqual([
+      "--candidate",
+      expect.stringMatching(/^desktop-(stable|beta)$/u),
+      sourceSha,
+    ]);
+    return "";
+  }
   if (args.includes("--paginate")) throw new Error("Listed every release");
   if (args[0] === "ls-remote") {
     const glob = args.at(-1)!.replace(/^refs\/tags\//u, "");
@@ -427,6 +435,25 @@ it("binds publication to the verified ZIP and requires certification for Stable"
       sourceSha: "f".repeat(40),
     }),
   ).rejects.toThrow(/source/u);
+  await expect(
+    publish(
+      "steerlabs/opensteer",
+      tag,
+      async (exe, args, options) => {
+        if (exe === "node") {
+          expect(args).toEqual([
+            ".github/scripts/ci-released-api.mjs",
+            "--candidate",
+            "desktop-beta",
+            sourceSha,
+          ]);
+          throw Error("Incompatible app and Home");
+        }
+        return provider(certified)(exe, args, options);
+      },
+      expected,
+    ),
+  ).rejects.toThrow(/Incompatible app/);
   expect(patches).toBe(0);
   await publish("steerlabs/opensteer", tag, provider(certified), expected);
   expect(patches).toBe(1);
@@ -470,7 +497,7 @@ it("publishes only verified drafts through a fake provider and rechecks anonymou
             ? "tampered"
             : await readFile(path.join(dir, name)),
         );
-    } else if (exe === "gh" || exe === "git") return releaseApi(release, args);
+    } else if (exe === "gh" || exe === "git" || exe === "node") return releaseApi(release, args);
     else if (exe === "curl") {
       expect(args).not.toContain("Authorization");
       const dest = args[args.indexOf("-o") + 1]!;

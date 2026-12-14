@@ -1,0 +1,133 @@
+import { execFileSync } from "node:child_process";
+import {
+  existingApiGaps,
+  releasedApiGaps,
+  releasedApis,
+} from "../../packages/deployment-authority/src/released-api.ts";
+import { compareVersions, trackRecords } from "../../scripts/mobile-ios-release.ts";
+
+const authority = "packages/deployment-authority/src/authority.ts";
+const stable = /^desktop-v(\d+\.\d+\.\d+)$/u;
+const beta = /^v(\d+\.\d+\.\d+)-insider$/u;
+
+function git(root, ...args) {
+  return execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: "pipe" }).trim();
+}
+
+function apiAt(root, ref) {
+  const source = git(root, "show", `${ref}:${authority}`);
+  const read = (name) => {
+    const match = new RegExp(`^export const ${name} = ([1-9][0-9]*);$`, "m").exec(source);
+    if (!Number.isSafeInteger(Number(match?.[1]))) throw Error(`Cannot read ${name} at ${ref}`);
+    return Number(match[1]);
+  };
+  const current = read("hostApiVersion");
+  // Releases before the window spoke one exact version.
+  const minimum = source.includes("export const minimumHostApiVersion")
+    ? read("minimumHostApiVersion")
+    : current;
+  if (minimum > current) throw Error(`Invalid API window at ${ref}`);
+  return { minimum, current };
+}
+
+function desktopTags(tags, pattern) {
+  return tags
+    .flatMap((tag) => {
+      const match = pattern.exec(tag);
+      return match ? [{ tag, version: match[1] }] : [];
+    })
+    .sort((a, b) => compareVersions(b.version, a.version));
+}
+
+// Drafts in release-plan.mjs get no tag until publication. Offline PR lint uses
+// that convention. Releases and the scheduled audit also verify GitHub and Apple.
+export async function checkReleasedApis({
+  root = process.cwd(),
+  releases = releasedApis,
+  request,
+} = {}) {
+  const gaps = releasedApiGaps(releases);
+  if (JSON.stringify(gaps) !== JSON.stringify(existingApiGaps))
+    throw Error(`Update the shrink-only list of live API gaps. Observed ${JSON.stringify(gaps)}`);
+  const tags = git(root, "tag", "--list", "desktop-v*", "v*-insider", "mobile-ios-*").split("\n");
+  const check = (surface, source) => {
+    if (!source)
+      throw Error(`No published ${surface} tag. Fetch tags before checking released APIs.`);
+    const { tag, version } = source;
+    const { minimum, current } = apiAt(root, `refs/tags/${tag}`);
+    const entry = releases.find((r) => r.surface === surface);
+    if (entry.version !== version || entry.minimum !== minimum || entry.current !== current)
+      throw Error(
+        `${tag} serves API ${minimum}–${current}. Update ${surface} in released-api.ts (found ${JSON.stringify(entry)}).`,
+      );
+  };
+  check("desktop-stable", desktopTags(tags, stable)[0]);
+  const insiders = desktopTags(tags, beta);
+  let insider = insiders[0];
+  if (request) {
+    for (const source of insiders) {
+      const response = await request(
+        `https://api.github.com/repos/steerlabs/opensteer/releases/tags/${source.tag}`,
+      );
+      if (response.status !== 404) {
+        if (!response.ok)
+          throw Error(`Cannot verify GitHub release ${source.tag} (${response.status})`);
+        const release = await response.json();
+        if (
+          release.tag_name === source.tag &&
+          release.draft === false &&
+          release.prerelease === true
+        ) {
+          insider = source;
+          break;
+        }
+      }
+      insider = undefined;
+    }
+  }
+  check("desktop-beta", insider);
+  check("ios-testflight", trackRecords(tags, "beta", "update")[0]);
+
+  const { version } = releases.find((r) => r.surface === "ios-app-store");
+  if (request) {
+    const response = await request("https://itunes.apple.com/lookup?id=6790934479");
+    if (!response.ok) throw Error(`Apple lookup failed (${response.status})`);
+    const live = (await response.json()).results.find((r) => r.trackId === 6790934479)?.version;
+    if (!live || live !== version)
+      throw Error(`Apple lists ${live}, released-api.ts records ${version}`);
+  }
+  // A pending build or its OTA is invisible to installed phones on another fingerprint.
+  // 0.1.803 predates the mobile release tags. Its source is the matching insider.
+  const build = trackRecords(tags, "stable", "build").find((record) => record.version === version);
+  const update =
+    build &&
+    trackRecords(tags, "stable", "update").find(
+      (record) => record.fingerprint === build.fingerprint,
+    );
+  const tag = update?.tag ?? build?.tag ?? (version === "0.1.803" ? "v0.1.803-insider" : undefined);
+  check("ios-app-store", tag && { tag, version });
+}
+
+export function checkCandidate(surface, sha, root = process.cwd(), releases = releasedApis) {
+  if (!/^[0-9a-f]{40}$/u.test(sha)) throw Error("Expected an exact release SHA");
+  const candidate = { surface, ...apiAt(root, sha) };
+  const before = releasedApiGaps(releases);
+  const added = releasedApiGaps(releases, candidate).filter(
+    (pair) => !existingApiGaps.includes(pair) || !before.includes(pair),
+  );
+  if (added.length)
+    throw Error(
+      `Refusing ${surface} at ${sha} (API ${candidate.minimum}–${candidate.current}). Incompatible app -> Home pairs: ${added.join(", ")}`,
+    );
+}
+
+if (import.meta.main) {
+  const [mode, surface, sha] = process.argv.slice(2);
+  if (mode && mode !== "--live" && mode !== "--candidate")
+    throw Error("Expected --live or --candidate SURFACE SHA");
+  await checkReleasedApis({
+    request: mode ? (url) => fetch(url, { signal: AbortSignal.timeout(15_000) }) : undefined,
+  });
+  if (mode === "--candidate") checkCandidate(surface, sha);
+  console.log("Verified live Host API windows and app/Home pairs.");
+}

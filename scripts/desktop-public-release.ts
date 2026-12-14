@@ -585,6 +585,12 @@ export async function publish(
       );
       await headGuard(repo, "stable", manifest.version, run);
     } else await headGuard(repo, "beta", manifest.version, run);
+    await run("node", [
+      ".github/scripts/ci-released-api.mjs",
+      "--candidate",
+      `desktop-${manifest.channel}`,
+      manifest.sourceSha,
+    ]);
     await run("gh", [
       "api",
       "--method",
