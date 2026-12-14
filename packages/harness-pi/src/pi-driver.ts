@@ -551,39 +551,43 @@ class PiHarnessAdapter implements HarnessAdapter {
                 ),
               }
             : processEnvironment;
-        return runTitleProcess(
-          context,
-          {
-            executable: this.#dependencies.nodeExecutable,
-            args: [
-              this.#dependencies.executable,
-              "--print",
-              "--no-session",
-              "--no-tools",
-              "--no-extensions",
-              "--no-skills",
-              "--no-context-files",
-              "--no-prompt-templates",
-              // no-context-files excludes AGENTS.md, but 0.87.1 discovers
-              // SYSTEM.md and APPEND_SYSTEM.md separately unless overridden.
-              "--system-prompt",
-              "Follow the prompt. Never use tools.",
-              "--append-system-prompt",
-              " ",
-              "--provider",
-              this.#row.provider,
-              "--model",
-              piModelSelectionId(modelSelection),
-              "--thinking",
-              piThinkingOption(modelSelection) ?? "off",
-              "--no-approve",
-            ],
-            cwd: directory,
-            environment,
-          },
-          signal,
-          prompt,
-        ).finally(() => auth.sync?.());
+        try {
+          return await runTitleProcess(
+            context,
+            {
+              executable: this.#dependencies.nodeExecutable,
+              args: [
+                this.#dependencies.executable,
+                "--print",
+                "--no-session",
+                "--no-tools",
+                "--no-extensions",
+                "--no-skills",
+                "--no-context-files",
+                "--no-prompt-templates",
+                // no-context-files excludes AGENTS.md, but 0.87.1 discovers
+                // SYSTEM.md and APPEND_SYSTEM.md separately unless overridden.
+                "--system-prompt",
+                "Follow the prompt. Never use tools.",
+                "--append-system-prompt",
+                " ",
+                "--provider",
+                this.#row.provider,
+                "--model",
+                piModelSelectionId(modelSelection),
+                "--thinking",
+                piThinkingOption(modelSelection) ?? "off",
+                "--no-approve",
+              ],
+              cwd: directory,
+              environment,
+            },
+            signal,
+            prompt,
+          );
+        } finally {
+          await auth.sync?.();
+        }
       });
     });
   }
