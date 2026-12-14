@@ -1047,6 +1047,7 @@ export class HttpHostClient {
         }
       },
       personalVersion: hostApiVersions,
+      supports: (capability) => this.#capabilities?.includes(capability) === true,
       ...(options.pacedUploads ? { pacedUploads: true } : {}),
       isResponseCurrent: (source) => isCurrentRpc(source),
       onSignedOut: () => this.#expireSession(),
@@ -5480,9 +5481,7 @@ export class HttpHostClient {
       const error = HostApiErrorSchema.safeParse(body?.error);
       if (
         error.success &&
-        ["unsupported-version", "api-version-mismatch", "unknown-method"].includes(
-          error.data.reason ?? "",
-        )
+        ["unsupported-version", "api-version-mismatch"].includes(error.data.reason ?? "")
       )
         return updateRequired();
     } catch (error) {

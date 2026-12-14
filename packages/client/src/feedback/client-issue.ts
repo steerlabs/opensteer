@@ -7,6 +7,7 @@ import {
 export type ClientIssueCode =
   | "connection"
   | "sign-in"
+  | "unsupported"
   | "update-app"
   | "update-server"
   | "web-outdated"
@@ -87,6 +88,8 @@ export function clientIssueFromFailure(
     return { code: "draft-limit", reason: failure.reason };
   if (failure.reason === "queue-full") return { code: "queue-full" };
   if (failure.code === "unauthorized") return { code: "sign-in" };
+  if (failure.reason === "unsupported" || failure.reason === "unknown-method")
+    return { code: "unsupported", reason: failure.reason };
   if (isClientTooOldReason(failure.reason)) return { code: "update-app" };
   if (failure.reason === "host-too-old") return { code: "update-server" };
   if (failure.kind === "session") return { code: "access-lost" };
@@ -346,6 +349,8 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
       return issue.reason === "first-sign-in"
         ? result("Sign in", "sign-in")
         : result("Signed out", "sign-in");
+    case "unsupported":
+      return result("This feature isn’t available on your main computer.");
     case "update-app":
       return result("Update Opensteer", "update");
     case "update-server":

@@ -622,3 +622,22 @@ describe("the main computer while it is asleep", () => {
     expect(mainComputerAwayFor({ ...state, issue: null })).toBeNull();
   });
 });
+
+it.each(["unknown-method", "unsupported"])(
+  "describes %s as an unavailable feature for reads and actions",
+  (reason) => {
+    const failure = new HostClientRequestError({
+      code: "not_found",
+      reason,
+      message: "missing",
+      status: 404,
+    });
+    for (const operation of ["read", "action"] as const) {
+      const issue = clientIssue(failure, { operation, label: "Voice" });
+      expect(presentClientIssue(issue!)).toMatchObject({
+        title: "This feature isn’t available on your main computer.",
+        action: null,
+      });
+    }
+  },
+);

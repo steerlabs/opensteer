@@ -14,7 +14,7 @@ import { HostToClientMessageSchema } from "./client.js";
 import { PersonalResourceDataSchema } from "./resources.js";
 import { TabCommandSchema, TabViewerSchema } from "./tabs.js";
 import { ScopedClientMessageSchema, ScopedHostMessageSchema } from "./personal-sync.js";
-import { hostApi } from "./host-api.js";
+import { hostApi, hostFeatureCapabilities } from "./host-api.js";
 import {
   AgentBrowserSessionSummarySchema,
   BrowserAttachTicketClaimsSchema,
@@ -145,6 +145,14 @@ function windowBreaks(baseline: PersonalWire, current: PersonalWire): string[] {
           ),
         );
     }
+  }
+  for (const name of Object.keys(current.input)) {
+    if (
+      (name.startsWith("rpc ") || name.startsWith("command ")) &&
+      !(name in baseline.input) &&
+      !Object.hasOwn(hostFeatureCapabilities, name)
+    )
+      breaks.push(`input ${name} needs a Home capability in hostFeatureCapabilities`);
   }
   for (const name of Object.keys(current.output))
     if (name.startsWith("host frame ") && !(name in baseline.output))
@@ -314,6 +322,10 @@ describe("personal wire compatibility", () => {
     expect(windowBreaks(baseline, strip(baseline, "output", anyRpc))).toEqual([
       `output ${anyRpc} was removed`,
     ]);
+    expect(windowBreaks(strip(baseline, "input", "rpc personal.shell.get"), baseline)).toEqual([
+      "input rpc personal.shell.get needs a Home capability in hostFeatureCapabilities",
+    ]);
+    expect(windowBreaks(strip(baseline, "input", "command tab.reopen"), baseline)).toEqual([]);
     expect(same(windowBreaks(baseline, baseline), [])).toBe(true);
   });
 

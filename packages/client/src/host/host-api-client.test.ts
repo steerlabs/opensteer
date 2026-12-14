@@ -102,7 +102,7 @@ describe("HTTP Host rpc response parsing", () => {
     });
     await expect(answering(missing, 404)["auth.config"]({})).resolves.toMatchObject({
       ok: false,
-      error: { code: "not_found", reason: "unknown-method" },
+      error: { code: "not_found", reason: "unsupported" },
     });
     await expect(answering("<html>", 500)["auth.config"]({})).resolves.toMatchObject({
       ok: false,
@@ -512,4 +512,40 @@ it("reports authentication refusal when the 401 body is plain text", async () =>
     error: { code: "unauthorized", reason: "sign-in-required", retryable: false },
   });
   expect(onAuthenticationRequired).toHaveBeenCalledTimes(1);
+});
+
+it("gates optional RPCs on the current verified descriptor without blocking the session", async () => {
+  const fetch = vi.fn(async () =>
+    Response.json(
+      {
+        ok: false,
+        error: {
+          code: "not_found",
+          reason: "unknown-method",
+          message: "missing",
+          retryable: false,
+        },
+      },
+      { status: 404 },
+    ),
+  );
+  const onVersionMismatch = vi.fn();
+  let enabled = false;
+  const client = createHttpHostApiClient({
+    baseUrl: new URL("https://opensteer.example"),
+    fetch,
+    onAuthenticationRequired: vi.fn(),
+    onVersionMismatch,
+    supports: (capability) => enabled && capability === "automatic-models-v1",
+  });
+  const unsupported = { ok: false, error: { reason: "unsupported", retryable: false } };
+  await expect(client["automaticModels.get"]({})).resolves.toMatchObject(unsupported);
+  await expect(
+    client["commands.dispatch"]({ type: "tab.reopen", idempotencyKey: "newer-app" }),
+  ).resolves.toMatchObject(unsupported);
+  expect(fetch).not.toHaveBeenCalled();
+  enabled = true;
+  await expect(client["automaticModels.get"]({})).resolves.toMatchObject(unsupported);
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(onVersionMismatch).not.toHaveBeenCalled();
 });

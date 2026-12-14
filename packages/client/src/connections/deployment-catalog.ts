@@ -119,7 +119,7 @@ const deploymentConnectionInputCommon = {
   /** Cached optional features can outlive the release that recognized them. */
   capabilities: z
     .array(z.string().min(1).max(64))
-    .max(32)
+    .max(64)
     .transform((names) => [...knownHostCapabilities(names)])
     .nullable()
     .optional(),

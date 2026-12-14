@@ -1170,7 +1170,7 @@ export type DeploymentConnectionAction = z.infer<typeof DeploymentConnectionActi
 export const DeploymentAccessDeploymentSchema = DesktopDeploymentSummarySchema.extend({
   availableActions: z.array(DeploymentConnectionActionSchema).max(3),
   /** Capabilities verified for this attachment; absent/null is still unknown. */
-  capabilities: z.array(HostCapabilitySchema).max(32).nullable().optional(),
+  capabilities: z.array(HostCapabilitySchema).max(64).nullable().optional(),
   currentApiVersion: z.int().positive().optional(),
   attachmentKey: z.string().min(1).max(4096).nullable().optional(),
   failure: z.lazy(() => DeploymentAccessFailureSchema).nullable(),

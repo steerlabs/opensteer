@@ -1,3 +1,4 @@
+import type { HostCapability } from "@opensteer/deployment-authority";
 import { PersonalInputQueueViewSchema } from "./personal-input-queue.js";
 import {
   PersonalDetailSnapshotSchema,
@@ -362,6 +363,14 @@ export const HostApiErrorSchema = z.object({
   reason: z.string().min(1).optional(),
   retryable: z.boolean(),
 });
+
+/** A missing feature is local to this call. Keep the error code readable by older apps. */
+export const unsupportedHostFeature = {
+  code: "not_found",
+  message: "This feature isn’t available on your main computer.",
+  reason: "unsupported",
+  retryable: false,
+} as const satisfies z.infer<typeof HostApiErrorSchema>;
 
 const durablePageInputSchema = z.strictObject({
   before: DurableWindowCursorSchema.optional(),
@@ -2582,6 +2591,30 @@ export type HostApiCommand = z.output<typeof commandInputSchema>;
 export type HostApiCommandInput = z.input<typeof commandInputSchema>;
 export type HostApiCommandOutput = z.output<typeof commandOutputSchema>;
 export type HostApiClient = RpcClient<typeof hostApi>;
+
+/** New methods and commands inside the current window need a descriptor capability.
+ * The wire test checks additions and the app checks this table before sending them. */
+export const hostFeatureCapabilities: Readonly<
+  Partial<
+    Record<`rpc ${keyof typeof hostApi}` | `command ${HostApiCommand["type"]}`, HostCapability>
+  >
+> = {
+  "rpc automaticModels.get": "automatic-models-v1",
+  "rpc browser.searchSuggestions.get": "browser-search-suggestions-v1",
+  "rpc voice.open": "voice-run-v1",
+  "rpc voice.start": "voice-run-v1",
+  "rpc voice.renew": "voice-run-v1",
+  "rpc voice.say": "voice-run-v1",
+  "rpc voice.stop": "voice-run-v1",
+  "rpc voice.context": "voice-run-v1",
+  "command thread.rename": "thread-titles-v1",
+  "command thread.icon.set": "task-marks-v1",
+  "command tab.reopen": "tab-reopen-v1",
+  "command tab.registerLocal": "local-tabs-v1",
+  "command tab.syncLocal": "local-tabs-v1",
+  "command plugins.hosted.exec": "hosted-plugin-commands-v1",
+  "command plugins.hosted.inspect": "hosted-plugin-commands-v1",
+};
 
 export interface HostApiServerContext {
   readonly binaryBody?: AsyncIterable<Uint8Array>;

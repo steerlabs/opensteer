@@ -836,7 +836,7 @@ describe("DeploymentCatalogStore", () => {
     { name: "non-string", capabilities: [1] },
     { name: "empty", capabilities: [""] },
     { name: "overlong", capabilities: ["x".repeat(65)] },
-    { name: "oversized", capabilities: Array<string>(33).fill("native-oauth") },
+    { name: "oversized", capabilities: Array<string>(65).fill("native-oauth") },
   ])("still rejects $name cached capabilities", async ({ capabilities }) => {
     const files = new MemoryPrivateFilesystem();
     const store = new DeploymentCatalogStore({ filePath: catalogPath, privateFiles: files });

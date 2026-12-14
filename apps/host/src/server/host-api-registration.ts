@@ -2,6 +2,9 @@ import { rejectDuplicateCredentialHeaders } from "../identity/request-credential
 import { bindAnonymousClientAddress } from "../identity/anonymous-client-address.js";
 import {
   HostApiErrorSchema,
+  commandSchemaVariants,
+  rpcFailure,
+  unsupportedHostFeature,
   expectedMutationSessionHeader,
   hostApi,
   type HostApiHandlers,
@@ -10,7 +13,8 @@ import {
   type RpcDeclaration,
   type RpcResult,
 } from "@opensteer/protocol";
-import { OpensteerError, unsupportedVersionReason } from "@opensteer/core";
+import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
+import { OpensteerError, presenceHeader, unsupportedVersionReason } from "@opensteer/core";
 import { attachmentMaxBytes } from "@opensteer/core";
 import {
   apiCurrentQueryParameter,
@@ -211,6 +215,27 @@ export function registerHostApi(
 ): void {
   for (const name of Object.keys(hostApi) as (keyof typeof hostApi)[])
     registerHostApiMember(app, authenticator, handlers, name, options);
+  // Static RPC routes take precedence. Newer apps can distinguish a missing
+  // method from a missing resource without guessing from a framework 404.
+  app.route({
+    method: ["GET", "POST"],
+    url: "/v1/rpc/:method",
+    onRequest: checkRpcRequest,
+    errorHandler: (error, _request, reply) => {
+      const { status, error: normalized } = normalizeHostError(error);
+      void reply.status(status).send(rpcFailure(normalized));
+    },
+    handler: async (_request, reply) =>
+      reply
+        .status(404)
+        .header("cache-control", "no-store")
+        .send(rpcFailure(unsupportedHostFeature)),
+  });
+}
+
+async function checkRpcRequest(request: FastifyRequest) {
+  requireNegotiatedVersion(request);
+  await rejectDuplicateCredentialHeaders(request);
 }
 
 function registerHostApiMember<Name extends keyof typeof hostApi>(
@@ -261,10 +286,7 @@ function registerHostApiMember<Name extends keyof typeof hostApi>(
           ok: false,
         });
     },
-    onRequest: async (request) => {
-      requireNegotiatedVersion(request);
-      await rejectDuplicateCredentialHeaders(request);
-    },
+    onRequest: checkRpcRequest,
     handler: async (request, reply) => {
       const scope =
         name in hostApiScopes ? hostApiScopes[name as keyof typeof hostApiScopes] : "session";
@@ -289,7 +311,7 @@ function registerHostApiMember<Name extends keyof typeof hostApi>(
       }
       const context = createContext(authenticated, request, reply, binaryRequest);
       bindAnonymousClientAddress(context, request);
-      const input = rpcInput(declaration, request);
+      const input = rpcInput(name, declaration, request);
       // Sign-out admits the session before revoking it and returns an empty receipt.
       const guard =
         authenticated &&
@@ -301,11 +323,7 @@ function registerHostApiMember<Name extends keyof typeof hostApi>(
         reply.raw.once("close", guard.release);
       }
       const handler = handlers[name];
-      if (!handler)
-        throw new OpensteerError({
-          code: "not_found",
-          message: "Procedure unavailable on this Host",
-        });
+      if (!handler) throw new OpensteerError(unsupportedHostFeature);
       await options.admit?.(name, input, context);
       const output = await handler(input, context);
       if (output.ok && guard) await options.revalidateResponse?.(context);
@@ -333,6 +351,7 @@ function refusalCause(error: unknown): string | undefined {
 }
 
 function rpcInput<Declaration extends RpcDeclaration>(
+  name: keyof typeof hostApi,
   declaration: Declaration,
   request: FastifyRequest,
 ): z.output<Declaration["payload"]> {
@@ -340,7 +359,41 @@ function rpcInput<Declaration extends RpcDeclaration>(
     declaration.method === "POST" && !declaration.binaryRequest
       ? request.body
       : JSON.parse(z.strictObject({ input: z.string().max(262_144) }).parse(request.query).input);
-  return declaration.payload.parse(raw) as z.output<Declaration["payload"]>;
+  // Only the outer RPC object is extensible. Keep the original schema (including
+  // refinements), nested proofs, grants, selectors and the query envelope strict.
+  const schema = declaration.payload;
+  const parsed = schema.safeParse(raw);
+  if (parsed.success) return parsed.data as z.output<Declaration["payload"]>;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw parsed.error;
+  let object = schema;
+  if (name === "commands.dispatch" && "type" in raw && typeof raw.type === "string") {
+    const variants = commandSchemaVariants(raw.type);
+    if (!variants.length) throw new OpensteerError(unsupportedHostFeature);
+    const row = commandTable[raw.type as CommandType];
+    // Never discard part of a signed command, an approval or a secret-bearing
+    // operation, or turn one variant of an operation into another.
+    if (
+      request.headers[presenceHeader] !== undefined ||
+      row.presence ||
+      row.answersAsk ||
+      row.secretFields ||
+      row.personOnHome ||
+      variants.length !== 1
+    )
+      throw parsed.error;
+    object = variants[0]!;
+  } else if (
+    name.startsWith("auth.") ||
+    name === "plugins.call" ||
+    name === "browser.password-sign-in.get" ||
+    declaration.binaryRequest
+  )
+    throw parsed.error;
+  if (!(object instanceof z.ZodObject)) throw parsed.error;
+  const known = Object.fromEntries(
+    Object.entries(raw).filter(([key]) => Object.hasOwn(object.shape, key)),
+  );
+  return schema.parse(known) as z.output<Declaration["payload"]>;
 }
 
 function sendResult<Declaration extends RpcDeclaration>(
