@@ -129,7 +129,7 @@ import {
   presenceHeader,
   presenceRequiredReason,
 } from "@opensteer/core";
-import { apiVersionQueryParameter } from "@opensteer/deployment-authority";
+import { hostApiVersions, setApiVersionQuery } from "@opensteer/deployment-authority";
 import {
   DisplayProducerSourceSchema,
   HostApiErrorSchema,
@@ -268,6 +268,8 @@ export interface HttpHostClientOptions {
   readonly origin?: Omit<MessageOrigin, "timeZone">;
   /** Verified by the connection owner for this client’s attachment. Null is unknown. */
   readonly capabilities?: readonly HostCapability[] | null | HostCapabilityReader;
+  /** The current version from this attachment's last verified Home descriptor. */
+  readonly currentApiVersion?: () => number | undefined;
   readonly browserPreferencesStorage?: BrowserPreferencesStorage;
   /** The Host said Opensteer moved to another computer: the app reads its account's list again. */
   readonly onMoved?: () => void;
@@ -335,6 +337,7 @@ export class HttpHostClient {
   readonly #baseUrl: URL;
   readonly #stream: ScopedPersonalStream;
   readonly #prepareSocket: HttpHostClientOptions["prepareSocket"];
+  readonly #currentApiVersion: HttpHostClientOptions["currentApiVersion"];
   #probe: { nonce: string; finish(): void; abort(): void } | undefined;
   #handshakeDiagnostic:
     { readonly controller: AbortController; readonly explicit: boolean } | undefined;
@@ -936,6 +939,7 @@ export class HttpHostClient {
     this.#origin = options.origin;
     this.#authorizationHeader = options.authorizationHeader;
     this.#prepareSocket = options.prepareSocket;
+    this.#currentApiVersion = options.currentApiVersion;
     this.#realtimeLiveness = options.realtimeLiveness;
     this.#reportRealtimeFrame = options.reportRealtimeFrame;
     this.#resources = new PersonalResourceReads({
@@ -1042,7 +1046,7 @@ export class HttpHostClient {
           throw error;
         }
       },
-      personalVersion: scopedPersonalApiVersion,
+      personalVersion: hostApiVersions,
       ...(options.pacedUploads ? { pacedUploads: true } : {}),
       isResponseCurrent: (source) => isCurrentRpc(source),
       onSignedOut: () => this.#expireSession(),
@@ -5441,12 +5445,7 @@ export class HttpHostClient {
     try {
       // This probe only needs refusal headers or a version error envelope. Its verdict is
       // fenced by the connection before it may affect the session.
-      const { headers, url } = hostRpcGetRequest(
-        this.#baseUrl,
-        "personal.shell.get",
-        {},
-        scopedPersonalApiVersion,
-      );
+      const { headers, url } = hostRpcGetRequest(this.#baseUrl, "personal.shell.get", {});
       const response = await deadline.wait(
         this.#fetch(url, {
           credentials: "include",
@@ -5615,7 +5614,10 @@ export class HttpHostClient {
         try {
           // Where agents work is told again on this socket as it attaches: nothing older is kept.
           this.#dropLiveWork();
-          this.#stream.attach((message) => socket.send(JSON.stringify(message)));
+          this.#stream.attach(
+            (message) => socket.send(JSON.stringify(message)),
+            this.#currentApiVersion?.(),
+          );
           if (this.#workspace) this.#publishWorkspace();
         } catch {
           failed();
@@ -5955,8 +5957,7 @@ export class HttpHostClient {
   #webSocketUrl(path: string): string {
     const url = new URL(path, this.#baseUrl);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-    url.searchParams.set(apiVersionQueryParameter, String(scopedPersonalApiVersion));
-    return url.toString();
+    return setApiVersionQuery(url).toString();
   }
 
   /**

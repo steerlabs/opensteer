@@ -9,8 +9,8 @@
 import { DeploymentCatalogSchema, DeploymentConnectionSchema } from "@opensteer/client/connections";
 import { menuBarWords } from "@opensteer/client/computers";
 import { HttpHostClient, type WebSocketClient } from "@opensteer/client/host";
-import { hostApi, hostApiVersionHeader } from "@opensteer/protocol";
-import { hostApiVersion } from "@opensteer/deployment-authority";
+import { hostApi } from "@opensteer/protocol";
+import { apiVersionHeaders } from "@opensteer/deployment-authority";
 import {
   app,
   BrowserWindow,
@@ -475,7 +475,7 @@ exec ${shellArgument(node)} ${shellArgument(engineFixture)} --scenario=long-stre
       {
         method: read ? "GET" : "POST",
         headers: {
-          [hostApiVersionHeader]: String(hostApiVersion),
+          ...apiVersionHeaders(),
           origin,
           "content-type": "application/json",
         },

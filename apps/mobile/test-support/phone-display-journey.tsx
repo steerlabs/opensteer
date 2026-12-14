@@ -1,11 +1,10 @@
 import "../src/runtime.js";
-import { hostApiVersion } from "@opensteer/deployment-authority";
+import { apiVersionHeaders, hostApiVersion } from "@opensteer/deployment-authority";
 import { canRespondToRequests, HttpHostClient } from "@opensteer/client/host";
 import {
   decodeDisplayViewerFrame,
   DisplayViewerClientMessageSchema,
   DisplayViewerServerMessageSchema,
-  hostApiVersionHeader,
 } from "@opensteer/protocol";
 import { encodeBase64Url } from "@opensteer/shared/base64url";
 import { NavigationContainer } from "@react-navigation/native";
@@ -80,7 +79,8 @@ function Journey() {
           fetch: async (resource, init) => {
             const headers = new Headers(init?.headers);
             for (const [key, value] of Object.entries(config.headers)) headers.set(key, value);
-            headers.set(hostApiVersionHeader, String(version));
+            for (const [key, value] of Object.entries(apiVersionHeaders(version)))
+              headers.set(key, value);
             const path = String(resource);
             if (/computer\.view\.capture|computer\.session\.capture/u.test(path))
               await event("forbidden-capture", path);

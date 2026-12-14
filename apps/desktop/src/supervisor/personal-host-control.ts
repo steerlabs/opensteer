@@ -1,4 +1,3 @@
-import { scopedPersonalApiVersion } from "@opensteer/protocol/personal-sync";
 import { homeRefusalText } from "@opensteer/client/failure-text";
 import { readBoundedJson } from "@opensteer/shared/boundedJson";
 import { throwIfAborted } from "@opensteer/shared/throwIfAborted";
@@ -37,7 +36,7 @@ import {
   type EnvironmentId,
   type RunnerId,
 } from "@opensteer/core";
-import { hostApiVersionHeader, hostKeyFingerprint } from "@opensteer/deployment-authority";
+import { apiVersionHeaders, hostKeyFingerprint } from "@opensteer/deployment-authority";
 import { z } from "zod";
 import { verifyAccessEndpoint, type VerifiedHostEndpoint } from "@opensteer/client/connections";
 import { createDesktopHostApi } from "../connections/desktop-host-api.js";
@@ -149,8 +148,6 @@ export class PersonalHostBootstrapRefusedError extends Error {
     this.name = "PersonalHostBootstrapRefusedError";
   }
 }
-
-const personalVersionHeaders = { [hostApiVersionHeader]: String(scopedPersonalApiVersion) };
 
 /**
  * What a person reads when a call to this computer's Home failed for no reason the Home gave: it
@@ -528,7 +525,7 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
           ...(body === undefined ? {} : { body }),
           credentials: credentials ? "include" : "omit",
           // These control routes sit outside the typed API; the Host exempts nobody from the epoch.
-          headers: { accept: "application/json", ...personalVersionHeaders, ...headers },
+          headers: { accept: "application/json", ...apiVersionHeaders(), ...headers },
           method,
           redirect: "error",
           referrerPolicy: "no-referrer",
@@ -822,7 +819,7 @@ export class NativePersonalRemoteHostControl {
           credentials: input.authorization ? "omit" : "include",
           headers: {
             accept: "application/json",
-            ...personalVersionHeaders,
+            ...apiVersionHeaders(),
             ...(input.authorization ? { authorization: input.authorization } : {}),
             origin: input.origin,
             ...(input.body === undefined ? {} : { "content-type": "application/json" }),

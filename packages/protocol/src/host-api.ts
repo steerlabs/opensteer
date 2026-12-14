@@ -347,7 +347,11 @@ const oidcReturnPathSchema = z
  * Phones, Runners and open windows update apart from their Host, so it serves
  * every caller whose window overlaps its own.
  */
-export { hostApiCurrentHeader, hostApiVersionHeader } from "@opensteer/deployment-authority";
+export {
+  hostApiCurrentHeader,
+  hostApiVersionHeader,
+  hostApiVersions,
+} from "@opensteer/deployment-authority";
 
 export const HostApiErrorSchema = z.object({
   provenance: z.enum(["transport", "host", "proxy", "protocol", "local"]).optional(),

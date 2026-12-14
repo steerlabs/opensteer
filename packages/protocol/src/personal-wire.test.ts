@@ -1,6 +1,10 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import {
   HostDescriptorSchema,
+  existingApiGaps,
+  hostApiCompatibility,
+  releasedApis,
+  type ReleasedApi,
   hostApiVersion,
   minimumHostApiVersion,
 } from "@opensteer/deployment-authority";
@@ -149,6 +153,11 @@ function windowBreaks(baseline: PersonalWire, current: PersonalWire): string[] {
   return [...new Set(breaks)];
 }
 
+function excludedByFloorMove(baseline: number, floor: number, releases: readonly ReleasedApi[]) {
+  if (floor <= baseline) return [];
+  return releases.filter(({ current }) => current < floor).map(({ release }) => release);
+}
+
 describe("personal wire compatibility", () => {
   it("keeps ordinary browser ticket and relay readiness bytes while fencing pooled tickets", () => {
     const fixture =
@@ -220,10 +229,44 @@ describe("personal wire compatibility", () => {
     ).toBe(false);
   });
 
+  it("allows only the original API 80 gaps, and retires them as releases change", () => {
+    // This list can only shrink. Even a refreshed wire baseline cannot excuse a new gap.
+    const originalGaps = ["Stable desktop (desktop-v0.1.808)", "iPhone App Store 0.1.803"];
+    expect(existingApiGaps.filter((name) => !originalGaps.includes(name))).toEqual([]);
+    const gaps = releasedApis
+      .filter(
+        ({ minimum, current }) =>
+          hostApiCompatibility({
+            kind: "personal",
+            apiVersion: minimum,
+            currentApiVersion: current,
+          }) !== "compatible",
+      )
+      .map(({ release }) => release);
+    expect(gaps, "Live releases outside this tree's API window").toEqual(
+      minimumHostApiVersion === 80 ? existingApiGaps : [],
+    );
+  });
+
+  it("checks every live release on a floor increase, including existing gaps", () => {
+    const releases = [
+      { release: "behind", minimum: 67, current: 67 },
+      { release: "at floor", minimum: 80, current: 80 },
+      { release: "ahead", minimum: 80, current: 81 },
+    ];
+    expect(excludedByFloorMove(80, 80, releases)).toEqual([]);
+    expect(excludedByFloorMove(80, 81, releases)).toEqual(["behind", "at floor"]);
+    expect(excludedByFloorMove(80, 81, releases.slice(2))).toEqual([]);
+  });
+
   it("keeps serving every app inside the window", () => {
     expect(minimumHostApiVersion).toBeLessThanOrEqual(hostApiVersion);
     const current = personalWire();
     const baseline = JSON.parse(readFileSync(baselinePath, "utf8")) as PersonalWire;
+    expect(
+      excludedByFloorMove(baseline.minimumHostApiVersion, minimumHostApiVersion, releasedApis),
+      "This floor would lock out live releases. Move it only past releases recorded as no longer live in released-api.ts.",
+    ).toEqual([]);
     if (process.env[updateVariable] === "1") {
       expect(
         baseline.minimumHostApiVersion,
@@ -238,7 +281,7 @@ describe("personal wire compatibility", () => {
     ).toBe(minimumHostApiVersion);
     expect(
       windowBreaks(baseline, current),
-      "This breaks apps the Host still serves. Make it additive or send it only to callers that ask for it. If those apps must be left behind, move minimumHostApiVersion past them in packages/deployment-authority/src/authority.ts.",
+      "This breaks apps the Home still serves. Make the change additive with an optional field or capability, or ship it expand-then-contract over two releases. The floor can only move past releases recorded as no longer live in released-api.ts.",
     ).toEqual([]);
   });
 

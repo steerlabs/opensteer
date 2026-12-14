@@ -41,58 +41,17 @@ export const HostBootstrapMethodSchema = z.enum([
 export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
 
 /**
- * The personal Host API this tree speaks, and the oldest it still serves. Peers
- * speak the lower of their two current versions.
- *
- * 66 removed every team declaration from the personal wire at once, so both
- * numbers moved together: a released app speaking 65 reads a Home of this tree
- * as too new and asks to be updated. This is the one place where AGENTS.md rule
- * 6 ("wire changes that released apps read are additive and optional") does not
- * apply; removing the team server was the owner's decision.
- *
- * The same cutover removed `providerStateModes` from each environment: every
- * Runner now runs its engines as its own user, so the field said only whether
- * it ran engines, which its drivers already say. No app speaking 66 was
- * released before that, so it is one number, not two: CI admits exactly this
- * cutover (`.github/scripts/ci-stable-api.mjs`).
- *
- * 67 runs tasks on every computer: a Run's start is no longer held waiting for
- * another Run, a device says whether it is temporary and its live facts, a
- * device's capabilities and access policy carry its Run tasks switch, and a
- * Runner can be enrolled as temporary. No app speaking 66 was released, so this
- * too is one number, and CI admits it as its own cutover.
- *
- * 68 replaces configurable themes with published interface builds (thin) and removes the Chrome tab
- *    sharing grant and its associated wire fields (main).
- * 69 projects server tool receipts by canonical plugin ID with their server selector (thin),
- *    removes one-time pairing codes (`personal.remoteAccess.pairing.create`), gives every device
- *    one "Let agents use" switch, and lists device capabilities in order (main).
- * 73 binds plugin pages to their own connections and adds owner calls.
- * 74 moves cloud publishing onto plugin commands with exact operation IDs and pinned versions.
- * 75 lists every plugin in one catalogue (pages, servers, shares, numbered versions) under one
- *    set of grants, adds plugin tabs and transcript cards, and drops the folder form of
- *    plugins.install.
- * 76 makes a plugin one set of parts (sandbox, pages, a start, launch or attach server) published
- *    as one version, sets plugin access to Off or All, answers a schedule's ask as a Request
- *    (plugins.schedule.answer is gone), gives plugin code Home calls as its own connection and a
- *    data change notice, and records who started each workflow run.
- * 78 makes a phone interface a layout and its own screens: ui.publish { platform: "mobile" }
- *    takes a folder with layout.json, ui.get answers the layout, runtimeVersions and the mobile
- *    ui.update are gone, plugins.call takes readOnly and plugins.page.view a path.
- * 79 combines one Opensteer per account on one main computer with Devices and unified plugins +
- *    custom interfaces.
- * 80 makes a connected agent its own entity: its direct work makes no task and no session, its
- *    asks originate from its connection (`originatingConnectionId`) with no task, its live state
- *    is `host.agent-live` by connection, and the person stops and resumes it (`agent.stop`,
- *    `agent.resume`, `stoppedAt`). Both numbers move: the next Stable ships its phone app with it.
+ * The newest personal Host API this tree speaks. Apps and Homes advertise the same
+ * kind of window. If they overlap, both speak the lower of their current versions.
+ * Announce new features with Host capabilities. An app talking to an older Home
+ * may use features beyond the negotiated version only when the Home advertises them.
  */
 export const hostApiVersion = 80;
 /**
- * The oldest app this Home still serves. An app states its own `hostApiVersion`, and a Home serves
- * it from this number to its own: an app a release behind its Home keeps working, and an app
- * ahead of its Home asks for the Home to be updated. So this stays put when the wire only gains
- * something, and moves when a served app could no longer read or be read
- * (`personal-wire.test.ts` says which).
+ * The oldest API this tree speaks as either an app or a Home. Additive changes
+ * never move this floor. Ship a breaking change over two releases (expand, then
+ * contract). First support both forms, then retire the old form only after no
+ * live release needs it. Check released-api.ts before moving the floor.
  */
 export const minimumHostApiVersion = 80;
 /**
@@ -104,18 +63,34 @@ export const minimumHostApiVersion = 80;
  * literal.
  */
 export const interfaceEpoch = 1;
-/**
- * A personal caller states its own version in both: it is served by a Host at or past it whose
- * minimum it meets. The pair remains because a Host reads a window.
- */
+/** The inclusive API window an app or Home understands. */
+export interface ServedApiVersions {
+  readonly minimum: number;
+  readonly current: number;
+}
+export const hostApiVersions: ServedApiVersions = {
+  minimum: minimumHostApiVersion,
+  current: hostApiVersion,
+};
+
 export const hostApiVersionHeader = "x-opensteer-api-version";
 export const hostApiCurrentHeader = "x-opensteer-api-current";
-/** What every caller that can set headers sends to a Host. */
-export function apiVersionHeaders(personalVersion?: number): Readonly<Record<string, string>> {
+
+/** State the app's window by default. A number pins one exact version. */
+export function apiVersionHeaders(
+  versions: ServedApiVersions | number = hostApiVersions,
+): Readonly<Record<string, string>> {
+  const { minimum, current } =
+    typeof versions === "number" ? { minimum: versions, current: versions } : versions;
   return {
-    [hostApiVersionHeader]: String(personalVersion ?? hostApiVersion),
-    [hostApiCurrentHeader]: String(personalVersion ?? hostApiVersion),
+    [hostApiVersionHeader]: String(minimum),
+    [hostApiCurrentHeader]: String(current),
   };
+}
+
+/** Single-version transports (including client.attach) follow the verified Home descriptor. */
+export function apiVersionForHost(currentApiVersion?: number): number {
+  return Math.min(hostApiVersion, currentApiVersion ?? hostApiVersion);
 }
 
 type Headers = Readonly<Record<string, string | readonly string[] | undefined>>;
@@ -130,20 +105,19 @@ function statedVersion(stated: unknown): number | null {
   return Number.isSafeInteger(version) ? version : null;
 }
 
-/** The app versions a Host serves: from the oldest it still reads, to its own. */
-export interface ServedApiVersions {
-  readonly minimum: number;
-  readonly current: number;
+function windowCompatibility(
+  home: ServedApiVersions,
+  app: ServedApiVersions,
+): HostApiCompatibility {
+  if (home.current < app.minimum) return "host-too-old";
+  if (home.minimum > app.current) return "client-too-old";
+  return "compatible";
 }
-const served: ServedApiVersions = { minimum: minimumHostApiVersion, current: hostApiVersion };
 
-/**
- * The personal API version a caller is served, or null when the Host does not serve it: the
- * caller is older than the Host's minimum, or newer than the Host itself.
- */
+/** Speak the highest common version, or refuse when the windows do not overlap. */
 export function negotiatedHostApiVersion(
   headers: Headers,
-  serves: ServedApiVersions = served,
+  serves: ServedApiVersions = hostApiVersions,
 ): number | null {
   const minimum = statedVersion(headers[hostApiVersionHeader]);
   if (minimum === null) return null;
@@ -152,7 +126,7 @@ export function negotiatedHostApiVersion(
       ? minimum
       : statedVersion(headers[hostApiCurrentHeader]);
   if (current === null || current < minimum) return null;
-  if (minimum > serves.current || current < serves.minimum) return null;
+  if (windowCompatibility(serves, { minimum, current }) !== "compatible") return null;
   return Math.min(current, serves.current);
 }
 
@@ -351,16 +325,14 @@ const NegotiatedDescriptorSchema = z.object({
 
 export function hostApiCompatibility(
   descriptor: unknown,
-  own: number = hostApiVersion,
+  own: ServedApiVersions = hostApiVersions,
 ): HostApiCompatibility {
   const parsed = NegotiatedDescriptorSchema.safeParse(descriptor);
   // A Host from before the window advertises one exact version.
   const minimum = parsed.success ? parsed.data.apiVersion : undefined;
   const current = parsed.success ? (parsed.data.currentApiVersion ?? minimum) : undefined;
-  // A Host behind this app would be asked for things it does not have.
-  if (current === undefined || current < own) return "host-too-old";
-  if (minimum === undefined || minimum > own) return "client-too-old";
-  return "compatible";
+  if (current === undefined || minimum === undefined) return "host-too-old";
+  return windowCompatibility({ minimum, current }, own);
 }
 
 /** The advertised capabilities this tree knows the names of; the rest are noise. */
@@ -434,7 +406,7 @@ export const apiCurrentQueryParameter = "opensteer_api_current";
 
 /** A browser cannot set WebSocket headers, so a socket states its versions in its URL. */
 export function setApiVersionQuery(url: URL): URL {
-  url.searchParams.set(apiVersionQueryParameter, String(hostApiVersion));
+  url.searchParams.set(apiVersionQueryParameter, String(minimumHostApiVersion));
   url.searchParams.set(apiCurrentQueryParameter, String(hostApiVersion));
   return url;
 }

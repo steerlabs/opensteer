@@ -15,6 +15,7 @@ import type {
 export interface DeploymentAccessCatalogDeployment extends DesktopDeploymentSummary {
   readonly authorityKey?: string | undefined;
   readonly capabilities?: readonly HostCapability[] | null;
+  readonly currentApiVersion?: number | undefined;
   /** Which Opensteer account listed this row; null for a row no account listed. */
   readonly accountOwner: { readonly issuer: string; readonly subject: string } | null;
   readonly accountLivenessExpiresAt: string | null;
@@ -74,6 +75,7 @@ export class DesktopAccessProjection {
         return {
           access: facts.access,
           capabilities: facts.key === null ? null : (connection.capabilities ?? null),
+          currentApiVersion: facts.key === null ? undefined : connection.currentApiVersion,
           accountOwner:
             connection.source.kind === "account"
               ? { issuer: connection.source.issuer, subject: connection.source.subject }

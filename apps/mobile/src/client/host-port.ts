@@ -23,7 +23,7 @@ import {
 } from "@opensteer/client/host";
 import { DeploymentIdSchema, type DeploymentId, type MessageOrigin } from "@opensteer/core";
 import type { HostCapability } from "@opensteer/deployment-authority";
-import { isSameHost } from "@opensteer/deployment-authority";
+import { apiVersionForHost, isSameHost } from "@opensteer/deployment-authority";
 import {
   createHostNetwork,
   createMaintenanceNetwork,
@@ -49,7 +49,11 @@ import { registerPhoneEnrollmentHost } from "../platform/phone-enrollment-host.j
  * nobody has established is needed.
  */
 export type HostEpochAgreement =
-  | { readonly status: "compatible"; readonly capabilities: readonly HostCapability[] }
+  | {
+      readonly status: "compatible";
+      readonly capabilities: readonly HostCapability[];
+      readonly currentApiVersion?: number | undefined;
+    }
   | "unreachable"
   | HostVerification;
 
@@ -71,6 +75,7 @@ export interface MobileHostPort {
     readonly assetRoute?: import("@opensteer/client/host").AssetRoute;
     readonly authorization: HostAuthorization;
     readonly capabilities: readonly HostCapability[] | null | HostCapabilityReader;
+    readonly currentApiVersion?: () => number | undefined;
     readonly connection: DeploymentConnection;
     readonly origin: string;
   }): HostClient;
@@ -149,6 +154,7 @@ export function createNetworkHostPort(options: {
     attach({
       authorization,
       capabilities,
+      currentApiVersion,
       connection,
       origin,
       assetRoute,
@@ -178,6 +184,7 @@ export function createNetworkHostPort(options: {
           ? { browserPreferencesStorage: options.browserPreferencesStorage }
           : {}),
         capabilities,
+        ...(currentApiVersion ? { currentApiVersion } : {}),
         fetch: network.fetch,
         lifecycle: options.lifecycle,
         origin: options.origin,
@@ -193,13 +200,16 @@ export function createNetworkHostPort(options: {
         },
         webSocketFactory: network.webSocketFactory,
       });
+      // These native bridges take a single version, just like client.attach.
+      const apiVersion = () => apiVersionForHost(currentApiVersion?.());
       registerPhoneEnrollmentHost(client, {
+        apiVersion,
         authorization,
         deploymentId: connection.authority.document.deploymentId,
         hostInstanceId: connection.authority.document.hostInstanceId,
         origin,
       });
-      registerMobileMediaHost(client, { origin, authorization });
+      registerMobileMediaHost(client, { origin, authorization, apiVersion });
       return client;
     },
 
@@ -236,7 +246,11 @@ export function createNetworkHostPort(options: {
         return "unreachable";
       }
       return isSameHost(verified.discoveryEnvelope, connection.authority)
-        ? { status: "compatible", capabilities: verified.capabilities }
+        ? {
+            status: "compatible",
+            capabilities: verified.capabilities,
+            currentApiVersion: verified.currentApiVersion,
+          }
         : "identity-mismatch";
     },
   });

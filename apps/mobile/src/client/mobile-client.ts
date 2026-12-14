@@ -1896,6 +1896,7 @@ export class MobileClient {
             return attachmentAuthorization.cached();
           },
         },
+        currentApiVersion: () => evidence?.currentApiVersion ?? verification.currentApiVersion,
         capabilities: async (options) => {
           assertCurrentAttachment();
           if (options?.revalidate) evidence = null;

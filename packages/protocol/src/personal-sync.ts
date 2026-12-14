@@ -46,12 +46,7 @@ import {
   TranscriptPlaceSchema,
 } from "./transcript.js";
 
-/**
- * The version an app states when it attaches: the Host API version it was built against. The
- * socket admits the same window as everywhere else, from `minimumHostApiVersion` to the Home's
- * own (`personal-socket.ts`), so an app or a published interface build a release behind its Home
- * still attaches.
- */
+/** The app's build version. The attach frame carries the version negotiated with its Home. */
 export const scopedPersonalApiVersion = hostApiVersion;
 export const personalClientFrameMaxBytes = 32 * 1024;
 export const personalChangesFrameMaxBytes = 512 * 1024;

@@ -17,7 +17,7 @@ import { initializeDesktopWindowChrome } from "./desktop/window-controls-overlay
 import { installPageVisibilityAttribute, syncPageVisibilityBridge } from "./page-visibility.js";
 
 import { AuthSessionIdSchema } from "@opensteer/core";
-import { personalWebBuildId } from "@opensteer/protocol";
+import { hostApiVersions, personalWebBuildId } from "@opensteer/protocol";
 import {
   chromeConnectPagePath,
   realtimeIdleProbeDeadlineMs,
@@ -369,25 +369,32 @@ async function renderOpensteer(): Promise<void> {
             }
           },
         )
-      : import("./host/browser-host-client.js").then(({ createBrowserHostClient }) =>
-          createBrowserHostClient({
-            // The same quiet-socket probe as Desktop and the phone; a hidden tab pauses it.
+      : import("./host/browser-host-client.js").then(async ({ createBrowserHostClient }) => {
+          const verify = async () => {
+            const { verifyAccessEndpoint } = await import("@opensteer/client/connections");
+            return verifyAccessEndpoint({
+              // A remote page uses an access route while its Home retains its loopback origin.
+              kind: "direct",
+              origin: window.location.origin,
+            });
+          };
+          // Only a build with a choice of attach versions needs discovery before the first socket.
+          let verified =
+            hostApiVersions.minimum < hostApiVersions.current
+              ? await verify().catch(() => undefined)
+              : undefined;
+          return createBrowserHostClient({
             realtimeLiveness: {
               idleMs: realtimeIdleProbeMs,
               deadlineMs: realtimeIdleProbeDeadlineMs,
             },
-            capabilities: async () => {
-              const { verifyAccessEndpoint } = await import("@opensteer/client/connections");
-              const verified = await verifyAccessEndpoint({
-                // A Personal remote page is served through an access route,
-                // while its signed Host identity retains the loopback origin.
-                kind: "direct",
-                origin: window.location.origin,
-              });
+            currentApiVersion: () => verified?.currentApiVersion,
+            capabilities: async (options) => {
+              if (!verified || options?.revalidate) verified = await verify();
               return verified.capabilities;
             },
-          }),
-        ),
+          });
+        }),
   ]);
   window.addEventListener("pagehide", () => hostClient.dispose(), { once: true });
   reactRoot.render(

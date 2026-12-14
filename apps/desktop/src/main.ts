@@ -2170,6 +2170,7 @@ async function runDesktop(
     deployments: () =>
       access.snapshot().deployments.map((deployment) => ({
         deploymentId: DeploymentIdSchema.parse(deployment.id),
+        currentApiVersion: deployment.currentApiVersion,
         // Only skip Homes known to be signed out, awaiting auth, lacking remote
         // access, or offline. `checking` / `starting` / `attention` / `ready`
         // Homes are signed in and should maintain notification streams.

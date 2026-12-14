@@ -14,7 +14,7 @@ import {
   type RpcInput,
   type RpcOutput,
 } from "@opensteer/protocol";
-import { apiVersionHeaders } from "@opensteer/deployment-authority";
+import { apiVersionHeaders, type ServedApiVersions } from "@opensteer/deployment-authority";
 import { attachmentMaxBytes, opensteerMovedReason, presenceHeader } from "@opensteer/core";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { formatIssues } from "@opensteer/shared/validationIssues";
@@ -49,7 +49,7 @@ const responseEnvelopes = new Map(
 
 export interface HttpHostApiClientOptions {
   readonly baseUrl: URL;
-  readonly personalVersion?: number;
+  readonly personalVersion?: ServedApiVersions | number;
   readonly fetch: Fetch;
   /**
    * The fetch queues uploads and bounds each one's wait for headers from when

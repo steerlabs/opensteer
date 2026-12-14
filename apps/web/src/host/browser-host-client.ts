@@ -32,6 +32,7 @@ export interface BrowserHostClientOptions {
   readonly passkeys?: HttpHostClientOptions["passkeys"];
   readonly iphoneSetup?: HttpHostClientOptions["iphoneSetup"];
   readonly capabilities: Exclude<HttpHostClientOptions["capabilities"], undefined>;
+  readonly currentApiVersion?: HttpHostClientOptions["currentApiVersion"];
   /** The Desktop renderer attaches to a selected Deployment rather than to the
    * origin that served this bundle. */
   readonly baseUrl?: string;
@@ -87,6 +88,7 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     ...(options.passkeys ? { passkeys: options.passkeys } : {}),
     ...(options.iphoneSetup ? { iphoneSetup: options.iphoneSetup } : {}),
     capabilities: options.capabilities ?? null,
+    ...(options.currentApiVersion ? { currentApiVersion: options.currentApiVersion } : {}),
     baseUrl,
     ...(streamCache ? { streamCache } : {}),
     ...(options.fetch ? { fetch: options.fetch } : {}),

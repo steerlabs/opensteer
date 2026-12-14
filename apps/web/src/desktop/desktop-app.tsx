@@ -267,6 +267,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     desktopHostTransportIdentity(selected),
     selectedConnection?.attachmentKey,
     selectedConnection?.capabilities,
+    selectedConnection?.currentApiVersion,
   ]);
   // Main attaches this computer's own Host once its supervisor says it can own
   // a session; a window connecting first races that attach and the Host's start.
@@ -306,6 +307,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       ...(bridge.iphoneSetup ? { iphoneSetup: bridge.iphoneSetup } : {}),
       baseUrl: selected.canonicalOrigin,
       capabilities: selectedConnection?.capabilities ?? null,
+      currentApiVersion: () => selectedConnection?.currentApiVersion,
       fetch: createDesktopHostFetch(bridge, selected.canonicalOrigin, selected.id),
       pacedUploads: true,
       realtimeLiveness: {

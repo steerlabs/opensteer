@@ -5,6 +5,7 @@ import type { HostAuthorization } from "../platform/host-network.js";
 export interface MobileMediaHostBinding {
   readonly origin: string;
   readonly authorization: HostAuthorization;
+  readonly apiVersion?: () => number;
 }
 
 export interface ResolvedMobileMediaEndpoint {

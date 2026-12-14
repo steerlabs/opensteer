@@ -1054,6 +1054,7 @@ describe("Host endpoint verification", () => {
       authority: signDiscovery(discovery),
       bootstrapMethods: ["password"],
       capabilities: [],
+      currentApiVersion: hostApiVersion,
       endpoints: [canonical.endpoint, direct.endpoint],
       kind: "personal",
       name: "Studio Mac",
@@ -1072,7 +1073,7 @@ describe("Host endpoint verification", () => {
         kind: "canonical",
         origin: discovery.canonicalOrigin,
       });
-    const verified = await verify({ appHostSuffix: suffix });
+    const verified = await verify({ appHostSuffix: suffix, currentApiVersion: hostApiVersion + 2 });
     expect(verified.appHostSuffix).toBe(suffix);
     const connection = deploymentConnectionFromVerifiedEndpoints({
       endpoints: [verified],
@@ -1081,6 +1082,7 @@ describe("Host endpoint verification", () => {
       source: { kind: "manual" },
     });
     expect(connection.appHostSuffix).toBe(suffix);
+    expect(connection.currentApiVersion).toBe(hostApiVersion + 2);
     expect(resolveConnection(connection, null, { authorization: null }).appHostSuffix).toBe(suffix);
     // A Home that names none has none; a malformed one is no Home's answer.
     const plain = await verify({});

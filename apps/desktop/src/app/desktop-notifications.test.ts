@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { hostApiVersion } from "@opensteer/deployment-authority";
 import { createId } from "@opensteer/core";
 import {
   DesktopCloseHostWebSocketInputSchema,
@@ -150,7 +151,7 @@ describe("DesktopNotificationService", () => {
     const scheduled: Array<{ readonly run: () => void; readonly delayMs: number }> = [];
     const service = new DesktopNotificationService({
       deployments: () => [
-        { deploymentId: homeA, signedOut: signedOutA },
+        { deploymentId: homeA, signedOut: signedOutA, currentApiVersion: hostApiVersion - 1 },
         { deploymentId: homeB, signedOut: false },
       ],
       selectedDeploymentId: () => selected,
@@ -182,6 +183,7 @@ describe("DesktopNotificationService", () => {
     expect(sockA.sent).toHaveLength(1);
     expect(JSON.parse(sockA.sent[0]!)).toMatchObject({
       type: "client.attach",
+      apiVersion: hostApiVersion - 1,
       interests: [],
       installed: {},
       notificationsOnly: true,

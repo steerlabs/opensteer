@@ -9,7 +9,7 @@ import { app, BrowserWindow, protocol } from "electron";
 import { createId, type HostInstanceId } from "@opensteer/core";
 import { DeploymentConnectionSchema } from "@opensteer/client/connections";
 import { testDiscoveryEnvelope } from "@opensteer/client/test-support";
-import { hostApiVersion } from "@opensteer/deployment-authority";
+import { apiVersionHeaders, minimumHostApiVersion } from "@opensteer/deployment-authority";
 import { hostApiVersionHeader } from "@opensteer/protocol";
 import { desktopHostRequestIdHeader } from "@opensteer/protocol/desktop";
 import { desktopWebPreferences } from "../src/app/electron-window.js";
@@ -196,7 +196,7 @@ async function run(): Promise<object> {
         const uploaded = await hostFetch("${route}/v1/rpc/attachment.upload?input=" + input, {
           method: "POST",
           body: new Blob([source]),
-          headers: { "content-type": "application/octet-stream", "${hostApiVersionHeader}": "${hostApiVersion}", authorization: "Bearer renderer" },
+          headers: { "content-type": "application/octet-stream", ...${JSON.stringify(apiVersionHeaders())}, authorization: "Bearer renderer" },
         });
         await uploaded.arrayBuffer();
         const download = await hostFetch("${route}/v1/rpc/file.content?input=" + input);
@@ -215,7 +215,7 @@ async function run(): Promise<object> {
         contentType: "application/octet-stream",
         cookie: undefined,
         origin,
-        version: String(hostApiVersion),
+        version: String(minimumHostApiVersion),
       });
       assert.equal(result.downloadHash, sourceHash);
       assert.equal(result.downloadedBytes, source.byteLength);

@@ -9,7 +9,11 @@ import {
   isNetworkedPersonalAuthority,
   PersonalHostAccessRouteEnvelopeSchema,
   HostDescriptorSchema,
+  apiCurrentQueryParameter,
+  apiVersionForHost,
   apiVersionHeaders,
+  apiVersionQueryParameter,
+  setApiVersionQuery,
   hostApiCompatibility,
   hostApiCurrentHeader,
   hostApiVersion,
@@ -322,18 +326,17 @@ describe("Host descriptor", () => {
     expect(hostApiCompatibility({ ...descriptor, currentApiVersion: hostApiVersion + 3 })).toBe(
       "compatible",
     );
-    // A Host from before the window states one exact version: served at this tree's own, and
-    // behind it at anything less.
+    // A legacy Home states a single version, accepted anywhere in the app’s window.
     const { currentApiVersion: _current, ...legacy } = descriptor;
     expect(hostApiCompatibility({ ...legacy, apiVersion: hostApiVersion })).toBe("compatible");
-    expect(hostApiCompatibility({ ...legacy, apiVersion: hostApiVersion - 1 })).toBe(
-      "host-too-old",
+    expect(hostApiCompatibility({ ...legacy, apiVersion: minimumHostApiVersion })).toBe(
+      "compatible",
     );
     expect(hostApiCompatibility({ ...descriptor, apiVersion: hostApiVersion + 1 })).toBe(
       "client-too-old",
     );
     for (const olderHostApiVersion of Array.from(
-      { length: hostApiVersion - 1 },
+      { length: minimumHostApiVersion - 1 },
       (_, index) => index + 1,
     )) {
       expect(
@@ -348,27 +351,40 @@ describe("Host descriptor", () => {
     );
   });
 
-  it("serves an app a release behind its Host, and sends an app ahead of it to update the Host", () => {
-    // A Host two releases on that still serves the oldest of them.
+  it.each([
+    [79, 80, "compatible", 80],
+    [81, 83, "compatible", 82],
+    [78, 79, "host-too-old", null],
+    [83, 84, "client-too-old", null],
+  ] as const)("agrees with a Home serving %i through %i", (minimum, current, result, version) => {
+    const app = { minimum: 80, current: 82 };
+    const descriptor = { kind: "personal", apiVersion: minimum, currentApiVersion: current };
+    expect(hostApiCompatibility(descriptor, app)).toBe(result);
+    expect(negotiatedHostApiVersion(apiVersionHeaders(app), { minimum, current })).toBe(version);
+  });
+
+  it("pins attach to the lower current version and defaults to this build without a descriptor", () => {
+    expect(apiVersionForHost(hostApiVersion - 1)).toBe(hostApiVersion - 1);
+    expect(apiVersionForHost(hostApiVersion + 1)).toBe(hostApiVersion);
+    expect(apiVersionForHost()).toBe(hostApiVersion);
+  });
+
+  it("keeps an explicit version pinned even inside a wider window", () => {
     const serves = { minimum: 79, current: 81 };
     const app = (version: number) => negotiatedHostApiVersion(apiVersionHeaders(version), serves);
-    expect([79, 80, 81].map(app)).toEqual([79, 80, 81]);
-    expect(app(78)).toBeNull();
-    expect(app(82)).toBeNull();
-    // The same three Hosts, as an app at 80 reads their descriptors.
-    const host = (apiVersion: number, currentApiVersion: number) =>
-      hostApiCompatibility({ kind: "personal", apiVersion, currentApiVersion }, 80);
-    expect(host(79, 81)).toBe("compatible");
-    expect(host(80, 80)).toBe("compatible");
-    expect(host(79, 79)).toBe("host-too-old");
-    expect(host(81, 82)).toBe("client-too-old");
+    expect([78, 79, 80, 81, 82].map(app)).toEqual([null, 79, 80, 81, null]);
+  });
+
+  it("states the same window on WebSocket upgrades and HTTP requests", () => {
+    const { searchParams } = setApiVersionQuery(new URL("wss://example.org/v1/realtime"));
+    expect(searchParams.get(apiVersionQueryParameter)).toBe(String(minimumHostApiVersion));
+    expect(searchParams.get(apiCurrentQueryParameter)).toBe(String(hostApiVersion));
   });
 
   it("serves a personal caller the lower current version while the windows overlap", () => {
     const own = apiVersionHeaders();
-    // An app states its own version, never an older one it could fall back to.
     expect(own).toEqual({
-      [hostApiVersionHeader]: String(hostApiVersion),
+      [hostApiVersionHeader]: String(minimumHostApiVersion),
       [hostApiCurrentHeader]: String(hostApiVersion),
     });
     expect(negotiatedHostApiVersion(own)).toBe(hostApiVersion);

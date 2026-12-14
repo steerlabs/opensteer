@@ -1,9 +1,7 @@
-import { scopedPersonalApiVersion } from "@opensteer/protocol/personal-sync";
 import { HostVersionMismatchError } from "./deployment-catalog.js";
 import { HostSignInOutcomeError } from "../auth/host-sign-in-outcome.js";
 import {
   apiVersionHeaders,
-  apiVersionQueryParameter,
   hostApiCurrentHeader,
   hostApiVersionHeader,
   setApiVersionQuery,
@@ -29,10 +27,6 @@ import {
 } from "./host-response-deadline.js";
 import { HostCapacityError, HostTransportError } from "./host-transport-error.js";
 
-const scopedPersonalHeaders = {
-  [hostApiVersionHeader]: String(scopedPersonalApiVersion),
-  [hostApiCurrentHeader]: String(scopedPersonalApiVersion),
-};
 const maximumConcurrentRequests = 32;
 const maximumConcurrentAppStreams = 32;
 const maximumOpenSockets = 128;
@@ -259,10 +253,7 @@ export class HostTransport {
           ),
         );
         const { apiVersion: _version, apiCurrent: _current, ...headers } = request.headers;
-        const versions =
-          request.headers.apiVersion === String(scopedPersonalApiVersion)
-            ? scopedPersonalHeaders
-            : apiVersionHeaders();
+        const versions = apiVersionHeaders();
         request = {
           ...request,
           headers: {
@@ -425,9 +416,7 @@ export class HostTransport {
     const bound = events(socket);
     const target = hostUrl(resolved.origin, input.path);
     target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
-    const scoped =
-      target.searchParams.get(apiVersionQueryParameter) === String(scopedPersonalApiVersion);
-    if (!scoped) setApiVersionQuery(target);
+    setApiVersionQuery(target);
     assertCurrent();
     this.#sockets.add(socket);
     network = this.#network.openWebSocket(
@@ -437,7 +426,7 @@ export class HostTransport {
         requestOrigin: resolved.origin,
         deploymentId: resolved.deploymentId,
         url: target.toString(),
-        headers: scoped ? scopedPersonalHeaders : apiVersionHeaders(),
+        headers: apiVersionHeaders(),
       },
       {
         close: (code, reason) => {

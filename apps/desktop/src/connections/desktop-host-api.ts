@@ -1,4 +1,4 @@
-import { scopedPersonalApiVersion } from "@opensteer/protocol/personal-sync";
+import { hostApiVersions } from "@opensteer/deployment-authority";
 import { createHttpHostApiClient } from "@opensteer/client/host-api";
 import type { HostApiClient, RpcResult } from "@opensteer/protocol";
 import type { DeploymentId } from "@opensteer/core";
@@ -54,7 +54,7 @@ export function createDesktopHostApi(options: {
   const origin = new URL(options.origin).origin;
   return createHttpHostApiClient({
     baseUrl: new URL(origin),
-    personalVersion: scopedPersonalApiVersion,
+    personalVersion: hostApiVersions,
     fetch: (input, init) =>
       options.fetch(input, {
         ...init,
@@ -95,7 +95,7 @@ export function createForwardedHostApi(
 ): HostApiClient {
   return createHttpHostApiClient({
     baseUrl: new URL("https://selected-home.invalid"),
-    personalVersion: scopedPersonalApiVersion,
+    personalVersion: hostApiVersions,
     fetch: (input, init) => {
       const headers = new Headers(init?.headers);
       headers.set(desktopHostRequestIdHeader, crypto.randomUUID());

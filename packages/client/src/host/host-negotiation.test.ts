@@ -12,9 +12,9 @@ import { createHttpHostApiClient } from "./host-api-client.js";
 import { unwrapRpcResult } from "./host-session-client.js";
 
 describe("rpc version negotiation", () => {
-  const previousHostApiVersion = hostApiVersion - 1;
+  const previousHostApiVersion = minimumHostApiVersion - 1;
 
-  it("states this app's protocol epoch on every request", async () => {
+  it("states this app's window on every request", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () =>
       Response.json({ data: { ok: true }, ok: true }),
     );
