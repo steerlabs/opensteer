@@ -450,6 +450,8 @@ export class HostedAppsWorker {
           await this.retireDeployRuntime(id);
       }
       abort.signal.throwIfAborted();
+      // Include startup output in logs even when readiness takes a while.
+      const runtimeStartedAt = this.#now();
       const deployed = await this.#runtime.deploy({
         hostedAppId: app.id,
         appKey: app.appKey,
@@ -490,6 +492,7 @@ export class HostedAppsWorker {
 
       restoreUncommitted = deployed.restorePrevious;
       const committed = await this.#store.markServerDeploySucceeded({
+        runtimeStartedAt,
         deployId: deploy.id,
         workerId: this.#workerId,
         hostedAppId: app.id,

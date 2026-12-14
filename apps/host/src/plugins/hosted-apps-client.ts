@@ -27,6 +27,7 @@ import {
   hostedAppOperationPath,
   HostedAppLogsResponseSchema,
   hostPublishTokenPath,
+  hostPublishTrackHeader,
   HostPublishTokenResponseSchema,
   RevokeHostedAppAccessResponseSchema,
   type CancelHostedAppResponse,
@@ -129,6 +130,7 @@ const sessionWords: Record<PublishSessionState, string> = {
  *    (`publish.opensteerapp.com`), keeping GKE Account pods off the publish path.
  */
 export class HostedAppsClient implements HostedAppsClientPort {
+  readonly #releaseTrack: "beta" | "stable";
   readonly #accountLink: () => Promise<HostedAppsAccountLink | null>;
   readonly #fetch: typeof fetch;
   readonly #nowMs: () => number;
@@ -138,11 +140,13 @@ export class HostedAppsClient implements HostedAppsClientPort {
   #loggedState: PublishSessionState = "ready";
 
   constructor(options: {
+    readonly releaseTrack?: "beta" | "stable";
     readonly accountLink: () => Promise<HostedAppsAccountLink | null>;
     readonly fetch?: typeof fetch;
     readonly nowMs?: () => number;
     readonly log?: (message: string, details: Record<string, unknown>) => void;
   }) {
+    this.#releaseTrack = options.releaseTrack ?? "stable";
     this.#accountLink = options.accountLink;
     this.#fetch = options.fetch ?? fetch;
     this.#nowMs = options.nowMs ?? (() => Date.now());
@@ -391,7 +395,10 @@ export class HostedAppsClient implements HostedAppsClientPort {
     try {
       const response = await this.#fetch(new URL(hostPublishTokenPath, link.issuer), {
         method: "POST",
-        headers: { authorization: `Bearer ${link.hostCredential}` },
+        headers: {
+          authorization: `Bearer ${link.hostCredential}`,
+          [hostPublishTrackHeader]: this.#releaseTrack,
+        },
         redirect: "error",
         signal: AbortSignal.timeout(10_000),
       });

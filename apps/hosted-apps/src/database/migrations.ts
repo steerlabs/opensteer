@@ -237,6 +237,9 @@ const retainedReleasesMigration: Migration = {
 // restart is proof that it is safe to run a user's command again.
 const maintenanceMigration: Migration = {
   async up(database) {
+    await sql`alter table public.published_apps add column live_runtime_started_at timestamptz`.execute(
+      database,
+    );
     await sql`alter table public.published_app_deploys
       add column preview_command text,
       add column preview_base_id text,

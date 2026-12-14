@@ -1796,6 +1796,12 @@ describe("apps/hosted-apps standalone service (integration)", () => {
     const nowRef = { current: new Date() };
     const h = await createHarness({ nowRef });
     try {
+      const started = nowRef.current;
+      const deploy = h.runtime.deploy.bind(h.runtime);
+      vi.spyOn(h.runtime, "deploy").mockImplementationOnce(async (input) => {
+        nowRef.current = new Date(started.getTime() + 5_000);
+        return deploy(input);
+      });
       const { token } = await makeToken();
       const appId = AppIdSchema.parse(`app_${randomUUID()}`);
       const archive = createAppArchive([
@@ -1828,6 +1834,11 @@ describe("apps/hosted-apps standalone service (integration)", () => {
       expect(hostedApp.persistentData).toBe(true);
       expect(hostedApp.envKeys).toEqual(["API_KEY"]);
       expect(h.runtime.deployments.size).toBe(1);
+      const logs = vi.spyOn(h.runtime, "getLogs");
+      expect(
+        (await h.control(hostedAppLogsPath(appId), { headers: controlHeaders(token) })).status,
+      ).toBe(200);
+      expect(logs).toHaveBeenCalledWith(expect.objectContaining({ since: started }));
 
       // Grant link and verify Edge proxies to upstream injecting X-Opensteer-Edge-Auth,
       // stripping share cookie, and filtering parent-domain Set-Cookie!

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
   appIsShared,
+  firstSharePending,
   publishAppVersion,
   shareAppWithLink,
   activateAppRelease,
@@ -166,9 +167,7 @@ export function PluginSharing({
               className="btn btn--small"
               disabled={
                 share.busy ||
-                (!share.shared &&
-                  (share.unavailable !== null ||
-                    (!share.hosted?.live && preview?.state === "checking")))
+                (!share.shared && (share.unavailable !== null || firstSharePending(share.hosted)))
               }
               onClick={() => share.choose(share.shared ? "only-you" : "link")}
               type="button"

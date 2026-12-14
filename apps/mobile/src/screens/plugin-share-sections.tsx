@@ -1,5 +1,6 @@
 import {
   activateAppRelease,
+  firstSharePending,
   publishAppVersion,
   shareAppWithLink,
   mutationIdempotencyKey,
@@ -114,9 +115,7 @@ export function usePluginShareSections(input: {
         detail: hosted?.live
           ? "Anyone with the link can open the page"
           : "Publish a cloud copy that anyone with the link can open",
-        disabled:
-          action.pending !== null ||
-          (!hosted?.live && hosted?.releases?.preview?.state === "checking"),
+        disabled: action.pending !== null || firstSharePending(hosted),
         onPress: () =>
           action.run("grant", () =>
             shareAppWithLink(host, pluginId, input.plugin.plugin.version, hosted),

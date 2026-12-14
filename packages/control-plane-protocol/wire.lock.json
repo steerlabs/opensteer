@@ -2382,6 +2382,131 @@
           {
             "type": "object",
             "properties": {
+              "releases": {
+                "type": "object",
+                "properties": {
+                  "preview": {
+                    "type": "object",
+                    "properties": {
+                      "operationId": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "sourceVersion": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "state": {
+                        "type": "string",
+                        "enum": [
+                          "checking",
+                          "verified",
+                          "failed"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "operationId",
+                      "sourceVersion",
+                      "state"
+                    ]
+                  },
+                  "current": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^hdp_[0-9a-f-]{36}$"
+                          },
+                          "sourceVersion": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "static",
+                              "server"
+                            ]
+                          },
+                          "sourceSha256": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "persistentData": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "sourceVersion",
+                          "kind",
+                          "sourceSha256",
+                          "persistentData"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "previous": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^hdp_[0-9a-f-]{36}$"
+                          },
+                          "sourceVersion": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "static",
+                              "server"
+                            ]
+                          },
+                          "sourceSha256": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "persistentData": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "sourceVersion",
+                          "kind",
+                          "sourceSha256",
+                          "persistentData"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "hasVolume": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "current",
+                  "previous",
+                  "hasVolume"
+                ]
+              },
               "hostedAppId": {
                 "type": "string",
                 "pattern": "^had_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -2697,6 +2822,9 @@
                 "type": "string",
                 "format": "uuid",
                 "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "previewOnly": {
+                "type": "boolean"
               },
               "state": {
                 "type": "string",
@@ -7008,6 +7136,131 @@
       "hostedApp": {
         "type": "object",
         "properties": {
+          "releases": {
+            "type": "object",
+            "properties": {
+              "preview": {
+                "type": "object",
+                "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "sourceVersion": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "checking",
+                      "verified",
+                      "failed"
+                    ]
+                  }
+                },
+                "required": [
+                  "operationId",
+                  "sourceVersion",
+                  "state"
+                ]
+              },
+              "current": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^hdp_[0-9a-f-]{36}$"
+                      },
+                      "sourceVersion": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "static",
+                          "server"
+                        ]
+                      },
+                      "sourceSha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "persistentData": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "sourceVersion",
+                      "kind",
+                      "sourceSha256",
+                      "persistentData"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "previous": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^hdp_[0-9a-f-]{36}$"
+                      },
+                      "sourceVersion": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "static",
+                          "server"
+                        ]
+                      },
+                      "sourceSha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "persistentData": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "sourceVersion",
+                      "kind",
+                      "sourceSha256",
+                      "persistentData"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "hasVolume": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "current",
+              "previous",
+              "hasVolume"
+            ]
+          },
           "hostedAppId": {
             "type": "string",
             "pattern": "^had_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -7437,6 +7690,9 @@
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           },
+          "previewOnly": {
+            "type": "boolean"
+          },
           "state": {
             "type": "string",
             "enum": [
@@ -7569,6 +7825,131 @@
       "hostedApp": {
         "type": "object",
         "properties": {
+          "releases": {
+            "type": "object",
+            "properties": {
+              "preview": {
+                "type": "object",
+                "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "sourceVersion": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "checking",
+                      "verified",
+                      "failed"
+                    ]
+                  }
+                },
+                "required": [
+                  "operationId",
+                  "sourceVersion",
+                  "state"
+                ]
+              },
+              "current": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^hdp_[0-9a-f-]{36}$"
+                      },
+                      "sourceVersion": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "static",
+                          "server"
+                        ]
+                      },
+                      "sourceSha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "persistentData": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "sourceVersion",
+                      "kind",
+                      "sourceSha256",
+                      "persistentData"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "previous": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^hdp_[0-9a-f-]{36}$"
+                      },
+                      "sourceVersion": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "static",
+                          "server"
+                        ]
+                      },
+                      "sourceSha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "persistentData": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "sourceVersion",
+                      "kind",
+                      "sourceSha256",
+                      "persistentData"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "hasVolume": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "current",
+              "previous",
+              "hasVolume"
+            ]
+          },
           "hostedAppId": {
             "type": "string",
             "pattern": "^had_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -8178,6 +8559,24 @@
                 "type": "string",
                 "pattern": "^had_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
               },
+              "reuse": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^hdp_[0-9a-f-]{36}$"
+                  },
+                  "expectedCurrentId": {
+                    "type": "string",
+                    "pattern": "^hdp_[0-9a-f-]{36}$"
+                  }
+                },
+                "required": [
+                  "id",
+                  "expectedCurrentId"
+                ],
+                "additionalProperties": false
+              },
               "operationId": {
                 "type": "string",
                 "format": "uuid",
@@ -8222,6 +8621,24 @@
                 "type": "string",
                 "pattern": "^had_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
               },
+              "reuse": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^hdp_[0-9a-f-]{36}$"
+                  },
+                  "expectedCurrentId": {
+                    "type": "string",
+                    "pattern": "^hdp_[0-9a-f-]{36}$"
+                  }
+                },
+                "required": [
+                  "id",
+                  "expectedCurrentId"
+                ],
+                "additionalProperties": false
+              },
               "operationId": {
                 "type": "string",
                 "format": "uuid",
@@ -8240,6 +8657,16 @@
               "sourceSha256": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
+              },
+              "previewOnly": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "fromPreview": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
               },
               "startCommand": {
                 "type": "string",
@@ -8287,14 +8714,113 @@
       }
     },
     "required": [
-      "metadata",
-      "uploadId"
+      "metadata"
     ],
     "additionalProperties": false
+  },
+  "HostedAppExecRequestSchema": {
+    "type": "object",
+    "properties": {
+      "expectedReleaseId": {
+        "type": "string",
+        "pattern": "^hdp_[0-9a-f-]{36}$"
+      },
+      "command": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096,
+        "description": "Shell command on the live server. Can access app data and secrets. Never include credentials."
+      },
+      "timeoutSeconds": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 30
+      },
+      "hostedAppId": {
+        "type": "string",
+        "pattern": "^had_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      },
+      "operationId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      }
+    },
+    "required": [
+      "expectedReleaseId",
+      "command",
+      "hostedAppId",
+      "operationId"
+    ],
+    "additionalProperties": false
+  },
+  "HostedAppExecResponseSchema": {
+    "type": "object",
+    "properties": {
+      "releaseId": {
+        "type": "string",
+        "pattern": "^hdp_[0-9a-f-]{36}$"
+      },
+      "exitCode": {
+        "type": "integer",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991
+      },
+      "stdout": {
+        "type": "string",
+        "maxLength": 8192
+      },
+      "stderr": {
+        "type": "string",
+        "maxLength": 8192
+      },
+      "truncated": {
+        "type": "boolean"
+      },
+      "hostedAppId": {
+        "type": "string",
+        "pattern": "^had_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      },
+      "operationId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      }
+    },
+    "required": [
+      "releaseId",
+      "exitCode",
+      "stdout",
+      "stderr",
+      "truncated",
+      "hostedAppId",
+      "operationId"
+    ]
   },
   "HostedAppLogsResponseSchema": {
     "type": "object",
     "properties": {
+      "releaseId": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^hdp_[0-9a-f-]{36}$"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "health": {
+        "type": "string",
+        "enum": [
+          "ready",
+          "sleeping",
+          "starting",
+          "unhealthy",
+          "unknown"
+        ]
+      },
       "hostedAppId": {
         "type": "string",
         "pattern": "^had_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -11123,6 +11649,131 @@
         "items": {
           "type": "object",
           "properties": {
+            "releases": {
+              "type": "object",
+              "properties": {
+                "preview": {
+                  "type": "object",
+                  "properties": {
+                    "operationId": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "sourceVersion": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "checking",
+                        "verified",
+                        "failed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "operationId",
+                    "sourceVersion",
+                    "state"
+                  ]
+                },
+                "current": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^hdp_[0-9a-f-]{36}$"
+                        },
+                        "sourceVersion": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "static",
+                            "server"
+                          ]
+                        },
+                        "sourceSha256": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        "persistentData": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "sourceVersion",
+                        "kind",
+                        "sourceSha256",
+                        "persistentData"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "previous": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^hdp_[0-9a-f-]{36}$"
+                        },
+                        "sourceVersion": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "static",
+                            "server"
+                          ]
+                        },
+                        "sourceSha256": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        "persistentData": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "sourceVersion",
+                        "kind",
+                        "sourceSha256",
+                        "persistentData"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "hasVolume": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "current",
+                "previous",
+                "hasVolume"
+              ]
+            },
             "hostedAppId": {
               "type": "string",
               "pattern": "^had_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -13810,6 +14461,131 @@
           {
             "type": "object",
             "properties": {
+              "releases": {
+                "type": "object",
+                "properties": {
+                  "preview": {
+                    "type": "object",
+                    "properties": {
+                      "operationId": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "sourceVersion": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "state": {
+                        "type": "string",
+                        "enum": [
+                          "checking",
+                          "verified",
+                          "failed"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "operationId",
+                      "sourceVersion",
+                      "state"
+                    ]
+                  },
+                  "current": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^hdp_[0-9a-f-]{36}$"
+                          },
+                          "sourceVersion": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "static",
+                              "server"
+                            ]
+                          },
+                          "sourceSha256": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "persistentData": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "sourceVersion",
+                          "kind",
+                          "sourceSha256",
+                          "persistentData"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "previous": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^hdp_[0-9a-f-]{36}$"
+                          },
+                          "sourceVersion": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "static",
+                              "server"
+                            ]
+                          },
+                          "sourceSha256": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "persistentData": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "sourceVersion",
+                          "kind",
+                          "sourceSha256",
+                          "persistentData"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "hasVolume": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "current",
+                  "previous",
+                  "hasVolume"
+                ]
+              },
               "hostedAppId": {
                 "type": "string",
                 "pattern": "^had_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"

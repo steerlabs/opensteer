@@ -105,8 +105,12 @@ changes, separate destructive migrations from startup, and test both versions
 against a copy of the data.
 
 The default Account limit is 20 registered apps, including drafts and archived
-copies. Set `OPENSTEER_HOSTED_APPS_MAX_PER_ACCOUNT` for a smaller rollout.
-Each publisher runs at most four concurrent builds by default. Server Machines
+copies. For the beta rollout, set `OPENSTEER_HOSTED_APPS_MAX_PER_ACCOUNT=2`
+and `OPENSTEER_HOSTED_APPS_BETA_ONLY=1` on Account. The linked Home reports
+the installed desktop track when requesting a token. Stable and older Homes
+receive a disabled response. The release track is a rollout signal, not proof
+of a signed binary. Account still authenticates the Home and sets the quota.
+The beta publisher builds one app at a time. Server Machines
 use one shared CPU, one disk of 1 GB when requested, zero minimum running
 Machines and [Fly autostop and autostart](https://fly.io/docs/reference/fly-proxy-autostop-autostart/).
 Allow for cold starts. Incoming requests can wake a server and open connections
@@ -149,6 +153,22 @@ before enabling publishing for users.
    reads of the app, access and deployment tables, and timestamp updates for
    visits. Keep the Fly token, environment key, archives and build service
    out of this role. Use private Flycast for the database and app upstreams.
+   Fly Managed Postgres is on the organization's default network. For an
+   edge on a custom network, put the [private TCP service](edge-postgres.toml)
+   on the default network, allocate only a private Flycast IPv6 address into
+   `opensteer-edge`, and deploy with `--no-public-ips --ha=false` and
+   `--env PGHOST=<direct database hostname>`. The service forwards a single
+   port and has no database credentials. Use its `.flycast` address in the
+   edge's connection string with a separate reader. After migration, grant
+   this reader only the extra timestamp writes it needs.
+
+   ```sql
+   GRANT UPDATE (last_visited_at) ON public.published_apps TO opensteer_edge;
+   GRANT UPDATE (last_used_at) ON public.published_app_access TO opensteer_edge;
+   ```
+
+   Each service uses four pooled connections plus one direct listener.
+   A rolling update of either service fits the Developer plan's 20 connections.
 4. Run the [publisher](publisher.toml) in the infrastructure organization.
    It migrates the database and needs both buckets, the environment encryption
    key, the tenant Fly organization and its management token. Isolate the

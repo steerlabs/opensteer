@@ -243,6 +243,7 @@ const AccountEnvironmentSchema = z
     OPENSTEER_HOSTED_APPS_PUBLISH_URL: BareOriginSchema.optional(),
     OPENSTEER_HOSTED_APPS_DOMAIN: DeploymentDomainSchema.optional(),
     OPENSTEER_HOSTED_APPS_DOMAIN_TRIAL: z.enum(["0", "1"]).optional(),
+    OPENSTEER_HOSTED_APPS_BETA_ONLY: z.enum(["0", "1"]).optional(),
     OPENSTEER_HOSTED_APPS_TOKEN_SIGNING_KEY: z.string().trim().min(1).max(16_384).optional(),
     OPENSTEER_HOSTED_APPS_MAX_PER_ACCOUNT: z.coerce.number().int().min(1).max(500).optional(),
     OPENSTEER_CONTROL_PLANE_HOST: z.string().min(1).default("127.0.0.1"),
@@ -313,6 +314,7 @@ export interface ControlPlaneConfig {
     readonly publishApiUrl: string;
     readonly domain: string;
     readonly domainTrial: boolean;
+    readonly betaOnly: boolean;
     readonly tokenSigningKeyPem: string;
     readonly maxAppsPerAccount: number;
   };
@@ -613,6 +615,7 @@ function hostedAppsConfig(
     publishApiUrl: publishUrl.origin,
     domain,
     domainTrial: checked.isTrial,
+    betaOnly: parsed.OPENSTEER_HOSTED_APPS_BETA_ONLY === "1",
     tokenSigningKeyPem,
     maxAppsPerAccount: parsed.OPENSTEER_HOSTED_APPS_MAX_PER_ACCOUNT ?? 20,
   };

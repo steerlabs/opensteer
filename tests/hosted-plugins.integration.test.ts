@@ -117,6 +117,7 @@ beforeAll(async () => {
   registerHostedAppPublishTokenRoute(account, {
     store: { authenticateHostPublishCredential: async () => authority },
     bridge: new HostedAppsPublishingBridge({
+      betaOnly: true,
       publishApiUrl: `http://${publishHost}`,
       hostedAppsDomain,
       issuer,
@@ -326,6 +327,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
     // The Home's account link: signing out takes it away.
     let signedIn = true;
     const hostedApps = new HostedAppsClient({
+      releaseTrack: "beta",
       accountLink: async () =>
         signedIn ? { issuer, hostCredential: "host-credential-0123456789abcdef" } : null,
       fetch: fetchShim,

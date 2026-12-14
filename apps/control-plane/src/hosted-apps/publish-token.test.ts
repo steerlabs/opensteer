@@ -2,19 +2,59 @@ import {
   ControlPlaneAccountIdSchema,
   hostedAppInternalTokenAudience,
   hostedAppPublishTokenAudience,
+  hostPublishTokenPath,
+  hostPublishTrackHeader,
   HostPublishTokenClaimsSchema,
   HostPublishTokenResponseSchema,
 } from "@opensteer/control-plane-protocol";
 import { DeploymentIdSchema } from "@opensteer/core";
+import Fastify from "fastify";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from "jose";
 import { describe, expect, it } from "vitest";
-import { HostedAppsPublishingBridge } from "./publish-token.js";
+import { HostedAppsPublishingBridge, registerHostedAppPublishTokenRoute } from "./publish-token.js";
 
 describe("HostedAppsPublishingBridge", () => {
   const keys = generateKeyPairSync("ed25519", {
     publicKeyEncoding: { type: "spki", format: "pem" },
     privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+
+  it("only offers a beta rollout to linked beta Homes, including the account limit", async () => {
+    const app = Fastify();
+    const bridge = new HostedAppsPublishingBridge({
+      publishApiUrl: "https://publish.opensteerapp.test",
+      hostedAppsDomain: "opensteerapp.test",
+      issuer: "https://accounts.opensteer.test",
+      tokenSigningKeyPem: keys.privateKey,
+      maxAppsPerAccount: 2,
+      betaOnly: true,
+    });
+    const authority = {
+      deploymentId: DeploymentIdSchema.parse(`dep_${randomUUID()}`),
+      ownerAccountId: ControlPlaneAccountIdSchema.parse(`acct_${randomUUID()}`),
+    };
+    registerHostedAppPublishTokenRoute(app, {
+      bridge,
+      store: { authenticateHostPublishCredential: async () => authority as never },
+    });
+    try {
+      for (const track of [undefined, "stable", "unknown", "beta"]) {
+        const response = await app.inject({
+          method: "POST",
+          url: hostPublishTokenPath,
+          headers: track ? { [hostPublishTrackHeader]: track } : {},
+        });
+        expect(response.statusCode).toBe(200);
+        if (track === "beta") {
+          expect(response.json()).toMatchObject({ enabled: true, maxAppsPerAccount: 2 });
+        } else {
+          expect(response.json()).toEqual({ enabled: false });
+        }
+      }
+    } finally {
+      await app.close();
+    }
   });
 
   it("signs publish tokens and account deletion with the one key it serves, and shares no secret", async () => {

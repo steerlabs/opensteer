@@ -55,6 +55,8 @@ const IsoDateTimeSchema = z.iso.datetime({ offset: true });
 
 /** Control Plane endpoint that mints a short-lived Ed25519 JWT for the standalone publishing service. */
 export const hostPublishTokenPath = "/v1/host/publish-token";
+/** Rollout signal from the linked Home. The Account credential establishes authority. */
+export const hostPublishTrackHeader = "x-opensteer-release-track";
 
 export const HostPublishTokenClaimsSchema = z.strictObject({
   tokenUse: z.literal(hostedAppPublishTokenAudience),
@@ -200,6 +202,8 @@ export const HostedAppCapabilitiesResponseSchema = z.object({
   maxAppsPerAccount: z.number().int().positive(),
   maxArchiveBytes: z.number().int().positive(),
   unsharedGraceDays: z.number().int().positive().optional(),
+  /** Older publishers advertise this policy. Current publishers keep shared releases live. */
+  idleArchiveDays: z.number().int().positive().optional(),
 });
 export type HostedAppCapabilitiesResponse = z.infer<typeof HostedAppCapabilitiesResponseSchema>;
 

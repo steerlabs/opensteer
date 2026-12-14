@@ -185,6 +185,7 @@ export async function startControlPlane(
             issuer: config.publicOrigin.origin,
             tokenSigningKeyPem: config.hostedApps.tokenSigningKeyPem,
             maxAppsPerAccount: config.hostedApps.maxAppsPerAccount,
+            betaOnly: config.hostedApps.betaOnly,
           })
         : undefined);
     const apns = push?.apns ? new ApnsClient(push.apns) : undefined;

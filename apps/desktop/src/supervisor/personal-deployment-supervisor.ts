@@ -149,6 +149,7 @@ const defaultMaximumRestartBackoffMs = 30_000;
 const defaultRestartResetAfterMs = 5 * 60_000;
 
 interface PersonalDeploymentSupervisorOptions {
+  readonly releaseTrack?: "beta" | "stable";
   /**
    * Where this app saves the person's Stop for this Mac. The hosting Runner
    * receives the saved mode at spawn, so no agent work starts here while it
@@ -308,6 +309,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     "userDataDirectory" | "syncExtensionDirectory"
   >;
   readonly #accountIssuer: string | null;
+  readonly #releaseTrack: "beta" | "stable";
   readonly #extraCertificateAuthorities: string | null;
   readonly #agentHome: string | null;
   readonly #allocatePort: () => Promise<number>;
@@ -404,6 +406,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   constructor(options: PersonalDeploymentSupervisorOptions) {
     this.#extensionOptions = options;
     this.#dataReset = options.dataReset;
+    this.#releaseTrack = options.releaseTrack ?? "stable";
     this.#accountIssuer = options.accountIssuer
       ? new URL(String(options.accountIssuer)).origin
       : null;
@@ -1737,6 +1740,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         this.#extraCertificateAuthorities,
         this.#agentHome,
         messagingDemand,
+        this.#releaseTrack,
       ),
       (line) => {
         const stage = line.startsWith(`${personalUpgradeProgressLine}: `)
@@ -3535,6 +3539,7 @@ export function hostSpec(
   agentHome: string | null = null,
   /** Loopback wake endpoint so Host can start `channel-runtime` on demand. */
   messagingDemand: { readonly token: string; readonly url: string } | null = null,
+  releaseTrack: "beta" | "stable" = "stable",
 ): PersonalProcessSpec {
   const fingerprint = HostKeyFingerprintSchema.parse(manifest.hostKeyFingerprint);
   const origin = `http://127.0.0.1:${manifest.hostPort}`;
@@ -3558,6 +3563,7 @@ export function hostSpec(
         OPENSTEER_HOST_PRIVATE_KEY_PATH: paths.hostPrivateKeyPath,
         OPENSTEER_HOST_PUBLIC_KEY_PATH: paths.hostPublicKeyPath,
         OPENSTEER_HOST_RELEASE_VERSION: release.assets.webDistribution.hostVersion,
+        OPENSTEER_RELEASE_TRACK: releaseTrack,
         OPENSTEER_LOCAL_PASSWORD_ENABLED: "false",
         // This Mac's own Opensteer is always a managed main computer: once signed in it works
         // only under the account's lease, and it writes its archives with the bundled tools.

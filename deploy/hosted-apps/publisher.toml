@@ -1,9 +1,15 @@
 app = "opensteer-apps-publisher"
 primary_region = "iad"
 
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
+
 [env]
   NODE_ENV = "production"
   HOSTED_APPS_ROLE = "publisher"
+  HOSTED_APPS_DATABASE_MAX_CONNECTIONS = "4"
+  HOSTED_APPS_MAX_CONCURRENT_BUILDS = "1"
   HOSTED_APPS_DOMAIN = "opensteerapp.com"
   HOSTED_APPS_PUBLISH_HOST = "publish.opensteerapp.com"
   HOSTED_APPS_ACCOUNT_ISSUER = "https://accounts.opensteer.com"

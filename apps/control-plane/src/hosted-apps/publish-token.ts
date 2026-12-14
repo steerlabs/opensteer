@@ -7,6 +7,7 @@ import {
   hostedAppPublishTokenAudience,
   hostedAppPublishTokenLifetimeSeconds,
   hostPublishTokenPath,
+  hostPublishTrackHeader,
   type ControlPlaneAccountId,
   type HostPublishTokenResponse,
 } from "@opensteer/control-plane-protocol";
@@ -22,6 +23,7 @@ export interface HostedAppsPublishingBridgeConfig {
   readonly issuer: string;
   readonly tokenSigningKeyPem: string;
   readonly maxAppsPerAccount: number;
+  readonly betaOnly?: boolean;
   readonly fetch?: typeof fetch;
   readonly nowSeconds?: () => number;
 }
@@ -40,6 +42,7 @@ export class HostedAppsPublishingBridge {
   readonly #issuer: string;
   readonly #privateKey: KeyObject;
   readonly #maxAppsPerAccount: number;
+  readonly betaOnly: boolean;
   readonly #fetch: typeof fetch;
   readonly #nowSeconds: () => number;
   readonly #publicKey: Promise<JWK & { readonly kid: string }>;
@@ -53,6 +56,7 @@ export class HostedAppsPublishingBridge {
     this.#hostedAppsDomain = config.hostedAppsDomain.toLowerCase();
     this.#issuer = new URL(config.issuer).origin;
     this.#maxAppsPerAccount = config.maxAppsPerAccount;
+    this.betaOnly = config.betaOnly ?? false;
     this.#fetch = config.fetch ?? fetch;
     this.#nowSeconds = config.nowSeconds ?? (() => Math.floor(Date.now() / 1_000));
     const publicKey = createPublicKey(this.#privateKey);
@@ -145,9 +149,11 @@ export function registerHostedAppPublishTokenRoute(
         ? request.headers.authorization[0]
         : request.headers.authorization,
     );
-    const response: HostPublishTokenResponse = dependencies.bridge
-      ? await dependencies.bridge.issueToken(authority, issuedAt)
-      : { enabled: false };
+    const response: HostPublishTokenResponse =
+      dependencies.bridge &&
+      (!dependencies.bridge.betaOnly || request.headers[hostPublishTrackHeader] === "beta")
+        ? await dependencies.bridge.issueToken(authority, issuedAt)
+        : { enabled: false };
     return reply.header("cache-control", "no-store").send(response);
   });
   const bridge = dependencies.bridge;

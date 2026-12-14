@@ -371,16 +371,48 @@ func newLoopbackProxyHandler(appPort, edgeSecret string, startupWait time.Durati
 	})
 }
 
+// A non-root image can have a read-only WORKDIR. Give its preview a writable
+// directory with the same entry points, without copying the dependency tree.
+func previewWorkspace(source, scratch, data string) (string, error) {
+	work := filepath.Join(scratch, "app")
+	if err := os.Mkdir(work, 0o700); err != nil {
+		return "", err
+	}
+	entries, err := os.ReadDir(source)
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range entries {
+		path := filepath.Join(source, entry.Name())
+		if entry.Name() == "data" {
+			if entry.IsDir() {
+				if err := copyDirContents(path, data); err != nil {
+					return "", err
+				}
+			}
+			continue
+		}
+		if err := os.Symlink(path, filepath.Join(work, entry.Name())); err != nil {
+			return "", err
+		}
+	}
+	return work, nil
+}
+
 // The builder invokes this inside a throwaway, network-disabled layer of the
 // exact pushed image. Neither the app nor its check receives production settings.
 func runPreview(start, check string, env []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	data, err := os.MkdirTemp("", "preview-")
+	scratch, err := os.MkdirTemp("", "preview-")
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(data)
+	defer os.RemoveAll(scratch)
+	data := filepath.Join(scratch, "data")
+	if err := os.Mkdir(data, 0o700); err != nil {
+		return err
+	}
 	cfg, err := parseConfig([]string{"/bin/sh", "-c", start}, map[string]string{
 		"OPENSTEER_EDGE_SECRET": "private-build-preview",
 		"OPENSTEER_PUBLIC_BIND": "127.0.0.1",
@@ -388,6 +420,12 @@ func runPreview(start, check string, env []string) error {
 	})
 	if err != nil {
 		return err
+	}
+	if err := syscall.Access(cfg.workDir, 2 /* W_OK */); err != nil {
+		cfg.workDir, err = previewWorkspace(cfg.workDir, scratch, data)
+		if err != nil {
+			return fmt.Errorf("prepare private workspace: %w", err)
+		}
 	}
 	listening := make(chan string, 1)
 	done := make(chan error, 1)
@@ -427,6 +465,7 @@ func runPreview(start, check string, env []string) error {
 		}
 	}
 	test := exec.CommandContext(ctx, "/bin/sh", "-c", check)
+	test.Dir = cfg.workDir
 	test.Env = buildChildEnv(env, cfg.appPort, cfg.dataDir)
 	test.Stdout = os.Stdout
 	test.Stderr = os.Stderr

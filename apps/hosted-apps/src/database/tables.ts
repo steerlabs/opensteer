@@ -40,6 +40,7 @@ export interface PublishedAppTable {
   liveStaticPrefix: string | null;
   liveImageRef: string | null;
   liveStartCommand: string | null;
+  liveRuntimeStartedAt: NullableTimestamp;
   /** The attempt whose release links serve; null while nothing is live. */
   liveDeployId: ColumnType<
     HostedAppDeployId | null,

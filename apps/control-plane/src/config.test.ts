@@ -51,7 +51,15 @@ function withoutHostedApps(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 it("keeps publishing optional and checks its settings as a group", () => {
+  expect(
+    loadControlPlaneConfig({
+      ...validEnvironment,
+      OPENSTEER_HOSTED_APPS_BETA_ONLY: "1",
+      OPENSTEER_HOSTED_APPS_MAX_PER_ACCOUNT: "2",
+    }).hostedApps,
+  ).toMatchObject({ betaOnly: true, maxAppsPerAccount: 2 });
   expect(loadControlPlaneConfig(validEnvironment).hostedApps).toMatchObject({
+    betaOnly: false,
     publishApiUrl: "https://publish.example-apps.com",
     domain: "example-apps.com",
   });

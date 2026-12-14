@@ -375,12 +375,13 @@ export function registerHostedAppsControlRoutes(
       row.flyMachineId &&
       deps.runtime
     ) {
+      const since = row.liveRuntimeStartedAt ?? row.deployedAt;
       const [runtimeLogs, status] = await Promise.all([
         deps.runtime
           .getLogs({
             runtimeAppName: row.flyAppName,
             runtimeMachineId: row.flyMachineId,
-            ...(row.deployedAt ? { since: row.deployedAt } : {}),
+            ...(since ? { since } : {}),
           })
           .catch(() => null),
         deps.runtime.health(row.flyAppName, row.flyMachineId).catch(() => "unknown" as const),

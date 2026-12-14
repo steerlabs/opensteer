@@ -1,6 +1,10 @@
 app = "opensteer-apps-buildkit"
 primary_region = "iad"
 
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"
+
 [build]
   image = "moby/buildkit:v0.35.1-rootless"
 

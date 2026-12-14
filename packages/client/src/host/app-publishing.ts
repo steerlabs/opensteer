@@ -43,6 +43,13 @@ export function publishAppVersion(
   });
 }
 
+/** A local operation can be a private check even when the remote marker is unavailable. */
+export function firstSharePending(hosted: AppHostedView | null) {
+  return (
+    !hosted?.live && (Boolean(hosted?.operation) || hosted?.releases?.preview?.state === "checking")
+  );
+}
+
 /** Sharing an existing copy never promotes an unfinished local edit. */
 export async function shareAppWithLink(
   host: Pick<HostClient, "dispatch">,
@@ -50,9 +57,9 @@ export async function shareAppWithLink(
   version: number | null,
   hosted: AppHostedView | null,
 ) {
-  if (!hosted?.live && hosted?.releases?.preview?.state === "checking")
-    throw new Error("Wait for the private check to finish before sharing.");
-  if (!hosted?.live && !hosted?.operation) {
+  if (firstSharePending(hosted))
+    throw new Error("Wait for the current operation to finish before sharing.");
+  if (!hosted?.live) {
     if (hosted?.status === "archived" && hosted.releases?.current) {
       await activateAppRelease(host, pluginId, hosted, "current");
     } else {

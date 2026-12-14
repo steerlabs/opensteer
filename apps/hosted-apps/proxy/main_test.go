@@ -19,17 +19,27 @@ func TestPrivatePreview(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip(err)
 	}
-	for _, check := range []string{"pass", "fail"} {
+	for _, check := range []string{"pass", "fail", "read-only"} {
 		t.Run(check, func(t *testing.T) {
 			dir := t.TempDir()
 			t.Chdir(dir)
 			start := `exec python3 -m http.server "$PORT" --bind 127.0.0.1`
 			command := `test -z "$OPENSTEER_EDGE_SECRET" && echo hello > ./data/entry && python3 -c 'import os,urllib.request; assert urllib.request.urlopen("http://127.0.0.1:"+os.environ["PORT"]+"/data/entry").read().strip()==b"hello"'`
+			if check == "read-only" {
+				if err := os.WriteFile("index.html", []byte("fixture"), 0o444); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(dir, 0o555); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+				command += ` && test "$(cat index.html)" = fixture`
+			}
 			if check == "fail" {
 				command += "; exit 29"
 			}
 			err := runMain([]string{"--preview", start, command}, os.Environ())
-			if check == "pass" && err != nil {
+			if check != "fail" && err != nil {
 				t.Fatal(err)
 			}
 			if check == "fail" && (err == nil || !strings.Contains(err.Error(), "29")) {

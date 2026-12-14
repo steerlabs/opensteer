@@ -402,8 +402,8 @@ it("manages cloud logs, environment values, revocation and deletion on the plugi
   expect(button("Delete cloud copy")).toBeUndefined();
 });
 
-it("shows an in-progress publish after its link was revoked", async () => {
-  const { status } = await shown("Ferry tracker", (data) =>
+it("blocks first sharing while a local operation could still be a private check", async () => {
+  const { status, button } = await shown("Ferry tracker", (data) =>
     privateCopy(
       hostedServer({
         operation: { stage: "building", sourceVersion: 3, startedAt: new Date().toISOString() },
@@ -411,6 +411,7 @@ it("shows an in-progress publish after its link was revoked", async () => {
     ),
   );
   expect(status()).toMatch(/^Only you can open it·Publishing… 0:0\dCancel$/u);
+  expect(button("Share with a link")?.disabled).toBe(true);
 });
 
 const day = (at: string) =>

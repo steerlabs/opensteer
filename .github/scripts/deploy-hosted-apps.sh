@@ -139,12 +139,12 @@ edge_ref=$(push "$edge_app" "$FLY_EDGE_TOKEN" \
 
 # The publisher migrates the database the edge reads, so it goes first.
 FLY_API_TOKEN=$FLY_PUBLISHER_TOKEN flyctl deploy --config "$config/publisher.toml" \
-  --image "$publisher_ref" \
+  --image "$publisher_ref" --ha=false \
   --env OPENSTEER_SOURCE_REVISION="$source" --wait-timeout 10m --yes
 answers "The publisher at https://$publish_host" healthy_as "https://$publish_host" publisher
 
 FLY_API_TOKEN=$FLY_EDGE_TOKEN flyctl deploy --config "$config/edge.toml" \
-  --image "$edge_ref" --env OPENSTEER_SOURCE_REVISION="$source" --wait-timeout 10m --yes
+  --image "$edge_ref" --ha=false --env OPENSTEER_SOURCE_REVISION="$source" --wait-timeout 10m --yes
 answers "The edge at https://$edge_app.fly.dev" healthy_as "https://$edge_app.fly.dev" edge
 answers "The edge at https://release-check.$domain" refused_by_edge "https://release-check.$domain/"
 echo "App publishing runs $source: publisher $publisher_ref, edge $edge_ref"

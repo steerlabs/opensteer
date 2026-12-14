@@ -1458,6 +1458,7 @@ export class HostedAppsStore {
   }
 
   async markServerDeploySucceeded(input: {
+    readonly runtimeStartedAt: Date;
     readonly deployId: HostedAppDeployId;
     readonly workerId: string;
     readonly hostedAppId: HostedAppId;
@@ -1559,6 +1560,7 @@ export class HostedAppsStore {
           flyMachineId: input.flyMachineId,
           flyVolumeId: input.flyVolumeId ?? app.flyVolumeId,
           flyUpstreamUrl: input.flyUpstreamUrl,
+          liveRuntimeStartedAt: input.runtimeStartedAt,
           unsharedAt: nextStatus === "unshared" ? now : null,
           archivedAt: null,
           deployedAt: now,

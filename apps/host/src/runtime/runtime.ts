@@ -4245,6 +4245,7 @@ export async function createHostRuntime(
     let logHostedApps = (message: string, details: Record<string, unknown>) =>
       console.warn(message, details);
     const hostedAppsClient = new HostedAppsClient({
+      releaseTrack: process.env.OPENSTEER_RELEASE_TRACK === "beta" ? "beta" : "stable",
       ...(options.accountControlFetch ? { fetch: options.accountControlFetch } : {}),
       log: (message, details) => logHostedApps(message, details),
       accountLink: async () => {
