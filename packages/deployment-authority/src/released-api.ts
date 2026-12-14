@@ -7,6 +7,8 @@ export interface ReleasedApi extends ServedApiVersions {
 /**
  * Update only when people can get the release on that surface (published or approved).
  * A draft, uploaded binary or pending review does not replace a live release.
+ * CI checks the Stable desktop entry against the latest published desktop-v* tag
+ * (.github/scripts/ci-stable-api.mjs).
  * No Google Play release was found for com.opensteer.mobile on 2026-12-14.
  */
 export const releasedApis: readonly ReleasedApi[] = [

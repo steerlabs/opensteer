@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { releasedApis } from "../../packages/deployment-authority/src/released-api.ts";
 
 const authority = "packages/deployment-authority/src/authority.ts";
 const stable = /^desktop-v(\d+)\.(\d+)\.(\d+)$/u;
@@ -14,17 +14,11 @@ function version(source, name, { optional = false } = {}) {
 }
 
 /**
- * The personal minimum may not exclude the latest published Stable desktop: its
- * Macs must keep working as apps update. Three cutovers were decided outright and
- * are the only exceptions: scoped personal sync (65), removing the team server
- * (66), whose wire left every team declaration at once, and running tasks on
- * every computer (67), released before any app spoke 66.
- *
- * Stable 0.1.808 is the fourth: the Stable after it is promoted together with
- * its phone app and asks people to update once. Until that Stable is tagged,
- * main may move past 0.1.808; the tag puts this check back in force.
+ * released-api.ts lists what every live release speaks, and the Host API tests keep this
+ * tree's window around that list. This check keeps the list's Stable desktop entry true:
+ * it must name the latest published desktop-v* tag and the API window that tag serves.
  */
-export function checkStableApi(root = process.cwd()) {
+export function checkStableApi(root = process.cwd(), releases = releasedApis) {
   const git = (...args) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: "pipe" }).trim();
   // Release publication creates desktop-v* tags; drafts have no tag (release-plan.mjs).
@@ -42,50 +36,31 @@ export function checkStableApi(root = process.cwd()) {
   if (!tag)
     throw new Error("No published Stable desktop-v* tag; fetch tags before checking API floors");
   const published = git("show", `refs/tags/${tag}:${authority}`);
-  const current = readFileSync(path.join(root, authority), "utf8");
-  // A Stable from before the personal window serves one exact version; there is no floor to keep.
-  const personal =
-    version(published, "minimumHostApiVersion", { optional: true }) === null
-      ? null
-      : {
-          published: version(published, "hostApiVersion"),
-          minimum: version(current, "minimumHostApiVersion"),
-        };
-  const scopedPersonalCutover =
-    personal?.minimum === 65 &&
-    version(current, "hostApiVersion") === 65 &&
-    personal.published < 64;
-  const teamRemovalCutover = personal?.minimum === 66 && version(current, "hostApiVersion") === 66;
-  const everyComputerCutover =
-    personal?.minimum === 67 && version(current, "hostApiVersion") === 67;
-  const replacedAtNextStable = tag === "desktop-v0.1.808";
+  const current = version(published, "hostApiVersion");
+  // A Stable from before the personal window serves one exact version.
+  const minimum = version(published, "minimumHostApiVersion", { optional: true }) ?? current;
+  const expected = { release: `Stable desktop (${tag})`, minimum, current };
+  const recorded = releases.filter(({ release }) => release.startsWith("Stable desktop "));
+  const [entry] = recorded;
   if (
-    personal &&
-    personal.minimum > personal.published &&
-    !replacedAtNextStable &&
-    !scopedPersonalCutover &&
-    !teamRemovalCutover &&
-    !everyComputerCutover
+    recorded.length !== 1 ||
+    entry.release !== expected.release ||
+    entry.minimum !== minimum ||
+    entry.current !== current
   )
     throw new Error(
-      `minimumHostApiVersion ${personal.minimum} excludes ${tag} (hostApiVersion ${personal.published}). Keep Stable Macs reachable.`,
+      `${tag} is the live Stable desktop and serves API ${minimum}–${current}. Record it in packages/deployment-authority/src/released-api.ts as ${JSON.stringify(expected)} (found ${JSON.stringify(recorded)}).`,
     );
-  return { tag, personal };
+  return expected;
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   if (process.argv.includes("--help") || process.argv.includes("-h")) {
     console.log(
-      "Usage: node .github/scripts/ci-stable-api.mjs\nChecks that stable Home API operations stay compatible with released clients.",
+      "Usage: node .github/scripts/ci-stable-api.mjs\nChecks that released-api.ts records the latest published Stable desktop.",
     );
     process.exit(0);
   }
-  const { tag, personal } = checkStableApi();
-  console.log(
-    personal
-      ? personal.minimum > personal.published
-        ? `Personal API ${personal.minimum} cuts over from ${tag} (personal API ${personal.published})`
-        : `Personal API minimum ${personal.minimum} admits ${tag} (personal API ${personal.published})`
-      : `${tag} predates the personal API window; no personal floor applies`,
-  );
+  const { release, minimum, current } = checkStableApi();
+  console.log(`released-api.ts records ${release} at API ${minimum}–${current}`);
 }
