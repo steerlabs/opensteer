@@ -557,4 +557,31 @@ describe("the drawer's layout", () => {
       geometry.clearance = { bottom: 0, left: 0, right: 0, top: 0 };
     }
   });
+
+  it("keeps New task on the places' leading edge when the band's start clears only the display's corner", async () => {
+    const duoStage = {
+      docked: false,
+      insets: { bottom: 20, left: 0, right: 0, top: 82 },
+      name: "iPhone Duo unfolded drawer, rounded corner at the band's start",
+      width: 704,
+      window: { height: 1000, width: 704 },
+    };
+    // On the device UIKit reports ~18pt at the band's start for the rounded corner, less than the
+    // row's own inset, so the head has nothing to clear there.
+    geometry.band = { inBand: true, left: 18, right: 122, rowTop: 28, under: 82 };
+    try {
+      const { container, frames } = await draw(duoStage, 1);
+      const newTask = labelled(container, /^New task$/u);
+      const pencil = frames.frame(
+        newTask.querySelector('[data-testid="symbol:square.and.pencil"]')!,
+      );
+      const tabs = frames.frame(glyph(textElement(container, "Tabs")));
+      const tabsRow = frames.frame(textElement(container, "Tabs").closest('[role="button"]')!);
+      expect(frames.frame(newTask).y).toBeCloseTo(28, 0);
+      expect(pencil.x).toBeCloseTo(tabs.x, 0);
+      expect(frames.frame(newTask).x).toBeCloseTo(tabsRow.x, 0);
+    } finally {
+      geometry.band = null;
+    }
+  });
 });

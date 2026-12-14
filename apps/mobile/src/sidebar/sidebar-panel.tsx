@@ -569,7 +569,14 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   const headRight = band.inBand ? Math.max(sideRight, band.right) : sideRight;
   const closeEnd = (rtl ? headLeft : headRight) + controlGutter;
   const footEnd = (rtl ? sideLeft : sideRight) + controlGutter;
-  const headStartExtra = Math.max(0, (rtl ? headRight : headLeft) - (rtl ? sideRight : sideLeft));
+  // The head keeps the column's leading edge unless the band reaches the row's content: UIKit's
+  // clearance for the display's rounded corner (~18pt) falls inside the row's own inset, while a
+  // status cluster on that side does not, and then the row steps clear of it.
+  const headStart = rtl ? headRight : headLeft;
+  const headStartExtra =
+    headStart > (rtl ? listRight : listLeft) + plainTaskTextInset
+      ? headStart - (rtl ? sideRight : sideLeft)
+      : 0;
   const headEndExtra = Math.max(0, (rtl ? headLeft : headRight) - (rtl ? sideLeft : sideRight));
   const closeClearance = headEndExtra + controlGutter - listGutter + touchTarget + space[8];
   const fadeTint = docked ? color.background : drawerFadeTint;
