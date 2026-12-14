@@ -114,7 +114,7 @@ export interface PluginOwnerApiOptions {
   /** Who a page is shared with, and its cloud copy. */
   readonly hosting: Pick<
     PluginHosting,
-    "grantAccess" | "revokeAccess" | "deploy" | "cancel" | "remove" | "logs"
+    "grantAccess" | "revokeAccess" | "deploy" | "cancel" | "remove" | "logs" | "inspect" | "exec"
   >;
   readonly server: Pick<ServerPart, "start" | "stop" | "secrets">;
   readonly pages?: Pick<PluginPages, "view">;
@@ -618,6 +618,10 @@ export class PluginOwnerApi {
       }
       case "plugins.server.place":
         return { type: command.type, ...(await publisher.place(context, command)) };
+      case "plugins.hosted.exec":
+        return hosting.exec(actor, command);
+      case "plugins.hosted.inspect":
+        return hosting.inspect(actor, command);
       case "plugins.hosted.deploy":
       case "plugins.hosted.cancel":
       case "plugins.hosted.remove": {
@@ -822,6 +826,8 @@ export const pluginCommandsAdmittedAtEffect: ReadonlySet<string> = new Set([
   "plugins.schedule.configure",
   "plugins.connection.set",
   "plugins.server.place",
+  "plugins.hosted.exec",
+  "plugins.hosted.inspect",
   "plugins.hosted.deploy",
   "plugins.hosted.cancel",
   "plugins.hosted.remove",

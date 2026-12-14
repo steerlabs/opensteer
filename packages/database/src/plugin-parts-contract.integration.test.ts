@@ -27,6 +27,7 @@ import {
   hostPluginsMigrationName,
   browserSourceReconnectMigrationName,
   uiRestoreMigrationName,
+  hostedPreviewMigrationName,
   guestTabTombstonesMigrationName,
 } from "./migrations.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -323,6 +324,7 @@ it("upgrades shipped 0157 before recording native and approved server starts", a
     { migrationName: browserSourceReconnectMigrationName, direction: "Up", status: "Success" },
     { migrationName: uiRestoreMigrationName, direction: "Up", status: "Success" },
     { migrationName: guestTabTombstonesMigrationName, direction: "Up", status: "Success" },
+    { migrationName: hostedPreviewMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database
@@ -380,6 +382,7 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     { migrationName: browserSourceReconnectMigrationName, direction: "Up", status: "Success" },
     { migrationName: uiRestoreMigrationName, direction: "Up", status: "Success" },
     { migrationName: guestTabTombstonesMigrationName, direction: "Up", status: "Success" },
+    { migrationName: hostedPreviewMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   expect(

@@ -114,7 +114,62 @@ export function applyHostedAppEnvPatch(
   }
   return AppHostedEnvSchema.parse(next);
 }
+export const AppReleaseIdSchema = z.string().regex(/^hdp_[0-9a-f-]{36}$/u);
+export const AppReleaseSchema = z.object({
+  id: AppReleaseIdSchema,
+  sourceVersion: z.number().int().positive(),
+  kind: AppHostedKindSchema,
+  sourceSha256: z.string().regex(/^[0-9a-f]{64}$/u),
+  persistentData: z.boolean(),
+});
+/** One bounded command on the exact release the maintainer inspected. */
+export const AppHostedCommandSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(4096)
+  .refine((s) => !s.includes("\0"));
+export const AppHostedExecSchema = z.strictObject({
+  expectedReleaseId: AppReleaseIdSchema,
+  command: AppHostedCommandSchema.describe(
+    "Shell command on the live server. Can access app data and secrets. Never include credentials.",
+  ),
+  timeoutSeconds: z.number().int().min(1).max(30).optional(),
+});
+export const AppHostedExecResultSchema = z.object({
+  releaseId: AppReleaseIdSchema,
+  exitCode: z.number().int(),
+  stdout: z.string().max(8192),
+  stderr: z.string().max(8192),
+  truncated: z.boolean(),
+});
+
+export const AppHostedHealthSchema = z.enum([
+  "ready",
+  "sleeping",
+  "starting",
+  "unhealthy",
+  "unknown",
+]);
+export type AppHostedHealth = z.infer<typeof AppHostedHealthSchema>;
+export const AppHostedReleasesSchema = z.object({
+  preview: z
+    .object({
+      operationId: z.uuid(),
+      sourceVersion: z.number().int().positive(),
+      state: z.enum(["checking", "verified", "failed"]),
+    })
+    .optional(),
+  current: AppReleaseSchema.nullable(),
+  previous: AppReleaseSchema.nullable(),
+  hasVolume: z.boolean(),
+});
+export const AppReuseReleaseSchema = z.strictObject({
+  id: AppReleaseIdSchema,
+  expectedCurrentId: AppReleaseIdSchema,
+});
 export const AppHostedViewSchema = z.object({
+  releases: AppHostedReleasesSchema.optional(),
   deploymentId: AppHostedDeploymentIdSchema,
   kind: AppHostedKindSchema.optional(),
   status: AppHostedStatusSchema.optional(),
@@ -237,6 +292,13 @@ export const AppAccessEntrySchema = z.object({
 });
 export type AppAccessEntry = z.infer<typeof AppAccessEntrySchema>;
 /**
+ * What keeps a Home from publishing to Opensteer's cloud: the Home is not signed in to an
+ * Opensteer Account (or the Account no longer accepts it), or Opensteer's cloud is off or out of
+ * reach.
+ */
+export const AppHostedBlockerSchema = z.enum(["signed-out", "unavailable"]);
+export type AppHostedBlocker = z.infer<typeof AppHostedBlockerSchema>;
+/**
  * Who other than the person may open an app, for the person's own session: whether this Home has
  * an address other people can reach, and the live entries.
  */
@@ -244,6 +306,8 @@ export const AppAccessViewSchema = z.object({
   available: z.boolean(),
   /** Whether this Home can host server apps in Opensteer's cloud to share them. */
   hostedAvailable: z.boolean().optional(),
+  /** Why `hostedAvailable` is false; absent when it is true. */
+  hostedBlocker: AppHostedBlockerSchema.optional(),
   entries: z.array(AppAccessEntrySchema).max(appAccessLimit),
 });
 export type AppAccessView = z.infer<typeof AppAccessViewSchema>;

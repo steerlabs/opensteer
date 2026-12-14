@@ -2181,7 +2181,19 @@ export class MockPlugins {
         }
         return { type: command.type, revoked: before.length - entries.length };
       }
+      case "plugins.hosted.exec":
+        throw new Error("Live commands require a connected hosted server.");
+      case "plugins.hosted.inspect": {
+        const plugin = this.#plugin(command.pluginId);
+        return {
+          type: command.type,
+          hosted: plugin.hosted ?? null,
+          shared: Boolean(plugin.share?.entries.length),
+        };
+      }
       case "plugins.hosted.deploy": {
+        if (command.previewOnly || command.fromPreview)
+          throw new Error("Cloud checks require a connected publisher.");
         const plugin = this.#plugin(command.pluginId);
         const versions = this.versions(plugin);
         const active = versions.find((entry) => entry.active)?.version ?? 1;

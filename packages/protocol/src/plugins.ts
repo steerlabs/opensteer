@@ -5,7 +5,12 @@ import {
   AppAccessIdSchema,
   AppAccessViewSchema,
   AppHostedDeploymentIdSchema,
+  AppHostedCommandSchema,
+  AppHostedExecSchema,
+  AppHostedExecResultSchema,
   AppHostedEnvPatchSchema,
+  AppHostedHealthSchema,
+  AppReuseReleaseSchema,
   AppHostedViewSchema,
   AppMcpPathSchema,
   AppNameSchema,
@@ -832,6 +837,38 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
     version: z.number().int().positive(),
     targetDeviceId: DeviceIdSchema,
   }),
+  AppHostedExecSchema.extend({
+    type: z.literal("plugins.hosted.exec"),
+    idempotencyKey,
+    pluginId: PluginIdSchema,
+  }),
+  z.strictObject({
+    type: z.literal("plugins.hosted.inspect"),
+    idempotencyKey,
+    pluginId: PluginIdSchema,
+    operationId: z.uuid().optional().describe("Check the exact operation returned by deploy."),
+    waitMs: z
+      .number()
+      .int()
+      .min(0)
+      .max(15000)
+      .optional()
+      .describe("Wait up to this long for the named publish. Unknown is not success."),
+    logs: z
+      .boolean()
+      .optional()
+      .describe(
+        "Include bounded private logs and a diagnostic check without waking a stopped server.",
+      ),
+    previewVersion: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe(
+        "Validate this local version and compute its release digest privately without uploading.",
+      ),
+  }),
   /**
    * Publishes one exact version to Opensteer's cloud. The command answers once the attempt is
    * recorded and handed to the service; the cloud carries on, and the plugin's hosted state says
@@ -847,6 +884,23 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
       .positive()
       .optional()
       .describe("The version to publish. Left out, the active version."),
+    expectedSourceSha256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/u)
+      .optional()
+      .describe("Refuse if the files differ from the private preview."),
+    previewOnly: AppHostedCommandSchema.optional().describe(
+      "Privately build and test a server without publishing. Run this check against the isolated server at $PORT. No live settings, disk or external network.",
+    ),
+    fromPreview: z
+      .uuid()
+      .optional()
+      .describe(
+        "Publish the exact server image tested by this successful preview operation. Include the same version.",
+      ),
+    reuse: AppReuseReleaseSchema.optional().describe(
+      "Use inspect's current release ID to restart or previous ID to roll back. Include version and expectedCurrentId. Keeps current settings and data.",
+    ),
     persistentData: z
       .boolean()
       .optional()
@@ -990,6 +1044,45 @@ export const PluginCommandResultSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("plugins.server.start") }),
   z.object({ type: z.literal("plugins.server.stop") }),
   z.object({ type: z.literal("plugins.server.place"), version: z.number().int().positive() }),
+  AppHostedExecResultSchema.extend({ type: z.literal("plugins.hosted.exec") }),
+  z.object({
+    type: z.literal("plugins.hosted.inspect"),
+    hosted: AppHostedViewSchema.nullable(),
+    shared: z.boolean().nullable().describe("Null when a private preview skipped the cloud read."),
+    liveOperationId: z.uuid().optional(),
+    pendingOperationId: z.uuid().optional(),
+    operation: z
+      .object({
+        id: z.uuid(),
+        state: z.enum([
+          "unknown",
+          "preparing",
+          "queued",
+          "building",
+          "starting",
+          "checking",
+          "cancelled",
+          "succeeded",
+          "failed",
+        ]),
+        live: z.boolean(),
+        previewOnly: z.boolean().optional(),
+        terminal: z.boolean(),
+        message: z.string().optional(),
+      })
+      .optional(),
+    diagnostics: z
+      .object({ health: AppHostedHealthSchema, logs: z.string().max(8192), truncated: z.boolean() })
+      .optional(),
+    preview: z
+      .object({
+        version: z.number(),
+        kind: z.enum(["server", "static"]),
+        sourceSha256: z.string(),
+        archiveBytes: z.number(),
+      })
+      .optional(),
+  }),
   z.object({
     type: z.literal("plugins.hosted.deploy"),
     version: z.number().int().positive(),

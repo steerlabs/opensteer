@@ -9,13 +9,12 @@ export interface StoredObject {
 
 /**
  * Minimal S3/R2-compatible object storage interface used for:
- * - Static app files (`static/<hostedAppId>/<sha256>/<path>`) — served directly by `edge` ($0 egress on R2)
+ * - Static app files (`static/<hostedAppId>/<uploadId>/<path>`) — served directly by `edge` ($0 egress on R2)
  * - Server source archives (`archives/<hostedAppId>/<deployId>.tar.gz`) — pulled by `worker`
  */
 export interface ObjectStorage {
   open(key: string, method: "GET" | "HEAD", signal?: AbortSignal): Promise<Response | null>;
   uploadUrl(key: string, sizeBytes: number, lifetimeSeconds: number): string;
-  copy(source: string, destination: string, signal?: AbortSignal): Promise<void>;
   put(
     key: string,
     body: Uint8Array,
@@ -97,24 +96,6 @@ export class S3ObjectStorage implements ObjectStorage {
     const request = ["PUT", path, query, headers, signedHeaders, "UNSIGNED-PAYLOAD"].join("\n");
     const signature = this.#sign(request, time);
     return `${url.href}?${query}&X-Amz-Signature=${signature}`;
-  }
-
-  async copy(source: string, destination: string, signal?: AbortSignal): Promise<void> {
-    const response = await this.#signedFetch({
-      method: "PUT",
-      key: destination,
-      extraHeaders: { "x-amz-copy-source": encodeKeyPath(this.#bucketFor(source), source) },
-      signal,
-    });
-    const body = new TextDecoder().decode(
-      await readBoundedResponse(response, {
-        maximumBytes: 16 * 1024,
-        sizeError: () => new Error("Unexpected object storage copy response"),
-      }),
-    );
-    if (!response.ok || !body.includes("<CopyObjectResult")) {
-      throw new Error(`Object storage copy failed (HTTP ${response.status})`);
-    }
   }
 
   async put(
@@ -334,12 +315,6 @@ export class MemoryObjectStorage implements ObjectStorage {
 
   uploadUrl(key: string): string {
     return new URL(encodeKeyPath("archives", key), "https://r2.example.test").href;
-  }
-
-  async copy(source: string, destination: string): Promise<void> {
-    const object = this.objects.get(source);
-    if (!object) throw new Error("Uploaded archive not found");
-    this.objects.set(destination, object);
   }
 
   async put(

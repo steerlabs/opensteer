@@ -1422,8 +1422,14 @@ describeStore("one admission for Home commands", (it) => {
     for (const command of commands) {
       const row = commandTable[command.type] as CommandRow;
       const face = commandFace(command);
-      if (face !== undefined && row.faces[face]?.class === "read") {
-        await expect(admit(reads.id, command)).resolves.toMatchObject({ answer: "now" });
+      if (command.type === "plugins.hosted.inspect") {
+        // Build and runtime logs can contain private data from the cloud copy.
+        await expect(admit(reads.id, command)).resolves.toMatchObject({ answer: "not_found" });
+        await expect(admit(writes.id, command)).resolves.not.toMatchObject({ answer: "not_found" });
+      } else if (face !== undefined && row.faces[face]?.class === "read") {
+        await expect(admit(reads.id, command), command.type).resolves.toMatchObject({
+          answer: "now",
+        });
       } else {
         await expect
           .soft(admit(reads.id, command), command.type)

@@ -46,6 +46,12 @@ export interface PublishedAppTable {
     HostedAppDeployId | null | undefined,
     HostedAppDeployId | null
   >;
+  /** Most recent different, successful release retained for code rollback. */
+  previousDeployId: ColumnType<
+    HostedAppDeployId | null,
+    HostedAppDeployId | null | undefined,
+    HostedAppDeployId | null
+  >;
   sourceArchiveKey: string | null;
   uploadId: ColumnType<string | null, string | null | undefined, string | null>;
   /** The Home operation the open upload reservation was made for, when it named one. */
@@ -76,11 +82,18 @@ export interface PublishedAppDeployTable {
   sourceSha256: string;
   /** The Home's ID for this attempt; null for attempts from a Home that names none. */
   operationId: ColumnType<string | null, string | null | undefined, string | null>;
+  previewCommand: ColumnType<string | null, string | null | undefined, string | null>;
+  previewBaseId: ColumnType<
+    HostedAppDeployId | null,
+    HostedAppDeployId | null | undefined,
+    HostedAppDeployId | null
+  >;
   /**
    * What the request asked for (contents, start command, data and env choices), so a replay of
    * the same operation is recognised only when it asks for exactly the same thing.
    */
   requestDigest: ColumnType<string | null, string | null | undefined, string | null>;
+  imageRef: ColumnType<string | null, string | null | undefined, string | null>;
   archiveKey: string | null;
   staticPrefix: ColumnType<string | null, string | null | undefined, string | null>;
   startCommand: string | null;
@@ -121,6 +134,14 @@ export interface PublishedAppOperationFenceTable {
 }
 
 export interface HostedAppsDatabaseSchema {
+  publishedAppExecutions: {
+    publishedAppId: HostedAppId;
+    operationId: string;
+    releaseId: HostedAppDeployId;
+    startedAt: Timestamp;
+    finishedAt: NullableTimestamp;
+    exitCode: ColumnType<number | null, undefined, number>;
+  };
   publishedApps: PublishedAppTable;
   publishedAppOperationFences: PublishedAppOperationFenceTable;
   publishedAppAccountRevocations: { accountId: ControlPlaneAccountId; revokedBefore: Timestamp };

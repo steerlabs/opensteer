@@ -15,6 +15,33 @@ import (
 	"time"
 )
 
+func TestPrivatePreview(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip(err)
+	}
+	for _, check := range []string{"pass", "fail"} {
+		t.Run(check, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			start := `exec python3 -m http.server "$PORT" --bind 127.0.0.1`
+			command := `test -z "$OPENSTEER_EDGE_SECRET" && echo hello > ./data/entry && python3 -c 'import os,urllib.request; assert urllib.request.urlopen("http://127.0.0.1:"+os.environ["PORT"]+"/data/entry").read().strip()==b"hello"'`
+			if check == "fail" {
+				command += "; exit 29"
+			}
+			err := runMain([]string{"--preview", start, command}, os.Environ())
+			if check == "pass" && err != nil {
+				t.Fatal(err)
+			}
+			if check == "fail" && (err == nil || !strings.Contains(err.Error(), "29")) {
+				t.Fatalf("expected failed check, got %v", err)
+			}
+			if _, err := os.Stat("data/entry"); !os.IsNotExist(err) {
+				t.Fatal("preview data survived")
+			}
+		})
+	}
+}
+
 func freeTCPPort(t *testing.T) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -259,4 +286,115 @@ func TestPrepareDataLinkRequiresUsablePersistentDirectory(t *testing.T) {
 	if err != nil || string(got) != "untouched" {
 		t.Fatalf("the app's original file changed: %q (%v)", got, err)
 	}
+}
+
+// Each boot gets a new application directory. Only the volume crosses boots.
+func TestSQLiteAcrossColdBootUpdateRollbackAndRestore(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available")
+	}
+	volume, restored := t.TempDir(), t.TempDir()
+	const app = `
+import os, sqlite3
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        with sqlite3.connect("data/app.db") as db:
+            db.execute("create table if not exists notes (value text)")
+            if self.command == "POST":
+                db.execute("insert into notes values (?)", (os.environ["RELEASE"],))
+            rows = "".join(row[0] for row in db.execute("select value from notes order by rowid"))
+        self.send_response(404 if os.environ["RELEASE"] == "bad" else 200)
+        self.end_headers()
+        self.wfile.write(rows.encode())
+    do_POST = do_GET
+HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
+`
+	boot := func(release, dir, method, want string) {
+		t.Helper()
+		start := time.Now()
+		secret := strings.Repeat("s", 32)
+		cfg := proxyConfig{
+			publicBind: "127.0.0.1", publicPort: freeTCPPort(t), appPort: freeTCPPort(t),
+			edgeSecret: secret, dataDir: dir, workDir: t.TempDir(),
+			command:     []string{python, "-B", "-c", app},
+			startupWait: 5 * time.Second, shutdownTimeout: 3 * time.Second,
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		ready := make(chan string, 1)
+		done := make(chan error, 1)
+		go func() {
+			done <- runProxy(ctx, cfg, append(os.Environ(), "RELEASE="+release), func(addr string) { ready <- addr })
+		}()
+		defer cancel()
+		var addr string
+		select {
+		case addr = <-ready:
+		case err := <-done:
+			t.Fatalf("boot failed: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("proxy did not start")
+		}
+		client := &http.Client{Timeout: 6 * time.Second}
+		request := func(verb, path string, code int) string {
+			t.Helper()
+			req, err := http.NewRequest(verb, "http://"+addr+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set(edgeAuthHeader, secret)
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != code {
+				t.Fatalf("%s %s: got %d %s, %v", release, path, resp.StatusCode, body, err)
+			}
+			return string(body)
+		}
+		if release == "bad" {
+			request("GET", "/.well-known/opensteer-app-ready", 503)
+		} else {
+			if got := request(method, "/", 200); got != want {
+				t.Fatalf("release %s: got %q, want %q", release, got, want)
+			}
+			cold := time.Since(start)
+			start = time.Now()
+			if got := request("GET", "/", 200); got != want {
+				t.Fatal(got)
+			}
+			t.Logf("local %s first response %s, warm read %s", release, cold, time.Since(start))
+			request("GET", "/.well-known/opensteer-app-ready", 204)
+		}
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("proxy did not stop")
+		}
+	}
+	boot("A", volume, "POST", "A")
+	boot("A", volume, "GET", "A")
+	backup := exec.Command(python, "-c", `
+import sqlite3,sys
+src,dst=map(sqlite3.connect,sys.argv[1:])
+src.backup(dst)
+assert dst.execute("pragma integrity_check").fetchall()==[("ok",)]
+assert dst.execute("select value from notes").fetchall()==[("A",)]
+`, filepath.Join(volume, "app.db"), filepath.Join(restored, "app.db"))
+	if out, err := backup.CombinedOutput(); err != nil {
+		t.Fatalf("backup: %v %s", err, out)
+	}
+	boot("B", volume, "POST", "AB")
+	boot("bad", volume, "GET", "")
+	boot("A", volume, "GET", "AB")
+	boot("A", restored, "GET", "A")
+	boot("A", volume, "GET", "AB")
 }

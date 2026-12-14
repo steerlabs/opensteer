@@ -16,7 +16,8 @@ const rateLimitWindowMs = 60_000;
 const generalRateLimitMax = 240;
 const redeemRateLimitMax = 30;
 const maxTrackedRateBuckets = 20_000;
-const admissionCacheTtlMs = 60_000;
+const admissionCacheTtlMs = 10_000;
+const upstreamHandshakeMs = 90_000;
 const maxAdmissionCacheEntries = 10_000;
 const visitFlushIntervalMs = 5 * 60 * 1_000;
 const maxTimerMs = 2_147_483_647;
@@ -85,6 +86,7 @@ export class HostedAppsEdgeGateway {
     string,
     { readonly hostedAppId: HostedAppId; readonly accessId: string; at: Date }
   >();
+  #releaseGeneration = 0;
   #listening = true;
   #unsubscribe: (() => void) | null = null;
   #visitFlushTimer: ReturnType<typeof setInterval> | null = null;
@@ -332,6 +334,7 @@ export class HostedAppsEdgeGateway {
       return cached.admission;
     }
 
+    const generation = this.#releaseGeneration;
     let revokedDuringAdmit = false;
     const unregister = this.#trackPendingAdmission(accessId, () => {
       revokedDuringAdmit = true;
@@ -360,7 +363,7 @@ export class HostedAppsEdgeGateway {
           ? Math.max(0, resolved.expiresAt.getTime() - now)
           : this.#admissionCacheTtlMs,
       );
-      if (ttl > 0) {
+      if (ttl > 0 && generation === this.#releaseGeneration) {
         this.#admissionCache.set(cacheKey, {
           admission: resolved,
           expiresAtMs: now + ttl,
@@ -456,6 +459,7 @@ export class HostedAppsEdgeGateway {
       const done = () => {
         if (settled) return;
         settled = true;
+        clearTimeout(handshake);
         unregister();
         resolve();
       };
@@ -470,11 +474,12 @@ export class HostedAppsEdgeGateway {
           headers,
         },
         (upstreamRes) => {
+          clearTimeout(handshake);
           const responseHeaders: Record<string, string | string[]> = {};
           for (const [key, value] of Object.entries(upstreamRes.headers)) {
             if (value === undefined) continue;
             const lower = key.toLowerCase();
-            if (hopByHopHeaders.has(lower)) continue;
+            if (hopByHopHeaders.has(lower) || lower.startsWith("fly-")) continue;
             if (lower === "set-cookie") {
               const filtered = filterSafeSetCookies(value);
               if (filtered.length > 0) responseHeaders[key] = filtered;
@@ -482,6 +487,7 @@ export class HostedAppsEdgeGateway {
             }
             responseHeaders[key] = value;
           }
+          responseHeaders["cache-control"] = "private, no-store";
           responseHeaders["x-content-type-options"] ??= "nosniff";
           responseHeaders["referrer-policy"] ??= "same-origin";
 
@@ -494,6 +500,11 @@ export class HostedAppsEdgeGateway {
         },
       );
 
+      // Bound cold starts while leaving established streams alone.
+      const handshake = setTimeout(
+        () => upstreamReq.destroy(new Error("App did not answer")),
+        upstreamHandshakeMs,
+      );
       const abortAll = () => {
         upstreamReq.destroy();
         res.destroy();
@@ -538,10 +549,13 @@ export class HostedAppsEdgeGateway {
       ? tls.connect({ host: hostname, port, servername: hostname })
       : net.connect({ host: hostname, port });
 
+    const handshake = setTimeout(() => upstreamSocket.destroy(), upstreamHandshakeMs);
+    upstreamSocket.once("data", () => clearTimeout(handshake));
     let closed = false;
     const closeBoth = () => {
       if (closed) return;
       closed = true;
+      clearTimeout(handshake);
       unregister();
       if (!clientSocket.destroyed) clientSocket.destroy();
       if (!upstreamSocket.destroyed) upstreamSocket.destroy();
@@ -601,6 +615,7 @@ export class HostedAppsEdgeGateway {
       return;
     }
     if (event.type === "app.updated") {
+      this.#releaseGeneration++;
       this.#evictCacheForApp(event.hostedAppId);
     }
   }

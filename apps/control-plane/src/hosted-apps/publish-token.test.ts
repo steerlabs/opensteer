@@ -1,12 +1,13 @@
 import {
   ControlPlaneAccountIdSchema,
+  hostedAppInternalTokenAudience,
   hostedAppPublishTokenAudience,
   HostPublishTokenClaimsSchema,
   HostPublishTokenResponseSchema,
 } from "@opensteer/control-plane-protocol";
 import { DeploymentIdSchema } from "@opensteer/core";
-import { createPublicKey, generateKeyPairSync, randomUUID } from "node:crypto";
-import { jwtVerify } from "jose";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from "jose";
 import { describe, expect, it } from "vitest";
 import { HostedAppsPublishingBridge } from "./publish-token.js";
 
@@ -16,14 +17,13 @@ describe("HostedAppsPublishingBridge", () => {
     privateKeyEncoding: { type: "pkcs8", format: "pem" },
   });
 
-  it("signs verifiable Ed25519 publish tokens and calls internal account deletion", async () => {
+  it("signs publish tokens and account deletion with the one key it serves, and shares no secret", async () => {
     const deleteCalls: Array<{ url: string; auth: string | null }> = [];
     const bridge = new HostedAppsPublishingBridge({
       publishApiUrl: "https://publish.opensteerapp.test",
       hostedAppsDomain: "opensteerapp.test",
       issuer: "https://accounts.opensteer.test",
       tokenSigningKeyPem: keys.privateKey,
-      internalToken: "internal-secret-token-123456",
       maxAppsPerAccount: 25,
       fetch: async (url, init) => {
         const headers = new Headers(init?.headers);
@@ -49,7 +49,15 @@ describe("HostedAppsPublishingBridge", () => {
     expect(issued.hostedAppsDomain).toBe("opensteerapp.test");
     expect(issued.maxAppsPerAccount).toBe(25);
 
-    const verified = await jwtVerify(issued.token, createPublicKey(keys.publicKey), {
+    // The publishing service learns the key only from what the Account serves.
+    const served = createLocalJWKSet(
+      JSON.parse(JSON.stringify(await bridge.keys())) as Parameters<typeof createLocalJWKSet>[0],
+    );
+    const [servedKey] = (await bridge.keys()).keys;
+    expect(servedKey).toMatchObject({ kty: "OKP", crv: "Ed25519", alg: "EdDSA", use: "sig" });
+    expect(servedKey).not.toHaveProperty("d");
+    expect(decodeProtectedHeader(issued.token).kid).toBe(servedKey!.kid);
+    const verified = await jwtVerify(issued.token, served, {
       algorithms: ["EdDSA"],
       issuer: "https://accounts.opensteer.test",
       audience: hostedAppPublishTokenAudience,
@@ -60,11 +68,22 @@ describe("HostedAppsPublishingBridge", () => {
     expect(claims.maxApps).toBe(25);
 
     await bridge.destroyAccountApps(ownerAccountId);
-    expect(deleteCalls).toEqual([
-      {
-        url: `https://publish.opensteerapp.test/internal/accounts/${ownerAccountId}`,
-        auth: "Bearer internal-secret-token-123456",
-      },
-    ]);
+    expect(deleteCalls).toHaveLength(1);
+    expect(deleteCalls[0]!.url).toBe(
+      `https://publish.opensteerapp.test/internal/accounts/${ownerAccountId}`,
+    );
+    const deletion = await jwtVerify(deleteCalls[0]!.auth!.replace(/^Bearer /u, ""), served, {
+      algorithms: ["EdDSA"],
+      issuer: "https://accounts.opensteer.test",
+      audience: hostedAppInternalTokenAudience,
+    });
+    expect(deletion.payload.sub).toBe(ownerAccountId);
+    expect(deletion.payload.exp! - deletion.payload.iat!).toBe(60);
+    // A deletion token is no publish token, and the reverse.
+    await expect(
+      jwtVerify(deleteCalls[0]!.auth!.replace(/^Bearer /u, ""), served, {
+        audience: hostedAppPublishTokenAudience,
+      }),
+    ).rejects.toThrow();
   });
 });

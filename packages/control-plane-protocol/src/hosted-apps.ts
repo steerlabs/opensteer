@@ -1,9 +1,16 @@
 import {
   AppAccessIdSchema,
   AppHostedEnvKeySchema,
+  AppHostedCommandSchema,
+  AppHostedExecSchema,
+  AppHostedExecResultSchema,
   AppHostedEnvPatchSchema,
   AppHostedFailureSchema,
   AppHostedKindSchema,
+  AppHostedHealthSchema,
+  AppReleaseIdSchema,
+  AppHostedReleasesSchema,
+  AppReuseReleaseSchema,
   AppHostedLiveSchema,
   AppHostedOperationSchema,
   AppHostedStatusSchema,
@@ -34,6 +41,15 @@ export const hostedAppShareQueryParam = "opensteer-share";
 export const hostedAppUploadLifetimeSeconds = 5 * 60;
 export const hostedAppPublishTokenAudience = "opensteer-hosted-apps";
 export const hostedAppPublishTokenLifetimeSeconds = 15 * 60;
+/** Audience of the Account's own short-lived calls to the publishing service, such as account deletion. */
+export const hostedAppInternalTokenAudience = "opensteer-hosted-apps-internal";
+export const hostedAppInternalTokenLifetimeSeconds = 60;
+/**
+ * Where the Account serves the public keys of its publishing tokens, as a JWK Set. The publishing
+ * service trusts exactly the keys its configured Account issuer serves here, so the two share no
+ * secret.
+ */
+export const hostedAppKeysPath = "/.well-known/opensteer-hosted-apps-keys";
 
 const IsoDateTimeSchema = z.iso.datetime({ offset: true });
 
@@ -97,6 +113,10 @@ export function hostedAppOperationPath(appId: string, operationId: string): stri
   return `${hostedAppByAppIdPath(appId)}/operations/${encodeURIComponent(operationId)}`;
 }
 
+export function hostedAppExecPath(appId: string): string {
+  return `${hostedAppByAppIdPath(appId)}/exec`;
+}
+
 export function hostedAppLogsPath(appId: string): string {
   return `${hostedAppByAppIdPath(appId)}/logs`;
 }
@@ -150,6 +170,7 @@ export const HostedAppFailureSchema = AppHostedFailureSchema.extend({
 });
 
 export const HostedAppSummarySchema = z.object({
+  releases: AppHostedReleasesSchema.optional(),
   hostedAppId: HostedAppIdSchema,
   appId: AppIdSchema,
   name: AppNameSchema,
@@ -179,7 +200,6 @@ export const HostedAppCapabilitiesResponseSchema = z.object({
   maxAppsPerAccount: z.number().int().positive(),
   maxArchiveBytes: z.number().int().positive(),
   unsharedGraceDays: z.number().int().positive().optional(),
-  idleArchiveDays: z.number().int().positive().optional(),
 });
 export type HostedAppCapabilitiesResponse = z.infer<typeof HostedAppCapabilitiesResponseSchema>;
 
@@ -188,6 +208,7 @@ export const DeployHostedAppMetadataSchema = z.discriminatedUnion("kind", [
     kind: z.literal("static"),
     appId: AppIdSchema,
     expectedHostedAppId: HostedAppIdSchema.optional(),
+    reuse: AppReuseReleaseSchema.optional(),
     operationId: HostedAppOperationIdSchema.optional(),
     name: AppNameSchema,
     sourceVersion: z.number().int().positive(),
@@ -197,10 +218,13 @@ export const DeployHostedAppMetadataSchema = z.discriminatedUnion("kind", [
     kind: z.literal("server"),
     appId: AppIdSchema,
     expectedHostedAppId: HostedAppIdSchema.optional(),
+    reuse: AppReuseReleaseSchema.optional(),
     operationId: HostedAppOperationIdSchema.optional(),
     name: AppNameSchema,
     sourceVersion: z.number().int().positive(),
     sourceSha256: z.string().regex(/^[0-9a-f]{64}$/u),
+    previewOnly: AppHostedCommandSchema.optional(),
+    fromPreview: HostedAppOperationIdSchema.optional(),
     startCommand: z.string().trim().min(1).max(16_384),
     persistentData: z.boolean().optional(),
     env: AppHostedEnvPatchSchema.optional(),
@@ -221,10 +245,26 @@ export const HostedAppUploadResponseSchema = z.strictObject({
   uploadId: z.uuid(),
   url: z.url(),
 });
-export const HostedAppDeployRequestSchema = z.strictObject({
-  metadata: DeployHostedAppMetadataSchema,
-  uploadId: z.uuid(),
-});
+export const HostedAppDeployRequestSchema = z
+  .strictObject({
+    metadata: DeployHostedAppMetadataSchema,
+    uploadId: z.uuid().optional(),
+  })
+  .refine(({ metadata, uploadId }) => {
+    if (metadata.kind === "server") {
+      if (
+        metadata.previewOnly &&
+        (metadata.fromPreview ||
+          metadata.reuse ||
+          metadata.env ||
+          metadata.persistentData !== undefined ||
+          !metadata.operationId)
+      )
+        return false;
+      if (metadata.fromPreview) return !metadata.reuse && !uploadId && !!metadata.operationId;
+    }
+    return Boolean(metadata.reuse) !== Boolean(uploadId);
+  });
 
 export const RegisterHostedAppRequestSchema = z.strictObject({
   name: AppNameSchema,
@@ -262,6 +302,7 @@ export type HostedAppOperationState = z.infer<typeof HostedAppOperationStateSche
  */
 export const HostedAppOperationStatusSchema = z.object({
   operationId: HostedAppOperationIdSchema,
+  previewOnly: z.boolean().optional(),
   state: HostedAppOperationStateSchema,
   terminal: z.boolean(),
   /** Whether links serve exactly what this attempt published. */
@@ -316,7 +357,20 @@ export const DeleteHostedAppResponseSchema = z.object({
 });
 export type DeleteHostedAppResponse = z.infer<typeof DeleteHostedAppResponseSchema>;
 
+export const HostedAppExecRequestSchema = AppHostedExecSchema.extend({
+  hostedAppId: HostedAppIdSchema,
+  operationId: HostedAppOperationIdSchema,
+});
+export type HostedAppExecRequest = z.infer<typeof HostedAppExecRequestSchema>;
+export const HostedAppExecResponseSchema = AppHostedExecResultSchema.extend({
+  hostedAppId: HostedAppIdSchema,
+  operationId: HostedAppOperationIdSchema,
+});
+export type HostedAppExecResponse = z.infer<typeof HostedAppExecResponseSchema>;
+
 export const HostedAppLogsResponseSchema = z.object({
+  releaseId: AppReleaseIdSchema.nullable().optional(),
+  health: AppHostedHealthSchema.optional(),
   hostedAppId: HostedAppIdSchema,
   appId: AppIdSchema,
   logs: z.string().max(128 * 1_024),

@@ -60,10 +60,13 @@ import {
 import { stopPluginServerAttempt } from "../apps/host/src/runtime/plugin-server-stopper.js";
 import { MemoryHostedAppBuilder } from "../apps/hosted-apps/src/builder/builder.js";
 import { HostedAppSecretCipher } from "../apps/hosted-apps/src/crypto/cipher.js";
+import { PublishTokenVerifier } from "../apps/hosted-apps/src/crypto/publish-token.js";
 import {
-  signPublishToken,
-  PublishTokenVerifier,
-} from "../apps/hosted-apps/src/crypto/publish-token.js";
+  HostedAppsPublishingBridge,
+  registerHostedAppPublishTokenRoute,
+} from "../apps/control-plane/src/hosted-apps/publish-token.js";
+import type { HostAuthority } from "../apps/control-plane/src/database/store.js";
+import Fastify, { type FastifyInstance } from "fastify";
 import {
   createHostedAppsDatabase,
   MemoryHostedAppsEventBus,
@@ -81,7 +84,9 @@ import { HostedAppsWorker } from "../apps/hosted-apps/src/worker/worker.js";
  * durable attempt, named by its operation ID, that ends only on the service's word about it.
  */
 
-const issuer = "https://accounts.opensteer.test";
+/** The real Account side, in process: it issues the Home's publish tokens and serves their key. */
+let account: FastifyInstance;
+let issuer: string;
 const publishHost = "publish.opensteerapp.test";
 const hostedAppsDomain = "opensteerapp.test";
 const keys = generateKeyPairSync("ed25519", {
@@ -98,6 +103,28 @@ let upstream: http.Server;
 let upstreamPort: number;
 
 beforeAll(async () => {
+  // Listen first, so the Account knows the origin it issues as before its routes exist.
+  const accountServer = http.createServer();
+  await new Promise<void>((resolve) => accountServer.listen(0, "127.0.0.1", resolve));
+  issuer = `http://127.0.0.1:${(accountServer.address() as AddressInfo).port}`;
+  account = Fastify({
+    serverFactory: (handler) => accountServer.on("request", handler),
+  });
+  const authority = {
+    deploymentId: DeploymentIdSchema.parse(`dep_${randomUUID()}`),
+    ownerAccountId: ControlPlaneAccountIdSchema.parse(`acct_${randomUUID()}`),
+  } as HostAuthority;
+  registerHostedAppPublishTokenRoute(account, {
+    store: { authenticateHostPublishCredential: async () => authority },
+    bridge: new HostedAppsPublishingBridge({
+      publishApiUrl: `http://${publishHost}`,
+      hostedAppsDomain,
+      issuer,
+      tokenSigningKeyPem: keys.privateKey,
+      maxAppsPerAccount: 20,
+    }),
+  });
+  await account.ready();
   const fixture = await cloneTestDatabase("host");
   dropCloudDatabase = fixture.drop;
   const producer = await ownTestDatabaseProducer(fixture.url, async () => {
@@ -116,6 +143,8 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await account?.close();
+  account?.server.close();
   await new Promise<void>((resolve) => upstream?.close(() => resolve()));
   await closeCloudDatabase?.();
   await dropCloudDatabase?.();
@@ -216,7 +245,6 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       hostedAppsDomain,
       hostedAppsScheme: "http",
       unsharedGraceDays: 7,
-      idleArchiveDays: 30,
     });
     const builder = new MemoryHostedAppBuilder(
       options.onBuild ? { onBuild: options.onBuild } : undefined,
@@ -242,21 +270,13 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       publishHost,
       secureCookies: false,
       eventBus,
-      tokenVerifier: new PublishTokenVerifier({ publicKeyPem: keys.publicKey, issuer }),
+      // The publisher knows only the Account's origin and fetches its key from there.
+      tokenVerifier: new PublishTokenVerifier({ issuer }),
       runtime,
       worker,
-      internalToken: "internal-secret-token-1234567890",
     });
     await server.app.listen({ host: "127.0.0.1", port: 0 });
     const edgePort = (server.app.server.address() as AddressInfo).port;
-    const { token } = await signPublishToken({
-      privateKeyPem: keys.privateKey,
-      issuer,
-      accountId: ControlPlaneAccountIdSchema.parse(`acct_${randomUUID()}`),
-      deploymentId: DeploymentIdSchema.parse(`dep_${randomUUID()}`),
-      maxApps: 20,
-    });
-
     // Every request the Home sends to the cloud, in order. A hook may hold or cut one.
     const traffic: string[] = [];
     let hook:
@@ -268,16 +288,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
     const fetchShim: typeof fetch = async (input, init) => {
       const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
       const method = init?.method ?? "GET";
-      if (url.href === new URL(hostPublishTokenPath, issuer).href)
-        return Response.json({
-          enabled: true,
-          publishApiUrl: `http://${publishHost}`,
-          hostedAppsDomain,
-          token,
-          expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
-          maxAppsPerAccount: 20,
-          maxArchiveBytes: 50 * 1_024 * 1_024,
-        });
+      if (url.href === new URL(hostPublishTokenPath, issuer).href) return fetch(input, init);
       const path = `${url.pathname}${url.search}`;
       traffic.push(`${method} ${url.host === publishHost ? path : "upload"}`);
       const signal = init?.signal ?? undefined;
@@ -718,6 +729,8 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       visit,
       traffic,
       storage,
+      builder,
+      runtime,
       worker,
       cloudStore,
       setHook(next: typeof hook) {
@@ -732,6 +745,246 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       },
     };
   }
+
+  it("privately previews a draft, checks status, restarts and rolls back its exact image while keeping the link and disk", async ({
+    storeFixture,
+  }) => {
+    const h = await harness(storeFixture);
+    try {
+      const { pluginId, folder } = await h.serverPlugin("Register", {
+        "server.py": "print(1)",
+        "data/live.sqlite": "private",
+        "data/forms.csv": "private",
+        ".env": "private",
+        "admin.pem": "private",
+        ".npmrc": "private",
+      });
+      const agent = await h.agent();
+      await agent.owns(pluginId);
+      const inspect = (options: {
+        previewVersion?: number;
+        operationId?: string;
+        logs?: boolean;
+        waitMs?: number;
+      }) =>
+        agent.send({
+          type: "plugins.hosted.inspect",
+          pluginId,
+          idempotencyKey: randomUUID(),
+          ...options,
+        });
+      const preview = await inspect({ previewVersion: 1 });
+      expect(preview).toMatchObject({
+        status: "done",
+        output: {
+          hosted: null,
+          shared: false,
+          preview: { kind: "server", sourceSha256: expect.any(String) },
+        },
+      });
+      expect(h.traffic).toEqual([]);
+      const digest = (preview as { output: { preview: { sourceSha256: string } } }).output.preview
+        .sourceSha256;
+      const deploy = {
+        type: "plugins.hosted.deploy",
+        pluginId,
+        idempotencyKey: "original",
+        persistentData: true,
+        expectedSourceSha256: digest,
+      } as const;
+      h.tree[folder + "/server.py"] = "print(2)";
+      expect(await agent.answer(deploy)).toBe("conflict");
+      expect(h.traffic).toEqual([]);
+      h.tree[folder + "/server.py"] = "print(1)";
+      const first = await agent.publish({
+        ...deploy,
+        idempotencyKey: "one",
+        env: { TOKEN: "private-api-value" },
+      });
+      const outcome = await inspect({ operationId: first.operationId, waitMs: 5000, logs: true });
+      expect(outcome).toMatchObject({
+        status: "done",
+        output: {
+          operation: { state: "succeeded", live: true, terminal: true },
+          diagnostics: { health: "ready" },
+          shared: false,
+          hosted: { releases: { hasVolume: true, current: { sourceVersion: 1 } } },
+        },
+      });
+      await h.settledAttempt(first.operationId);
+      expect(h.builder.builds[0]?.files).toEqual(["server.py"]);
+      const original = [...h.runtime.deployments.values()][0]!;
+      const live = (await h.cloud(pluginId))!.releases!.current!;
+      const exec = {
+        type: "plugins.hosted.exec" as const,
+        pluginId,
+        expectedReleaseId: live.id,
+        command: "python --version",
+        timeoutSeconds: 10,
+        idempotencyKey: randomUUID(),
+      };
+      const reader = await h.agent({
+        scope: "selected",
+        tasks: false,
+        resources: [{ kind: "plugin", target: { kind: "installed", pluginId }, access: "read" }],
+      });
+      expect(await reader.answer(exec)).toBe("forbidden");
+      const stranger = await h.agent({ scope: "selected", tasks: false, resources: [] });
+      expect(await stranger.answer(exec)).toBe("not_found");
+      const other = await h.agent();
+      expect(await other.send(exec)).toMatchObject({ status: "ask", reason: "lineage" });
+      expect(h.runtime.commands).toHaveLength(0);
+      const run = h.runtime.exec.bind(h.runtime);
+      vi.spyOn(h.runtime, "exec").mockImplementationOnce(async (input) => {
+        await run(input);
+        return {
+          exitCode: 7,
+          stdout: "private-api-value " + input.edgeSecret,
+          stderr: "x".repeat(9000),
+        };
+      });
+      const answer = await agent.send(exec);
+      expect(answer).toMatchObject({
+        status: "done",
+        output: {
+          type: "plugins.hosted.exec",
+          releaseId: live.id,
+          exitCode: 7,
+          stdout: "[redacted] [redacted]",
+          stderr: "x".repeat(8192),
+          truncated: true,
+        },
+      });
+      expect(h.runtime.commands[0]).toMatchObject({
+        machineId: original.machineId,
+        command: exec.command,
+      });
+      await agent.answer(exec);
+      expect(h.runtime.commands).toHaveLength(1);
+      original.logs = "secret private-api-value";
+      const visit = await h.visit(pluginId);
+      const report = await inspect({ logs: true });
+      expect(JSON.stringify(report)).not.toMatch(
+        /private-api-value|opensteer-share|edgeSecret|flyMachineId/u,
+      );
+      expect(JSON.stringify(report)).toContain("[redacted]");
+      h.tree[folder + "/server.py"] = "print(2)";
+      await h.serverVersion(pluginId, folder);
+      const second = await agent.publish({
+        type: "plugins.hosted.deploy",
+        pluginId,
+        idempotencyKey: "two",
+        persistentData: true,
+        env: { TOKEN: null },
+      });
+      expect((await h.settledAttempt(second.operationId)).outcome).toBe("live");
+      const uploads = h.traffic.filter((t) => t === "PUT upload").length;
+      // Even an in-place update retaining the Machine ID invalidates the old target.
+      expect(await agent.answer({ ...exec, idempotencyKey: randomUUID() })).not.toBe("done");
+      expect(h.runtime.commands).toHaveLength(1);
+      for (const which of ["current", "previous"] as const) {
+        const { current, previous } = (await h.cloud(pluginId))!.releases!;
+        const target = (which === "current" ? current : previous)!;
+        const res = await agent.publish({
+          type: "plugins.hosted.deploy",
+          pluginId,
+          idempotencyKey: which,
+          version: target.sourceVersion,
+          reuse: { id: target.id, expectedCurrentId: current!.id },
+        });
+        expect((await h.settledAttempt(res.operationId)).outcome).toBe("live");
+        expect((await visit("/")).status).toBe(200);
+        await h.worker.reconcileOnce();
+      }
+      expect(h.builder.builds).toHaveLength(2);
+      expect(h.traffic.filter((t) => t === "PUT upload")).toHaveLength(uploads);
+      const rolled = [...h.runtime.deployments.values()][0]!;
+      expect(rolled.imageRef).toBe(original.imageRef);
+      expect(rolled.volumeId).toBe(original.volumeId);
+      expect(rolled.input.env).toEqual({});
+      expect(JSON.stringify(await inspect({ logs: true }))).not.toContain("private-api-value");
+      expect(rolled.input.edgeSecret).not.toBe(original.input.edgeSecret);
+      expect((await h.cloud(pluginId))?.live?.sourceVersion).toBe(1);
+      expect((await h.plugins.get(h.ownerId, pluginId))?.version?.version).toBe(2);
+      expect(await inspect({ operationId: second.operationId })).toMatchObject({
+        output: { operation: { state: "succeeded", live: false } },
+      });
+      // Revocation during a slow command withholds its result as well as future access.
+      const releaseId = (await h.cloud(pluginId))!.releases!.current!.id;
+      vi.mocked(h.runtime.exec).mockImplementationOnce(async () => {
+        await agent.updateGrant({ scope: "selected", tasks: false, resources: [] });
+        return { exitCode: 0, stdout: "private output", stderr: "" };
+      });
+      const maintenance = { ...exec, expectedReleaseId: releaseId, idempotencyKey: randomUUID() };
+      expect(await agent.answer(maintenance)).not.toBe("done");
+      const count = vi.mocked(h.runtime.exec).mock.calls.length;
+      expect(await agent.answer({ ...maintenance, idempotencyKey: randomUUID() })).not.toBe("done");
+      expect(h.runtime.exec).toHaveBeenCalledTimes(count);
+    } finally {
+      await h.close();
+    }
+  }, 30000);
+
+  it("promotes exactly a successful private preview without touching the live app or rebuilding", async ({
+    storeFixture,
+  }) => {
+    const h = await harness(storeFixture);
+    try {
+      const { pluginId, folder } = await h.serverPlugin("Private", { "server.py": "print(1)" });
+      const agent = await h.agent();
+      await agent.owns(pluginId);
+      const publish = (
+        key: string,
+        version: number,
+        fields: { previewOnly?: string; fromPreview?: string } = {},
+      ) =>
+        agent.publish({
+          type: "plugins.hosted.deploy",
+          pluginId,
+          idempotencyKey: key,
+          version,
+          ...fields,
+        });
+      const preview = await publish("check", 1, { previewOnly: "python check.py" });
+      expect(await h.settledAttempt(preview.operationId)).toMatchObject({
+        previewVerifiedAt: expect.any(Date),
+        outcome: null,
+      });
+      expect(h.runtime.deployments.size).toBe(0);
+      expect((await h.cloud(pluginId))!.live).toBeNull();
+      expect(h.builder.builds[0]!.input.previewCommand).toBe("python check.py");
+      expect(
+        await agent.send({
+          type: "plugins.hosted.inspect",
+          pluginId,
+          idempotencyKey: randomUUID(),
+          operationId: preview.operationId,
+        }),
+      ).toMatchObject({
+        output: {
+          shared: false,
+          operation: { terminal: true, live: false, previewOnly: true, state: "succeeded" },
+        },
+      });
+      await h.worker.reconcileOnce();
+      const live = await publish("promote", 1, { fromPreview: preview.operationId });
+      expect((await h.settledAttempt(live.operationId)).outcome).toBe("live");
+      expect(h.builder.builds).toHaveLength(1);
+      expect(h.traffic.filter((line) => line === "PUT upload")).toHaveLength(1);
+      const visit = await h.visit(pluginId);
+      const original = [...h.runtime.deployments.values()][0]!;
+      h.tree[folder + "/server.py"] = "print(2)";
+      await h.serverVersion(pluginId, folder);
+      vi.spyOn(h.builder, "build").mockRejectedValueOnce(new Error("preview assertion failed"));
+      const failed = await publish("bad", 2, { previewOnly: "exit 7" });
+      expect((await h.settledAttempt(failed.operationId)).outcome).toBe("failed");
+      expect((await visit("/")).status).toBe(200);
+      expect([...h.runtime.deployments.values()][0]).toBe(original);
+      expect((await h.cloud(pluginId))!.live!.sourceVersion).toBe(1);
+    } finally {
+      await h.close();
+    }
+  }, 30000);
 
   it("ships one pinned version through the command door, replays one operation exactly, redacts env and serves anonymous HTTP", async ({
     storeFixture,
@@ -1495,6 +1748,13 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
         ],
       });
       await narrowed.owns(pluginId);
+      const inspect = {
+        type: "plugins.hosted.inspect",
+        pluginId,
+        idempotencyKey: "inspect",
+        logs: true,
+      } as const;
+      expect(await narrowed.answer(inspect)).toBe("not_found");
       expect(await narrowed.answer(deploy("narrowed"))).toBe("not_found");
       expect(await narrowed.answer(cancel("narrowed-cancel"))).toBe("not_found");
       expect(await narrowed.answer(remove("narrowed-remove"))).toBe("not_found");
@@ -1507,6 +1767,7 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       } satisfies AgentGrant;
       const reader = await h.agent(readGrant);
       await reader.owns(pluginId);
+      expect(["not_found", "forbidden"]).toContain(await reader.answer(inspect));
       expect(await reader.answer(deploy("reader"))).toBe("forbidden");
       expect(await reader.answer(remove("reader-remove"))).toBe("forbidden");
       expect(await reader.answer(cancel("reader-cancel"))).toBe("forbidden");

@@ -1,7 +1,8 @@
-import { AppIdSchema, type AppId } from "@opensteer/core";
+import { AppIdSchema, type AppId, type AppHostedHealth } from "@opensteer/core";
 import {
   CancelHostedAppRequestSchema,
   ControlPlaneAccountIdSchema,
+  HostedAppExecRequestSchema,
   HostedAppDeployRequestSchema,
   HostedAppOperationIdSchema,
   HostedAppUploadRequestSchema,
@@ -15,7 +16,7 @@ import {
   RevokeHostedAppAccessRequestSchema,
 } from "@opensteer/control-plane-protocol";
 import { AppArchiveError, appArchiveSha256, extractAppArchive } from "@opensteer/shared/appArchive";
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { extname } from "node:path";
 import type { FastifyInstance } from "fastify";
 import type { PublishTokenVerifier } from "../crypto/publish-token.js";
@@ -50,7 +51,6 @@ export function registerHostedAppsControlRoutes(
       maxAppsPerAccount: auth.maxApps,
       maxArchiveBytes: hostedAppMaxArchiveBytes,
       unsharedGraceDays: deps.store.unsharedGraceDays,
-      idleArchiveDays: deps.store.idleArchiveDays,
     });
   });
 
@@ -120,7 +120,7 @@ export function registerHostedAppsControlRoutes(
       if (!parsed.success || parsed.data.metadata.appId !== appId) {
         throw new HostedAppsError("bad_request", "Invalid app deploy request");
       }
-      const { metadata, uploadId } = parsed.data;
+      const { metadata, uploadId = randomUUID() } = parsed.data;
       const timeout = AbortSignal.timeout(hostedAppUploadLifetimeSeconds * 1_000);
       const { preparation, replayed, released } = await deps.store.prepareDeploy({
         ...auth,
@@ -149,7 +149,14 @@ export function registerHostedAppsControlRoutes(
       });
       reply.raw.once("close", abortPreparation);
       try {
-        if (preparation.staticPrefix) {
+        if (!parsed.data.uploadId) {
+          // Exact retained output. Do not upload, overwrite, or rebuild anything.
+          if (
+            preparation.staticPrefix &&
+            !(await deps.storage.open(preparation.staticPrefix + "index.html", "HEAD", signal))?.ok
+          )
+            throw new HostedAppsError("conflict", "The retained static release is unavailable.");
+        } else if (preparation.staticPrefix) {
           const source = await deps.storage.get(stagedArchive, {
             maxBytes: hostedAppMaxArchiveBytes,
             signal,
@@ -214,7 +221,7 @@ export function registerHostedAppsControlRoutes(
         if (preparation.kind === "static") {
           void deps.worker?.retireDeployRuntime(preparation.id).catch(console.error);
         }
-        await deps.storage.delete(stagedArchive).catch(() => undefined);
+        if (parsed.data.uploadId) await deps.storage.delete(stagedArchive).catch(() => undefined);
         return reply.header("cache-control", "no-store").send({ hostedApp });
       } catch (error) {
         await deps.store
@@ -291,6 +298,51 @@ export function registerHostedAppsControlRoutes(
     return reply.header("cache-control", "no-store").send({ appId, deleted: true });
   });
 
+  app.post<{ Params: { appId: string } }>(
+    "/v1/apps/:appId/exec",
+    { bodyLimit: 32 * 1024 },
+    async (request, reply) => {
+      const auth = await deps.tokenVerifier.verifyAuthorization(request.headers.authorization);
+      const appId = parseAppIdParam(request.params.appId);
+      const parsed = HostedAppExecRequestSchema.safeParse(request.body);
+      if (!parsed.success) throw new HostedAppsError("bad_request", "Invalid hosted command");
+      if (!deps.runtime)
+        throw new HostedAppsError("forbidden", "Server maintenance is unavailable");
+      const input = parsed.data;
+      const signal = AbortSignal.timeout(65_000);
+      const target = await deps.store.beginExec(auth.accountId, auth.deploymentId, appId, input);
+      const result = await deps.runtime
+        .exec({
+          hostedAppId: target.app.id,
+          appName: target.appName,
+          machineId: target.machineId,
+          edgeSecret: target.edgeSecret,
+          command: input.command,
+          timeoutSeconds: input.timeoutSeconds ?? 15,
+          signal,
+        })
+        .catch(() => {
+          // Never reflect provider errors or retry a potentially mutating command.
+          throw new HostedAppsError(
+            "internal",
+            "Command outcome unknown. Inspect the server before taking further action.",
+          );
+        });
+      await deps.store.finishExec(input, result.exitCode);
+      const stdout = deps.store.redactLogs(target.app, result.stdout);
+      const stderr = deps.store.redactLogs(target.app, result.stderr);
+      return reply.header("cache-control", "no-store").send({
+        hostedAppId: target.app.id,
+        operationId: input.operationId,
+        releaseId: target.releaseId,
+        exitCode: result.exitCode,
+        stdout: stdout.slice(0, 8192),
+        stderr: stderr.slice(0, 8192),
+        truncated: stdout.length > 8192 || stderr.length > 8192,
+      });
+    },
+  );
+
   app.get<{ Params: { appId: string } }>("/v1/apps/:appId/logs", async (request, reply) => {
     const auth = await deps.tokenVerifier.verifyAuthorization(request.headers.authorization);
     const appId = parseAppIdParam(request.params.appId);
@@ -309,18 +361,44 @@ export function registerHostedAppsControlRoutes(
       sections.push(latestDeploy.buildLogs);
     }
     let truncated = false;
-    if (row.flyAppName && row.flyMachineId && deps.runtime) {
-      const runtimeLogs = await deps.runtime
-        .getLogs({ runtimeAppName: row.flyAppName, runtimeMachineId: row.flyMachineId })
-        .catch(() => null);
+    let health: AppHostedHealth = "unknown";
+    if (row.kind === "static" && row.liveStaticPrefix) {
+      const response = await deps.storage
+        .open(row.liveStaticPrefix + "index.html", "HEAD")
+        .catch(() => undefined);
+      health = response === undefined ? "unknown" : response?.ok ? "ready" : "unhealthy";
+    }
+    if (
+      row.kind === "server" &&
+      row.flyUpstreamUrl &&
+      row.flyAppName &&
+      row.flyMachineId &&
+      deps.runtime
+    ) {
+      const [runtimeLogs, status] = await Promise.all([
+        deps.runtime
+          .getLogs({
+            runtimeAppName: row.flyAppName,
+            runtimeMachineId: row.flyMachineId,
+            ...(row.deployedAt ? { since: row.deployedAt } : {}),
+          })
+          .catch(() => null),
+        deps.runtime.health(row.flyAppName, row.flyMachineId).catch(() => "unknown" as const),
+      ]);
+      health =
+        latestDeploy?.status === "starting" || latestDeploy?.status === "checking"
+          ? "starting"
+          : status;
       if (runtimeLogs?.logs) {
         sections.push(runtimeLogs.logs);
         truncated = runtimeLogs.truncated;
       }
     }
-    const logs = sections.join("\n\n");
+    const logs = deps.store.redactLogs(row, sections.join("\n\n"));
     return reply.header("cache-control", "no-store").send({
       hostedAppId: row.id,
+      releaseId: row.liveDeployId,
+      health,
       appId: row.appId,
       logs: logs.length > maxLogsResponseBytes ? logs.slice(-maxLogsResponseBytes) : logs,
       truncated: truncated || logs.length > maxLogsResponseBytes,
@@ -370,10 +448,15 @@ export function registerHostedAppsControlRoutes(
   app.delete<{ Params: { accountId: string } }>(
     "/internal/accounts/:accountId",
     async (request, reply) => {
-      verifyInternalToken(request.headers.authorization, deps.internalToken);
       const parsedAccount = ControlPlaneAccountIdSchema.safeParse(request.params.accountId);
       if (!parsedAccount.success) {
         throw new HostedAppsError("bad_request", "Invalid account ID");
+      }
+      if (!matchesLegacyToken(request.headers.authorization, deps.internalToken)) {
+        await deps.tokenVerifier.verifyInternalAuthorization(
+          request.headers.authorization,
+          parsedAccount.data,
+        );
       }
       const marked = await deps.store.markAllDeletingForAccount(parsedAccount.data);
       if (deps.worker) {
@@ -395,23 +478,14 @@ function parseAppIdParam(raw: string): AppId {
   return parsed.data;
 }
 
-function verifyInternalToken(
-  authorization: string | string[] | undefined,
+function matchesLegacyToken(
+  authorization: string | undefined,
   expected: string | undefined,
-): void {
-  if (!expected) {
-    throw new HostedAppsError("not_found", "Internal endpoint is not configured");
-  }
-  const raw = Array.isArray(authorization) ? authorization[0] : authorization;
-  const match = typeof raw === "string" ? /^Bearer\s+([^\s]+)$/u.exec(raw.trim()) : null;
-  if (!match) {
-    throw new HostedAppsError("unauthorized", "Missing internal authorization");
-  }
-  const left = Buffer.from(match[1]!, "utf8");
-  const right = Buffer.from(expected, "utf8");
-  if (left.byteLength !== right.byteLength || !timingSafeEqual(left, right)) {
-    throw new HostedAppsError("unauthorized", "Invalid internal authorization");
-  }
+): boolean {
+  if (!expected || !authorization) return false;
+  const left = Buffer.from(authorization);
+  const right = Buffer.from("Bearer " + expected);
+  return left.length === right.length && timingSafeEqual(left, right);
 }
 
 const mimeTypes: Readonly<Record<string, string>> = {

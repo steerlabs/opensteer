@@ -8,6 +8,8 @@ import {
   hostedAppByAppIdPath,
   hostedAppCancelPath,
   hostedAppInternalAccountDeletePath,
+  hostedAppInternalTokenAudience,
+  hostedAppExecPath,
   hostedAppLogsPath,
   hostedAppOperationPath,
   CancelHostedAppResponseSchema,
@@ -22,7 +24,14 @@ import {
 } from "@opensteer/database/test-support/database";
 import { createAppArchive } from "@opensteer/shared/appArchive";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import {
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  randomBytes,
+  randomUUID,
+} from "node:crypto";
+import { createLocalJWKSet, exportJWK, SignJWT } from "jose";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -34,7 +43,7 @@ import {
   MemoryHostedAppsEventBus,
   PostgresHostedAppsEventBus,
 } from "./database/connection.js";
-import { migrateHostedAppsDatabase } from "./database/migrations.js";
+import { hostedAppsMigrator, migrateHostedAppsDatabase } from "./database/migrations.js";
 import { deployLeaseTtlMs, HostedAppsStore } from "./database/store.js";
 import { hostedAppEdgeAuthHeader, MemoryHostedAppRuntime } from "./runtime/fly-runtime.js";
 import { createHostedAppsServer } from "./server.js";
@@ -44,11 +53,26 @@ import { HostedAppsWorker } from "./worker/worker.js";
 describe("apps/hosted-apps standalone service (integration)", () => {
   const issuer = "https://accounts.opensteer.test";
   const hostedAppsDomain = "opensteerapp.test";
-  const internalToken = "internal-secret-token-1234567890";
   const keys = generateKeyPairSync("ed25519", {
     publicKeyEncoding: { type: "spki", format: "pem" },
     privateKeyEncoding: { type: "pkcs8", format: "pem" },
   });
+  // What the Account serves at its keys path; the service is given nothing else.
+  const accountKeys = exportJWK(createPublicKey(keys.publicKey)).then((jwk) =>
+    createLocalJWKSet({ keys: [{ ...jwk, alg: "EdDSA" }] }),
+  );
+  /** The Account's own call about one account, signed as its deletion hook signs it. */
+  async function internalToken(accountId: string, options?: { issuer?: string; ttl?: number }) {
+    const iat = Math.floor(Date.now() / 1_000);
+    return new SignJWT({})
+      .setProtectedHeader({ alg: "EdDSA", typ: "JWT" })
+      .setIssuer(options?.issuer ?? issuer)
+      .setAudience(hostedAppInternalTokenAudience)
+      .setSubject(accountId)
+      .setIssuedAt(iat)
+      .setExpirationTime(iat + (options?.ttl ?? 60))
+      .sign(createPrivateKey(keys.privateKey));
+  }
   const edgeKey = randomBytes(32).toString("base64url");
   const envKey = randomBytes(32).toString("base64url");
 
@@ -171,7 +195,6 @@ describe("apps/hosted-apps standalone service (integration)", () => {
       hostedAppsDomain,
       hostedAppsScheme: "http",
       unsharedGraceDays: 7,
-      idleArchiveDays: 30,
       now: () => nowRef.current,
     });
     const builder = new MemoryHostedAppBuilder(
@@ -201,10 +224,9 @@ describe("apps/hosted-apps standalone service (integration)", () => {
       publishHost: "publish.opensteerapp.test",
       secureCookies: false,
       eventBus,
-      tokenVerifier: new PublishTokenVerifier({ publicKeyPem: keys.publicKey, issuer }),
+      tokenVerifier: new PublishTokenVerifier({ issuer, keys: await accountKeys }),
       runtime,
       worker,
-      internalToken,
     });
     await server.app.listen({ host: "127.0.0.1", port: 0 });
     const port = (server.app.server.address() as AddressInfo).port;
@@ -313,6 +335,84 @@ describe("apps/hosted-apps standalone service (integration)", () => {
   ): Promise<Response> {
     return (await publishAttempt(harness, token, metadata, archive)).response;
   }
+
+  it("upgrades populated 0004 data without rotating links or deleting a detached disk", async () => {
+    const fixture = await cloneTestDatabase("host");
+    const producer = await ownTestDatabaseProducer(fixture.url, async () => {
+      const database = createHostedAppsDatabase({ connectionString: fixture.url });
+      return { database, close: () => database.close() };
+    });
+    const { database, pool } = producer.database;
+    try {
+      expect(
+        (await hostedAppsMigrator(database).migrateTo("0004_deploy_operations")).error,
+      ).toBeUndefined();
+      const server = `had_${randomUUID()}`,
+        page = `had_${randomUUID()}`;
+      const access = randomUUID();
+      for (const [id, kind] of [
+        [server, "server"],
+        [page, "static"],
+      ] as const) {
+        const release = `hdp_${randomUUID()}`;
+        await pool.query(
+          `insert into published_apps
+          (id,owner_account_id,deployment_id,app_id,app_key,name,kind,status,live_version,live_sha256,live_deploy_id,
+          sealed_edge_secret,sealed_share_secret,fly_app_name,live_image_ref)
+          values ($1,'owner','home',$2,$3,'Notes',$4,'live',1,repeat('a',64),$5,'edge','share',$6,$7)`,
+          [
+            id,
+            `app_${randomUUID()}`,
+            randomUUID().replaceAll("-", ""),
+            kind,
+            release,
+            "os-" + kind,
+            kind === "server" ? "registry/notes:v1" : null,
+          ],
+        );
+        await pool.query(
+          `insert into published_app_deploys
+          (id,published_app_id,kind,source_version,source_sha256,status,cleanup_fly_app_name,cleanup_fly_volume_id)
+          values ($1,$2,$3,1,repeat('a',64),'succeeded',$4,$5)`,
+          [
+            release,
+            id,
+            kind,
+            kind === "static" ? "os-static" : null,
+            kind === "static" ? "vol_keep" : null,
+          ],
+        );
+      }
+      await pool.query(
+        "insert into published_app_access (access_id,published_app_id) values ($1,$2)",
+        [access, server],
+      );
+      await migrateHostedAppsDatabase(database);
+      await migrateHostedAppsDatabase(database);
+      const upgraded =
+        await pool.query(`select a.id,a.sealed_share_secret,a.fly_volume_id,d.image_ref,d.cleanup_fly_volume_id,l.access_id
+        from published_apps a join published_app_deploys d on a.live_deploy_id=d.id
+        left join published_app_access l on a.id=l.published_app_id`);
+      expect(upgraded.rows).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: server,
+            image_ref: "registry/notes:v1",
+            access_id: access,
+            sealed_share_secret: "share",
+          }),
+          expect.objectContaining({
+            id: page,
+            fly_volume_id: "vol_keep",
+            cleanup_fly_volume_id: null,
+          }),
+        ]),
+      );
+    } finally {
+      await producer.close();
+      await fixture.drop();
+    }
+  });
 
   it("publishes static bundles, serves them at the edge, and refuses revoked links and traversal", async () => {
     const h = await createHarness();
@@ -522,8 +622,10 @@ describe("apps/hosted-apps standalone service (integration)", () => {
       const copyArchive = vi
         .spyOn(h.storage, "put")
         .mockImplementation(async (key, body, options) => {
-          if (key.startsWith("archives/")) await pending;
-          await put(key, body, options);
+          if (!key.startsWith("archives/")) return put(key, body, options);
+          // Simulate a provider that already accepted the write before cancellation.
+          await pending;
+          await put(key, body, options?.contentType ? { contentType: options.contentType } : {});
         });
       const publishing = publish(
         h,
@@ -629,7 +731,7 @@ describe("apps/hosted-apps standalone service (integration)", () => {
     }
   });
 
-  it("retires the prior Machine and volume across a switch to static and back to server", async () => {
+  it("retires the prior Machine and keeps the app volume across a switch to static and back to server", async () => {
     const h = await createHarness();
     let finishRetirement = () => {};
     try {
@@ -682,13 +784,14 @@ describe("apps/hosted-apps standalone service (integration)", () => {
       expect(
         (await publish(h, token, { ...metadata, sourceVersion: 3 }, server.archive)).status,
       ).toBe(200);
-      await h.worker.idle();
       finishRetirement();
-      await vi.waitFor(() => expect(h.runtime.deletedVolumes).toEqual([prior?.flyVolumeId]));
+      await h.worker.idle();
+      expect(h.runtime.deletedVolumes).toEqual([]);
       const current = await h.store.getRow(accountId, deploymentId, appId);
       expect(current).toMatchObject({
         kind: "server",
         liveVersion: 3,
+        flyVolumeId: prior?.flyVolumeId,
         flyAppName: prior?.flyAppName,
       });
       expect(current?.flyMachineId).not.toBe(prior?.flyMachineId);
@@ -751,6 +854,137 @@ describe("apps/hosted-apps standalone service (integration)", () => {
     const text = await response.text();
     return { text, hostedApp: HostedAppSummarySchema.parse(JSON.parse(text).hostedApp) };
   }
+
+  it("requires a fresh verified preview of this version against the same live release", async () => {
+    const h = await createHarness();
+    try {
+      const { token } = await makeToken();
+      const appId = AppIdSchema.parse(`app_${randomUUID()}`);
+      const archive = createAppArchive([{ path: "server.js", content: Buffer.from("// test") }]);
+      const server = {
+        kind: "server" as const,
+        appId,
+        name: "Preview",
+        sourceVersion: 1,
+        sourceSha256: archive.sha256,
+        startCommand: "node server.js",
+      };
+      const preview = async () => {
+        h.nowRef.current = new Date(h.nowRef.current.getTime() + 1000);
+        const operationId = randomUUID();
+        const check = await publish(
+          h,
+          token,
+          { ...server, operationId, previewOnly: "node check.js" },
+          archive.archive,
+        );
+        expect(check.status).toBe(200);
+        await h.worker.idle();
+        const summary = (await summaryOf(h, token, appId)).hostedApp;
+        expect(summary.releases?.preview).toMatchObject({ operationId, state: "verified" });
+        return { fromPreview: operationId, expectedHostedAppId: summary.hostedAppId };
+      };
+      const promote = (proof: Awaited<ReturnType<typeof preview>>, sourceVersion = 1) =>
+        h.control(hostedAppDeployPath(appId), {
+          method: "POST",
+          headers: controlHeaders(token),
+          body: JSON.stringify({
+            metadata: { ...server, ...proof, sourceVersion, operationId: randomUUID() },
+          }),
+        });
+      const first = await preview();
+      // A worker predating private checks would always advance a finished build to starting.
+      await expect(
+        db.database
+          .updateTable("publishedAppDeploys")
+          .set({ status: "starting" })
+          .where("operationId", "=", first.fromPreview)
+          .execute(),
+      ).rejects.toMatchObject({ constraint: "published_app_preview_build_only" });
+      expect((await promote(first, 2)).status).toBe(409);
+      expect((await promote(first)).status).toBe(200);
+      await h.worker.idle();
+      expect((await promote(first)).status).toBe(409);
+      const next = await preview();
+      h.nowRef.current = new Date(h.nowRef.current.getTime() + 25 * 3600000);
+      await h.worker.reconcileOnce();
+      expect((await promote(next)).status).toBe(409);
+      expect(h.runtime.deployments.size).toBe(1);
+      expect((await summaryOf(h, token, appId)).hostedApp.live?.sourceVersion).toBe(1);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("binds maintenance to the owner, Home and release, and excludes competing changes", async () => {
+    const h = await createHarness();
+    const gate = Promise.withResolvers<void>();
+    try {
+      const { token, accountId } = await makeToken();
+      const appId = AppIdSchema.parse(`app_${randomUUID()}`);
+      const archive = createAppArchive([{ path: "server.js", content: Buffer.from("// v1") }]);
+      const server = {
+        kind: "server" as const,
+        appId,
+        name: "Server",
+        sourceVersion: 1,
+        sourceSha256: archive.sha256,
+        startCommand: "node server.js",
+        operationId: randomUUID(),
+      };
+      const first = await publishAttempt(h, token, server, archive.archive);
+      expect(first.response.status).toBe(200);
+      await h.worker.idle();
+      const current = (await summaryOf(h, token, appId)).hostedApp.releases!.current!;
+      const input = {
+        hostedAppId: first.hostedAppId,
+        operationId: randomUUID(),
+        command: "pwd",
+        expectedReleaseId: current.id,
+      };
+      const exec = (auth = token, override = {}) =>
+        h.control(hostedAppExecPath(appId), {
+          method: "POST",
+          headers: controlHeaders(auth),
+          body: JSON.stringify({ ...input, ...override }),
+        });
+      expect((await exec((await makeToken()).token)).status).toBe(404);
+      expect((await exec((await makeToken(accountId)).token)).status).toBe(404);
+      expect((await exec(token, { machineId: "other" })).status).toBe(400);
+      expect((await exec(token, { timeoutSeconds: 31 })).status).toBe(400);
+      const started = Promise.withResolvers<void>();
+      const run = vi.spyOn(h.runtime, "exec").mockImplementationOnce(async () => {
+        started.resolve();
+        await gate.promise;
+        return { exitCode: 0, stdout: "success", stderr: "" };
+      });
+      const active = exec();
+      await started.promise;
+      expect((await exec()).status).toBe(409);
+      expect((await exec(token, { operationId: randomUUID() })).status).toBe(409);
+      const competing = await publish(
+        h,
+        token,
+        { ...server, operationId: randomUUID() },
+        archive.archive,
+      );
+      expect(competing.status).toBe(409);
+      gate.resolve();
+      expect((await active).status).toBe(200);
+      expect((await exec()).status).toBe(409);
+      expect(run).toHaveBeenCalledTimes(1);
+      run.mockRejectedValueOnce(new Error("private upstream detail"));
+      const uncertain = { operationId: randomUUID() };
+      const lost = await exec(token, uncertain);
+      expect(lost.status).toBe(500);
+      expect(await lost.text()).not.toContain("private upstream detail");
+      expect((await exec(token, uncertain)).status).toBe(409);
+      expect(run).toHaveBeenCalledTimes(2);
+    } finally {
+      gate.resolve();
+      await h.close();
+    }
+  });
 
   it("replays an attempt by the Home's operation ID, ships only the archive it names, and keeps links on the live copy", async () => {
     const h = await createHarness();
@@ -883,6 +1117,7 @@ describe("apps/hosted-apps standalone service (integration)", () => {
   });
 
   it("cancels exactly the named attempt and fences one that has not arrived", async () => {
+    const thirdGate = Promise.withResolvers<void>();
     let releaseBuild!: () => void;
     const buildGate = new Promise<void>((resolve) => {
       releaseBuild = resolve;
@@ -985,18 +1220,11 @@ describe("apps/hosted-apps standalone service (integration)", () => {
       // Disconnect during build: cancelling another attempt's ID leaves the running one alone;
       // cancelling the running one by its ID stops it, and its end is terminal evidence.
       failBuild = false;
-      let releaseThird!: () => void;
-      const thirdGate = new Promise<void>((resolve) => {
-        releaseThird = resolve;
-      });
       const builds = h.builder.builds.length;
-      vi.spyOn(h.builder, "build").mockImplementationOnce(async (input) => {
-        await new Promise<void>((resolve, reject) => {
-          input.signal?.addEventListener("abort", () => reject(new Error("aborted")), {
-            once: true,
-          });
-          void thirdGate.then(resolve);
-        });
+      const thirdBuild = vi.spyOn(h.builder, "build").mockImplementationOnce(async (input) => {
+        // Keep cleanup pending until we have observed the intermediate cancellation state.
+        await thirdGate.promise;
+        input.signal?.throwIfAborted();
         throw new Error("unreachable");
       });
       const running = randomUUID();
@@ -1011,6 +1239,7 @@ describe("apps/hosted-apps standalone service (integration)", () => {
         ).status,
       ).toBe(200);
       await vi.waitFor(async () => {
+        expect(thirdBuild).toHaveBeenCalledOnce();
         expect((await operationStatus(h, token, appId, running)).operation?.state).toBe("building");
       });
       const other = await h.control(hostedAppCancelPath(appId), {
@@ -1036,8 +1265,9 @@ describe("apps/hosted-apps standalone service (integration)", () => {
         cancelled: true,
         operation: { operationId: running, cancelling: true, terminal: false },
       });
+      thirdGate.resolve();
       await h.worker.idle();
-      releaseThird();
+      expect(thirdBuild.mock.calls[0]![0].signal?.aborted).toBe(true);
       expect((await operationStatus(h, token, appId, running)).operation).toMatchObject({
         state: "cancelled",
         terminal: true,
@@ -1059,6 +1289,7 @@ describe("apps/hosted-apps standalone service (integration)", () => {
       expect(settled.text).not.toContain("super-secret-value");
       expect(settled.hostedApp.envKeys).toEqual(["API_KEY"]);
     } finally {
+      thirdGate.resolve();
       await h.close();
     }
   });
@@ -1465,6 +1696,59 @@ describe("apps/hosted-apps standalone service (integration)", () => {
     }
   });
 
+  it("rolls back a retained static bundle without another upload and rejects stale selections", async () => {
+    const h = await createHarness();
+    try {
+      const { token, accountId, deploymentId } = await makeToken();
+      const appId = AppIdSchema.parse(`app_${randomUUID()}`);
+      const page = { kind: "static" as const, appId, name: "Notes" };
+      const one = createAppArchive([{ path: "index.html", content: Buffer.from("One") }]);
+      const two = createAppArchive([{ path: "index.html", content: Buffer.from("Two") }]);
+      const metadata = { ...page, sourceVersion: 1, sourceSha256: one.sha256 };
+      expect((await publishNext(h, token, metadata, one.archive)).status).toBe(200);
+      const original = await h.store.getRow(accountId, deploymentId, appId);
+      expect(
+        (
+          await publishNext(
+            h,
+            token,
+            { ...page, sourceVersion: 2, sourceSha256: two.sha256 },
+            two.archive,
+          )
+        ).status,
+      ).toBe(200);
+      const { hostedApp } = await summaryOf(h, token, appId);
+      const { current, previous } = hostedApp.releases!;
+      expect(previous?.id).toBe(original?.liveDeployId);
+      await h.worker.reconcileOnce();
+      const activate = (operationId: string) =>
+        h.control(hostedAppDeployPath(appId), {
+          method: "POST",
+          headers: controlHeaders(token),
+          body: JSON.stringify({
+            metadata: {
+              ...metadata,
+              operationId,
+              expectedHostedAppId: hostedApp.hostedAppId,
+              reuse: { id: previous!.id, expectedCurrentId: current!.id },
+            },
+          }),
+        });
+      const op = randomUUID();
+      expect((await activate(op)).status).toBe(200);
+      expect((await activate(op)).status).toBe(200);
+      expect((await activate(randomUUID())).status).toBe(409);
+      await h.worker.reconcileOnce();
+      const live = await h.store.getRow(accountId, deploymentId, appId);
+      expect(live?.liveStaticPrefix).toBe(original?.liveStaticPrefix);
+      expect(live?.previousDeployId).toBe(current?.id);
+      expect((await operationStatus(h, token, appId, op)).operation?.live).toBe(true);
+      expect((await h.storage.open(`${live?.liveStaticPrefix}index.html`, "HEAD"))?.ok).toBe(true);
+    } finally {
+      await h.close();
+    }
+  });
+
   it("reports live only for the exact release links serve", async () => {
     const h = await createHarness();
     try {
@@ -1508,7 +1792,7 @@ describe("apps/hosted-apps standalone service (integration)", () => {
     }
   });
 
-  it("proxies server apps, preserves persistent data when archived, and sweeps orphaned runtimes", async () => {
+  it("proxies server apps, preserves persistent data when archived, and reports unmatched runtimes without destroying their disks", async () => {
     const nowRef = { current: new Date() };
     const h = await createHarness({ nowRef });
     try {
@@ -1585,22 +1869,18 @@ describe("apps/hosted-apps standalone service (integration)", () => {
       // Flush batched visits so last_visited_at is recorded.
       await h.server.gateway!.flushVisits();
 
-      // Advance clock 31 days with zero visits -> Reconciler archives server app!
-      nowRef.current = new Date(nowRef.current.getTime() + 31 * 24 * 60 * 60 * 1_000);
-      const rec = await h.worker.reconcileOnce();
-      expect(rec.archivedIdle).toBe(1);
-      expect(h.runtime.deployments.size).toBe(0);
+      // A shared app remains wakeable by the same visitor even after months of inactivity.
+      nowRef.current = new Date(nowRef.current.getTime() + 180 * 86_400_000);
+      const buildsBefore = h.builder.builds.length;
+      await h.worker.reconcileOnce();
+      expect(h.runtime.deployments.size).toBe(1);
       expect(h.runtime.deletedVolumes).toHaveLength(0);
       expect((await h.store.getSummaryById(hostedApp.hostedAppId))?.persistentData).toBe(true);
-
-      // Visitor opening archived link sees Sleeping (503) and NEVER triggers a build!
-      const buildsBefore = h.builder.builds.length;
-      const sleeping = await edgeRequest(h.port, "/", {
+      const revisit = await edgeRequest(h.port, "/", {
         host: `${hostedApp.appKey}.${hostedAppsDomain}`,
         cookie,
       });
-      expect(sleeping.status).toBe(503);
-      expect(sleeping.body).toContain("Ask its owner to republish it in Opensteer");
+      expect(revisit.status).toBe(200);
       expect(h.builder.builds.length).toBe(buildsBefore);
 
       const republished = await publish(
@@ -1619,7 +1899,7 @@ describe("apps/hosted-apps standalone service (integration)", () => {
       );
       expect(republished.status, await republished.text()).toBe(200);
       await h.worker.idle();
-      expect(h.runtime.deletedVolumes).toHaveLength(1);
+      expect(h.runtime.deletedVolumes).toHaveLength(0);
       expect(
         (
           await edgeRequest(h.port, "/", {
@@ -1651,7 +1931,7 @@ describe("apps/hosted-apps standalone service (integration)", () => {
       expect((await h.worker.reconcileOnce()).tornDownUnshared).toBe(1);
       expect(h.runtime.deployments.size).toBe(0);
 
-      // Plant an orphaned Fly app older than 5 minutes -> Reconciler sweeps it!
+      // A restored database can temporarily omit a real hosted app.
       h.runtime.deployments.set("os-app-v2-orphaned1234567890", {
         input: null as never,
         imageRef: "x",
@@ -1662,8 +1942,8 @@ describe("apps/hosted-apps standalone service (integration)", () => {
         createdAt: new Date(nowRef.current.getTime() - 10 * 60 * 1_000),
       });
       const sweep = await h.worker.reconcileOnce();
-      expect(sweep.sweptOrphans).toBe(1);
-      expect(h.runtime.deployments.has("os-app-v2-orphaned1234567890")).toBe(false);
+      expect(sweep.unreferencedApps).toEqual(["os-app-v2-orphaned1234567890"]);
+      expect(h.runtime.deployments.has("os-app-v2-orphaned1234567890")).toBe(true);
     } finally {
       await h.close();
     }
@@ -1741,21 +2021,29 @@ describe("apps/hosted-apps standalone service (integration)", () => {
       expect(afterCancel.status).toBe(404);
       expect(h.runtime.deployments.size).toBe(0);
 
-      // Account deletion hook removes apps cleanly with internal token (rejects bad token).
-      const badDel = await h.control(hostedAppInternalAccountDeletePath(accountId), {
-        method: "DELETE",
-        headers: {
-          host: "publish.opensteerapp.test",
-          authorization: "Bearer wrong",
-        },
-      });
-      expect(badDel.status).toBe(401);
+      // The Account deletion hook removes apps only with the Account's own short token for that
+      // exact account: never a Host's publish token, another account's, another issuer's, or a
+      // long-lived one.
+      const otherAccount = ControlPlaneAccountIdSchema.parse(`acct_${randomUUID()}`);
+      for (const authorization of [
+        "Bearer wrong",
+        `Bearer ${token}`,
+        `Bearer ${await internalToken(otherAccount)}`,
+        `Bearer ${await internalToken(accountId, { issuer: "https://elsewhere.test" })}`,
+        `Bearer ${await internalToken(accountId, { ttl: 3_600 })}`,
+      ]) {
+        const badDel = await h.control(hostedAppInternalAccountDeletePath(accountId), {
+          method: "DELETE",
+          headers: { host: "publish.opensteerapp.test", authorization },
+        });
+        expect(badDel.status).toBe(401);
+      }
 
       const okDel = await h.control(hostedAppInternalAccountDeletePath(accountId), {
         method: "DELETE",
         headers: {
           host: "publish.opensteerapp.test",
-          authorization: `Bearer ${internalToken}`,
+          authorization: `Bearer ${await internalToken(accountId)}`,
         },
       });
       expect(okDel.status).toBe(200);
@@ -1826,9 +2114,13 @@ describe("apps/hosted-apps standalone service (integration)", () => {
     }
   });
 
-  it.each([true, false])(
-    "keeps the committed release when cancellation wins after health checks (persistentData=%s)",
-    async (persistentData) => {
+  it.each([
+    { persistentData: true, outcome: "cancelled" },
+    { persistentData: false, outcome: "cancelled" },
+    { persistentData: true, outcome: "failed" },
+  ])(
+    "keeps the committed release after a $outcome promotion (persistentData=$persistentData)",
+    async ({ persistentData, outcome }) => {
       const h = await createHarness();
       try {
         const { token, accountId, deploymentId } = await makeToken();
@@ -1865,6 +2157,7 @@ describe("apps/hosted-apps standalone service (integration)", () => {
             expect(input.flyVolumeId).toBeNull();
           }
 
+          if (outcome === "failed") throw new Error("commit interrupted");
           const cancelled = await h.control(hostedAppCancelPath(appId), {
             method: "POST",
             headers: {
@@ -1891,7 +2184,12 @@ describe("apps/hosted-apps standalone service (integration)", () => {
         );
         expect(replacing.status).toBe(200);
         await h.worker.idle();
-        expect(await h.store.getLatestDeploy(original!.id)).toMatchObject({ status: "cancelled" });
+        expect(await h.store.getLatestDeploy(original!.id)).toMatchObject({
+          status: outcome,
+          ...(outcome === "failed"
+            ? { errorMessage: expect.stringContaining("commit interrupted") }
+            : {}),
+        });
         expect(h.runtime.deployments.get(runtimeName)).toMatchObject({
           imageRef: original?.liveImageRef,
           volumeId: original?.flyVolumeId,
@@ -1917,10 +2215,10 @@ describe("apps/hosted-apps standalone service (integration)", () => {
           expect(await h.store.getRow(accountId, deploymentId, appId)).toMatchObject({
             liveVersion: 3,
             persistentData: false,
-            flyVolumeId: null,
+            flyVolumeId: original?.flyVolumeId,
           });
           expect(destroyMachine).toHaveBeenCalledWith(runtimeName, original?.flyMachineId);
-          expect(h.runtime.deletedVolumes).toEqual([original?.flyVolumeId]);
+          expect(h.runtime.deletedVolumes).toEqual([]);
         }
       } finally {
         await h.close();

@@ -33,14 +33,34 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     counts: { kind: 1 },
     reason: "Setup overview maps the projected Home kind to its host form, not Deployment policy.",
   },
+  "apps/host/src/plugins/hosted-apps-client.ts": {
+    counts: { "metadata.kind": 1 },
+    reason: "A verified server preview already has its image and skips the upload.",
+  },
+  "apps/hosted-apps/src/control/routes.ts": {
+    counts: { "row.kind": 1 },
+    reason: "Only a published server has Machine logs and a runtime health check.",
+  },
+  "packages/control-plane-protocol/src/hosted-apps.ts": {
+    counts: { "metadata.kind": 1 },
+    reason: "Private build checks are available for server releases.",
+  },
+  "apps/mobile/src/screens/plugin-share-sections.tsx": {
+    counts: { "current.kind": 1 },
+    reason: "Only a server release can restart.",
+  },
+  "apps/web/src/components/plugins/plugin-sharing.tsx": {
+    counts: { "current.kind": 1 },
+    reason: "Only a server release can restart.",
+  },
   "apps/hosted-apps/src/database/store.ts": {
-    counts: { "metadata.kind": 2, "row.kind": 2, "app.kind": 1 },
+    counts: { "app.kind": 2, "metadata.kind": 2, "row.kind": 2 },
     reason: "The published content type selects static files or a server runtime and its recovery.",
   },
   "apps/host/src/plugins/plugin-hosting.ts": {
-    counts: { "pinned.source.kind": 1, "record.pageSource": 1 },
+    counts: { "pinned.source.kind": 1, "record.pageSource": 1, kind: 1 },
     reason:
-      "A plugin's page source says which part serves its page (stored pages or its server), and a pinned hosted source's kind distinguishes HTML bundles from server apps; neither is Deployment policy.",
+      "A plugin's page source and content kind determine how to package the app and exclude private server data.",
   },
   "apps/host/src/plugins/plugin-catalogue.ts": {
     counts: { "item.pageSource": 1 },

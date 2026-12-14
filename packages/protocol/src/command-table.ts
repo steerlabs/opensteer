@@ -1134,6 +1134,22 @@ export const commandTable: CommandTable = {
     governsKinds: ["plugin", "local-server"],
     governs: (c) => resource("plugin", c.pluginId),
   },
+  "plugins.hosted.exec": {
+    family: "plugins",
+    scope: "nameable",
+    // A command can read the live environment or change the database. Require the app itself.
+    faces: one("widen-self", { lineage: true, fullAccess: true }),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
+  "plugins.hosted.inspect": {
+    family: "plugins",
+    scope: "nameable",
+    // A server log can contain user data. Restrict inspection to maintainers of this plugin.
+    faces: one("read", { lineage: true }),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
   "plugins.hosted.deploy": {
     family: "plugins",
     scope: "nameable",

@@ -114,6 +114,8 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "plugins.server.start": "Start a plugin server",
   "plugins.server.place": "Move a plugin server",
   "plugins.server.stop": "Stop a plugin server",
+  "plugins.hosted.exec": "Run a command on a live app server",
+  "plugins.hosted.inspect": "Check a plugin’s cloud release and logs",
   "plugins.hosted.deploy": "Publish a plugin to Opensteer's cloud",
   "plugins.hosted.cancel": "Cancel a cloud plugin publish",
   "plugins.hosted.remove": "Remove a plugin's cloud copy",
@@ -471,8 +473,12 @@ export function commandGives(
       return "That app could use this device's data.";
     case "plugins.share.grant":
       return "Anyone who has the link could open this plugin's page, without an Opensteer account, until you turn the link off.";
+    case "plugins.hosted.exec":
+      return "This can wake the server, read its secrets and change or delete live app data.";
     case "plugins.hosted.deploy":
-      return "This plugin version would be built and run in Opensteer's cloud.";
+      return input.previewOnly
+        ? "This uploads and privately tests the server in Opensteer's cloud. The live release stays unchanged."
+        : "This version can read the app's secrets and change its live data. Existing links will serve it.";
     case "browser.session.sign-in":
       return "Your Chrome sign-in for this site would be copied into a browser your agents use.";
     case "plugins.account.link":

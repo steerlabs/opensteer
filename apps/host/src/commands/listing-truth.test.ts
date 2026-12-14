@@ -214,6 +214,8 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     );
     const byRule = types.filter((type) => mark(type) !== "now");
     expect(waiting).toEqual([]);
+    expect(mark("plugins.hosted.exec")).toBe("now or ask");
+    expect(mark("plugins.hosted.inspect")).toBe("now or ask");
     expect({ waiting: waiting.length, byRule: byRule.length }).toMatchSnapshot();
   });
 

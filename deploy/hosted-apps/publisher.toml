@@ -6,6 +6,7 @@ primary_region = "iad"
   HOSTED_APPS_ROLE = "publisher"
   HOSTED_APPS_DOMAIN = "opensteerapp.com"
   HOSTED_APPS_PUBLISH_HOST = "publish.opensteerapp.com"
+  HOSTED_APPS_ACCOUNT_ISSUER = "https://accounts.opensteer.com"
   HOSTED_APPS_FLY_EDGE_NETWORK = "opensteer-edge"
   HOSTED_APPS_BUILDKIT_HOST = "tcp://opensteer-apps-buildkit.flycast:1234"
 

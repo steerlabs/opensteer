@@ -268,6 +268,37 @@ it("keeps device data tools out of the plugin catalog", async () => {
   expect(rows(page()).some(({ label }) => label === "Apple Messages")).toBe(false);
 });
 
+it("makes the first link from a private version only after publishing it", async () => {
+  const client = await host();
+  const get = client.rpc["plugins.get"];
+  Object.defineProperty(client, "rpc", {
+    value: {
+      ...client.rpc,
+      "plugins.get": async (input: { pluginId: string }) => {
+        const read = await get(input);
+        if (!read.ok) return read;
+        return {
+          ...read,
+          data: {
+            ...read.data,
+            plugin: { ...read.data.plugin, version: 3 },
+            hosted: null,
+            share: { available: false, hostedAvailable: true, entries: [] },
+          },
+        };
+      },
+    },
+  });
+  const dispatch = vi.spyOn(client, "dispatch").mockResolvedValue({ type: "ok" } as never);
+  await render(detail("plg_linear"));
+  await until(() => has(undefined, "Make a link"), "private app loaded");
+  await press(undefined, "Make a link");
+  expect(dispatch.mock.calls.map(([command]) => command)).toMatchObject([
+    { type: "plugins.hosted.deploy", pluginId: "plg_linear", version: 3 },
+    { type: "plugins.share.grant", pluginId: "plg_linear", kind: "link" },
+  ]);
+});
+
 it("manages one plugin's name, links, cloud copy and versions, and offers no approval mode", async () => {
   const client = await host();
   const get = client.rpc["plugins.get"];

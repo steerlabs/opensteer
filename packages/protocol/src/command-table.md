@@ -129,7 +129,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `connection.remove` | a revoked or expired entry in the list, a chat included | preference | now | ask | nf | nf |  |
 | `connection.uncertain.acknowledge` | "Check its last action" | person-view | nf | nf | nf | nf | the person's acknowledgement of evidence; an agent must not clear it |
 
-## Plugins (33)
+## Plugins (35)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -142,6 +142,8 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `plugins.server.start` | a server ← `pluginId` and its placement | widen-self | now | ask | now | now | Starts an exact registered generation on the held computer. |
 | `plugins.server.place` | a server ← `pluginId`, `version`, `targetDeviceId` | widen-self | now | ask | now | now | Fences the old generation and records the retained source on the named computer. |
 | `plugins.server.stop` | a server ← `pluginId` | narrow | now | ask | now | now | Stops the generation and waits for Runner evidence when connected. |
+| `plugins.hosted.exec` | a live server ← 'pluginId' and 'expectedReleaseId' | widen-self | now | ask | now | now | Runs one bounded server command with access to the app's live data. Requires write access to this plugin. |
+| `plugins.hosted.inspect` | a plugin’s hosted release ← `pluginId` | read | now | now | now | now | Requires plugin maintenance access. Reports a local preview or cloud status and bounded logs without visitor links. |
 | `plugins.hosted.deploy` | a plugin's cloud copy ← `pluginId` and its exact version | widen-self | now | ask | now | now | `app-service.ts` `deployHosted`: pins the exact version's source, records the attempt for Disconnect, and ships it to Opensteer's hosted-apps service under one operation ID; requires Full access and keeps running after the command returns (X11); optional `env` carries runtime secrets (`secretFields` + `agentMaySet`) |
 | `plugins.hosted.cancel` | same | narrow | now | ask | now | now | `app-service.ts` `cancelHosted`: cancels the plugin's publish in flight by its exact operation ID, fencing it if it has not arrived |
 | `plugins.hosted.remove` | same | destroy | now | ask | now | ask | `app-service.ts` `removeHosted`: ends any publish in flight and destroys the plugin's cloud copy, its persistent volume and its share links |

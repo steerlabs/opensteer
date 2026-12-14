@@ -1,6 +1,7 @@
 import {
   OpensteerError,
   raisedBeforeEffect,
+  type AppHostedBlocker,
   type AppHostedKind,
   type AppId,
 } from "@opensteer/core";
@@ -18,6 +19,10 @@ import {
   hostedAppCancelPath,
   hostedAppUploadPath,
   hostedAppDeployPath,
+  hostedAppExecPath,
+  HostedAppExecResponseSchema,
+  type HostedAppExecRequest,
+  type HostedAppExecResponse,
   hostedAppLogsPath,
   hostedAppOperationPath,
   HostedAppLogsResponseSchema,
@@ -27,7 +32,6 @@ import {
   type CancelHostedAppResponse,
   type DeployHostedAppMetadata,
   type HostedAppAccessSummary,
-  type HostedAppCapabilitiesResponse,
   type HostedAppLogsResponse,
   type HostedAppOperationStatus,
   type HostedAppSummary,
@@ -47,8 +51,8 @@ export interface HostedAppsAccountLink {
 }
 
 export interface HostedAppsClientPort {
-  isAvailable(): Promise<boolean>;
-  capabilities(): Promise<HostedAppCapabilitiesResponse>;
+  /** What keeps this Home from publishing now; null when it can. */
+  blocker(): Promise<AppHostedBlocker | null>;
   /** Registers an app's cloud record so a share link can be minted right away. */
   register(appId: AppId, name: string, kind: AppHostedKind): Promise<HostedAppSummary>;
   /** Uploads a static or server archive and starts (or commits) the cloud deploy. */
@@ -77,6 +81,11 @@ export interface HostedAppsClientPort {
     signal?: AbortSignal,
   ): Promise<HostedAppOperationStatus | null>;
   remove(appId: AppId): Promise<void>;
+  exec(
+    appId: AppId,
+    input: HostedAppExecRequest,
+    signal: AbortSignal,
+  ): Promise<HostedAppExecResponse>;
   logs(appId: AppId): Promise<HostedAppLogsResponse>;
   grantAccess(
     appId: AppId,
@@ -91,18 +100,26 @@ export interface HostedAppsClientPort {
   contactLost(): Promise<boolean>;
 }
 
-interface CachedPublishSession {
+/**
+ * What the Account last answered for this Home's link: a publish token, a refusal of the Home's
+ * credential, publishing turned off, or no answer at all.
+ */
+type PublishSessionState = "ready" | "refused" | "off" | "unreachable";
+
+type CachedPublishSession = {
   readonly linkKey: string;
-  readonly enabled: boolean;
-  /** The account answered and refused: signed out, revoked, or publishing turned off. */
-  readonly refused?: boolean;
-  readonly publishApiUrl?: string;
-  readonly hostedAppsDomain?: string;
-  readonly token?: string;
-  readonly maxAppsPerAccount: number;
-  readonly maxArchiveBytes: number;
   readonly expiresAtMs: number;
-}
+} & (
+  | { readonly state: "ready"; readonly publishApiUrl: string; readonly token: string }
+  | { readonly state: Exclude<PublishSessionState, "ready"> }
+);
+
+const sessionWords: Record<PublishSessionState, string> = {
+  ready: "Opensteer cloud publishing is available",
+  refused: "The Opensteer Account refused this Home's credential; sharing needs a new sign-in",
+  off: "The Opensteer Account does not offer publishing; sharing is off",
+  unreachable: "Could not reach the Opensteer Account for a publish token; sharing is off for now",
+};
 
 /**
  * Host client for Opensteer's standalone `apps/hosted-apps` service:
@@ -115,49 +132,33 @@ export class HostedAppsClient implements HostedAppsClientPort {
   readonly #accountLink: () => Promise<HostedAppsAccountLink | null>;
   readonly #fetch: typeof fetch;
   readonly #nowMs: () => number;
+  readonly #log: (message: string, details: Record<string, unknown>) => void;
   #sessionCache: CachedPublishSession | null = null;
+  /** The last answer logged, so a change is logged once rather than on every read. */
+  #loggedState: PublishSessionState = "ready";
 
   constructor(options: {
     readonly accountLink: () => Promise<HostedAppsAccountLink | null>;
     readonly fetch?: typeof fetch;
     readonly nowMs?: () => number;
+    readonly log?: (message: string, details: Record<string, unknown>) => void;
   }) {
     this.#accountLink = options.accountLink;
     this.#fetch = options.fetch ?? fetch;
     this.#nowMs = options.nowMs ?? (() => Date.now());
+    this.#log = options.log ?? (() => undefined);
   }
 
   async contactLost(): Promise<boolean> {
     if (!(await this.#accountLink())) return true;
     this.#sessionCache = null;
-    return (await this.#resolveSession())?.refused === true;
+    const state = (await this.#resolveSession())?.state;
+    return state === "refused" || state === "off";
   }
 
-  async isAvailable(): Promise<boolean> {
-    try {
-      const caps = await this.capabilities();
-      return caps.enabled;
-    } catch {
-      return false;
-    }
-  }
-
-  async capabilities(): Promise<HostedAppCapabilitiesResponse> {
+  async blocker(): Promise<AppHostedBlocker | null> {
     const session = await this.#resolveSession();
-    if (!session || !session.enabled || !session.publishApiUrl || !session.token) {
-      return {
-        enabled: false,
-        hostedAppsDomain: null,
-        maxAppsPerAccount: 20,
-        maxArchiveBytes: 50 * 1_024 * 1_024,
-      };
-    }
-    return {
-      enabled: true,
-      hostedAppsDomain: session.hostedAppsDomain ?? null,
-      maxAppsPerAccount: session.maxAppsPerAccount,
-      maxArchiveBytes: session.maxArchiveBytes,
-    };
+    return sessionBlocker(session);
   }
 
   async register(appId: AppId, name: string, kind: AppHostedKind): Promise<HostedAppSummary> {
@@ -183,38 +184,45 @@ export class HostedAppsClient implements HostedAppsClientPort {
     signal?: AbortSignal,
   ): Promise<HostedAppSummary> {
     const session = await this.#requireSession();
-    const upload = await this.#requestJson(
-      session.publishApiUrl,
-      session.token,
-      "POST",
-      hostedAppUploadPath(metadata.appId),
-      {
-        hostedAppId: metadata.expectedHostedAppId,
-        sizeBytes: archive.byteLength,
-        ...(metadata.operationId !== undefined ? { operationId: metadata.operationId } : {}),
-      },
-      HostedAppUploadResponseSchema,
-      managementRequestTimeoutMs,
-      signal,
-    );
-    const timeout = AbortSignal.timeout(deployRequestTimeoutMs);
-    const response = await this.#fetch(upload.url, {
-      method: "PUT",
-      headers: { "content-length": String(archive.byteLength), "if-none-match": "*" },
-      body: new Uint8Array(archive),
-      redirect: "error",
-      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-    });
-    await response.body?.cancel();
-    if (!response.ok) {
-      throw new OpensteerError({ code: "internal", message: "Could not upload the app archive." });
+    let uploadId: string | undefined;
+    if (!metadata.reuse && !(metadata.kind === "server" && metadata.fromPreview)) {
+      const upload = await this.#requestJson(
+        session.publishApiUrl,
+        session.token,
+        "POST",
+        hostedAppUploadPath(metadata.appId),
+        {
+          hostedAppId: metadata.expectedHostedAppId,
+          sizeBytes: archive.byteLength,
+          ...(metadata.operationId !== undefined ? { operationId: metadata.operationId } : {}),
+        },
+        HostedAppUploadResponseSchema,
+        managementRequestTimeoutMs,
+        signal,
+      );
+      uploadId = upload.uploadId;
+      const timeout = AbortSignal.timeout(deployRequestTimeoutMs);
+      const response = await this.#fetch(upload.url, {
+        method: "PUT",
+        headers: { "content-length": String(archive.byteLength), "if-none-match": "*" },
+        body: new Uint8Array(archive),
+        redirect: "error",
+        signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+      });
+      await response.body?.cancel();
+      if (!response.ok) {
+        throw new OpensteerError({
+          code: "internal",
+          message: "Could not upload the app archive.",
+        });
+      }
     }
     const parsed = await this.#requestJson(
       session.publishApiUrl,
       session.token,
       "POST",
       hostedAppDeployPath(metadata.appId),
-      { metadata, uploadId: upload.uploadId },
+      { metadata, uploadId },
       DeployHostedAppResponseSchema,
       deployRequestTimeoutMs,
       signal,
@@ -293,6 +301,25 @@ export class HostedAppsClient implements HostedAppsClientPort {
     );
   }
 
+  async exec(
+    appId: AppId,
+    input: HostedAppExecRequest,
+    signal: AbortSignal,
+  ): Promise<HostedAppExecResponse> {
+    const session = await this.#requireSession({ beforeEffect: true });
+    return this.#requestJson(
+      session.publishApiUrl,
+      session.token,
+      "POST",
+      hostedAppExecPath(appId),
+      input,
+      HostedAppExecResponseSchema,
+      75_000,
+      signal,
+      { refusalBeforeEffect: true },
+    );
+  }
+
   async logs(appId: AppId): Promise<HostedAppLogsResponse> {
     const session = await this.#requireSession();
     return this.#requestJson(
@@ -341,12 +368,8 @@ export class HostedAppsClient implements HostedAppsClientPort {
     readonly token: string;
   }> {
     const session = await this.#resolveSession();
-    if (!session || !session.enabled || !session.publishApiUrl || !session.token) {
-      const error = new OpensteerError({
-        code: "conflict",
-        reason: "hosted-apps-unavailable",
-        message: "Sign in to your Opensteer account to share apps.",
-      });
+    if (session?.state !== "ready") {
+      const error = hostedAppsBlocked(sessionBlocker(session)!);
       throw options?.beforeEffect ? raisedBeforeEffect(error) : error;
     }
     return { publishApiUrl: session.publishApiUrl, token: session.token };
@@ -355,7 +378,7 @@ export class HostedAppsClient implements HostedAppsClientPort {
   async #resolveSession(): Promise<CachedPublishSession | null> {
     const link = await this.#accountLink();
     if (!link) return null;
-    const linkKey = `${link.issuer}:${link.hostCredential.slice(0, 12)}`;
+    const linkKey = `${link.issuer}:${link.hostCredential}`;
     const now = this.#nowMs();
     if (
       this.#sessionCache &&
@@ -364,6 +387,7 @@ export class HostedAppsClient implements HostedAppsClientPort {
     ) {
       return this.#sessionCache;
     }
+    let answer: { session: CachedPublishSession; error?: unknown };
     try {
       const response = await this.#fetch(new URL(hostPublishTokenPath, link.issuer), {
         method: "POST",
@@ -372,41 +396,40 @@ export class HostedAppsClient implements HostedAppsClientPort {
         signal: AbortSignal.timeout(10_000),
       });
       const parsed = await parseJsonResponse(response, HostPublishTokenResponseSchema);
-      if (!parsed.enabled) {
-        this.#sessionCache = {
-          linkKey,
-          enabled: false,
-          refused: true,
-          maxAppsPerAccount: 20,
-          maxArchiveBytes: 50 * 1_024 * 1_024,
-          expiresAtMs: now + negativeTokenTtlMs,
-        };
-        return this.#sessionCache;
-      }
-      const tokenExpiryMs = Date.parse(parsed.expiresAt);
-      const cacheUntil = Math.max(now + 10_000, tokenExpiryMs - tokenRefreshSkewMs);
-      this.#sessionCache = {
-        linkKey,
-        enabled: true,
-        publishApiUrl: parsed.publishApiUrl,
-        hostedAppsDomain: parsed.hostedAppsDomain,
-        token: parsed.token,
-        maxAppsPerAccount: parsed.maxAppsPerAccount,
-        maxArchiveBytes: parsed.maxArchiveBytes,
-        expiresAtMs: cacheUntil,
+      answer = {
+        session: parsed.enabled
+          ? {
+              linkKey,
+              state: "ready",
+              publishApiUrl: parsed.publishApiUrl,
+              token: parsed.token,
+              expiresAtMs: Math.max(
+                now + 10_000,
+                Date.parse(parsed.expiresAt) - tokenRefreshSkewMs,
+              ),
+            }
+          : { linkKey, state: "off", expiresAtMs: now + negativeTokenTtlMs },
       };
-      return this.#sessionCache;
     } catch (error) {
-      this.#sessionCache = {
-        linkKey,
-        enabled: false,
-        refused: error instanceof OpensteerError && error.code === "unauthorized",
-        maxAppsPerAccount: 20,
-        maxArchiveBytes: 50 * 1_024 * 1_024,
-        expiresAtMs: now + negativeTokenTtlMs,
+      const refused = error instanceof OpensteerError && error.code === "unauthorized";
+      answer = {
+        session: {
+          linkKey,
+          state: refused ? "refused" : "unreachable",
+          expiresAtMs: now + negativeTokenTtlMs,
+        },
+        error,
       };
-      return this.#sessionCache;
     }
+    this.#sessionCache = answer.session;
+    if (answer.session.state !== this.#loggedState) {
+      this.#loggedState = answer.session.state;
+      this.#log(sessionWords[answer.session.state], {
+        issuer: link.issuer,
+        ...(answer.error !== undefined ? { err: answer.error } : {}),
+      });
+    }
+    return answer.session;
   }
 
   async #requestJson<T>(
@@ -441,6 +464,23 @@ export class HostedAppsClient implements HostedAppsClientPort {
         : error;
     });
   }
+}
+
+function sessionBlocker(session: CachedPublishSession | null): AppHostedBlocker | null {
+  if (!session || session.state === "refused") return "signed-out";
+  return session.state === "ready" ? null : "unavailable";
+}
+
+/** The refusal a publish, share or cloud read meets while this Home cannot publish. */
+export function hostedAppsBlocked(blocker: AppHostedBlocker): OpensteerError {
+  return new OpensteerError({
+    code: "conflict",
+    reason: "hosted-apps-unavailable",
+    message:
+      blocker === "signed-out"
+        ? "Sign in to your Opensteer account to share apps."
+        : "Opensteer's cloud isn't available right now, so apps can't be shared. Try again later.",
+  });
 }
 
 async function parseJsonResponse<T>(

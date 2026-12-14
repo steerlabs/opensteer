@@ -2980,6 +2980,8 @@ async function commandReach(
       ? (parseAgentWorkBinding(execution.subject.bindingId)?.connectionId ?? null)
       : null;
   const hosted =
+    command.type === "plugins.hosted.exec" ||
+    command.type === "plugins.hosted.inspect" ||
     command.type === "plugins.hosted.deploy" ||
     command.type === "plugins.hosted.cancel" ||
     command.type === "plugins.hosted.remove";
@@ -3015,6 +3017,12 @@ async function commandReach(
   ) {
     const name = resource.kind === "plugin" ? "This plugin" : "This item";
     throw forbidden(`${name} is shared for reading only.`);
+  }
+  if (command.type === "plugins.hosted.exec") {
+    // A computer grant, a running plugin or a visitor link cannot authorize live administration.
+    if (!plugin || connection?.principalKind === "plugin" || namedAccess !== "read-write")
+      return outOfReach;
+    return pluginReach;
   }
   if (command.type === "plugins.connection.set") {
     if (
@@ -3062,10 +3070,16 @@ async function commandReach(
       plugin.computerId ?? null,
     );
     if (!writes) return outOfReach;
-    if (command.type === "plugins.hosted.deploy") {
+    if (
+      command.type === "plugins.hosted.deploy" ||
+      (command.type === "plugins.hosted.inspect" && command.previewVersion !== undefined)
+    ) {
       // The first cloud publish of a version that runs in place reads its folder in Agent home:
       // the Files switch, standing and grant decide, exactly as for a publish.
-      const version = command.version ?? plugin.activeVersion;
+      const version =
+        command.type === "plugins.hosted.inspect"
+          ? command.previewVersion!
+          : (command.version ?? plugin.activeVersion);
       const firstPin =
         version !== null &&
         !(await database

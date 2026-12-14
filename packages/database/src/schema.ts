@@ -2470,6 +2470,7 @@ export interface DatabaseSchema {
     runnerBootId: string | null;
     runnerConnectionId: string | null;
     sourceDigest: ColumnType<string | null, string | null | undefined, string | null>;
+    previewVerifiedAt: NullableTimestamp;
     outcome: ColumnType<
       "live" | "failed" | "cancelled" | null,
       "live" | "failed" | "cancelled" | null | undefined,

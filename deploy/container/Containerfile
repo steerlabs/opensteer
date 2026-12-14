@@ -241,6 +241,7 @@ WORKDIR /source
 COPY scripts/stamp-release-package.cjs ./scripts/stamp-release-package.cjs
 COPY apps/host/package.json /output/host/package.json
 COPY apps/control-plane/package.json /output/control-plane/package.json
+COPY apps/hosted-apps/package.json /output/hosted-apps/package.json
 COPY apps/runner/package.json /output/runner/package.json
 COPY apps/browser-runtime/package.json /output/browser-runtime/package.json
 COPY apps/channel-runtime/package.json /output/channel-runtime/package.json
@@ -251,6 +252,7 @@ ENV OPENSTEER_RELEASE_VERSION=${OPENSTEER_RELEASE_VERSION} \
     OPENSTEER_SOURCE_REVISION=${OPENSTEER_SOURCE_REVISION}
 RUN node scripts/stamp-release-package.cjs /output/host/package.json && \
     node scripts/stamp-release-package.cjs /output/control-plane/package.json && \
+    node scripts/stamp-release-package.cjs /output/hosted-apps/package.json && \
     node scripts/stamp-release-package.cjs /output/runner/package.json && \
     node scripts/stamp-release-package.cjs /output/browser-runtime/package.json && \
     node scripts/stamp-release-package.cjs /output/channel-runtime/package.json && \
@@ -493,6 +495,21 @@ RUN case "$TARGETARCH" in \
     rm buildkit.tar.gz && \
     chmod 0555 railpack buildctl
 
+# Preinstall the exact mise release expected by Railpack. First publish must
+# not depend on downloading an executable into the running publisher.
+ARG MISE_VERSION=2026.11.12
+RUN case "$TARGETARCH" in \
+      amd64) mise_arch=x64; mise_sha256=4c15d9027d11e85c03c10341cc56d70d8ef31f03db6f82737d7117aec30edb05 ;; \
+      arm64) mise_arch=arm64; mise_sha256=bd5adc3eaaaa886eac1be7a9f68c722c691ed05177b0169fe1ac944d0b47d177 ;; \
+      *) exit 1 ;; \
+    esac && \
+    curl --fail --show-error --silent --location --connect-timeout 10 --max-time 300 \
+      "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-${mise_arch}-musl.tar.gz" \
+      -o mise.tar.gz && \
+    echo "${mise_sha256}  mise.tar.gz" | sha256sum --check --strict && \
+    tar --extract --gzip --file mise.tar.gz mise/bin/mise && \
+    install -D -m 0555 mise/bin/mise "/output/railpack-cache/mise-${MISE_VERSION}"
+
 FROM node-runtime AS control-plane
 WORKDIR /app
 COPY --from=control-plane-build --chown=10001:10001 /output/control-plane ./
@@ -506,16 +523,40 @@ USER 10001:10001
 EXPOSE 4142
 CMD ["node", "dist/main.js"]
 
-FROM node-runtime AS hosted-apps
+FROM node-runtime AS hosted-apps-runtime
 WORKDIR /app
 COPY --from=hosted-apps-build --chown=10001:10001 /output/hosted-apps ./
+COPY --from=package-stamps --chown=10001:10001 /output/hosted-apps/package.json ./package.json
+
+FROM hosted-apps-runtime AS hosted-apps
+ARG OPENSTEER_RELEASE_VERSION
+ARG OPENSTEER_SOURCE_REVISION
+ENV OPENSTEER_RELEASE_VERSION=${OPENSTEER_RELEASE_VERSION} \
+    OPENSTEER_SOURCE_REVISION=${OPENSTEER_SOURCE_REVISION}
+COPY --from=opensteer-release-record --chmod=0444 /release/release.json /usr/local/share/opensteer/release.json
 USER 10001:10001
 EXPOSE 8080
 CMD ["node", "dist/main.js"]
 
-FROM hosted-apps AS hosted-apps-worker
+# Fly app builds target linux/amd64 even when developing on an ARM publisher.
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS hosted-app-proxy
+WORKDIR /src
+COPY apps/hosted-apps/proxy/go.mod apps/hosted-apps/proxy/main.go ./
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /opensteer-app-proxy .
+
+FROM hosted-apps-runtime AS hosted-apps-worker
+COPY --from=hosted-app-build-tools --chown=10001:10001 /output/railpack-cache/ /tmp/railpack/mise/
+COPY --from=hosted-app-proxy --chmod=0555 /opensteer-app-proxy /usr/local/lib/opensteer-app-proxy
 COPY --from=hosted-app-build-tools --chmod=0555 /output/railpack /usr/local/bin/railpack
 COPY --from=hosted-app-build-tools --chmod=0555 /output/buildctl /usr/local/bin/buildctl
+ARG OPENSTEER_RELEASE_VERSION
+ARG OPENSTEER_SOURCE_REVISION
+ENV OPENSTEER_RELEASE_VERSION=${OPENSTEER_RELEASE_VERSION} \
+    OPENSTEER_SOURCE_REVISION=${OPENSTEER_SOURCE_REVISION}
+COPY --from=opensteer-release-record --chmod=0444 /release/release.json /usr/local/share/opensteer/release.json
+USER 10001:10001
+EXPOSE 8080
+CMD ["node", "dist/main.js"]
 
 FROM node-runtime AS home-provisioner
 WORKDIR /app
