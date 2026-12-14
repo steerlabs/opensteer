@@ -267,7 +267,7 @@ export function Sidebar({
     title: (row) => rowTitle(hostClient, liveStrip, row),
   });
   // A lifted row must draw and take the pointer above a native page.
-  useNativeBrowserOverlay(sort.lift !== null);
+  useNativeBrowserOverlay(sort.lift !== null, undefined, "tab-drag");
   // Until the drop the list stands as it was when the row lifted; from the drop, as it was moved.
   const strip = sort.lift?.strip ?? sort.strip;
   const tabIndices = useMemo(

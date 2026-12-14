@@ -1,10 +1,12 @@
 import type { BrowserNavigationError, BrowserTabHistory } from "@opensteer/core";
 import { BrowserPresentationUnavailable } from "../bridge/browser-presentation-result.js";
 import {
+  BaseWindow,
   clipboard,
   Menu,
   MenuItem,
   powerMonitor,
+  screen,
   type Input,
   type MenuItemConstructorOptions,
   type WebContents,
@@ -27,6 +29,7 @@ import {
   type DesktopLocalPageOpen,
   type DeploymentAccessSnapshot,
   type DesktopBrowserOverlayInput,
+  type DesktopBrowserOverlaySource,
   type DesktopBrowserPresentInput,
   type DesktopBrowserPresentResult,
   type DesktopBrowserPresentationEnd,
@@ -77,6 +80,8 @@ interface ViewerConnections {
 interface PageSlot {
   readonly surface: PresentedSurface;
   readonly native: ElectronPagePresentation;
+  /** When this slot was made: how long a switch to it has been pending (diagnostics). */
+  readonly createdAt: number;
   revision: number;
   findRequestId: number | null;
   dispose(): void;
@@ -118,7 +123,14 @@ interface Owner {
   >;
   readonly window: ElectronAppWindow;
   readonly contents: WebContents;
-  readonly overlays: Set<string>;
+  /** Held overlays: when each was acquired and, if the UI named it, which piece holds it. */
+  readonly overlays: Map<string, { readonly acquiredAt: number; source: string | null }>;
+  /** Diagnostics: since when the app layer has stood above a page, and whether that was logged. */
+  layer: {
+    readonly since: number;
+    timer: ReturnType<typeof setTimeout> | null;
+    logged: boolean;
+  } | null;
   glass: PageGlass | null;
   autofill: PageAutofill | null;
   current: Presentation | null;
@@ -128,6 +140,31 @@ interface Owner {
   screenLocked: boolean;
   disposeListeners: () => void;
 }
+
+type PresentationLog = (
+  event: string,
+  fields: Readonly<Record<string, string | number | boolean>>,
+) => void;
+interface PointerDiagnostic {
+  lostAt: number;
+  lostSuppressed: number;
+  /** A leave with the cursor still over the page, waiting to see whether the page gets it back. */
+  lostCheck: ReturnType<typeof setTimeout> | null;
+  withheldSince: number | null;
+  withheldLast: number;
+  withheldAt: number;
+  withheldSuppressed: number;
+}
+/** One diagnostic line per page per this long; the lines between are counted, not written. */
+const pointerDiagnosticIntervalMs = 15_000;
+/** A page told the pointer left, with the cursor still over it, is logged if no input follows for this long. */
+const pointerLostSettleMs = 1_000;
+/** A switch withholds a page's input for a moment; only a run this long is worth a line. */
+const withheldInputMinimumMs = 2_000;
+/** Withheld events further apart than this start a new run. */
+const withheldInputGapMs = 3_000;
+/** How long the app layer may stand above a page before that is logged. */
+const appLayerHeldLogMs = 30_000;
 
 /** Local enrollment owns presentation. Connections only attribute input and viewport holders. */
 export class DesktopBrowserPresentationManager {
@@ -147,6 +184,9 @@ export class DesktopBrowserPresentationManager {
   readonly #glassPreload: string;
   readonly #autofillPreload: string;
   readonly #onError: (error: unknown) => void;
+  readonly #log: PresentationLog | undefined;
+  /** Per page: when pointer diagnostics last logged, and the current run of withheld input. */
+  readonly #pointerDiagnostics = new WeakMap<PageSlot, PointerDiagnostic>();
   readonly #quit: () => void;
   readonly #unsubscribe: () => void;
   readonly #unsubscribeControl: () => void;
@@ -212,12 +252,15 @@ export class DesktopBrowserPresentationManager {
     glassPreload: string;
     autofillPreload: string;
     onError: (error: unknown) => void;
+    /** Diagnostic events (desktop.log): why a native page stopped receiving the pointer. */
+    log?: PresentationLog;
     quit: () => void;
   }) {
     this.#transport = options.transport;
     this.#glassPreload = options.glassPreload;
     this.#autofillPreload = options.autofillPreload;
     this.#onError = options.onError;
+    this.#log = options.log;
     this.#quit = options.quit;
     this.#unsubscribe = options.transport.observeBrowserSockets((event) => this.#socket(event));
     this.#unsubscribeControl =
@@ -418,7 +461,8 @@ export class DesktopBrowserPresentationManager {
       background: new Map(),
       window,
       contents,
-      overlays: new Set(),
+      overlays: new Map(),
+      layer: null,
       current: null,
       restore: null,
       pageHadFocus: false,
@@ -458,6 +502,8 @@ export class DesktopBrowserPresentationManager {
       // `"destroyed"` so `webContents.close()` does not deliver synthetic
       // socket-close events to a closing renderer while it is tearing down.
       owner.disposeListeners();
+      if (owner.layer?.timer) clearTimeout(owner.layer.timer);
+      owner.layer = null;
       this.#clearBackground(owner);
       releasePresentations();
       if (contents.isDestroyed()) this.#transport.closeSocketsForOwner(contents.id);
@@ -754,10 +800,16 @@ export class DesktopBrowserPresentationManager {
       owner.pageHadFocus = owner.current?.page?.native.view.webContents.isFocused() ?? false;
     }
     if (owner.current) this.#dismissAutofill(owner.current);
-    owner.overlays.add(input.overlayId);
+    owner.overlays.set(input.overlayId, { acquiredAt: Date.now(), source: null });
     if (!owner.current?.page) return;
     this.#order(owner);
     if (owner.window.isFocused()) owner.contents.focus();
+  }
+
+  /** Diagnostics only: names the UI piece holding an overlay this window acquired. */
+  describeOverlay(sender: WebContents, input: DesktopBrowserOverlaySource): void {
+    const overlay = this.#owner(sender).overlays.get(input.overlayId);
+    if (overlay) overlay.source = input.source;
   }
 
   releaseOverlay(sender: WebContents, input: DesktopBrowserOverlayInput): void {
@@ -1127,6 +1179,7 @@ export class DesktopBrowserPresentationManager {
     const page: PageSlot = {
       surface,
       native,
+      createdAt: Date.now(),
       revision: presentation.revision,
       findRequestId: null,
       placement: null,
@@ -1518,9 +1571,12 @@ export class DesktopBrowserPresentationManager {
     const mouse = (event: Electron.Event, input: Electron.MouseInputEvent) => {
       if (switchingAway()) {
         event.preventDefault();
+        this.#inputWithheld(presentation, page, input.type);
         return;
       }
+      this.#inputPassed(page);
       if (input.type === "mouseDown" && current()) this.#dismissAutofill(presentation);
+      if (input.type === "mouseLeave" && current()) this.#pointerLeft(presentation, page, current);
     };
     const zoom = () => {
       if (current()) {
@@ -1773,7 +1829,210 @@ export class DesktopBrowserPresentationManager {
       for (const view of views) owner.window.contentView.addChildView(view);
     }
     this.#glass(owner);
+    this.#watchLayer(owner);
   }
+
+  /**
+   * What stands between the person's pointer and the presented page, read from the window as it
+   * is: the order of its views, which window has focus, the overlays held and the page's state.
+   */
+  #coverState(owner: Owner, presentation: Presentation | null, page: PageSlot | null) {
+    const now = Date.now();
+    const children = owner.window.contentView.children;
+    const appIndex = children.indexOf(owner.window.appView);
+    const pageIndex = page ? children.indexOf(page.native.view) : -1;
+    const focused = BaseWindow.getFocusedWindow();
+    const overlays = [...owner.overlays.values()];
+    let switchingMs = 0;
+    for (const candidate of this.#presentations.values())
+      if (candidate.owner === owner && candidate.switching)
+        switchingMs = Math.max(switchingMs, now - candidate.switching.createdAt);
+    return {
+      windowFocused: owner.window.isFocused(),
+      focusedWindow: focused === null ? "none" : focused === owner.window ? "self" : "other",
+      pageInWindow: pageIndex >= 0,
+      appLayerAbovePage: pageIndex >= 0 && appIndex > pageIndex,
+      overlays: overlays.length,
+      overlaySources: overlays
+        .slice(0, 6)
+        .map((overlay) => `${overlay.source ?? "unnamed"}:${now - overlay.acquiredAt}ms`)
+        .join(";"),
+      switchingMs,
+      handoffPending: presentation && page ? this.#handoffPending(presentation, page) : false,
+      recovering: page?.recovering ?? false,
+      parked: page?.placement?.parked ?? false,
+      glass: owner.glass?.visible ?? false,
+      autofill: owner.autofill?.visible ?? false,
+      screenLocked: owner.screenLocked,
+    };
+  }
+
+  #pointerDiagnostic(page: PageSlot): PointerDiagnostic {
+    let state = this.#pointerDiagnostics.get(page);
+    if (!state) {
+      state = {
+        lostAt: -Infinity,
+        lostSuppressed: 0,
+        lostCheck: null,
+        withheldSince: null,
+        withheldLast: -Infinity,
+        withheldAt: -Infinity,
+        withheldSuppressed: 0,
+      };
+      this.#pointerDiagnostics.set(page, state);
+    }
+    return state;
+  }
+
+  /** Whether the cursor is over the page's view: off it, or on its very edge, a leave is real. */
+  #cursorOverPage(owner: Owner, page: PageSlot): boolean {
+    if (owner.window.isDestroyed() || page.disposed || page.placement?.parked) return false;
+    const view = page.native.view.getBounds();
+    const content = owner.window.getContentBounds();
+    const cursor = screen.getCursorScreenPoint();
+    const x = cursor.x - content.x - view.x;
+    const y = cursor.y - content.y - view.y;
+    return x >= 2 && y >= 2 && x <= view.width - 2 && y <= view.height - 2;
+  }
+
+  /**
+   * The page was told the pointer left while the cursor is still over it. If no input reaches the
+   * page for a moment, something took the pointer from it: logged with what covers the page, so a
+   * page that stops hovering says why. Input that reaches the page first cancels the check.
+   */
+  #pointerLeft(presentation: Presentation, page: PageSlot, current: () => boolean): void {
+    if (!this.#log) return;
+    try {
+      const state = this.#pointerDiagnostic(page);
+      if (state.lostCheck || !this.#cursorOverPage(presentation.owner, page)) return;
+      state.lostCheck = setTimeout(() => {
+        state.lostCheck = null;
+        this.#pointerLost(presentation, page, current, state);
+      }, pointerLostSettleMs);
+      state.lostCheck.unref?.();
+    } catch {
+      /* Diagnostics never affect input. */
+    }
+  }
+
+  #pointerLost(
+    presentation: Presentation,
+    page: PageSlot,
+    current: () => boolean,
+    state: PointerDiagnostic,
+  ): void {
+    const log = this.#log;
+    if (!log) return;
+    try {
+      if (!current() || !this.#cursorOverPage(presentation.owner, page)) return;
+      const now = Date.now();
+      if (now - state.lostAt < pointerDiagnosticIntervalMs) {
+        state.lostSuppressed++;
+        return;
+      }
+      const suppressed = state.lostSuppressed;
+      state.lostAt = now;
+      state.lostSuppressed = 0;
+      log("desktop.browser.pointer-lost", {
+        ...this.#coverState(presentation.owner, presentation, page),
+        suppressed,
+      });
+    } catch {
+      /* Diagnostics never affect input. */
+    }
+  }
+
+  /** A run of the page's mouse input withheld (a switch or handoff away) that outlasts a switch. */
+  #inputWithheld(presentation: Presentation, page: PageSlot, type: string): void {
+    const log = this.#log;
+    if (!log) return;
+    try {
+      const now = Date.now();
+      const state = this.#pointerDiagnostic(page);
+      if (state.withheldSince === null || now - state.withheldLast > withheldInputGapMs)
+        state.withheldSince = now;
+      state.withheldLast = now;
+      if (now - state.withheldSince < withheldInputMinimumMs) return;
+      if (now - state.withheldAt < pointerDiagnosticIntervalMs) {
+        state.withheldSuppressed++;
+        return;
+      }
+      const suppressed = state.withheldSuppressed;
+      state.withheldAt = now;
+      state.withheldSuppressed = 0;
+      log("desktop.browser.input-withheld", {
+        ...this.#coverState(presentation.owner, presentation, page),
+        input: type,
+        withheldMs: now - state.withheldSince,
+        suppressed,
+      });
+    } catch {
+      /* Diagnostics never affect input. */
+    }
+  }
+
+  /** Input reached the page: it ends a run of withheld input and answers a pending leave check. */
+  #inputPassed(page: PageSlot): void {
+    const state = this.#pointerDiagnostics.get(page);
+    if (!state) return;
+    state.withheldSince = null;
+    if (state.lostCheck) {
+      clearTimeout(state.lostCheck);
+      state.lostCheck = null;
+    }
+  }
+
+  /** Logs the app layer standing above a page for long: a held overlay or a page never shown. */
+  #watchLayer(owner: Owner): void {
+    const log = this.#log;
+    if (!log) return;
+    try {
+      const covers = () => {
+        const children = owner.window.contentView.children;
+        const appIndex = children.indexOf(owner.window.appView);
+        return (
+          appIndex > 0 && children.slice(0, appIndex).some((view) => view !== owner.window.appView)
+        );
+      };
+      if (!covers()) {
+        const layer = owner.layer;
+        owner.layer = null;
+        if (layer?.timer) clearTimeout(layer.timer);
+        if (layer?.logged)
+          log("desktop.browser.app-layer-released", { heldMs: Date.now() - layer.since });
+        return;
+      }
+      if (owner.layer) return;
+      const layer: NonNullable<Owner["layer"]> = { since: Date.now(), timer: null, logged: false };
+      owner.layer = layer;
+      layer.timer = setTimeout(() => {
+        layer.timer = null;
+        try {
+          if (owner.layer !== layer || owner.window.isDestroyed() || !covers()) return;
+          layer.logged = true;
+          const presentation = owner.current;
+          const page = presentation?.page ?? null;
+          log("desktop.browser.app-layer-held", {
+            ...this.#coverState(owner, presentation, page),
+            reason: owner.overlays.size
+              ? "overlay"
+              : !page
+                ? "no-page"
+                : page.recovering
+                  ? "recovering"
+                  : "other",
+            heldMs: Date.now() - layer.since,
+          });
+        } catch {
+          /* Diagnostics never affect presentation. */
+        }
+      }, appLayerHeldLogMs);
+      layer.timer.unref?.();
+    } catch {
+      /* Diagnostics never affect presentation. */
+    }
+  }
+
   #supportsGlass(): boolean {
     // X11 without a compositor draws transparent children black; Linux uses app marks.
     return process.platform === "darwin" || process.platform === "win32";

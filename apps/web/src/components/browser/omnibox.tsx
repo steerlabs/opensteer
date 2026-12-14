@@ -574,7 +574,7 @@ export function OmniboxResults({
   );
   return anchor ? (
     <WindowLayer>
-      <NativeBrowserOverlay>{rect ? list : null}</NativeBrowserOverlay>
+      <NativeBrowserOverlay source="omnibox">{rect ? list : null}</NativeBrowserOverlay>
     </WindowLayer>
   ) : (
     list

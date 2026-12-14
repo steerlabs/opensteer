@@ -224,7 +224,7 @@ export function PointProvider({ children }: { children: ReactNode }) {
       close();
     };
   }, [desktopBridge, deploymentId, key, close, hostClient, scope?.deploymentId]);
-  const ready = useNativeBrowserOverlay(Boolean(enabled && session && !panel));
+  const ready = useNativeBrowserOverlay(Boolean(enabled && session && !panel), undefined, "point");
   const visible = enabled && session && key === clientScopeKey(session.scope) && (ready || panel);
   const layer = panel?.document ?? document;
   return (

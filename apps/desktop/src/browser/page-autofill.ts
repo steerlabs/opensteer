@@ -141,6 +141,11 @@ export class PageAutofill {
     if (this.#visible && !this.#window.isDestroyed()) this.#window.showInactive();
   }
 
+  /** Whether the autofill window is shown over the page now (diagnostics). */
+  get visible(): boolean {
+    return this.#visible;
+  }
+
   close(): void {
     for (const dispose of this.#dispose.splice(0)) dispose();
     if (!this.#view.webContents.isDestroyed())

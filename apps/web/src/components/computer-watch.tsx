@@ -402,7 +402,7 @@ interface WatchTheaterProps {
 }
 function WatchTheater(props: WatchTheaterProps) {
   return (
-    <NativeBrowserOverlay>
+    <NativeBrowserOverlay source="computer-watch">
       <WindowLayer>
         <WatchTheaterContent {...props} />
       </WindowLayer>

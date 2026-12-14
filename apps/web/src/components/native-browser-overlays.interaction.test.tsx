@@ -186,3 +186,44 @@ it("Popover acquires an overlay token before rendering visibly and releases it o
     expect(calls).toEqual(["acquire", "release"]);
   });
 });
+
+it("names an overlay's UI piece to the desktop after acquiring it, for diagnostics", async () => {
+  const calls: string[] = [];
+  const acquired: DesktopBrowserOverlayInput[] = [];
+  const described: { overlayId: string; source: string }[] = [];
+  Reflect.set(window, "opensteerDesktop", {
+    browserPresentation: {
+      acquireOverlay: vi.fn(async (input: DesktopBrowserOverlayInput) => {
+        calls.push("acquire");
+        acquired.push(input);
+      }),
+      releaseOverlay: vi.fn(async () => {
+        calls.push("release");
+      }),
+      describeOverlay: vi.fn(async (input: { overlayId: string; source: string }) => {
+        calls.push("describe");
+        described.push(input);
+      }),
+    },
+  });
+  nativeBrowserPresented(
+    DesktopBrowserPresentationTargetSchema.parse({
+      presentationId: DesktopBrowserPresentationIdSchema.parse(crypto.randomUUID()),
+      revision: 1,
+    }),
+  );
+  function Named() {
+    useNativeBrowserOverlay(true, undefined, "omnibox");
+    return null;
+  }
+  const host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+
+  await act(async () => {
+    root!.render(createElement(Named));
+  });
+
+  expect(calls).toEqual(["acquire", "describe"]);
+  expect(described).toEqual([{ overlayId: acquired[0]!.overlayId, source: "omnibox" }]);
+});

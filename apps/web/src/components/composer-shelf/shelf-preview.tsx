@@ -16,7 +16,7 @@ export function ShelfPreview(props: {
   readonly src: string;
 }) {
   return (
-    <NativeBrowserOverlay>
+    <NativeBrowserOverlay source="shelf-preview">
       <WindowLayer>
         <PreviewLayer {...props} />
       </WindowLayer>

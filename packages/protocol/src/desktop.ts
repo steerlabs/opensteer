@@ -2089,6 +2089,16 @@ export const DesktopBrowserOverlayInputSchema = z.strictObject({
 });
 export type DesktopBrowserOverlayInput = z.infer<typeof DesktopBrowserOverlayInputSchema>;
 
+/**
+ * Names the UI piece holding an acquired overlay, for diagnostics only. A separate, optional
+ * message so either side of a version skew simply skips it: the overlay input stays strict.
+ */
+export const DesktopBrowserOverlaySourceSchema = z.strictObject({
+  overlayId: z.uuid(),
+  source: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/),
+});
+export type DesktopBrowserOverlaySource = z.infer<typeof DesktopBrowserOverlaySourceSchema>;
+
 export const DesktopBrowserFindInputSchema = z.strictObject({
   findNext: z.boolean(),
   forward: z.boolean(),
@@ -2286,6 +2296,8 @@ export interface DesktopBrowserPresentationBridge {
   /** Resolves once the app layer is in front of the page; hold it until the overlay has left. */
   acquireOverlay(input: DesktopBrowserOverlayInput): Promise<void>;
   releaseOverlay(input: DesktopBrowserOverlayInput): Promise<void>;
+  /** Diagnostics only: which UI piece holds an acquired overlay. Absent on older desktops. */
+  describeOverlay?(input: DesktopBrowserOverlaySource): Promise<void>;
   find(input: DesktopBrowserFindInput): Promise<void>;
   stopFind(input: DesktopBrowserPresentationTarget): Promise<void>;
   exitFullscreen(input: DesktopBrowserPresentationTarget): Promise<void>;
