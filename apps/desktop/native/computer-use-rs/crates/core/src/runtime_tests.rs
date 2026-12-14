@@ -1,0 +1,298 @@
+use super::*;
+use serde::de::DeserializeOwned;
+use serde_json::json;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::sync::{Notify, watch};
+
+fn fixture<T: DeserializeOwned>(name: &str) -> T {
+    static FIXTURES: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    let f = FIXTURES.get_or_init(|| {
+        serde_json::from_str(include_str!(
+            "../../../../../../../packages/protocol/fixtures/computer-use-v12-wire.json"
+        ))
+        .unwrap()
+    });
+    let entry = f["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["name"] == name)
+        .unwrap();
+    serde_json::from_value(entry["json"].clone()).unwrap()
+}
+struct TestDesktop {
+    tx: watch::Sender<DesktopSessionStatus>,
+    revision: AtomicU64,
+    calls: AtomicU64,
+    blocked: Notify,
+}
+#[async_trait::async_trait]
+impl PlatformBackend for TestDesktop {
+    fn capabilities(&self) -> DriverCapabilities {
+        fixture::<Response<Hello>>("response hello")
+            .result
+            .capabilities
+    }
+    fn permissions_get(&self) -> Vec<PermissionRemedy> {
+        vec![]
+    }
+    fn status_changes(&self) -> watch::Receiver<DesktopSessionStatus> {
+        self.tx.subscribe()
+    }
+    async fn list_windows(
+        &self,
+        identity: Option<&DesktopAppIdentity>,
+        _: WindowOptions,
+    ) -> DriverResult<Vec<NativeWindow>> {
+        let mut windows = fixture::<Response<Windows>>("response session.windows")
+            .result
+            .windows;
+        Ok(vec![NativeWindow {
+            identity: identity.unwrap().clone(),
+            info: windows.remove(0),
+            revision: self.revision.load(Ordering::Relaxed),
+        }])
+    }
+    async fn observe(
+        &self,
+        _: &NativeWindow,
+        options: ObserveOptions,
+        _: WalkBudget,
+    ) -> DriverResult<Observation> {
+        let mut obs = fixture::<Response<Observed>>("response session.observe")
+            .result
+            .observation;
+        obs.snapshot = options.snapshot;
+        Ok(obs)
+    }
+    async fn perform_semantic_action(
+        &self,
+        _: &NativeWindow,
+        _: Element<'_>,
+        _: &Action,
+        p: &InputPermit,
+    ) -> DriverResult<()> {
+        p.check()?;
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    async fn perform_shared_desktop_action(
+        &self,
+        _: &NativeWindow,
+        _: &Geometry,
+        a: &Action,
+        p: &InputPermit,
+    ) -> DriverResult<()> {
+        p.check()?;
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        match a {
+            Action::Key { keys } if keys == "block" => {
+                self.blocked.notify_one();
+                std::future::pending().await
+            }
+            Action::Key { keys } if keys == "unknown" => Err(unknown()),
+            _ => Ok(()),
+        }
+    }
+    async fn permissions_request(
+        &self,
+        _remedy: PermissionRemedyCode,
+    ) -> DriverResult<Vec<PermissionRemedy>> {
+        Err(DriverError::unsupported())
+    }
+    async fn source_pick(&self, _source: &Source) -> DriverResult<CaptureTarget> {
+        Err(DriverError::unsupported())
+    }
+    async fn apps_installed(&self, _query: &AppsQuery) -> DriverResult<InstalledApps> {
+        Err(DriverError::unsupported())
+    }
+    async fn app_resolve(&self, _query: AppSelector<'_>) -> DriverResult<ResolvedApp> {
+        Err(DriverError::unsupported())
+    }
+    async fn app_launch(&self, _identity: &DesktopAppIdentity) -> DriverResult<()> {
+        Err(DriverError::unsupported())
+    }
+    async fn display_start(
+        &self,
+        _target: CaptureTarget,
+        _params: DisplayStart,
+        _sink: MediaSink,
+    ) -> DriverResult<()> {
+        Ok(())
+    }
+    async fn display_demand(&self, _params: &DisplayDemand) -> DriverResult<()> {
+        Err(DriverError::unsupported())
+    }
+    async fn display_refresh(&self, _stream_id: &str) -> DriverResult<()> {
+        Err(DriverError::unsupported())
+    }
+    async fn display_stop(&self, _stream_id: &str) -> DriverResult<()> {
+        Ok(())
+    }
+    async fn display_input(
+        &self,
+        _params: &DisplayInput,
+        _permit: &InputPermit,
+    ) -> DriverResult<InputResult> {
+        Err(DriverError::unsupported())
+    }
+    async fn display_input_reset(&self, _stream_id: Option<&str>) -> DriverResult<()> {
+        Ok(())
+    }
+}
+async fn setup() -> (Arc<SessionRuntime>, Arc<TestDesktop>, Request) {
+    let (tx, _) = watch::channel(DesktopSessionStatus {
+        graphical_session_id: "windows:1".into(),
+        session: DesktopSessionState::Interactive,
+        input_epoch: 0,
+    });
+    let backend = Arc::new(TestDesktop {
+        tx,
+        revision: AtomicU64::new(1),
+        calls: AtomicU64::new(0),
+        blocked: Notify::new(),
+    });
+    let rt = SessionRuntime::new(backend.clone());
+    for name in ["session.open", "session.windows", "session.bind"] {
+        rt.dispatch(1, fixture(&format!("request {name}")))
+            .await
+            .unwrap();
+    }
+    let seat = rt
+        .dispatch(1, fixture("request seat.acquire"))
+        .await
+        .unwrap();
+    let observation = rt
+        .dispatch(1, fixture("request session.observe"))
+        .await
+        .unwrap();
+    let mut act: Request = fixture("request session.act");
+    let Method::SessionAct(p) = &mut act.method else {
+        unreachable!()
+    };
+    p.snapshot = Some(
+        observation["observation"]["snapshot"]
+            .as_str()
+            .unwrap()
+            .into(),
+    );
+    p.seat_lease_id = Some(serde_json::from_value(seat["seat"]["leaseId"].clone()).unwrap());
+    p.actions = vec![
+        Action::Click {
+            button: Button::Left,
+            count: 1,
+            target: Target::Element { index: 0 },
+        },
+        Action::Key {
+            keys: "unknown".into(),
+        },
+    ];
+    (rt, backend, act)
+}
+#[tokio::test]
+async fn partial_receipt_prevents_replay() {
+    let (rt, backend, act) = setup().await;
+    let result = rt.dispatch(1, act.clone()).await.unwrap();
+    assert_eq!(result["performed"], json!(["Clicked"]));
+    assert_eq!(result["error"]["code"], "outcome-unknown");
+    assert_eq!(
+        rt.dispatch(1, act).await.unwrap_err().code,
+        ErrorCode::OutcomeUnknown
+    );
+    assert_eq!(backend.calls.load(Ordering::Relaxed), 2);
+    assert_eq!(rt.registry.lock().seat.state, SeatState::Revoked);
+}
+#[tokio::test]
+async fn changed_geometry_refuses_before_delivery() {
+    let (rt, backend, act) = setup().await;
+    backend.revision.store(2, Ordering::Relaxed);
+    let result = rt.dispatch(1, act).await.unwrap();
+    assert_eq!(result["error"]["code"], "stale-observation");
+    assert_eq!(result["performed"], json!([]));
+    assert_eq!(backend.calls.load(Ordering::Relaxed), 0);
+}
+#[tokio::test]
+async fn close_interrupts_hung_provider() {
+    let (rt, backend, mut act) = setup().await;
+    let Method::SessionAct(p) = &mut act.method else {
+        unreachable!()
+    };
+    p.actions[1] = Action::Key {
+        keys: "block".into(),
+    };
+    let task = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.dispatch(1, act).await }
+    });
+    backend.blocked.notified().await;
+    rt.dispatch(1, fixture("request session.close"))
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_millis(200), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(result["performed"], json!(["Clicked"]));
+    assert_eq!(result["error"]["code"], "outcome-unknown");
+    assert!(rt.registry.lock().sessions.is_empty());
+}
+#[tokio::test]
+async fn lock_revokes_seat_and_capture() {
+    let (rt, backend, _) = setup().await;
+    let mut resolve: Request = fixture("request display.resolve");
+    if let Method::DisplayResolve(DisplayResolve {
+        source: Source::TaskSession { app_key, .. },
+        ..
+    }) = &mut resolve.method
+    {
+        *app_key = None
+    }
+    let result = rt.dispatch(1, resolve).await.unwrap();
+    let mut start: Request = fixture("request display.start");
+    if let Method::DisplayStart(p) = &mut start.method {
+        p.target = serde_json::from_value(result["target"].clone()).unwrap();
+        p.sources = vec![]
+    }
+    let reply = rt.dispatch(1, start).await.unwrap();
+    let token = serde_json::from_value(reply["attachmentToken"].clone()).unwrap();
+    let sink = rt.attach(token).unwrap();
+    assert!(rt.attach(token).is_err());
+    backend.tx.send_modify(|s| {
+        s.session = DesktopSessionState::Locked;
+        s.input_epoch += 1
+    });
+    rt.transition(DesktopSessionState::Interactive, &backend.session_status())
+        .await;
+    assert!(sink.is_stopped());
+    let r = rt.registry.lock();
+    assert_eq!(r.seat.reason, Some(SeatReason::SessionLocked));
+    assert!(r.sessions.is_empty());
+}
+#[tokio::test]
+async fn session_and_process_idle() {
+    let (rt, _, _) = setup().await;
+    {
+        let mut r = rt.registry.lock();
+        for session in r.sessions.values_mut() {
+            session.used -= SESSION_IDLE
+        }
+        r.last_used -= PROCESS_IDLE;
+    }
+    rt.maintain().await;
+    assert!(rt.process_idle());
+    assert!(rt.registry.lock().seat.holder.is_none());
+}
+#[test]
+fn walk_budget_stops_on_bytes_nodes_or_cancel() {
+    let stop = CancellationToken::new();
+    let mut b = WalkBudget::new(stop.clone(), Duration::from_secs(1));
+    assert!(!b.admit(&"×".repeat(MAX_TREE_BYTES / 2 + 1)));
+    for _ in 0..MAX_ELEMENTS {
+        assert!(b.admit("x"))
+    }
+    assert!(!b.admit("x"));
+    let mut b = WalkBudget::new(stop.clone(), Duration::from_secs(1));
+    stop.cancel();
+    assert!(!b.admit("x"));
+}
