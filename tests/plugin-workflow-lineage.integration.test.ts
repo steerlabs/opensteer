@@ -82,6 +82,7 @@ export default defineApp({}, {
 let database: ReturnType<typeof createDatabase>;
 let store: OpensteerStore;
 let service: PluginService;
+let authority: PluginAuthority;
 let api: PluginOwnerApi;
 let door: CommandTools;
 let requests: CommandRequestService;
@@ -107,7 +108,7 @@ beforeEach(async (testContext) => {
   );
   const registry = await pluginFixtureRegistry(undefined, files);
   testContext.onTestFinished(() => registry.close());
-  const authority = new PluginAuthority({
+  authority = new PluginAuthority({
     store,
     settings: records,
     owner: async () => personal.userId,
@@ -259,9 +260,8 @@ async function run(mode: ThreadAccessMode): Promise<RunCaller> {
   };
 }
 
-async function connect(mode: ThreadAccessMode) {
+async function connect(mode: ThreadAccessMode, grant: AgentGrant = { scope: "everything" }) {
   const connections = new AgentConnectionStore(database);
-  const grant: AgentGrant = { scope: "everything" };
   const connection = await connections.create({
     userId: personal.userId,
     label: "External",
@@ -500,6 +500,141 @@ test("a program's start follows its anchor task: narrowing it refuses the next s
   const runId = await onlyRun();
   expect(await deadline(settled(runId), "The refused run never ended")).toMatchObject(refused);
 });
+
+test("a schedule and a workflow use only their starter's writable accounts", async () => {
+  const name = "Scheduled calendars";
+  const files = pluginFixtureFiles(1, ["api.fixture.invalid"]).map((file) =>
+    file.path !== "index.ts"
+      ? file
+      : {
+          ...file,
+          content:
+            file.content.slice(0, file.content.indexOf("export default")) +
+            `
+      import { userInterval, workflow } from "apps";
+      export default defineApp({user:{accounts:{ calendars: service.many() }}}, async ({user}) => {
+        const begin = mutation({ input: object({}) }, async ctx =>
+          (await ctx.workflows.start({ workflow: "steps", input: {} })).id);
+        return {
+          tools: router({begin}),
+          schedules: { begin: userInterval({minutes: 1}, begin, {}) },
+          workflows: {steps: workflow({input: object({})}, async ctx =>
+            ctx.step.do("accounts", async () => user.accounts.calendars.map(a => a.id)))},
+        };
+      });`,
+        },
+  );
+  const installed = await service.install(
+    {
+      kind: "files",
+      name,
+      files,
+      publication: await new EngineHome(database, personal.userId).publication(name),
+    },
+    owner,
+  );
+  if (installed.status !== "installed") throw new Error(JSON.stringify(installed));
+  plugin = installed.plugin.id;
+  const target = { plugin, requirement: "calendars", scope: "user" as const };
+  const link = async (label: string) => {
+    const account = await service.createApiKeyAccount(
+      {
+        provider: installed.plugin.requirements.accounts.calendars!.provider,
+        method: "key",
+        label,
+        fields: { token: "fixture-" + label },
+      },
+      owner,
+    );
+    await service.linkAccount(
+      { ...target, account: account.id, consent: await service.reviewAccountLink(target, owner) },
+      owner,
+    );
+    return account.id;
+  };
+  const work = await link("Work");
+  const personalAccount = await link("Personal");
+  const caller = await connect("full-access", {
+    scope: "selected",
+    tasks: true,
+    resources: [
+      {
+        kind: "plugin",
+        target: { kind: "installed", pluginId: plugin },
+        access: "read-write",
+        accounts: [
+          { accountId: work, access: "read" },
+          { accountId: personalAccount, access: "read-write" },
+        ],
+      },
+    ],
+  });
+  const enabled = await send(caller, {
+    type: "plugins.schedule.configure",
+    pluginId: plugin,
+    schedule: "begin",
+    enabled: true,
+  });
+  if (enabled.status === "pending") await approve(enabled.requestId);
+  await sql`UPDATE plugin_engine.plugin_engine_schedules SET next_at = (now() AT TIME ZONE 'UTC') WHERE app = ${plugin} AND name = 'begin'`.execute(
+    database,
+  );
+  const scheduled = await onlyRun();
+  expect(await settled(scheduled)).toMatchObject({ status: "complete", output: [personalAccount] });
+  const started = await send(caller, startCommand());
+  if (started.status === "pending") await approve(started.requestId);
+  const direct = (await runIds()).find((id) => id !== scheduled);
+  expect(direct).toBeDefined();
+  expect(await settled(direct!)).toMatchObject({ status: "complete", output: [personalAccount] });
+
+  const native = await run("full-access");
+  const history = (subject: AgentCaller) =>
+    authority.scoped(subject, () =>
+      service.resourcesRead(
+        { pluginId: plugin, resource: "workflows", outputs: true },
+        authority.admit(subject),
+      ),
+    );
+  const records = new PluginAgentStore(database);
+  const preview = { output: { preview: JSON.stringify([personalAccount]), truncated: false } };
+  await records.setAccess(personal.userId, plugin, "all", undefined, [
+    { accountId: personalAccount, access: "read" },
+  ]);
+  expect(await history(native)).toMatchObject({ items: [preview, preview] });
+  expect(JSON.stringify(await history(caller))).not.toContain(personalAccount);
+  await records.setAccess(personal.userId, plugin, "all", undefined, [
+    { accountId: work, access: "read" },
+  ]);
+  expect(JSON.stringify(await history(native))).not.toContain(personalAccount);
+
+  // Losing permission to run a schedule must not break the owner's schedule list.
+  const list = () => service.manage({ operation: "schedules.list", input: { app: plugin } }, owner);
+  const checkUpdate = async (minutes: number) => {
+    expect(await list()).toContainEqual(expect.objectContaining({ name: "begin" }));
+    const update = await service.install(
+      {
+        kind: "files",
+        files: files.map((file) =>
+          file.path !== "index.ts"
+            ? file
+            : {
+                ...file,
+                content: file.content.replace("minutes: 1", "minutes: " + minutes),
+              },
+        ),
+        publication: await new EngineHome(database, personal.userId).publication(name, plugin),
+      },
+      owner,
+    );
+    expect(update.status).toBe("installed");
+    expect(await list()).toContainEqual(expect.objectContaining({ name: "begin" }));
+  };
+  await records.setAccess(personal.userId, plugin, "off");
+  await checkUpdate(5);
+  await records.setAccess(personal.userId, plugin, "all");
+  await new AgentConnectionStore(database).revoke(caller.userId, caller.connectionId);
+  await checkUpdate(10);
+}, 90_000);
 
 test("a run a schedule's firing starts follows the schedule's enabler", async () => {
   const caller = await run("full-access");

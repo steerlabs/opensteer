@@ -1,4 +1,4 @@
-import { useIdleCompactionSettings } from "@opensteer/client/react";
+import { useModelAccess, useIdleCompactionSettings } from "@opensteer/client/react";
 import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host";
 import { harnessDriverLabel } from "@opensteer/core";
 import { useNavigation } from "@react-navigation/native";
@@ -69,12 +69,14 @@ export function AiSettingsController(): ReactNode {
     });
   }, [engineUpdate.line, engineUpdate.running, engineUpdateKey, snapshot]);
   const idleCompaction = useIdleCompactionSettings(hostClient);
+  const modelAccess = useModelAccess(hostClient);
   const form = (
     backgroundModels: BackgroundModelsForm | null,
     aiAccounts: AiAccountsForm | null,
   ) => (
     <AiSettingsForm
       aiAccounts={aiAccounts}
+      modelAccess={modelAccess}
       {...(hostClient ? { idleCompaction } : {})}
       onChooseModel={() => {
         if (selection.deploymentId)

@@ -53,6 +53,7 @@
     "@opensteer/plugin-engine-mcp": "workspace:*",
     "@opensteer/plugin-engine-mcp-auth": "workspace:*",
     "@opensteer/plugin-engine-app-templates": "workspace:*",
+    "@opensteer/plugin-engine-authorization": "workspace:*",
     "@opensteer/plugin-engine-catalog": "workspace:*",
     "@opensteer/plugin-engine-utils": "workspace:*",
     "@opensteer/plugin-source": "workspace:*",

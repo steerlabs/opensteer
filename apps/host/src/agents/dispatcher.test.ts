@@ -454,6 +454,27 @@ describe("HostCommandDispatcher model selection", () => {
     });
     expect(dispatch).not.toHaveBeenCalled();
   });
+  it("rechecks the Home model restriction even when the Runner still offers the model", async () => {
+    const { dispatch, run, inspectHarnesses } = dispatchRun({
+      models: [
+        {
+          displayName: "GPT-6",
+          isDefault: true,
+          modelId: "gpt-6",
+          options: [],
+          providerId: "openai",
+        },
+      ],
+      modelSelection: { modelId: "gpt-6", options: {}, providerId: "openai" },
+      allowedModels: [{ providerId: "openai", modelId: "different" }],
+    });
+    await expect(run()).rejects.toMatchObject({
+      disposition: "failed",
+      message: "This model is disabled in AI settings.",
+    });
+    expect(inspectHarnesses).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
   it("fails a Run whose model the running engine no longer lists", async () => {
     const { dispatch, run } = dispatchRun({
       models: [
@@ -990,6 +1011,7 @@ describe("HostCommandDispatcher model selection", () => {
     });
   });
   function dispatchRun(input: {
+    readonly allowedModels?: { providerId: string; modelId?: string }[];
     readonly capabilities?: readonly string[];
     readonly skillPolicy?: RunPluginsPlan["skillPolicy"];
     readonly pluginVersions?: RunPluginsPlan["versions"];
@@ -1114,6 +1136,7 @@ describe("HostCommandDispatcher model selection", () => {
         assertActiveGrant: async () => undefined,
         renewActiveExecutionBindings: async () => [],
         listReachableMachines: async () => [],
+        getAllowedModels: async () => input.allowedModels,
         getHarnessInstance: async () => ({
           config: {},
           driverKind: "codex",
@@ -1275,6 +1298,7 @@ describe("HostCommandDispatcher run planning", () => {
           renewActiveExecutionBindings: async () => [],
           // No computer this Run may reach, so the command carries only its own computer name.
           listReachableMachines: async () => [],
+          getAllowedModels: async () => undefined,
           getHarnessInstance: async () => ({
             config: {},
             driverKind: "codex",
@@ -1471,6 +1495,7 @@ describe("HostCommandDispatcher run planning", () => {
           assertActiveGrant: async () => undefined,
           renewActiveExecutionBindings: async () => [],
           listReachableMachines: async () => [],
+          getAllowedModels: async () => undefined,
           getHarnessInstance: async () => ({
             config: {},
             driverKind: "codex",
@@ -1573,6 +1598,7 @@ describe("HostCommandDispatcher run planning", () => {
         }),
       } as never,
       store: {
+        getAllowedModels: async () => undefined,
         getHarnessInstance: async () => ({
           config: {},
           driverKind: "codex",

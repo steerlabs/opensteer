@@ -34,6 +34,7 @@ export function AiSettingsForm(
   props: Pick<
     SettingsFormProps,
     | "idleCompaction"
+    | "modelAccess"
     | "aiAccounts"
     | "page"
     | "engineUpdates"
@@ -58,6 +59,7 @@ export function AiSettingsForm(
           notUsedForBackground={props.backgroundModels?.view?.excludedAccounts ?? []}
         />
       ) : null}
+      {props.modelAccess ? <ModelAccess state={props.modelAccess} /> : null}
       {props.backgroundModels ? <BackgroundModels form={props.backgroundModels} /> : null}
       {engineUpdates.length === 0 ? null : (
         <Section title="AI">
@@ -234,6 +236,51 @@ function BackgroundModels({ form }: { readonly form: BackgroundModelsForm }): Re
         <PlaceholderRow label="Not loaded yet" />
       )}
       <ErrorText detail={fileError} />
+    </Section>
+  );
+}
+
+function ModelAccess({ state }: { state: NonNullable<SettingsFormProps["modelAccess"]> }) {
+  return (
+    <Section title="Model access" footer={state.note}>
+      {state.editing ? (
+        <MenuRow
+          title="Add provider or model"
+          actions={state.choices.map((c) => ({
+            label: c.label,
+            onPress: () => state.add(c.value),
+          }))}
+          disabled={state.saving || !state.choices.length}
+        />
+      ) : (
+        <LinkRow title={state.title} detail={state.editLabel} onPress={state.edit} />
+      )}
+      {state.entries.map((entry) =>
+        state.editing ? (
+          <ActionRow
+            key={entry.label}
+            label={`Remove ${entry.label}`}
+            disabled={state.saving}
+            onPress={entry.remove}
+          />
+        ) : (
+          <LinkRow key={entry.label} title={entry.label} />
+        ),
+      )}
+      {state.editing ? (
+        <>
+          <ActionRow
+            label="Save"
+            disabled={state.saving || !state.entries.length}
+            onPress={state.save}
+          />
+          <ActionRow label="Cancel" disabled={state.saving} onPress={state.cancel} />
+          {state.reset ? (
+            <ActionRow label="Allow all" disabled={state.saving} onPress={state.reset} />
+          ) : null}
+        </>
+      ) : null}
+      <ErrorText detail={state.error} />
     </Section>
   );
 }

@@ -1075,6 +1075,45 @@ describe("what a connected agent may use on the phone, device by device", () => 
     });
   });
 
+  it("saves one account change even when another keeps the plugin writable", async () => {
+    const client = covering();
+    const plugin = client.enginePlugins.find("plg_linear")!;
+    plugin.requirements = plugin.requirements.map((r) => ({
+      ...r,
+      scope: "user",
+      cardinality: "many",
+    }));
+    plugin.links.push({ requirement: "linear", account: "acc_linear_home" });
+    await open(helper, client);
+    const dispatch = vi.spyOn(client, "dispatch");
+    const account = (label: string) =>
+      section("accounts")?.rows.find((entry) => entry.label === label);
+    await vi.waitFor(() => expect(account("Linear")).toBeDefined(), { timeout: 4000 });
+    await turn(account("Linear")!, true);
+    await vi.waitFor(() =>
+      expect(account("Work workspace")).toMatchObject({ kind: "chips", value: "read-write" }),
+    );
+    const work = account("Work workspace")!;
+    if (work.kind !== "chips") throw new Error("Missing account menu");
+    dispatch.mockClear();
+    await act(async () => work.onChange("read"));
+    expect(dispatch.mock.lastCall?.[0]).toMatchObject({
+      type: "connection.update",
+      grant: {
+        resources: expect.arrayContaining([
+          expect.objectContaining({
+            kind: "plugin",
+            access: "read-write",
+            accounts: expect.arrayContaining([
+              { accountId: "acc_linear_work", access: "read" },
+              { accountId: "acc_linear_home", access: "read-write" },
+            ]),
+          }),
+        ]),
+      },
+    });
+  });
+
   it("shares an account at its widest level with the level as a menu under it", async () => {
     const client = await open(helper, covering());
     const dispatch = vi.spyOn(client, "dispatch");

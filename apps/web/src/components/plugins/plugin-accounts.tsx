@@ -4,6 +4,9 @@ import { useEffect, useId, useState } from "react";
 import { Link } from "react-router";
 import {
   pluginAccountRemoval,
+  pluginAccountDetail,
+  updatePluginAccount,
+  type ConnectedAccountView,
   pluginEngineRefusal,
   readPluginAccounts,
   removePluginAccount,
@@ -36,7 +39,11 @@ export function PluginAccounts() {
       </Link>
       <SectionHeader
         title="Connected accounts"
-        lead="Sign-ins and keys saved on this computer for your plugins. Unlinking one from a plugin keeps it here; removing it here takes it away from every plugin."
+        lead={
+          hostClient.pluginAccountAccessAvailable?.()
+            ? "Names and descriptions apply to every plugin that uses the account."
+            : "Accounts saved on this computer for your plugins."
+        }
       />
       <EngineNotice engine={accounts.data ? null : engine} />
       <SettingsError message={!refused ? accounts.error : null} />
@@ -52,6 +59,9 @@ export function PluginAccounts() {
                 <IntegrationIcon id={row.provider} name={row.providerName} />
                 <span className="card__row-body">
                   <span className="card__row-title">{row.label || row.id}</span>
+                  {pluginAccountDetail(row) ? (
+                    <span className="card__row-detail">{pluginAccountDetail(row)}</span>
+                  ) : null}
                   <span className="card__row-detail">
                     {row.providerName} ·{" "}
                     {row.links.length ? (
@@ -69,6 +79,7 @@ export function PluginAccounts() {
                     )}
                   </span>
                 </span>
+                <AccountEditButton account={row} onSaved={accounts.reload} />
                 <button
                   aria-label={`Remove ${row.label || row.id}`}
                   className="btn btn--small btn--ghost"
@@ -99,6 +110,126 @@ export function PluginAccounts() {
         />
       ) : null}
     </div>
+  );
+}
+
+export function AccountEditButton({
+  account,
+  onSaved,
+  disabled,
+}: {
+  readonly account: ConnectedAccountView;
+  readonly onSaved: () => void;
+  readonly disabled?: boolean;
+}) {
+  const { hostClient } = useShell();
+  const [open, setOpen] = useState(false);
+  if (!hostClient.pluginAccountAccessAvailable?.()) return null;
+  return (
+    <>
+      <button
+        className="btn btn--small btn--ghost"
+        type="button"
+        aria-label={`Edit ${account.label}`}
+        disabled={disabled}
+        onClick={() => setOpen(true)}
+      >
+        Edit
+      </button>
+      {open ? (
+        <EditAccount account={account} onClose={() => setOpen(false)} onSaved={onSaved} />
+      ) : null}
+    </>
+  );
+}
+
+function EditAccount({
+  account,
+  onClose,
+  onSaved,
+}: {
+  readonly account: ConnectedAccountView;
+  readonly onClose: () => void;
+  readonly onSaved: () => void;
+}) {
+  const { hostClient } = useShell();
+  const id = useId();
+  const [label, setLabel] = useState(account.label);
+  const [description, setDescription] = useState(account.description ?? "");
+  const save = useAction(
+    hostClient,
+    {
+      label: "edit this account",
+      done: "saved",
+      happened: "the changes were saved",
+      execute: async () => {
+        await updatePluginAccount(hostClient, {
+          accountId: account.id,
+          label: label.trim(),
+          description: description.trim() || null,
+        });
+        onClose();
+        onSaved();
+      },
+    },
+    `edit-plugin-account:${account.id}`,
+  );
+  const changed =
+    label.trim() !== account.label || description.trim() !== (account.description ?? "");
+  const valid = changed && label.trim().length > 0 && !save.running;
+  return (
+    <Dialog labelledBy={id} narrow onClose={onClose} title={<span id={id}>Edit account</span>}>
+      <form
+        className="plugin-connect"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (valid) void save.run(undefined);
+        }}
+      >
+        {account.identity ? <p className="settings-footnote">{account.identity}</p> : null}
+        <label className="plugins-field">
+          <span>Name</span>
+          <input
+            className="text-input"
+            value={label}
+            onChange={(event) => setLabel(event.currentTarget.value)}
+            maxLength={120}
+            required
+            disabled={save.running}
+          />
+        </label>
+        <label className="plugins-field">
+          <span>
+            Description <span className="plugin-form__optional">(optional)</span>
+          </span>
+          <input
+            className="text-input"
+            value={description}
+            placeholder="When to use this account"
+            onChange={(event) => setDescription(event.currentTarget.value)}
+            maxLength={500}
+            disabled={save.running}
+          />
+        </label>
+        <p className="settings-footnote">
+          People and agents see these details in every plugin that uses this account.
+        </p>
+        {save.line ? <ActionLine line={save.line} wrap /> : null}
+        <div className="action-buttons">
+          <button
+            className="btn btn--ghost"
+            type="button"
+            onClick={onClose}
+            disabled={save.running}
+          >
+            Cancel
+          </button>
+          <button className="btn btn--primary" type="submit" disabled={!valid}>
+            {save.running ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 

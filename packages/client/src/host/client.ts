@@ -1475,8 +1475,10 @@ export interface HostClient extends TabsClient {
       readonly connect?: boolean;
     },
   ) => () => void;
-  /** Reads the verified Host descriptor's optional target-control capability. */
   readonly automaticModelsAvailable?: () => boolean;
+  readonly pluginAccountAccessAvailable?: () => boolean;
+  readonly modelAccessAvailable?: () => boolean;
+  /** Reads the verified Host descriptor's optional target-control capability. */
   readonly browserTargetControlAvailable?: () => Promise<boolean | null>;
   readonly retainBrowserWatch: (sessionId: string, surfaceId: string) => () => void;
   /** Authenticated WebSocket URL for the dedicated binary `/v1/media` plane. */

@@ -1,5 +1,6 @@
 import type {
   AgentGrant,
+  PluginAccountAccess,
   AgentOperationDecision,
   AgentOperationId,
   AgentOperationEnding,
@@ -2239,6 +2240,7 @@ export interface DatabaseSchema {
     encryptedPayload: Buffer;
   };
   pluginAgentSettings: {
+    accountAccess: Generated<PluginAccountAccess | null>;
     ownerUserId: UserId;
     pluginId: string;
     access: "all" | "off";

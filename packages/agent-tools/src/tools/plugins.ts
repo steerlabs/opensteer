@@ -178,7 +178,14 @@ export const opensteer_plugin_list = defineAgentTool({
             z.object({ scope: z.enum(["app", "user"]), provider: z.string() }),
           ),
           links: z.array(
-            z.object({ requirement: z.string(), scope: z.string(), account: z.string() }),
+            z.object({
+              requirement: z.string(),
+              scope: z.string(),
+              account: z.string(),
+              label: z.string().optional(),
+              description: z.string().optional(),
+              identity: z.string().optional(),
+            }),
           ),
           status: z.string(),
           blocked: BlockedSchema.optional(),

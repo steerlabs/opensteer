@@ -181,6 +181,8 @@ export const HostCapabilitySchema = z.enum([
    */
   "multi-mac-screen-drivers-v1",
   "automatic-models-v1",
+  "plugin-account-access-v1",
+  "model-access-v1",
   "notification-preview-v1",
   "tab-reopen-v1",
   "iphone-apps-v1",

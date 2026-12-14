@@ -18,7 +18,7 @@ import {
   resolveCatalogTools,
 } from "@opensteer/plugin-engine-mcp";
 import { compositeBackend } from "./engine-backend.js";
-import type { engineAccounts } from "./engine-accounts.js";
+import { scopedAccountLinks, type engineAccounts } from "./engine-accounts.js";
 
 test("a same-named local provider cannot hide either plugin or an unrelated tool", async () => {
   const apps = ["github", "unrelated"].map((slug) => ({
@@ -267,4 +267,21 @@ test("canonical and parseToolPath never throw on invalid bracket strings and ext
     namespace: null,
     malformed: false,
   });
+});
+
+test("a single slot uses its newest link and never falls back to an older shared account", () => {
+  const accounts = [{ id: "work" }, { id: "personal" }];
+  const slots = {
+    service: { cardinality: "one" as const, accounts },
+    multiple: { cardinality: "many" as const, accounts },
+  };
+  const limits = [
+    { accountId: "work", access: "read-write" as const },
+    { accountId: "personal", access: "read" as const },
+  ];
+  expect(scopedAccountLinks(slots, limits).service?.accounts).toEqual([{ id: "personal" }]);
+  const writes = scopedAccountLinks(slots, limits, true);
+  expect(writes.service?.accounts).toEqual([]);
+  expect(writes.multiple?.accounts).toEqual([{ id: "work" }]);
+  expect(scopedAccountLinks(slots, undefined)).toBe(slots);
 });

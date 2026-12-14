@@ -2254,6 +2254,34 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                                     ],
                                     "type": "string",
                                   },
+                                  "accounts": {
+                                    "items": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "access": {
+                                          "enum": [
+                                            "read",
+                                            "read-write",
+                                          ],
+                                          "type": "string",
+                                        },
+                                        "accountId": {
+                                          "format": "starts_with",
+                                          "maxLength": 240,
+                                          "minLength": 5,
+                                          "pattern": "^acc_.*",
+                                          "type": "string",
+                                        },
+                                      },
+                                      "required": [
+                                        "accountId",
+                                        "access",
+                                      ],
+                                      "type": "object",
+                                    },
+                                    "maxItems": 100,
+                                    "type": "array",
+                                  },
                                   "kind": {
                                     "const": "plugin",
                                     "type": "string",
@@ -2406,6 +2434,15 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                       "type": "object",
                     },
                   ],
+                },
+                "resetPluginAccounts": {
+                  "items": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "maxItems": 64,
+                  "type": "array",
                 },
               },
               "required": [

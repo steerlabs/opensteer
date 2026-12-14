@@ -503,7 +503,10 @@ export const commandTable: CommandTable = {
     // says whether it rises.
     faces: two({ class: "preference" }, { class: "approve" }),
     face: (c) =>
-      c.accessMode === undefined || c.accessMode === "approval-required" ? 0 : undefined,
+      c.allowedModels === undefined &&
+      (c.accessMode === undefined || c.accessMode === "approval-required")
+        ? 0
+        : undefined,
     governsKinds: ["home"],
     governs: home("defaults"),
     effect: "database",
@@ -1181,7 +1184,7 @@ export const commandTable: CommandTable = {
     scope: "nameable",
     // Lower than the stored access narrows; higher lifts a gate.
     faces: two({ class: "narrow" }, { class: "approve" }),
-    face: (c) => (c.access === "off" ? 0 : undefined),
+    face: (c) => (c.access === "off" && c.accountAccess === undefined ? 0 : undefined),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
     // Raising it (`pluginAgentAccessWidened`, under the setting's row lock) asks; lowering never.
@@ -1194,6 +1197,13 @@ export const commandTable: CommandTable = {
     governsKinds: ["plugin-account"],
     governs: () => resource("plugin-account"),
     secretFields: ["fields"],
+  },
+  "plugins.account.update": {
+    family: "plugins",
+    scope: "nameable",
+    faces: one("preference"),
+    governsKinds: ["plugin-account"],
+    governs: (c) => resource("plugin-account", c.accountId),
   },
   "plugins.account.remove": {
     family: "plugins",

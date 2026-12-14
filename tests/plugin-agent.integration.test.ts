@@ -17,6 +17,7 @@ import {
   AgentOperationIdSchema,
   agentOperationHoldMs,
   requestOperationCallsMaxLength,
+  type PluginAccountAccess,
   type AgentGrant,
   type ThreadAccessMode,
   type RequestId,
@@ -359,6 +360,7 @@ function createPluginMcp(pluginService = service) {
     store,
     handlers: {
       ...lookups,
+      opensteer_command: (c) => commands.opensteer_command(c),
       discover: (c) => {
         if (c.caller.kind !== "connection") throw new Error("Expected a connection");
         return discover({ ...c, caller: c.caller });
@@ -719,6 +721,7 @@ async function connect(
   access: "read" | "read-write" | "everything",
   pluginId = plugin,
   tasks = false,
+  accounts?: PluginAccountAccess,
 ) {
   const connections = new AgentConnectionStore(database);
   const grant: AgentGrant =
@@ -727,7 +730,14 @@ async function connect(
       : {
           scope: "selected",
           tasks,
-          resources: [{ kind: "plugin", target: { kind: "installed", pluginId }, access }],
+          resources: [
+            {
+              kind: "plugin",
+              target: { kind: "installed", pluginId },
+              access,
+              ...(accounts ? { accounts } : {}),
+            },
+          ],
         };
   const connection = await connections.create({
     userId: personal.userId,
@@ -3027,6 +3037,159 @@ test("Stop discards an execution and cancels its Request", async () => {
     call(caller, "plugin_resume", { executionId: pending.executionId }),
   ).rejects.toThrow();
 });
+
+test("account selections reach discovery, direct calls and programs before plugin setup", async () => {
+  const name = "Calendars";
+  const files = pluginFixtureFiles(1, ["api.fixture.invalid"]).map((file) =>
+    file.path !== "index.ts"
+      ? file
+      : {
+          ...file,
+          content:
+            file.content.slice(0, file.content.indexOf("export default")) +
+            `
+    export default defineApp({user:{accounts:{service:service.many()}}},async ({user})=>({
+      tools:router({
+        list:query({input:object({})},async()=>user.accounts.service.map(a=>a.id)),
+        write:mutation({input:object({})},async()=>user.accounts.service.map(a=>a.id)),
+      })
+    }));
+  `,
+        },
+  );
+  const installed = await service.install(
+    { kind: "files", files, name, publication: await home.publication(name) },
+    ownerContext,
+  );
+  if (installed.status !== "installed") throw new Error(JSON.stringify(installed));
+  const { id, slug, requirements } = installed.plugin;
+  const target = { plugin: id, requirement: "service", scope: "user" as const };
+  const link = async (label: string) => {
+    const account = await service.createApiKeyAccount(
+      {
+        provider: requirements.accounts.service!.provider,
+        method: "key",
+        label,
+        fields: { token: "fixture-" + label },
+      },
+      ownerContext,
+    );
+    await service.linkAccount(
+      {
+        ...target,
+        account: account.id,
+        consent: await service.reviewAccountLink(target, ownerContext),
+      },
+      ownerContext,
+    );
+    return account.id;
+  };
+  const work = await link("Work");
+  const personalId = await link("Personal");
+  const selection = [
+    { accountId: work, access: "read" as const },
+    { accountId: personalId, access: "read-write" as const },
+  ];
+  const caller = await connect("full-access", "read-write", id, false, selection);
+  const other = await link("Other");
+  const listing = await call(caller, "discover", { id: `tools.${slug}` });
+  expect(JSON.stringify(listing)).not.toContain(other);
+  expect(JSON.stringify(listing)).toContain("list");
+  const invoke = (who: AgentCaller, tool: string) =>
+    call(who, "plugin_call", { calls: { path: `tools.${slug}.${tool}`, input: {} } });
+  expect(await invoke(caller, "list")).toMatchObject({
+    status: "completed",
+    result: { execution: { value: { ok: true, value: [work, personalId] } } },
+  });
+  expect(await invoke(caller, "write")).toMatchObject({
+    status: "completed",
+    result: { execution: { value: { ok: true, value: [personalId] } } },
+  });
+  const program = await call(caller, "plugin_execute", {
+    namespace: `tools.${slug}`,
+    code: `return await tools.${slug}.write({});`,
+  });
+  expect(JSON.stringify(program)).toContain(personalId);
+  expect(JSON.stringify(program)).not.toContain(work);
+  await records.setAccess(personal.userId, id, "all", undefined, [
+    { accountId: work, access: "read-write" },
+  ]);
+  expect(await invoke(caller, "list")).toMatchObject({
+    result: { execution: { value: { ok: true, value: [work] } } },
+  });
+  const narrowed = await call(caller, "discover", { id: `tools.${slug}` });
+  expect(narrowed.items).not.toContainEqual(expect.objectContaining({ id: `tools.${slug}.write` }));
+  expect(JSON.stringify(narrowed)).not.toContain(personalId);
+  const native = await run("full-access");
+  expect(
+    await call(native, "opensteer_command", {
+      command: {
+        type: "plugins.account.update",
+        accountId: work,
+        label: "Work calendar",
+        description: "Team events",
+      },
+    }),
+  ).toMatchObject({ status: "done" });
+  expect(await call(native, "opensteer_plugin_list", { pluginId: id })).toMatchObject({
+    plugins: [
+      {
+        links: [
+          expect.objectContaining({
+            account: work,
+            label: "Work calendar",
+            description: "Team events",
+          }),
+        ],
+      },
+    ],
+  });
+  const read = await invoke(native, "list");
+  expect(read).toMatchObject({
+    result: { execution: { value: { ok: true, value: [work] } } },
+  });
+  const resume = { executionId: read.executionId };
+  expect(await call(native, "plugin_resume", resume)).toEqual(read);
+  expect(await records.setAccess(personal.userId, id, "all", undefined, [])).toEqual({
+    narrowed: true,
+    accessChanged: false,
+  });
+  expect(await call(native, "opensteer_plugin_list", { pluginId: id })).toMatchObject({
+    plugins: [{ status: "active", links: [] }],
+  });
+  const receipt = await call(native, "plugin_resume", resume);
+  expect(receipt).toMatchObject({ ...resume, status: "completed" });
+  expect(receipt).not.toHaveProperty("result");
+  expect(await invoke(native, "list")).toMatchObject({
+    result: { execution: { value: { ok: true, value: [] } } },
+  });
+  expect(
+    await records.setAccess(personal.userId, id, "all", undefined, [
+      { accountId: work, access: "read-write" },
+    ]),
+  ).toEqual({ narrowed: false, accessChanged: false });
+  const refuse = async () => {
+    throw new Error("owner required");
+  };
+  // This fixture has no request sink. The door must stop and ask, leaving the grant intact.
+  await expect(
+    call(native, "opensteer_command", {
+      command: { type: "plugins.access.set", pluginId: id, access: "off", accountAccess: null },
+    }),
+  ).rejects.toMatchObject({ reason: "asks-person" });
+  await expect(records.setAccess(personal.userId, id, "off", refuse, null)).rejects.toThrow(
+    "owner required",
+  );
+  await records.setAccess(personal.userId, id, "off");
+  await records.setAccess(personal.userId, id, "all");
+  expect(await records.settings(personal.userId)).toContainEqual(
+    expect.objectContaining({
+      pluginId: id,
+      accountAccess: [{ accountId: work, access: "read-write" }],
+    }),
+  );
+  await service.remove({ plugin: id }, ownerContext);
+}, 60_000);
 
 test("an empty many account slot is usable and changed consent needs owner review", async () => {
   const caller = await run();

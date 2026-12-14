@@ -828,6 +828,9 @@ importers:
       '@opensteer/plugin-engine-app-templates':
         specifier: workspace:*
         version: link:../../packages/plugin-engine/app-templates
+      '@opensteer/plugin-engine-authorization':
+        specifier: workspace:*
+        version: link:../../packages/plugin-engine/authorization
       '@opensteer/plugin-engine-catalog':
         specifier: workspace:*
         version: link:../../packages/plugin-engine/catalog

@@ -1,3 +1,4 @@
+import { getHarnessCatalog } from "./harness-store.js";
 import { personalSettings } from "./personal-settings-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import {
@@ -162,13 +163,8 @@ async function ensureVoiceThread(
     ? "approval-required"
     : (input.accessMode ?? DEFAULT_THREAD_ACCESS_MODE);
   checkMode(accessMode);
-  const catalog = await tx
-    .selectFrom("harnessCatalogs")
-    .select("catalog")
-    .where("environmentId", "=", input.environmentId)
-    .where("harnessInstanceId", "=", input.harnessInstanceId)
-    .executeTakeFirst();
-  const modelSelection = voiceModelSelection(catalog?.catalog ?? null);
+  const catalog = await getHarnessCatalog(tx, input.environmentId, input.harnessInstanceId);
+  const modelSelection = voiceModelSelection(catalog);
   if (!modelSelection)
     throw new OpensteerError({
       code: "conflict",

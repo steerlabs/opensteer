@@ -1965,6 +1965,8 @@ export interface MockHostClientOptions {
   /** `none`: no account could run background work; `invalid`: settings.json has an error. */
   automaticModels?: "seeded" | "edited" | "excluded" | "invalid" | "none";
   automaticModelsAvailable?: boolean;
+  pluginAccountAccessAvailable?: boolean;
+  modelAccessAvailable?: boolean;
   places?: "seeded" | "absent";
 
   world?: "seeded" | "first-run" | "busy" | "stress";
@@ -3443,6 +3445,9 @@ async function executeMockCommand(
       return rpcSuccess(
         hostApi["commands.dispatch"].success.parse({
           preferences: client.rememberExecution({
+            ...(command.allowedModels === undefined
+              ? {}
+              : { allowedModels: command.allowedModels }),
             ...(command.accessMode ? { accessMode: command.accessMode } : {}),
             ...(command.selection ? { selection: command.selection } : {}),
           }),
@@ -4378,6 +4383,8 @@ export class MockHostClient implements HostClient {
     for (const listener of this.#personShowListeners) listener(message);
   }
   readonly automaticModelsAvailable: () => boolean;
+  readonly pluginAccountAccessAvailable: () => boolean;
+  readonly modelAccessAvailable: () => boolean;
   readonly browserPasskeys = new BrowserPasskeys();
   readonly browserHistory: BrowserHistoryClient;
   readonly browserPreferences: BrowserPreferences;
@@ -4450,6 +4457,8 @@ export class MockHostClient implements HostClient {
     this.#lifecycle = options.lifecycle ?? null;
     this.#state = new MockHostState(options);
     this.automaticModelsAvailable = () => options.automaticModelsAvailable !== false;
+    this.pluginAccountAccessAvailable = () => options.pluginAccountAccessAvailable !== false;
+    this.modelAccessAvailable = () => options.modelAccessAvailable !== false;
     this.browserPreferences = new BrowserPreferences(options.browserPreferencesStorage);
     this.browserHistory = new BrowserHistoryClient({
       get: async (profileId) =>
@@ -5948,6 +5957,7 @@ export class MockHostClient implements HostClient {
 
   async rememberExecution(choice: ExecutionChoice): Promise<ExecutionPreferences> {
     const result = await this.dispatch({
+      ...(choice.allowedModels === undefined ? {} : { allowedModels: choice.allowedModels }),
       ...(choice.accessMode ? { accessMode: choice.accessMode } : {}),
       idempotencyKey: `mock-execution-preferences:${crypto.randomUUID()}`,
       ...(choice.selection ? { selection: choice.selection } : {}),

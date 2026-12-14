@@ -39,7 +39,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `execution.preferences.remember` | new-task defaults ← `selection`,`accessMode` (mode above the caller's own is approve) | preference / approve | now/ask | ask | now/ask | nf | `admin-svc:369`; review G2: raising the mode new tasks start in lifts a gate (`packages/database/src/harness-store.ts:1098-1131`); D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
+| `execution.preferences.remember` | execution defaults and model access ← `selection`,`accessMode`,`allowedModels` | preference / approve | now/ask | ask | now/ask | nf | `admin-svc:369`; review G2: raising the mode new tasks start in lifts a gate (`packages/database/src/harness-store.ts:1098-1131`); D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `viewer.timeZone.update` | the person's time zone | preference | now | ask | now | nf | echoes only, stores nothing (`admin-svc:366-367`) |
 | `viewer.quietTasks.update` | quiet-task days | preference | now | ask | now | nf | `admin-svc:342` |
 | `viewer.name.update` | the owner's display name | identity | ask | ask | ask | nf | refused today (`admin-svc:135-137`) |
@@ -129,7 +129,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `connection.remove` | a revoked or expired entry in the list, a chat included | preference | now | ask | nf | nf |  |
 | `connection.uncertain.acknowledge` | "Check its last action" | person-view | nf | nf | nf | nf | the person's acknowledgement of evidence; an agent must not clear it |
 
-## Plugins (35)
+## Plugins (36)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -152,6 +152,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `plugins.remove` | a plugin ← `pluginId` | destroy | now | ask | now | ask | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `plugins.access.set` | agents' access to a plugin ← `pluginId`,`access`; lower narrow / higher approve | narrow / approve | now/ask | ask | now/ask | now/ask |  |
 | `plugins.account.create` | an API-key account ← `pluginId`, fields | secret | ask | ask | ask | ask | today's `access_request` (kind `plugin-account`) |
+| `plugins.account.update` | a saved plugin account ← `accountId` | preference | now | ask | now | now | Changes the account label and description across plugins. Links and permissions stay the same. |
 | `plugins.account.remove` | a plugin account | narrow | now | ask | now | now |  |
 | `plugins.account.link` | link an account to a plugin | approve | ask | ask | ask | ask | today's `access_request` (kind `plugin-account`) |
 | `plugins.account.unlink` | same | narrow | now | ask | now | now |  |

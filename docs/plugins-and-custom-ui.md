@@ -10,6 +10,45 @@ a web build that runs as you. On a phone, a custom interface can supply a sideba
 and web screens. The sidebar calls its own plugin. Web screens use your session
 and need a separate web origin. Navigation and the composer stay in the phone app.
 
+## Name an account and choose who can use it
+
+In **Plugins**, open a plugin and choose **Edit** beside a connected account.
+You can also open **Connected accounts** to edit a saved account. Give it a
+name like “Work” and an optional description. The change appears everywhere
+that account is linked in Opensteer. Your calendar names in Google stay the
+same. Agents with permission to edit the saved account use the same
+`plugins.account.update` command.
+
+Under **Agent access**, each user account can be **Off**, **Read only** or
+**Read and write**. All accounts are included by default. Once you choose
+individual accounts, newly linked accounts stay off until you include them.
+A connected agent can have a narrower selection. Delegated work keeps the
+limits of both the parent and the delegate. Access follows the saved account
+when you rename or reconnect it. Check the provider identity when reconnecting.
+
+These controls apply to accounts a plugin uses on your behalf. A plugin can
+also have its own account or run a separate server. The plugin switch governs
+those. A device's data accounts are shared through the device's controls.
+
+## Updating an existing Home
+
+Installed plugins keep their versions, links and access settings. Existing
+account names stay as they are until you edit them. You can keep using an
+older app with an updated Home. Update both to see the new controls. An
+older app leaves account selections in place when you edit other permissions.
+Removing a plugin from a connection and adding it back creates a fresh grant.
+
+For a rollback, restore the matching [pre-update backup](releases.md#personal-database-snapshots).
+An older Home will refuse a database that has already been migrated.
+
+## Limit model selection
+
+In AI settings, open **Model access** to allow whole providers or individual
+models. A provider includes future models. Opensteer checks these choices
+when starting work and choosing a fallback. Existing runs keep their model.
+A program running on your computer may still contact other services. Use
+the computer and agent runtime controls to manage that access.
+
 ## Try a custom interface (Beta)
 
 Ask an agent in a regular task to change Opensteer. The first time, the agent should

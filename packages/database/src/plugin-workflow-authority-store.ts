@@ -71,6 +71,7 @@ export function recordWorkflowStart(
         })
         .onConflict((conflict) => conflict.columns(["pluginId", "startKey"]).doNothing())
         .execute();
+      return execution.agentConnection?.grant;
     },
     undefined,
     "non-retrying",

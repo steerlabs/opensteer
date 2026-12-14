@@ -504,6 +504,8 @@ describe("Host signing keys", () => {
         capabilities: [
           "devices-v1",
           "automatic-models-v1",
+          "plugin-account-access-v1",
+          "model-access-v1",
           "voice-run-v1",
           "thread-titles-v1",
           "message-origin-v1",
@@ -653,6 +655,8 @@ describe("Host signing keys", () => {
         capabilities: [
           "devices-v1",
           "automatic-models-v1",
+          "plugin-account-access-v1",
+          "model-access-v1",
           "voice-run-v1",
           "thread-titles-v1",
           "message-origin-v1",

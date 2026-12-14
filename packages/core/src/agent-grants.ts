@@ -40,6 +40,64 @@ export const AgentGrantAppIdentitySchema = z.discriminatedUnion("kind", [
 ]);
 export type AgentGrantAppIdentity = z.infer<typeof AgentGrantAppIdentitySchema>;
 
+/** The saved AccountId in the plugin SDK. Validate before persisting a grant or edit. */
+export const PluginAccountIdSchema = z.string().startsWith("acc_").min(5).max(240);
+
+/** Omission includes future links. An explicit list only includes those saved user accounts.
+ * Accounts bound to the app itself are part of the app, not a caller's selectable links. */
+const accountAccessRow = z.strictObject({
+  accountId: PluginAccountIdSchema,
+  access: z.enum(["read", "read-write"]),
+});
+export const PluginAccountAccessSchema = z
+  .array(accountAccessRow)
+  .max(100)
+  .refine(
+    (rows) => new Set(rows.map((r) => r.accountId)).size === rows.length,
+    "Choose a single access level for each account",
+  )
+  .transform((rows) =>
+    [...rows].sort((a, b) => (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0)),
+  );
+export const PluginAccountAccessViewSchema = z
+  .array(z.object(accountAccessRow.shape))
+  .pipe(PluginAccountAccessSchema);
+export const ResetPluginAccountsSchema = z
+  .array(z.string().min(1).max(200))
+  .max(agentGrantMaxResources);
+export type PluginAccountAccess = z.infer<typeof PluginAccountAccessSchema>;
+
+export function accountAccessCovers(
+  held: PluginAccountAccess | undefined,
+  requested: PluginAccountAccess | undefined,
+) {
+  if (!held) return true;
+  return (
+    requested !== undefined &&
+    requested.every((row) =>
+      held.some(
+        (item) =>
+          item.accountId === row.accountId &&
+          (item.access === "read-write" || row.access === "read"),
+      ),
+    )
+  );
+}
+
+/** The narrowest grant for each account present on both sides, never a union of agent privileges. */
+export function intersectAccountAccess(
+  left: PluginAccountAccess | undefined,
+  right: PluginAccountAccess | undefined,
+): PluginAccountAccess | undefined {
+  if (!left) return right;
+  if (!right) return left;
+  return left.flatMap((row) => {
+    const match = right.find((item) => item.accountId === row.accountId);
+    if (!match) return [];
+    return [row.access === "read" ? row : match];
+  });
+}
+
 export const AgentGrantResourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("browser-profile"), profileId: BrowserProfileIdSchema }),
   /** The exact owner approval row on one Device, and the app it approved. */
@@ -52,6 +110,7 @@ export const AgentGrantResourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("plugin"),
     target: AgentGrantPluginTargetSchema,
+    accounts: PluginAccountAccessSchema.optional(),
     access: z.enum(["read", "read-write"]),
   }),
   /**
@@ -124,7 +183,11 @@ const [
 const AgentGrantResourceViewSchema = z.discriminatedUnion("kind", [
   z.object(browserProfileGrant.shape),
   z.object({ ...appGrant.shape, app: AgentGrantAppIdentityViewSchema }),
-  z.object({ ...pluginGrant.shape, target: AgentGrantPluginTargetViewSchema }),
+  z.object({
+    ...pluginGrant.shape,
+    target: AgentGrantPluginTargetViewSchema,
+    accounts: PluginAccountAccessViewSchema.optional(),
+  }),
   z.object(deviceGrant.shape),
   z.object(deviceAppsGrant.shape),
   z.object(guestBrowserGrant.shape),
@@ -165,13 +228,46 @@ export function agentGrantPluginTargetKey(target: AgentGrantPluginTarget): strin
   }
 }
 
+/** A plugin's aggregate access cannot exceed its most permissive saved account. */
+export function scopedPluginGrant(
+  target: AgentGrantPluginTarget,
+  access: "read" | "read-write",
+  accounts?: PluginAccountAccess,
+): Extract<AgentGrantResource, { kind: "plugin" }> {
+  if (!accounts) return { kind: "plugin", target, access };
+  const scoped =
+    access === "read"
+      ? accounts.map(({ accountId }) => ({ accountId, access: "read" as const }))
+      : accounts;
+  return {
+    kind: "plugin",
+    target,
+    accounts: scoped,
+    access: scoped.some((row) => row.access === "read-write") ? "read-write" : "read",
+  };
+}
+
 function canonicalAgentGrant(
   grant: z.output<typeof AgentGrantInputSchema>,
   context: z.RefinementCtx,
 ): AgentGrant {
   if (grant.scope === "everything") return { scope: "everything" };
   const byKey = new Map<string, AgentGrantResource>();
-  for (const resource of grant.resources) {
+  for (const item of grant.resources) {
+    const resource =
+      item.kind === "plugin" ? scopedPluginGrant(item.target, item.access, item.accounts) : item;
+    if (
+      resource.kind === "plugin" &&
+      resource.accounts &&
+      (resource.target.kind !== "installed" || !resource.accounts.length)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Choose linked accounts within the installed plugin's access level",
+        path: ["resources"],
+      });
+      continue;
+    }
     const key = agentGrantResourceKey(resource);
     const held = byKey.get(key);
     // Two different statements about one resource are refused, never merged.
@@ -296,6 +392,15 @@ function sameApp(
   );
 }
 
+export function pluginGrantResource(grant: AgentGrant, target: AgentGrantPluginTarget) {
+  if (grant.scope === "everything") return undefined;
+  return grant.resources.find(
+    (row): row is Extract<AgentGrantResource, { kind: "plugin" }> =>
+      row.kind === "plugin" &&
+      agentGrantPluginTargetKey(row.target) === agentGrantPluginTargetKey(target),
+  );
+}
+
 export function agentGrantAllows(
   grant: AgentGrant,
   target: AgentGrantTarget,
@@ -358,8 +463,12 @@ export function agentGrantHolds(grant: AgentGrant, resource: AgentGrantResource)
     case "guest-browser":
       return agentGrantAccess(grant, resource) !== null;
     case "plugin": {
-      const access = agentGrantAccess(grant, { kind: "plugin", target: resource.target });
-      return access === "read-write" || (access === "read" && resource.access === "read");
+      const held = pluginGrantResource(grant, resource.target);
+      return (
+        !!held &&
+        (held.access === "read-write" || resource.access === "read") &&
+        accountAccessCovers(held.accounts, resource.accounts)
+      );
     }
     case "browser-profile":
     case "computer-app":

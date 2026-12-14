@@ -1216,6 +1216,46 @@ describe("what a connected agent may use, device by device", () => {
     ]);
   });
 
+  it("saves one account change even when another keeps the plugin writable", async () => {
+    host = covering();
+    const plugin = host.enginePlugins.find("plg_linear")!;
+    plugin.requirements = plugin.requirements.map((r) => ({
+      ...r,
+      scope: "user",
+      cardinality: "many",
+    }));
+    plugin.links.push({ requirement: "linear", account: "acc_linear_home" });
+    const dispatch = vi.spyOn(host, "dispatch");
+    const page = await mountEditing(host, `${base}/${helper}`);
+    await vi.waitFor(() => expect(toggle(page, "Linear")).not.toBeNull(), { timeout: 4000 });
+    await act(async () => toggle(page, "Linear")!.click());
+    await act(async () => buttonNamed(page, "Save").click());
+    await vi.waitFor(() =>
+      expect(page.querySelector('button[aria-label="Edit Can use"]')).not.toBeNull(),
+    );
+    await editAccess(page);
+    const work = () =>
+      page.querySelector<HTMLSelectElement>('select[aria-label="Access for Work workspace"]');
+    await vi.waitFor(() => expect(work()?.value).toBe("read-write"));
+    dispatch.mockClear();
+    await act(async () => {
+      const input = work()!;
+      input.value = "read";
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => buttonNamed(page, "Save").click());
+    expect(lastGrant(dispatch)?.resources).toContainEqual(
+      expect.objectContaining({
+        kind: "plugin",
+        access: "read-write",
+        accounts: expect.arrayContaining([
+          { accountId: "acc_linear_work", access: "read" },
+          { accountId: "acc_linear_home", access: "read-write" },
+        ]),
+      }),
+    );
+  });
+
   it("shares an account at the widest level its owner allows, with the level beside it", async () => {
     host = covering();
     const dispatch = vi.spyOn(host, "dispatch");

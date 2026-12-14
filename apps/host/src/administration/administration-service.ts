@@ -399,6 +399,9 @@ export class AdministrationService {
         const preferences = await dependencies.store.rememberExecutionChoice(
           userId,
           {
+            ...(command.allowedModels === undefined
+              ? {}
+              : { allowedModels: command.allowedModels }),
             ...(command.accessMode === undefined
               ? {}
               : {

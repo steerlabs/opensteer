@@ -4,6 +4,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import {
   createDatabase,
+  MigrationLineageError,
+  PluginAgentStore,
   migrateToLatest,
   migrationProvider,
   pluginConnectionsMigrationName,
@@ -29,6 +31,7 @@ import {
   uiRestoreMigrationName,
   guestTabTombstonesMigrationName,
   hostedPreviewMigrationName,
+  pluginAccountAccessMigrationName,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
@@ -63,15 +66,14 @@ const registry = {
       .executeTakeFirst(),
 };
 
-const stage4 = {
+const through = (last: string) => ({
   async getMigrations() {
     return Object.fromEntries(
-      Object.entries(await migrationProvider().getMigrations()).filter(
-        ([name]) => name <= pluginHostedVersionsMigrationName,
-      ),
+      Object.entries(await migrationProvider().getMigrations()).filter(([name]) => name <= last),
     );
   },
-};
+});
+const stage4 = through(pluginHostedVersionsMigrationName);
 
 const versions = (pluginId: string, schema: "historical" | "current" = "historical") =>
   (schema === "historical" ? historicalPluginReaders(database) : database)
@@ -294,7 +296,8 @@ it("migrates engine tables that predate the product tables, then installs the re
   );
   expect(await versions(id)).toMatchObject([{ version: 1, publishKey: "install-key" }]);
   expect(await registry.get(ownerId, id)).toMatchObject({ source: { kind: "files" } });
-  expect((await migrateToLatest(database)).results).toEqual([
+  const previousHome = through(hostedPreviewMigrationName);
+  expect((await migrateToLatest(database, previousHome)).results).toEqual([
     { migrationName: pluginFinalCutoverMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginAccessOffOrAllMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginPartsContractMigrationName, direction: "Up", status: "Success" },
@@ -315,5 +318,38 @@ it("migrates engine tables that predate the product tables, then installs the re
     { migrationName: guestTabTombstonesMigrationName, direction: "Up", status: "Success" },
     { migrationName: hostedPreviewMigrationName, direction: "Up", status: "Success" },
   ]);
+  // A Home upgraded in place keeps both kinds of switch and the original version attribution.
+  const other = `app_${randomUUID()}`;
+  await sql`insert into plugin_agent_settings (owner_user_id, plugin_id, access, author, version_authors)
+    values (${ownerId}, ${id}, 'all', 'agent', '{"dpl_first":"agent"}'),
+           (${ownerId}, ${other}, 'off', 'catalog', '{}')
+    on conflict (owner_user_id, plugin_id) do update set access = excluded.access,
+      author = excluded.author, version_authors = excluded.version_authors`.execute(database);
+  const prior = await versions(id, "current");
+  expect((await migrateToLatest(database)).results).toEqual([
+    { migrationName: pluginAccountAccessMigrationName, direction: "Up", status: "Success" },
+  ]);
+  expect((await migrateToLatest(database)).results).toEqual([]);
+  const store = new PluginAgentStore(database);
+  expect(await store.settings(ownerId)).toEqual(
+    expect.arrayContaining([
+      { pluginId: id, access: "all", author: "agent" },
+      { pluginId: other, access: "off", author: "catalog" },
+    ]),
+  );
+  expect(await versions(id, "current")).toEqual(prior);
+  expect(
+    (
+      await database
+        .selectFrom("pluginAgentSettings")
+        .select("versionAuthors")
+        .where("pluginId", "=", id)
+        .executeTakeFirstOrThrow()
+    ).versionAuthors,
+  ).toEqual({ dpl_first: "agent" });
+  // An older Home cannot safely interpret account limits. Keep the normal downgrade guard.
+  await expect(migrateToLatest(database, previousHome)).rejects.toBeInstanceOf(
+    MigrationLineageError,
+  );
   expect(await versions(id, "current")).toMatchObject([{ version: 1, publishKey: "install-key" }]);
 });

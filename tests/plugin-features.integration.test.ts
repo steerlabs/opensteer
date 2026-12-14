@@ -401,6 +401,45 @@ beforeEach(async (testContext) => {
 
 const freshOwnerApi = () => ownerApi();
 
+test("editing a saved account preserves its links and consent across an engine restart", async () => {
+  const fixture = await install("Named account", 1, false);
+  const before = await api.review(fixture.target, personal.userId);
+  const callWithSavedAccount = async () => {
+    const tool = (await service.search({ query: "tick" }, owner)).items.find((item) =>
+      item.path.endsWith(".tick"),
+    );
+    expect(tool).toBeDefined();
+    const result = await service.call(
+      { calls: { path: tool!.path, input: { source: "account edit" } } },
+      owner,
+    );
+    expect(result.result).toMatchObject({
+      status: "completed",
+      execution: { value: { ok: true, value: { account: fixture.account, revision: 1 } } },
+    });
+  };
+  await callWithSavedAccount();
+  const update = {
+    type: "plugins.account.update" as const,
+    accountId: fixture.account,
+    label: "Work",
+    description: "For team events",
+    idempotencyKey: randomUUID(),
+  };
+  await api.command(update, context);
+  await vi.waitFor(async () => expect(await service.stopIfIdle()).toBe(true), { timeout: 10_000 });
+  const after = await api.review(fixture.target, personal.userId);
+  expect(after.consent).toEqual(before.consent);
+  expect(after.linked).toContain(fixture.account);
+  expect(after.accounts).toContainEqual(
+    expect.objectContaining({ id: fixture.account, label: "Work", description: "For team events" }),
+  );
+  await callWithSavedAccount();
+  await api.command({ ...update, description: null, idempotencyKey: randomUUID() }, context);
+  const cleared = await api.review(fixture.target, personal.userId);
+  expect(cleared.accounts.find((a) => a.id === fixture.account)?.description).toBeUndefined();
+});
+
 test("account creation returns its original ID after owner cache loss and an engine restart", async () => {
   const secured = await service.install(
     {
@@ -1504,6 +1543,14 @@ test.each(["off"] as const)(
         idempotencyKey: randomUUID(),
       },
       context,
+    );
+    const schedules = await service.manage(
+      { operation: "schedules.list", input: { app: fixture.plugin } },
+      owner,
+    );
+    expect(schedules).toContainEqual(expect.objectContaining({ name: "tick", enabled: true }));
+    expect(schedules).not.toContainEqual(
+      expect.objectContaining({ accountRequired: expect.any(String) }),
     );
     await due(fixture.plugin, "tick");
     await vi.waitFor(

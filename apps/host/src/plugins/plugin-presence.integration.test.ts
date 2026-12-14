@@ -36,6 +36,16 @@ import {
   type FixtureOwner,
 } from "./parts/server-runner.test-support.js";
 
+const calendar = {
+  kind: "plugin",
+  target: { kind: "installed", pluginId: "calendar" },
+  access: "read",
+} as const;
+const legacyCalendar = { scope: "selected" as const, tasks: true, resources: [calendar] };
+const limitedCalendar = {
+  ...legacyCalendar,
+  resources: [{ ...calendar, accounts: [{ accountId: "acc_work", access: "read" as const }] }],
+};
 const everything: AgentGrant = { scope: "everything" };
 const tasksOnly: AgentGrant = { scope: "selected", tasks: true, resources: [] };
 
@@ -188,7 +198,11 @@ it("asks the person present when creating or widening a plugin's connection via 
   const pluginId = published.data.pluginId as string;
 
   const set = (
-    connection: { grant: AgentGrant; accessMode: ThreadAccessMode } | null,
+    connection: {
+      grant: AgentGrant;
+      accessMode: ThreadAccessMode;
+      resetPluginAccounts?: string[];
+    } | null,
     present = false,
   ) => {
     const command = {
@@ -243,6 +257,16 @@ it("asks the person present when creating or widening a plugin's connection via 
     grant: everything,
     accessMode: "full-access",
   });
+
+  // An older client restating a plugin must not accidentally restore all accounts.
+  const edit = { grant: legacyCalendar, accessMode: "full-access" as const };
+  expect(await set({ ...edit, grant: limitedCalendar })).toMatchObject({ ok: true });
+  expect(await set(edit)).toMatchObject({ ok: true });
+  expect((await home.liveBinding(pluginId))?.grant).toEqual(limitedCalendar);
+  const reset = { ...edit, resetPluginAccounts: ["calendar"] };
+  expect(await set(reset)).toMatchObject({ ok: false, error: { reason: presenceRequiredReason } });
+  expect(await set(reset, true)).toMatchObject({ ok: true });
+  expect((await home.liveBinding(pluginId))?.grant).toEqual(legacyCalendar);
 
   // Narrowing grant, lowering mode, and removing never ask.
   expect(await set({ grant: tasksOnly, accessMode: "full-access" })).toMatchObject({ ok: true });
@@ -357,9 +381,17 @@ it.for(["pages", "sandbox"] as const)(
       accessMode: "auto",
       pluginVersion: 6,
     });
+    // Both the build preflight and the commit must retain an omitted selection.
+    expect(
+      await publish({ pluginId, connection: { grant: limitedCalendar, accessMode: "auto" } }, true),
+    ).toMatchObject({ ok: true });
+    expect(
+      await publish({ pluginId, connection: { grant: legacyCalendar, accessMode: "auto" } }),
+    ).toMatchObject({ ok: true });
+    expect((await home.liveBinding(pluginId))?.grant).toEqual(limitedCalendar);
     expect(await publish({ pluginId, connection: null })).toMatchObject({
       ok: true,
-      data: { pluginId, version: 7 },
+      data: { pluginId, version: 9 },
     });
     expect(await home.liveBinding(pluginId)).toBeUndefined();
   },

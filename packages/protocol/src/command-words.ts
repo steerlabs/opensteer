@@ -121,6 +121,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "plugins.hosted.remove": "Remove a plugin's cloud copy",
   "plugins.access.set": "Change what agents may do with a plugin",
   "plugins.account.create": "Add a plugin account",
+  "plugins.account.update": "Rename a plugin account",
   "plugins.account.remove": "Remove a plugin account",
   "plugins.account.link": "Link an account to a plugin",
   "plugins.account.unlink": "Unlink an account from a plugin",

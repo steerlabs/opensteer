@@ -1,4 +1,4 @@
-import { OpensteerError, type UserId } from "@opensteer/core";
+import { PluginAccountAccessSchema, OpensteerError, type UserId } from "@opensteer/core";
 import type { PluginAgentStore } from "@opensteer/database";
 import {
   pluginDetailPreview,
@@ -39,6 +39,7 @@ const owner: PluginCaller = { caller: "personal", mode: "automatic" };
 const settingsRow = z.object({
   pluginId: z.string(),
   access: z.enum(["all", "off"]),
+  accountAccess: PluginAccountAccessSchema.optional(),
   author: z.enum(["catalog", "agent"]),
   versionAuthors: z.record(z.string(), z.enum(["catalog", "agent"])),
 });
@@ -247,6 +248,7 @@ export async function accountReview(
         id: account.id,
         provider: account.provider,
         label: account.label.slice(0, 240),
+        ...accountMetadata(account),
       })),
     linked: each(
       detail.links,
@@ -257,6 +259,16 @@ export async function accountReview(
       .map((link) => link.account)
       .slice(0, 50),
   });
+}
+
+function accountMetadata(account?: {
+  description?: string | null | undefined;
+  identity?: string | undefined;
+}) {
+  return {
+    ...(account?.description ? { description: account.description.slice(0, 500) } : {}),
+    ...(account?.identity ? { identity: account.identity.slice(0, 240) } : {}),
+  };
 }
 
 /** Every saved account with the plugins that use it, by provider then label. */
@@ -286,6 +298,7 @@ export async function savedAccounts(service: Pick<PluginService, "accounts" | "i
           providerNames.get(account.provider) ?? providerTitle(account.provider)
         ).slice(0, 240),
         label: account.label.slice(0, 240),
+        ...accountMetadata(account),
         links: [...(linked.get(account.id) ?? [])]
           .map(([pluginId, pluginName]) => ({ pluginId, pluginName }))
           .sort((a, b) => a.pluginName.localeCompare(b.pluginName))
@@ -532,6 +545,16 @@ export function sandboxSummary(
   const linked = required.filter(([name, r]) =>
     links.some((link) => link.requirement === name && link.scope === r.scope),
   );
+  const users = [
+    ...new Map(
+      links
+        .filter((link) => link.scope === "user" && link.current)
+        .map(({ account, label, identity }) => [
+          account,
+          { id: account, label: label ?? account, ...(identity ? { identity } : {}) },
+        ]),
+    ).values(),
+  ];
   const states = Object.values(readiness).map(({ state }) => state);
   const accountReadiness = states.includes("consent-needs-review")
     ? "consent-needs-review"
@@ -546,6 +569,7 @@ export function sandboxSummary(
     iconRef: pluginIconRefOf(plugin.requirements.icons, "plugin"),
     author: authorOf(row, plugin.activeVersion),
     access: row?.access ?? "all",
+    ...(row?.accountAccess ? { accountAccess: row.accountAccess } : {}),
     activeVersion: plugin.activeVersion,
     status:
       plugin.activeVersion === null
@@ -554,7 +578,11 @@ export function sandboxSummary(
           ? "ready"
           : "needs-account",
     accountReadiness,
-    accounts: { required: required.length, linked: linked.length },
+    accounts: {
+      required: required.length,
+      linked: linked.length,
+      ...(users.length ? { users } : {}),
+    },
   };
 }
 
@@ -632,6 +660,7 @@ export async function sandboxScreen(
                 id: link.account,
                 provider: r.provider,
                 label: (account?.label || link.account).slice(0, 240),
+                ...accountMetadata(account),
               },
               current: link.current,
             };

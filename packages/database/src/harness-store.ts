@@ -6,6 +6,9 @@ import { commitPersonalMutation } from "./personal-mutation.js";
 import { executionDate } from "./personal-transaction.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import {
+  applyModelAccess,
+  modelAccessCovers,
+  type AllowedModels,
   type HarnessId,
   type EnvironmentId,
   type HarnessInstanceId,
@@ -961,6 +964,21 @@ export async function discardHarnessCatalog(
   });
 }
 
+// Personal settings is a singleton. Read limits in the same snapshot as the catalog.
+const modelLimits = sql<AllowedModels | null>`(select execution_preferences->'allowedModels' from personal_settings where singleton_key='personal')`;
+export async function getAllowedModels(database: Kysely<DatabaseSchema>) {
+  const row = await database
+    .selectNoFrom(modelLimits.as("allowedModels"))
+    .executeTakeFirstOrThrow();
+  return row.allowedModels ?? undefined;
+}
+
+function projectedCatalog<
+  T extends { catalog: HarnessInstanceCatalog; allowedModels: AllowedModels | null },
+>({ allowedModels, ...row }: T) {
+  return { ...row, catalog: applyModelAccess(row.catalog, allowedModels ?? undefined) };
+}
+
 export async function listHarnessCatalogs(
   database: Kysely<DatabaseSchema>,
   environmentIds: readonly EnvironmentId[],
@@ -969,10 +987,16 @@ export async function listHarnessCatalogs(
   if (environmentIds.length === 0 || harnessInstanceIds?.length === 0) return [];
   let query = database
     .selectFrom("harnessCatalogs")
-    .select(["capturedAt", "catalog", "environmentId", "harnessInstanceId"])
+    .select([
+      "capturedAt",
+      "catalog",
+      "environmentId",
+      "harnessInstanceId",
+      modelLimits.as("allowedModels"),
+    ])
     .where("environmentId", "in", environmentIds);
   if (harnessInstanceIds) query = query.where("harnessInstanceId", "in", harnessInstanceIds);
-  return query.execute();
+  return (await query.execute()).map(projectedCatalog);
 }
 
 /** Models use their source array order within the revision of each catalog. */
@@ -990,6 +1014,7 @@ export async function readHarnessCatalogModelPage(
     await sql<{
       environmentId: EnvironmentId;
       harnessInstanceId: HarnessInstanceId;
+      allowedModels: AllowedModels | null;
       ordinal: number;
       capturedAt: Date;
       catalog: HarnessInstanceCatalog;
@@ -1027,7 +1052,7 @@ export async function readHarnessCatalogModelPage(
         where (c.environment_id, c.harness_instance_id) in
           (select environment_id, harness_instance_id from candidates)
       )
-      select p.environment_id, p.harness_instance_id, p.ordinal, c.captured_at,
+      select p.environment_id, p.harness_instance_id, p.ordinal, c.captured_at, ${modelLimits} as allowed_models,
         case when c.listed then c.header || jsonb_build_object('models',
           case when jsonb_array_length(c.models) = 0 then '[]'::jsonb
             else jsonb_build_array(c.models->(p.ordinal - 1)) end)
@@ -1035,7 +1060,7 @@ export async function readHarnessCatalogModelPage(
       from page p join split c using (environment_id, harness_instance_id)
       order by p.environment_id, p.harness_instance_id, p.ordinal
     `.execute(tx)
-  ).rows;
+  ).rows.map(projectedCatalog);
 }
 
 export async function getHarnessCatalog(
@@ -1045,11 +1070,11 @@ export async function getHarnessCatalog(
 ): Promise<HarnessInstanceCatalog | null> {
   const row = await database
     .selectFrom("harnessCatalogs")
-    .select("catalog")
+    .select(["catalog", modelLimits.as("allowedModels")])
     .where("environmentId", "=", environmentId)
     .where("harnessInstanceId", "=", harnessInstanceId)
     .executeTakeFirst();
-  return row?.catalog ?? null;
+  return row ? projectedCatalog(row).catalog : null;
 }
 
 /**
@@ -1108,12 +1133,17 @@ export async function rememberExecutionChoice(
     return administrationCommand(transaction, administration, async () => {
       const current = ExecutionPreferencesSchema.parse(existing.executionPreferences);
       // Raising the mode new tasks start in lifts a gate the person set: the store says which.
-      if (choice.accessMode !== undefined)
+      if (choice.accessMode !== undefined || choice.allowedModels !== undefined) {
+        const widerMode =
+          choice.accessMode !== undefined &&
+          !threadAccessModeAtMost(choice.accessMode, current.accessMode);
+        const moreModels =
+          choice.allowedModels !== undefined &&
+          !modelAccessCovers(current.allowedModels, choice.allowedModels);
         await administration?.face?.(transaction, {
-          face: threadAccessModeAtMost(choice.accessMode, current.accessMode)
-            ? "preference"
-            : "approve",
+          face: widerMode || moreModels ? "approve" : "preference",
         });
+      }
       const merged = rememberExecutionChoiceInStore(current, choice);
       await transaction
         .updateTable("personalSettings")
@@ -1121,6 +1151,10 @@ export async function rememberExecutionChoice(
         .where("ownerId", "=", userId)
         .execute();
       mutation.bumpResource("settings");
+      if (choice.allowedModels !== undefined) {
+        mutation.bumpResource("harness-catalog");
+        mutation.bumpResource("environment");
+      }
       return merged;
     });
   });
