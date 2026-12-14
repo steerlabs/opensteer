@@ -41,7 +41,9 @@ import {
   desktopUpdateUnavailableReason,
   handOffDesktopUpdate,
   isDebVersionInstalled,
+  rawDebInstallerPath,
   shouldRepairDebDependencies,
+  withCLocaleCommand,
 } from "./desktop-updater.js";
 
 const insider = { owner: "steerlabs", repo: "opensteer" } as const;
@@ -1632,6 +1634,23 @@ it("only repairs Debian dependencies on real dpkg dependency failures and verifi
   expect(isDebVersionInstalled("install ok installed\t0.2.0\n", "0.2.0")).toBe(true);
   expect(isDebVersionInstalled("install ok installed\t0.1.9\n", "0.2.0")).toBe(false);
   expect(isDebVersionInstalled("install ok unpacked\t0.2.0\n", "0.2.0")).toBe(false);
+  expect(
+    rawDebInstallerPath({
+      installerPath: "/tmp/My\\ Updates/opensteer\\ 1.0.deb",
+      downloadedUpdateHelper: {
+        downloadedFileInfo: {},
+        file: "/tmp/My Updates/opensteer 1.0.deb",
+      },
+    }),
+  ).toBe("/tmp/My Updates/opensteer 1.0.deb");
+  expect(withCLocaleCommand(["dpkg", "-i", "/tmp/a.deb"])).toEqual([
+    "env",
+    "LC_ALL=C",
+    "LANG=C",
+    "dpkg",
+    "-i",
+    "/tmp/a.deb",
+  ]);
 });
 
 it("hands a Windows update to the silent installer and arms on before-quit-for-update", async () => {

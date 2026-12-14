@@ -1,4 +1,3 @@
-import { homedir } from "node:os";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -23,14 +22,24 @@ export const PI_SHELL_COMMAND_REFUSAL_MESSAGE =
 export const PI_MISSING_HOME_REFUSAL_MESSAGE =
   "Opensteer could not locate your Pi configuration folder (HOME or PI_CODING_AGENT_DIR is unset), so Pi runs only tasks you started yourself.";
 
-/** An absent environment is not permission to inspect the current user's home. */
+/**
+ * The person's ambient Pi agent folder from the process environment. Never falls
+ * back to `os.homedir()` when no home variable is supplied, so tests and callers
+ * with an absent or partial environment fail closed.
+ */
 export function piAmbientAgentDirectory(
   environment?: Readonly<Record<string, string>>,
 ): string | undefined {
   const configured = environment?.PI_CODING_AGENT_DIR?.trim();
   if (configured) return configured;
-  if (!environment || Object.keys(environment).length === 0) return undefined;
-  const home = environment.HOME?.trim() || environment.USERPROFILE?.trim() || homedir();
+  const home =
+    environment?.HOME?.trim() ||
+    (process.platform === "win32"
+      ? environment?.USERPROFILE?.trim() ||
+        (environment?.HOMEDRIVE && environment?.HOMEPATH
+          ? `${environment.HOMEDRIVE}${environment.HOMEPATH}`.trim()
+          : undefined)
+      : undefined);
   if (home) return join(home, ".pi", "agent");
   return undefined;
 }

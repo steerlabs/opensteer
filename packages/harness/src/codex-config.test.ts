@@ -1,14 +1,16 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   checkCodexEffectiveConfig,
   checkCodexOthersHome,
+  codexAmbientHome,
   extractCodexModelConfig,
   parseCodexConfigToml,
   serializeCodexOthersConfigToml,
 } from "./codex-config.js";
+import { piAmbientAgentDirectory } from "./pi-config.js";
 
 const temporaryDirectories: string[] = [];
 afterEach(async () => {
@@ -254,4 +256,26 @@ it("checks merged Codex effective config for system/managed notify, auth, aws, a
     ok: false,
     message: expect.stringMatching(/AWS|credential/iu),
   });
+});
+
+it("fails closed on partial POSIX environments without HOME and resolves USERPROFILE on Windows", () => {
+  const platformSpy = vi.spyOn(process, "platform", "get");
+  try {
+    platformSpy.mockReturnValue("darwin");
+    expect(codexAmbientHome({ PATH: "/usr/bin" })).toBeUndefined();
+    expect(codexAmbientHome({ USERPROFILE: "/Users/other" })).toBeUndefined();
+    expect(piAmbientAgentDirectory({ PATH: "/usr/bin" })).toBeUndefined();
+    expect(piAmbientAgentDirectory({ USERPROFILE: "/Users/other" })).toBeUndefined();
+
+    platformSpy.mockReturnValue("win32");
+    expect(codexAmbientHome({ PATH: "C:\\Windows" })).toBeUndefined();
+    expect(codexAmbientHome({ USERPROFILE: "C:\\Users\\Ada" })).toBe(
+      join("C:\\Users\\Ada", ".codex"),
+    );
+    expect(piAmbientAgentDirectory({ USERPROFILE: "C:\\Users\\Ada" })).toBe(
+      join("C:\\Users\\Ada", ".pi", "agent"),
+    );
+  } finally {
+    platformSpy.mockRestore();
+  }
 });

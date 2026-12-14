@@ -2,7 +2,6 @@ import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFil
 import { createHash } from "node:crypto";
 import { link, lstat, readFile, realpath, rm, stat, symlink } from "node:fs/promises";
 import { linkNames } from "./directory-links.js";
-import { homedir } from "node:os";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { readFileSync, statSync } from "node:fs";
@@ -23,14 +22,24 @@ export type CodexOthersHomeCheck =
     }
   | { readonly ok: false; readonly message: string };
 
-/** An absent environment is not permission to inspect the current user's home. */
+/**
+ * The person's ambient Codex home from the process environment. Never falls
+ * back to `os.homedir()` when no home variable is supplied, so tests and callers
+ * with an absent or partial environment fail closed instead of reading the host's `~/.codex`.
+ */
 export function codexAmbientHome(
   environment?: Readonly<Record<string, string>>,
 ): string | undefined {
   const configured = environment?.CODEX_HOME?.trim();
   if (configured) return configured;
-  if (!environment || Object.keys(environment).length === 0) return undefined;
-  const home = environment.HOME?.trim() || environment.USERPROFILE?.trim() || homedir();
+  const home =
+    environment?.HOME?.trim() ||
+    (process.platform === "win32"
+      ? environment?.USERPROFILE?.trim() ||
+        (environment?.HOMEDRIVE && environment?.HOMEPATH
+          ? `${environment.HOMEDRIVE}${environment.HOMEPATH}`.trim()
+          : undefined)
+      : undefined);
   if (home) return join(home, ".codex");
   return undefined;
 }

@@ -130,7 +130,10 @@ function relaunchWithoutInheritedDescriptors(updater: AppImageUpdater): void {
 /** The DebUpdater internals the background install reuses, as electron-updater 6.8 has them. */
 interface DebUpdaterInternals {
   readonly installerPath: string | null;
-  readonly downloadedUpdateHelper: { readonly downloadedFileInfo: unknown } | null;
+  readonly downloadedUpdateHelper: {
+    readonly downloadedFileInfo: unknown;
+    readonly file?: string | null;
+  } | null;
   quitAndInstallCalled: boolean;
   readonly app: { relaunch(): void };
   readonly _logger: { warn(message: string): void };
@@ -176,11 +179,30 @@ export function isDebVersionInstalled(dpkgQueryOutput: string, expectedVersion: 
   );
 }
 
+/**
+ * Returns the unescaped filesystem path for `dpkg-deb` verification.
+ * `LinuxUpdater.installerPath` backslash-escapes spaces and shell metacharacters for
+ * `shell: true` installs; raw `execFile` calls must read `downloadedUpdateHelper.file`.
+ */
+export function rawDebInstallerPath(
+  updater: Pick<DebUpdaterInternals, "installerPath" | "downloadedUpdateHelper">,
+): string | null {
+  const unescaped = updater.downloadedUpdateHelper?.file;
+  if (typeof unescaped === "string" && unescaped.length > 0) return unescaped;
+  return updater.installerPath;
+}
+
+/** Prepends `env LC_ALL=C LANG=C` so `dpkg`/`apt-get` stderr stays English even across pkexec/sudo. */
+export function withCLocaleCommand(commandWithArgs: readonly string[]): string[] {
+  return ["env", "LC_ALL=C", "LANG=C", ...commandWithArgs];
+}
+
 async function verifyInstalledDebPackage(installerPath: string): Promise<void> {
+  const cLocaleEnv = { ...process.env, LC_ALL: "C", LANG: "C" };
   const { stdout: debMeta } = await execFileAsync(
     "dpkg-deb",
     ["-f", installerPath, "Package", "Version"],
-    { timeout: 10_000 },
+    { timeout: 10_000, env: cLocaleEnv },
   );
   const packageName = /^Package:\s*(.+)$/mu.exec(debMeta)?.[1]?.trim();
   const expectedVersion = /^Version:\s*(.+)$/mu.exec(debMeta)?.[1]?.trim();
@@ -190,7 +212,7 @@ async function verifyInstalledDebPackage(installerPath: string): Promise<void> {
   const { stdout: installed } = await execFileAsync(
     "dpkg-query",
     ["-W", "-f=${Status}\\t${Version}", packageName],
-    { timeout: 10_000 },
+    { timeout: 10_000, env: cLocaleEnv },
   );
   if (!isDebVersionInstalled(installed, expectedVersion)) {
     throw new Error(
@@ -221,7 +243,7 @@ function runWithSudoInBackground(
     return "";
   };
   try {
-    updater.runCommandWithSudoIfNeeded(commandWithArgs);
+    updater.runCommandWithSudoIfNeeded(withCLocaleCommand(commandWithArgs));
   } finally {
     delete (updater as Partial<DebUpdaterInternals>).spawnSyncLog;
   }
@@ -229,7 +251,12 @@ function runWithSudoInBackground(
   const { command, args } = resolved;
   return new Promise<void>((resolvePromise, rejectPromise) => {
     const child = spawn(command, args, {
-      env: { ...process.env, PATH: updater.sanitizeEnvPath(process.env.PATH ?? "") },
+      env: {
+        ...process.env,
+        LC_ALL: "C",
+        LANG: "C",
+        PATH: updater.sanitizeEnvPath(process.env.PATH ?? ""),
+      },
       shell: true,
       stdio: ["ignore", "ignore", "pipe"],
     });
@@ -256,7 +283,12 @@ async function installDebInBackground(
   const updater = debUpdater as unknown as DebUpdaterInternals;
   if (updater.quitAndInstallCalled) throw new Error("The desktop update is already installing.");
   const installerPath = updater.installerPath;
-  if (installerPath === null || updater.downloadedUpdateHelper?.downloadedFileInfo == null)
+  const rawPath = rawDebInstallerPath(updater);
+  if (
+    installerPath === null ||
+    rawPath === null ||
+    updater.downloadedUpdateHelper?.downloadedFileInfo == null
+  )
     throw new Error("The desktop update package is no longer available.");
   if (!updater.hasCommand("dpkg") && !updater.hasCommand("apt"))
     throw new Error("Neither dpkg nor apt is available to install the desktop update.");
@@ -288,7 +320,7 @@ async function installDebInBackground(
       );
       return runWithSudoInBackground(updater, ["apt-get", "install", "-f", "-y"]);
     });
-    await verifyInstalledDebPackage(installerPath);
+    await verifyInstalledDebPackage(rawPath);
   } finally {
     updater.quitAndInstallCalled = false;
   }
