@@ -9,7 +9,7 @@ export const idleCompactionChoices = [
   },
   {
     value: "beforeCacheExpires",
-    label: "While you're away (Beta)",
+    label: "While you're away",
     description:
       "Summarize before Claude's temporary cache expires. Uses Claude while you're away and may reduce later usage.",
   },

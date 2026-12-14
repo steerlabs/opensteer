@@ -97,6 +97,9 @@ export const cloudComputerCopy = {
   "cloud.delete.title": "Delete Cloud Computer?",
   "cloud.delete.body":
     "Its subscription is cancelled, normally within a minute, and won’t renew; the rest of the period already paid isn’t refunded. If Stripe can’t be reached, Opensteer keeps cancelling until Stripe confirms, and if a renewal is charged in that time, Opensteer refunds it. Opensteer destroys the computer and disk, including its browser profiles and tasks, makes its backups unreadable and removes the stored backup data, and deletes the payment details kept with Stripe for its subscription. Stripe keeps its own records of past payments. This can’t be undone.",
+  // The phone's, while it offers no Cloud Computer: what is destroyed, with nothing about payment.
+  "cloud.delete.app":
+    "Opensteer destroys the computer and its disk, including its browser profiles and tasks, and deletes its backups. This can’t be undone.",
   "cloud.delete.billing":
     "Its subscription is cancelled, normally within a minute, and won’t renew; the rest of the period already paid isn’t refunded. If Stripe can’t be reached, Opensteer keeps cancelling until Stripe confirms, and if a renewal is charged in that time, Opensteer refunds it.",
   "cloud.delete.typeToConfirm": "Type delete to confirm",
@@ -153,6 +156,10 @@ export const cloudComputerCopy = {
   "cloud.renews": "Renews {date}",
   "cloud.lapse.deletes":
     "Unless the payment is fixed, it’s deleted on {date} with its disk and snapshots, and nothing on it can be brought back.",
+  // The phone's, while it offers no Cloud Computer: the day and what is lost, with no payment.
+  "cloud.lapse.deletes.app":
+    "It’s deleted on {date} with its disk and snapshots, and nothing on it can be brought back.",
+  "cloud.deleting.app": "Your Cloud Computer is being deleted.",
   "cloud.reason.already-exists": "You already have a Cloud Computer.",
   "cloud.reason.account-opensteer-exists": "Opensteer already runs on another computer.",
   "cloud.reason.no-capacity":

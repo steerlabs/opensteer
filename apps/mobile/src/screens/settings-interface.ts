@@ -102,7 +102,7 @@ export function useInterfaceSetting(hostClient: HostClient | null): InterfaceSet
       detail:
         source +
         screens +
-        (candidate ? "Custom interfaces · Beta. Only use plugins you trust. " : "") +
+        (candidate ? "Only use plugins you trust. " : "") +
         interfaceChangeScope.mobile,
       actions: [
         action(

@@ -233,8 +233,10 @@ jobs:
           FINGERPRINT: ${{ needs.plan.outputs.fingerprint }}
         run: node scripts/mobile-ios-release.ts stable-build
 
-  # Republishing bundles nothing, so it runs on Linux. It still installs the app's dependencies,
-  # because EAS reads apps/mobile/app.config.ts for the project and the signing certificate.
+  # Republishing bundles nothing, so it runs on Linux. It still installs the whole workspace,
+  # because EAS reads apps/mobile/app.config.ts for the project and the signing certificate, and
+  # that config generates the Apple data contracts with the root's tsx and Prettier from
+  # packages outside the app's own dependencies.
   stable_publish:
     needs: [plan, approve_stable, stable_build]
     if: >-
@@ -258,11 +260,11 @@ jobs:
         with:
           node-version-file: package.json
           cache: pnpm
-      - name: Install EAS and the app's dependencies
+      - name: Install EAS and the workspace's dependencies
         run: |
           test -n "$EXPO_TOKEN" || { echo "::error::Set the EXPO_TOKEN secret."; exit 1; }
           npm install --global "eas-cli@$EAS_CLI_VERSION"
-          pnpm install --frozen-lockfile --filter '@opensteer/mobile...'
+          pnpm install --frozen-lockfile
       - name: Load the update signing key
         if: vars.MOBILE_UPDATES_CERTIFICATE_FILE != ''
         env:

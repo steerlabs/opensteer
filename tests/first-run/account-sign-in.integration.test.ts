@@ -86,13 +86,10 @@ integration("the first-run journey's account service", () => {
       password: journeyAccount.password,
     });
     expect(signedIn.visited).toEqual(
-      expect.arrayContaining([
-        "GET /sign-in",
-        "GET /sign-in/app-review",
-        "POST /sign-in/app-review",
-        "POST /consent",
-      ]),
+      expect.arrayContaining(["GET /sign-in", "POST /sign-in/app-review", "POST /consent"]),
     );
+    // The reviewer's form is on the sign-in page itself, even when it asks to confirm it's them.
+    expect(signedIn.visited).not.toContain("GET /sign-in/app-review");
     const callback = new URL(signedIn.callback);
     expect(`${callback.protocol}${callback.pathname}`).toBe(opensteerDesktopAccountOAuthCallback);
     expect(callback.searchParams.get("state")).toBe(state);

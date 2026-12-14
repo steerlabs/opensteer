@@ -75,10 +75,14 @@ assertReleaseEnvironment();
 const applicationId = "com.opensteer.mobile";
 const photosPermission =
   "Agents you allow can read photo and album details while Opensteer is open. They cannot view, change or delete your photos. Photos you choose to attach are shared separately.";
-// Opensteer does not open the camera. WebRTC links camera APIs for Voice, so its
-// config plugin still writes NSCameraUsageDescription and needs an honest sentence.
+// Opensteer itself never opens the camera, but a website open in its browser can ask to (a photo
+// or video to upload, a video call), and iOS then shows this sentence. WebRTC's config plugin
+// writes the same key, so both are given this one.
 const cameraPermission =
-  "Opensteer does not use the camera. Its voice library includes camera APIs.";
+  "Websites you open in Opensteer can use the camera when you choose to take a photo or video.";
+// Saving an image from a conversation or a website (the share sheet's Save Image, a page's Add to
+// Photos) adds it to the library.
+const photosAddPermission = "Opensteer saves photos you choose to download to your Photo Library.";
 const motionPermission =
   "Opensteer does not collect motion or fitness data. Its animation library includes motion APIs.";
 
@@ -284,6 +288,9 @@ const config: ExpoConfig = {
   ios: {
     bundleIdentifier: iosBundleIdentifier,
     supportsTablet: true,
+    // Export compliance: only the encryption iOS and standard protocols provide (HTTPS, WebRTC's
+    // DTLS-SRTP, CryptoKit), so App Store Connect needs no answer for each build.
+    config: { usesNonExemptEncryption: false },
     // Resizing shares one navigation history and draft owner across device poses.
     infoPlist: {
       // Allow UIKit view controllers to own status-bar visibility and style (needed on iPhone Duo
@@ -304,6 +311,7 @@ const config: ExpoConfig = {
       NSLocationWhenInUseUsageDescription:
         "Agents you allow can read your current location while Opensteer is open.",
       NSPhotoLibraryUsageDescription: photosPermission,
+      NSPhotoLibraryAddUsageDescription: photosAddPermission,
       PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true,
       UIApplicationSceneManifest: {
         UIApplicationSupportsMultipleScenes: false,
