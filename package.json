@@ -47,6 +47,8 @@
     "eval:agent-tools": "tsx evals/agent-tools/run.ts",
     "check:changed": "tsx scripts/check-changed.ts",
     "desktop:build-release": "tsx scripts/build-desktop-macos.ts",
+    "desktop:build-release:linux": "tsx scripts/build-desktop-linux.ts",
+    "desktop:build-release:windows": "tsx scripts/build-desktop-windows.ts",
     "bench:task-switch": "vitest run --config tests/task-switch/vitest.config.ts",
     "bench:mobile-network": "tsx scripts/bench-mobile-network.ts",
     "bench:phone-display": "tsx scripts/bench-phone-display.ts",

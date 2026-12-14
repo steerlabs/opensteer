@@ -533,10 +533,12 @@ export async function resolveMainComputerTarget(
       code: "not_found",
       message: "That device isn't one of this Opensteer's devices.",
     });
-  if (device.kind !== "computer" || device.platform !== "macos")
+  const computer =
+    device.kind === "computer" && device.platform ? desktopComputers[device.platform] : undefined;
+  if (!computer)
     throw new OpensteerError({
       code: "conflict",
-      message: "Only a Mac can become the main computer.",
+      message: "Only a Mac, Windows PC or Linux computer can become the main computer.",
     });
   const driven = await database
     .selectFrom("deviceDrivers")
@@ -551,10 +553,25 @@ export async function resolveMainComputerTarget(
   if (driven || device.ownerKind === "deployment")
     throw new OpensteerError({
       code: "conflict",
-      message: "This Mac is already the main computer.",
+      message: `This ${computer} is already the main computer.`,
     });
-  return { kind: "device", deviceId: device.id, name: device.name.trim().slice(0, 120) || "Mac" };
+  return {
+    kind: "device",
+    deviceId: device.id,
+    name: device.name.trim().slice(0, 120) || computer,
+  };
 }
+
+/**
+ * The computers the Opensteer app runs on, which can hold the Home, by what a person calls
+ * each. The Account still records any of them as a `mac` main computer: its word for the
+ * computer the app runs on.
+ */
+const desktopComputers: Readonly<Partial<Record<string, string>>> = {
+  macos: "Mac",
+  windows: "PC",
+  linux: "computer",
+};
 
 /** Roughly how large this Home's archive is, for a move's progress: its database's size. */
 export async function readHomeDatabaseBytes(database: Kysely<DatabaseSchema>): Promise<number> {

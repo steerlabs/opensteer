@@ -1,4 +1,5 @@
 import type { CloudComputerView } from "@opensteer/control-plane-protocol";
+import type { HostHomeKind } from "@opensteer/core";
 import { homeKind, type HomeKindFact } from "@opensteer/client/computers";
 import type { HostSnapshot } from "@opensteer/client/host";
 import { useCloudComputer } from "@opensteer/client/react";
@@ -17,7 +18,7 @@ export const selectHomeKind = (snapshot: HostSnapshot) => snapshot.identityConfi
  */
 export function usePhoneHome(input: {
   readonly exposure: "loopback" | "networked" | undefined;
-  readonly homeKind?: "mac" | "server" | "cloud-computer" | undefined;
+  readonly homeKind?: HostHomeKind | undefined;
   readonly deploymentId: string | null;
 }): { readonly kind: HomeKindFact; readonly computer: CloudComputerView | null } {
   const views = useCloudComputer(useMobileClient().cloudComputers ?? null).views;

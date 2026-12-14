@@ -1,0 +1,191 @@
+/**
+ * Launch a packaged Windows or Linux Opensteer from its unpacked directory with isolated data,
+ * as `scripts/smoke-desktop-release.ts` launches the Mac app: the Personal supervisor must
+ * publish a ready Home and the Host must answer its health check. Linux runs it under Xvfb.
+ */
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { closeSync, openSync } from "node:fs";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import net from "node:net";
+import { homedir, tmpdir } from "node:os";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import { delay } from "@opensteer/shared/delay";
+
+const usage = `Usage: pnpm --filter @opensteer/desktop exec tsx scripts/smoke-desktop-app.ts --executable PATH [--artifacts-dir DIR]
+
+Launches the packaged Opensteer at PATH (release/win-unpacked/Opensteer.exe or
+release/linux-unpacked/opensteer) with isolated data on an ephemeral CI runner and checks
+that its Home comes up healthy. On Linux, run it under xvfb-run where unprivileged user
+namespaces are allowed, for Chromium's sandbox; on Windows, as a standard user, since
+PostgreSQL will not run with administrative rights.
+`;
+
+if (process.argv.includes("--help") || process.argv.includes("-h")) {
+  process.stdout.write(usage);
+  process.exit(0);
+}
+if (process.platform !== "win32" && process.platform !== "linux")
+  throw new Error("The Mac launch check is scripts/smoke-desktop-release.ts.");
+
+// Imported after the help check: it reaches the protocol and client packages.
+const { assertEphemeralRunner, personalSelectionReady, personalSetupIntent } =
+  await import("../../../scripts/smoke-desktop-release-profile.js");
+
+const { values } = parseArgs({
+  options: { executable: { type: "string" }, "artifacts-dir": { type: "string" } },
+});
+if (!values.executable) throw new Error("--executable must name the packaged executable");
+const executable = path.resolve(values.executable);
+assertEphemeralRunner(process.env, false);
+
+const started = performance.now();
+const scratch = await realpath(
+  await mkdtemp(path.join(process.env.RUNNER_TEMP ?? tmpdir(), "opensteer-launch-")),
+);
+const data = path.join(scratch, "userdata");
+const artifacts = path.resolve(values["artifacts-dir"] ?? path.join(scratch, "artifacts"));
+await mkdir(artifacts, { recursive: true });
+await mkdir(data, { mode: 0o700 });
+await mkdir(path.join(scratch, "tmp"), { mode: 0o700 });
+
+let app: ChildProcess | undefined;
+let passed = false;
+try {
+  const [hostPort, postgresPort] = await freePorts();
+  const releaseBytes = await readFile(
+    path.join(path.dirname(executable), "resources", "personal-runtime", "release.json"),
+    "utf8",
+  );
+  const intent = personalSetupIntent(releaseBytes, hostPort, postgresPort);
+  await writeFile(path.join(data, "personal-deployment.v1.json"), JSON.stringify(intent), {
+    mode: 0o600,
+  });
+  const stdout = openSync(path.join(artifacts, "stdout.log"), "a", 0o600);
+  const stderr = openSync(path.join(artifacts, "stderr.log"), "a", 0o600);
+  try {
+    const temporary = path.join(scratch, "tmp");
+    app = spawn(executable, [], {
+      env: {
+        ...pick(process.env, ["PATH", "DISPLAY", "SystemRoot", "XDG_RUNTIME_DIR"]),
+        HOME: homedir(),
+        USERPROFILE: homedir(),
+        TMPDIR: temporary,
+        TEMP: temporary,
+        TMP: temporary,
+        OPENSTEER_DESKTOP_DATA_DIR: data,
+      },
+      stdio: ["ignore", stdout, stderr],
+    });
+  } finally {
+    closeSync(stdout);
+    closeSync(stderr);
+  }
+  const child = app;
+  const exited = new Promise<never>((_resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", (code, signal) =>
+      reject(new Error(`Desktop exited before readiness: ${code ?? signal}`)),
+    );
+  });
+  exited.catch(() => undefined);
+  await Promise.race([exited, waitForSelection(intent.deploymentId, 120_000)]);
+  const response = await fetch(`http://127.0.0.1:${hostPort}/healthz`, {
+    signal: AbortSignal.timeout(5_000),
+  });
+  if (!response.ok || ((await response.json()) as { ok?: boolean }).ok !== true)
+    throw new Error("Host health was not OK");
+  const output = (
+    await Promise.all(
+      ["stdout.log", "stderr.log"].map((name) => readFile(path.join(artifacts, name), "utf8")),
+    )
+  ).join("\n");
+  if (/"event":"desktop\.(?:failed|preload\.error)"/u.test(output))
+    throw new Error("Desktop reported a fatal or preload error");
+  passed = true;
+} catch (error) {
+  const message = `Desktop launch check failed: ${String(error)}`;
+  console.error(message);
+  await writeFile(path.join(artifacts, "failure.txt"), `${message}\n`);
+  process.exitCode = 1;
+} finally {
+  if (app?.pid && app.exitCode === null && app.signalCode === null) await stop(app);
+  await cp(path.join(data, "logs"), path.join(artifacts, "logs"), { recursive: true }).catch(
+    () => undefined,
+  );
+  if (values["artifacts-dir"]) await rm(scratch, { recursive: true, force: true });
+}
+if (passed)
+  console.log(
+    `Desktop launch check passed in ${((performance.now() - started) / 1000).toFixed(1)}s`,
+  );
+
+async function waitForSelection(deploymentId: string, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const catalog = await readFile(path.join(data, "deployment-connections.v1.json"), "utf8").catch(
+      () => null,
+    );
+    if (catalog !== null) {
+      try {
+        if (personalSelectionReady(catalog, deploymentId)) return;
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+      }
+    }
+    await delay(500);
+  }
+  throw new Error("Personal supervisor never published a ready selection");
+}
+
+/**
+ * Linux quits on SIGTERM as the Mac does, and must quit cleanly. Windows has no signal to ask
+ * with, so the check ends the process tree it started.
+ */
+async function stop(child: ChildProcess): Promise<void> {
+  const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
+    child.once("exit", (code, signal) => resolve({ code, signal })),
+  );
+  if (process.platform === "win32") {
+    spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
+    await exit;
+    return;
+  }
+  child.kill("SIGTERM");
+  const result = await Promise.race([exit, delay(35_000).then(() => null)]);
+  if (!result) {
+    child.kill("SIGKILL");
+    throw new Error("Desktop did not quit through SIGTERM");
+  }
+  if (passed && (result.code !== 0 || result.signal !== null)) {
+    passed = false;
+    process.exitCode = 1;
+    console.error(`Desktop quit unexpectedly: ${JSON.stringify(result)}`);
+  }
+}
+
+async function freePorts(): Promise<[number, number]> {
+  const servers = [net.createServer(), net.createServer()];
+  try {
+    await Promise.all(
+      servers.map(
+        (server) =>
+          new Promise<void>((resolve, reject) => {
+            server.once("error", reject);
+            server.listen(0, "127.0.0.1", resolve);
+          }),
+      ),
+    );
+    return servers.map((server) => (server.address() as net.AddressInfo).port) as [number, number];
+  } finally {
+    await Promise.all(
+      servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
+    );
+  }
+}
+
+function pick(environment: NodeJS.ProcessEnv, names: readonly string[]): Record<string, string> {
+  return Object.fromEntries(
+    names.flatMap((name) => (environment[name] ? [[name, environment[name]!]] : [])),
+  );
+}

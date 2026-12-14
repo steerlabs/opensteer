@@ -119,24 +119,37 @@ describe("Change main computer", () => {
     name: "Build box",
     device: { form: "desktop", platform: "linux" },
   });
+  const windows = machine("dev_windows", {
+    name: "Gaming PC",
+    device: { form: "desktop", platform: "windows" },
+  });
   const choices = (cloudComputers: readonly CloudComputerView[] | null = null) =>
     mainComputerChoices({
-      machines: [studio, air, asleep, phone, linux],
+      machines: [studio, air, asleep, phone, linux, windows],
       mainMachineId: studio.id,
       onCloudComputer: false,
       cloudComputers,
       deploymentId,
     });
 
-  it("lists the other Macs, an asleep one shown but not choosable, and never a phone", () => {
+  it("lists the other computers, an asleep one shown but not choosable, and never a phone", () => {
     const list = choices();
     expect(list.map(({ title, available }) => [title, available])).toEqual([
+      ["Build box", true],
+      ["Gaming PC", true],
       ["MacBook Air", true],
       ["Mac mini", false],
       ["Get a Cloud Computer", true],
     ]);
-    expect(list[1]!.detail).toBe("Asleep. Wake it to choose it.");
-    expect(list[0]!.target).toEqual({ kind: "device", deviceId: "dev_air" });
+    expect(list.map(({ detail }) => detail).slice(0, 4)).toEqual([
+      "Linux · Online",
+      "Windows · Online",
+      "Mac · Online",
+      "Asleep. Wake it to choose it.",
+    ]);
+    expect(list[1]!.target).toEqual({ kind: "device", deviceId: "dev_windows" });
+    // The Account records any computer the app runs on as a `mac` main computer.
+    expect(list[0]!.kind).toBe("mac");
   });
 
   it("always ends with a Cloud Computer: the one waiting for Opensteer, else Get one", () => {

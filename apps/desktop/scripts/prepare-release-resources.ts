@@ -176,11 +176,18 @@ async function main(): Promise<void> {
       (process.env.OPENSTEER_DESKTOP_RELEASE !== "1" || process.env.CI)
     )
       throw new Error("The update GitHub host override requires a release build outside CI.");
-    if (stagedRelease.updates)
+    if (stagedRelease.updates) {
+      const windowsPublisher =
+        targetOs === "win32" ? process.env.OPENSTEER_WINDOWS_PUBLISHER_NAME?.trim() : undefined;
+      if (targetOs === "win32" && !windowsPublisher)
+        throw new Error(
+          "A Windows release that updates must name its Authenticode publisher in OPENSTEER_WINDOWS_PUBLISHER_NAME.",
+        );
       await writeFile(
         path.join(temporary, "desktop", "app-update.yml"),
-        desktopAppUpdateYaml(stagedRelease.updates),
+        desktopAppUpdateYaml(stagedRelease.updates, windowsPublisher),
       );
+    }
     await writeJson(path.join(temporary, "desktop", "release.json"), stagedRelease);
 
     readEmbeddedDesktopRelease(path.join(temporary, "desktop", "release.json"));
@@ -233,8 +240,8 @@ async function main(): Promise<void> {
       schemaVersion: 1,
     });
 
+    await stageChromeNativeHost(path.join(temporary, "chrome-native-host"), targetOs, targetArch);
     if (targetOs === "darwin") {
-      await stageChromeNativeHost(path.join(temporary, "chrome-native-host"), targetArch);
       await stageIphoneBridge(path.join(temporary, "iphone-bridge"), targetArch);
       await stageComputerUseHelper(path.join(temporary, "computer-use"), targetArch);
       await stagePasswordsBroker(path.join(temporary, "passwords"), targetArch);
@@ -267,20 +274,23 @@ async function main(): Promise<void> {
   }
 }
 
+/** The Chrome native messaging host `build:chrome-native-host` compiled for this target. */
 async function stageChromeNativeHost(
   directory: string,
+  operatingSystem: "darwin" | "linux" | "win32",
   architecture: "amd64" | "arm64",
 ): Promise<void> {
+  const name = `opensteer-chrome-native-host${operatingSystem === "win32" ? ".exe" : ""}`;
   const source = path.join(
     desktopDirectory,
     "generated-native",
-    `darwin-${architecture}`,
-    "opensteer-chrome-native-host",
+    `${operatingSystem === "win32" ? "windows" : operatingSystem}-${architecture}`,
+    name,
   );
   await assertRegularFile(source, "Chrome native messaging host binary source");
-  const binary = path.join(directory, "opensteer-chrome-native-host");
+  const binary = path.join(directory, name);
   await copyFile(source, binary);
-  await setArtifactMode(binary, "executable", "darwin");
+  await setArtifactMode(binary, "executable", operatingSystem);
 }
 
 async function stageIphoneBridge(

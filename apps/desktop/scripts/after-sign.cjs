@@ -456,26 +456,15 @@ function verifySignedWindowsDesktop(context) {
       );
     }
   }
-  // Every program the bundle declares, including the harness runtimes the
-  // Runner spawns, must carry a valid signature and the app's architecture.
-  const personalExecutables = [
-    ...new Set([
-      ...Object.values(personalManifest.entrypoints),
-      ...(personalManifest.legacyPostgres ? [personalManifest.legacyPostgres.postgres] : []),
-      ...Object.values(personalManifest.harnesses),
-    ]),
-  ].map((program) => join(personalRoot, ...program.split("/")));
-  const sharpNativeLibraries = personalManifest.files
-    .filter(
-      ({ path }) =>
-        path.startsWith("services/node_modules/@img/sharp-") && /\.(?:node|dll)$/u.test(path),
-    )
-    .map(({ path }) => join(personalRoot, ...path.split("/")));
+  const personalPrograms = windowsSignedPrograms(
+    personalManifest,
+    shippedHarnessArtifactModes(),
+  ).map((program) => join(personalRoot, ...program.split("/")));
   const expectedSigner = authenticodeIdentity(applicationPath);
   for (const signedPath of [
     processSupervisorPath,
-    ...personalExecutables,
-    ...sharpNativeLibraries,
+    join(resources, "chrome-native-host", "opensteer-chrome-native-host.exe"),
+    ...personalPrograms,
   ]) {
     const signer = authenticodeIdentity(signedPath);
     if (signer.thumbprint !== expectedSigner.thumbprint) {
@@ -483,6 +472,36 @@ function verifySignedWindowsDesktop(context) {
     }
   }
 }
+
+/**
+ * Every Windows program the Personal runtime ships, as manifest paths: its entrypoints, the
+ * harness runtimes the Runner spawns, workerd and its libraries, and Sharp's native libraries.
+ * Authenticode signs PE files only; a harness that ships as a script runs under the signed
+ * Node, so it has no signature of its own to check.
+ */
+function windowsSignedPrograms(manifest, harnessModes) {
+  const programs = [
+    ...new Set([
+      ...Object.values(manifest.entrypoints),
+      ...(manifest.legacyPostgres ? [manifest.legacyPostgres.postgres] : []),
+      ...Object.entries(manifest.harnesses)
+        .filter(([kind]) => harnessModes[kind] === "executable")
+        .map(([, program]) => program),
+      ...manifest.files
+        .map(({ path }) => path)
+        .filter(
+          (path) =>
+            /node_modules\/@cloudflare\/workerd-[^/]+\/bin\/[^/]+\.(?:exe|dll)$/u.test(path) ||
+            (path.startsWith("services/node_modules/@img/sharp-") && /\.(?:node|dll)$/u.test(path)),
+        ),
+    ]),
+  ];
+  const notPortableExecutable = programs.find((program) => !/\.(?:exe|dll|node)$/u.test(program));
+  if (notPortableExecutable)
+    throw new Error(`Windows program ${notPortableExecutable} is not a signable PE file.`);
+  return programs;
+}
+module.exports.windowsSignedPrograms = windowsSignedPrograms;
 
 function authenticodeIdentity(filePath) {
   const script = [

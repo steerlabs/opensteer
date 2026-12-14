@@ -160,7 +160,7 @@ import {
 import { AgentDirectoryCache } from "../mcp/connections/agent-directory.js";
 import { AgentConnectionStore, recoverAssignmentResultWaits } from "@opensteer/database";
 import { createHmac, randomUUID } from "node:crypto";
-import { personalHomeKind, personalHomeKindOption } from "./home-kind.js";
+import { homeHealthKind, personalHomeKind, personalHomeKindOption } from "./home-kind.js";
 import { HomeProblems, problemReportDestination } from "../problems/home-problems.js";
 import { withFolderPluginPackage } from "../plugins/folder-plugin-package.js";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
@@ -4366,7 +4366,7 @@ export async function createHostRuntime(
     const homeProblems = new HomeProblems({
       database: store.database,
       dataDirectory: resolve(config.dataDirectory),
-      home: personalHomeKind(config) ?? "other",
+      home: homeHealthKind(config),
       readsMachineStatus: config.machineStatus === "root-maintenance",
       version: process.env.OPENSTEER_RELEASE_VERSION ?? "0.0.0",
       destination: problemReportDestination(config),

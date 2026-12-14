@@ -1,0 +1,86 @@
+name: Desktop packages
+
+# Packages Opensteer for Windows x64 and Linux x64 from this commit, unsigned, and launches
+# each package with isolated data until its Home is healthy. No release publishes either yet
+# (release.yml ships the Mac app), so this gates nothing. It runs when packaging changes, and
+# daily for changes that reach a package through what it bundles.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - apps/desktop/build/**
+      - apps/desktop/electron-builder*.yml
+      - apps/desktop/scripts/**
+      - scripts/build-desktop-*.ts
+      - .github/scripts/ci-desktop-smoke-windows.mjs
+      - .github/scripts/run-as-standard-user.ps1
+      - .github/workflows/desktop-packages.yml
+  push:
+    branches:
+      - main
+    paths:
+      - apps/desktop/build/**
+      - apps/desktop/electron-builder*.yml
+      - apps/desktop/scripts/**
+      - scripts/build-desktop-*.ts
+      - .github/scripts/ci-desktop-smoke-windows.mjs
+      - .github/scripts/run-as-standard-user.ps1
+      - .github/workflows/desktop-packages.yml
+  schedule:
+    - cron: "47 5 * * *"
+  workflow_dispatch: null
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-packages-${{ github.event.pull_request.number || github.sha }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            runner: ubuntu-24.04
+          - platform: windows
+            runner: windows-2025
+    name: package (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+      - name: Build and package Opensteer
+        shell: bash
+        run: pnpm desktop:build-release:${{ matrix.platform }} --out "$RUNNER_TEMP/desktop-build" --unsigned
+      - name: Launch check
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          # Chromium's sandbox needs unprivileged user namespaces, which Ubuntu restricts.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          xvfb-run -a -s "-screen 0 1280x1024x24" pnpm --filter @opensteer/desktop exec tsx scripts/smoke-desktop-app.ts --executable release/linux-unpacked/opensteer --artifacts-dir "$RUNNER_TEMP/launch-check"
+      # Hosted runners run steps as an administrator, and PostgreSQL refuses one.
+      - name: Launch check as a standard user
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |-
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\launch" | Out-Null
+          ./.github/scripts/run-as-standard-user.ps1 `
+            -Script .github/scripts/ci-desktop-smoke-windows.mjs `
+            -Writable "$env:RUNNER_TEMP\launch" `
+            -Variables PATH,CI,RUNNER_TEMP
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-package-${{ matrix.platform }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/desktop-build/build-inputs.json
+            ${{ runner.temp }}/launch-check
+            ${{ runner.temp }}/launch/launch-check
+          if-no-files-found: ignore

@@ -594,7 +594,7 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     const device = async (input: {
       readonly name: string;
       readonly kind: "computer" | "phone";
-      readonly platform: "macos" | "ios";
+      readonly platform: "macos" | "windows" | "linux" | "ios";
       readonly removed?: boolean;
     }): Promise<DeviceId> => {
       const id = DeviceIdSchema.parse(createId("device"));
@@ -616,6 +616,8 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
       return id;
     };
     const studio = await device({ name: "Studio Mac", kind: "computer", platform: "macos" });
+    const desk = await device({ name: "Desk PC", kind: "computer", platform: "windows" });
+    const box = await device({ name: "Build box", kind: "computer", platform: "linux" });
     const phone = await device({ name: "iPhone", kind: "phone", platform: "ios" });
     const gone = await device({
       name: "Old Mac",
@@ -646,9 +648,19 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     await expect(
       resolveMainComputerTarget(database, { kind: "device", deviceId: studio }, {}),
     ).resolves.toEqual({ kind: "device", deviceId: studio, name: "Studio Mac" });
+    // Opensteer can move to any computer its app runs on.
+    await expect(
+      resolveMainComputerTarget(database, { kind: "device", deviceId: desk }, {}),
+    ).resolves.toEqual({ kind: "device", deviceId: desk, name: "Desk PC" });
+    await expect(
+      resolveMainComputerTarget(database, { kind: "device", deviceId: box }, {}),
+    ).resolves.toEqual({ kind: "device", deviceId: box, name: "Build box" });
     await expect(
       resolveMainComputerTarget(database, { kind: "device", deviceId: phone }, {}),
-    ).rejects.toMatchObject({ code: "conflict" });
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: "Only a Mac, Windows PC or Linux computer can become the main computer.",
+    });
     await expect(
       resolveMainComputerTarget(database, { kind: "device", deviceId: gone }, {}),
     ).rejects.toMatchObject({ code: "not_found" });

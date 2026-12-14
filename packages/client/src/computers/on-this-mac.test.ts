@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MachineSummarySchema } from "@opensteer/protocol";
-import { onThisMacRows } from "./on-this-mac.js";
+import { onThisComputerTitle, onThisMacRows } from "./on-this-mac.js";
 
 const machine = (fields: { kind: "home" | "computer"; platform: string }) =>
   MachineSummarySchema.parse({
@@ -21,15 +21,39 @@ const machine = (fields: { kind: "home" | "computer"; platform: string }) =>
   });
 
 describe("onThisMacRows", () => {
-  it("shows nothing for a device that is not a Mac", () => {
+  it("shows nothing for a device the app does not run on", () => {
     expect(
       onThisMacRows({
-        machine: machine({ kind: "computer", platform: "linux" }),
+        machine: machine({ kind: "computer", platform: "android" }),
         here: false,
         chrome: null,
         imessage: null,
       }),
     ).toBeNull();
+    expect(onThisComputerTitle(machine({ kind: "computer", platform: "ios" }))).toBeNull();
+  });
+
+  it("shows only Chrome sign-ins on a Windows or Linux computer", () => {
+    for (const [platform, title] of [
+      ["windows", "On this PC"],
+      ["linux", "On this computer"],
+    ] as const) {
+      const computer = machine({ kind: "home", platform });
+      expect(onThisComputerTitle(computer)).toBe(title);
+      const rows = onThisMacRows({
+        machine: computer,
+        here: true,
+        chrome: { sources: [{ name: "Work", connected: true }], sites: [{}] },
+        imessage: [{ displayName: "Me", handle: null, status: "connected" }],
+      });
+      expect(rows?.map(({ id }) => id)).toEqual(["chrome"]);
+      expect(
+        onThisMacRows({ machine: computer, here: true, chrome: null, imessage: null }),
+      ).toEqual([]);
+    }
+    expect(onThisComputerTitle(machine({ kind: "computer", platform: "macos" }))).toBe(
+      "On this Mac",
+    );
   });
 
   it("opens Passwords only on the Mac itself", () => {

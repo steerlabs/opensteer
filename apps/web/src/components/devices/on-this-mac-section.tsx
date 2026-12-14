@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import type { MachineSummary } from "@opensteer/protocol";
-import { onThisMacRows, type OnThisMacInput } from "@opensteer/client/computers";
+import {
+  onThisComputerTitle,
+  onThisMacRows,
+  type OnThisMacInput,
+} from "@opensteer/client/computers";
 import { chatScreenHost, unwrapRpcResult } from "@opensteer/client/host";
 import { useShell } from "../app-shell.js";
 import { Icon } from "../icon.js";
@@ -9,8 +13,8 @@ import { useToast } from "../toast.js";
 import { failureWords } from "../use-action.js";
 
 /**
- * A Mac's "On this Mac": its saved passwords and cards, Chrome sign-ins and the iMessage
- * connection. Each is managed where it always is; this only shows where it stands.
+ * A computer's "On this Mac": its Chrome sign-ins, and on a Mac its saved passwords and cards and
+ * the iMessage connection. Each is managed where it always is; this only shows where it stands.
  */
 export function OnThisMacSection({
   here,
@@ -24,35 +28,37 @@ export function OnThisMacSection({
   const toast = useToast();
   const [chrome, setChrome] = useState<OnThisMacInput["chrome"]>(null);
   const [imessage, setImessage] = useState<OnThisMacInput["imessage"]>(null);
+  const title = onThisComputerTitle(machine);
   const mac = machine.device?.platform === "macos";
 
   useEffect(() => {
-    if (!mac) return;
+    if (!title) return;
     let cancelled = false;
     void hostClient.rpc["browser.sources.get"]({})
       .then((result) => {
         if (!cancelled) setChrome(unwrapRpcResult(result));
       })
       .catch(() => undefined);
-    void chatScreenHost(hostClient)
-      .rpc["channels.get"]({})
-      .then((result) => {
-        if (cancelled) return;
-        const dashboard = unwrapRpcResult(result);
-        setImessage(dashboard.accounts.filter((account) => account.provider === "imessage"));
-      })
-      .catch(() => undefined);
+    if (mac)
+      void chatScreenHost(hostClient)
+        .rpc["channels.get"]({})
+        .then((result) => {
+          if (cancelled) return;
+          const dashboard = unwrapRpcResult(result);
+          setImessage(dashboard.accounts.filter((account) => account.provider === "imessage"));
+        })
+        .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [hostClient, mac]);
+  }, [hostClient, mac, title]);
 
   const rows = onThisMacRows({ machine, here, chrome, imessage });
   if (!rows || rows.length === 0) return null;
   return (
     <section aria-labelledby="device-on-this-mac-title" className="settings-group">
       <h2 className="settings-group__title" id="device-on-this-mac-title">
-        On this Mac
+        {title}
       </h2>
       <div className="card">
         {rows.map((row) => (

@@ -7,7 +7,7 @@ export async function readProvenPersonalRuntime(
   source: string,
   expected: {
     architecture: "arm64" | "amd64";
-    operatingSystem: "darwin";
+    operatingSystem: "darwin" | "linux" | "win32";
     runnerSourceRevision?: string | undefined;
     sourceRevision: string;
     version: string;

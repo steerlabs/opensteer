@@ -152,6 +152,8 @@ const maxResultBytes = 64 * 1_024;
 /** Where a script runs on this Home's own computer, by what this Home is (T4). */
 const homeScriptPlaces: Readonly<Record<HostHomeKind, CommandScriptPlace>> = {
   mac: { where: "on your Mac", name: null, as: "you" },
+  windows: { where: "on your PC", name: null, as: "you" },
+  linux: { where: "on your computer", name: null, as: "you" },
   "cloud-computer": { where: "on this Cloud Computer", name: null, as: "its user" },
   server: { where: "on this server", name: null, as: "its user" },
 };
