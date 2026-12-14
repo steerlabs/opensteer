@@ -499,7 +499,11 @@ it("supports multiple paired Mac screen drivers per iPhone with identity-hash fe
       idempotencyKey: randomUUID(),
       target: { kind: "existing", deviceId: first.deviceId, expectedGeneration: 1 },
     }),
-  ).rejects.toMatchObject({ code: "conflict", message: /different iPhone/i });
+  ).rejects.toMatchObject({
+    code: "conflict",
+    reason: "different-phone",
+    message: /different iPhone/i,
+  });
 
   // Attach the same iPhone on Mac B (generation 2); Mac A stays attached at generation 1.
   const second = await store.attachIphoneScreen({
@@ -715,7 +719,11 @@ it("refuses adding a second Mac to a legacy Device with NULL identity hash until
       idempotencyKey: randomUUID(),
       target: { kind: "existing", deviceId: legacy.deviceId, expectedGeneration: 2 },
     }),
-  ).rejects.toMatchObject({ code: "conflict", message: /different iPhone/i });
+  ).rejects.toMatchObject({
+    code: "conflict",
+    reason: "different-phone",
+    message: /different iPhone/i,
+  });
   await expect(
     store.attachIphoneScreen({
       sessionId,

@@ -375,6 +375,8 @@ export type PluginServerSecretView = z.infer<typeof PluginServerSecretViewSchema
 
 export const InstalledPluginViewSchema = z.object({
   plugin: PluginSummaryViewSchema,
+  /** This Home accepts expectedAccountAccess when replacing the selection shown here. */
+  checksAccountAccess: z.boolean().optional(),
   requirements: z.array(PluginRequirementViewSchema).max(50),
   importWarnings: z.array(text(1_000)).optional(),
   /**

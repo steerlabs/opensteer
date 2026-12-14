@@ -198,7 +198,7 @@ export function iphoneSetupWords(
       return {
         cue: "On the iPhone",
         detail:
-          "Another iPhone is already set up as this device on another Mac. Plug in that same iPhone, or add this one as a separate device.",
+          "Plug in the iPhone you want to pair with this Mac, then choose Start over. To use this iPhone instead, add it as a separate device.",
         recovery: "restart",
         title: "A different iPhone is plugged in",
         yours: true,

@@ -85,6 +85,12 @@ const conflict = () =>
     code: "conflict",
     message: "The screen driver changed. Refresh this device.",
   });
+const differentPhone = (name: string) =>
+  new OpensteerError({
+    code: "conflict",
+    reason: "different-phone",
+    message: `A different iPhone is connected. Plug in ${name} to set up its screen.`,
+  });
 async function requirePerson(transaction: Transaction<DatabaseSchema>, input: IphoneScreenActor) {
   const deployment = await transaction
     .selectFrom("deployments")
@@ -679,10 +685,7 @@ export async function attachIphoneScreen(
         for (const id of join.fold) {
           const row = await requireScreenPhone(transaction, id, input.userId, deploymentId);
           if (row.screenIdentityHash !== null && row.screenIdentityHash !== input.identityHash)
-            throw new OpensteerError({
-              code: "conflict",
-              message: `A different iPhone is connected. Plug in ${row.name} to set up its screen.`,
-            });
+            throw differentPhone(row.name);
           fold.push(row.id);
         }
         const slots = await transaction
@@ -730,11 +733,7 @@ export async function attachIphoneScreen(
             (slot) => slot.runnerId !== input.driverRunnerId && slot.detachedAt === null,
           );
           if (bound.screenIdentityHash !== null && input.identityHash !== undefined) {
-            if (bound.screenIdentityHash !== input.identityHash)
-              throw new OpensteerError({
-                code: "conflict",
-                message: `A different iPhone is connected. Plug in ${bound.name} to set up its screen.`,
-              });
+            if (bound.screenIdentityHash !== input.identityHash) throw differentPhone(bound.name);
           } else if (otherAttached) {
             if (input.identityHash === undefined)
               throw new OpensteerError({
@@ -742,18 +741,11 @@ export async function attachIphoneScreen(
                 message:
                   "Update Opensteer on this Mac before adding it to an iPhone that another Mac already uses.",
               });
-            if (bound.screenIdentityHash === null)
-              throw new OpensteerError({
-                code: "conflict",
-                message:
-                  "Update and open Opensteer on the Mac this iPhone already works with, so it can confirm this iPhone before another Mac is added.",
-              });
-            if (bound.screenIdentityHash !== input.identityHash)
-              throw new OpensteerError({
-                code: "conflict",
-                message:
-                  "A different iPhone is connected. Plug in the same iPhone to add this Mac.",
-              });
+            throw new OpensteerError({
+              code: "conflict",
+              message:
+                "Update and open Opensteer on the Mac this iPhone already works with, so it can confirm this iPhone before another Mac is added.",
+            });
           } else {
             // If an older Desktop re-attaches as the sole driver without supplying an identity
             // hash, clear any previously stored hash to NULL so a different physical phone

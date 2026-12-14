@@ -712,6 +712,7 @@ describe("the person's plugin API", () => {
     const result = await reads["plugins.get"]({ pluginId: "p0" }, context(ownerId));
     if (!result.ok) throw new Error("refused");
     const view = hostApi["plugins.get"].success.parse(result.data);
+    expect(view.checksAccountAccess).toBe(true);
     expect(view.tools?.map(({ name }) => name)).toEqual(
       Array.from({ length: 600 }, (_, index) => `tool_${index}`)
         .sort()

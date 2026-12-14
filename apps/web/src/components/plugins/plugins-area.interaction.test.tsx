@@ -259,6 +259,7 @@ it("limits one user account and can restore access for future accounts", async (
   }));
   plugin.links.push({ requirement: "linear", account: "acc_linear_home" });
   await mount("/settings/plugins/installed/plg_linear", client);
+  const dispatch = vi.spyOn(client, "dispatch");
   const select = () =>
     document.querySelector<HTMLSelectElement>(
       'select[aria-label="Agent access to Work workspace"]',
@@ -276,7 +277,18 @@ it("limits one user account and can restore access for future accounts", async (
       { accountId: "acc_linear_home", access: "read-write" },
     ]),
   );
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({ type: "plugins.access.set", expectedAccountAccess: null }),
+  );
+  const selected = plugin.accountAccess;
   await press("Allow all current and future accounts");
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "plugins.access.set",
+      accountAccess: null,
+      expectedAccountAccess: selected,
+    }),
+  );
   await until(() => select()?.value === "read-write", "the selection was cleared");
   expect(plugin.accountAccess).toBeUndefined();
 });

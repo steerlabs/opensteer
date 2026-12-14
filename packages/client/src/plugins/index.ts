@@ -244,16 +244,21 @@ export const activatePluginVersion = (client: PluginsHost, pluginId: string, ver
   command(client, "plugins.version.activate", { pluginId, version });
 export const removePlugin = (client: PluginsHost, pluginId: string) =>
   command(client, "plugins.remove", { pluginId });
-export const setPluginAccess = (
+export const setPluginAccess = (client: PluginsHost, pluginId: string, access: PluginAccess) =>
+  command(client, "plugins.access.set", { pluginId, access });
+/** Account edits replace the selection. Compare the same snapshot the person saw. */
+export const setPluginAccountAccess = (
   client: PluginsHost,
-  pluginId: string,
-  access: PluginAccess,
-  accountAccess?: PluginAccountAccess | null,
+  detail: InstalledPluginView,
+  accountAccess: PluginAccountAccess | null,
 ) =>
   command(client, "plugins.access.set", {
-    pluginId,
-    access,
-    ...(accountAccess === undefined ? {} : { accountAccess }),
+    pluginId: detail.plugin.id,
+    access: "all",
+    accountAccess,
+    ...(detail.checksAccountAccess
+      ? { expectedAccountAccess: detail.plugin.accountAccess ?? null }
+      : {}),
   });
 export const createPluginAccount = (
   client: PluginsHost,

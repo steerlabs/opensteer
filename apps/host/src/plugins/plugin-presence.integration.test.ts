@@ -227,6 +227,21 @@ it("applies a reviewed account change only while the other plugin accounts are u
   expect(await settings.settings(host.ownerId)).toContainEqual(
     expect.objectContaining({ pluginId, accountAccess: changed }),
   );
+  // An older Settings screen changes Personal after the agent changed Work.
+  const olderEdit = {
+    ...set,
+    accountAccess: [{ ...personal, access: "read" }, work],
+    expectedAccountAccess: initial,
+  };
+  expect(
+    await home.dispatch({ ...olderEdit, idempotencyKey: randomUUID() }, { proofFor: olderEdit }),
+  ).toMatchObject({
+    ok: false,
+    error: { code: "conflict" },
+  });
+  expect(await settings.settings(host.ownerId)).toContainEqual(
+    expect.objectContaining({ pluginId, accountAccess: changed }),
+  );
   const stale = await propose({ ...set, accountAccess: initial, expectedAccountAccess: changed });
   await settings.setAccess(host.ownerId, pluginId, "all", undefined, []);
   expect(await stale()).toMatchObject({
