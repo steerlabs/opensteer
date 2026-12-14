@@ -1198,9 +1198,10 @@ export const commandTable: CommandTable = {
     governs: () => resource("plugin-account"),
     secretFields: ["fields"],
   },
+  // One saved name can appear in several plugins. Only Home-wide access covers it.
   "plugins.account.update": {
     family: "plugins",
-    scope: "nameable",
+    scope: "home",
     faces: one("preference"),
     governsKinds: ["plugin-account"],
     governs: (c) => resource("plugin-account", c.accountId),

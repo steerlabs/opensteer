@@ -526,17 +526,6 @@ export class PluginAuthority {
       )
     )
       return { allowed: false, reason: pluginTargetUnavailableReason };
-    // A Home and a connection can each allow writes yet have no writable account in
-    // common. Reflect their intersection in discovery before a tool is picked.
-    if (decision.grants && decision.accountAccess) {
-      for (const [id, accounts] of Object.entries(decision.accountAccess)) {
-        if (decision.grants[id] === "off" || accounts.some((row) => row.access === "read-write"))
-          continue;
-        decision.grants[id] = "read-only";
-        if (decision.visible?.includes(id) && !decision.readOnlyGrant?.includes(id))
-          (decision.readOnlyGrant ??= []).push(id);
-      }
-    }
     return decision;
   }
   async #decide(

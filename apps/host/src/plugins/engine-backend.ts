@@ -122,8 +122,8 @@ function engineGrantPolicy(
       const selection = accountAccess?.[app];
       if (!selection)
         return [{ app, tools: { kind: access === "read-only" ? "readOnly" : "all" } }];
-      // Executor uses the app target for calls with zero user accounts (including an
-      // empty many() slot). It never grants access to a user account.
+      // The app target covers calls with zero user accounts, including an empty
+      // many() slot. The app can still write using its own account.
       const targets = (rows: typeof selection) => [
         { kind: "app" as const },
         ...rows.map(({ accountId }) => ({
@@ -133,7 +133,7 @@ function engineGrantPolicy(
       ];
       const read: GrantApp = { app, tools: { kind: "readOnly" }, targets: targets(selection) };
       const writable = selection.filter((row) => row.access === "read-write");
-      return access === "read-only" || !writable.length
+      return access === "read-only"
         ? [read]
         : [read, { app, tools: { kind: "all" }, targets: targets(writable) }];
     }),

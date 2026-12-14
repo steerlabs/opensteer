@@ -418,6 +418,7 @@ export function ToggleRow(props: {
  * line if needed. More open as a menu from the row naming the current choice.
  */
 export function ChoiceRow(props: {
+  readonly disabled?: boolean | undefined;
   readonly choices: readonly { readonly value: string; readonly label: string }[];
   /** Always a menu from the row naming the choice. */
   readonly menu?: boolean | undefined;
@@ -439,6 +440,7 @@ export function ChoiceRow(props: {
           {props.choices.map((choice) => (
             <FilterChip
               key={choice.value}
+              enabled={props.disabled !== true}
               selected={choice.value === props.value}
               onClick={() => props.onChange(choice.value)}
             >
@@ -457,9 +459,18 @@ export function ChoiceRow(props: {
     );
   const current = props.choices.find((choice) => choice.value === props.value)?.label ?? "";
   return (
-    <DropdownMenu expanded={open} onDismissRequest={() => setOpen(false)}>
+    <DropdownMenu
+      expanded={open && props.disabled !== true}
+      onDismissRequest={() => setOpen(false)}
+    >
       <DropdownMenu.Trigger>
-        <LinkRow detail={current} onPress={() => setOpen(true)} title={props.title} trailing="▾" />
+        <LinkRow
+          disabled={props.disabled}
+          detail={current}
+          onPress={() => setOpen(true)}
+          title={props.title}
+          trailing="▾"
+        />
       </DropdownMenu.Trigger>
       <DropdownMenu.Items>
         {props.choices.map((choice) => (

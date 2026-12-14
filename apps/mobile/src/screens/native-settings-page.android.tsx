@@ -136,6 +136,7 @@ function Row_({ row }: { readonly row: NativeSettingsRow }): ReactNode {
       return (
         <ChoiceRow
           choices={row.choices}
+          disabled={row.disabled}
           menu={row.menu}
           onChange={row.onChange}
           title={row.label}

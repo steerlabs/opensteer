@@ -327,6 +327,7 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
           key: "access",
           kind: "chips",
           label: "Agents may use",
+          disabled: action.pending !== null,
           value: current,
           choices: pluginAccessChoices,
           onChange: (value) => {
@@ -341,6 +342,7 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
               kind: "chips",
               label: row.label,
               menu: true,
+              disabled: action.pending !== null,
               value: row.value,
               choices: row.choices,
               onChange: (value) => saveAccounts(row.change(value as AccountChoice)),
@@ -352,6 +354,7 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
                 key: "all-accounts",
                 kind: "button" as const,
                 label: "Allow all current and future accounts",
+                disabled: action.pending !== null,
                 onPress: () => saveAccounts(null),
               },
             ]

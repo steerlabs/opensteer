@@ -121,7 +121,6 @@ export class PluginToolHandlers {
     const access = (id: string) => {
       const configured = settings.find((s) => s.pluginId === id)?.access ?? "all";
       if (configured === "off") return configured;
-      if (accountAccess?.[id]?.every((row) => row.access === "read")) return "read-only";
       if (!grant) return configured;
       return grantHolds(grant, id, true)
         ? configured

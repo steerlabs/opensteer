@@ -16,8 +16,10 @@ In **Plugins**, open a plugin and choose **Edit** beside a connected account.
 You can also open **Connected accounts** to edit a saved account. Give it a
 name like “Work” and an optional description. The change appears everywhere
 that account is linked in Opensteer. Your calendar names in Google stay the
-same. Agents with permission to edit the saved account use the same
-`plugins.account.update` command.
+same. Agents with Home-wide access can use `plugins.account.update`. Sharing a
+plugin with an agent lets it use the account within the access you grant.
+Even write access through that plugin leaves the shared name and description
+under your control.
 
 Under **Agent access**, each user account can be **Off**, **Read only** or
 **Read and write**. All accounts are included by default. Once you choose

@@ -3048,10 +3048,11 @@ test("account selections reach discovery, direct calls and programs before plugi
           content:
             file.content.slice(0, file.content.indexOf("export default")) +
             `
-    export default defineApp({user:{accounts:{service:service.many()}}},async ({user})=>({
+    export default defineApp({app:{accounts:{shared:service}},user:{accounts:{service:service.many()}}},async ({app,user})=>({
       tools:router({
         list:query({input:object({})},async()=>user.accounts.service.map(a=>a.id)),
         write:mutation({input:object({})},async()=>user.accounts.service.map(a=>a.id)),
+        shared:mutation({input:object({})},async()=>({app:app.accounts.shared.id,user:user.accounts.service.map(a=>a.id)})),
       })
     }));
   `,
@@ -3064,10 +3065,13 @@ test("account selections reach discovery, direct calls and programs before plugi
   if (installed.status !== "installed") throw new Error(JSON.stringify(installed));
   const { id, slug, requirements } = installed.plugin;
   const target = { plugin: id, requirement: "service", scope: "user" as const };
-  const link = async (label: string) => {
+  const link = async (
+    label: string,
+    slot: { plugin: string; requirement: string; scope: "user" | "app" } = target,
+  ) => {
     const account = await service.createApiKeyAccount(
       {
-        provider: requirements.accounts.service!.provider,
+        provider: requirements.accounts[slot.requirement]!.provider,
         method: "key",
         label,
         fields: { token: "fixture-" + label },
@@ -3076,14 +3080,15 @@ test("account selections reach discovery, direct calls and programs before plugi
     );
     await service.linkAccount(
       {
-        ...target,
+        ...slot,
         account: account.id,
-        consent: await service.reviewAccountLink(target, ownerContext),
+        consent: await service.reviewAccountLink(slot, ownerContext),
       },
       ownerContext,
     );
     return account.id;
   };
+  const shared = await link("App", { plugin: id, requirement: "shared", scope: "app" });
   const work = await link("Work");
   const personalId = await link("Personal");
   const selection = [
@@ -3092,6 +3097,21 @@ test("account selections reach discovery, direct calls and programs before plugi
   ];
   const caller = await connect("full-access", "read-write", id, false, selection);
   const other = await link("Other");
+  // The account name is shared across the whole Home, even across unrelated plugins.
+  // A selected connection may use the account without editing that shared identity.
+  const editLabel = (accountId: string) =>
+    call(
+      caller,
+      "opensteer_command",
+      {
+        command: { type: "plugins.account.update", accountId, label: "Changed by a connection" },
+      },
+      true,
+    );
+  const missingAccount = await editLabel("acc_missing");
+  expect(missingAccount).toMatchObject({ error: { code: "not_found" } });
+  expect(await editLabel(personalId)).toEqual(missingAccount);
+  expect(await editLabel(work)).toEqual(missingAccount);
   const listing = await call(caller, "discover", { id: `tools.${slug}` });
   expect(JSON.stringify(listing)).not.toContain(other);
   expect(JSON.stringify(listing)).toContain("list");
@@ -3118,7 +3138,13 @@ test("account selections reach discovery, direct calls and programs before plugi
     result: { execution: { value: { ok: true, value: [work] } } },
   });
   const narrowed = await call(caller, "discover", { id: `tools.${slug}` });
-  expect(narrowed.items).not.toContainEqual(expect.objectContaining({ id: `tools.${slug}.write` }));
+  expect(narrowed.items).toContainEqual(expect.objectContaining({ id: `tools.${slug}.shared` }));
+  // Home and connection have no writable user account in common. A mutation can
+  // still use the app's own account, and receives no user accounts.
+  const appOnly = {
+    result: { execution: { value: { ok: true, value: { app: shared, user: [] } } } },
+  };
+  expect(await invoke(caller, "shared")).toMatchObject(appOnly);
   expect(JSON.stringify(narrowed)).not.toContain(personalId);
   const native = await run("full-access");
   expect(
@@ -3134,13 +3160,13 @@ test("account selections reach discovery, direct calls and programs before plugi
   expect(await call(native, "opensteer_plugin_list", { pluginId: id })).toMatchObject({
     plugins: [
       {
-        links: [
+        links: expect.arrayContaining([
           expect.objectContaining({
             account: work,
             label: "Work calendar",
             description: "Team events",
           }),
-        ],
+        ]),
       },
     ],
   });
@@ -3155,8 +3181,9 @@ test("account selections reach discovery, direct calls and programs before plugi
     accessChanged: false,
   });
   expect(await call(native, "opensteer_plugin_list", { pluginId: id })).toMatchObject({
-    plugins: [{ status: "active", links: [] }],
+    plugins: [{ status: "active", access: "all", links: [{ scope: "app", account: shared }] }],
   });
+  expect(await invoke(native, "shared")).toMatchObject(appOnly);
   const receipt = await call(native, "plugin_resume", resume);
   expect(receipt).toMatchObject({ ...resume, status: "completed" });
   expect(receipt).not.toHaveProperty("result");

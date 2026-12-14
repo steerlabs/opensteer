@@ -2660,14 +2660,14 @@
             "a": "now",
             "b": "ask",
             "c": "now",
-            "d": "now"
+            "d": "not_found"
           }
         }
       ],
-      "note": "Changes the account label and description across plugins. Links and permissions stay the same.",
+      "note": "The name and description apply across plugins. Only Home-wide access covers these edits. Links and permissions stay the same.",
       "effect": {
         "where": "outside",
-        "why": "plugin-owner-api.ts:686 calls the engine's account metadata update",
+        "why": "plugin-owner-api.ts:712 calls the engine's account metadata update",
         "ongoing": false
       }
     },

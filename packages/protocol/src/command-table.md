@@ -152,7 +152,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `plugins.remove` | a plugin ← `pluginId` | destroy | now | ask | now | ask | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `plugins.access.set` | agents' access to a plugin ← `pluginId`,`access`; lower narrow / higher approve | narrow / approve | now/ask | ask | now/ask | now/ask |  |
 | `plugins.account.create` | an API-key account ← `pluginId`, fields | secret | ask | ask | ask | ask | today's `access_request` (kind `plugin-account`) |
-| `plugins.account.update` | a saved plugin account ← `accountId` | preference | now | ask | now | now | Changes the account label and description across plugins. Links and permissions stay the same. |
+| `plugins.account.update` | a saved plugin account ← `accountId` | preference | now | ask | now | nf | The name and description apply across plugins. Only Home-wide access covers these edits. Links and permissions stay the same. |
 | `plugins.account.remove` | a plugin account | narrow | now | ask | now | now |  |
 | `plugins.account.link` | link an account to a plugin | approve | ask | ask | ask | ask | today's `access_request` (kind `plugin-account`) |
 | `plugins.account.unlink` | same | narrow | now | ask | now | now |  |

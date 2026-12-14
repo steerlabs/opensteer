@@ -175,6 +175,51 @@ it("finishes a manual webhook setup that asks for nothing with Done", async () =
   expect(await webhookStep("plg_stripe", "whk_stripe_payments")).toBe("done");
 });
 
+it("disables every account access control until a pending edit is saved", async () => {
+  const client = await host();
+  const plugin = client.enginePlugins.find("plg_linear")!;
+  plugin.requirements = plugin.requirements.map((r) => ({
+    ...r,
+    scope: "user",
+    cardinality: "many",
+  }));
+  plugin.links.push({ requirement: "linear", account: "acc_linear_home" });
+  plugin.accountAccess = [{ accountId: "acc_linear_work", access: "read" }];
+  await render(detail("plg_linear"));
+  const access = () => page().sections.find((s) => s.key === "access")!.rows;
+  await until(
+    () => has(undefined, "Allow all current and future accounts"),
+    "loaded account selection",
+  );
+  const work = access().find((r) => r.key === "access-acc_linear_work");
+  if (work?.kind !== "chips") throw new Error("Account picker missing");
+  const gate = Promise.withResolvers<void>();
+  const dispatch = client.dispatch.bind(client);
+  vi.spyOn(client, "dispatch").mockImplementationOnce(async (...args) => {
+    await gate.promise;
+    return dispatch(...args);
+  });
+  try {
+    await act(async () => work.onChange("read-write"));
+    expect(access().map((r) => r.key)).toEqual(
+      expect.arrayContaining([
+        "access",
+        "access-acc_linear_work",
+        "access-acc_linear_home",
+        "all-accounts",
+      ]),
+    );
+    for (const control of access()) expect(control).toMatchObject({ disabled: true });
+  } finally {
+    gate.resolve();
+  }
+  await until(
+    () => access().every((r) => !("disabled" in r && r.disabled)),
+    "account controls enabled",
+  );
+  expect(plugin.accountAccess).toEqual([{ accountId: "acc_linear_work", access: "read-write" }]);
+});
+
 it("keeps the legacy account actions on an older Home", async () => {
   const client = await host();
   vi.spyOn(client, "pluginAccountAccessAvailable").mockReturnValue(false);
