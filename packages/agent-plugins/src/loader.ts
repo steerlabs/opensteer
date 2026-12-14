@@ -1,7 +1,7 @@
 import { maximumSkillBytes } from "@opensteer/shared/agentSkills";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { isRecord } from "@opensteer/shared/isRecord";
-import { setFileMode } from "@opensteer/shared/privateFiles";
+import { setFileMode, readBoundedRegularFile } from "@opensteer/shared/privateFiles";
 import type { Stats } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
@@ -16,6 +16,27 @@ import { PluginDeviceSchema } from "@opensteer/integration-core/models";
 import { z } from "zod";
 import { parse as parseYaml } from "yaml";
 
+import {
+  comparePaths,
+  digestOf,
+  matchingManifest,
+  pluginPackageManifest,
+  PluginPackageMismatchError,
+  restoreSnapshot,
+  retryPluginFileOperation,
+  snapshotManifestName,
+  type SnapshotFile,
+} from "./snapshot.js";
+export {
+  legacyPackageFormats,
+  pluginPackageFormat,
+  pluginPackageManifest,
+  PluginPackageMismatchError,
+  pluginSnapshotDigest,
+  retryPluginFileOperation,
+  type SnapshotFile,
+} from "./snapshot.js";
+
 const maximumArguments = 256;
 const maximumEnvironmentEntries = 128;
 const maximumPackageBytes = 64 * 1_024 * 1_024;
@@ -24,8 +45,6 @@ const maximumPackageFileBytes = 16 * 1_024 * 1_024;
 export const maximumLocalServerFolderFiles = 10_000;
 /** The files a package may hold, its generated registration file included. */
 export const maximumPluginPackageFiles = maximumLocalServerFolderFiles + 1;
-/** The definition of a package digest; a change to what it covers is a new format. */
-export const pluginPackageFormat = "opensteer.plugin-package/2";
 /** The validated registration the Host writes into every local-server package. */
 export const localServerRegistrationFile = "local-server-registration.json";
 
@@ -294,15 +313,17 @@ async function loadSkills(
   return loaded;
 }
 
-export interface SnapshotFile {
-  readonly bytes: Buffer;
-  readonly mode: number;
-  readonly path: string;
-}
-
 export async function readPluginSnapshot(
   sourceRoot: string,
   maximumFiles = maximumPluginPackageFiles,
+): Promise<SnapshotFile[]> {
+  return readSnapshot(sourceRoot, maximumFiles);
+}
+
+async function readSnapshot(
+  sourceRoot: string,
+  maximumFiles: number,
+  digest?: string,
 ): Promise<SnapshotFile[]> {
   await requireRealDirectory(sourceRoot, "Local-server package snapshot");
   const found: {
@@ -312,12 +333,28 @@ export async function readPluginSnapshot(
     readonly size: number;
   }[] = [];
   let totalBytes = 0;
+  let metadata: Buffer | undefined;
   const visit = async (directory: string, relativeDirectory: string): Promise<void> => {
     const directories: [string, string][] = [];
     await eachConcurrently(await readdir(directory), async (name) => {
       const relativePath = relativeDirectory ? `${relativeDirectory}/${name}` : name;
       const path = join(directory, name);
       const stat = await lstat(path);
+      if (relativePath === snapshotManifestName && !stat.isDirectory()) {
+        const invalid = () => new PluginPackageMismatchError();
+        const content = await readBoundedRegularFile(path, maximumPackageBytes, {
+          invalidFileError: invalid,
+          changedError: invalid,
+          sizeError: invalid,
+        });
+        if (!content) throw invalid();
+        if (digest === undefined || digestOf(content) === digest) {
+          metadata = content;
+          return;
+        }
+        if (process.platform === "win32") throw invalid();
+        // A legacy POSIX package may have had an ordinary file with this name.
+      }
       if (stat.isSymbolicLink())
         throw new Error(`Local-server package contains symlink ${relativePath}`);
       if (stat.isDirectory()) {
@@ -347,14 +384,32 @@ export async function readPluginSnapshot(
       throw new Error(`Local-server package file ${relativePath} changed while it was read`);
     files.push({ bytes, mode, path: relativePath });
   });
-  return files;
+  try {
+    if (metadata) return restoreSnapshot(files, metadata.toString("utf8"));
+    if (digest !== undefined) matchingManifest(files, digest);
+    return files;
+  } catch (error) {
+    for (const file of files) file.bytes.fill(0);
+    throw error;
+  }
 }
 
 /** Writes a package's files into a new private directory, each with its own mode. */
 export async function writePluginSnapshot(
   root: string,
   files: readonly SnapshotFile[],
+  digest?: string,
 ): Promise<void> {
+  const manifest =
+    digest === undefined ? pluginPackageManifest(files) : matchingManifest(files, digest);
+  await writeSnapshot(root, files, manifest);
+}
+
+async function writeSnapshot(
+  root: string,
+  files: readonly SnapshotFile[],
+  manifest: string | undefined,
+) {
   await mkdir(root, { mode: 0o700 });
   const directories = new Set(
     files.flatMap(({ path }) => {
@@ -367,8 +422,10 @@ export async function writePluginSnapshot(
   await eachConcurrently(files, async (file) => {
     const target = join(root, ...file.path.split("/"));
     await writeFile(target, file.bytes, { flag: "wx", mode: file.mode });
-    await setFileMode(target, file.mode);
+    if (process.platform !== "win32") await setFileMode(target, file.mode);
   });
+  if (manifest !== undefined)
+    await writeFile(join(root, snapshotManifestName), manifest, { flag: "wx", mode: 0o600 });
 }
 
 /** Runs `work` over every item, a bounded number at a time; the first failure fails the whole. */
@@ -393,59 +450,13 @@ async function eachConcurrently<T>(
   );
 }
 
-/**
- * What a package digest names, as canonical JSON: the format, then every file once, ordered by
- * the UTF-8 bytes of its path, as its path, mode, size and the SHA-256 of its bytes. The order the
- * files were read in does not matter, and no two different file trees share one manifest.
- */
-export function pluginPackageManifest(files: readonly SnapshotFile[]): string {
-  const entries = files
-    .map(({ path, mode, bytes }) => {
-      if (
-        !path ||
-        path.includes("\\") ||
-        path.includes("\0") ||
-        path.split("/").some((part) => !part || part === "." || part === "..")
-      )
-        throw new Error(`Plugin package path ${JSON.stringify(path)} is not a relative file path`);
-      if (!Number.isInteger(mode) || mode < 0 || mode > 0o777)
-        throw new Error(`Plugin package file ${path} has an invalid mode`);
-      return {
-        path,
-        mode,
-        size: bytes.byteLength,
-        sha256: createHash("sha256").update(bytes).digest("hex"),
-      };
-    })
-    .sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)));
-  for (let index = 1; index < entries.length; index += 1)
-    if (entries[index]!.path === entries[index - 1]!.path)
-      throw new Error(`Plugin package lists ${entries[index]!.path} twice`);
-  return canonicalJson({ format: pluginPackageFormat, files: entries });
-}
-
-/** A package's digest: the SHA-256 of its manifest, the one definition every reader checks. */
-export function pluginSnapshotDigest(files: readonly SnapshotFile[]): string {
-  return createHash("sha256").update(pluginPackageManifest(files)).digest("hex");
-}
-
 /** A stored package's files, read once and refused unless they are exactly what `digest` names. */
 export async function readVerifiedPluginSnapshot(
   root: string,
   digest: string,
 ): Promise<SnapshotFile[]> {
-  const files = await readPluginSnapshot(root);
-  if (pluginSnapshotDigest(files) === digest) return files;
-  for (const file of files) file.bytes.fill(0);
-  throw new PluginPackageMismatchError();
-}
-
-/** A stored package whose files are no longer what its digest names. */
-export class PluginPackageMismatchError extends Error {
-  constructor() {
-    super("Plugin package files do not match its digest");
-    this.name = "PluginPackageMismatchError";
-  }
+  if (!/^[a-f0-9]{64}$/u.test(digest)) throw new PluginPackageMismatchError();
+  return readSnapshot(root, maximumPluginPackageFiles, digest);
 }
 
 async function snapshotPackage(
@@ -474,7 +485,8 @@ export async function storePluginSnapshot(
   snapshotRoot: string,
   files: readonly SnapshotFile[],
 ): Promise<string> {
-  const digest = pluginSnapshotDigest(files);
+  const manifest = pluginPackageManifest(files);
+  const digest = digestOf(manifest);
   await mkdir(snapshotRoot, { mode: 0o700, recursive: true });
   const destination = join(snapshotRoot, digest);
   try {
@@ -482,19 +494,19 @@ export async function storePluginSnapshot(
     return await verifiedSnapshot(destination, digest);
   } catch (error) {
     if (error instanceof PluginPackageMismatchError)
-      await rm(destination, { force: true, recursive: true });
+      await retryPluginFileOperation(() => rm(destination, { force: true, recursive: true }));
     else if (!isRecord(error) || error.code !== "ENOENT") throw error;
   }
   const temporary = join(snapshotRoot, `.install-${randomUUID()}`);
   try {
-    await writePluginSnapshot(temporary, files);
+    await writeSnapshot(temporary, files, manifest);
     try {
-      await rename(temporary, destination);
+      await retryPluginFileOperation(() => rename(temporary, destination));
     } catch (error) {
       if (!isRecord(error) || !["EEXIST", "ENOTEMPTY"].includes(String(error.code))) throw error;
     }
   } finally {
-    await rm(temporary, { force: true, recursive: true });
+    await retryPluginFileOperation(() => rm(temporary, { force: true, recursive: true }));
     for (const file of files) file.bytes.fill(0);
   }
   // Read back as delivery and launch will, so nothing is approved that later fails verification.
@@ -511,7 +523,7 @@ async function directoryDigest(root: string): Promise<string> {
   const hash = createHash("sha256");
   const visit = async (directory: string): Promise<void> => {
     for (const entry of (await readdir(directory, { withFileTypes: true })).sort((left, right) =>
-      left.name.localeCompare(right.name),
+      comparePaths(left.name, right.name),
     )) {
       const path = join(directory, entry.name);
       const stat = await lstat(path);

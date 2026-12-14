@@ -1,5 +1,5 @@
 import { chmod, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { expect, test } from "vitest";
 import { fixture } from "./loader.test-support.js";
 import {
@@ -32,9 +32,7 @@ test("pins typed registration and package bytes in an immutable snapshot without
       command: join(first.root, "bin/server"),
       args: [await realpath(join(root, "../data/fixture")), "$HOME"],
     });
-    expect(pluginSnapshotDigest(await readPluginSnapshot(first.root))).toBe(
-      first.root.split("/").at(-1),
-    );
+    expect(pluginSnapshotDigest(await readPluginSnapshot(first.root))).toBe(basename(first.root));
     await writeFile(join(root, "bin/server"), "changed");
     expect(await readFile(join(first.root, "bin/server"), "utf8")).toBe("#!/bin/sh\n");
     const changed = await load({
@@ -140,11 +138,11 @@ test("names a file tree by a manifest no other tree shares, whatever order it wa
   const tree = [file("bin/server.txt", "server"), file("bin.txt", "text"), file("Z", "upper")];
   expect(pluginSnapshotDigest(tree)).toBe(pluginSnapshotDigest([...tree].reverse()));
   expect(JSON.parse(pluginPackageManifest(tree))).toEqual({
-    format: "opensteer.plugin-package/2",
+    format: "opensteer.plugin-snapshot/2",
     files: [
-      { path: "Z", mode: 0o644, size: 5, sha256: expect.stringMatching(/^[a-f0-9]{64}$/u) },
-      { path: "bin.txt", mode: 0o644, size: 4, sha256: expect.any(String) },
-      { path: "bin/server.txt", mode: 0o644, size: 6, sha256: expect.any(String) },
+      { path: "Z", executable: false, size: 5, sha256: expect.stringMatching(/^[a-f0-9]{64}$/u) },
+      { path: "bin.txt", executable: false, size: 4, sha256: expect.any(String) },
+      { path: "bin/server.txt", executable: false, size: 6, sha256: expect.any(String) },
     ],
   });
   expect(() => pluginSnapshotDigest([file("a", "1"), file("a", "2")])).toThrow("twice");
@@ -157,7 +155,7 @@ test("a folder whose paths sort differently by name and by path registers and re
     await writeFile(join(root, "bin/server.txt"), "server");
     await writeFile(join(root, "bin.txt"), "text");
     const plugin = await load({ name: "example", launch: { command: "node" } });
-    const digest = plugin.root.split("/").at(-1)!;
+    const digest = basename(plugin.root);
     expect(
       (await readVerifiedPluginSnapshot(plugin.root, digest)).map(({ path }) => path).sort(),
     ).toEqual(["bin.txt", "bin/server.txt", "local-server-registration.json"]);
@@ -167,7 +165,7 @@ test("a stored snapshot altered after registration is refused, and written again
   fixture(async (root, load) => {
     await writeFile(join(root, "server.js"), "approved");
     const plugin = await load({ name: "example", launch: { command: "node" } });
-    const digest = plugin.root.split("/").at(-1)!;
+    const digest = basename(plugin.root);
     await writeFile(join(plugin.root, "server.js"), "changed");
     await expect(readVerifiedPluginSnapshot(plugin.root, digest)).rejects.toBeInstanceOf(
       PluginPackageMismatchError,

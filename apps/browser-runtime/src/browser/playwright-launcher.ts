@@ -46,7 +46,8 @@ import { delay } from "@opensteer/shared/delay";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { ChildProcess } from "node:child_process";
+import { ChildProcess, execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
@@ -294,6 +295,18 @@ export async function probePasskeySecurityState(
   }
 }
 
+/** Wait for taskkill itself as well as the captured Chromium child. The browser can
+ * exit while taskkill is still terminating renderers that hold the profile. */
+async function killWindowsBrowserTree(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (!child.pid || child.pid <= 0) throw new Error("Chromium has no owned process ID.");
+  await promisify(execFile)(
+    path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"),
+    ["/PID", String(child.pid), "/T", "/F"],
+    { windowsHide: true, timeout: 5_000 },
+  );
+}
+
 export class PlaywrightChromiumLauncher implements BrowserLauncher {
   readonly hostCost = "process" as const;
   readonly rendererUsage?: () => BrowserRendererUsage | Promise<BrowserRendererUsage>;
@@ -466,10 +479,11 @@ export class PlaywrightChromiumLauncher implements BrowserLauncher {
           const owned = server;
           await withTimeout(owned.kill(), 1500, {
             timeoutError: () => new Error("Browser probe cleanup timed out."),
-          }).catch(() => {
+          }).catch(async () => {
             this.securityStateAvailable = false;
             try {
-              owned.process().kill("SIGKILL");
+              if (process.platform === "win32") await killWindowsBrowserTree(owned.process());
+              else owned.process().kill("SIGKILL");
             } catch {
               /* An exited child needs no further cleanup. */
             }
@@ -880,21 +894,25 @@ export class PlaywrightChromiumLauncher implements BrowserLauncher {
             () => ({ status: "fulfilled" as const }),
             (reason: unknown) => ({ status: "rejected" as const, reason }),
           );
+          let treeKill: Promise<void> | undefined;
           const force = setTimeout(() => {
             if (ownedProcess.exitCode !== null || ownedProcess.signalCode !== null) return;
             try {
               // Pinned Playwright starts POSIX browsers as process-group leaders.
-              if (process.platform === "win32") ownedProcess.kill("SIGKILL");
-              else process.kill(-ownedProcess.pid!, "SIGKILL");
+              if (process.platform === "win32") {
+                treeKill = killWindowsBrowserTree(ownedProcess);
+                void treeKill.catch(() => this.nativeCloseFailures.add(directory));
+              } else process.kill(-ownedProcess.pid!, "SIGKILL");
             } catch (error) {
               if (nodeErrorCode(error) !== "ESRCH") this.nativeCloseFailures.add(directory);
             }
           }, 1_000);
           force.unref?.();
+          const treeExited = exited.then(() => treeKill);
           try {
             await withTimeout(
               (async () => {
-                await exited;
+                await treeExited;
                 exitProven = true;
                 const result = await protocolClosed;
                 if (result.status === "rejected") throw result.reason;
@@ -919,7 +937,7 @@ export class PlaywrightChromiumLauncher implements BrowserLauncher {
             if (exitProven) release();
             else {
               this.nativeCloseFailures.add(directory);
-              void exited.then(release);
+              void treeExited.then(release, () => {});
             }
           }
         })().finally(() => signal?.removeEventListener("abort", abort));

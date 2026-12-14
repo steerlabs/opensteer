@@ -5,7 +5,7 @@ import { isRecord } from "@opensteer/shared/isRecord";
 import { readBoundedRegularFile } from "@opensteer/shared/privateFiles";
 import { engineDiagnosticSecrets, redactNetworkCredentials } from "@opensteer/shared/safeMessage";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { mkdir, open as openFile, realpath, rm, stat, symlink } from "node:fs/promises";
+import { mkdir, open as openFile, realpath, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import {
   attachmentMaxBytes,
@@ -96,6 +96,7 @@ import {
   assertEngineMayRun,
   checkPiOthersAuthFile,
   checkPiOthersHome,
+  ManagedAuthFile,
   isolateEngineHome,
 } from "@opensteer/harness";
 import { z } from "zod";
@@ -537,6 +538,7 @@ class PiHarnessAdapter implements HarnessAdapter {
         context.providerState,
       );
       return withBackgroundTextDirectory(context, signal, async (directory) => {
+        const auth = new ManagedAuthFile();
         // Background text never reads the person's ambient Pi agent folder.
         const environment =
           context.providerState.kind !== "isolated"
@@ -545,6 +547,7 @@ class PiHarnessAdapter implements HarnessAdapter {
                 PI_CODING_AGENT_DIR: await piAgentDirectoryForOthersTasks(
                   processEnvironment,
                   join(directory, "pi-agent"),
+                  auth,
                 ),
               }
             : processEnvironment;
@@ -580,7 +583,7 @@ class PiHarnessAdapter implements HarnessAdapter {
           },
           signal,
           prompt,
-        );
+        ).finally(() => auth.sync?.());
       });
     });
   }
@@ -693,6 +696,7 @@ class PiHarnessSession implements HarnessSession {
   readonly #toolServers = new Map<string, string>();
   #activeTurn: ActiveTurn | undefined;
   #client: PiRpcClient | undefined;
+  readonly #auth = new ManagedAuthFile();
   #closed = false;
   #handshakeFailure: OpensteerError | undefined;
   #handshakeSeen = false;
@@ -864,6 +868,7 @@ class PiHarnessSession implements HarnessSession {
       run.signal.removeEventListener("abort", abort);
       if (active.stalledCleanup) await active.stalledCleanup;
       if (this.#activeTurn === active) this.#activeTurn = undefined;
+      await this.#auth.sync?.();
     }
   }
 
@@ -993,6 +998,7 @@ class PiHarnessSession implements HarnessSession {
           PI_CODING_AGENT_DIR: await piAgentDirectoryForOthersTasks(
             processEnvironment,
             join(resolve(context.threadStateDirectory), "pi-agent"),
+            this.#auth,
           ),
         }
       : processEnvironment;
@@ -1690,6 +1696,7 @@ class PiHarnessSession implements HarnessSession {
     this.#processLifetime.abort(new Error("Pi session stopped"));
     try {
       await this.#client?.close();
+      await this.#auth.sync?.();
     } finally {
       // `close()` is bounded inside the connection: a transport that has
       // stopped answering must not hold the session's shutdown open.
@@ -2260,13 +2267,12 @@ function piLaunch(dependencies: PiHarnessDependencies): PiLaunch {
  */
 /**
  * Pi's agent folder for a task that is not the person's own, on their own Pi
- * home: a folder of Opensteer's holding only links to their existing
+ * home: a folder of Opensteer's sharing only their existing
  * `auth.json` and `models.json`, which are how Pi signs in. Their
  * `settings.json` (a shell, a command prefix, packages), `SYSTEM.md`,
  * `APPEND_SYSTEM.md`, `AGENTS.md`, prompts, sessions and the projects they
- * trusted stay out. Pi 0.87.1 writes `auth.json` in place through the link
- * (`writeFileSync`), so a refreshed sign-in updates the person's own file
- * rather than copying or replacing it. Caveat: Pi's `FileAuthStorageBackend`
+ * trusted stay out. Pi 0.87.1 writes `auth.json` in place.
+ * Caveat: Pi's `FileAuthStorageBackend`
  * locks with `proper-lockfile` `{ realpath: false }`, so a concurrent refresh
  * from the person's own Pi and an others'-tasks Pi take separate lockfiles.
  * Absent files are skipped so a missing `~/.pi/agent` does not leave dangling
@@ -2275,6 +2281,7 @@ function piLaunch(dependencies: PiHarnessDependencies): PiLaunch {
 export async function piAgentDirectoryForOthersTasks(
   environment: Readonly<Record<string, string>>,
   directory: string,
+  auth = new ManagedAuthFile(),
 ): Promise<string> {
   const check = checkPiOthersHome({ environment, providerState: { kind: "ambient" } });
   if (!check.ok) {
@@ -2284,14 +2291,13 @@ export async function piAgentDirectoryForOthersTasks(
   const theirs = check.sourceDirectory;
   await rm(directory, { force: true, recursive: true });
   await mkdir(directory, { mode: 0o700, recursive: true });
-  // Keep `auth.json` symlinked so OAuth token refreshes write back through to
-  // the person's file; re-check it before every turn.
+  // Share refreshes with the person's login and re-check it before every turn.
   const authSource = join(theirs, "auth.json");
   const authExists = await stat(authSource).then(
     (info) => info.isFile(),
     () => false,
   );
-  if (authExists) await symlink(authSource, join(directory, "auth.json"));
+  if (authExists) await auth.share(authSource, join(directory, "auth.json"));
   // Write a checked private copy of `models.json` rather than symlinking it, so
   // a `!` command added later cannot execute on a running others' task.
   if (check.modelsJsonText !== undefined) {

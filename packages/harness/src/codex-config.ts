@@ -1,3 +1,8 @@
+import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
+import { createHash } from "node:crypto";
+import { link, lstat, readFile, realpath, rm, stat, symlink } from "node:fs/promises";
+import { linkNames } from "./directory-links.js";
+import { homedir } from "node:os";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { readFileSync, statSync } from "node:fs";
@@ -18,24 +23,21 @@ export type CodexOthersHomeCheck =
     }
   | { readonly ok: false; readonly message: string };
 
-/**
- * The person's ambient Codex home from the process environment. Never falls
- * back to `os.homedir()` when no environment is supplied, so tests and callers
- * without an environment fail closed instead of reading the host's `~/.codex`.
- */
+/** An absent environment is not permission to inspect the current user's home. */
 export function codexAmbientHome(
   environment?: Readonly<Record<string, string>>,
 ): string | undefined {
   const configured = environment?.CODEX_HOME?.trim();
   if (configured) return configured;
-  const home = environment?.HOME?.trim();
+  if (!environment || Object.keys(environment).length === 0) return undefined;
+  const home = environment.HOME?.trim() || environment.USERPROFILE?.trim() || homedir();
   if (home) return join(home, ".codex");
   return undefined;
 }
 
 /**
  * Decides whether Codex can run a task that is not the person's own from an
- * Opensteer-owned `CODEX_HOME` that shares their file login without copying it.
+ * Opensteer-owned `CODEX_HOME` that shares their file login.
  *
  * Codex 0.162.0 writes `auth.json` in place through a symbolic link on both
  * login and OAuth token refresh (`FileAuthStorage::save`), while its keyring
@@ -811,4 +813,75 @@ export function parseCodexConfigToml(source: string): Record<string, unknown> {
   }
 
   return root;
+}
+
+/**
+ * Codex and Pi both refresh their file login in place. A hard link shares those
+ * writes on NTFS without requiring the file-symlink privilege. Across volumes,
+ * publish a changed copy only while the original login is still current.
+ */
+export class ManagedAuthFile {
+  sync?: () => Promise<void>;
+
+  async share(source: string, destination: string): Promise<void> {
+    const existing = await lstat(destination, { bigint: true }).catch((error: unknown) => {
+      if (nodeErrorCode(error) !== "ENOENT") throw error;
+      return undefined;
+    });
+    if (existing) {
+      if (existing.isSymbolicLink() && (await linkNames(destination, source))) return;
+      if (existing.isFile()) {
+        const original = await stat(source, { bigint: true });
+        if (existing.ino !== 0n && existing.dev === original.dev && existing.ino === original.ino)
+          return;
+      }
+      await rm(destination, { force: true, recursive: true });
+    }
+    if (process.platform !== "win32") {
+      try {
+        await symlink(source, destination);
+        return;
+      } catch (error) {
+        const code = nodeErrorCode(error);
+        if (code === "EEXIST" && (await linkNames(destination, source))) return;
+        if (code !== "EPERM" && code !== "ENOTSUP") throw error;
+      }
+    }
+
+    const original = await realpath(source);
+    try {
+      await link(original, destination);
+      return;
+    } catch (error) {
+      if (!["EXDEV", "EPERM", "EACCES", "ENOTSUP", "ENOSYS"].includes(nodeErrorCode(error) ?? ""))
+        throw error;
+    }
+
+    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+    const initial = await readFile(original, "utf8");
+    await replacePrivateFileAtomically(destination, initial);
+    let baseline = hash(initial);
+    const changed = new Error("The original file login changed");
+    this.sync = async () => {
+      if (!(await lstat(destination)).isFile())
+        throw new Error("Expected a regular auth.json file");
+      const text = await readFile(destination, "utf8");
+      const next = hash(text);
+      if (next === baseline) return;
+      try {
+        if (!isRecord(JSON.parse(text.replace(/^\uFEFF/u, "")))) throw new Error();
+      } catch {
+        throw new Error("The refreshed auth.json is incomplete");
+      }
+      try {
+        await replacePrivateFileAtomically(original, text, async () => {
+          if (hash(await readFile(original, "utf8")) !== baseline) throw changed;
+        });
+        baseline = next;
+      } catch (error) {
+        // A separate refresh, sign-in or logout wins over a stale managed home.
+        if (error !== changed && nodeErrorCode(error) !== "ENOENT") throw error;
+      }
+    };
+  }
 }

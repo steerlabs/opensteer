@@ -1,19 +1,19 @@
 import { engineActiveVersions } from "./engine-storage.js";
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { z } from "zod";
 import {
   pluginPackageFormat,
-  pluginSnapshotDigest,
-  readPluginSnapshot,
-  readVerifiedPluginSnapshot,
+  legacyPackageFormats,
+  retryPluginFileOperation,
+  storePluginSnapshot,
 } from "@opensteer/agent-plugins";
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import type { PinnedPluginSchema } from "@opensteer/protocol";
 import type { PluginOutput } from "./engine-protocol.js";
 
 const entrySchema = z.strictObject({
-  format: z.literal(pluginPackageFormat),
+  format: z.enum([pluginPackageFormat, ...legacyPackageFormats]),
   pluginId: z.string().regex(/^app_[0-9a-f-]{36}$/u),
   name: z.string().min(1).max(64),
   version: z.string().min(1),
@@ -53,45 +53,27 @@ export class PluginSkillCache {
         file.path.split("/").some((part) => !part || part === "." || part === "..")
       )
         throw new Error("Plugin skill resources must be relative UTF-8 text files");
-      return { path: `skills/${file.path}`, content: file.content };
+      return { path: `skills/${file.path}`, bytes: Buffer.from(file.content), mode: 0o600 };
     });
-    if (new Set(files.map((file) => file.path)).size !== files.length)
-      throw new Error("Plugin skill resources must have unique paths");
-    await mkdir(this.#packages, { recursive: true, mode: 0o700 });
-    const stage = await mkdtemp(join(this.#packages, ".stage-"));
-    try {
-      for (const file of files) {
-        await mkdir(join(stage, file.path, ".."), { recursive: true, mode: 0o700 });
-        await writeFile(join(stage, file.path), file.content, { mode: 0o600, flag: "wx" });
-      }
-      const digest = pluginSnapshotDigest(await readPluginSnapshot(stage));
-      const entry = entrySchema.parse({
-        format: pluginPackageFormat,
-        pluginId,
-        name: bundle.slug,
-        version: bundle.version,
-        digest,
-        hasSkills: files.length > 0,
-        hasPage: bundle.hasPage,
-      });
-      const target = join(this.#packages, digest);
-      try {
-        await rename(stage, target);
-      } catch (error) {
-        if (!["EEXIST", "ENOTEMPTY"].includes(String((error as NodeJS.ErrnoException).code)))
-          throw error;
-        await readVerifiedPluginSnapshot(target, digest);
-      }
+    const digest = basename(await storePluginSnapshot(this.#packages, files));
+    const entry = entrySchema.parse({
+      format: pluginPackageFormat,
+      pluginId,
+      name: bundle.slug,
+      version: bundle.version,
+      digest,
+      hasSkills: files.length > 0,
+      hasPage: bundle.hasPage,
+    });
+    await mkdir(this.#root, { recursive: true, mode: 0o700 });
+    return retryPluginFileOperation(async () => {
       if ((await active()) !== entry.version) return false;
-      await mkdir(this.#root, { recursive: true, mode: 0o700 });
       await replacePrivateFileAtomically(
         join(this.#root, pluginId + ".json"),
         JSON.stringify(entry),
       );
       return true;
-    } finally {
-      await rm(stage, { recursive: true, force: true });
-    }
+    });
   }
   /** The plugin's entry, only while it names `version`, the plugin's active version. */
   async current(plugin: string, version: string | null) {
@@ -105,7 +87,7 @@ export class PluginSkillCache {
       // One recorded under another package format names a digest no reader accepts; the plugin's
       // next install or activation records it again.
       if (typeof entry !== "object" || entry === null || !("format" in entry)) return undefined;
-      if (entry.format !== pluginPackageFormat) return undefined;
+      if (!entrySchema.shape.format.safeParse(entry.format).success) return undefined;
       return entrySchema.parse(entry);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
@@ -124,7 +106,7 @@ export class PluginSkillCache {
   }
   async remove(plugin: string) {
     if (!/^app_[0-9a-f-]{36}$/u.test(plugin)) throw new Error("Invalid plugin ID");
-    await rm(join(this.#root, plugin + ".json"), { force: true });
+    await retryPluginFileOperation(() => rm(join(this.#root, plugin + ".json"), { force: true }));
   }
   async versions(
     settings: readonly { pluginId: string; access: "all" | "off" }[],

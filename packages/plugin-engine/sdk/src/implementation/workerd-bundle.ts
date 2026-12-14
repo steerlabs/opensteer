@@ -42,7 +42,11 @@ export const writeWorkerdHostBundle = (file: string) =>
             const map = yield* Schema.decodeUnknownEffect(SourceMapJson)(output.text);
             maps[`${kind}/${name.slice(0, -4)}`] = {
               ...map,
-              sourceRoot: `${path.relative(path.dirname(path.resolve(file)), directory)}/`,
+              // Source maps contain URL paths even on Windows.
+              sourceRoot: `${path
+                .relative(path.dirname(path.resolve(file)), directory)
+                .split(path.sep)
+                .join("/")}/`,
             };
           } else {
             yield* fs.writeFile(output.path, output.contents);
@@ -50,7 +54,11 @@ export const writeWorkerdHostBundle = (file: string) =>
           }
         }
         return modules.sort((a, b) =>
-          a.name === "main.js" ? -1 : b.name === "main.js" ? 1 : a.name.localeCompare(b.name),
+          a.name === "main.js"
+            ? -1
+            : b.name === "main.js"
+              ? 1
+              : Buffer.compare(Buffer.from(a.name), Buffer.from(b.name)),
         );
       });
     const runtime = yield* writeWorker("runtime", "workerd-entry.js");

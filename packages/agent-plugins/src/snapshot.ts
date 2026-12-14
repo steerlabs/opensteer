@@ -1,0 +1,170 @@
+import { canonicalJson } from "@opensteer/shared/canonicalJson";
+import { nodeErrorCode } from "@opensteer/shared/nodeError";
+import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { z } from "zod";
+
+export interface SnapshotFile {
+  readonly bytes: Buffer;
+  readonly mode: number;
+  readonly path: string;
+}
+
+// The package/2 identifier already belongs to the raw POSIX mode manifest.
+export const pluginPackageFormat = "opensteer.plugin-snapshot/2";
+export const legacyPackageFormats = [
+  "opensteer.plugin-package/2",
+  "opensteer.plugin-package/1",
+] as const;
+export const snapshotManifestName = ".opensteer-snapshot-manifest.json";
+type Format = typeof pluginPackageFormat | (typeof legacyPackageFormats)[number];
+
+export const comparePaths = (a: string, b: string) =>
+  Buffer.compare(Buffer.from(a), Buffer.from(b));
+export const digestOf = (value: string | Buffer) =>
+  createHash("sha256").update(value).digest("hex");
+
+export class PluginPackageMismatchError extends Error {
+  constructor() {
+    super("Plugin package files do not match its digest");
+    this.name = "PluginPackageMismatchError";
+  }
+}
+
+// Keep component rules in sync with the native filesystem's validWindowsComponent.
+const device = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])$/iu;
+function checkPaths(files: readonly SnapshotFile[], portable: boolean) {
+  const names = new Map<string, string>();
+  const leaves = new Set<string>();
+  for (const { path, mode } of files) {
+    const parts = path.split("/");
+    if (
+      path.includes("\\") ||
+      path.includes("\0") ||
+      parts.some((part) => !part || part === "." || part === "..")
+    )
+      throw new Error(`Plugin package path ${JSON.stringify(path)} is not a relative file path`);
+    if (!Number.isInteger(mode) || mode < 0 || mode > 0o777)
+      throw new Error(`Plugin package file ${path} has an invalid mode`);
+    if (leaves.has(path)) throw new Error(`Plugin package lists ${path} twice`);
+    leaves.add(path);
+    if (!portable) continue;
+    if (parts[0]!.toLowerCase() === snapshotManifestName)
+      throw new Error(`${snapshotManifestName} is reserved for the package manifest`);
+    let prefix = "";
+    for (const part of parts) {
+      if (
+        part.length > 255 ||
+        !part.isWellFormed() ||
+        /[<>:"|?*]|[. ]$/u.test(part) ||
+        [...part].some((c) => c.charCodeAt(0) < 32) ||
+        device.test(part.split(".", 1)[0]!.replace(/ +$/u, ""))
+      )
+        throw new Error(`Plugin package path ${JSON.stringify(path)} is invalid on Windows`);
+      prefix = prefix ? prefix + "/" + part : part;
+      const key = prefix.toLowerCase();
+      const previous = names.get(key);
+      if (previous !== undefined && (previous !== prefix || prefix === path || leaves.has(prefix)))
+        throw new Error(`Plugin package paths ${previous} and ${path} collide on Windows`);
+      names.set(key, prefix);
+    }
+  }
+}
+
+function manifest(files: readonly SnapshotFile[], format: Format): string {
+  checkPaths(files, format === pluginPackageFormat || process.platform === "win32");
+  const entries = files
+    .map(({ path, mode, bytes }) => ({
+      path,
+      ...(format === pluginPackageFormat ? { executable: (mode & 0o111) !== 0 } : { mode }),
+      size: bytes.byteLength,
+      sha256: digestOf(bytes),
+    }))
+    .sort((a, b) => comparePaths(a.path, b.path));
+  return canonicalJson({ format, files: entries });
+}
+
+export function pluginPackageManifest(files: readonly SnapshotFile[]): string {
+  return manifest(files, pluginPackageFormat);
+}
+
+export function pluginSnapshotDigest(files: readonly SnapshotFile[]): string {
+  return digestOf(pluginPackageManifest(files));
+}
+
+/** Only a previously pinned digest can opt into raw modes and legacy POSIX filenames. */
+export function matchingManifest(
+  files: readonly SnapshotFile[],
+  digest: string,
+): string | undefined {
+  try {
+    const portable = pluginPackageManifest(files);
+    if (digestOf(portable) === digest) return portable;
+  } catch (error) {
+    if (process.platform === "win32") throw error;
+  }
+  for (const format of legacyPackageFormats) {
+    const legacy = manifest(files, format);
+    // Keep legacy POSIX trees byte-for-byte unchanged, including the former
+    // ability to have a regular file with the sidecar's name.
+    if (digestOf(legacy) === digest) return process.platform === "win32" ? legacy : undefined;
+  }
+  throw new PluginPackageMismatchError();
+}
+
+const storedManifest = z.object({
+  format: z.enum([pluginPackageFormat, ...legacyPackageFormats]),
+  files: z.array(
+    z.object({
+      path: z.string(),
+      executable: z.boolean().optional(),
+      mode: z.number().int().min(0).max(0o777).optional(),
+    }),
+  ),
+});
+
+/** NTFS has no +x bit. Only take intent from metadata, then rebuild the entire manifest
+ * from the actual tree. POSIX always verifies the executable bit on disk. */
+export function restoreSnapshot(
+  files: SnapshotFile[],
+  text: string,
+  platform = process.platform,
+): SnapshotFile[] {
+  try {
+    let format: Format = pluginPackageFormat;
+    if (platform === "win32") {
+      const stored = storedManifest.parse(JSON.parse(text));
+      format = stored.format;
+      const byPath = new Map(stored.files.map((entry) => [entry.path, entry]));
+      files = files.map((file) => {
+        const entry = byPath.get(file.path);
+        if (!entry) throw new PluginPackageMismatchError();
+        const mode =
+          format === pluginPackageFormat ? (entry.executable ? 0o755 : 0o644) : entry.mode!;
+        return { ...file, mode };
+      });
+    }
+    if (manifest(files, format) === text) return files;
+  } catch {
+    // Invalid metadata and changes to the tree are both cache misses.
+  }
+  throw new PluginPackageMismatchError();
+}
+
+/** A Windows scanner can hold a newly written file across rename or removal. */
+export async function retryPluginFileOperation<T>(work: () => Promise<T>): Promise<T> {
+  if (process.platform !== "win32") return work();
+  const deadline = Date.now() + 5_000;
+  for (let wait = 50; ; wait = Math.min(500, wait * 2)) {
+    try {
+      return await work();
+    } catch (error) {
+      if (
+        !["EPERM", "EBUSY", "EACCES"].includes(nodeErrorCode(error) ?? "") ||
+        Date.now() >= deadline
+      )
+        throw error;
+      await delay(Math.min(wait, deadline - Date.now()));
+    }
+  }
+}

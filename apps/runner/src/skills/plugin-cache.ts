@@ -1,10 +1,11 @@
 import { lock } from "proper-lockfile";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, rename, rm as remove, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   maximumPluginPackageFiles,
-  pluginSnapshotDigest,
+  retryPluginFileOperation,
+  PluginPackageMismatchError,
   readVerifiedPluginSnapshot,
   writePluginSnapshot,
 } from "@opensteer/agent-plugins";
@@ -13,6 +14,8 @@ import { hostInternalRoutePaths, hostRoute, type RunPluginsPlan } from "@openste
 import type { HostTransport } from "@opensteer/runner-client";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { z } from "zod";
+
+const rm = (...args: Parameters<typeof remove>) => retryPluginFileOperation(() => remove(...args));
 
 type PinnedPlugin = RunPluginsPlan["versions"][number];
 
@@ -104,18 +107,21 @@ export async function fetchPluginPackage(input: {
         .map(({ path, mode, content }) => ({ path, mode, bytes: Buffer.from(content, "base64") }));
       if (
         files.reduce((n, f) => n + f.bytes.length, 0) > 64 * 1024 * 1024 ||
-        files.some((f) => f.bytes.length > 16 * 1024 * 1024) ||
-        pluginSnapshotDigest(files) !== input.digest
+        files.some((f) => f.bytes.length > 16 * 1024 * 1024)
       )
         throw new Error("Plugin package digest mismatch or size limit exceeded");
       await mkdir(dirname(root), { recursive: true, mode: 0o700 });
       const stage = join(dirname(root), `.stage-${randomUUID()}`);
       try {
         // Re-read with the install loader's limits before publishing.
-        await writePluginSnapshot(stage, files);
+        await writePluginSnapshot(stage, files, input.digest).catch((error: unknown) => {
+          if (error instanceof PluginPackageMismatchError)
+            throw new Error("Plugin package digest mismatch");
+          throw error;
+        });
         await readVerifiedPluginSnapshot(stage, input.digest);
         try {
-          await rename(stage, root);
+          await retryPluginFileOperation(() => rename(stage, root));
         } catch (error) {
           if (!["EEXIST", "ENOTEMPTY"].includes(String((error as NodeJS.ErrnoException).code)))
             throw error;
@@ -160,7 +166,7 @@ export async function launchPluginPackage(input: {
     await mkdir(launches, { recursive: true, mode: 0o700 });
     const root = join(launches, `${process.pid}-${randomUUID()}`);
     try {
-      await writePluginSnapshot(root, files);
+      await writePluginSnapshot(root, files, input.digest);
     } catch (error) {
       await rm(root, { recursive: true, force: true });
       throw error;

@@ -24,6 +24,7 @@ import { ClaudeContextMeasurement } from "./context-measurement.js";
 import { mergeEnvironment } from "@opensteer/shared/userEnvironment";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
+import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
 import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
@@ -2103,7 +2104,7 @@ class ClaudeHarnessSession implements HarnessSession {
       );
       const profile =
         environment.CLAUDE_CONFIG_DIR ??
-        (environment.HOME ? join(environment.HOME, ".claude") : undefined);
+        join(environment.HOME?.trim() || environment.USERPROFILE?.trim() || homedir(), ".claude");
       if (profile)
         active.workflows.sessionRoot = workflowSessionRoot(
           resolve(this.#context.workspacePath, profile),

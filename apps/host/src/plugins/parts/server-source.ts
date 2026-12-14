@@ -160,11 +160,14 @@ export async function collectAppSources(
       if (content.byteLength !== entry.sizeBytes)
         throw refused("conflict", "The server folder changed during publication.");
       total += content.byteLength;
-      const executable = entry.executable || (entry.mode & 0o111) !== 0 || path.endsWith(".sh");
+      // A Device may report executable intent separately from its filesystem mode.
+      const mode =
+        (entry.mode & 0o777) | (entry.executable && (entry.mode & 0o111) === 0 ? 0o100 : 0);
+      const executable = (mode & 0o111) !== 0 || path.endsWith(".sh");
       collected.push({
         path,
         content,
-        mode: input.launch ? entry.mode & 0o777 : executable ? 0o755 : 0o644,
+        mode: input.launch ? mode : executable ? 0o755 : 0o644,
       });
     }
   }

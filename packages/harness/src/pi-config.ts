@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -22,17 +23,14 @@ export const PI_SHELL_COMMAND_REFUSAL_MESSAGE =
 export const PI_MISSING_HOME_REFUSAL_MESSAGE =
   "Opensteer could not locate your Pi configuration folder (HOME or PI_CODING_AGENT_DIR is unset), so Pi runs only tasks you started yourself.";
 
-/**
- * The person's ambient Pi agent directory from the process environment. Never
- * falls back to `os.homedir()` when no environment is supplied, so tests and
- * callers without an environment never read the host's `~/.pi/agent`.
- */
+/** An absent environment is not permission to inspect the current user's home. */
 export function piAmbientAgentDirectory(
   environment?: Readonly<Record<string, string>>,
 ): string | undefined {
   const configured = environment?.PI_CODING_AGENT_DIR?.trim();
   if (configured) return configured;
-  const home = environment?.HOME?.trim();
+  if (!environment || Object.keys(environment).length === 0) return undefined;
+  const home = environment.HOME?.trim() || environment.USERPROFILE?.trim() || homedir();
   if (home) return join(home, ".pi", "agent");
   return undefined;
 }
@@ -82,9 +80,9 @@ function checkPiConfigFile(
 }
 
 /**
- * Re-checks the person's symlinked `auth.json` before a turn on an others'
+ * Re-checks the person's shared `auth.json` before a turn on an others'
  * task. `models.json` is copied once at session startup, so only `auth.json`
- * can change between turns through the live symlink.
+ * can change between turns through the shared file.
  */
 export function checkPiOthersAuthFile(context: {
   readonly environment?: Readonly<Record<string, string>>;

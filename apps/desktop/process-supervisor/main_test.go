@@ -101,3 +101,15 @@ func TestReadControlCommandsFailsClosed(t *testing.T) {
 		}
 	}
 }
+
+func TestReportTreeIsOptIn(t *testing.T) {
+	target := absoluteTestPath("node")
+	plain, err := parseLaunch([]string{"--", target, "--report-tree"}, false)
+	if err != nil || plain.reportTree || len(plain.arguments) != 1 {
+		t.Fatalf("ordinary launch = %#v, %v", plain, err)
+	}
+	reporting, err := parseLaunch([]string{"--report-tree", "--", target, "engine.js"}, false)
+	if err != nil || !reporting.reportTree || reporting.arguments[0] != "engine.js" {
+		t.Fatalf("reporting launch = %#v, %v", reporting, err)
+	}
+}

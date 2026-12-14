@@ -97,6 +97,11 @@ func run(arguments []string, stdin io.Reader, stdout io.Writer, stderr io.Writer
 		return 70
 	}
 
+	// Only owners that opt in read these records. Other callers can have a
+	// write-only control pipe or expect just the target-signalled line.
+	if target.reportTree {
+		_, _ = fmt.Fprintf(control, "target-started %d\n", command.Process.Pid)
+	}
 	commands := readControlCommands(control)
 	targetExited := containment.wait(command)
 	operatingSystemSignals := make(chan os.Signal, 2)
@@ -207,6 +212,10 @@ func run(arguments []string, stdin io.Reader, stdout io.Writer, stderr io.Writer
 					// control channel that only reads, simply hears nothing.
 					_, _ = fmt.Fprintf(control, "%s %d\n", targetSignalledReport, signal)
 				}
+				// Windows already encodes the drain proof in its full-width exit status.
+				if target.reportTree && runtime.GOOS != "windows" {
+					_, _ = io.WriteString(control, "tree-drained\n")
+				}
 				return drainedExitCode(targetExitCode(targetResult))
 			}
 			if forced {
@@ -282,6 +291,7 @@ func signalNotSent(result error, sent sentStops) int {
 }
 
 type launch struct {
+	reportTree         bool
 	executable         string
 	arguments          []string
 	windowsCommandLine string
@@ -289,6 +299,10 @@ type launch struct {
 
 func parseLaunch(arguments []string, onWindows bool) (launch, error) {
 	var parsed launch
+	if len(arguments) > 0 && arguments[0] == "--report-tree" {
+		parsed.reportTree = true
+		arguments = arguments[1:]
+	}
 	if len(arguments) > 0 && arguments[0] == "--windows-command-line" {
 		if !onWindows {
 			return launch{}, errors.New("--windows-command-line is only supported on Windows")
