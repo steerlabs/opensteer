@@ -57,13 +57,41 @@ describe("sign-in provider hint", () => {
 });
 
 describe("App Review sign-in", () => {
-  it("never appears on the ordinary sign-in page, and its own page offers nothing else", () => {
-    const ordinary = signInBody({ appleSignIn: true, hiddenFields: "", reauthorization: false });
-    expect(ordinary).not.toContain("/sign-in/app-review");
-    expect(ordinary).not.toContain('type="password"');
+  const hiddenFields = '<input type="hidden" name="oauth_query" value="q">';
+
+  it("folds the email form under the providers only when the server offers it, including to confirm it's you", () => {
+    for (const reauthorization of [false, true]) {
+      const ordinary = signInBody({ appleSignIn: true, hiddenFields, reauthorization });
+      expect(ordinary).not.toContain("/sign-in/app-review");
+      expect(ordinary).not.toContain('type="password"');
+      expect(ordinary).not.toContain("Sign in with email");
+
+      const offered = signInBody({
+        appleSignIn: true,
+        appReviewSignIn: true,
+        hiddenFields,
+        reauthorization,
+      });
+      expect(offered).toContain(reauthorization ? "Confirm it’s you" : "Sign in to Opensteer");
+      expect(offered).toMatch(
+        /<details><summary class="fine">Sign in with email<\/summary><form class="form" method="post" action="\/sign-in\/app-review"><input type="hidden" name="oauth_query" value="q">/u,
+      );
+      expect(offered).toContain('name="email"');
+      expect(offered).toContain('name="password"');
+      // Folded away below Apple and Google, which stay the page's first choices.
+      expect(offered.indexOf('action="/sign-in/apple"')).toBeLessThan(
+        offered.indexOf("Sign in with email"),
+      );
+      expect(offered.indexOf('action="/sign-in/google"')).toBeLessThan(
+        offered.indexOf("Sign in with email"),
+      );
+    }
+  });
+
+  it("has its own page for a refused attempt, carrying the request and offering nothing else", () => {
     const review = appReviewSignInBody({
       failure: "Email or password is incorrect.",
-      hiddenFields: '<input type="hidden" name="oauth_query" value="q">',
+      hiddenFields,
     });
     expect(review).toContain('action="/sign-in/app-review"');
     expect(review).toContain('name="oauth_query" value="q"');

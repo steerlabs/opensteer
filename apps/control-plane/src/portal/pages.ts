@@ -85,6 +85,8 @@ export function signInBody(input: {
   readonly reauthorization: boolean;
   readonly hostedOAuth?: boolean;
   readonly appleSignIn?: boolean;
+  /** The App Review account's email form, folded away under the providers. */
+  readonly appReviewSignIn?: boolean;
   readonly providerHint?: AccountSignInProvider;
 }): string {
   const apple = input.appleSignIn
@@ -99,18 +101,28 @@ export function signInBody(input: {
         : undefined
       : input.providerHint;
   const providers = activeHint === "google" ? `${google}${apple}` : `${apple}${google}`;
+  // App Review signs in, and confirms it's them before Delete Account, through the app's own
+  // browser sheet, which has no address bar: the form has to be on this page, not only at its own.
+  const email = input.appReviewSignIn
+    ? `<details><summary class="fine">Sign in with email</summary>${appReviewSignInForm(input.hiddenFields, "btn btn--block")}</details>`
+    : "";
   const hintLine = activeHint
     ? `<p class="lead">Continue with ${escapeHtml(accountSignInProviderLabel(activeHint))}, like on your Mac</p>`
     : "";
   return card({
     head: `${brandMark()}<h1 class="title">${input.reauthorization ? "Confirm it’s you" : "Sign in to Opensteer"}</h1>`,
-    content: `${input.hostedOAuth ? '<p class="lead">Sign in with the Opensteer account linked to that Home.</p>' : ""}${hintLine}<div class="sign-in-options">${providers}</div>`,
+    content: `${input.hostedOAuth ? '<p class="lead">Sign in with the Opensteer account linked to that Home.</p>' : ""}${hintLine}<div class="sign-in-options">${providers}${email}</div>`,
   });
 }
 
+function appReviewSignInForm(hiddenFields: string, buttonClass: string): string {
+  return `<form class="form" method="post" action="/sign-in/app-review">${hiddenFields}<label class="field"><input type="email" name="email" aria-label="Email" placeholder="Email" autocomplete="username" required></label><label class="field"><input type="password" name="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required></label><button class="${buttonClass}" type="submit">Sign in</button></form>`;
+}
+
 /**
- * The App Review account's own sign-in, at its own address
- * (`/sign-in/app-review`); the ordinary sign-in page never shows it.
+ * The App Review account's own sign-in, at its own address (`/sign-in/app-review`): where a
+ * refused attempt lands, with the request it carried, and the same form the sign-in page folds
+ * under "Sign in with email".
  */
 export function appReviewSignInBody(input: {
   readonly hiddenFields: string;
@@ -118,7 +130,7 @@ export function appReviewSignInBody(input: {
 }): string {
   return card({
     head: `${brandMark()}<h1 class="title">Sign in to Opensteer</h1>`,
-    content: `${input.failure ? `<p class="fine" role="alert">${escapeHtml(input.failure)}</p>` : ""}<form class="form" method="post" action="/sign-in/app-review">${input.hiddenFields}<label class="field"><input type="email" name="email" aria-label="Email" placeholder="Email" autocomplete="username" required></label><label class="field"><input type="password" name="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required></label><button class="btn btn--block btn--primary" type="submit">Sign in</button></form>`,
+    content: `${input.failure ? `<p class="fine" role="alert">${escapeHtml(input.failure)}</p>` : ""}${appReviewSignInForm(input.hiddenFields, "btn btn--block btn--primary")}`,
   });
 }
 

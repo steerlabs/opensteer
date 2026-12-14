@@ -416,7 +416,8 @@ export function deploymentsOptions({
  * openable entry from before one Account had one Opensteer:
  * - Signed out: Welcome to Opensteer with one Sign in button.
  * - Signed in, 1 openable entry (or directory loading): short "Opening…" state, then tasks.
- * - Signed in, 0 entries: "Opensteer isn't set up yet. It needs a Mac or a Cloud Computer."
+ * - Signed in, 0 entries: "Opensteer isn't set up yet. It needs a Mac." (or a Cloud Computer,
+ *   where the phone offers one).
  * - Signed in, unreachable directory / computer: unreachable state, never offering to add/create.
  * - More than one openable entry: plain list named by computer.
  */

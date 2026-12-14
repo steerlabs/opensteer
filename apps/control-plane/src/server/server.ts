@@ -444,8 +444,8 @@ function registerAccountPages(
       ...(providerHint ? { providerHint } : {}),
     });
   });
-  // The App Review account signs in at its own address, with the request the
-  // ordinary sign-in page would carry; that page never offers it.
+  // The App Review account's form at its own address, with the request the sign-in page would
+  // carry. The sign-in page folds the same form under "Sign in with email".
   if (appReviewSignIn)
     app.get("/sign-in/app-review", async (request, reply) => {
       requireAccountHost(request);
@@ -498,6 +498,7 @@ function registerAccountPages(
         hiddenFields: signInHiddenFields(input.returnTo, input.oauthQuery),
         reauthorization,
         ...(dependencies.appleSignIn ? { appleSignIn: true } : {}),
+        ...(appReviewSignIn ? { appReviewSignIn: true } : {}),
         ...(input.returnTo ? { hostedOAuth: true } : {}),
         ...(providerHint ? { providerHint } : {}),
       }),

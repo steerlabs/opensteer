@@ -356,6 +356,123 @@ describe("Opensteer Cloud Computer on the phone", () => {
     }
   });
 
+  describe("while the phone doesn't offer one", () => {
+    const withoutOffer = async (check: () => Promise<void>) => {
+      offer.on = false;
+      try {
+        await check();
+      } finally {
+        offer.on = true;
+      }
+    };
+    const shown = () =>
+      [state.page, state.sheet]
+        .flatMap((page) => page?.sections ?? [])
+        .flatMap((candidate) => [
+          ...candidate.rows.flatMap((r) => [r.label, "detail" in r ? r.detail : undefined]),
+          candidate.footer?.text,
+        ])
+        .filter(Boolean)
+        .join(" ");
+
+    it("shows an existing one's status and power with no billing website or renewal", () =>
+      withoutOffer(async () => {
+        await open("ready");
+        expect(row("status", "status")).toMatchObject({ label: "Running" });
+        expect(row("plan", "plan")).toEqual({
+          key: "plan",
+          kind: "text",
+          label: "Opensteer Cloud Computer",
+        });
+        expect(section("website-billing")).toBeUndefined();
+        expect(row("power", "suspend").label).toBe("Suspend");
+        expect(shown()).not.toMatch(/billing|Renews|cloud-computer\/billing/u);
+      }));
+
+    it("keeps a lapsed one's deletion day and what is lost, with nothing about payment", () =>
+      withoutOffer(async () => {
+        await open("lapsed");
+        expect(section("status")?.footer?.text).toMatch(
+          /^It’s deleted on .*2027 with its disk and snapshots, and nothing on it can be brought back\.$/u,
+        );
+        expect(shown()).not.toMatch(/payment|subscription|Stripe|billing/iu);
+      }));
+
+    it("says a deletion waiting on the payment provider is only being deleted", async () => {
+      const pending = () => {
+        const account = new MockCloudComputerAccount("ready");
+        const real = account.read.bind(account);
+        account.read = async () => {
+          const result = await real();
+          return result.ok
+            ? {
+                ...result,
+                data: {
+                  ...result.data,
+                  computers: [
+                    {
+                      id: mockCloudComputerId,
+                      egress: "unavailable",
+                      status: "needs_attention",
+                      reason: "Waiting for the payment provider.",
+                      reasonCode: "cloud-computer-deletion-pending",
+                    },
+                  ],
+                },
+              }
+            : result;
+        };
+        return account;
+      };
+      // Where the Cloud Computer is offered, the shared words stay.
+      await open("ready", { account: pending() });
+      expect(section("status")?.footer?.text).toBe(
+        "Deleting. Waiting for Stripe to end the subscription.",
+      );
+      act(() => root?.unmount());
+      await withoutOffer(async () => {
+        await open("ready", { account: pending() });
+        expect(row("status", "status")).toMatchObject({ label: "Needs attention" });
+        expect(section("status")?.footer?.text).toBe("Your Cloud Computer is being deleted.");
+        expect(shown()).not.toMatch(/payment|subscription|Stripe|billing/iu);
+      });
+    });
+
+    it("names no payment step while it is being prepared", () =>
+      withoutOffer(async () => {
+        await open("preparing");
+        expect(row("preparing", "status")).toMatchObject({
+          steps: [
+            { label: "Setting up your computer", state: "current" },
+            { label: "Starting Opensteer", state: "pending" },
+            { label: "Adding it to your account", state: "pending" },
+          ],
+        });
+        expect(shown()).not.toMatch(/payment/iu);
+      }));
+
+    it("deletes with no payment words, then says only that it's gone, with Done", () =>
+      withoutOffer(async () => {
+        await open("ready");
+        await press(row("power", "delete"));
+        expect(section("delete", state.sheet)?.footer?.text).toBe(
+          "Opensteer destroys the computer and its disk, including its browser profiles and tasks, and deletes its backups. This can’t be undone.",
+        );
+        expect(shown()).not.toMatch(/Stripe|subscription|refund/u);
+        const word = row("delete", "word", state.sheet);
+        if (word.kind !== "input") throw new Error("not an input");
+        await act(async () => word.onChange("delete"));
+        await press(row("delete", "confirm", state.sheet));
+        await vi.waitFor(() =>
+          expect(section("deleted")?.footer?.text).toBe("Your Cloud Computer was deleted."),
+        );
+        expect(state.page!.sections.map((candidate) => candidate.key)).toEqual(["deleted"]);
+        expect(shown()).not.toMatch(/Not available yet|Works while your Mac sleeps/u);
+        await press(row("deleted", "done"));
+        expect(state.goBack).toHaveBeenCalledTimes(1);
+      }));
+  });
+
   it("names no website it doesn't have", async () => {
     await open("none", { portalOrigin: null });
     expect(section("website-checkout")?.rows).toEqual([]);

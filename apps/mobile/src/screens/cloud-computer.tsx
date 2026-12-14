@@ -22,7 +22,9 @@ import { addressDetail } from "../ui/sentence-parts.js";
 /**
  * Opensteer Cloud Computer on the phone. Checkout and billing happen on the Opensteer
  * website, never from inside this app: it shows the website's address to open in a browser,
- * no purchase button, and no price while `phoneShowsCloudComputerPrice` is false.
+ * no purchase button, and no price while `phoneShowsCloudComputerPrice` is false. While
+ * `phoneOffersCloudComputer` is false it names no website, renewal or payment at all: a Home
+ * already on a Cloud Computer shows its status and power, and a deleted one only that it is gone.
  */
 export function CloudComputerScreen(): ReactNode {
   const client = useMobileClient();
@@ -62,6 +64,7 @@ export function CloudComputerScreen(): ReactNode {
     onCopy: (text) => void copy(text),
     onRetry: () => void refresh?.(),
     onSignIn: () => navigation.goBack(),
+    onDone: () => navigation.goBack(),
     listed: (deploymentId) => listed(deploymentId) !== null,
     onOpen: (deploymentId) => open(deploymentId, "home"),
     onAgents: (deploymentId) => open(deploymentId, "agents"),
@@ -111,13 +114,66 @@ export function CloudComputerScreen(): ReactNode {
                   },
                 },
               ],
-              footer: { text: cloudWords("cloud.delete.body") },
+              footer: {
+                text: cloudWords(
+                  phoneOffersCloudComputer ? "cloud.delete.body" : "cloud.delete.app",
+                ),
+              },
             },
           ]}
         />
       )}
     </>
   );
+}
+
+/** Reasons that are about paying, which the phone leaves to the website while it offers none. */
+const paymentReasons: ReadonlySet<CloudComputerDetail["reasonCode"]> = new Set([
+  "cloud-computer-billing-problem",
+  "cloud-computer-billing-web-only",
+  "cloud-computer-checkout-complete",
+  "cloud-computer-checkout-expired",
+  "cloud-computer-checkout-in-progress",
+  "cloud-computer-checkout-unavailable",
+  "cloud-computer-sales-not-open",
+]);
+
+/**
+ * The status page's reason and lapse. While the phone offers no Cloud Computer they name no
+ * payment: a reason about paying is left out, a deletion waiting on the payment provider is only
+ * being deleted, and a lapse keeps its day and what is lost.
+ */
+function statusWords(computer: CloudComputerDetail): readonly string[] {
+  if (phoneOffersCloudComputer) return [computer.status.reason, computer.lapse].filter(isWords);
+  const reason =
+    computer.reasonCode === "cloud-computer-deletion-pending"
+      ? cloudWords("cloud.deleting.app")
+      : paymentReasons.has(computer.reasonCode)
+        ? null
+        : computer.status.reason;
+  const lapse =
+    computer.lapseDeletesOn === null
+      ? null
+      : cloudWords("cloud.lapse.deletes.app", { date: computer.lapseDeletesOn });
+  return [reason, lapse].filter(isWords);
+}
+
+function isWords(text: string | null): text is string {
+  return Boolean(text);
+}
+
+/**
+ * The Account's setup steps, or one honest step when it reports none. "Payment confirmed" is the
+ * website's step, which the phone doesn't name while it offers none.
+ */
+function preparationSteps(computer: CloudComputerDetail) {
+  const steps = computer.steps?.filter((step) => phoneOffersCloudComputer || step.id !== "payment");
+  return steps && steps.length > 0
+    ? steps
+    : [
+        { label: cloudWords("cloud.step.machine"), state: "current" as const },
+        { label: cloudWords("cloud.step.ready"), state: "pending" as const },
+      ];
 }
 
 const points = [
@@ -158,6 +214,7 @@ export function cloudComputerSections(props: {
   readonly onCopy: (text: string) => void;
   readonly onRetry: () => void;
   readonly onSignIn: () => void;
+  readonly onDone: () => void;
   readonly listed: (deploymentId: string | null) => boolean;
   readonly onOpen: (deploymentId: string) => void;
   readonly onAgents: (deploymentId: string) => void;
@@ -239,6 +296,16 @@ export function cloudComputerSections(props: {
         },
       },
     ];
+  // Nothing to set up from here while the phone offers none: only that it's gone, and a way back.
+  if (screen.kind === "offer" && !phoneOffersCloudComputer)
+    return [
+      {
+        key: screen.deleted ? "deleted" : "none",
+        title: "",
+        rows: [{ key: "done", kind: "button", label: "Done", onPress: props.onDone }],
+        ...(screen.deleted ? { footer: { text: cloudWords("cloud.deleted") } } : {}),
+      },
+    ];
   if (screen.kind === "offer")
     return [
       lead,
@@ -266,9 +333,7 @@ export function cloudComputerSections(props: {
             },
           ]),
       changes(),
-      ...(screen.plan && phoneOffersCloudComputer
-        ? [website("checkout", cloudWords("cloud.checkoutWebDetail"))]
-        : []),
+      ...(screen.plan ? [website("checkout", cloudWords("cloud.checkoutWebDetail"))] : []),
     ];
   if (screen.kind === "preparing")
     return [
@@ -282,10 +347,7 @@ export function cloudComputerSections(props: {
             kind: "status",
             tone: "neutral",
             label: cloudWords("cloud.preparing.title"),
-            steps: screen.computer.steps ?? [
-              { label: cloudWords("cloud.step.machine"), state: "current" },
-              { label: cloudWords("cloud.step.ready"), state: "pending" },
-            ],
+            steps: preparationSteps(screen.computer),
           },
         ],
         footer: {
@@ -297,6 +359,7 @@ export function cloudComputerSections(props: {
   const { computer } = screen;
   const busy = props.pending !== null;
   const address = computer.address;
+  const said = statusWords(computer);
   const sections: NativeSettingsSection[] = [lead];
   if (address !== null) {
     const { deploymentId } = computer;
@@ -377,13 +440,7 @@ export function cloudComputerSections(props: {
           ]
         : []),
     ],
-    ...(computer.status.reason || computer.lapse
-      ? {
-          footer: {
-            text: [computer.status.reason, computer.lapse].filter(Boolean).join(" "),
-          },
-        }
-      : {}),
+    ...(said.length > 0 ? { footer: { text: said.join(" ") } } : {}),
   });
   sections.push({
     key: "plan",
@@ -393,11 +450,12 @@ export function cloudComputerSections(props: {
         key: "plan",
         kind: "text",
         label: phoneShowsCloudComputerPrice ? screen.plan.line : screen.plan.name,
-        ...(computer.renews ? { detail: computer.renews } : {}),
+        ...(phoneOffersCloudComputer && computer.renews ? { detail: computer.renews } : {}),
       },
     ],
   });
-  sections.push(website("billing", cloudWords("cloud.plan.manageWeb")));
+  if (phoneOffersCloudComputer)
+    sections.push(website("billing", cloudWords("cloud.plan.manageWeb")));
   const power: NativeSettingsRow[] = [];
   if (computer.canSuspend)
     power.push({
