@@ -2981,6 +2981,14 @@ async function commandReach(
   const connection = execution.agentConnection;
   const scope = effectiveGrantScope(execution);
   const selected = scope === "selected";
+  // Recheck the field restriction when a proposal is reviewed or a write commits
+  // after the originating connection was narrowed.
+  if (
+    selected &&
+    row.agentSchemas &&
+    !row.agentSchemas(selected).some((schema) => schema.safeParse(command).success)
+  )
+    return outOfReach;
   const owner = execution.ownerUserId;
   /**
    * Who this caller works for: the task it works in, or the agent working directly in its open

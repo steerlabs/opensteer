@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import {
   IphoneScreenAttachCommandSchema,
@@ -74,6 +75,18 @@ export class IphoneSetup {
   ): Promise<DesktopIphoneSetupStatus> {
     await this.stopForSlot(owner.deploymentId);
     const pending = await this.#service.pending(owner);
+    // A pending attach may have committed already. Never reuse its retry key for
+    // a different target, or silently switch to it from a targeted request.
+    if (pending && target) {
+      const saved = pending.attachTarget;
+      // A delivery retry must keep the original generation even if the first
+      // write already advanced it. The screen ID identifies the requested goal.
+      const sameTarget =
+        saved?.kind === "existing" && target.kind === "existing"
+          ? saved.deviceId === target.deviceId
+          : isDeepStrictEqual(saved, target);
+      if (!sameTarget) throw new IphoneServiceError("another-setup-pending");
+    }
     const resumed = pending?.attachTarget ?? target ?? null;
     const t: Transaction = {
       owner,

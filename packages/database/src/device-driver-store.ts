@@ -129,6 +129,80 @@ function command(
     authoritySource: { kind: "user-session", userId: input.userId },
   };
 }
+/** Eligibility for Add this Mac. The actual write rechecks ownership and the live connection. */
+export async function iphoneScreenMacForSetup(
+  database: Kysely<DatabaseSchema>,
+  owner: UserId,
+  phoneId: DeviceId,
+  runnerId: RunnerId,
+): Promise<string | null> {
+  const mac = await database
+    .selectFrom("deviceDrivers as self")
+    .innerJoin("devices as mac", "mac.id", "self.deviceId")
+    .innerJoin("runners as runner", "runner.id", "self.runnerId")
+    .innerJoin("devices as phone", "phone.deploymentId", "mac.deploymentId")
+    .select([
+      "mac.id",
+      "mac.name",
+      "runner.device",
+      "runner.allowedModules",
+      "runner.moduleDescriptors",
+    ])
+    .where("self.role", "=", "self")
+    .where("self.runnerId", "=", runnerId)
+    .where("self.detachedAt", "is", null)
+    .where("mac.removedAt", "is", null)
+    .where("runner.revokedAt", "is", null)
+    .where("phone.id", "=", phoneId)
+    .where("phone.kind", "=", "phone")
+    .where("phone.platform", "=", "ios")
+    .where("phone.removedAt", "is", null)
+    .where("phone.screenIdentityHash", "is not", null)
+    .where(({ exists, selectFrom }) =>
+      exists(
+        selectFrom("deviceDrivers")
+          .select("runnerId")
+          .where("deviceId", "=", phoneId)
+          .where("role", "=", "screen")
+          .where("detachedAt", "is", null),
+      ),
+    )
+    .where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom("deviceDrivers")
+            .select("runnerId")
+            .where("deviceId", "=", phoneId)
+            .where("role", "=", "screen")
+            .where("runnerId", "=", runnerId)
+            .where("detachedAt", "is", null),
+        ),
+      ),
+    )
+    .executeTakeFirst();
+  if (!mac || !canDriveIphoneScreen(mac)) return null;
+  const owners = await Promise.all([
+    deviceOwnershipIn(database, phoneId),
+    deviceOwnershipIn(database, mac.id),
+    machineOwnershipIn(database, runnerId),
+  ]);
+  return owners.every((row) => row?.effectiveOwner === owner) ? mac.name : null;
+}
+
+function canDriveIphoneScreen(
+  runner: Pick<
+    import("kysely").Selectable<DatabaseSchema["runners"]>,
+    "device" | "allowedModules" | "moduleDescriptors"
+  >,
+) {
+  return (
+    runner.device?.platform === "macos" &&
+    runner.allowedModules.includes("integrations") &&
+    runner.moduleDescriptors.integrations?.platform === "darwin" &&
+    runner.moduleDescriptors.integrations.screenDrivers === 1
+  );
+}
+
 async function requireScreenPhone(
   transaction: Transaction<DatabaseSchema>,
   deviceId: DeviceId,
@@ -540,10 +614,7 @@ export async function attachIphoneScreen(
           !runner ||
           runner.revokedAt ||
           !selfId ||
-          runner.device?.platform !== "macos" ||
-          !runner.allowedModules.includes("integrations") ||
-          runner.moduleDescriptors.integrations?.platform !== "darwin" ||
-          runner.moduleDescriptors.integrations.screenDrivers !== 1 ||
+          !canDriveIphoneScreen(runner) ||
           input.negotiatedScreenDrivers !== 1 ||
           Number(runner.connectionGeneration) !== input.driverConnectionGeneration
         )

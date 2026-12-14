@@ -66,7 +66,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "machine.access.session.stop": "End a shell session on a device",
   "machine.session.bind": "Link this sign-in to its device",
   "machine.notice.dismiss": "Dismiss a new device notice",
-  "iphone.screen.attach": "Connect an iPhone screen",
+  "iphone.screen.attach": "Add a Mac to an existing iPhone screen",
   "iphone.screen.detach": "Disconnect an iPhone screen",
   "computer.view.close": "Close a live view",
   "computer.view.renew": "Keep a live view open",
@@ -202,7 +202,6 @@ const noEditor = new Set<CommandType>([
   "plugins.webhook.removal.confirm",
   "plugins.webhook.setup.complete",
   "runner.enrollment.retire",
-  "iphone.screen.attach",
   "iphone.screen.detach",
   "browser.source.pair",
 ]);
@@ -459,12 +458,33 @@ export function commandGives(
       return "This Home could use approved site sign-ins from Chrome.";
     case "thread.access.update":
       return `Agents in this task would act with ${String(input.accessMode)} access.`;
-    case "execution.preferences.remember":
-      return `New tasks would start with ${String(input.accessMode)} access.`;
+    case "execution.preferences.remember": {
+      const changes = [];
+      if (command.accessMode !== undefined)
+        changes.push(`New tasks would start with ${command.accessMode} access.`);
+      if (command.allowedModels !== undefined)
+        changes.push(
+          command.allowedModels === null
+            ? "Agents could use all available models again."
+            : "Only the listed models and providers would be available to agents.",
+        );
+      return changes.join(" ") || "New tasks would use the selected model.";
+    }
     case "plugins.schedule.configure":
       return "Its scheduled runs would be approved automatically, without asking you.";
     case "plugins.access.set":
-      return `Agents could ${input.access === "all" ? "read and change" : "read"} through this plugin.`;
+      if (command.access === "off") return "Agents could no longer use this plugin.";
+      if (command.accountAccess === null)
+        return "Agents could use all current and future user accounts linked to this plugin.";
+      if (command.accountAccess !== undefined) {
+        const writable = command.accountAccess.filter((row) => row.access === "read-write").length;
+        if (!command.accountAccess.length)
+          return "Agents could use this plugin without access to any linked user accounts.";
+        return writable
+          ? `Agents could make changes through ${writable} of the listed user accounts. Unlisted accounts would be off.`
+          : "Agents could only read through the listed user accounts. Unlisted accounts would be off.";
+      }
+      return "Agents could use this plugin with its existing account limits.";
     case "settings.plugin.enabled.set":
       return "Agents could use it again.";
     case "integration.computer.setup.request":

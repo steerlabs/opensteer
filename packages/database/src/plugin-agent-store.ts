@@ -1,6 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import {
   OpensteerError,
+  raisedBeforeEffect,
   accountAccessCovers,
   PluginAccountAccessSchema,
   type PluginAccountAccess,
@@ -134,6 +136,7 @@ export class PluginAgentStore {
     access: PluginAgentAccess,
     widens?: (tx: Kysely<DatabaseSchema>) => Promise<void>,
     accountAccess?: PluginAccountAccess | null,
+    expectedAccountAccess?: PluginAccountAccess | null,
   ) {
     if (!["all", "off"].includes(access))
       throw new OpensteerError({ code: "bad_request", message: "Choose all or off." });
@@ -148,6 +151,17 @@ export class PluginAgentStore {
         .executeTakeFirst();
       const previous = stored?.access ?? "all";
       const current = savedAccountAccess(stored?.accountAccess);
+      // Both lists have already been validated and sorted by account ID.
+      if (
+        expectedAccountAccess !== undefined &&
+        (previous !== "all" || !isDeepStrictEqual(current ?? null, expectedAccountAccess))
+      )
+        throw raisedBeforeEffect(
+          new OpensteerError({
+            code: "conflict",
+            message: "Plugin access changed. Read the plugin again before updating its accounts.",
+          }),
+        );
       const next = accountAccess === undefined ? current : (accountAccess ?? undefined);
       if (
         widens &&

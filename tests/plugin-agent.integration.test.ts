@@ -3137,7 +3137,16 @@ test("account selections reach discovery, direct calls and programs before plugi
   expect(await invoke(caller, "list")).toMatchObject({
     result: { execution: { value: { ok: true, value: [work] } } },
   });
+  const wholeHome = await connect("full-access", "everything");
+  const detail = await call(wholeHome, "discover", { id: `tools.${slug}` });
+  expect(detail.item).toMatchObject({
+    pluginId: id,
+    accountAccess: [{ accountId: work, access: "read-write" }],
+    accounts: [{ accountId: work, access: "read-write" }],
+  });
+  expect(JSON.stringify(detail)).not.toContain(personalId);
   const narrowed = await call(caller, "discover", { id: `tools.${slug}` });
+  expect(narrowed.item).not.toHaveProperty("accountAccess");
   expect(narrowed.items).toContainEqual(expect.objectContaining({ id: `tools.${slug}.shared` }));
   // Home and connection have no writable user account in common. A mutation can
   // still use the app's own account, and receives no user accounts.
@@ -3201,7 +3210,13 @@ test("account selections reach discovery, direct calls and programs before plugi
   // This fixture has no request sink. The door must stop and ask, leaving the grant intact.
   await expect(
     call(native, "opensteer_command", {
-      command: { type: "plugins.access.set", pluginId: id, access: "off", accountAccess: null },
+      command: {
+        type: "plugins.access.set",
+        pluginId: id,
+        access: "off",
+        accountAccess: null,
+        expectedAccountAccess: [{ accountId: work, access: "read-write" }],
+      },
     }),
   ).rejects.toMatchObject({ reason: "asks-person" });
   await expect(records.setAccess(personal.userId, id, "off", refuse, null)).rejects.toThrow(

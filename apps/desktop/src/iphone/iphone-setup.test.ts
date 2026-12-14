@@ -390,6 +390,13 @@ it("retains a dispatched attach across cancellation and restart with the same co
   expect(await f.store.records()).toMatchObject([
     { phase: "pending-attach", wifiEnabledByOpensteer: false },
   ]);
+  await expect(
+    f.setup.begin(ownerA, {
+      kind: "existing",
+      deviceId: createId("device"),
+      expectedGeneration: 1,
+    }),
+  ).rejects.toMatchObject({ code: "another-setup-pending" });
   const restarted = await f.setup.begin(ownerA);
   const resumed = await stage(f, restarted.setupId, "add");
   expect(resumed.attachCommand).toEqual(pending.attachCommand);
@@ -444,6 +451,10 @@ it("sets up an attached Device that needs setup without detaching or renaming it
   await f.setup.wifi(initial.setupId, "usb-only");
   expect((await f.setup.add(initial.setupId, "Ignored")).attachCommand?.target).toEqual(target);
   expect((await f.store.records())[0]?.userLabel).toBe("Test phone");
+  await f.setup.cancel(initial.setupId);
+  const retry = await f.setup.begin(ownerA, { ...target, expectedGeneration: 2 });
+  expect(retry.setupId).toBe(initial.setupId);
+  expect(retry.target).toEqual(target);
 });
 
 it("refuses a phone assigned to another Device or still ready for this Device", async () => {

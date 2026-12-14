@@ -15,7 +15,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
-  findPersonalSettings,
+  readPersonalSettings,
   isEligibleBrowserRunner,
   readBrowserHomeResourcePage,
   OpensteerStore,
@@ -420,7 +420,7 @@ export class PersonalResources {
       ) {
         return PersonalResourceDetailSchema.parse({
           revision,
-          data: await this.#compactDetail(tx, store, session, kind),
+          data: await this.#compactDetail(tx, session, kind),
           next: null,
         });
       }
@@ -547,7 +547,6 @@ export class PersonalResources {
 
   async #compactDetail(
     tx: PersonalMutationTransaction,
-    store: OpensteerStore,
     session: AuthenticatedSession,
     kind: "identity" | "owner-profile" | "settings" | "browser-availability",
   ): Promise<Detail> {
@@ -555,11 +554,10 @@ export class PersonalResources {
     const ownerId = session.user.id;
     switch (kind) {
       case "settings": {
-        const [settings, executionPreferences, quietTaskDays] = await Promise.all([
-          findPersonalSettings(tx),
-          store.getExecutionPreferences(ownerId),
-          store.notificationState.quietTaskDaysFor(ownerId),
-        ]);
+        const { settings, executionPreferences, quietTaskDays } = await readPersonalSettings(
+          tx,
+          ownerId,
+        );
         return {
           kind,
           settings: settings?.voiceThreadId

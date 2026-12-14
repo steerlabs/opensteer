@@ -776,6 +776,25 @@ const pluginConnection = z.strictObject({
   resetPluginAccounts: ResetPluginAccountsSchema.optional(),
 });
 
+// Turning a plugin on or off leaves its accounts alone. Replacing the selection
+// from an agent requires the complete selection it saw on the plugin detail.
+export const PluginAccessSwitchSchema = z.strictObject({
+  type: z.literal("plugins.access.set"),
+  idempotencyKey,
+  pluginId: PluginIdSchema,
+  access: PluginAccessSchema,
+});
+export const PluginAccountEditSchema = PluginAccessSwitchSchema.extend({
+  pluginId: PluginIdSchema.refine(
+    (id) => !id.startsWith("app_server_") && !id.startsWith("app_device_"),
+    "Use the plugin ID from its details.",
+  ),
+  accountAccess: PluginAccountAccessSchema.nullable(),
+  expectedAccountAccess: PluginAccountAccessSchema.nullable().describe(
+    "Copy accountAccess from plugin details (discover for a connected agent), including null for all. Preserve other entries in the replacement.",
+  ),
+});
+
 export const PluginCommandSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("plugins.publish"),
@@ -941,12 +960,10 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
     idempotencyKey,
     pluginId: PluginIdSchema,
   }),
-  z.strictObject({
-    type: z.literal("plugins.access.set"),
-    accountAccess: PluginAccountAccessSchema.nullable().optional(),
-    idempotencyKey,
-    pluginId: PluginIdSchema,
-    access: PluginAccessSchema,
+  // Older personal clients don't send a precondition.
+  PluginAccessSwitchSchema.extend({
+    accountAccess: PluginAccountEditSchema.shape.accountAccess.optional(),
+    expectedAccountAccess: PluginAccountEditSchema.shape.expectedAccountAccess.optional(),
   }),
   /** Saves an API key as a connected account and, with `link`, links it as reviewed. */
   z.strictObject({
@@ -1120,7 +1137,11 @@ export const PluginCommandResultSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("plugins.hosted.cancel") }),
   z.object({ type: z.literal("plugins.hosted.remove") }),
-  z.object({ type: z.literal("plugins.access.set"), access: PluginAccessSchema }),
+  z.object({
+    type: z.literal("plugins.access.set"),
+    access: PluginAccessSchema,
+    accountAccess: PluginAccountAccessViewSchema.nullable().optional(),
+  }),
   z.object({ type: z.literal("plugins.account.create"), account: ConnectedAccountViewSchema }),
   z.object({ type: z.literal("plugins.account.update") }),
   z.object({ type: z.literal("plugins.account.remove") }),

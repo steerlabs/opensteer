@@ -47,6 +47,36 @@ const pending = {
 } as unknown as Request & { reviewedRevision: string };
 
 describe("a command Request as the person reviews it", () => {
+  it("offers pairing on the requested Mac without Allow or self-reported completion", () => {
+    const driverRunnerId = "rnr_00000000-0000-4000-8000-000000000010";
+    const deviceId = "dev_00000000-0000-4000-8000-000000000011";
+    const type = "iphone.screen.attach";
+    const command = {
+      ...part,
+      type,
+      command: { type, driverRunnerId, target: { kind: "existing", deviceId } },
+      secretPaths: ["identityHash", "target.expectedGeneration"],
+      editor: { screen: "device-access" },
+      notes: [{ path: "/driverRunnerId", name: "“Work Mac”" }],
+    };
+    const view = commandRequestView({ ...pending, command });
+    expect(view?.approve).toBeNull();
+    expect(view?.doneMyself).toBeNull();
+    expect(view?.personOnly?.needs).toContain("Work Mac");
+    expect(view?.personOnly?.addMac).toEqual({ driverRunnerId, deviceId });
+    expect(view?.decline).not.toBeNull();
+    expect(
+      commandRequestView({
+        ...pending,
+        command: {
+          ...command,
+          secretPaths: [],
+          command: { type, target: { kind: "new", name: "Phone" } },
+        },
+      })?.approve,
+    ).toBeNull();
+  });
+
   it("shows the build's confirmed failure on the approved Request", () => {
     const message = "The OpenAPI document contains no supported operations.";
     const view = commandRequestView({

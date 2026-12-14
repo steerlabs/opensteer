@@ -186,6 +186,14 @@ export function iphoneSetupWords(
         title: "That’s a different iPhone",
         yours: false,
       };
+    case "another-setup-pending":
+      return {
+        detail:
+          "Open Add an iPhone on this Mac to resume the saved setup. Finish it before adding another screen.",
+        recovery: "check",
+        title: "Finish the previous iPhone setup first",
+        yours: true,
+      };
     case "different-phone":
       return {
         cue: "On the iPhone",

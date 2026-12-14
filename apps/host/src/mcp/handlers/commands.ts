@@ -145,7 +145,11 @@ export class CommandTools {
           }).answer === "now";
         if (canRunInOwnLineage) allowedSecretPaths = row.agentMaySet;
       }
-      const schemas = commandInputSchemas(found.type, allowedSecretPaths);
+      const schemas = commandInputSchemas(
+        found.type,
+        allowedSecretPaths,
+        found.scope === "selected",
+      );
       return {
         type: found.type,
         title: found.title,
@@ -289,26 +293,16 @@ export class CommandTools {
       ...input.command,
       idempotencyKey: operationId(caller, operationKey, "opensteer_command"),
     } as unknown as HostApiCommand;
-    const reason = input.reason;
-    if (caller.kind !== "connection") {
-      return tooled(
-        await dispatchCommand(caller, command, {
-          ...this.#door(caller, taskOrigin(caller), reason),
-          observeEffect: observeCommandEffect,
-          signal,
-        }),
-      );
-    }
-    // A connected agent's command goes through the door as the connection, like any agent's:
-    // admitted by the one rule in the statement that admits it and again at commit, asked by
-    // the door's own Request, recorded by the store as the connection's.
-    return tooled(
-      await dispatchCommand(caller, command, {
-        ...this.#connectionDoor(caller, reason),
-        observeEffect: observeCommandEffect,
-        signal,
-      }),
-    );
+    const door =
+      caller.kind === "connection"
+        ? this.#connectionDoor(caller, input.reason)
+        : this.#door(caller, taskOrigin(caller), input.reason);
+    const outcome = await dispatchCommand(caller, command, {
+      ...door,
+      observeEffect: observeCommandEffect,
+      signal,
+    });
+    return tooled(outcome, command.type);
   }
 
   /** A connection's door: what it asks comes from the agent itself, in no task. */
@@ -750,10 +744,11 @@ export class CommandTools {
 export function commandInputSchemas(
   type: CommandType,
   allowedSecretPaths: readonly string[] = [],
+  selected = false,
 ): Record<string, unknown>[] {
   const row = commandRow(type) as CommandRow;
   const allowed = new Set(allowedSecretPaths);
-  return commandSchemaVariants(type).map((variant) => {
+  return commandSchemaVariants(type, selected).map((variant) => {
     const schema = z.toJSONSchema(variant, {
       io: "input",
       unrepresentable: "any",
@@ -833,7 +828,7 @@ export function commandMark(
 }
 
 /** What the door's answer reads as to the tool's caller. */
-function tooled(outcome: AgentCommandOutcome) {
+function tooled(outcome: AgentCommandOutcome, type: CommandType) {
   switch (outcome.status) {
     case "done":
       return { status: "done" as const, result: outcome.output };
@@ -843,11 +838,13 @@ function tooled(outcome: AgentCommandOutcome) {
         requestId: outcome.requestId as RequestId,
         // A tool every caller holds: a connection has no opensteer_request_read (G6). A command
         // that answers a Request the person has opens nothing for them to approve.
-        next: `${
-          outcome.answers
-            ? "This waits for the person in Opensteer."
-            : "The person decides in Opensteer: they approve exactly this, or decline it."
-        } See it with opensteer_state, area requests.`,
+        next:
+          commandRow(type).personProposal?.next ??
+          `${
+            outcome.answers
+              ? "This waits for the person in Opensteer."
+              : "The person decides in Opensteer: they approve exactly this, or decline it."
+          } See it with opensteer_state, area requests.`,
       };
     case "ask":
       throw new OpensteerError({

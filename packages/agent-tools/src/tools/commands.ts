@@ -49,7 +49,7 @@ export const opensteer_command = defineAgentTool({
   name: "opensteer_command",
   title: "Change Opensteer",
   description:
-    "Send one command from opensteer_commands. One that asks the person returns pending with a Request, which they approve exactly as sent or decline. Leave secret fields out. withdraw takes back your own pending Request.",
+    "Send one command from opensteer_commands. One that asks the person returns pending with a Request, which they can approve as sent, complete on their own device, or decline. Verify the result in current state. Leave secret fields out. withdraw takes back your own pending Request.",
   input: z.strictObject({
     command: z
       .object({ type: z.string().min(1).max(100) })
@@ -126,7 +126,8 @@ export function connectionStateAreas(
 
 const stateAreaWords: Readonly<Record<StateArea, string>> = {
   view: "view: the foreground app during a live call.",
-  settings: "settings: person settings.",
+  settings:
+    "settings: owner name, model and access defaults, quietTaskDays and idleCompactionPolicy.",
   ui: "ui: Home source revision and interface builds.",
   connections:
     "connections: connected agents (other AI apps the person connected) and what each may use.",
@@ -161,7 +162,7 @@ export const opensteer_state = defineAgentTool({
   name: "opensteer_state",
   title: "See what is set up",
   description:
-    "See what is set up in Opensteer now, as the person's apps show it, cut to what you may see. connections: connected agents (the other AI apps the person connected) and what each may use. Pass connectionId for its activity and before for its next page. devices: the person's devices and what each allows. chats: chat accounts and their chats. engines: AI engine accounts. requests: what waits for the person and what happened after recent approvals and declines. activity: what agents did. problems: what is going wrong with this Home. settings. view: during a live call, the foreground screen, visible IDs in order, atSpeech if the person moved, and current actions for show_to_person. ui: Home source revision and interface builds. Read here what another agent, a device or a chat can use. An area you cannot see is unavailable.",
+    "See what is set up in Opensteer now, as the person's apps show it, cut to what you may see. connections: connected agents (the other AI apps the person connected) and what each may use. Pass connectionId for its activity and before for its next page. devices: the person's devices and what each allows. chats: chat accounts and their chats. engines: AI engine accounts. requests: what waits for the person and what happened after recent approvals and declines. activity: what agents did. problems: what is going wrong with this Home. settings: owner name, model and access defaults, quietTaskDays and idleCompactionPolicy. view: during a live call, the foreground screen, visible IDs in order, atSpeech if the person moved, and current actions for show_to_person. ui: Home source revision and interface builds. Read here what another agent, a device or a chat can use. An area you cannot see is unavailable.",
   input: z
     .strictObject({
       area: z.enum(stateAreas),

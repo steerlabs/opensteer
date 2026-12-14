@@ -416,10 +416,19 @@ export const ComputerAppSetupListResponseSchema = z.object({
     .max(1_000),
 });
 
-export const IphoneScreenAttachCommandSchema = z.strictObject({
+// The goal the agent may ask for. The Mac observes identity and reads the current
+// assignment generation when the person completes the full command below.
+export const IphoneScreenAttachProposalSchema = z.strictObject({
   type: z.literal("iphone.screen.attach"),
   idempotencyKey: idempotencyKeySchema,
-  driverRunnerId: RunnerIdSchema,
+  driverRunnerId: RunnerIdSchema.describe("The Mac’s selfRunnerId from opensteer_state devices."),
+  target: z.strictObject({
+    kind: z.literal("existing"),
+    deviceId: DeviceIdSchema.describe("The existing iPhone screen’s machine ID."),
+  }),
+});
+export const IphoneScreenAttachCommandSchema = z.strictObject({
+  ...IphoneScreenAttachProposalSchema.shape,
   identityHash: z
     .string()
     .regex(/^[0-9a-f]{64}$/u)
@@ -428,9 +437,7 @@ export const IphoneScreenAttachCommandSchema = z.strictObject({
     z.strictObject({ kind: z.literal("new"), name: z.string().trim().min(1).max(120) }),
     /** This iPhone's own device (the app signed in on it): the screen becomes one of its slots. */
     z.strictObject({ kind: z.literal("phone"), deviceId: DeviceIdSchema }),
-    z.strictObject({
-      kind: z.literal("existing"),
-      deviceId: DeviceIdSchema,
+    IphoneScreenAttachProposalSchema.shape.target.extend({
       expectedGeneration: DeviceDriverGenerationSchema,
     }),
   ]),

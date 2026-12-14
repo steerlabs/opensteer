@@ -162,8 +162,11 @@ export function createHostApiHandlers(
     }),
     ...(commandRequests
       ? {
-          afterPerson: (actor: PersonActor, command: HostApiCommand) =>
-            commandRequests.settleDoneByPerson(actor.userId, command),
+          afterPerson: (
+            actor: PersonActor,
+            command: HostApiCommand,
+            output: HostApiCommandOutput,
+          ) => commandRequests.settleDoneByPerson(actor.userId, command, output),
         }
       : {}),
   };

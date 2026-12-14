@@ -24,6 +24,7 @@ import {
 import { MemoryRouter } from "react-router";
 import { deriveSurface, TabStore } from "@opensteer/client/host";
 import { InputSurface, RequestStack } from "./input-surface.js";
+import * as here from "./computers/here.js";
 import { resetQuestionSessionsForTests } from "./question-session.js";
 import { composerDraftKeyFor, composerDrafts } from "./composer-drafts.js";
 import { composerField, rewrite, textareaView } from "./composer-editor.test-support.js";
@@ -1218,6 +1219,39 @@ describe("a command an agent proposed", () => {
         else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[key];
     }
   });
+
+  it.each([true, false])(
+    "offers Add this Mac only on the requested desktop (local %s)",
+    async (local) => {
+      const driverRunnerId = createId("runner");
+      const deviceId = createId("device");
+      const type = "iphone.screen.attach";
+      const spy = vi
+        .spyOn(here, "useHereId")
+        .mockReturnValue(local ? driverRunnerId : createId("runner"));
+      Object.assign(shell.hostClient, { iphoneSetup: {} });
+      try {
+        const node = await mount(
+          proposal({
+            type,
+            secretPaths: ["identityHash", "target.expectedGeneration"],
+            command: { type, driverRunnerId, target: { kind: "existing", deviceId } } as never,
+            editor: { screen: "device-access" },
+          }),
+        );
+        expect(
+          [...node.querySelectorAll(".operation-request__answers button")].map(
+            (b) => b.textContent,
+          ),
+        ).toEqual(local ? ["Add this Mac", "Not now"] : ["Not now"]);
+        if (local) await click(node, "Add this Mac");
+        expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
+      } finally {
+        Reflect.deleteProperty(shell.hostClient, "iphoneSetup");
+        spy.mockRestore();
+      }
+    },
+  );
 
   it("offers no Approve for a command that carries a secret: its own screen, I did it myself, or Decline", async () => {
     const asked = proposal({

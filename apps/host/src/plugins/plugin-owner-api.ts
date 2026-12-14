@@ -670,6 +670,7 @@ export class PluginOwnerApi {
           command.access,
           widens,
           command.accountAccess,
+          command.expectedAccountAccess,
         );
         if (command.access === "off" || narrowed)
           await this.#options.cancelPlugin?.(userId, pluginId);
@@ -678,7 +679,11 @@ export class PluginOwnerApi {
           userId,
           accessChanged ? pageChange(pluginId) : { pluginIds: [pluginId] },
         );
-        return { type: command.type, access: command.access };
+        return {
+          type: command.type,
+          access: command.access,
+          ...(command.accountAccess !== undefined ? { accountAccess: command.accountAccess } : {}),
+        };
       }
       case "plugins.account.create": {
         const account = await this.#call(

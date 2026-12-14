@@ -94,6 +94,9 @@ const overrides: Partial<Record<CommandType, Record<string, unknown>>> = {
   "browser.session.start": { input: { fresh: true } },
   "execution.preferences.remember": { accessMode: "approval-required" },
   "viewer.timeZone.update": { timeZone: "UTC" },
+  "iphone.screen.attach": {
+    target: { kind: "existing", deviceId: `dev_${randomUUID()}`, expectedGeneration: 1 },
+  },
   "machine.rename": { machineId: `dev_${randomUUID()}` },
   "machine.revoke": { machineId: `dev_${randomUUID()}` },
   "personal.remoteAccess.request": { intent: { action: "rotate" } },

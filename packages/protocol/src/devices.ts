@@ -235,6 +235,8 @@ export const PhoneScreenDriverSummarySchema = z.object({
   attached: z.boolean(),
   active: z.boolean(),
   online: z.boolean(),
+  /** Standby report for this assignment. Absence means the Mac has not reported. */
+  standbyPresent: z.boolean().optional(),
   transport: z.enum(["usb", "wifi"]).nullable().optional(),
   availability: DeviceAvailabilityViewSchema.optional(),
 });

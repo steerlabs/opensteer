@@ -22,8 +22,9 @@ const variants = (() => {
   return byType;
 })();
 
-export function commandSchemaVariants(type: string): readonly z.ZodObject[] {
-  return variants.get(type) ?? [];
+export function commandSchemaVariants(type: string, selected = false): readonly z.ZodObject[] {
+  const row = Object.hasOwn(commandTable, type) ? commandTable[type as CommandType] : undefined;
+  return row?.agentSchemas?.(selected) ?? variants.get(type) ?? [];
 }
 
 /** The schema with the secret value at `path` (dotted) left out, where the schema has it. */

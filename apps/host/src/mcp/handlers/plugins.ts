@@ -220,8 +220,17 @@ export class PluginToolHandlers {
       const row = rows.get(id)!;
       const provider = row.provider ? local.find((entry) => entry.id === row.provider) : undefined;
       const versions = versionsOf(id);
+      const allowed = accountAccess?.[id];
+      const detailRequested =
+        c.input.pluginId === id ||
+        (!!row.namespace && c.discoveryInput?.id === localToolPath(row.namespace));
       const base = {
         id,
+        // Only a Home-wide, single-plugin read can return the complete replacement list.
+        // A selected grant sees effective permissions on visible links only.
+        ...(detailRequested && !grant && access(id) !== "off"
+          ? { accountAccess: allowed ?? null }
+          : {}),
         name: row.name,
         slug: row.namespace ?? provider?.slug ?? null,
         ...registryView(id),
@@ -243,12 +252,12 @@ export class PluginToolHandlers {
         };
       }
       const { plugin } = detail;
-      const allowed = accountAccess?.[id];
+      const levels = allowed && new Map(allowed.map((item) => [item.accountId, item.access]));
       const visibleLinks = detail.links.filter((link) => {
         if (link.scope === "app") return true;
         const requirement = plugin.requirements.accounts[link.requirement];
         if (requirement?.scope !== "user" || !link.current) return false;
-        return !allowed || allowed.some((row) => row.accountId === link.account);
+        return !levels || levels.has(link.account);
       });
       const needsAccount = Object.values(detail.readiness).some(({ state }) => state !== "usable");
       const restricted =
@@ -300,7 +309,17 @@ export class PluginToolHandlers {
             requirement,
             scope,
             account,
-            ...(scope === "user" ? { label, identity, description } : {}),
+            ...(scope === "user"
+              ? {
+                  label,
+                  identity,
+                  description,
+                  access:
+                    base.access === "read-only" || levels?.get(account) === "read"
+                      ? ("read" as const)
+                      : ("read-write" as const),
+                }
+              : {}),
           })),
         status: blocked ? ("unavailable" as const) : ("active" as const),
       };

@@ -768,7 +768,7 @@ export const CommandRequestPartSchema = z.object({
    * what it will (a tab group's members): never read back to the agent as what it sent.
    */
   homeAdded: z.array(z.string().min(1).max(64)).max(8).optional(),
-  /** Input paths the person types on the card before approving. */
+  /** Inputs supplied on the person’s own screen. Nonempty disables approval on every client. */
   secretPaths: z.array(z.string().min(1).max(200)).max(8),
   governs: z.object({
     kind: z.string().min(1).max(40),

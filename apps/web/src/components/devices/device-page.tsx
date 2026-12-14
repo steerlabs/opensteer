@@ -323,7 +323,8 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const screen = phoneScreenStatus(machine);
   const screenMacHere = hereDriver !== null;
   const thisMac = hereId
-    ? (snapshot.machines.find((candidate) => candidate.id === hereId) ?? null)
+    ? (snapshot.machines.find((candidate) => (candidate.selfRunnerId ?? candidate.id) === hereId) ??
+      null)
     : null;
   const deploymentId = DeploymentIdSchema.safeParse(snapshot.deploymentId);
   const canAddThisMac =
@@ -345,7 +346,8 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const apps = useComputerAppData(hostClient, snapshot.machineRevision);
   const approval = useComputerAppApproval(hostClient);
   const access = useAccessSwitch(hostClient, machine);
-  const focusDefinitionId = computerAppIdFromHash(useLocation().hash);
+  const location = useLocation();
+  const focusDefinitionId = computerAppIdFromHash(location.hash);
   const [name, setName] = useState(machine.name);
   const [renaming, setRenaming] = useState(false);
   const [savingName, setSavingName] = useState(false);
@@ -417,6 +419,40 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const maxDriverGeneration = phoneScreenMaxGeneration(machine);
   const driverGeneration =
     maxDriverGeneration > 0 ? maxDriverGeneration : machine.phoneDisplay?.driver?.generation;
+  function addThisMac() {
+    if (!canAddThisMac || driverGeneration === undefined) {
+      setError(
+        screenMacHere
+          ? "This Mac is already paired with this iPhone."
+          : "This Mac can’t be added right now. Check the paired Macs and try again from Devices.",
+      );
+      return;
+    }
+    setSettingUpAgain({
+      target: {
+        kind: "existing",
+        deviceId: DeviceIdSchema.parse(machine.id),
+        expectedGeneration: driverGeneration,
+      },
+      addingMac: true,
+    });
+  }
+  // One click on the Request travels with this navigation only. Consume it even
+  // if the Mac has since been paired. The device page owns the dialog through
+  // local completion, including after the request disappears.
+  useEffect(() => {
+    const intent = location.state?.addIphoneMac;
+    if (!intent) return;
+    void navigate(location.pathname, { replace: true, state: null });
+    if (
+      intent.deviceId === machine.id &&
+      intent.driverRunnerId === hereId &&
+      intent.deploymentId === snapshot.deploymentId
+    )
+      addThisMac();
+    else setError("Open this request on the selected Mac in the same Opensteer Home.");
+  }, [location.key]);
+
   // A disconnected iPhone can be set up again on any of the person's Macs; one
   // that needs setup is fixed on the Mac that drives it, without detaching it.
   const fixSetup =
@@ -868,16 +904,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
                       <span className="card__row-actions">
                         <button
                           className="btn btn--small btn--primary"
-                          onClick={() =>
-                            setSettingUpAgain({
-                              target: {
-                                kind: "existing",
-                                deviceId: DeviceIdSchema.parse(machine.id),
-                                expectedGeneration: driverGeneration,
-                              },
-                              addingMac: true,
-                            })
-                          }
+                          onClick={addThisMac}
                           type="button"
                         >
                           Add this Mac

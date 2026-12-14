@@ -18,6 +18,8 @@ import {
   HarnessInstanceIdSchema,
   MessageIdSchema,
   AllowedModelsSchema,
+  QuietTaskDaysSchema,
+  IdleCompactionPolicyViewSchema,
   ModelIdSchema,
   ModelProviderIdSchema,
   ModelSelectionSchema,
@@ -138,6 +140,8 @@ export const DefaultsOutputSchema = z.object({
     .nullable(),
 });
 export const DefaultsReadOutputSchema = DefaultsOutputSchema.extend({
+  quietTaskDays: QuietTaskDaysSchema,
+  idleCompactionPolicy: IdleCompactionPolicyViewSchema,
   /** Null until the person sets one in Settings → Account. */
   ownerName: PersonNameSchema.nullable(),
 });

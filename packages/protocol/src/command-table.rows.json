@@ -742,7 +742,7 @@
           }
         }
       ],
-      "note": "refused today (`admin-svc:130-134`) and its store write takes no identity (`admin-svc:334-340`)",
+      "note": "the shared settings read returns the policy after the write",
       "effect": {
         "where": "outside",
         "why": "administration-service.ts:330: reconciles after the write",
@@ -1243,7 +1243,7 @@
     {
       "type": "iphone.screen.attach",
       "family": "devices",
-      "governs": "an iPhone screen driver ← `machineId`",
+      "governs": "an existing iPhone screen and Mac ← `target.deviceId`, `driverRunnerId`",
       "faces": [
         {
           "when": null,
@@ -1256,7 +1256,7 @@
           }
         }
       ],
-      "note": "the person's identity: every agent asks; approved, it pairs as the owner, as a detach does",
+      "note": "the person completes Add this Mac in Desktop; the agent proposes only an existing screen and Mac",
       "effect": {
         "where": "outside",
         "why": "administration-service.ts:559: the device's driver",
@@ -2595,7 +2595,7 @@
     {
       "type": "plugins.access.set",
       "family": "plugins",
-      "governs": "agents' access to a plugin ← `pluginId`,`access`; lower narrow / higher approve",
+      "governs": "agents' access to a plugin ← `pluginId`,`access`; only Home-wide callers can replace the reviewed account selection",
       "faces": [
         {
           "when": "access lower than stored",
@@ -4128,6 +4128,8 @@
     "plugins.publish connection.resetPluginAccounts": "Restores all accounts on the named plugins after the normal widening check. Omission preserves existing selections.",
     "connection.update grant.resources.[].accounts": "Affects the grant. Compare each account and level with the current grant.",
     "connection.update grant.resources.[].accounts.[].access": "Affects the grant. Compare each account and level with the current grant.",
+    "plugins.access.set expectedAccountAccess": "A precondition on the saved selection. Changed access refuses the edit.",
+    "plugins.access.set expectedAccountAccess.[].access": "A precondition only. Does not grant account access.",
     "plugins.access.set accountAccess.[].access": "Affects the grant. Compare each account and level with the current grant.",
     "plugins.connection.set connection.grant.resources.[].accounts": "Affects the grant. Compare each account and level with the current grant.",
     "plugins.connection.set connection.grant.resources.[].accounts.[].access": "Affects the grant. Compare each account and level with the current grant.",
