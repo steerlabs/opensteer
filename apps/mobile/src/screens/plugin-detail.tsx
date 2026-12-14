@@ -202,7 +202,12 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
   });
   const sharing = usePluginShareSections({
     host,
-    plugin: data ?? { plugin: { id: pluginId, name: "" }, share: null, hosted: null },
+    plugin: data ?? {
+      plugin: { id: pluginId, name: "", version: null },
+      share: null,
+      hosted: null,
+      server: null,
+    },
   });
   if (!data) {
     const notice = engineSection(engine);

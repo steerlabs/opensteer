@@ -20,7 +20,7 @@ const EnvSchema = z.object({
   /** Account service public origin (JWT `iss`) + Ed25519 public key PEM for verifying Host publish tokens. */
   HOSTED_APPS_ACCOUNT_ISSUER: z.url().optional(),
   HOSTED_APPS_TOKEN_PUBLIC_KEY_PEM: z.string().trim().min(1).optional(),
-  /** Shared internal bearer secret used by AccountDeletionService (`DELETE /internal/accounts/:id`). */
+  /** For rolling migration from the original Account only. Shared internal bearer secret used by AccountDeletionService (`DELETE /internal/accounts/:id`). */
   HOSTED_APPS_INTERNAL_TOKEN: z.string().trim().min(16).optional(),
   /** Cloudflare R2 / S3 object storage for static bundles and server source archives. */
   HOSTED_APPS_R2_ENDPOINT: z.url(),
@@ -35,12 +35,10 @@ const EnvSchema = z.object({
   HOSTED_APPS_FLY_REGION: z.string().trim().min(1).default("iad"),
   HOSTED_APPS_FLY_EDGE_NETWORK: z.string().trim().min(1).default("opensteer-edge"),
   HOSTED_APPS_REGISTRY_PREFIX: z.string().trim().min(1).default("registry.fly.io"),
-  HOSTED_APPS_PROXY_IMAGE: z.string().trim().min(1).optional(),
   HOSTED_APPS_BUILDKIT_HOST: z.string().trim().min(1).optional(),
   /** Configurable lifecycle policies & concurrency. */
   HOSTED_APPS_MAX_CONCURRENT_BUILDS: z.coerce.number().int().min(1).max(32).default(4),
   HOSTED_APPS_UNSHARED_GRACE_DAYS: z.coerce.number().int().min(1).max(365).default(7),
-  HOSTED_APPS_IDLE_ARCHIVE_DAYS: z.coerce.number().int().min(1).max(365).default(30),
   HOSTED_APPS_RECONCILE_INTERVAL_MS: z.coerce
     .number()
     .int()
@@ -63,19 +61,22 @@ export function parseHostedAppsConfig(
   if (cfg.HOSTED_APPS_ROLE !== "edge") {
     if (
       !cfg.HOSTED_APPS_ACCOUNT_ISSUER ||
-      !cfg.HOSTED_APPS_TOKEN_PUBLIC_KEY_PEM ||
-      !cfg.HOSTED_APPS_INTERNAL_TOKEN ||
       !cfg.HOSTED_APPS_PUBLISH_HOST ||
       !cfg.HOSTED_APPS_ENV_SECRET_KEY ||
       !cfg.HOSTED_APPS_R2_ARCHIVE_BUCKET ||
       !cfg.HOSTED_APPS_FLY_API_TOKEN ||
       !cfg.HOSTED_APPS_FLY_ORG ||
-      !cfg.HOSTED_APPS_PROXY_IMAGE ||
       !cfg.HOSTED_APPS_BUILDKIT_HOST
     ) {
       throw new Error(
         "The hosted apps publisher requires Account authorization, an archive bucket, and the isolated Fly and BuildKit configuration",
       );
+    }
+    if (
+      cfg.NODE_ENV === "production" &&
+      new URL(cfg.HOSTED_APPS_ACCOUNT_ISSUER).protocol !== "https:"
+    ) {
+      throw new Error("The production Account issuer must use HTTPS");
     }
     if (cfg.HOSTED_APPS_R2_ARCHIVE_BUCKET === cfg.HOSTED_APPS_R2_STATIC_BUCKET) {
       throw new Error("Static files and source archives must use separate buckets");

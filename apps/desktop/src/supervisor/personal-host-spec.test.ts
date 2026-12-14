@@ -13,7 +13,7 @@ import { hostSpec } from "./personal-deployment-supervisor.js";
  * its account service; nothing else from the app's environment follows.
  */
 
-function spec(extraCertificateAuthorities?: string | null) {
+function spec(extraCertificateAuthorities?: string | null, track?: "beta" | "stable") {
   return hostSpec(
     {
       assets: {
@@ -52,11 +52,19 @@ function spec(extraCertificateAuthorities?: string | null) {
     false,
     null,
     null,
-    ...(extraCertificateAuthorities === undefined ? [] : [extraCertificateAuthorities]),
+    extraCertificateAuthorities,
+    null,
+    null,
+    track,
   );
 }
 
 describe("the Host's environment", () => {
+  it("passes the installed desktop track and defaults to stable", () => {
+    expect(spec().environment.OPENSTEER_RELEASE_TRACK).toBe("stable");
+    expect(spec(null, "beta").environment.OPENSTEER_RELEASE_TRACK).toBe("beta");
+  });
+
   it("delivers the Personal credential key only through the startup pipe", () => {
     const { environment, secretEnvironment, secretInput, arguments: args } = spec();
     expect(environment.OPENSTEER_CREDENTIAL_KEY_PATH).toBe(personalCredentialKeySource);

@@ -1,9 +1,14 @@
 app = "opensteer-apps-edge"
 primary_region = "iad"
 
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
+
 [env]
   NODE_ENV = "production"
   HOSTED_APPS_ROLE = "edge"
+  HOSTED_APPS_DATABASE_MAX_CONNECTIONS = "4"
   HOSTED_APPS_DOMAIN = "opensteerapp.com"
 
 [http_service]

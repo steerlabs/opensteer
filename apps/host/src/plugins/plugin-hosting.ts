@@ -1,8 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { readVerifiedPluginSnapshot, storePluginSnapshot } from "@opensteer/agent-plugins";
-import type { HostedAppOperationStatus, HostedAppSummary } from "@opensteer/control-plane-protocol";
+import {
+  pluginSnapshotDigest,
+  readVerifiedPluginSnapshot,
+  storePluginSnapshot,
+} from "@opensteer/agent-plugins";
+import {
+  HostedAppIdSchema,
+  type HostedAppOperationStatus,
+  type HostedAppSummary,
+} from "@opensteer/control-plane-protocol";
 import {
   AppHostedDeploymentIdSchema,
   AppIdSchema,
@@ -46,11 +54,12 @@ import {
   type PluginStore,
   type PluginVersion,
 } from "@opensteer/database";
-import type { AppHostedLogsResult } from "@opensteer/protocol";
+import type { AppHostedLogsResult, PluginCommandResult } from "@opensteer/protocol";
 import type { Command } from "@opensteer/protocol/command-table";
 import {
   AppArchiveError,
   createAppArchive,
+  shouldExcludeHostedAppPath,
   type AppArchiveEntry,
   type CreatedAppArchive,
 } from "@opensteer/shared/appArchive";
@@ -58,7 +67,7 @@ import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import type { Kysely } from "kysely";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
-import type { HostedAppsClientPort } from "./hosted-apps-client.js";
+import { hostedAppsBlocked, type HostedAppsClientPort } from "./hosted-apps-client.js";
 import type { PagesPart } from "./parts/pages-part.js";
 
 /**
@@ -72,6 +81,7 @@ type AccessCommand<K extends "plugins.share.grant" | "plugins.share.revoke"> = E
   Command,
   { readonly type: K }
 >;
+type HostedInspectCommand = Command<"plugins.hosted.inspect">;
 type HostedDeployCommand = Extract<Command, { readonly type: "plugins.hosted.deploy" }>;
 type HostedCancelCommand = Extract<Command, { readonly type: "plugins.hosted.cancel" }>;
 type HostedRemoveCommand = Extract<Command, { readonly type: "plugins.hosted.remove" }>;
@@ -99,7 +109,7 @@ export interface PluginHostingOptions {
   /** The plugin's record changed: its cloud copy or who it is shared with. */
   readonly changed: (ownerId: UserId, pluginId: AppId) => void;
   /** Cloud publishing client backed by the linked Opensteer Account. */
-  readonly hostedApps?: HostedAppsClientPort;
+  readonly hostedApps: HostedAppsClientPort;
 }
 
 /**
@@ -143,10 +153,10 @@ export class PluginHosting {
       const replay = await this.#replayAccessCommand<PluginAccessGrant>(identity);
       if (replay) return replay;
       const hostedApps = this.#options.hostedApps;
-      if (!hostedApps) throw sharingUnavailable();
       const current = await this.#plugin(ownerId, appId, "shareable");
       if (!current.hosted) {
-        if (!(await hostedApps.isAvailable())) throw sharingUnavailable();
+        const blocker = await hostedApps.blocker();
+        if (blocker) throw raisedBeforeEffect(hostedAppsBlocked(blocker));
         throw raisedBeforeEffect(
           new OpensteerError({
             code: "conflict",
@@ -218,34 +228,10 @@ export class PluginHosting {
       const current = await this.#plugin(ownerId, appId, "linked");
       const hostedApps = this.#options.hostedApps;
       let remote: HostedAppSummary | null | undefined;
-      let removed = false;
-      const attempt = await openHostedAttempt(this.#database, appId);
       if (current.hosted) {
-        if (!hostedApps) throw sharingUnavailable();
         try {
           ({ hostedApp: remote } = await hostedApps.revokeAccess(appId, command.accessId));
-          if (!command.accessId && current.hosted.operation && !current.hosted.live) {
-            this.#abortHostedJob(appId);
-            const cancelled = await hostedApps.cancel(appId, {
-              removeIfNeverLive: true,
-              ...(attempt ? { operationId: attempt.id } : {}),
-            });
-            remote = cancelled.hostedApp;
-            removed = cancelled.removed;
-            if (attempt)
-              await this.#settleOrFollow(
-                ownerId,
-                appId,
-                attempt.id,
-                cancelled.operation,
-                removed ? null : (cancelled.hostedApp ?? undefined),
-              );
-          }
         } catch {
-          if (attempt && !this.#hostedControllers.has(appId))
-            this.#startHostedJob(appId, (signal) =>
-              this.#resolveHostedAttempt(ownerId, appId, attempt.id, signal),
-            );
           throw outcomeUnknown("Opensteer could not confirm that sharing stopped in the cloud.");
         }
       }
@@ -255,17 +241,8 @@ export class PluginHosting {
         ...(command.accessId ? { accessId: command.accessId } : {}),
         identity,
       });
-      if (removed) {
-        await this.#hosting.deleteHostedDeployment(ownerId, appId);
-      } else if (remote && (!current.hosted?.operation || remote.operation?.cancelling)) {
-        await this.#saveHosted(ownerId, appId, remote);
-        if (remote.operation?.cancelling) {
-          const cancelling = remote;
-          this.#startHostedJob(appId, (signal) =>
-            this.#followHosted(ownerId, appId, cancelling, signal),
-          );
-        }
-      }
+      // Ending visitor access never cancels a release or discards the cloud copy.
+      if (remote && !current.hosted?.operation) await this.#saveHosted(ownerId, appId, remote);
       if (revoked.length) this.endVisits(appId, revoked);
       this.#options.changed(ownerId, appId);
       return { revoked: revoked.length };
@@ -287,7 +264,6 @@ export class PluginHosting {
     const appId = parseAppId(command.pluginId);
     return this.#locks.run(appId, async () => {
       const hostedApps = this.#options.hostedApps;
-      if (!hostedApps) throw sharingUnavailable();
       const database = this.#database;
       const operationId = hostedOperationId(ownerId, appId, actor, command);
       const prepared = await (async () => {
@@ -391,7 +367,7 @@ export class PluginHosting {
   /** Writes the cloud's record of a plugin that has no cloud copy here, when the cloud has one. */
   async #adoptDraft(ownerId: UserId, appId: AppId): Promise<void> {
     if ((await this.#plugins.get(ownerId, appId))?.hosted) return;
-    const draft = await this.#options.hostedApps!.get(appId);
+    const draft = await this.#options.hostedApps.get(appId);
     await this.#hosting.upsertHostedDeployment(ownerId, appId, hostedRecord(draft));
     this.#options.changed(ownerId, appId);
   }
@@ -418,7 +394,7 @@ export class PluginHosting {
       attempt = (await hostedAttempt(database, attempt.id)) ?? attempt;
     }
     const answered = { version: attempt.version, operationId: attempt.id };
-    if (attempt.outcome === "live") return answered;
+    if (attempt.outcome === "live" || attempt.outcome === "verified") return answered;
     if (attempt.outcome === "failed" || attempt.outcome === "cancelled") {
       const failure = (await this.#hosting.get(ownerId, appId).catch(() => null))?.failure;
       throw confirmedCommandFailure(
@@ -458,7 +434,6 @@ export class PluginHosting {
       if (ownStopId !== undefined && attempt?.id !== ownStopId) return;
       if (!app.hosted && !attempt) return;
       const hostedApps = this.#options.hostedApps;
-      if (!hostedApps) throw signedOut("Sign in to your Opensteer account to manage shared apps.");
       this.#abortHostedJob(app.id);
       if (attempt) {
         await this.#hosting.markHostedCancelling(ownerId, app.id, attempt.id);
@@ -521,7 +496,7 @@ export class PluginHosting {
    */
   async #pinHostedSource(
     actor: HostingActor,
-    command: HostedDeployCommand,
+    command: HostedDeployCommand | HostedInspectCommand,
     ownerId: UserId,
     app: HostedPlugin,
     version: number,
@@ -537,6 +512,36 @@ export class PluginHosting {
     if (!server && !(record.pageSource === "pages" && record.pages)) throw notFound();
     const kind: AppHostedKind = server ? "server" : "static";
     const pinned = await hostedSource(this.#database, app.id, version);
+    if (
+      command.type === "plugins.hosted.deploy" &&
+      ((command.previewOnly &&
+        (!server ||
+          command.reuse ||
+          command.fromPreview ||
+          command.env ||
+          command.persistentData !== undefined)) ||
+        (command.fromPreview && (!server || command.reuse)))
+    ) {
+      throw new OpensteerError({
+        code: "bad_request",
+        message:
+          "Preview a server by itself, without live settings, or publish one verified server preview.",
+      });
+    }
+    if (command.type === "plugins.hosted.deploy" && (command.reuse || command.fromPreview)) {
+      if (
+        !pinned ||
+        command.version === undefined ||
+        (command.reuse && (command.env || command.persistentData !== undefined)) ||
+        (command.expectedSourceSha256 && command.expectedSourceSha256 !== pinned.archiveSha256)
+      )
+        throw new OpensteerError({
+          code: "conflict",
+          message: "Choose a retained release and its version without changing settings.",
+        });
+      // The service already holds this release. Never re-read a mutable folder to restart it.
+      return { source: pinned, archive: new Uint8Array(), server };
+    }
     let digest = pinned?.snapshotDigest ?? server?.snapshotDigest;
     let files: Array<{ readonly path: string; readonly mode: number; readonly bytes: Buffer }>;
     if (digest) {
@@ -561,18 +566,21 @@ export class PluginHosting {
           folder: server.folder,
         });
       } else entries = await this.#options.pages.entries(record.pages!);
+      entries = entries.filter(({ path }) => publishable(path, kind));
       try {
-        const stored = await storePluginSnapshot(
-          root,
-          entries.map(({ path, content, mode }) => ({
-            path,
-            mode: mode ?? 0o644,
-            bytes: Buffer.from(content),
-          })),
-        );
-        digest = basename(stored);
-        // The store clears what it was given; ship exactly what it kept.
-        files = await readVerifiedPluginSnapshot(stored, digest);
+        files = entries.map(({ path, content, mode }) => ({
+          path,
+          mode: mode ?? 0o644,
+          bytes: Buffer.from(content),
+        }));
+        if (command.type === "plugins.hosted.inspect") {
+          digest = pluginSnapshotDigest(files);
+        } else {
+          const stored = await storePluginSnapshot(root, files);
+          digest = basename(stored);
+          // The store clears what it was given. Ship exactly what it kept.
+          files = await readVerifiedPluginSnapshot(stored, digest);
+        }
       } catch (error) {
         // The package store holds less than a cloud archive may: say so, as a request to fix.
         if (!(error instanceof OpensteerError) && /exceeds/u.test(String(error)))
@@ -587,14 +595,30 @@ export class PluginHosting {
     let archive: CreatedAppArchive;
     try {
       archive = createAppArchive(
-        files.map(({ path, mode, bytes }) => ({ path, mode, content: bytes })),
+        files
+          .filter(({ path }) => publishable(path, kind))
+          .map(({ path, mode, bytes }) => ({ path, mode, content: bytes })),
       );
     } catch (error) {
       if (error instanceof AppArchiveError)
         throw new OpensteerError({ code: "bad_request", message: error.message });
       throw error;
     }
-    if (pinned && pinned.archiveSha256 !== archive.sha256) throw unavailable();
+    if (pinned && pinned.archiveSha256 !== archive.sha256)
+      throw new OpensteerError({
+        code: "conflict",
+        message:
+          "This stored version contains files excluded from publishing. Create a clean version or reuse its retained release.",
+      });
+    if (
+      command.type === "plugins.hosted.deploy" &&
+      command.expectedSourceSha256 &&
+      command.expectedSourceSha256 !== archive.sha256
+    )
+      throw new OpensteerError({
+        code: "conflict",
+        message: "The files changed after the preview. Preview them again before publishing.",
+      });
     return {
       source: {
         pluginId: app.id,
@@ -615,7 +639,7 @@ export class PluginHosting {
   async #admitHomeSource(
     actor: HostingActor,
     ownerId: UserId,
-    command: HostedDeployCommand,
+    command: HostedDeployCommand | HostedInspectCommand,
   ): Promise<void> {
     const execution =
       actor.kind === "agent"
@@ -635,8 +659,6 @@ export class PluginHosting {
    * a deploy begun before attempts were recorded is followed or closed as before.
    */
   async resume(): Promise<void> {
-    const hostedApps = this.#options.hostedApps;
-    if (!hostedApps) return;
     // Drain any orphaned cloud cleanups shortly after boot without adding startup hot-path queries.
     this.#scheduleHostedCleanupRetry(15_000);
     for (const attempt of await openHostedAttempts(this.#database)) {
@@ -658,7 +680,7 @@ export class PluginHosting {
         this.#startHostedJob(appId, async (signal) => {
           let initial: HostedAppSummary | null = null;
           try {
-            initial = await hostedApps.get(appId, signal);
+            initial = await this.#options.hostedApps.get(appId, signal);
           } catch (error) {
             if (signal.aborted) return;
             if (error instanceof OpensteerError && error.code === "not_found") {
@@ -749,12 +771,16 @@ export class PluginHosting {
     operation: NonNullable<PluginHostedRecord["operation"]>,
     signal: AbortSignal,
   ): Promise<void> {
-    const hostedApps = this.#options.hostedApps!;
+    const hostedApps = this.#options.hostedApps;
     const server = pinned.server;
-    const persistentData = command.persistentData ?? server?.persistentData;
+    const persistentData =
+      command.reuse || command.previewOnly
+        ? undefined
+        : (command.persistentData ?? server?.persistentData);
     const base = {
       appId: app.id,
       expectedHostedAppId: registered.hostedAppId,
+      ...(command.reuse ? { reuse: command.reuse } : {}),
       operationId: operation.operationId!,
       name: app.name,
       sourceVersion: pinned.source.version,
@@ -767,6 +793,8 @@ export class PluginHosting {
           ? {
               ...base,
               kind: "server",
+              ...(command.previewOnly ? { previewOnly: command.previewOnly } : {}),
+              ...(command.fromPreview ? { fromPreview: command.fromPreview } : {}),
               startCommand: server.command,
               ...(persistentData !== undefined ? { persistentData } : {}),
               ...(command.env !== undefined ? { env: command.env } : {}),
@@ -807,7 +835,6 @@ export class PluginHosting {
     },
   ): Promise<boolean> {
     const hostedApps = this.#options.hostedApps;
-    if (!hostedApps) return false;
     let waitMs = hostedFollowIntervalMs;
     for (;;) {
       if (signal.aborted) return false;
@@ -866,13 +893,19 @@ export class PluginHosting {
     interrupted?: HostedInterruption,
   ): Promise<void> {
     const outcome =
-      status.state === "succeeded" ? "live" : status.state === "failed" ? "failed" : "cancelled";
+      status.state === "succeeded"
+        ? status.previewOnly
+          ? "verified"
+          : "live"
+        : status.state === "failed"
+          ? "failed"
+          : "cancelled";
     let current = summary;
     // The record goes with the attempt into one commit, so it must be read: a service that does
     // not answer now leaves the attempt open for the next try, and only its confirmed "none"
     // removes the app's copy.
     if (current === undefined && ownerId)
-      current = await this.#options.hostedApps!.get(appId).catch((error: unknown) => {
+      current = await this.#options.hostedApps.get(appId).catch((error: unknown) => {
         if (error instanceof OpensteerError && error.code === "not_found") return null;
         throw error;
       });
@@ -953,7 +986,6 @@ export class PluginHosting {
       return "contact-lost" as const;
     };
     const hostedApps = this.#options.hostedApps;
-    if (!hostedApps) return contactLost();
     try {
       const cancelled = await hostedApps.cancel(appId, { operationId: attempt.id });
       if (!cancelled.operation?.terminal) return;
@@ -991,7 +1023,7 @@ export class PluginHosting {
     signal: AbortSignal,
     options?: { readonly settleIfIdle?: boolean },
   ): Promise<void> {
-    const hostedApps = this.#options.hostedApps!;
+    const hostedApps = this.#options.hostedApps;
     let waitMs = hostedFollowIntervalMs;
     for (;;) {
       if (signal.aborted) return;
@@ -1070,7 +1102,7 @@ export class PluginHosting {
   ): Promise<void> {
     let summary: HostedAppSummary | null = null;
     try {
-      summary = (await this.#options.hostedApps?.get(appId, signal)) ?? null;
+      summary = await this.#options.hostedApps.get(appId, signal);
     } catch (error) {
       if (signal.aborted) return;
       if (error instanceof OpensteerError && error.code === "not_found") {
@@ -1137,9 +1169,6 @@ export class PluginHosting {
       const app = await this.#plugin(ownerId, appId);
       const attempt = await openHostedAttempt(this.#database, appId);
       if (app.hosted || attempt) {
-        const hostedApps = this.#options.hostedApps;
-        if (!hostedApps)
-          throw signedOut("Sign in to your Opensteer account to manage shared apps.");
         this.#abortHostedJob(app.id);
         try {
           await this.#endHosted(ownerId, app.id, attempt);
@@ -1163,7 +1192,7 @@ export class PluginHosting {
    * so it cannot go live after it, and fenced after, which is terminal even with no cloud record.
    */
   async #endHosted(ownerId: UserId | null, appId: AppId, attempt?: HostedAttempt): Promise<void> {
-    const hostedApps = this.#options.hostedApps!;
+    const hostedApps = this.#options.hostedApps;
     if (attempt) {
       const cancelled = await hostedApps
         .cancel(appId, { operationId: attempt.id })
@@ -1185,6 +1214,131 @@ export class PluginHosting {
     await this.#settleHosted(ownerId, appId, attempt.id, fenced.operation, null);
   }
 
+  async exec(
+    actor: HostingActor,
+    command: Command<"plugins.hosted.exec">,
+  ): Promise<Extract<PluginCommandResult, { type: "plugins.hosted.exec" }>> {
+    const ownerId = accessOwner(actor);
+    const app = await this.#plugin(ownerId, parseAppId(command.pluginId));
+    if (!app.hosted) throw notFound();
+    const operationId = hostedOperationId(ownerId, app.id, actor, command);
+    await this.#readmitCommandActor(actor, ownerId, command);
+    const result = await this.#options.hostedApps.exec(
+      app.id,
+      {
+        hostedAppId: HostedAppIdSchema.parse(app.hosted.deploymentId),
+        operationId,
+        expectedReleaseId: command.expectedReleaseId,
+        command: command.command,
+        ...(command.timeoutSeconds !== undefined ? { timeoutSeconds: command.timeoutSeconds } : {}),
+      },
+      this.#hostedClosing.signal,
+    );
+    // A disconnected agent must not receive the output of a command already sent.
+    await this.#readmitCommandActor(actor, ownerId, command);
+    if (
+      result.hostedAppId !== app.hosted.deploymentId ||
+      result.operationId !== operationId ||
+      result.releaseId !== command.expectedReleaseId
+    )
+      throw notFound();
+    const { releaseId, exitCode, stdout, stderr, truncated } = result;
+    return { type: command.type, releaseId, exitCode, stdout, stderr, truncated };
+  }
+
+  /** A fresh, scoped read. A preview never registers, uploads, or alters the active version. */
+  async inspect(
+    actor: HostingActor,
+    command: HostedInspectCommand,
+  ): Promise<Extract<PluginCommandResult, { type: "plugins.hosted.inspect" }>> {
+    const ownerId = accessOwner(actor);
+    await this.#readmitCommandActor(actor, ownerId, command);
+    const app = await this.#plugin(ownerId, parseAppId(command.pluginId));
+    const result: Extract<PluginCommandResult, { type: "plugins.hosted.inspect" }> = {
+      type: command.type,
+      hosted: null,
+      shared: false,
+    };
+    if (command.previewVersion !== undefined) {
+      // Preview-only requests also work offline. Never report cached access as confirmed.
+      if (app.hosted && !command.logs && !command.operationId) result.shared = null;
+      const { source, archive } = await this.#pinHostedSource(
+        actor,
+        command,
+        ownerId,
+        app,
+        command.previewVersion,
+      );
+      result.preview = {
+        version: source.version,
+        kind: source.kind,
+        sourceSha256: source.archiveSha256,
+        archiveBytes: archive.byteLength,
+      };
+    }
+    if (
+      command.operationId ||
+      (app.hosted && (command.logs || command.previewVersion === undefined))
+    ) {
+      const client = this.#options.hostedApps;
+      if (command.operationId) {
+        const id = command.operationId;
+        const deadline = Date.now() + (command.waitMs ?? 0);
+        for (;;) {
+          const status = await client.operation(app.id, id);
+          result.operation = {
+            id,
+            state: status?.state ?? "unknown",
+            terminal: status?.terminal ?? false,
+            ...(status?.previewOnly ? { previewOnly: true } : {}),
+            live: status?.live ?? false,
+            ...(status?.failure ? { message: status.failure.message } : {}),
+          };
+          if (status?.terminal || Date.now() >= deadline) break;
+          await sleep(Math.min(750, deadline - Date.now()), undefined, {
+            signal: this.#hostedClosing.signal,
+          });
+          await this.#readmitCommandActor(actor, ownerId, command);
+        }
+      }
+      const summary = await client.get(app.id).catch((error: unknown) => {
+        if (error instanceof OpensteerError && error.code === "not_found") return null;
+        throw error;
+      });
+      if (summary) {
+        if (app.hosted && summary.hostedAppId !== app.hosted.deploymentId) throw notFound();
+        result.hosted = hostedView(hostedRecord(summary), summary.releases);
+        result.shared = summary.access.length > 0;
+        if (summary.live?.operationId) result.liveOperationId = summary.live.operationId;
+        const pending = summary.operation?.operationId ?? app.hosted?.operation?.operationId;
+        if (
+          pending &&
+          pending !== result.liveOperationId &&
+          !(result.operation?.id === pending && result.operation.terminal)
+        )
+          result.pendingOperationId = pending;
+        if (command.logs) {
+          const report = await client.logs(app.id);
+          if (
+            report.hostedAppId !== summary.hostedAppId ||
+            (report.releaseId !== summary.releases?.current?.id && report.releaseId != null)
+          )
+            throw new OpensteerError({
+              code: "conflict",
+              message: "The release changed during inspection. Inspect it again.",
+            });
+          result.diagnostics = {
+            health: report.health ?? "unknown",
+            logs: report.logs.slice(-8192),
+            truncated: report.truncated || report.logs.length > 8192,
+          };
+        }
+      }
+    }
+    await this.#readmitCommandActor(actor, ownerId, command);
+    return result;
+  }
+
   /** Fetches recent runtime logs/events for a cloud-hosted server app (owner only). */
   async logs(ownerId: UserId, pluginId: string): Promise<Omit<AppHostedLogsResult, "appId">> {
     const app = await this.#plugin(ownerId, parseAppId(pluginId));
@@ -1192,13 +1346,6 @@ export class PluginHosting {
       throw new OpensteerError({
         code: "not_found",
         message: "This app is not hosted in the cloud.",
-      });
-    }
-    if (!this.#options.hostedApps) {
-      throw new OpensteerError({
-        code: "conflict",
-        reason: "hosted-apps-unavailable",
-        message: "Sign in to your Opensteer account to read hosted app logs.",
       });
     }
     const result = await this.#options.hostedApps.logs(app.id);
@@ -1256,10 +1403,11 @@ export class PluginHosting {
     const pluginId = parseAppId(plugin.id);
     const shareable = isShareablePage(plugin.pageSource);
     const linked = shareable || Boolean(plugin.hosted);
-    const [records, hostedAvailable] = await Promise.all([
+    const [records, hostedBlocker] = await Promise.all([
       linked ? this.#hosting.access(ownerId, [pluginId]) : [],
-      linked && this.#options.hostedApps ? this.#options.hostedApps.isAvailable() : false,
+      linked ? this.#options.hostedApps.blocker() : null,
     ]);
+    const hostedAvailable = linked && hostedBlocker === null;
     let entries = records.flatMap((entry) =>
       entry.externalLink
         ? [
@@ -1276,15 +1424,10 @@ export class PluginHosting {
         : [],
     );
     let hosted = plugin.hosted;
-    if (
-      options?.refreshCloud &&
-      hostedAvailable &&
-      hosted &&
-      !hosted.operation &&
-      Date.now() - hosted.updatedAt.getTime() > 10_000
-    ) {
+    let releases: HostedAppSummary["releases"];
+    if (options?.refreshCloud && hostedAvailable && hosted && !hosted.operation) {
       const remote = await this.#options.hostedApps
-        ?.get(pluginId, AbortSignal.timeout(2_000))
+        .get(pluginId, AbortSignal.timeout(2_000))
         .catch(() => null);
       if (remote?.hostedAppId === hosted.deploymentId) {
         const byId = new Map(remote.access.map((entry) => [entry.accessId, entry]));
@@ -1293,14 +1436,20 @@ export class PluginHosting {
           return current ? [{ ...entry, lastUsedAt: current.lastUsedAt }] : [];
         });
         hosted = hostedRecord(remote);
+        releases = remote.releases;
       }
     }
     return {
       share:
         shareable || entries.length
-          ? { available: shareable && Boolean(hosted), hostedAvailable, entries }
+          ? {
+              available: shareable && Boolean(hosted),
+              hostedAvailable,
+              ...(hostedBlocker ? { hostedBlocker } : {}),
+              entries,
+            }
           : null,
-      hosted: hosted ? hostedView(hosted) : null,
+      hosted: hosted ? hostedView(hosted, releases) : null,
     };
   }
 
@@ -1351,7 +1500,7 @@ export class PluginHosting {
     // A publish that held the plugin may have registered it again meanwhile: once it lets go,
     // what it left is removed too.
     await this.#locks.run(appId, () => this.drainCleanups());
-    if (!copied || !this.#options.hostedApps) return;
+    if (!copied) return;
     if ((await this.#hosting.pendingHostedCleanup(appId)) === null) return;
     this.#scheduleHostedCleanupRetry();
     throw outcomeUnknown(
@@ -1360,7 +1509,6 @@ export class PluginHosting {
   }
 
   async drainCleanups(): Promise<void> {
-    if (!this.#options.hostedApps) return;
     for (const pending of await this.#hosting.listPendingHostedCleanups()) {
       const appId = parseAppId(pending);
       try {
@@ -1459,8 +1607,12 @@ function hostedRecord(
   };
 }
 
-function hostedView(hosted: PluginHostedRecord): AppHostedView {
+function hostedView(
+  hosted: PluginHostedRecord,
+  releases?: HostedAppSummary["releases"],
+): AppHostedView {
   return {
+    ...(releases ? { releases } : {}),
     deploymentId: hosted.deploymentId,
     url: hosted.url,
     ...(hosted.kind ? { kind: hosted.kind } : {}),
@@ -1473,6 +1625,7 @@ function hostedView(hosted: PluginHostedRecord): AppHostedView {
       stage: hosted.operation.stage,
       sourceVersion: hosted.operation.sourceVersion,
       startedAt: hosted.operation.startedAt.toISOString(),
+      ...(hosted.operation.cancelling ? { cancelling: true } : {}),
     },
     failure: hosted.failure && {
       stage: hosted.failure.stage,
@@ -1526,15 +1679,24 @@ function accessOwner(actor: HostingActor): UserId {
   return actor.kind === "person" ? actor.ownerId : actor.authority.caller.userId;
 }
 
-/**
- * The operation ID a hosted publish goes by, from exactly who asked and their command's key: the
- * same command asked again is the same attempt, and another command is never mistaken for it.
- */
+// Apply the same boundary to fresh folders and stored package snapshots. A server's
+// working data and credential files are never seed material for a cloud release.
+function publishable(path: string, kind: AppHostedKind): boolean {
+  return (
+    !shouldExcludeHostedAppPath(path) &&
+    !(kind === "server" && /^data(?:\/|$)/iu.test(path)) &&
+    !/(?:^|\/)(?:\.npmrc|\.netrc|\.pypirc|\.aws|\.ssh|\.gnupg|id_rsa|id_ed25519)(?:\/|$)|\.(?:pem|key|p12|pfx|sqlite3?|db)(?:-wal|-shm|-journal)?$/iu.test(
+      path,
+    )
+  );
+}
+
+/** The same caller and key identify a retry of the same publish. */
 function hostedOperationId(
   ownerId: UserId,
   appId: AppId,
   actor: HostingActor,
-  command: HostedDeployCommand,
+  command: HostedDeployCommand | Command<"plugins.hosted.exec">,
 ): string {
   const asker =
     actor.kind === "person" ? { kind: "person" } : actor.authority.identity.authoritySource;
@@ -1573,22 +1735,6 @@ function publishInProgress(): OpensteerError {
     message:
       "A cloud publish is already in progress. Cancel it or wait for it to finish before making another change.",
   });
-}
-
-function signedOut(message: string): OpensteerError {
-  return raisedBeforeEffect(
-    new OpensteerError({ code: "conflict", reason: "hosted-apps-unavailable", message }),
-  );
-}
-
-function sharingUnavailable(): OpensteerError {
-  return raisedBeforeEffect(
-    new OpensteerError({
-      code: "conflict",
-      reason: "hosted-apps-unavailable",
-      message: "Sign in to your Opensteer account to share apps.",
-    }),
-  );
 }
 
 function notFound(): OpensteerError {

@@ -25,6 +25,7 @@ export interface HostedAppBuildInput {
   readonly appKey: HostedAppKey;
   readonly sourceSha256: string;
   readonly archive: Uint8Array;
+  readonly previewCommand?: string;
   readonly registryToken?: string;
   readonly startCommand: string;
   readonly signal?: AbortSignal;
@@ -43,8 +44,8 @@ export interface HostedAppBuilder {
 export interface RailpackHostedAppBuilderConfig {
   /** OCI registry prefix (e.g. `registry.fly.io` -> `<prefix>/os-app-<appKey>:<sha12>`). */
   readonly registryPrefix: string;
-  /** Container image providing `/opensteer-app-proxy` and `/usr/local/bin/opensteer-app-proxy`. */
-  readonly proxyImage: string;
+  /** Linux executable shipped in the publisher image for the target platform. */
+  readonly proxyPath?: string;
   /** Target OCI platform (defaults to `linux/amd64` for Fly.io Firecracker microVMs). */
   readonly platform?: string;
   readonly railpackBin?: string;
@@ -56,17 +57,8 @@ export interface RailpackHostedAppBuilderConfig {
 }
 
 /**
- * Single-pass OCI image builder for hosted server apps.
- *
- * Unlike the legacy 2-pass pipeline (which pushed `:base-<sha12>` and pulled it back
- * to layer `opensteer-app-proxy`), this builder injects `opensteer-app-proxy` directly
- * into the single BuildKit graph:
- * - Dockerfile apps: appends the wrapper stage directly onto the temp Dockerfile.
- * - Railpack apps: adds `proxyImage` to `deploy.inputs` and wraps `deploy.startCommand`
- *   inside `railpack-plan.json`.
- *
- * Result: ONE `buildctl` build, ONE registry push (`:<deployId>`), zero `:base-*` tags,
- * and immediate process-group termination on deploy cancellation.
+ * Build one image with its loopback proxy, push once, and serve by digest.
+ * The proxy travels with the worker so app builds only need their own registry.
  */
 export class RailpackHostedAppBuilder implements HostedAppBuilder {
   readonly #config: RailpackHostedAppBuilderConfig;
@@ -93,6 +85,7 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
 
     const registryBase = this.#config.registryPrefix.replace(/\/+$/u, "");
     const registryHost = registryBase.split("/")[0] ?? "";
+    const metadataPath = join(workDir, "image.json");
     const tag = input.deployId;
     const finalImageRef = `${registryBase}/${hostedAppFlyName(input.appKey)}:${tag}`;
 
@@ -111,7 +104,16 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
         timeoutMs,
         ...(input.signal ? { signal: input.signal } : {}),
       });
-      if (output.text) logChunks.push(output.text);
+      if (output.text) {
+        const token = input.registryToken;
+        logChunks.push(
+          token
+            ? output.text
+                .replaceAll(token, "[redacted]")
+                .replaceAll(Buffer.from(`x:${token}`).toString("base64"), "[redacted]")
+            : output.text,
+        );
+      }
       if (!output.ok) {
         const tail = logChunks.join("\n").slice(-4_000);
         throw new Error(`Build step failed (${cmd}): ${tail || output.error}`);
@@ -139,6 +141,14 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
         await writeFile(target, entry.content, { mode: entry.mode ?? 0o644 });
       }
 
+      // The only registry authority is a short-lived deploy token for this app.
+      // Keep the trusted executable separate from the uploaded archive and secrets.
+      const installProxy = async () => {
+        const bytes = await readFile(
+          this.#config.proxyPath ?? "/usr/local/lib/opensteer-app-proxy",
+        );
+        await writeFile(join(sourceDir, "opensteer-app-proxy"), bytes, { flag: "wx", mode: 0o755 });
+      };
       const buildctlAddrArgs = this.#config.buildkitHost
         ? ["--addr", this.#config.buildkitHost]
         : [];
@@ -153,11 +163,11 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
             "Hosted Dockerfiles use the built-in Dockerfile frontend. Remove the syntax directive.",
           );
         }
-        const wrapped = buildSinglePassWrappedDockerfile(
-          original,
-          this.#config.proxyImage,
-          startCommand,
-        );
+        await installProxy();
+        await writeFile(join(sourceDir, ".dockerignore"), "\n!opensteer-app-proxy\n", {
+          flag: "a",
+        });
+        const wrapped = buildSinglePassWrappedDockerfile(original, startCommand);
         const wrappedPath = join(definitionDir, "Dockerfile.opensteer");
         await writeFile(wrappedPath, wrapped, "utf8");
         await runStep(buildctlBin, [
@@ -172,6 +182,8 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
           `dockerfile=${definitionDir}`,
           "--opt",
           "filename=Dockerfile.opensteer",
+          "--metadata-file",
+          metadataPath,
           "--output",
           `type=image,name=${finalImageRef},push=true`,
         ]);
@@ -189,12 +201,9 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
           infoPath,
           sourceDir,
         ]);
+        await installProxy();
         const rawPlan = await readFile(planPath, "utf8");
-        const patchedPlan = injectProxyIntoRailpackPlan(
-          rawPlan,
-          this.#config.proxyImage,
-          startCommand,
-        );
+        const patchedPlan = injectProxyIntoRailpackPlan(rawPlan, startCommand);
         await writeFile(planPath, patchedPlan, "utf8");
         await runStep(buildctlBin, [
           ...buildctlAddrArgs,
@@ -210,13 +219,48 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
           `dockerfile=${definitionDir}`,
           "--opt",
           "filename=railpack-plan.json",
+          "--metadata-file",
+          metadataPath,
           "--output",
           `type=image,name=${finalImageRef},push=true`,
         ]);
       }
 
+      const metadata = JSON.parse(await readFile(metadataPath, "utf8")) as Record<string, unknown>;
+      const digest = metadata["containerimage.digest"];
+      if (typeof digest !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(digest))
+        throw new Error("BuildKit did not report the pushed image digest.");
+      const imageRef = `${registryBase}/${hostedAppFlyName(input.appKey)}@${digest}`;
+      if (input.previewCommand) {
+        // A throwaway solve with neither network nor output. Always re-run the
+        // check. The only artifact eligible for promotion is the original digest.
+        const argv = [
+          hasDockerfile ? "/usr/local/bin/opensteer-app-proxy" : "/app/opensteer-app-proxy",
+          "--preview",
+          startCommand,
+          input.previewCommand,
+        ];
+        await writeFile(
+          join(definitionDir, "Preview.Dockerfile"),
+          `FROM ${imageRef}\nRUN --network=none ${JSON.stringify(argv)}\n`,
+        );
+        await runStep(buildctlBin, [
+          ...buildctlAddrArgs,
+          "build",
+          "--frontend",
+          "dockerfile.v0",
+          ...platformOptArgs,
+          "--no-cache",
+          "--local",
+          `dockerfile=${definitionDir}`,
+          "--local",
+          `context=${definitionDir}`,
+          "--opt",
+          "filename=Preview.Dockerfile",
+        ]);
+      }
       return {
-        imageRef: finalImageRef,
+        imageRef,
         startCommand,
         logs: logChunks.join("\n").slice(-maxBuildLogBytes),
       };
@@ -228,14 +272,13 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
 
 export function buildSinglePassWrappedDockerfile(
   originalDockerfile: string,
-  proxyImage: string,
   startCommand: string,
 ): string {
   const trailing = originalDockerfile.endsWith("\n") ? "" : "\n";
   return [
     `${originalDockerfile}${trailing}`,
     "# --- Opensteer runtime wrapper (single-pass) ---",
-    `COPY --from=${proxyImage} /opensteer-app-proxy /usr/local/bin/opensteer-app-proxy`,
+    "COPY --chmod=0555 opensteer-app-proxy /usr/local/bin/opensteer-app-proxy",
     `ENTRYPOINT ["/usr/local/bin/opensteer-app-proxy", "--", "/bin/sh", "-c"]`,
     `CMD [${JSON.stringify(startCommand)}]`,
     "",
@@ -243,14 +286,10 @@ export function buildSinglePassWrappedDockerfile(
 }
 
 /**
- * Injects `/usr/local/bin/opensteer-app-proxy` into a `railpack-plan.json` deploy stage
+ * Includes the local proxy executable into a `railpack-plan.json` deploy stage
  * so Railpack builds the final wrapped image in a single BuildKit solve and single push.
  */
-export function injectProxyIntoRailpackPlan(
-  rawPlanJson: string,
-  proxyImage: string,
-  startCommand: string,
-): string {
+export function injectProxyIntoRailpackPlan(rawPlanJson: string, startCommand: string): string {
   const plan = JSON.parse(rawPlanJson) as {
     deploy?: {
       inputs?: Array<Record<string, unknown>>;
@@ -260,11 +299,11 @@ export function injectProxyIntoRailpackPlan(
   const deploy = (plan.deploy ??= {});
   const inputs = Array.isArray(deploy.inputs) ? [...deploy.inputs] : [];
   inputs.push({
-    image: proxyImage,
-    include: ["/usr/local/bin/opensteer-app-proxy"],
+    local: true,
+    include: ["opensteer-app-proxy"],
   });
   deploy.inputs = inputs;
-  deploy.startCommand = `exec /usr/local/bin/opensteer-app-proxy -- /bin/sh -c ${shellQuote(startCommand)}`;
+  deploy.startCommand = `exec /app/opensteer-app-proxy -- /bin/sh -c ${shellQuote(startCommand)}`;
   return JSON.stringify(plan, null, 2);
 }
 

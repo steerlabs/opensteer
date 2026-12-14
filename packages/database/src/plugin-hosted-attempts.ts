@@ -26,8 +26,8 @@ export interface HostedAttempt {
   readonly createdAt: Date;
 }
 
-/** `live`: links serve it. `failed`: it ended and live stayed. `cancelled`: it never took effect. */
-export type HostedAttemptOutcome = "live" | "failed" | "cancelled";
+/** `verified`: the private check passed. `live`: links serve it. `failed`: it ended and live stayed. `cancelled`: it never took effect. */
+export type HostedAttemptOutcome = "verified" | "live" | "failed" | "cancelled";
 
 /** The exact source a hosted version ships. */
 export interface HostedSource {
@@ -55,7 +55,7 @@ function attempt(row: Selectable<DatabaseSchema["pluginServerAttempts"]>): Hoste
     sourceDigest: row.sourceDigest!,
     connectionId: row.connectionId,
     threadId: row.threadId,
-    outcome: row.outcome,
+    outcome: row.previewVerifiedAt ? "verified" : row.outcome,
     terminalEvidenceAt: row.terminalEvidenceAt,
     contactLostAt: row.contactLostAt,
     createdAt: row.createdAt,
@@ -235,7 +235,8 @@ export async function settleHostedAttempt(
     .updateTable("pluginServerAttempts")
     .set({
       terminalEvidenceAt: now,
-      outcome: outcome === "contact-lost" ? null : outcome,
+      previewVerifiedAt: outcome === "verified" ? now : null,
+      outcome: outcome === "contact-lost" || outcome === "verified" ? null : outcome,
       contactLostAt: outcome === "contact-lost" ? now : null,
     })
     .where("id", "=", id)

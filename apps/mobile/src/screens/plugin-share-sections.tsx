@@ -1,4 +1,12 @@
-import { mutationIdempotencyKey, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
+import {
+  activateAppRelease,
+  firstSharePending,
+  publishAppVersion,
+  shareAppWithLink,
+  mutationIdempotencyKey,
+  unwrapRpcResult,
+  type HostClient,
+} from "@opensteer/client/host";
 import type { InstalledPluginView } from "@opensteer/protocol";
 import * as Clipboard from "expo-clipboard";
 import { useState, type ReactNode } from "react";
@@ -20,6 +28,15 @@ export function pluginHostedText(hosted: Hosted): {
   readonly tone: "good" | "attention" | "bad" | "neutral";
   readonly detail?: string;
 } {
+  const preview = hosted.releases?.preview;
+  if (preview?.state === "checking")
+    return { label: `Testing version ${preview.sourceVersion} privately…`, tone: "attention" };
+  if (preview?.state === "verified")
+    return {
+      label: `Version ${preview.sourceVersion} passed its private check`,
+      tone: "good",
+      detail: hosted.live ? `Version ${hosted.live.sourceVersion} is live.` : "No version is live.",
+    };
   if (hosted.operation)
     return {
       label: hosted.operation.cancelling
@@ -48,13 +65,13 @@ export function pluginHostedText(hosted: Hosted): {
  */
 export function usePluginShareSections(input: {
   readonly host: HostClient;
-  readonly plugin: Pick<InstalledPluginView, "share" | "hosted"> & {
-    readonly plugin: Pick<InstalledPluginView["plugin"], "id" | "name">;
+  readonly plugin: Pick<InstalledPluginView, "share" | "hosted" | "server"> & {
+    readonly plugin: Pick<InstalledPluginView["plugin"], "id" | "name" | "version">;
   };
 }): { readonly sections: NativeSettingsSection[]; readonly sheet: ReactNode } {
   const { host } = input;
   const { share, hosted } = input.plugin;
-  const { id: pluginId, name } = input.plugin.plugin;
+  const { id: pluginId, name, version } = input.plugin.plugin;
   const action = usePluginAction(host, `share:${pluginId}`, "change sharing", "changed");
   const cloud = usePluginAction(host, `hosted:${pluginId}`, "change the cloud copy", "changed");
   const [copied, setCopied] = useState<string | null>(null);
@@ -90,21 +107,59 @@ export function usePluginShareSections(input: {
       onPress: () => copy(entry.accessId, entry.link),
       actions: [{ label: "Turn off", destructive: true, onPress: () => revoke(entry.accessId) }],
     }));
-    if (share.available)
+    if (share.available || (!hosted && share.hostedAvailable))
       rows.push({
         key: "grant",
         kind: "button",
         label: action.pending === "grant" ? "Making a link…" : "Make a link",
-        detail: "Anyone with the link can open the page",
-        disabled: action.pending !== null,
+        detail: hosted?.live
+          ? "Anyone with the link can open the page"
+          : "Publish a cloud copy that anyone with the link can open",
+        disabled: action.pending !== null || firstSharePending(hosted),
         onPress: () =>
           action.run("grant", () =>
-            host.dispatch({
-              type: "plugins.share.grant",
-              pluginId,
-              kind: "link",
-              idempotencyKey: mutationIdempotencyKey("plugins.share.grant"),
-            }),
+            shareAppWithLink(host, pluginId, input.plugin.plugin.version, hosted),
+          ),
+      });
+    if (
+      share.hostedAvailable &&
+      input.plugin.server?.kind === "start" &&
+      !hosted?.operation &&
+      version !== null &&
+      version !== hosted?.live?.sourceVersion &&
+      !(
+        hosted?.releases?.preview?.sourceVersion === version &&
+        hosted.releases.preview.state === "verified"
+      )
+    )
+      rows.push({
+        key: "test",
+        kind: "button",
+        label: `Test version ${version} privately`,
+        detail: "Build and test with disposable data and no live secrets.",
+        disabled: action.pending !== null || cloud.pending !== null,
+        onPress: () =>
+          action.run("test", () => publishAppVersion(host, pluginId, version, hosted, "test")),
+      });
+    if (
+      share.hostedAvailable &&
+      !hosted?.operation &&
+      version !== null &&
+      hosted?.live?.sourceVersion !== version
+    )
+      rows.push({
+        key: "publish",
+        kind: "button",
+        label: share.entries.length
+          ? `Publish version ${version}`
+          : `Publish version ${version} privately`,
+        detail: share.entries.length
+          ? "Existing links will open this version."
+          : "Keep the cloud copy private.",
+        disabled: action.pending !== null || cloud.pending !== null,
+        onPress: () =>
+          action.run("publish", () =>
+            publishAppVersion(host, pluginId, version, hosted, "publish"),
           ),
       });
     if (share.entries.length > 1)
@@ -137,6 +192,41 @@ export function usePluginShareSections(input: {
   }
   if (hosted) {
     const status = pluginHostedText(hosted);
+    const releaseActions: NativeSettingsRow[] = [];
+    const { current, previous, hasVolume } = hosted.releases ?? {};
+    if (current && !hosted.operation) {
+      if (current.kind === "server")
+        releaseActions.push({
+          key: "restart",
+          kind: "button",
+          label: hosted.status === "archived" ? "Restore server" : "Restart server",
+          disabled: cloud.pending !== null,
+          onPress: () =>
+            cloud.run("restart", () => activateAppRelease(host, pluginId, hosted, "current")),
+        });
+      if (previous)
+        releaseActions.push({
+          key: "rollback",
+          kind: "button",
+          label: `Roll back to version ${previous.sourceVersion}`,
+          disabled: cloud.pending !== null,
+          onPress: () =>
+            confirmDestructive({
+              title: `Restore version ${previous.sourceVersion}?`,
+              message:
+                "The cloud code changes. Saved data stays current. Check that this version can read it.",
+              confirm: "Roll back",
+              onConfirm: () =>
+                cloud.run("rollback", () => activateAppRelease(host, pluginId, hosted, "previous")),
+            }),
+        });
+    }
+    if (hasVolume && !hosted.persistentData)
+      releaseActions.push({
+        key: "volume",
+        kind: "text",
+        label: "Saved data is detached. Storage charges may continue.",
+      });
     sections.push({
       key: "hosted",
       title: "In the cloud",
@@ -148,6 +238,7 @@ export function usePluginShareSections(input: {
           label: status.label,
           ...(status.detail ? { detail: status.detail } : {}),
         },
+        ...releaseActions,
         ...(hosted.live
           ? [
               {
@@ -193,7 +284,8 @@ export function usePluginShareSections(input: {
           onPress: () =>
             confirmDestructive({
               title: "Remove the cloud copy?",
-              message: "Its address stops working. The plugin stays here.",
+              message:
+                "Its links stop working and all saved cloud data is deleted. The plugin stays here.",
               confirm: "Remove",
               onConfirm: () =>
                 cloud.run("remove", () =>

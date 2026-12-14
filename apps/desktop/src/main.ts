@@ -952,6 +952,7 @@ async function runDesktop(
   // moves nothing on either (the move waits on it too), so it holds nothing.
   const moveRecords = new NativeMoveFiles({ dataDirectory: loaded.config.dataDirectory });
   const personal = new PersonalDeploymentSupervisor({
+    releaseTrack: resolveDesktopAppBranding(app.getVersion()).track,
     ...(personalShelf
       ? {
           shelf: personalShelf,

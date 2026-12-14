@@ -9,6 +9,7 @@ import type { HostedAppBuilder } from "../builder/builder.js";
 import type { HostedAppsEvent, HostedAppsEventBus } from "../database/connection.js";
 import {
   deployLeaseTtlMs,
+  redactHostedOutput,
   type ClaimedDeployJob,
   type HostedAppsStore,
 } from "../database/store.js";
@@ -45,8 +46,8 @@ export interface HostedAppsWorkerOptions {
  * - Listens on Postgres `NOTIFY` for prompt wakeup and deploy cancellation.
  * - Tears down failed first deploys immediately after capturing logs into Postgres.
  * - Cleans up `deleting` apps (Fly + R2 + DB row) without ever blocking with 409.
- * - Runs a periodic reconciler: expired leases, 7d unshared teardown, 30d idle archive,
- *   and Fly org-level orphan sweep so no VM or volume ever leaks billing.
+ * - Runs a periodic reconciler: expired leases, unshared teardown,
+ *   and an inventory of unmatched Fly apps for operator review.
  */
 export class HostedAppsWorker {
   readonly #store: HostedAppsStore;
@@ -207,31 +208,20 @@ export class HostedAppsWorker {
    * Single idempotent reconciliation pass (safe to run periodically and in tests):
    * 1. Reclaim expired deploy leases (dead workers).
    * 2. Tear down Fly VMs for unshared ("Only you") server apps past `unsharedGraceDays`.
-   * 3. Archive & tear down Fly VMs for idle shared server apps past `idleArchiveDays`.
-   * 4. Drain stuck `deleting` apps.
-   * 5. Org-level Fly orphan sweep (destroy any `os-app-*` Fly app with no DB reference).
+   * 3. Drain stuck `deleting` apps.
+   * 4. Flag unreferenced apps. A database restore can make real disks look orphaned.
    */
   async reconcileOnce(): Promise<{
     readonly reclaimedDeploys: number;
     readonly tornDownUnshared: number;
-    readonly archivedIdle: number;
-    readonly sweptOrphans: number;
+    readonly unreferencedApps: string[];
   }> {
     const reclaimed = await this.#store.reclaimExpiredDeployLeases();
 
     const destroyRuntime = async (app: PublishedAppRow) => {
-      if (!app.flyAppName) return;
-      if (app.persistentData && app.flyVolumeId) {
-        if (app.flyMachineId) {
-          await this.#runtime.destroyMachine(app.flyAppName, app.flyMachineId);
-        }
-        return;
-      }
-      await this.#runtime.destroy({
-        runtimeAppName: app.flyAppName,
-        runtimeMachineId: app.flyMachineId,
-        runtimeVolumeId: app.flyVolumeId,
-      });
+      // Retain the registry and the disk independently of the current mount.
+      if (app.flyAppName && app.flyMachineId)
+        await this.#runtime.destroyMachine(app.flyAppName, app.flyMachineId);
     };
     const archive = (app: PublishedAppRow) => this.#store.archiveRuntime(app, destroyRuntime);
     for (const id of await this.#store.listUnavailableRuntimes()) {
@@ -246,17 +236,6 @@ export class HostedAppsWorker {
         })
       )
         tornDownUnshared += 1;
-    }
-
-    let archivedIdle = 0;
-    for (const app of await this.#store.listIdleServerAppsDueForArchive()) {
-      if (
-        await archive(app).catch((error) => {
-          console.error(error);
-          return false;
-        })
-      )
-        archivedIdle += 1;
     }
 
     await this.drainDeletions();
@@ -275,7 +254,7 @@ export class HostedAppsWorker {
       }
     }
 
-    let sweptOrphans = 0;
+    const unreferencedApps: string[] = [];
     if (this.#runtime.listApps) {
       const flyApps = await this.#runtime.listApps();
       const referenced = await this.#store.listReferencedFlyAppNames();
@@ -283,24 +262,16 @@ export class HostedAppsWorker {
       for (const flyApp of flyApps) {
         if (referenced.has(flyApp.appName)) continue;
         if (flyApp.createdAt && flyApp.createdAt.getTime() > cutoff) continue;
-        await this.#runtime
-          .destroy({
-            runtimeAppName: flyApp.appName,
-            runtimeMachineId: null,
-            runtimeVolumeId: null,
-          })
-          .then(() => {
-            sweptOrphans += 1;
-          })
-          .catch(() => undefined);
+        unreferencedApps.push(flyApp.appName);
       }
+      if (unreferencedApps.length)
+        console.warn("Review unmatched hosted apps before cleanup", unreferencedApps);
     }
 
     return {
       reclaimedDeploys: reclaimed.length,
       tornDownUnshared,
-      archivedIdle,
-      sweptOrphans,
+      unreferencedApps,
     };
   }
 
@@ -342,6 +313,7 @@ export class HostedAppsWorker {
     const onClosing = () => abort.abort();
     this.#closing.signal.addEventListener("abort", onClosing, { once: true });
 
+    let restoreUncommitted: (() => Promise<void>) | undefined;
     let cancelledByUser = false;
     const heartbeat = setInterval(() => {
       void this.#store
@@ -359,7 +331,7 @@ export class HostedAppsWorker {
     let stage: "building" | "starting" | "checking" = "building";
     let buildLogs = "";
     const replacingMachine =
-      app.flyMachineId !== null && Boolean(app.flyVolumeId) !== deploy.persistentData;
+      app.flyMachineId !== null && app.persistentData !== deploy.persistentData;
     let provisionedAppName = app.flyAppName;
     let provisionedMachineId = replacingMachine ? null : app.flyMachineId;
     let provisionedVolumeId = replacingMachine ? null : app.flyVolumeId;
@@ -367,7 +339,9 @@ export class HostedAppsWorker {
       const resources = {
         flyAppName: provisionedAppName,
         flyMachineId: provisionedMachineId,
-        flyVolumeId: provisionedVolumeId,
+        // A failed replacement only owns a newly allocated disk.
+        flyVolumeId:
+          replacingMachine && provisionedVolumeId === app.flyVolumeId ? null : provisionedVolumeId,
       };
       const saved = replacingMachine
         ? await this.#store.recordFlyReplacement(deploy.id, this.#workerId, resources)
@@ -379,11 +353,11 @@ export class HostedAppsWorker {
       if (app.flyMachineId || !provisionedAppName) return false;
       try {
         // A failed republish must remove its failed machine while leaving the previous volume.
-        if (app.flyVolumeId) {
+        if (app.flyVolumeId || app.liveDeployId || app.flyAppName) {
           if (provisionedMachineId) {
             await this.#runtime.destroyMachine(provisionedAppName, provisionedMachineId);
             provisionedMachineId = null;
-            provisionedVolumeId = app.flyVolumeId;
+            // The app retains any disk allocated before this failure.
             await recordProvisioned();
           }
           return false;
@@ -411,6 +385,7 @@ export class HostedAppsWorker {
 
       const startCommand = normalizePortableStartCommand(deploy.startCommand);
       const reuseLiveImage = Boolean(
+        !deploy.previewCommand &&
         app.liveImageRef &&
         app.liveSha256 === deploy.sourceSha256 &&
         app.liveStartCommand === startCommand &&
@@ -418,7 +393,9 @@ export class HostedAppsWorker {
       );
 
       let imageRef: string;
-      if (reuseLiveImage && app.liveImageRef) {
+      if (deploy.imageRef) {
+        imageRef = deploy.imageRef;
+      } else if (reuseLiveImage && app.liveImageRef) {
         imageRef = app.liveImageRef;
       } else {
         const archiveObj = await this.#storage.get(deploy.archiveKey, { signal: abort.signal });
@@ -443,6 +420,7 @@ export class HostedAppsWorker {
           deployId: deploy.id,
           appKey: app.appKey,
           sourceSha256: deploy.sourceSha256,
+          ...(deploy.previewCommand ? { previewCommand: deploy.previewCommand } : {}),
           archive: archiveObj.body,
           startCommand,
           ...(registryToken ? { registryToken } : {}),
@@ -450,6 +428,12 @@ export class HostedAppsWorker {
         });
         imageRef = built.imageRef;
         buildLogs = built.logs;
+      }
+
+      if (deploy.previewCommand) {
+        if (await this.#store.finishPreview(deploy.id, this.#workerId, imageRef, buildLogs)) return;
+        cancelledByUser = true;
+        throw new Error("Preview cancelled");
       }
 
       stage = "starting";
@@ -460,6 +444,14 @@ export class HostedAppsWorker {
         throw new Error("Cancelled");
       }
 
+      if (deploy.persistentData && app.flyVolumeId) {
+        // Wait for the previous attachment to finish retiring before mounting this disk.
+        for (const id of await this.#store.listRetiredFlyDeploys(app.id))
+          await this.retireDeployRuntime(id);
+      }
+      abort.signal.throwIfAborted();
+      // Include startup output in logs even when readiness takes a while.
+      const runtimeStartedAt = this.#now();
       const deployed = await this.#runtime.deploy({
         hostedAppId: app.id,
         appKey: app.appKey,
@@ -475,6 +467,7 @@ export class HostedAppsWorker {
           app.liveImageRef && app.flyMachineId
             ? {
                 imageRef: app.liveImageRef,
+                edgeSecret: job.previousEdgeSecret,
                 env: job.liveEnv,
                 persistentData: app.persistentData,
               }
@@ -497,7 +490,9 @@ export class HostedAppsWorker {
         },
       });
 
+      restoreUncommitted = deployed.restorePrevious;
       const committed = await this.#store.markServerDeploySucceeded({
+        runtimeStartedAt,
         deployId: deploy.id,
         workerId: this.#workerId,
         hostedAppId: app.id,
@@ -507,6 +502,7 @@ export class HostedAppsWorker {
         persistentData: deploy.persistentData,
         env: job.env,
         imageRef,
+        edgeSecret: job.edgeSecret,
         flyAppName: deployed.runtimeAppName,
         flyMachineId: deployed.runtimeMachineId,
         flyVolumeId: deployed.runtimeVolumeId,
@@ -515,17 +511,22 @@ export class HostedAppsWorker {
       });
 
       if (!committed) {
-        // Cancellation can win after the candidate answers. Restore the live image before
-        // settling, while this deploy still owns the runtime.
-        const lease = await this.#store.renewDeployLease(deploy.id, this.#workerId);
-        if (!lease.held) return;
         cancelledByUser = true;
-        await deployed.restorePrevious?.();
         throw new Error("Cancelled");
       }
-    } catch (error) {
+    } catch (cause) {
+      let error = cause;
+      // A lost commit response may mean the candidate is already live. Only its
+      // still-current lease authorizes undoing an in-place Machine update.
       const lease = await this.#store.renewDeployLease(deploy.id, this.#workerId).catch(() => null);
       if (!lease?.held) return;
+      if (restoreUncommitted) {
+        try {
+          await restoreUncommitted();
+        } catch (failure) {
+          error = new HostedAppDeployError("checking", String(failure), true);
+        }
+      }
       const liveLost = error instanceof HostedAppDeployError && error.liveLost;
       const isCancelled =
         cancelledByUser ||
@@ -559,6 +560,7 @@ export class HostedAppsWorker {
           .getLogs({
             runtimeAppName: provisionedAppName,
             runtimeMachineId: provisionedMachineId,
+            since: deploy.createdAt,
           })
           .catch(() => null);
         if (runtimeOutput?.logs) {
@@ -567,6 +569,14 @@ export class HostedAppsWorker {
         }
       }
 
+      const secrets = [
+        job.edgeSecret,
+        job.previousEdgeSecret,
+        ...Object.values(job.env),
+        ...Object.values(job.liveEnv),
+      ];
+      message = redactHostedOutput(message, secrets);
+      buildLogs = redactHostedOutput(buildLogs, secrets);
       if (buildLogs) {
         await this.#store.saveFailedDeployLogs(deploy.id, this.#workerId, buildLogs);
       }

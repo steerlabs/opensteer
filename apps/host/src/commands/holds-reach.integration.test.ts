@@ -515,6 +515,13 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
         targetDeviceId: deviceId,
         version: 1,
       },
+      "plugins.hosted.exec": {
+        type: "plugins.hosted.exec",
+        pluginId: reservation.appId,
+        command: "pwd",
+        expectedReleaseId: "hdp_00000000-0000-4000-8000-000000000000",
+      },
+      "plugins.hosted.inspect": { type: "plugins.hosted.inspect", pluginId: reservation.appId },
       "plugins.hosted.deploy": { type: "plugins.hosted.deploy", pluginId: reservation.appId },
       "plugins.hosted.cancel": { type: "plugins.hosted.cancel", pluginId: reservation.appId },
       "plugins.hosted.remove": { type: "plugins.hosted.remove", pluginId: reservation.appId },

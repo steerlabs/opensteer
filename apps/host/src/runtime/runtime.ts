@@ -4241,8 +4241,13 @@ export async function createHostRuntime(
     const appOriginSigningKey = createHmac("sha256", config.authSecret)
       .update("opensteer-app-cookie-v1")
       .digest();
+    // Following cloud deploys starts before the Host's logger exists; it takes over once it does.
+    let logHostedApps = (message: string, details: Record<string, unknown>) =>
+      console.warn(message, details);
     const hostedAppsClient = new HostedAppsClient({
+      releaseTrack: process.env.OPENSTEER_RELEASE_TRACK === "beta" ? "beta" : "stable",
       ...(options.accountControlFetch ? { fetch: options.accountControlFetch } : {}),
+      log: (message, details) => logHostedApps(message, details),
       accountLink: async () => {
         const row = await database
           .selectFrom("personalRemoteAccountLink")
@@ -4261,7 +4266,8 @@ export async function createHostRuntime(
       plugins: pluginStore,
       hosting: new PluginHostingStore(database),
       pages: pagesPart,
-      collectSources: ({ agentHome, folder }) => collectAppSources({ files, agentHome, folder }),
+      collectSources: ({ agentHome, folder }) =>
+        collectAppSources({ files, agentHome, folder, portable: true }),
       agentHome: agentHomeFolder,
       runnerActivity,
       changed: (owner, pluginId) => pluginsChanged(owner, { pluginIds: [pluginId] }),
@@ -5044,6 +5050,7 @@ export async function createHostRuntime(
         app.log.info({ sessionId, runId: bindingId.slice(4) }, "Browser Run has no actor");
     };
     logComputerLifecycle = (event, details) => app.log.info(details, event);
+    logHostedApps = (message, details) => app.log.warn(details, message);
     reportHarnessAuthenticationNudgeError = (environmentId, error) =>
       app.log.warn(
         { environmentId, err: error },

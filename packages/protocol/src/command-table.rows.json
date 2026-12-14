@@ -2409,6 +2409,42 @@
       }
     },
     {
+      "type": "plugins.hosted.exec",
+      "family": "plugins",
+      "governs": "a live server ← 'pluginId' and 'expectedReleaseId'",
+      "faces": [
+        {
+          "when": null,
+          "class": "widen-self",
+          "answers": { "a": "now", "b": "ask", "c": "now", "d": "now" }
+        }
+      ],
+      "note": "Runs one bounded server command with access to the app's live data. Requires write access to this plugin.",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-hosting.ts:1190 asks the publisher to run a command on the currently serving release",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "plugins.hosted.inspect",
+      "family": "plugins",
+      "governs": "a plugin’s hosted release ← `pluginId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "read",
+          "answers": { "a": "now", "b": "now", "c": "now", "d": "now" }
+        }
+      ],
+      "note": "Requires plugin maintenance access. Reports a local preview or cloud status and bounded logs without visitor links.",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-hosting.ts:1180 reads the scoped cloud copy and verifies local files",
+        "ongoing": false
+      }
+    },
+    {
       "type": "plugins.hosted.deploy",
       "family": "plugins",
       "governs": "a plugin's cloud copy ← `pluginId` and its exact version",
@@ -4233,6 +4269,15 @@
     "plugins.share.grant kind": "same class (widen-self): today only `link`, anyone who has the link",
     "plugins.share.grant expiresAt": "same class; omitted: the link works until it is revoked",
     "plugins.share.revoke accessId": "same class (narrow); omitted: every entry ends, the page is private",
+    "plugins.hosted.exec timeoutSeconds": "same class, bounds execution time",
+    "plugins.hosted.inspect operationId": "same class, narrows the status check to one operation",
+    "plugins.hosted.inspect waitMs": "same class, only bounds how long a read may wait",
+    "plugins.hosted.inspect logs": "same class, requires maintenance access with or without diagnostics",
+    "plugins.hosted.inspect previewVersion": "same class, validates the named source with the same file checks as publishing",
+    "plugins.hosted.deploy previewOnly": "same authority to upload and build, checks an isolated image without publishing",
+    "plugins.hosted.deploy fromPreview": "same class, promotes a verified image without rebuilding",
+    "plugins.hosted.deploy expectedSourceSha256": "same class, requires the previewed source",
+    "plugins.hosted.deploy reuse": "same class, restarts or rolls back a retained release with the current data",
     "plugins.hosted.deploy version": "same class (widen-self, Full access); omitted: the plugin's active version",
     "plugins.hosted.deploy persistentData": "same class (widen-self, Full access); omitted: uses the version's persistentData declaration or keeps the existing persistent volume setting",
     "plugins.hosted.deploy env": "same class (widen-self, Full access, `secretFields` + `agentMaySet`); stripped from stored Requests; omitted: keeps the existing hosted runtime env",

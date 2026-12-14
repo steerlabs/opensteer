@@ -243,8 +243,8 @@ const AccountEnvironmentSchema = z
     OPENSTEER_HOSTED_APPS_PUBLISH_URL: BareOriginSchema.optional(),
     OPENSTEER_HOSTED_APPS_DOMAIN: DeploymentDomainSchema.optional(),
     OPENSTEER_HOSTED_APPS_DOMAIN_TRIAL: z.enum(["0", "1"]).optional(),
+    OPENSTEER_HOSTED_APPS_BETA_ONLY: z.enum(["0", "1"]).optional(),
     OPENSTEER_HOSTED_APPS_TOKEN_SIGNING_KEY: z.string().trim().min(1).max(16_384).optional(),
-    OPENSTEER_HOSTED_APPS_INTERNAL_TOKEN: z.string().trim().min(16).max(2_048).optional(),
     OPENSTEER_HOSTED_APPS_MAX_PER_ACCOUNT: z.coerce.number().int().min(1).max(500).optional(),
     OPENSTEER_CONTROL_PLANE_HOST: z.string().min(1).default("127.0.0.1"),
     OPENSTEER_CONTROL_PLANE_PORT: z.coerce.number().int().min(1).max(65_535).default(4142),
@@ -309,13 +309,13 @@ export interface ControlPlaneConfig {
     };
   };
   readonly cloudComputers?: CloudComputerConfig;
-  /** Thin bridge to the standalone `apps/hosted-apps` service (Ed25519 JWT minting + account deletion hook). */
+  /** Thin bridge to the standalone `apps/hosted-apps` service (Ed25519 JWT minting, its public key, and the account deletion hook). */
   readonly hostedApps?: {
     readonly publishApiUrl: string;
     readonly domain: string;
     readonly domainTrial: boolean;
+    readonly betaOnly: boolean;
     readonly tokenSigningKeyPem: string;
-    readonly internalToken: string;
     readonly maxAppsPerAccount: number;
   };
   /** Optional PostHog sink for validated, IP-stripped desktop telemetry batches. */
@@ -591,12 +591,11 @@ function hostedAppsConfig(
   const publishUrl = parsed.OPENSTEER_HOSTED_APPS_PUBLISH_URL;
   const domain = parsed.OPENSTEER_HOSTED_APPS_DOMAIN;
   const tokenSigningKeyPem = parsed.OPENSTEER_HOSTED_APPS_TOKEN_SIGNING_KEY;
-  const internalToken = parsed.OPENSTEER_HOSTED_APPS_INTERNAL_TOKEN;
-  const anySet = Boolean(publishUrl || domain || tokenSigningKeyPem || internalToken);
+  const anySet = Boolean(publishUrl || domain || tokenSigningKeyPem);
   if (!anySet) return undefined;
-  if (!publishUrl || !domain || !tokenSigningKeyPem || !internalToken) {
+  if (!publishUrl || !domain || !tokenSigningKeyPem) {
     throw new Error(
-      "Hosted app publishing requires OPENSTEER_HOSTED_APPS_PUBLISH_URL, OPENSTEER_HOSTED_APPS_DOMAIN, OPENSTEER_HOSTED_APPS_TOKEN_SIGNING_KEY, and OPENSTEER_HOSTED_APPS_INTERNAL_TOKEN together",
+      "Hosted app publishing requires OPENSTEER_HOSTED_APPS_PUBLISH_URL, OPENSTEER_HOSTED_APPS_DOMAIN, and OPENSTEER_HOSTED_APPS_TOKEN_SIGNING_KEY together",
     );
   }
   const checked = validateCloudComputerAppsDomain({
@@ -616,8 +615,8 @@ function hostedAppsConfig(
     publishApiUrl: publishUrl.origin,
     domain,
     domainTrial: checked.isTrial,
+    betaOnly: parsed.OPENSTEER_HOSTED_APPS_BETA_ONLY === "1",
     tokenSigningKeyPem,
-    internalToken,
     maxAppsPerAccount: parsed.OPENSTEER_HOSTED_APPS_MAX_PER_ACCOUNT ?? 20,
   };
 }

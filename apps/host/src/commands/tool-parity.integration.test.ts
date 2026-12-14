@@ -207,6 +207,9 @@ const withoutTool: Readonly<Record<string, string>> = {
     "no tool disconnects a device app: computer_apps lists, access_request asks for more",
   "trigger.secrets.set":
     "no legacy tool sets automation secrets; added directly through opensteer_command",
+  "plugins.hosted.exec": "Only the command door offers live app maintenance.",
+  "plugins.hosted.inspect":
+    "The command reads release diagnostics directly. There is no legacy tool.",
   "plugins.hosted.deploy":
     "no legacy tool publishes a plugin to the cloud; the canonical command has no tool of the same shape",
   "plugins.hosted.cancel":

@@ -39,7 +39,6 @@ async function main(): Promise<void> {
     hostedAppsDomain: config.HOSTED_APPS_DOMAIN,
     hostedAppsScheme: config.HOSTED_APPS_SCHEME,
     unsharedGraceDays: config.HOSTED_APPS_UNSHARED_GRACE_DAYS,
-    idleArchiveDays: config.HOSTED_APPS_IDLE_ARCHIVE_DAYS,
   });
 
   const storage = new S3ObjectStorage({
@@ -54,7 +53,9 @@ async function main(): Promise<void> {
   });
 
   const runtime =
-    config.HOSTED_APPS_FLY_API_TOKEN && config.HOSTED_APPS_FLY_ORG
+    config.HOSTED_APPS_ROLE !== "edge" &&
+    config.HOSTED_APPS_FLY_API_TOKEN &&
+    config.HOSTED_APPS_FLY_ORG
       ? new FlyMachinesHostedAppRuntime({
           apiToken: config.HOSTED_APPS_FLY_API_TOKEN,
           orgSlug: config.HOSTED_APPS_FLY_ORG,
@@ -67,7 +68,6 @@ async function main(): Promise<void> {
   if (config.HOSTED_APPS_ROLE !== "edge") {
     const builder = new RailpackHostedAppBuilder({
       registryPrefix: config.HOSTED_APPS_REGISTRY_PREFIX,
-      proxyImage: config.HOSTED_APPS_PROXY_IMAGE!,
       ...(config.HOSTED_APPS_BUILDKIT_HOST
         ? { buildkitHost: config.HOSTED_APPS_BUILDKIT_HOST }
         : {}),
@@ -85,10 +85,12 @@ async function main(): Promise<void> {
   }
 
   const tokenVerifier =
-    config.HOSTED_APPS_ACCOUNT_ISSUER && config.HOSTED_APPS_TOKEN_PUBLIC_KEY_PEM
+    config.HOSTED_APPS_ROLE !== "edge" && config.HOSTED_APPS_ACCOUNT_ISSUER
       ? new PublishTokenVerifier({
           issuer: config.HOSTED_APPS_ACCOUNT_ISSUER,
-          publicKeyPem: config.HOSTED_APPS_TOKEN_PUBLIC_KEY_PEM,
+          ...(config.HOSTED_APPS_TOKEN_PUBLIC_KEY_PEM
+            ? { publicKeyPem: config.HOSTED_APPS_TOKEN_PUBLIC_KEY_PEM }
+            : {}),
         })
       : undefined;
 

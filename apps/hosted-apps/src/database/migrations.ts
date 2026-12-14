@@ -194,10 +194,76 @@ const deployOperationsMigration: Migration = {
   },
 };
 
-export async function migrateHostedAppsDatabase(
-  database: Kysely<HostedAppsDatabaseSchema>,
-): Promise<MigrationResultSet> {
-  const migrator = new Migrator({
+// A release owns immutable output. The app owns the disk, even with no active mount.
+// Drain old workers before upgrading. Never let a formerly queued cleanup erase saved data.
+const retainedReleasesMigration: Migration = {
+  async up(database) {
+    await sql`alter table public.published_apps add column previous_deploy_id text;
+      alter table public.published_app_deploys add column image_ref text;
+      update public.published_app_deploys d set image_ref = a.live_image_ref
+        from public.published_apps a where d.id = a.live_deploy_id and d.published_app_id = a.id;
+      update public.published_apps a set fly_volume_id = pending.volume_id
+        from (
+          select published_app_id, cleanup_fly_app_name, min(cleanup_fly_volume_id) as volume_id
+          from public.published_app_deploys
+          where status = 'succeeded' and cleanup_fly_volume_id is not null
+          group by published_app_id, cleanup_fly_app_name
+          having count(distinct cleanup_fly_volume_id) = 1
+        ) pending
+        where a.id = pending.published_app_id and a.fly_app_name = pending.cleanup_fly_app_name
+          and a.fly_volume_id is null;
+      update public.published_app_deploys d set cleanup_fly_volume_id = null
+        from public.published_apps a where d.published_app_id = a.id
+          and d.cleanup_fly_volume_id = a.fly_volume_id;
+      create function public.notify_published_app_release() returns trigger
+      language plpgsql as $$
+      begin
+        perform pg_notify('hosted_app_events', json_build_object(
+          'type', 'app.updated', 'hostedAppId', new.id, 'appKey', new.app_key
+        )::text);
+        return new;
+      end $$;
+      create trigger published_app_release_changed
+        after update of live_deploy_id, status on public.published_apps
+        for each row when (old.live_deploy_id is distinct from new.live_deploy_id
+          or old.status is distinct from new.status)
+        execute function public.notify_published_app_release();
+      create unique index published_app_one_active_deploy on public.published_app_deploys (published_app_id)
+        where status in ('preparing','queued','building','starting','checking')`.execute(database);
+  },
+};
+
+// Commit the receipt before crossing into Fly. Neither a timeout nor a publisher
+// restart is proof that it is safe to run a user's command again.
+const maintenanceMigration: Migration = {
+  async up(database) {
+    await sql`alter table public.published_apps add column live_runtime_started_at timestamptz`.execute(
+      database,
+    );
+    await sql`alter table public.published_app_deploys
+      add column preview_command text,
+      add column preview_base_id text,
+      -- A worker from before previews must fail before it can call Fly.
+      add constraint published_app_preview_build_only
+        check (preview_command is null or status not in ('starting', 'checking'))`.execute(
+      database,
+    );
+    await sql`create table public.published_app_executions (
+      published_app_id text not null references public.published_apps(id) on delete cascade,
+      operation_id uuid not null,
+      release_id text not null,
+      started_at timestamptz not null default now(),
+      finished_at timestamptz,
+      exit_code integer,
+      primary key (published_app_id, operation_id)
+    )`.execute(database);
+    await sql`create index published_app_busy on public.published_app_executions
+      (published_app_id, started_at) where finished_at is null`.execute(database);
+  },
+};
+
+export function hostedAppsMigrator(database: Kysely<HostedAppsDatabaseSchema>) {
+  return new Migrator({
     db: database,
     migrationTableName: "hosted_apps_migration",
     migrationLockTableName: "hosted_apps_migration_lock",
@@ -208,11 +274,18 @@ export async function migrateHostedAppsDatabase(
           "0002_fly_deployment_resources": flyDeploymentResourcesMigration,
           "0003_deploy_preparation": deployPreparationMigration,
           "0004_deploy_operations": deployOperationsMigration,
+          "0005_retained_releases": retainedReleasesMigration,
+          "0006_app_maintenance": maintenanceMigration,
         };
       },
     },
   });
-  const result = await migrator.migrateToLatest();
+}
+
+export async function migrateHostedAppsDatabase(
+  database: Kysely<HostedAppsDatabaseSchema>,
+): Promise<MigrationResultSet> {
+  const result = await hostedAppsMigrator(database).migrateToLatest();
   const failure = result.results?.find((entry) => entry.status === "Error");
   if (result.error || failure) {
     throw new Error(

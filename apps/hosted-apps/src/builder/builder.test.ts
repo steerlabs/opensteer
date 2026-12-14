@@ -18,11 +18,10 @@ describe("RailpackHostedAppBuilder (single-pass)", () => {
   it("wraps a Dockerfile in a single build pass without any intermediate base image push", () => {
     const wrapped = buildSinglePassWrappedDockerfile(
       "FROM node:22-alpine\nWORKDIR /app\nCOPY . .\n",
-      "registry.fly.io/opensteer-app-proxy@sha256:abc",
       "node server.js",
     );
     expect(wrapped).toContain(
-      "COPY --from=registry.fly.io/opensteer-app-proxy@sha256:abc /opensteer-app-proxy /usr/local/bin/opensteer-app-proxy",
+      "COPY --chmod=0555 opensteer-app-proxy /usr/local/bin/opensteer-app-proxy",
     );
     expect(wrapped).toContain(
       'ENTRYPOINT ["/usr/local/bin/opensteer-app-proxy", "--", "/bin/sh", "-c"]',
@@ -39,19 +38,15 @@ describe("RailpackHostedAppBuilder (single-pass)", () => {
         startCommand: "python3 app.py",
       },
     });
-    const patched = JSON.parse(
-      injectProxyIntoRailpackPlan(
-        plan,
-        "registry.fly.io/opensteer-app-proxy@sha256:abc",
-        "python3 -B 'server.py'",
-      ),
-    ) as { deploy: { inputs: unknown[]; startCommand: string } };
+    const patched = JSON.parse(injectProxyIntoRailpackPlan(plan, "python3 -B 'server.py'")) as {
+      deploy: { inputs: unknown[]; startCommand: string };
+    };
     expect(patched.deploy.inputs).toContainEqual({
-      image: "registry.fly.io/opensteer-app-proxy@sha256:abc",
-      include: ["/usr/local/bin/opensteer-app-proxy"],
+      local: true,
+      include: ["opensteer-app-proxy"],
     });
     expect(patched.deploy.startCommand).toBe(
-      "exec /usr/local/bin/opensteer-app-proxy -- /bin/sh -c 'python3 -B '\\''server.py'\\'''",
+      "exec /app/opensteer-app-proxy -- /bin/sh -c 'python3 -B '\\''server.py'\\'''",
     );
   });
 
@@ -76,6 +71,15 @@ printf '{"steps":[],"deploy":{"inputs":[],"startCommand":"node server.js"}}\n' >
       fakeBuildctl,
       `#!/bin/sh
 echo "buildctl $*" >> "${traceFile}"
+case "$*" in *Preview.Dockerfile*)
+  for arg in "$@"; do case "$arg" in dockerfile=*) cat "\${arg#dockerfile=}/Preview.Dockerfile" >> "${traceFile}";; esac; done
+  exit 0;;
+esac
+for arg in "$@"; do case "$arg" in context=*) test -x "\${arg#context=}/opensteer-app-proxy" || exit 1;; esac; done
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--metadata-file" ]; then echo '{"containerimage.digest":"sha256:${"a".repeat(64)}"}' > "$2"; break; fi
+  shift
+done
 `,
     );
     await chmod(fakeRailpack, 0o755);
@@ -84,7 +88,7 @@ echo "buildctl $*" >> "${traceFile}"
     try {
       const builder = new RailpackHostedAppBuilder({
         registryPrefix: "registry.fly.io",
-        proxyImage: "registry.fly.io/opensteer-app-proxy@sha256:deadbeef",
+        proxyPath: fakeBuildctl,
         railpackBin: fakeRailpack,
         buildctlBin: fakeBuildctl,
         buildkitHost: "tcp://opensteer-buildkit.flycast:1234",
@@ -100,21 +104,30 @@ echo "buildctl $*" >> "${traceFile}"
         sourceSha256: archive.sha256,
         archive: archive.archive,
         startCommand: "/opt/homebrew/bin/node server.js",
+        previewCommand: "node verify.js",
         registryToken: "test-token",
       });
 
       expect(result.imageRef).toBe(
-        `registry.fly.io/os-app-v2-abcdefghijklmnop12345678:hdp_11111111-1111-4111-8111-111111111111`,
+        `registry.fly.io/os-app-v2-abcdefghijklmnop12345678@sha256:${"a".repeat(64)}`,
       );
       expect(result.startCommand).toBe("node server.js");
 
       const traceLines = (await readFile(traceFile, "utf8")).trim().split("\n");
       expect(traceLines[0]).toContain("railpack prepare --start-cmd node server.js");
       const buildctlLines = traceLines.filter((line) => line.startsWith("buildctl "));
-      expect(buildctlLines).toHaveLength(1);
+      expect(buildctlLines).toHaveLength(2);
+      expect(buildctlLines[1]).toContain("--no-cache");
+      expect(buildctlLines[1]).not.toContain("push=true");
+      expect(traceLines).toContain("FROM " + result.imageRef);
+      expect(traceLines).toContain(
+        'RUN --network=none ["/app/opensteer-app-proxy","--preview","node server.js","node verify.js"]',
+      );
       expect(buildctlLines[0]).not.toContain(":base-");
       expect(buildctlLines[0]).toContain("--addr tcp://opensteer-buildkit.flycast:1234");
-      expect(buildctlLines[0]).toContain(`name=${result.imageRef},push=true`);
+      expect(buildctlLines[0]).toContain(
+        "name=registry.fly.io/os-app-v2-abcdefghijklmnop12345678:hdp_11111111-1111-4111-8111-111111111111,push=true",
+      );
     } finally {
       await rm(binDir, { recursive: true, force: true });
     }
@@ -129,7 +142,7 @@ echo "buildctl $*" >> "${traceFile}"
     try {
       const builder = new RailpackHostedAppBuilder({
         registryPrefix: "registry.fly.io",
-        proxyImage: "registry.fly.io/opensteer-app-proxy@sha256:deadbeef",
+        proxyPath: fakeBuildctl,
         buildctlBin: fakeBuildctl,
       });
       const archive = createAppArchive([

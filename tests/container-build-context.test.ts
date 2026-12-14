@@ -318,6 +318,8 @@ describe("container build context", () => {
     const targetNames = [
       "host",
       "control-plane",
+      "hosted-apps",
+      "hosted-apps-worker",
       "runner",
       "browser-egress",
       "browser-profile-gateway",

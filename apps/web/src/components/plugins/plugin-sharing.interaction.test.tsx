@@ -165,14 +165,33 @@ const standing = (data: InstalledPluginView): InstalledPluginView => ({
   },
 });
 
-it("requires cloud availability to share both page and server plugins", async () => {
-  for (const name of ["Trip budget", "Ferry tracker"]) {
+it("requires cloud availability to share both page and server plugins, and says what keeps it off", async () => {
+  const cases = [
+    {
+      name: "Trip budget",
+      hostedBlocker: "signed-out",
+      words: "Sign in to your Opensteer Account to share this plugin.",
+    },
+    {
+      name: "Ferry tracker",
+      hostedBlocker: "unavailable",
+      words: "Sharing isn’t available right now. Try again later.",
+    },
+    // A Host from before it named the reason.
+    { name: "Trip budget", hostedBlocker: undefined, words: unavailable },
+  ] as const;
+  for (const { name, hostedBlocker, words } of cases) {
     const { button, status } = await shown(name, (data) => ({
       ...data,
-      share: { available: true, hostedAvailable: false, entries: [] },
+      share: {
+        available: true,
+        hostedAvailable: false,
+        ...(hostedBlocker ? { hostedBlocker } : {}),
+        entries: [],
+      },
     }));
     expect(button("Share with a link")?.disabled).toBe(true);
-    expect(status()).toBe(unavailable);
+    expect(status()).toBe(words);
     reset();
   }
 });
@@ -383,8 +402,8 @@ it("manages cloud logs, environment values, revocation and deletion on the plugi
   expect(button("Delete cloud copy")).toBeUndefined();
 });
 
-it("shows an in-progress publish after its link was revoked", async () => {
-  const { status } = await shown("Ferry tracker", (data) =>
+it("blocks first sharing while a local operation could still be a private check", async () => {
+  const { status, button } = await shown("Ferry tracker", (data) =>
     privateCopy(
       hostedServer({
         operation: { stage: "building", sourceVersion: 3, startedAt: new Date().toISOString() },
@@ -392,6 +411,7 @@ it("shows an in-progress publish after its link was revoked", async () => {
     ),
   );
   expect(status()).toMatch(/^Only you can open it·Publishing… 0:0\dCancel$/u);
+  expect(button("Share with a link")?.disabled).toBe(true);
 });
 
 const day = (at: string) =>
@@ -416,7 +436,7 @@ it("keeps a private copy until its cleanup and shares it again without deploying
   ]);
 });
 
-it("republishes an archived private copy before sharing it again", async () => {
+it("republishes an archived private copy without changing its audience", async () => {
   const archivedAt = new Date(Date.UTC(2026, 10, 20, 12)).toISOString();
   const { pluginId, button, click, commands, status } = await shown("Ferry tracker", (data) =>
     privateCopy(hostedServer({ status: "archived", archivedAt })(data)),
@@ -428,7 +448,6 @@ it("republishes an archived private copy before sharing it again", async () => {
   await click("Publish again");
   expect(commands()).toEqual([
     expect.objectContaining({ type: "plugins.hosted.deploy", pluginId, version: 3 }),
-    expect.objectContaining({ type: "plugins.share.grant", pluginId, kind: "link" }),
   ]);
 });
 
@@ -477,4 +496,90 @@ it("shows the server's persisted data and warns that deleting the hosted copy re
   expect(section.textContent).not.toContain("./data");
   expect(section.querySelector('[role="switch"]')).toBeNull();
   expect(section.textContent).toContain("Delete the cloud copy and everything saved in it?");
+});
+
+it("tests privately and promotes the tested image through the same share action", async () => {
+  const operationId = crypto.randomUUID();
+  const initial = await shown("Server", (data) =>
+    privateCopy(hostedServer({ kind: "server" })(data)),
+  );
+  await initial.click("Test v3 privately");
+  expect(initial.commands()).toEqual([
+    expect.objectContaining({
+      type: "plugins.hosted.deploy",
+      version: 3,
+      previewOnly: "test -w ./data",
+    }),
+  ]);
+  const ready = await shown("Server", (data) =>
+    privateCopy(
+      hostedServer({
+        kind: "server",
+        releases: {
+          current: null,
+          previous: null,
+          hasVolume: false,
+          preview: { state: "verified", sourceVersion: 3, operationId },
+        },
+      })(data),
+    ),
+  );
+  expect(ready.section.textContent).toContain("v3 passed its private check");
+  await ready.click("Share with a link");
+  expect(ready.commands()).toEqual([
+    expect.objectContaining({
+      type: "plugins.hosted.deploy",
+      version: 3,
+      fromPreview: operationId,
+    }),
+    expect.objectContaining({ type: "plugins.share.grant" }),
+  ]);
+});
+
+it("publishes privately and shares the selected cloud copy without pushing another version", async () => {
+  const { commands, button, click } = await shown("Trip budget");
+  await click("Publish v3 privately");
+  expect(commands().map((c) => c.type)).toEqual(["plugins.hosted.deploy"]);
+  expect(button("Copy link")).toBeUndefined();
+  await click("Share with a link");
+  expect(commands().map((c) => c.type)).toEqual(["plugins.hosted.deploy", "plugins.share.grant"]);
+});
+
+it("warns about a detached disk and rolls back the exact prior release only after confirmation", async () => {
+  const current = {
+    id: "hdp_11111111-1111-4111-8111-111111111111",
+    sourceVersion: 3,
+    kind: "static" as const,
+    sourceSha256: "a".repeat(64),
+    persistentData: false,
+  };
+  const previous = {
+    ...current,
+    id: "hdp_22222222-2222-4222-8222-222222222222",
+    kind: "server" as const,
+    sourceVersion: 2,
+    persistentData: true,
+  };
+  const { commands, click, section } = await shown(
+    "Trip budget",
+    hostedServer({
+      kind: "static",
+      live: { sourceVersion: 3, deployedAt: new Date().toISOString() },
+      releases: { current, previous, hasVolume: true },
+    }),
+  );
+  expect(section.textContent).toContain("saved disk is detached");
+  await click("Delete cloud copy");
+  expect(section.textContent).toContain("everything saved");
+  await click("Cancel");
+  await click("Roll back to v2");
+  expect(commands()).toEqual([]);
+  await click("Confirm rollback");
+  expect(commands()).toEqual([
+    expect.objectContaining({
+      type: "plugins.hosted.deploy",
+      version: 2,
+      reuse: { id: previous.id, expectedCurrentId: current.id },
+    }),
+  ]);
 });

@@ -1,5 +1,6 @@
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { randomUUID } from "node:crypto";
+import type { AppHostedHealth } from "@opensteer/core";
 import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import type { HostedAppId, HostedAppKey } from "@opensteer/control-plane-protocol";
@@ -26,6 +27,7 @@ export interface HostedAppDeployRuntimeInput {
   readonly onResourcesProvisioned?: (resources: HostedAppProvisionedResources) => Promise<void>;
   readonly onStage?: (stage: "checking") => Promise<void>;
   readonly rollback: {
+    readonly edgeSecret: string;
     readonly imageRef: string;
     readonly env: Readonly<Record<string, string>>;
     readonly persistentData: boolean;
@@ -64,6 +66,22 @@ export interface ListedRuntimeApp {
   readonly createdAt?: Date;
 }
 
+export interface HostedCommand {
+  readonly hostedAppId: HostedAppId;
+  readonly appName: string;
+  readonly machineId: string;
+  readonly edgeSecret: string;
+  readonly command: string;
+  readonly timeoutSeconds: number;
+  readonly signal: AbortSignal;
+}
+
+export interface HostedCommandOutput {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
 export interface HostedAppRuntime {
   prepareBuild?(
     appKey: HostedAppKey,
@@ -77,9 +95,12 @@ export interface HostedAppRuntime {
   }): Promise<void>;
   destroyMachine(appName: string, machineId: string): Promise<void>;
   destroyVolume(appName: string, volumeId: string): Promise<void>;
+  exec(input: HostedCommand): Promise<HostedCommandOutput>;
+  health(appName: string, machineId: string): Promise<AppHostedHealth>;
   getLogs(deployment: {
     readonly runtimeAppName: string;
     readonly runtimeMachineId: string;
+    readonly since?: Date;
   }): Promise<HostedAppRuntimeLogs>;
   /** Lists all `os-app-*` apps in the Fly tenant org for orphan reconciliation. */
   listApps?(): Promise<readonly ListedRuntimeApp[]>;
@@ -110,6 +131,10 @@ export function hostedAppFlyName(appKey: HostedAppKey): string {
 const maxLogsBytes = 64 * 1_024;
 
 interface MachineObservation {
+  readonly config?: {
+    metadata?: { opensteer_hosted_app_id?: string };
+    env?: { OPENSTEER_EDGE_SECRET?: string };
+  };
   readonly state?: string;
   readonly instance_id?: string;
   readonly checks?: readonly { name: string; status: string; output?: string }[];
@@ -118,6 +143,10 @@ interface MachineObservation {
 function flyAuthorizationHeader(apiToken: string): string {
   const trimmed = apiToken.trim();
   if (/^(?:FlyV1|Bearer)\s+/iu.test(trimmed)) return trimmed;
+  // Match fly-go's Machines and logs clients. The logs endpoint requires
+  // FlyV1 for macaroons, even when the Machines API also accepts Bearer.
+  const macaroons = trimmed.split(/\s*,\s*/u).filter((token) => /^(?:fm1r|fm1a|fm2)_/u.test(token));
+  if (macaroons.length) return `FlyV1 ${macaroons.join(",")}`;
   return `Bearer ${trimmed}`;
 }
 
@@ -128,8 +157,7 @@ function flyAuthorizationHeader(apiToken: string): string {
  * - Zero public IPs (no `.fly.dev` public exposure). Instead, allocates ONE free
  *   private Flycast IPv6 address targeted exclusively into `edgeNetwork`, which
  *   still gives native Fly Proxy `autostop: "stop"` + `autostart: true` scale-to-zero.
- * - Explicitly deletes the Fly `/data` volume when `persistentData` flips off,
- *   preventing silent volume billing leaks.
+ * - Mounts the app's disk only for releases that request persistence.
  */
 export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
   readonly #apiBaseUrl: string;
@@ -224,11 +252,12 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
       image: string,
       env: Readonly<Record<string, string>>,
       mountVolumeId: string | null,
+      secret = input.edgeSecret,
     ) => ({
       image,
       env: {
         ...env,
-        OPENSTEER_EDGE_SECRET: input.edgeSecret,
+        OPENSTEER_EDGE_SECRET: secret,
         OPENSTEER_PUBLIC_PORT: "8080",
         OPENSTEER_APP_PORT: "49152",
         OPENSTEER_DATA_DIR: mountVolumeId ? "/data" : "",
@@ -260,7 +289,7 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
           port: 8080,
           method: "GET",
           path: "/.well-known/opensteer-app-ready",
-          headers: [{ name: hostedAppEdgeAuthHeader, values: [input.edgeSecret] }],
+          headers: [{ name: hostedAppEdgeAuthHeader, values: [secret] }],
           interval: "2s",
           timeout: "2s",
           grace_period: "1s",
@@ -275,7 +304,8 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
 
     // A Fly volume remains bound to its Machine even when a config update removes
     // the mount. Stage a new Machine when the physical attachment changes.
-    let machineId = input.existingVolumeId === volumeId ? input.existingMachineId : null;
+    let machineId =
+      input.rollback?.persistentData === input.persistentData ? input.existingMachineId : null;
     let expectedInstanceId: string | undefined;
     let stage: "starting" | "checking" = "starting";
     const previous = input.rollback;
@@ -288,7 +318,7 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
               const rolled = await this.#updateMachine(
                 appName,
                 machineId,
-                machineConfig(previous.imageRef, previous.env, mount),
+                machineConfig(previous.imageRef, previous.env, mount, previous.edgeSecret),
               );
               await this.#runUntilStarted(appName, machineId, rolled.instance_id);
               await this.#waitUntilAnswers(appName, machineId, rolled.instance_id);
@@ -378,9 +408,89 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
     }
   }
 
+  async exec(input: HostedCommand): Promise<HostedCommandOutput> {
+    const { appName, machineId, signal } = input;
+    const path =
+      "/apps/" + encodeURIComponent(appName) + "/machines/" + encodeURIComponent(machineId);
+    const observeRelease = async () => {
+      const machine = await this.#observeMachine(path, signal);
+      // The Machine ID may survive an in-place update. Each promotion rotates this value.
+      if (
+        machine?.config?.metadata?.opensteer_hosted_app_id !== input.hostedAppId ||
+        machine.config.env?.OPENSTEER_EDGE_SECRET !== input.edgeSecret
+      )
+        throw new Error("The assigned Machine changed release");
+      return machine;
+    };
+    const first = await observeRelease();
+    if (first.state !== "started") {
+      await this.#runUntilStarted(appName, machineId, undefined, signal);
+      await observeRelease();
+    }
+    // No platform credentials are installed on a tenant Machine. Give the command
+    // the same loopback address and persistent data path the app normally sees.
+    const script = [
+      'export PORT="$OPENSTEER_APP_PORT" HOST=127.0.0.1',
+      'if [ -n "$OPENSTEER_DATA_DIR" ]; then export DATA_DIR="$OPENSTEER_DATA_DIR"; fi',
+      "unset OPENSTEER_EDGE_SECRET OPENSTEER_PUBLIC_PORT OPENSTEER_APP_PORT OPENSTEER_DATA_DIR",
+      input.command,
+    ].join("\n");
+    signal.throwIfAborted();
+    const response = await this.#rawRequest(
+      "POST",
+      path + "/exec",
+      {
+        command: ["/bin/sh", "-c", script],
+        timeout: input.timeoutSeconds,
+      },
+      signal,
+    );
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error("Machine command was not confirmed");
+    }
+    const bytes = await readBoundedResponse(response, {
+      maximumBytes: 256 * 1024,
+      sizeError: () => new Error("Command output exceeded the response limit"),
+    });
+    const result = JSON.parse(new TextDecoder().decode(bytes)) as {
+      exit_code: number;
+      exit_signal?: number;
+      stdout?: string;
+      stderr?: string;
+    };
+    if (
+      !Number.isInteger(result.exit_code) ||
+      !Number.isInteger(result.exit_signal ?? 0) ||
+      typeof (result.stdout ?? "") !== "string" ||
+      typeof (result.stderr ?? "") !== "string"
+    )
+      throw new Error("Invalid Machine command result");
+    return {
+      exitCode: result.exit_signal ? 128 + result.exit_signal : result.exit_code,
+      stdout: result.stdout ?? "",
+      stderr: result.stderr ?? "",
+    };
+  }
+
+  /** Read the assigned Machine's latest check without waking it or running tenant code. */
+  async health(appName: string, machineId: string): Promise<AppHostedHealth> {
+    const machine = await this.#observeMachine(
+      `/apps/${encodeURIComponent(appName)}/machines/${encodeURIComponent(machineId)}`,
+      AbortSignal.timeout(5_000),
+    );
+    if (!machine) return "unknown";
+    if (machine.state === "stopped" || machine.state === "suspended") return "sleeping";
+    if (machine.state === "starting" || machine.state === "created") return "starting";
+    if (machine.state !== "started") return "unhealthy";
+    const check = machine.checks?.find((entry) => entry.name === "opensteer-app-ready");
+    return !check ? "unknown" : check.status === "passing" ? "ready" : "unhealthy";
+  }
+
   async getLogs(deployment: {
     readonly runtimeAppName: string;
     readonly runtimeMachineId: string;
+    readonly since?: Date;
   }): Promise<HostedAppRuntimeLogs> {
     const url = new URL(
       `/api/v1/apps/${encodeURIComponent(deployment.runtimeAppName)}/logs`,
@@ -406,7 +516,13 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
     });
     const payload: { data?: Array<{ attributes: { timestamp?: string; message: string } }> } =
       JSON.parse(new TextDecoder().decode(bytes));
+    // A reused Machine may still have lines from a previous release and its old settings.
     const lines = (payload.data ?? [])
+      .filter(
+        ({ attributes }) =>
+          !deployment.since ||
+          (attributes.timestamp && Date.parse(attributes.timestamp) >= deployment.since.getTime()),
+      )
       .map(({ attributes }) => [attributes.timestamp, attributes.message].filter(Boolean).join(" "))
       .join("\n");
     return {
@@ -591,10 +707,8 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
           sawStarting = true;
         } else if (state === "stopped" && sawStarting) {
           break;
-        } else if (
-          (state === "stopped" || state === "suspended" || state === "created") &&
-          !startAccepted
-        ) {
+        } else if ((state === "stopped" || state === "suspended") && !startAccepted) {
+          // Fly already boots new Machines. A /start during "created" returns 412.
           const started = await this.#rawRequest("POST", `${path}/start`, {}, signal);
           await started.body?.cancel();
           if (started.ok) startAccepted = true;
@@ -668,6 +782,7 @@ export class FlyMachinesHostedAppRuntime implements HostedAppRuntime {
     const timeout = AbortSignal.timeout(70_000);
     return this.#fetch(`${this.#apiBaseUrl}${path}`, {
       method,
+      redirect: "error",
       headers: {
         authorization: this.#authHeader,
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
@@ -692,6 +807,19 @@ export class MemoryHostedAppRuntime implements HostedAppRuntime {
       createdAt: Date;
     }
   >();
+  readonly commands: HostedCommand[] = [];
+  async exec(input: HostedCommand): Promise<HostedCommandOutput> {
+    const deployed = this.deployments.get(input.appName);
+    if (
+      deployed?.machineId !== input.machineId ||
+      deployed.input.hostedAppId !== input.hostedAppId ||
+      deployed.input.edgeSecret !== input.edgeSecret
+    )
+      throw new Error("Wrong release");
+    this.commands.push(input);
+    return { exitCode: 0, stdout: "", stderr: "" };
+  }
+
   readonly destroyedApps: string[] = [];
   readonly deletedVolumes: string[] = [];
 
@@ -716,7 +844,7 @@ export class MemoryHostedAppRuntime implements HostedAppRuntime {
       ? (input.existingVolumeId ?? `vol_${randomUUID()}`)
       : null;
     const machineId =
-      (input.existingVolumeId === volumeId ? input.existingMachineId : null) ??
+      (input.rollback?.persistentData === input.persistentData ? input.existingMachineId : null) ??
       `mach_${randomUUID()}`;
     await input.onResourcesProvisioned?.({
       runtimeAppName: appName,
@@ -731,7 +859,7 @@ export class MemoryHostedAppRuntime implements HostedAppRuntime {
       machineId,
       volumeId,
       upstreamUrl,
-      logs: `${previous?.logs ?? ""}started ${input.startCommand}\n`,
+      logs: `started ${input.startCommand}\n`,
       createdAt: previous?.createdAt ?? new Date(),
     });
     const restorePrevious =
@@ -785,9 +913,14 @@ export class MemoryHostedAppRuntime implements HostedAppRuntime {
     if (deployment?.volumeId === volumeId) deployment.volumeId = null;
   }
 
+  async health(appName: string, machineId: string): Promise<AppHostedHealth> {
+    return this.deployments.get(appName)?.machineId === machineId ? "ready" : "unknown";
+  }
+
   async getLogs(deployment: {
     readonly runtimeAppName: string;
     readonly runtimeMachineId: string;
+    readonly since?: Date;
   }): Promise<HostedAppRuntimeLogs> {
     const entry = this.deployments.get(deployment.runtimeAppName);
     return { logs: entry?.logs ?? "", truncated: false };

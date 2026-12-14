@@ -1,7 +1,16 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { appIsShared, mutationIdempotencyKey, unwrapRpcResult } from "@opensteer/client/host";
+import {
+  appIsShared,
+  firstSharePending,
+  publishAppVersion,
+  shareAppWithLink,
+  activateAppRelease,
+  mutationIdempotencyKey,
+  unwrapRpcResult,
+} from "@opensteer/client/host";
 import {
   AppHostedEnvKeySchema,
+  type AppHostedBlocker,
   type AppHostedEnvPatch,
   type AppHostedStage,
   type AppHostedView,
@@ -27,9 +36,7 @@ function useShareActions(data: InstalledPluginView, reload: () => void) {
   const entry = share?.entries[0];
   const shared = appIsShared(data);
   const unavailable =
-    !hosted && !share?.hostedAvailable
-      ? "Sharing uses Opensteer’s cloud and requires an Opensteer Account."
-      : null;
+    hosted || share?.hostedAvailable ? null : unavailableWords(share?.hostedBlocker);
 
   const run = async (
     label: string,
@@ -51,14 +58,16 @@ function useShareActions(data: InstalledPluginView, reload: () => void) {
     }
   };
 
-  const deploy = (env?: AppHostedEnvPatch) =>
-    hostClient.dispatch({
-      type: "plugins.hosted.deploy",
-      idempotencyKey: mutationIdempotencyKey(`plugin-hosted-deploy:${plugin.id}`),
-      pluginId: plugin.id,
-      ...(plugin.version !== null ? { version: plugin.version } : {}),
-      ...(env ? { env } : {}),
-    });
+  const deploy = (env?: AppHostedEnvPatch, version = plugin.version) =>
+    !env
+      ? publishAppVersion(hostClient, plugin.id, version, hosted, "publish")
+      : hostClient.dispatch({
+          type: "plugins.hosted.deploy",
+          idempotencyKey: mutationIdempotencyKey(`plugin-hosted-deploy:${plugin.id}`),
+          pluginId: plugin.id,
+          ...(version !== null ? { version } : {}),
+          ...(env ? { env } : {}),
+        });
 
   return {
     plugin,
@@ -86,18 +95,25 @@ function useShareActions(data: InstalledPluginView, reload: () => void) {
         );
         return;
       }
-      void run("share this plugin", "shared", async () => {
-        if (!hosted || status === "archived" || (!hosted.live && !hosted.operation)) await deploy();
-        await hostClient.dispatch({
-          type: "plugins.share.grant",
-          idempotencyKey: mutationIdempotencyKey(`plugin-share-grant:${plugin.id}`),
-          pluginId: plugin.id,
-          kind: "link",
-        });
-      });
+      void run("share this plugin", "shared", () =>
+        shareAppWithLink(hostClient, plugin.id, plugin.version, hosted),
+      );
+    },
+    useRelease(which: "current" | "previous") {
+      if (!hosted) return;
+      return run("update the cloud copy", "started", () =>
+        activateAppRelease(hostClient, plugin.id, hosted, which),
+      );
+    },
+    test() {
+      return run("test the server privately", "started", () =>
+        publishAppVersion(hostClient, plugin.id, plugin.version, hosted, "test"),
+      );
     },
     redeploy(input?: { env: AppHostedEnvPatch }) {
-      return run("update the cloud copy", "started", () => deploy(input?.env));
+      return run("update the cloud copy", "started", () =>
+        deploy(input?.env, input && hosted?.live ? hosted.live.sourceVersion : plugin.version),
+      );
     },
     cancel() {
       void run("cancel this publish", "cancelled", () =>
@@ -137,6 +153,8 @@ export function PluginSharing({
     const timer = setTimeout(() => setCopiedLink(null), 2_000);
     return () => clearTimeout(timer);
   }, [copiedLink]);
+  const preview = share.hosted?.releases?.preview;
+  const version = share.plugin.version;
   const hasLogs = share.hosted && share.hostedServer && share.status !== "archived";
   return (
     <section className="settings-group" aria-label="Sharing">
@@ -147,12 +165,48 @@ export function PluginSharing({
           <div className="form-actions">
             <button
               className="btn btn--small"
-              disabled={share.busy || (!share.shared && share.unavailable !== null)}
+              disabled={
+                share.busy ||
+                (!share.shared && (share.unavailable !== null || firstSharePending(share.hosted)))
+              }
               onClick={() => share.choose(share.shared ? "only-you" : "link")}
               type="button"
             >
               {share.shared ? "Stop sharing" : "Share with a link"}
             </button>
+            {share.hostedServer &&
+            !share.unavailable &&
+            !share.hosted?.operation &&
+            version !== null &&
+            version !== share.hosted?.live?.sourceVersion ? (
+              preview?.sourceVersion === version && preview.state === "verified" ? (
+                <span className="plugin-sharing__status">v{version} passed its private check</span>
+              ) : (
+                <button
+                  className="btn btn--small"
+                  disabled={share.busy}
+                  type="button"
+                  title="Build and test with disposable data and no live secrets"
+                  onClick={() => void share.test()}
+                >
+                  Test v{version} privately
+                </button>
+              )
+            ) : null}
+            {!share.shared &&
+            !share.unavailable &&
+            !share.hosted?.operation &&
+            share.plugin.version !== null &&
+            share.plugin.version !== share.hosted?.live?.sourceVersion ? (
+              <button
+                className="btn btn--small"
+                disabled={share.busy}
+                type="button"
+                onClick={() => void share.redeploy()}
+              >
+                Publish v{share.plugin.version} privately
+              </button>
+            ) : null}
             {link ? (
               <button
                 className="btn btn--small"
@@ -185,6 +239,13 @@ export function PluginSharing({
       </div>
     </section>
   );
+}
+
+/** Why sharing is off, as the Host names it; a Host from before it named one gets both reasons. */
+function unavailableWords(blocker: AppHostedBlocker | undefined): string {
+  if (blocker === "signed-out") return "Sign in to your Opensteer Account to share this plugin.";
+  if (blocker === "unavailable") return "Sharing isn’t available right now. Try again later.";
+  return "Sharing uses Opensteer’s cloud and requires an Opensteer Account.";
 }
 
 function hostedStatus(hosted: AppHostedView): HostedStatus {
@@ -259,9 +320,11 @@ function ShareStatus({ share }: { readonly share: ShareActions }) {
         <span className="spinner spinner--tiny" />
         {operation.cancelling
           ? "Cancelling…"
-          : hosted.live
-            ? `Updating to v${operation.sourceVersion}…`
-            : `Publishing… ${elapsed}`}
+          : hosted.releases?.preview?.state === "checking"
+            ? `Testing v${operation.sourceVersion} privately…`
+            : hosted.live
+              ? `Updating to v${operation.sourceVersion}…`
+              : `Publishing… ${elapsed}`}
         {operation.cancelling ? null : action("Cancel", () => share.cancel())}
       </>
     ) : null;
@@ -272,7 +335,9 @@ function ShareStatus({ share }: { readonly share: ShareActions }) {
           ? `v${hosted.failure.sourceVersion} failed`
           : failedWords[hosted.failure.stage]}
       </span>
-      {action("Retry", () => void share.redeploy())}
+      {hosted.releases?.preview?.state === "failed"
+        ? null
+        : action("Retry", () => void share.redeploy())}
       {action("Fix", () => {
         startTask(fixDraft(plugin, hosted));
       })}
@@ -319,7 +384,9 @@ function ShareStatus({ share }: { readonly share: ShareActions }) {
           {mine}
           {sep}
           {since ? `Archived ${since}` : "Archived"}
-          {action("Publish again", () => share.choose("link"))}
+          {action("Publish again", () =>
+            hosted.releases?.current ? void share.useRelease("current") : void share.redeploy(),
+          )}
         </>,
       );
     }
@@ -337,7 +404,9 @@ function ShareStatus({ share }: { readonly share: ShareActions }) {
       return line(
         <>
           {since ? `Link asleep since ${since}` : "Link asleep"}
-          {action("Publish again", () => void share.redeploy())}
+          {action("Publish again", () =>
+            hosted.releases?.current ? void share.useRelease("current") : void share.redeploy(),
+          )}
         </>,
       );
     }
@@ -371,6 +440,9 @@ function CloudSettings({ share }: { readonly share: ShareActions }) {
   const [key, setKey] = useState("");
   const [value, setValue] = useState("");
   const [confirming, setConfirming] = useState(false);
+  const [rollback, setRollback] = useState<string | null>(null);
+  const { current, previous, hasVolume } = hosted.releases ?? {};
+  const saved = hasVolume || hosted.persistentData;
   const deploying = share.busy || hosted.operation !== null;
   const server = share.hostedServer;
   // An archived copy publishes only when the person shares it again, never from a setting.
@@ -383,6 +455,62 @@ function CloudSettings({ share }: { readonly share: ShareActions }) {
       : null;
   return (
     <div className="plugin-sharing">
+      {current && !hosted.operation ? (
+        <section className="plugin-sharing__section">
+          <h3 className="plugin-sharing__heading">
+            {archived ? "Archived" : "Cloud copy"} · v{current.sourceVersion}
+          </h3>
+          <div className="form-actions">
+            {current.kind === "server" ? (
+              <button
+                className="btn btn--small"
+                disabled={deploying}
+                type="button"
+                onClick={() => void share.useRelease("current")}
+              >
+                {archived ? "Restore server" : "Restart server"}
+              </button>
+            ) : null}
+            {previous ? (
+              rollback === current.id ? (
+                <>
+                  <p className="plugin-sharing__note">
+                    This replaces the cloud code. Saved data stays current. Check that v
+                    {previous.sourceVersion} can read it.
+                  </p>
+                  <button
+                    className="btn btn--small"
+                    disabled={deploying}
+                    type="button"
+                    onClick={() => {
+                      setRollback(null);
+                      void share.useRelease("previous");
+                    }}
+                  >
+                    Confirm rollback
+                  </button>
+                  <button
+                    className="btn btn--small"
+                    type="button"
+                    onClick={() => setRollback(null)}
+                  >
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <button
+                  className="btn btn--small"
+                  disabled={deploying}
+                  type="button"
+                  onClick={() => setRollback(current.id)}
+                >
+                  Roll back to v{previous.sourceVersion}
+                </button>
+              )
+            ) : null}
+          </div>
+        </section>
+      ) : null}
       {server ? (
         <section className="plugin-sharing__section">
           <h3 className="plugin-sharing__heading">Environment</h3>
@@ -459,20 +587,22 @@ function CloudSettings({ share }: { readonly share: ShareActions }) {
           )}
         </section>
       ) : null}
-      {server ? (
+      {server || saved ? (
         <section className="plugin-sharing__section">
           <h3 className="plugin-sharing__heading">Saved data</h3>
           <p className="plugin-sharing__note">
             {hosted.persistentData
               ? "What people save in this plugin, like accounts and uploads, stays when you update it."
-              : "What people save in this plugin is cleared each time you update it."}
+              : saved
+                ? "The saved disk is detached and may still incur storage charges. Publishing with persistent storage reconnects it."
+                : "What people save in this plugin is cleared each time you update it."}
           </p>
         </section>
       ) : null}
       {confirming ? (
         <div className="plugin-sharing__confirm">
           <span>
-            {server && hosted.persistentData
+            {saved
               ? "Delete the cloud copy and everything saved in it? Its links stop working."
               : "Delete the cloud copy? Its links stop working."}
           </span>

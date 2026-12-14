@@ -11,6 +11,10 @@ import {
   loadControlPlaneMigrationConfig,
 } from "./config.js";
 
+const hostedAppsSigningKey = generateKeyPairSync("ed25519")
+  .privateKey.export({ format: "pem", type: "pkcs8" })
+  .toString();
+
 const validEnvironment = {
   NODE_ENV: "production",
   OPENSTEER_CONTROL_PLANE_DATABASE_URL: "postgresql://db.example/opensteer",
@@ -27,7 +31,49 @@ const validEnvironment = {
   OPENSTEER_CONNECT_CLOUDFLARE_ZONE_ID: "b".repeat(32),
   OPENSTEER_CONNECT_CLOUDFLARE_WORKERS_ROUTE_BYPASS: "on",
   OPENSTEER_CONNECT_CREDENTIAL_DERIVATION_SECRET: "d".repeat(32),
+  OPENSTEER_HOSTED_APPS_PUBLISH_URL: "https://publish.example-apps.com",
+  OPENSTEER_HOSTED_APPS_DOMAIN: "example-apps.com",
+  OPENSTEER_HOSTED_APPS_DOMAIN_TRIAL: "1",
+  OPENSTEER_HOSTED_APPS_TOKEN_SIGNING_KEY: hostedAppsSigningKey,
 } satisfies NodeJS.ProcessEnv;
+
+const hostedAppsKeys = [
+  "OPENSTEER_HOSTED_APPS_PUBLISH_URL",
+  "OPENSTEER_HOSTED_APPS_DOMAIN",
+  "OPENSTEER_HOSTED_APPS_DOMAIN_TRIAL",
+  "OPENSTEER_HOSTED_APPS_TOKEN_SIGNING_KEY",
+] as const;
+
+function withoutHostedApps(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const rest = { ...environment };
+  for (const key of hostedAppsKeys) delete rest[key];
+  return rest;
+}
+
+it("keeps publishing optional and checks its settings as a group", () => {
+  expect(
+    loadControlPlaneConfig({
+      ...validEnvironment,
+      OPENSTEER_HOSTED_APPS_BETA_ONLY: "1",
+      OPENSTEER_HOSTED_APPS_MAX_PER_ACCOUNT: "2",
+    }).hostedApps,
+  ).toMatchObject({ betaOnly: true, maxAppsPerAccount: 2 });
+  expect(loadControlPlaneConfig(validEnvironment).hostedApps).toMatchObject({
+    betaOnly: false,
+    publishApiUrl: "https://publish.example-apps.com",
+    domain: "example-apps.com",
+  });
+  expect(loadControlPlaneConfig(withoutHostedApps(validEnvironment)).hostedApps).toBeUndefined();
+  expect(() =>
+    loadControlPlaneConfig({
+      ...validEnvironment,
+      OPENSTEER_HOSTED_APPS_TOKEN_SIGNING_KEY: undefined,
+    }),
+  ).toThrow(/OPENSTEER_HOSTED_APPS_TOKEN_SIGNING_KEY/u);
+  expect(
+    loadControlPlaneConfig({ ...withoutHostedApps(validEnvironment), NODE_ENV: "test" }).hostedApps,
+  ).toBeUndefined();
+});
 
 it("loads optional managed Home settings from the Account runtime directory", () => {
   const directory = mkdtempSync(join(tmpdir(), "managed-home-config-"));

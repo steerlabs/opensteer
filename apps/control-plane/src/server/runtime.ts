@@ -184,8 +184,8 @@ export async function startControlPlane(
             hostedAppsDomain: config.hostedApps.domain,
             issuer: config.publicOrigin.origin,
             tokenSigningKeyPem: config.hostedApps.tokenSigningKeyPem,
-            internalToken: config.hostedApps.internalToken,
             maxAppsPerAccount: config.hostedApps.maxAppsPerAccount,
+            betaOnly: config.hostedApps.betaOnly,
           })
         : undefined);
     const apns = push?.apns ? new ApnsClient(push.apns) : undefined;

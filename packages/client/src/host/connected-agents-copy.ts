@@ -151,7 +151,7 @@ export const connectedAgentsCopy = {
   "consent.plugins.summaryRead": "{plugin} (read)",
   "consent.plugins.summaryReadWrite": "{plugin} (read and write)",
   "consent.plugins.footer":
-    "Read lets it look things up. Read and write lets it change them; Supervised still asks first.",
+    "Read lets it look things up. Read and write can allow an agent to run commands on a hosted app and change live data. Supervised still asks first.",
   "consent.plugins.more": "Only your first plugins are listed here.",
   "consent.tasks.title": "Tasks",
   "consent.tasks.detail":
