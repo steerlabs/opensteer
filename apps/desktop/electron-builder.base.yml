@@ -43,7 +43,11 @@ extraResources:
       - cloudflared
       - cloudflared.exe
       - release.json
-  # `Opensteer Computer Use.app`, which the helper build already signed.
+  # `Opensteer Computer Use.app` on a Mac, which the helper build already
+  # signed. On Windows and Linux, `opensteer-computer-use[.exe]` and the
+  # `release.json` that pins it (signed and pinned when staged on Windows;
+  # `sign-windows.cjs` never re-signs it), or nothing in a contributor build
+  # without the driver.
   - from: generated-resources/computer-use
     to: computer-use
     filter:

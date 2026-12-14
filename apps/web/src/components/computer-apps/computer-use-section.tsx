@@ -9,9 +9,12 @@ import { agentViewPath, taskPath } from "../workspace/navigation.js";
 import { useComputerAppApproval } from "./computer-app-approval.js";
 import {
   computerAppIdentityKey,
+  desktopAppKey,
   macAppIdentityOf,
   type ComputerAppIdentity,
   type ComputerUseAppApproval,
+  type DesktopAppIdentity,
+  type PortableDesktopAppIdentity,
 } from "@opensteer/integration-core/computer-app";
 import type { IntegrationAccess } from "@opensteer/integration-core/access";
 import type { DesktopOpenComputerUsePermissionsPanelResult } from "@opensteer/protocol/desktop";
@@ -73,10 +76,32 @@ import { act, failureWords, useDisposedWithView } from "../use-action.js";
 
 import { AppMark } from "./app-icons.js";
 
-/** The Add app picker lists a Mac's installed apps; Windows and Linux apps arrive as a task asks. */
-type InstalledMacApp = Omit<ComputerUseInstalledApp, "identity"> & {
-  readonly identity: ComputerAppIdentity;
+/**
+ * One app the Add app picker lists: a Mac's, or — from its v12 driver's `apps.installed` — a
+ * Windows or Linux computer's.
+ */
+type InstalledDesktopApp = Omit<ComputerUseInstalledApp, "identity"> & {
+  readonly identity: ComputerAppIdentity | PortableDesktopAppIdentity;
 };
+
+/**
+ * What one picked app is asked for by: a Mac app's bundle id, exactly as before, or a Windows or
+ * Linux app's opaque key.
+ */
+function pickerKey(identity: DesktopAppIdentity): string {
+  return macAppIdentityOf(identity)?.bundleId ?? desktopAppKey(identity);
+}
+
+/** What tells apart two apps that go by one name: a bundle id, an AppUserModelID, a desktop file. */
+function pickerDetail(identity: DesktopAppIdentity): string {
+  const mac = macAppIdentityOf(identity);
+  if (mac) return mac.bundleId;
+  if ("platform" in identity && identity.platform === "windows")
+    return identity.appUserModelId ?? identity.executableIdentity;
+  if ("platform" in identity && identity.platform === "linux")
+    return identity.desktopId ?? identity.executableIdentity;
+  return identity.displayName;
+}
 import { unsignedBuildSentence } from "../devices/macos-permission-rows.js";
 
 /**
@@ -151,13 +176,16 @@ export function ComputerUseBlock({
    */
   async function askOnThisMac(input: {
     readonly access: IntegrationAccess;
-    readonly app: ComputerAppIdentity;
+    readonly app: DesktopAppIdentity;
   }): Promise<boolean> {
+    // A Mac app goes in `app`, exactly as before; a Windows or Linux app in `desktopApp`.
+    const mac = macAppIdentityOf(input.app);
     const result = await hostClient.dispatch({
-      idempotencyKey: mutationIdempotencyKey(`computer-use:request:${input.app.bundleId}`),
+      idempotencyKey: mutationIdempotencyKey(`computer-use:request:${pickerKey(input.app)}`),
       input: {
         access: input.access,
-        app: input.app,
+        app: mac,
+        ...(mac ? {} : { desktopApp: input.app as PortableDesktopAppIdentity }),
         definitionId: view.definition.id,
         kind: "app",
         runnerId: machine.id,
@@ -248,8 +276,9 @@ export function ComputerUseBlock({
             <span>{computerUseStatusLine(view, viewer)}</span>
           </span>
         </span>
-        {/* The picker lists a Mac's installed apps; elsewhere apps arrive as a task asks. */}
-        {owned && ready && !desktop ? (
+        {/* The picker lists this computer's installed apps: a Mac's from its helper, a
+            Windows or Linux computer's from its driver. */}
+        {owned && ready ? (
           <span className="computer-apps__control">
             <button
               className="btn btn--small"
@@ -469,6 +498,7 @@ export function ComputerUseBlock({
 
       {adding ? (
         <AddAppDialog
+          desktop={desktop}
           existing={view.apps}
           // One dialog at a time: the review takes the picker's place, which keeps its search
           // and list for when the review closes without an approval.
@@ -599,6 +629,7 @@ function PermissionSteps({
  * approved or blocked is listed as such rather than offered twice.
  */
 function AddAppDialog({
+  desktop,
   existing,
   hidden,
   hostClient,
@@ -607,6 +638,8 @@ function AddAppDialog({
   onClose,
   onDone,
 }: {
+  /** A Windows or Linux computer, whose apps its v12 driver lists. */
+  readonly desktop: boolean;
   readonly existing: readonly ComputerUseAppRow[];
   /** A review it opened is on screen in its place. */
   readonly hidden: boolean;
@@ -615,14 +648,14 @@ function AddAppDialog({
   /** True when the person allowed the app. */
   readonly onApprove: (input: {
     readonly access: IntegrationAccess;
-    readonly app: ComputerAppIdentity;
+    readonly app: DesktopAppIdentity;
   }) => Promise<boolean>;
   readonly onClose: () => void;
   readonly onDone: () => Promise<void>;
 }) {
   const [query, setQuery] = useState("");
   const [heldListing, setListing] = useState<{
-    readonly apps: readonly InstalledMacApp[];
+    readonly apps: readonly InstalledDesktopApp[];
     readonly query: string;
     readonly scopeKey: string | null;
     readonly total: number;
@@ -632,7 +665,7 @@ function AddAppDialog({
 
   const [asking, setAsking] = useState<{
     readonly access: IntegrationAccess;
-    readonly bundleId: string;
+    readonly key: string;
   } | null>(null);
   const [askError, setAskError] = useState<Failure | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -687,11 +720,13 @@ function AddAppDialog({
       setListing(null);
       return;
     }
+    // A Mac's apps come in `apps`; a Windows or Linux computer's in `desktopApps`.
+    const page: readonly InstalledDesktopApp[] = [...result.apps, ...(result.desktopApps ?? [])];
     setListing((previous) => ({
       apps:
         offset > 0 && previous?.query === search && previous.scopeKey === scopeKey
-          ? [...previous.apps.slice(0, offset), ...result.apps]
-          : result.apps,
+          ? [...previous.apps.slice(0, offset), ...page]
+          : page,
       query: search,
       scopeKey,
       total: result.total,
@@ -717,9 +752,10 @@ function AddAppDialog({
     [existing],
   );
 
-  async function choose(app: InstalledMacApp, access: IntegrationAccess) {
+  async function choose(app: InstalledDesktopApp, access: IntegrationAccess) {
     if (asking) return;
-    setAsking({ access, bundleId: app.identity.bundleId });
+    const key = pickerKey(app.identity);
+    setAsking({ access, key });
     setAskError(null);
     try {
       const allowed = await act(
@@ -734,7 +770,7 @@ function AddAppDialog({
       }
       await onDone();
     } catch (reason) {
-      setAskError({ key: app.identity.bundleId, message: failureWords(reason) ?? "" });
+      setAskError({ key, message: failureWords(reason) ?? "" });
       setAsking(null);
     }
   }
@@ -753,6 +789,8 @@ function AddAppDialog({
     return shared;
   }, [apps]);
 
+  // A Mac is called one; a Windows or Linux computer is a computer.
+  const where = desktop ? "this computer" : "this Mac";
   if (hidden) return null;
   return (
     <Dialog
@@ -770,7 +808,7 @@ function AddAppDialog({
             aria-label="Search installed apps"
             autoComplete="off"
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search apps on this Mac"
+            placeholder={`Search apps on ${where}`}
             ref={searchRef}
             type="search"
             value={query}
@@ -794,19 +832,20 @@ function AddAppDialog({
           )
         ) : apps.length === 0 ? (
           <p className="computer-use__fine">
-            {listing.query ? `No app matches “${listing.query}”.` : "No apps found on this Mac."}
+            {listing.query ? `No app matches “${listing.query}”.` : `No apps found on ${where}.`}
           </p>
         ) : (
           <ul aria-label="Installed apps" className="computer-use__list">
             {apps.map((app) => {
-              const { bundleId, displayName } = app.identity;
-              const row = known.get(bundleId.toLowerCase());
-              const error = askError?.key === bundleId ? askError.message : null;
+              const { displayName } = app.identity;
+              const key = pickerKey(app.identity);
+              const row = known.get(computerAppIdentityKey(app.identity));
+              const error = askError?.key === key ? askError.message : null;
               return (
                 <li
-                  aria-busy={asking?.bundleId === bundleId || undefined}
+                  aria-busy={asking?.key === key || undefined}
                   className="computer-use__app"
-                  key={bundleId}
+                  key={key}
                 >
                   <AppMark iconPng={app.iconPng} identity={app.identity} />
                   <span className="card__row-body">
@@ -817,7 +856,7 @@ function AddAppDialog({
                           ? row.blocked
                             ? "Blocked"
                             : `Approved · ${computerUseAccessLabel[row.access]}`
-                          : bundleId}
+                          : pickerDetail(app.identity)}
                       </span>
                     ) : null}
                     {error ? (
@@ -840,7 +879,7 @@ function AddAppDialog({
                           onClick={() => void choose(app, access)}
                           type="button"
                         >
-                          {asking?.bundleId === bundleId && asking.access === access
+                          {asking?.key === key && asking.access === access
                             ? "Confirming…"
                             : computerUseAccessLabel[access]}
                         </button>

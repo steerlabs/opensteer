@@ -89,6 +89,11 @@ export interface ComputerAppModuleHandlerOptions {
    * there.
    */
   readonly computerUse?: ComputerUseHandler;
+  /**
+   * Whether a Windows or Linux desktop's driver streams live window video now. Absent on a
+   * Mac, whose window video its owner view version says.
+   */
+  readonly windowVideo?: () => boolean;
   readonly phoneScreens?: PhoneScreenDriver;
   readonly hostTransport?: HostTransport;
   /**
@@ -179,6 +184,7 @@ const computerUseMessageMaxLength = 1_000;
 export class ComputerAppModuleHandler {
   readonly #files: RunFiles | undefined;
   readonly #computerUse: ComputerUseHandler | undefined;
+  readonly #windowVideo: (() => boolean) | undefined;
   readonly #stopped: boolean;
   readonly #phoneScreens: PhoneScreenDriver | undefined;
   #screenConnection: PhoneScreenDriverConnection | undefined;
@@ -233,6 +239,7 @@ export class ComputerAppModuleHandler {
     this.#stopped = options.stopped === true;
     this.#files = options.files;
     this.#computerUse = options.computerUse;
+    this.#windowVideo = options.windowVideo;
     this.#phoneScreens = options.phoneScreens;
     this.#hostTransport = options.hostTransport;
     this.#mediaUplink = options.mediaUplink;
@@ -1317,8 +1324,12 @@ export class ComputerAppModuleHandler {
       ...(ownerViewVersion === undefined ? {} : { ownerViewVersion }),
       ...(ownerViewPending ? { ownerViewPending: true as const } : {}),
       // Desktop bundles this Runner with a helper that speaks the capture
-      // method, and replaces any older helper before a session can open.
-      ...(this.#computerUse ? { displayAvailable: ownerViewVersion === 3 } : {}),
+      // method, and replaces any older helper before a session can open. A
+      // Windows or Linux driver has no owner views: it streams when its media
+      // pipe does, which its description's capture video says.
+      ...(this.#computerUse
+        ? { displayAvailable: ownerViewVersion === 3 || this.#windowVideo?.() === true }
+        : {}),
       type: "runner.integrations.status",
     });
   }

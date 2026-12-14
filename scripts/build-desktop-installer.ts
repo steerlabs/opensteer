@@ -184,6 +184,9 @@ Options:
   env.OPENSTEER_DESKTOP_RELEASE = "0";
   await desktop("build:process-supervisor");
   await desktop("build:chrome-native-host");
+  // The Rust computer use driver (`native/computer-use-rs`), skipped with a note when this
+  // checkout has none; resource staging then requires it for a release and pins its digest.
+  await desktop("build:computer-use-helper");
   env.OPENSTEER_DESKTOP_RELEASE = releaseMode;
   const native = path.join(
     root,

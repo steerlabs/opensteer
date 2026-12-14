@@ -109,6 +109,50 @@ export const computerUseDriverFrameHeaderBytes = 4;
 /** The binary media pipe beside the JSON socket (`@opensteer/media/wire`), unchanged. */
 export const computerUseDriverMediaWireVersion = 1;
 
+/**
+ * The media pipe beside a Windows or Linux driver's JSON endpoint: a second
+ * named pipe (`…-media`) or Unix socket (`computer-use-media.sock`).
+ *
+ * Every record is one `@opensteer/media/wire` version-1 record, prefixed by the
+ * same 4-byte big-endian length the JSON endpoint uses, at most
+ * {@link computerUseDriverMaxMediaRecordBytes}. One connection carries one
+ * window video stream, attached by the token `display.start` answered:
+ *
+ * 1. Desktop sends `OPEN` on stream 0 with `{ requestId: <attachmentToken> }`.
+ * 2. The driver answers `OPEN` on the stream handle it chose (1 or more) with
+ *    the same `requestId`, or `CLOSE` on stream 0 with that `requestId` and a
+ *    `reason` when the token is unknown, used or expired — then closes.
+ * 3. The driver sends `FRAME` records (H.264 Annex B: every key frame carries
+ *    its SPS; or JPEG) and may send `POSTER`, `CONFIG` and `STATE` on that
+ *    handle. A record's epoch is the capture generation the driver's
+ *    `display.state` events name: 1 for the first, growing with each new
+ *    capture; sequences grow for the whole stream.
+ * 4. Desktop credits each frame it relayed with `ACK` (handle, epoch,
+ *    sequence), exactly once and in order, and may ask for a key frame with
+ *    `KEYREQ`. A driver keeps at most a few unacknowledged frames in flight.
+ * 5. Either side ends the stream by closing the connection; the driver may say
+ *    why first with `CLOSE` on the handle.
+ *
+ * Nothing else travels here: control stays on the JSON endpoint.
+ */
+export const computerUseDriverMediaAttachStream = 0;
+/** One length-prefixed media record's budget: a frame header and the largest payload. */
+export const computerUseDriverMaxMediaRecordBytes = 40 + 4 * 1_024 * 1_024;
+
+/** The codecs a driver's media pipe can stream. */
+export const DriverMediaCodecSchema = z.enum(["h264", "jpeg"]);
+export type DriverMediaCodec = z.infer<typeof DriverMediaCodecSchema>;
+
+/**
+ * What a driver's media pipe streams, said in its hello. Absent, or with no
+ * codecs, the driver streams no live window video.
+ */
+export const DriverMediaSchema = z.strictObject({
+  wireVersion: z.literal(computerUseDriverMediaWireVersion),
+  codecs: z.array(DriverMediaCodecSchema).max(2),
+});
+export type DriverMedia = z.infer<typeof DriverMediaSchema>;
+
 // ---------------------------------------------------------------------------
 // Backends, scopes and session state
 // ---------------------------------------------------------------------------
@@ -619,8 +663,19 @@ export const DriverHelloResultSchema = z.strictObject({
   seat: PhysicalInputSeatLeaseSchema.nullable(),
   ownerInputVersion: MacOwnerInputVersionSchema,
   videoProfile: MacVideoProfileSchema,
+  /** The media pipe's codecs; absent from a driver that streams no video. */
+  media: DriverMediaSchema.optional(),
 });
 export type DriverHelloResult = z.infer<typeof DriverHelloResultSchema>;
+
+/**
+ * Whether a driver's media pipe streams live window video the Runner's relay
+ * can carry: an H.264 codec. A JPEG-only pipe has pictures but no decodable
+ * stream, so it streams none.
+ */
+export function driverStreamsWindowVideo(hello: Pick<DriverHelloResult, "media">): boolean {
+  return hello.media?.codecs.includes("h264") === true;
+}
 
 export const DriverPermissionsResultSchema = z.strictObject({
   capabilities: DriverCapabilitiesSchema,

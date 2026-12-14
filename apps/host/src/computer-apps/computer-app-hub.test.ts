@@ -800,6 +800,67 @@ describe("ComputerAppHub", () => {
     );
   });
 
+  describe("Windows and Linux window video", () => {
+    // A Windows or Linux Runner promises window video when its desktop's v12 driver streams it,
+    // and reports the display available from that driver; it has no owner views at all.
+    async function attachPortable(input: {
+      readonly platform: "win32" | "linux";
+      readonly video: boolean;
+      readonly displayAvailable: boolean;
+    }) {
+      known = new Set(["macos-app"]);
+      const initial = integrationsStream({ runnerId });
+      const stream = {
+        ...initial,
+        identity: {
+          ...initial.identity,
+          modules: {
+            integrations: {
+              platform: input.platform,
+              protocolVersion: runnerIntegrationsProtocolVersion,
+              computerUseVersion: 2 as const,
+              computerUseDriver: {
+                protocolVersion: 12,
+                backend:
+                  input.platform === "win32" ? ("windows" as const) : ("linux-wayland" as const),
+                inputScope: "shared-desktop" as const,
+                backgroundControl: false,
+                sharedDesktopInput: true,
+              },
+              ...(input.video
+                ? { macWindowVideoVersion: 1 as const, displayProfile: 1 as const }
+                : {}),
+            },
+          },
+        },
+      };
+      const peer = controlPeer();
+      hub.attach(peer, stream);
+      await hub.handleMessage(peer, stream, {
+        ...statusFrame(stream, []),
+        displayAvailable: input.displayAvailable,
+      });
+    }
+
+    it.each(["win32", "linux"] as const)(
+      "streams a %s computer whose driver streams video, without owner views",
+      async (platform) => {
+        await attachPortable({ platform, video: true, displayAvailable: true });
+        const stream = hub.displayStream(runnerId);
+        expect(stream).toMatchObject({ nativeWindow: true, displayProfile: 1 });
+        // Never a Mac: no Mac owner input or helper path is offered.
+        expect(stream).not.toHaveProperty("mac");
+      },
+    );
+
+    it("refuses a computer whose driver streams no video, or has not said it can now", async () => {
+      await attachPortable({ platform: "win32", video: false, displayAvailable: true });
+      expect(hub.displayStream(runnerId)).toBe("unsupported");
+      await attachPortable({ platform: "linux", video: true, displayAvailable: false });
+      expect(hub.displayStream(runnerId)).toBe("unsupported");
+    });
+  });
+
   describe("invoking", () => {
     it("answers offline when no stream is attached, without sending anything", async () => {
       expect(await hub.invoke(invokeInput())).toEqual({

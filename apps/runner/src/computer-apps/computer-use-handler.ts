@@ -277,6 +277,14 @@ export class ComputerUseHandler {
     return this.#readiness?.driver;
   }
 
+  /**
+   * Whether a Windows or Linux desktop's driver streams live window video right now; a Mac's
+   * window video is said by its owner view version instead.
+   */
+  streamsWindowVideo(): boolean {
+    return this.#readiness?.driver?.capabilities.capture.video === true;
+  }
+
   /** Revalidate owner media independently of an individual caller's request budget. */
   async revalidateReadiness(): Promise<void> {
     const epoch = this.#readinessEpoch;
@@ -291,7 +299,7 @@ export class ComputerUseHandler {
         (current?.permissions.accessibility !== "granted" ||
           current.permissions.screenRecording !== "granted" ||
           current.computerUseVersion !== 2 ||
-          current.ownerViewVersion !== 3)
+          (current.ownerViewVersion !== 3 && current.driver?.capabilities.capture.video !== true))
       )
         this.#announceReadinessChanged("readiness-unknown");
     } catch {
@@ -312,7 +320,8 @@ export class ComputerUseHandler {
           previous.ownerViewVersion !== result.ownerViewVersion ||
           previous.ownerInputVersion !== result.ownerInputVersion ||
           previous.videoProfile !== result.videoProfile ||
-          previous.computerUseVersion !== result.computerUseVersion)
+          previous.computerUseVersion !== result.computerUseVersion ||
+          previous.driver?.capabilities.capture.video !== result.driver?.capabilities.capture.video)
       )
         this.#announceReadinessChanged("readiness-changed");
     }

@@ -14,6 +14,7 @@ import { arch, platform } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readPersonalRuntimeRelease } from "../src/releases/personal-runtime-release.js";
+import { stagePortableComputerUse } from "./portable-computer-use.js";
 import { readEmbeddedDesktopRelease } from "../src/config.js";
 import { verifyAgentPhoneRelease } from "../../../scripts/release-agent-phone.cjs";
 import {
@@ -152,9 +153,10 @@ async function main(): Promise<void> {
         agentPhoneResourceDirectory,
         "chrome-native-host",
         "cloudflared",
-        // Always created, populated on macOS only: `extraResources` names the
-        // directory unconditionally, and an empty one on Windows or Linux is
-        // the truthful statement that those platforms ship no helper.
+        // Always created: `extraResources` names the directory unconditionally.
+        // A Mac's holds the Swift helper app; Windows and Linux hold the Rust
+        // driver and its pinned `release.json`, or nothing in a contributor
+        // build without one — the truthful statement that it ships none.
         "computer-use",
         "desktop",
         // Populated on macOS only, like computer-use.
@@ -240,6 +242,16 @@ async function main(): Promise<void> {
     });
 
     await stageChromeNativeHost(path.join(temporary, "chrome-native-host"), targetOs, targetArch);
+    if (targetOs === "linux" || targetOs === "win32") {
+      await stagePortableComputerUse({
+        desktopDirectory,
+        directory: path.join(temporary, "computer-use"),
+        target: { operatingSystem: targetOs, architecture: targetArch },
+        release: process.env.OPENSTEER_DESKTOP_RELEASE === "1",
+        signWindowsProgram: async (file) => await signWindowsProgram(file),
+        authenticodeIdentity: (file) => authenticodeIdentity(file),
+      });
+    }
     if (targetOs === "darwin") {
       await stageIphoneBridge(path.join(temporary, "iphone-bridge"), targetArch);
       await stageComputerUseHelper(path.join(temporary, "computer-use"), targetArch);

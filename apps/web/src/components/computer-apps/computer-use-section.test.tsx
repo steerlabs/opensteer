@@ -353,6 +353,91 @@ describe("ComputerUseBlock", () => {
     expect(document.querySelector(".dialog")).toBeNull();
   });
 
+  it("adds a Windows app from the driver's listing and asks for it by its own identity", async () => {
+    const notepad = {
+      platform: "windows" as const,
+      kind: "desktop" as const,
+      appUserModelId: null,
+      packageFamily: null,
+      executableIdentity: "c:\\windows\\system32\\notepad.exe",
+      publisherIdentity: "CN=Microsoft Windows",
+      displayName: "Notepad",
+    };
+    const paint = {
+      ...notepad,
+      executableIdentity: "c:\\windows\\system32\\mspaint.exe",
+      displayName: "Paint",
+    };
+    const dispatch = vi.fn(async (command: { type: string }) => ({
+      request: { id: setupRequestId },
+      type: command.type,
+    }));
+    // A Windows or Linux computer's apps travel in `desktopApps`; `apps` lists none.
+    const installed = vi.fn(async () => ({
+      data: {
+        apps: [],
+        desktopApps: [notepad, paint].map((identity) => ({ identity, running: false })),
+        total: 2,
+      },
+      ok: true,
+    }));
+    const { container } = await mount({
+      dispatch,
+      local: null,
+      rpc: { "integration.computer.apps.installed": installed },
+      view: view({
+        apps: [
+          {
+            access: "read",
+            blocked: false,
+            connectionId: "con_notepad",
+            identity: notepad,
+            inUse: false,
+          },
+        ],
+        desktop: {
+          view: "ready",
+          act: "ready",
+          remedyCodes: [],
+          sharedDesktopInput: true,
+        },
+      } as Partial<ComputerUseView>),
+    });
+
+    // Add app is offered on Windows and Linux too, not only on a Mac.
+    await click(button(container, "Add app"));
+    await settle();
+    expect(dialog().querySelector("input[type=search]")?.getAttribute("placeholder")).toBe(
+      "Search apps on this computer",
+    );
+    const candidates = [...dialog().querySelectorAll<HTMLElement>(".computer-use__list > li")];
+    expect(
+      candidates.map((element) => [
+        element.textContent,
+        [...element.querySelectorAll("button")].map((choice) => choice.textContent),
+      ]),
+    ).toEqual([
+      [expect.stringContaining("Approved · Can see"), []],
+      [expect.stringContaining("Paint"), ["Can see", "Can see and control"]],
+    ]);
+
+    await click(button(candidates[1] ?? dialog(), "Can see and control"));
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: {
+          access: "read-write",
+          app: null,
+          desktopApp: paint,
+          definitionId: "macos-app",
+          kind: "app",
+          runnerId: mac,
+        },
+        type: "integration.computer.setup.request",
+      }),
+    );
+  });
+
   it("shows one dialog at a time: the review takes the picker's place, and closing it returns there", async () => {
     const onChanged = vi.fn(async () => undefined);
     const { container } = await mount({

@@ -83,6 +83,7 @@ import { ComputerAppSetupGuide, dataGrantSettingsUrls } from "./computer-app-set
 import { homedir, release } from "node:os";
 import { DictationService } from "./dictation/dictation-service.js";
 import { NativeDictationHelperClient } from "./dictation/helper-client.js";
+import { LocalWhisperDictationClient } from "./dictation/local-whisper-provider.js";
 import { bundledDictationBrokerPath } from "./dictation/paths.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -271,6 +272,10 @@ import {
   bundledComputerUseHelperPath,
   computerUseHelperAppPath,
 } from "./computer-use/helper-paths.js";
+import {
+  portableComputerUseHelperLocation,
+  resolvePortableComputerUseHelper,
+} from "./computer-use/platform/sidecar.js";
 import { computerName } from "./supervisor/computer-name.js";
 import { desktopComputerUseTeamId } from "./computer-use/release-identity.js";
 import { bundledPasswordsBrokerPath } from "./passwords/paths.js";
@@ -826,6 +831,25 @@ async function runDesktop(
         packaged: app.isPackaged,
         resourcesPath: process.resourcesPath,
       }),
+    // Windows and Linux launch the bundled `opensteer-computer-use` driver when none is
+    // listening; a build without it reports computer use as unavailable, never a failed start.
+    ...(process.platform === "win32" || process.platform === "linux"
+      ? {
+          portableHelper: () => {
+            const platform = process.platform === "win32" ? "win32" : "linux";
+            return resolvePortableComputerUseHelper(
+              portableComputerUseHelperLocation({
+                platform,
+                arch: process.arch,
+                packaged: app.isPackaged,
+                resourcesPath: process.resourcesPath,
+                developmentRoot: path.resolve(import.meta.dirname, "..", "..", ".."),
+              }),
+              { platform, arch: process.arch },
+            );
+          },
+        }
+      : {}),
     log: (event, fields) => reportEvent(event, fields),
     teamId: desktopComputerUseTeamId(app.isPackaged),
     ...(nativeHelpers ? {} : { unsupported: desktopComputerUseOffInTrial }),
@@ -850,6 +874,18 @@ async function runDesktop(
         resourcesPath: process.resourcesPath,
       }),
     }),
+    // Windows and Linux dictate with whisper.cpp when the person installed it; without it
+    // the button stays hidden. A Mac always uses Apple's on-device speech above.
+    ...(process.platform === "win32" || process.platform === "linux"
+      ? {
+          local: new LocalWhisperDictationClient({
+            platform: process.platform === "win32" ? "win32" : "linux",
+            userDataPath: app.getPath("userData"),
+            locale: app.getLocale(),
+            log: (event, fields) => reportEvent(event, fields),
+          }),
+        }
+      : {}),
   });
   const interruptDictation = () => dictation.interrupt();
   powerMonitor.on("suspend", interruptDictation);

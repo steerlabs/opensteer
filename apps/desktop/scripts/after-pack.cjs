@@ -435,9 +435,49 @@ function verifyPinnedResources(resources, context) {
       "opensteer-chrome-native-host.exe",
     );
   }
-  return verifyPersonalRuntime(resources, context.electronPlatformName);
+  const personal = verifyPersonalRuntime(resources, context.electronPlatformName);
+  verifyPortableComputerUse(resources, context.electronPlatformName, personal.architecture);
+  return personal;
 }
 module.exports.verifyPinnedResources = verifyPinnedResources;
+
+function portableComputerUseName(operatingSystem) {
+  return operatingSystem === "win32" ? "opensteer-computer-use.exe" : "opensteer-computer-use";
+}
+
+/**
+ * The Windows or Linux computer use driver, which the packaged app launches only
+ * while it has the digest its `release.json` pins: exactly that program and that
+ * manifest, for this OS and the runtime's CPU. A contributor build may ship none
+ * (an empty directory); a release must ship it. A Mac's Swift helper is checked by
+ * `verifyHelperBundleRelease` instead. True when the driver ships.
+ */
+function verifyPortableComputerUse(
+  resources,
+  operatingSystem,
+  architecture,
+  required = isDesktopRelease(),
+) {
+  if (operatingSystem !== "win32" && operatingSystem !== "linux") return false;
+  const name = portableComputerUseName(operatingSystem);
+  const directory = join(resources, "computer-use");
+  const entries = existsSync(directory) ? readdirSync(directory).sort() : [];
+  if (entries.length === 0 && !required) return false;
+  if (JSON.stringify(entries) !== JSON.stringify([name, "release.json"].sort())) {
+    throw new Error(
+      required && entries.length === 0
+        ? "A Desktop release must ship the Windows and Linux computer use driver."
+        : "Packaged computer-use must hold exactly the driver and its release.json.",
+    );
+  }
+  verifyDigestRelease(resources, operatingSystem, "computer-use", name);
+  const manifest = JSON.parse(readFileSync(join(directory, "release.json"), "utf8"));
+  if (manifest.architecture !== architecture) {
+    throw new Error("Packaged computer-use architecture does not match the runtime.");
+  }
+  return true;
+}
+module.exports.verifyPortableComputerUse = verifyPortableComputerUse;
 
 function cloudflaredName(context) {
   return context.electronPlatformName === "win32" ? "cloudflared.exe" : "cloudflared";

@@ -1,7 +1,10 @@
 import {
   ComputerUsePlatformUnavailable,
   PortableComputerUseDriver,
+  PortableComputerUseSidecar,
   selectComputerUsePlatform,
+  type PortableComputerUseDriverStatus,
+  type PortableComputerUseHelperResolution,
 } from "./platform/index.js";
 import { macAppIdentityOf } from "@opensteer/integration-core/computer-app";
 import { waitForWorkerDrain, type ComputerUseWorkerDrain } from "./worker-drain.js";
@@ -160,6 +163,13 @@ export interface ComputerUseServiceOptions {
    * reached exactly as before.
    */
   readonly portable?: PortableComputerUseDriver | false;
+  /**
+   * The Windows or Linux driver this build launches when none is listening, resolved and
+   * verified for packaged or development (`platform/sidecar.ts`). Without it a driver started
+   * some other way is still reached, and none is launched. Never read on a Mac.
+   */
+  readonly portableHelper?: () =>
+    PortableComputerUseHelperResolution | Promise<PortableComputerUseHelperResolution>;
   /** The environment a Linux strategy reads its runtime directory and display server from. */
   readonly env?: NodeJS.ProcessEnv;
   readonly run?: ComputerUseHelperProcess;
@@ -273,6 +283,14 @@ export class ComputerUseService {
       (this.#platform === "darwin" || this.#portable !== undefined) &&
       this.#options.unsupported === undefined
     );
+  }
+
+  /**
+   * Whether this Windows or Linux computer reaches its driver now, or why not; undefined on a
+   * Mac and wherever computer use is off.
+   */
+  portableStatus(): PortableComputerUseDriverStatus | undefined {
+    return this.#portable?.status();
   }
 
   /** The Swift helper's paths: its install, grants, Locked Use and Apple data. A Mac's alone. */
@@ -805,7 +823,7 @@ export class ComputerUseService {
       },
       ownerViewVersion: () => this.#ownerViewVersion,
       ownerInputVersion: () => this.#ownerInputVersion,
-      videoProfile: () => this.#videoProfile,
+      videoProfile: () => (this.#portable ? this.#portable.videoProfile() : this.#videoProfile),
       computerUseVersion: () =>
         this.#portable ? (this.#portable.connected ? 2 : undefined) : this.#computerUseVersion,
       // The v12 description a Runner that opted in reads on `permissions.get`. A Mac's
@@ -817,11 +835,12 @@ export class ComputerUseService {
         return () => this.#capabilityListeners.delete(listener);
       },
       attachDisplay: async (token, onFrame, onLost, options) => {
-        if (this.#portable)
-          throw new ComputerUseHelperFailure(
-            "unsupported",
-            "Window video from this computer's driver is not available yet.",
-          );
+        // A Windows or Linux driver streams on its own media pipe, attached by the same token.
+        if (this.#portable) {
+          if (this.#stopped)
+            throw new ComputerUseHelperFailure("failed", "Computer use is shutting down.");
+          return await this.#portable.attachDisplay(token, onFrame, onLost, options);
+        }
         const client = await this.#connect(
           options.deadline ?? this.#now() + defaultRequestTimeoutMs,
         );
@@ -1249,7 +1268,23 @@ function portableDriverFor(
     ...(options.homeDirectory === undefined ? {} : { homeDirectory: options.homeDirectory }),
     ...(options.env === undefined ? {} : { env: options.env }),
   });
-  if (strategy instanceof ComputerUsePlatformUnavailable || strategy.kind !== "v12-driver")
+  if (strategy instanceof ComputerUsePlatformUnavailable || strategy.kind !== "v12-driver") {
+    if (strategy instanceof ComputerUsePlatformUnavailable)
+      options.log?.("desktop.computer-use.platform-unavailable", { reason: strategy.message });
     return undefined;
-  return new PortableComputerUseDriver({ strategy, clientVersion: options.appVersion });
+  }
+  const sidecar = options.portableHelper
+    ? new PortableComputerUseSidecar({
+        strategy,
+        resolve: options.portableHelper,
+        ...(options.env === undefined ? {} : { env: options.env }),
+        ...(options.log === undefined ? {} : { log: options.log }),
+      })
+    : undefined;
+  return new PortableComputerUseDriver({
+    strategy,
+    clientVersion: options.appVersion,
+    ...(sidecar ? { sidecar } : {}),
+    ...(options.log === undefined ? {} : { log: options.log }),
+  });
 }

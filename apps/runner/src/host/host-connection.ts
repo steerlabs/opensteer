@@ -255,6 +255,7 @@ function computerAppModuleHandler(
         }
       : {}),
     ...(integrations.computerUse ? { computerUse: integrations.computerUse } : {}),
+    ...(integrations.windowVideo ? { windowVideo: integrations.windowVideo } : {}),
     ...(integrations.phoneScreens ? { phoneScreens: integrations.phoneScreens } : {}),
     hostTransport,
     localMcp: integrations.localMcp,

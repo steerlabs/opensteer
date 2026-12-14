@@ -17,7 +17,7 @@ import {
   desktopComputerUseUnsupportedSentence,
   desktopOperationStates,
 } from "./desktop-app-provider.js";
-import { portableDriverDescriptor } from "./prepare.js";
+import { portableDriverDescriptor, portableDriverStreamsVideo } from "./prepare.js";
 import { computerAppProviders } from "./registry.js";
 
 const { blocks, ...remedy } = v12WireResults.hello.remedies[0]!;
@@ -110,6 +110,31 @@ describe("desktop computer use on Windows and Linux", () => {
       expect(runnerComputerUseNeedsInputSeat(module)).toBe(true);
       for (const feature of ["loginText", "passwordSignIn", "cardUse"] as const)
         expect(runnerOffersProtectedInputFeature(module, feature)).toBe(false);
+    }
+  });
+
+  it("promises window video only when the desktop's driver streams it", () => {
+    const capabilities = v12WireCapabilities.windows;
+    const streaming = driver({
+      capabilities: { ...capabilities, capture: { ...capabilities.capture, video: true } },
+    });
+    const still = driver({
+      capabilities: { ...capabilities, capture: { ...capabilities.capture, video: false } },
+    });
+    expect(portableDriverStreamsVideo(streaming)).toBe(true);
+    expect(portableDriverStreamsVideo(still)).toBe(false);
+    expect(portableDriverStreamsVideo(undefined)).toBe(false);
+    for (const platform of ["win32", "linux"] as const) {
+      // The Host reads the same window video and display profile it reads for a Mac.
+      const module = RunnerIntegrationsModuleSchema.parse({
+        platform,
+        protocolVersion: runnerIntegrationsProtocolVersion,
+        computerUseVersion: 2,
+        computerUseDriver: portableDriverDescriptor(platform, streaming),
+        macWindowVideoVersion: 1,
+        displayProfile: 1,
+      });
+      expect(module).toMatchObject({ macWindowVideoVersion: 1, displayProfile: 1 });
     }
   });
 });

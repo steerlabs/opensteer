@@ -163,6 +163,8 @@ export class ComputerUseDriverClient {
         protocolVersion: computerUseDriverProtocolVersion,
         minProtocolVersion: computerUseDriverProtocolVersion,
         clientVersion: this.#options.clientVersion,
+        // This app relays a bitrate-capped stream from the media pipe when the driver offers one.
+        videoProfile: 1,
       },
       deadline,
     )) as DriverHelloResult;

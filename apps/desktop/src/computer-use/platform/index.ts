@@ -7,8 +7,16 @@ export * from "./strategy.js";
 export { linuxComputerUseStrategy } from "./linux.js";
 export { macosComputerUseStrategy } from "./macos.js";
 export { windowsComputerUseStrategy } from "./windows.js";
-export { PortableComputerUseDriver } from "./portable.js";
+export { PortableComputerUseDriver, type PortableComputerUseDriverStatus } from "./portable.js";
 export { ComputerUseDriverClient, ComputerUseDriverFailure } from "./driver-client.js";
+export {
+  PortableComputerUseSidecar,
+  portableComputerUseHelperLocation,
+  resolvePortableComputerUseHelper,
+  type PortableComputerUseHelperLocation,
+  type PortableComputerUseHelperResolution,
+  type PortableComputerUseSidecarState,
+} from "./sidecar.js";
 
 /**
  * The strategy for this desktop's OS, or why it has none. A platform this app

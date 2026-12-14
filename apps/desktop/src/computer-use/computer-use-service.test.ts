@@ -67,8 +67,10 @@ const onMac = process.platform === "darwin";
 describe("where computer use is off", () => {
   it.each([
     { name: "on a Mac", platform: "darwin", supported: true },
-    { name: "on Linux", platform: "linux", supported: false },
-    { name: "on Windows", platform: "win32", supported: false },
+    // A Linux computer needs a graphical session's runtime directory to reach its driver.
+    { name: "on Linux without a graphical session", platform: "linux", env: {}, supported: false },
+    // A Windows computer reaches its protocol-12 driver on its per-user pipe.
+    { name: "on Windows", platform: "win32", supported: true },
     {
       name: "in a trial on a Mac",
       platform: "darwin",
@@ -84,6 +86,7 @@ describe("where computer use is off", () => {
       platform: input.platform,
       run,
       teamId: null,
+      ...("env" in input ? { env: input.env } : {}),
       ...("off" in input ? { unsupported: input.off } : {}),
     });
     expect(computerUse.supported).toBe(input.supported);

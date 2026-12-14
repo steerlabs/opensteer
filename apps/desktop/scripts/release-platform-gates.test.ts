@@ -26,14 +26,21 @@ const { windowsSignedPrograms, verifySignedWindowsDesktop } = require("./after-s
     harnessModes: Record<string, "code" | "executable">,
   ) => readonly string[];
 };
-const { verifyChromeNativeHostBinary, verifyPinnedResources } = require("./after-pack.cjs") as {
-  readonly verifyPinnedResources: (resources: string, context: unknown) => void;
-  readonly verifyChromeNativeHostBinary: (
-    resources: string,
-    operatingSystem: string,
-    architecture: string,
-  ) => void;
-};
+const { verifyChromeNativeHostBinary, verifyPinnedResources, verifyPortableComputerUse } =
+  require("./after-pack.cjs") as {
+    readonly verifyPinnedResources: (resources: string, context: unknown) => void;
+    readonly verifyChromeNativeHostBinary: (
+      resources: string,
+      operatingSystem: string,
+      architecture: string,
+    ) => void;
+    readonly verifyPortableComputerUse: (
+      resources: string,
+      operatingSystem: string,
+      architecture: string,
+      required?: boolean,
+    ) => boolean;
+  };
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -251,6 +258,7 @@ describe("the Windows signature gate", () => {
       "process-supervisor": "opensteer-process-supervisor.exe",
       cloudflared: "cloudflared.exe",
       "chrome-native-host": "opensteer-chrome-native-host.exe",
+      "computer-use": "opensteer-computer-use.exe",
     };
     for (const [folder, file] of Object.entries(binaries)) {
       await write(`${folder}/${file}`, binary);
@@ -328,6 +336,9 @@ describe("the Windows signature gate", () => {
     verifyPinnedResources(resources, context);
     verifySignedWindowsDesktop(context, identity);
     expect(identity).toHaveBeenCalledWith(path.join(resources, "cloudflared/cloudflared.exe"));
+    expect(identity).toHaveBeenCalledWith(
+      path.join(resources, "computer-use", "opensteer-computer-use.exe"),
+    );
     expect(() =>
       verifySignedWindowsDesktop(context, (file) =>
         file.endsWith("sharp.node") ? "other" : "release",
@@ -374,5 +385,80 @@ describe("the Chrome native messaging host", () => {
     expect(() => verifyChromeNativeHostBinary(resources, "win32", "arm64")).toThrow(
       /does not match the runtime/u,
     );
+  });
+});
+
+describe("the Windows and Linux computer use driver", () => {
+  async function shipped(
+    resources: string,
+    operatingSystem: "linux" | "win32",
+    bytes: Buffer,
+    manifest: Record<string, unknown> = {},
+  ): Promise<string> {
+    const directory = path.join(resources, "computer-use");
+    await mkdir(directory, { recursive: true });
+    const binary = path.join(
+      directory,
+      operatingSystem === "win32" ? "opensteer-computer-use.exe" : "opensteer-computer-use",
+    );
+    await writeFile(binary, bytes);
+    if (operatingSystem === "linux") await chmod(binary, 0o555);
+    await writeFile(
+      path.join(directory, "release.json"),
+      JSON.stringify({
+        architecture: "amd64",
+        binarySha256: createHash("sha256").update(bytes).digest("hex"),
+        operatingSystem,
+        schemaVersion: 1,
+        ...manifest,
+      }),
+    );
+    return binary;
+  }
+
+  it("may be absent from a contributor build, never from a release", async () => {
+    const resources = await temporary();
+    expect(verifyPortableComputerUse(resources, "linux", "amd64", false)).toBe(false);
+    await mkdir(path.join(resources, "computer-use"));
+    expect(verifyPortableComputerUse(resources, "win32", "amd64", false)).toBe(false);
+    expect(() => verifyPortableComputerUse(resources, "win32", "amd64", true)).toThrow(
+      /release must ship/u,
+    );
+    // A Mac's helper app is checked as a signed bundle instead.
+    expect(verifyPortableComputerUse(resources, "darwin", "arm64", true)).toBe(false);
+  });
+
+  it("must be exactly its pinned program, for this OS and the runtime's CPU", async () => {
+    const linux = await temporary();
+    const binary = await shipped(linux, "linux", elf(62));
+    expect(verifyPortableComputerUse(linux, "linux", "amd64", true)).toBe(true);
+    expect(() => verifyPortableComputerUse(linux, "linux", "arm64", true)).toThrow(
+      /does not match the runtime/u,
+    );
+    await chmod(binary, 0o644);
+    expect(() => verifyPortableComputerUse(linux, "linux", "amd64", true)).toThrow(
+      /must be executable/u,
+    );
+    await writeFile(binary, Buffer.concat([elf(62), Buffer.from("swapped")]));
+    await chmod(binary, 0o755);
+    expect(() => verifyPortableComputerUse(linux, "linux", "amd64", true)).toThrow(/invalid/u);
+
+    const mismatched = await temporary();
+    await shipped(mismatched, "linux", elf(183));
+    expect(() => verifyPortableComputerUse(mismatched, "linux", "amd64", false)).toThrow(
+      /architecture does not match its manifest/u,
+    );
+
+    const windows = await temporary();
+    await shipped(windows, "win32", pe(0x8664));
+    expect(verifyPortableComputerUse(windows, "win32", "amd64", true)).toBe(true);
+    await writeFile(path.join(windows, "computer-use", "helper.dll"), pe(0x8664));
+    expect(() => verifyPortableComputerUse(windows, "win32", "amd64", true)).toThrow(
+      /exactly the driver/u,
+    );
+
+    const otherOs = await temporary();
+    await shipped(otherOs, "win32", pe(0x8664), { operatingSystem: "linux" });
+    expect(() => verifyPortableComputerUse(otherOs, "win32", "amd64", false)).toThrow(/invalid/u);
   });
 });

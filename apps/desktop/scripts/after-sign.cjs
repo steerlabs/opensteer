@@ -428,10 +428,14 @@ function verifySignedWindowsDesktop(context, identity = authenticodeIdentity) {
   );
   // cloudflared is the reviewed upstream distribution and retains its publisher's signature.
   identity(join(resources, "cloudflared", "cloudflared.exe"));
+  // The computer use driver ships in every release (`verifyPinnedResources` required it) and
+  // may be absent only from a contributor build; it is signed when staged, never re-signed.
+  const computerUseDriver = join(resources, "computer-use", "opensteer-computer-use.exe");
   for (const signedPath of [
     join(resources, "process-supervisor", "opensteer-process-supervisor.exe"),
     join(resources, "runner", "opensteer-native-fs.exe"),
     join(resources, "chrome-native-host", "opensteer-chrome-native-host.exe"),
+    ...(existsSync(computerUseDriver) ? [computerUseDriver] : []),
     join(resources, "app.asar.unpacked", "dist", "passkeys", "opensteer-passkeys.exe"),
     ...personalPrograms.map((program) =>
       join(resources, "personal-runtime", ...program.split("/")),

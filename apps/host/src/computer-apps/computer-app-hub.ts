@@ -2656,9 +2656,12 @@ export class ComputerAppHub {
       (module?.platform !== "android" &&
         (!nativeWindow ||
           module?.macWindowVideoVersion !== 1 ||
-          !macWindowVideoOwnerViewVersions.includes(
-            this.#targetEntry(runnerId)?.ownerViewVersion ?? 0,
-          ))) ||
+          // Owner views are a Mac's; a Windows or Linux driver streams a task's window when its
+          // Runner reports the display available, which its media pipe decides.
+          (module.platform === "darwin" &&
+            !macWindowVideoOwnerViewVersions.includes(
+              this.#targetEntry(runnerId)?.ownerViewVersion ?? 0,
+            )))) ||
       !this.#targetEntry(runnerId)?.displayAvailable ||
       runnerIntegrationsCompatibilityReason(module) !== null
     )

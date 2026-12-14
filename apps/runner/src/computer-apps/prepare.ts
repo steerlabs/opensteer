@@ -26,6 +26,11 @@ export interface PreparedIntegrationsModule {
    */
   readonly computerUse?: ComputerUseHandler;
   readonly phoneScreens?: PhoneScreenDriver;
+  /**
+   * A Windows or Linux desktop's live window video: whether its driver streams it now. Absent
+   * on a Mac, whose window video its owner view version says.
+   */
+  readonly windowVideo?: () => boolean;
   readonly descriptor: RunnerIntegrationsModule;
   /** The MCP servers this computer runs, on every platform the module is prepared on. */
   readonly localMcp: LocalMcpServers;
@@ -111,6 +116,7 @@ export async function prepareIntegrationsModule(options: {
     },
     ...(phoneScreens ? { phoneScreens } : {}),
     ...(computerUse ? { computerUse } : {}),
+    ...(computerUse && portable ? { windowVideo: () => computerUse.streamsWindowVideo() } : {}),
     localMcp: new LocalMcpServers({
       ...(options.hostTransport ? { hostTransport: options.hostTransport } : {}),
       stateDirectory: path.join(options.dataDirectory, "private", "harness-state"),
@@ -139,8 +145,12 @@ export async function prepareIntegrationsModule(options: {
         ? {
             computerUseVersion: 2 as const,
             computerUseDriver: portableDriverDescriptor(platform, driver),
-            // No window video yet: the Host and Runner relay are OS-neutral, but Desktop does
-            // not attach a Windows or Linux driver's media pipe, so none is promised here.
+            // Window video through the same OS-neutral relay a Mac uses, promised only when
+            // the desktop's driver streams it: its media pipe names an H.264 codec, which
+            // Desktop states as live capture video in the driver it describes.
+            ...(portableDriverStreamsVideo(driver)
+              ? { macWindowVideoVersion: 1 as const, displayProfile: 1 as const }
+              : {}),
           }
         : {}),
       ...(phoneScreens ? { screenDrivers: 1 as const, screenDriverStandby: 1 as const } : {}),
@@ -164,6 +174,15 @@ async function probeDesktopDriver(
     // A driver that is not installed yet is described by what its platform always is.
     return undefined;
   }
+}
+
+/**
+ * Whether a Windows or Linux desktop's driver streams live window video: the
+ * description its desktop gave, whose capture `video` Desktop sets exactly
+ * when the driver's media pipe has a codec it relays.
+ */
+export function portableDriverStreamsVideo(driver: ComputerUseBridgeDriver | undefined): boolean {
+  return driver?.capabilities.capture.video === true;
 }
 
 /**

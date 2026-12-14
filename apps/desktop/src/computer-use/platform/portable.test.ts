@@ -2,15 +2,34 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { desktopAppKey } from "@opensteer/integration-core/computer-app";
-import { encodeDriverFrame, computerUseDriverMaxFrameBytes } from "@opensteer/protocol";
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import {
+  MediaCodec,
+  MediaFrameFlags,
+  MediaRecordType,
+  decodeMediaRecord,
+  encodeControlRecord,
+  encodeFrameRecord,
+  type MediaRecord,
+} from "@opensteer/media/wire";
+import {
+  computerUseDriverMaxFrameBytes,
+  computerUseDriverMaxMediaRecordBytes,
+  decodeMacVideoAttachmentRecord,
+  encodeDriverFrame,
+} from "@opensteer/protocol";
 import {
   v12WireIdentities,
   v12WireParams,
   v12WireResults,
 } from "@opensteer/protocol/test-support/computer-use-driver-wire";
-import { LengthPrefixedJsonReader } from "@opensteer/shared/lengthPrefixedJson";
+import {
+  LengthPrefixedFrameReader,
+  LengthPrefixedJsonReader,
+} from "@opensteer/shared/lengthPrefixedJson";
 import { macHelperParams, macHelperRefusal } from "../helper-client.js";
 import {
   ComputerUsePlatformUnavailable,
@@ -18,7 +37,11 @@ import {
   linuxComputerUseStrategy,
   selectComputerUsePlatform,
 } from "./index.js";
+import { lengthPrefixedMediaRecord } from "./driver-media.js";
 import { linuxComputerUseBackend, linuxComputerUseSocketPath } from "./linux.js";
+import type { PortableComputerUseDriverOptions } from "./portable.js";
+import { PortableComputerUseSidecar, portableComputerUseHelperNotBuilt } from "./sidecar.js";
+import type { PortableComputerUseStrategy } from "./strategy.js";
 import { windowsComputerUsePipeHash, windowsComputerUsePipePath } from "./windows.js";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -101,9 +124,21 @@ interface FakeDriver {
   answer: (method: string, params: Record<string, unknown>) => unknown;
 }
 
-async function fakeDriver(hello: unknown = v12WireResults.hello): Promise<{
+async function fakeDriver(
+  hello: unknown = v12WireResults.hello,
+  options: {
+    /** Listen only when a launched driver would: never, until `listen` is called. */
+    readonly listenLater?: boolean;
+    readonly driver?: (
+      strategy: PortableComputerUseStrategy,
+      listen: () => Promise<void>,
+    ) => Partial<PortableComputerUseDriverOptions>;
+  } = {},
+): Promise<{
   readonly driver: PortableComputerUseDriver;
   readonly fake: FakeDriver;
+  readonly strategy: PortableComputerUseStrategy;
+  readonly sockets: Set<Socket>;
 }> {
   const root = await mkdtemp(path.join(process.platform === "darwin" ? "/tmp" : tmpdir(), "oscd-"));
   const env = { XDG_RUNTIME_DIR: root, XDG_SESSION_TYPE: "wayland" };
@@ -136,15 +171,22 @@ async function fakeDriver(hello: unknown = v12WireResults.hello): Promise<{
   });
   const { mkdir } = await import("node:fs/promises");
   await mkdir(path.dirname(strategy.endpoint), { recursive: true });
-  await new Promise<void>((resolve) => server.listen(strategy.endpoint, resolve));
-  const driver = new PortableComputerUseDriver({ strategy, clientVersion: "0.1.219" });
+  let listening: Promise<void> | undefined;
+  const listen = () =>
+    (listening ??= new Promise<void>((resolve) => server.listen(strategy.endpoint, resolve)));
+  if (!options.listenLater) await listen();
+  const driver = new PortableComputerUseDriver({
+    strategy,
+    clientVersion: "0.1.219",
+    ...options.driver?.(strategy, listen),
+  });
   cleanups.push(async () => {
     await driver.close();
     for (const socket of sockets) socket.destroy();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (listening) await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(root, { recursive: true, force: true });
   });
-  return { driver, fake };
+  return { driver, fake, strategy, sockets };
 }
 
 describe("a Windows or Linux driver behind the bridge", () => {
@@ -221,5 +263,225 @@ describe("a Windows or Linux driver behind the bridge", () => {
     await expect(old.driver.request("permissions.get", {})).rejects.toMatchObject({
       code: "incompatible-version",
     });
+  });
+});
+
+const videoHello = { ...v12WireResults.hello, media: { wireVersion: 1, codecs: ["h264", "jpeg"] } };
+/** SPS (high profile, level 3.1), PPS, then an IDR slice. */
+const keyFrame = Uint8Array.from([
+  0, 0, 0, 1, 0x67, 0x64, 0x00, 0x1f, 0xac, 0, 0, 1, 0x68, 0xeb, 0, 0, 1, 0x65, 0x88,
+]);
+
+/** A driver's media pipe: it answers each attachment on `handle` and sends one key frame. */
+async function fakeMediaPipe(endpoint: string, handle = 3): Promise<{ received: MediaRecord[] }> {
+  const received: MediaRecord[] = [];
+  const sockets = new Set<Socket>();
+  const send = (socket: Socket, record: Uint8Array) =>
+    socket.write(lengthPrefixedMediaRecord(record));
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on("error", () => undefined);
+    const reader = new LengthPrefixedFrameReader(computerUseDriverMaxMediaRecordBytes);
+    socket.on("data", (chunk: Buffer) => {
+      for (const bytes of reader.push(chunk)) {
+        const record = decodeMediaRecord(bytes);
+        received.push(record);
+        if (record.type !== MediaRecordType.OPEN) continue;
+        send(
+          socket,
+          encodeControlRecord({
+            type: MediaRecordType.OPEN,
+            stream: handle,
+            body: { requestId: record.body.requestId! },
+          }),
+        );
+        send(
+          socket,
+          encodeFrameRecord(
+            {
+              flags: MediaFrameFlags.KEY,
+              codec: MediaCodec.H264_ANNEX_B,
+              stream: handle,
+              epoch: 1,
+              sequence: 0,
+              keySequence: 0,
+              ptsMicros: 0,
+              width: 1280,
+              height: 720,
+            },
+            keyFrame,
+          ),
+        );
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(endpoint, resolve));
+  cleanups.push(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  return { received };
+}
+
+describe("window video from a Windows or Linux driver", () => {
+  const start = v12WireParams["display.start"];
+
+  it("is offered only when the driver's media pipe carries H.264 this app can relay", async () => {
+    for (const [hello, video] of [
+      [v12WireResults.hello, false],
+      [{ ...v12WireResults.hello, media: { wireVersion: 1, codecs: ["jpeg"] } }, false],
+      [videoHello, true],
+    ] as const) {
+      const { driver, fake } = await fakeDriver(hello);
+      await driver.request("permissions.get", {});
+      expect(driver.description()?.capabilities.capture.video).toBe(video);
+      expect(driver.streamsWindowVideo).toBe(video);
+      expect(driver.videoProfile()).toBe(video ? 1 : undefined);
+      if (video) continue;
+      await expect(driver.request("display.start", start)).rejects.toMatchObject({
+        code: "unsupported",
+      });
+      expect(fake.received.some(({ method }) => method === "display.start")).toBe(false);
+    }
+  });
+
+  it("starts a stream, then attaches it once by the token the driver answered", async () => {
+    const { driver, fake, strategy } = await fakeDriver(videoHello);
+    const media = await fakeMediaPipe(strategy.mediaEndpoint);
+    const { attachmentToken } = (await driver.request("display.start", start)) as {
+      attachmentToken: string;
+    };
+    expect(fake.received.at(-1)).toEqual({ method: "display.start", params: start });
+    const frames: Buffer[] = [];
+    const admitted = vi.fn();
+    const attachment = await driver.attachDisplay(
+      attachmentToken,
+      (frame) => frames.push(frame),
+      () => undefined,
+      { admitted },
+    );
+    expect(admitted).toHaveBeenCalledOnce();
+    expect(media.received[0]).toEqual({
+      type: MediaRecordType.OPEN,
+      stream: 0,
+      body: { requestId: attachmentToken },
+    });
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    expect(decodeMacVideoAttachmentRecord(frames[0]!)).toMatchObject({
+      kind: "frame",
+      header: { streamId: start.streamId, generation: 1, key: true, codec: "avc1.64001f" },
+    });
+    attachment.ack(0);
+    await vi.waitFor(() =>
+      expect(media.received).toContainEqual({
+        type: MediaRecordType.ACK,
+        stream: 3,
+        epoch: 1,
+        sequence: 0,
+      }),
+    );
+    attachment.close();
+    await expect(
+      driver.attachDisplay(
+        attachmentToken,
+        () => undefined,
+        () => undefined,
+      ),
+    ).rejects.toMatchObject({ code: "no-session" });
+  });
+
+  it("forgets a stream's token when the stream stops", async () => {
+    const { driver } = await fakeDriver(videoHello);
+    const { attachmentToken } = (await driver.request("display.start", start)) as {
+      attachmentToken: string;
+    };
+    await driver.request("display.stop", v12WireParams["display.stop"]);
+    await expect(
+      driver.attachDisplay(
+        attachmentToken,
+        () => undefined,
+        () => undefined,
+      ),
+    ).rejects.toMatchObject({ code: "no-session" });
+  });
+});
+
+class FakeDriverProcess extends EventEmitter {
+  readonly pid = 4_242;
+  readonly stderr = null;
+  exitCode: number | null = null;
+  signalCode: NodeJS.Signals | null = null;
+  killed = false;
+
+  kill(): boolean {
+    this.killed = true;
+    this.exitCode = 0;
+    queueMicrotask(() => this.emit("exit", 0, null));
+    return true;
+  }
+}
+
+describe("a driver this desktop launches", () => {
+  it("is launched when none is listening, reached once it listens, and asked to exit on quit", async () => {
+    const children: FakeDriverProcess[] = [];
+    const { driver, fake } = await fakeDriver(v12WireResults.hello, {
+      listenLater: true,
+      driver: (strategy, listen) => ({
+        sidecar: new PortableComputerUseSidecar({
+          strategy,
+          resolve: () => ({ kind: "found", executable: "/opt/opensteer-computer-use" }),
+          prepareEndpoint: async () => undefined,
+          spawn: () => {
+            const child = new FakeDriverProcess();
+            children.push(child);
+            queueMicrotask(() => child.emit("spawn"));
+            // A real driver listens a moment after it starts.
+            setTimeout(() => void listen(), 30);
+            return child as unknown as ChildProcess;
+          },
+        }),
+      }),
+    });
+    await driver.request("permissions.get", {});
+    expect(children).toHaveLength(1);
+    expect(driver.status()).toEqual({ state: "connected" });
+    await driver.close();
+    expect(fake.received.map(({ method }) => method)).toContain("helper.exit");
+    expect(children[0]!.killed).toBe(true);
+  });
+
+  it("says why computer use is off when this build has no driver to launch", async () => {
+    const { driver } = await fakeDriver(v12WireResults.hello, {
+      listenLater: true,
+      driver: (strategy) => ({
+        sidecar: new PortableComputerUseSidecar({
+          strategy,
+          resolve: () => ({ kind: "unavailable", reason: portableComputerUseHelperNotBuilt }),
+          prepareEndpoint: async () => undefined,
+        }),
+      }),
+    });
+    expect(driver.status()).toEqual({ state: "idle" });
+    await expect(driver.request("permissions.get", {})).rejects.toMatchObject({
+      code: "unsupported",
+      message: portableComputerUseHelperNotBuilt,
+    });
+    expect(driver.status()).toEqual({
+      state: "unavailable",
+      reason: portableComputerUseHelperNotBuilt,
+    });
+  });
+
+  it("reaches the driver again after the connection drops", async () => {
+    const { driver, fake, sockets } = await fakeDriver(videoHello, {
+      driver: () => ({ reconnectDelaysMs: [10] }),
+    });
+    await driver.request("permissions.get", {});
+    for (const socket of sockets) socket.destroy();
+    await vi.waitFor(() =>
+      expect(fake.received.filter(({ method }) => method === "hello")).toHaveLength(2),
+    );
+    await vi.waitFor(() => expect(driver.description()?.capabilities.capture.video).toBe(true));
+    expect(driver.streamsWindowVideo).toBe(true);
   });
 });

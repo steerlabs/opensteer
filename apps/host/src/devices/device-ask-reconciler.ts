@@ -4,6 +4,7 @@ import {
   deriveRequestSettlement,
   devicePermissionLabel,
   harnessUsageLimitFailureCode,
+  parseDesktopAppKey,
   type DeviceCapabilitySwitch,
   type DeviceId,
   type DeviceNeed,
@@ -108,9 +109,16 @@ export class DeviceAskReconciler {
     ]);
 
     const approvedBundleIds = new Set<string>();
+    const approvedAppKeys = new Set<string>();
     const approvedDefinitionIds = new Set<string>();
     for (const connection of connections) {
-      if (connection.computerAppKey) approvedBundleIds.add(connection.computerAppKey.toLowerCase());
+      if (connection.computerAppKey) {
+        approvedBundleIds.add(connection.computerAppKey.toLowerCase());
+        // A Windows or Linux app is stored by its opaque `desktopAppKey`, which an ask for it
+        // names exactly (`appKey`); a Mac app by its lowercased bundle id, as before.
+        const parsed = parseDesktopAppKey(connection.computerAppKey);
+        if (parsed && parsed.platform !== "macos") approvedAppKeys.add(connection.computerAppKey);
+      }
       if (connection.integrationDefinitionId && !connection.computerAppKey) {
         approvedDefinitionIds.add(connection.integrationDefinitionId);
       }
@@ -126,6 +134,7 @@ export class DeviceAskReconciler {
         facts,
         appApprovalMode: policy?.appApproval ?? "ask",
         approvedBundleIds,
+        approvedAppKeys,
         approvedDefinitionIds,
         runtimeVersion: facts?.runtimeVersion ?? null,
         updateRequired:

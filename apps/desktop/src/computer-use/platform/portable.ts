@@ -6,27 +6,58 @@ import {
 import {
   driverAppIdentity,
   driverRequiresInputSeat,
+  driverStreamsWindowVideo,
   legacyPermissionsFromRemedies,
   physicalInputSeatMaxLeaseMs,
   type ComputerUseBridgeDriver,
   type ComputerUseHelperEvent,
   type ComputerUseHelperMethod,
+  type DisplayStreamId,
   type DriverEvent,
   type DriverHelloResult,
   type PermissionRemedy,
   type PhysicalInputSeatLease,
 } from "@opensteer/protocol";
 import type { Socket } from "node:net";
-import { ComputerUseHelperFailure } from "../helper-client.js";
+import {
+  ComputerUseHelperFailure,
+  type ComputerUseHelperRequestOptions,
+  type ComputerUseMediaAttachment,
+} from "../helper-client.js";
 import { ComputerUseDriverClient } from "./driver-client.js";
+import { attachDriverMedia } from "./driver-media.js";
+import type { PortableComputerUseSidecar, PortableComputerUseSidecarState } from "./sidecar.js";
 import type { PortableComputerUseStrategy } from "./strategy.js";
 
 export interface PortableComputerUseDriverOptions {
   readonly strategy: PortableComputerUseStrategy;
   readonly clientVersion: string;
   readonly connect?: (endpoint: string) => Socket;
+  /** Opens the media endpoint; replaced in tests. */
+  readonly connectMedia?: (endpoint: string) => Socket;
   readonly now?: () => number;
+  /**
+   * The driver this desktop launches when none is listening. Without one, a
+   * driver started some other way is reached, and none is launched.
+   */
+  readonly sidecar?: PortableComputerUseSidecar;
+  /** How long after a lost connection the driver is reached again; the last delay repeats. */
+  readonly reconnectDelaysMs?: readonly number[];
+  readonly log?: (event: string, fields?: Readonly<Record<string, string>>) => void;
 }
+
+/** Why computer use on this computer can or cannot reach its driver right now. */
+export type PortableComputerUseDriverStatus =
+  | { readonly state: "connected" }
+  | { readonly state: "starting" }
+  | { readonly state: "unavailable"; readonly reason: string }
+  | { readonly state: "idle" };
+
+const defaultReconnectDelaysMs = [250, 1_000, 2_000, 5_000, 10_000, 30_000] as const;
+const defaultHandshakeMs = 30_000;
+/** How often a just-launched driver is looked for until it listens. */
+const listenPollMs = [50, 100, 200, 250, 500] as const;
+const helperExitTimeoutMs = 1_000;
 
 interface RequestOptions {
   readonly deadline?: number | undefined;
@@ -69,10 +100,23 @@ export class PortableComputerUseDriver {
   readonly #changes = new Set<() => void>();
   /** The Run each open session belongs to, which its seat names. */
   readonly #sessionRuns = new Map<string, string | null>();
+  /** The stream each unused attachment token `display.start` answered belongs to. */
+  readonly #attachments = new Map<string, DisplayStreamId>();
+  readonly #options: PortableComputerUseDriverOptions;
+  readonly #now: () => number;
   #description: ComputerUseBridgeDriver | undefined;
+  /** Whether the connected driver's media pipe streams window video this app can relay. */
+  #video = false;
+  #videoProfile: 1 | undefined;
+  #reconnectTimer: NodeJS.Timeout | undefined;
+  #reconnectAttempt = 0;
+  #unavailable: string | undefined;
+  #closed = false;
 
   constructor(options: PortableComputerUseDriverOptions) {
+    this.#options = options;
     this.#strategy = options.strategy;
+    this.#now = options.now ?? Date.now;
     this.#client = new ComputerUseDriverClient({
       endpoint: options.strategy.endpoint,
       clientVersion: options.clientVersion,
@@ -81,10 +125,17 @@ export class PortableComputerUseDriver {
     });
     this.#client.onEvent((event) => this.#receive(event));
     this.#client.onDisconnect(() => {
+      // Only a driver that answered is reached again: one of another protocol never will be.
+      const described = this.#description !== undefined;
       this.#description = undefined;
+      this.#video = false;
+      this.#videoProfile = undefined;
       this.#sessionRuns.clear();
+      this.#attachments.clear();
       for (const listener of this.#changes) listener();
+      if (described) this.#scheduleReconnect();
     });
+    options.sidecar?.onStateChanged((state) => this.#sidecarChanged(state));
   }
 
   get strategy(): PortableComputerUseStrategy {
@@ -118,10 +169,14 @@ export class PortableComputerUseDriver {
 
   async handshake(deadline?: number): Promise<DriverHelloResult> {
     const fresh = !this.#client.connected || this.#description === undefined;
-    const hello = await this.#client.handshake(deadline);
+    const hello = await this.#reach(deadline ?? this.#now() + defaultHandshakeMs);
     // Only a new connection's hello describes the driver; after that, its events and
     // answers do, so a later request never resets a seat or a remedy it already reported.
     if (!fresh) return hello;
+    this.#cancelReconnect();
+    this.#unavailable = undefined;
+    this.#video = driverStreamsWindowVideo(hello);
+    this.#videoProfile = this.#video && hello.videoProfile === 1 ? 1 : undefined;
     this.#describe({
       capabilities: hello.capabilities,
       remedies: hello.remedies,
@@ -131,8 +186,140 @@ export class PortableComputerUseDriver {
     return hello;
   }
 
+  /** Whether the driver can stream window video, and so whether it is offered at all. */
+  get streamsWindowVideo(): boolean {
+    return this.#video && this.#client.connected;
+  }
+
+  /** The bitrate-capped video profile, when the driver streams video and agreed to it. */
+  videoProfile(): 1 | undefined {
+    return this.#client.connected ? this.#videoProfile : undefined;
+  }
+
+  /** Whether this computer reaches its driver now, and if not, why not in the person's words. */
+  status(): PortableComputerUseDriverStatus {
+    if (this.#client.connected) return { state: "connected" };
+    if (this.#unavailable !== undefined) return { state: "unavailable", reason: this.#unavailable };
+    const sidecar = this.#options.sidecar?.state;
+    if (sidecar?.state === "starting" || sidecar?.state === "restarting")
+      return { state: "starting" };
+    return { state: "idle" };
+  }
+
+  /**
+   * One window video stream from the driver's media pipe, by the token its
+   * `display.start` answered, in the attachment shape the bridge relays.
+   */
+  async attachDisplay(
+    token: string,
+    onFrame: (frame: Buffer) => void,
+    onLost: () => void,
+    options: ComputerUseHelperRequestOptions = {},
+  ): Promise<ComputerUseMediaAttachment> {
+    const streamId = this.#attachments.get(token);
+    // A token is used once, whether or not the attachment then works.
+    this.#attachments.delete(token);
+    if (streamId === undefined || !this.streamsWindowVideo)
+      throw new ComputerUseHelperFailure("no-session", "That window video is no longer available.");
+    options.admitted?.();
+    return await attachDriverMedia({
+      endpoint: this.#strategy.mediaEndpoint,
+      token,
+      streamId,
+      deadline: options.deadline ?? this.#now() + defaultHandshakeMs,
+      now: this.#now,
+      ...(this.#options.connectMedia ? { connect: this.#options.connectMedia } : {}),
+      onRecord: onFrame,
+      onLost: (reason) => {
+        this.#options.log?.("desktop.computer-use.driver-media-ended", { reason });
+        onLost();
+      },
+    });
+  }
+
+  /**
+   * This app is quitting: a driver this app launched is asked to exit, then
+   * ended if it does not; one somebody else runs is only disconnected from.
+   */
   async close(): Promise<void> {
+    this.#closed = true;
+    this.#cancelReconnect();
+    const sidecar = this.#options.sidecar;
+    if (sidecar?.running && this.#client.connected) {
+      await this.#client
+        .request("helper.exit", {}, { deadline: this.#now() + helperExitTimeoutMs })
+        .catch(() => undefined);
+    }
     await this.#client.close();
+    await sidecar?.stop();
+  }
+
+  /**
+   * Reaches the driver: the one already listening, or — when nobody is and this
+   * desktop has one to launch — the one it launches, looked for until it
+   * listens or the deadline passes.
+   */
+  async #reach(deadline: number): Promise<DriverHelloResult> {
+    if (this.#closed)
+      throw new ComputerUseHelperFailure("failed", "Computer use is shutting down.");
+    try {
+      return await this.#client.handshake(deadline);
+    } catch (error) {
+      if (!this.#options.sidecar || !notListening(error)) throw error;
+    }
+    try {
+      await this.#options.sidecar.ensureStarted();
+    } catch (error) {
+      if (error instanceof ComputerUseHelperFailure && error.code === "unsupported")
+        this.#unavailable = error.message;
+      throw error;
+    }
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.#client.handshake(deadline);
+      } catch (error) {
+        const wait = listenPollMs[Math.min(attempt, listenPollMs.length - 1)]!;
+        const sidecar = this.#options.sidecar.state;
+        if (sidecar.state === "unavailable") {
+          this.#unavailable = sidecar.reason;
+          throw new ComputerUseHelperFailure("unsupported", sidecar.reason, { cause: error });
+        }
+        if (!notListening(error) || this.#closed || this.#now() + wait >= deadline) throw error;
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      }
+    }
+  }
+
+  #scheduleReconnect(): void {
+    if (this.#closed || this.#reconnectTimer) return;
+    const delays = this.#options.reconnectDelaysMs ?? defaultReconnectDelaysMs;
+    const delay = delays[Math.min(this.#reconnectAttempt, delays.length - 1)]!;
+    this.#reconnectAttempt += 1;
+    this.#reconnectTimer = setTimeout(() => {
+      this.#reconnectTimer = undefined;
+      if (this.#closed || this.#client.connected) return;
+      void this.handshake(this.#now() + defaultHandshakeMs).then(
+        () => {
+          this.#reconnectAttempt = 0;
+          this.#options.log?.("desktop.computer-use.driver-reconnected");
+        },
+        () => this.#scheduleReconnect(),
+      );
+    }, delay);
+    this.#reconnectTimer.unref?.();
+  }
+
+  #cancelReconnect(): void {
+    if (this.#reconnectTimer) clearTimeout(this.#reconnectTimer);
+    this.#reconnectTimer = undefined;
+    this.#reconnectAttempt = 0;
+  }
+
+  #sidecarChanged(state: PortableComputerUseSidecarState): void {
+    const before = this.#unavailable;
+    if (state.state === "unavailable") this.#unavailable = state.reason;
+    else if (state.state === "running") this.#unavailable = undefined;
+    if (before !== this.#unavailable) for (const listener of this.#changes) listener();
   }
 
   /** One bridge request, said in protocol 12. */
@@ -218,11 +405,26 @@ export class PortableComputerUseDriver {
       }
       case "view.windows":
         return await this.#client.request("view.windows", tagApp(params), options);
+      case "display.start": {
+        if (!this.streamsWindowVideo)
+          throw new ComputerUseHelperFailure(
+            "unsupported",
+            "This computer's driver does not stream window video.",
+          );
+        const result = await this.#client.request("display.start", params, options);
+        const { streamId } = params as { readonly streamId: DisplayStreamId };
+        this.#attachments.set(result.attachmentToken, streamId);
+        return result;
+      }
+      case "display.stop": {
+        const { streamId } = params as { readonly streamId: DisplayStreamId };
+        for (const [token, stream] of this.#attachments)
+          if (stream === streamId) this.#attachments.delete(token);
+        return await this.#client.request("display.stop", params, options);
+      }
       case "display.resolve":
-      case "display.start":
       case "display.demand":
       case "display.refresh":
-      case "display.stop":
       case "display.input":
       case "display.input-reset":
         return await this.#client.request(method, params, options);
@@ -341,13 +543,23 @@ export class PortableComputerUseDriver {
   }): void {
     this.#description = {
       protocolVersion: 12,
-      capabilities: input.capabilities,
+      // Live video is what this app can relay from the media pipe, which the hello's
+      // codecs say, not merely what the driver can capture.
+      capabilities: {
+        ...input.capabilities,
+        capture: { ...input.capabilities.capture, video: this.#video },
+      },
       remedies: [...input.remedies],
       session: input.session,
       seat: input.seat,
     };
     for (const listener of this.#changes) listener();
   }
+}
+
+/** The driver is not listening: nothing answered on its endpoint. */
+function notListening(error: unknown): boolean {
+  return error instanceof ComputerUseHelperFailure && error.code === "unsupported";
 }
 
 /** A session call's app, with its identity in the tagged v12 spelling. */
