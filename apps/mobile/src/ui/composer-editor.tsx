@@ -99,6 +99,20 @@ export const ComposerEditor = memo(function ComposerEditor(props: ComposerEditor
     selection: { start: props.value.length, end: props.value.length },
     composing: false,
   });
+  // The words the draft holds as far as this field knows: the last it handed to
+  // `onChangeText`, or a new `value` the parent committed. Native events are compared
+  // with this, not with the drawn `value`: when the JS thread is busy, several
+  // events arrive before React draws again, and one that returns the field to the
+  // drawn words ("hello", "hellox", "hello") would otherwise never reach the draft,
+  // leaving the draft holding words the field no longer shows.
+  const published = useRef(props.value);
+  useLayoutEffect(() => {
+    published.current = props.value;
+  }, [props.value]);
+  const publish = (value: string): void => {
+    published.current = value;
+    callbacks.current.onChangeText(value);
+  };
   const focused = useRef(false);
   const [contentHeight, setContentHeight] = useState(0);
   const { fontScale } = useWindowDimensions();
@@ -171,10 +185,10 @@ export const ComposerEditor = memo(function ComposerEditor(props: ComposerEditor
     if (!revision.accept(state)) return false;
     requestedSelection.current = null;
     latest.current = { text: state.value, selection: state.selection, composing: state.composing };
-    if (state.value !== (preview.current ?? props.value)) {
+    if (state.value !== (preview.current ?? published.current)) {
       // The person edited what was shown, a preview included: that is now the draft.
       preview.current = null;
-      props.onChangeText(state.value);
+      publish(state.value);
     }
     props.onSelectionChange?.(state.selection);
     render();
@@ -227,7 +241,7 @@ export const ComposerEditor = memo(function ComposerEditor(props: ComposerEditor
         const next = replaceComposerRange(current, range, insert, currentTokens);
         requestedSelection.current = next.selection;
         latest.current = { text: next.text, selection: next.selection, composing: false };
-        callbacks.current.onChangeText(next.text);
+        publish(next.text);
         callbacks.current.onSelectionChange?.(next.selection);
         render();
       },
