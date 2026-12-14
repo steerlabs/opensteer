@@ -117,24 +117,33 @@ describe("configureDesktopPlatformBeforeReady", () => {
     expect(values.get("password-store")).toBe("basic");
   });
 
-  it("writes the AppImage's link handler, and none for a deb", async () => {
+  it("writes the AppImage's link handler under its own entry name, leaving the deb entry untouched", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "opensteer-pre-ready-"));
     directories.push(home);
-    const entry = path.join(home, ".local", "share", "applications", "opensteer.desktop");
+    const debEntry = path.join(home, ".local", "share", "applications", "opensteer.desktop");
+    const appImageEntry = path.join(
+      home,
+      ".local",
+      "share",
+      "applications",
+      "opensteer-appimage.desktop",
+    );
 
     configure({
       app: application().app,
       host: host({ os: "linux", packaging: "deb" }),
       homeDirectory: home,
     });
-    await expect(readFile(entry, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(debEntry, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(appImageEntry, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 
     configure({
       app: application().app,
       host: host({ os: "linux", appImage: "/home/ada/Opensteer.AppImage", packaging: "appimage" }),
       homeDirectory: home,
     });
-    await expect(readFile(entry, "utf8")).resolves.toContain(
+    await expect(readFile(debEntry, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(appImageEntry, "utf8")).resolves.toContain(
       'Exec="/home/ada/Opensteer.AppImage" %U',
     );
   });

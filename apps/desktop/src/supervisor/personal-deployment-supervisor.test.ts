@@ -1126,15 +1126,18 @@ describe("PersonalDeploymentSupervisor", () => {
     expect(fixture.files.stageDatabaseInitPassword).not.toHaveBeenCalled();
   });
 
-  it("runs PostgreSQL on loopback TCP only, with no Unix socket", async () => {
+  it("preserves macOS PostgreSQL socket behavior and disables Unix sockets on Windows/Linux", async () => {
     const fixture = supervisorFixture(null);
     await expect(fixture.supervisor.start()).resolves.toMatchObject({ state: "ready" });
     const postgres = fixture.processes.specs.find(({ executable }) =>
       executable.endsWith("/postgres"),
     );
-    expect(postgres?.arguments).toEqual(
-      expect.arrayContaining(["listen_addresses=127.0.0.1", "unix_socket_directories="]),
-    );
+    expect(postgres?.arguments).toContain("listen_addresses=127.0.0.1");
+    if (process.platform === "darwin") {
+      expect(postgres?.arguments).not.toContain("unix_socket_directories=");
+    } else {
+      expect(postgres?.arguments).toContain("unix_socket_directories=");
+    }
     await fixture.supervisor.stop();
   });
 

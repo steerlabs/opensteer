@@ -44,6 +44,9 @@ export function linuxApplicationsDirectory(
   );
 }
 
+/** Ownership marker written into AppImage-generated desktop entries so unrelated user entries are never overwritten. */
+export const appImageDesktopEntryMarker = "# Managed by Opensteer AppImage";
+
 /**
  * The entry that opens Opensteer's own links (its sign-in callbacks) in this AppImage. A deb
  * installs its entry system-wide; an AppImage has none, so `xdg-open` would have nothing to hand
@@ -55,6 +58,7 @@ export function renderAppImageDesktopEntry(input: {
   readonly schemes: readonly string[];
 }): string {
   return [
+    appImageDesktopEntryMarker,
     "[Desktop Entry]",
     "Type=Application",
     `Name=${desktopEntryString(input.name)}`,
@@ -68,8 +72,8 @@ export function renderAppImageDesktopEntry(input: {
 
 /**
  * Writes the AppImage's entry as `<applications>/<entryName>.desktop`, the name Electron reports
- * and registers callback schemes against, when it does not already say exactly that. Returns
- * whether it wrote.
+ * and registers callback schemes against, when it does not already say exactly that. Preserves
+ * any existing file not managed by Opensteer AppImage. Returns whether it wrote.
  */
 export function writeAppImageDesktopEntry(input: {
   readonly applicationsDirectory: string;
@@ -87,6 +91,7 @@ export function writeAppImageDesktopEntry(input: {
     current = null;
   }
   if (current === entry) return false;
+  if (current !== null && !current.includes(appImageDesktopEntryMarker)) return false;
   mkdirSync(input.applicationsDirectory, { recursive: true });
   writeFileSync(file, entry, { encoding: "utf8", mode: 0o644 });
   return true;

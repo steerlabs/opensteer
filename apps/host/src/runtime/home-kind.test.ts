@@ -13,7 +13,6 @@ it("says what kind of Home this is from its own configuration", () => {
   expect(personalHomeKind({ exposure: "loopback" }, "linux")).toBe("linux");
   expect(personalHomeKindOption({ exposure: "loopback" }, "darwin")).toEqual({
     homeKind: "mac",
-    homePlatform: "macos",
   });
   expect(personalHomeKindOption({ exposure: "loopback" }, "win32")).toEqual({
     homePlatform: "windows",

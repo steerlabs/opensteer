@@ -51,6 +51,7 @@ describe("the AppImage's link handler", () => {
   it("opens Opensteer's own links in the AppImage, hidden from menus", () => {
     expect(renderAppImageDesktopEntry(input)).toBe(
       [
+        "# Managed by Opensteer AppImage",
         "[Desktop Entry]",
         "Type=Application",
         "Name=Opensteer",
@@ -63,17 +64,17 @@ describe("the AppImage's link handler", () => {
     );
   });
 
-  it("writes the entry only when it says something new", async () => {
+  it("writes the entry only when it says something new and preserves unrelated user entries", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "opensteer-desktop-entry-"));
     directories.push(home);
     const applicationsDirectory = path.join(home, "applications");
-    const file = path.join(applicationsDirectory, "opensteer.desktop");
+    const file = path.join(applicationsDirectory, "opensteer-appimage.desktop");
     const write = (appImage: string) =>
       writeAppImageDesktopEntry({
         ...input,
         appImage,
         applicationsDirectory,
-        entryName: "opensteer",
+        entryName: "opensteer-appimage",
       });
 
     expect(write(input.appImage)).toBe(true);
@@ -85,8 +86,10 @@ describe("the AppImage's link handler", () => {
     expect(write("/home/ada/Opensteer.AppImage")).toBe(true);
     await expect(readFile(file, "utf8")).resolves.toContain('Exec="/home/ada/Opensteer.AppImage"');
 
-    await writeFile(file, "[Desktop Entry]\n");
-    expect(write(input.appImage)).toBe(true);
+    // An unrelated user-authored entry without our marker is preserved, never clobbered.
+    await writeFile(file, "[Desktop Entry]\nName=Custom\n");
+    expect(write(input.appImage)).toBe(false);
+    await expect(readFile(file, "utf8")).resolves.toBe("[Desktop Entry]\nName=Custom\n");
   });
 });
 

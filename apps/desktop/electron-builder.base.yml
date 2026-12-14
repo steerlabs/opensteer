@@ -195,6 +195,7 @@ deb:
     - libgtk-3-0t64 | libgtk-3-0
     - libnotify4
     - libnss3
+    - libpipewire-0.3-0t64 | libpipewire-0.3-0
     - libsecret-1-0
     - libuuid1
     - libxss1

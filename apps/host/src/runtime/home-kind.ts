@@ -47,7 +47,7 @@ export function personalHomeKindOption(
     case "server":
       return { homeKind: kind };
     case "mac":
-      return { homeKind: "mac", homePlatform: "macos" };
+      return { homeKind: "mac" };
     case "windows":
       return { homePlatform: "windows" };
     case "linux":

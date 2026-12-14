@@ -84,6 +84,7 @@ describe("building the Windows or Linux computer use driver", () => {
     const workspace = path.join(desktop, "native", "computer-use-rs");
     await mkdir(workspace, { recursive: true });
     await writeFile(path.join(workspace, "Cargo.toml"), "[workspace]\n");
+    await writeFile(path.join(workspace, "Cargo.lock"), "version = 4\n");
     const run = vi.fn<RunCommand>(async (_command, _arguments, options) => {
       const release = path.join(options.cwd, "target", "release");
       await mkdir(release, { recursive: true });
@@ -100,7 +101,7 @@ describe("building the Windows or Linux computer use driver", () => {
     });
     expect(run).toHaveBeenCalledWith(
       "cargo",
-      ["build", "--release", "-p", "opensteer-computer-use"],
+      ["build", "--release", "--locked", "-p", "opensteer-computer-use"],
       { cwd: workspace, env: {} },
     );
     const output = path.join(desktop, "generated-native", "linux-amd64", "opensteer-computer-use");

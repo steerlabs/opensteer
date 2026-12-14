@@ -6,6 +6,8 @@ import {
 
 /** The `.desktop` file (without `.desktop`) the deb installs and `package.json`'s `desktopName` names. */
 export const linuxDesktopEntryName = "opensteer";
+/** Distinct `.desktop` file name for an AppImage so trying one never hides an installed deb's launcher. */
+export const linuxAppImageDesktopEntryName = "opensteer-appimage";
 
 const microphoneSettingsUrls: Readonly<Partial<Record<HostOs, string>>> = {
   macos: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
@@ -41,7 +43,7 @@ export function desktopEnvironment(input: {
   return {
     host,
     appUserModelId: input.packaged ? input.applicationId : `${input.applicationId}.development`,
-    linuxDesktopEntryName,
+    linuxDesktopEntryName: host.appImage ? linuxAppImageDesktopEntryName : linuxDesktopEntryName,
     microphoneSettingsUrl: microphoneSettingsUrls[host.os] ?? null,
   };
 }

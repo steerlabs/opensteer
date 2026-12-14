@@ -8,6 +8,8 @@ export const desktopUpdateHandoffTimeoutMs = 90_000;
 export interface DesktopUpdateHandoffControls {
   /** Called once Squirrel.Mac accepted the bundle and armed ShipIt; relaunching after this races ShipIt. */
   markArmed(): void;
+  /** Extends the handoff deadline for slower system package installs (such as Linux `.deb` polkit/dpkg). */
+  extendHandoff?(timeoutMs: number): void;
 }
 export type ShutdownLog = (
   event: string,
@@ -194,13 +196,14 @@ export class DesktopShutdown {
         // after cleanup; allow Squirrel's subsequent app.quit through unchanged.
         this.#installing = true;
         this.#settled = true;
-        const handoffWatchdog = setTimeout(() => {
+        const onHandoffDeadline = () => {
           this.#cancelUnarmedHandoff = undefined;
           this.#log("desktop.shutdown.handoff-deadline", {
             elapsedMs: performance.now() - started,
           });
           exitFailed();
-        }, desktopUpdateHandoffTimeoutMs);
+        };
+        let handoffWatchdog = setTimeout(onHandoffDeadline, desktopUpdateHandoffTimeoutMs);
         this.#cancelUnarmedHandoff = () => {
           if (armed) return;
           this.#cancelUnarmedHandoff = undefined;
@@ -221,6 +224,14 @@ export class DesktopShutdown {
             markArmed: () => {
               armed = true;
               this.#cancelUnarmedHandoff = undefined;
+            },
+            extendHandoff: (timeoutMs: number) => {
+              if (exited) return;
+              clearTimeout(handoffWatchdog);
+              handoffWatchdog = setTimeout(
+                onHandoffDeadline,
+                Math.max(desktopUpdateHandoffTimeoutMs, timeoutMs),
+              );
             },
           });
           if (handoff && typeof handoff.then === "function") {

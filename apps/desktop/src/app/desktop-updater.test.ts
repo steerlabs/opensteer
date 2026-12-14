@@ -40,6 +40,8 @@ import {
   desktopUpdateResumeDelayMs,
   desktopUpdateUnavailableReason,
   handOffDesktopUpdate,
+  isDebVersionInstalled,
+  shouldRepairDebDependencies,
 } from "./desktop-updater.js";
 
 const insider = { owner: "steerlabs", repo: "opensteer" } as const;
@@ -1559,7 +1561,7 @@ it("drives check, stage, and one-click install cleanly via update(mode)", async 
   expect(currentInstall).not.toHaveBeenCalled();
 });
 
-it("reports outside-applications vs policy unavailableReason accurately", () => {
+it("reports outside-applications vs unsupported unavailableReason accurately", () => {
   vi.spyOn(mocks.app, "isInApplicationsFolder").mockReturnValueOnce(false);
   const outsideApps = new DesktopUpdater({ updates: insider, log: vi.fn() });
   expect(outsideApps.state()).toMatchObject({
@@ -1570,7 +1572,7 @@ it("reports outside-applications vs policy unavailableReason accurately", () => 
   const noPolicy = new DesktopUpdater({ updates: undefined, log: vi.fn() });
   expect(noPolicy.state()).toMatchObject({
     status: "unavailable",
-    unavailableReason: "policy",
+    unavailableReason: "unsupported",
   });
 });
 
@@ -1609,7 +1611,27 @@ it("updates the Mac arm64, Windows x64 and Linux AppImage and .deb releases only
   ] as const)
     expect(reason(platform, architecture)).toBe("unsupported");
   expect(reason("win32", "x64", { hasFeed: false })).toBe("policy");
-  expect(reason("darwin", "arm64", { packaged: false })).toBe("development");
+  expect(reason("win32", "x64", { packaged: false })).toBe("development");
+  // Darwin preserves its previous unavailable-reason classifications.
+  expect(reason("darwin", "arm64", { packaged: false })).toBe("unsupported");
+  expect(reason("darwin", "arm64", { hasFeed: false })).toBe("unsupported");
+});
+
+it("only repairs Debian dependencies on real dpkg dependency failures and verifies installed version", () => {
+  expect(
+    shouldRepairDebDependencies(126, "Error executing command as another user: Request dismissed"),
+  ).toBe(false);
+  expect(shouldRepairDebDependencies(127, "pkexec: not authorized")).toBe(false);
+  expect(shouldRepairDebDependencies(2, "dpkg: error: cannot access archive")).toBe(false);
+  expect(
+    shouldRepairDebDependencies(
+      1,
+      "dpkg: dependency problems prevent configuration of opensteer:\n opensteer depends on libpipewire-0.3-0",
+    ),
+  ).toBe(true);
+  expect(isDebVersionInstalled("install ok installed\t0.2.0\n", "0.2.0")).toBe(true);
+  expect(isDebVersionInstalled("install ok installed\t0.1.9\n", "0.2.0")).toBe(false);
+  expect(isDebVersionInstalled("install ok unpacked\t0.2.0\n", "0.2.0")).toBe(false);
 });
 
 it("hands a Windows update to the silent installer and arms on before-quit-for-update", async () => {

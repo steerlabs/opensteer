@@ -1,7 +1,8 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { access, copyFile, link, mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { app, autoUpdater as nativeUpdater, powerMonitor } from "electron";
 import { AppImageUpdater, DebUpdater, autoUpdater } from "electron-updater";
 import {
@@ -93,12 +94,12 @@ async function handOffInstallerUpdate(options: {
     };
     autoUpdater.once("error", onError);
     nativeUpdater.once("before-quit-for-update", onArmed);
-    installDownloadedUpdate().catch(onError);
+    installDownloadedUpdate(options.controls).catch(onError);
   });
 }
 
-async function installDownloadedUpdate(): Promise<void> {
-  if (autoUpdater instanceof DebUpdater) return installDebInBackground(autoUpdater);
+async function installDownloadedUpdate(controls: DesktopUpdateHandoffControls): Promise<void> {
+  if (autoUpdater instanceof DebUpdater) return installDebInBackground(autoUpdater, controls);
   if (autoUpdater instanceof AppImageUpdater) relaunchWithoutInheritedDescriptors(autoUpdater);
   autoUpdater.quitAndInstall(true, true);
 }
@@ -141,6 +142,63 @@ interface DebUpdaterInternals {
   doInstall(options: { readonly isForceRunAfter: boolean }): boolean;
 }
 
+const execFileAsync = promisify(execFile);
+const debInstallHandoffTimeoutMs = 10 * 60_000;
+const debCommandStderrLimitBytes = 16 * 1024;
+
+class DebCommandError extends Error {
+  readonly code: number | null;
+  readonly stderr: string;
+
+  constructor(code: number | null, stderr: string) {
+    super(`The package install exited with code ${code}.`);
+    this.name = "DebCommandError";
+    this.code = code;
+    this.stderr = stderr;
+  }
+}
+
+/**
+ * Whether a failed `dpkg -i` should be followed by `apt-get install -f -y`.
+ * Auth dismissal (`pkexec` 126/127), missing files, or general command errors must
+ * NOT trigger `apt-get install -f -y` (which can exit 0 without installing anything).
+ */
+export function shouldRepairDebDependencies(code: number | null, stderr: string): boolean {
+  if (code !== 1) return false;
+  return /dependency problems|depends on|unmet dependencies|unconfigured/iu.test(stderr);
+}
+
+/** Parses `dpkg-query -W -f=${Status}\t${Version}` output and verifies the expected version is installed. */
+export function isDebVersionInstalled(dpkgQueryOutput: string, expectedVersion: string): boolean {
+  const [status = "", installedVersion = ""] = dpkgQueryOutput.trim().split("\t");
+  return (
+    status.trim() === "install ok installed" && installedVersion.trim() === expectedVersion.trim()
+  );
+}
+
+async function verifyInstalledDebPackage(installerPath: string): Promise<void> {
+  const { stdout: debMeta } = await execFileAsync(
+    "dpkg-deb",
+    ["-f", installerPath, "Package", "Version"],
+    { timeout: 10_000 },
+  );
+  const packageName = /^Package:\s*(.+)$/mu.exec(debMeta)?.[1]?.trim();
+  const expectedVersion = /^Version:\s*(.+)$/mu.exec(debMeta)?.[1]?.trim();
+  if (!packageName || !expectedVersion) {
+    throw new Error("Could not read package metadata from the downloaded .deb update.");
+  }
+  const { stdout: installed } = await execFileAsync(
+    "dpkg-query",
+    ["-W", "-f=${Status}\\t${Version}", packageName],
+    { timeout: 10_000 },
+  );
+  if (!isDebVersionInstalled(installed, expectedVersion)) {
+    throw new Error(
+      `The .deb update did not install ${packageName} ${expectedVersion} (${installed.trim() || "not installed"}).`,
+    );
+  }
+}
+
 /**
  * DebUpdater runs pkexec or sudo and dpkg through spawnSync, which freezes the main process for
  * the whole polkit prompt and install. This resolves the exact command it would run (its sudo
@@ -173,17 +231,28 @@ function runWithSudoInBackground(
     const child = spawn(command, args, {
       env: { ...process.env, PATH: updater.sanitizeEnvPath(process.env.PATH ?? "") },
       shell: true,
-      stdio: "ignore",
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    const stderrChunks: Buffer[] = [];
+    let stderrBytes = 0;
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderrBytes >= debCommandStderrLimitBytes) return;
+      const slice = chunk.subarray(0, debCommandStderrLimitBytes - stderrBytes);
+      stderrChunks.push(slice);
+      stderrBytes += slice.byteLength;
     });
     child.once("error", rejectPromise);
     child.once("close", (status) => {
       if (status === 0) resolvePromise();
-      else rejectPromise(new Error(`The package install exited with code ${status}.`));
+      else rejectPromise(new DebCommandError(status, Buffer.concat(stderrChunks).toString("utf8")));
     });
   });
 }
 
-async function installDebInBackground(debUpdater: DebUpdater): Promise<void> {
+async function installDebInBackground(
+  debUpdater: DebUpdater,
+  controls?: DesktopUpdateHandoffControls,
+): Promise<void> {
   const updater = debUpdater as unknown as DebUpdaterInternals;
   if (updater.quitAndInstallCalled) throw new Error("The desktop update is already installing.");
   const installerPath = updater.installerPath;
@@ -203,19 +272,27 @@ async function installDebInBackground(debUpdater: DebUpdater): Promise<void> {
   );
   if (!install) throw new Error("The desktop update package has no install command.");
   const command = install;
+  controls?.extendHandoff?.(debInstallHandoffTimeoutMs);
   updater.quitAndInstallCalled = true;
   try {
     await runWithSudoInBackground(updater, command).catch((error: unknown) => {
-      if (command[0] !== "dpkg") throw error;
+      if (
+        command[0] !== "dpkg" ||
+        !(error instanceof DebCommandError) ||
+        !shouldRepairDebDependencies(error.code, error.stderr)
+      ) {
+        throw error;
+      }
       updater._logger.warn(
-        "dpkg could not install the update; fixing its dependencies with apt-get",
+        "dpkg reported unmet dependencies for the update; repairing dependencies with apt-get",
       );
       return runWithSudoInBackground(updater, ["apt-get", "install", "-f", "-y"]);
     });
+    await verifyInstalledDebPackage(installerPath);
   } finally {
     updater.quitAndInstallCalled = false;
   }
-  // The package is installed: electron-updater's own quitAndInstall relaunches and quits.
+  // The package is verified installed: electron-updater's own quitAndInstall relaunches and quits.
   updater.doInstall = function ({ isForceRunAfter }) {
     if (isForceRunAfter) this.app.relaunch();
     return true;
@@ -250,10 +327,15 @@ export function desktopUpdateUnavailableReason(input: {
   readonly inApplicationsFolder: () => boolean;
   readonly linuxPackage: () => "appimage" | "deb" | null;
 }): DesktopUpdateUnavailableReason | null {
+  if (input.platform === "darwin") {
+    // Preserve exact pre-existing macOS unavailable-reason classifications.
+    if (!input.packaged || input.architecture !== "arm64" || !input.hasFeed) return "unsupported";
+    if (!input.inApplicationsFolder()) return "outside-applications";
+    return null;
+  }
   if (!input.packaged) return "development";
   if (!updatingPlatforms.has(`${input.platform}/${input.architecture}`)) return "unsupported";
   if (!input.hasFeed) return "policy";
-  if (input.platform === "darwin" && !input.inApplicationsFolder()) return "outside-applications";
   if (input.platform === "linux" && input.linuxPackage() === null)
     return "linux-package-unsupported";
   return null;

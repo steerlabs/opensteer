@@ -178,14 +178,19 @@ async function stop(child: ChildProcess): Promise<void> {
     child.once("exit", (code, signal) => resolve({ code, signal })),
   );
   if (process.platform === "win32") {
-    spawnSync(
+    const kill = spawnSync(
       windowsSystem32Path(process.env, "taskkill.exe"),
       ["/PID", String(child.pid), "/T", "/F"],
-      {
-        windowsHide: true,
-      },
+      { windowsHide: true, timeout: 15_000 },
     );
-    await exit;
+    // Exit 128 means the process tree was already gone.
+    if (kill.error || (kill.status !== 0 && kill.status !== 128)) {
+      throw new Error(
+        `taskkill.exe failed (${kill.error?.message ?? `exit ${kill.status ?? "unknown"}`})`,
+      );
+    }
+    const result = await Promise.race([exit, delay(15_000).then(() => null)]);
+    if (!result) throw new Error("Desktop did not exit after taskkill.exe");
     return;
   }
   child.kill("SIGTERM");

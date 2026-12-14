@@ -3543,10 +3543,9 @@ function postgresSpec(
       String(manifest.postgresPort),
       "-c",
       "listen_addresses=127.0.0.1",
-      // Every client connects over loopback TCP. No socket in /tmp, where another
-      // PostgreSQL may hold the same name, and none on Windows at all.
-      "-c",
-      "unix_socket_directories=",
+      // Preserve existing macOS socket behavior; disable Unix sockets on Linux (avoid /tmp
+      // collisions) and Windows (no Unix domain socket needed; clients connect over loopback TCP).
+      ...(process.platform === "darwin" ? [] : ["-c", "unix_socket_directories="]),
       "-c",
       "password_encryption=scram-sha-256",
       "-c",

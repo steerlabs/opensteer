@@ -119,6 +119,11 @@ export async function buildPortableComputerUse(
     log(`${reason} Skipping it: this build has no computer use on Windows or Linux.`);
     return { kind: "skipped", reason };
   }
+  if (options.release && !(await isRegularFile(path.join(workspace, "Cargo.lock")))) {
+    throw new Error(
+      `The computer use driver lockfile is missing (${path.relative(options.desktopDirectory, path.join(workspace, "Cargo.lock"))}). A Desktop release requires a locked Cargo build.`,
+    );
+  }
   const cross = options.target.architecture !== options.hostArchitecture;
   const triple = portableRustTarget(options.target);
   await (options.run ?? runCommand)(
@@ -126,6 +131,7 @@ export async function buildPortableComputerUse(
     [
       "build",
       "--release",
+      ...(options.release ? ["--locked"] : []),
       "-p",
       portableComputerUsePackage,
       ...(cross ? ["--target", triple] : []),
