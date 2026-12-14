@@ -85,7 +85,7 @@ export function DesktopUpdatesRow({ mainComputer = false }: { readonly mainCompu
       {follows ? (
         <SettingsRow
           title="Beta updates"
-          detail={`${update.channel === "beta" ? "On" : "Off"} · Set on ${follows.name} for all your computers. Change it below.`}
+          detail={`${update.channel === "beta" ? "On" : "Off"} · Set on ${follows.name} for all your computers.`}
         />
       ) : (
         <SettingsRow

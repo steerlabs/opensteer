@@ -131,6 +131,8 @@ export const desktopUpdateFirstCheckMs = 15_000;
 export const desktopUpdateCheckIntervalMs = 60 * 60_000;
 export const desktopUpdateResumeDelayMs = 15_000;
 export const desktopUpdateResumeCooldownMs = 5 * 60_000;
+/** How soon a follower tries its main computer's release again after a download failed. */
+export const desktopFollowRetryMs = 5 * 60_000;
 
 const NativeUpdateErrorSchema = z.object({
   domain: z.string().optional(),
@@ -284,6 +286,8 @@ export class DesktopUpdater {
   #providerPin: string | null = null;
   #following: Promise<void> | null = null;
   #followAgain = false;
+  /** After a download of the followed release fails, reads of an unchanged one retry after this. */
+  #followRetryAt = 0;
   readonly #updates: Pick<DesktopUpdates, "owner" | "repo" | "host"> | undefined;
   readonly #preference: {
     channel: DesktopUpdateChannel;
@@ -299,6 +303,11 @@ export class DesktopUpdater {
       channel: DesktopUpdateChannel;
       save(channel: DesktopUpdateChannel): Promise<void>;
     };
+    /**
+     * The main computer this copy followed when it last ran, as last read. Starting from it, the
+     * first check after a restart reads only that release, or nothing while its version is unknown.
+     */
+    readonly following?: Omit<DesktopUpdateLeader, "reachable"> | null;
     readonly onFailure?: (failure: {
       readonly reason: "downgrade" | "other" | "signature";
       readonly phase: "check" | "download";
@@ -331,6 +340,18 @@ export class DesktopUpdater {
       downloadPercent: null,
       failed: null,
     };
+    if (options.following) {
+      const { name, version, channel } = options.following;
+      this.#leader = { name, version, channel, reachable: false };
+      const desired = this.#desiredFollow();
+      this.#pin = desired.pin;
+      this.#pending = desired.pending;
+      this.#state = {
+        ...this.#state,
+        channel: desired.channel,
+        follows: this.#followsFor(this.#leader),
+      };
+    }
     if (!this.#enabled || !options.updates) return;
     // The provider and cache name come from the staged app-update.yml.
     // Suppress library logs: they include URLs, local paths and staging identifiers.
@@ -520,7 +541,9 @@ export class DesktopUpdater {
   /** The person's check: always a fresh one, after any background check finishes. */
   async #requestedCheck(): Promise<DesktopUpdateState> {
     while (this.#operation) await this.#operation;
-    if (this.#enabled && this.#checkable()) await this.#check(true);
+    // Until the main computer's version is read there is no feed to check: the state says whom
+    // this copy waits for, which is the answer, not an error.
+    if (this.#enabled && this.#checkable() && !this.#pending) await this.#check(true);
     return this.#state;
   }
 
@@ -558,7 +581,8 @@ export class DesktopUpdater {
       desktopReleaseFeedUrl(this.#updates, leader.version)
         ? leader.version
         : null;
-    return { pin, pending: false, channel };
+    // A release this copy cannot pin is one it cannot match: wait rather than take the channel's.
+    return { pin, pending: pin === null, channel };
   }
 
   /** False while a change of main computer or its version waits to be applied. */
@@ -819,6 +843,9 @@ export class DesktopUpdater {
   async #setChannel(value: DesktopUpdateChannel): Promise<DesktopUpdateState> {
     const channel = DesktopUpdateChannelSchema.parse(value);
     const assertSwitchable = () => {
+      // A follower keeps its main computer's channel, whoever asks: the person or a remote update.
+      if (this.#leader)
+        throw new Error(`Beta updates are set on ${this.#leader.name} for all your computers.`);
       if (this.#state.status === "downloading")
         throw new Error("Wait for the current download to finish before changing update channel.");
       if (this.#stopped) throw new Error("The app is shutting down.");
@@ -1126,17 +1153,7 @@ export class DesktopUpdater {
   follow(leader: DesktopUpdateLeader | null): void {
     if (this.#stopped) return;
     this.#leader = leader;
-    const follows: DesktopUpdateFollows | null = leader
-      ? {
-          name: leader.name,
-          version: leader.version,
-          relation:
-            leader.version === null
-              ? "unknown"
-              : desktopFollowRelation(this.#state.currentVersion, leader.version),
-          reachable: leader.reachable,
-        }
-      : null;
+    const follows = leader ? this.#followsFor(leader) : null;
     const previous = this.#state.follows ?? null;
     if (
       previous?.name !== follows?.name ||
@@ -1145,7 +1162,22 @@ export class DesktopUpdater {
       previous?.reachable !== follows?.reachable
     )
       this.#set({ follows });
+    // The same release read again only retries a failed download once it is due; the hourly
+    // check retries regardless.
+    if (this.#settled() && Date.now() < this.#followRetryAt) return;
     this.#reconcileFollow();
+  }
+
+  #followsFor(leader: DesktopUpdateLeader): DesktopUpdateFollows {
+    return {
+      name: leader.name,
+      version: leader.version,
+      relation:
+        leader.version === null
+          ? "unknown"
+          : desktopFollowRelation(this.#state.currentVersion, leader.version),
+      reachable: leader.reachable,
+    };
   }
 
   /** One pass at a time; a change while one runs gets one more pass. */
@@ -1228,6 +1260,7 @@ export class DesktopUpdater {
     )
       return;
     if (this.#state.status === "downloaded" && (await this.#retainedDownloadForChannel())) return;
+    this.#followRetryAt = Date.now() + desktopFollowRetryMs;
     // Always a fresh read first: what electron-updater holds may be an offer this copy refused.
     await this.#check(false);
     await this.#downloadWithFloor(false);

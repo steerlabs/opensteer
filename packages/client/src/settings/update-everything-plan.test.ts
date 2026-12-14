@@ -74,14 +74,15 @@ describe("update everything", () => {
     ]);
     expect(rows.slice(1).map(({ tone, outcome }) => [tone, outcome])).toEqual([
       ["none", "Up to date"],
-      ["later", "Updates when it's back online"],
+      // Already on the target: being offline leaves nothing for it to do.
+      ["none", "Up to date"],
       ["later", "Updates when it's back online"],
       ["manual", "Open Opensteer there to update it once"],
       ["manual", "Open Opensteer there to update it once"],
       ["none", "Up to date"],
       ["none", "Already newer. Waits for the main computer to catch up"],
     ]);
-    expect(summary).toContain("2 other computers");
+    expect(summary).toContain("One other computer");
     expect(summary).toContain("may need one update");
   });
 

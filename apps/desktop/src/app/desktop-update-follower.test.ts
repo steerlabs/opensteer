@@ -7,6 +7,7 @@ import {
   DesktopUpdateFollower,
   type DesktopUpdateFollowerOptions,
 } from "./desktop-update-follower.js";
+import type { DesktopUpdateFollowRecord } from "./desktop-update-preference.js";
 
 type Snapshot = ReturnType<DesktopUpdateFollowerOptions["access"]["snapshot"]>;
 const id = createId("deployment");
@@ -37,7 +38,7 @@ function failure(code: string, deploymentId = id): Snapshot {
   };
 }
 
-function fixture(initial: Snapshot = remote) {
+function fixture(initial: Snapshot = remote, record: DesktopUpdateFollowRecord | null = null) {
   const shutdown = new AbortController();
   const events = new EventEmitter();
   const status = vi.fn<DesktopUpdates["status"]>().mockResolvedValue(attached);
@@ -46,6 +47,7 @@ function fixture(initial: Snapshot = remote) {
   const follow = vi.fn<DesktopUpdateFollowerOptions["updater"]["follow"]>();
   const waits = vi.fn<DesktopUpdateFollowerOptions["updater"]["follow"]>();
   const onInstallChange = vi.fn();
+  const save = vi.fn(async (_record: DesktopUpdateFollowRecord | null) => undefined);
   const runnerStatus = vi
     .fn<DesktopUpdateFollowerOptions["localRunner"]["status"]>()
     .mockResolvedValue({ runner: { state: "running" } });
@@ -71,8 +73,10 @@ function fixture(initial: Snapshot = remote) {
     powerMonitor: events,
     deploymentUpdatesFor,
     onInstallChange,
+    record: { initial: record, save },
   });
   return {
+    save,
     follower,
     events,
     status,
@@ -97,7 +101,70 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("whom it followed last time", () => {
+  const record = {
+    deploymentId: id,
+    name: "Office",
+    version: target.version,
+    channel: "beta",
+  } as const;
+
+  it("saves whom it follows only when that changes", async () => {
+    const h = fixture();
+    h.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.save).toHaveBeenLastCalledWith(record);
+    const saves = h.save.mock.calls.length;
+    await h.follower.refresh();
+    expect(h.save).toHaveBeenCalledTimes(saves);
+    h.publish({ ...remote, mainComputer: { ...standing, here: "main" } });
+    expect(h.save).toHaveBeenLastCalledWith(null);
+  });
+
+  it("keeps the saved release through a restart instead of waiting again", async () => {
+    const h = fixture(remote, record);
+    h.status.mockRejectedValue(new DesktopUpdatesError("offline"));
+    h.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.waits).not.toHaveBeenCalled();
+    expect(h.follow).toHaveBeenCalledExactlyOnceWith({ ...target, reachable: false });
+    expect(h.save).not.toHaveBeenCalled();
+  });
+
+  it("waits again for a different main computer than the saved one", async () => {
+    const h = fixture(remote, { ...record, deploymentId: other, name: "Old Mac" });
+    h.status.mockReturnValue(new Promise(() => {}));
+    h.start();
+    expect(h.waits).toHaveBeenCalledExactlyOnceWith({
+      ...target,
+      version: null,
+      channel: null,
+      reachable: false,
+    });
+    expect(h.save).toHaveBeenLastCalledWith({
+      deploymentId: id,
+      name: "Office",
+      version: null,
+      channel: null,
+    });
+  });
+});
+
 describe("the account's main computer", () => {
+  it("reads only when the main computer or a refusal changes, not on every list change", async () => {
+    const h = fixture();
+    h.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.status).toHaveBeenCalledOnce();
+    h.publish({ ...remote, deployments: [{ id: other, failure: null }] });
+    h.publish({ ...remote });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.status).toHaveBeenCalledOnce();
+    h.publish(failure("client-too-old"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.status).toHaveBeenCalledTimes(2);
+  });
+
   it("holds through unknown standings, including after a successful read", async () => {
     const h = fixture({ deployments: [] });
     h.start();

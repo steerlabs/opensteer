@@ -48,6 +48,20 @@ it("downloads quietly and checks at most once an hour, even across simultaneous 
   expect(openURL).not.toHaveBeenCalled();
 });
 
+it("looks every few minutes, not hourly, while its main computer refuses it", async () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(0);
+  await updates.checkInBackground(true);
+  now.mockReturnValue(5 * 60 * 1000 - 1);
+  await updates.checkInBackground(true);
+  expect(expo.checkForUpdateAsync).toHaveBeenCalledTimes(1);
+  now.mockReturnValue(5 * 60 * 1000);
+  await updates.checkInBackground(true);
+  expect(expo.checkForUpdateAsync).toHaveBeenCalledTimes(2);
+  await updates.checkInBackground();
+  expect(expo.checkForUpdateAsync).toHaveBeenCalledTimes(2);
+  expect(openURL).not.toHaveBeenCalled();
+});
+
 it("joins a background check and coalesces taps into one fetch and reload", async () => {
   const check = Promise.withResolvers<{ isAvailable: boolean }>();
   expo.checkForUpdateAsync.mockReturnValueOnce(check.promise);

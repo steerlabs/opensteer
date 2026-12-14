@@ -10,6 +10,7 @@ import type {
 import type { DesktopUpdateStatus } from "@opensteer/protocol/maintenance";
 import { CoalescedWake } from "@opensteer/shared/coalescedWake";
 import { withTimeout } from "@opensteer/shared/withTimeout";
+import type { DesktopUpdateFollowRecord } from "./desktop-update-preference.js";
 import type { DesktopUpdateLeader } from "./desktop-updater.js";
 
 const refreshIntervalMs = 60 * 60_000;
@@ -42,6 +43,15 @@ export interface DesktopUpdateFollowerOptions {
   };
   readonly deploymentUpdatesFor: (deploymentId: DeploymentId) => Pick<DesktopUpdates, "status">;
   readonly onInstallChange: () => void;
+  /**
+   * Whom this copy followed when it last ran. The updater starts from the same record, so both
+   * hold that main computer's last known release until the account says otherwise.
+   */
+  readonly record?: {
+    readonly initial: DesktopUpdateFollowRecord | null;
+    save(record: DesktopUpdateFollowRecord | null): Promise<void>;
+  };
+  readonly log?: (event: string, fields: Readonly<Record<string, string>>) => void;
 }
 
 interface Leader {
@@ -51,6 +61,7 @@ interface Leader {
 
 interface Target {
   readonly deploymentId: DeploymentId;
+  readonly name: string;
   /** Absent while the new main computer has yet to report a release. */
   readonly release?: Pick<DesktopUpdateLeader, "version" | "channel">;
 }
@@ -78,6 +89,15 @@ export class DesktopUpdateFollower {
 
   constructor(options: DesktopUpdateFollowerOptions) {
     this.#options = options;
+    const initial = options.record?.initial;
+    if (initial)
+      this.#target = {
+        deploymentId: initial.deploymentId as DeploymentId,
+        name: initial.name,
+        ...(initial.version === null
+          ? {}
+          : { release: { version: initial.version, channel: initial.channel } }),
+      };
   }
 
   start(signal: AbortSignal): void {
@@ -142,10 +162,10 @@ export class DesktopUpdateFollower {
       this.#runnerConnected = undefined;
     }
     if (leader === null) {
-      this.#target = null;
+      this.#setTarget(null);
       if (this.#leader !== null) this.#options.updater.follow(null);
     } else if (leader && changed && this.#target?.deploymentId !== leader.deploymentId) {
-      this.#target = { deploymentId: leader.deploymentId };
+      this.#setTarget({ deploymentId: leader.deploymentId, name: leader.name });
       // Until its version is read, this copy waits rather than update on its own.
       this.#options.updater.follow({
         name: leader.name,
@@ -157,7 +177,9 @@ export class DesktopUpdateFollower {
     this.#leader = leader;
     if (leader && changed) this.#runner.wake();
     if (urgencyChanged || changed) this.#options.onInstallChange();
-    if (leader) void this.#request(changed || urgencyChanged);
+    // The account's list changes for many reasons. Only a new main computer, or a refusal that
+    // starts or ends, calls for a read; its restart after an update reconnects this Runner.
+    if (leader && (changed || urgencyChanged)) void this.#request(true);
   }
 
   // The Runner's subscription also announces activity. Only a connection edge matters here.
@@ -172,6 +194,30 @@ export class DesktopUpdateFollower {
       this.#runnerConnected = connected;
     },
   });
+
+  /** Saved only when it changes: the hourly read of an unchanged main computer writes nothing. */
+  #setTarget(target: Target | null): void {
+    const previous = this.#target;
+    this.#target = target;
+    if (
+      previous?.deploymentId === target?.deploymentId &&
+      previous?.name === target?.name &&
+      previous?.release?.version === target?.release?.version &&
+      previous?.release?.channel === target?.release?.channel
+    )
+      return;
+    const record: DesktopUpdateFollowRecord | null = target
+      ? {
+          deploymentId: target.deploymentId,
+          name: target.name,
+          version: target.release?.version ?? null,
+          channel: target.release?.channel ?? null,
+        }
+      : null;
+    this.#options.record
+      ?.save(record)
+      .catch(() => this.#options.log?.("desktop.update.follow-record-unsaved", {}));
+  }
 
   #cancelRead(): void {
     this.#reading?.abort();
@@ -246,14 +292,15 @@ export class DesktopUpdateFollower {
       result?.supported === false ||
       (state?.status === "unavailable" && state.unavailableReason === "development")
     ) {
-      this.#target = null;
+      this.#setTarget(null);
       this.#options.updater.follow(null);
     } else {
       if (state) {
-        this.#target = {
+        this.#setTarget({
           deploymentId,
+          name: this.#leader.name,
           release: { version: state.currentVersion, channel: state.channel },
-        };
+        });
       }
       if (!this.#target?.release) return;
       this.#options.updater.follow({

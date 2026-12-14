@@ -49,25 +49,26 @@ function outcome(
               ? "Checks for updates and restarts if one is available. Agents pause during the restart."
               : "Updates now and restarts. Agents there pause and pick up after.",
       };
-    case "computer":
+    case "computer": {
+      const version = machine.runtimeVersion;
+      const reported = !!version && version !== "0.0.0";
+      const compared =
+        intent === "update" && reported && targetVersion !== null
+          ? compareRelease(version, targetVersion)
+          : null;
+      // Online or not, a computer already on the target has nothing to do.
+      if (compared === 0) return { tone: "none", outcome: "Up to date" };
+      // Opensteer never moves a computer back: a newer one waits for the main computer.
+      if (compared !== null && compared > 0)
+        return { tone: "none", outcome: "Already newer. Waits for the main computer to catch up" };
       // A disconnected computer can have no reported version even on a current build.
-      if (machine.status === "offline" && machine.runtimeVersion !== "0.0.0")
+      if (machine.status === "offline" && version !== "0.0.0")
         return { tone: "later", outcome: "Updates when it's back online" };
-      if (!machine.runtimeVersion || machine.runtimeVersion === "0.0.0")
-        return { tone: "manual", outcome: "Open Opensteer there to update it once" };
+      if (!reported) return { tone: "manual", outcome: "Open Opensteer there to update it once" };
       if (intent === "channel")
         return { tone: "auto", outcome: "Follows the switch and updates when no one's using it" };
-      if (targetVersion !== null) {
-        const compared = compareRelease(machine.runtimeVersion, targetVersion);
-        if (compared === 0) return { tone: "none", outcome: "Up to date" };
-        // Opensteer never moves a computer back: a newer one waits for the main computer.
-        if (compared !== null && compared > 0)
-          return {
-            tone: "none",
-            outcome: "Already newer. Waits for the main computer to catch up",
-          };
-      }
       return { tone: "auto", outcome: "Updates to match when no one's using it" };
+    }
     case "phone":
       return {
         tone: "manual",

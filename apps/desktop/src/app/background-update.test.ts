@@ -10,6 +10,7 @@ import {
   hiddenRelaunchFreshMs,
   rememberHiddenRelaunch,
   takeHiddenRelaunch,
+  urgentUpdateRecheckMs,
 } from "./background-update.js";
 
 const directories: string[] = [];
@@ -42,8 +43,17 @@ describe("background update rule", () => {
   });
 
   it("waives only visibility when the main computer refuses this version", () => {
-    const urgent = { ...idle, state: state(), windowVisible: true, urgent: true };
+    const urgent = {
+      ...idle,
+      state: state(),
+      windowVisible: true,
+      urgent: true,
+      personAway: true,
+    };
     expect(backgroundUpdateDue(urgent)).toBe(true);
+    // Someone at the keyboard is never interrupted, refused or not.
+    expect(backgroundUpdateDue({ ...urgent, personAway: false })).toBe(false);
+    expect(backgroundUpdateDue({ ...urgent, urgent: false })).toBe(false);
     expect(backgroundUpdateDue({ ...urgent, activeWork: true })).toBe(false);
     expect(backgroundUpdateDue({ ...urgent, stopping: true })).toBe(false);
     expect(backgroundUpdateDue({ ...urgent, state: state({ reservedBy: "remote" }) })).toBe(false);
@@ -61,6 +71,7 @@ describe("background update rule", () => {
 function fixture(input: {
   visible?: boolean;
   urgent?: () => boolean;
+  away?: () => boolean;
   idle?: (boolean | "unknown")[];
   status?: DesktopUpdateState["status"];
 }) {
@@ -87,6 +98,7 @@ function fixture(input: {
     },
     windowVisible: () => input.visible ?? false,
     ...(input.urgent ? { urgent: input.urgent } : {}),
+    personAway: input.away ?? (() => true),
     idle: async () => {
       const answer = answers.length > 1 ? answers.shift()! : answers[0]!;
       if (answer === "unknown") throw new Error("Home unreachable");
@@ -136,6 +148,22 @@ describe("background update", () => {
     expect(restart).toHaveBeenCalledOnce();
     expect(installed).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1_000);
+    expect(installed).toHaveBeenCalledOnce();
+  });
+
+  it("waits for the person to step away before an urgent install over an open window", async () => {
+    vi.useFakeTimers();
+    let away = false;
+    const { background, installed, restart } = fixture({
+      visible: true,
+      urgent: () => true,
+      away: () => away,
+    });
+    background.start(new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(urgentUpdateRecheckMs);
+    expect(restart).not.toHaveBeenCalled();
+    away = true;
+    await vi.advanceTimersByTimeAsync(urgentUpdateRecheckMs);
     expect(installed).toHaveBeenCalledOnce();
   });
 

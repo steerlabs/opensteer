@@ -5,12 +5,15 @@ import { z } from "zod";
 import type { ShutdownLog } from "./desktop-shutdown.js";
 
 export const backgroundUpdateRecheckMs = 15 * 60_000;
+/** An urgent update on a visible window looks for the person to step away this often. */
+export const urgentUpdateRecheckMs = 60_000;
 export const hiddenRelaunchFreshMs = 5 * 60_000;
 
 /**
  * Squirrel installs a staged update on quit, and the person rarely quits now.
- * A staged update waits for work to finish and the window to hide, unless
- * the main computer refuses this version, when only work needs to finish.
+ * A staged update waits for work to finish and the window to hide. When the
+ * main computer refuses this version, an open window is no reason to wait, but
+ * a person at the keyboard still is: it installs once they step away.
  * A remote update installs itself through the Host's own path.
  */
 export function backgroundUpdateDue(input: {
@@ -20,6 +23,8 @@ export function backgroundUpdateDue(input: {
   >;
   readonly windowVisible: boolean;
   readonly urgent?: boolean;
+  /** No keyboard or mouse input for a while; unknown is not away. */
+  readonly personAway?: boolean;
   readonly activeWork: boolean;
   readonly stopping: boolean;
 }): boolean {
@@ -27,7 +32,7 @@ export function backgroundUpdateDue(input: {
     input.state.status === "downloaded" &&
     input.state.reservedBy !== "remote" &&
     input.state.notAppliedVersion !== input.state.availableVersion &&
-    (!input.windowVisible || input.urgent === true) &&
+    (!input.windowVisible || (input.urgent === true && input.personAway === true)) &&
     !input.activeWork &&
     !input.stopping
   );
@@ -46,6 +51,8 @@ export interface DesktopBackgroundUpdateOptions {
   readonly install: (stillDue: () => Promise<boolean>) => Promise<void>;
   readonly windowVisible: () => boolean;
   readonly urgent?: () => boolean;
+  /** No keyboard or mouse input on this computer for a while. */
+  readonly personAway?: () => boolean;
   /** True only when nothing can be using this Mac; unknown is not idle. */
   readonly idle: () => Promise<boolean>;
   readonly stopping: () => boolean;
@@ -94,14 +101,21 @@ export class DesktopBackgroundUpdate {
     });
   }
 
-  #due(idle: boolean): boolean {
+  #due(idle: boolean, personAway = this.#options.personAway?.() ?? false): boolean {
     return backgroundUpdateDue({
       state: this.#options.updater.state(),
       windowVisible: this.#options.windowVisible(),
       urgent: this.#options.urgent?.() ?? false,
+      personAway,
       activeWork: !idle,
       stopping: this.#options.stopping() || this.#stopped,
     });
+  }
+
+  #recheck(delayMs: number): void {
+    clearTimeout(this.#timer);
+    this.#timer = setTimeout(() => this.evaluate(), delayMs);
+    this.#timer.unref?.();
   }
 
   async #idleNow(): Promise<boolean> {
@@ -110,7 +124,11 @@ export class DesktopBackgroundUpdate {
 
   async #evaluate(): Promise<void> {
     clearTimeout(this.#timer);
-    if (!this.#due(true)) return;
+    if (!this.#due(true)) {
+      // Nothing announces that the person stepped away, so an urgent update asks again soon.
+      if (this.#due(true, true)) this.#recheck(urgentUpdateRecheckMs);
+      return;
+    }
     let installed = false;
     if (await this.#idleNow()) {
       this.#options.log("desktop.update.background-install", {});
@@ -126,13 +144,8 @@ export class DesktopBackgroundUpdate {
     }
     // Nothing announces that a task on a Home finished, so a staged update
     // waiting on work looks again later rather than never.
-    if (!installed && this.#due(true)) {
-      this.#timer = setTimeout(
-        () => this.evaluate(),
-        this.#options.recheckMs ?? backgroundUpdateRecheckMs,
-      );
-      this.#timer.unref?.();
-    }
+    if (!installed && this.#due(true, true))
+      this.#recheck(this.#options.recheckMs ?? backgroundUpdateRecheckMs);
   }
 }
 

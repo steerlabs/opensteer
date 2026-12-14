@@ -32,6 +32,7 @@ import {
   desktopFollowRelation,
   desktopReleaseFeedUrl,
   desktopUpdateCheckIntervalMs,
+  desktopFollowRetryMs,
   desktopUpdateFirstCheckMs,
   desktopUpdateResumeCooldownMs,
   desktopUpdateResumeDelayMs,
@@ -1834,18 +1835,59 @@ describe("following the account's main computer", () => {
     expect(updater.state()).toMatchObject({ status: "downloaded", availableVersion: "0.1.398" });
   });
 
-  it("reads the release again after refusing what its feed offered", async () => {
-    const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
-    mocks.updater.checkForUpdates.mockResolvedValue(offer("0.1.401"));
-    mocks.updater.downloadUpdate.mockResolvedValue([]);
-    updater.follow(studio("0.1.400"));
-    await settle();
-    expect(mocks.updater.downloadUpdate).not.toHaveBeenCalled();
-    mocks.updater.checkForUpdates.mockResolvedValue(offer("0.1.400"));
-    updater.follow(studio("0.1.400"));
-    await settle();
-    expect(mocks.updater.downloadUpdate).toHaveBeenCalledOnce();
-    expect(updater.state()).toMatchObject({ status: "downloaded", availableVersion: "0.1.400" });
+  it("reads the release again after refusing what its feed offered, once a retry is due", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+      const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
+      mocks.updater.checkForUpdates.mockResolvedValue(offer("0.1.401"));
+      mocks.updater.downloadUpdate.mockResolvedValue([]);
+      updater.follow(studio("0.1.400"));
+      await settle();
+      expect(mocks.updater.downloadUpdate).not.toHaveBeenCalled();
+      const checks = mocks.updater.checkForUpdates.mock.calls.length;
+      mocks.updater.checkForUpdates.mockResolvedValue(offer("0.1.400"));
+      // The same main computer read again moments later is no reason to ask GitHub again.
+      updater.follow(studio("0.1.400"));
+      await settle();
+      expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(checks);
+      clock.mockReturnValue(1_000_000 + desktopFollowRetryMs);
+      updater.follow(studio("0.1.400"));
+      await settle();
+      expect(mocks.updater.downloadUpdate).toHaveBeenCalledOnce();
+      expect(updater.state()).toMatchObject({ status: "downloaded", availableVersion: "0.1.400" });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("starts from the main computer it last followed, before the account is read", async () => {
+    const updater = new DesktopUpdater({
+      updates: insider,
+      log: vi.fn(),
+      following: { name: "Studio", version: "0.1.400-insider", channel: "beta" },
+    });
+    expect(updater.state()).toMatchObject({
+      channel: "beta",
+      follows: { name: "Studio", version: "0.1.400-insider", relation: "behind", reachable: false },
+    });
+    // Pinned from the first moment: a check reads only the main computer's release.
+    expect(mocks.updater.setFeedURL).toHaveBeenLastCalledWith({
+      provider: "generic",
+      url: "https://github.com/steerlabs/opensteer/releases/download/v0.1.400-insider/",
+    });
+    await expect(updater.setChannel("stable")).rejects.toThrow("set on Studio");
+  });
+
+  it("waits with no feed when it last followed a main computer whose version it never read", async () => {
+    const updater = new DesktopUpdater({
+      updates: insider,
+      log: vi.fn(),
+      following: { name: "Studio", version: null, channel: null },
+    });
+    const state = await updater.check();
+    expect(mocks.updater.checkForUpdates).not.toHaveBeenCalled();
+    expect(state).toMatchObject({ follows: { name: "Studio", version: null }, failed: null });
+    expect(state.status).not.toBe("error");
   });
 
   it("stops following once a remote update that held the updater lets go", async () => {

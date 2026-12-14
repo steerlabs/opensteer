@@ -7,6 +7,8 @@ export type UpdateResult = "reloading" | "store" | "download-page" | "failed";
 type Download = { readonly id: string | undefined } | null;
 
 const hour = 60 * 60 * 1000;
+/** A phone its main computer refuses looks for a compatible bundle this often while open. */
+const blockedRecheckMs = 5 * 60 * 1000;
 const startupWaitMs = 30_000;
 let lastCheck = -Infinity;
 let current: Updates.UseUpdatesReturnType | undefined;
@@ -91,14 +93,17 @@ function ensureDownloaded(): Promise<Download> {
   return checking;
 }
 
-/** A compatible bundle waits for the next launch unless the phone is blocked. */
-export async function checkInBackground(): Promise<void> {
+/**
+ * A compatible bundle waits for the next launch unless the phone is blocked. A blocked phone
+ * looks more often, and the gate reloads into what it finds.
+ */
+export async function checkInBackground(blocked = false): Promise<void> {
   if (!Updates.isEnabled || current?.isUpdatePending) return;
   const last = Math.max(
     lastCheck,
     current?.lastCheckForUpdateTimeSinceRestart?.getTime() ?? -Infinity,
   );
-  if (Date.now() - last < hour) return;
+  if (Date.now() - last < (blocked ? blockedRecheckMs : hour)) return;
   if (nativeCheckRunning()) {
     lastCheck = Date.now();
     return;
@@ -148,7 +153,7 @@ export default function AppUpdates({
     }
   }, [state]);
   useEffect(() => {
-    if (foreground && !blocked) void checkInBackground();
+    if (foreground) void checkInBackground(blocked);
   }, [foreground, blocked]);
 
   const id = state.isUpdatePending ? state.downloadedUpdate?.updateId : undefined;
