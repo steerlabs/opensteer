@@ -4,7 +4,6 @@ import path from "node:path";
 import {
   dialog,
   screen,
-  systemPreferences,
   type GlobalShortcut,
   type Menu,
   type BrowserWindow,
@@ -115,11 +114,10 @@ export class DesktopPoint {
     if (!panel || panel.isDestroyed()) return;
     const current = panel.getBounds();
     const next = fitPointBounds(current, screen.getDisplayMatching(current).workArea, height);
-    const animate =
-      this.#panelShown &&
-      Math.abs(next.height - current.height) > 48 &&
-      !systemPreferences.getAnimationSettings().prefersReducedMotion;
-    panel.setBounds(next, animate);
+    // Always in one step. AppKit's animated frame change holds this process's
+    // run loop and makes the page re-lay out at every step, so the card's own
+    // sheet motion stutters; the card animates in the compositor instead.
+    panel.setBounds(next);
     this.#reveal();
   }
 

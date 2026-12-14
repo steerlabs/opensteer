@@ -318,46 +318,40 @@ it("sends selected text as a quote ahead of the question, even on a model that c
   expect(compose().hidden).toBe(true);
   await escape();
   expect(sheet()).toBeNull();
-  expect(card()!.querySelector(".point-source")).toBeNull();
   await write(field, "What is this?");
   expect(document.querySelector(".point-composer [role=status]")).toBeNull();
   expect(send().disabled).toBe(false);
   await submit(field);
   expect(reserve).not.toHaveBeenCalled();
   expect(sent(enqueue)).toEqual({
-    text: "> First line\n> Second line\n\nWhat is this?",
+    text: "> First line\n> Second line\n> — Notes\n\nWhat is this?",
     places: [],
     files: 0,
   });
 });
 
-it("names a quote's source only once the source chip is turned on", async () => {
+it("sends where a quote came from with it, without asking", async () => {
   local.machineId = client.getSnapshot().machines[0]?.id ?? null;
   try {
     expect(local.machineId).not.toBeNull();
     await mount("/", { shell });
     const task = pointTasks(taskList(client.getSnapshot()))[0]!;
     const enqueue = vi.spyOn(hostMessageOutbox(client)!, "enqueue");
-    const text: Crop = { label: "Notes", selectedText: "Ship it", bundleId: "com.apple.Notes" };
-    const ask = async (withSource: boolean) => {
-      const field = await pick(false, text);
-      const chip = card()!.querySelector<HTMLButtonElement>(".point-source__toggle")!;
-      expect(chip.getAttribute("aria-pressed")).toBe("false");
-      expect(chip.textContent).toBe("Notes");
-      if (withSource) await click(chip);
-      expect(chip.getAttribute("aria-pressed")).toBe(String(withSource));
-      await click(destination());
-      await click(
-        [...sheet()!.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(
-          (row) => row.title === task.title,
-        )!,
-      );
-      await write(field, "Agreed?");
-      await submit(field);
-      return sent(enqueue);
-    };
-    expect(await ask(false)).toEqual({ text: "> Ship it\n\nAgreed?", places: [], files: 0 });
-    expect(await ask(true)).toEqual({
+    const field = await pick(false, {
+      label: "Notes",
+      selectedText: "Ship it",
+      bundleId: "com.apple.Notes",
+    });
+    expect(card()!.querySelectorAll(".shelf-piece")).toHaveLength(1);
+    await click(destination());
+    await click(
+      [...sheet()!.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(
+        (row) => row.title === task.title,
+      )!,
+    );
+    await write(field, "Agreed?");
+    await submit(field);
+    expect(sent(enqueue)).toEqual({
       text: "> Ship it\n> — Notes\n\nAgreed?",
       places: [expect.objectContaining({ type: "computer-app", name: "Notes" })],
       files: 0,

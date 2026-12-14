@@ -18,11 +18,10 @@ import {
   attachmentMessageMaxCount,
   DeploymentIdSchema,
   messageTextPartMaxLength,
-  type PlaceContentPart,
   type ThreadAccessMode,
 } from "@opensteer/core";
 import type { DesktopPointEvent } from "@opensteer/protocol/desktop";
-import { namedAppPart, pointBody, pointPlaces, pointTasks } from "@opensteer/client/composer-shelf";
+import { namedAppPart, pointBody, pointTasks } from "@opensteer/client/composer-shelf";
 import { clientScopeKey, type ClientScope } from "@opensteer/client/connections";
 import {
   accessModeConflict,
@@ -275,18 +274,6 @@ function firstLine(text: string): string {
   return line.length > 80 ? line.slice(0, 79).trimEnd() + "…" : line;
 }
 
-/** A place as a person names it: the page's host or the app's name. */
-function placeName(place: PlaceContentPart): string {
-  if (place.type === "browser-page") {
-    try {
-      return new URL(place.url).host || place.url;
-    } catch {
-      return place.url;
-    }
-  }
-  return "name" in place && typeof place.name === "string" ? place.name : "Source";
-}
-
 /** One object URL per picture, alive while its view is. */
 function useObjectUrl(blob: Blob | undefined): string | undefined {
   const [url, setUrl] = useState<string>();
@@ -345,10 +332,6 @@ function PointComposer({
   const card = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const panel = session.panel;
-  const places = useMemo(() => pointPlaces(session.picks), [session.picks]);
-  // Consent covers exactly the sources it was given for: a new pick asks again.
-  const [included, setIncluded] = useState<readonly PlaceContentPart[] | null>(null);
-  const includeSources = places.length > 0 && included === places;
 
   // ---- Sheets: one at a time, in place of the words ----
   const [slot, setSlot] = useState<HTMLElement | null>(null);
@@ -454,11 +437,8 @@ function PointComposer({
   // and whether the question + quotes still exceed the message limit.
   const hasQuotes = session.picks.some((pick) => pick.text !== undefined);
   const composed = useMemo(
-    () =>
-      hasQuotes
-        ? pointBody(session.picks, body.trim(), includeSources, messageTextPartMaxLength)
-        : null,
-    [hasQuotes, session.picks, body, includeSources],
+    () => (hasQuotes ? pointBody(session.picks, body.trim(), messageTextPartMaxLength) : null),
+    [hasQuotes, session.picks, body],
   );
   const trimmedIds = composed?.trimmedIds ?? emptyTrimmedIds;
   const tooLong = composed?.exceedsMaxLength ?? false;
@@ -494,6 +474,8 @@ function PointComposer({
   }, []);
 
   // ---- The panel window fits its content, bottom-anchored ----
+  // The observer reports once per frame, after layout and before paint, so the
+  // window is asked to fit in the same frame its content changed size.
   const fitPanel = session.fitPanel;
   useEffect(() => {
     const node = card.current;
@@ -502,20 +484,15 @@ function PointComposer({
     const Observer = view.ResizeObserver ?? ResizeObserver;
     let ready = false;
     let live = true;
-    let frame = 0;
     let last = -1;
     const measure = () => {
-      frame = 0;
       if (!live || !ready) return;
       const height = Math.ceil(node.getBoundingClientRect().height);
       if (height === last) return;
       last = height;
       fitPanel(height);
     };
-    const schedule = () => {
-      if (frame === 0 && live) frame = view.requestAnimationFrame(measure);
-    };
-    const observer = new Observer(schedule);
+    const observer = new Observer(measure);
     observer.observe(node);
     void panel.stylesReady.then(() => {
       ready = true;
@@ -524,7 +501,6 @@ function PointComposer({
     return () => {
       live = false;
       observer.disconnect();
-      if (frame !== 0) view.cancelAnimationFrame(frame);
     };
   }, [panel, fitPanel]);
 
@@ -543,17 +519,13 @@ function PointComposer({
     setBusy(true);
     setError(null);
     const active = (draft.current ??= pointDraft(hostClient, session.scope));
-    const picks = includeSources
-      ? session.picks
-      : session.picks.map(({ place: _place, ...pick }) => pick);
-    const sentIds = new Set(picks.map((pick) => pick.id));
+    const sentIds = new Set(session.picks.map((pick) => pick.id));
     try {
       const id = await active.send(
-        picks,
+        session.picks,
         body.trim(),
         threadId ? { threadId } : { selection: selection!, accessMode },
         createThreadAndSend,
-        includeSources,
       );
       if (
         draft.current !== active ||
@@ -657,11 +629,8 @@ function PointComposer({
           <PointShelf
             disabled={busy}
             fieldRef={field}
-            includeSources={includeSources}
             onRemove={removePick}
-            onToggleSources={() => setIncluded(includeSources ? null : places)}
             picks={session.picks}
-            places={places}
             trimmedIds={trimmedIds}
           />
           {session.full ? (
@@ -802,26 +771,21 @@ function PointComposer({
 }
 
 /**
- * What the message carries: each picture and quote, then whether its sources
- * go with it. ←/→ move between pieces; Backspace or Delete takes one off.
+ * What the message carries: each picture and quote. Where each came from goes
+ * with it, for the agent to use or not. ←/→ move between pieces; Backspace or
+ * Delete takes one off.
  */
 function PointShelf({
   disabled,
   fieldRef,
-  includeSources,
   onRemove,
-  onToggleSources,
   picks,
-  places,
   trimmedIds,
 }: {
   readonly disabled: boolean;
   readonly fieldRef: React.RefObject<HTMLTextAreaElement | null>;
-  readonly includeSources: boolean;
   readonly onRemove: (id: string, landing: string | null) => void;
-  readonly onToggleSources: () => void;
   readonly picks: readonly Picked[];
-  readonly places: readonly PlaceContentPart[];
   readonly trimmedIds: ReadonlySet<string>;
 }) {
   const row = useRef<HTMLUListElement>(null);
@@ -865,8 +829,6 @@ function PointShelf({
     take(id);
   };
   const shown = previewing ? picks.find((pick) => pick.id === previewing.id) : undefined;
-  const sourceLabel =
-    places.length === 1 && places[0] ? placeName(places[0]) : `${places.length} sources`;
   return (
     <div className="composer-shelf point-shelf">
       <div className="composer-shelf__pieces">
@@ -897,32 +859,6 @@ function PointShelf({
               />
             ),
           )}
-          {places.length ? (
-            <li
-              className={`shelf-piece shelf-piece--line point-source${includeSources ? " is-on" : ""}`}
-              data-shelf-piece="sources"
-            >
-              <button
-                aria-label={`Include ${places.length === 1 ? "source" : "sources"}: ${places
-                  .map(placeName)
-                  .join(", ")}`}
-                aria-pressed={includeSources}
-                className="point-source__toggle"
-                data-shelf-focus=""
-                disabled={disabled}
-                onClick={onToggleSources}
-                title={
-                  includeSources
-                    ? "Sources go with your question"
-                    : "Add where this came from to your question"
-                }
-                type="button"
-              >
-                <Icon name={includeSources ? "check" : "plus"} />
-                <span className="shelf-piece__title">{sourceLabel}</span>
-              </button>
-            </li>
-          ) : null}
         </ul>
       </div>
       {shown && previewing ? (
