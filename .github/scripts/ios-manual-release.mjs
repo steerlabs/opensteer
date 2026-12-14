@@ -12,7 +12,7 @@ export async function requireManualRelease(version, request) {
   );
   const [existing] = data;
   const matches = (record) =>
-    record?.attributes.platform === "IOS" && record.attributes.versionString === version;
+    record?.attributes?.platform === "IOS" && record.attributes.versionString === version;
   if (data.length > 1 || (existing && !matches(existing)))
     throw Error("Unexpected App Store version");
   if (existing?.attributes.releaseType === "MANUAL") return;
