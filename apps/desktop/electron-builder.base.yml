@@ -5,6 +5,7 @@ asarUnpack:
   - "**/node_modules/sharp/**/*"
   - "**/node_modules/@img/**/*"
   - "**/dist/passkeys/*.node"
+  - "**/dist/passkeys/opensteer-passkeys.exe"
 beforePack: scripts/before-pack.cjs
 afterPack: scripts/after-pack.cjs
 afterSign: scripts/after-sign.cjs
@@ -65,6 +66,7 @@ extraResources:
     filter:
       - opensteer-chrome-native-host
       - opensteer-chrome-native-host.exe
+      - release.json
   - from: generated-resources/iphone-bridge
     to: iphone-bridge
     filter:
@@ -146,8 +148,11 @@ mac:
 win:
   target:
     - nsis
-  # Smart App Control checks unpacked native libraries on their own, so they carry the
-  # release signature too. `package-windows.ts` adds Azure Trusted Signing when configured.
+  # All providers use the same hook so extraResources keep their pre-signed bytes.
+  signtoolOptions:
+    sign: ./scripts/sign-windows.cjs
+    signingHashAlgorithms: [sha256]
+  # Smart App Control checks unpacked native libraries on their own.
   signExts:
     - .node
     - .dll

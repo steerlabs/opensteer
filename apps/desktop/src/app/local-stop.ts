@@ -18,7 +18,7 @@ export interface LocalStopStore {
 }
 
 const unsavedStop = menuBarWords("menubar.stop.unsaved");
-const unreadStop = menuBarWords("menubar.stop.unread");
+const unreadStop = menuBarWords("menubar.stop.unread", {}, process.platform);
 const unsavedResume = menuBarWords("menubar.resume.unsaved");
 const unconfirmedStop = menuBarWords("menubar.stop.unconfirmed");
 const defaultConfirmOverdueMs = 30_000;

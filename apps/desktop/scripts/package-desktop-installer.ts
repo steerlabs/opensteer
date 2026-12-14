@@ -91,8 +91,8 @@ export async function packageDesktopInstaller(operatingSystem: "linux" | "win32"
     ...(unsigned ? ["--dir"] : []),
     "--config",
     "electron-builder.yml",
-    ...(operatingSystem === "win32" && !unsigned
-      ? ["-c.forceCodeSigning=true", ...azureTrustedSigningArguments(process.env)]
+    ...(operatingSystem === "win32"
+      ? [unsigned ? "-c.win.signExecutable=false" : "-c.forceCodeSigning=true"]
       : []),
     ...releaseMetadata.builderArguments,
     architecture.builderFlag,
@@ -105,35 +105,6 @@ export async function packageDesktopInstaller(operatingSystem: "linux" | "win32"
     version: releaseMetadata.packageVersion,
   });
   process.stdout.write(`${feed}\n`);
-}
-
-/**
- * Azure Trusted Signing, when the release names its account. Otherwise electron-builder signs
- * with the certificate in CSC_LINK, and `forceCodeSigning` refuses a build that has neither.
- * The publisher is the certificate's subject name, the one `app-update.yml` pins for updates.
- */
-export function azureTrustedSigningArguments(environment: NodeJS.ProcessEnv): readonly string[] {
-  const values = {
-    endpoint: environment.OPENSTEER_AZURE_SIGNING_ENDPOINT?.trim(),
-    codeSigningAccountName: environment.OPENSTEER_AZURE_SIGNING_ACCOUNT?.trim(),
-    certificateProfileName: environment.OPENSTEER_AZURE_SIGNING_PROFILE?.trim(),
-  };
-  const configured = Object.values(values).filter(Boolean).length;
-  if (configured === 0) return [];
-  const publisherName = environment.OPENSTEER_WINDOWS_PUBLISHER_NAME?.trim();
-  if (configured !== 3 || !publisherName)
-    throw new Error(
-      "Azure Trusted Signing needs OPENSTEER_AZURE_SIGNING_ENDPOINT, OPENSTEER_AZURE_SIGNING_ACCOUNT, OPENSTEER_AZURE_SIGNING_PROFILE and OPENSTEER_WINDOWS_PUBLISHER_NAME.",
-    );
-  return [
-    `-c.win.azureSignOptions.publisherName=${publisherName}`,
-    `-c.win.azureSignOptions.endpoint=${values.endpoint}`,
-    `-c.win.azureSignOptions.codeSigningAccountName=${values.codeSigningAccountName}`,
-    `-c.win.azureSignOptions.certificateProfileName=${values.certificateProfileName}`,
-    "-c.win.azureSignOptions.fileDigest=SHA256",
-    "-c.win.azureSignOptions.timestampDigest=SHA256",
-    "-c.win.azureSignOptions.timestampRfc3161=http://timestamp.acs.microsoft.com",
-  ];
 }
 
 function releaseArchitecture(

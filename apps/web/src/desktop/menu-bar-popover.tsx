@@ -17,12 +17,16 @@ export function menuBarFailure(error: unknown): string {
 }
 
 /** The local time a Stop happened, as the popover says it. */
-export function menuBarStoppedLine(stoppedAt: string | null, locale?: string): string | null {
+export function menuBarStoppedLine(
+  stoppedAt: string | null,
+  locale?: string,
+  platform?: string,
+): string | null {
   if (!stoppedAt) return null;
   const time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(
     new Date(stoppedAt),
   );
-  return menuBarWords("menubar.stopped", { time });
+  return menuBarWords("menubar.stopped", { time }, platform);
 }
 
 type Run = (name: string, action: () => Promise<void>) => Promise<void>;
@@ -104,7 +108,7 @@ export function MenuBarPopover({ bridge }: { readonly bridge: OpensteerMenuBarBr
       onClick={() => void stopAct("stop", () => bridge.stop())}
       type="button"
     >
-      {menuBarWords("menubar.stopAll")}
+      {menuBarWords("menubar.stopAll", {}, bridge.platform)}
     </button>
   );
   const stopSection = (
@@ -115,7 +119,7 @@ export function MenuBarPopover({ bridge }: { readonly bridge: OpensteerMenuBarBr
           {status?.stop.offline ? <p className="menu-bar__quiet">{status.stop.offline}</p> : null}
         </>
       ) : phase === "stopping" ? (
-        <p className="menu-bar__stopped">{menuBarWords("menubar.stopping")}</p>
+        <p className="menu-bar__stopped">{menuBarWords("menubar.stopping", {}, bridge.platform)}</p>
       ) : phase === "failed" ? (
         <>
           <p className="menu-bar__stopped">{menuBarWords("menubar.stop.unconfirmed")}</p>
@@ -125,7 +129,9 @@ export function MenuBarPopover({ bridge }: { readonly bridge: OpensteerMenuBarBr
       ) : (
         <>
           {status?.stop.stoppedAt ? (
-            <p className="menu-bar__stopped">{menuBarStoppedLine(status.stop.stoppedAt)}</p>
+            <p className="menu-bar__stopped">
+              {menuBarStoppedLine(status.stop.stoppedAt, undefined, bridge.platform)}
+            </p>
           ) : status?.stop.waiting ? (
             status.stop.waitingOverdue ? (
               <p className="menu-bar__failure" role="alert">
@@ -136,7 +142,9 @@ export function MenuBarPopover({ bridge }: { readonly bridge: OpensteerMenuBarBr
             )
           ) : null}
           {status?.stop.stoppedAt || !stopProblem ? (
-            <p className="menu-bar__quiet">{menuBarWords("menubar.stopped.detail")}</p>
+            <p className="menu-bar__quiet">
+              {menuBarWords("menubar.stopped.detail", {}, bridge.platform)}
+            </p>
           ) : null}
           {status?.stop.confirmed ? (
             <p className="menu-bar__quiet">{status.stop.confirmed}</p>
@@ -206,7 +214,7 @@ export function MenuBarPopover({ bridge }: { readonly bridge: OpensteerMenuBarBr
       {status && status.homes.length ? (
         <section aria-labelledby="menu-bar-this-mac" className="menu-bar__section">
           <h2 className="menu-bar__heading" id="menu-bar-this-mac">
-            {menuBarWords("menubar.thisMac")}
+            {menuBarWords("menubar.thisMac", {}, bridge.platform)}
           </h2>
           {status.thisMac ? (
             <ThisMacSwitches

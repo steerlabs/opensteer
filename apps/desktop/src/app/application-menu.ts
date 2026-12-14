@@ -10,6 +10,7 @@ import type {
   DesktopUpdateState,
   DesktopPersonalTabCommand,
 } from "@opensteer/protocol/desktop";
+import { menuBarComputer } from "@opensteer/client/computers";
 import { desktopBridgeChannels } from "../bridge/desktop-bridge-channels.js";
 import type { DesktopHomeUiState } from "../home-ui/desktop-home-ui.js";
 import { pointMenu, type DesktopPointSettings } from "./point.js";
@@ -200,7 +201,13 @@ export function createDesktopApplicationMenu(options: {
           accelerator: "CommandOrControl+Q",
           click: options.quit.hide,
         },
-        { id: "quit-completely", label: `Quit ${name} Completely`, click: options.quit.completely },
+        {
+          id: "quit-completely",
+          label: mac
+            ? `Quit ${name} Completely`
+            : `Quit ${name} Completely on ${menuBarComputer(process.platform)}`,
+          click: options.quit.completely,
+        },
       ]
     : [{ role: "quit", label: `Quit ${name}` }];
   const command = (

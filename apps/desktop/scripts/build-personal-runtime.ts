@@ -30,7 +30,7 @@ import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFil
  *
  * Release inputs are never downloaded here. Release CI supplies the reviewed
  * PostgreSQL and Node distributions, and the macOS/Windows release identity
- * signs every Mach-O artifact before its digest is pinned, because the manifest
+ * signs every Mach-O or PE artifact before its digest is pinned, because the manifest
  * digest is immutable once packaging starts.
  */
 import { spawn } from "node:child_process";
@@ -71,6 +71,7 @@ import { pluginEngineExternals } from "../../../scripts/plugin-engine/node-build
 import { runnerBuildPlugins } from "../../../scripts/runner-build-options.js";
 import { stagePluginEngineRuntime } from "../../../scripts/plugin-engine/stage-runtime.js";
 import { hostProcessEntries } from "../../host/src/process-entries.js";
+import { signWindowsProgram, windowsSignedPrograms } from "./windows-signing.cjs";
 import { postgresReleaseVersion } from "./postgres-release-version.js";
 import { pnpmInvocation } from "../../../scripts/pnpm-invocation.js";
 
@@ -382,36 +383,7 @@ async function main(): Promise<void> {
       )),
     );
 
-    // Every file is staged 0644. The probes below and the bundle's own launchers execute these,
-    // so they become executable before anything runs them (signing sets the same mode on macOS).
-    if (targetOs !== "win32") {
-      for (const artifact of artifacts)
-        if (artifact.mode === "executable")
-          await setFileMode(path.join(staging, ...artifact.path.split("/")), 0o755);
-    }
-
-    if (targetOs === "darwin") {
-      await assertNoExternalDarwinDependencies(staging, artifacts);
-    }
-
-    if (targetOs === "darwin") {
-      await timePhase("runtime.sign", () =>
-        signMachOArtifacts(staging, artifacts, personalRuntimeSigningIdentity()),
-      );
-    }
-
-    // The staged server must start from inside the bundle: on Windows its DLLs, and on Linux its
-    // runtime library path, are only proven by running the copy rather than the source.
-    if (targetOs !== "darwin") {
-      const stagedPostgres = path.join(staging, ...layout.postgres.split("/"));
-      const stagedVersion = await postgresReleaseVersion(
-        stagedPostgres,
-        targetOs,
-        (executable, args, timeoutMs) => capture(executable, args, stagedPostgres, timeoutMs),
-      );
-      if (stagedVersion !== postgresVersion)
-        throw new Error(`Personal runtime PostgreSQL reports ${stagedVersion} after staging.`);
-    }
+    await prepareStagedPrograms(staging, artifacts, targetOs, postgresVersion);
 
     const workerd = pluginArtifacts.find((artifact) => artifact.mode === "executable");
     if (workerd)
@@ -545,6 +517,49 @@ async function main(): Promise<void> {
     await removeDirectory(staging).catch(() => undefined);
     await removeDirectory(webBuildDirectory).catch(() => undefined);
     throw error;
+  }
+}
+
+/** Finalize the executable bytes and permissions before the first staged probe or digest. */
+export async function prepareStagedPrograms(
+  staging: string,
+  artifacts: readonly StagedArtifact[],
+  targetOs: TargetOperatingSystem,
+  postgresVersion: string,
+): Promise<void> {
+  // Every file is staged 0644. The probes below and the bundle's own launchers execute these,
+  // so they become executable before anything runs them (signing sets the same mode on macOS).
+  if (targetOs !== "win32") {
+    for (const artifact of artifacts)
+      if (artifact.mode === "executable")
+        await setFileMode(path.join(staging, ...artifact.path.split("/")), 0o755);
+  }
+
+  if (targetOs === "win32" && process.env.OPENSTEER_DESKTOP_RELEASE === "1") {
+    await timePhase("runtime.sign", async () => {
+      for (const program of windowsSignedPrograms({ files: artifacts }))
+        await signWindowsProgram(path.join(staging, ...program.split("/")));
+    });
+  }
+
+  if (targetOs === "darwin") {
+    await assertNoExternalDarwinDependencies(staging, artifacts);
+    await timePhase("runtime.sign", () =>
+      signMachOArtifacts(staging, artifacts, personalRuntimeSigningIdentity()),
+    );
+  }
+
+  // The staged server must start from inside the bundle: on Windows its DLLs, and on Linux its
+  // runtime library path, are only proven by running the copy rather than the source.
+  if (targetOs !== "darwin") {
+    const stagedPostgres = path.join(staging, ...layout.postgres.split("/"));
+    const stagedVersion = await postgresReleaseVersion(
+      stagedPostgres,
+      targetOs,
+      (executable, args, timeoutMs) => capture(executable, args, stagedPostgres, timeoutMs),
+    );
+    if (stagedVersion !== postgresVersion)
+      throw new Error(`Personal runtime PostgreSQL reports ${stagedVersion} after staging.`);
   }
 }
 

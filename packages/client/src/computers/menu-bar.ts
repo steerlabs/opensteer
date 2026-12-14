@@ -7,7 +7,7 @@ import type {
 import { agentWho, agentWhoName } from "../host/agent-identity.js";
 import { deviceCapabilitiesView, isHomeDevice } from "./devices.js";
 import { mainComputerAwayWords } from "../feedback/client-issue.js";
-import { menuBarWords } from "./menu-bar-copy.js";
+import { menuBarComputer, menuBarWords } from "./menu-bar-copy.js";
 
 export const menuBarMaxHomes = 3;
 export const menuBarMaxRows = 3;
@@ -142,6 +142,7 @@ export type MenuBarSwitchInput = z.infer<typeof MenuBarSwitchInputSchema>;
 
 /** What the Opensteer menu bar item's popover can ask of desktop main. */
 export interface OpensteerMenuBarBridge {
+  readonly platform?: string;
   status(): Promise<MenuBarStatus>;
   onStatus(listener: (status: MenuBarStatus) => void): () => void;
   setSwitch(input: MenuBarSwitchInput): Promise<void>;
@@ -169,6 +170,7 @@ export interface MenuBarMachine {
 }
 
 export interface MenuBarInput {
+  readonly platform?: string;
   readonly hostedHome: {
     readonly deploymentId: string;
     readonly name: string;
@@ -254,7 +256,7 @@ export function menuBarStatus(input: MenuBarInput): MenuBarStatus {
       null)
     : null;
   const needsYou = menuBarNeedsYou(input);
-  const thisMac = switchesFor(input.thisMac);
+  const thisMac = switchesFor(input.thisMac, input.platform);
   return MenuBarStatusSchema.parse({
     schemaVersion: 3,
     title: menuBarWords("menubar.title"),
@@ -263,13 +265,13 @@ export function menuBarStatus(input: MenuBarInput): MenuBarStatus {
       homes.length > shown.length
         ? menuBarWords("menubar.moreHomes", { count: homes.length - shown.length })
         : null,
-    noHome: homes.length ? null : menuBarWords("menubar.noHome"),
+    noHome: homes.length ? null : menuBarWords("menubar.noHome", {}, input.platform),
     needsYou,
     rightNow: menuBarRightNow(input),
     thisMac,
     thisMacNote:
       homes.length && (!thisMac || !thisMac.editable)
-        ? menuBarWords("menubar.thisMac.unreadable")
+        ? menuBarWords("menubar.thisMac.unreadable", {}, input.platform)
         : null,
     stop: {
       phase: input.stop.phase,
@@ -280,9 +282,13 @@ export function menuBarStatus(input: MenuBarInput): MenuBarStatus {
       problem: input.stop.problem,
       confirmed:
         input.stop.phase === "stopped" && input.thisMac?.machine?.agentsStoppedSince
-          ? menuBarWords("menubar.stopped.confirmed", {
-              home: homeNames(input).get(input.thisMac.deploymentId) ?? "Your Opensteer",
-            })
+          ? menuBarWords(
+              "menubar.stopped.confirmed",
+              {
+                home: homeNames(input).get(input.thisMac.deploymentId) ?? "Your Opensteer",
+              },
+              input.platform,
+            )
           : null,
       ...(input.stop.phase === "stopped" &&
       input.stop.confirming === true &&
@@ -290,10 +296,10 @@ export function menuBarStatus(input: MenuBarInput): MenuBarStatus {
       !input.stop.problem
         ? input.stop.confirmOverdue === true
           ? {
-              waiting: menuBarWords("menubar.stopped.waitingOverdue"),
+              waiting: menuBarWords("menubar.stopped.waitingOverdue", {}, input.platform),
               waitingOverdue: true,
             }
-          : { waiting: menuBarWords("menubar.stopped.waiting") }
+          : { waiting: menuBarWords("menubar.stopped.waiting", {}, input.platform) }
         : {}),
     },
     openAtLogin: input.openAtLogin,
@@ -313,14 +319,19 @@ export function menuBarHomes(input: MenuBarInput): MenuBarHomeLine[] {
     homes.push({
       deploymentId: hosted.deploymentId,
       line: menuBarWords("menubar.home", { home: hosted.name }),
-      ...hostedStatus(hosted.state),
+      ...hostedStatus(hosted.state, input.platform),
     });
   for (const home of input.deviceHomes) {
     if (home.deploymentId === hosted?.deploymentId) continue;
     homes.push({
       deploymentId: home.deploymentId,
       line: menuBarWords("menubar.home", { home: home.name }),
-      ...deviceStatus(home, input.stop.phase !== "running", input.needsYou.get(home.deploymentId)),
+      ...deviceStatus(
+        home,
+        input.stop.phase !== "running",
+        input.needsYou.get(home.deploymentId),
+        input.platform,
+      ),
     });
   }
   return homes;
@@ -416,6 +427,8 @@ export function menuBarRightNow(input: MenuBarInput): MenuBarRow[] {
             : run.purpose === "voice"
               ? "menubar.rightNow.voice"
               : "menubar.rightNow.running",
+          {},
+          input.platform,
         ),
         opens: run.threadId ? { deploymentId: run.deploymentId, threadId: run.threadId } : null,
       }),
@@ -427,7 +440,7 @@ export function menuBarRightNow(input: MenuBarInput): MenuBarRow[] {
         who: task.agent,
         title: task.title,
         fallback: menuBarWords("menubar.rightNow.task"),
-        using: menuBarWords("menubar.rightNow.running"),
+        using: menuBarWords("menubar.rightNow.running", {}, input.platform),
         opens: hosted ? { deploymentId: hosted, threadId: task.threadId } : null,
       }),
     ),
@@ -526,29 +539,34 @@ function clip(text: string, length: number): string {
 
 function hostedStatus(
   state: DesktopPersonalDeploymentState,
+  platform = "darwin",
 ): Pick<MenuBarHomeLine, "reachable" | "status" | "tone"> {
   switch (state) {
     case "ready":
-      return { tone: "ok", reachable: true, status: menuBarWords("menubar.status.local") };
+      return {
+        tone: "ok",
+        reachable: true,
+        status: menuBarWords("menubar.status.local", {}, platform),
+      };
     case "checking":
     case "starting":
       return {
         tone: "busy",
         reachable: true,
-        status: menuBarWords("menubar.status.localStarting"),
+        status: menuBarWords("menubar.status.localStarting", {}, platform),
       };
     case "stopping":
     case "stopped":
       return {
         tone: "off",
         reachable: false,
-        status: menuBarWords("menubar.status.localStopped"),
+        status: menuBarWords("menubar.status.localStopped", {}, platform),
       };
     default:
       return {
         tone: "attention",
         reachable: false,
-        status: menuBarWords("menubar.status.localAttention"),
+        status: menuBarWords("menubar.status.localAttention", {}, platform),
       };
   }
 }
@@ -561,6 +579,7 @@ function deviceStatus(
   home: MenuBarInput["deviceHomes"][number],
   stopped: boolean,
   read: number | null | undefined,
+  platform = "darwin",
 ): Pick<MenuBarHomeLine, "reachable" | "status" | "tone"> {
   if (home.signedOut)
     return {
@@ -575,7 +594,11 @@ function deviceStatus(
           reachable: false,
           status: mainComputerAwayWords(home.name).title,
         }
-      : { tone: "off", reachable: true, status: menuBarWords("menubar.status.paused") };
+      : {
+          tone: "off",
+          reachable: true,
+          status: menuBarWords("menubar.status.paused", {}, platform),
+        };
   if (home.runner === "running")
     return { tone: "ok", reachable: true, status: menuBarWords("menubar.status.connected") };
   if (home.runner === "failed")
@@ -587,7 +610,10 @@ function deviceStatus(
   return { tone: "busy", reachable: false, status: menuBarWords("menubar.status.reconnecting") };
 }
 
-function switchesFor(entry: MenuBarInput["thisMac"]): MenuBarStatus["thisMac"] {
+function switchesFor(
+  entry: MenuBarInput["thisMac"],
+  platform = "darwin",
+): MenuBarStatus["thisMac"] {
   const machine = entry?.machine;
   if (!entry || !machine) return null;
   const view = deviceCapabilitiesView(machine);
@@ -596,7 +622,7 @@ function switchesFor(entry: MenuBarInput["thisMac"]): MenuBarStatus["thisMac"] {
     ? [
         {
           capability: "use",
-          label: "Let agents use this Mac",
+          label: `Let agents use ${menuBarComputer(platform)}`,
           on: true,
           fixed: true,
           detail: menuBarWords("menubar.switch.fixedHome"),

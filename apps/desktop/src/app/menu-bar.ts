@@ -105,6 +105,27 @@ export function menuBarGlyph(pixels: number, icon: MenuBarIcon): Buffer {
   return bitmap;
 }
 
+/** An opaque light mark with a dark outline stays legible on either panel colour.
+ * Dilate the mask by one point, retaining the original antialiasing in the white fill. */
+function trayGlyph(pixels: number, icon: MenuBarIcon): Buffer {
+  const mask = menuBarGlyph(pixels, icon);
+  const bitmap = Buffer.alloc(mask.length);
+  for (let y = 0; y < pixels; y += 1)
+    for (let x = 0; x < pixels; x += 1) {
+      const start = (y * pixels + x) * 4;
+      const fill = mask[start + 3]!;
+      let alpha = fill;
+      for (let dy = -2; dy <= 2; dy += 1)
+        for (let dx = -2; dx <= 2; dx += 1) {
+          if (dx * dx + dy * dy > 4 || x + dx < 0 || x + dx >= pixels) continue;
+          alpha = Math.max(alpha, mask[start + (dy * pixels + dx) * 4 + 3] ?? 0);
+        }
+      bitmap.fill(fill, start, start + 3);
+      bitmap[start + 3] = alpha;
+    }
+  return bitmap;
+}
+
 /** Below the item, centred on it, kept on the display that holds it. */
 export function menuBarPopoverBounds(item: Rectangle, workArea: Rectangle): Rectangle {
   const { width, height } = menuBarPopoverSize;
@@ -176,6 +197,7 @@ export function trayMenuTemplate(
   actions: DesktopMenuBarOptions["actions"],
   run: (action: () => Promise<void>) => void,
   refresh: () => void,
+  platform: NodeJS.Platform = process.platform,
 ): MenuItemConstructorOptions[] {
   const runThenRefresh = (action: () => Promise<void>) => run(() => action().finally(refresh));
   const separator: MenuItemConstructorOptions = { type: "separator" };
@@ -192,14 +214,14 @@ export function trayMenuTemplate(
         ]
       : []),
     phase === "stopping"
-      ? { label: menuBarWords("menubar.stopping"), enabled: false }
+      ? { label: menuBarWords("menubar.stopping", {}, platform), enabled: false }
       : phase === "stopped"
         ? {
             label: menuBarWords("menubar.resume"),
             click: () => runThenRefresh(() => actions.resume()),
           }
         : {
-            label: menuBarWords("menubar.stopAll"),
+            label: menuBarWords("menubar.stopAll", {}, platform),
             click: () => runThenRefresh(() => actions.stop()),
           },
     separator,
@@ -270,6 +292,7 @@ export class DesktopMenuBar {
   #refreshGeneration = 0;
   #loaded: Promise<void> | null = null;
   #glyph = "";
+  #ignoreTrayClickUntil = 0;
   #detach: (() => void) | null = null;
 
   constructor(options: DesktopMenuBarOptions) {
@@ -289,8 +312,16 @@ export class DesktopMenuBar {
       void this.#options.service.refresh().catch(() => undefined);
       return;
     }
-    tray.on("click", () => void this.toggle());
-    tray.on("right-click", () => void this.toggle());
+    const onTrayClick = () => {
+      // Windows sends blur on mouse-down and the tray click on mouse-up.
+      if (this.#options.platform === "win32" && performance.now() < this.#ignoreTrayClickUntil) {
+        this.#ignoreTrayClickUntil = 0;
+        return;
+      }
+      void this.toggle();
+    };
+    tray.on("click", onTrayClick);
+    tray.on("right-click", onTrayClick);
     this.#register();
     this.#detach = this.#options.service.subscribe(() => this.#redraw());
     this.#redraw();
@@ -390,6 +421,8 @@ export class DesktopMenuBar {
 
   #image(icon: MenuBarIcon): NativeImage {
     this.#glyph = JSON.stringify(icon);
+    if (this.#options.platform !== "darwin")
+      return this.#options.createImage(trayGlyph(glyphPoints * 2, icon), 2);
     const image = this.#options.createImage(menuBarGlyph(glyphPoints * 2, icon), 2);
     image.setTemplateImage(true);
     return image;
@@ -421,7 +454,10 @@ export class DesktopMenuBar {
       this.#startRefreshing();
     });
     popover.on("blur", () => {
-      if (!popover.isDestroyed() && !popover.webContents.isDevToolsOpened()) popover.hide();
+      if (popover.isDestroyed() || popover.webContents.isDevToolsOpened()) return;
+      if (this.#options.platform === "win32" && popover.isVisible())
+        this.#ignoreTrayClickUntil = performance.now() + 250;
+      popover.hide();
     });
     popover.on("hide", () => {
       this.#stopRefreshing();
@@ -469,7 +505,9 @@ export class DesktopMenuBar {
         this.#pushAgain = false;
         const popover = this.#popover;
         if (!popover || popover.isDestroyed()) return;
-        const status = MenuBarStatusSchema.parse(await this.#options.service.status());
+        const status = MenuBarStatusSchema.parse(
+          await this.#options.service.status(this.#options.platform),
+        );
         if (this.#popover === popover && !popover.isDestroyed()) {
           this.#drawIcon(status.icon);
           popover.webContents.send(menuBarChannels.statusChanged, status);
@@ -512,11 +550,13 @@ export class DesktopMenuBar {
     void (async () => {
       do {
         this.#pushAgain = false;
-        const status = MenuBarStatusSchema.parse(await service.status());
+        const status = MenuBarStatusSchema.parse(await service.status(this.#options.platform));
         const tray = this.#tray;
         if (!tray) return;
         this.#drawIcon(status.icon);
-        tray.setContextMenu(createMenu(trayMenuTemplate(status, actions, run, refresh)));
+        tray.setContextMenu(
+          createMenu(trayMenuTemplate(status, actions, run, refresh, this.#options.platform)),
+        );
       } while (this.#pushAgain);
     })()
       .catch((error: unknown) =>
@@ -547,7 +587,7 @@ export class DesktopMenuBar {
     const { actions, service } = this.#options;
     handle(menuBarChannels.status, async () => {
       void service.refresh().catch(() => undefined);
-      return MenuBarStatusSchema.parse(await service.status());
+      return MenuBarStatusSchema.parse(await service.status(this.#options.platform));
     });
     handle(menuBarChannels.setSwitch, (input) =>
       service.setSwitch(MenuBarSwitchInputSchema.parse(input)),

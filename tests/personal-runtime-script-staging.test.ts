@@ -1,10 +1,20 @@
-import { mkdtemp, mkdir, readFile, writeFile, readdir, rm, symlink } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  mkdir,
+  readFile,
+  writeFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "tsup";
 import { z } from "zod";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import {
   assertLinuxLibraryClosure,
@@ -13,6 +23,7 @@ import {
   linuxSharedLibraries,
   parseElfDynamic,
   personalRuntimeInterpreter,
+  prepareStagedPrograms,
   stagePostgres,
   stageRuntimeTree,
   stageWorkerdWindowsLibraries,
@@ -296,6 +307,71 @@ async function postgresFixture(root: string, libraries: Record<string, string>):
     await writeFile(path.join(source, ...relative.split("/")), content);
   return source;
 }
+
+it.skipIf(process.platform === "win32")(
+  "signs staged Windows programs before probing the bytes that the manifest will pin",
+  async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "runtime signed & staged-"));
+    try {
+      const signer = path.join(root, "fixture signer");
+      await writeFile(signer, '#!/bin/sh\necho "# signed" >> "$1"\n', { mode: 0o755 });
+      const postgres = await postgresFixture(root, {
+        "bin/postgres.exe":
+          '#!/bin/sh\ngrep -q "^# signed" ./bin/libpq.dll || exit 1\necho "postgres (PostgreSQL) 18.7"\n',
+        "bin/libpq.dll": "library\n",
+        "bin/script.js": "script",
+      });
+      await chmod(path.join(postgres, "bin/postgres.exe"), 0o755);
+      vi.stubEnv("OPENSTEER_DESKTOP_RELEASE", "1");
+      vi.stubEnv("OPENSTEER_WINDOWS_SIGN_COMMAND", signer);
+      await prepareStagedPrograms(
+        root,
+        [
+          { path: "postgres/bin/postgres.exe", mode: "executable" },
+          { path: "postgres/bin/libpq.dll", mode: "code" },
+          { path: "postgres/bin/script.js", mode: "code" },
+        ],
+        "win32",
+        "18.7.0",
+      );
+      expect(await readFile(path.join(postgres, "bin/postgres.exe"), "utf8")).toMatch(
+        /# signed\n$/u,
+      );
+      expect(await readFile(path.join(postgres, "bin/script.js"), "utf8")).toBe("script");
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "enables every staged Linux executable before the first PostgreSQL probe",
+  async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "runtime-linux-probe-"));
+    try {
+      await postgresFixture(root, {
+        "bin/postgres":
+          '#!/bin/sh\n[ -x ./bin/psql ] && [ ! -x ./lib/libpq.so ] || exit 1\necho "postgres (PostgreSQL) 18.7"\n',
+        "bin/psql": "client",
+        "lib/libpq.so": "library",
+      });
+      expect((await stat(path.join(root, "postgres/bin/postgres"))).mode & 0o111).toBe(0);
+      await prepareStagedPrograms(
+        root,
+        [
+          { path: "postgres/bin/postgres", mode: "executable" },
+          { path: "postgres/lib/libpq.so", mode: "code" },
+          { path: "postgres/bin/psql", mode: "executable" },
+        ],
+        "linux",
+        "18.7.0",
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 it("stages a Linux PostgreSQL's libraries once under their SONAMEs and checks the closure", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "runtime-postgres-linux-"));

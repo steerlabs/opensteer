@@ -55,23 +55,12 @@ async function verifyPackagedDesktopContents(context) {
     context.packager.config.protocols,
   );
 
-  verifyDigestRelease(
-    resources,
-    context.electronPlatformName,
-    "cloudflared",
-    cloudflaredName(context),
-  );
-  verifyDigestRelease(resources, context.electronPlatformName, "runner", helperName(context));
+  verifyPinnedResources(resources, context);
   if (context.electronPlatformName === "win32" && isDesktopRelease()) {
-    requireValidAuthenticode(join(resources, "runner", helperName(context)));
+    require("./windows-signing.cjs").authenticodeIdentity(
+      join(resources, "runner", helperName(context)),
+    );
   }
-  verifyDigestRelease(
-    resources,
-    context.electronPlatformName,
-    "process-supervisor",
-    processSupervisorName(context),
-  );
-  verifyPersonalRuntime(resources, context.electronPlatformName);
   verifyAgentPhone(resources, isDesktopRelease());
   const personalArchitecture = JSON.parse(
     regularFile(join(resources, "personal-runtime", "release.json")).content.toString("utf8"),
@@ -423,23 +412,32 @@ function resourcesDirectory(context) {
   return join(context.appOutDir, "resources");
 }
 
-function requireValidAuthenticode(filePath) {
-  const script = [
-    "$signature = Get-AuthenticodeSignature -LiteralPath $args[0]",
-    "if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate) { exit 9 }",
-  ].join("; ");
-  const result = require("node:child_process").spawnSync(
-    "powershell.exe",
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script, filePath],
-    { encoding: "utf8", stdio: "pipe", windowsHide: true },
+// Both Windows gates verify the same staged bytes, including the standalone Runner copy.
+function verifyPinnedResources(resources, context) {
+  verifyDigestRelease(
+    resources,
+    context.electronPlatformName,
+    "cloudflared",
+    cloudflaredName(context),
   );
-  if (result.error) throw result.error;
-  if (result.status !== 0) {
-    throw new Error(
-      `Packaged Native filesystem helper Authenticode verification failed: ${filePath}`,
+  verifyDigestRelease(resources, context.electronPlatformName, "runner", helperName(context));
+  verifyDigestRelease(
+    resources,
+    context.electronPlatformName,
+    "process-supervisor",
+    processSupervisorName(context),
+  );
+  if (context.electronPlatformName === "win32") {
+    verifyDigestRelease(
+      resources,
+      "win32",
+      "chrome-native-host",
+      "opensteer-chrome-native-host.exe",
     );
   }
+  return verifyPersonalRuntime(resources, context.electronPlatformName);
 }
+module.exports.verifyPinnedResources = verifyPinnedResources;
 
 function cloudflaredName(context) {
   return context.electronPlatformName === "win32" ? "cloudflared.exe" : "cloudflared";
@@ -656,35 +654,40 @@ function verifyPersonalRuntime(resources, operatingSystem) {
     }
   }
   if (operatingSystem === "linux" || operatingSystem === "win32") {
-    for (const program of [
-      ...Object.values(manifest.entrypoints),
-      ...(manifest.legacyPostgres ? [manifest.legacyPostgres.postgres] : []),
-      ...manifest.files
-        .filter(
-          ({ path, mode }) =>
-            (mode === "executable" || mode === "code") &&
-            /node_modules\/@cloudflare\/workerd-[^/]+\/bin\/(?:workerd(?:\.exe)?|[^/]+\.dll)$/u.test(
-              path,
-            ),
-        )
-        .map(({ path }) => path),
-      ...manifest.files
-        .filter(
-          ({ path }) =>
-            path.startsWith(sharpPrefix) && /\.(?:node|dll|so(?:\.[0-9.]+)?)$/u.test(path),
-        )
-        .map(({ path }) => path),
-      // Only a platform executable has an architecture to check.
-      ...Object.entries(manifest.harnesses)
-        .filter(([kind]) => harnessModes[kind] === "executable")
-        .map(([, harness]) => harness),
-    ]) {
+    const programs =
+      operatingSystem === "win32"
+        ? require("./windows-signing.cjs").windowsSignedPrograms(manifest, harnessModes)
+        : [
+            ...Object.values(manifest.entrypoints),
+            ...(manifest.legacyPostgres ? [manifest.legacyPostgres.postgres] : []),
+            ...manifest.files
+              .filter(
+                ({ path, mode }) =>
+                  (mode === "executable" || mode === "code") &&
+                  /node_modules\/@cloudflare\/workerd-[^/]+\/bin\/(?:workerd(?:\.exe)?|[^/]+\.dll)$/u.test(
+                    path,
+                  ),
+              )
+              .map(({ path }) => path),
+            ...manifest.files
+              .filter(
+                ({ path }) =>
+                  path.startsWith(sharpPrefix) && /\.(?:node|dll|so(?:\.[0-9.]+)?)$/u.test(path),
+              )
+              .map(({ path }) => path),
+            // Only a platform executable has an architecture to check.
+            ...Object.entries(manifest.harnesses)
+              .filter(([kind]) => harnessModes[kind] === "executable")
+              .map(([, harness]) => harness),
+          ];
+    for (const program of programs) {
       const executable = regularFile(containedArtifact(directory, program));
       if (binaryArchitecture(executable.content, operatingSystem) !== manifest.architecture) {
         throw new Error(`Packaged Personal runtime program ${program} has the wrong architecture.`);
       }
     }
   }
+  return manifest;
 }
 
 /**

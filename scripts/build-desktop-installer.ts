@@ -10,6 +10,7 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { sha256File } from "@opensteer/shared/fileDigest";
 import { setFileMode } from "@opensteer/shared/privateFiles";
+import { signWindowsProgram } from "../apps/desktop/scripts/windows-signing.cjs";
 import { runBounded } from "./command-runner.js";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -193,6 +194,8 @@ Options:
     native,
     `opensteer-process-supervisor${operatingSystem === "win32" ? ".exe" : ""}`,
   );
+  // The reviewed input digest must cover the supervisor with its release signature.
+  if (operatingSystem === "win32") await signWindowsProgram(supervisor, env);
   Object.assign(env, {
     OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE: postgres,
     OPENSTEER_PERSONAL_RUNTIME_NODE_SOURCE: path.join(out, pinned.node.directory),

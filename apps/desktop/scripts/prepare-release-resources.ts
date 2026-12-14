@@ -1,3 +1,4 @@
+import { authenticodeIdentity, signWindowsProgram } from "./windows-signing.cjs";
 import { verifyIphoneBridgeRelease } from "./iphone-bridge-release.cjs";
 import {
   desktopAppUpdateYaml,
@@ -192,10 +193,12 @@ async function main(): Promise<void> {
 
     readEmbeddedDesktopRelease(path.join(temporary, "desktop", "release.json"));
 
+    const signedWindows = targetOs === "win32" && process.env.OPENSTEER_DESKTOP_RELEASE === "1";
     const cloudflaredName = targetOs === "win32" ? "cloudflared.exe" : "cloudflared";
     const cloudflaredTarget = path.join(temporary, "cloudflared", cloudflaredName);
     await copyFile(cloudflaredSource, cloudflaredTarget);
     await setArtifactMode(cloudflaredTarget, "executable", targetOs);
+    if (signedWindows) authenticodeIdentity(cloudflaredTarget);
     await writeJson(path.join(temporary, "cloudflared", "release.json"), {
       architecture: targetArch,
       binarySha256: actualCloudflaredDigest,
@@ -213,6 +216,7 @@ async function main(): Promise<void> {
     );
     await copyFile(processSupervisorSource, processSupervisorTarget);
     await setArtifactMode(processSupervisorTarget, "executable", targetOs);
+    if (signedWindows) authenticodeIdentity(processSupervisorTarget);
     await writeJson(path.join(temporary, "process-supervisor", "release.json"), {
       architecture: targetArch,
       binarySha256: processSupervisorDigest,
@@ -221,15 +225,10 @@ async function main(): Promise<void> {
     });
 
     const helperName = targetOs === "win32" ? "opensteer-native-fs.exe" : "opensteer-native-fs";
-    if (process.env.OPENSTEER_DESKTOP_RELEASE === "1" && targetOs === "win32") {
-      await requireValidAuthenticode(
-        personal.entrypoints.nativeFsHelper,
-        "Native filesystem helper",
-      );
-    }
     const helperTarget = path.join(temporary, "runner", helperName);
     await copyFile(personal.entrypoints.nativeFsHelper, helperTarget);
     await setArtifactMode(helperTarget, "executable", targetOs);
+    if (signedWindows) authenticodeIdentity(helperTarget);
     const helperDigest = createHash("sha256")
       .update(await readFile(helperTarget))
       .digest("hex");
@@ -291,6 +290,18 @@ async function stageChromeNativeHost(
   const binary = path.join(directory, name);
   await copyFile(source, binary);
   await setArtifactMode(binary, "executable", operatingSystem);
+  if (operatingSystem === "win32") {
+    await signWindowsProgram(binary);
+    if (process.env.OPENSTEER_DESKTOP_RELEASE === "1") authenticodeIdentity(binary);
+    await writeJson(path.join(directory, "release.json"), {
+      architecture,
+      binarySha256: createHash("sha256")
+        .update(await readFile(binary))
+        .digest("hex"),
+      operatingSystem,
+      schemaVersion: 1,
+    });
+  }
 }
 
 async function stageIphoneBridge(
@@ -555,22 +566,6 @@ async function stagePasswordsBroker(
     version,
     workerSha256: await digest(worker),
   });
-}
-
-async function requireValidAuthenticode(filePath: string, label: string): Promise<void> {
-  const script = [
-    "$signature = Get-AuthenticodeSignature -LiteralPath $args[0]",
-    "if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate) { exit 9 }",
-  ].join("; ");
-  try {
-    await run(
-      "powershell.exe",
-      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script, filePath],
-      repositoryRoot,
-    );
-  } catch (error) {
-    throw new Error(`${label} must carry a valid Authenticode signature.`, { cause: error });
-  }
 }
 
 async function stagePersonalRuntime(

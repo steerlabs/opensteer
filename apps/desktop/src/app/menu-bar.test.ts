@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import type { MenuBarStatus } from "@opensteer/client/computers";
+import { menuBarWords, type MenuBarStatus } from "@opensteer/client/computers";
 import type {
   BrowserWindow,
   IpcMain,
@@ -15,6 +15,7 @@ import { appRoutes, appRouteScript } from "./app-route.js";
 import { menuBarChannels } from "./menu-bar-channels.js";
 import {
   DesktopMenuBar,
+  menuBarGlyph,
   menuBarPopoverBounds,
   menuBarPopoverSize,
   menuBarPopoverUrl,
@@ -108,6 +109,10 @@ function fixture(
   };
   const log = vi.fn();
   const menus: MenuItemConstructorOptions[][] = [];
+  const setTemplateImage = vi.fn();
+  const createImage = vi.fn(
+    (_bitmap: Buffer, _scale: number) => ({ setTemplateImage }) as unknown as NativeImage,
+  );
   const menuBar = new DesktopMenuBar({
     service,
     actions,
@@ -125,7 +130,7 @@ function fixture(
     } as unknown as Pick<Screen, "getDisplayMatching">,
     platform: options.platform ?? "darwin",
     createTray: () => tray as unknown as Tray,
-    createImage: () => ({ setTemplateImage: vi.fn() }) as unknown as NativeImage,
+    createImage,
     createMenu: (template) => {
       menus.push(template);
       return template as unknown as Menu;
@@ -143,6 +148,8 @@ function fixture(
     actions,
     call,
     contents,
+    createImage,
+    setTemplateImage,
     handlers,
     log,
     menuBar,
@@ -486,6 +493,37 @@ it("destroys the hidden popover renderer after idle time and cancels destruction
   }
 });
 
+it.each([
+  ["darwin", "this Mac"],
+  ["win32", "this PC"],
+  ["linux", "this computer"],
+])("uses the local computer name on %s without changing user content", (platform, local) => {
+  expect(menuBarWords("menubar.stopAll", {}, platform)).toBe(`Stop everything on ${local}`);
+  expect(menuBarWords("menubar.stopped.confirmed", { home: "This Mac" }, platform)).toBe(
+    `This Mac shows ${local} as stopped too.`,
+  );
+});
+
+it.each(["win32", "linux"] as const)("draws contrasting fill and outline on %s", (platform) => {
+  const { menuBar, createImage, setTemplateImage } = fixture({ platform });
+  menuBar.start();
+  const bitmap = createImage.mock.calls[0]![0];
+  const pixels = new Uint32Array(bitmap.buffer, bitmap.byteOffset, bitmap.byteLength / 4);
+  expect(pixels).toContain(0xffffffff);
+  expect(pixels).toContain(0xff000000);
+  expect(pixels).toContain(0);
+  expect(setTemplateImage).not.toHaveBeenCalled();
+  menuBar.dispose();
+});
+
+it("keeps the original macOS template bitmap", () => {
+  const { menuBar, createImage, setTemplateImage } = fixture();
+  menuBar.start();
+  expect(createImage).toHaveBeenCalledWith(menuBarGlyph(32, status().icon), 2);
+  expect(setTemplateImage).toHaveBeenCalledWith(true);
+  menuBar.dispose();
+});
+
 describe("on macOS", () => {
   it("opens the popover under the menu bar item, from clicks, with no menu of its own", async () => {
     const { handlers, menuBar, popover, tray } = fixture({ platform: "darwin" });
@@ -564,13 +602,38 @@ describe("on Windows", () => {
     });
   });
 
+  it("consumes the click that caused blur but allows the next click or a later click", async () => {
+    vi.useFakeTimers();
+    const { menuBar, popover, tray } = fixture({ platform: "win32" });
+    try {
+      menuBar.start();
+      await menuBar.open();
+      popover.emit("blur");
+      tray.emit("click");
+      await vi.advanceTimersByTimeAsync(20);
+      expect(popover.isVisible()).toBe(false);
+      tray.emit("click");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(popover.isVisible()).toBe(true);
+      popover.emit("blur");
+      await vi.advanceTimersByTimeAsync(300);
+      tray.emit("right-click");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(popover.isVisible()).toBe(true);
+    } finally {
+      menuBar.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("places the popover beside the taskbar when the item is clicked", async () => {
     const item = { x: 1700, y: 1048, width: 24, height: 24 };
-    const { menuBar, popover, tray } = fixture({ platform: "win32", item, display });
+    const { menuBar, popover, tray, service } = fixture({ platform: "win32", item, display });
     menuBar.start();
     tray.emit("click");
     await vi.waitFor(() => expect(popover.isVisible()).toBe(true));
     expect(popover.setBounds).toHaveBeenCalledWith(taskbarPopoverBounds(item, display));
+    expect(service.status).toHaveBeenCalledWith("win32");
     expect(tray.setContextMenu).not.toHaveBeenCalled();
     menuBar.dispose();
   });
@@ -591,7 +654,7 @@ describe("on Linux", () => {
     await vi.waitFor(() => expect(tray.setContextMenu).toHaveBeenCalledOnce());
     expect(service.refresh).toHaveBeenCalledOnce();
     expect(labels(menus.at(-1)!)).toEqual([
-      "Stop everything on this Mac",
+      "Stop everything on this computer",
       "Open Opensteer",
       "Settings…",
       "Open at login",
@@ -634,8 +697,10 @@ describe("on Linux", () => {
       }),
     );
     await vi.waitFor(() =>
-      expect(menus.at(-1)!.find((item) => item.label === "Stopping agents on this Mac…")).toEqual({
-        label: "Stopping agents on this Mac…",
+      expect(
+        menus.at(-1)!.find((item) => item.label === "Stopping agents on this computer…"),
+      ).toEqual({
+        label: "Stopping agents on this computer…",
         enabled: false,
       }),
     );
@@ -648,7 +713,7 @@ describe("on Linux", () => {
     await vi.waitFor(() => expect(tray.setContextMenu).toHaveBeenCalledOnce());
     const menu = menus.at(-1)!;
     service.refresh.mockClear();
-    click(menu, "Stop everything on this Mac");
+    click(menu, "Stop everything on this computer");
     await vi.waitFor(() => expect(service.refresh).toHaveBeenCalledOnce());
     expect(actions.stop).toHaveBeenCalledOnce();
     click(menu, "Open at login");

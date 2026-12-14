@@ -1,3 +1,4 @@
+import { windowsPowerShellPath } from "@opensteer/shared/windowsSystem";
 import { readFile } from "node:fs/promises";
 import { beforeEach, expect, it, vi } from "vitest";
 import { agentPhoneAdbServerOwner } from "./agent-phone-adb-owner.js";
@@ -38,6 +39,7 @@ it("pins the Linux listener socket and checks its UID", async () => {
 it("accepts only a verified Windows process generation", async () => {
   execute.mockResolvedValue({ stdout: "123:6389000000\r\n" });
   expect(await agentPhoneAdbServerOwner("win32")).toBe("windows:123:6389000000");
+  expect(execute.mock.calls[0]?.[0]).toBe(windowsPowerShellPath(process.env));
   execute.mockResolvedValue({ stdout: "untrusted\r\n" });
   await expect(agentPhoneAdbServerOwner("win32")).rejects.toThrow("not owned");
   execute.mockResolvedValue({ stdout: "" });
