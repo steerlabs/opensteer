@@ -44,7 +44,10 @@ type ComputerAppApprovalList = {
 };
 import { DeviceDriverResolver } from "../computer-use/device-drivers.js";
 import { computerAppIntegrations } from "@opensteer/integration-catalog/devices";
-import { type ComputerAppIdentity } from "@opensteer/integration-core/computer-app";
+import {
+  macAppIdentityOf,
+  type ComputerAppIdentity,
+} from "@opensteer/integration-core/computer-app";
 import { type IntegrationDefinition } from "@opensteer/integration-core/adapter";
 import { RealtimeHub, type RunnerAuxiliaryStream } from "@opensteer/orchestration";
 import {
@@ -615,7 +618,7 @@ export class FakeMac {
       case "act": {
         if (!this.windowGroupsSupported)
           throw new MacError("unsupported", "This version of macOS cannot identify window groups.");
-        const app = frame.app!;
+        const app = macAppIdentityOf(frame.app!)!;
         const key = app.bundleId.toLowerCase();
         const owner = this.#owners.get(key);
         if (owner && owner !== frame.sessionId)

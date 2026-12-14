@@ -24,6 +24,53 @@ import type { RunCaller, ProgramCaller } from "../mcp/agent-caller.js";
 describe("inferDeviceNeedsFromError", () => {
   const deviceId = DeviceIdSchema.parse(createId("runner"));
 
+  it("reads a driver's remedy code and never turns a Windows or Linux refusal into a Mac grant", () => {
+    // A Windows "Accessibility" sentence is not a Mac System Settings pane.
+    expect(
+      inferDeviceNeedsFromError({
+        code: "permission-required",
+        message: "Opensteer needs Accessibility to operate this app.",
+        machineId: deviceId,
+        deviceName: "Work PC",
+        platform: "windows",
+      }),
+    ).toBeNull();
+    expect(
+      inferDeviceNeedsFromError({
+        code: "permission-required",
+        message: "The screen-capture portal was declined.",
+        machineId: deviceId,
+        deviceName: "Laptop",
+        platform: "linux",
+        remedyCode: "linux-portal-screencast",
+      }),
+    ).toBeNull();
+    expect(
+      inferDeviceNeedsFromError({
+        code: "permission-required",
+        message: "That window runs as administrator.",
+        machineId: deviceId,
+        deviceName: "Work PC",
+        platform: "windows",
+        remedyCode: "windows-elevated-target",
+      }),
+    ).toBeNull();
+    // A Mac's code wins over its sentence.
+    expect(
+      inferDeviceNeedsFromError({
+        code: "permission-required",
+        message: "Opensteer needs Accessibility.",
+        machineId: deviceId,
+        deviceName: "MacBook Pro",
+        platform: "macos",
+        remedyCode: "macos-screen-recording",
+      }),
+    ).toMatchObject({
+      title: "Allow Screen Recording on MacBook Pro",
+      needs: [{ kind: "os-permission", permission: "screen-recording" }],
+    });
+  });
+
   it("maps sleeping Mac, switch off, live OS permission states, and update errors", () => {
     expect(
       inferDeviceNeedsFromError({

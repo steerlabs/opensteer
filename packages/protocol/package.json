@@ -21,6 +21,7 @@
     "./devices": "./src/devices.ts",
     "./phone-display": "./src/phone-display.ts",
     "./display-stream": "./src/display-stream.ts",
+    "./computer-use-driver": "./src/computer-use-driver.ts",
     "./editing": "./src/editing.ts",
     "./passwords-broker": "./src/passwords-broker.ts",
     "./passkeys": "./src/passkeys.ts",
@@ -42,6 +43,7 @@
     "./command-review": "./src/command-review.ts",
     "./command-words": "./src/command-words.ts",
     "./test-support/command-samples": "./src/command-samples.test-support.ts",
+    "./test-support/computer-use-driver-wire": "./src/computer-use-driver-wire.test-support.ts",
     "./problems": "./src/problems.ts"
   },
   "scripts": {

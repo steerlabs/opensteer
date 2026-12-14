@@ -8,6 +8,7 @@ import { FailureText } from "./block-actions.js";
 import { useComputerAppApproval } from "./computer-app-approval.js";
 import { unwrapRpcResult } from "@opensteer/client/host";
 import type { ComputerUseInstalledApp } from "@opensteer/protocol";
+import { splitDesktopAppIdentity, type ComputerAppIdentity } from "@opensteer/core";
 import { useState } from "react";
 
 import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host";
@@ -38,6 +39,11 @@ import { color, material, space, touchTarget } from "../theme.js";
 import { useStackedLayout } from "../ui/stacked-layout.js";
 import { useBlockActions } from "./block-actions.js";
 
+/** The installed-apps listing is a Mac's; Windows and Linux apps arrive as a task asks. */
+type InstalledMacApp = Omit<ComputerUseInstalledApp, "identity"> & {
+  readonly identity: ComputerAppIdentity;
+};
+
 /**
  * A Mac's apps for computer use: why it can't use them, where that is so, then App approvals, the
  * apps approved and the apps asked for. Owner approvals work here; macOS grants still require the
@@ -57,9 +63,10 @@ export function ComputerUseBlock(props: {
     props.onChanged,
     props.hostClient,
   );
-  const [apps, setApps] = useState<readonly ComputerUseInstalledApp[] | null>(null);
+  const [apps, setApps] = useState<readonly InstalledMacApp[] | null>(null);
   const [query, setQuery] = useState("");
-  const viewer = { here: false, machineName: machine.name };
+  // A Windows or Linux computer is never called a Mac.
+  const viewer = { here: false, machineName: machine.name, desktop: view.desktop !== undefined };
   const disabled = busy !== null;
   async function request(
     input:
@@ -75,7 +82,14 @@ export function ComputerUseBlock(props: {
       idempotencyKey: mutationIdempotencyKey(`computer-app:${machine.id}`),
       input:
         input.kind === "app"
-          ? { ...input, definitionId: view.definition.id, runnerId: machine.id }
+          ? {
+              kind: "app",
+              access: input.access,
+              // A Windows or Linux app rides beside the Mac-only `app` slot.
+              ...splitDesktopAppIdentity(input.app),
+              definitionId: view.definition.id,
+              runnerId: machine.id,
+            }
           : { ...input, runnerId: machine.id },
     });
     if (result.type !== "integration.computer.setup.request")
@@ -102,17 +116,22 @@ export function ComputerUseBlock(props: {
       {view.state.kind === "unavailable" || view.state.kind === "permission-required" ? (
         <AppText role="secondary">{computerUseStatusLine(view, viewer)}</AppText>
       ) : null}
-      {view.state.kind === "permission-required" ? (
+      {/* A Windows or Linux driver names its own remedy in the status line, never a macOS grant. */}
+      {view.state.kind === "permission-required" && view.state.missing.length > 0 ? (
         <Notice title="macOS permissions needed" detail={computerUseSetUpFromSteps(machine.name)} />
       ) : null}
-      <SecondaryButton
-        label="Add app"
-        disabled={disabled || view.state.kind === "offline"}
-        onPress={() => run("list", () => listApps(""))}
-      />
+      {/* The installed-apps listing is a Mac's; elsewhere apps arrive as a task asks. */}
+      {viewer.desktop ? null : (
+        <SecondaryButton
+          label="Add app"
+          disabled={disabled || view.state.kind === "offline"}
+          onPress={() => run("list", () => listApps(""))}
+        />
+      )}
       <FailureText detail={failureFor("add-app")} />
       <SectionLabel>App approvals</SectionLabel>
-      {(["ask", "automatic"] as const).map((choice) => (
+      {/* Automatic approval is a Mac's: elsewhere acting takes the person's own pointer. */}
+      {(viewer.desktop ? (["ask"] as const) : (["ask", "automatic"] as const)).map((choice) => (
         <PolicyOption
           key={choice}
           busy={busy === `policy:${choice}`}
@@ -172,7 +191,7 @@ export function ComputerUseBlock(props: {
                       input: {
                         kind: "app",
                         runnerId: machine.id,
-                        app: row.identity,
+                        ...splitDesktopAppIdentity(row.identity),
                         definitionId: view.definition.id,
                         access: "read",
                       },

@@ -1,8 +1,11 @@
 import { rmSync } from "node:fs";
 import path from "node:path";
 import {
+  computerUseDriverProtocolVersion,
   runnerIntegrationsProtocolVersion,
   macOwnerViewVersion,
+  type ComputerUseBridgeDriver,
+  type DriverBackend,
   type RunnerIntegrationsModule,
 } from "@opensteer/protocol";
 import type { HostTransport } from "@opensteer/runner-client";
@@ -61,14 +64,17 @@ export async function prepareIntegrationsModule(options: {
   }
 
   if (platform !== "darwin" && platform !== "linux" && platform !== "win32") return undefined;
-  // No other platform has a helper behind the bridge, so a pair configured
-  // elsewhere opens nothing rather than a socket to a server that cannot exist.
-  const computerUse =
-    platform === "darwin" && options.computerUseBridge
-      ? new ComputerUseHandler({ bridge: options.computerUseBridge })
-      : undefined;
+  // A Mac's bridge reaches the signed Swift helper; a Windows or Linux desktop's
+  // reaches its Driver Protocol v12 driver. Each opens only when the desktop
+  // app minted a bridge for this Runner.
+  const computerUse = options.computerUseBridge
+    ? new ComputerUseHandler({ bridge: options.computerUseBridge })
+    : undefined;
+  const portable = computerUse !== undefined && platform !== "darwin";
+  const driver = portable ? await probeDesktopDriver(computerUse) : undefined;
   let phoneScreens = platform === "darwin" ? options.phoneScreens : undefined;
-  if (computerUse && !phoneScreens) {
+  // The iPhone bridge is the Mac's; a Windows or Linux desktop is never asked for it.
+  if (computerUse && !portable && !phoneScreens) {
     try {
       await computerUse.iphoneRequest(
         "iphone.targets",
@@ -88,6 +94,10 @@ export async function prepareIntegrationsModule(options: {
       ? {
           computerUsePermissions: async () => await computerUse.permissions(),
           helperData: computerUse,
+          desktopDriver: async () => {
+            await computerUse.permissions();
+            return computerUse.driver();
+          },
         }
       : {},
   );
@@ -108,10 +118,10 @@ export async function prepareIntegrationsModule(options: {
     descriptor: {
       // The signed descriptor states shipped protocol support. The status
       // cadence reports transient helper readiness on this same connection.
-      ...(computerUse
+      ...(computerUse && !portable
         ? ({ computerUseVersion: 2, ownerViewVersion: macOwnerViewVersion } as const)
         : {}),
-      ...(computerUse
+      ...(computerUse && !portable
         ? {
             macSessionVersion: 1,
             macWindowVideoVersion: 1,
@@ -122,6 +132,17 @@ export async function prepareIntegrationsModule(options: {
             cardUse: 1,
           }
         : {}),
+      // A Windows or Linux desktop states its v12 driver and nothing Apple: no
+      // protected login text, password sign-in or card use, and no background
+      // input — its driver acts through the person's shared pointer and keyboard.
+      ...(portable
+        ? {
+            computerUseVersion: 2 as const,
+            computerUseDriver: portableDriverDescriptor(platform, driver),
+            // No window video yet: the Host and Runner relay are OS-neutral, but Desktop does
+            // not attach a Windows or Linux driver's media pipe, so none is promised here.
+          }
+        : {}),
       ...(phoneScreens ? { screenDrivers: 1 as const, screenDriverStandby: 1 as const } : {}),
       pluginDataRemoval: 1,
       ...(options.helperBinary ? { appFiles: 1 as const } : {}),
@@ -129,5 +150,44 @@ export async function prepareIntegrationsModule(options: {
       protocolVersion: runnerIntegrationsProtocolVersion,
     },
     providers,
+  };
+}
+
+/** The desktop's first answer, within the budget a Runner start can afford. */
+async function probeDesktopDriver(
+  computerUse: ComputerUseHandler,
+): Promise<ComputerUseBridgeDriver | undefined> {
+  try {
+    await computerUse.permissions({ deadline: Date.now() + 5_000 });
+    return computerUse.driver();
+  } catch {
+    // A driver that is not installed yet is described by what its platform always is.
+    return undefined;
+  }
+}
+
+/**
+ * The descriptor's statement of a Windows or Linux driver. Before the driver
+ * answers, its platform alone decides: neither OS has background input, so it
+ * is stated as shared-desktop input, which the Host leases one task at a time.
+ */
+export function portableDriverDescriptor(
+  platform: "win32" | "linux",
+  driver: ComputerUseBridgeDriver | undefined,
+): NonNullable<RunnerIntegrationsModule["computerUseDriver"]> {
+  const backend: DriverBackend =
+    driver?.capabilities.backend ??
+    (platform === "win32"
+      ? "windows"
+      : process.env["XDG_SESSION_TYPE"] === "wayland" || process.env["WAYLAND_DISPLAY"]
+        ? "linux-wayland"
+        : "linux-x11");
+  const input = driver?.capabilities.input;
+  return {
+    protocolVersion: computerUseDriverProtocolVersion,
+    backend,
+    inputScope: input?.scope ?? "shared-desktop",
+    backgroundControl: false,
+    sharedDesktopInput: input?.sharedDesktopInput ?? true,
   };
 }

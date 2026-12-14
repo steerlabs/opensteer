@@ -1,8 +1,11 @@
 import {
   macSessionProblem,
+  physicalInputSeatMaxLeaseMs,
   type MacSessionState,
   type DeviceAvailability,
   type PhoneDisplayView,
+  type PhysicalInputSeatConsent,
+  type PhysicalInputSeatLease,
 } from "@opensteer/protocol";
 import { sameDeviceDriver } from "./device-drivers.js";
 import type { ComputerTargetId } from "../computer-apps/computer-app-hub.js";
@@ -250,6 +253,16 @@ export type ComputerUseHolding =
  * The key a holder of this on one computer is indexed by. A bundle identifier
  * never contains a colon, so a display's key cannot be any app's.
  */
+/** The `holders` key of a shared-desktop computer's Physical Input Seat. */
+export const computerUseInputSeatHolderKey = "input-seat";
+
+interface InputSeat {
+  readonly leaseId: string;
+  readonly session: Session;
+  readonly since: number;
+  readonly consent: PhysicalInputSeatConsent;
+}
+
 export function computerUseHolderKey(holding: ComputerUseHolding): string {
   return holding.kind === "app" ? holding.appKey : `display:${holding.definitionId}`;
 }
@@ -359,6 +372,16 @@ export type ComputerUseDispatchResult =
 export interface ComputerUseMachineOption {
   readonly macSession?: MacSessionState;
   readonly name: string;
+  /**
+   * Only on a Windows or Linux computer, whose acting takes the person's pointer: a Mac's option
+   * stays what it was, so an option without one is a Mac's. Automatic approval is a Mac's alone.
+   */
+  readonly platform?: ComputerAppPlatform;
+  /**
+   * On a Windows or Linux computer, whether its driver can act, apart from whether it can see:
+   * `state` and `ready` there say whether it can be viewed. Absent on a Mac.
+   */
+  readonly actState?: "ready" | "permission-required" | "unavailable";
   /** Whether that computer reports the definition ready right now. */
   readonly ready: boolean;
   readonly state: "offline" | "ready" | "permission-required" | "unavailable";
@@ -446,6 +469,7 @@ export interface ComputerUseServiceOptions {
         | "deviceStatus"
         | "withDeviceAdmission"
         | "ensureScreenDriverReachable"
+        | "inputSeatRequired"
       >
     >;
   /**
@@ -638,6 +662,12 @@ export class ComputerUseService {
    * claim; a display is entered when it is reserved, before the frame leaves.
    */
   readonly #appOwners = new Map<ComputerTargetId, Map<string, Session>>();
+  /**
+   * The Physical Input Seat of each computer whose driver acts through the person's own pointer
+   * and keyboard: one holder per graphical session (one per computer, whose desktop app serves
+   * the signed-in session), held under the consent of exactly one approved app.
+   */
+  readonly #inputSeats = new Map<ComputerTargetId, InputSeat>();
   readonly #listMachines: ComputerUseServiceOptions["listMachines"];
   /**
    * A person's Stop applies to this Run/Mac pair until that Run ends. It holds
@@ -1163,6 +1193,12 @@ export class ComputerUseService {
             throw error;
           }
         }
+        if (
+          operation === "act" &&
+          target.kind === "app" &&
+          this.#hub.inputSeatRequired?.(session.deviceId) === true
+        )
+          this.#takeInputSeat(session, computerAppIdentityKey(target.app));
         if (target.kind === "app") addedApp = this.#rememberApp(session, target.app);
         else this.#reserveDisplay(session, target.definitionId);
         if (savedDeadline !== undefined) timeoutMs = Math.max(1, savedDeadline - this.#now());
@@ -1597,6 +1633,8 @@ export class ComputerUseService {
     const owners = this.#appOwners.get(session.deviceId);
     for (const [app, holder] of owners ?? []) if (holder === session) owners?.delete(app);
     if (owners?.size === 0) this.#appOwners.delete(session.deviceId);
+    if (this.#inputSeats.get(session.deviceId)?.session === session)
+      this.#inputSeats.delete(session.deviceId);
     if (session.activityTimer) clearTimeout(session.activityTimer);
     if (session.actingTimer) clearTimeout(session.actingTimer);
     if (session.confirmed) this.#onSessionsChanged();
@@ -1744,20 +1782,41 @@ export class ComputerUseService {
               : machine.definitionId === undefined || machine.definitionId === definitionId) &&
             owners.get(machine.deviceId)?.effectiveOwner === ownerUserId,
         )
-        .map(({ name, deviceId, availability, setup }) => {
+        .map(({ name, deviceId, availability, setup, platform }) => {
           const status = live.get(deviceId)?.status;
+          // A Windows or Linux desktop is ready to be seen apart from being operated: acting
+          // takes the person's pointer, and a driver can be granted capture without input.
+          const portable =
+            definitionId === computerUseDefinitionId &&
+            (platform === "win32" || platform === "linux");
+          const viewed = portable
+            ? status?.operations.filter((operation) => operation.operation !== "act")
+            : status?.operations;
           const grantsReady =
-            !!status?.operations.length &&
-            status.operations.every((operation) => operation.state === "ready");
+            !!viewed?.length && viewed.every((operation) => operation.state === "ready");
+          const acting = portable
+            ? status?.operations.find((operation) => operation.operation === "act")
+            : undefined;
           const attached = this.#hub.attached(deviceId, definitionId);
           const macSession =
-            attached && grantsReady && definitionId === computerUseDefinitionId
-              ? status.macSession
+            attached && grantsReady && definitionId === computerUseDefinitionId && !portable
+              ? status?.macSession
               : undefined;
           const ready = attached && grantsReady && !macSessionProblem(macSession);
           return {
             ...(macSession ? { macSession } : {}),
             name,
+            ...(portable
+              ? {
+                  platform,
+                  actState:
+                    ready && acting?.state === "ready"
+                      ? ("ready" as const)
+                      : acting?.state === "permission-required"
+                        ? ("permission-required" as const)
+                        : ("unavailable" as const),
+                }
+              : {}),
             deviceId,
             ...(availability ? { availability } : {}),
             ...(setup ? { setup } : {}),
@@ -1800,11 +1859,78 @@ export class ComputerUseService {
     return [...users.keys()].sort().map((key) => tabHolder(users.get(key)!));
   }
 
-  /** The Run holding each app, or the display, on this computer, keyed by `computerUseHolderKey`. */
+  /**
+   * The Run holding each app, or the display, on this computer, keyed by `computerUseHolderKey`;
+   * on a shared-desktop computer also the Run holding its input seat, under
+   * `computerUseInputSeatHolderKey`, which every app there waits on.
+   */
   holders(deviceId: ComputerTargetId): ReadonlyMap<string, { readonly runId: RunId }> {
-    return new Map(
+    const holders = new Map(
       [...(this.#appOwners.get(deviceId) ?? [])].map(([app, { runId }]) => [app, { runId }]),
     );
+    const seat = this.#liveInputSeat(deviceId);
+    if (seat) holders.set(computerUseInputSeatHolderKey, { runId: seat.session.runId });
+    return holders;
+  }
+
+  /** This computer's Physical Input Seat as the driver protocol spells it, or null if it has none held. */
+  inputSeat(deviceId: ComputerTargetId): PhysicalInputSeatLease | null {
+    const seat = this.#liveInputSeat(deviceId);
+    if (!seat) return null;
+    return {
+      leaseId: seat.leaseId,
+      graphicalSessionId: String(deviceId),
+      state: "held",
+      holder: { sessionId: seat.session.sessionId, runId: seat.session.runId },
+      consent: seat.consent,
+      since: new Date(seat.since).toISOString(),
+    };
+  }
+
+  #liveInputSeat(deviceId: ComputerTargetId): InputSeat | undefined {
+    const seat = this.#inputSeats.get(deviceId);
+    if (!seat) return undefined;
+    const session = seat.session;
+    const live =
+      this.#sessions.get(
+        sessionKey(session.runId, session.authority.bindingGeneration, session.deviceId),
+      ) === session && Date.parse(seat.consent.expiresAt) > this.#now();
+    if (!live) this.#inputSeats.delete(deviceId);
+    return live ? seat : undefined;
+  }
+
+  /**
+   * Takes this computer's Physical Input Seat for one act, inside its admission turn.
+   *
+   * Another session's live seat refuses the act before anything is sent: two tasks never
+   * share one pointer. The consent is the one app this act's approval names, and it is
+   * never widened: acting in another app re-takes the seat under that app's own approval,
+   * as a new lease, and nothing here ever stretches a consent to a window it did not name
+   * or to the whole display. A consent lasts at most `physicalInputSeatMaxLeaseMs`; the
+   * next act after that takes a new one, which the dispatch has just re-authorized.
+   */
+  #takeInputSeat(session: Session, appKey: string): void {
+    const now = this.#now();
+    const seat = this.#liveInputSeat(session.deviceId);
+    if (seat && seat.session !== session)
+      throw new ComputerUseError(
+        "busy",
+        `Another task is using the pointer and keyboard on ${session.deviceName}. On this computer one task at a time can operate apps, through the person's own mouse and keyboard. Nothing was performed.`,
+        true,
+      );
+    if (seat?.consent.appKey === appKey) return;
+    this.#inputSeats.set(session.deviceId, {
+      leaseId: randomUUID(),
+      session,
+      since: now,
+      consent: {
+        scope: "app",
+        appKey,
+        grantedAt: new Date(now).toISOString(),
+        expiresAt: new Date(now + physicalInputSeatMaxLeaseMs).toISOString(),
+      },
+    });
+    this.#onSessionsChanged();
   }
 
   // ---- ending ----------------------------------------------------------

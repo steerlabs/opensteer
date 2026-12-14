@@ -12,7 +12,7 @@ import type { UserId } from "@opensteer/core";
 import type {
   DisplayProducerSource,
   DisplayStreamId,
-  MacWindowTarget,
+  NativeWindowTarget,
   RunnerAuxiliaryFrameFence,
 } from "@opensteer/protocol";
 import type { ComputerTargetId } from "../computer-apps/computer-app-hub.js";
@@ -23,7 +23,7 @@ export interface NativeCaptureTarget {
   readonly targetKey: string;
   readonly runnerId: ComputerTargetId;
   readonly fence: RunnerAuxiliaryFrameFence & { readonly module: "integrations" };
-  readonly target: MacWindowTarget;
+  readonly target: NativeWindowTarget;
 }
 
 export interface NativeCapture extends NativeCaptureTarget {

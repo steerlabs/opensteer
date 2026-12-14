@@ -14,6 +14,7 @@
 import type {
   ComputerAppErrorCode,
   ComputerAppRemedy,
+  PermissionRemedyCode,
   ComputerAppState,
 } from "@opensteer/protocol";
 import type { z } from "zod";
@@ -49,6 +50,8 @@ export interface ComputerAppOperationInspection {
   readonly state: ComputerAppState;
   readonly detail: string | null;
   readonly remedy: ComputerAppRemedy | null;
+  /** The structured driver-protocol-12 remedy, sent only to a Host that negotiated it. */
+  readonly remedyCode?: PermissionRemedyCode | undefined;
 }
 
 /**

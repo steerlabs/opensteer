@@ -22,6 +22,7 @@ import {
   ComputerAppIdentitySchema,
   ComputerAppIdentityViewSchema,
   ComputerUseAppApprovalSchema,
+  DesktopAppIdentitySchema,
   computerAppIdentityKey,
   type ComputerAppIdentity,
 } from "@opensteer/integration-core/computer-app";
@@ -40,6 +41,11 @@ import {
 } from "./password-sign-in.js";
 
 import { ComputerUseSessionIdSchema, type ComputerUseSessionId } from "./computer-use-id.js";
+import {
+  DesktopSessionStateSchema,
+  PermissionRemedyCodeSchema,
+  PhysicalInputSeatLeaseSchema,
+} from "./computer-use-desktop.js";
 export { ComputerUseSessionIdSchema, type ComputerUseSessionId } from "./computer-use-id.js";
 
 /** Nothing was sent to the Mac before the request's deadline passed. */
@@ -160,7 +166,8 @@ export const computerUseUpdateSentence = "Update Opensteer to let agents use its
 
 export const ComputerUseInstalledAppSchema = z.strictObject({
   iconPng: Base64Schema.max(computerUseIconMaxBase64Length).optional(),
-  identity: ComputerAppIdentitySchema,
+  /** A Mac app as protocol 11 spells it, or a Windows or Linux app from a v12 driver. */
+  identity: DesktopAppIdentitySchema,
   running: z.boolean(),
 });
 export type ComputerUseInstalledApp = z.infer<typeof ComputerUseInstalledAppSchema>;
@@ -174,7 +181,7 @@ export type ComputerUseInstalledApp = z.infer<typeof ComputerUseInstalledAppSche
  */
 export const ComputerUseResolvedAppSchema = z.strictObject({
   allowed: z.boolean(),
-  identity: ComputerAppIdentitySchema,
+  identity: DesktopAppIdentitySchema,
   path: z.string().min(1).max(4_096),
   reason: z.string().min(1).max(1_000).nullable(),
   risk: ComputerUseRiskSchema,
@@ -190,7 +197,12 @@ export type ComputerUseResolvedApp = z.infer<typeof ComputerUseResolvedAppSchema
  */
 export const ComputerUseSessionAppSchema = z.strictObject({
   access: ComputerUseAccessSchema,
-  identity: ComputerAppIdentitySchema,
+  /**
+   * A Mac app exactly as protocol 11 spells it, or a tagged Windows or Linux app for a v12
+   * driver. Desktop refuses a Windows or Linux identity before it could reach a Mac helper,
+   * so the Swift wire never carries one.
+   */
+  identity: DesktopAppIdentitySchema,
 });
 export type ComputerUseSessionApp = z.infer<typeof ComputerUseSessionAppSchema>;
 
@@ -343,7 +355,8 @@ export type ComputerUseScreenshot = z.infer<typeof ComputerUseScreenshotSchema>;
 /** A full snapshot of one bound window; indices are reassigned on each observation. */
 export const ComputerUseObservationSchema = z
   .strictObject({
-    app: ComputerAppIdentitySchema,
+    /** A Mac app exactly as protocol 11 spells it; a Windows or Linux app from a v12 driver. */
+    app: DesktopAppIdentitySchema,
     capturedAt: IsoDateTimeSchema,
     elementCount: z.number().int().nonnegative().max(computerUseMaxElements),
     focusChanged: z.boolean(),
@@ -627,6 +640,25 @@ export const MachineComputerUseSchema = z.object({
 
   sessions: z.array(ComputerUseSessionSummarySchema),
   state: ComputerUseMachineStateSchema,
+  /**
+   * A Windows or Linux computer's computer use, per operation: a desktop that can be seen
+   * but not operated is `view: "ready"` with `act` naming what it needs. `state` stays the
+   * summary older clients read. Absent on a Mac, whose helper both sees and acts.
+   */
+  desktop: z
+    .object({
+      view: ComputerUseMachineStateSchema,
+      act: ComputerUseMachineStateSchema,
+      /** Structured remedies, never read from a sentence. */
+      remedyCodes: z.array(PermissionRemedyCodeSchema).max(16),
+      session: DesktopSessionStateSchema.optional(),
+      /** Acting takes the person's one pointer and keyboard; the seat says who holds them. */
+      inputSeat: PhysicalInputSeatLeaseSchema.optional(),
+      sharedDesktopInput: z.boolean(),
+    })
+    // A remedy or session a newer Host names drops this block, never the machines list.
+    .optional()
+    .catch(undefined),
 });
 export type MachineComputerUse = z.infer<typeof MachineComputerUseSchema>;
 

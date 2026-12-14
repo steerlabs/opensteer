@@ -92,6 +92,8 @@ import {
   computerUseHeadline,
   computerUseToolRequiredSentence,
   computerUseUpdateMacSentence,
+  permissionRemedyLegacyRemedy,
+  type PermissionRemedyCode,
   type RunnerRunFileResult,
 } from "@opensteer/protocol";
 import type { RunnerRegistry } from "@opensteer/orchestration";
@@ -1188,10 +1190,35 @@ export class DeviceService {
           : undefined);
       if (!problem) throw error;
       const deviceId = phone?.deviceId ?? machine?.deviceId;
-      const platform = phone ? "android" : "macos";
+      const platform = phone
+        ? "android"
+        : machine?.platform === "win32"
+          ? "windows"
+          : machine?.platform === "linux"
+            ? "linux"
+            : "macos";
       let permission: string | undefined;
       let permissionState: string | undefined;
-      if (problem.code === "permission_required" || error.code === "permission-required") {
+      // A driver-protocol-12 computer names its remedy as a code on its status; that code,
+      // not the sentence, decides what is asked for. The sentence is read only for a Mac
+      // whose helper predates codes.
+      const remedyCode =
+        machine && (problem.code === "permission_required" || error.code === "permission-required")
+          ? this.#computerApps
+              .appStatus(machine.deviceId, computerUseDefinitionId)
+              ?.operations.find(
+                (entry) =>
+                  entry.remedyCode !== undefined &&
+                  entry.state !== "ready" &&
+                  (operation === "act") === (entry.operation === "act"),
+              )?.remedyCode
+          : undefined;
+      if (platform === "windows" || platform === "linux") {
+        // Nothing on Windows or Linux is a macOS grant; the refusal carries its code instead.
+      } else if (remedyCode && legacyRemedyPermission(remedyCode)) {
+        permission = legacyRemedyPermission(remedyCode)!;
+        permissionState = "denied";
+      } else if (problem.code === "permission_required" || error.code === "permission-required") {
         const lower = `${error.message} ${problem.message} ${problem.next ?? ""}`.toLowerCase();
         permission =
           platform === "android" || lower.includes("phone settings")
@@ -1226,6 +1253,7 @@ export class DeviceService {
                   ...(name ? { deviceName: name } : {}),
                   platform,
                   ...(permission ? { permission } : {}),
+                  ...(remedyCode ? { remedyCode } : {}),
                   ...(permissionState ? { permissionState } : {}),
                 },
               }
@@ -2642,4 +2670,15 @@ function callerRequester(
   caller: { readonly agentBindingId: string },
 ): IntegrationRequester {
   return { ownerUserId, agentBindingId: caller.agentBindingId };
+}
+
+/** The device permission a macOS remedy code names, or null for one that is not a Mac grant. */
+function legacyRemedyPermission(code: PermissionRemedyCode): string | null {
+  const remedy = permissionRemedyLegacyRemedy(code);
+  return remedy === "screen-recording" ||
+    remedy === "accessibility" ||
+    remedy === "full-disk-access" ||
+    remedy === "automation"
+    ? remedy
+    : null;
 }

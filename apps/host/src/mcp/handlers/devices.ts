@@ -1,3 +1,4 @@
+import { computerAppIdentityKey, macAppIdentityOf } from "@opensteer/integration-core/computer-app";
 import { createHash } from "node:crypto";
 import { immediateRequestResult, requestResult as domainRequestResult } from "../request-result.js";
 import { connectionComputerKinds } from "@opensteer/agent-tools";
@@ -178,7 +179,8 @@ export class DeviceToolHandlers {
           (row.platform === "macos" ||
             row.platform === "android" ||
             row.platform === "ios" ||
-            row.platform === "linux")
+            row.platform === "linux" ||
+            row.platform === "windows")
         ) {
           platform = row.platform;
         }
@@ -192,6 +194,7 @@ export class DeviceToolHandlers {
       platform,
       capability: typeof error.capability === "string" ? error.capability : undefined,
       permission: context?.permission,
+      remedyCode: context?.remedyCode,
       permissionState: context?.permissionState,
       minVersion: context?.minVersion,
     });
@@ -655,11 +658,15 @@ export class DeviceToolHandlers {
         access.machines,
         authority,
       );
-      const apps = installed.apps.map(({ identity }) => ({
-        name: identity.displayName,
-        bundleId: identity.bundleId,
-        ...access.app(machine, identity),
-      }));
+      const apps = installed.apps.map(({ identity }) => {
+        // A Windows or Linux app is named by its storage key where a Mac app's bundle id goes.
+        const key = macAppIdentityOf(identity)?.bundleId ?? computerAppIdentityKey(identity);
+        return {
+          name: identity.displayName,
+          bundleId: key,
+          ...access.app(machine, { displayName: identity.displayName, bundleId: key }),
+        };
+      });
       return {
         computer: { computerId: deviceId, name: machine.name, ...access.machine(machine), apps },
         total: installed.total,

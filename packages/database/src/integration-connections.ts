@@ -1,3 +1,7 @@
+import {
+  parseStoredDesktopAppIdentity,
+  splitDesktopAppIdentity,
+} from "@opensteer/integration-core/computer-app";
 import { sql } from "kysely";
 import { DeviceIdSchema, type DeviceId, type UserId } from "@opensteer/core";
 import {
@@ -32,13 +36,18 @@ export function integrationConnectionFromRow(
   const deviceId =
     row.deviceId ??
     (row.connectionKind === "computer" && row.runnerId ? DeviceIdSchema.parse(row.runnerId) : null);
+  const stored = parseStoredDesktopAppIdentity(row.computerApp);
   return DeviceIntegrationConnectionSummarySchema.parse({
     accountIdentifier: row.accountIdentifier,
     computer:
       row.connectionKind === "computer" && row.computerAccess && deviceId
         ? {
             access: row.computerAccess,
-            app: row.computerApp,
+            // A Mac app stays in `app`; a Windows or Linux one travels beside it.
+            // An unreadable column is still refused by the strict parse, as it always was.
+            ...(stored === null && row.computerApp !== null
+              ? { app: row.computerApp }
+              : splitDesktopAppIdentity(stored)),
             deviceId,
             blockedAt: row.computerBlockedAt?.toISOString() ?? null,
             policyRevision: row.computerPolicyRevision,

@@ -39,7 +39,7 @@ import { revokeChannelConnectionsInTransaction } from "./channel-deliveries.js";
 import { jsonValue } from "./store-primitives.js";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import {
-  type ComputerAppIdentity,
+  type CanonicalDesktopAppIdentity,
   IntegrationConnectionRequirementSchema,
   IntegrationDefinitionIdSchema,
   IntegrationDefinitionSummarySchema,
@@ -369,7 +369,8 @@ export type RevokeComputerConnectionSelector =
 
 /** What a removal took back, so a caller can end the sessions that were using it. */
 export interface RemovedComputerApp {
-  readonly app: ComputerAppIdentity | null;
+  /** The stored identity: a Mac app untagged, a Windows or Linux app tagged. */
+  readonly app: CanonicalDesktopAppIdentity | null;
   readonly appKey: string | null;
   readonly connectionId: IntegrationConnectionId;
   readonly definitionId: string | null;

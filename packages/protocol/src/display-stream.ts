@@ -109,6 +109,36 @@ export const MacWindowTargetSchema = z.strictObject({
   editingVersion: z.literal(1).optional(),
 });
 export type MacWindowTarget = z.infer<typeof MacWindowTargetSchema>;
+
+/**
+ * A window or display a Windows or Linux driver minted a binding for, the
+ * portable sibling of `mac-window`: the same opaque, process- and
+ * lifetime-bound token, naming the platform so a binding is never replayed on
+ * a driver of another OS.
+ */
+export const PortableWindowTargetSchema = z.strictObject({
+  kind: z.literal("native-window"),
+  platform: z.enum(["windows", "linux"]),
+  bindingId: z.uuid(),
+  editingVersion: z.literal(1).optional(),
+});
+export const PortableDisplayTargetSchema = z.strictObject({
+  kind: z.literal("native-display"),
+  platform: z.enum(["windows", "linux"]),
+  bindingId: z.uuid(),
+  /** Only returned to a Host that offered owner input on resolution, as on a window. */
+  editingVersion: z.literal(1).optional(),
+});
+/**
+ * Every target a streamed window or display can have. `mac-window` stays exactly
+ * what it was, so a Mac and every peer that only knows it are unchanged.
+ */
+export const NativeWindowTargetSchema = z.discriminatedUnion("kind", [
+  MacWindowTargetSchema,
+  PortableWindowTargetSchema,
+  PortableDisplayTargetSchema,
+]);
+export type NativeWindowTarget = z.infer<typeof NativeWindowTargetSchema>;
 export const displayFirstFrameTimeoutMs = 30_000;
 export const macDisplayMaxWindows = 2;
 export const macDisplayMaxWarmWindows = 1;
@@ -128,7 +158,7 @@ export const DisplayDataTicketClaimsSchema = z.strictObject({
   module: z.literal("integrations"),
   nonce: z.string().regex(/^[A-Za-z0-9_-]{32,255}$/),
   display: z.literal("main"),
-  target: MacWindowTargetSchema.optional(),
+  target: NativeWindowTargetSchema.optional(),
   streamId: DisplayStreamIdSchema,
   type: z.literal("opensteer.display.data-ticket"),
 });

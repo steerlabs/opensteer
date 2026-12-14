@@ -48,6 +48,8 @@ export type MachineModuleSummary = z.infer<typeof MachineModuleSummarySchema>;
 
 export const MachineAppStatusSchema = z.object({
   ...ComputerAppStatusEntrySchema.shape,
+  desktopSession: ComputerAppStatusEntrySchema.shape.desktopSession.catch(undefined),
+  inputSeat: ComputerAppStatusEntrySchema.shape.inputSeat.catch(undefined),
   // Host responses are forward tolerant at every reachable object. A newer
   // Host may add operation facts without making an older app reject the
   // entire machines list.
@@ -56,6 +58,7 @@ export const MachineAppStatusSchema = z.object({
       z.object({
         ...ComputerAppOperationStatusSchema.shape,
         access: ComputerAppOperationStatusSchema.shape.access.catch(undefined),
+        remedyCode: ComputerAppOperationStatusSchema.shape.remedyCode.catch(undefined),
       }),
     )
     .max(64),

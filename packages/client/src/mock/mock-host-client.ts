@@ -11949,7 +11949,10 @@ class MockHostState {
     readonly query?: string | undefined;
     readonly runnerId: string;
   }): {
-    apps: ComputerUseInstalledApp[];
+    // The preview's computers are Macs: their apps are Mac identities, as `apps` reads them.
+    apps: (Omit<ComputerUseInstalledApp, "identity"> & {
+      identity: Extract<ComputerUseInstalledApp["identity"], { bundleId: string }>;
+    })[];
     total: number;
     unavailableReason?: "offline" | "not-ready";
   } {

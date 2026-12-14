@@ -49,6 +49,8 @@ export interface RunnerModuleStream {
   readonly screenDriverStandby?: 1;
   readonly passwordSignIn?: 2;
   readonly macSessionVersion?: 1;
+  /** The Host reads driver-protocol-12 status: remedy codes, desktop session, input seat. */
+  readonly computerUseDriver?: 12;
   readonly fence: RunnerAuxiliaryFrameFence;
   /** Present on a browser stream so the relay can verify attach tickets. */
   readonly browserAttachPublicKeys:

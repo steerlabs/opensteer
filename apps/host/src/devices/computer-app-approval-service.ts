@@ -29,8 +29,11 @@ import {
   computerAppIdentityKey,
   computerAppNamesApp,
   computerAppUsesSessions,
+  desktopAppKey,
   isComputerAppDefinition,
-  type ComputerAppIdentity,
+  macAppIdentityOf,
+  type DesktopAppIdentity,
+  type PortableDesktopAppIdentity,
 } from "@opensteer/integration-core/computer-app";
 import {
   integrationAccessCovers,
@@ -256,12 +259,15 @@ export class ComputerAppApprovalService {
         code: "forbidden",
         message: "Only this computer’s owner can answer its approvals.",
       });
-    let app = null;
-    if (request.app) {
+    let resolved = null;
+    // A Mac app is asked for by its bundle id; a Windows or Linux one by its opaque app key,
+    // which its v12 driver resolves to the same identity or refuses.
+    const wanted = request.app ?? request.desktopApp ?? null;
+    if (wanted) {
       try {
         if (!this.#computerUse) throw new Error("Helper unavailable");
-        app = await this.#computerUse.resolveApp({
-          app: request.app.bundleId,
+        resolved = await this.#computerUse.resolveApp({
+          app: request.app ? request.app.bundleId : desktopAppKey(wanted),
           deviceId: request.deviceId,
         });
       } catch {
@@ -271,23 +277,35 @@ export class ComputerAppApprovalService {
             "Can't verify this app right now. Check that its computer is online and try again.",
         });
       }
-      if (!app.allowed)
+      if (!resolved.allowed)
         throw new OpensteerError({
           code: "forbidden",
-          message: app.reason ?? "This app cannot be used by agents.",
+          message: resolved.reason ?? "This app cannot be used by agents.",
         });
-      if (!computerAppIdentitiesEqual(app.identity, request.app))
+      if (!computerAppIdentitiesEqual(resolved.identity, wanted))
         throw new OpensteerError({
           code: "conflict",
           reason: computerAppApprovalChangedReason,
           message: "This app changed since it was requested. Request access again.",
         });
     }
+    // A Mac app answers in `app`, as every client reads it; a Windows or Linux one beside it.
+    const mac = resolved && macAppIdentityOf(resolved.identity);
+    const app = resolved && mac ? { ...resolved, identity: mac } : null;
+    const desktopApp =
+      resolved && !mac
+        ? { ...resolved, identity: resolved.identity as PortableDesktopAppIdentity }
+        : undefined;
     const name =
-      request.app?.displayName ??
+      wanted?.displayName ??
       request.server?.installationTitle ??
       this.#definitions.find(({ id }) => id === request.definitionId)?.name;
-    return { request, app, ...(name === undefined ? {} : { name }) };
+    return {
+      request,
+      app,
+      ...(desktopApp ? { desktopApp } : {}),
+      ...(name === undefined ? {} : { name }),
+    };
   }
 
   async respondComputerAppSetup(input: {
@@ -673,7 +691,15 @@ export class ComputerAppApprovalService {
   async #requireMacForAutomatic(deviceId: DeviceId, ownerUserId: UserId): Promise<void> {
     const macs =
       (await this.#computerUse?.eligibleMachines(ownerUserId, computerUseDefinitionId)) ?? [];
-    if (!macs.some((mac) => mac.deviceId === deviceId)) {
+    // `macos-app` also serves Windows and Linux computers, whose acting takes the person's own
+    // pointer: "any app" there would widen one approval to the whole desktop without asking,
+    // so the policy stays a Mac's. Only those computers' options name a platform.
+    if (
+      !macs.some(
+        (mac) =>
+          mac.deviceId === deviceId && (mac.platform === undefined || mac.platform === "darwin"),
+      )
+    ) {
       throw new OpensteerError({ code: "bad_request", message: automaticApprovalMacOnlyRefusal });
     }
   }
@@ -751,13 +777,19 @@ export class ComputerAppApprovalService {
         ...(policies.get(machine.deviceId)!.accessPolicy === undefined
           ? {}
           : { accessPolicy: policies.get(machine.deviceId)!.accessPolicy as unknown }),
-        apps: (byRunner.get(machine.deviceId) ?? []).flatMap((connection) =>
-          connection.definitionId === computerUseDefinitionId && connection.computer?.app
+        apps: (byRunner.get(machine.deviceId) ?? []).flatMap((connection) => {
+          // A Windows or Linux app is keyed by its storage key where a Mac app's bundle id goes:
+          // one lowercase string every lookup here already compares.
+          const identity = connection.computer?.app ?? connection.computer?.desktopApp ?? null;
+          return connection.definitionId === computerUseDefinitionId &&
+            connection.computer &&
+            identity
             ? [
                 {
-                  name: connection.computer.app.displayName,
-                  bundleId: connection.computer.app.bundleId,
-                  teamId: connection.computer.app.teamId,
+                  name: identity.displayName,
+                  bundleId:
+                    macAppIdentityOf(identity)?.bundleId ?? computerAppIdentityKey(identity),
+                  teamId: macAppIdentityOf(identity)?.teamId ?? null,
                   access: connection.computer.access,
                   status: connection.computer.blockedAt
                     ? ("blocked" as const)
@@ -765,8 +797,8 @@ export class ComputerAppApprovalService {
                   connectionId: connection.id,
                 },
               ]
-            : [],
-        ),
+            : [];
+        }),
       })),
       phones: inventory.phones.map((phone) => {
         const connection = (byRunner.get(phone.deviceId) ?? []).find(
@@ -1124,7 +1156,7 @@ export class ComputerAppApprovalService {
   async #decide(
     computerUse: ComputerUseApprovalGateway,
     ask: {
-      readonly app: ComputerAppIdentity | null;
+      readonly app: DesktopAppIdentity | null;
       readonly computer: string;
       readonly definition: ComputerAppDefinition;
       readonly input: Omit<

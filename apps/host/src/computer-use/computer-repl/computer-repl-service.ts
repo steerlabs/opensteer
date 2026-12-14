@@ -7,7 +7,11 @@ import {
   type DevicePermissionKey,
   type DevicePermissionState,
 } from "@opensteer/core";
-import { computerUseRequestMayHaveEffect } from "@opensteer/protocol";
+import {
+  computerUseRequestMayHaveEffect,
+  PermissionRemedyCodeSchema,
+  type PermissionRemedyCode,
+} from "@opensteer/protocol";
 import { systemClock, type Clock } from "@opensteer/shared/clock";
 import { delay } from "@opensteer/shared/delay";
 import type { z } from "zod";
@@ -80,8 +84,9 @@ interface Call<Request> {
   lastDeviceNeedError?: {
     readonly code: string;
     readonly deviceName?: string;
-    readonly platform?: "macos" | "android" | "ios" | "linux";
+    readonly platform?: "macos" | "android" | "ios" | "linux" | "windows";
     readonly permission?: DevicePermissionKey;
+    readonly remedyCode?: PermissionRemedyCode;
     readonly permissionState?: DevicePermissionState;
     readonly minVersion?: string;
   };
@@ -130,8 +135,10 @@ const settledDeadlineErrors = new WeakSet<ReplFailure>();
 export interface ReplFailureContext {
   readonly hadEffect: boolean;
   readonly deviceName?: string;
-  readonly platform?: "macos" | "android" | "ios" | "linux";
+  readonly platform?: "macos" | "android" | "ios" | "linux" | "windows";
   readonly permission?: DevicePermissionKey;
+  /** The driver's structured remedy, so no reader matches a sentence. */
+  readonly remedyCode?: PermissionRemedyCode;
   readonly permissionState?: DevicePermissionState;
   readonly minVersion?: string;
 }
@@ -550,9 +557,11 @@ export class ReplService<Request extends AnyReplRequest> {
           details.platform === "macos" ||
           details.platform === "android" ||
           details.platform === "ios" ||
-          details.platform === "linux"
+          details.platform === "linux" ||
+          details.platform === "windows"
             ? details.platform
             : undefined;
+        const remedyCode = PermissionRemedyCodeSchema.safeParse(details.remedyCode).data;
         const permission =
           typeof details.permission === "string"
             ? (details.permission as DevicePermissionKey)
@@ -562,12 +571,13 @@ export class ReplService<Request extends AnyReplRequest> {
             ? (details.permissionState as DevicePermissionState)
             : undefined;
         const minVersion = typeof details.minVersion === "string" ? details.minVersion : undefined;
-        if (deviceName || platform || permission || permissionState || minVersion) {
+        if (deviceName || platform || permission || remedyCode || permissionState || minVersion) {
           call.lastDeviceNeedError = {
             code: failure.code,
             ...(deviceName ? { deviceName } : {}),
             ...(platform ? { platform } : {}),
             ...(permission ? { permission } : {}),
+            ...(remedyCode ? { remedyCode } : {}),
             ...(permissionState ? { permissionState } : {}),
             ...(minVersion ? { minVersion } : {}),
           };
@@ -939,6 +949,7 @@ export class ReplService<Request extends AnyReplRequest> {
         ...(meta?.deviceName ? { deviceName: meta.deviceName } : {}),
         ...(meta?.platform ? { platform: meta.platform } : {}),
         ...(meta?.permission ? { permission: meta.permission } : {}),
+        ...(meta?.remedyCode ? { remedyCode: meta.remedyCode } : {}),
         ...(meta?.permissionState ? { permissionState: meta.permissionState } : {}),
         ...(meta?.minVersion ? { minVersion: meta.minVersion } : {}),
       });

@@ -12,6 +12,8 @@ import {
   macWindowVideoParams,
   displayMaxEnvelopeBytes,
   computerUseBridgePasswordsResults,
+  ComputerUseBridgePermissionsResultSchema,
+  type ComputerUseBridgeDriver,
   type PasswordSignInAuthorityCommand,
   type PasswordSignInAuthorityEvent,
   type LoginReceiverKey,
@@ -80,6 +82,8 @@ const imessageSendTimeoutMs = 45_000;
 
 const bridgeResults = {
   ...computerUseHelperResults,
+  // The bridge's own answer: a desktop with a v12 driver names it to a Runner that opted in.
+  "permissions.get": ComputerUseBridgePermissionsResultSchema,
   ...computerUseBridgePasswordsResults,
 } satisfies Readonly<Record<ComputerUseBridgeMethod, z.ZodType>>;
 
@@ -263,6 +267,14 @@ export class ComputerUseHandler {
     )
       throw new ComputerUseBridgeError("incompatible-version", computerUseUpdateSentence);
     return permissions;
+  }
+
+  /**
+   * The Driver Protocol v12 driver behind this bridge, as its desktop last described it, or
+   * undefined: a Mac helper that predates v12, or a probe that has not answered yet.
+   */
+  driver(): ComputerUseBridgeDriver | undefined {
+    return this.#readiness?.driver;
   }
 
   /** Revalidate owner media independently of an individual caller's request budget. */

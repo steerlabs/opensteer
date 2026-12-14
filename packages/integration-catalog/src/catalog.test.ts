@@ -38,7 +38,11 @@ describe("device catalog", () => {
       validateJsonSchema(observe?.inputSchema, { operation: "observe", extra: true }),
     ).not.toEqual([]);
     for (const row of config.operations) expect(row.description).toContain("computer_use");
-    expect(config.platforms).toEqual(["darwin"]);
+    // One stable id on every desktop: a Mac's approvals and grants are never re-keyed.
+    expect(config.platforms).toEqual(["darwin", "win32", "linux"]);
+    // Only a Mac is operated in the background; nothing promises it elsewhere.
+    expect(config.accessSummaries.readWrite).toContain("On a Mac this happens in the background");
+    expect(config.accessSummaries.readWrite).toContain("pointer and keyboard");
     expect(config.accessLabels).toEqual({ read: "Can see", readWrite: "Can see and control" });
     expect(
       validateJsonSchema(act?.inputSchema, {

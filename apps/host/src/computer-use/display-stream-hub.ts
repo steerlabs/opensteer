@@ -14,7 +14,7 @@ import {
 import {
   displayInputPatienceMs,
   macOwnerInputViewerReplyMs,
-  type MacWindowTarget,
+  type NativeWindowTarget,
   sameRunnerAuxiliaryFence,
   displaySourceKey,
   type DisplayProducerSource,
@@ -196,7 +196,7 @@ interface Stream extends LaneBase {
  * of its target that is live, at the generation of that capture's picture.
  */
 interface MacControl extends LaneBase {
-  readonly target: MacWindowTarget;
+  readonly target: NativeWindowTarget;
   /** The capture of this target last seen: its events are about this lane. */
   capture: DisplayStreamId | null;
   /** The capture the holder's input went to: its release goes there too. */
@@ -334,7 +334,8 @@ export class DisplayStreamHub {
       socket.close(displayViewerCloseCodes.ended, "Display unsupported");
       return detached;
     }
-    if (live.mac) return await this.#attachControl(source, actor, socket, options, runnerId, live);
+    if (live.mac || live.nativeWindow)
+      return await this.#attachControl(source, actor, socket, options, runnerId, live);
     if (socket.readyState !== socket.OPEN || !this.#sourceLive(source, actor, runnerId))
       return detached;
     let authorized = source.kind === "task-session";

@@ -9,6 +9,11 @@ import { RunMaintenanceSchema, isLoopbackHostname } from "@opensteer/core";
 import { DelegationModelChoiceSchema } from "@opensteer/core";
 import { ComputerFolderSchema, ThreadFolderSchema } from "@opensteer/core";
 import { RunnerSkillMetadataReportSchema } from "./runner-skill-metadata.js";
+import {
+  DriverBackendSchema,
+  InputScopeSchema,
+  computerUseDriverProtocolVersion,
+} from "./computer-use-driver.js";
 import { RunnerSettingsReportSchema } from "./runner-agent-home-settings.js";
 
 import { HostRunFileRequestSchema, RunnerRunFileResultSchema } from "./run-files.js";
@@ -1805,6 +1810,26 @@ export const RunnerIntegrationsModuleSchema = z
       .positive()
       .transform((version) => (version === 1 ? version : undefined))
       .optional(),
+    /**
+     * The Driver Protocol v12 driver behind computer use on a Windows or Linux
+     * computer: its backend and how it delivers input. Read tolerantly — an
+     * unknown backend reads as no driver, never as a Mac.
+     */
+    computerUseDriver: z
+      .object({
+        protocolVersion: z.number().int().positive().max(1_000),
+        backend: z
+          .string()
+          .transform((backend) => DriverBackendSchema.safeParse(backend).data)
+          .optional(),
+        inputScope: z
+          .string()
+          .transform((scope) => InputScopeSchema.safeParse(scope).data)
+          .optional(),
+        backgroundControl: z.boolean(),
+        sharedDesktopInput: z.boolean(),
+      })
+      .optional(),
     platform: ComputerAppPlatformSchema,
     // Android, Mac and iPhone have independent protocol versions.
     protocolVersion: z.number().int().positive().optional(),
@@ -1813,6 +1838,7 @@ export const RunnerIntegrationsModuleSchema = z
     (module) => module.screenDrivers === undefined || module.platform === "darwin",
     "Only Mac integrations can serve screen drivers",
   )
+
   .refine(
     (module) =>
       module.screenDriverStandby === undefined ||
@@ -1838,11 +1864,45 @@ export function runnerSupportsScreenDrivers(module: RunnerIntegrationsModule | u
 }
 
 export function runnerSupportsComputerUse(module: RunnerIntegrationsModule | undefined): boolean {
+  if (
+    module?.protocolVersion !== runnerIntegrationsProtocolVersion ||
+    module.computerUseVersion !== 2
+  )
+    return false;
+  if (module.platform === "darwin") return true;
+  // A Windows or Linux computer has computer use exactly when its desktop names a v12 driver.
   return (
-    module?.platform === "darwin" &&
-    module.protocolVersion === runnerIntegrationsProtocolVersion &&
-    module.computerUseVersion === 2
+    (module.platform === "win32" || module.platform === "linux") &&
+    module.computerUseDriver?.backend !== undefined &&
+    module.computerUseDriver.protocolVersion >= computerUseDriverProtocolVersion
   );
+}
+
+/**
+ * Whether these integrations may offer protected login text, password sign-in or card use.
+ * Password sign-in and card use exist only because a Mac and its Apple account provide them;
+ * protected login text also reaches an Android phone's own fields. A Windows or Linux computer
+ * offers none of them, whatever its descriptor says, so every reader asks through here.
+ */
+export function runnerOffersProtectedInputFeature(
+  module: RunnerIntegrationsModule | undefined,
+  feature: "loginText" | "passwordSignIn" | "cardUse",
+): boolean {
+  if (module === undefined || module[feature] === undefined) return false;
+  if (feature === "loginText") return module.platform === "darwin" || module.platform === "android";
+  return module.platform === "darwin";
+}
+
+/**
+ * Whether acting on this computer takes its one physical input seat: its driver can only act
+ * through the person's shared pointer and keyboard. A Mac's helper acts in the background.
+ */
+export function runnerComputerUseNeedsInputSeat(
+  module: RunnerIntegrationsModule | undefined,
+): boolean {
+  const driver = module?.computerUseDriver;
+  if (!driver || module?.platform === "darwin") return false;
+  return driver.sharedDesktopInput && !driver.backgroundControl;
 }
 
 export function runnerIntegrationsCompatibilityReason(

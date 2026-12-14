@@ -546,6 +546,89 @@ describe("computerUseState", () => {
   });
 });
 
+describe("a Windows or Linux computer", () => {
+  const paint = {
+    platform: "windows" as const,
+    kind: "desktop" as const,
+    appUserModelId: null,
+    packageFamily: null,
+    executableIdentity: "c:\\windows\\system32\\mspaint.exe",
+    publisherIdentity: "CN=Microsoft Corporation",
+    displayName: "Paint",
+  };
+  const desktop = (
+    overrides: Partial<NonNullable<NonNullable<MachineSummary["computerUse"]>["desktop"]>> = {},
+  ) => ({
+    view: "ready" as const,
+    act: "ready" as const,
+    remedyCodes: [],
+    sharedDesktopInput: true,
+    ...overrides,
+  });
+
+  it("lists its apps by name beside the Mac-only slot", () => {
+    const view = computerUseView({
+      connections: [
+        {
+          ...connection("con_1", notes, "read-write"),
+          computer: {
+            access: "read-write",
+            app: null,
+            desktopApp: paint,
+            blockedAt: null,
+            policyRevision: null,
+            runnerId: mac,
+          },
+        } as unknown as IntegrationConnectionSummary,
+      ],
+      definitions: [gui()],
+      hostConnected: true,
+      machine: machine({ computerUse: report("ready", { permissions: null, desktop: desktop() }) }),
+    });
+    expect(view?.apps.map((row) => row.identity.displayName)).toEqual(["Paint"]);
+    expect(view?.desktop?.sharedDesktopInput).toBe(true);
+  });
+
+  it("never asks for a macOS grant, and says when apps can be seen but not operated", () => {
+    const blocked = machine({
+      computerUse: report("permission-required", {
+        detail: "The screen-sharing prompt was declined.",
+        permissions: null,
+        desktop: desktop({ view: "permission-required", act: "permission-required" }),
+      }),
+    });
+    expect(computerUseState(blocked)).toEqual({
+      detail: "The screen-sharing prompt was declined.",
+      kind: "permission-required",
+      missing: [],
+      permissions: null,
+    });
+    const view = computerUseView({
+      connections: [],
+      definitions: [gui()],
+      hostConnected: true,
+      machine: blocked,
+    })!;
+    expect(computerUseStatusLine(view, studio)).toBe("The screen-sharing prompt was declined.");
+    expect(computerUseStatusLine(view, studio)).not.toContain("macOS");
+
+    const seeOnly = computerUseView({
+      connections: [],
+      definitions: [gui()],
+      hostConnected: true,
+      machine: machine({
+        computerUse: report("ready", {
+          permissions: null,
+          desktop: desktop({ act: "permission-required" }),
+        }),
+      }),
+    })!;
+    expect(computerUseStatusLine(seeOnly, studio)).toBe(
+      "Ready. No apps approved yet. Agents can see apps but not operate them yet.",
+    );
+  });
+});
+
 describe("where the viewer is", () => {
   const unavailable = (detail: string | null) =>
     computerUseView({

@@ -1,8 +1,13 @@
 import { LengthPrefixedFrameReader } from "@opensteer/shared/lengthPrefixedJson";
 import {
   MacVideoDiagnosticEnvelopeSchema,
+  computerUseDriverProtocolVersion,
+  driverHelloFromLegacyHello,
   macWindowVideoResults,
   macWindowVideoParams,
+  permissionRemediesFromLegacy,
+  type ComputerUseBridgeDriver,
+  type MacSessionState,
 } from "@opensteer/protocol";
 import { unlink } from "node:fs/promises";
 import type { Socket } from "node:net";
@@ -127,6 +132,115 @@ export function helperSpeaksThisProtocol(hello: {
   return (
     hello.protocolVersion === computerUseHelperProtocolVersion &&
     hello.minProtocolVersion === computerUseHelperProtocolVersion
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The v11 ↔ v12 adapter
+// ---------------------------------------------------------------------------
+
+/**
+ * Why the Swift helper must not receive this request, or null when it may.
+ *
+ * The Mac helper speaks protocol 11 and is never changed. Everything only a v12
+ * driver understands is refused here, before a byte reaches Swift: a Windows or
+ * Linux app identity, a `native-window` or `native-display` target, a seat
+ * method. A Mac identity spelled the tagged v12 way is not refused: it is
+ * read back into the untagged spelling by `macHelperParams`.
+ */
+export function macHelperRefusal(method: string, params: unknown): ComputerUseHelperFailure | null {
+  if (method.startsWith("seat."))
+    return new ComputerUseHelperFailure(
+      "unsupported",
+      "A Mac acts in the background and has no input seat to lease.",
+    );
+  const foreign = findForeignDesktopValue(params, 0);
+  if (!foreign) return null;
+  return new ComputerUseHelperFailure(
+    "unsupported",
+    foreign === "identity"
+      ? "This Mac cannot open a Windows or Linux app. Nothing was performed."
+      : "This Mac cannot stream a Windows or Linux window. Nothing was performed.",
+  );
+}
+
+/**
+ * The params exactly as protocol 11 spells them: a tagged Mac identity
+ * (`platform: "macos"`) becomes the untagged one. Anything else is returned as
+ * it came, so every request a Mac already sends is byte for byte unchanged.
+ */
+export function macHelperParams(params: unknown): unknown {
+  if (!containsTaggedMacIdentity(params, 0)) return params;
+  return untagMacIdentities(params, 0);
+}
+
+/**
+ * The Swift helper described in driver-protocol-12 terms, from what it already
+ * said in its hello and its last permissions: a reading, never a request, so
+ * nothing on the Mac wire changes.
+ */
+export function macHelperDriverDescription(input: {
+  readonly hello: Parameters<typeof driverHelloFromLegacyHello>[0];
+  readonly permissions: ComputerUsePermissions;
+  readonly macSession?: MacSessionState | undefined;
+}): ComputerUseBridgeDriver {
+  const hello = driverHelloFromLegacyHello({ ...input.hello, permissions: input.permissions });
+  return {
+    protocolVersion: computerUseDriverProtocolVersion,
+    capabilities: hello.capabilities,
+    remedies: permissionRemediesFromLegacy(input.permissions),
+    session: input.macSession ?? "unknown",
+    seat: null,
+  };
+}
+
+const adapterMaxDepth = 8;
+
+function findForeignDesktopValue(value: unknown, depth: number): "identity" | "target" | null {
+  if (depth > adapterMaxDepth || typeof value !== "object" || value === null) return null;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findForeignDesktopValue(item, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  if (record.kind === "native-window" || record.kind === "native-display") return "target";
+  if (
+    (record.platform === "windows" || record.platform === "linux") &&
+    typeof record.executableIdentity === "string"
+  )
+    return "identity";
+  for (const child of Object.values(record)) {
+    const found = findForeignDesktopValue(child, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+function isTaggedMacIdentity(value: Record<string, unknown>): boolean {
+  return value.platform === "macos" && typeof value.bundleId === "string";
+}
+
+function containsTaggedMacIdentity(value: unknown, depth: number): boolean {
+  if (depth > adapterMaxDepth || typeof value !== "object" || value === null) return false;
+  if (Array.isArray(value)) return value.some((item) => containsTaggedMacIdentity(item, depth + 1));
+  const record = value as Record<string, unknown>;
+  if (isTaggedMacIdentity(record)) return true;
+  return Object.values(record).some((child) => containsTaggedMacIdentity(child, depth + 1));
+}
+
+function untagMacIdentities(value: unknown, depth: number): unknown {
+  if (depth > adapterMaxDepth || typeof value !== "object" || value === null) return value;
+  if (Array.isArray(value)) return value.map((item) => untagMacIdentities(item, depth + 1));
+  const record = value as Record<string, unknown>;
+  if (isTaggedMacIdentity(record)) {
+    const { platform: _platform, ...untagged } = record;
+    return untagged;
+  }
+  return Object.fromEntries(
+    Object.entries(record).map(([key, child]) => [key, untagMacIdentities(child, depth + 1)]),
   );
 }
 
@@ -379,6 +493,10 @@ export class ComputerUseHelperClient {
     if (options.signal?.aborted) {
       throw new ComputerUseHelperFailure("failed", "The computer use request was cancelled.");
     }
+    // The v12 → v11 adapter: what only a Windows or Linux driver reads never reaches Swift.
+    const refusal = macHelperRefusal(method, params);
+    if (refusal) throw refusal;
+    params = macHelperParams(params);
     const inputDeadline = options.ownerInputDeadline;
     const now = inputDeadline === undefined ? this.#now : () => performance.now();
     const deadline = inputDeadline ?? options.deadline ?? this.#defaultDeadline();

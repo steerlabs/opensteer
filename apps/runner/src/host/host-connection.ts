@@ -386,6 +386,7 @@ export class ReconnectingHostConnection {
   readonly #fullDiskAccessProbe: FullDiskAccessProbeOptions;
   readonly #identityStore: ReconnectingHostConnectionOptions["identityStore"];
   readonly #computerUse: PreparedIntegrationsModule["computerUse"];
+  readonly #computerUseOnMac: boolean;
   readonly #integrationsDescriptor: PreparedIntegrationsModule["descriptor"] | undefined;
   /**
    * Provider work belongs to the Runner process, not one Host connection.
@@ -514,6 +515,7 @@ export class ReconnectingHostConnection {
       options.machineFacts ?? new MachineFactsSampler({ platform: this.#platform });
     this.#integrationsDescriptor = options.integrationsModule?.descriptor;
     this.#computerUse = options.integrationsModule?.computerUse;
+    this.#computerUseOnMac = options.integrationsModule?.descriptor.platform === "darwin";
     this.#integrationsHandler = options.integrationsModule
       ? computerAppModuleHandler(
           options.integrationsModule,
@@ -1234,8 +1236,11 @@ export class ReconnectingHostConnection {
           : this.#probeFullDiskAccess().catch(() =>
               options.startup ? undefined : this.#fullDiskAccess,
             ),
-      this.#computerUse?.permissions().catch(() => null),
-      this.#computerUse?.dataGrants().catch(() => null),
+      // macOS grants and Apple data grants are a Mac's facts. A Windows or Linux driver's
+      // remedies travel as structured codes on the integrations status instead, never as
+      // "Screen Recording" or "Accessibility" on a computer that has neither.
+      this.#computerUseOnMac ? this.#computerUse?.permissions().catch(() => null) : undefined,
+      this.#computerUseOnMac ? this.#computerUse?.dataGrants().catch(() => null) : undefined,
     ]);
     if (fda !== undefined) permissions["full-disk-access"] = fda ? "granted" : "denied";
     if (cuPerms) {

@@ -378,7 +378,10 @@ export class NativeMediaProvider
 
   #mac(runnerId: ComputerTargetId): LiveDisplay | null {
     const live = this.#options.computerApps.displayStream(runnerId);
-    return !this.#closed && live && live !== "unsupported" && live.mac ? live : null;
+    // A Mac's helper or a Windows or Linux driver: the same relay and the same media wire.
+    return !this.#closed && live && live !== "unsupported" && (live.mac || live.nativeWindow)
+      ? live
+      : null;
   }
 
   #current(window: ResolvedWindow): boolean {

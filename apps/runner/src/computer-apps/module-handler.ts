@@ -1278,7 +1278,17 @@ export class ComputerAppModuleHandler {
                 }))
               : [];
         }
-        return { definitionId: provider.definitionId, operations: [...operations] };
+        // A Windows or Linux driver's session and input seat ride on the desktop entry.
+        const driver =
+          provider.definitionId === "macos-app" && provider.platforms.includes("win32")
+            ? this.#computerUse?.driver()
+            : undefined;
+        return {
+          definitionId: provider.definitionId,
+          operations: [...operations],
+          ...(driver ? { desktopSession: driver.session } : {}),
+          ...(driver?.seat ? { inputSeat: driver.seat } : {}),
+        };
       }),
     );
     if (this.#stream !== stream) return;
@@ -1318,7 +1328,10 @@ export class ComputerAppModuleHandler {
     const session = stream.macSessionVersion === 1 ? this.#computerUse?.macSession() : undefined;
     const status: IntegrationsStatus = {
       ...report,
-      apps: report.apps.map((app) => {
+      apps: report.apps.map((entry) => {
+        // Driver-protocol-12 fields reach only a Host whose welcome accepted them; an
+        // older Host reads its strict status without them, through the legacy remedy.
+        const app = stream.computerUseDriver === 12 ? entry : withoutDriverStatus(entry);
         if (app.definitionId !== "macos-app" || app.macSession === session) return app;
         const { macSession: _old, ...base } = app;
         return session ? { ...base, macSession: session } : base;
@@ -1606,4 +1619,19 @@ function isPersonFrame(message: HostToIntegrationsModuleMessage): boolean {
     default:
       return false;
   }
+}
+
+/** A status entry as a Host before driver protocol 12 reads it. */
+function withoutDriverStatus<T extends IntegrationsStatus["apps"][number]>(entry: T): T {
+  if (
+    entry.desktopSession === undefined &&
+    entry.inputSeat === undefined &&
+    entry.operations.every(({ remedyCode }) => remedyCode === undefined)
+  )
+    return entry;
+  const { desktopSession: _session, inputSeat: _seat, ...rest } = entry;
+  return {
+    ...rest,
+    operations: entry.operations.map(({ remedyCode: _code, ...operation }) => operation),
+  } as T;
 }

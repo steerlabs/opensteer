@@ -7,9 +7,11 @@ import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { agentViewPath, taskPath } from "../workspace/navigation.js";
 import { useComputerAppApproval } from "./computer-app-approval.js";
-import type {
-  ComputerAppIdentity,
-  ComputerUseAppApproval,
+import {
+  computerAppIdentityKey,
+  macAppIdentityOf,
+  type ComputerAppIdentity,
+  type ComputerUseAppApproval,
 } from "@opensteer/integration-core/computer-app";
 import type { IntegrationAccess } from "@opensteer/integration-core/access";
 import type { DesktopOpenComputerUsePermissionsPanelResult } from "@opensteer/protocol/desktop";
@@ -70,6 +72,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { act, failureWords, useDisposedWithView } from "../use-action.js";
 
 import { AppMark } from "./app-icons.js";
+
+/** The Add app picker lists a Mac's installed apps; Windows and Linux apps arrive as a task asks. */
+type InstalledMacApp = Omit<ComputerUseInstalledApp, "identity"> & {
+  readonly identity: ComputerAppIdentity;
+};
 import { unsignedBuildSentence } from "../devices/macos-permission-rows.js";
 
 /**
@@ -199,8 +206,11 @@ export function ComputerUseBlock({
   }
 
   async function unblock(row: ComputerUseAppRow) {
+    // Only automatic approval blocks an app, and only a Mac has it.
+    const app = macAppIdentityOf(row.identity);
+    if (!app) return;
     await run(appKey(row.connectionId), async () => {
-      await askOnThisMac({ access: row.access, app: row.identity });
+      await askOnThisMac({ access: row.access, app });
     });
   }
 
@@ -215,7 +225,9 @@ export function ComputerUseBlock({
   const automatic = view.appApproval === "automatic";
   // Only the desktop app running on this Mac can act for it; a browser open on
   // the same Mac is "elsewhere", like any other device.
-  const viewer: ComputerUseViewer = { here: local !== null, machineName: machine.name };
+  // A Windows or Linux computer is never called a Mac, and acting there takes its pointer.
+  const desktop = view.desktop !== undefined;
+  const viewer: ComputerUseViewer = { here: local !== null, machineName: machine.name, desktop };
   const firstRun = computerUseFirstRun(view);
   const hasList = view.apps.length > 0 || view.pending.length > 0;
   // Each failure sits on the row it acted on; only the App approvals choice,
@@ -236,7 +248,8 @@ export function ComputerUseBlock({
             <span>{computerUseStatusLine(view, viewer)}</span>
           </span>
         </span>
-        {owned && ready ? (
+        {/* The picker lists a Mac's installed apps; elsewhere apps arrive as a task asks. */}
+        {owned && ready && !desktop ? (
           <span className="computer-apps__control">
             <button
               className="btn btn--small"
@@ -263,7 +276,7 @@ export function ComputerUseBlock({
           <p className="computer-use__note">{computerUseInstallOn(machine.name)}</p>
         ) : null}
 
-        {state.kind === "permission-required" ? (
+        {state.kind === "permission-required" && state.missing.length > 0 ? (
           <PermissionSteps local={local} machineName={machine.name} missing={state.missing} />
         ) : null}
 
@@ -283,7 +296,9 @@ export function ComputerUseBlock({
             disabled={busy !== null}
           >
             <legend>{firstRun ? computerUseSetupQuestion : computerUseAppApprovalsTitle}</legend>
-            {(["ask", "automatic"] as const).map((choice) => {
+            {/* Automatic approval is a Mac's: on Windows and Linux one approval would
+                widen to the whole desktop through the person's own pointer. */}
+            {(desktop ? (["ask"] as const) : (["ask", "automatic"] as const)).map((choice) => {
               // Automatic is confirmed in a window on the Mac it covers, so
               // elsewhere it can only be turned off, never on.
 
@@ -607,7 +622,7 @@ function AddAppDialog({
 }) {
   const [query, setQuery] = useState("");
   const [heldListing, setListing] = useState<{
-    readonly apps: readonly ComputerUseInstalledApp[];
+    readonly apps: readonly InstalledMacApp[];
     readonly query: string;
     readonly scopeKey: string | null;
     readonly total: number;
@@ -698,11 +713,11 @@ function AddAppDialog({
   }, []);
 
   const known = useMemo(
-    () => new Map(existing.map((row) => [row.identity.bundleId.toLowerCase(), row])),
+    () => new Map(existing.map((row) => [computerAppIdentityKey(row.identity), row])),
     [existing],
   );
 
-  async function choose(app: ComputerUseInstalledApp, access: IntegrationAccess) {
+  async function choose(app: InstalledMacApp, access: IntegrationAccess) {
     if (asking) return;
     setAsking({ access, bundleId: app.identity.bundleId });
     setAskError(null);

@@ -4,7 +4,7 @@ import {
   DisplayDemandSchema,
   DisplayProducerSourceSchema,
   DisplayStreamIdSchema,
-  MacWindowTargetSchema,
+  NativeWindowTargetSchema,
   MacDisplayWarmSchema,
   DisplayMaxLongSideSchema,
   DisplayInputSchema,
@@ -73,7 +73,8 @@ export const MacDisplayResolveParamsSchema = z
     "Only a task-session source names an expected window",
   );
 export const MacDisplayResolveResultSchema = z.strictObject({
-  target: MacWindowTargetSchema,
+  /** A Mac helper answers `mac-window`; a v12 driver behind the same bridge, its own kind. */
+  target: NativeWindowTargetSchema,
   /** The helper's public id of the resolved window. */
   windowId: WindowIdSchema,
 });
@@ -84,7 +85,8 @@ export const macWindowVideoParams = {
   "display.resolve": MacDisplayResolveParamsSchema,
   "display.start": z.strictObject({
     streamId: DisplayStreamIdSchema,
-    target: MacWindowTargetSchema,
+    /** Desktop sends a Mac helper only `mac-window`; a v12 driver takes its own kinds. */
+    target: NativeWindowTargetSchema,
     sources: DisplayDemandSchema,
     maxLongSide: DisplayMaxLongSideSchema,
     maxFps: z.number().int().min(1).max(60),

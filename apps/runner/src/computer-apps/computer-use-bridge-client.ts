@@ -10,6 +10,7 @@ import type { z } from "zod";
 import {
   ComputerUseBridgeFrameSchema,
   ComputerUseBridgeRequestSchema,
+  computerUseBridgeDriverHeader,
   computerUseBridgeMaxFrameBytes,
   computerUseBridgeMacSessionHeader,
   computerUseBridgeOwnerInputHeader,
@@ -433,6 +434,8 @@ export class ComputerUseBridgeClient {
         [computerUseBridgeMacSessionHeader]: "1",
         [computerUseBridgeOwnerInputHeader]: "2",
         [computerUseBridgeVideoProfileHeader]: "1",
+        // Desktop then names its Driver Protocol v12 driver on `permissions.get`.
+        [computerUseBridgeDriverHeader]: "12",
       },
       maxPayload: computerUseBridgeMaxFrameBytes,
       perMessageDeflate: false,

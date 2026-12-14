@@ -9,11 +9,14 @@ import {
 } from "@opensteer/protocol";
 import {
   agentSessionGuardsCapability,
+  runnerOffersProtectedInputFeature,
+  runnerComputerUseNeedsInputSeat,
+  runnerSupportsComputerUse,
   pluginServersCapability,
   pluginServersPhoneReason,
   pluginServersUpdateReason,
   type DisplayProducerSource,
-  type MacWindowTarget,
+  type NativeWindowTarget,
   type DisplayStreamReason,
   type HostIntegrationsMediaStop,
   type HostIntegrationsMediaUplink,
@@ -285,13 +288,13 @@ export type NativeMediaEvent = Extract<
 >;
 
 type DisplayResolutionReply = {
-  readonly target: MacWindowTarget | null;
+  readonly target: NativeWindowTarget | null;
   readonly windowId?: WindowId | undefined;
   readonly reason?: DisplayStreamReason | undefined;
 };
 
 export type DisplayResolution =
-  | { readonly target: MacWindowTarget; readonly windowId: WindowId }
+  | { readonly target: NativeWindowTarget; readonly windowId: WindowId }
   | { readonly target: null; readonly reason: DisplayStreamReason };
 
 export interface ComputerUseSendInput {
@@ -1771,7 +1774,7 @@ export class ComputerAppHub {
     if (message.type === "runner.integrations.status") {
       const module = entry.stream.identity.modules?.integrations;
       entry.loginText =
-        module?.platform !== "ios" &&
+        runnerOffersProtectedInputFeature(module, "loginText") &&
         module?.loginText === 1 &&
         message.loginText &&
         (module.platform !== "android" ||
@@ -2222,7 +2225,19 @@ export class ComputerAppHub {
     return (
       this.passwordSignInSupported(runnerId) &&
       entry?.stream.identity.modules.integrations?.cardUse === 1 &&
+      runnerOffersProtectedInputFeature(entry.stream.identity.modules.integrations, "cardUse") &&
       entry.stream.identity.modules.browser?.cardFill === 1
+    );
+  }
+
+  /**
+   * Whether acting on this computer takes its one Physical Input Seat: its driver can act only
+   * through the person's shared pointer and keyboard (a Windows or Linux desktop). A Mac's
+   * helper acts in the background and never needs one.
+   */
+  inputSeatRequired(target: ComputerTargetId): boolean {
+    return runnerComputerUseNeedsInputSeat(
+      this.#targetEntry(target)?.stream.identity.modules.integrations,
     );
   }
 
@@ -2600,6 +2615,11 @@ export class ComputerAppHub {
         readonly fence: RunnerAuxiliaryFrameFence & { readonly module: "integrations" };
         readonly route?: DeviceDriverRoute | undefined;
         readonly mac?: true;
+        /**
+         * Its windows stream through the native window relay: a Mac's helper, or a Windows or
+         * Linux computer's v12 driver. `mac` stays only a Mac's (its owner-input and helper paths).
+         */
+        readonly nativeWindow?: true;
         readonly editingVersion?: 1;
         readonly displayCut?: 1;
         readonly sharedInput?: 1;
@@ -2627,11 +2647,15 @@ export class ComputerAppHub {
         : "unsupported";
     }
     if (module?.platform === "ios") return null;
+    const nativeWindow =
+      module?.platform === "darwin" ||
+      ((module?.platform === "win32" || module?.platform === "linux") &&
+        runnerSupportsComputerUse(module));
     if (
       stream.fence.module !== "integrations" ||
       (module?.platform !== "android" &&
-        (module?.platform !== "darwin" ||
-          module.macWindowVideoVersion !== 1 ||
+        (!nativeWindow ||
+          module?.macWindowVideoVersion !== 1 ||
           !macWindowVideoOwnerViewVersions.includes(
             this.#targetEntry(runnerId)?.ownerViewVersion ?? 0,
           ))) ||
@@ -2645,14 +2669,14 @@ export class ComputerAppHub {
       ...(module.platform === "android" && module.sharedInput === 1
         ? { sharedInput: 1 as const }
         : {}),
-      ...((module.platform === "android" || module.platform === "darwin") &&
-      module.displayProfile === 1
+      ...((module.platform === "android" || nativeWindow) && module.displayProfile === 1
         ? { displayProfile: 1 as const }
         : {}),
       ...(module.platform === "android" && module.phoneOwnerControl === 1
         ? { phoneOwnerControl: 1 as const }
         : {}),
       ...(module.platform === "darwin" ? { mac: true as const } : {}),
+      ...(nativeWindow ? { nativeWindow: true as const } : {}),
       ...(module.platform === "android" && module.editing === 1 && module.displayCut === 1
         ? { displayCut: 1 as const }
         : {}),
@@ -2686,7 +2710,7 @@ export class ComputerAppHub {
       !entry ||
       !live ||
       live === "unsupported" ||
-      !live.mac ||
+      !(live.mac || live.nativeWindow) ||
       entry.displayResolutions.size >= 8
     ) {
       return null;

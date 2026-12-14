@@ -19,7 +19,7 @@ import {
 } from "@opensteer/core";
 import type { DatabaseSchema, OpensteerStore } from "@opensteer/database";
 import type { RunnerRegistry } from "@opensteer/orchestration";
-import { deviceAccess } from "@opensteer/protocol";
+import { deviceAccess, type PermissionRemedyCode } from "@opensteer/protocol";
 import { sql, type Kysely } from "kysely";
 
 const maxDeviceAskDetailChars = 4_000;
@@ -364,8 +364,10 @@ export function inferDeviceNeedsFromError(input: {
   readonly machineId?: string | undefined;
   readonly deviceName?: string | undefined;
   readonly capability?: string | undefined;
-  readonly platform?: "macos" | "android" | "ios" | "linux" | undefined;
+  readonly platform?: "macos" | "android" | "ios" | "linux" | "windows" | undefined;
   readonly permission?: DevicePermissionKey | undefined;
+  /** The driver's structured remedy; when present nothing reads the sentence. */
+  readonly remedyCode?: PermissionRemedyCode | undefined;
   readonly permissionState?: DevicePermissionState | undefined;
   readonly minVersion?: string | undefined;
 }): InferredDeviceAsk | null {
@@ -395,9 +397,25 @@ export function inferDeviceNeedsFromError(input: {
     }
     case "permission_required":
     case "permission-required": {
+      // A Windows or Linux driver names what it needs as a code. Only a macOS grant becomes a
+      // System Settings ask; anything else (an elevated window, a declined portal, a secure
+      // desktop) is the driver's own sentence, relayed as it is, never a Mac grant's name.
+      const structured =
+        input.permission === undefined && input.remedyCode !== undefined
+          ? macPermissionForRemedy(input.remedyCode)
+          : undefined;
+      if (structured === null) return null;
+      if (
+        structured === undefined &&
+        input.permission === undefined &&
+        (input.platform === "windows" || input.platform === "linux")
+      )
+        return null;
       const lower = input.message.toLowerCase();
+      // The sentence is read only for an older Mac, which names no code.
       const permission: DevicePermissionKey =
         input.permission ??
+        structured ??
         (input.platform === "android" || lower.includes("phone settings")
           ? "android-accessibility"
           : lower.includes("screen recording")
@@ -455,6 +473,22 @@ export function inferDeviceNeedsFromError(input: {
           },
         ],
       };
+    default:
+      return null;
+  }
+}
+
+/** The macOS grant a structured remedy names, or null for a remedy that is not one. */
+function macPermissionForRemedy(code: PermissionRemedyCode): DevicePermissionKey | null {
+  switch (code) {
+    case "macos-screen-recording":
+      return "screen-recording";
+    case "macos-accessibility":
+      return "accessibility";
+    case "macos-full-disk-access":
+      return "full-disk-access";
+    case "macos-automation":
+      return "automation";
     default:
       return null;
   }

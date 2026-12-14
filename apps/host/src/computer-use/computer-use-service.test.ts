@@ -10,6 +10,7 @@ import {
 } from "@opensteer/core";
 import {
   computerAppIdentityKey,
+  macAppIdentityOf,
   type ComputerAppIdentity,
 } from "@opensteer/integration-core/computer-app";
 import {
@@ -17,6 +18,7 @@ import {
   type RunnerIntegrationsDeviceStatus,
   computerUseMaxTimeoutMs,
   mintComputerUseSessionId,
+  physicalInputSeatMaxLeaseMs,
   type AndroidPhoneObservation,
   type PhoneDisplayObservation,
   getPhoneDisplayCodec,
@@ -42,6 +44,7 @@ import {
   ComputerUseService,
   computerUseBusyNextStep,
   computerUseDeadlineMs,
+  computerUseInputSeatHolderKey,
   type ComputerUseCallable,
   type ComputerUseContext,
   type ComputerUseMachine,
@@ -949,7 +952,7 @@ describe("ComputerUseService helper wire fixtures", () => {
     const observed = await observe(test.service, callable, context);
 
     expect(observed.snapshot).toBe("9f2c41ab7e0d5638");
-    expect(observed.app.bundleId).toBe("com.apple.Notes");
+    expect(macAppIdentityOf(observed.app)?.bundleId).toBe("com.apple.Notes");
     expect(observed.elementCount).toBe(5);
   });
 
@@ -1004,7 +1007,7 @@ describe("ComputerUseService helper wire fixtures", () => {
       icons: false,
     });
 
-    expect(apps.apps.map(({ identity }) => identity.bundleId)).toEqual([
+    expect(apps.apps.map(({ identity }) => macAppIdentityOf(identity)?.bundleId)).toEqual([
       "com.apple.Notes",
       "com.google.Chrome",
     ]);
@@ -2821,5 +2824,83 @@ describe("iPhone agent readiness", () => {
     } finally {
       await host.service.shutdown();
     }
+  });
+});
+
+describe("Physical Input Seat", () => {
+  const keyBatch = { actions: [{ keys: "Escape", type: "key" as const }], snapshot: "obs-1" };
+  /** A Windows or Linux computer whose driver drives the person's own pointer and keyboard. */
+  function sharedDesktop() {
+    return harness({ hub: { inputSeatRequired: () => true } });
+  }
+
+  it("takes one seat for the acting Run, scoped to the one app it acts in", async () => {
+    const test = sharedDesktop();
+    await observe(test.service, callable, context);
+    // Seeing an app never takes the seat.
+    expect(test.service.inputSeat(runnerId)).toBeNull();
+    await act(test.service, callable, keyBatch, context);
+    const seat = test.service.inputSeat(runnerId);
+    expect(seat).toMatchObject({
+      state: "held",
+      holder: { runId: context.runId },
+      consent: { scope: "app", appKey: computerAppIdentityKey(callable.app) },
+    });
+    expect(
+      Date.parse(seat!.consent!.expiresAt) - Date.parse(seat!.consent!.grantedAt),
+    ).toBeLessThanOrEqual(physicalInputSeatMaxLeaseMs);
+    expect(test.service.holders(runnerId).get(computerUseInputSeatHolderKey)).toEqual({
+      runId: context.runId,
+    });
+
+    // The same app keeps the same lease; another app takes a new one, never a wider one.
+    await act(test.service, callable, keyBatch, context);
+    expect(test.service.inputSeat(runnerId)?.leaseId).toBe(seat!.leaseId);
+    await act(test.service, { ...callable, app: calendar }, keyBatch, context);
+    const next = test.service.inputSeat(runnerId);
+    expect(next?.leaseId).not.toBe(seat!.leaseId);
+    expect(next?.consent).toMatchObject({
+      scope: "app",
+      appKey: computerAppIdentityKey(calendar),
+    });
+  });
+
+  it("refuses another Run's act while the seat is held, before anything is sent", async () => {
+    const test = sharedDesktop();
+    await act(test.service, callable, keyBatch, context);
+    const sentBefore = test.sent.length;
+    const second = otherRun();
+    await expect(
+      act(test.service, { ...callable, app: calendar }, keyBatch, second),
+    ).rejects.toMatchObject({
+      code: "busy",
+      message: expect.stringContaining("Nothing was performed."),
+    });
+    expect(test.sent.slice(sentBefore).filter(({ operation }) => operation === "act")).toEqual([]);
+    // Seeing still works while another task holds the pointer.
+    await observe(test.service, { ...callable, app: calendar }, second);
+    expect(test.service.inputSeat(runnerId)?.holder?.runId).toBe(context.runId);
+  });
+
+  it("frees the seat when the holding session ends, and when its consent expires", async () => {
+    const test = sharedDesktop();
+    await act(test.service, callable, keyBatch, context);
+    await test.service.releaseSession(context, runnerId);
+    expect(test.service.inputSeat(runnerId)).toBeNull();
+    expect(test.service.holders(runnerId).has(computerUseInputSeatHolderKey)).toBe(false);
+
+    const second = otherRun();
+    await act(test.service, { ...callable, app: calendar }, keyBatch, second);
+    expect(test.service.inputSeat(runnerId)?.holder?.runId).toBe(second.runId);
+    test.now += physicalInputSeatMaxLeaseMs + 1;
+    expect(test.service.inputSeat(runnerId)).toBeNull();
+  });
+
+  it("never takes a seat on a Mac, where apps are operated in the background", async () => {
+    const test = harness();
+    await act(test.service, callable, keyBatch, context);
+    await act(test.service, { ...callable, app: calendar }, keyBatch, otherRun());
+    expect(test.service.inputSeat(runnerId)).toBeNull();
+    expect(test.service.holders(runnerId).has(computerUseInputSeatHolderKey)).toBe(false);
   });
 });

@@ -26,7 +26,7 @@ import { computerAppApprovalChangedReason } from "@opensteer/integration-core/co
 import { assertPersonalOwner } from "./private-resource-owner.js";
 import { jsonValue } from "./store-primitives.js";
 import {
-  type ComputerAppIdentity,
+  type DesktopAppIdentity,
   type DeviceComputerAppSetupRequest as ComputerAppSetupRequest,
   type IntegrationConnectionId,
   type DeviceIntegrationConnectionSummary as IntegrationConnectionSummary,
@@ -160,7 +160,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
           readonly kind?: "app";
           readonly definitionId: string;
           readonly access: IntegrationAccess;
-          readonly app: ComputerAppIdentity | null;
+          readonly app: DesktopAppIdentity | null;
           readonly requiresApp: boolean;
         }
     ),
@@ -475,7 +475,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
           readonly kind?: "app";
           readonly definitionId: string;
           readonly access: IntegrationAccess;
-          readonly app: ComputerAppIdentity | null;
+          readonly app: DesktopAppIdentity | null;
           readonly requiresApp: boolean;
         }
     ),
