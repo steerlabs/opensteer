@@ -134,7 +134,7 @@ function pointSettings() {
     available: true,
     enabled,
     shortcut: "Alt+Space",
-    activeShortcut: "Alt+Space",
+    activeShortcut: enabled ? "Alt+Space" : "",
     conflict: false,
   });
   const port: DesktopPointBridge = {
@@ -287,17 +287,19 @@ it("sends to a task chosen in the Send to sheet, or back to a new task", async (
 });
 
 it("sends selected text as a quote ahead of the question, even on a model that can't see images", async () => {
-  await mount("/", { shell });
-  // No model here can see images.
-  const seen = new WeakSet<object>();
-  const blind = (value: unknown) => {
-    if (typeof value !== "object" || value === null || seen.has(value)) return;
-    seen.add(value);
-    if ("modelId" in value && "displayName" in value)
-      (value as { acceptsImages?: boolean }).acceptsImages = false;
-    for (const child of Object.values(value)) blind(child);
-  };
-  for (const environment of client.getSnapshot().environments) blind(environment.harnessCatalogs);
+  await mount(
+    (source) => {
+      // Mock clients share catalogs. Only this workspace should reject images.
+      for (const environment of source.getSnapshot().environments) {
+        environment.harnessCatalogs = environment.harnessCatalogs.map((catalog) => ({
+          ...catalog,
+          models: catalog.models.map((model) => ({ ...model, acceptsImages: false })),
+        }));
+      }
+      return "/";
+    },
+    { shell },
+  );
   const enqueue = vi.spyOn(hostMessageOutbox(client)!, "enqueue");
   const reserve = vi.spyOn(client, "createAttachment");
   // A picture waits for a model that can see it...
@@ -359,6 +361,32 @@ it("sends where a quote came from with it, without asking", async () => {
   } finally {
     local.machineId = null;
   }
+});
+
+it("uses the Mac's Point switch in General and follows changes from the File menu", async () => {
+  const settings = pointSettings();
+  const change = vi.spyOn(settings.port, "setEnabled");
+  await mount("/settings/general", {
+    shell: {
+      desktopBridge: { ...bridge, point: settings.port } as unknown as OpensteerDesktopBridge,
+    },
+  });
+  const toggle = await until("Point settings never appeared", () => {
+    const input = document.querySelector<HTMLInputElement>('#settings-point [role="switch"]');
+    if (!input) throw new Error("Missing Point switch");
+    return input;
+  });
+  expect(toggle.checked).toBe(true);
+  await act(async () => toggle.click());
+  expect(change).toHaveBeenCalledWith(false);
+  expect(toggle.checked).toBe(false);
+  expect(document.getElementById("settings-point-shortcut")).toBeNull();
+  await deliver(picture);
+  expect(card()).toBeNull();
+  await settings.turn(true);
+  expect(toggle.checked).toBe(true);
+  expect(document.getElementById("settings-point-shortcut")).not.toBeNull();
+  expect(change).toHaveBeenCalledOnce();
 });
 
 it("hides Point and dismisses an open composer when it is turned off in Settings", async () => {
@@ -443,13 +471,10 @@ it("keeps a new selection that arrives while Send is in flight", async () => {
   expect(chips![0]).toContain("Arrived mid-send");
 });
 
-it("draws a desktop panel in its own window and fits it once its styles can paint", async () => {
-  await mount("/", { shell });
-  // The panel window the desktop opens for this pick, with nothing loaded in it yet.
-  const doc = document.implementation.createHTMLDocument("");
+function blankPanel() {
   const events = new EventTarget();
   const panel = {
-    document: doc,
+    document: document.implementation.createHTMLDocument(""),
     closed: false,
     close() {
       this.closed = true;
@@ -458,6 +483,43 @@ it("draws a desktop panel in its own window and fits it once its styles can pain
     removeEventListener: events.removeEventListener.bind(events),
   };
   vi.spyOn(window, "open").mockReturnValue(panel as unknown as Window);
+  return panel;
+}
+
+it("sends a picture and quote from the floating panel through the open task's outbox", async () => {
+  await mount("/", { shell });
+  const task = pointTasks(taskList(client.getSnapshot()))[0]!;
+  await act(async () => goTo!("/tasks/" + encodeURIComponent(task.threadId)));
+  const enqueue = vi.spyOn(hostMessageOutbox(client)!, "enqueue");
+  const panel = blankPanel();
+  show.mockClear();
+  await deliver(picture, { panel: crypto.randomUUID(), inWorkspace: true });
+  await deliver({ label: "Notes", selectedText: "Second selection" });
+  expect(window.open).toHaveBeenCalledOnce();
+  expect(show).not.toHaveBeenCalled();
+  const field = panel.document.querySelector("textarea")!;
+  await write(field, "Check both");
+  expect(panel.document.querySelector<HTMLButtonElement>(".composer__send")!.disabled).toBe(false);
+  await submit(field);
+  expect(enqueue).toHaveBeenCalledOnce();
+  expect(enqueue.mock.calls[0]![0].threadId).toBe(task.threadId);
+  expect(sent(enqueue)).toMatchObject({
+    files: 1,
+    text: expect.stringContaining("Second selection"),
+  });
+  expect(show).toHaveBeenCalledOnce();
+  expect(panel.closed).toBe(true);
+});
+
+it("fits the floating panel before showing it and dismisses it when Point is disabled", async () => {
+  const settings = pointSettings();
+  await mount("/", {
+    shell: {
+      desktopBridge: { ...bridge, point: settings.port } as unknown as OpensteerDesktopBridge,
+    },
+  });
+  const panel = blankPanel();
+  const doc = panel.document;
   const resized: (() => void)[] = [];
   vi.stubGlobal(
     "ResizeObserver",
@@ -508,7 +570,7 @@ it("draws a desktop panel in its own window and fits it once its styles can pain
   for (const notify of resized) notify();
   await settle();
   expect(fit).toHaveBeenCalledTimes(2);
-  await deliver(null);
+  await settings.turn(false);
   expect(panel.closed).toBe(true);
 });
 

@@ -130,16 +130,15 @@ export class DesktopPoint {
     panel.focus();
   }
 
-  #current(receiver: Receiver) {
+  #current(receiver: Receiver): boolean {
     return (
-      (receiver === this.#receiver &&
-        !receiver.sender.isDestroyed() &&
-        receiver.frame === receiver.sender.mainFrame &&
-        !receiver.frame.detached &&
-        this.options.home() === receiver.deploymentId &&
-        !this.options.locked() &&
-        admittedDesktopUi(receiver.frame.url, this.options.admits, receiver.deploymentId)) ||
-      null
+      receiver === this.#receiver &&
+      !receiver.sender.isDestroyed() &&
+      receiver.frame === receiver.sender.mainFrame &&
+      !receiver.frame.detached &&
+      this.options.home() === receiver.deploymentId &&
+      !this.options.locked() &&
+      admittedDesktopUi(receiver.frame.url, this.options.admits, receiver.deploymentId) !== null
     );
   }
 
@@ -171,8 +170,8 @@ export class DesktopPoint {
       });
   }
 
-  // A blank, same-document React portal keeps exactly one Host client and one
-  // outbox. Allow one unnamed-content child per pick from the bundled app only.
+  // The workspace draws its composer in one blank child, sharing its existing
+  // Host client and outbox. Only the document that received the pick can open it.
   openPanel(
     sender: WebContents,
     details: Electron.HandlerDetails,
@@ -185,7 +184,7 @@ export class DesktopPoint {
       details.frameName !== permit.name ||
       details.features ||
       Date.now() >= permit.expires ||
-      this.#current(permit.receiver)?.kind !== "stock"
+      !this.#current(permit.receiver)
     )
       return;
     this.#opening = null;
@@ -277,8 +276,7 @@ export class DesktopPoint {
       }
       if (!this.options.settings.state().enabled) return;
       const receiver = this.#receiver;
-      const authority = receiver && this.#current(receiver);
-      if (!receiver || !authority) {
+      if (!receiver || !this.#current(receiver)) {
         if (this.options.locked()) return;
         this.options.show();
         await dialog.showMessageBox({
@@ -310,21 +308,7 @@ export class DesktopPoint {
         return this.options.computer.pickPoint();
       });
       if (!crop || !current()) return;
-      if (authority.kind === "home") {
-        const { response } = await dialog.showMessageBox({
-          message: crop.selectedText
-            ? "Share this selected text with your custom interface?"
-            : "Share this selection with your custom interface?",
-          detail: crop.selectedText
-            ? "This interface can read the selected text as soon as you share it."
-            : "This interface can read the selected image as soon as you share it.",
-          buttons: ["Share selection", "Cancel"],
-          cancelId: 1,
-        });
-        if (response !== 0 || !current()) return;
-        this.options.show();
-      }
-      const panel = authority.kind === "stock" && !this.#panel ? randomUUID() : undefined;
+      const panel = this.#panel ? undefined : randomUUID();
       if (panel) this.#opening = { name: panel, receiver, expires: Date.now() + 5000 };
       receiver.frame.send(desktopBridgeChannels.pointPicked, {
         generation: receiver.generation,
@@ -334,7 +318,7 @@ export class DesktopPoint {
       });
       delivered = true;
     } catch {
-      if (!this.options.locked())
+      if (!this.options.locked() && this.options.settings.state().enabled)
         await dialog.showMessageBox({
           message: "Couldn’t select an area",
           detail:
@@ -353,7 +337,7 @@ export class DesktopPoint {
 const shortcuts = [
   ["Alt+Space", "⌥ Space"],
   ["Control+Alt+P", "⌃ ⌥ P"],
-  ["", "Off"],
+  ["", "No Shortcut"],
 ] as const;
 
 const preferencesSchema = DesktopPointStateSchema.pick({ enabled: true, shortcut: true });
@@ -473,20 +457,35 @@ export class DesktopPointSettings {
   }
 }
 
-function checkedShortcut(state: DesktopPointState) {
-  return state.enabled ? state.shortcut : "";
-}
-
 export function syncPointMenu(menu: Menu | null, state: DesktopPointState) {
-  const pick = menu?.getMenuItemById("point-pick");
+  if (!menu) return;
+  const pick = menu.getMenuItemById("point-pick");
   if (pick) pick.enabled = state.enabled;
-  const radio = menu?.getMenuItemById("point-" + checkedShortcut(state));
-  if (radio) radio.checked = true;
+  const toggle = menu.getMenuItemById("point-enabled");
+  if (toggle) toggle.checked = state.enabled;
+  for (const [key] of shortcuts) {
+    const radio = menu.getMenuItemById("point-" + key);
+    if (!radio) continue;
+    radio.enabled = state.enabled;
+    if (state.shortcut === key) radio.checked = true;
+  }
 }
 
 export function pointMenu(settings: DesktopPointSettings): MenuItemConstructorOptions[] {
   const state = settings.state();
   if (!state.available) return [];
+  // Keep the Mac's switch accessible even if the workspace omits its Settings row.
+  function update(item: Electron.MenuItem, change: () => DesktopPointState) {
+    try {
+      if (change().conflict)
+        void dialog.showMessageBox({
+          message: "This shortcut is already in use. Choose another shortcut.",
+        });
+    } catch {
+      syncPointMenu(item.menu, settings.state());
+      void dialog.showMessageBox({ message: "Couldn’t save Point and Ask settings. Try again." });
+    }
+  }
   return [
     {
       id: "point-pick",
@@ -495,28 +494,25 @@ export function pointMenu(settings: DesktopPointSettings): MenuItemConstructorOp
       click: () => settings.pick(),
     },
     {
-      label: "Point Shortcut",
-      submenu: shortcuts.map(([key, label]) => ({
-        label,
-        id: "point-" + key,
-        type: "radio",
-        checked: key === checkedShortcut(state),
-        click(item) {
-          try {
-            let next = settings.state();
-            if (!next.enabled && !key) return;
-            if (next.enabled || next.shortcut !== key) next = settings.setShortcut(key);
-            if (key && !next.enabled) next = settings.setEnabled(true);
-            if (next.conflict)
-              void dialog.showMessageBox({
-                message: "This shortcut is already in use. Choose another shortcut.",
-              });
-          } catch {
-            syncPointMenu(item.menu, settings.state());
-            void dialog.showMessageBox({ message: "Couldn’t save the Point shortcut. Try again." });
-          }
+      label: "Point Settings",
+      submenu: [
+        {
+          label: "Enable Point and Ask",
+          id: "point-enabled",
+          type: "checkbox",
+          checked: state.enabled,
+          click: (item) => update(item, () => settings.setEnabled(item.checked)),
         },
-      })),
+        { type: "separator" },
+        ...shortcuts.map<MenuItemConstructorOptions>(([key, label]) => ({
+          label,
+          id: "point-" + key,
+          type: "radio",
+          enabled: state.enabled,
+          checked: key === state.shortcut,
+          click: (item) => update(item, () => settings.setShortcut(key)),
+        })),
+      ],
     },
   ];
 }

@@ -61,14 +61,16 @@ function fixture(custom = false) {
   const state = vi.fn(() => enabledState);
   const home = vi.fn(() => deploymentId);
   const locked = vi.fn(() => false);
+  const show = vi.fn();
+  const admits = vi.fn((value: string) => value === origin);
   const point = new DesktopPoint({
     computer: { pickPoint, permissions, requestPermissions },
     settings: { state },
     home,
-    admits: (value) => value === origin,
+    admits,
     locked,
     openSettings,
-    show: vi.fn(),
+    show,
     prepare: vi.fn(),
     workspaceFocused: () => true,
   });
@@ -76,6 +78,7 @@ function fixture(custom = false) {
     point.subscribe(sender, { deploymentId, generation: crypto.randomUUID(), action: "listen" });
   listen();
   return {
+    admits,
     deploymentId,
     frame,
     home,
@@ -84,6 +87,7 @@ function fixture(custom = false) {
     pickPoint,
     point,
     sender,
+    show,
     permissions,
     requestPermissions,
     openSettings,
@@ -117,23 +121,38 @@ it("allows a visible, unparameterized helper pick and excludes it from the Runne
     expect(result.safeParse({ crop }).success).toBe(false);
 });
 
-it("allows one blank panel, bound to the initiating document", async () => {
-  const { frame, sender, point } = fixture();
-  await point.pick();
-  const event = frame.send.mock.calls.at(-1)![1];
-  expect(event).toMatchObject({ inWorkspace: true, crop: image });
-  const details = {
-    url: "about:blank",
-    frameName: event.panel,
-    features: "",
-  } as Electron.HandlerDetails;
-  expect(point.openPanel(sender, { ...details, url: "https://other.invalid" })).toBeUndefined();
-  expect(point.openPanel(sender, { ...details, features: "nodeIntegration=1" })).toBeUndefined();
-  expect(point.openPanel(sender, details)?.action).toBe("allow");
-  expect(point.openPanel(sender, details)).toBeUndefined();
-  point.clear();
-  expect(sender.listenerCount("did-create-window")).toBe(0);
-});
+it.each([
+  { ui: "Standard", custom: false, crop: image },
+  { ui: "Standard", custom: false, crop: selection },
+  { ui: "Custom", custom: true, crop: image },
+  { ui: "Custom", custom: true, crop: selection },
+])(
+  "delivers $crop to $ui in one floating panel without raising the workspace",
+  async ({ custom, crop }) => {
+    const { frame, sender, point, pickPoint, show } = fixture(custom);
+    vi.mocked(dialog.showMessageBox).mockClear();
+    pickPoint.mockResolvedValue(crop);
+    await point.pick();
+    expect(dialog.showMessageBox).not.toHaveBeenCalled();
+    expect(show).not.toHaveBeenCalled();
+    expect(frame.send).toHaveBeenCalledOnce();
+    const event = frame.send.mock.calls.at(-1)![1];
+    expect(event).toMatchObject({ inWorkspace: true, crop, panel: expect.any(String) });
+    const details = {
+      url: "about:blank",
+      frameName: event.panel,
+      features: "",
+    } as Electron.HandlerDetails;
+    expect(point.openPanel(fixture().sender, details)).toBeUndefined();
+    expect(point.openPanel(sender, { ...details, frameName: "other" })).toBeUndefined();
+    expect(point.openPanel(sender, { ...details, url: "https://other.invalid" })).toBeUndefined();
+    expect(point.openPanel(sender, { ...details, features: "nodeIntegration=1" })).toBeUndefined();
+    expect(point.openPanel(sender, details)?.action).toBe("allow");
+    expect(point.openPanel(sender, details)).toBeUndefined();
+    point.clear();
+    expect(sender.listenerCount("did-create-window")).toBe(0);
+  },
+);
 
 it("revokes an outstanding panel permit when its workspace document ends", async () => {
   const { frame, sender, point } = fixture();
@@ -144,20 +163,18 @@ it("revokes an outstanding panel permit when its workspace document ends", async
   expect(point.openPanel(sender, details)).toBeUndefined();
 });
 
-it("asks before each custom Home delivery and never grants a popup there", async () => {
-  const { frame, point } = fixture(true);
-  const ask = vi.mocked(dialog.showMessageBox);
-  ask.mockClear();
-  ask.mockResolvedValueOnce({ response: 1, checkboxChecked: false });
+it("drops a custom panel request if its workspace is no longer active", async () => {
+  const { frame, point, sender, admits } = fixture(true);
   await point.pick();
-  expect(frame.send).not.toHaveBeenCalled();
-  ask.mockResolvedValueOnce({ response: 0, checkboxChecked: false });
-  await point.pick();
-  expect(ask).toHaveBeenCalledTimes(2);
-  expect(frame.send).toHaveBeenCalledOnce();
-  const event = frame.send.mock.calls[0]![1];
-  expect(event.crop).toEqual(image);
-  expect(event.panel).toBeUndefined();
+  const { panel: frameName } = frame.send.mock.calls[0]![1];
+  admits.mockReturnValue(false);
+  expect(
+    point.openPanel(sender, {
+      url: "about:blank",
+      frameName,
+      features: "",
+    } as Electron.HandlerDetails),
+  ).toBeUndefined();
 });
 
 it("ignores overlapping invocations and never calls the picker on a locked Mac", async () => {
@@ -170,15 +187,20 @@ it("ignores overlapping invocations and never calls the picker on a locked Mac",
   expect(pickPoint).toHaveBeenCalledOnce();
 });
 
-it.each(["lock", "home", "navigation", "login"] as const)(
+it.each(["lock", "home", "navigation", "login", "interface", "disable"] as const)(
   "drops in-flight crops on %s changes",
   async (change) => {
-    const { frame, pickPoint, point, locked, home, listen } = fixture();
+    const { frame, pickPoint, point, locked, home, listen, admits, state } = fixture(true);
     pickPoint.mockImplementation(async () => {
       if (change === "lock") locked.mockReturnValue(true);
       if (change === "home") home.mockReturnValue(createId("deployment"));
       if (change === "navigation") frame.detached = true;
       if (change === "login") listen();
+      if (change === "interface") admits.mockReturnValue(false);
+      if (change === "disable") {
+        state.mockReturnValue({ ...enabledState, enabled: false });
+        point.clear();
+      }
       return image;
     });
     await point.pick();
@@ -194,24 +216,6 @@ it("keeps the panel in the work area of a display to the left", () => {
     width: 440,
     height: 156,
   });
-});
-
-it("asks specifically about highlighted text before sharing it with a custom Home", async () => {
-  const { frame, pickPoint, point } = fixture(true);
-  pickPoint.mockResolvedValue(selection);
-  const ask = vi.mocked(dialog.showMessageBox);
-  ask.mockResolvedValueOnce({ response: 1, checkboxChecked: false });
-  await point.pick();
-  expect(ask).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      message: "Share this selected text with your custom interface?",
-      detail: "This interface can read the selected text as soon as you share it.",
-    }),
-  );
-  expect(frame.send).not.toHaveBeenCalled();
-  ask.mockResolvedValueOnce({ response: 0, checkboxChecked: false });
-  await point.pick();
-  expect(frame.send.mock.calls[0]![1]).toMatchObject({ crop: selection });
 });
 
 it("skips disabled picks and calls the picker directly when enabled", async () => {
@@ -270,12 +274,12 @@ it("grows upward from the initial bottom edge until it reaches the work area mar
   expect(fitPointBounds(current, { ...area, height: 300 }, 500).height).toBe(284);
 });
 
-async function panelFixture() {
+async function panelFixture(custom = false) {
   vi.useFakeTimers();
   onTestFinished(() => {
     vi.useRealTimers();
   });
-  const { point, frame, sender, deploymentId, locked } = fixture();
+  const { point, frame, sender, deploymentId, locked, show } = fixture(custom);
   await point.pick();
   const { panel: frameName, generation } = frame.send.mock.calls[0]![1];
   const details = { url: "about:blank", frameName, features: "" } as Electron.HandlerDetails;
@@ -298,8 +302,22 @@ async function panelFixture() {
   });
   sender.emit("did-create-window", panel);
   const fit = { deploymentId, generation, action: "fit", height: 256 } as const;
-  return { panel, point, sender, locked, fit };
+  return { panel, point, sender, locked, fit, frame, show };
 }
+
+it("reuses the custom workspace's panel for the next pick and closes it on disable", async () => {
+  const { panel, point, sender, fit, frame, show } = await panelFixture(true);
+  point.subscribe(sender, fit);
+  await point.pick();
+  expect(panel.hide).toHaveBeenCalledOnce();
+  expect(panel.show).toHaveBeenCalledTimes(2);
+  expect(frame.send.mock.calls.at(-1)![1]).toMatchObject({ crop: image });
+  expect(frame.send.mock.calls.at(-1)![1]).not.toHaveProperty("panel");
+  expect(show).not.toHaveBeenCalled();
+  point.clear();
+  expect(panel.destroy).toHaveBeenCalledOnce();
+  expect(frame.send.mock.calls.at(-1)![1]).toMatchObject({ crop: null });
+});
 
 it("fits before revealing, ignores stale requests, and never animates the window frame", async () => {
   const { panel, point, sender, locked, fit } = await panelFixture();
@@ -414,22 +432,33 @@ it("keeps the working shortcut through conflicts, then releases it on disable an
   expect(settings.state().activeShortcut).toBe("");
 });
 
-it("keeps the File picker and shortcut radios synchronized with Settings", () => {
-  const { settings, pick } = settingsFixture();
+it("keeps the native Point switch, picker and shortcut in sync with Settings", () => {
+  const { settings, pick, clear, create } = settingsFixture();
   const [command, shortcuts] = pointMenu(settings);
-  const radios = shortcuts!.submenu as Electron.MenuItemConstructorOptions[];
+  const items = shortcuts!.submenu as Electron.MenuItemConstructorOptions[];
   const menu = {
-    getMenuItemById: (id: string) => [command, ...radios].find((item) => item?.id === id),
+    getMenuItemById: (id: string) => [command, ...items].find((item) => item?.id === id),
   } as unknown as Electron.Menu;
   settings.subscribe((state) => syncPointMenu(menu, state));
+  const toggle = menu.getMenuItemById("point-enabled")!;
+  const alternate = menu.getMenuItemById("point-Control+Alt+P")!;
+  const click = (item: Electron.MenuItem, checked = true) =>
+    item.click({ menu, checked } as Electron.MenuItem, undefined, {} as KeyboardEvent);
+  expect(toggle).toMatchObject({ type: "checkbox", checked: true });
+  click(alternate);
   settings.setEnabled(false);
   expect(command!.enabled).toBe(false);
-  expect(menu.getMenuItemById("point-")?.checked).toBe(true);
-  radios[1]!.click!({ menu } as Electron.MenuItem, undefined, {} as KeyboardEvent);
+  expect(toggle.checked).toBe(false);
+  expect(alternate).toMatchObject({ checked: true, enabled: false });
+  click(toggle);
   expect(settings.state()).toMatchObject({ enabled: true, activeShortcut: "Control+Alt+P" });
   expect(command!.enabled).toBe(true);
-  command!.click!({ menu } as Electron.MenuItem, undefined, {} as KeyboardEvent);
+  click(menu.getMenuItemById("point-")!);
+  expect(settings.state()).toMatchObject({ enabled: true, activeShortcut: "" });
+  click(menu.getMenuItemById("point-pick")!);
   expect(pick).toHaveBeenCalledOnce();
-  settings.setShortcut("Alt+Space");
-  expect(menu.getMenuItemById("point-Alt+Space")?.checked).toBe(true);
+  click(toggle, false);
+  expect(create().state()).toMatchObject({ enabled: false, shortcut: "" });
+  expect(clear).toHaveBeenCalledTimes(2);
+  expect(command!.enabled).toBe(false);
 });

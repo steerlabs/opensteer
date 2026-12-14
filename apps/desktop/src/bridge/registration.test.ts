@@ -647,14 +647,13 @@ describe("desktop bridge", () => {
   });
 
   it("validates Point settings and broadcasts changes only to authorized subscribers", () => {
+    const origin = desktopHomeUiOrigin(createId("deployment"));
     const listeners = new Set<(state: DesktopPointState) => void>();
-    const setEnabled = vi.fn(() => ({
-      ...pointState,
-      enabled: false,
-      activeShortcut: "" as const,
-    }));
+    const disabled = { ...pointState, enabled: false, activeShortcut: "" as const };
+    const setEnabled = vi.fn(() => disabled);
     const setShortcut = vi.fn(() => pointState);
     const handlers = registerWith(passwordsPort(), {}, undefined, {
+      homeUi: { admits: (candidate) => candidate === origin, booted: vi.fn() },
       pointSettings: {
         state: () => pointState,
         subscribe: (listener) => {
@@ -666,6 +665,7 @@ describe("desktop bridge", () => {
       },
     });
     const event = ipcEvent("app://opensteer/settings/general");
+    const custom = ipcEvent(origin + "/settings/general");
     const envelope = { bridgeToken: "b".repeat(43) };
     const { getPointSettings, setPointEnabled, setPointShortcut, pointSettingsChanged } =
       desktopBridgeChannels;
@@ -674,6 +674,7 @@ describe("desktop bridge", () => {
         handlers.invoke(getPointSettings, ipcEvent("https://other.test"), envelope),
       ).toThrow();
       expect(handlers.invoke(getPointSettings, event, envelope)).toEqual(pointState);
+      expect(handlers.invoke(getPointSettings, custom, envelope)).toEqual(pointState);
       expect(() =>
         handlers.invoke(setPointEnabled, event, { ...envelope, input: "false" }),
       ).toThrow();
@@ -684,11 +685,12 @@ describe("desktop bridge", () => {
       expect(setShortcut).not.toHaveBeenCalled();
       handlers.invoke(setPointShortcut, event, { ...envelope, input: "Alt+Space" });
       expect(setShortcut).toHaveBeenCalledWith("Alt+Space");
-      const next = handlers.invoke(setPointEnabled, event, { ...envelope, input: false });
+      const next = handlers.invoke(setPointEnabled, custom, { ...envelope, input: false });
       expect(setEnabled).toHaveBeenCalledWith(false);
       expect(next).toMatchObject({ enabled: false });
-      for (const listener of listeners) listener(pointState);
-      expect(event.sender.send).toHaveBeenCalledWith(pointSettingsChanged, pointState);
+      for (const listener of listeners) listener(disabled);
+      expect(event.sender.send).toHaveBeenCalledWith(pointSettingsChanged, next);
+      expect(custom.sender.send).toHaveBeenCalledWith(pointSettingsChanged, next);
       Object.assign(event.sender.mainFrame, { url: "https://other.test" });
       for (const listener of listeners) listener(pointState);
       expect(event.sender.send).toHaveBeenCalledOnce();

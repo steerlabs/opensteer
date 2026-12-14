@@ -16,10 +16,11 @@ iPhone to read the answer or reply.
    include another selection. Remove anything you don't want.
 5. Type your question. Confirm the destination, then press Return. Shift-Return adds a line.
 
-In **Settings → General → Behavior**, turn off **Point and Ask** to disable both
-the global shortcut and viewer picker on this Mac. To keep the picker, change
-**Point shortcut** to **⌃ ⌥ P** or **No shortcut**. You can also change the
-shortcut under **File → Point Shortcut**.
+In **Settings → General → Behavior**, turn off **Point and Ask** to disable the
+shortcut, menu command and viewer picker on this Mac. This setting applies to
+Standard and Custom. **File → Point Settings** has the same switch and shortcut
+choices even if your custom interface leaves them out. Choose **No shortcut**
+to keep using the menu command and viewer picker without a global shortcut.
 
 Opensteer Computer Use needs Screen Recording to freeze the display. Accessibility
 lets the picker suggest an outline or offer highlighted text when the app exposes it.
@@ -63,18 +64,21 @@ reference grants no access: the agent decides whether it needs the source, and t
 usual device access and approval checks still apply. An image is a moment in time.
 It carries no durable locator for an item that moves or changes.
 
-A custom Home interface receives a picture or selected text only after you confirm sharing it
-with that interface. Once shared, the interface decides how to handle it.
+Your active interface receives the picture or highlighted text as soon as you
+pick it. A custom interface can read that selection and draw the floating prompt
+over other apps, even if you later dismiss it without sending.
 
 ## Custom interfaces
 
 Subscribe through the optional desktop bridge method `onPoint(deploymentId, listener)`
 while signed in. Dispose the returned subscription when the login changes. A pick
 comes from a native action. The callback receives the event, a function to raise
-the workspace and a function to resize the bundled panel. Each crop contains
+the workspace and a function to resize the floating panel. Each crop contains
 either `jpeg` or `selectedText` with an optional `trimmed` flag. A null crop
-dismisses the preview. The panel permit is reserved for the bundled interface.
-A custom build can use its own composer.
+dismisses the preview. When the event includes a panel name, the workspace can
+open it once with `window.open("about:blank", event.panel)`. Reuse the open
+composer for additional selections. The [Point provider](../apps/web/src/components/point/point.tsx)
+handles this for both Standard and Custom.
 
 The `@opensteer/client/composer-shelf` package exports `PointSelection<Image>`,
 `pointPixels`, `pointImageName`, `pointPlaces` and `pointTasks`. A picker supplies a
