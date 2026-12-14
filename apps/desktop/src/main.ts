@@ -72,7 +72,7 @@ import {
   openUrlInChromiumBrowser,
 } from "./app/external-browsers.js";
 import { DesktopPasskeyRequests } from "./passkeys/passkey-requests.js";
-import { createMacosNativePasskeys } from "./passkeys/macos-native-passkeys.js";
+import { createNativePasskeys } from "./passkeys/index.js";
 import { DesktopDownloads, desktopWindowDownloadOwner } from "./downloads/desktop-downloads.js";
 
 import { DesktopBrowserPresentationManager } from "./browser/browser-presentation.js";
@@ -1206,7 +1206,7 @@ async function runDesktop(
     hostTransport,
     () => homeUi?.servedOrigin() ?? null,
   );
-  const nativePasskeys = createMacosNativePasskeys();
+  const nativePasskeys = createNativePasskeys();
   const browserPresentation = new DesktopBrowserPresentationManager({
     transport: hostTransport,
     autofillPreload: path.join(import.meta.dirname, "autofill-preload.cjs"),
