@@ -220,6 +220,7 @@ it("accepts additive fields from a newer app without weakening credentials, appr
   const dispatch = vi.fn(async () => rpcSuccess({}));
   registerHostApi(app, authenticator, {
     "personal.shell.get": read,
+    "personal.readiness.get": read,
     "attention.get": read,
     "commands.dispatch": dispatch,
   } as unknown as HostApiHandlers);
@@ -247,6 +248,22 @@ it("accepts additive fields from a newer app without weakening credentials, appr
       [{}, expect.anything()],
       [{}, expect.anything()],
     ]);
+    const selector = {
+      kind: "runner",
+      environmentId: createId("environment"),
+      runnerId: createId("runner"),
+    };
+    const readiness = (fields: Record<string, unknown>) =>
+      app.inject({
+        method: "GET",
+        url: "/v1/rpc/personal.readiness.get",
+        headers,
+        query: { input: JSON.stringify({ ...selector, ...fields }) },
+      });
+    expect((await readiness(extra)).statusCode).toBe(200);
+    expect(read).toHaveBeenLastCalledWith(selector, expect.anything());
+    expect((await readiness({ ...extra, runtimeId: "mixed" })).statusCode).toBe(400);
+    expect((await post("auth.signOut", extra)).statusCode).toBe(400);
     const command = { ...commands[0], idempotencyKey: "newer-client" };
     expect((await post("commands.dispatch", { ...command, ...extra })).statusCode).toBe(200);
     expect(dispatch).toHaveBeenCalledWith(command, expect.anything());

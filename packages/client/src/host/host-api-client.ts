@@ -252,7 +252,7 @@ async function request<Name extends keyof typeof hostApi>(
     name === "commands.dispatch" && "type" in payload
       ? hostFeatureCapabilities[`command ${payload.type}`]
       : hostFeatureCapabilities[`rpc ${name}`];
-  if (required && options.supports?.(required) === false) return unsupported();
+  if (required && !options.supports?.(required)) return unsupported();
   const serialized = JSON.stringify(payload);
   if (new TextEncoder().encode(serialized).byteLength > maximumRpcPayloadBytes)
     return rpcError("invalid-payload", `Input for ${name} exceeds the RPC byte limit.`, false);

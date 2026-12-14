@@ -366,7 +366,8 @@ function rpcInput<Declaration extends RpcDeclaration>(
   if (parsed.success) return parsed.data as z.output<Declaration["payload"]>;
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw parsed.error;
   let object = schema;
-  if (name === "commands.dispatch" && "type" in raw && typeof raw.type === "string") {
+  if (name === "commands.dispatch") {
+    if (!("type" in raw) || typeof raw.type !== "string") throw parsed.error;
     const variants = commandSchemaVariants(raw.type);
     if (!variants.length) throw new OpensteerError(unsupportedHostFeature);
     const row = commandTable[raw.type as CommandType];
@@ -389,11 +390,15 @@ function rpcInput<Declaration extends RpcDeclaration>(
     declaration.binaryRequest
   )
     throw parsed.error;
-  if (!(object instanceof z.ZodObject)) throw parsed.error;
-  const known = Object.fromEntries(
-    Object.entries(raw).filter(([key]) => Object.hasOwn(object.shape, key)),
+  // Preserve keys from every variant so a mixed selector still fails validation.
+  const variants: readonly unknown[] = object instanceof z.ZodUnion ? object.options : [object];
+  if (!variants.every((variant) => variant instanceof z.ZodObject)) throw parsed.error;
+  const entries = Object.entries(raw);
+  const known = entries.filter(([key]) =>
+    variants.some((variant) => Object.hasOwn(variant.shape, key)),
   );
-  return schema.parse(known) as z.output<Declaration["payload"]>;
+  if (known.length === entries.length) throw parsed.error;
+  return schema.parse(Object.fromEntries(known)) as z.output<Declaration["payload"]>;
 }
 
 function sendResult<Declaration extends RpcDeclaration>(

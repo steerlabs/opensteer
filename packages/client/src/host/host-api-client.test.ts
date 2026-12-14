@@ -288,6 +288,7 @@ describe("Host RPC slow-link deadlines", () => {
     const onAuthenticationRequired = vi.fn();
     return {
       client: createHttpHostApiClient({
+        supports: (capability) => capability === "thread-titles-v1",
         baseUrl: new URL("https://host.example"),
         fetch,
         onAuthenticationRequired,
@@ -539,6 +540,12 @@ it("gates optional RPCs on the current verified descriptor without blocking the 
     supports: (capability) => enabled && capability === "automatic-models-v1",
   });
   const unsupported = { ok: false, error: { reason: "unsupported", retryable: false } };
+  const unverified = createHttpHostApiClient({
+    baseUrl: new URL("https://opensteer.example"),
+    fetch,
+    onAuthenticationRequired: vi.fn(),
+  });
+  await expect(unverified["automaticModels.get"]({})).resolves.toMatchObject(unsupported);
   await expect(client["automaticModels.get"]({})).resolves.toMatchObject(unsupported);
   await expect(
     client["commands.dispatch"]({ type: "tab.reopen", idempotencyKey: "newer-app" }),
