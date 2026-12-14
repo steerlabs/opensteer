@@ -76,7 +76,7 @@ import WebKit
         try authorization?()
         guard action.deltaX.isFinite, action.deltaY.isFinite, let webView = tab.webView else { throw BrowserRefusal.invalidArgument }
         let scroll = webView.scrollView
-        let inset = webView.effectiveContentInsets
+        let inset = scroll.adjustedContentInset
         let x = ScrollAnchor.clamped(target: scroll.contentOffset.x + action.deltaX, content: scroll.contentSize.width,
           viewport: scroll.bounds.width, leadingInset: inset.left, trailingInset: inset.right)
         let y = ScrollAnchor.clamped(target: scroll.contentOffset.y + action.deltaY, content: scroll.contentSize.height,

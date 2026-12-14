@@ -522,7 +522,7 @@ import WebKit
       }
       guard tab.documentId == documentId, tab.webView === webView else { return }
       let scroll = webView.scrollView
-      let inset = webView.effectiveContentInsets
+      let inset = scroll.adjustedContentInset
       let scale = max(scroll.zoomScale, 0.01)
       let targetX = ((anchor["x"] as? Double) ?? 0) * scale - inset.left
       let targetY = ((anchor["y"] as? Double) ?? 0) * scale - inset.top
@@ -800,7 +800,7 @@ import WebKit
   func geometry(_ tab: PhoneBrowserTab) -> [String: Any] {
     let size = tab.webView?.bounds.size ?? .zero
     let offset = tab.webView?.scrollView.contentOffset ?? .zero
-    let inset = tab.webView?.effectiveContentInsets ?? .zero
+    let inset = tab.webView?.scrollView.adjustedContentInset ?? .zero
     let keyboard: CGRect
     if let view = tab.webView, view.window != nil, view.window !== coveredWindow {
       keyboard = view.convert(keyboardFrame, from: nil).intersection(view.bounds)
