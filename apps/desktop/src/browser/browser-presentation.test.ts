@@ -180,6 +180,7 @@ function fixture(
   });
   manager.attachWindow(window as unknown as ElectronAppWindow);
   const pageContents = Object.assign(new EventEmitter(), {
+    id: 2,
     isCrashed: () => false,
     isDestroyed: () => false,
     getURL: () => "https://origin.test/page",
@@ -2022,6 +2023,8 @@ describe("pointer diagnostics", () => {
     const lost = logged(log, "desktop.browser.pointer-lost");
     expect(lost).toHaveLength(1);
     expect(lost[0]).toMatchObject({
+      windowId: 1,
+      pageId: 2,
       windowFocused: true,
       focusedWindow: "self",
       pageInWindow: true,
@@ -2165,6 +2168,8 @@ describe("pointer diagnostics", () => {
 
     expect(logged(log, "desktop.browser.app-layer-held")).toEqual([
       expect.objectContaining({
+        windowId: 1,
+        pageId: 2,
         reason: "overlay",
         appLayerAbovePage: true,
         overlays: 1,
@@ -2174,7 +2179,10 @@ describe("pointer diagnostics", () => {
     ]);
     vi.advanceTimersByTime(5_000);
     f.manager.releaseOverlay(f.sender, { overlayId });
-    expect(log).toHaveBeenLastCalledWith("desktop.browser.app-layer-released", { heldMs: 35_000 });
+    expect(log).toHaveBeenLastCalledWith("desktop.browser.app-layer-released", {
+      windowId: 1,
+      heldMs: 35_000,
+    });
   });
 
   it("logs nothing when the app layer is lowered again within 30 seconds", async () => {

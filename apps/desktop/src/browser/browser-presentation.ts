@@ -1848,6 +1848,9 @@ export class DesktopBrowserPresentationManager {
       if (candidate.owner === owner && candidate.switching)
         switchingMs = Math.max(switchingMs, now - candidate.switching.createdAt);
     return {
+      // Electron's own ids for the window's and the page's contents: pair lines across windows.
+      windowId: owner.contents.id,
+      ...(page ? { pageId: page.native.view.webContents.id } : {}),
       windowFocused: owner.window.isFocused(),
       focusedWindow: focused === null ? "none" : focused === owner.window ? "self" : "other",
       pageInWindow: pageIndex >= 0,
@@ -1999,7 +2002,10 @@ export class DesktopBrowserPresentationManager {
         owner.layer = null;
         if (layer?.timer) clearTimeout(layer.timer);
         if (layer?.logged)
-          log("desktop.browser.app-layer-released", { heldMs: Date.now() - layer.since });
+          log("desktop.browser.app-layer-released", {
+            windowId: owner.contents.id,
+            heldMs: Date.now() - layer.since,
+          });
         return;
       }
       if (owner.layer) return;
