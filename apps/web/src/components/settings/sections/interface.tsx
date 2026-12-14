@@ -416,7 +416,7 @@ function ReviewInterface({
             <strong>Custom interfaces · Beta</strong>{" "}
             {phone
               ? "Enable only layouts and plugins you trust."
-              : "Only apply code you trust. It can read conversations and use desktop controls with your permissions."}
+              : "Only apply code you trust. It can read conversations, receive Point selections before you send, and use desktop controls with your permissions."}
           </p>
         ) : null}
         {error ? <SettingsError message={error} /> : null}

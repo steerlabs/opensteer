@@ -35,8 +35,8 @@ export function DesktopPointRows({ bridge }: { readonly bridge: DesktopPointBrid
         title="Point and Ask"
         detail={
           state.enabled
-            ? "Pick part of your screen or highlighted text from any app, then ask about it."
-            : "Off. Global shortcut and viewer picker are disabled."
+            ? "Pick an area or highlighted text in any app. Your current interface receives the selection before you send."
+            : "Off on this Mac for both Standard and Custom."
         }
         action={
           <SettingsSwitch

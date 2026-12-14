@@ -25,7 +25,9 @@ browser. Neither action changes the shared selection.
 
 A web preview is a sample screenshot supplied by the author. The preview window
 does not run the proposed code. Only apply code you trust. It can read your
-conversations and use desktop controls as you. The phone review identifies the
+conversations and use desktop controls as you. On Mac, it can display the floating
+[Point and Ask](point.md) prompt and read selections before you send them. You can
+turn Point off in **File → Point Settings**. The phone review identifies the
 plugin, sidebar tool and any included screens. A plugin supplies live content,
 so that content can change later.
 
