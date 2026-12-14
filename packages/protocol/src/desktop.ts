@@ -1073,6 +1073,16 @@ export const DesktopAccountAuthStateSchema = z.strictObject({
 });
 export type DesktopAccountAuthState = z.infer<typeof DesktopAccountAuthStateSchema>;
 
+/** Only verified, non-authorizing metadata crosses from main to a reconnecting renderer. */
+export const DesktopHomeVerificationSchema = z.union([
+  z.strictObject({
+    capabilities: z.array(HostCapabilitySchema).max(64),
+    currentApiVersion: z.int().positive(),
+  }),
+  z.enum(["client-too-old", "host-too-old", "identity-mismatch", "unreachable"]),
+]);
+export type DesktopHomeVerification = z.infer<typeof DesktopHomeVerificationSchema>;
+
 export const DesktopSelectDeploymentInputSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
 });
@@ -2609,6 +2619,7 @@ export interface OpensteerDesktopBridge {
   closeHostWebSocket(input: DesktopCloseHostWebSocketInput): Promise<void>;
   connectPrivate(input: DesktopConnectPrivateDeploymentInput): Promise<void>;
   createPersonalDeployment(input?: DesktopCreatePersonalDeploymentInput): Promise<void>;
+  reverifyHome?(input: DesktopSelectDeploymentInput): Promise<DesktopHomeVerification>;
   getDeploymentAccessSnapshot(): Promise<DeploymentAccessSnapshot>;
   getLocalExecutionStatus(input: DesktopLocalExecutionInput): Promise<DesktopLocalExecutionStatus>;
   onDeploymentAccessSnapshotChanged(

@@ -1,3 +1,4 @@
+import { CapabilityVerificationError } from "@opensteer/client/connections";
 import { realtimeIdleProbeDeadlineMs, realtimeIdleProbeMs } from "@opensteer/client/host";
 import type { AgentConnectionAuthorizationTarget } from "@opensteer/protocol";
 import type { DesktopLocalExecutionStatus } from "@opensteer/protocol/desktop";
@@ -281,6 +282,9 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     if (!selected || passkeyMode === null || admittedIdentity !== hostTransportIdentity)
       return null;
     const sameComputerOwner = selected.onThisComputer && selected.access === "owner";
+    const reverify = bridge.reverifyHome;
+    let currentApiVersion = selectedConnection?.currentApiVersion;
+    let capabilities = selectedConnection?.capabilities ?? [];
     return createBrowserHostClient({
       desktopMedia: true,
       ...(selectedConnection?.authorityKey
@@ -306,8 +310,20 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       },
       ...(bridge.iphoneSetup ? { iphoneSetup: bridge.iphoneSetup } : {}),
       baseUrl: selected.canonicalOrigin,
-      capabilities: selectedConnection?.capabilities ?? null,
-      currentApiVersion: () => selectedConnection?.currentApiVersion,
+      capabilities: reverify
+        ? async (options) => {
+            if (options?.revalidate) {
+              const result = await reverify({
+                deploymentId: DeploymentIdSchema.parse(selected.id),
+              });
+              if (typeof result === "string") throw new CapabilityVerificationError(result);
+              currentApiVersion = result.currentApiVersion;
+              capabilities = result.capabilities;
+            }
+            return capabilities;
+          }
+        : (selectedConnection?.capabilities ?? null),
+      currentApiVersion: () => currentApiVersion,
       fetch: createDesktopHostFetch(bridge, selected.canonicalOrigin, selected.id),
       pacedUploads: true,
       realtimeLiveness: {

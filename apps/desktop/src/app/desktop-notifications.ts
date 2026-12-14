@@ -5,6 +5,7 @@ import { HostToClientMessageSchema, unsupportedVersionCloseCode } from "@openste
 import {
   DesktopNotificationTargetSchema,
   type DesktopHostWebSocketEvent,
+  type DesktopHomeVerification,
   type DesktopNotificationTarget,
 } from "@opensteer/protocol/desktop";
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
@@ -139,6 +140,7 @@ export interface DesktopNotificationDeployment {
 }
 
 export interface DesktopNotificationServiceOptions {
+  readonly reverifyHome?: (deploymentId: DeploymentId) => Promise<DesktopHomeVerification>;
   readonly deployments: () => readonly DesktopNotificationDeployment[];
   readonly selectedDeploymentId: () => DeploymentId | null;
   readonly isEnabled?: (deploymentId: DeploymentId) => boolean;
@@ -273,7 +275,7 @@ export class DesktopNotificationService {
     }
   }
 
-  #connect(stream: HomeStreamState): void {
+  #connect(stream: HomeStreamState, verifiedRetry = false): void {
     if (this.#disposed || stream.connecting || stream.connectionId || stream.authStopped) return;
     stream.cancelReconnect?.();
     stream.cancelReconnect = null;
@@ -340,7 +342,29 @@ export class DesktopNotificationService {
         // on the first attach before sending any frame; fall back once.
         if (event.code === 1_008 && attached && !receivedFrame && !stream.legacyAttach) {
           stream.legacyAttach = true;
-          this.#connect(stream);
+          this.#connect(stream, verifiedRetry);
+          return;
+        }
+        if (
+          event.code === unsupportedVersionCloseCode &&
+          !verifiedRetry &&
+          !receivedFrame &&
+          this.#options.reverifyHome
+        ) {
+          stream.connecting = true;
+          void this.#options
+            .reverifyHome(stream.deploymentId)
+            .catch(() => "unreachable" as const)
+            .then((result) => {
+              if (this.#disposed || stream.generation !== generation) return;
+              stream.connecting = false;
+              if (typeof result === "string") {
+                this.#scheduleOrStop(stream, generation, result !== "unreachable");
+                return;
+              }
+              stream.apiVersion = apiVersionForHost(result.currentApiVersion);
+              this.#connect(stream, true);
+            });
           return;
         }
         const terminal = isTerminalClose(event.code, event.reason);

@@ -370,13 +370,24 @@ async function renderOpensteer(): Promise<void> {
           },
         )
       : import("./host/browser-host-client.js").then(async ({ createBrowserHostClient }) => {
-          const verify = async () => {
-            const { verifyAccessEndpoint } = await import("@opensteer/client/connections");
-            return verifyAccessEndpoint({
+          const { verifyAccessEndpoint, CapabilityVerificationError, HostVersionMismatchError } =
+            await import("@opensteer/client/connections");
+          const verify = async (previous?: Awaited<ReturnType<typeof verifyAccessEndpoint>>) => {
+            const next = await verifyAccessEndpoint({
               // A remote page uses an access route while its Home retains its loopback origin.
               kind: "direct",
               origin: window.location.origin,
+              ...(previous ? { expectedDiscovery: previous.discovery } : {}),
+            }).catch((error: unknown) => {
+              if (error instanceof HostVersionMismatchError) throw error;
+              throw new CapabilityVerificationError("unreachable");
             });
+            if (
+              previous &&
+              previous.discoveryEnvelope.publicKey.spki !== next.discoveryEnvelope.publicKey.spki
+            )
+              throw new CapabilityVerificationError("identity-mismatch");
+            return next;
           };
           // Only a build with a choice of attach versions needs discovery before the first socket.
           let verified =
@@ -390,7 +401,7 @@ async function renderOpensteer(): Promise<void> {
             },
             currentApiVersion: () => verified?.currentApiVersion,
             capabilities: async (options) => {
-              if (!verified || options?.revalidate) verified = await verify();
+              if (!verified || options?.revalidate) verified = await verify(verified);
               return verified.capabilities;
             },
           });

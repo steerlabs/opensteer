@@ -2167,6 +2167,7 @@ async function runDesktop(
   });
   let onMainNotification: (deploymentId: DeploymentId) => void = () => undefined;
   const desktopNotifications = new DesktopNotificationService({
+    reverifyHome: deploymentProbe.reverifyHome,
     deployments: () =>
       access.snapshot().deployments.map((deployment) => ({
         deploymentId: DeploymentIdSchema.parse(deployment.id),
@@ -2292,6 +2293,7 @@ async function runDesktop(
     { once: true },
   );
   const unregisterBridge = registerDesktopBridge({
+    reverifyHome: deploymentProbe.reverifyHome,
     pointSettings,
     pointSubscription: (sender, input) => point.subscribe(sender, input),
     updates: {

@@ -2476,8 +2476,10 @@ export class HttpHostClient {
       this.#invalidatePersonalRemoteAccess();
       // First attach reuses the fresh verification evidence that just authorized this client;
       // subsequent reattachments revalidate in case the Host upgraded across the gap.
-      if (reattached) this.#reverifyCapabilities();
-      else void this.#refreshCapabilities().catch(() => undefined);
+      if (!this.#verifiedForAttach) {
+        if (reattached) this.#reverifyCapabilities();
+        else void this.#refreshCapabilities().catch(() => undefined);
+      }
       this.#resources.resume();
       if (reattached) this.#noticesMissed();
     } else if (forgot) this.#resources.resume();
@@ -3794,6 +3796,7 @@ export class HttpHostClient {
   readonly pluginAccountAccessAvailable = () =>
     this.#capabilities?.includes("plugin-account-access-v1") === true;
   readonly modelAccessAvailable = () => this.#capabilities?.includes("model-access-v1") === true;
+  #verifiedForAttach = false;
   readonly automaticModelsAvailable = () =>
     this.#capabilities?.includes("automatic-models-v1") === true;
   readonly browserTargetControlAvailable = (): Promise<boolean | null> =>
@@ -5428,6 +5431,24 @@ export class HttpHostClient {
     this.#handshakeDiagnostic = undefined;
   }
 
+  async #diagnoseVersionRefusal(): Promise<HostClientRequestError> {
+    // An HTTP refusal can precede client.attach. The descriptor names the side
+    // whose window is behind, even when the HTTP response has no body.
+    try {
+      await this.#refreshCapabilities({ revalidate: true });
+    } catch (error) {
+      if (classifyClientFailure(error).reason === "host-too-old")
+        return new HostClientRequestError({
+          code: "bad_request",
+          reason: "host-too-old",
+          status: 426,
+          retryable: false,
+          message: "Update Opensteer on your main computer.",
+        });
+    }
+    return updateRequired();
+  }
+
   async #diagnoseHandshake(signal?: AbortSignal): Promise<HostClientRequestError | undefined> {
     if (this.#handshakeDiagnostic || Date.now() < this.#handshakeDiagnosticAfter) return undefined;
     const cooldownMs =
@@ -5459,7 +5480,7 @@ export class HttpHostClient {
         return undefined;
       if (response.status === 401 || response.status === 403 || response.status === 426) {
         void response.body?.cancel().catch(() => undefined);
-        if (response.status === 426) return updateRequired();
+        if (response.status === 426) return await deadline.wait(this.#diagnoseVersionRefusal());
         return sessionRefusal(response.status);
       }
       if (response.ok) {
@@ -5483,7 +5504,7 @@ export class HttpHostClient {
         error.success &&
         ["unsupported-version", "api-version-mismatch"].includes(error.data.reason ?? "")
       )
-        return updateRequired();
+        return await deadline.wait(this.#diagnoseVersionRefusal());
     } catch (error) {
       // A replaced attachment should be diagnosed promptly on the next attempt;
       // an ordinary unreachable error on the same attachment keeps its cooldown.
@@ -5508,7 +5529,7 @@ export class HttpHostClient {
     this.#stream.setBackground(false);
   }
 
-  async #open(attempt: ConnectionAttempt) {
+  async #open(attempt: ConnectionAttempt, verifiedRetry = false) {
     attempt.signal.throwIfAborted();
     if (this.#visibility === "foreground") this.#resumeForeground();
     await this.#prepareSocket?.();
@@ -5613,6 +5634,7 @@ export class HttpHostClient {
         try {
           // Where agents work is told again on this socket as it attaches: nothing older is kept.
           this.#dropLiveWork();
+          this.#verifiedForAttach = verifiedRetry;
           this.#stream.attach(
             (message) => socket.send(JSON.stringify(message)),
             this.#currentApiVersion?.(),
@@ -5696,8 +5718,27 @@ export class HttpHostClient {
           this.#bodies.clear();
           this.#clearAttachmentReads();
         }
-        if (event.code === unsupportedVersionCloseCode) this.#socketFailed(updateRequired());
-        else failed();
+        if (event.code !== unsupportedVersionCloseCode) {
+          failed();
+          return;
+        }
+        if (verifiedRetry || !this.#readCapabilities || this.#stream.ready) {
+          this.#socketFailed(updateRequired());
+          return;
+        }
+        // Retry within this connection attempt. A new attempt, sign-out or
+        // disposal must win over a descriptor that arrives late.
+        handshakeFailed = true;
+        this.#clearSocketDeadlines();
+        this.#socket = null;
+        this.#stream.disconnect();
+        const fail = this.#connectionFailed;
+        void this.#refreshCapabilities({ revalidate: true })
+          .then(() => {
+            if (attempt.signal.aborted || this.#disposed || this.#connectionFailed !== fail) return;
+            return this.#open(attempt, true);
+          })
+          .catch((error) => fail?.(error));
       }
     });
     socket.addEventListener("error", () => {

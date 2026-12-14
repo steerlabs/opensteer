@@ -123,7 +123,7 @@ it.each([false, true])(
   },
 );
 
-it("sends both PersonalRemote authorization and the Host AuthSessionId on mobile task creation", async () => {
+it("renegotiates a stale attach once and keeps the PersonalRemote authorization and Host AuthSessionId for task creation", async () => {
   const connection = testDeploymentConnection({ kind: "personal", route: { kind: "connect" } });
   if (connection.reachability !== "routed") throw new Error("Expected route");
   const deploymentId = connection.authority.document.deploymentId;
@@ -250,6 +250,10 @@ it("sends both PersonalRemote authorization and the Host AuthSessionId on mobile
         const frame = JSON.parse(String(raw)) as { type?: string; generation?: number };
         if (frame.type !== "client.attach") return;
         attached(frame);
+        if (attached.mock.calls.length === 1) {
+          queueMicrotask(() => emit("close", { code: 4011, reason: "unsupported" }));
+          return;
+        }
         const generation = frame.generation ?? 1;
         queueMicrotask(() => {
           emit("message", {
@@ -346,10 +350,15 @@ it("sends both PersonalRemote authorization and the Host AuthSessionId on mobile
   const authorization = createHostAuthorization(() =>
     sessions.authorization(deploymentId, new Date(), viewLoginId),
   );
+  let currentApiVersion = hostApiVersion - 1;
+  const reverify = vi.fn(async () => {
+    currentApiVersion = hostApiVersion;
+    return [];
+  });
   const client = port.attach({
     authorization,
-    capabilities: async () => [],
-    currentApiVersion: () => hostApiVersion - 1,
+    capabilities: reverify,
+    currentApiVersion: () => currentApiVersion,
     connection,
     origin: connection.personalAccessRoute!.document.route.origin,
     clientScope: () => {
@@ -366,8 +375,14 @@ it("sends both PersonalRemote authorization and the Host AuthSessionId on mobile
   });
   try {
     await client.load();
-    expect(attached).toHaveBeenCalledWith(
+    expect(reverify).toHaveBeenCalledExactlyOnceWith({ revalidate: true });
+    expect(attached).toHaveBeenNthCalledWith(
+      1,
       expect.objectContaining({ apiVersion: hostApiVersion - 1 }),
+    );
+    expect(attached).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ apiVersion: hostApiVersion }),
     );
     const scope = client.connection.getSnapshot().scope!;
     expect(scope.loginId).toBe(viewLoginId);

@@ -4,6 +4,7 @@ import {
   verifyAccessEndpoint,
   type DeploymentCatalogStore,
 } from "@opensteer/client/connections";
+import type { DesktopHomeVerification } from "@opensteer/protocol/desktop";
 import { isSameHost } from "@opensteer/deployment-authority";
 import type { PersonalHostRuntimeSource } from "../supervisor/personal-host-runtime.js";
 import { desktopLocalHostRuntime } from "./access-projection.js";
@@ -35,6 +36,20 @@ export class DesktopDeploymentProbe {
   }
 
   async probe(deploymentId: string, signal: AbortSignal): Promise<DeploymentProbeOutcome> {
+    const result = await this.#verify(deploymentId, signal, true);
+    return typeof result === "string" ? result : "reachable";
+  }
+
+  // The caller owns the current attach. Publishing a catalog change here could
+  // replace that client mid-retry and start another round of verification.
+  readonly reverifyHome = (deploymentId: string): Promise<DesktopHomeVerification> =>
+    this.#verify(deploymentId, AbortSignal.timeout(probeTimeoutMilliseconds), false);
+
+  async #verify(
+    deploymentId: string,
+    signal: AbortSignal,
+    record: boolean,
+  ): Promise<DesktopHomeVerification> {
     const [catalog, runtime] = await Promise.all([
       this.#catalog.load(),
       this.#localRuntime.current(),
@@ -54,8 +69,12 @@ export class DesktopDeploymentProbe {
         timeoutMs: probeTimeoutMilliseconds,
       });
       if (!isSameHost(verified.discoveryEnvelope, connection.authority)) return "identity-mismatch";
-      await this.#catalog.recordVerifiedCapabilities(verified);
-      return "reachable";
+      if (verified.currentApiVersion === undefined) return "unreachable";
+      if (record) await this.#catalog.recordVerifiedCapabilities(verified);
+      return {
+        currentApiVersion: verified.currentApiVersion,
+        capabilities: [...verified.capabilities],
+      };
     } catch (error) {
       if (error instanceof HostVersionMismatchError) return error.code;
       return "unreachable";
