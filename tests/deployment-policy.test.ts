@@ -46,11 +46,11 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     reason: "Private build checks are available for server releases.",
   },
   "apps/mobile/src/screens/plugin-share-sections.tsx": {
-    counts: { "current.kind": 1 },
+    counts: { "hosted.kind": 1 },
     reason: "Only a server release can restart.",
   },
   "apps/web/src/components/plugins/plugin-sharing.tsx": {
-    counts: { "current.kind": 1 },
+    counts: { "hosted.kind": 1 },
     reason: "Only a server release can restart.",
   },
   "apps/hosted-apps/src/database/store.ts": {

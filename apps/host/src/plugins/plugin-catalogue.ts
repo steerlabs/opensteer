@@ -261,6 +261,7 @@ export class PluginCatalogue {
         hasPage: item.pageSource !== null,
         taskId: item.threadId,
         server: item.server ? this.#summary(placement) : null,
+        shared: item.shared,
         updatedAt: item.updatedAt.toISOString(),
       },
       namespace: item.namespace,

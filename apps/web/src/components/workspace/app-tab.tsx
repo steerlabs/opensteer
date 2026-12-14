@@ -3,6 +3,7 @@ import { memo, type ReactNode } from "react";
 import { threadMark, type HostClient, type PlaceItem } from "@opensteer/client/host";
 import { useAppView, usePlugin } from "@opensteer/client/react";
 import { AppFrame, AppLoadFailure, AppLoading, useAppTheme } from "../apps/app-frame.js";
+import { ShareButton } from "../apps/app-share.js";
 import { Icon } from "../icon.js";
 import { pluginPath } from "../plugins/plugins-area.js";
 import { useToastToolbar } from "../toast.js";
@@ -47,6 +48,7 @@ export const AppTab = memo(function AppTab({
       {selected && directory ? (
         <AppTabBar
           directory={directory}
+          hostClient={hostClient}
           leading={leading}
           originTaskId={plugin?.plugin.taskId ?? null}
           pluginId={pluginId}
@@ -100,6 +102,7 @@ function unavailableNext(code: PlaceItem["tab"]["unavailableCode"]): string | nu
 
 function AppTabBar({
   directory,
+  hostClient,
   leading,
   originTaskId,
   place,
@@ -107,6 +110,7 @@ function AppTabBar({
   trailing,
 }: {
   readonly directory: TaskDirectory;
+  readonly hostClient: HostClient;
   readonly leading: ReactNode;
   readonly originTaskId: string | null;
   readonly pluginId: string | null;
@@ -126,6 +130,7 @@ function AppTabBar({
       </span>
       <AppOrigin directory={directory} place={place} threadId={originTaskId} />
       <span className="computer-watch__spacer" />
+      {pluginId ? <ShareButton hostClient={hostClient} pluginId={pluginId} /> : null}
       {pluginId ? (
         <Link
           aria-label={`Settings for ${place.title}`}

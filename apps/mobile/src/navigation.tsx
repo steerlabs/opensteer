@@ -33,6 +33,7 @@ import {
 } from "./screens/browser-profiles.js";
 import { BrowserTabsScreen } from "./screens/browser-tabs.js";
 import { PlaceAgentsScreen } from "./browser/place-agents-sheet.js";
+import { AppShareScreen } from "./screens/app-share-sheet.js";
 import { ChromeScreen, type ChromeDestination } from "./screens/chrome.js";
 import { DevicePageScreen } from "./screens/device-page.js";
 import { ConversationActivityScreen } from "./screens/conversation-activity.js";
@@ -330,6 +331,11 @@ const RootStack = createNativeStackNavigator({
     PlaceAgents: {
       screen: PlaceAgentsScreen,
       options: sheet("PlaceAgents", "In this tab", "fit"),
+    },
+    // Share, from an app's menu: who can open it and its link, as a document is shared.
+    AppShare: {
+      screen: AppShareScreen,
+      options: sheet("AppShare", "Share"),
     },
     // New tab, from `+` in Tabs or a tab's Tabs: a page of its own, as a phone browser's new
     // tab is, drawn over the screen it came from with the same bar a tab has at its foot (Back,
@@ -648,6 +654,7 @@ type OpensteerRootParamList = {
     readonly threadId?: string;
   };
   readonly PlaceAgents: { readonly deploymentId: string; readonly tabId: TabId };
+  readonly AppShare: { readonly deploymentId: string; readonly pluginId: string };
 };
 
 export type RootParamList = OpensteerRootParamList;

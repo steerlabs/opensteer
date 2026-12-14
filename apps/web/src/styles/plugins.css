@@ -456,33 +456,8 @@
   font-size: var(--text-sm);
 }
 
-.plugin-sharing__status--danger,
-.plugin-sharing__failure {
+.plugin-sharing__status--danger {
   color: var(--red-text);
-}
-
-.plugin-sharing__failure {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.plugin-sharing__sep {
-  color: var(--muted-dim);
-}
-
-.plugin-sharing__action {
-  color: var(--ember);
-  font-size: var(--text-sm);
-}
-
-.plugin-sharing__action:hover:not(:disabled) {
-  text-decoration: underline;
-}
-
-.plugin-sharing__action:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 
 .plugin-sharing__section {
@@ -498,6 +473,44 @@
   font-weight: var(--weight-medium);
   letter-spacing: 0.06em;
   text-transform: uppercase;
+}
+
+/* What runs in the cloud, under the Share panel: quiet until it is needed. */
+.plugin-sharing__cloud {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-14);
+  padding-top: var(--space-14);
+  border-top: 1px solid var(--line);
+}
+
+.card.plugin-sharing > .plugin-sharing__cloud:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.plugin-sharing__cloud-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.plugin-sharing__cloud-head .plugin-sharing__heading {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.plugin-sharing__cloud-head .plugin-sharing__heading .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.plugin-sharing__version {
+  color: var(--muted-dim);
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 .plugin-sharing__env {

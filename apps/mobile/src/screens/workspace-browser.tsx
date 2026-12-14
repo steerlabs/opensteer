@@ -828,6 +828,12 @@ function Focused(
   const reportApp = useCallback(() => {
     if (appId !== null) contactSupport({ kind: "app", id: appId });
   }, [appId]);
+  // Only a page that can leave this Home is shared; the app's own detail says so.
+  const shareable = plugin?.share != null;
+  const shareAppSheet = useCallback(() => {
+    if (appId !== null)
+      navigation.dispatch(StackActions.push("AppShare", { deploymentId, pluginId: appId }));
+  }, [appId, deploymentId, navigation]);
   const appMenu = useMemo(
     (): AppMenu | null =>
       appId === null
@@ -839,8 +845,19 @@ function Focused(
             onOpenThread: appThreadId === null ? null : openAppThread,
             onReload: reloadApp,
             onReport: reportApp,
+            onShare: shareable ? shareAppSheet : null,
           },
-    [appId, appThreadId, closing.close, closing.closing, openAppThread, reloadApp, reportApp],
+    [
+      appId,
+      appThreadId,
+      closing.close,
+      closing.closing,
+      openAppThread,
+      reloadApp,
+      reportApp,
+      shareAppSheet,
+      shareable,
+    ],
   );
   const onAsk = paired ? askBeside : askAway;
   // A task opens its conversation (beside the page while paired); a connected agent its own view.

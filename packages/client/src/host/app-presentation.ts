@@ -1,10 +1,4 @@
-import {
-  markColors,
-  type AppAccessView,
-  type AppHostedView,
-  type IconName,
-  type MarkColor,
-} from "@opensteer/core";
+import { markColors, type AppAccessView, type IconName, type MarkColor } from "@opensteer/core";
 import type {
   PluginServerSummaryView,
   PluginServerView,
@@ -55,26 +49,6 @@ export function appStatus(
 }
 
 /**
- * The cloud copy: a deploy under way, the last one that did not go live, or a live copy only the
- * person can open. A shared copy says nothing here, since "Shared" already means it is live.
- */
-export function appCloudStatus(plugin: {
-  readonly server: PluginServerSummaryView | null;
-  readonly hosted: AppHostedView | null;
-  readonly share?: AppAccessView | null;
-}): AppStatus | null {
-  const hosted = plugin.hosted;
-  if (!hosted) return null;
-  if (hosted.operation)
-    return { label: hosted.live ? "Updating cloud copy…" : "Publishing…", tone: "busy" };
-  if (hosted.failure)
-    return { label: hosted.live ? "Cloud update failed" : "Cloud copy failed", tone: "bad" };
-  if (hosted.live && !appIsShared({ server: plugin.server, hosted, share: plugin.share ?? null }))
-    return { label: "Live in cloud", tone: "ok" };
-  return null;
-}
-
-/**
  * The run controls a server plugin offers. Start while it is not wanted running, or after it
  * failed (Start tries again); Stop while it is wanted running, failed or not, so a failing server
  * can be told to stay stopped. A plugin without a server has neither.
@@ -97,13 +71,9 @@ export function appServerControls(plugin: {
   return { start: !wanted || plugin.server.state === "failed", stop: wanted };
 }
 
-/** Whether anyone other than the person may open the page now. A server shares only a cloud copy. */
-export function appIsShared(plugin: {
-  readonly server: PluginServerSummaryView | null;
-  readonly hosted: AppHostedView | null;
-  readonly share: AppAccessView | null;
-}): boolean {
-  return (plugin.share?.entries.length ?? 0) > 0 && (!appIsServer(plugin) || plugin.hosted != null);
+/** Whether anyone with a link may open the page. */
+export function appIsShared(plugin: { readonly share: AppAccessView | null }): boolean {
+  return (plugin.share?.entries.length ?? 0) > 0;
 }
 
 /**
@@ -113,8 +83,8 @@ export function appIsShared(plugin: {
 export function appFacts(
   plugin: {
     readonly updatedAt: string;
-    readonly server?: PluginServerSummaryView | null;
-    readonly hosted?: AppHostedView | null;
+    /** From the list's summary; a Home from before it said leaves it to the detail's share. */
+    readonly shared?: boolean | undefined;
     readonly share?: AppAccessView | null;
   },
   input: {
@@ -123,14 +93,7 @@ export function appFacts(
   },
 ): string[] {
   const updated = formatTimeAgo(plugin.updatedAt, input.now);
-  const shared =
-    plugin.share !== undefined
-      ? appIsShared({
-          server: plugin.server ?? null,
-          hosted: plugin.hosted ?? null,
-          share: plugin.share,
-        })
-      : false;
+  const shared = plugin.shared ?? appIsShared({ share: plugin.share ?? null });
   return [shared ? "Shared" : null, input.computer, updated ? `Updated ${updated}` : null].filter(
     (fact): fact is string => fact !== null,
   );
