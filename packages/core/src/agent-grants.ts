@@ -45,23 +45,28 @@ export const PluginAccountIdSchema = z.string().startsWith("acc_").min(5).max(24
 
 /** Omission includes future links. An explicit list only includes those saved user accounts.
  * Accounts bound to the app itself are part of the app, not a caller's selectable links. */
-const accountAccessRow = z.strictObject({
+const accountAccessRow = {
   accountId: PluginAccountIdSchema,
   access: z.enum(["read", "read-write"]),
-});
-export const PluginAccountAccessSchema = z
-  .array(accountAccessRow)
-  .max(100)
-  .refine(
-    (rows) => new Set(rows.map((r) => r.accountId)).size === rows.length,
-    "Choose a single access level for each account",
-  )
-  .transform((rows) =>
-    [...rows].sort((a, b) => (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0)),
-  );
-export const PluginAccountAccessViewSchema = z
-  .array(z.object(accountAccessRow.shape))
-  .pipe(PluginAccountAccessSchema);
+};
+
+function pluginAccountAccessSchema(kind: "input" | "view") {
+  return z
+    .array(kind === "input" ? z.strictObject(accountAccessRow) : z.object(accountAccessRow))
+    .max(100)
+    .refine(
+      (rows) => new Set(rows.map((r) => r.accountId)).size === rows.length,
+      "Choose a single access level for each account",
+    )
+    .transform((rows) =>
+      [...rows].sort((a, b) =>
+        a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0,
+      ),
+    );
+}
+
+export const PluginAccountAccessSchema = pluginAccountAccessSchema("input");
+export const PluginAccountAccessViewSchema = pluginAccountAccessSchema("view");
 export const ResetPluginAccountsSchema = z
   .array(z.string().min(1).max(200))
   .max(agentGrantMaxResources);

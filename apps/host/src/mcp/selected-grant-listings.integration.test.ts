@@ -17,7 +17,7 @@ import {
   type BrowserProfileId,
   type UserId,
 } from "@opensteer/core";
-import { connectionGrantsAsHeld, PluginAgentStore, type OpensteerStore } from "@opensteer/database";
+import { PluginAgentStore, type OpensteerStore } from "@opensteer/database";
 import { machineAccessPolicyDefault } from "@opensteer/protocol";
 import { AgentWorkService } from "../agent-work/agent-work-service.js";
 import { requireDeviceAccess } from "../administration/device-access.js";
@@ -1038,7 +1038,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     };
     const grant: AgentGrant = {
       scope: "selected",
-      tasks: false,
+      tasks: true,
       resources: [
         { kind: "plugin", target: { kind: "installed", pluginId: shownPlugin }, access: "read" },
       ],
@@ -1092,22 +1092,26 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     });
     expect(names(discovered, [hidden, "Hidden server", "hidden-server"])).toEqual([]);
     expect(listInstalled).not.toHaveBeenCalled();
-    const [held] = await connectionGrantsAsHeld(storeFixture.database, f.userId, [grant]);
+    // A delegated Run resolves its live grant from its binding, just as a tool call does.
+    await storeFixture.database
+      .updateTable("runs")
+      .set({ connectionId: agent.id })
+      .where("id", "=", f.runId)
+      .execute();
+    const key = `run:${f.runId}`;
+    const live = await storeFixture.store.admitExecution({
+      ownerUserId: f.userId,
+      subject: { kind: "binding", bindingId: key },
+    });
     const listed = await plugins.list({
       caller: {
         kind: "run",
         userId: f.userId,
         accessMode: "full-access",
-        key: `run:${f.runId}`,
+        key,
         thread: f.thread,
         claims: {} as never,
-        agentConnection: {
-          agentConnectionId: agent.id,
-          grant: held!,
-          grantRevision: 1,
-          consentVersion: 1,
-          accessMode: "full-access",
-        },
+        agentConnection: live.agentConnection!,
       },
       input: {},
       operationKey: "local-servers",
@@ -1118,14 +1122,17 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     expect(names(listed.plugins, [hidden, "Hidden server"])).toEqual([]);
 
     const deviceId = (await storeFixture.store.getSelfDeviceId(f.runnerId))!;
-    const [computerGrant] = await connectionGrantsAsHeld(storeFixture.database, f.userId, [
-      {
-        scope: "selected",
-        tasks: false,
-        resources: [{ kind: "device", deviceId }],
-      },
-    ]);
-    const computerOnly = selectedCaller(f.userId, agent.id, computerGrant!);
+    const computerGrant: AgentGrant = {
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "device", deviceId }],
+    };
+    const computer = await connection(storeFixture.store, url, {
+      userId: f.userId,
+      accessMode: "full-access",
+      grant: computerGrant,
+    });
+    const computerOnly = selectedCaller(f.userId, computer.id, computerGrant);
     const onlyServer = await plugins.list({
       caller: computerOnly,
       input: {},
@@ -1142,6 +1149,10 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         operationKey: "server-part-detail",
       }),
     ).toEqual({ plugins: [], local: [], cursor: null });
+    await computer.revoke();
+    await expect(
+      plugins.list({ caller: computerOnly, input: {}, operationKey: "after-revoke" }),
+    ).rejects.toMatchObject({ code: "not_found" });
   });
 
   it("plugin listApps: only granted plugins and local servers, with no blocked markers for the rest", async ({
