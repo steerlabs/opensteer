@@ -22,37 +22,49 @@ export interface AppShareView {
    * version on its way while the last one serves (`updating`), or the newest version failed.
    */
   readonly status: "private" | "starting" | "live" | "updating" | "failed";
-  /** What went wrong with the newest version, while `failed`. */
+  /** What went wrong with the active version, while `failed`. */
   readonly failure: { readonly message: string; readonly version: number } | null;
 }
 
-export function appShareView(plugin: Pick<InstalledPluginView, "share" | "hosted">): AppShareView {
+export function appShareView(
+  plugin: Pick<InstalledPluginView, "share" | "hosted"> & {
+    readonly plugin: Pick<InstalledPluginView["plugin"], "version">;
+  },
+): AppShareView {
   const { share, hosted } = plugin;
   const entry = share?.entries[0] ?? null;
   const shared = entry !== null;
   // A Home from before it said whether it can publish is taken at its word when sharing.
   const blocker =
     shared || share?.hostedAvailable !== false ? null : (share.hostedBlocker ?? "unavailable");
+  // Only the active version's failure is the link's: an earlier one is no longer what it follows.
+  const failed =
+    hosted?.failure && hosted.failure.sourceVersion === plugin.plugin.version
+      ? hosted.failure
+      : null;
   return {
     shareable: share !== null,
     shared,
     link: entry?.link ?? null,
     blocker,
-    status: shared ? sharedStatus(hosted) : "private",
+    status: shared ? sharedStatus(hosted, failed) : "private",
     failure:
-      shared && hosted?.failure && !hosted.operation
-        ? { message: hosted.failure.message, version: hosted.failure.sourceVersion }
+      shared && failed && !hosted?.operation
+        ? { message: failed.message, version: failed.sourceVersion }
         : null,
   };
 }
 
-function sharedStatus(hosted: AppHostedView | null): AppShareView["status"] {
+function sharedStatus(
+  hosted: AppHostedView | null,
+  failed: AppHostedView["failure"],
+): AppShareView["status"] {
   if (!hosted) return "starting";
   const live = hosted.live !== null && hosted.status !== "archived";
   // A private check of a newer version never touches what the link serves.
   const publishing = hosted.operation !== null && hosted.releases?.preview?.state !== "checking";
   if (publishing) return live ? "updating" : "starting";
-  if (hosted.failure) return "failed";
+  if (failed) return "failed";
   return live ? "live" : "starting";
 }
 

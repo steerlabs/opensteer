@@ -129,6 +129,7 @@ export class PluginHosting {
   /** A follow publish that could not go out, by app: that version waits out `followCooldownMs`. */
   readonly #followHeld = new Map<AppId, { readonly version: number; readonly until: number }>();
   #followRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  #followRetryAt = 0;
   readonly #revocations = new Set<(pluginId: AppId, accessIds?: readonly string[]) => void>();
   readonly #options: PluginHostingOptions;
   readonly #plugins: PluginStore;
@@ -1565,7 +1566,7 @@ export class PluginHosting {
    * Brings every shared app's links to its active version: a new version publishes on its own,
    * one at a time per app, the newest once the one in flight settles. Calls coalesce; a failed
    * version stays failed until the next version or the person's retry. A Home that cannot
-   * publish now (signed out, cloud away) waits for the next change.
+   * publish now (signed out, cloud away) looks again in a while.
    */
   followShared(): void {
     if (this.#hostedClosing.signal.aborted) return;
@@ -1607,7 +1608,8 @@ export class PluginHosting {
             return;
           if (await openHostedAttempt(this.#database, appId)) return;
           const held = this.#followHeld.get(appId);
-          if (held?.version === version && held.until > Date.now()) return;
+          if (held?.version === version && held.until > Date.now())
+            return this.#followLater(held.until);
           await this.#deployLocked(
             { kind: "person", ownerId },
             {
@@ -1636,13 +1638,22 @@ export class PluginHosting {
     }
   }
 
-  /** One later pass, for an app held back or a Home that could not publish. */
-  #followLater(): void {
-    if (this.#followRetryTimer || this.#hostedClosing.signal.aborted) return;
-    this.#followRetryTimer = setTimeout(() => {
-      this.#followRetryTimer = undefined;
-      this.followShared();
-    }, followCooldownMs);
+  /**
+   * One later pass, by `at`, for an app held back or a Home that could not publish. The earliest
+   * one owed wins; a pass that still finds an app held owes the next.
+   */
+  #followLater(at = Date.now() + followCooldownMs): void {
+    if (this.#hostedClosing.signal.aborted) return;
+    if (this.#followRetryTimer && this.#followRetryAt <= at) return;
+    clearTimeout(this.#followRetryTimer);
+    this.#followRetryAt = at;
+    this.#followRetryTimer = setTimeout(
+      () => {
+        this.#followRetryTimer = undefined;
+        this.followShared();
+      },
+      Math.max(0, at - Date.now()),
+    );
     this.#followRetryTimer.unref?.();
   }
 

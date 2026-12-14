@@ -1345,6 +1345,13 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       );
       expect((await h.settledAttempt(restart.operationId)).outcome).toBe("live");
       expect((await open("/")).status).toBe(200);
+      // The restart neither hides the failure nor sets the failed version going again.
+      await h.follow(pluginId);
+      expect(await h.attempts(pluginId)).toHaveLength(count + 1);
+      expect((await h.read(pluginId)).hosted).toMatchObject({
+        live: { sourceVersion: 1 },
+        failure: { sourceVersion: 2 },
+      });
 
       // The next version follows.
       h.tree[folder + "/server.py"] = "print(3)";
@@ -1386,6 +1393,46 @@ describeStore("hosted plugins, end to end (Host + hosted-apps)", (it) => {
       expect((await open("/")).status).toBe(200);
       expect((await h.cloud(pluginId))?.live?.sourceVersion).toBe(1);
     } finally {
+      await h.close();
+    }
+  });
+
+  it("looks again for a held version once its hold ends, however the holds overlap", async ({
+    storeFixture,
+  }) => {
+    const h = await harness(storeFixture);
+    try {
+      const { pluginId, folder } = await h.serverPlugin("Notes", { "server.py": "print(1)" });
+      await h.visit(pluginId);
+      expect((await h.follow(pluginId)).outcome).toBe("live");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldAdvanceTime: true });
+      await h.filesSwitch(false);
+      const pass = async () => {
+        h.hosting.followShared();
+        await h.hosting.followed();
+      };
+      // Version 2 is held a minute; version 3 arrives half a minute later and is held past it.
+      h.tree[folder + "/server.py"] = "print(2)";
+      await h.serverVersion(pluginId, folder);
+      await pass();
+      await vi.advanceTimersByTimeAsync(30_000);
+      h.tree[folder + "/server.py"] = "print(3)";
+      await h.serverVersion(pluginId, folder);
+      await pass();
+      await h.filesSwitch(true);
+      // The first look finds version 3 still held, and owes the one that publishes it.
+      await vi.advanceTimersByTimeAsync(31_000);
+      await h.hosting.followed();
+      expect(await h.attempts(pluginId)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await h.hosting.followed();
+      vi.useRealTimers();
+      const [, publish] = await h.attempts(pluginId);
+      expect(publish).toBeDefined();
+      expect((await h.settledAttempt(publish!.id)).outcome).toBe("live");
+      expect((await h.cloud(pluginId))?.live?.sourceVersion).toBe(3);
+    } finally {
+      vi.useRealTimers();
       await h.close();
     }
   });

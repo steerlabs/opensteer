@@ -179,6 +179,26 @@ async function heldHostedColumns(
       .executeTakeFirst();
     if (!open) held = { ...held, ...endedHostedOperation };
   }
+  // A failure is its version's: only that version's publish or a later one clears it, so a
+  // restart of an earlier release neither hides it nor lets a shared link retry it on its own.
+  if (held.failureVersion === null) {
+    const prior = await tx
+      .selectFrom("pluginHostedDeployments")
+      .select([
+        "failureStage",
+        "failureVersion",
+        "failureMessage",
+        "failedAt",
+        "failureSourceDigest",
+      ])
+      .where("pluginId", "=", pluginId)
+      .executeTakeFirst();
+    if (
+      prior?.failureVersion != null &&
+      Math.max(held.liveVersion ?? 0, held.operationVersion ?? 0) < prior.failureVersion
+    )
+      held = { ...held, ...prior };
+  }
   const named = [held.liveVersion, held.operationVersion, held.failureVersion].filter(
     (version): version is number => version !== null,
   );

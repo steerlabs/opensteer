@@ -312,6 +312,17 @@ it("names a version that didn't publish, with Try again and Fix", async () => {
     }),
   );
   expect(first.status()).toBe("Didn't publishTry againFix");
+
+  // Made current again, the live version is what the link follows: version 4's failure is past.
+  reset();
+  const rolledBack = await shown(
+    "Ferry tracker",
+    hostedServer({
+      live,
+      failure: { stage: "checking", sourceVersion: 4, message: "No module named 'flask'", at },
+    }),
+  );
+  expect(rolledBack.status()).toBe("Live");
 });
 
 it("manages a server's cloud copy: logs, environment, restart and deletion", async () => {
