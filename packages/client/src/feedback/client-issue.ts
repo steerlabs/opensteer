@@ -586,13 +586,13 @@ export function presentConnectionGate(
   if (issue.code === "update-app")
     return {
       title: "Update Opensteer",
-      detail: `${subject} needs a newer version of this app.`,
+      detail: `${subject} needs a newer version of this app. Choose Update on this device to check for one.`,
       action: "update",
     };
   if (issue.code === "update-server")
     return {
       title: `${subject} needs an update`,
-      detail: "Update Opensteer on it to use it from here.",
+      detail: `On ${name}, open the Opensteer menu and choose Check for Updates…`,
       action: null,
     };
   return presentClientIssue(value);
@@ -647,13 +647,13 @@ export function presentConnectionDetail(
     case "update-app":
       return {
         title: "This app needs an update",
-        detail: `${subject} runs a newer Opensteer.`,
+        detail: `${subject} runs a newer Opensteer. Choose Update on this ${device}.`,
         action: "update",
       };
     case "update-server":
       return {
         title: "Needs an update",
-        detail: `Update Opensteer on ${name} to keep using it from here.`,
+        detail: `On ${name}, open the Opensteer menu and choose Check for Updates…`,
         action: null,
       };
     default:

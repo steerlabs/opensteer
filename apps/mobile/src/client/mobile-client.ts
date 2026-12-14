@@ -102,6 +102,8 @@ import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { createHostAuthorization, type HostFetch } from "../platform/host-network.js";
 import {
   describeDeploymentRow,
+  homeUpdateDetail,
+  phoneUpdateDetail,
   type DeploymentAttachment,
   type DeploymentRow,
   type HostVerification,
@@ -3131,9 +3133,9 @@ function verificationFailureDetail(verification: HostVerification): string {
     case "identity-mismatch":
       return "Sign-in was not started because this address answers as a different Opensteer.";
     case "host-too-old":
-      return "Sign-in was not started because this Opensteer must be updated first.";
+      return homeUpdateDetail("your main computer");
     case "client-too-old":
-      return "Sign-in was not started because this app must be updated first.";
+      return phoneUpdateDetail;
   }
 }
 

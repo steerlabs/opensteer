@@ -7,6 +7,7 @@ import {
 } from "@opensteer/client/feedback";
 import { useIsFocused } from "@react-navigation/native";
 import { useCallback, useSyncExternalStore, type ReactNode } from "react";
+import { phoneUpdateDetail } from "../client/deployment-rows.js";
 import { useAppUpdates, useUpdateAction } from "../updates/use-app-updates.js";
 import {
   ConnectionGate,
@@ -76,7 +77,9 @@ export function ConnectionRouteGate(props: {
       {updates}
       <ConnectionGate
         below={asleep ? (props.unreachable ?? null) : null}
-        detail={props.line ?? words.detail ?? ""}
+        detail={
+          props.line ?? (issue.code === "update-app" ? phoneUpdateDetail : (words.detail ?? ""))
+        }
         primary={primaryButton(
           issue,
           words.action,
