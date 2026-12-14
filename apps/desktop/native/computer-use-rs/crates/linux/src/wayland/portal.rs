@@ -9,7 +9,7 @@ use ashpd::desktop::{
 };
 use driver_core::*;
 use futures_util::StreamExt;
-use std::{os::fd::OwnedFd, time::Duration};
+use std::time::Duration;
 use tokio::sync::watch;
 
 pub async fn probe() -> Features {
@@ -52,6 +52,7 @@ async fn hold<T: IsScreencastSession + Send + Sync + 'static>(
     session: Session<T>,
     mut status: watch::Receiver<DesktopSessionStatus>,
     stop: CancellationToken,
+    control: Option<eis::Control>,
 ) {
     if let Ok(closed) = session.receive_closed().await {
         tokio::pin!(closed);
@@ -62,6 +63,9 @@ async fn hold<T: IsScreencastSession + Send + Sync + 'static>(
         }
     }
     stop.cancel();
+    if let Some(control) = control {
+        control.update(None);
+    }
     let _ = session.close().await;
 }
 
@@ -84,6 +88,7 @@ pub async fn open(
     control: bool,
     restore: Option<String>,
     status: watch::Receiver<DesktopSessionStatus>,
+    input_status: watch::Sender<DesktopSessionStatus>,
 ) -> DriverResult<(Grant, Option<String>)> {
     let code = if control {
         PermissionRemedyCode::LinuxPortalRemoteDesktop
@@ -120,7 +125,7 @@ pub async fn open(
     }
     let stop = CancellationToken::new();
     let guard = stop.clone().drop_guard();
-    let (stream, fd, token, eis): (Stream, OwnedFd, Option<String>, Option<OwnedFd>) = if control {
+    let (stream, fd, token, eis) = if control {
         let remote = RemoteDesktop::with_connection(bus).await.map_err(failed)?;
         let session = remote
             .create_session(Default::default())
@@ -163,12 +168,13 @@ pub async fn open(
         } else {
             None
         };
-        tokio::spawn(hold(session, status, stop.clone()));
+        let control = eis::Control::new(input_status);
+        tokio::spawn(hold(session, status, stop.clone(), Some(control.clone())));
         (
             s.clone(),
             fd,
             result.restore_token().map(str::to_owned),
-            eis,
+            eis.map(|fd| (fd, control)),
         )
     } else {
         if sc.version() >= 4 {
@@ -198,7 +204,7 @@ pub async fn open(
             .open_pipe_wire_remote(&session, Default::default())
             .await
             .map_err(failed)?;
-        tokio::spawn(hold(session, status, stop.clone()));
+        tokio::spawn(hold(session, status, stop.clone(), None));
         (
             s.clone(),
             fd,
@@ -208,8 +214,8 @@ pub async fn open(
     };
     let region = selection(&stream);
     let mut frames = pipewire::open(fd, stream.pipe_wire_node_id(), stop.clone())?;
-    let input = if let Some(fd) = eis {
-        eis::Input::open(fd, region.clone(), stop.clone()).await
+    let input = if let Some((fd, control)) = eis {
+        eis::Input::open(fd, region.clone(), stop.clone(), control).await
     } else {
         None
     };

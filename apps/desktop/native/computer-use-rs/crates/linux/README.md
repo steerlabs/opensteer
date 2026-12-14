@@ -20,14 +20,18 @@ session blocks capture and input. Check `--print-capabilities` for probed
 support and the driver permissions response for blockers and consent.
 
 * X11 uses XRes 1.2 and local process identity for windows, Composite for
-  window pixels, RandR for monitors and XTEST for shared input. Damage and
+  window pixels and RandR for monitors. Shared input requires XTEST and
+  XInput 2.1. Raw motion, button presses and key presses from devices other
+  than the virtual core XTEST pair yield the input seat. Damage and
   file-descriptor SHM are optional. A window never falls back to root pixels.
 * Wayland needs PipeWire, a session manager such as WirePlumber,
   `xdg-desktop-portal` and the compositor's portal implementation. Viewing
   uses ScreenCast. Requesting input opens a combined RemoteDesktop and
   ScreenCast session on a monitor. The driver waits for a matching absolute
   pointer region, buttons, scroll and a keyboard with a keymap. An unavailable
-  RemoteDesktop interface leaves ScreenCast usable.
+  RemoteDesktop interface leaves ScreenCast usable. Losing EIS control yields
+  the input seat even if the portal continues sharing video. Listing app
+  windows on Wayland requires AT-SPI.
 * A portal selection is an owner view. Standard ScreenCast metadata does not
   prove which application owns a selected window. App-bound AT-SPI windows
   can be observed as trees. The driver refuses to attach unrelated portal

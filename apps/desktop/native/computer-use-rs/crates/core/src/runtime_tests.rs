@@ -321,6 +321,55 @@ async fn hello_reports_the_encoder_even_without_a_requested_profile() {
     );
 }
 
+#[test]
+fn session_app_keys_match_typescript_utf16_vectors() {
+    let exact = format!("{}a", "😀".repeat(127));
+    assert_eq!(bounded_session_app_key(&exact), exact);
+    assert_eq!(
+        bounded_session_app_key(&"a".repeat(300)),
+        format!("{}#279e8f01a3eff7fb", "a".repeat(238))
+    );
+    assert_eq!(
+        bounded_session_app_key(&format!("{}😀{}", "b".repeat(237), "z".repeat(17))),
+        format!("{}#0dfe46a614216370", "b".repeat(237))
+    );
+    assert_eq!(
+        bounded_session_app_key(&"😀".repeat(128)),
+        format!("{}#635c9bc5886c7f1f", "😀".repeat(119))
+    );
+}
+
+#[tokio::test]
+async fn display_resolves_a_bounded_windows_app_key() {
+    let (rt, _, _) = setup().await;
+    let mut bind: Value = fixture("request session.bind");
+    let path = format!("c:\\{}.exe", "a".repeat(293));
+    bind["params"]["app"]["identity"]["executableIdentity"] = json!(path);
+    let bound = rt
+        .dispatch(1, serde_json::from_value(bind).unwrap())
+        .await
+        .unwrap();
+    // Make another app current so resolving by default cannot pass this test.
+    rt.dispatch(1, fixture("request session.bind"))
+        .await
+        .unwrap();
+    let mut resolve: Value = fixture("request display.resolve");
+    resolve["params"]["source"]["appKey"] = json!(format!(
+        "windows:desktop:c:\\{}#ef4c507a7427ccc8",
+        "a".repeat(219)
+    ));
+    let resolved = rt
+        .dispatch(1, serde_json::from_value(resolve).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resolved["windowId"], bound["window"]["windowId"]);
+    let registry = rt.registry.lock();
+    let CaptureTarget::Window(window) = &registry.bindings.values().next().unwrap().target else {
+        panic!("expected a bound window");
+    };
+    assert_eq!(window.identity.key(), format!("windows:desktop:{path}"));
+}
+
 async fn start_stream(rt: &SessionRuntime) -> Uuid {
     let mut resolve: Request = fixture("request display.resolve");
     if let Method::DisplayResolve(DisplayResolve {
@@ -354,6 +403,19 @@ async fn expired_token_is_refused_before_the_next_cleanup_tick() {
     rt.maintain().await;
     assert!(rt.registry.lock().streams.is_empty());
 }
+#[tokio::test]
+async fn physical_input_yields_the_seat_and_ends_the_holders_session() {
+    let (rt, backend, _) = setup().await;
+    backend.tx.send_modify(|s| s.input_epoch += 1);
+    rt.transition(DesktopSessionState::Interactive, &backend.session_status())
+        .await;
+    let r = rt.registry.lock();
+    assert_eq!(r.seat.state, SeatState::Yielded);
+    assert_eq!(r.seat.reason, Some(SeatReason::PersonInput));
+    assert!(r.seat.holder.is_none());
+    assert!(r.sessions.is_empty());
+}
+
 #[tokio::test]
 async fn lock_revokes_seat_and_capture() {
     let (rt, backend, _) = setup().await;

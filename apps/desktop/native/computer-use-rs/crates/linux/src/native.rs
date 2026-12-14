@@ -12,7 +12,8 @@ use tokio::sync::watch;
 pub struct LinuxBackend {
     backend: DriverBackend,
     features: Features,
-    status: watch::Receiver<DesktopSessionStatus>,
+    login: watch::Receiver<DesktopSessionStatus>,
+    input_status: watch::Sender<DesktopSessionStatus>,
     x: Option<Arc<x11::Desktop>>,
     portal: wayland::Desktop,
     access: atspi::Access,
@@ -33,7 +34,9 @@ impl LinuxBackend {
             &std::env::var("XDG_SESSION_TYPE").unwrap_or_default(),
             &std::env::var("WAYLAND_DISPLAY").unwrap_or_default(),
         );
-        let (tx, status) = watch::channel(session::initial());
+        let (login_tx, login) = watch::channel(session::initial());
+        let (input_status, _) = watch::channel(login.borrow().clone());
+        let tx = input_status.clone();
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         // The helper constructor is synchronous (including --print-capabilities)
         // and can be called inside a Tokio runtime. Keep logind independent of
@@ -49,13 +52,17 @@ impl LinuxBackend {
                 };
                 rt.block_on(async move {
                     let (ready, wait) = tokio::sync::oneshot::channel();
-                    let monitor = tokio::spawn(session::monitor(tx, ready));
+                    let signals = session::Signals {
+                        login: login_tx,
+                        input: tx.clone(),
+                    };
+                    let monitor = tokio::spawn(session::monitor(signals, ready));
                     let platform = async {
                         if backend == DriverBackend::LinuxWayland {
                             (None, wayland::probe().await)
                         } else {
                             let x = if std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()) {
-                                blocking(x11::Desktop::probe).await.ok()
+                                blocking(move || x11::Desktop::probe(tx)).await.ok()
                             } else {
                                 None
                             };
@@ -80,15 +87,21 @@ impl LinuxBackend {
         Ok(Self {
             backend,
             features,
-            status,
+            login,
+            input_status,
             x,
             portal: wayland::Desktop::default(),
             access: atspi::Access::default(),
             streams: Mutex::default(),
         })
     }
+    fn input_available(&self) -> bool {
+        self.x
+            .as_ref()
+            .map_or(self.features.input, |x| x.input_available())
+    }
     fn active(&self) -> DriverResult<()> {
-        if self.status.borrow().session == DesktopSessionState::Interactive {
+        if self.login.borrow().session == DesktopSessionState::Interactive {
             Ok(())
         } else {
             Err(DriverError::stopped())
@@ -143,7 +156,11 @@ impl LinuxBackend {
 #[async_trait::async_trait]
 impl PlatformBackend for LinuxBackend {
     fn capabilities(&self) -> DriverCapabilities {
-        self.features.capabilities(self.backend)
+        Features {
+            input: self.input_available(),
+            ..self.features
+        }
+        .capabilities(self.backend)
     }
     fn media(&self) -> Option<DriverMedia> {
         // Owner-selected portal streams still use the media pipe.
@@ -151,7 +168,7 @@ impl PlatformBackend for LinuxBackend {
             .then(|| DriverMedia::with_jpeg_fallback(cfg!(feature = "native-media")))
     }
     fn status_changes(&self) -> watch::Receiver<DesktopSessionStatus> {
-        self.status.clone()
+        self.input_status.subscribe()
     }
     fn permissions_get(&self) -> Vec<PermissionRemedy> {
         use PermissionRemedyCode::*;
@@ -163,16 +180,22 @@ impl PlatformBackend for LinuxBackend {
             settings_uri: None,
             requestable: false,
         };
-        if self.status.borrow().session != DesktopSessionState::Interactive {
-            out.push(remedy(DesktopSessionLocked,vec![Block::Input,Block::Capture,Block::Tree],"Unlock and activate this graphical login session. The driver needs access to logind session status."));
+        if self.login.borrow().session != DesktopSessionState::Interactive {
+            out.push(remedy(
+                DesktopSessionLocked,
+                vec![Block::Input, Block::Capture, Block::Tree],
+                "Unlock and activate this graphical login session. The driver needs access to logind session status.",
+            ));
         }
         if self.backend == DriverBackend::LinuxWayland {
             out.extend(self.portal.remedies(self.features));
-        } else if !self.features.input {
+            return out;
+        }
+        if !self.input_available() {
             out.push(remedy(
                 LinuxX11XtestUnavailable,
                 vec![Block::Input],
-                "Connect to an X server with the XTEST extension enabled.",
+                "Connect to an X server with XTEST and XInput 2.1 enabled for input and physical takeover detection.",
             ));
         }
         if !self.features.tree {
@@ -196,7 +219,8 @@ impl PlatformBackend for LinuxBackend {
                 .request(
                     self.features,
                     remedy == LinuxPortalRemoteDesktop,
-                    self.status.clone(),
+                    self.login.clone(),
+                    self.input_status.clone(),
                 )
                 .await?;
         }
@@ -209,10 +233,15 @@ impl PlatformBackend for LinuxBackend {
         self.active()?;
         if self.backend == DriverBackend::LinuxWayland {
             self.portal
-                .request(self.features, false, self.status.clone())
+                .request(
+                    self.features,
+                    false,
+                    self.login.clone(),
+                    self.input_status.clone(),
+                )
                 .await
         } else {
-            self.x()?.pick(self.status.clone()).await
+            self.x()?.pick(self.login.clone()).await
         }
     }
     async fn apps_installed(&self, q: &AppsQuery) -> DriverResult<InstalledApps> {
@@ -244,12 +273,10 @@ impl PlatformBackend for LinuxBackend {
         self.active()?;
         if self.backend == DriverBackend::LinuxWayland {
             if !self.features.tree {
-                return Err(DriverError::permission(
-                    self.permissions_get()
-                        .into_iter()
-                        .find(|r| r.code == PermissionRemedyCode::LinuxAtspiDisabled)
-                        .ok_or_else(DriverError::unsupported)?,
-                ));
+                return Err(DriverError::permission(wayland::remedy(
+                    PermissionRemedyCode::LinuxAtspiDisabled,
+                    false,
+                )));
             }
             let apps = blocking(|| Ok(apps::scan())).await?;
             return self.access.windows(&apps, identity, options).await;
@@ -265,7 +292,7 @@ impl PlatformBackend for LinuxBackend {
         budget: WalkBudget,
     ) -> DriverResult<Observation> {
         self.active()?;
-        let mut observed = self.status.clone();
+        let mut observed = self.login.clone();
         let before = observed.borrow_and_update().clone();
         let info = &w.info;
         let rect = info.frame;
@@ -324,7 +351,7 @@ impl PlatformBackend for LinuxBackend {
         } else {
             atspi::Tree::default()
         };
-        if *self.status.borrow() != before {
+        if *self.login.borrow() != before {
             return Err(DriverError::stopped());
         }
         let window = Window {
@@ -422,7 +449,7 @@ impl PlatformBackend for LinuxBackend {
         let id = p.stream_id.clone();
         let source = self.capture(&target).await?;
         self.active()?;
-        let stream = media::LiveStream::start(target, p, sink, source, self.status.clone())?;
+        let stream = media::LiveStream::start(target, p, sink, source, self.login.clone())?;
         if let Some(old) = self.streams.lock().insert(id, stream) {
             old.sink.stop();
         }
@@ -511,6 +538,45 @@ impl Drop for LinuxBackend {
     fn drop(&mut self) {
         for stream in self.streams.get_mut().values() {
             stream.sink.stop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn wayland_window_listing_reports_atspi_even_without_a_portal() {
+        let (input_status, login) = watch::channel(DesktopSessionStatus {
+            session: DesktopSessionState::Interactive,
+            ..session::initial()
+        });
+        let mut backend = LinuxBackend {
+            backend: DriverBackend::LinuxWayland,
+            features: Features::default(),
+            login,
+            input_status,
+            x: None,
+            portal: wayland::Desktop::default(),
+            access: atspi::Access::default(),
+            streams: Mutex::default(),
+        };
+        for display in [false, true] {
+            backend.features.display = display;
+            let remedies = backend.permissions_get();
+            let remedy = remedies
+                .iter()
+                .find(|r| r.code == PermissionRemedyCode::LinuxAtspiDisabled)
+                .unwrap();
+            assert_eq!(remedy.blocks, [Block::Tree]);
+            assert!(remedy.detail.contains("AT-SPI") && remedy.detail.contains("list app windows"));
+            let error = backend
+                .list_windows(None, WindowOptions::default())
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::PermissionRequired);
+            assert_eq!(error.remedy.as_deref(), Some(remedy));
         }
     }
 }

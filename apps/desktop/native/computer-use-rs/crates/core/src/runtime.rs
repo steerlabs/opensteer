@@ -733,10 +733,18 @@ impl SessionRuntime {
                 let w = {
                     let mut r = self.registry.lock();
                     let s = r.session(owner, session_id)?;
-                    let app = app_key
+                    let key = app_key
                         .as_ref()
                         .or(s.current.as_ref())
-                        .and_then(|k| s.apps.get(k))
+                        .ok_or_else(missing)?;
+                    let app = s
+                        .apps
+                        .get(key)
+                        .or_else(|| {
+                            s.apps.iter().find_map(|(native, app)| {
+                                (bounded_session_app_key(native) == *key).then_some(app)
+                            })
+                        })
                         .ok_or_else(missing)?;
                     app.current
                         .as_ref()

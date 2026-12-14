@@ -607,9 +607,13 @@ func lockDirectory(handle nodeHandle) error {
 	// Use the directory's stable identity, not its spelling. Keep the empty
 	// lockfile outside the workspace so locking never changes a listing or a
 	// directory revision. Never unlink it under a waiter or allow replacement.
-	base, err := os.UserCacheDir()
+	// Desktop and Runner can inherit different LOCALAPPDATA and TEMP values.
+	base, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_CREATE)
 	if err != nil {
-		base = os.TempDir()
+		base, err = os.UserCacheDir()
+		if err != nil {
+			base = os.TempDir()
+		}
 	}
 	dir := filepath.Join(base, "Opensteer", "native-fs-locks")
 	if err := os.MkdirAll(dir, 0o700); err != nil {

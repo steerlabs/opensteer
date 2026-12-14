@@ -16,7 +16,25 @@ pub fn initial() -> DesktopSessionStatus {
         input_epoch: 0,
     }
 }
-fn update(tx: &watch::Sender<DesktopSessionStatus>, state: DesktopSessionState) {
+
+// The picker and video must survive pointer motion, but still detect even a
+// coalesced lock/unlock. Only the input watch includes physical takeovers.
+pub struct Signals {
+    pub login: watch::Sender<DesktopSessionStatus>,
+    pub input: watch::Sender<DesktopSessionStatus>,
+}
+impl Signals {
+    fn send_if_modified(&self, change: impl Fn(&mut DesktopSessionStatus) -> bool) {
+        self.input.send_if_modified(&change);
+        self.login.send_if_modified(change);
+    }
+}
+
+pub fn yield_input(tx: &watch::Sender<DesktopSessionStatus>) {
+    tx.send_modify(|s| s.input_epoch += 1);
+}
+
+fn update(tx: &Signals, state: DesktopSessionState) {
     tx.send_if_modified(|s| {
         if s.session == state {
             return false;
@@ -55,7 +73,7 @@ async fn login() -> zbus::Result<Proxy<'static>> {
         .await
 }
 
-async fn refresh(proxy: &Proxy<'_>, tx: &watch::Sender<DesktopSessionStatus>) -> zbus::Result<()> {
+async fn refresh(proxy: &Proxy<'_>, tx: &Signals) -> zbus::Result<()> {
     let (active, locked) = tokio::try_join!(
         proxy.get_property::<bool>("Active"),
         proxy.get_property::<bool>("LockedHint")
@@ -73,7 +91,7 @@ async fn refresh(proxy: &Proxy<'_>, tx: &watch::Sender<DesktopSessionStatus>) ->
     Ok(())
 }
 async fn listen(
-    tx: &watch::Sender<DesktopSessionStatus>,
+    tx: &Signals,
     ready: &mut Option<tokio::sync::oneshot::Sender<()>>,
 ) -> zbus::Result<()> {
     let session = login().await?;
@@ -91,7 +109,7 @@ async fn listen(
             if s.graphical_session_id == id {
                 return false;
             }
-            s.graphical_session_id = id;
+            s.graphical_session_id.clone_from(&id);
             s.input_epoch += 1;
             true
         });
@@ -104,7 +122,7 @@ async fn listen(
     loop {
         tokio::select! {
             biased;
-            _=tx.closed()=>return Ok(()),
+            _=tx.login.closed()=>return Ok(()),
             msg=lock.next()=>{
                 if msg.is_none(){break;}
                 locking=true;
@@ -140,14 +158,11 @@ async fn listen(
     }
     Ok(())
 }
-pub async fn monitor(
-    tx: watch::Sender<DesktopSessionStatus>,
-    ready: tokio::sync::oneshot::Sender<()>,
-) {
+pub async fn monitor(tx: Signals, ready: tokio::sync::oneshot::Sender<()>) {
     let mut ready = Some(ready);
     loop {
         tokio::select! {
-            _=tx.closed()=>return,
+            _=tx.login.closed()=>return,
             _=listen(&tx,&mut ready)=>{}
         }
         update(&tx, DesktopSessionState::Unknown);
@@ -155,5 +170,24 @@ pub async fn monitor(
             let _ = ready.send(());
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn takeover_spares_the_picker_and_capture_but_lock_invalidates_both() {
+        let (login, view) = watch::channel(initial());
+        let (input, seat) = watch::channel(view.borrow().clone());
+        let tx = Signals { login, input };
+        yield_input(&tx.input);
+        assert_eq!(seat.borrow().input_epoch, 1);
+        assert!(!view.has_changed().unwrap());
+        update(&tx, DesktopSessionState::Locked);
+        update(&tx, DesktopSessionState::Interactive);
+        assert_eq!(view.borrow().input_epoch, 2);
+        assert_eq!(seat.borrow().input_epoch, 3);
     }
 }

@@ -573,11 +573,12 @@ func TestWindowsDirectoryLockProcessExit(t *testing.T) {
 		return
 	}
 	path := t.TempDir()
-	// Desktop and Runner may use different temporary directories for the same user.
+	// A child with a scrubbed cache path and a different temp directory must
+	// still contend with the parent's lock for the same user.
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	childTemp := t.TempDir()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestWindowsDirectoryLockProcessExit$")
-	cmd.Env = append(os.Environ(), key+"="+path, "TEMP="+childTemp, "TMP="+childTemp)
+	cmd.Env = append(os.Environ(), key+"="+path, "LOCALAPPDATA=", "TEMP="+childTemp, "TMP="+childTemp)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

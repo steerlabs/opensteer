@@ -15,6 +15,7 @@ pub const MAX_ELEMENTS: usize = 1500;
 pub const MAX_TREE_BYTES: usize = 32000;
 pub const MAX_ACTIONS: usize = 32;
 pub const MAX_LEASE_MS: u32 = 900_000;
+pub(crate) const MAX_SESSION_APP_KEY: usize = 255;
 pub const MAX_SAFE: u64 = 9_007_199_254_740_991;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -442,6 +443,27 @@ pub enum DesktopAppIdentity {
         display_name: String,
     },
 }
+/// Match boundedComputerUseSessionAppKey in the protocol. Only session display
+/// lookups use the wire name. Claims and seat consent keep the full identity.
+pub(crate) fn bounded_session_app_key(key: &str) -> String {
+    let units: Vec<_> = key.encode_utf16().collect();
+    if units.len() <= MAX_SESSION_APP_KEY {
+        return key.to_owned();
+    }
+    let fnv1a = |basis: u32| {
+        units.iter().fold(basis, |hash, &unit| {
+            (hash ^ u32::from(unit)).wrapping_mul(0x01000193)
+        })
+    };
+    let digest = format!("{:08x}{:08x}", fnv1a(0x811c9dc5), fnv1a(0x050c5d1f));
+    let mut end = MAX_SESSION_APP_KEY - digest.len() - 1;
+    if (0xd800..=0xdbff).contains(&units[end - 1]) {
+        end -= 1;
+    }
+    let prefix = String::from_utf16(&units[..end]).expect("complete UTF-16 prefix");
+    format!("{prefix}#{digest}")
+}
+
 impl DesktopAppIdentity {
     pub fn key(&self) -> String {
         match self {

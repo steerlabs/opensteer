@@ -3,6 +3,7 @@
 use crate::{
     input::{Held, Keymap, Op, unknown},
     model::Region,
+    session,
 };
 use driver_core::*;
 use futures_util::StreamExt;
@@ -16,6 +17,27 @@ use std::{
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
+// Portal closure and EIS loss can arrive in either order. Revoke once per
+// transition out of control, even if devices resume before the next RPC.
+#[derive(Clone)]
+pub(super) struct Control {
+    ready: watch::Sender<Option<Rect>>,
+    status: watch::Sender<DesktopSessionStatus>,
+}
+impl Control {
+    pub(super) fn new(status: watch::Sender<DesktopSessionStatus>) -> Self {
+        Self {
+            ready: watch::channel(None).0,
+            status,
+        }
+    }
+    pub(super) fn update(&self, rect: Option<Rect>) {
+        if self.ready.send_replace(rect).is_some() && rect.is_none() {
+            session::yield_input(&self.status);
+        }
+    }
+}
+
 struct Request {
     stream: Option<String>,
     ops: Vec<Op>,
@@ -27,9 +49,14 @@ pub struct Input {
     ready: watch::Receiver<Option<Rect>>,
 }
 impl Input {
-    pub async fn open(fd: OwnedFd, region: Region, stop: CancellationToken) -> Option<Self> {
+    pub(super) async fn open(
+        fd: OwnedFd,
+        region: Region,
+        stop: CancellationToken,
+        control: Control,
+    ) -> Option<Self> {
         let (commands, rx) = mpsc::channel(8);
-        let (tx, mut ready) = watch::channel(None);
+        let mut ready = control.ready.subscribe();
         std::thread::Builder::new()
             .name("portal-eis".into())
             .spawn(move || {
@@ -37,14 +64,17 @@ impl Input {
                     .enable_all()
                     .build()
                 {
-                    let _ = rt.block_on(run(fd, region, stop, rx, tx));
+                    let _ = rt.block_on(run(fd, region, stop, rx, &control));
+                    control.update(None);
                 }
             })
             .ok()?;
-        tokio::time::timeout(Duration::from_secs(3), ready.wait_for(Option::is_some))
-            .await
-            .ok()?
-            .ok()?;
+        tokio::select! {
+            _ = commands.closed() => return None,
+            result = tokio::time::timeout(Duration::from_secs(3), ready.wait_for(Option::is_some)) => {
+                result.ok()?.ok()?;
+            }
+        }
         Some(Self { commands, ready })
     }
     pub fn rect(&self) -> Option<Rect> {
@@ -251,7 +281,7 @@ async fn run(
     region: Region,
     stop: CancellationToken,
     mut rx: mpsc::Receiver<Request>,
-    ready: watch::Sender<Option<Rect>>,
+    control: &Control,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ctx = ei::Context::new(fd.into())?;
     let mut events = reis::tokio::EiEventStream::new(ctx.clone())?;
@@ -297,7 +327,7 @@ async fn run(
                         EiEvent::Disconnected(_)|EiEvent::SeatRemoved(_)=>return Ok(()),
                         _=>{}
                     }
-                    ready.send_replace(devices.rect());
+                    control.update(devices.rect());
                 }
             }
             req=rx.recv()=>{
@@ -316,4 +346,32 @@ async fn run(
     let _ = devices.reset(conn.serial());
     let _ = conn.flush();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paused_devices_and_closed_portal_revoke_each_control_grant_once() {
+        let (tx, status) = watch::channel(session::initial());
+        let eis = Control::new(tx);
+        let portal = eis.clone();
+        let rect = Some(Rect {
+            x: 0.,
+            y: 0.,
+            width: 800.,
+            height: 600.,
+        });
+        eis.update(None);
+        eis.update(rect);
+        assert_eq!(status.borrow().input_epoch, 0);
+        eis.update(None);
+        eis.update(rect);
+        assert_eq!(status.borrow().input_epoch, 1);
+        portal.update(None);
+        eis.update(None);
+        assert_eq!(status.borrow().input_epoch, 2);
+        assert!(eis.ready.borrow().is_none());
+    }
 }

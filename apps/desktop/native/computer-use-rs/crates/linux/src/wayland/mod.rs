@@ -15,6 +15,10 @@ use tokio::sync::watch;
 pub fn remedy(code: PermissionRemedyCode, requestable: bool) -> PermissionRemedy {
     use PermissionRemedyCode::*;
     let (blocks, detail) = match code {
+        LinuxAtspiDisabled => (
+            vec![Block::Tree],
+            "Wayland requires AT-SPI to list app windows and read their accessibility trees. Enable desktop accessibility and start the AT-SPI2 registry on your session bus.",
+        ),
         LinuxPortalScreencast => (
             vec![Block::Capture],
             "Choose a window or monitor in the desktop screen sharing dialog.",
@@ -77,15 +81,17 @@ impl Desktop {
     pub fn remedies(&self, f: Features) -> Vec<PermissionRemedy> {
         use PermissionRemedyCode::*;
         let state = Self::state(f, self.current().as_deref());
-        if state == PortalState::Unavailable {
-            return vec![remedy(LinuxPortalUnavailable, false)];
-        }
-        let mut out = vec![];
-        if state == PortalState::Picker {
-            out.push(remedy(LinuxPortalScreencast, true));
-        }
-        if state != PortalState::Control {
-            out.push(remedy(LinuxPortalRemoteDesktop, f.input));
+        let mut out = match state {
+            PortalState::Unavailable => vec![remedy(LinuxPortalUnavailable, false)],
+            PortalState::Picker => vec![
+                remedy(LinuxPortalScreencast, true),
+                remedy(LinuxPortalRemoteDesktop, f.input),
+            ],
+            PortalState::View => vec![remedy(LinuxPortalRemoteDesktop, f.input)],
+            PortalState::Control => vec![],
+        };
+        if !f.tree {
+            out.push(remedy(LinuxAtspiDisabled, false));
         }
         out
     }
@@ -94,6 +100,7 @@ impl Desktop {
         features: Features,
         control: bool,
         mut status: watch::Receiver<DesktopSessionStatus>,
+        input_status: watch::Sender<DesktopSessionStatus>,
     ) -> DriverResult<CaptureTarget> {
         let _prompt = self.prompts.lock().await;
         if status.borrow_and_update().session != DesktopSessionState::Interactive {
@@ -121,7 +128,7 @@ impl Desktop {
         let watch = status.clone();
         let (grant, token) = tokio::select! {
             _=status.changed()=>return Err(DriverError::stopped()),
-            result=portal::open(features,control,restore,watch)=>result?,
+            result=portal::open(features,control,restore,watch,input_status)=>result?,
         };
         self.tokens.lock()[slot] = token;
         let target = grant.target.clone();

@@ -92,7 +92,12 @@ impl Source {
             Self::TaskSession {
                 session_id,
                 app_key,
-            } => id(session_id, "cus_") && app_key.as_ref().is_none_or(|s| bounded(s, 255)),
+            } => {
+                id(session_id, "cus_")
+                    && app_key
+                        .as_ref()
+                        .is_none_or(|s| bounded(s, MAX_SESSION_APP_KEY))
+            }
             Self::OwnerView {
                 view_id,
                 generation,

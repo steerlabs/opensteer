@@ -156,7 +156,7 @@ impl Desktop {
             }
         };
         check()?;
-        if !self.ext.xtest {
+        if !self.input_available() {
             return Err(DriverError::unsupported());
         }
         let x = X::connect()?;
@@ -176,6 +176,7 @@ impl Desktop {
                 if x.frame(h.xid)? != rect {
                     return Err(DriverError::stale());
                 }
+                check()?;
                 if !focused(&x, h.xid) {
                     let event = x::ClientMessageEvent::new(
                         32,
@@ -208,6 +209,7 @@ impl Desktop {
                 Some(h)
             }
         };
+        check()?;
         if seat.stream.as_deref() != stream {
             seat.reset(None)?;
         }
@@ -234,7 +236,11 @@ impl Desktop {
                             for _ in 0..n.unsigned_abs() {
                                 check()?;
                                 fake(&x, x::BUTTON_PRESS_EVENT, button, 0, 0)?;
+                                sent = true;
+                                // Always balance a sent press, even on takeover.
+                                let allowed = check();
                                 fake(&x, x::BUTTON_RELEASE_EVENT, button, 0, 0)?;
+                                allowed?;
                             }
                         }
                     }
@@ -246,7 +252,7 @@ impl Desktop {
                 }
                 sent = true;
             }
-            Ok(())
+            check()
         })();
         if let Err(err) = result {
             let _ = seat.reset(None);

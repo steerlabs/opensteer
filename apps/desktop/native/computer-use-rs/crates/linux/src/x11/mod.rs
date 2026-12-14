@@ -1,6 +1,7 @@
 pub mod capture;
 pub mod input;
 mod picker;
+mod takeover;
 
 use crate::{
     apps::{self, Process},
@@ -251,9 +252,17 @@ pub struct Desktop {
     catalog: Mutex<Catalog>,
     pub ext: Extensions,
     pub input: Mutex<input::Seat>,
+    takeover: Option<tokio::task::JoinHandle<()>>,
+}
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        if let Some(task) = &self.takeover {
+            task.abort();
+        }
+    }
 }
 impl Desktop {
-    pub fn probe() -> DriverResult<Arc<Self>> {
+    pub fn probe(tx: tokio::sync::watch::Sender<DesktopSessionStatus>) -> DriverResult<Arc<Self>> {
         let x = X::connect()?;
         let ext = Extensions::probe(&x);
         Ok(Arc::new(Self {
@@ -263,13 +272,23 @@ impl Desktop {
             }),
             ext,
             input: Mutex::default(),
+            takeover: if ext.xtest {
+                takeover::start(tx).ok()
+            } else {
+                None
+            },
         }))
+    }
+    pub fn input_available(&self) -> bool {
+        self.takeover
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
     }
     pub fn features(&self) -> Features {
         Features {
             display: true,
             window: self.ext.composite && self.ext.local,
-            input: self.ext.xtest,
+            input: self.input_available(),
             ..Default::default()
         }
     }
