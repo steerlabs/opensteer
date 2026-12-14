@@ -416,6 +416,7 @@ export class AdministrationToolHandlers {
 function defaultsView(preferences: z.output<typeof ExecutionPreferencesViewSchema>) {
   const latest = preferences.history[0];
   return {
+    ...(preferences.allowedModels ? { allowedModels: preferences.allowedModels } : {}),
     accessMode: preferences.accessMode,
     selection: latest
       ? {

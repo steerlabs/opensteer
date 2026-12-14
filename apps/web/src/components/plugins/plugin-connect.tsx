@@ -4,6 +4,7 @@ import {
   createPluginAccountAttempt,
   forgetPluginOAuthApp,
   linkPluginAccount,
+  pluginAccountDetail,
   pluginAccountComplete,
   pluginAccountValues,
   pluginConsentLines,
@@ -15,6 +16,7 @@ import {
 } from "@opensteer/client/plugins";
 import { usePluginSignIn } from "@opensteer/client/react";
 import { pluginSignInSurface } from "../../integrations/plugin-sign-in-surface.js";
+import { AccountEditButton } from "./plugin-accounts.js";
 import { useShell } from "../app-shell.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
@@ -177,11 +179,19 @@ function ConnectBody({
               <div className="card__row" key={account.id}>
                 <span className="card__row-body">
                   <span className="card__row-title">{account.label}</span>
+                  {pluginAccountDetail(account) ? (
+                    <span className="card__row-detail">{pluginAccountDetail(account)}</span>
+                  ) : null}
                   {account.linked ? (
                     <span className="card__row-detail">Linked to {review.plugin.name}</span>
                   ) : null}
                 </span>
                 <span className="card__row-actions">
+                  <AccountEditButton
+                    account={account}
+                    disabled={pending !== null}
+                    onSaved={onChanged}
+                  />
                   <button
                     className="btn btn--small"
                     disabled={pending !== null}

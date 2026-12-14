@@ -1,4 +1,10 @@
 import {
+  accountAccessRows,
+  type AccountChoice,
+  selectedAccountsNote,
+  allAccountsNote,
+} from "../plugins/accounts.js";
+import {
   agentGrantPluginTargetKey,
   isAgentGrantCoveringResource,
   type AgentGrantCoveringResource,
@@ -35,6 +41,7 @@ import {
   grantFromDraft,
   grantSummaryParts,
   setDraftPluginAccess,
+  draftPluginAccounts,
   toggleDraftResource,
   type AgentGrantDraft,
 } from "./connected-agent-view.js";
@@ -67,6 +74,15 @@ export type GrantLevel = "read" | "read-write";
 
 /** A plugin, data account or local server: shared or not, then how far, where that applies. */
 export interface GrantLevelRow extends GrantSwitchRow {
+  readonly accounts?: ReadonlyArray<{
+    id: string;
+    label: string;
+    value: AccountChoice;
+    choices: readonly { label: string; value: AccountChoice }[];
+    set: (value: AccountChoice) => AgentGrantDraft;
+  }>;
+  readonly resetAccounts?: () => AgentGrantDraft;
+
   /** Its level while shared; null while it is not. */
   readonly level: GrantLevel | null;
   /** The levels the person may pick while it is shared: both, or only Read. */
@@ -238,14 +254,31 @@ export function agentGrantDevicesView(input: AgentGrantDevicesInput): AgentGrant
     const access = draftPluginAccess(draft, option.target);
     const on = access !== "off";
     const widest: GrantLevel = option.writable ? "read-write" : "read";
+    const selected = draftPluginAccounts(draft, option.target);
+    const accounts =
+      on && (option.accounts || selected)
+        ? accountAccessRows(option.accounts ?? [], selected, access).map((row) => ({
+            ...row,
+            set: (value: AccountChoice) =>
+              setDraftPluginAccess(draft, option.target, widest, row.change(value)),
+          }))
+        : undefined;
     return {
       key: option.key,
       label: option.name,
-      detail: !option.writable ? agentWords("grant.level.readOnly") : detail,
+      detail: accounts
+        ? `${selected ? selectedAccountsNote : allAccountsNote} Limits in Plugins still apply.`
+        : !option.writable
+          ? agentWords("grant.level.readOnly")
+          : detail,
+      ...(accounts ? { accounts } : {}),
+      ...(selected && on
+        ? { resetAccounts: () => setDraftPluginAccess(draft, option.target, access, null) }
+        : {}),
       on,
       // A level wider than the owner now allows reads as what it can do: Read.
       level: access === "off" ? null : option.writable ? access : "read",
-      levels: option.writable ? ["read", "read-write"] : ["read"],
+      levels: selected ? [] : option.writable ? ["read", "read-write"] : ["read"],
       readOnly: !option.writable,
       mark: option.mark,
       set: (next) => setDraftPluginAccess(draft, option.target, next ? widest : "off"),

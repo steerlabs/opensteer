@@ -354,6 +354,42 @@ describe("Connected agents with grants", () => {
     }
   });
 
+  it("resets only the plugin whose account limits the person removed", async () => {
+    const plugin = {
+      kind: "plugin",
+      target: { kind: "installed", pluginId: "calendar" },
+      access: "read",
+    } as const;
+    const extra = { ...plugin, target: { kind: "installed", pluginId: "mail" } } as const;
+    const row = grantedFixture({
+      grant: {
+        scope: "selected",
+        tasks: false,
+        resources: [{ ...plugin, accounts: [{ accountId: "acc_work", access: "read" }] }, extra],
+      },
+    });
+    const host = new MockHostClient({ latencyMs: 0, connections: [row] });
+    const dispatch = vi.spyOn(host, "dispatch");
+    const resource = new ConnectedAgentsClient(host);
+    const stop = resource.start();
+    try {
+      await vi.waitFor(() => expect(resource.getSnapshot().connections).toHaveLength(1));
+      expect(
+        await resource.update(row.id, {
+          expectedRevision: 1,
+          grant: { scope: "selected", tasks: false, resources: [plugin, extra] },
+        }),
+      ).toMatchObject({ kind: "saved" });
+      expect(dispatch.mock.calls[0]?.[0]).toMatchObject({
+        type: "connection.update",
+        resetPluginAccounts: ["calendar"],
+      });
+    } finally {
+      stop();
+      host.dispose();
+    }
+  });
+
   it("saves an edit against its revision, and reads again after a stale one", async () => {
     const row = grantedFixture();
     const host = new MockHostClient({ latencyMs: 0, connections: [row] });

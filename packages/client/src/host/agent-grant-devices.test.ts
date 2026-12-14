@@ -353,3 +353,36 @@ describe("what a connected agent may use, device first", () => {
     expect(device(result, phoneId).line).toBeNull();
   });
 });
+
+it("edits an external grant one saved account at a time and only restores future access explicitly", () => {
+  const plugins = {
+    options: [
+      {
+        ...github,
+        accounts: [
+          { id: "acc_p", label: "Personal" },
+          { id: "acc_w", label: "Work" },
+        ],
+      },
+    ],
+    more: false,
+  };
+  const row = (current: ReturnType<typeof draft>) =>
+    view({ draft: current, plugins }).accounts![0]!;
+  const all = row(draft()).set(true);
+  const mixed = row(all).accounts![1]!.set("read");
+  expect(row(mixed).accounts?.map((a) => a.value)).toEqual(["read-write", "read"]);
+  const limited = row(mixed).accounts![0]!.set("off");
+  expect(limited.resources).toEqual([
+    {
+      kind: "plugin",
+      target: github.target,
+      access: "read",
+      accounts: [{ accountId: "acc_w", access: "read" }],
+    },
+  ]);
+  expect(row(limited).resetAccounts!().resources).toEqual([
+    { kind: "plugin", target: github.target, access: "read" },
+  ]);
+  expect(row(limited).accounts![1]!.set("off").resources).toEqual([]);
+});

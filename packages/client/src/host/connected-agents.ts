@@ -3,6 +3,7 @@ import { createClientActionFamily, type ClientAction } from "../actions/client-a
 import { presentClientIssue, type ClientIssue } from "../feedback/client-issue.js";
 import {
   RunnerIdSchema,
+  pluginGrantResource,
   type AgentConnectionId,
   type AgentGrant,
   type IdentityConfig,
@@ -195,8 +196,23 @@ export class ConnectedAgentsClient {
       happened: "this change was saved",
       execute: async ({ connectionId, update }): Promise<ConnectedAgentUpdateResult> => {
         try {
+          const prior = this.#state.connections?.find((row) => row.id === connectionId)?.grant;
+          // Only a Home that sent account selections can receive a reset. Other edits
+          // keep the original command shape, including those sent to an older Home.
+          const resets =
+            prior && update.grant?.scope === "selected"
+              ? update.grant.resources.flatMap((row) =>
+                  row.kind === "plugin" &&
+                  row.target.kind === "installed" &&
+                  !row.accounts &&
+                  pluginGrantResource(prior, row.target)?.accounts
+                    ? [row.target.pluginId]
+                    : [],
+                )
+              : [];
           const result = await client.dispatch({
             type: "connection.update",
+            ...(resets.length ? { resetPluginAccounts: resets } : {}),
             connectionId,
             idempotencyKey: mutationIdempotencyKey("connection-update"),
             ...update,

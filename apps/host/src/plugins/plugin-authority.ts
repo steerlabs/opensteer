@@ -8,6 +8,8 @@ import {
   OpensteerError,
   AppIdSchema,
   agentGrantAccess,
+  type PluginAccountAccess,
+  intersectAccountAccess,
   type AgentGrant,
   type AgentGrantPluginTarget,
   type UserId,
@@ -45,6 +47,30 @@ import {
   type PluginAuthorization,
   type PluginCaller,
 } from "./engine-protocol.js";
+
+/** A selection narrows user links only. Device data and server tools have their own resource grants. */
+export function pluginAccountLimits(
+  settings: ReadonlyArray<{ pluginId: string; accountAccess?: PluginAccountAccess | undefined }>,
+  grant?: AgentGrant,
+) {
+  const limits = new Map<string, PluginAccountAccess>();
+  for (const { pluginId, accountAccess } of settings)
+    if (accountAccess) limits.set(pluginId, accountAccess);
+  if (grant?.scope === "selected")
+    for (const resource of grant.resources) {
+      if (resource.kind !== "plugin" || resource.target.kind !== "installed" || !resource.accounts)
+        continue;
+      const id = resource.target.pluginId;
+      limits.set(id, intersectAccountAccess(limits.get(id), resource.accounts)!);
+    }
+  return limits.size ? { accountAccess: Object.fromEntries(limits) } : {};
+}
+
+function missingAuthority(error: unknown) {
+  if (error instanceof OpensteerError && ["forbidden", "not_found"].includes(error.code))
+    return null;
+  throw error;
+}
 
 const discovery = new Set([
   "catalogList",
@@ -319,7 +345,7 @@ export class PluginAuthority {
     write: boolean,
     database: Db = this.options.store.database,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<AgentGrant | undefined> {
     if ((write && !principal.write) || this.options.computerStopped?.()) throw invocationMissing();
     if (database.isTransaction && principal.connectionId) {
       await database
@@ -347,14 +373,7 @@ export class PluginAuthority {
       origin.kind === "workflow"
         ? (await admitWorkflowStep(database, owner, plugin, origin.id))?.execution
         : await admitExecution(database, { ownerUserId: owner, subject: principal.subject }).catch(
-            (error: unknown) => {
-              if (
-                error instanceof OpensteerError &&
-                ["forbidden", "not_found"].includes(error.code)
-              )
-                return null;
-              throw error;
-            },
+            missingAuthority,
           );
     const access =
       current &&
@@ -381,6 +400,7 @@ export class PluginAuthority {
       if (!permission.allowed) throw invocationMissing();
     }
     signal?.throwIfAborted();
+    return current.agentConnection?.grant;
   }
   endOwnerCall(id: string) {
     this.#ownerCalls.delete(id);
@@ -439,6 +459,7 @@ export class PluginAuthority {
     const grant = live.agentConnection.grant;
     if (grant.scope === "everything") return null;
     return {
+      grant,
       // It may read the grant itself: it only narrows which apps the engine may list. A device
       // app is shown only as a provider, and providers are what the one rule lends (lentNow).
       visible: [
@@ -480,7 +501,34 @@ export class PluginAuthority {
       },
     };
   }
+  /** Discovery uses the same live, parent-intersected grant as a tool call. */
+  async listingGrant(caller: AgentCaller) {
+    const ceiling = await this.#grantCeiling(this.options.store, caller);
+    if (ceiling === undefined) throw invocationMissing();
+    return ceiling?.grant;
+  }
   async authorize(
+    input: PluginAuthorization,
+    signal?: AbortSignal,
+    handoff?: Transaction<DatabaseSchema>,
+  ): Promise<import("./engine-protocol.js").PluginAuthorizationResult> {
+    const decision = await this.#decide(input, signal, handoff);
+    const limits = input.plugin ? decision.accountAccess?.[input.plugin] : undefined;
+    // Selection is repeated at the actual handoff. A pause, resume or delegated step may
+    // have crossed a grant change since the tool was listed.
+    if (
+      limits &&
+      input.userAccounts?.some(
+        (id) =>
+          !limits.some(
+            (row) => row.accountId === id && (!input.write || row.access === "read-write"),
+          ),
+      )
+    )
+      return { allowed: false, reason: pluginTargetUnavailableReason };
+    return decision;
+  }
+  async #decide(
     input: PluginAuthorization,
     signal?: AbortSignal,
     handoff?: Transaction<DatabaseSchema>,
@@ -511,7 +559,7 @@ export class PluginAuthority {
       )
         return { allowed: false };
       try {
-        await this.admitOwnTool(
+        const grant = await this.admitOwnTool(
           owner,
           pluginId,
           principal,
@@ -528,6 +576,7 @@ export class PluginAuthority {
           allowed: true,
           visible: [pluginId],
           pinnedVersion: version,
+          ...pluginAccountLimits(await settingsStore.settings(owner), grant),
           grants: { [pluginId]: principal.write ? "all" : "read-only" },
           ...(principal.connectionId ? { connected: true as const } : {}),
         };
@@ -600,18 +649,72 @@ export class PluginAuthority {
         this.options.computerStopped?.()
       )
         return { allowed: false, reason: pluginComputerStoppedReason };
-      if (input.workflowRun && input.plugin) {
-        if (
-          !(await admitWorkflowStep(settingsStore.database, owner, input.plugin, input.workflowRun))
-        )
-          return { allowed: false, reason: "starter_changed" };
+      let grant: AgentGrant | undefined;
+      let agent = false;
+      if (input.schedule && input.plugin) {
+        // The name is available before the engine resolves the schedule's declaration.
+        // At firing, the admitted execution below checks the actual accounts again.
+        const { name, enabler } = input.schedule;
+        const saved = enabler
+          ? undefined
+          : await settingsStore.database
+              .selectFrom("pluginScheduleAuthority")
+              .select(["enablerConnectionId", "enablerThreadId"])
+              .where("pluginId", "=", input.plugin)
+              .where("scheduleName", "=", name)
+              .executeTakeFirst();
+        const subject =
+          enabler ??
+          (saved?.enablerConnectionId
+            ? { kind: "connection" as const, agentConnectionId: saved.enablerConnectionId }
+            : { kind: "person" as const });
+        agent = subject.kind !== "person" || !!saved?.enablerThreadId;
+        if (subject.kind !== "person") {
+          const live = await admitExecution(settingsStore.database, {
+            ownerUserId: owner,
+            subject: subject as AuthoritySubject,
+          }).catch(missingAuthority);
+          if (!live) return { allowed: false };
+          grant = live.agentConnection?.grant;
+          if (grant && !grantHolds(grant, input.plugin, true)) return { allowed: false };
+        }
+      } else if (input.workflowRun && input.plugin) {
+        const step = await admitWorkflowStep(
+          settingsStore.database,
+          owner,
+          input.plugin,
+          input.workflowRun,
+        );
+        if (!step) return { allowed: false, reason: "starter_changed" };
+        grant = step.execution.agentConnection?.grant;
+        agent = !!grant || !!step.threadId;
+      } else if (input.scheduledExecution && input.plugin) {
+        const record = await settingsStore.execution(input.scheduledExecution);
+        if (!record?.scheduledRunId || record.ownerUserId !== owner || record.state !== "running")
+          return { allowed: false };
+        const principal = await this.invocation(owner, input.plugin, { execution: record });
+        agent = !!principal;
+        if (principal)
+          grant = await this.admitOwnTool(
+            owner,
+            input.plugin,
+            principal,
+            true,
+            settingsStore.database,
+            signal,
+          );
       }
       return {
         allowed:
           input.operation === "background" || input.operation === "personWorkflow"
             ? access === "all"
-            : !["resolve", "page", "webhook"].includes(input.operation) || access !== "off",
+            : // An owner's saved schedule still has its links while Off. Admission at
+              // firing separately checks background access before any work runs.
+              (input.operation === "resolve" && !!input.schedule && !agent) ||
+              !["resolve", "page", "webhook"].includes(input.operation) ||
+              access !== "off",
         ...(input.operation === "background" ? { grants } : {}),
+        ...(agent ? pluginAccountLimits(settings, grant) : {}),
       };
     }
     const caller = scope?.caller;
@@ -657,10 +760,9 @@ export class PluginAuthority {
     }
     // The apps a connection's grant holds for reading only: a write there is outside the grant,
     // and reads exactly as absent, never as the person's Read-only setting.
-    const lineage = ceiling ? callerLineage(caller) : null;
-    const readOnlyGrant = lineage
+    const readOnlyGrant = ceiling
       ? Object.keys(grants).filter(
-          (id) => grantHolds(lineage.grant, id, false) && !grantHolds(lineage.grant, id, true),
+          (id) => grantHolds(ceiling.grant, id, false) && !grantHolds(ceiling.grant, id, true),
         )
       : [];
     if (caller.kind === "program" && input.operation !== "cancel") {
@@ -742,6 +844,7 @@ export class PluginAuthority {
     return {
       allowed: true,
       grants,
+      ...pluginAccountLimits(settings, ceiling?.grant),
       ...(readOnlyGrant.length ? { readOnlyGrant } : {}),
       ...(serverComponent ? { serverComponent } : {}),
       ...(caller.kind === "connection" ? { connected: true } : {}),

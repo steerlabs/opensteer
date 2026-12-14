@@ -733,42 +733,76 @@ function LevelRow({
 }) {
   const id = `agent-grant-row-${row.key}`;
   return (
-    <div className="card__row agent-grant__row">
-      {row.mark ? (
-        <IntegrationIcon id={row.mark.id} name={row.label} />
-      ) : (
-        <Glyph icon={row.key.startsWith("app_server_") ? "server" : "table"} />
-      )}
-      <span className="card__row-body">
-        <span className="card__row-title" id={id}>
-          {row.label}
+    <>
+      <div className="card__row agent-grant__row">
+        {row.mark ? (
+          <IntegrationIcon id={row.mark.id} name={row.label} />
+        ) : (
+          <Glyph icon={row.key.startsWith("app_server_") ? "server" : "table"} />
+        )}
+        <span className="card__row-body">
+          <span className="card__row-title" id={id}>
+            {row.label}
+          </span>
+          {row.detail ? <span className="card__row-detail">{row.detail}</span> : null}
         </span>
-        {row.detail ? <span className="card__row-detail">{row.detail}</span> : null}
-      </span>
-      <span className="card__row-actions">
-        {row.on && row.levels.length > 1 && row.level ? (
+        <span className="card__row-actions">
+          {row.on && row.levels.length > 1 && row.level ? (
+            <select
+              aria-label={agentWords("grant.level.label", { thing: row.label })}
+              className="agent-grant__level"
+              disabled={disabled}
+              onChange={(event) => onChange(row.setLevel(event.currentTarget.value as GrantLevel))}
+              value={row.level}
+            >
+              <option value="read">{agentWords("consent.plugins.read")}</option>
+              <option value="read-write">{agentWords("consent.plugins.readWrite")}</option>
+            </select>
+          ) : null}
+          <input
+            aria-label={row.label}
+            checked={row.on}
+            className="switch"
+            disabled={disabled}
+            onChange={(event) => onChange(row.set(event.currentTarget.checked))}
+            role="switch"
+            type="checkbox"
+          />
+        </span>
+      </div>
+      {row.accounts?.map((account) => (
+        <div className="card__row agent-grant__row" key={account.id}>
+          <span className="card__row-body">
+            <span className="card__row-title">{account.label}</span>
+          </span>
           <select
-            aria-label={agentWords("grant.level.label", { thing: row.label })}
             className="agent-grant__level"
             disabled={disabled}
-            onChange={(event) => onChange(row.setLevel(event.currentTarget.value as GrantLevel))}
-            value={row.level}
+            aria-label={agentWords("grant.level.label", { thing: account.label })}
+            value={account.value}
+            onChange={(e) => onChange(account.set(e.currentTarget.value as typeof account.value))}
           >
-            <option value="read">{agentWords("consent.plugins.read")}</option>
-            <option value="read-write">{agentWords("consent.plugins.readWrite")}</option>
+            {account.choices.map((choice) => (
+              <option key={choice.value} value={choice.value}>
+                {choice.label}
+              </option>
+            ))}
           </select>
-        ) : null}
-        <input
-          aria-label={row.label}
-          checked={row.on}
-          className="switch"
-          disabled={disabled}
-          onChange={(event) => onChange(row.set(event.currentTarget.checked))}
-          role="switch"
-          type="checkbox"
-        />
-      </span>
-    </div>
+        </div>
+      ))}
+      {row.resetAccounts ? (
+        <div className="card__row">
+          <button
+            type="button"
+            className="btn btn--small"
+            disabled={disabled}
+            onClick={() => onChange(row.resetAccounts!())}
+          >
+            Include current and future accounts
+          </button>
+        </div>
+      ) : null}
+    </>
   );
 }
 

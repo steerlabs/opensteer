@@ -7,6 +7,7 @@ import {
   browserSourceReconnectMigrationName,
   uiRestoreMigrationName,
   hostedPreviewMigrationName,
+  pluginAccountAccessMigrationName,
   migrateToLatest,
 } from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -62,6 +63,7 @@ describeStore(
         { migrationName: uiRestoreMigrationName, direction: "Up", status: "Success" },
         { migrationName: guestTabTombstonesMigrationName, direction: "Up", status: "Success" },
         { migrationName: hostedPreviewMigrationName, direction: "Up", status: "Success" },
+        { migrationName: pluginAccountAccessMigrationName, direction: "Up", status: "Success" },
       ]);
       await previousHomeWrites(database, { ...ids, execution: "pex_after" });
       expect((await migrateToLatest(database)).results).toEqual([]);

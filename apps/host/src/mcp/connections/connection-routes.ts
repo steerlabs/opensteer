@@ -641,6 +641,9 @@ export async function connectionCommand(
         ...(command.label !== undefined ? { label: command.label } : {}),
         ...(command.accessMode !== undefined ? { accessMode: command.accessMode } : {}),
         ...(command.grant !== undefined ? { grant: command.grant } : {}),
+        ...(command.resetPluginAccounts
+          ? { resetPluginAccounts: command.resetPluginAccounts }
+          : {}),
         ...(present ? { widens: present } : {}),
       });
       if (narrowed) await effects.stopLineage?.(session.user.id, command.connectionId, "narrowed");

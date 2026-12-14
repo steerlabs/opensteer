@@ -1,7 +1,14 @@
 import {
   pluginEmptyToolsText,
   configurePluginSchedule,
+  pluginAccountDetail,
+  type ConnectedAccountView,
   pluginAccessChoices,
+  accountAccessRows,
+  linkedUserAccounts,
+  selectedAccountsNote,
+  allAccountsNote,
+  type AccountChoice,
   pluginAuthorText,
   pluginBackgroundNotice,
   pluginInputContent,
@@ -54,6 +61,7 @@ import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings
 import { pluginFormRows, type PluginFormAnswers } from "./plugin-form-rows.js";
 import { usePluginServerSections } from "./plugin-server-sections.js";
 import { usePluginShareSections } from "./plugin-share-sections.js";
+import { EditPluginAccount } from "./plugin-accounts.js";
 import { engineSection, pluginTone, usePluginAction } from "./plugins.js";
 import { usePluginRead } from "./use-plugin-read.js";
 import { addressDetail } from "../ui/sentence-parts.js";
@@ -102,6 +110,7 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
   const [pageOpen, setPageOpen] = useState(false);
   const closePage = useCallback(() => setPageOpen(false), []);
   const [webhook, setWebhook] = useState<string | null>(null);
+  const [editing, setEditing] = useState<ConnectedAccountView | null>(null);
   const [naming, setNaming] = useState(false);
   const runs = usePluginScheduleRuns(host, pluginId);
   const workflowRuns = usePluginWorkflowRuns(host, pluginId);
@@ -233,6 +242,11 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
   const status = pluginStatusView(plugin);
   const active = data.versions.find((version) => version.active);
   const current = action.pending === "access" ? (access ?? plugin.access) : plugin.access;
+  const canEditAccounts = host.pluginAccountAccessAvailable?.();
+  const selected = canEditAccounts ? plugin.accountAccess : undefined;
+  const accountRows = canEditAccounts ? accountAccessRows(linkedUserAccounts(data), selected) : [];
+  const saveAccounts = (next: typeof selected | null) =>
+    action.run("accounts", () => setPluginAccess(host, plugin.id, "all", next));
   const sections: NativeSettingsSection[] = [
     ...readFailure,
     {
@@ -313,6 +327,7 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
           key: "access",
           kind: "chips",
           label: "Agents may use",
+          disabled: action.pending !== null,
           value: current,
           choices: pluginAccessChoices,
           onChange: (value) => {
@@ -321,8 +336,42 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
             action.run("access", () => setPluginAccess(host, plugin.id, next));
           },
         },
+        ...(current === "all"
+          ? accountRows.map((row): NativeSettingsRow => ({
+              key: "access-" + row.id,
+              kind: "chips",
+              label: row.label,
+              menu: true,
+              disabled: action.pending !== null,
+              value: row.value,
+              choices: row.choices,
+              onChange: (value) => saveAccounts(row.change(value as AccountChoice)),
+            }))
+          : []),
+        ...(current === "all" && selected
+          ? [
+              {
+                key: "all-accounts",
+                kind: "button" as const,
+                label: "Allow all current and future accounts",
+                disabled: action.pending !== null,
+                onPress: () => saveAccounts(null),
+              },
+            ]
+          : []),
       ],
-      footer: { text: pluginAccessChoices.find(({ value }) => value === current)!.detail },
+      footer: {
+        text: [
+          pluginAccessChoices.find(({ value }) => value === current)!.detail,
+          current === "all" &&
+            (selected ? selectedAccountsNote : accountRows.length ? allAccountsNote : null),
+          current === "all" &&
+            data.requirements.some((r) => r.scope === "app") &&
+            "Accounts used by the plugin itself are shared with anyone who can run it.",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      },
     },
     ...server.sections,
     ...sharing.sections,
@@ -361,10 +410,15 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
             key: `${requirement.name}:${link.account.id}`,
             kind: "button" as const,
             label: link.account.label,
-            detail: link.current ? "Linked" : "Needs review: the plugin changed what it asks for",
+            detail: link.current
+              ? pluginAccountDetail(link.account) || "Linked"
+              : "Needs review: the plugin changed what it asks for",
             disabled: action.pending !== null,
             onPress: connect,
             actions: [
+              ...(canEditAccounts
+                ? [{ label: "Edit", onPress: () => setEditing(link.account) }]
+                : []),
               {
                 label: "Unlink",
                 destructive: true,
@@ -571,6 +625,14 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
       <NativeSettingsPage sections={sections} />
       {server.sheet}
       {sharing.sheet}
+      {editing ? (
+        <EditPluginAccount
+          host={host}
+          account={editing}
+          onClose={() => setEditing(null)}
+          onSaved={retry}
+        />
+      ) : null}
       {naming ? (
         <RenamePlugin
           host={host}

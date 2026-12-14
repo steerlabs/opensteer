@@ -3,6 +3,9 @@ import { activityRows, connectedAgentNamePart, namedAgent } from "./agent-work.j
 import {
   BrowserProfileIdSchema,
   agentGrantPluginTargetKey,
+  accountAccessCovers,
+  scopedPluginGrant,
+  type PluginAccountAccess,
   chatGrantRefusal,
   type ChatGrantShape,
   agentGrantResourceKey,
@@ -727,13 +730,24 @@ export function setDraftPluginAccess(
   draft: AgentGrantDraft,
   target: Extract<AgentGrantResource, { kind: "plugin" }>["target"],
   access: PluginChoice,
+  accounts?: PluginAccountAccess | null,
 ): AgentGrantDraft {
-  const resource: AgentGrantResource = {
-    kind: "plugin",
-    target,
-    access: access === "off" ? "read" : access,
-  };
-  return toggleDraftResource(draft, resource, access !== "off");
+  const selection =
+    accounts === undefined ? draftPluginAccounts(draft, target) : (accounts ?? undefined);
+  const resource = scopedPluginGrant(target, access === "off" ? "read" : access, selection);
+  return toggleDraftResource(draft, resource, access !== "off" && selection?.length !== 0);
+}
+
+export function draftPluginAccounts(
+  draft: AgentGrantDraft,
+  target: Extract<AgentGrantResource, { kind: "plugin" }>["target"],
+) {
+  const held = draft.resources.find(
+    (r) =>
+      r.kind === "plugin" &&
+      agentGrantPluginTargetKey(r.target) === agentGrantPluginTargetKey(target),
+  );
+  return held?.kind === "plugin" ? held.accounts : undefined;
 }
 
 /** Whether the draft lets the agent use anything at all. */
@@ -763,15 +777,23 @@ export function sameGrant(left: AgentGrant, right: AgentGrant): boolean {
   if (left.scope !== right.scope) return false;
   if (left.scope === "everything" || right.scope === "everything") return true;
   if (left.tasks !== right.tasks) return false;
-  const keyed = (grant: Extract<AgentGrant, { scope: "selected" }>) =>
-    canonicalResources(grant.resources)
-      .map((resource) =>
-        resource.kind === "plugin"
-          ? `${agentGrantResourceKey(resource)}=${resource.access}`
-          : agentGrantResourceKey(resource),
-      )
-      .join("|");
-  return keyed(left) === keyed(right);
+  const a = canonicalResources(left.resources);
+  const b = canonicalResources(right.resources);
+  return (
+    a.length === b.length &&
+    a.every((resource, i) => {
+      const other = b[i]!;
+      if (agentGrantResourceKey(resource) !== agentGrantResourceKey(other)) return false;
+      // An account can change while the plugin's overall level stays the same.
+      return (
+        resource.kind !== "plugin" ||
+        (other.kind === "plugin" &&
+          resource.access === other.access &&
+          accountAccessCovers(resource.accounts, other.accounts) &&
+          accountAccessCovers(other.accounts, resource.accounts))
+      );
+    })
+  );
 }
 
 function aboutRow(label: string, valueParts: readonly SentencePart[]) {

@@ -1,4 +1,3 @@
-import { ThreadIdSchema } from "@opensteer/core";
 import {
   PluginStore,
   configurePluginSchedule,
@@ -170,6 +169,7 @@ import {
   pluginComputerStoppedMessage,
   pluginComputerStoppedReason,
   operations,
+  scheduleSubject,
   callbackOperations,
   PluginServiceError,
   PluginExecutionRefused,
@@ -211,16 +211,6 @@ const packagedSkills = (files: Schema.Schema.Type<typeof SourceFiles>) =>
     catch: (error) => (error instanceof Error ? error : new Error("Invalid plugin skill source")),
   });
 
-const scheduleSubject = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("person") }),
-  z.strictObject({ kind: z.literal("binding"), bindingId: z.string() }),
-  z.strictObject({
-    kind: z.literal("connection"),
-    agentConnectionId: z.string(),
-    delegated: z.literal(true).optional(),
-    threadId: ThreadIdSchema.optional(),
-  }),
-]);
 /** The schedule firing whose code is running: a workflow it starts runs under its enabler. */
 const CurrentScheduledExecution = Context.Reference<string | undefined>(
   "opensteer/ScheduledExecution",
@@ -360,7 +350,22 @@ export async function startEngine(
           ...(config.npmRegistry === undefined ? {} : { npmRegistry: config.npmRegistry }),
           ...(config.selfOrigin === undefined ? {} : { selfOrigin: config.selfOrigin }),
         });
+        const scheduleAccess = (plugin: string, name: string) =>
+          Effect.gen(function* () {
+            const enabler = yield* CurrentScheduleEnabler;
+            const permission = yield* callback("authorize", {
+              caller: config.owner,
+              mode: "automatic",
+              operation: "resolve",
+              plugin,
+              schedule: { name, ...(enabler ? { enabler } : {}) },
+            });
+            // A revoked enabler has no user links. Listing and reconciling a schedule
+            // still work. The firing itself must pass live authorization.
+            return permission.allowed ? permission.accountAccess?.[plugin] : [];
+          });
         const accountAdapter = engineAccounts({
+          scheduleAccess,
           sql,
           engine: Deferred.await(ready),
           owner,
@@ -495,9 +500,20 @@ export async function startEngine(
          * The owner's standing for background work. With a workflow run, the Home also admits it
          * under its recorded starter. A change in that authority has its own refusal.
          */
-        const standing = (plugin: string, refusal?: () => Error, run?: string) =>
+        const userAccountIds = (accounts: import("apps/contracts").ResolvedAccounts) =>
+          Object.values(accounts.user ?? {}).flatMap((slot) =>
+            (Array.isArray(slot) ? slot : [slot]).map(({ id }) => id),
+          );
+        const standing = (
+          plugin: string,
+          refusal?: () => Error,
+          run?: string,
+          userAccounts?: string[],
+          write = true,
+        ) =>
           Effect.gen(function* () {
             const request = yield* CurrentPluginRequest;
+            const scheduledExecution = yield* CurrentScheduledExecution;
             const { allowed, reason } = yield* callback("authorize", {
               caller: config.owner,
               mode: "automatic",
@@ -507,6 +523,8 @@ export async function startEngine(
                   : "background",
               plugin,
               ...(run ? { workflowRun: run } : {}),
+              ...(scheduledExecution ? { scheduledExecution } : {}),
+              ...(userAccounts ? { userAccounts, write } : {}),
             });
             if (allowed) return;
             return yield* Effect.fail(
@@ -569,6 +587,7 @@ export async function startEngine(
         ) =>
           Effect.gen(function* () {
             const request = yield* CurrentPluginRequest;
+            const userAccounts = userAccountIds(Redacted.value(input.accounts));
             yield* (
               request
                 ? check({
@@ -576,9 +595,10 @@ export async function startEngine(
                     operation: request.operation,
                     plugin: input.app,
                     write,
+                    userAccounts,
                     ...(request.execution ? { execution: request.execution } : {}),
                   })
-                : standing(input.app)
+                : standing(input.app, undefined, undefined, userAccounts, write)
             ).pipe(Effect.mapError(() => new RuntimeProtocolFailed({ reason: "unrecognized" })));
             yield* accountAdapter
               .recheckLinks(input.app, Redacted.value(input.accounts))
@@ -716,7 +736,11 @@ export async function startEngine(
             workflowContextResolved: (app, context, run) =>
               accountAdapter
                 .recheckLinks(app, Redacted.value(context.accounts))
-                .pipe(Effect.andThen(standing(app, undefined, run))),
+                .pipe(
+                  Effect.andThen(
+                    standing(app, undefined, run, userAccountIds(Redacted.value(context.accounts))),
+                  ),
+                ),
           },
           blobs,
           runtime,
@@ -1103,6 +1127,22 @@ export async function startEngine(
         const accounts = yield* accountAdapter.accounts(app);
         yield* engine.tools.index({ app, accounts });
       }).pipe(Effect.timeoutOption("5 seconds"), Effect.ignore);
+    const savedAccounts = Effect.gen(function* () {
+      const accounts = yield* engine.accounts.list({ owner });
+      if (!accounts.length) return [];
+      // Stored checks only. Opening Settings never invokes a plugin or contacts a provider.
+      const health = yield* engine.accounts.listHealth({ owner, links: [] });
+      const identities = new Map(
+        health.map(({ account, info }) => [
+          account,
+          info?.email || info?.username || info?.displayName,
+        ]),
+      );
+      return accounts.map((account) => {
+        const identity = identities.get(account.id);
+        return identity ? { ...account, identity } : account;
+      });
+    });
     const perform = (
       operation: PluginOperation,
       raw: unknown,
@@ -1198,7 +1238,7 @@ export async function startEngine(
             const input = operations.installed.input.parse(raw);
             const ids = input.plugins?.filter(Schema.is(AppId));
             if (ids?.length === 0) return [];
-            return yield* Effect.forEach(
+            const installed = yield* Effect.forEach(
               yield* engine.apps.list({ owner, ...(ids ? { ids } : {}) }),
               (plugin) =>
                 Effect.gen(function* () {
@@ -1223,6 +1263,25 @@ export async function startEngine(
                   };
                 }),
             );
+            if (!installed.some((row) => row.links.length)) return installed;
+            const names = new Map((yield* savedAccounts).map((a) => [String(a.id), a]));
+            return installed.map((row) => ({
+              ...row,
+              links: row.links.map((link) => {
+                const account = names.get(link.account);
+                if (!account) return link;
+                return {
+                  ...link,
+                  label: account.label.slice(0, 240),
+                  ...("identity" in account && account.identity
+                    ? { identity: account.identity.slice(0, 240) }
+                    : {}),
+                  ...(account.description
+                    ? { description: account.description.slice(0, 500) }
+                    : {}),
+                };
+              }),
+            }));
           }
           case "scheduleApprovals": {
             const input = operations.scheduleApprovals.input.parse(raw);
@@ -1563,8 +1622,20 @@ export async function startEngine(
               app: AppId.make(operations.remove.input.parse(raw).plugin),
               owner,
             });
-          case "accounts":
-            return yield* engine.accounts.list({ owner });
+          case "accounts": {
+            return yield* savedAccounts;
+          }
+          case "updateAccount": {
+            const input = operations.updateAccount.input.parse(raw);
+            return yield* engine.accounts.update({
+              owner,
+              account: Schema.decodeUnknownSync(AccountId)(input.account),
+              ...(input.label === undefined ? {} : { label: input.label }),
+              ...(input.description === undefined
+                ? {}
+                : { description: input.description || null }),
+            });
+          }
           case "createApiKeyAccount": {
             const input = operations.createApiKeyAccount.input.parse(raw);
             return yield* accountAdapter.once(
@@ -1969,8 +2040,14 @@ export async function startEngine(
                 if ((yield* engine.apps.get({ app, owner })).activeVersion !== target.version)
                   return false;
                 if (
-                  accountSelectionDigest(yield* accountAdapter.accounts(app)) !==
-                  target.accountSelection
+                  accountSelectionDigest(
+                    yield* accountAdapter.accounts(
+                      app,
+                      undefined,
+                      permission.accountAccess?.[app],
+                      target.write,
+                    ),
+                  ) !== target.accountSelection
                 )
                   return false;
               }
@@ -2132,6 +2209,7 @@ export async function startEngine(
           case "resourcesRead": {
             const input = operations.resourcesRead.input.parse(raw);
             const app = AppId.make(input.pluginId);
+            const accountAccess = permission.accountAccess?.[app];
             yield* engine.apps.get({ app, owner });
             // Definitions come once, with the first page; later pages carry history alone.
             const definitions = (operation: "workflows.list" | "schedules.definitions") =>
@@ -2139,7 +2217,7 @@ export async function startEngine(
                 ? Effect.succeed({})
                 : permission.connected
                   ? Effect.succeed({ definitions: null })
-                  : manage({ operation, input: { app } }).pipe(
+                  : manage({ operation, input: { app }, accountAccess }).pipe(
                       Effect.map((value) => ({ definitions: agentDefinitions(value) })),
                       Effect.catch(() => Effect.succeed({ definitions: null })),
                     );
@@ -2148,17 +2226,36 @@ export async function startEngine(
               const page = yield* workflowRunPage(composed.sql, { app, limit: 10, ...cursor });
               return {
                 items: yield* Effect.forEach(page.runs, (run) =>
-                  !permission.connected &&
-                  input.outputs &&
-                  permission.grants?.[app] !== "off" &&
-                  (run.status === "complete" || run.status === "errored")
-                    ? engine.apps.workflowRuns
-                        .get({
-                          app,
-                          run: Schema.decodeUnknownSync(WorkflowTarget.fields.run)(run.id),
-                        })
-                        .pipe(Effect.map((view) => agentWorkflowRun(previewOutput(view))))
-                    : Effect.succeed(agentWorkflowRun(run)),
+                  Effect.gen(function* () {
+                    if (
+                      permission.connected ||
+                      !input.outputs ||
+                      permission.grants?.[app] === "off" ||
+                      (run.status !== "complete" && run.status !== "errored")
+                    )
+                      return agentWorkflowRun(run);
+                    const target = {
+                      app,
+                      run: Schema.decodeUnknownSync(WorkflowTarget.fields.run)(run.id),
+                    };
+                    if (accountAccess) {
+                      // The pinned version decides which accounts were user accounts. A
+                      // later plugin update must not reclassify an old run's output.
+                      const pinned = yield* engine.apps.workflowRuns
+                        .pinned({ ...target, owner })
+                        .pipe(Effect.option);
+                      if (
+                        Option.isNone(pinned) ||
+                        Object.values(pinned.value.accounts.user ?? {})
+                          .flat()
+                          .some((id) => !accountAccess.some((row) => row.accountId === id))
+                      )
+                        return agentWorkflowRun(run);
+                    }
+                    return agentWorkflowRun(
+                      previewOutput(yield* engine.apps.workflowRuns.get(target)),
+                    );
+                  }),
                 ),
                 ...(page.next ? { next: page.next } : {}),
                 ...(yield* definitions("workflows.list")),
@@ -2202,6 +2299,7 @@ export async function startEngine(
               case "workflow.start":
                 return yield* manage({
                   operation: "workflowRuns.start",
+                  accountAccess: permission.accountAccess?.[app],
                   input: {
                     app,
                     workflow: input.workflow,
@@ -2260,6 +2358,8 @@ export async function startEngine(
     const manage = (
       input: z.infer<typeof operations.manage.input>,
     ): Effect.Effect<unknown, Error> => {
+      const { accountAccess } = input;
+      const write = input.operation === "workflowRuns.start";
       const data = {
         ...input.input,
         owner,
@@ -2277,7 +2377,7 @@ export async function startEngine(
         decode(schema).pipe(
           Effect.flatMap((input) =>
             accountAdapter
-              .accounts(input.app, input.version)
+              .accounts(input.app, input.version, accountAccess, write)
               .pipe(Effect.flatMap((accounts) => fn({ ...input, accounts }))),
           ),
         );
@@ -2313,7 +2413,7 @@ export async function startEngine(
               const definitions = yield* engine.schedules.definitions({
                 app,
                 actor: owner,
-                accounts: yield* accountAdapter.accounts(app),
+                accounts: yield* accountAdapter.scheduleAccounts(app, String(input.input.name)),
               });
               const declaration = definitions.find(
                 (schedule) => schedule.name === input.input.name,

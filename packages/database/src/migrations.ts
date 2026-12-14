@@ -128,6 +128,7 @@ import {
   applyGuestTabTombstones,
 } from "./guest-tab-tombstones-migration.js";
 export const hostedPreviewMigrationName = "0207_hosted_preview";
+export const pluginAccountAccessMigrationName = "0208_plugin_account_access";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
 import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
@@ -1592,6 +1593,13 @@ export function migrationProvider(options?: {
               [hostedPreviewMigrationName]: {
                 async up(database) {
                   await sql`alter table plugin_server_attempts add column preview_verified_at timestamptz`.execute(
+                    database,
+                  );
+                },
+              },
+              [pluginAccountAccessMigrationName]: {
+                async up(database) {
+                  await sql`alter table plugin_agent_settings add column account_access jsonb`.execute(
                     database,
                   );
                 },

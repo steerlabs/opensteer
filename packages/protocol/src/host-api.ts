@@ -26,6 +26,7 @@ import {
 import { ChannelConnectionInspectionViewSchema } from "@opensteer/channel-core";
 import {
   AgentGrantSchema,
+  ResetPluginAccountsSchema,
   AgentCommandActivitySchema,
   AgentConnectionIdSchema,
   AgentOperationViewSchema,
@@ -114,6 +115,7 @@ import {
   EnvironmentIdSchema,
   ExecutionNodeIdSchema,
   ExecutionNodeViewSchema,
+  AllowedModelsSchema,
   ExecutionPreferencesViewSchema,
   ExecutionSelectionSchema,
   HarnessIdSchema,
@@ -760,12 +762,16 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     .strictObject({
       accessMode: ThreadAccessModeSchema.optional(),
       idempotencyKey: idempotencyKeySchema,
+      allowedModels: AllowedModelsSchema.nullable().optional(),
       selection: ExecutionSelectionSchema.optional(),
       type: z.literal("execution.preferences.remember"),
     })
     .refine(
-      (value) => value.accessMode !== undefined || value.selection !== undefined,
-      "A remembered choice names an access mode, a selection, or both",
+      (value) =>
+        value.allowedModels !== undefined ||
+        value.accessMode !== undefined ||
+        value.selection !== undefined,
+      "Choose an access mode, model limits or an execution selection",
     ),
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
@@ -1033,6 +1039,9 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     label: z.string().trim().min(1).max(120).optional(),
     accessMode: ThreadAccessModeSchema.optional(),
     grant: AgentGrantSchema.optional(),
+    // Older clients drop unknown per-account selections when editing another grant.
+    // Only an explicit reset for a retained plugin restores all current and future accounts.
+    resetPluginAccounts: ResetPluginAccountsSchema.optional(),
     type: z.literal("connection.update"),
   }),
   /** The person checked what the agent's last uncertain action did. */

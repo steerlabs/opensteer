@@ -12,6 +12,7 @@ import {
   readPluginWebhookSetup,
   removePluginWebhook,
   confirmPluginWebhookRemoval,
+  accountAccessRows,
   setPluginAccess,
   pluginAccountComplete,
   createPluginAccountAttempt,
@@ -894,4 +895,17 @@ it("groups the installed list in the client: what needs the person first, each g
     { id: "installed", title: "Installed", plugins: [listed[0], listed[2]] },
   ]);
   expect(pluginInstalledGroups([])).toEqual([]);
+});
+
+it("pins current saved account IDs when one changes and excludes future accounts", () => {
+  const users = [
+    { id: "work", label: "Work", identity: "w@example.test" },
+    { id: "private", label: "Personal" },
+  ];
+  const rows = accountAccessRows(users, undefined);
+  expect(rows[0]?.label).toContain("w@example.test");
+  const limited = rows[0]!.change("read");
+  const updated = accountAccessRows([...users, { id: "new", label: "Work" }], limited);
+  expect(updated.map((row) => row.value)).toEqual(["read", "read-write", "off"]);
+  expect(updated[1]!.change("off")).toEqual([{ accountId: "work", access: "read" }]);
 });

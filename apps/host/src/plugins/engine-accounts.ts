@@ -2,7 +2,13 @@ import type { ResolvedAccounts } from "apps/contracts";
 import { migrateEngineProduct, lockEngineApp, readEngineLinks } from "./engine-storage.js";
 export { migrateEngineProduct };
 import { createHash } from "node:crypto";
-import { OpensteerError, presenceRequiredReason, UserIdSchema, type UserId } from "@opensteer/core";
+import {
+  OpensteerError,
+  type PluginAccountAccess,
+  presenceRequiredReason,
+  UserIdSchema,
+  type UserId,
+} from "@opensteer/core";
 import {
   admitPluginPublisher,
   PluginStore,
@@ -44,6 +50,26 @@ import {
 } from "./engine-protocol.js";
 import { pluginNamespace } from "./provider-names.js";
 import { engineHomeTransaction } from "./engine-home-transaction.js";
+
+/** Apply the current account ceiling before a plugin can evaluate its tools or see a label.
+ * Resolve many() with every readable link for queries and only writable links for mutations.
+ * App links belong to the plugin and are separately checked against the reviewed requirement. */
+export function scopedAccountLinks<T extends { id: string }>(
+  links: Readonly<Record<string, { cardinality: "one" | "many"; accounts: readonly T[] }>>,
+  access: PluginAccountAccess | undefined,
+  write = false,
+) {
+  if (!access) return links;
+  const allowed = new Set(
+    access.filter((row) => !write || row.access === "read-write").map((row) => row.accountId),
+  );
+  return Object.fromEntries(
+    Object.entries(links).map(([name, slot]) => {
+      const accounts = slot.cardinality === "one" ? slot.accounts.slice(-1) : slot.accounts;
+      return [name, { ...slot, accounts: accounts.filter((row) => allowed.has(row.id)) }];
+    }),
+  );
+}
 
 const table = ["opensteer_account_links"];
 type CreationKind =
@@ -139,6 +165,10 @@ export function engineAccounts(options: {
   owner: OwnerId;
   blobs: BlobStorage;
   authorizeBackground(plugin: string): Effect.Effect<void, Error>;
+  scheduleAccess(
+    plugin: string,
+    name: string,
+  ): Effect.Effect<PluginAccountAccess | undefined, Error>;
   purgeAccountData?(plugins: { id: string; namespace: string }[]): Effect.Effect<void, Error>;
   /** Says a failure whose cause `StorageError` cannot carry out of the engine. */
   diagnose?(phase: string, detail: string): void;
@@ -327,6 +357,13 @@ export function engineAccounts(options: {
           return [name, { state, consent }];
         }),
       );
+      // A previous version may have accepted many links for a now-single slot.
+      // Mirror the resolver's newest-link choice in every account picker and listing.
+      const latest = new Map(
+        links
+          .filter((link) => link.scope === "user")
+          .map((link) => [link.requirement, link.account]),
+      );
       return {
         readiness,
         links: links.map(({ requirement, scope, account, consent }) => {
@@ -338,6 +375,9 @@ export function engineAccounts(options: {
             current:
               expected != null &&
               app.requirements.accounts[requirement]?.scope === scope &&
+              (scope !== "user" ||
+                app.requirements.accounts[requirement]?.cardinality !== "one" ||
+                latest.get(requirement) === account) &&
               canonical(expected) === consent,
           };
         }),
@@ -412,13 +452,29 @@ export function engineAccounts(options: {
         ),
       };
     });
-  const accounts = (app: AppId, version?: VersionId) =>
+  const accounts = (app: AppId, version?: VersionId, access?: PluginAccountAccess, write = false) =>
     Effect.gen(function* () {
       const target = yield* get(app);
+      const { appLinks, userLinks } = yield* resolved(target, version);
+      const scoped = scopedAccountLinks(userLinks, access, write);
+      // A required single account must never silently switch to another link. Empty many()
+      // is valid for discovery and may coexist with an app-bound requirement.
+      if (
+        access &&
+        Object.entries(userLinks).some(
+          ([name, slot]) =>
+            slot.cardinality === "one" && slot.accounts.length && !scoped[name]?.accounts.length,
+        )
+      ) {
+        return yield* Effect.fail(
+          new PluginServiceError("forbidden", "No linked account is available for this operation."),
+        );
+      }
       return yield* resolveLinkedAccounts({
         app,
         version: version ?? target.activeVersion,
-        ...(yield* resolved(target, version)),
+        appLinks,
+        userLinks: scoped,
       });
     });
   const syncSource = (sdk: PluginEngine, app: AppId, account: AccountId) =>
@@ -698,13 +754,21 @@ export function engineAccounts(options: {
       return pinned;
     });
   const hooks: ResourceLifecycle = {
-    userLinks: ({ app, subject }) =>
+    userLinks: ({ app, subject, schedule }) =>
       subject !== owner
         ? Effect.succeed([])
         : storage(
-            Effect.flatMap(get(app), currentLinks).pipe(
-              Effect.map((links) => links.filter((link) => link.scope === "user")),
-            ),
+            Effect.gen(function* () {
+              const target = yield* get(app);
+              const access = schedule ? yield* options.scheduleAccess(app, schedule) : undefined;
+              if (!access)
+                return (yield* currentLinks(target)).filter((link) => link.scope === "user");
+              const { userLinks } = yield* resolved(target);
+              return Object.entries(scopedAccountLinks(userLinks, access, true)).flatMap(
+                ([requirement, slot]) =>
+                  slot.accounts.map(({ id }) => ({ requirement, account: id })),
+              );
+            }),
           ),
     appLinks: ({ app }) =>
       storage(
@@ -963,6 +1027,10 @@ export function engineAccounts(options: {
     reviewedConnection,
     accounts,
     resolved,
+    scheduleAccounts: (app: AppId, name: string) =>
+      Effect.flatMap(options.scheduleAccess(app, name), (access) =>
+        accounts(app, undefined, access, true),
+      ),
     review,
     link,
     unlink,

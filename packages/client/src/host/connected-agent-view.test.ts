@@ -11,6 +11,7 @@ import {
   agentAppOptions,
   agentBrowserOptions,
   agentPluginOptions,
+  readAgentPluginOptions,
 } from "./connected-agent-options.js";
 import {
   connectedAgentDetail,
@@ -577,6 +578,40 @@ describe("grant drafts", () => {
     expect(draftSharedProfiles({ ...shared, scope: "everything" }, names)).toEqual([]);
   });
 
+  it.each(["read", "read-write"] as const)(
+    "saves account-only edits to an existing %s connection",
+    (access) => {
+      const target = { kind: "installed", pluginId: "calendar" } as const;
+      const work = { accountId: "acc_work", access };
+      const home = { accountId: "acc_home", access };
+      const all = setDraftPluginAccess(empty, target, access);
+      const onlyWork = setDraftPluginAccess(all, target, access, [work]);
+      const both = setDraftPluginAccess(all, target, access, [work, home]);
+      const saved = grantFromDraft(onlyWork);
+      expect(sameGrant(grantFromDraft(all), saved)).toBe(false);
+      expect(sameGrant(grantFromDraft(both), saved)).toBe(false);
+      expect(
+        sameGrant(grantFromDraft(setDraftPluginAccess(onlyWork, target, access, null)), saved),
+      ).toBe(false);
+      expect(
+        sameGrant(grantFromDraft(setDraftPluginAccess(all, target, access, [home])), saved),
+      ).toBe(false);
+      expect(
+        sameGrant(
+          grantFromDraft(setDraftPluginAccess(all, target, access, [home, work])),
+          grantFromDraft(both),
+        ),
+      ).toBe(true);
+      if (access === "read-write") {
+        const changed = setDraftPluginAccess(both, target, access, [
+          work,
+          { ...home, access: "read" },
+        ]);
+        expect(sameGrant(grantFromDraft(changed), grantFromDraft(both))).toBe(false);
+      }
+    },
+  );
+
   it("round-trips a stored grant and compares grants by content", () => {
     const grant: AgentGrant = connection().grant!;
     expect(sameGrant(grantFromDraft(draftFromGrant(grant)), grant)).toBe(true);
@@ -701,6 +736,32 @@ describe("consent option sources", () => {
       ],
     ]);
   });
+
+  it.each([false, true])(
+    "reads plugin choices from a Home with account selection %s",
+    async (supported) => {
+      const calls: unknown[] = [];
+      const result = await readAgentPluginOptions({
+        pluginAccountAccessAvailable: () => supported,
+        rpc: {
+          "plugins.installed.list": async (input: unknown) => {
+            calls.push(input);
+            return {
+              ok: true,
+              data: {
+                engine: { state: "ready" },
+                plugins: [{ id: "calendar", name: "Calendar", access: "all" }],
+                local: [],
+                cursor: null,
+              },
+            };
+          },
+        } as never,
+      });
+      expect(calls).toEqual([supported ? { includeAccounts: true } : {}]);
+      expect(result.options.map((o) => o.name)).toEqual(["Calendar"]);
+    },
+  );
 
   it("offers only plugins agents may use, writable only where their owner allows it", () => {
     const view = {

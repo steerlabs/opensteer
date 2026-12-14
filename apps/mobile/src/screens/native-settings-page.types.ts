@@ -27,6 +27,7 @@ export type NativeSettingsRow =
   | {
       readonly key: string;
       readonly kind: "chips";
+      readonly disabled?: boolean;
       readonly label: string;
       readonly value: string;
       readonly choices: readonly { readonly value: string; readonly label: string }[];

@@ -1,5 +1,11 @@
 import { plugin_resources, opensteer_plugin_resource_update } from "@opensteer/agent-tools/tools";
-import { BlockedSchema, DeploymentIdSchema, PluginAccountConsentSchema } from "@opensteer/core";
+import {
+  BlockedSchema,
+  PluginAccountAccessSchema,
+  ThreadIdSchema,
+  DeploymentIdSchema,
+  PluginAccountConsentSchema,
+} from "@opensteer/core";
 import type {
   PluginBindingRequest,
   PluginCommitInput,
@@ -135,7 +141,15 @@ export const PluginSchema = PluginSummarySchema.extend({
     })
     .catchall(JsonSchema),
 }).catchall(JsonSchema);
-export const AccountSchema = z.object({ id, provider: id, label: z.string() }).catchall(JsonSchema);
+export const AccountSchema = z
+  .object({
+    id,
+    provider: id,
+    label: z.string(),
+    description: z.string().nullish(),
+    identity: z.string().optional(),
+  })
+  .catchall(JsonSchema);
 export const EngineAccountMetadataSchema = z.object({
   links: z.array(
     z.strictObject({
@@ -143,6 +157,9 @@ export const EngineAccountMetadataSchema = z.object({
       scope: z.enum(["app", "user"]),
       account: id,
       current: z.boolean(),
+      label: z.string().optional(),
+      identity: z.string().optional(),
+      description: z.string().optional(),
     }),
   ),
   readiness: z.record(
@@ -408,6 +425,14 @@ export const operations = {
     }),
     output: AccountSchema,
   },
+  updateAccount: {
+    input: z.strictObject({
+      account: id,
+      label: z.string().trim().min(1).max(120).optional(),
+      description: z.string().trim().max(500).nullable().optional(),
+    }),
+    output: AccountSchema,
+  },
   removeAccount: {
     input: z.strictObject({ account: id }),
     output: z.strictObject({ account: id, affectedPlugins: z.array(id) }),
@@ -565,7 +590,14 @@ export const operations = {
     input: opensteer_plugin_resource_update.input.extend({ key: id.optional() }),
     output: JsonSchema,
   },
-  manage: { input: z.strictObject({ operation: management, input: object }), output: JsonSchema },
+  manage: {
+    input: z.strictObject({
+      operation: management,
+      input: object,
+      accountAccess: PluginAccountAccessSchema.optional(),
+    }),
+    output: JsonSchema,
+  },
   agentWork: { input: z.strictObject({ stopped: z.boolean() }), output: z.boolean() },
   webhook: {
     input: z.strictObject({ plugin: id, subscription: id, request: raw }),
@@ -584,7 +616,22 @@ export const pluginTargetUnavailableReason = "plugin-target-unavailable";
 export const pluginComputerStoppedMessage =
   "Agent work is stopped on the computer hosting this Home.";
 
+export const scheduleSubject = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("person") }),
+  z.strictObject({ kind: z.literal("binding"), bindingId: z.string() }),
+  z.strictObject({
+    kind: z.literal("connection"),
+    agentConnectionId: z.string(),
+    delegated: z.literal(true).optional(),
+    threadId: ThreadIdSchema.optional(),
+  }),
+]);
+
 export const AuthorizationSchema = z.strictObject({
+  /** Only the engine may report the concrete account ids at the final runtime handoff. */
+  userAccounts: z.array(id).optional(),
+  scheduledExecution: id.optional(),
+  schedule: z.strictObject({ name: id, enabler: scheduleSubject.optional() }).optional(),
   ...CallerSchema.shape,
   operation: id,
   plugin: id.optional(),
@@ -597,6 +644,7 @@ export const AuthorizationSchema = z.strictObject({
 });
 export type PluginAuthorization = z.infer<typeof AuthorizationSchema>;
 export const AuthorizationResultSchema = z.strictObject({
+  accountAccess: z.record(z.string(), PluginAccountAccessSchema).optional(),
   allowed: z.boolean(),
   reason: z
     .enum([pluginComputerStoppedReason, pluginTargetUnavailableReason, "starter_changed"])

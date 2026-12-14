@@ -38,6 +38,7 @@ export function AiSettingsForm(
   props: Pick<
     SettingsFormProps,
     | "idleCompaction"
+    | "modelAccess"
     | "aiAccounts"
     | "page"
     | "engineUpdates"
@@ -60,6 +61,7 @@ export function AiSettingsForm(
           notUsedForBackground={props.backgroundModels?.view?.excludedAccounts ?? []}
         />
       ) : null}
+      {props.modelAccess ? <ModelAccess state={props.modelAccess} /> : null}
       {props.backgroundModels ? <BackgroundModels form={props.backgroundModels} /> : null}
       {engineUpdates.length === 0 ? null : (
         <Section title="AI">
@@ -247,6 +249,52 @@ function BackgroundModels({ form }: { readonly form: BackgroundModelsForm }): Re
       )}
       {fileError ? <ErrorText detail={fileError} /> : null}
       <Text modifiers={[secondary, footnote]}>{backgroundModelsNote}</Text>
+    </Section>
+  );
+}
+
+function ModelAccess({ state }: { state: NonNullable<SettingsFormProps["modelAccess"]> }) {
+  return (
+    <Section title="Model access">
+      {state.editing ? (
+        <Menu
+          label="Add provider or model"
+          modifiers={[disabled(state.saving || !state.choices.length)]}
+        >
+          {state.choices.map((c) => (
+            <Button key={c.value} label={c.label} onPress={() => state.add(c.value)} />
+          ))}
+        </Menu>
+      ) : (
+        <Button label={state.title} onPress={state.edit} />
+      )}
+      {state.entries.map((entry) =>
+        state.editing ? (
+          <Button
+            key={entry.label}
+            label={`Remove ${entry.label}`}
+            modifiers={[disabled(state.saving)]}
+            onPress={entry.remove}
+          />
+        ) : (
+          <Text key={entry.label}>{entry.label}</Text>
+        ),
+      )}
+      {state.editing ? (
+        <>
+          <Button
+            label="Save"
+            modifiers={[disabled(state.saving || !state.entries.length)]}
+            onPress={state.save}
+          />
+          <Button label="Cancel" modifiers={[disabled(state.saving)]} onPress={state.cancel} />
+          {state.reset ? (
+            <Button label="Allow all" modifiers={[disabled(state.saving)]} onPress={state.reset} />
+          ) : null}
+        </>
+      ) : null}
+      <Text modifiers={[secondary, footnote]}>{state.note}</Text>
+      {state.error ? <ErrorText detail={state.error} /> : null}
     </Section>
   );
 }

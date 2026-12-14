@@ -627,10 +627,10 @@
     {
       "type": "execution.preferences.remember",
       "family": "settings",
-      "governs": "new-task defaults ← `selection`,`accessMode` (mode above the caller's own is approve)",
+      "governs": "execution defaults and model access ← `selection`,`accessMode`,`allowedModels`",
       "faces": [
         {
-          "when": "no accessMode, or approval-required",
+          "when": "same or narrower model access and mode",
           "class": "preference",
           "answers": {
             "a": "now",
@@ -640,7 +640,7 @@
           }
         },
         {
-          "when": "accessMode above the stored default (the store reports it)",
+          "when": "more models or higher access mode than stored",
           "class": "approve",
           "answers": {
             "a": "ask",
@@ -2416,7 +2416,12 @@
         {
           "when": null,
           "class": "widen-self",
-          "answers": { "a": "now", "b": "ask", "c": "now", "d": "now" }
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
         }
       ],
       "note": "Runs one bounded server command with access to the app's live data. Requires write access to this plugin.",
@@ -2434,7 +2439,12 @@
         {
           "when": null,
           "class": "read",
-          "answers": { "a": "now", "b": "now", "c": "now", "d": "now" }
+          "answers": {
+            "a": "now",
+            "b": "now",
+            "c": "now",
+            "d": "now"
+          }
         }
       ],
       "note": "Requires plugin maintenance access. Reports a local preview or cloud status and bounded logs without visitor links.",
@@ -2635,6 +2645,29 @@
       "effect": {
         "where": "outside",
         "why": "plugin-owner-api.ts:1096: the plugin engine's own work",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "plugins.account.update",
+      "family": "plugins",
+      "governs": "a saved plugin account ← `accountId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "preference",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "The name and description apply across plugins. Only Home-wide access covers these edits. Links and permissions stay the same.",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-owner-api.ts:712 calls the engine's account metadata update",
         "ongoing": false
       }
     },
@@ -4084,11 +4117,30 @@
     "plugins.publish pluginId": "Update the named plugin.",
     "plugins.install source.kind": "same class (widen-self): a new plugin, catalog or by address; lead decision D10; folder: a folder inside Agent home, your own agents only, as today's tool reads it (the lead's ruling); under a connection's grant the kind is not in the schema",
     "plugins.install source.url": "same class (widen-self): the plugin's server receives only what an agent sends it in a call (lead decision D10)",
-    "plugins.access.set access": "face: off narrow; otherwise the store decides against the stored access",
+    "channel.chat.create grant.resources.[].accounts": "Affects the grant. Compare each account and level with the current grant.",
+    "channel.chat.create grant.resources.[].accounts.[].access": "Affects the grant. Compare each account and level with the current grant.",
+    "connection.authorize decision.grant.resources.[].accounts": "Affects the grant. Compare each account and level with the current grant.",
+    "connection.authorize decision.grant.resources.[].accounts.[].access": "Affects the grant. Compare each account and level with the current grant.",
+    "connection.token.create grant.resources.[].accounts": "Affects the grant. Compare each account and level with the current grant.",
+    "connection.token.create grant.resources.[].accounts.[].access": "Affects the grant. Compare each account and level with the current grant.",
+    "connection.update resetPluginAccounts": "Restores all accounts on the named plugins after the normal widening check. Omission preserves existing selections.",
+    "plugins.connection.set connection.resetPluginAccounts": "Restores all accounts on the named plugins after the normal widening check. Omission preserves existing selections.",
+    "plugins.publish connection.resetPluginAccounts": "Restores all accounts on the named plugins after the normal widening check. Omission preserves existing selections.",
+    "connection.update grant.resources.[].accounts": "Affects the grant. Compare each account and level with the current grant.",
+    "connection.update grant.resources.[].accounts.[].access": "Affects the grant. Compare each account and level with the current grant.",
+    "plugins.access.set accountAccess.[].access": "Affects the grant. Compare each account and level with the current grant.",
+    "plugins.connection.set connection.grant.resources.[].accounts": "Affects the grant. Compare each account and level with the current grant.",
+    "plugins.connection.set connection.grant.resources.[].accounts.[].access": "Affects the grant. Compare each account and level with the current grant.",
+    "plugins.publish connection.grant.resources.[].accounts": "Affects the grant. Compare each account and level with the current grant.",
+    "plugins.publish connection.grant.resources.[].accounts.[].access": "Affects the grant. Compare each account and level with the current grant.",
+    "plugins.access.set accountAccess": "Omit to keep the current selection. The store checks for newly accessible accounts or writes.",
+    "plugins.access.set access": "Off alone narrows. The store checks changes to account limits even while off.",
     "plugins.account.create label": "same class (secret); omitted: the provider's name (schema only)",
     "plugins.account.create link": "same class (secret); omitted: the account is created unlinked (plugin-owner-api.ts account create)",
     "plugins.account.create link.scope": "same class (secret); omitted: the account is created unlinked (plugin-owner-api.ts account create)",
     "plugins.account.create link.consent.credential": "same class (secret); omitted: the account is created unlinked (plugin-owner-api.ts account create)",
+    "plugins.account.update label": "Same preference. Omit to preserve the name.",
+    "plugins.account.update description": "Same preference. Omit to preserve, clear to remove.",
     "plugins.account.link scope": "same class",
     "plugins.account.link consent.credential": "same class",
     "plugins.account.unlink scope": "same class",
@@ -4128,6 +4180,8 @@
     "thread.execution.update continuation": "same class; omitted: no continuation change (schema only)",
     "thread.execution.update modelSelection.nativeModelId": "same class; omitted: the engine's default model",
     "thread.access.update accessMode": "stored face: at or below the stored mode narrow, above approve",
+    "execution.preferences.remember allowedModels": "Omitted keeps allowed models. Adding access, including clearing a restriction, requires approval.",
+    "execution.preferences.remember allowedModels.[].modelId": "Omitted includes every model from this provider. The store compares provider and model coverage.",
     "execution.preferences.remember accessMode": "face: omitted or approval-required preference; any other mode the store decides: above the stored default approve (packages/database/src/harness-store.ts:1119-1127)",
     "execution.preferences.remember selection": "same class; omitted: the default engine unchanged (administration-service.ts:360-403)",
     "execution.preferences.remember selection.modelSelection.nativeModelId": "same class; omitted: the default engine unchanged (administration-service.ts:360-403)",

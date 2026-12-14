@@ -4,6 +4,7 @@ import { BrowserProfileIdSchema } from "./ids.js";
 import {
   AgentGrantResourceSchema,
   AgentGrantSchema,
+  AgentGrantViewSchema,
   agentGrantAccess,
   agentGrantAllows,
   agentGrantAllowsTasks,
@@ -504,5 +505,55 @@ describe("what widens", () => {
     expect(pluginAgentAccessWidened("read-only", "all")).toBe(true);
     expect(pluginAgentAccessWidened("all", "all")).toBe(false);
     expect(pluginAgentAccessWidened("all", "off")).toBe(false);
+  });
+});
+
+describe("saved accounts in plugin grants", () => {
+  const target = { kind: "installed", pluginId: "calendar" } as const;
+  const grant = (accounts?: unknown) =>
+    AgentGrantSchema.parse({
+      scope: "selected",
+      tasks: true,
+      resources: [{ kind: "plugin", target, access: "read-write", accounts }],
+    });
+  const work = { accountId: "acc_work", access: "read" };
+  const personal = { accountId: "acc_personal", access: "read-write" };
+  it("canonicalizes mixed grants and treats adding future accounts as widening", () => {
+    const scoped = grant([work, personal]);
+    expect(scoped).toEqual(grant([personal, work]));
+    expect(agentGrantNarrowed(grant(), scoped)).toBe(true);
+    expect(agentGrantWidened(scoped, grant())).toBe(true);
+    expect(agentGrantWidened(scoped, grant([personal]))).toBe(false);
+    expect(agentGrantWidened(scoped, grant([{ ...work, access: "read-write" }]))).toBe(true);
+    expect(agentGrantAccess(grant([work]), { kind: "plugin", target })).toBe("read");
+  });
+  it("reads extra account fields from a newer Home without allowing them on writes", () => {
+    const future = {
+      scope: "selected",
+      tasks: true,
+      resources: [{ kind: "plugin", target, access: "read", accounts: [{ ...work, hint: "new" }] }],
+    };
+    expect(AgentGrantViewSchema.parse(future)).toEqual(grant([work]));
+    expect(AgentGrantSchema.safeParse(future).success).toBe(false);
+  });
+  it("rejects ambiguous selections and preserves device-account semantics", () => {
+    expect(() => grant([{ ...work, accountId: "Work" }])).toThrow();
+    expect(() => grant([{ ...work, accountId: "acc_" }])).toThrow();
+    expect(() => grant([work, work])).toThrow();
+    expect(() => grant([])).toThrow();
+    expect(() =>
+      AgentGrantSchema.parse({
+        scope: "selected",
+        tasks: false,
+        resources: [
+          {
+            kind: "plugin",
+            target: { kind: "device-account", integrationConnectionId: account },
+            access: "read",
+            accounts: [work],
+          },
+        ],
+      }),
+    ).toThrow();
   });
 });

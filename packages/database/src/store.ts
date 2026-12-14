@@ -1392,6 +1392,9 @@ export class OpensteerStore {
   async getAgentHomeInstructions(userId: UserId, computerId: RunnerId) {
     return readAgentHomeInstructions(this.#database, userId, computerId);
   }
+  getAllowedModels() {
+    return harnessStore.getAllowedModels(this.#database);
+  }
   async getExecutionPreferences(userId: UserId): Promise<ExecutionPreferences> {
     return harnessStore.getExecutionPreferences(this.#database, userId);
   }

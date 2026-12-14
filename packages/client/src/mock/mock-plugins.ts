@@ -365,6 +365,7 @@ export interface MockPlugin {
   name: string;
   author: "catalog" | "agent";
   access: "all" | "off";
+  accountAccess?: import("@opensteer/core").PluginAccountAccess | undefined;
   activeVersion: string | null;
   versions: { id: string; createdAt: string; author: "catalog" | "agent" }[];
   requirements: MockRequirement[];
@@ -1074,7 +1075,8 @@ export class MockPlugins {
       });
     }
     if (options.elsewhere) this.plugins.push(mockElsewherePlugin());
-    this.accounts = this.scenario === "empty" ? [] : [...seedAccounts];
+    this.accounts =
+      this.scenario === "empty" ? [] : seedAccounts.map((account) => ({ ...account }));
     this.engine =
       this.scenario === "unavailable"
         ? { status: "unavailable", reason: "The plugin engine stopped three times in a row." }
@@ -1301,6 +1303,7 @@ export class MockPlugins {
       iconRef: mockIconRef(plugin.name),
       author: plugin.author,
       access: plugin.access,
+      accountAccess: plugin.accountAccess,
       activeVersion: plugin.activeVersion,
       status:
         plugin.activeVersion === null
@@ -1309,7 +1312,18 @@ export class MockPlugins {
             ? "ready"
             : "needs-account",
       accountReadiness,
-      accounts: { required: plugin.requirements.length, linked: linked.length },
+      accounts: {
+        required: plugin.requirements.length,
+        linked: linked.length,
+        users: this.accounts.filter((a) =>
+          plugin.links.some(
+            (l) =>
+              l.account === a.id &&
+              !l.stale &&
+              plugin.requirements.some((r) => r.name === l.requirement && r.scope === "user"),
+          ),
+        ),
+      },
       version: this.versions(plugin).find(({ active }) => active)?.version ?? null,
       hasPage: plugin.hasPage === true,
       taskId: plugin.taskId ?? null,
@@ -2381,6 +2395,8 @@ export class MockPlugins {
       }
       case "plugins.access.set":
         this.#plugin(command.pluginId).access = command.access;
+        if (command.accountAccess !== undefined)
+          this.#plugin(command.pluginId).accountAccess = command.accountAccess ?? undefined;
         this.#changed({ pluginIds: [command.pluginId], viewPluginIds: [] });
         return { type: command.type, access: command.access };
       case "plugins.account.create": {
@@ -2396,6 +2412,15 @@ export class MockPlugins {
         if (command.link) this.#checkedLink(command.link, account.id);
         this.#changed();
         return { type: command.type, account };
+      }
+      case "plugins.account.update": {
+        const account = this.accounts.find((a) => a.id === command.accountId);
+        if (!account) throw new Error("Account not found");
+        if (command.label !== undefined) account.label = command.label;
+        if (command.description !== undefined)
+          account.description = command.description || undefined;
+        this.#changed();
+        return { type: command.type };
       }
       case "plugins.account.remove":
         this.accounts = this.accounts.filter((account) => account.id !== command.accountId);

@@ -3906,6 +3906,8 @@ export function advertisedCapabilities(
       ? ["device-drivers-v1" as const, "multi-mac-screen-drivers-v1" as const]
       : []),
     "automatic-models-v1",
+    "plugin-account-access-v1",
+    "model-access-v1",
     ...(dependencies.notificationPreviews ? ["notification-preview-v1" as const] : []),
     "voice-run-v1",
     "thread-titles-v1",

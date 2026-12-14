@@ -18,6 +18,8 @@ import {
   agentConnectionWidened,
   agentGrantNarrowed,
   agentGrantResourceKey,
+  pluginGrantResource,
+  scopedPluginGrant,
   everythingAgentGrant,
   isAgentGrantCoveringResource,
   minThreadAccessMode,
@@ -110,6 +112,7 @@ interface AgentConnectionEdit {
   readonly label?: string;
   readonly accessMode?: AgentConnection["accessMode"];
   readonly grant?: AgentGrant;
+  readonly resetPluginAccounts?: readonly string[];
   /**
    * Called under the connection's row lock, against what is stored, when the edit lets the agent
    * do more (`agentConnectionWidened`): the person's door asks them present there, so a concurrent
@@ -151,15 +154,46 @@ export type AgentConnectionRefresh =
  */
 export type PluginBindingWidening = "presence-confirmed" | "parent-delegation" | "none";
 
+/**
+ * Old editors echo a retained plugin without its accounts. Only an explicit list or
+ * reset replaces that selection. A read-only downgrade still clamps every account.
+ * Repeat this against the locked row at commit, including after a plugin build.
+ */
+function editedConnectionGrant(
+  previous: AgentGrant | undefined,
+  next: AgentGrant,
+  reset?: readonly string[],
+): AgentGrant {
+  const grant = AgentGrantSchema.parse(next);
+  if (previous?.scope !== "selected" || grant.scope !== "selected") return grant;
+  return {
+    ...grant,
+    resources: grant.resources.map((row) => {
+      if (
+        row.kind !== "plugin" ||
+        row.target.kind !== "installed" ||
+        row.accounts ||
+        reset?.includes(row.target.pluginId)
+      )
+        return row;
+      const accounts = pluginGrantResource(previous, row.target)?.accounts;
+      return accounts ? scopedPluginGrant(row.target, row.access, accounts) : row;
+    }),
+  };
+}
+
+interface PluginConnectionEdit {
+  readonly grant: AgentGrant;
+  readonly accessMode: AgentConnection["accessMode"];
+  readonly resetPluginAccounts?: readonly string[] | undefined;
+}
+
 export interface PluginBindingRequest {
   readonly userId: UserId;
   readonly pluginId?: string | undefined;
   readonly originConnectionId: string | null;
   readonly subject: AuthoritySubject;
-  readonly connection?:
-    | { readonly grant: AgentGrant; readonly accessMode: AgentConnection["accessMode"] }
-    | null
-    | undefined;
+  readonly connection?: PluginConnectionEdit | null | undefined;
   /**
    * Called under the binding's row lock, against what is effectively held, when creating or
    * widening a plugin's connection (`!previous`, losing a parent, or `agentConnectionWidened`).
@@ -323,17 +357,18 @@ export class AgentConnectionStore {
   async wouldPluginBindingWiden(input: {
     readonly userId: UserId;
     readonly pluginId?: string | undefined;
-    readonly connection: {
-      readonly grant: AgentGrant;
-      readonly accessMode: AgentConnection["accessMode"];
-    };
+    readonly connection: PluginConnectionEdit;
   }): Promise<boolean> {
     const plugin = input.pluginId
       ? await pluginBindingRecord(this.database, input.userId, input.pluginId)
       : undefined;
     const current = await this.#readActiveBinding(input.userId, plugin);
     return pluginBindingWidened(this.database, input.userId, current, {
-      grant: AgentGrantSchema.parse(input.connection.grant),
+      grant: editedConnectionGrant(
+        current?.grant,
+        input.connection.grant,
+        input.connection.resetPluginAccounts,
+      ),
       accessMode: input.connection.accessMode,
       parentConnectionId: null,
     });
@@ -343,10 +378,7 @@ export class AgentConnectionStore {
     readonly userId: UserId;
     readonly pluginId?: string | undefined;
     readonly subject: AuthoritySubject;
-    readonly connection?:
-      | { readonly grant: AgentGrant; readonly accessMode: AgentConnection["accessMode"] }
-      | null
-      | undefined;
+    readonly connection?: PluginConnectionEdit | null | undefined;
   }) {
     const execution = await admitExecution(this.database, {
       ownerUserId: input.userId,
@@ -365,11 +397,15 @@ export class AgentConnectionStore {
       throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
     if (!input.connection)
       return { originConnectionId, connection: input.connection, widens: false };
-    const grant = AgentGrantSchema.parse(input.connection.grant);
+    const current = await this.#readActiveBinding(input.userId, plugin);
+    const grant = editedConnectionGrant(
+      current?.grant,
+      input.connection.grant,
+      input.connection.resetPluginAccounts,
+    );
     assertConnectionMode("agent", input.connection.accessMode);
     assertPluginDelegation(execution, grant, input.connection.accessMode);
     await assertGrantable(this.database, input.userId, grant);
-    const current = await this.#readActiveBinding(input.userId, plugin);
     const widens = await pluginBindingWidened(this.database, input.userId, current, {
       grant,
       accessMode: input.connection.accessMode,
@@ -384,7 +420,8 @@ export class AgentConnectionStore {
     });
     return {
       originConnectionId,
-      connection: { grant, accessMode: input.connection.accessMode },
+      // Keep the original omissions so a concurrent change during a build is respected.
+      connection: input.connection,
       widens,
     };
   }
@@ -488,7 +525,11 @@ export class AgentConnectionStore {
         return;
       }
       let accessMode = chosen.accessMode;
-      let grant = AgentGrantSchema.parse(chosen.grant);
+      let grant = editedConnectionGrant(
+        previous?.grant,
+        chosen.grant,
+        input.connection?.resetPluginAccounts,
+      );
       const execution =
         publisher ??
         (parentConnectionId
@@ -1294,7 +1335,9 @@ export class AgentConnectionStore {
         reason: "revision-changed",
         message: "This connected agent changed since you opened it. Review it and try again.",
       });
-    const grant = input.grant ? AgentGrantSchema.parse(input.grant) : current.grant;
+    const grant = input.grant
+      ? editedConnectionGrant(current.grant, input.grant, input.resetPluginAccounts)
+      : current.grant;
     if (input.grant) await assertGrantable(tx, userId, grant, current.grant);
     // The person chooses only what a bridge may hold.
     if (current.bridgeAccountId !== null && current.bridgeSenders !== null)

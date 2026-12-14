@@ -3759,6 +3759,9 @@ export class HttpHostClient {
   #flags: ReturnType<typeof capabilityFlags>;
   readonly #readCapabilities: HostCapabilityReader | null;
   #capabilityReadGeneration = 0;
+  readonly pluginAccountAccessAvailable = () =>
+    this.#capabilities?.includes("plugin-account-access-v1") === true;
+  readonly modelAccessAvailable = () => this.#capabilities?.includes("model-access-v1") === true;
   readonly automaticModelsAvailable = () =>
     this.#capabilities?.includes("automatic-models-v1") === true;
   readonly browserTargetControlAvailable = (): Promise<boolean | null> =>
@@ -3881,6 +3884,7 @@ export class HttpHostClient {
         });
       }
       const command = clientCommandSchema.parse({
+        ...(choice.allowedModels === undefined ? {} : { allowedModels: choice.allowedModels }),
         ...(choice.accessMode ? { accessMode: choice.accessMode } : {}),
         idempotencyKey: mutationIdempotencyKey("execution-preferences"),
         ...(choice.selection ? { selection: choice.selection } : {}),

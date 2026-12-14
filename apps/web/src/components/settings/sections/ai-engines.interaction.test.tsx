@@ -12,7 +12,7 @@ import {
   type HarnessSummary,
 } from "@opensteer/client/host";
 import { HarnessModelDescriptorSchema, type HostApiCommandOutput } from "@opensteer/protocol";
-import { AiEngineSettings } from "./ai-engines.js";
+import { AiEngineSettings, ModelAccessSettings } from "./ai-engines.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
@@ -466,4 +466,44 @@ describe("a model server account", () => {
       expect(dialog().textContent).toContain("8,192 tokens");
     });
   });
+});
+
+it("hides model restrictions when the connected Home cannot apply them", async () => {
+  const client = new MockHostClient({ modelAccessAvailable: false });
+  clients.push(client);
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  roots.push(root);
+  await act(async () => root.render(<ModelAccessSettings client={client} />));
+  expect(node.childElementCount).toBe(0);
+});
+
+it("saves one provider or one model, and can restore unrestricted selection", async () => {
+  const client = new MockHostClient();
+  clients.push(client);
+  const node = document.createElement("div");
+  document.body.append(node);
+  const root = createRoot(node);
+  roots.push(root);
+  const render = () => act(async () => root.render(<ModelAccessSettings client={client} />));
+  const click = async (label: string) =>
+    act(async () =>
+      [...node.querySelectorAll("button")].find((b) => b.textContent === label)!.click(),
+    );
+  await render();
+  await click("Choose");
+  const select = node.querySelector("select")!;
+  const entry = [...select.options].find((o) => o.textContent?.includes(" / "))!;
+  await act(async () => {
+    select.value = entry.value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await click("Save");
+  expect(client.getSnapshot().executionPreferences.allowedModels).toEqual([
+    expect.objectContaining({ modelId: expect.any(String), providerId: expect.any(String) }),
+  ]);
+  await render();
+  await click("Edit");
+  await click("Allow all");
+  expect(client.getSnapshot().executionPreferences.allowedModels).toBeUndefined();
 });

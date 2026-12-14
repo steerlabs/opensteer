@@ -1,4 +1,4 @@
-import { useUnreadableResources } from "@opensteer/client/react";
+import { useModelAccess, useUnreadableResources } from "@opensteer/client/react";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useSearchParams } from "react-router";
 import { harnessDriverLabel } from "@opensteer/core";
@@ -102,10 +102,93 @@ export function AiEnginesSection() {
         placements={placements}
         updatesAvailable={snapshot.harnessUpdateAvailable === true}
       />
+      <ModelAccessSettings client={hostClient} />
       {hostClient.automaticModelsAvailable?.() ? (
         <BackgroundModelsGroup error={background.error !== null} view={background.data} />
       ) : null}
     </>
+  );
+}
+
+export function ModelAccessSettings({ client }: { readonly client: HostClient }) {
+  const state = useModelAccess(client);
+  if (!state) return null;
+  return (
+    <SettingsGroup heading="Model access" headingId="model-access" note={state.note}>
+      <SettingsRow
+        title={state.title}
+        action={
+          state.editing ? (
+            <SettingsSelect
+              disabled={state.saving}
+              label="Add provider or model"
+              value=""
+              options={[{ value: "", label: "Add provider or model" }, ...state.choices]}
+              onChange={state.add}
+            />
+          ) : (
+            <button
+              className="btn btn--small"
+              type="button"
+              disabled={state.saving}
+              onClick={state.edit}
+            >
+              {state.editLabel}
+            </button>
+          )
+        }
+      />
+      {state.entries.map((entry) => (
+        <SettingsRow
+          key={entry.label}
+          title={entry.label}
+          action={
+            state.editing ? (
+              <button
+                type="button"
+                className="btn btn--small btn--ghost"
+                disabled={state.saving}
+                aria-label={`Remove ${entry.label}`}
+                onClick={entry.remove}
+              >
+                Remove
+              </button>
+            ) : null
+          }
+        />
+      ))}
+      {state.editing ? (
+        <div className="card__row action-buttons">
+          {state.reset ? (
+            <button
+              className="btn btn--small"
+              disabled={state.saving}
+              type="button"
+              onClick={state.reset}
+            >
+              Allow all
+            </button>
+          ) : null}
+          <button
+            className="btn btn--ghost btn--small"
+            disabled={state.saving}
+            type="button"
+            onClick={state.cancel}
+          >
+            Cancel
+          </button>
+          <button
+            className="btn btn--primary btn--small"
+            disabled={state.saving || !state.entries.length}
+            type="button"
+            onClick={state.save}
+          >
+            Save
+          </button>
+        </div>
+      ) : null}
+      <SettingsError message={state.error} />
+    </SettingsGroup>
   );
 }
 

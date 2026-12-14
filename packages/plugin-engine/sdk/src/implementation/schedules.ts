@@ -126,9 +126,10 @@ export const makeSchedules = (
    * The accounts a schedule runs with now: the app links, and for a member's copy its actor's user
    * links. An app schedule has no actor and runs without a caller.
    */
-  const accountsFor = (setting: Pick<ScheduleSettings, "app" | "actor">) =>
+  const accountsFor = (setting: Pick<ScheduleSettings, "app" | "actor" | "name">) =>
     backgroundAccounts(db, lifecycle, {
       app: setting.app,
+      schedule: setting.name,
       actor: setting.actor ?? undefined,
     }).pipe(Effect.provideService(CurrentActor, setting.actor ?? undefined));
   /**

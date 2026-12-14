@@ -23,7 +23,10 @@ it("pages an agent's plugin list once over every entry while names change betwee
   const handlers = new PluginToolHandlers({
     service: { list: async () => [], installed: async () => [] },
     localProviders: { providers: async () => providers() },
-    authority: { admit: () => ({ caller: "agent:test", mode: "automatic" }) },
+    authority: {
+      admit: () => ({ caller: "agent:test", mode: "automatic" }),
+      listingGrant: async () => undefined,
+    },
     settings: { settings: async () => [] },
     // Device data apps are not registry plugins: the registry's inventory holds none of them.
     owner: () => ({ agentInventory: async () => [] }),

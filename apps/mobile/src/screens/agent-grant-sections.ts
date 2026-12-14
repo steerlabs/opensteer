@@ -113,6 +113,26 @@ function levelRows(
           },
         ]
       : []),
+    ...(row.accounts ?? []).map((a): NativeSettingsRow => ({
+      key: row.key + ":" + a.id,
+      kind: "chips",
+      label: a.label,
+      menu: true,
+      value: a.value,
+      choices: a.choices,
+      onChange: (value) => onChange(a.set(value as typeof a.value)),
+    })),
+    ...(row.resetAccounts
+      ? [
+          {
+            key: row.key + ":all",
+            kind: "button" as const,
+            label: "Include current and future accounts",
+            disabled,
+            onPress: () => onChange(row.resetAccounts!()),
+          },
+        ]
+      : []),
   ];
 }
 

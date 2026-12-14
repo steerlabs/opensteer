@@ -10,6 +10,7 @@ import type { Blocked } from "@opensteer/core";
 import { Effect, Schema } from "effect";
 import {
   AppId,
+  AccountId,
   AppSlug,
   VersionId,
   Tool,
@@ -25,9 +26,15 @@ import {
 import { UserFacingError } from "@opensteer/plugin-engine-utils/user-facing-error";
 import type { ElicitationHandler } from "apps/contracts";
 import { CurrentMcpExecution, type McpBackend, type McpTool } from "@opensteer/plugin-engine-mcp";
-import { GrantId, restrictMcpBackend, type Grant } from "@opensteer/plugin-engine-mcp-auth";
+import { runPermission } from "@opensteer/plugin-engine-authorization";
+import {
+  grantAuthorization,
+  GrantId,
+  restrictMcpBackend,
+  type Grant,
+} from "@opensteer/plugin-engine-mcp-auth";
 import { pluginAccessBlocked, pluginToolReason } from "./target-blocked.js";
-import type { engineAccounts } from "./engine-accounts.js";
+import { scopedAccountLinks, type engineAccounts } from "./engine-accounts.js";
 import {
   JsonSchema,
   PluginServiceError,
@@ -95,6 +102,42 @@ export const accountSelectionDigest = (accounts: unknown) =>
 
 function sameBlocked(left: Blocked, right: Blocked) {
   return left.code === right.code && left.message === right.message && left.next === right.next;
+}
+
+type GrantApp = Extract<Grant["policy"], { kind: "tools" }>["apps"][number];
+
+/** One entry must cover the entire invocation. A read can span both readable and
+ * writable accounts, whereas a mutation receives only the writable subset. */
+function engineGrantPolicy(
+  { grants, visible, accountAccess }: PluginAuthorizationResult,
+  apps: readonly AppId[],
+): Grant["policy"] {
+  if (!grants) return { kind: "all" };
+  return {
+    kind: "tools",
+    approval: "client",
+    apps: apps.flatMap((app): GrantApp[] => {
+      const access = grants[app] ?? "all";
+      if (access === "off" || (visible && !visible.includes(app))) return [];
+      const selection = accountAccess?.[app];
+      if (!selection)
+        return [{ app, tools: { kind: access === "read-only" ? "readOnly" : "all" } }];
+      // The app target covers calls with zero user accounts, including an empty
+      // many() slot. The app can still write using its own account.
+      const targets = (rows: typeof selection) => [
+        { kind: "app" as const },
+        ...rows.map(({ accountId }) => ({
+          kind: "account" as const,
+          id: AccountId.make(accountId),
+        })),
+      ];
+      const read: GrantApp = { app, tools: { kind: "readOnly" }, targets: targets(selection) };
+      const writable = selection.filter((row) => row.access === "read-write");
+      return access === "read-only"
+        ? [read]
+        : [read, { app, tools: { kind: "all" }, targets: targets(writable) }];
+    }),
+  };
 }
 
 export function compositeBackend(
@@ -209,8 +252,11 @@ export function compositeBackend(
     direct && result.status === "completed" && "value" in result
       ? { ...result, value: { kind: "value", value: result.value } }
       : result;
-  const selected = (input: { app: AppId; version?: VersionId | undefined }) =>
-    Effect.map(accounts.accounts(input.app, input.version), (accounts) => ({ ...input, accounts }));
+  const selectionFor = (
+    input: { app: AppId; version?: VersionId | undefined },
+    permission: PluginAuthorizationResult,
+    write = false,
+  ) => accounts.accounts(input.app, input.version, permission.accountAccess?.[input.app], write);
   const userLinks = (app: AppId, version?: VersionId) =>
     engine.apps.get({ app, owner }).pipe(
       Effect.flatMap((app) => accounts.resolved(app, version)),
@@ -220,9 +266,10 @@ export function compositeBackend(
     input: Parameters<McpBackend<Error>["listTools"]>[0],
     options: ToolListOptions | undefined,
     off: boolean,
+    permission: PluginAuthorizationResult,
   ) =>
     Effect.gen(function* () {
-      const selection = yield* accounts.accounts(input.app, input.version);
+      const selection = yield* selectionFor(input, permission);
       return yield* engine.tools.list(
         { ...input, accounts: selection },
         off ? { ...options, storedOnly: true } : options,
@@ -304,14 +351,18 @@ export function compositeBackend(
       }),
     listAccounts: (input) =>
       Effect.gen(function* () {
-        const { grants } = yield* checked("listAccounts", input.app);
+        const { grants, accountAccess } = yield* checked("listAccounts", input.app);
         return grants?.[input.app] === "off" || (yield* provider(input.app))
           ? {}
-          : yield* userLinks(input.app, input.version);
+          : scopedAccountLinks(
+              yield* userLinks(input.app, input.version),
+              accountAccess?.[input.app],
+            );
       }),
     listTools: (input, options) =>
       Effect.gen(function* () {
-        const { grants, readOnlyGrant, serverComponent } = yield* checked("listTools", input.app);
+        const permission = yield* checked("listTools", input.app);
+        const { grants, readOnlyGrant, serverComponent } = permission;
         const access = grants?.[input.app];
         const local = yield* provider(input.app);
         if (local)
@@ -321,7 +372,12 @@ export function compositeBackend(
             items: hostTools(local).map((tool) => projectTool(tool, access, local, readOnlyGrant)),
             routers: [],
           };
-        const page = yield* listCloud(input, options, publishedOnly || access === "off");
+        const page = yield* listCloud(
+          input,
+          options,
+          publishedOnly || access === "off",
+          permission,
+        );
         const component = yield* componentFor(input.app, serverComponent, page.version);
         const sandbox = page.items.map((tool) =>
           projectTool(tool, access, undefined, readOnlyGrant),
@@ -340,10 +396,8 @@ export function compositeBackend(
       }),
     searchableTools: (input, options) =>
       Effect.gen(function* () {
-        const { grants, readOnlyGrant, serverComponent } = yield* checked(
-          "searchableTools",
-          input.app,
-        );
+        const permission = yield* checked("searchableTools", input.app);
+        const { grants, readOnlyGrant, serverComponent } = permission;
         const local = yield* provider(input.app);
         if (local)
           return {
@@ -358,6 +412,7 @@ export function compositeBackend(
             input,
             { unboundedPages: true },
             publishedOnly || grants?.[input.app] === "off",
+            permission,
           );
           retained.set(input.app, [
             ...page.items,
@@ -373,7 +428,7 @@ export function compositeBackend(
           };
         }
         return yield* engine.tools.searchable(
-          { ...input, accounts: yield* accounts.accounts(input.app, input.version) },
+          { ...input, accounts: yield* selectionFor(input, permission) },
           options,
         );
       }),
@@ -528,7 +583,20 @@ export function compositeBackend(
         const selectedVersion =
           engineVersion ??
           (recordTarget ? (yield* engine.apps.get({ app: input.app, owner })).activeVersion : null);
-        const selection = yield* accounts.accounts(input.app, selectedVersion ?? engineVersion);
+        const selection = yield* selectionFor(
+          { app: input.app, version: selectedVersion ?? engineVersion },
+          permission,
+          write,
+        );
+        if (permission.accountAccess?.[input.app]) {
+          const policy = grantAuthorization(engineGrantPolicy(permission, [input.app]));
+          const decision = runPermission(policy, {
+            app: input.app,
+            tool: { name: input.tool, readOnly: !write },
+            accounts: Object.values(selection.user ?? {}).flat(),
+          });
+          if (!decision || (write && decision === "query")) return yield* Effect.fail(forbidden());
+        }
         if (selectedVersion)
           recordTarget?.({
             plugin: input.app,
@@ -566,6 +634,8 @@ export function compositeBackend(
         const current = yield* accounts.accounts(
           pending.invocation.app,
           pending.invocation.version,
+          permission.accountAccess?.[app],
+          pending.invocation.kind !== "query",
         );
         if (JSON.stringify(current) !== JSON.stringify(invocationAccounts(pending.invocation)))
           return yield* Effect.fail(
@@ -591,10 +661,10 @@ export function compositeBackend(
       ),
     listSkills: (input, options) =>
       Effect.gen(function* () {
-        yield* checked("listSkills", input.app);
-        const selection = yield* selected(input);
+        const permission = yield* checked("listSkills", input.app);
+        const selection = yield* selectionFor(input, permission);
         const catalog = yield* engine.skills.list(
-          { ...input, accounts: selection.accounts },
+          { ...input, accounts: selection },
           publishedOnly ? { publishedOnly: true } : options,
         );
         return {
@@ -604,9 +674,9 @@ export function compositeBackend(
       }),
     readSkill: (input) =>
       Effect.gen(function* () {
-        yield* checked("readSkill", input.app);
+        const permission = yield* checked("readSkill", input.app);
         const document = yield* engine.skills.read(
-          { ...input, accounts: yield* accounts.accounts(input.app, input.version) },
+          { ...input, accounts: yield* selectionFor(input, permission) },
           publishedOnly ? { publishedOnly: true } : undefined,
         );
         return {
@@ -637,33 +707,16 @@ export function compositeBackend(
   const grant = (ids?: readonly AppId[]) =>
     Effect.gen(function* () {
       const allowed = yield* checked("grant");
-      const grants = allowed.grants;
-      const visible = allowed.visible;
-      const apps =
-        grants === undefined
-          ? []
-          : (ids ?? [
-              ...(yield* engine.apps.list({ owner })).map((app) => app.id),
-              ...(yield* host.providers()).map((provider) => AppId.make(provider.id)),
-            ]);
+      const apps = !allowed.grants
+        ? []
+        : (ids ?? [
+            ...(yield* engine.apps.list({ owner })).map((app) => app.id),
+            ...(yield* host.providers()).map((provider) => AppId.make(provider.id)),
+          ]);
       return {
         id: GrantId.make(context.caller),
         target: { kind: "mcp", mode: context.mode === "automatic" ? "automatic" : "model" },
-        policy:
-          grants === undefined
-            ? { kind: "all" }
-            : {
-                kind: "tools",
-                approval: "client",
-                apps: apps
-                  .filter((app) => visible === undefined || visible.includes(app))
-                  .map((app) => [app, grants[app] ?? "all"] as const)
-                  .filter(([, access]) => access !== "off")
-                  .map(([app, access]) => ({
-                    app: AppId.make(app),
-                    tools: { kind: access === "read-only" ? "readOnly" : "all" },
-                  })),
-              },
+        policy: engineGrantPolicy(allowed, apps),
       } satisfies Grant;
     });
   // A named operation already has the ids its live setting applies to.

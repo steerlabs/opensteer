@@ -19,8 +19,9 @@ export interface ExecutionSelection {
   readonly modelSelection: ModelSelection;
 }
 
-/** An explicit choice a person just made: either half may be absent, never both. */
+/** Only the settings a person explicitly changed. */
 export interface ExecutionChoice {
+  readonly allowedModels?: import("@opensteer/core").AllowedModels | null;
   readonly accessMode?: ThreadAccessMode;
   readonly selection?: ExecutionSelection;
 }

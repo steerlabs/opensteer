@@ -350,7 +350,7 @@ export async function installedPage(
   const page = await sources.catalogue.list(userId, filter, cursor);
   const sandboxed = page.items.filter((row) => row.sandbox).map((row) => row.summary.id);
   const engine =
-    sandboxed.length && sources.service.state().status === "ready"
+    sandboxed.length && (filter.includeAccounts || sources.service.state().status === "ready")
       ? await sources.service
           .installed({ plugins: sandboxed }, personal, signal)
           .catch((error: unknown) => {
@@ -386,7 +386,7 @@ export async function installedPage(
 /**
  * The first screen of Plugins, or of Apps with `hasPage`: one page of the inventory by name.
  * A sandbox plugin's account status comes from the engine when the engine is running; a list
- * never waits for the engine and never starts it. Local tools come from the device stack.
+ * only starts it when the caller explicitly requests accounts. Local tools come from the device stack.
  */
 export async function installedList(
   sources: PluginScreenSources,

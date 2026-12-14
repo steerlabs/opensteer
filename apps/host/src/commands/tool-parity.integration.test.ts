@@ -264,6 +264,7 @@ const withoutTool: Readonly<Record<string, string>> = {
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "plugins.access.set":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "plugins.account.update": "Agent account metadata edits use opensteer_command.",
   "plugins.account.remove":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "plugins.account.unlink":

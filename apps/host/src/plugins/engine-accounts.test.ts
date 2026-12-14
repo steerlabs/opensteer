@@ -57,6 +57,7 @@ test.each(["raw", "plain", "number", "boolean"] as const)(
         get: () => Effect.succeed(Option.some(new TextEncoder().encode('{"protocol":14}'))),
       } as unknown as BlobStorage,
       authorizeBackground: () => Effect.void,
+      scheduleAccess: () => Effect.succeed(undefined),
     });
     const target = { plugin: app.id, requirement: "service", scope: "user" as const };
     const sealed = await Effect.runPromise(adapter.review(target));

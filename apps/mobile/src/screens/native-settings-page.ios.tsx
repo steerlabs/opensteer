@@ -184,6 +184,7 @@ function Row({ row }: { readonly row: NativeSettingsRow }) {
         // A few choices sit side by side; more than fit a row open as a menu.
         modifiers={[
           pickerStyle(row.menu === true || row.choices.length > 3 ? "menu" : "segmented"),
+          disabled(row.disabled ?? false),
         ]}
       >
         {row.choices.map((choice) => (
