@@ -1,4 +1,20 @@
-import { windowCompatibility, type ServedApiVersions } from "./api-window.ts";
+/** The inclusive API window an app or Home understands. */
+export interface ServedApiVersions {
+  readonly minimum: number;
+  readonly current: number;
+}
+
+/** Whether this tree can speak to the Host that served a descriptor. */
+export type HostApiCompatibility = "client-too-old" | "compatible" | "host-too-old";
+
+export function windowCompatibility(
+  home: ServedApiVersions,
+  app: ServedApiVersions,
+): HostApiCompatibility {
+  if (home.current < app.minimum) return "host-too-old";
+  if (home.minimum > app.current) return "client-too-old";
+  return "compatible";
+}
 
 export const releaseSurfaces = {
   "desktop-stable": "home+app",
@@ -19,7 +35,7 @@ export interface ReleasedApi extends ServedApiVersions {
  */
 export const releasedApis: readonly ReleasedApi[] = [
   { surface: "desktop-stable", version: "0.1.808", minimum: 67, current: 67 },
-  { surface: "desktop-beta", version: "0.1.914", minimum: 80, current: 80 },
+  { surface: "desktop-beta", version: "0.1.915", minimum: 80, current: 80 },
   { surface: "ios-app-store", version: "0.1.803", minimum: 67, current: 67 },
   { surface: "ios-testflight", version: "0.1.915", minimum: 80, current: 80 },
 ];

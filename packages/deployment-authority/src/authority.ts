@@ -2,8 +2,8 @@ import {
   windowCompatibility,
   type HostApiCompatibility,
   type ServedApiVersions,
-} from "./api-window.js";
-export type { HostApiCompatibility, ServedApiVersions } from "./api-window.js";
+} from "./released-api.js";
+export type { HostApiCompatibility, ServedApiVersions } from "./released-api.js";
 import {
   CanonicalOriginSchema,
   DeploymentIdSchema,
