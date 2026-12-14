@@ -736,7 +736,7 @@ try {
         .nativeState === "needs-desktop",
     "startup native connect settled as needs-desktop",
   );
-  await popup.getByText("Open Opensteer on this Mac and sign in.").waitFor();
+  await popup.getByText(/Open Opensteer on this (Mac|computer) and sign in\./).waitFor();
   await popup.getByRole("button", { name: "Try again" }).waitFor();
   await shoot(popup, "popup-not-connected", "body");
   passed("popup asks to open Opensteer and sign in when the native host refuses");
@@ -1347,7 +1347,7 @@ try {
   await shoot(popup, "popup-disconnect-confirm", "body");
   const framesBeforeOfflineDisconnect = host.frames.length;
   await popup.getByRole("group").getByRole("button", { name: "Disconnect" }).click();
-  await popup.getByText("Open Opensteer on this Mac and sign in.").waitFor();
+  await popup.getByText(/Open Opensteer on this (Mac|computer) and sign in\./).waitFor();
   // An ended connection's card already shows that sentence, so it is on screen before the worker
   // has forgotten anything: wait for what is being checked.
   await waitUntil(async () => (await connections()).length === 0, "forgotten locally");
@@ -1504,7 +1504,7 @@ try {
   await popup.getByText("Home removes this Chrome too.").waitFor();
   await shoot(popup, "popup-disconnect-confirm-online", "body");
   await popup.getByRole("group").getByRole("button", { name: "Disconnect" }).click();
-  await popup.getByText("Open Opensteer on this Mac and sign in.").waitFor();
+  await popup.getByText(/Open Opensteer on this (Mac|computer) and sign in\./).waitFor();
   assert.deepEqual(host.disconnected, [office.sourceId, online.sourceId]);
   assert.equal(host.sources.get(online.sourceId).revoked, true);
   assert.deepEqual(await connections(), []);

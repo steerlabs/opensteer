@@ -152,7 +152,7 @@ export interface ReachableMachineRecord {
   readonly hostPublicKey: string;
   readonly lastSeenAt: Date | null;
   readonly name: string;
-  readonly platform: "darwin" | "linux";
+  readonly platform: "darwin" | "linux" | "win32";
   readonly runnerId: RunnerId;
   readonly shares: MachineAccessShare[];
 }

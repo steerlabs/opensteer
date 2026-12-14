@@ -307,6 +307,7 @@ import { homeHostApi, hostApiData } from "./connections/desktop-host-api.js";
 import {
   bundledChromeNativeHostPath,
   chromeNativeHostSocketPath,
+  chromeNativeHostSupported,
   registerChromeNativeMessagingManifests,
   removeChromeNativeMessagingManifests,
   verifyChromeNativeHostExecutable,
@@ -2011,7 +2012,7 @@ async function runDesktop(
       reportNonFatal("desktop.main-computer-move.device-settle-failed", error),
     );
   if (
-    process.platform === "darwin" &&
+    chromeNativeHostSupported(process.platform) &&
     loaded.config.mode !== "test" &&
     loaded.config.trial === null
   ) {
