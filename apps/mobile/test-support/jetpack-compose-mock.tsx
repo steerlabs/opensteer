@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useRef, useState, type ReactNode } from "react";
 
 /**
  * `@expo/ui/jetpack-compose` drawn as DOM for happy-dom tests: a view whose
@@ -6,7 +6,7 @@ import { Fragment, useState, type ReactNode } from "react";
  * accessible name, and a closed menu shows only its trigger.
  */
 type Modifier =
-  | { readonly kind: "click"; readonly handler: () => void }
+  | { readonly kind: "click"; readonly handler: () => void; readonly selected?: boolean }
   | { readonly kind: "label"; readonly label: string }
   | { readonly kind: "weight" }
   | { readonly kind: "other" };
@@ -27,15 +27,20 @@ function laidOut(
   layout: string | undefined,
   { children, modifiers, onClick, enabled }: ViewProps,
 ): ReactNode {
-  const click =
-    modifiers?.find((modifier) => modifier.kind === "click")?.handler ?? onClick ?? null;
+  const clickable = modifiers?.find((modifier) => modifier.kind === "click");
+  const click = clickable?.handler ?? onClick ?? null;
   const label = modifiers?.find((modifier) => modifier.kind === "label")?.label;
   return click === null ? (
     <div aria-label={label} data-layout={layout}>
       {children}
     </div>
   ) : (
-    <button aria-label={label} disabled={enabled === false} onClick={click}>
+    <button
+      aria-label={label}
+      aria-selected={clickable?.selected}
+      disabled={enabled === false}
+      onClick={click}
+    >
       {children}
     </button>
   );
@@ -55,10 +60,11 @@ export const compose = {
     ),
     { Trigger: slot, Items: slot },
   ),
-  DropdownMenuItem: Object.assign(view, { Text: slot }),
+  DropdownMenuItem: Object.assign(view, { Text: slot, LeadingIcon: slot, TrailingIcon: slot }),
   FilterChip: Object.assign(view, { Label: slot, LeadingIcon: slot }),
   FlowRow: view,
   Host: view,
+  HorizontalDivider: () => <hr />,
   IconButton: view,
   LazyColumn: ({ children }: ViewProps) => <div data-scroll-list>{children}</div>,
   ListItem: Object.assign(view, {
@@ -111,8 +117,28 @@ export const compose = {
   ),
   TextButton: view,
   useNativeState: <T,>(initial: T) => {
-    const [value, set] = useState(initial);
-    return { value, set };
+    const [, setRenderValue] = useState(initial);
+    const liveRef = useRef(initial);
+    const handleRef = useRef<{
+      readonly value: T;
+      get: () => T;
+      set: (next: T) => void;
+    } | null>(null);
+    if (handleRef.current === null) {
+      const get = () => liveRef.current;
+      const set = (next: T) => {
+        liveRef.current = next;
+        setRenderValue(next);
+      };
+      handleRef.current = {
+        get value() {
+          return get();
+        },
+        get,
+        set,
+      };
+    }
+    return handleRef.current;
   },
 };
 
@@ -121,11 +147,17 @@ export const composeModifiers = {
   background: other,
   clickable: (handler: () => void): Modifier => ({ kind: "click", handler }),
   clip: other,
+  defaultMinSize: other,
   fillMaxSize: other,
   fillMaxWidth: other,
   imePadding: other,
   padding: other,
-  selectable: (_selected: boolean, handler: () => void): Modifier => ({ kind: "click", handler }),
+  // Its selected state is the row's `aria-selected`, as TalkBack reads Compose's.
+  selectable: (selected: boolean, handler: () => void): Modifier => ({
+    kind: "click",
+    handler,
+    selected,
+  }),
   selectableGroup: other,
   semantics: ({ contentDescription }: { contentDescription?: string }): Modifier =>
     contentDescription === undefined
@@ -135,4 +167,5 @@ export const composeModifiers = {
   size: other,
   toggleable: (_value: boolean, handler: () => void): Modifier => ({ kind: "click", handler }),
   weight: (): Modifier => ({ kind: "weight" }),
+  width: other,
 };

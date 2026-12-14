@@ -1,4 +1,4 @@
-import { MenuView, type MenuAction, type MenuComponentRef } from "@expo/ui/community/menu";
+import { MenuView, type MenuAction, type MenuComponentRef } from "./platform-menu.js";
 import { useRef, type ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import {

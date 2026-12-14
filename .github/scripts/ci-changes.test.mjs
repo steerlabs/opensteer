@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import {
   allNativeMacTasks,
+  androidTaskOutputs,
   decide,
   detect,
   laneUniverse,
@@ -139,7 +140,7 @@ test("selection table: lanes, test files and typecheck scope per change", () => 
     {
       name: "root config",
       files: ["tsconfig.base.json"],
-      lanes: ["lint", "build-types", "tests"],
+      lanes: ["lint", "build-types", "tests", "android"],
       tests: unitAll,
       typecheck: "all",
     },
@@ -187,6 +188,7 @@ test("selection table: lanes, test files and typecheck scope per change", () => 
         "build-types",
         "tests",
         "integration",
+        "android",
         "browser-journeys",
         "electron-contract",
       ],
@@ -311,6 +313,7 @@ test("Vitest path filters match by substring, so the plan names every file they 
 test("detector errors select every lane and every native task", () => {
   const plan = detect({ root: "/missing", event: "pull_request" });
   assert.ok(plan.detectionError);
+  assert.deepEqual(androidTaskOutputs(plan), { "agent-phone": true, "mobile-android": true });
   assert.ok(Object.values(plan.lanes).every(Boolean));
   assert.deepEqual(plan.nativeMac, allNativeMacTasks);
   assert.throws(() => parseDiff("a.ts"));
@@ -414,7 +417,7 @@ test("real Windows and Android selection follow their own sources on PRs", () =>
     assert.equal(windows(file, "push"), true, file);
   }
   assert.equal(windows("docs/releases.md", "push"), false);
-  const android = (file, event) => real([file], event).lanes.android;
+  const android = (file, event) => androidTaskOutputs(real([file], event))["agent-phone"];
   for (const file of [
     "apps/agent-phone/app/src/main/Phone.kt",
     "apps/mobile/modules/phone-browser/android/src/main/java/A.kt",
@@ -426,6 +429,39 @@ test("real Windows and Android selection follow their own sources on PRs", () =>
   assert.equal(android("packages/core/src/index.ts", "push"), true);
   // Shared fixtures keep their package's unit tests too.
   assert.ok(real(["packages/core/src/fixtures/notification-preview-v1.json"]).lanes.tests);
+});
+test("Check requires the Android job for either task, and the plan distinguishes their inputs", () => {
+  for (const [file, agent, mobile] of [
+    ["apps/agent-phone/app/src/main/Phone.kt", true, false],
+    ["apps/mobile/src/app.tsx", false, true],
+    ["packages/client/src/index.ts", false, true],
+    ["scripts/mobile-android-release.ts", false, true],
+    ["scripts/mobile-ios-ota.ts", false, true],
+    [".github/workflows/mobile-android-release.yml", false, true],
+    ["apps/mobile/modules/phone-display/android/build.gradle", true, true],
+    ["apps/mobile/modules/composer-editor/android/build.gradle", true, true],
+    ["packages/media/fixtures/wire-vectors.json", true, true],
+    ["docs/help.md", false, false],
+  ]) {
+    const plan = decide([file], realGraph);
+    assert.deepEqual(
+      androidTaskOutputs(plan),
+      { "agent-phone": agent, "mobile-android": mobile },
+      file,
+    );
+    assert.equal(plan.lanes.android, agent || mobile, file);
+  }
+  const plan = decide([], realGraph, realGraph, { event: "full" });
+  assert.deepEqual(androidTaskOutputs(plan), { "agent-phone": true, "mobile-android": true });
+  for (const bad of [
+    undefined,
+    {},
+    { "mobile-android": true },
+    { "agent-phone": true, "mobile-android": "false" },
+    { "agent-phone": false, "mobile-android": false },
+  ]) {
+    assert.throws(() => androidTaskOutputs({ ...plan, androidTasks: bad }), /Android task plan/);
+  }
 });
 test("extension changes run the Host browser source journey without selecting the Host suite", () => {
   const journey = "apps/host/src/browser/browser-source-journey.integration.test.ts";
@@ -517,6 +553,10 @@ test("scheduled and manual runs take everything unless main has not changed", ()
     assert.deepEqual(plan.whole, { tests: true, integration: true });
   }
   const unchanged = detect({ event: "schedule", unchangedSince: "a".repeat(40) });
+  assert.deepEqual(androidTaskOutputs(unchanged), {
+    "agent-phone": false,
+    "mobile-android": false,
+  });
   assert.deepEqual(unchanged.nativeMac, []);
   assert.deepEqual(on(unchanged), ["lint"]);
   assert.deepEqual(
@@ -711,6 +751,28 @@ test("Check needs every lane, and the changes job and action publish the plan", 
     assert.ok(action.outputs[output], output);
   }
   assert.equal(workflow.jobs["native-windows"]["runs-on"], "windows-2025");
+  for (const task of ["agent-phone", "mobile-android"]) {
+    assert.ok(workflow.jobs.changes.outputs[task]);
+    assert.ok(
+      workflow.jobs.android.steps.some(
+        (step) => step.if === `needs.changes.outputs.${task} != 'false'`,
+      ),
+    );
+  }
+  const verify = workflow.jobs.android.steps.find((step) =>
+    step.if?.includes("outputs.mobile-android"),
+  );
+  assert.equal(verify.env.EAS_BUILD_PROFILE, "beta");
+  for (const command of [
+    "expo prebuild --platform android",
+    "exp+opensteer",
+    "expo export --platform android",
+    "*.hbc",
+    ":app:compileReleaseKotlin",
+    ":app:processReleaseMainManifest",
+    "verifyReleaseManifest(",
+  ])
+    assert.ok(verify.run.includes(command), command);
 });
 
 void test("plugin built-artifact tests select on resource and build inputs outside their imports", () => {

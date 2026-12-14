@@ -1,0 +1,255 @@
+name: Mobile Android release
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Promote a tested beta, build a Play internal release, or build a signed AAB artifact without submitting
+        type: choice
+        options: [promote-stable, build-beta, build-aab]
+        default: promote-stable
+        required: true
+      beta_version:
+        description: Beta version to promote (blank selects the newest)
+        type: string
+      beta_group:
+        description: Tested Android group UUID when the version has multiple beta groups
+        type: string
+      store_build:
+        description: Force a fresh production AAB even when a compatible build exists
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+# Batch CI completions without letting a failed or unrelated run displace a queued beta.
+concurrency:
+  group: >-
+    mobile-android-${{ github.event_name == 'workflow_dispatch' &&
+    (inputs.action == 'promote-stable' && 'stable' || 'beta') ||
+    github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+    github.event.workflow_run.head_branch == 'main' &&
+    github.event.workflow_run.head_repository.full_name == github.repository && 'beta' ||
+    format('ignored-{0}', github.run_id) }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+jobs:
+  plan:
+    if: >-
+      github.repository == 'steerlabs/opensteer' && vars.MOBILE_EAS_PROJECT_ID != '' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (vars.MOBILE_ANDROID_RELEASE_ENABLED == 'true' && github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      track: ${{ steps.plan.outputs.track }}
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      force_build: ${{ steps.plan.outputs.force_build }}
+      group: ${{ steps.plan.outputs.group }}
+      fingerprint: ${{ steps.plan.outputs.fingerprint }}
+      needs_binary: ${{ steps.plan.outputs.needs_binary }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: package.json
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'auto' }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+          CI_WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          BETA_VERSION: ${{ inputs.beta_version }}
+          BETA_GROUP: ${{ inputs.beta_group }}
+          STORE_BUILD: ${{ inputs.store_build }}
+        run: |
+          if [ "$MODE" = auto ]; then
+            LATEST_PASSED_SHA=$(gh api \
+              "repos/$REPO/actions/workflows/$CI_WORKFLOW_ID/runs?branch=main&event=push&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // ""')
+            export LATEST_PASSED_SHA
+          fi
+          node scripts/mobile-android-release.ts plan
+
+  approve_stable:
+    needs: plan
+    if: needs.plan.outputs.track == 'stable'
+    environment: mobile-stable
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          GROUP: ${{ needs.plan.outputs.group }}
+        run: echo "Approved Android beta $VERSION ($GROUP) for production" >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    needs: [plan, approve_stable]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.plan.outputs.track == 'beta' || needs.plan.outputs.track == 'build-aab' ||
+      (needs.plan.outputs.track == 'stable' && needs.approve_stable.result == 'success'))
+    # Both Play tracks draw from the same EAS versionCode counter.
+    concurrency: mobile-android-play
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      build_tag: ${{ steps.ship.outputs.build_tag }}
+      update_tag: ${{ steps.ship.outputs.update_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          cmdline-tools-version: "13114758"
+          packages: platforms;android-37.0 build-tools;37.0.0 ndk;27.1.12297006
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: mobile-android-gradle-${{ hashFiles('apps/mobile/package.json', 'pnpm-lock.yaml', 'apps/mobile/modules/**/build.gradle') }}
+          restore-keys: mobile-android-gradle-
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/opensteer-android-ccache
+          key: mobile-android-ccache-${{ hashFiles('apps/mobile/package.json', 'pnpm-lock.yaml') }}-${{ github.run_id }}
+          restore-keys: |
+            mobile-android-ccache-${{ hashFiles('apps/mobile/package.json', 'pnpm-lock.yaml') }}-
+            mobile-android-ccache-
+      - name: Install EAS, bundletool, ccache and workspace dependencies
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ccache
+          mkdir -p "$HOME/.cache/opensteer-android-ccache"
+          ccache --zero-stats
+          {
+            echo "CCACHE_DIR=$HOME/.cache/opensteer-android-ccache"
+            echo "CCACHE_MAXSIZE=4G"
+            echo "CCACHE_COMPILERCHECK=%compiler% -v"
+            echo "EAS_LOCAL_BUILD_WORKINGDIR=$RUNNER_TEMP/eas-build"
+            echo "CCACHE_BASEDIR=$RUNNER_TEMP/eas-build"
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          } >> "$GITHUB_ENV"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bundletool.jar" \
+            https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
+          echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
+          npm install --global eas-cli@28.3.1
+          pnpm install --frozen-lockfile
+      - name: Load Firebase and optional update signing inputs
+        env:
+          GOOGLE_SERVICES: ${{ secrets.MOBILE_ANDROID_GOOGLE_SERVICES_JSON }}
+          CERTIFICATE_FILE: ${{ vars.MOBILE_UPDATES_CERTIFICATE_FILE }}
+          PRIVATE_KEY: ${{ secrets.MOBILE_UPDATES_PRIVATE_KEY }}
+        run: |
+          umask 077
+          if [[ -n "$GOOGLE_SERVICES" ]]; then
+            printf '%s' "$GOOGLE_SERVICES" > "$RUNNER_TEMP/google-services.json"
+            echo "OPENSTEER_MOBILE_GOOGLE_SERVICES_FILE=$RUNNER_TEMP/google-services.json" >> "$GITHUB_ENV"
+          else
+            echo "::warning::MOBILE_ANDROID_GOOGLE_SERVICES_JSON is unset. Android push delivery will be disabled."
+          fi
+          if [[ -n "$CERTIFICATE_FILE" || -n "$PRIVATE_KEY" ]]; then
+            [[ -n "$CERTIFICATE_FILE" && -n "$PRIVATE_KEY" ]] || { echo "::error::Set both update signing inputs."; exit 1; }
+            printf '%s\n' "$PRIVATE_KEY" > "$RUNNER_TEMP/android-updates.pem"
+            echo "OPENSTEER_MOBILE_UPDATES_CERTIFICATE_FILE=$CERTIFICATE_FILE" >> "$GITHUB_ENV"
+            echo "OPENSTEER_MOBILE_UPDATES_PRIVATE_KEY_FILE=$RUNNER_TEMP/android-updates.pem" >> "$GITHUB_ENV"
+          fi
+      - id: ship
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          ANDROID_UPLOAD_CERT_SHA256: ${{ secrets.ANDROID_UPLOAD_CERT_SHA256 }}
+          OPENSTEER_MOBILE_EAS_PROJECT_ID: ${{ vars.MOBILE_EAS_PROJECT_ID }}
+          NODE_OPTIONS: --max-old-space-size=6144
+          BUNDLETOOL_JAR: ${{ runner.temp }}/bundletool.jar
+          AAB_OUTPUT_PATH: ${{ runner.temp }}/Opensteer-android.aab
+          TRACK: ${{ needs.plan.outputs.track }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          FORCE_BUILD: ${{ needs.plan.outputs.force_build }}
+          FINGERPRINT: ${{ needs.plan.outputs.fingerprint }}
+          GROUP: ${{ needs.plan.outputs.group }}
+          NEEDS_BINARY: ${{ needs.plan.outputs.needs_binary }}
+        run: |
+          test -n "$EXPO_TOKEN" || { echo "::error::Set EXPO_TOKEN."; exit 1; }
+          node scripts/mobile-android-release.ts "$TRACK"
+      # A --path submission does not store its archive on EAS; keep every verified signed AAB.
+      - name: Upload verified signed AAB
+        if: always() && steps.ship.outputs.aab_path != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: android-store-aab-${{ needs.plan.outputs.track }}-${{ needs.plan.outputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.ship.outputs.aab_path }}
+          retention-days: 14
+          if-no-files-found: error
+      - if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/android-updates.pem" "$RUNNER_TEMP/google-services.json" "$RUNNER_TEMP/Opensteer-android.aab"
+          command -v ccache >/dev/null && ccache --show-stats >> "$GITHUB_STEP_SUMMARY" || true
+
+  # Even a failed update can follow a successful upload. Only this job can write tags.
+  record:
+    needs: [plan, release]
+    if: ${{ always() && needs.plan.result == 'success' && (needs.plan.outputs.track == 'beta' || needs.plan.outputs.track == 'stable') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          TRACK: ${{ needs.plan.outputs.track }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          BUILD: ${{ needs.release.outputs.build_tag }}
+          UPDATE: ${{ needs.release.outputs.update_tag }}
+        run: |
+          for tag in "$BUILD" "$UPDATE"; do
+            [[ -n "$tag" ]] || continue
+            prefix="mobile-android-build/$TRACK/$VERSION/"
+            suffix='^[1-9][0-9]{0,9}/[0-9a-f]{40,64}$'
+            if [[ "$tag" == "$UPDATE" ]]; then
+              prefix="mobile-android-update/$TRACK/$VERSION/"
+              suffix='^[0-9a-f]{40,64}/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+            fi
+            [[ "$tag" == "$prefix"* && "${tag#"$prefix"}" =~ $suffix ]] || { echo "::error::Invalid release tag"; exit 1; }
+            if [[ "$tag" == "$BUILD" ]]; then
+              tail="${tag#"$prefix"}"
+              (( ${tail%%/*} <= 2100000000 )) || { echo "::error::Invalid Play versionCode"; exit 1; }
+            fi
+            if old=$(gh api "repos/$REPO/git/ref/tags/$tag" --jq .object.sha 2>/dev/null); then
+              [[ "$old" == "$SHA" ]] || { echo "::error::Refusing to move an existing Play tag"; exit 1; }
+              continue
+            fi
+            gh api "repos/$REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$SHA" >/dev/null
+            echo "Recorded $tag" >> "$GITHUB_STEP_SUMMARY"
+          done

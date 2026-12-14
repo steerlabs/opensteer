@@ -878,7 +878,13 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         ref={retained.ref}
         refreshControl={
           sidebar === null ? undefined : (
-            <RefreshControl onRefresh={pull} refreshing={pulling} tintColor={color.muted} />
+            <RefreshControl
+              colors={[color.ember]}
+              onRefresh={pull}
+              progressBackgroundColor={color.surfaceRaised}
+              refreshing={pulling}
+              tintColor={color.muted}
+            />
           )
         }
         showsVerticalScrollIndicator={false}

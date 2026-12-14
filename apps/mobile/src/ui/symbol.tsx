@@ -7,6 +7,7 @@ import { SymbolView } from "expo-symbols";
 import type { ReactNode } from "react";
 import { StyleSheet, Text } from "react-native";
 import Svg, { Path } from "react-native-svg";
+import { androidMaterialSymbol } from "./symbol-android.js";
 import { symbolArt } from "./symbol-art.js";
 import { color } from "../theme.js";
 
@@ -16,10 +17,13 @@ import { color } from "../theme.js";
  * iOS draws the SF Symbol, which is the system's own icon set: weighted and
  * optically sized with the text beside it, and what makes a control read as
  * the operating system's rather than as a picture drawn inside the app.
- * `SymbolView` resolves a bare string name on iOS only — every other platform
- * has no symbol of its own to map it to and renders `fallback` instead — so
- * the stroke art or character below is the Android answer, and also the
- * answer on an iOS version that never shipped the symbol being asked for.
+ * Android draws the Material Symbol of the same meaning
+ * (`symbol-android.ts`), from the font `expo-symbols` bundles, so its glyphs
+ * are the platform's own rather than characters the device font may not have.
+ * A name with web stroke art (`symbol-art.ts`) keeps that art on Android, so a
+ * reference chip matches the composer that draws the same paths. The stroke
+ * art or character below is also the answer on an iOS version that never
+ * shipped the symbol being asked for.
  *
  * The allowed names are a closed union rather than every SF Symbol, because a
  * name that is only a string is a name nobody has drawn a fallback for:
@@ -177,7 +181,13 @@ export function Symbol(props: {
           <Art art={art} filled={props.name === "bubble.left.fill"} {...appearance} />
         )
       }
-      name={props.name}
+      // iOS reads `ios` exactly as it read the bare name. Android draws the
+      // Material Symbol, or the stroke art where the composer draws the same.
+      name={
+        art === undefined
+          ? { ios: props.name, android: androidMaterialSymbol[props.name] }
+          : { ios: props.name }
+      }
       size={size}
       tintColor={tint}
       weight={weight}

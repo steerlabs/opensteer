@@ -254,6 +254,12 @@ interface AgentRowProps {
   readonly owner?: string | null;
   readonly accessibilityActions?: readonly { readonly label: string; readonly name: string }[];
   readonly onAccessibilityAction?: (name: string) => void;
+  /**
+   * Android only: opens the menu of whatever holds this row (a task's). The row's own Pressable
+   * takes the touch, so the hold has to open that menu from here. It outranks the row's own Stop
+   * menu: the holder's menu offers its Stop too.
+   */
+  readonly onLongPress?: () => void;
   /** How an action on it went, said in its second line's place; its own Stop's by default. */
   readonly line?: ActionLineValue | null;
 }
@@ -283,6 +289,7 @@ export function AgentStep(props: AgentRowProps): ReactNode {
   const head = (
     actions: AgentRowProps["accessibilityActions"],
     onAction: AgentRowProps["onAccessibilityAction"],
+    openMenu?: () => void,
   ) => (
     <Pressable
       accessibilityActions={actions ?? []}
@@ -290,6 +297,7 @@ export function AgentStep(props: AgentRowProps): ReactNode {
       accessibilityRole="button"
       disabled={card.opens === null}
       onAccessibilityAction={({ nativeEvent }) => onAction?.(nativeEvent.actionName)}
+      onLongPress={props.onLongPress ?? openMenu}
       onPress={() => scope.onOpen(card)}
       style={({ pressed }) => [trace.row, pressed && trace.pressed]}
     >
@@ -337,7 +345,7 @@ export function AgentStep(props: AgentRowProps): ReactNode {
         head(props.accessibilityActions, props.onAccessibilityAction)
       ) : (
         <SubagentStop card={card} hostClient={scope.hostClient}>
-          {(onStop) =>
+          {(onStop, openMenu) =>
             head(
               [
                 {
@@ -348,6 +356,7 @@ export function AgentStep(props: AgentRowProps): ReactNode {
               (name) => {
                 if (name === "stop") onStop();
               },
+              openMenu,
             )
           }
         </SubagentStop>

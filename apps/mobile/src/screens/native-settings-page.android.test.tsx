@@ -21,6 +21,10 @@ vi.mock("react-native-svg", () => ({
   Path: "path",
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 24 }) }));
+vi.mock("react-native-worklets", () => ({
+  scheduleOnRN: (fn: (...args: unknown[]) => void, ...args: unknown[]) => fn(...args),
+  scheduleOnUI: (fn: () => void) => fn(),
+}));
 vi.mock("../ui/integration-icon.js", () => ({ RowMarkIcon: () => null }));
 vi.mock("../theme.js", () => ({ color: new Proxy({}, { get: () => "#000000" }) }));
 vi.mock("react-native", () => ({
@@ -116,7 +120,8 @@ it("offers the full label for each Android choice and dispatches the selected va
       ),
     );
     const buttons = [...element.querySelectorAll("button")];
-    expect(buttons.map((button) => button.textContent)).toEqual(["✓All tools", "Read-only", "Off"]);
+    // The chosen chip's check is a Material Symbol, not a character in its label.
+    expect(buttons.map((button) => button.textContent)).toEqual(["All tools", "Read-only", "Off"]);
     await act(async () => buttons[1]!.click());
     expect(change).toHaveBeenCalledExactlyOnceWith("read-only");
   } finally {

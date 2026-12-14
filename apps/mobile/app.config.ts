@@ -381,6 +381,10 @@ const config: ExpoConfig = {
   },
   plugins: [
     "./plugins/with-voice.cjs",
+    "./plugins/with-android-voice-audio.cjs",
+    "./plugins/with-android-gradle-heap.cjs",
+    "./plugins/with-android-modern-alert-dialog.cjs",
+    "./plugins/with-android-input-background.cjs",
     "./plugins/with-single-url-scheme.cjs",
     "expo-secure-store",
     [

@@ -9,6 +9,7 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Process
 import android.util.Base64
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -16,12 +17,12 @@ import android.view.View
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.records.Field
 import expo.modules.kotlin.records.Record
+import expo.modules.kotlin.types.OptimizedRecord
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.views.ExpoView
 import expo.modules.kotlin.viewevent.EventDispatcher
-import java.util.concurrent.atomic.AtomicInteger
 
 class PhoneDisplayModule : Module() {
   override fun definition() = ModuleDefinition {
@@ -66,6 +67,7 @@ class PhoneDisplayModule : Module() {
   }
 }
 
+@OptimizedRecord
 class FramePacket : Record {
   @Field var epoch: String = ""
   @Field var data: String = ""
@@ -76,6 +78,7 @@ class FramePacket : Record {
   @Field var replayed: Boolean = false
 }
 
+@OptimizedRecord
 class FrameMetadata() : Record {
   @Field var epoch: String = ""
   @Field var width: Int = 0
@@ -94,9 +97,8 @@ class PhoneDisplayView(context: Context, appContext: AppContext) : ExpoView(cont
   val onNeedsKeyframe by EventDispatcher()
   private val surface = SurfaceView(context)
   private val cover = View(context).apply { setBackgroundColor(Color.BLACK) }
-  private val thread = HandlerThread("opensteer-display-decoder").apply { start() }
+  private val thread = HandlerThread("opensteer-display-decoder", Process.THREAD_PRIORITY_FOREGROUND).apply { start() }
   private val worker = Handler(thread.looper)
-  private val pending = AtomicInteger()
   @Volatile private var epoch = ""
   @Volatile private var available = false
   @Volatile private var attached = true
@@ -105,21 +107,30 @@ class PhoneDisplayView(context: Context, appContext: AppContext) : ExpoView(cont
   private var codec: MediaCodec? = null
   private val fence = KeyframeFence()
   private val output = HashMap<Long, java.util.ArrayDeque<Boolean>>()
+  private var outputCount = 0
+  private val bufferInfo = MediaCodec.BufferInfo()
   @Volatile private var pictureWidth = 0
   @Volatile private var pictureHeight = 0
   private var initialized = false
-  private var announced = false
+  @Volatile private var announced = false
   private var drainScheduled = false
   private val drain = object : Runnable {
     override fun run() {
       drainScheduled = false
+      if (destroyed) return
       val decoder = codec ?: return
-      if (output.isEmpty()) return
+      if (outputCount == 0) return
       try { drainOutput(decoder); scheduleDrain() } catch (_: Exception) { recover() }
     }
   }
+  private val lifecycle = DisplayDecodeLifecycle(
+    maxPending = 4,
+    postToWorker = worker::post,
+    removeDrainCallback = { worker.removeCallbacks(drain) },
+  )
+  private val destroyed: Boolean get() = lifecycle.destroyed
   private fun scheduleDrain() {
-    if (output.isNotEmpty() && !drainScheduled) drainScheduled = worker.postDelayed(drain, 10)
+    if (!destroyed && outputCount > 0 && !drainScheduled) drainScheduled = worker.postDelayed(drain, 10)
   }
   init {
     addView(surface); addView(cover)
@@ -137,6 +148,7 @@ class PhoneDisplayView(context: Context, appContext: AppContext) : ExpoView(cont
     surface.layout(x, y, x + fittedWidth, y + fittedHeight); cover.layout(0, 0, width, height)
   }
   fun reset(next: String, keepPicture: Boolean = false) {
+    if (destroyed) return
     epoch = next
     revision++
     fence.lost()
@@ -146,8 +158,9 @@ class PhoneDisplayView(context: Context, appContext: AppContext) : ExpoView(cont
       cover.visibility = View.VISIBLE
     }
     worker.post {
+      if (destroyed) return@post
       if (keepPicture) {
-        try { codec?.flush(); output.clear() } catch (_: Exception) { recover() }
+        try { codec?.flush(); output.clear(); outputCount = 0 } catch (_: Exception) { recover() }
       } else release()
     }
   }
@@ -158,8 +171,9 @@ class PhoneDisplayView(context: Context, appContext: AppContext) : ExpoView(cont
     fence.lost()
     val stamp = revision
     release()
+    if (destroyed) return
     post {
-      if (wanted == epoch && stamp == revision) {
+      if (!destroyed && wanted == epoch && stamp == revision) {
         announced = false
         cover.visibility = View.VISIBLE
         onNeedsKeyframe(mapOf("epoch" to wanted, "pictureGone" to true))
@@ -170,6 +184,7 @@ class PhoneDisplayView(context: Context, appContext: AppContext) : ExpoView(cont
     codec?.let { runCatching { it.stop() }; runCatching { it.release() } }
     codec = null
     output.clear()
+    outputCount = 0
     worker.removeCallbacks(drain)
     drainScheduled = false
   }
@@ -178,79 +193,98 @@ class PhoneDisplayView(context: Context, appContext: AppContext) : ExpoView(cont
     val wanted = frame.epoch; val width = frame.width; val height = frame.height
     val pts = frame.pts.toLong(); val key = frame.key; val replayed = frame.replayed
     val number = fence.arrive()
-    if (wanted != epoch || !available || !visible || !attached) {
-      if (wanted == epoch) fence.lost(number); promise.resolve(false); return
+    if (destroyed || wanted != epoch || !available || !visible || !attached) {
+      if (!destroyed && wanted == epoch) fence.lost(number)
+      promise.resolve(false)
+      return
     }
-    if (pending.incrementAndGet() > 4) { pending.decrementAndGet(); fence.lost(number); promise.resolve(false); return }
     val stamp = revision
-    worker.post {
+    lifecycle.submit(
+      onRejectedBeforeWorker = { if (!destroyed && wanted == epoch && stamp == revision) fence.lost(number) },
+      settle = promise::resolve,
+    ) {
       var admitted = false
       try {
-        if (wanted != epoch || stamp != revision || !available || !visible || !attached) { promise.resolve(false); return@post }
-        if (!fence.allows(key)) { promise.resolve(false); return@post }
+        if (destroyed || wanted != epoch || stamp != revision || !available || !visible || !attached) return@submit false
+        if (!fence.allows(key)) return@submit false
         if (key && codec != null && (pictureWidth != width || pictureHeight != height)) release()
         if (codec == null) {
-          if (!key) { promise.resolve(false); return@post }
+          if (!key) return@submit false
           pictureWidth = width; pictureHeight = height
           // React Native owns the parent layout pass; requesting one does not
           // reliably relayout these Android children when codec geometry arrives.
-          post { layoutPicture() }
+          post { if (!destroyed) layoutPicture() }
           val format = MediaFormat.createVideoFormat("video/avc", width, height)
           // The first AVC decoder may not take this size (the emulator's starts at 96 × 96) and then never outputs.
           val decoder = MediaCodec.createByCodecName(requireNotNull(decoders.findDecoderForFormat(format)))
           try {
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4 * 1_048_576)
+            format.setInteger(MediaFormat.KEY_PRIORITY, 0)
             // A decoder that advertises low latency outputs each picture as soon as it is decoded.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
               decoder.codecInfo.getCapabilitiesForType("video/avc").isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency))
               format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-            decoder.configure(format, surface.holder.surface, null, 0)
+            try {
+              decoder.configure(format, surface.holder.surface, null, 0)
+            } catch (_: Exception) {
+              decoder.reset()
+              val fallback = MediaFormat.createVideoFormat("video/avc", width, height).apply {
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4 * 1_048_576)
+              }
+              decoder.configure(fallback, surface.holder.surface, null, 0)
+            }
             decoder.start(); codec = decoder
           } catch (error: Exception) { decoder.release(); throw error }
         }
         val decoder = requireNotNull(codec)
-        if (key) decoder.setOnFrameRenderedListener({ _, _, _ -> post {
-          if (wanted == epoch && stamp == revision && available && visible && attached && !announced) { announced = true; cover.visibility = View.GONE; onReady(mapOf("epoch" to wanted, "width" to width, "height" to height)) }
+        if (key && !announced) decoder.setOnFrameRenderedListener({ _, _, _ -> post {
+          if (!destroyed && wanted == epoch && stamp == revision && available && visible && attached && !announced) { announced = true; cover.visibility = View.GONE; onReady(mapOf("epoch" to wanted, "width" to width, "height" to height)) }
         } }, worker)
         drainOutput(decoder)
         // Replay can arrive faster than output. Wait on this decoder worker before resetting it.
-        if (output.values.sumOf { it.size } >= 4) drainOutput(decoder, 500_000)
-        if (output.values.sumOf { it.size } >= 4) { recover(); promise.resolve(false); return@post }
+        if (outputCount >= 4) drainOutput(decoder, 500_000)
+        if (outputCount >= 4) { recover(); return@submit false }
         val index = decoder.dequeueInputBuffer(10_000)
-        if (index < 0) { promise.resolve(false); return@post }
+        if (index < 0) return@submit false
         val bytes = read()
         require(bytes.isNotEmpty())
         val buffer = requireNotNull(decoder.getInputBuffer(index))
-        if (bytes.size > buffer.capacity()) { recover(); promise.resolve(false); return@post }
+        if (bytes.size > buffer.capacity()) { recover(); return@submit false }
         buffer.clear(); buffer.put(bytes)
         output.getOrPut(pts) { java.util.ArrayDeque() }.addLast(!replayed)
+        outputCount++
         decoder.queueInputBuffer(index, 0, bytes.size, pts, 0)
         fence.enqueued(key, number)
         admitted = true
         drainOutput(decoder)
         scheduleDrain()
-        promise.resolve(true)
-      } catch (_: Exception) { recover(); promise.resolve(false) }
-      finally { if (!admitted && wanted == epoch && stamp == revision) fence.lost(number); pending.decrementAndGet() }
+        true
+      } catch (_: Exception) {
+        recover()
+        false
+      } finally {
+        if (!admitted && !destroyed && wanted == epoch && stamp == revision) fence.lost(number)
+      }
     }
   }
   private fun drainOutput(decoder: MediaCodec, firstTimeoutUs: Long = 0) {
     var timeout = firstTimeoutUs
-    val info = MediaCodec.BufferInfo()
-    while (true) {
-      val index = decoder.dequeueOutputBuffer(info, timeout)
+    while (!destroyed) {
+      val index = decoder.dequeueOutputBuffer(bufferInfo, timeout)
       if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue
       timeout = 0
       if (index < 0) return
-      val pictures = output[info.presentationTimeUs]
-      val render = pictures?.pollFirst() == true && available && visible && attached
-      if (pictures?.isEmpty() == true) output.remove(info.presentationTimeUs)
+      val pictures = output[bufferInfo.presentationTimeUs]
+      val polled = pictures?.pollFirst()
+      if (polled != null) outputCount = (outputCount - 1).coerceAtLeast(0)
+      val render = polled == true && !destroyed && available && visible && attached
+      if (pictures?.isEmpty() == true) output.remove(bufferInfo.presentationTimeUs)
       decoder.releaseOutputBuffer(index, render)
     }
   }
   override fun surfaceCreated(holder: SurfaceHolder) {
     available = true
-    onNeedsKeyframe(mapOf("epoch" to epoch))
+    if (!destroyed) onNeedsKeyframe(mapOf("epoch" to epoch))
   }
   override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
   override fun surfaceDestroyed(holder: SurfaceHolder) { available = false; reset(epoch) }
@@ -260,7 +294,20 @@ class PhoneDisplayView(context: Context, appContext: AppContext) : ExpoView(cont
     if (initialized && !visible) reset(epoch)
   }
   override fun onAttachedToWindow() { super.onAttachedToWindow(); attached = true }
-  fun destroy() { attached = false; reset(""); worker.post { thread.quitSafely() } }
+  fun destroy() {
+    lifecycle.destroy(
+      onStateInvalidated = {
+        attached = false
+        epoch = ""
+        revision++
+        fence.lost()
+      },
+      onCleanup = {
+        release()
+        thread.quitSafely()
+      },
+    )
+  }
   override fun onDetachedFromWindow() {
     attached = false; reset(epoch)
     super.onDetachedFromWindow()

@@ -43,6 +43,8 @@ jobs:
       native-mac: ${{ steps.changes.outputs.native-mac }}
       native-windows: ${{ steps.changes.outputs.native-windows }}
       android: ${{ steps.changes.outputs.android }}
+      agent-phone: ${{ steps.android.outputs.agent-phone }}
+      mobile-android: ${{ steps.android.outputs.mobile-android }}
       browser-journeys: ${{ steps.changes.outputs.browser-journeys }}
       electron-contract: ${{ steps.changes.outputs.electron-contract }}
     steps:
@@ -55,6 +57,14 @@ jobs:
           node-version: 24.22.2
       - id: changes
         uses: ./.github/actions/ci-changes
+      - id: android
+        run: |
+          node --input-type=module >> "$GITHUB_OUTPUT" <<'NODE'
+          import { androidTaskOutputs } from "./.github/scripts/ci-changes.mjs";
+          import plan from "./ci-plan.json" with { type: "json" };
+          for (const [task, selected] of Object.entries(androidTaskOutputs(plan)))
+            console.log(`${task}=${selected}`);
+          NODE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -520,7 +530,7 @@ jobs:
     needs: changes
     if: ${{ always() && !cancelled() && needs.changes.outputs.android != 'false' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 9
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -536,20 +546,59 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ runner.arch }}-temurin-21.0.10+7.0.LTS-${{ hashFiles('apps/agent-phone/**/*.gradle*', 'apps/agent-phone/**/gradle-wrapper.properties', 'apps/agent-phone/**/gradle.properties', 'apps/agent-phone/**/*.versions.toml', 'apps/agent-phone/**/gradle.lockfile', 'apps/agent-phone/**/verification-metadata.xml') }}
+          key: gradle-${{ needs.changes.outputs.mobile-android }}-${{ runner.os }}-${{ runner.arch }}-temurin-21.0.10+7.0.LTS-${{ hashFiles('apps/agent-phone/**/*.gradle*', 'apps/agent-phone/**/gradle-wrapper.properties', 'apps/agent-phone/**/gradle.properties', 'apps/agent-phone/**/*.versions.toml', 'apps/agent-phone/**/gradle.lockfile', 'apps/agent-phone/**/verification-metadata.xml', 'pnpm-lock.yaml', 'apps/mobile/modules/**/android/*.gradle') }}
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
         with:
           cmdline-tools-version: "13114758"
           packages: platforms;android-37.0 build-tools;36.0.0
-      - shell: bash
+      - name: Test the Agent Phone app and mobile Kotlin modules
+        if: needs.changes.outputs.agent-phone != 'false'
+        shell: bash
         run: |
           set -o pipefail
           {
             OPENSTEER_WRITE_AGENT_PHONE_VECTORS=1 pnpm exec vitest run packages/runner-auth/src/agent-phone-vectors.test.ts
-            (cd apps/agent-phone && OPENSTEER_WRITE_WIRE_FIXTURE=1 ./gradlew :notification-preview-tests:test :phone-connection-tests:test :phone-browser-tests:test :remote-text-input-tests:test :app:lint :app:testDebugUnitTest :app:assembleDebug :fixture:assembleDebug --no-daemon --rerun-tasks)
+            (cd apps/agent-phone && OPENSTEER_WRITE_WIRE_FIXTURE=1 ./gradlew :notification-preview-tests:test :phone-connection-tests:test :phone-browser-tests:test :remote-text-input-tests:test :composer-editor-tests:test :phone-display-tests:test :app:lint :app:testDebugUnitTest :app:assembleDebug :fixture:assembleDebug --no-daemon --rerun-tasks)
             git diff --exit-code -- packages/runner-auth/fixtures/agent-phone-vectors.json apps/agent-phone/app/src/test/resources/wire-fixture.json
             pnpm exec vitest run packages/runner-auth/src/agent-phone-vectors.test.ts packages/runner-auth/src/agent-phone-wire.test.ts
           } 2>&1 | tee "$RUNNER_TEMP/evidence/android.log"
+      - name: Verify mobile-android build, Hermes bundle and release tooling
+        if: needs.changes.outputs.mobile-android != 'false'
+        timeout-minutes: 30
+        shell: bash
+        env:
+          EAS_BUILD_PROFILE: beta
+          EXPO_NO_DOTENV: "1"
+          EXPO_PUBLIC_OPENSTEER_ACCOUNT_ORIGIN: https://accounts.opensteer.com
+          EXPO_PUBLIC_OPENSTEER_PORTAL_ORIGIN: https://app.opensteer.com
+          OPENSTEER_MOBILE_EAS_PROJECT_ID: 00000000-0000-4000-8000-000000000000
+        run: |
+          set -eo pipefail
+          exec > >(tee "$RUNNER_TEMP/evidence/mobile-android.log") 2>&1
+          sdkmanager "build-tools;37.0.0" "ndk;27.1.12297006"
+          pnpm --filter @opensteer/mobile typecheck
+          # Root Vitest discovery excludes scripts.
+          echo 'export default { test: { include: ["scripts/mobile-android-*.test.ts"] } };' > "$RUNNER_TEMP/vitest.android.mjs"
+          pnpm exec vitest run --config "$RUNNER_TEMP/vitest.android.mjs"
+          pnpm --filter @opensteer/mobile fingerprint:android
+          cd apps/mobile
+          pnpm exec expo prebuild --platform android --no-install
+          manifest=android/app/src/main/AndroidManifest.xml
+          test -s "$manifest"
+          if grep -Fq 'exp+opensteer' "$manifest"; then
+            echo "::error::Beta prebuild retained the development URL scheme"
+            exit 1
+          fi
+          pnpm exec expo export --platform android --max-workers 2 --output-dir "$RUNNER_TEMP/android-export"
+          bundle=$(jq -er '.fileMetadata.android.bundle' "$RUNNER_TEMP/android-export/metadata.json")
+          [[ "$bundle" == *.hbc && -s "$RUNNER_TEMP/android-export/$bundle" ]] || { echo "::error::Missing Android Hermes bytecode"; exit 1; }
+          (cd android && ./gradlew :app:compileReleaseKotlin :app:processReleaseMainManifest :app:lintRelease -PreactNativeArchitectures=arm64-v8a --build-cache --max-workers=2 --no-daemon)
+          node --input-type=module <<'NODE'
+          import { readFileSync } from "node:fs";
+          import { verifyReleaseManifest } from "../../scripts/mobile-android-ota.ts";
+          const file = "android/app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml";
+          await verifyReleaseManifest(readFileSync(file, "utf8"));
+          NODE
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

@@ -16,6 +16,13 @@
         "RCT_USE_RN_DEP": "0",
         "RCT_USE_PREBUILT_RNCORE": "0",
         "EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP": "1"
+      },
+      "android": {
+        "buildType": "app-bundle",
+        "gradleCommand": ":app:bundleRelease",
+        "env": {
+          "ORG_GRADLE_PROJECT_reactNativeArchitectures": "armeabi-v7a,arm64-v8a"
+        }
       }
     },
     "beta": {
@@ -31,11 +38,19 @@
     "beta": {
       "ios": {
         "ascAppId": "6790934479"
+      },
+      "android": {
+        "track": "internal",
+        "releaseStatus": "completed"
       }
     },
     "stable": {
       "ios": {
         "ascAppId": "6790934479"
+      },
+      "android": {
+        "track": "production",
+        "releaseStatus": "completed"
       }
     }
   }

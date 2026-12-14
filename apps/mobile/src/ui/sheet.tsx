@@ -22,6 +22,7 @@ import {
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { color, controlFontScaleLimit, space, touchTarget } from "../theme.js";
+import { createOverlayPortalLayer, OverlayPortalProvider } from "./overlay-portal.js";
 import { AppText } from "./primitives.js";
 
 interface SheetLocation {
@@ -97,17 +98,36 @@ export function Sheet(props: {
   readonly title: string;
   readonly anchor?: boolean;
 }): ReactNode {
+  // Android draws a `Modal` in a window of its own above the app's: a menu opened in it over the
+  // keyboard draws in this layer, not the app's beneath, and Back — which the `Modal` takes for
+  // `onRequestClose` — closes that menu before the sheet.
+  const [layer] = useState(() => (Platform.OS === "android" ? createOverlayPortalLayer() : null));
+  const content = (
+    <>
+      <SheetFrame {...props} />
+      {props.anchor === false ? null : <SheetAnchor active={props.open} level={2} />}
+    </>
+  );
   return (
     <Modal
       allowSwipeDismissal={props.footer === undefined}
       animationType="slide"
-      onRequestClose={props.onClose}
+      onRequestClose={
+        layer === null
+          ? props.onClose
+          : () => {
+              if (!layer.dismissTop()) props.onClose();
+            }
+      }
       presentationStyle={props.footer === undefined ? "pageSheet" : "fullScreen"}
       visible={props.open}
     >
       <SafeAreaProvider>
-        <SheetFrame {...props} />
-        {props.anchor === false ? null : <SheetAnchor active={props.open} level={2} />}
+        {layer === null ? (
+          content
+        ) : (
+          <OverlayPortalProvider layer={layer}>{content}</OverlayPortalProvider>
+        )}
       </SafeAreaProvider>
     </Modal>
   );

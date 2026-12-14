@@ -144,11 +144,12 @@ const integrationArtifactPackages = {
 // Kotlin modules beside it and the shared fixtures its tests read select it too.
 const androidSource = (p) =>
   p.startsWith("apps/agent-phone/") ||
-  /^apps\/mobile\/modules\/(notification-preview|phone-connection|phone-browser|remote-text-input)\/android\//.test(
+  /^apps\/mobile\/modules\/(notification-preview|phone-connection|phone-browser|remote-text-input|composer-editor|phone-display)\/android\//.test(
     p,
   ) ||
   p === "packages/core/src/fixtures/notification-preview-v1.json" ||
   p === "packages/runner-auth/fixtures/device-proofs.v1.json" ||
+  p === "packages/media/fixtures/wire-vectors.json" ||
   p.startsWith("packages/browser-core/test-vectors/") ||
   p === "apps/mobile/modules/phone-browser/index.ts" ||
   p === "apps/mobile/modules/phone-browser/types.ts";
@@ -446,7 +447,7 @@ export function decide(
   let everything = full;
   let typecheckAll = full;
   let typecheckTests = false;
-  let android = false;
+  let agentPhone = false;
   let electronContractLockfile = false;
   if (full) reasons.push("full run");
   let scan;
@@ -510,7 +511,7 @@ export function decide(
       continue;
     }
     if (androidSource(file)) {
-      android = true;
+      agentPhone = true;
       if (file.startsWith("apps/agent-phone/") || file.includes("/android/")) continue;
     }
     const owners = ownerOf(file);
@@ -523,7 +524,7 @@ export function decide(
       owners.some((p) => p.name.includes("agent-phone")) ||
       basename(file).startsWith("agent-phone-")
     )
-      android = true;
+      agentPhone = true;
     const { reverse, tests, text, runners } = index();
     for (const p of owners) {
       touched.add(p.name);
@@ -649,12 +650,33 @@ export function decide(
   const typecheck = typecheckAll
     ? "all"
     : [...new Set([...affected, ...touched])].sort().filter((name) => combined.has(name));
+  const androidTasks = {
+    "agent-phone": full || agentPhone || (!narrow && reaches("android")),
+    // Android module sources can short-circuit the workspace walk above. Include
+    // them explicitly, plus Metro dependencies and the config's generated inputs.
+    "mobile-android":
+      typecheckAll ||
+      affected.has("@opensteer/mobile") ||
+      files.some(
+        (file) =>
+          file.startsWith("apps/mobile/") ||
+          file.startsWith("scripts/mobile-android-") ||
+          file === "scripts/mobile-ios-release.ts" ||
+          file === "scripts/mobile-ios-ota.ts" ||
+          file === "scripts/release-version.cjs" ||
+          file === "scripts/generate-apple-data-contracts.ts" ||
+          file === ".github/workflows/mobile-android-release.yml" ||
+          file.startsWith("packages/integration-catalog/") ||
+          file.startsWith("packages/integration-core/"),
+      ),
+  };
   return {
     version: 2,
     full: everything,
     reasons,
     affected: [...affected].sort(),
     nativeMac: macTasks,
+    androidTasks,
     files: selection,
     whole: { tests: whole.tests && unit, integration: whole.integration && integration },
     shards: {
@@ -672,11 +694,24 @@ export function decide(
       integration,
       "native-mac": macTasks.length > 0,
       "native-windows": nativeWindowsSelected(files, { full, narrow }),
-      android: full || android || (!narrow && reaches("android")),
+      android: Object.values(androidTasks).some(Boolean),
       "browser-journeys": whole["browser-journeys"] || reaches("browser-journeys") || rootBrowser,
       "electron-contract": electronContract,
     },
   };
+}
+// Check validates one result per job. Whichever task selected this shared job,
+// a skipped job must fail Check. Validate both step flags before exporting them.
+export function androidTaskOutputs(plan) {
+  const tasks = plan.androidTasks;
+  if (
+    typeof tasks?.["agent-phone"] !== "boolean" ||
+    typeof tasks["mobile-android"] !== "boolean" ||
+    Object.keys(tasks).length !== 2 ||
+    plan.lanes?.android !== (tasks["agent-phone"] || tasks["mobile-android"])
+  )
+    throw new Error("Missing/invalid Android task plan");
+  return tasks;
 }
 const idle = () => ({
   files: { tests: [], integration: [] },
@@ -691,6 +726,7 @@ export function unchangedPlan(sha) {
     version: 2,
     full: false,
     unchangedSince: sha,
+    androidTasks: { "agent-phone": false, "mobile-android": false },
     reasons: [`main has not changed since the full run of ${sha}`],
     affected: [],
     nativeMac: [],
@@ -743,6 +779,7 @@ export function detect({
       version: 2,
       full: true,
       detectionError: true,
+      androidTasks: { "agent-phone": true, "mobile-android": true },
       affected: [],
       reasons: [`detector fail-open: ${error.message}`],
       nativeMac: allNativeMacTasks,

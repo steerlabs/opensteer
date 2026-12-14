@@ -23,6 +23,10 @@ vi.mock(
 vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 24 }) }));
+vi.mock("react-native-worklets", () => ({
+  scheduleOnRN: (fn: (...args: unknown[]) => void, ...args: unknown[]) => fn(...args),
+  scheduleOnUI: (fn: () => void) => fn(),
+}));
 vi.mock("../ui/integration-icon.js", () => ({ RowMarkIcon: () => null }));
 vi.mock("../theme.js", async (original) => ({
   ...(await original<typeof import("../theme.js")>()),

@@ -1,12 +1,13 @@
 import { Box, ModalBottomSheet, RNHostView, Row, Text, TextButton } from "@expo/ui/jetpack-compose";
 import { fillMaxWidth, padding, weight } from "@expo/ui/jetpack-compose/modifiers";
 import { isProductIcon } from "@opensteer/shared/productIcons";
-import { SymbolView, type AndroidSymbol } from "expo-symbols";
+import { SymbolView } from "expo-symbols";
 import { useState, type ReactNode } from "react";
 import { color } from "../theme.js";
 import { useStackedLayout } from "../ui/stacked-layout.js";
 import { RowMarkIcon } from "../ui/integration-icon.js";
-import { Symbol, type SFSymbolName, type SymbolName } from "../ui/symbol.js";
+import { Symbol, type SymbolName } from "../ui/symbol.js";
+import { androidMaterialSymbol } from "../ui/symbol-android.js";
 import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settings-page.types.js";
 import {
   ActionRow,
@@ -257,28 +258,17 @@ function rowAddress(addressIn: "label" | "detail" | undefined): {
   return addressIn === undefined ? {} : { addressIn: addressIn === "label" ? "title" : "detail" };
 }
 
+/**
+ * A row's lead in the platform's own icon set. Every system name has a Material
+ * Symbol (`symbol-android.ts`), so every row of a list leads with a glyph of the
+ * same size and stroke and their titles line up on one edge. Stroke art from the
+ * composer would sit beside them at a different weight, so a page of Settings
+ * draws the Material glyph even for a name that has art.
+ */
 function settingsSymbol(name: SymbolName | undefined) {
   if (name === undefined) return null;
   if (isProductIcon(name)) return <Symbol name={name} size={24} tint={color.muted} />;
-  const material = materialSymbols[name];
-  return material === undefined ? null : (
-    <SymbolView name={{ android: material }} size={24} tintColor={color.muted} />
+  return (
+    <SymbolView name={{ android: androidMaterialSymbol[name] }} size={24} tintColor={color.muted} />
   );
 }
-
-const materialSymbols: Partial<Record<SFSymbolName, AndroidSymbol>> = {
-  camera: "videocam",
-  checklist: "checklist",
-  desktopcomputer: "desktop_mac",
-  globe: "language",
-  hifispeaker: "speaker",
-  laptopcomputer: "laptop_mac",
-  lightbulb: "lightbulb",
-  macmini: "host",
-  powerplug: "power",
-  "puzzlepiece.extension": "extension",
-  "rectangle.on.rectangle": "apps",
-  "server.rack": "dns",
-  smartphone: "smartphone",
-  tv: "tv",
-};

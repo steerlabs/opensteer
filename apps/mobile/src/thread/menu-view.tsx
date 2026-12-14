@@ -2,7 +2,7 @@ import {
   MenuView as SystemMenu,
   type MenuAction,
   type MenuComponentRef,
-} from "@expo/ui/community/menu";
+} from "../ui/platform-menu.js";
 import type { ReactNode, Ref } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
 import type { NativeMenuOption, NativeMenuSection } from "./composer-menu.js";
@@ -21,9 +21,11 @@ export interface MenuViewProps {
 }
 
 /**
- * Android's menu: a Compose dropdown anchored to a React Native trigger. The
- * trigger lays out as any React Native view does, so `fill` asks nothing more
- * of it than the style already says.
+ * Android's menu: Material's dropdown, mounted only while open, anchored to a
+ * React Native trigger (`ui/platform-menu`). The trigger lays out as any React
+ * Native view does, so `fill` asks nothing more of it than the style already
+ * says. A section is drawn between rules, and a choice's icon as its Material
+ * Symbol.
  */
 export function MenuView(props: MenuViewProps): ReactNode {
   return (

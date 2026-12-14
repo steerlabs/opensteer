@@ -1,4 +1,4 @@
-import { MenuView, type MenuAction } from "@expo/ui/community/menu";
+import { MenuView, type MenuAction, type MenuComponentRef } from "../ui/platform-menu.js";
 import {
   waitingMessageRows,
   type HostClient,
@@ -9,7 +9,14 @@ import {
 import type { ContentPart } from "@opensteer/core";
 import * as Haptics from "expo-haptics";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from "react-native";
+import {
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  StyleSheet,
+  View,
+  type AccessibilityActionEvent,
+} from "react-native";
 import Animated, { LinearTransition } from "react-native-reanimated";
 import {
   color,
@@ -200,27 +207,11 @@ export const WaitingInputs = memo(function WaitingInputs(props: {
                       />
                     ) : null}
                     {actions.length > 0 ? (
-                      <MenuView
-                        actions={actions.map((action): MenuAction => ({
-                          attributes: {
-                            destructive: action.id === "remove",
-                            disabled: blocked,
-                          },
-                          id: action.id,
-                          image: action.image,
-                          title: action.title,
-                        }))}
-                        colorScheme="dark"
-                        onPressAction={({ nativeEvent }) => choose(item, nativeEvent.event)}
-                      >
-                        <View
-                          accessibilityLabel="Message actions"
-                          accessibilityRole="button"
-                          style={styles.menu}
-                        >
-                          <Symbol name="ellipsis" size={17} tint={color.muted} />
-                        </View>
-                      </MenuView>
+                      <MessageActions
+                        actions={actions}
+                        blocked={blocked}
+                        onChoose={(id) => choose(item, id)}
+                      />
                     ) : null}
                   </View>
                 ) : null}
@@ -248,6 +239,51 @@ export const WaitingInputs = memo(function WaitingInputs(props: {
 });
 
 type WaitingAction = LinkAction & { readonly image: "pencil" | "arrow.turn.down.right" | "trash" };
+
+/** A queued message's actions, in the platform's menu under its ellipsis. */
+function MessageActions(props: {
+  readonly actions: readonly WaitingAction[];
+  readonly blocked: boolean;
+  readonly onChoose: (id: string) => void;
+}): ReactNode {
+  const menu = useRef<MenuComponentRef>(null);
+  const android = Platform.OS === "android";
+  return (
+    <MenuView
+      actions={props.actions.map((action): MenuAction => ({
+        attributes: {
+          destructive: action.id === "remove",
+          disabled: props.blocked,
+        },
+        id: action.id,
+        image: action.image,
+        title: action.title,
+      }))}
+      colorScheme="dark"
+      onPressAction={({ nativeEvent }) => props.onChoose(nativeEvent.event)}
+      {...(android ? { ref: menu } : {})}
+    >
+      <View
+        // Android's menu trigger leaves the node to this view, so TalkBack's activation opens the
+        // menu here; iOS's SwiftUI menu answers VoiceOver itself.
+        {...(android
+          ? {
+              accessibilityActions: [{ label: "Message actions", name: "activate" }],
+              accessible: true,
+              onAccessibilityAction: ({ nativeEvent }: AccessibilityActionEvent) => {
+                if (nativeEvent.actionName === "activate") menu.current?.show();
+              },
+            }
+          : {})}
+        accessibilityLabel="Message actions"
+        accessibilityRole="button"
+        style={styles.menu}
+      >
+        <Symbol name="ellipsis" size={17} tint={color.muted} />
+      </View>
+    </MenuView>
+  );
+}
 
 /** What a hold or the ellipsis offers: only what the Host will take from this reader. */
 function menuActions(item: WaitingInput, editable: boolean): WaitingAction[] {

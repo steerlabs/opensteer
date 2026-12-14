@@ -48,6 +48,7 @@ import {
   type RefObject,
 } from "react";
 import {
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -56,6 +57,8 @@ import {
   type LayoutChangeEvent,
   type RefreshControlProps,
   type ScrollViewInstance,
+  type StyleProp,
+  type ViewStyle,
 } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import type {
@@ -1148,7 +1151,7 @@ function ComputerPill(props: {
       onPresent={props.onPresent}
       onSettle={props.onSettle}
       options={props.options}
-      style={styles.computerTouch}
+      {...computerTouchStyles(props.disabledReason !== null)}
       title="Computer"
     >
       <View style={styles.computerPill} testID="composer-computer">
@@ -1162,6 +1165,19 @@ function ComputerPill(props: {
       </View>
     </NativeMenu>
   );
+}
+
+/**
+ * The finger's height around the pill. Android's menu trigger is a view inside the menu's own, so
+ * the height goes on the trigger, where a touch in it opens the menu; iOS's menu takes its label's
+ * size, and a disabled pill is a plain Pressable that takes it whole.
+ */
+function computerTouchStyles(disabled: boolean): {
+  readonly style: StyleProp<ViewStyle>;
+  readonly triggerStyle?: StyleProp<ViewStyle>;
+} {
+  if (disabled || Platform.OS !== "android") return { style: styles.computerTouch };
+  return { style: styles.computerMenu, triggerStyle: styles.computerTrigger };
 }
 
 /** Below this much room above the dock, the question takes its compact size. */
@@ -1427,6 +1443,8 @@ const styles = StyleSheet.create({
   },
   // A finger's height around the pill, as the model's has; the model gives way before it does.
   computerTouch: { flexShrink: 0, justifyContent: "center", maxWidth: 140, minHeight: touchTarget },
+  computerMenu: { flexShrink: 0, justifyContent: "center", maxWidth: 140 },
+  computerTrigger: { justifyContent: "center", minHeight: touchTarget },
   chip: {
     ...material.plate,
     borderRadius: radius.lg,

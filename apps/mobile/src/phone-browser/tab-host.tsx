@@ -6,6 +6,7 @@ import Animated from "react-native-reanimated";
 import { PhoneBrowserHost } from "../../modules/phone-browser/index.js";
 import { useAppForeground } from "../ui/foreground.js";
 import { edgeSwipe } from "../browser/floating-bar.js";
+import { useSidebarVisible } from "../sidebar/sidebar-context.js";
 import { usePageChrome } from "../browser/floating-page.js";
 import type {
   PhoneBrowserManager,
@@ -91,15 +92,17 @@ export function PhoneBrowserTabHost(
     return () => navigation.setOptions({ gestureEnabled: true });
   }, [canGoBack, navigation]);
   // Android's Back reaches JavaScript before any native handler, on every version, so the page's
-  // history claims it here, ahead of the screen's.
+  // history claims it here, ahead of the screen's. Not while the sidebar's drawer is over the
+  // page: the drawer is what the person sees, and Back closes it first (`sidebar-shell.tsx`).
+  const sidebarVisible = useSidebarVisible();
   useEffect(() => {
-    if (!focused || edgeSwipe({ canGoBack }) === "leave") return;
+    if (!focused || sidebarVisible || edgeSwipe({ canGoBack }) === "leave") return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
       void manager.goBack(admission.surfaceId).catch(() => undefined);
       return true;
     });
     return () => subscription.remove();
-  }, [admission.surfaceId, canGoBack, focused, manager]);
+  }, [admission.surfaceId, canGoBack, focused, manager, sidebarVisible]);
   return (
     <AnimatedHost
       {...viewProps}

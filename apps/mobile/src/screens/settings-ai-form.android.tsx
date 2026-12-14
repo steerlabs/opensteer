@@ -3,7 +3,7 @@ import {
   idleCompactionChoices,
   idleCompactionHelp,
 } from "@opensteer/client/host";
-import { RadioButton, Text, TextButton } from "@expo/ui/jetpack-compose";
+import { Text, TextButton } from "@expo/ui/jetpack-compose";
 import {
   backgroundModelRows,
   backgroundModelsFileError,
@@ -22,6 +22,7 @@ import {
   MenuRow,
   PlaceholderRow,
   Section,
+  SelectRow,
 } from "./settings-form-primitives.android.js";
 import type {
   AiAccountRow,
@@ -84,24 +85,16 @@ export function AiSettingsForm(
       )}
       {props.idleCompaction ? (
         <Section title={idleCompactionTitle} footer={idleCompactionHelp}>
+          {/* One radio option per row: TalkBack hears a single selectable node, its state and
+              its description, rather than a row and a radio button inside it. */}
           {idleCompactionChoices.map((choice) => (
-            <LinkRow
+            <SelectRow
               key={choice.value}
-              title={choice.label}
-              disabled={props.idleCompaction?.pending}
-              trailing={
-                <RadioButton
-                  selected={props.idleCompaction?.policy.mode === choice.value}
-                  enabled={!props.idleCompaction?.pending}
-                  onClick={() => props.idleCompaction?.save({ mode: choice.value })}
-                />
-              }
               detail={choice.description}
-              onPress={
-                props.idleCompaction!.pending
-                  ? undefined
-                  : () => props.idleCompaction?.save({ mode: choice.value })
-              }
+              disabled={props.idleCompaction?.pending}
+              onPress={() => props.idleCompaction?.save({ mode: choice.value })}
+              selected={props.idleCompaction?.policy.mode === choice.value}
+              title={choice.label}
             />
           ))}
           <ErrorText detail={props.idleCompaction.error} />

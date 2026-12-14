@@ -1,4 +1,4 @@
-import { MenuView, type MenuComponentRef } from "@expo/ui/community/menu";
+import { MenuView, type MenuComponentRef } from "../ui/platform-menu.js";
 import * as Haptics from "expo-haptics";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";

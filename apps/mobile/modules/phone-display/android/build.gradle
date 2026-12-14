@@ -6,7 +6,11 @@ group = 'com.opensteer.display'
 version = '1.0.0'
 android {
   namespace 'com.opensteer.display'
-  defaultConfig { versionCode 1; versionName '1.0.0' }
+  defaultConfig {
+    versionCode 1
+    versionName '1.0.0'
+    consumerProguardFiles 'consumer-proguard-rules.pro'
+  }
 }
 dependencies {
   implementation 'com.squareup.okhttp3:okhttp:5.5.1'

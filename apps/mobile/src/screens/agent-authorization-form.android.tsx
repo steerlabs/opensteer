@@ -15,7 +15,7 @@ import {
   agentAuthorizationLabelLimit,
   type AgentAuthorizationFormProps,
 } from "./agent-authorization-form.types.js";
-import { agentWords } from "@opensteer/client/host";
+import { agentWords, signInCodeInput } from "@opensteer/client/host";
 import { ExternalAgentMark } from "./external-agent-mark.js";
 import { NativeSettingsSections } from "./native-settings-page.android.js";
 import {
@@ -165,8 +165,10 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
           digits
           disabled={busy}
           label={agentAuthorizationCode.placeholder}
+          // Room for a pasted "482 913"; what is kept is its six digits, and the field shows them
+          // at once: a seventh digit or a space never stands in the field over the code sent.
           maxLength={7}
-          onChange={props.code.onChange}
+          onChange={(raw) => props.code.onChange(signInCodeInput(raw))}
           value={props.code.value}
         />
         <ErrorText detail={props.code.error} />

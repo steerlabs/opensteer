@@ -1,7 +1,7 @@
-import { MenuView } from "@expo/ui/community/menu";
+import { MenuView, type MenuComponentRef } from "../ui/platform-menu.js";
 import { noteSubagentStop, type AgentCard, type HostClient } from "@opensteer/client/host";
-import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
-import type { ReactNode } from "react";
+import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from "react-native";
+import { useRef, type ReactNode } from "react";
 import { ActionReviewSheet } from "../ui/action-review.js";
 import { Symbol } from "../ui/symbol.js";
 import { color, material, radius, touchTarget } from "../theme.js";
@@ -22,7 +22,9 @@ export function useSubagentStopLine(
 }
 
 /**
- * Stopping one subagent, after asking: a long press on its row (`children`),
+ * Stopping one subagent, after asking: a long press on its row (`children`, which on Android is
+ * handed `openMenu` for its own Pressable's long press, since that Pressable takes the touch the
+ * menu's would otherwise see),
  * the round button of Running now (`look: "icon"`), or the labelled one in
  * its opened view (`look: "button"`). While the Host stops it, the button
  * says so instead; nothing is offered where its engine can't stop it. How
@@ -31,11 +33,12 @@ export function useSubagentStopLine(
 export function SubagentStop(props: {
   readonly card: AgentCard;
   readonly hostClient: HostClient;
-  readonly children?: (onStop: () => void) => ReactNode;
+  readonly children?: (onStop: () => void, openMenu?: () => void) => ReactNode;
   readonly look?: "icon" | "button";
 }) {
   const { card, hostClient, children } = props;
   const noun = card.kind === "workflow" ? "workflow" : "subagent";
+  const menu = useRef<MenuComponentRef>(null);
   const { review, request, dismiss, confirm } = useReviewedStop(
     hostClient,
     subagentStopTarget(card),
@@ -75,8 +78,11 @@ export function SubagentStop(props: {
             if (nativeEvent.event === "stop") request();
           }}
           shouldOpenOnLongPress
+          {...(Platform.OS === "android" ? { ref: menu } : {})}
         >
-          {children(request)}
+          {Platform.OS === "android"
+            ? children(request, () => menu.current?.show())
+            : children(request)}
         </MenuView>
       ) : props.look === "button" ? (
         <AnswerPill

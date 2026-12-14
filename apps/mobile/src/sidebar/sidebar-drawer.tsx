@@ -8,7 +8,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { Platform, Pressable, StyleSheet, View } from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
   cancelAnimation,
@@ -242,7 +242,22 @@ export function SidebarDrawer(props: {
           style={[styles.stage, stageBlur]}
           testID="sidebar-drawer-stage"
         >
-          {props.children}
+          {Platform.OS === "android" ? (
+            // TalkBack walked the screen behind an open drawer with the hiding set only on this
+            // Reanimated view, whose animated style Reanimated commits from the UI thread. A plain
+            // React Native view that is always there (never collapsed, so the stack is never
+            // reparented) carries the hiding on Android as well, and takes no focus itself.
+            <View
+              collapsable={false}
+              focusable={false}
+              importantForAccessibility={shown ? "no-hide-descendants" : "auto"}
+              style={styles.stage}
+            >
+              {props.children}
+            </View>
+          ) : (
+            props.children
+          )}
         </Animated.View>
         <SidebarBackdrop progress={progress} ready={ready} />
         {/* Beyond a list that stops at a fold, the glass over the screen closes it too. */}

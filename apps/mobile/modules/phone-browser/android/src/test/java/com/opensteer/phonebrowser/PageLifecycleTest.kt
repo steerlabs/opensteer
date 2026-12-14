@@ -76,6 +76,78 @@ class PageLifecycleTest {
       actualParentMatchesHost = true,
     ))
   }
+  @Test fun hostDetachAndCoveredRootPoliciesNeverRequireDestroyedActivity() {
+    assertEquals(
+      DetachDisposition.MOVE_COVERED,
+      HostDetachPolicy.decide(foreground = true, tabLive = true, hasLiveActivity = true),
+    )
+    // Detach when Activity is finishing/destroyed/missing MUST park detached without throwing.
+    assertEquals(
+      DetachDisposition.PARK_DETACHED,
+      HostDetachPolicy.decide(foreground = true, tabLive = true, hasLiveActivity = false),
+    )
+    assertEquals(
+      DetachDisposition.PARK_DETACHED,
+      HostDetachPolicy.decide(foreground = false, tabLive = true, hasLiveActivity = true),
+    )
+    assertEquals(
+      DetachDisposition.PARK_DETACHED,
+      HostDetachPolicy.decide(foreground = true, tabLive = false, hasLiveActivity = true),
+    )
+
+    // Covered holder root releases as soon as its last child leaves or its hosting Activity is gone.
+    assertFalse(CoveredRootPolicy.shouldRelease(childCount = 1, ownerFinishingOrDestroyed = false))
+    assertTrue(CoveredRootPolicy.shouldRelease(childCount = 0, ownerFinishingOrDestroyed = false))
+    assertTrue(CoveredRootPolicy.shouldRelease(childCount = 2, ownerFinishingOrDestroyed = true))
+  }
+  @Test fun hostRegistryIgnoresUnattachedViewsRemovesStaleIdsAndPurgesDestroyedActivityAndClose() {
+    data class FakeHost(val activityId: String)
+    val registry = HostRegistry<FakeHost>()
+    val preallocated = FakeHost("activity-1")
+
+    // Preallocated view receiving hostId before attachment must NEVER be retained.
+    assertFalse(registry.register("host-pre", preallocated, attached = false, ready = false))
+    assertNull(registry.get("host-pre"))
+    assertEquals(0, registry.size())
+    assertEquals(0, registry.readinessCount())
+
+    // Attaching before layout registers the host without completing readiness yet; layout completes it.
+    val attached = FakeHost("activity-1")
+    val waiting = registry.awaitReady("host-1")
+    assertFalse(registry.register("host-1", attached, attached = true, ready = false))
+    assertSame(attached, registry.get("host-1"))
+    assertFalse(waiting.isDone)
+    assertTrue(registry.register("host-1", attached, attached = true, ready = true))
+    assertTrue(waiting.isDone && !waiting.isCompletedExceptionally)
+
+    // Changing hostId on an attached view removes the stale id mapping and registers the new id.
+    assertTrue(registry.register("host-2", attached, attached = true, ready = true))
+    assertNull(registry.get("host-1"))
+    assertSame(attached, registry.get("host-2"))
+    assertEquals(1, registry.size())
+
+    // Detaching removes by object identity even if id was renamed.
+    val second = FakeHost("activity-2")
+    val secondWait = registry.awaitReady("host-a2")
+    assertFalse(registry.register("host-a2", second, attached = true, ready = false))
+    registry.detach(attached)
+    assertNull(registry.get("host-2"))
+
+    // Purging a destroyed Activity removes only that Activity's hosts and fails pending waiters.
+    val third = FakeHost("activity-3")
+    assertTrue(registry.register("host-a3", third, attached = true, ready = true))
+    registry.purgeMatching { it.activityId == "activity-2" }
+    assertNull(registry.get("host-a2"))
+    assertTrue(secondWait.isCompletedExceptionally)
+    assertSame(third, registry.get("host-a3"))
+
+    // Pool close clears all remaining hosts and fails any outstanding waiters.
+    val orphanWait = registry.awaitReady("host-orphan")
+    registry.clear()
+    assertEquals(0, registry.size())
+    assertEquals(0, registry.readinessCount())
+    assertTrue(orphanWait.isCompletedExceptionally)
+  }
   @Test fun personDialogSurvivesRemoteFenceWhileAgentDialogDoesNot() {
     val person = PageDialog(3, 1, "document", true)
     assertTrue(person.survivesFence())

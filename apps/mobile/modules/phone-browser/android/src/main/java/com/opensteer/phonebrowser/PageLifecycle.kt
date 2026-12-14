@@ -1,5 +1,12 @@
 package com.opensteer.phonebrowser
 
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
 enum class PhoneLifecyclePhase(val wire: String) {
   ACTIVE("active"),
   INTERRUPTED("interrupted"),
@@ -167,6 +174,348 @@ internal object MountAttachmentPolicy {
   ): Boolean = !actualParentMatchesHost || cachedTabId != requestedTabId || cachedHostId != requestedHostId
 }
 
+internal enum class DetachDisposition {
+  MOVE_COVERED,
+  PARK_DETACHED,
+}
+
+/**
+ * Decides how a detaching host releases a presented WebView without ever throwing out of
+ * framework view-detachment callbacks: only a live foreground tab with a live non-finishing
+ * Activity moves into the covered holder; otherwise it detaches and releases its Activity context.
+ */
+internal object HostDetachPolicy {
+  fun decide(foreground: Boolean, tabLive: Boolean, hasLiveActivity: Boolean): DetachDisposition =
+    if (foreground && tabLive && hasLiveActivity) DetachDisposition.MOVE_COVERED
+    else DetachDisposition.PARK_DETACHED
+}
+
+/** Decides when the activity-owned covered holder root must be detached and cleared. */
+internal object CoveredRootPolicy {
+  fun shouldRelease(childCount: Int, ownerFinishingOrDestroyed: Boolean): Boolean =
+    childCount <= 0 || ownerFinishingOrDestroyed
+}
+
+/**
+ * Tracks attached browser host views by `hostId` and their readiness futures without retaining
+ * preallocated unattached views, stale `hostId` mappings, or views from destroyed Activities.
+ */
+internal class HostRegistry<Host : Any> {
+  private val hosts = mutableMapOf<String, Host>()
+  private val hostReady = mutableMapOf<String, CompletableFuture<Unit>>()
+
+  /**
+   * Registers [host] under [id] only while [attached] is true. Any stale mapping pointing to the
+   * same [host] instance under a previous id is always removed first.
+   *
+   * Returns `true` when [host] is attached and [ready] (laid out with positive bounds).
+   */
+  fun register(id: String, host: Host, attached: Boolean, ready: Boolean): Boolean {
+    removeStaleIdentity(host, keepId = if (attached) id else null)
+    if (!attached) return false
+    val previous = hosts.put(id, host)
+    if (previous != null && previous !== host && hostReady[id]?.isDone == true) {
+      hostReady.remove(id)
+    }
+    if (ready) {
+      hostReady.getOrPut(id) { CompletableFuture() }.complete(Unit)
+      return true
+    }
+    return false
+  }
+
+  /** Removes every mapping for [host] by object identity and fails incomplete waiters on those ids. */
+  fun detach(host: Host) {
+    removeStaleIdentity(host, keepId = null)
+  }
+
+  fun get(id: String): Host? = hosts[id]
+
+  fun awaitReady(id: String): CompletableFuture<Unit> =
+    hostReady.getOrPut(id) { CompletableFuture() }
+
+  /** Purges all hosts matching [predicate] (e.g. bound to a destroyed Activity) and their waiters. */
+  fun purgeMatching(predicate: (Host) -> Boolean) {
+    val staleIds = hosts.entries.filter { (_, host) -> predicate(host) }.map { it.key }
+    for (id in staleIds) {
+      hosts.remove(id)
+      failIncomplete(hostReady.remove(id), "host-not-ready")
+    }
+  }
+
+  /** Clears all host references and fails all pending readiness waiters on pool close. */
+  fun clear() {
+    hosts.clear()
+    val pending = hostReady.values.toList()
+    hostReady.clear()
+    for (future in pending) {
+      failIncomplete(future, "browser-unavailable")
+    }
+  }
+
+  internal fun size(): Int = hosts.size
+  internal fun readinessCount(): Int = hostReady.size
+
+  private fun removeStaleIdentity(host: Host, keepId: String?) {
+    val staleIds = hosts.entries.filter { (key, value) -> value === host && key != keepId }.map { it.key }
+    for (id in staleIds) {
+      hosts.remove(id)
+      failIncomplete(hostReady.remove(id), "host-not-ready")
+    }
+  }
+
+  private fun failIncomplete(future: CompletableFuture<Unit>?, code: String) {
+    if (future != null && !future.isDone) {
+      future.completeExceptionally(BrowserFailure(code))
+    }
+  }
+}
+
+/**
+ * Coordinates single-slot off-thread capture encoding and orderly shutdown so every accepted
+ * capture task recycles its raster resource, clears the busy slot, and settles its callback
+ * exactly once — even when [close] cancels a queued task via `shutdownNow()` or races with
+ * an in-flight worker.
+ */
+internal class CaptureTaskCoordinator(
+  private val executor: ExecutorService,
+  private val postToMain: (Runnable) -> Boolean,
+) {
+  private val lock = Any()
+  private val busy = AtomicBoolean(false)
+  @Volatile var isClosed: Boolean = false
+    private set
+
+  private interface TrackedTask {
+    fun cancelIfQueued()
+  }
+
+  private val queuedOrActive = LinkedHashSet<TrackedTask>()
+
+  val idle: Boolean get() = !busy.get()
+
+  /** Reserves the single capture slot if open and idle. Callers failing before [submit] must call [releaseSlot]. */
+  fun tryAcquireSlot(): Boolean {
+    if (isClosed) return false
+    if (!busy.compareAndSet(false, true)) return false
+    if (isClosed) {
+      busy.set(false)
+      return false
+    }
+    return true
+  }
+
+  fun releaseSlot() {
+    busy.set(false)
+  }
+
+  /**
+   * Submits an off-thread encode task whose result is delivered on the main thread.
+   *
+   * Guarantees:
+   * 1. [recycleResource] runs exactly once and never concurrently with [encodeOnWorker].
+   * 2. The busy slot is released once after work finishes or a queued task is cancelled.
+   * 3. Exactly one of [deliverOnMain] or [cancelSettlement] runs.
+   */
+  fun <Encoded> submit(
+    encodeOnWorker: () -> Encoded?,
+    recycleResource: () -> Unit,
+    deliverOnMain: (Encoded?) -> Unit,
+    cancelSettlement: () -> Unit,
+  ) {
+    val state = AtomicInteger(STATE_QUEUED)
+    val recycled = AtomicBoolean(false)
+    val settled = AtomicBoolean(false)
+    val slotReleased = AtomicBoolean(false)
+
+    fun recycleOnce() {
+      if (recycled.compareAndSet(false, true)) recycleResource()
+    }
+
+    fun releaseSlotOnce() {
+      if (slotReleased.compareAndSet(false, true)) busy.set(false)
+    }
+
+    fun settleCancelledOnce() {
+      if (settled.compareAndSet(false, true)) cancelSettlement()
+    }
+
+    val task = object : TrackedTask {
+      override fun cancelIfQueued() {
+        if (state.compareAndSet(STATE_QUEUED, STATE_CANCELLED)) {
+          synchronized(lock) { queuedOrActive.remove(this) }
+          try {
+            recycleOnce()
+          } finally {
+            releaseSlotOnce()
+            settleCancelledOnce()
+          }
+        }
+      }
+    }
+
+    val runnable = Runnable {
+      if (!state.compareAndSet(STATE_QUEUED, STATE_RUNNING)) return@Runnable
+      var postedDelivery = false
+      try {
+        val encoded = try {
+          if (isClosed) null else encodeOnWorker()
+        } catch (_: Throwable) {
+          null
+        } finally {
+          try {
+            recycleOnce()
+          } finally {
+            state.set(STATE_FINISHED)
+            synchronized(lock) { queuedOrActive.remove(task) }
+          }
+        }
+
+        postedDelivery = postToMain(Runnable {
+          releaseSlotOnce()
+          if (settled.compareAndSet(false, true)) {
+            if (isClosed) cancelSettlement() else deliverOnMain(encoded)
+          }
+        })
+      } finally {
+        if (!postedDelivery) {
+          releaseSlotOnce()
+          settleCancelledOnce()
+        }
+      }
+    }
+
+    val accepted = synchronized(lock) {
+      if (isClosed) {
+        false
+      } else {
+        queuedOrActive.add(task)
+        try {
+          executor.execute(runnable)
+          true
+        } catch (_: Throwable) {
+          queuedOrActive.remove(task)
+          false
+        }
+      }
+    }
+
+    if (!accepted && state.compareAndSet(STATE_QUEUED, STATE_CANCELLED)) {
+      try {
+        recycleOnce()
+      } finally {
+        releaseSlotOnce()
+        settleCancelledOnce()
+      }
+    }
+  }
+
+  /** Submits an off-thread capture task that completes directly on the worker thread. */
+  fun submitWorkerOnly(
+    runOnWorker: () -> Unit,
+    recycleResource: () -> Unit,
+    cancelSettlement: () -> Unit,
+  ) {
+    val state = AtomicInteger(STATE_QUEUED)
+    val recycled = AtomicBoolean(false)
+    val settled = AtomicBoolean(false)
+    val slotReleased = AtomicBoolean(false)
+
+    fun recycleOnce() {
+      if (recycled.compareAndSet(false, true)) recycleResource()
+    }
+
+    fun releaseSlotOnce() {
+      if (slotReleased.compareAndSet(false, true)) busy.set(false)
+    }
+
+    fun settleCancelledOnce() {
+      if (settled.compareAndSet(false, true)) cancelSettlement()
+    }
+
+    val task = object : TrackedTask {
+      override fun cancelIfQueued() {
+        if (state.compareAndSet(STATE_QUEUED, STATE_CANCELLED)) {
+          synchronized(lock) { queuedOrActive.remove(this) }
+          try {
+            recycleOnce()
+          } finally {
+            releaseSlotOnce()
+            settleCancelledOnce()
+          }
+        }
+      }
+    }
+
+    val runnable = Runnable {
+      if (!state.compareAndSet(STATE_QUEUED, STATE_RUNNING)) return@Runnable
+      try {
+        if (isClosed) {
+          settleCancelledOnce()
+        } else {
+          settled.set(true)
+          runOnWorker()
+        }
+      } finally {
+        try {
+          recycleOnce()
+        } finally {
+          state.set(STATE_FINISHED)
+          synchronized(lock) { queuedOrActive.remove(task) }
+          releaseSlotOnce()
+        }
+      }
+    }
+
+    val accepted = synchronized(lock) {
+      if (isClosed) {
+        false
+      } else {
+        queuedOrActive.add(task)
+        try {
+          executor.execute(runnable)
+          true
+        } catch (_: Throwable) {
+          queuedOrActive.remove(task)
+          false
+        }
+      }
+    }
+
+    if (!accepted && state.compareAndSet(STATE_QUEUED, STATE_CANCELLED)) {
+      try {
+        recycleOnce()
+      } finally {
+        releaseSlotOnce()
+        settleCancelledOnce()
+      }
+    }
+  }
+
+  /**
+   * Shuts down the encoder immediately and cancels every queued (unstarted) task so its
+   * raster resource is recycled, busy slot cleared, and callback settled once. Any task
+   * already executing on the worker finishes its own recycle and settles as cancelled.
+   */
+  fun close() {
+    val toCancel: List<TrackedTask>
+    synchronized(lock) {
+      if (isClosed) return
+      isClosed = true
+      executor.shutdownNow()
+      toCancel = queuedOrActive.toList()
+    }
+    toCancel.forEach { it.cancelIfQueued() }
+  }
+
+  private companion object {
+    const val STATE_QUEUED = 0
+    const val STATE_RUNNING = 1
+    const val STATE_CANCELLED = 2
+    const val STATE_FINISHED = 3
+  }
+}
+
 internal data class PageChooser(val epoch: Int, val generation: Int, val document: String, val person: Boolean) {
   fun current(epoch: Int, generation: Int, document: String?) =
     this.generation == generation && this.document == document && (person || this.epoch == epoch)
@@ -189,5 +538,70 @@ internal class PageClose {
     closed = true
     destroy()
     emit(reference + ("type" to "closed"))
+  }
+}
+
+/**
+ * Pure policy for lightweight local tab preview snapshots: validates exact tab generation and
+ * document identity, clamps JPEG quality onto the 20..90 scale, and computes aspect-preserving
+ * target raster dimensions bounded by [MAX_WIDTH], [MAX_DIMENSION], and [MAX_PIXELS].
+ */
+internal object PreviewCapturePolicy {
+  const val MIN_WIDTH = 64
+  const val MAX_WIDTH = 512
+  const val DEFAULT_WIDTH = 512
+  const val MIN_QUALITY = 20
+  const val MAX_QUALITY = 90
+  const val DEFAULT_QUALITY = 60
+  const val MAX_PIXELS = 512 * 1280
+  const val MAX_DIMENSION = 2048
+  const val MAX_JPEG_BYTES = 2 * 1024 * 1024
+
+  fun matches(
+    actualGeneration: Int,
+    actualDocumentId: String?,
+    expectedGeneration: Int?,
+    expectedDocumentId: String?,
+  ): Boolean {
+    if (actualDocumentId.isNullOrEmpty()) return false
+    if (expectedGeneration != null && actualGeneration != expectedGeneration) return false
+    if (expectedDocumentId != null && actualDocumentId != expectedDocumentId) return false
+    return true
+  }
+
+  fun parseExpectedGeneration(raw: Double?): Pair<Boolean, Int?> {
+    if (raw == null) return true to null
+    if (!raw.isFinite() || raw < 0.0 || raw % 1.0 != 0.0 || raw > Int.MAX_VALUE.toDouble()) {
+      return false to null
+    }
+    return true to raw.toInt()
+  }
+
+  fun clampQuality(rawQuality: Double): Int {
+    if (!rawQuality.isFinite()) return DEFAULT_QUALITY
+    return rawQuality.roundToInt().coerceIn(MIN_QUALITY, MAX_QUALITY)
+  }
+
+  fun targetDimensions(sourceWidth: Int, sourceHeight: Int, requestedMaxWidth: Double): Pair<Int, Int>? {
+    if (sourceWidth <= 0 || sourceHeight <= 0) return null
+    val maxWidth = if (requestedMaxWidth.isFinite()) {
+      requestedMaxWidth.roundToInt().coerceIn(MIN_WIDTH, MAX_WIDTH)
+    } else {
+      DEFAULT_WIDTH
+    }
+    var width = minOf(sourceWidth, maxWidth).coerceAtLeast(1)
+    var height = (sourceHeight.toDouble() * width / sourceWidth.toDouble()).roundToInt().coerceAtLeast(1)
+    if (height > MAX_DIMENSION) {
+      val shrink = MAX_DIMENSION.toDouble() / height.toDouble()
+      width = (width * shrink).roundToInt().coerceAtLeast(1)
+      height = MAX_DIMENSION
+    }
+    val pixels = width.toLong() * height.toLong()
+    if (pixels > MAX_PIXELS) {
+      val shrink = sqrt(MAX_PIXELS.toDouble() / pixels.toDouble())
+      width = (width * shrink).toInt().coerceAtLeast(1)
+      height = (height * shrink).toInt().coerceAtLeast(1)
+    }
+    return width to height
   }
 }

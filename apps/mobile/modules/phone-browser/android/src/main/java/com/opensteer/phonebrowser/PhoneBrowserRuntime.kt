@@ -66,6 +66,7 @@ internal class PhoneBrowserRuntime(
     override fun onActivitySaveInstanceState(a: Activity, outState: Bundle) {}
     override fun onActivityDestroyed(a: Activity) {
       if (trackedActivity === a) trackedActivity = null
+      pool.releaseActivity(a)
     }
   }
   private var bindingEpoch = -1

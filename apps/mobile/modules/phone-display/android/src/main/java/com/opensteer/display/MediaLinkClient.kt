@@ -15,6 +15,7 @@ import okio.ByteString.Companion.toByteString
 import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.SocketFactory
 import kotlin.math.max
 import kotlin.math.min
@@ -126,30 +127,39 @@ object NativeMediaLinkPool {
     private fun Socket.noDelay(): Socket = apply { tcpNoDelay = true }
   }
 
-  private val thread =
+  private val initialized = AtomicBoolean(false)
+  private val thread by lazy {
     HandlerThread("opensteer-media-link", Process.THREAD_PRIORITY_FOREGROUND).apply { start() }
-  private val handler = Handler(thread.looper)
-  private val httpClient = OkHttpClient.Builder()
-    .socketFactory(NoDelaySocketFactory())
-    .pingInterval(20, TimeUnit.SECONDS)
-    .readTimeout(0, TimeUnit.MILLISECONDS)
-    .build()
+  }
+  private val handler by lazy { Handler(thread.looper) }
+  private val httpClient by lazy {
+    OkHttpClient.Builder()
+      .socketFactory(NoDelaySocketFactory())
+      .pingInterval(20, TimeUnit.SECONDS)
+      .readTimeout(0, TimeUnit.MILLISECONDS)
+      .build()
+  }
 
-  private val core = NativeMediaLinkPoolCore(
-    httpClient = httpClient,
-    scheduler = HandlerMediaLinkScheduler(handler),
-    maxLongSide = { maxDecodableLongSide },
-  )
+  private val core by lazy {
+    initialized.set(true)
+    NativeMediaLinkPoolCore(
+      httpClient = httpClient,
+      scheduler = HandlerMediaLinkScheduler(handler),
+      maxLongSide = { maxDecodableLongSide },
+    )
+  }
 
   fun preconnect(endpointUrl: String, authHeader: String, apiVersion: String = "") {
     core.preconnect(endpointUrl, authHeader, apiVersion)
   }
 
   fun closeIdleClients() {
+    if (!initialized.get()) return
     core.closeIdleClients()
   }
 
   fun updateAuthHeader(endpointUrl: String, apiVersion: String, authHeader: String) {
+    if (!initialized.get()) return
     core.updateAuthHeader(endpointUrl, apiVersion, authHeader)
   }
 

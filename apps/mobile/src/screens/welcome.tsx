@@ -32,7 +32,12 @@ export function Welcome(props: WelcomeProps): ReactNode {
         refreshControl={
           canRefresh ? (
             <RefreshControl
+              // Android's spinner, on the app's raised ground in its accent, starts below the
+              // transparent header rather than hidden under it. iOS reads only the tint.
+              colors={[color.ember]}
               onRefresh={() => void props.onRefresh?.()}
+              progressBackgroundColor={color.surfaceRaised}
+              progressViewOffset={headerHeight}
               refreshing={props.refreshing === true}
               tintColor={color.muted}
             />

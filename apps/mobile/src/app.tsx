@@ -24,6 +24,7 @@ import { notificationPreviewNative } from "../modules/notification-preview/index
 import { NotificationPreviews } from "./notifications/notification-preview.js";
 import { createExpoSavedViews } from "./platform/expo-saved-views.js";
 import { ConnectionPill } from "./ui/connection-shell.js";
+import { OverlayPortalProvider } from "./ui/overlay-portal.js";
 import { VoiceOverlay } from "./voice/controls.js";
 import { VoiceProvider } from "./voice/context.js";
 
@@ -415,10 +416,11 @@ function mobileClient(): MobileRoot {
       broker,
       browser: WebBrowser,
       oauth: oauthIdentity,
+      platform: Platform.OS,
     }),
     openIntegrationAuthorization: configuration.mock
       ? mockIntegrationAuthorizationBrowser()
-      : createIntegrationAuthorizationBrowser({ browser: WebBrowser }),
+      : createIntegrationAuthorizationBrowser({ browser: WebBrowser, platform: Platform.OS }),
     privateFiles,
     randomBytes: (size) => getRandomValues(new Uint8Array(size)),
     records: createSecureRecordStore({
@@ -773,42 +775,44 @@ export function App(): ReactNode {
                   <MobileNotificationsProvider notifications={notifications}>
                     <SafeAreaProvider>
                       <NativeLayoutProvider>
-                        {Platform.OS === "ios" ? null : <StatusBar style="light" />}
-                        <IphoneAppsNotice controller={iphone} />
-                        <DeviceConnectedNotice controller={iphone} />
-                        {linkFailure === null ? null : (
-                          <LinkFailure
-                            detail={linkFailure}
-                            onDismiss={() => setLinkFailure(null)}
-                          />
-                        )}
-                        {integrationNotice === null ? null : (
-                          <IntegrationNotice
-                            detail={integrationNotice.detail}
-                            onDismiss={() => setIntegrationNotice(null)}
-                            title={integrationNotice.title}
-                          />
-                        )}
-                        <AppLinksProvider value={appLinks}>
-                          <Navigation
-                            initialState={initialNavigationState}
-                            onReady={() => {
-                              destinations.ready();
-                              recordNavigation();
-                              cleanupObsoleteFiles();
-                            }}
-                            onStateChange={recordNavigation}
-                            ref={navigationRef}
-                            theme={navigationTheme}
-                          />
-                          <ConnectionPill />
-                        </AppLinksProvider>
-                        <OpenComputer />
-                        {/* Outside the navigator: a Request card on the bar still navigates. */}
-                        <NavigationContainerRefContext value={navigationRef}>
-                          <VoiceOverlay />
-                        </NavigationContainerRefContext>
-                        <IphoneAppsPrompt controller={iphone} />
+                        <AndroidOverlayLayer>
+                          {Platform.OS === "ios" ? null : <StatusBar style="light" />}
+                          <IphoneAppsNotice controller={iphone} />
+                          <DeviceConnectedNotice controller={iphone} />
+                          {linkFailure === null ? null : (
+                            <LinkFailure
+                              detail={linkFailure}
+                              onDismiss={() => setLinkFailure(null)}
+                            />
+                          )}
+                          {integrationNotice === null ? null : (
+                            <IntegrationNotice
+                              detail={integrationNotice.detail}
+                              onDismiss={() => setIntegrationNotice(null)}
+                              title={integrationNotice.title}
+                            />
+                          )}
+                          <AppLinksProvider value={appLinks}>
+                            <Navigation
+                              initialState={initialNavigationState}
+                              onReady={() => {
+                                destinations.ready();
+                                recordNavigation();
+                                cleanupObsoleteFiles();
+                              }}
+                              onStateChange={recordNavigation}
+                              ref={navigationRef}
+                              theme={navigationTheme}
+                            />
+                            <ConnectionPill />
+                          </AppLinksProvider>
+                          <OpenComputer />
+                          {/* Outside the navigator: a Request card on the bar still navigates. */}
+                          <NavigationContainerRefContext value={navigationRef}>
+                            <VoiceOverlay />
+                          </NavigationContainerRefContext>
+                          <IphoneAppsPrompt controller={iphone} />
+                        </AndroidOverlayLayer>
                       </NativeLayoutProvider>
                     </SafeAreaProvider>
                   </MobileNotificationsProvider>
@@ -820,6 +824,15 @@ export function App(): ReactNode {
       </KeyboardProvider>
     </GestureHandlerRootView>
   );
+}
+
+/**
+ * Android's menus opened over the keyboard draw in this layer, above every screen, and the
+ * system's Back closes them before it reaches the screen beneath. iOS presents its own menus.
+ */
+function AndroidOverlayLayer(props: { readonly children: ReactNode }): ReactNode {
+  if (Platform.OS !== "android") return props.children;
+  return <OverlayPortalProvider hardwareBack>{props.children}</OverlayPortalProvider>;
 }
 
 function useDeploymentName(deploymentId: string | null): string | undefined {

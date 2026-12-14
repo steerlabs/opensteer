@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
 /**
  * `@expo/ui/jetpack-compose` drawn as DOM that keeps each composable's kind, and a layout of it
@@ -108,8 +108,28 @@ export const composeLayout = {
   ),
   TextButton: node("Row"),
   useNativeState: <T,>(initial: T) => {
-    const [value, set] = useState(initial);
-    return { value, set };
+    const [, setRenderValue] = useState(initial);
+    const liveRef = useRef(initial);
+    const handleRef = useRef<{
+      readonly value: T;
+      get: () => T;
+      set: (next: T) => void;
+    } | null>(null);
+    if (handleRef.current === null) {
+      const get = () => liveRef.current;
+      const set = (next: T) => {
+        liveRef.current = next;
+        setRenderValue(next);
+      };
+      handleRef.current = {
+        get value() {
+          return get();
+        },
+        get,
+        set,
+      };
+    }
+    return handleRef.current;
   },
 };
 
