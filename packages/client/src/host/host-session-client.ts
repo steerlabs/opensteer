@@ -903,6 +903,11 @@ export class HttpHostClient {
   >();
   /** `#taskPlacements` as the snapshot shows them; a new map whenever they change. */
   #taskPlacementView: ReadonlyMap<string, TaskPlacement> | undefined;
+  /**
+   * `thread.place` goes out one at a time, in the order the person moved: each is placed beside
+   * the list the one before it made, so a later move must not reach the Home first.
+   */
+  #placing: Promise<unknown> = Promise.resolve();
 
   #activeThreadId: string | null = null;
   readonly #random: () => number;
@@ -5104,15 +5109,25 @@ export class HttpHostClient {
     this.#taskPlacements.set(threadId, { placement, token, answeredAt: null });
     this.#viewTaskPlacements();
     this.#update(this.#snapshot);
-    let answeredAt: bigint | null = null;
-    try {
-      const result = await this.dispatch({
+    const sent = this.#placing.then(() => {
+      if (this.#disposed || generation !== this.#viewerGeneration)
+        throw new ClientOperationError("This move belongs to another sign-in.", "blocked", {
+          kind: "session",
+          reason: "session-changed",
+          retryable: false,
+        });
+      return this.dispatch({
         type: "thread.place",
         threadId: ThreadIdSchema.parse(threadId),
         pinned: placement.pinned,
         after: placement.after === null ? null : ThreadIdSchema.parse(placement.after),
         idempotencyKey: mutationIdempotencyKey(`place:${threadId}`),
       });
+    });
+    this.#placing = sent.catch(() => undefined);
+    let answeredAt: bigint | null = null;
+    try {
+      const result = await sent;
       if (result.type !== "thread.place") throw new Error("Place command mismatch.");
       answeredAt = BigInt(result.asOfSequence);
     } finally {

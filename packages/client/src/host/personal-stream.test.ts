@@ -6207,6 +6207,56 @@ test("a person's placement shows at once, never steps back as the Home answers, 
   }
 });
 
+test("a person's moves reach the Home one at a time, in the order they made them", async () => {
+  const mock = new MockHostClient({ latencyMs: 0 });
+  const host = new MockPersonalHost(mock);
+  const sent: string[] = [];
+  let holdFirst: PromiseWithResolvers<void> | null = null;
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: ["task-arrangement-v1"],
+    fetch: async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (
+        new URL(url).pathname.endsWith("/commands.dispatch") &&
+        typeof init?.body === "string" &&
+        init.body.includes('"thread.place"')
+      ) {
+        sent.push(init.body.includes('"after":null') ? "top" : "below");
+        const held = holdFirst;
+        holdFirst = null;
+        if (held) await held.promise;
+      }
+      return host.fetch(input, init);
+    },
+    webSocketFactory: host.connect,
+  });
+  const open = () => taskList(client.getSnapshot()).open.map(({ threadId }) => threadId);
+  try {
+    await client.load();
+    const before = open();
+    const [first, second] = before;
+    const task = before.at(-1)!;
+    // Two quick moves of one task, the first still on its way: to the top, then below `second`.
+    holdFirst = Promise.withResolvers<void>();
+    const release = holdFirst;
+    const toTop = client.placeTask(task, { pinned: false, after: null });
+    const below = client.placeTask(task, { pinned: false, after: second! });
+    // The latest shows at once; the second waits for the Home to answer the first.
+    expect(open().slice(0, 3)).toEqual([first, second, task]);
+    await vi.waitFor(() => expect(sent).toEqual(["top"]));
+    release.resolve();
+    await Promise.all([toTop, below]);
+    expect(sent).toEqual(["top", "below"]);
+    await vi.waitFor(() => expect(client.getSnapshot().taskPlacements).toBeUndefined());
+    // Where the person last put it, as the Home keeps it.
+    expect(open().slice(0, 3)).toEqual([first, second, task]);
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});
+
 test("cold attach does not resume a shell with a viewer purge queued behind a write", async () => {
   const storage = memoryCheckpointStorage();
   const cache = createPersonalStreamCache(storage);

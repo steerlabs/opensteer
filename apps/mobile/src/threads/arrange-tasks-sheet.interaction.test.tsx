@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
+import { presentClientIssue } from "@opensteer/client/feedback";
 import { MockHostClient } from "@opensteer/client/mock";
-import { taskList } from "@opensteer/client/host";
+import { taskList, type HostSnapshot } from "@opensteer/client/host";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,7 +13,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  *   cancelled drag or one whose list changed under it moves it at all;
  * - a dropped task steps back before the Home's answer, or the list jumps when the answer comes;
  * - a screen reader can't move a task, pin it, or hear where it went;
- * - Done tasks are offered to arrange.
+ * - Done tasks are offered to arrange;
+ * - a drop that was never sent stays drawn where it was dropped;
+ * - Recent's older tasks can't be reached from the sheet.
  */
 
 type Finished = (finished: boolean) => void;
@@ -48,6 +51,12 @@ vi.mock("react-native", () => ({
   AccessibilityInfo: {
     announceForAccessibility: (words: string) => harness.announced.push(words),
   },
+  ActivityIndicator: () => <progress />,
+  Pressable: (props: { children?: ReactNode; disabled?: boolean; onPress?: () => void }) => (
+    <button disabled={props.disabled} onClick={props.onPress} type="button">
+      {props.children}
+    </button>
+  ),
   Platform: { OS: "ios", Version: "26.0", select: <T,>(choices: { ios?: T }) => choices.ios },
   PlatformColor: () => "#000",
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
@@ -371,5 +380,70 @@ describe("the arrange sheet", () => {
     expect(order().open[0]).toBe(task);
     land();
     expect(drawnOrder()).toEqual(["arrange:pinned", "arrange:recent", ...order().open]);
+  });
+
+  it("puts a drop it could not send back where the list has it", async () => {
+    const before = drawnOrder();
+    const { open } = order();
+    const place = vi.spyOn(host, "placeTask");
+    act(() => host.goOffline());
+    const pan = harness.pans.get(titleOf(open[0]!))!;
+    act(() => pan.onActivate());
+    act(() => pan.onUpdate({ translationY: 52 * 2 + 10 }));
+    await act(async () => {
+      pan.onDeactivate({ canceled: false });
+      pan.onFinalize();
+      // Told it wasn't sent, while the line is still landing.
+      await vi.waitFor(() => expect(container.querySelector("output")).not.toBeNull());
+    });
+    land();
+    expect(place).not.toHaveBeenCalled();
+    expect(drawnOrder()).toEqual(before);
+  });
+
+  it("offers Recent's older tasks a page at a time, and says when they can't be read", async () => {
+    const showMore = () =>
+      [...container.querySelectorAll("button")].filter(
+        (button) => button.textContent === "Show more",
+      );
+    // The mock Home has every task read already.
+    expect(showMore()).toHaveLength(0);
+    // A Home with more behind what this client has read, which can't be reached just now.
+    const loadEarlierTasks = vi.fn(() => Promise.reject(new Error("unreachable")));
+    const shown = new WeakMap<HostSnapshot, HostSnapshot>();
+    const more = new Proxy(host, {
+      get(target, property) {
+        if (property === "loadEarlierTasks") return loadEarlierTasks;
+        if (property === "getSnapshot")
+          return () => {
+            const snapshot = target.getSnapshot();
+            let withMore = shown.get(snapshot);
+            if (withMore === undefined) {
+              const { tasks } = snapshot;
+              withMore = tasks
+                ? { ...snapshot, tasks: { ...tasks, window: { ...tasks.window, hasMore: true } } }
+                : snapshot;
+              shown.set(snapshot, withMore);
+            }
+            return withMore;
+          };
+        const value: unknown = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    harness.selection = { deploymentId: "dep", hostClient: more };
+    await act(async () =>
+      root.render(
+        <ArrangeTasksScreen
+          route={{ key: "arrange", name: "ArrangeTasks", params: { deploymentId: "dep" } } as never}
+        />,
+      ),
+    );
+    expect(showMore()).toHaveLength(1);
+    await act(async () => showMore()[0]!.click());
+    expect(loadEarlierTasks).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain(
+      presentClientIssue({ code: "read-failed", resource: "earlier tasks" }).title,
+    );
   });
 });

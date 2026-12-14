@@ -1,3 +1,4 @@
+import { presentClientIssue } from "@opensteer/client/feedback";
 import {
   sameTaskListSource,
   taskList,
@@ -21,6 +22,8 @@ import {
 } from "react";
 import {
   AccessibilityInfo,
+  ActivityIndicator,
+  Pressable,
   StyleSheet,
   useWindowDimensions,
   View,
@@ -43,7 +46,7 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
-import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
+import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
 import { outcomeLine } from "../ui/client-feedback.js";
 import { useMobileState } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
@@ -116,7 +119,8 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
   const navigation = useNavigation();
   const insets = useContentInsets();
   const { snapshot } = useHostSnapshot(hostClient, sameTaskListSource);
-  const list = useMemo(() => arrangeable(taskList(snapshot)), [snapshot]);
+  const tasks = useMemo(() => taskList(snapshot), [snapshot]);
+  const list = useMemo(() => arrangeable(tasks), [tasks]);
   const lines = useMemo(() => arrangeLines(list), [list]);
   const { fontScale } = useWindowDimensions();
   const scale = Math.min(Math.max(fontScale, 1), controlFontScaleLimit);
@@ -132,6 +136,18 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
   const signature = `${layout.keys.join("|")}@${lineHeight},${headingHeight}`;
   const [notice, setNotice] = useState<ToastNotice | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [earlierFailed, setEarlierFailed] = useState(false);
+  // Recent holds what this client has read of it; the rest comes a page at a time, as in the list.
+  const loadEarlier = useCallback(() => {
+    if (loadingEarlier) return;
+    setLoadingEarlier(true);
+    setEarlierFailed(false);
+    void hostClient
+      .loadEarlierTasks()
+      .catch(() => setEarlierFailed(true))
+      .finally(() => setLoadingEarlier(false));
+  }, [hostClient, loadingEarlier]);
 
   // The UI thread's copy of the lines, and where each stands; JS writes them only as the list
   // changes, and the drag only while it holds a line.
@@ -160,7 +176,9 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
   latest.current = { hostClient, lines, list, layout };
 
   // The list as it now stands: a new order (a drop the Home took, another device's move) slides
-  // every line to its place. A held line goes back first; a landing one settles once it lands.
+  // every line to its place. A held line goes back first when the list changed under it. A
+  // landing one settles once it lands, even to an unchanged list: a drop never sent or refused
+  // leaves the gap it opened, which is not where the list has the task.
   const sync = useCallback(
     (changed: boolean) => {
       const next = latest.current.layout;
@@ -168,9 +186,8 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
         "worklet";
         if (changed) shape.value = next;
         if (lifted.value !== null) {
-          if (!changed) return;
           if (landing.value) stale.value = true;
-          else ended.value += 1;
+          else if (changed) ended.value += 1;
           return;
         }
         tops.value = topsOf(next);
@@ -398,48 +415,79 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
           />
         </View>
         {snapshot.taskArrangementAvailable === true ? (
-          <View
-            onLayout={(event) => {
-              listTop.value = event.nativeEvent.layout.y;
-            }}
-            style={[
-              styles.lines,
-              {
-                height: total,
+          <>
+            <View
+              onLayout={(event) => {
+                listTop.value = event.nativeEvent.layout.y;
+              }}
+              style={[
+                styles.lines,
+                { height: total, marginLeft: insets.left, marginRight: insets.right },
+              ]}
+            >
+              {lines.map((line) =>
+                line.kind === "heading" ? (
+                  <Line
+                    drag={drag}
+                    height={headingHeight}
+                    key={line.key}
+                    lineKey={line.key}
+                    top={tops0[line.key]!}
+                  >
+                    <View accessibilityRole="header" style={styles.heading}>
+                      <SectionLabel>{line.title}</SectionLabel>
+                    </View>
+                  </Line>
+                ) : (
+                  <TaskLine
+                    canDown={taskStep(list, line.key, 1) !== null}
+                    canUp={taskStep(list, line.key, -1) !== null}
+                    drag={drag}
+                    height={lineHeight}
+                    key={line.key}
+                    line={line}
+                    onAction={onAction}
+                    top={tops0[line.key]!}
+                    words={placementWords(list, line.key, positionOf(list, line))}
+                  />
+                ),
+              )}
+            </View>
+            <View
+              style={{
                 marginBottom: insets.bottom + space[24],
                 marginLeft: insets.left,
                 marginRight: insets.right,
-              },
-            ]}
-          >
-            {lines.map((line) =>
-              line.kind === "heading" ? (
-                <Line
-                  drag={drag}
-                  height={headingHeight}
-                  key={line.key}
-                  lineKey={line.key}
-                  top={tops0[line.key]!}
+              }}
+            >
+              {tasks.hasMore ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ busy: loadingEarlier }}
+                  disabled={loadingEarlier || dragging}
+                  onPress={loadEarlier}
+                  style={({ pressed }) => [styles.more, pressed && styles.pressed]}
                 >
-                  <View accessibilityRole="header" style={styles.heading}>
-                    <SectionLabel>{line.title}</SectionLabel>
-                  </View>
-                </Line>
-              ) : (
-                <TaskLine
-                  canDown={taskStep(list, line.key, 1) !== null}
-                  canUp={taskStep(list, line.key, -1) !== null}
-                  drag={drag}
-                  height={lineHeight}
-                  key={line.key}
-                  line={line}
-                  onAction={onAction}
-                  top={tops0[line.key]!}
-                  words={placementWords(list, line.key, positionOf(list, line))}
-                />
-              ),
-            )}
-          </View>
+                  {loadingEarlier ? (
+                    <ActivityIndicator color={color.muted} size="small" />
+                  ) : (
+                    <AppText
+                      maxFontSizeMultiplier={controlFontScaleLimit}
+                      role="secondary"
+                      tone="muted"
+                    >
+                      Show more
+                    </AppText>
+                  )}
+                </Pressable>
+              ) : null}
+              {earlierFailed ? (
+                <AppText role="secondary" style={styles.failed} tone="muted">
+                  {presentClientIssue({ code: "read-failed", resource: "earlier tasks" }).title}
+                </AppText>
+              ) : null}
+            </View>
+          </>
         ) : (
           <View style={styles.unavailable}>
             <Notice
@@ -622,7 +670,12 @@ function Unavailable(props: { readonly detail: string }): ReactNode {
   );
 }
 
+/** A task's mark, and where its title starts in the sheet: past the line's inset, the mark and its gap. */
+const markWidth = 24;
+const titleInset = space[8] + space[12] + markWidth + space[12];
+
 const styles = StyleSheet.create({
+  failed: { paddingStart: titleInset, paddingVertical: space[8] },
   handle: {
     alignItems: "center",
     height: touchTarget,
@@ -651,8 +704,17 @@ const styles = StyleSheet.create({
   },
   mark: {
     alignItems: "center",
-    width: 24,
+    width: markWidth,
   },
+  more: {
+    alignItems: "flex-start",
+    borderRadius: radius.md,
+    justifyContent: "center",
+    marginHorizontal: space[8],
+    minHeight: touchTarget,
+    paddingStart: titleInset - space[8],
+  },
+  pressed: { ...material.quiet },
   sheet: {
     backgroundColor: color.surfaceElevated,
     flex: 1,
