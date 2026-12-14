@@ -86,12 +86,23 @@ func newLogger(w io.Writer) *slog.Logger {
 			return a
 		case slog.MessageKey:
 			switch a.Value.String() {
-			case "bridge.request", "bridge.response", "bridge.service", "bridge.native-error", "bridge.screen-state":
+			case "bridge.request", "bridge.response", "bridge.service", "bridge.native-error", "bridge.screen-state", "bridge.capture":
 				return a
 			}
 			return slog.String(a.Key, "native")
+		case "source":
+			switch a.Value.String() {
+			case "viewer", "display", "display-stop", "png":
+				return a
+			}
+			return slog.Attr{}
 		case "method", "service", "reason", "module", "lock", "display":
 			return slog.String(a.Key, scrub(a.Value.String()))
+		case "nativeCode":
+			if a.Value.Kind() == slog.KindInt64 && a.Value.Int64() >= -999999 && a.Value.Int64() <= 999999 {
+				return a
+			}
+			return slog.Attr{}
 		case "requestId", "durationMs":
 			if a.Value.Kind() == slog.KindInt64 || a.Value.Kind() == slog.KindUint64 {
 				return a

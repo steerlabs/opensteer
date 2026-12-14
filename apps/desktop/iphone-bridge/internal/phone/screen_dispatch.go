@@ -163,13 +163,16 @@ func (m *Manager) displayOperation(ctx context.Context, method string, params in
 			return nil, wire.Fail(wire.NoSession)
 		}
 		s := session.screenState()
-		if method == "display.inputReset" || method == "display.stop" {
-			s.abortOwnerBatch(ref, method == "display.stop")
+		if method == "display.stop" {
+			return wire.Empty{}, s.stopDisplay(ctx, &ref)
 		}
 		s.displayMu.Lock()
 		d := s.display
 		match := d != nil && d.ref == ref
 		if match {
+			if method == "display.inputReset" && s.ownerBatchCancel != nil {
+				s.ownerBatchCancel()
+			}
 			if p, ok := params.(*wire.DisplayDemandParams); ok {
 				s.displayMu.Unlock()
 				d.demandMu.Lock()
@@ -199,15 +202,12 @@ func (m *Manager) displayOperation(ctx context.Context, method string, params in
 		}
 		s.displayMu.Unlock()
 		if !match {
-			if method == "display.stop" || method == "display.inputReset" {
+			if method == "display.inputReset" {
 				return wire.Empty{}, nil
 			}
 			return nil, wire.Fail(wire.StaleEpoch)
 		}
-		switch method {
-		case "display.stop":
-			return wire.Empty{}, s.stopDisplay(ctx, &ref)
-		case "display.inputReset":
+		if method == "display.inputReset" {
 			return wire.Empty{}, s.resetOwnerInput()
 		}
 		return wire.Empty{}, nil

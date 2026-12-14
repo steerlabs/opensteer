@@ -35,7 +35,7 @@ func servicePresent(s *Session, name string) bool {
 func developerServicesPresent(s *Session) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.services.GetPort(screenshotService) > 0 && s.services.GetPort(hidService) > 0 && s.services.GetPort(deviceInfoService) > 0
+	return s.services.GetPort(s.captureServiceLocked()) > 0 && s.services.GetPort(hidService) > 0 && s.services.GetPort(deviceInfoService) > 0
 }
 
 // ensureDeveloperServices is the single setup and runtime gate for DDI-backed services.

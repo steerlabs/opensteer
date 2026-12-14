@@ -112,6 +112,7 @@ func (s *screenSession) perform(ctx context.Context, p *wire.PerformParams, guar
 	s.observation = nil
 	s.wakeRef = nil
 	s.mu.Unlock()
+	defer s.markInputComplete()
 	result := PerformResult{Effect: "not-started", ObservationRequired: true}
 	fail := func(err error) (interface{}, error) {
 		f := Classify(err, wire.NativeServiceFailed)
@@ -134,7 +135,7 @@ func (s *screenSession) perform(ctx context.Context, p *wire.PerformParams, guar
 			if view != nil {
 				s.displayMu.Lock()
 				defer s.displayMu.Unlock()
-				if s.display != view || view.hidden != "" || view.visibleAfter != visibleAfter {
+				if !s.validViewLocked(view, visibleAfter) {
 					return wire.Fail(wire.StaleObservation)
 				}
 			}

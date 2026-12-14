@@ -155,14 +155,16 @@ func TestCloseDuringOpenCannotLeaveAnActiveSession(t *testing.T) {
 
 func TestDisplayCapabilitiesFollowServicesOnly(t *testing.T) {
 	s := &Session{
-		identity: "fixture", announced: true, mediaAvailable: true,
+		identity: "fixture", announced: true, mediaFactory: func(context.Context, *Session, MediaPipelineConfig) (MediaPipeline, error) {
+			return &fixtureMedia{}, nil
+		},
 		services: ios.RsdHandshakeResponse{Udid: "fixture", Services: map[string]ios.RsdServiceEntry{}},
 	}
 	for _, name := range []string{deviceInfoService, hidService, pasteboardService, deviceHubAXService, DisplayService} {
 		s.services.Services[name] = ios.RsdServiceEntry{Port: 1000}
 	}
 	caps := s.capabilities()
-	if caps.Text != nil || caps.Clear != nil || caps.IndexedTargets != nil || caps.LiveVideo != nil || caps.Wake != nil {
+	if caps.Observe != nil || !developerServicesPresent(s) || caps.Text != nil || caps.Clear != nil || caps.IndexedTargets != nil || caps.LiveVideo != nil || caps.Wake != nil {
 		t.Fatalf("present services reported a blocker: %+v", caps)
 	}
 	delete(s.services.Services, pasteboardService)
@@ -170,9 +172,9 @@ func TestDisplayCapabilitiesFollowServicesOnly(t *testing.T) {
 	if caps.Text == nil || *caps.Text != wire.ServiceMissing || caps.Clear != nil {
 		t.Fatal("missing pasteboard also disabled clear, or text advertised full availability")
 	}
-	s.mediaAvailable = false
+	s.mediaFactory = nil
 	caps = s.capabilities()
-	if caps.LiveVideo == nil || *caps.LiveVideo != wire.Unsupported {
+	if caps.Observe == nil || developerServicesPresent(s) || caps.LiveVideo == nil || *caps.LiveVideo != wire.Unsupported {
 		t.Fatalf("without media factory, liveVideo should be unsupported, got %+v", caps.LiveVideo)
 	}
 	unavailableWithMedia := unavailableCapabilities(wire.NotInitialized, true)
@@ -274,10 +276,9 @@ func TestDisplayStartRecoversOnDemandAfterFailedProbe(t *testing.T) {
 	screen, backend, _ := screenFixture(t)
 	screen.backend = &runtimeScreen{fixtureScreen: backend}
 	readySession := &Session{
-		identity:       p.identity,
-		announced:      true,
-		mediaAvailable: true,
-		screen:         screen,
+		identity:  p.identity,
+		announced: true,
+		screen:    screen,
 		services: ios.RsdHandshakeResponse{
 			Udid: p.identity,
 			Services: map[string]ios.RsdServiceEntry{
