@@ -92,6 +92,11 @@ export class PageGlass {
     this.#sync();
   }
 
+  /** Whether the glass window is shown over the page now (diagnostics). */
+  get visible(): boolean {
+    return this.#visible;
+  }
+
   close(): void {
     for (const dispose of this.#dispose.splice(0)) dispose();
     if (!this.#view.webContents.isDestroyed())

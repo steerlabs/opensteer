@@ -4,6 +4,8 @@ import { desktopBridge } from "../desktop/desktop-bridge.js";
 
 interface Overlay {
   readonly notify: (ready: boolean) => void;
+  /** Which UI piece holds it, named in the desktop's diagnostics when the page loses the pointer. */
+  readonly source: string | undefined;
   release: (() => void) | null;
   ready: boolean;
   open: boolean;
@@ -123,6 +125,10 @@ function acquire(overlay: Overlay) {
         overlay.notify(false);
       }
     });
+  // Sent after the acquire, so the desktop already holds the overlay it names. An older desktop
+  // has no such method and simply goes without the name.
+  if (overlay.source && bridge.describeOverlay)
+    void bridge.describeOverlay({ overlayId, source: overlay.source }).catch(() => undefined);
 }
 
 /** Register pending work before sending present/update, after existing overlay acquisitions. */
@@ -178,10 +184,14 @@ export function useNativeBrowserLayer() {
   );
 }
 
-/** A closing drawer retains its token until its actual exit animations settle. */
+/**
+ * A closing drawer retains its token until its actual exit animations settle. `source` names the
+ * UI piece (lowercase words joined by hyphens) in the desktop's diagnostics.
+ */
 export function useNativeBrowserOverlay(
   open = true,
   exitElement?: () => HTMLElement | null,
+  source?: string,
 ): boolean {
   const [ready, setReady] = useState(() => !desktopBridge()?.browserPresentation);
   const held = useRef<Overlay | null>(null);
@@ -203,7 +213,13 @@ export function useNativeBrowserOverlay(
   };
   useLayoutEffect(() => {
     if (open && !held.current) {
-      const overlay: Overlay = { notify: setReady, release: null, ready: false, open: true };
+      const overlay: Overlay = {
+        notify: setReady,
+        source,
+        release: null,
+        ready: false,
+        open: true,
+      };
       held.current = overlay;
       overlays.add(overlay);
       publish();
@@ -214,7 +230,7 @@ export function useNativeBrowserOverlay(
       release(overlay, exitElement?.()?.getAnimations() ?? []);
       setReady(false);
     }
-  }, [exitElement, open]);
+  }, [exitElement, open, source]);
   useLayoutEffect(
     () => () => {
       if (held.current) release(held.current);
@@ -225,7 +241,14 @@ export function useNativeBrowserOverlay(
   return ready;
 }
 
-export function NativeBrowserOverlay({ children }: { readonly children: ReactNode }) {
-  const ready = useNativeBrowserOverlay();
+export function NativeBrowserOverlay({
+  children,
+  source,
+}: {
+  readonly children: ReactNode;
+  /** Names this UI piece in the desktop's diagnostics. */
+  readonly source?: string;
+}) {
+  const ready = useNativeBrowserOverlay(true, undefined, source);
   return ready ? children : null;
 }

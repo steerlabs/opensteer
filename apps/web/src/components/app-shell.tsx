@@ -1069,6 +1069,7 @@ export function AppShell({
   const drawerReady = useNativeBrowserOverlay(
     !fullWindow && mobileNavigation && mobileNavigationOpen,
     navigationDrawerElement,
+    "navigation-drawer",
   );
   const overlayOpen =
     (accountSignIn !== null && !accountSignInAside) ||

@@ -100,7 +100,7 @@ export function FileViewer({
   );
   const image = useImageActions(imageRead);
   return (
-    <NativeBrowserOverlay>
+    <NativeBrowserOverlay source="file-viewer">
       <WindowLayer>
         <div
           className="file-viewer-layer"

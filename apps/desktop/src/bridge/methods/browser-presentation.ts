@@ -8,6 +8,7 @@ import {
   DesktopBrowserPresentationUpdateResultSchema,
   DesktopBrowserPresentationTargetSchema,
   DesktopBrowserOverlayInputSchema,
+  DesktopBrowserOverlaySourceSchema,
   DesktopBrowserFindInputSchema,
   DesktopBrowserGlassInputSchema,
   DesktopBrowserAutofillInputSchema,
@@ -94,6 +95,12 @@ export function browserPresentationHandlers(
       desktopBridgeChannels.browserReleaseOverlay,
       handler(DesktopBrowserOverlayInputSchema, (manager, sender, input) =>
         manager.releaseOverlay(sender, input),
+      ),
+    ],
+    [
+      desktopBridgeChannels.browserDescribeOverlay,
+      handler(DesktopBrowserOverlaySourceSchema, (manager, sender, input) =>
+        manager.describeOverlay(sender, input),
       ),
     ],
     [
