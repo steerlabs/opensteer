@@ -764,6 +764,7 @@ export interface DesktopDownloadsBridge {
  */
 export {
   DesktopUpdateChannelSchema,
+  DesktopUpdateFollowsSchema,
   DesktopUpdateModeSchema,
   DesktopUpdateStateSchema,
   DesktopUpdateUnavailableReasonSchema,
@@ -771,6 +772,7 @@ export {
 } from "./desktop-update-state.js";
 export type {
   DesktopUpdateChannel,
+  DesktopUpdateFollows,
   DesktopUpdateMode,
   DesktopUpdateState,
   DesktopUpdateUnavailableReason,

@@ -5,19 +5,15 @@ import {
   type ClientIssue,
   type ClientIssuePresentation,
 } from "@opensteer/client/feedback";
+import { useIsFocused } from "@react-navigation/native";
 import { useCallback, useSyncExternalStore, type ReactNode } from "react";
-import { Linking } from "react-native";
+import { useAppUpdates, useUpdateAction } from "../updates/use-app-updates.js";
 import {
   ConnectionGate,
   type ConnectionGateButton,
   type ConnectionGateSymbol,
 } from "./connection-gate.js";
-import {
-  connectionIssueKey,
-  downloadPage,
-  retryConnection,
-  shellIssue,
-} from "./connection-live.js";
+import { connectionIssueKey, retryConnection, shellIssue } from "./connection-live.js";
 import { useShellGate } from "./shell-gate.js";
 
 /** Before a connection exists: connecting, quietly, to a computer not yet named. */
@@ -62,6 +58,9 @@ export function ConnectionRouteGate(props: {
   const state = useSyncExternalStore(connection?.subscribe ?? noSubscribe, read, read);
   useShellGate(true);
   const issue = props.issue ?? (connection === null ? null : shellIssue(state, connection)) ?? null;
+  const focused = useIsFocused();
+  const updates = useAppUpdates(focused && issue?.code === "update-app" ? "blocked" : null);
+  const update = useUpdateAction();
   const name = state.name ?? props.name ?? null;
   const words = presentConnectionGate({ ...state, issue, name, showInterruption: issue !== null });
   if (issue === null)
@@ -73,15 +72,25 @@ export function ConnectionRouteGate(props: {
     issue.signedOut !== true &&
     state.signedOut !== true;
   return (
-    <ConnectionGate
-      below={asleep ? (props.unreachable ?? null) : null}
-      detail={props.line ?? words.detail ?? ""}
-      primary={primaryButton(issue, words.action, connection, state.trying, props.signIn ?? null)}
-      secondary={props.secondary ?? null}
-      stateKey={`${state.phase}:${connectionIssueKey(issue)}`}
-      symbol={gateSymbol(issue)}
-      title={words.title}
-    />
+    <>
+      {updates}
+      <ConnectionGate
+        below={asleep ? (props.unreachable ?? null) : null}
+        detail={props.line ?? words.detail ?? ""}
+        primary={primaryButton(
+          issue,
+          words.action,
+          connection,
+          state.trying,
+          props.signIn ?? null,
+          update,
+        )}
+        secondary={props.secondary ?? null}
+        stateKey={`${state.phase}:${connectionIssueKey(issue)}`}
+        symbol={gateSymbol(issue)}
+        title={words.title}
+      />
+    </>
   );
 }
 
@@ -98,10 +107,10 @@ function primaryButton(
   connection: ClientConnection | null,
   trying: boolean,
   signIn: ConnectionGateButton | null,
+  update: ConnectionGateButton,
 ): ConnectionGateButton | null {
   if (action === "sign-in") return signIn;
-  if (action === "update")
-    return { label: clientIssueActions.update, onPress: () => void Linking.openURL(downloadPage) };
+  if (action === "update") return update;
   if ((action === "retry" || issue.code === "update-server") && connection !== null)
     return {
       busy: trying,

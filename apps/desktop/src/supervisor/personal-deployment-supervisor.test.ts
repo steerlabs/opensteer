@@ -2163,6 +2163,18 @@ describe("PersonalDeploymentSupervisor", () => {
       },
     );
 
+    it("tells this computer's own Runner the app version, which the Home lists and compares", async () => {
+      const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+        appVersion: "0.1.430-insider",
+      });
+      await fixture.supervisor.start();
+      expect(specsOf(fixture, "runner")[0]!.environment.OPENSTEER_APP_VERSION).toBe(
+        "0.1.430-insider",
+      );
+      // The Host never hears it: only the Runner reports a version.
+      expect(specsOf(fixture, "host")[0]!.environment.OPENSTEER_APP_VERSION).toBeUndefined();
+    });
+
     it("restarts only a crashed Host, on its pinned origin and credentials, while the Runner keeps running", async () => {
       const fixture = supervisorFixture(null);
       await fixture.supervisor.start();
@@ -3845,6 +3857,7 @@ function supervisorFixture(
     readonly computerUse?: Partial<
       NonNullable<ConstructorParameters<typeof PersonalDeploymentSupervisor>[0]["computerUse"]>
     >;
+    readonly appVersion?: string;
   } = {},
 ) {
   const lifecycle: string[] = [];
@@ -3963,6 +3976,7 @@ function supervisorFixture(
     ...(restarts.stopProofPollMs !== undefined
       ? { stopProofPollMs: restarts.stopProofPollMs }
       : {}),
+    ...(restarts.appVersion ? { appVersion: restarts.appVersion } : {}),
     passkeys: restarts.passkeys === true,
     allocatePort: async () => nextPort++,
     log: (event, fields) => logs.push({ event, ...fields }),

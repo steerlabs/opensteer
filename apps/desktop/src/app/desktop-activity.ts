@@ -123,13 +123,21 @@ export class DesktopActivity {
     this.#options = options;
   }
 
-  async snapshot(): Promise<ActivitySnapshot> {
+  async snapshot(
+    options: { readonly blockedDeploymentId?: string | null } = {},
+  ): Promise<ActivitySnapshot> {
     let known = true;
     const [hosted, devices] = await Promise.all([
       this.#options.hostedHome(),
       this.#options.deviceHomes(),
     ]);
-    const working = devices.filter((home) => home.deploymentId !== hosted?.deploymentId);
+    // A Home refusing this app's version cannot give it work. Still count local
+    // Runner activity, and always read tasks on a Home hosted on this computer.
+    const working = devices.filter(
+      (home) =>
+        home.deploymentId !== hosted?.deploymentId &&
+        home.deploymentId !== options.blockedDeploymentId,
+    );
     const targets = [
       ...(hosted
         ? [{ deploymentId: hosted.deploymentId, runnerId: hosted.runnerId, hosted: true }]

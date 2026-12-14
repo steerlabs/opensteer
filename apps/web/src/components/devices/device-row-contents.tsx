@@ -1,5 +1,6 @@
 import {
   computerGlyph,
+  computerVersionLine,
   deviceWords,
   mainComputerWords,
   type DeviceRowTone,
@@ -39,6 +40,8 @@ export function DeviceRowContents({ row, main }: DeviceRowProps) {
         ? computerIcon(computerGlyph(row.machine))
         : homeIcons.laptop;
   const tone = main ? main.tone : row.tone;
+  const detail =
+    row && [computerVersionLine(row.machine), row.online?.uses].filter(Boolean).join(" · ");
   const status = (
     <span className="card__row-detail devices-row__status">
       <span aria-hidden className={`status-dot status-dot--${toneDots[tone]}`} />
@@ -69,7 +72,7 @@ export function DeviceRowContents({ row, main }: DeviceRowProps) {
             </span>
           ) : null}
         </span>
-        {row?.online ? <span className="card__row-detail">{row.online.uses}</span> : null}
+        {detail ? <span className="card__row-detail">{detail}</span> : null}
         {inline ? status : null}
       </span>
       {inline ? null : status}

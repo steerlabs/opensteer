@@ -53,6 +53,7 @@ import { lstat } from "node:fs/promises";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { HostTelemetryPayloadSchema } from "@opensteer/control-plane-protocol/telemetry";
 import { DesktopUpdater, handOffDesktopUpdate } from "./app/desktop-updater.js";
+import { DesktopUpdateFollower } from "./app/desktop-update-follower.js";
 import { consumeCrashMarker, writeCrashMarkerSync } from "./telemetry/crash-marker.js";
 import { DesktopTelemetryService } from "./telemetry/desktop-telemetry.js";
 import {
@@ -952,6 +953,7 @@ async function runDesktop(
   // moves nothing on either (the move waits on it too), so it holds nothing.
   const moveRecords = new NativeMoveFiles({ dataDirectory: loaded.config.dataDirectory });
   const personal = new PersonalDeploymentSupervisor({
+    appVersion: app.getVersion(),
     releaseTrack: resolveDesktopAppBranding(app.getVersion()).track,
     ...(personalShelf
       ? {
@@ -1245,7 +1247,11 @@ async function runDesktop(
     fork: (module, args, options) =>
       electronUtilityProcessFork(utilityProcess.fork)(module, args, {
         ...options,
-        env: { ...options.env, [processSupervisorExecutableVariable]: processSupervisorExecutable },
+        env: {
+          ...options.env,
+          [processSupervisorExecutableVariable]: processSupervisorExecutable,
+          OPENSTEER_APP_VERSION: app.getVersion(),
+        },
       }),
     targets: new DesktopLocalRunnerTargetResolver({
       catalog: deploymentCatalog,
@@ -2697,12 +2703,23 @@ async function runDesktop(
     });
     return requestInstall();
   };
-  const runLocalUpdate = (mode: DesktopUpdateMode) => updater.update(mode, installWithTelemetry);
+  const updateFollower = new DesktopUpdateFollower({
+    updater,
+    access,
+    localRunner,
+    powerMonitor,
+    deploymentUpdatesFor,
+    onInstallChange: () => backgroundUpdate?.evaluate(),
+  });
+  const runLocalUpdate = async (mode: DesktopUpdateMode) => {
+    if (mode === "check") await updateFollower.refresh();
+    return updater.update(mode, installWithTelemetry);
+  };
   const restartFromMenu = () => {
     void runLocalUpdate("install").catch(() => reportEvent("desktop.update.restart-refused", {}));
   };
   const checkForUpdates = async () => {
-    const state = await updater.check();
+    const state = await runLocalUpdate("check");
     const name = app.getName();
     if (state.status === "available") {
       const version = state.availableVersion ? ` ${state.availableVersion}` : "";
@@ -3131,6 +3148,7 @@ async function runDesktop(
     updateReady = state.status === "downloaded";
   });
   updater.start(shutdown.signal);
+  updateFollower.start(shutdown.signal);
   shutdown.signal.throwIfAborted();
   backgroundUpdate = new DesktopBackgroundUpdate({
     updater,
@@ -3156,7 +3174,16 @@ async function runDesktop(
         }
       }),
     windowVisible,
-    idle: async () => activityIdle(await activity.snapshot()),
+    urgent: () => updateFollower.urgent(),
+    idle: async () => {
+      const { blockedDeploymentId } = updateFollower;
+      const snapshot = await activity.snapshot({ blockedDeploymentId });
+      return (
+        blockedDeploymentId === updateFollower.blockedDeploymentId &&
+        updateFollower.allowsBackgroundInstall(updater.state().availableVersion) &&
+        activityIdle(snapshot)
+      );
+    },
     stopping: () => shutdown.requested,
     log: reportEvent,
   });

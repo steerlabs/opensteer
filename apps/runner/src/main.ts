@@ -72,6 +72,16 @@ import { cgroupMemoryKills } from "./runtime/memory-kills.js";
 const RUNTIME_VERSION = "0.0.0";
 
 /**
+ * The Opensteer app version this Runner ships in, which the Home lists for the computer and
+ * compares when it updates the account's computers together. The Opensteer app states it; a
+ * Runner started on its own reports `0.0.0`.
+ */
+export function runnerRuntimeVersion(environment: NodeJS.ProcessEnv): string {
+  const version = environment.OPENSTEER_APP_VERSION?.trim();
+  return version && version.length <= 120 ? version : RUNTIME_VERSION;
+}
+
+/**
  * What a started Runner brings to its Host connection, and how to stop it.
  *
  * There are exactly two shapes behind this: a computer that runs agents, and a
@@ -167,6 +177,7 @@ export async function runRunnerDaemon(
     readonly app?: "opensteer";
   } = {},
 ): Promise<void> {
+  const runtimeVersion = runnerRuntimeVersion(environment);
   const config = consumeRunnerConfig(environment, options.secrets);
   const parsedApplicationConfig = consumeRunnerApplicationConfig(environment);
   const agentsStoppedSince =
@@ -334,7 +345,7 @@ export async function runRunnerDaemon(
       ...(options.onDeviceAsk ? { onDeviceAsk: options.onDeviceAsk } : {}),
       ...(options.onDeviceAskClear ? { onDeviceAskClear: options.onDeviceAskClear } : {}),
       pluginSync,
-      runtimeVersion: RUNTIME_VERSION,
+      runtimeVersion,
       ...(started.shellModule ? { shellModule: started.shellModule } : {}),
     });
     const running = connection;

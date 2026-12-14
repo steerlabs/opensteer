@@ -58,23 +58,47 @@ describe("what a remote computer's updates offer", () => {
     expect(shown.action).toMatchObject({
       label: "Update to 0.1.401",
       intent: { action: "update" },
+      confirm: {
+        title: "Update all your devices?",
+        confirmLabel: "Update",
+        plan: { targetVersion: "0.1.401", description: "Opensteer 0.1.401" },
+        body: expect.stringContaining("Studio Mac updates to 0.1.401 and restarts."),
+      },
     });
     expect(shown.channelAction).toMatchObject({
       label: "Switch to Beta",
       intent: { action: "channel", channel: "beta" },
+      confirm: {
+        title: "Switch all your computers to Beta?",
+        confirmLabel: "Switch to Beta",
+        body: expect.stringContaining("Studio Mac switches first and may restart to update."),
+      },
     });
     for (const action of [shown.action, shown.channelAction]) {
       if (action?.kind !== "request") throw new Error("Expected a confirmed action.");
-      expect(action.confirm.body).toContain("Opensteer on Studio Mac restarts");
-      expect(action.confirm.body).toContain("restarts. Agents running there are interrupted");
-      expect(action.confirm.body).toContain("interrupted and can resume");
+      expect(action.confirm.body).toContain("Agents pause during the restart and pick up after.");
+      expect(action.confirm.body).toContain("Your other computers follow");
     }
+  });
+
+  it("explains the check without promising a restart or reusing a failed download's target", () => {
+    const action = view({
+      status: status({
+        state: state({ status: "error", failed: "download", availableVersion: "0.1.401" }),
+      }),
+    }).action;
+    if (action?.kind !== "request") throw new Error("Expected a confirmed action.");
+    expect(action.confirm.plan?.targetVersion).toBeNull();
+    expect(action.confirm.body).toContain("restarts if one is available");
+    expect(action.confirm.body).toContain("Phones update from their app store.");
+    expect(action.confirm.body).not.toContain("0.1.401");
   });
 
   it("warns that switching to a Stable behind this version only saves the choice", () => {
     const action = view({ status: status({ state: state({ channel: "beta" }) }) }).channelAction;
     if (action?.kind !== "request") throw new Error("Expected a confirmed action.");
     expect(action.label).toBe("Switch to Stable");
+    expect(action.confirm.title).toBe("Switch all your computers to Stable?");
     expect(action.confirm.body).toContain("updates resume when Stable catches up");
   });
 

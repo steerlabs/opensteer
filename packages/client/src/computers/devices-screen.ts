@@ -151,6 +151,13 @@ export function isPhoneMachine(machine: Pick<MachineSummary, "kind" | "phoneDisp
   );
 }
 
+/** Older computers reported a placeholder build. Phones have their own update path. */
+export function computerVersionLine(machine: MachineSummary): string | null {
+  if (machine.kind !== "computer" && machine.kind !== "home") return null;
+  const version = machine.runtimeVersion;
+  return version && version !== "0.0.0" ? `${deviceWords("home.version")} ${version}` : null;
+}
+
 /** One Device's row: its status first, then what agents may use on it when it is online. */
 export function deviceScreenRow(
   machine: MachineSummary,
@@ -539,9 +546,10 @@ export function serverHomeFacts(input: {
     address: input.publicOrigin
       ? { label: deviceWords("home.address"), value: input.publicOrigin }
       : null,
-    version: input.homeMachine?.runtimeVersion
-      ? { label: deviceWords("home.version"), value: input.homeMachine.runtimeVersion }
-      : null,
+    version:
+      input.homeMachine?.runtimeVersion && input.homeMachine.runtimeVersion !== "0.0.0"
+        ? { label: deviceWords("home.version"), value: input.homeMachine.runtimeVersion }
+        : null,
     owner:
       (input.role ?? (input.personal ? "owner" : null)) === "owner"
         ? deviceWords("home.owner")

@@ -12,6 +12,7 @@ import {
   cloudSuggestionDismissed,
   cloudSuggestionShown,
   cloudSuggestionVisible,
+  computerVersionLine,
   deviceScreenRow,
   devicesScreen,
   cloudComputerDeployments,
@@ -547,6 +548,33 @@ describe("the asleep moment", () => {
     expect(
       asleepToolFailure({ state: "failed", arguments: {}, output: { text: "asleep" } }, machines),
     ).toBeNull();
+  });
+});
+
+describe("a computer's Opensteer version", () => {
+  it("shows the build on the main computer and its followers", () => {
+    expect(computerVersionLine({ ...home, runtimeVersion: "1.2.3" })).toBe("Version 1.2.3");
+    expect(computerVersionLine(machine("Air", { runtimeVersion: "1.2.4-insider" }))).toBe(
+      "Version 1.2.4-insider",
+    );
+  });
+
+  it("omits missing and placeholder builds, including in server facts", () => {
+    for (const runtimeVersion of [null, "0.0.0"]) {
+      expect(computerVersionLine(machine("Air", { runtimeVersion }))).toBeNull();
+      expect(
+        serverHomeFacts({
+          publicOrigin: null,
+          homeMachine: { runtimeVersion },
+          personal: true,
+        }).version,
+      ).toBeNull();
+    }
+  });
+
+  it("keeps phone builds out of computer facts", () => {
+    for (const kind of ["phone", "agent-phone"] as const)
+      expect(computerVersionLine(machine("Phone", { kind, runtimeVersion: "1.2.3" }))).toBeNull();
   });
 });
 

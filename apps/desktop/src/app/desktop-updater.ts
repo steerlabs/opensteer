@@ -4,7 +4,9 @@ import { app, autoUpdater as nativeUpdater, powerMonitor } from "electron";
 import { autoUpdater } from "electron-updater";
 import {
   DesktopUpdateChannelSchema,
+  resolveDesktopAppBranding,
   type DesktopUpdateChannel,
+  type DesktopUpdateFollows,
   type DesktopUpdateMode,
   type DesktopUpdateState,
   type DesktopUpdateUnavailableReason,
@@ -56,6 +58,66 @@ export async function handOffDesktopUpdate(options: {
       reject(error);
     }
   });
+}
+
+/**
+ * The account's main computer, as a computer that follows it last read it. A follower keeps its
+ * channel and installs only its exact release, so it never runs ahead of it.
+ */
+export interface DesktopUpdateLeader {
+  readonly name: string;
+  /**
+   * The version it runs; null until a follower first reads it, when this copy waits rather than
+   * update on its own and risk running ahead of it.
+   */
+  readonly version: string | null;
+  /** Its update channel, which a follower keeps as its own; null until read. */
+  readonly channel: DesktopUpdateChannel | null;
+  /** Whether the last read reached it; one out of reach keeps its last known version. */
+  readonly reachable: boolean;
+}
+
+/** A published Desktop release version: `X.Y.Z` on Stable, `X.Y.Z-insider` on Beta. */
+const DesktopReleaseVersionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-insider)?$/u;
+
+/**
+ * The download folder of one exact Desktop release, tagged as `scripts/desktop-public-release.ts`
+ * tags it: Stable `desktop-v<version>`, Beta `v<version>` (a Beta version ends in `-insider`).
+ * Its update metadata (`latest-mac.yml`, `insider-mac.yml`, …) offers that release alone.
+ */
+export function desktopReleaseFeedUrl(
+  updates: Pick<DesktopUpdates, "owner" | "repo" | "host">,
+  version: string,
+): string | null {
+  if (!DesktopReleaseVersionPattern.test(version)) return null;
+  const tag = version.endsWith("-insider") ? `v${version}` : `desktop-v${version}`;
+  return `https://${updates.host ?? "github.com"}/${updates.owner}/${updates.repo}/releases/download/${tag}/`;
+}
+
+/**
+ * This copy against the version a follower matches. Stable and Beta of the same release
+ * (`0.1.9` and `0.1.9-insider`) are one release line, so the Stable copy is not ahead.
+ */
+export function desktopFollowRelation(
+  current: string,
+  leader: string,
+): DesktopUpdateFollows["relation"] {
+  const compared = compareSemver(current, leader);
+  if (compared === null) return "unknown";
+  if (compared < 0) return "behind";
+  if (compared === 0) return "matched";
+  const core = (version: string) => version.trim().replace(/^v/u, "").split(/[-+]/u)[0];
+  return core(current) === core(leader) ? "matched" : "ahead";
+}
+
+/** What offers and downloads belong to: the channel's feed, one pinned release, or none yet. */
+function desktopFeedKey(feed: {
+  readonly pin: string | null;
+  readonly pending: boolean;
+  readonly channel: DesktopUpdateChannel;
+}): string {
+  if (feed.pending) return "pending";
+  return feed.pin ? `release:${feed.pin}` : feed.channel;
 }
 
 export interface DesktopUpdateAction {
@@ -190,17 +252,39 @@ export class DesktopUpdater {
   #stopped = false;
   #lastCheckAt: number | null = null;
   #reservation: { owner: "local" | "remote"; done: Promise<void>; release(): void } | null = null;
-  /** The zip MacUpdater's loopback server currently holds ready to hand to Squirrel. */
+  /**
+   * The zip MacUpdater's loopback server currently holds ready to hand to Squirrel, from the feed
+   * (`#feedKey`) that offered it.
+   */
   #downloaded: {
-    readonly channel: DesktopUpdateChannel;
+    readonly feed: string;
     readonly version: string;
     readonly filePath: string | null;
   } | null = null;
-  /** Minimum version required when retrying a failed cache-missing recovery on a channel. */
+  /** Minimum version required when retrying a failed cache-missing recovery on a feed. */
   #recoveryFloor: {
-    readonly channel: DesktopUpdateChannel;
+    readonly feed: string;
     readonly version: string;
   } | null = null;
+  /**
+   * The offer electron-updater holds for `downloadUpdate()`, and the feed it came from: the
+   * library keeps an offer across checks that find nothing, so a download proves its source.
+   */
+  #offer: { readonly feed: string; readonly version: string } | null = null;
+  /** The account's main computer this copy follows, as last read; null while it is independent. */
+  #leader: DesktopUpdateLeader | null = null;
+  /** The release the feed is pinned to while following; null on the channel's own feed. */
+  #pin: string | null = null;
+  /** Following a main computer whose version is not known yet: no feed, no downloads. */
+  #pending = false;
+  /** A restart to this version started moments ago and may still be installing. */
+  #installPending: string | null = null;
+  #installRecordRead: Promise<void> = Promise.resolve();
+  /** The pinned release electron-updater's provider points at; null for the staged config's. */
+  #providerPin: string | null = null;
+  #following: Promise<void> | null = null;
+  #followAgain = false;
+  readonly #updates: Pick<DesktopUpdates, "owner" | "repo" | "host"> | undefined;
   readonly #preference: {
     channel: DesktopUpdateChannel;
     save(channel: DesktopUpdateChannel): Promise<void>;
@@ -222,6 +306,7 @@ export class DesktopUpdater {
     readonly log: ShutdownLog;
   }) {
     this.#log = options.log;
+    this.#updates = options.updates;
     this.#installRecordPath = options.installRecordPath;
     this.#preference = options.preference ?? { channel: "stable", save: async () => undefined };
     const supportedPlatform =
@@ -250,7 +335,7 @@ export class DesktopUpdater {
     // The provider and cache name come from the staged app-update.yml.
     // Suppress library logs: they include URLs, local paths and staging identifiers.
     autoUpdater.logger = null;
-    this.#applyChannel();
+    this.#applyFeed();
     autoUpdater.autoDownload = false;
     // Keep Squirrel.Mac unarmed until clean shutdown succeeds inside quitAndInstall(),
     // so ordinary quits never install and failed shutdowns can relaunch without racing ShipIt.
@@ -361,10 +446,13 @@ export class DesktopUpdater {
       wakePending = false;
       wakeNotBefore = 0;
       schedule(desktopUpdateCheckIntervalMs);
-      if (this.#checkable()) void this.#check(false);
+      // A follower reads only its main computer's release, and only while it is behind it.
+      if (!this.#settled() || (this.#pin && this.#state.follows?.relation === "behind"))
+        this.#reconcileFollow();
+      else if (!this.#pin && !this.#pending && this.#checkable()) void this.#check(false);
     };
     schedule(desktopUpdateFirstCheckMs);
-    void this.#checkLastInstall(signal);
+    this.#installRecordRead = this.#checkLastInstall(signal).catch(() => undefined);
     const resume = () => {
       if (this.#stopped || untilStale(desktopUpdateResumeCooldownMs) > 0) return;
       wakePending = true;
@@ -417,12 +505,14 @@ export class DesktopUpdater {
     const last = await readNotAppliedUpdate(recordPath, this.#state.currentVersion);
     if (!last || signal.aborted) return;
     if (last.pendingMs > 0) {
+      this.#installPending = last.version;
       // The installer usually ends this process before then.
       const timer = setTimeout(() => void this.#checkLastInstall(signal), last.pendingMs);
       timer.unref?.();
       signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
       return;
     }
+    this.#installPending = null;
     this.#log("desktop.update.not-applied", {});
     this.#set({ notAppliedVersion: last.version });
   }
@@ -435,25 +525,56 @@ export class DesktopUpdater {
   }
 
   async #queryFeed(): Promise<Awaited<ReturnType<typeof autoUpdater.checkForUpdates>>> {
+    // The main computer's version decides what this copy may install: until then, no feed.
+    if (this.#pending) throw new Error("Waiting for the main computer's version.");
     this.#lastCheckAt = Date.now();
     this.#log("desktop.update.checking", {});
-    this.#applyChannel();
+    this.#applyFeed();
+    const feed = this.#feedKey();
     this.#checking = true;
     try {
-      return await autoUpdater.checkForUpdates();
+      const result = await autoUpdater.checkForUpdates();
+      if (result?.isUpdateAvailable) this.#offer = { feed, version: result.updateInfo.version };
+      return result;
     } finally {
       this.#checking = false;
     }
   }
 
+  /** What offers and downloads belong to: the channel's feed, or one pinned release. */
+  #feedKey(): string {
+    return desktopFeedKey({ pin: this.#pin, pending: this.#pending, channel: this.#state.channel });
+  }
+
+  /** The feed the main computer last read calls for, which `#applyLeader` moves this copy to. */
+  #desiredFollow(): { pin: string | null; pending: boolean; channel: DesktopUpdateChannel } {
+    const leader = this.#leader;
+    const channel = leader?.channel ?? this.#state.channel;
+    if (!leader) return { pin: null, pending: false, channel };
+    if (leader.version === null) return { pin: null, pending: true, channel };
+    const pin =
+      desktopFollowRelation(this.#state.currentVersion, leader.version) !== "unknown" &&
+      this.#updates &&
+      desktopReleaseFeedUrl(this.#updates, leader.version)
+        ? leader.version
+        : null;
+    return { pin, pending: false, channel };
+  }
+
+  /** False while a change of main computer or its version waits to be applied. */
+  #settled(): boolean {
+    const desired = this.#desiredFollow();
+    return desktopFeedKey(desired) === this.#feedKey() && desired.channel === this.#state.channel;
+  }
+
   #recordRecoveryFloor(version: string): void {
-    const channel = this.#state.channel;
+    const feed = this.#feedKey();
     if (
       !this.#recoveryFloor ||
-      this.#recoveryFloor.channel !== channel ||
+      this.#recoveryFloor.feed !== feed ||
       supersedesVersion(version, this.#recoveryFloor.version)
     ) {
-      this.#recoveryFloor = { channel, version };
+      this.#recoveryFloor = { feed, version };
     }
   }
 
@@ -462,8 +583,7 @@ export class DesktopUpdater {
     | { readonly status: "missing"; readonly version: string }
     | { readonly status: "ready"; readonly version: string }
   > {
-    if (!this.#downloaded || this.#downloaded.channel !== this.#state.channel)
-      return { status: "none" };
+    if (!this.#downloaded || this.#downloaded.feed !== this.#feedKey()) return { status: "none" };
     const { version, filePath } = this.#downloaded;
     if (filePath) {
       const exists = await access(filePath).then(
@@ -486,7 +606,7 @@ export class DesktopUpdater {
 
   #effectiveRecoveryFloor(explicit?: string): string | null {
     const channelFloor =
-      this.#recoveryFloor?.channel === this.#state.channel ? this.#recoveryFloor.version : null;
+      this.#recoveryFloor?.feed === this.#feedKey() ? this.#recoveryFloor.version : null;
     if (!explicit) return channelFloor;
     if (!channelFloor) return explicit;
     return supersedesVersion(channelFloor, explicit) ? channelFloor : explicit;
@@ -538,9 +658,7 @@ export class DesktopUpdater {
       this.#recoveryFloor = null;
       this.#log("desktop.update.not-available", {});
       this.#set({
-        // With downgrades disabled, an unavailable unequal version is older.
-        status:
-          latestVersion && latestVersion !== this.#state.currentVersion ? "ahead" : "up-to-date",
+        status: this.#notAvailableStatus(latestVersion),
         availableVersion: null,
         latestVersion,
         downloadPercent: null,
@@ -596,6 +714,32 @@ export class DesktopUpdater {
   }
 
   async #transferUpdate(options?: { readonly restoreOnFailure?: boolean }): Promise<void> {
+    const offer = this.#offer;
+    const expected = this.#state.availableVersion;
+    if (
+      !offer ||
+      offer.feed !== this.#feedKey() ||
+      !expected ||
+      !sameVersion(offer.version, expected) ||
+      (this.#pin !== null && !sameVersion(offer.version, this.#pin)) ||
+      !this.#settled()
+    ) {
+      // electron-updater would download an offer from another feed: a channel or main computer
+      // this copy no longer follows, or a newer release than the one it follows.
+      this.#log("desktop.update.offer-stale", {});
+      this.#offer = null;
+      const previous = this.#downloaded;
+      if (options?.restoreOnFailure && previous && previous.feed === this.#feedKey())
+        this.#set({
+          status: "downloaded",
+          availableVersion: previous.version,
+          latestVersion: this.#state.latestVersion ?? previous.version,
+          downloadPercent: null,
+          failed: null,
+        });
+      else if (this.#state.status === "downloading") this.#failDownload();
+      return;
+    }
     const previous = this.#downloaded;
     const backupPath = previous?.filePath ? await this.#backupArchive(previous.filePath) : null;
     this.#downloaded = null;
@@ -626,7 +770,7 @@ export class DesktopUpdater {
         if (backupPath) await rm(backupPath, { force: true }).catch(() => undefined);
         if (canRestore && restored) {
           this.#downloaded = previous;
-          if (options?.restoreOnFailure && previous.channel === this.#state.channel) {
+          if (options?.restoreOnFailure && previous.feed === this.#feedKey()) {
             this.#set({
               status: "downloaded",
               availableVersion: previous.version,
@@ -696,8 +840,8 @@ export class DesktopUpdater {
         this.#set({ status: this.#enabled ? "error" : "unavailable", failed: "check" });
         throw new Error("Couldn't save update channel.");
       }
-      if (this.#recoveryFloor?.channel !== channel) this.#recoveryFloor = null;
       this.#set({ channel });
+      if (this.#recoveryFloor?.feed !== this.#feedKey()) this.#recoveryFloor = null;
       if (this.#enabled) await this.#performCheck(true);
     });
     return this.#state;
@@ -708,6 +852,10 @@ export class DesktopUpdater {
   }
 
   setChannel(channel: DesktopUpdateChannel): Promise<DesktopUpdateState> {
+    if (this.#leader)
+      return Promise.reject(
+        new Error(`Beta updates are set on ${this.#leader.name} for all your computers.`),
+      );
     if (this.#state.status === "downloading")
       return Promise.reject(
         new Error("Wait for the current download to finish before changing update channel."),
@@ -717,9 +865,7 @@ export class DesktopUpdater {
 
   async #downloadWithFloor(refresh: boolean): Promise<void> {
     const minimumVersion =
-      this.#recoveryFloor?.channel === this.#state.channel
-        ? this.#recoveryFloor.version
-        : undefined;
+      this.#recoveryFloor?.feed === this.#feedKey() ? this.#recoveryFloor.version : undefined;
     await this.#download(minimumVersion ? { refresh, minimumVersion } : { refresh });
   }
 
@@ -834,14 +980,14 @@ export class DesktopUpdater {
   ): Promise<void> {
     const priorStaged =
       options.refresh && this.#state.status === "downloaded" && this.#state.availableVersion
-        ? { channel: this.#state.channel, version: this.#state.availableVersion }
+        ? { feed: this.#feedKey(), version: this.#state.availableVersion }
         : null;
     while (this.#operation) await this.#operation;
     if (this.#stopped) throw new Error("The desktop update is no longer ready.");
     if (
       priorStaged &&
       this.#state.status === "available" &&
-      this.#state.channel === priorStaged.channel &&
+      this.#feedKey() === priorStaged.feed &&
       this.#state.availableVersion &&
       supersedesVersion(this.#state.availableVersion, priorStaged.version)
     ) {
@@ -908,6 +1054,8 @@ export class DesktopUpdater {
       }
       throw new Error("The desktop update is no longer ready.");
     }
+    // The main computer changed while this restart waited: its staged release may not be the one.
+    if (!this.#settled()) throw new Error("The desktop update is no longer ready.");
     await install();
   }
 
@@ -944,11 +1092,152 @@ export class DesktopUpdater {
     }
   }
 
-  #applyChannel(): void {
-    autoUpdater.channel = this.#state.channel === "stable" ? "latest" : "insider";
-    autoUpdater.allowPrerelease = this.#state.channel === "beta";
+  /**
+   * Points electron-updater at the channel's feed, or while following at the one release the
+   * main computer runs: its metadata file is named by that release's own channel.
+   */
+  #applyFeed(): void {
+    const track = this.#pin ? resolveDesktopAppBranding(this.#pin).track : this.#state.channel;
+    const url = this.#pin && this.#updates ? desktopReleaseFeedUrl(this.#updates, this.#pin) : null;
+    if (url && this.#providerPin !== this.#pin) {
+      autoUpdater.setFeedURL({ provider: "generic", url });
+      this.#providerPin = this.#pin;
+    } else if (!url && this.#providerPin !== null && this.#updates) {
+      // The staged app-update.yml's provider; its signing and cache settings are read from disk.
+      autoUpdater.setFeedURL({
+        provider: "github",
+        owner: this.#updates.owner,
+        repo: this.#updates.repo,
+        ...(this.#updates.host ? { host: this.#updates.host } : {}),
+      });
+      this.#providerPin = null;
+    }
+    autoUpdater.channel = track === "stable" ? "latest" : "insider";
+    autoUpdater.allowPrerelease = track === "beta";
     // The channel setter enables downgrades; this must come last.
     autoUpdater.allowDowngrade = false;
+  }
+
+  /**
+   * Follows the account's main computer, or with null stops following it. Its channel becomes
+   * this copy's, its release is the only one this copy downloads, and while this copy is behind
+   * it downloads that release on its own; the background update installs it.
+   */
+  follow(leader: DesktopUpdateLeader | null): void {
+    if (this.#stopped) return;
+    this.#leader = leader;
+    const follows: DesktopUpdateFollows | null = leader
+      ? {
+          name: leader.name,
+          version: leader.version,
+          relation:
+            leader.version === null
+              ? "unknown"
+              : desktopFollowRelation(this.#state.currentVersion, leader.version),
+          reachable: leader.reachable,
+        }
+      : null;
+    const previous = this.#state.follows ?? null;
+    if (
+      previous?.name !== follows?.name ||
+      previous?.version !== follows?.version ||
+      previous?.relation !== follows?.relation ||
+      previous?.reachable !== follows?.reachable
+    )
+      this.#set({ follows });
+    this.#reconcileFollow();
+  }
+
+  /** One pass at a time; a change while one runs gets one more pass. */
+  #reconcileFollow(): void {
+    if (!this.#enabled || this.#stopped) return;
+    if (this.#following) {
+      this.#followAgain = true;
+      return;
+    }
+    this.#following = (async () => {
+      do {
+        this.#followAgain = false;
+        try {
+          await this.#reserve("local", () => this.#applyLeader());
+        } catch {
+          this.#log("desktop.update.follow-deferred", {});
+          // A remote update holds the updater: apply the change once it lets go.
+          const remote = this.#reservation?.owner === "remote" ? this.#reservation.done : null;
+          if (remote && !this.#stopped) {
+            await remote;
+            this.#followAgain = true;
+          }
+        }
+      } while (this.#followAgain && !this.#stopped);
+    })().finally(() => {
+      this.#following = null;
+    });
+  }
+
+  async #applyLeader(): Promise<void> {
+    while (this.#operation) await this.#operation;
+    await this.#installRecordRead;
+    if (this.#stopped) return;
+    const desired = this.#desiredFollow();
+    const wasFollowing = this.#pin !== null || this.#pending;
+    if (!this.#settled()) {
+      await this.#exclusive(async () => {
+        if (desired.channel !== this.#state.channel)
+          await this.#preference
+            .save(desired.channel)
+            .catch(() => this.#log("desktop.update.channel-save-failed", {}));
+        this.#pin = desired.pin;
+        this.#pending = desired.pending;
+        // Another feed: what the last one offered or staged is not this copy's to install.
+        this.#set({
+          channel: desired.channel,
+          status: "idle",
+          availableVersion: null,
+          latestVersion: null,
+          downloadPercent: null,
+          failed: null,
+        });
+      });
+      if (this.#stopped) return;
+      if (!desired.pin && !desired.pending && wasFollowing) {
+        await this.#check(false);
+        return;
+      }
+    }
+    const pin = this.#pin;
+    if (!pin) return;
+    const relation = this.#state.follows?.relation;
+    if (relation === "matched" || relation === "ahead") {
+      const status = relation === "matched" ? "up-to-date" : "ahead";
+      if (this.#state.status !== status || this.#state.latestVersion !== pin)
+        this.#set({
+          status,
+          availableVersion: null,
+          latestVersion: pin,
+          downloadPercent: null,
+          failed: null,
+        });
+      return;
+    }
+    // A restart to this release may still be installing, or already left the old version
+    // running: either way, downloading it again on its own could relaunch in a loop.
+    if (
+      (this.#installPending && sameVersion(this.#installPending, pin)) ||
+      (this.#state.notAppliedVersion && sameVersion(this.#state.notAppliedVersion, pin))
+    )
+      return;
+    if (this.#state.status === "downloaded" && (await this.#retainedDownloadForChannel())) return;
+    // Always a fresh read first: what electron-updater holds may be an offer this copy refused.
+    await this.#check(false);
+    await this.#downloadWithFloor(false);
+  }
+
+  /** With downgrades disabled, an unavailable unequal version is older. */
+  #notAvailableStatus(latestVersion: string | null): "ahead" | "up-to-date" {
+    if (!latestVersion || latestVersion === this.#state.currentVersion) return "up-to-date";
+    if (this.#pin && this.#state.follows?.relation === "matched") return "up-to-date";
+    return "ahead";
   }
 
   #checkable(): boolean {
@@ -968,7 +1257,7 @@ export class DesktopUpdater {
       if (result?.isUpdateAvailable) {
         const downloadedForChannel = await this.#retainedDownloadForChannel();
         const recoveryFloor =
-          this.#recoveryFloor?.channel === this.#state.channel ? this.#recoveryFloor.version : null;
+          this.#recoveryFloor?.feed === this.#feedKey() ? this.#recoveryFloor.version : null;
         if (
           downloadedForChannel &&
           (!latestVersion || !supersedesVersion(latestVersion, downloadedForChannel))
@@ -1003,9 +1292,7 @@ export class DesktopUpdater {
         this.#recoveryFloor = null;
         this.#log("desktop.update.not-available", {});
         this.#set({
-          // With downgrades disabled, an unavailable unequal version is older.
-          status:
-            latestVersion && latestVersion !== this.#state.currentVersion ? "ahead" : "up-to-date",
+          status: this.#notAvailableStatus(latestVersion),
           availableVersion: null,
           latestVersion,
           failed: null,
@@ -1037,7 +1324,7 @@ export class DesktopUpdater {
 
   #markDownloaded(filePath: string | null = null): void {
     const version = this.#state.availableVersion;
-    if (version) this.#downloaded = { channel: this.#state.channel, version, filePath };
+    if (version) this.#downloaded = { feed: this.#feedKey(), version, filePath };
     this.#recoveryFloor = null;
     this.#log("desktop.update.downloaded", {});
     this.#set({ status: "downloaded", downloadPercent: null, failed: null });

@@ -43,15 +43,14 @@ export function GeneralSection({ view }: { readonly view: SettingsView }) {
       <SettingsGroup heading="System" headingId="settings-general-system">
         <InterfaceGroup />
         <ProblemsGroup />
-        <AboutOpensteer />
+        <AboutOpensteer mainComputer={view.facts.onThisComputer} />
       </SettingsGroup>
       <RemoteDesktopUpdateSection view={view} />
     </>
   );
 }
 
-/** The local app and the computer hosting a remote session can update independently. */
-function AboutOpensteer() {
+function AboutOpensteer({ mainComputer }: { readonly mainComputer: boolean }) {
   const updates = useDesktopUpdatesBridge();
   const summary = desktopUpdateSummary(useDesktopUpdateActivity(updates));
   return (
@@ -62,7 +61,7 @@ function AboutOpensteer() {
       status={summary?.label}
       attention={summary?.attention ?? false}
     >
-      {updates && summary ? <DesktopUpdatesRow /> : null}
+      {updates && summary ? <DesktopUpdatesRow mainComputer={mainComputer} /> : null}
       <a
         className="settings-website"
         href="https://github.com/steerlabs/opensteer"

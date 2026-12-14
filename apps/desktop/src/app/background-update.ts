@@ -9,21 +9,25 @@ export const hiddenRelaunchFreshMs = 5 * 60_000;
 
 /**
  * Squirrel installs a staged update on quit, and the person rarely quits now.
- * So a staged update installs once nobody is looking at the window and
- * nothing is using this Mac. A remote update installs itself through the
- * Host's own path, and with the window open the person's Restart button
- * stays the way in.
+ * A staged update waits for work to finish and the window to hide, unless
+ * the main computer refuses this version, when only work needs to finish.
+ * A remote update installs itself through the Host's own path.
  */
 export function backgroundUpdateDue(input: {
-  readonly state: Pick<DesktopUpdateState, "reservedBy" | "status">;
+  readonly state: Pick<
+    DesktopUpdateState,
+    "availableVersion" | "notAppliedVersion" | "reservedBy" | "status"
+  >;
   readonly windowVisible: boolean;
+  readonly urgent?: boolean;
   readonly activeWork: boolean;
   readonly stopping: boolean;
 }): boolean {
   return (
     input.state.status === "downloaded" &&
     input.state.reservedBy !== "remote" &&
-    !input.windowVisible &&
+    input.state.notAppliedVersion !== input.state.availableVersion &&
+    (!input.windowVisible || input.urgent === true) &&
     !input.activeWork &&
     !input.stopping
   );
@@ -41,6 +45,7 @@ export interface DesktopBackgroundUpdateOptions {
    */
   readonly install: (stillDue: () => Promise<boolean>) => Promise<void>;
   readonly windowVisible: () => boolean;
+  readonly urgent?: () => boolean;
   /** True only when nothing can be using this Mac; unknown is not idle. */
   readonly idle: () => Promise<boolean>;
   readonly stopping: () => boolean;
@@ -93,6 +98,7 @@ export class DesktopBackgroundUpdate {
     return backgroundUpdateDue({
       state: this.#options.updater.state(),
       windowVisible: this.#options.windowVisible(),
+      urgent: this.#options.urgent?.() ?? false,
       activeWork: !idle,
       stopping: this.#options.stopping() || this.#stopped,
     });

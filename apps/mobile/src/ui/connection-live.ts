@@ -15,9 +15,6 @@ import { useCallback, useSyncExternalStore } from "react";
  * (`connection-status.ts`) and gates do.
  */
 
-/** Where a person gets a newer Opensteer. */
-export const downloadPage = "https://opensteer.com/download";
-
 /**
  * Connections a person asked to try now, until that attempt ends: the pill
  * says "Reconnecting…" at once instead of the reason the last attempt failed.
