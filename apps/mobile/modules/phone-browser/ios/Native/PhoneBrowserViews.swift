@@ -21,24 +21,6 @@ final class BrowserWebView: WKWebView {
   override func layoutSubviews() { super.layoutSubviews(); geometryChanged?() }
 }
 
-extension WKWebView {
-  /// Effective content insets shared across scroll pinning, normalized page scroll events,
-  /// recovery anchors, and reported geometry on both iOS 26+ (`obscuredContentInsets`) and pre-26.
-  @MainActor var effectiveContentInsets: UIEdgeInsets {
-    let scrollInset = scrollView.adjustedContentInset
-    if #available(iOS 26, *) {
-      let obscured = obscuredContentInsets
-      return UIEdgeInsets(
-        top: max(scrollInset.top, obscured.top),
-        left: max(scrollInset.left, obscured.left),
-        bottom: max(scrollInset.bottom, obscured.bottom),
-        right: max(scrollInset.right, obscured.right)
-      )
-    }
-    return scrollInset
-  }
-}
-
 private final class KeyboardObserverBag: @unchecked Sendable {
   private var tokens: [NSObjectProtocol] = []
   func add(_ token: NSObjectProtocol) { tokens.append(token) }
@@ -226,39 +208,7 @@ final class PhoneBrowserHostView: ExpoView {
       return
     }
     insetsPending = false
-    let next = barInsets ?? .zero
-    let scroll = web.scrollView
-    let previousTop = Double(web.effectiveContentInsets.top)
-    let currentOffset = Double(scroll.contentOffset.y)
-    let activeScroll = scroll.isTracking || scroll.isDecelerating
-    let isRefreshing = refreshing || refresh.isRefreshing
-    UIView.performWithoutAnimation {
-      if #available(iOS 26, *) {
-        if web.obscuredContentInsets != next { web.obscuredContentInsets = next }
-      } else {
-        if scroll.contentInset != next { scroll.contentInset = next }
-        if scroll.verticalScrollIndicatorInsets != next { scroll.verticalScrollIndicatorInsets = next }
-      }
-      let nextTop = Double(web.effectiveContentInsets.top)
-      if let pinnedOffset = ObscuredInsetPin.offset(
-        previousTop: previousTop,
-        nextTop: nextTop,
-        offset: currentOffset,
-        tracking: activeScroll,
-        refreshing: isRefreshing
-      ) {
-        scroll.contentOffset.y = CGFloat(pinnedOffset)
-      }
-    }
-    if #available(iOS 26, *) {
-      // Soft pocket only where a bar floats; extent follows the obscured inset.
-      scroll.topEdgeEffect.style = .soft
-      scroll.topEdgeEffect.isHidden = next.top == 0
-      scroll.bottomEdgeEffect.style = .soft
-      scroll.bottomEdgeEffect.isHidden = next.bottom == 0
-      scroll.leftEdgeEffect.isHidden = true
-      scroll.rightEdgeEffect.isHidden = true
-    }
+    web.setBrowserInsets(barInsets ?? .zero, refreshing: refreshing || refresh.isRefreshing)
     if #available(iOS 17, *), let tabId, let tab = PhoneBrowserPool.shared.tabs[tabId], tab.webView === web {
       _ = PhoneBrowserPool.shared.geometry(tab)
     }
@@ -305,14 +255,7 @@ final class PhoneBrowserHostView: ExpoView {
     scrollObservation = nil
     lastScroll = nil
     insetsPending = false
-    if #available(iOS 26, *) {
-      web.obscuredContentInsets = .zero
-      web.scrollView.topEdgeEffect.isHidden = true
-      web.scrollView.bottomEdgeEffect.isHidden = true
-    } else {
-      web.scrollView.contentInset = .zero
-      web.scrollView.verticalScrollIndicatorInsets = .zero
-    }
+    web.setBrowserInsets(.zero, refreshing: refreshing || refresh.isRefreshing)
     web.allowsBackForwardNavigationGestures = false
     if web.scrollView.refreshControl === refresh {
       refresh.endRefreshing()
@@ -322,7 +265,7 @@ final class PhoneBrowserHostView: ExpoView {
   }
 
   private func scrolled(_ scroll: UIScrollView) {
-    let inset = page?.effectiveContentInsets ?? scroll.adjustedContentInset
+    let inset = scroll.adjustedContentInset
     let y = Double(scroll.contentOffset.y + inset.top)
     let end = Double(max(0, scroll.contentSize.height + inset.top + inset.bottom - scroll.bounds.height))
     let person = scroll.isTracking || scroll.isDecelerating
