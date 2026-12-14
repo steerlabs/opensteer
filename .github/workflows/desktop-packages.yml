@@ -57,6 +57,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-setup
+      - name: Install Linux computer use build dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libclang-dev libpipewire-0.3-dev libxkbcommon-dev nasm
       # The Windows and Linux computer use driver is Rust (apps/desktop/native/computer-use-rs),
       # which the package build compiles and stages. Hosted runners carry rustup; the
       # workspace's own rust-toolchain file, when it has one, names the toolchain.
@@ -79,6 +85,12 @@ jobs:
       - name: Build and package Opensteer
         shell: bash
         run: pnpm desktop:build-release:${{ matrix.platform }} --out "$RUNNER_TEMP/desktop-build" --unsigned
+      - name: Check Desktop against the compiled computer use driver
+        shell: bash
+        run: |
+          runner=()
+          if [[ "$RUNNER_OS" == Linux ]]; then runner=(xvfb-run -a); fi
+          "${runner[@]}" pnpm vitest run apps/desktop/src/computer-use/platform/driver-rust-interop.test.ts
       - name: Launch check
         if: matrix.platform == 'linux'
         shell: bash

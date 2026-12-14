@@ -335,6 +335,28 @@ pub struct HelloParams {
     )]
     pub video_profile: Option<u32>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[repr(u8)]
+pub enum MediaCodecName {
+    H264 = 1,
+    Jpeg = 2,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DriverMedia {
+    pub wire_version: u8,
+    pub codecs: Vec<MediaCodecName>,
+}
+impl DriverMedia {
+    pub fn with_jpeg_fallback(h264: bool) -> Self {
+        use MediaCodecName::*;
+        Self {
+            wire_version: crate::media::VERSION,
+            codecs: if h264 { vec![H264, Jpeg] } else { vec![Jpeg] },
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Hello {
@@ -359,6 +381,12 @@ pub struct Hello {
         deserialize_with = "optional"
     )]
     pub video_profile: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional"
+    )]
+    pub media: Option<DriverMedia>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

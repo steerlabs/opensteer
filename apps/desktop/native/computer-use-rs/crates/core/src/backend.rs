@@ -116,6 +116,9 @@ impl InputPermit {
 #[async_trait::async_trait]
 pub trait PlatformBackend: Send + Sync + 'static {
     fn capabilities(&self) -> DriverCapabilities;
+    fn media(&self) -> Option<DriverMedia> {
+        None
+    }
     fn session_status(&self) -> DesktopSessionStatus {
         self.status_changes().borrow().clone()
     }

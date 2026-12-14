@@ -33,6 +33,9 @@ impl PlatformBackend for TestDesktop {
             .result
             .capabilities
     }
+    fn media(&self) -> Option<DriverMedia> {
+        Some(DriverMedia::with_jpeg_fallback(true))
+    }
     fn permissions_get(&self) -> Vec<PermissionRemedy> {
         vec![]
     }
@@ -238,8 +241,25 @@ async fn close_interrupts_hung_provider() {
     assert!(rt.registry.lock().sessions.is_empty());
 }
 #[tokio::test]
-async fn lock_revokes_seat_and_capture() {
-    let (rt, backend, _) = setup().await;
+async fn hello_reports_the_encoder_even_without_a_requested_profile() {
+    let (rt, _, _) = setup().await;
+    let mut request: Request = fixture("request hello");
+    if let Method::Hello(p) = &mut request.method {
+        p.video_profile = None;
+    }
+    let hello = rt.dispatch(1, request).await.unwrap();
+    assert!(hello.get("videoProfile").is_none());
+    assert_eq!(
+        hello["media"],
+        json!({"wireVersion":1,"codecs":["h264","jpeg"]})
+    );
+    assert_eq!(
+        serde_json::to_string(&DriverMedia::with_jpeg_fallback(false)).unwrap(),
+        r#"{"wireVersion":1,"codecs":["jpeg"]}"#
+    );
+}
+
+async fn start_stream(rt: &SessionRuntime) -> Uuid {
     let mut resolve: Request = fixture("request display.resolve");
     if let Method::DisplayResolve(DisplayResolve {
         source: Source::TaskSession { app_key, .. },
@@ -255,7 +275,27 @@ async fn lock_revokes_seat_and_capture() {
         p.sources = vec![]
     }
     let reply = rt.dispatch(1, start).await.unwrap();
-    let token = serde_json::from_value(reply["attachmentToken"].clone()).unwrap();
+    serde_json::from_value(reply["attachmentToken"].clone()).unwrap()
+}
+#[tokio::test]
+async fn expired_token_is_refused_before_the_next_cleanup_tick() {
+    let (rt, _, _) = setup().await;
+    let token = start_stream(&rt).await;
+    rt.registry
+        .lock()
+        .streams
+        .values_mut()
+        .next()
+        .unwrap()
+        .created -= ATTACH_TIMEOUT;
+    assert!(rt.attach(token).is_err());
+    rt.maintain().await;
+    assert!(rt.registry.lock().streams.is_empty());
+}
+#[tokio::test]
+async fn lock_revokes_seat_and_capture() {
+    let (rt, backend, _) = setup().await;
+    let token = start_stream(&rt).await;
     let sink = rt.attach(token).unwrap();
     assert!(rt.attach(token).is_err());
     backend.tx.send_modify(|s| {

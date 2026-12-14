@@ -58,7 +58,7 @@ pub struct WindowsBackend {
     catalog: Arc<Catalog>,
     status: watch::Receiver<DesktopSessionStatus>,
     uia: Accessibility,
-    capture: bool,
+    media: Option<DriverMedia>,
     streams: Streams,
     input: Mutex<Input>,
 }
@@ -70,7 +70,8 @@ impl WindowsBackend {
             catalog,
             status,
             uia: Accessibility::new()?,
-            capture: capture::supported(),
+            media: capture::supported()
+                .then(|| DriverMedia::with_jpeg_fallback(encoder::h264_available())),
             streams: Streams::default(),
             input: Mutex::default(),
         })
@@ -94,16 +95,17 @@ impl WindowsBackend {
 #[async_trait::async_trait]
 impl PlatformBackend for WindowsBackend {
     fn capabilities(&self) -> DriverCapabilities {
+        let capture = self.media.is_some();
         DriverCapabilities {
             backend: DriverBackend::Windows,
             capture: CaptureCapabilities {
-                scopes: if self.capture {
+                scopes: if capture {
                     vec![CaptureScope::Window, CaptureScope::Display]
                 } else {
                     vec![]
                 },
-                occluded_windows: self.capture,
-                video: self.capture,
+                occluded_windows: capture,
+                video: capture,
                 consent: Consent::None,
             },
             input: InputCapabilities {
@@ -117,10 +119,13 @@ impl PlatformBackend for WindowsBackend {
                 installed: true,
                 launch: true,
             },
-            owner_input: self.capture,
-            owner_views: self.capture,
+            owner_input: capture,
+            owner_views: capture,
             apple: AppleCapabilities::default(),
         }
+    }
+    fn media(&self) -> Option<DriverMedia> {
+        self.media.clone()
     }
     fn status_changes(&self) -> watch::Receiver<DesktopSessionStatus> {
         self.status.clone()
@@ -152,7 +157,7 @@ impl PlatformBackend for WindowsBackend {
                 requestable: false,
             })
         }
-        if !self.capture {
+        if self.media.is_none() {
             remedies.push(PermissionRemedy {
                 code: WindowsGraphicsCaptureUnavailable,
                 blocks: vec![Block::Capture],

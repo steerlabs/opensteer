@@ -6,11 +6,9 @@ pub const MAX_FRAME: usize = 4 * 1024 * 1024;
 fn invalid(message: impl ToString) -> Error {
     Error::new(ErrorKind::InvalidData, message.to_string())
 }
-fn checked(n: usize) -> io::Result<usize> {
-    if n > MAX_FRAME {
-        return Err(invalid(format!(
-            "Computer use frame exceeds {MAX_FRAME} bytes"
-        )));
+fn checked(n: usize, limit: usize) -> io::Result<usize> {
+    if n > limit {
+        return Err(invalid(format!("Computer use frame exceeds {limit} bytes")));
     }
     Ok(n)
 }
@@ -26,7 +24,7 @@ pub fn encode<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
     value
         .serialize(&mut serde_json::Serializer::with_formatter(&mut buf, Js))
         .map_err(invalid)?;
-    let n = checked(buf.len() - 4)? as u32;
+    let n = checked(buf.len() - 4, MAX_FRAME)? as u32;
     buf[..4].copy_from_slice(&n.to_be_bytes());
     Ok(buf)
 }
@@ -34,7 +32,10 @@ pub fn decode<T: DeserializeOwned>(frame: &[u8]) -> io::Result<T> {
     let head = frame
         .get(..4)
         .ok_or_else(|| invalid("A computer use frame needs its 4-byte length"))?;
-    let n = checked(u32::from_be_bytes(head.try_into().unwrap()) as usize)?;
+    let n = checked(
+        u32::from_be_bytes(head.try_into().unwrap()) as usize,
+        MAX_FRAME,
+    )?;
     if frame.len() != 4 + n {
         return Err(invalid(
             "A computer use frame's length does not match its body",
@@ -44,12 +45,18 @@ pub fn decode<T: DeserializeOwned>(frame: &[u8]) -> io::Result<T> {
 }
 /// Clean EOF only between records. Partial prefixes and bodies are UnexpectedEof.
 pub async fn read_body<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Option<Vec<u8>>> {
+    read_prefixed(r, MAX_FRAME).await
+}
+pub(crate) async fn read_prefixed<R: AsyncRead + Unpin>(
+    r: &mut R,
+    limit: usize,
+) -> io::Result<Option<Vec<u8>>> {
     let mut prefix = [0; 4];
     if r.read(&mut prefix[..1]).await? == 0 {
         return Ok(None);
     }
     r.read_exact(&mut prefix[1..]).await?;
-    let mut buf = vec![0; checked(u32::from_be_bytes(prefix) as usize)?];
+    let mut buf = vec![0; checked(u32::from_be_bytes(prefix) as usize, limit)?];
     r.read_exact(&mut buf).await?;
     Ok(Some(buf))
 }

@@ -9,11 +9,7 @@ use driver_linux::LinuxBackend as Backend;
 #[cfg(windows)]
 use driver_windows::WindowsBackend as Backend;
 
-use driver_core::{
-    framing,
-    media::{Feedback, MediaSink},
-    *,
-};
+use driver_core::*;
 use std::{
     collections::HashSet,
     io,
@@ -21,11 +17,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    sync::mpsc,
-    task::JoinSet,
-};
+use tokio::{io::AsyncWriteExt, sync::mpsc, task::JoinSet};
 type Runtime = Arc<SessionRuntime>;
 
 #[tokio::main]
@@ -78,6 +70,7 @@ async fn main() -> io::Result<()> {
     tokio::spawn(async move { rt.monitor().await });
     let exit = CancellationToken::new();
     let mut clients = JoinSet::new();
+    let mut media_clients = JoinSet::new();
     let mut owner = 0;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
@@ -97,13 +90,22 @@ async fn main() -> io::Result<()> {
             client = video.accept() => {
                 let stream = client?;
                 let rt = runtime.clone();
-                clients.spawn(async move { let _ = media_client(stream, rt).await; });
+                media_clients.spawn(async move {
+                    media::serve(stream, |token| rt.attach(token)).await
+                });
             }
             Some(_) = clients.join_next() => {}
+            Some(_) = media_clients.join_next() => {}
         }
     }
     clients.shutdown().await;
     runtime.shutdown().await;
+    // Let stopped streams finish their last record and CLOSE on helper.exit.
+    // An idle peer still waiting to send OPEN must not keep the helper alive.
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        while media_clients.join_next().await.is_some() {}
+    })
+    .await;
     Ok(())
 }
 fn invalid() -> io::Error {
@@ -222,72 +224,5 @@ async fn serve(
         Some(result) = workers.join_next() => result.map_err(io::Error::other)?,
         result = reader => result,
         result = writer => result,
-    }
-}
-async fn media_client(mut stream: ipc::Connection, rt: Runtime) -> io::Result<()> {
-    let sink = tokio::time::timeout(Duration::from_secs(15), async {
-        for _ in 0..2 {
-            let bytes = framing::read_body(&mut stream).await?.ok_or_else(invalid)?;
-            let req = request(&bytes)?;
-            let id = req.id;
-            match req.method {
-                Method::Hello(_) => {
-                    let r = rt.dispatch(0, req).await;
-                    let accepted = r.is_ok();
-                    stream.write_all(&response(id, r)?).await?;
-                    if !accepted {
-                        return Err(invalid());
-                    }
-                }
-                Method::DisplayAttach(p) => {
-                    let result = rt.attach(p.token);
-                    let reply = response(
-                        id,
-                        result
-                            .as_ref()
-                            .map(|_| serde_json::json!({}))
-                            .map_err(Clone::clone),
-                    )?;
-                    stream.write_all(&reply).await?;
-                    return result.map_err(|_| invalid());
-                }
-                _ => return Err(invalid()),
-            }
-        }
-        Err(invalid())
-    })
-    .await
-    .map_err(|_| invalid())??;
-    let r = pump(stream, &sink).await;
-    sink.stop();
-    r
-}
-async fn pump(stream: ipc::Connection, sink: &MediaSink) -> io::Result<()> {
-    let (mut read, mut write) = tokio::io::split(stream);
-    let feedback = async {
-        loop {
-            let mut buf = [0; 16];
-            read.read_exact(&mut buf[..12]).await?;
-            let len = match buf[1] {
-                3 => 12,
-                2 | 4 => {
-                    read.read_exact(&mut buf[12..]).await?;
-                    16
-                }
-                _ => return Err(invalid()),
-            };
-            sink.feedback(Feedback::decode(&buf[..len], 1)?);
-        }
-    };
-    let frames = async {
-        while let Some(record) = sink.next().await? {
-            write.write_all(&record).await?
-        }
-        Ok(())
-    };
-    tokio::select! {
-        result = feedback => result,
-        result = frames => result,
-        _ = sink.stopped() => Ok(()),
     }
 }

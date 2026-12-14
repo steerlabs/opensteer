@@ -35,6 +35,13 @@ fn available() -> bool {
             && MFStartup(MF_VERSION, MFSTARTUP_FULL).is_ok()
     })
 }
+pub fn h264_available() -> bool {
+    let Ok(_com) = crate::Com::enter() else {
+        return false;
+    };
+    // Match the capture worker's NV12 to H.264 hardware and software transforms.
+    !candidates(true).is_empty() || !candidates(false).is_empty()
+}
 fn media_type(profile: Profile, subtype: GUID) -> Result<IMFMediaType> {
     unsafe {
         let t = MFCreateMediaType()?;

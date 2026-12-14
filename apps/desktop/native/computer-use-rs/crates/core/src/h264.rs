@@ -84,7 +84,8 @@ impl ParameterSets {
             key |= nal[0] & 31 == 5;
             picture |= matches!(nal[0] & 31, 1..=5)
         }
-        if !picture || key && (self.sps.is_empty() || self.pps.is_empty()) {
+        // Desktop reads the profile, constraints and level after the SPS NAL header.
+        if !picture || key && (self.sps.len() < 4 || self.pps.is_empty()) {
             return None;
         }
         let mut out = Vec::with_capacity(bytes.len() + self.sps.len() + self.pps.len() + 8);

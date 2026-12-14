@@ -7,6 +7,8 @@ use std::{
 };
 use tokio::sync::broadcast;
 
+const ATTACH_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub struct SessionRuntime {
     backend: Arc<dyn PlatformBackend>,
     registry: Mutex<SessionRegistry>,
@@ -119,8 +121,7 @@ impl SessionRuntime {
             }
             let mut streams = vec![];
             r.streams.retain(|id, s| {
-                if s.sink.stalled()
-                    || (s.token.is_some() && s.created.elapsed() >= Duration::from_secs(30))
+                if s.sink.stalled() || (s.token.is_some() && s.created.elapsed() >= ATTACH_TIMEOUT)
                 {
                     s.sink.stop()
                 }
@@ -187,7 +188,11 @@ impl SessionRuntime {
         let stream = r
             .streams
             .values_mut()
-            .find(|s| s.token == Some(token) && !s.sink.is_stopped())
+            .find(|s| {
+                s.token == Some(token)
+                    && s.created.elapsed() < ATTACH_TIMEOUT
+                    && !s.sink.is_stopped()
+            })
             .ok_or_else(missing)?;
         stream.token.take();
         stream.sink.attach();
@@ -258,6 +263,7 @@ impl SessionRuntime {
                     remedies: self.backend.permissions_get(),
                     session: s.session,
                     graphical_session_id: s.graphical_session_id,
+                    media: self.backend.media(),
                     seat: Some(self.registry.lock().seat.clone()),
                 })
             }

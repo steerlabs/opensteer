@@ -1,27 +1,32 @@
-//! One media attachment carries one stream. Records are self-delimiting and
-//! little-endian after the length-prefixed display.attach response.
-use crate::{DisplayState, Size, StreamReason, StreamState};
+//! One attachment carries one stream. Each little-endian media-wire v1 record
+//! has its own big-endian u32 byte count, including OPEN and feedback.
+pub use crate::MediaCodecName as Codec;
+use crate::{DisplayState, DriverResult, Size, StreamReason, StreamState, Uuid, framing};
 use parking_lot::Mutex;
+use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
     io,
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::sync::{Notify, watch};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt},
+    sync::{Notify, watch},
+    time::timeout,
+};
 use tokio_util::sync::CancellationToken;
 
 pub const VERSION: u8 = 1;
 pub const FRAME_HEADER: usize = 40;
-const MAX_BYTES: usize = 1 << 20;
+pub const MAX_RECORD_BYTES: usize = FRAME_HEADER + 4 * 1024 * 1024;
+const MAX_CONTROL_BODY: usize = 16 * 1024;
+const OPEN: u8 = 10;
+const CLOSE: u8 = 16;
+const STREAM: u32 = 1;
+const MAX_IN_FLIGHT_BYTES: usize = 1 << 20;
 const MAX_AGE: Duration = Duration::from_millis(500);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum Codec {
-    H264 = 1,
-    Jpeg = 2,
-}
 #[derive(Debug)]
 pub struct Frame {
     pub codec: Codec,
@@ -46,10 +51,11 @@ fn valid_size(size: Size) -> bool {
 impl Frame {
     pub fn encode(&self, stream: u32, sequence: u32, key_sequence: u32) -> io::Result<Vec<u8>> {
         if stream == 0
+            || self.epoch == 0
             || self.pts_micros > crate::MAX_SAFE
             || key_sequence > sequence
             || !valid_size(self.size)
-            || !(1..=4 * MAX_BYTES).contains(&self.payload.len())
+            || !(1..=MAX_RECORD_BYTES - FRAME_HEADER).contains(&self.payload.len())
         {
             return Err(invalid());
         }
@@ -83,6 +89,7 @@ pub enum Feedback {
     Ack(u32, u32),
     Key(u32),
     Rate(Rate),
+    Close,
 }
 impl Feedback {
     pub fn decode(bytes: &[u8], stream: u32) -> io::Result<Self> {
@@ -97,6 +104,10 @@ impl Feedback {
                 bitrate: word(bytes, 8),
                 fps: short(bytes, 12),
             })),
+            (CLOSE, _, 0) => {
+                decode_control(bytes, CLOSE, stream)?;
+                Ok(Self::Close)
+            }
             _ => Err(invalid()),
         }
     }
@@ -110,6 +121,7 @@ pub fn poster(
 ) -> io::Result<Vec<u8>> {
     if !valid_size(size)
         || stream == 0
+        || epoch == 0
         || !matches!(mime, 1 | 2)
         || !(1..=512 * 1024).contains(&payload.len())
     {
@@ -125,9 +137,9 @@ pub fn poster(
     out.extend_from_slice(payload);
     Ok(out)
 }
-pub fn control(kind: u8, stream: u32, body: &serde_json::Value) -> io::Result<Vec<u8>> {
+pub fn control(kind: u8, stream: u32, body: &Value) -> io::Result<Vec<u8>> {
     let bytes = serde_json::to_vec(body)?;
-    if !matches!(kind, 10..=14 | 16) || bytes.len() > 16384 {
+    if !matches!(kind, OPEN..=14 | CLOSE) || bytes.len() > MAX_CONTROL_BODY {
         return Err(invalid());
     }
     let mut out = vec![VERSION, kind, 0, 0];
@@ -136,6 +148,99 @@ pub fn control(kind: u8, stream: u32, body: &serde_json::Value) -> io::Result<Ve
     out.extend(bytes);
     Ok(out)
 }
+
+fn decode_control(bytes: &[u8], kind: u8, stream: u32) -> io::Result<Value> {
+    if bytes.len() < 12
+        || bytes[..4] != [VERSION, kind, 0, 0]
+        || word(bytes, 4) != stream
+        || bytes.len() - 12 > MAX_CONTROL_BODY
+        || word(bytes, 8) as usize != bytes.len() - 12
+    {
+        return Err(invalid());
+    }
+    let body: Value = serde_json::from_slice(&bytes[12..])?;
+    if !body.is_object() {
+        return Err(invalid());
+    }
+    Ok(body)
+}
+
+async fn write_record(w: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Result<()> {
+    if bytes.len() > MAX_RECORD_BYTES {
+        return Err(invalid());
+    }
+    timeout(Duration::from_secs(10), async {
+        w.write_u32(bytes.len() as u32).await?;
+        w.write_all(bytes).await?;
+        w.flush().await
+    })
+    .await?
+}
+
+/// Serve one media connection. Only the initial OPEN may consume a display.start token.
+pub async fn serve(
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
+    attach: impl FnOnce(Uuid) -> DriverResult<MediaSink>,
+) -> io::Result<()> {
+    let bytes = timeout(
+        Duration::from_secs(15),
+        framing::read_prefixed(&mut stream, MAX_RECORD_BYTES),
+    )
+    .await??
+    .ok_or_else(invalid)?;
+    let body = decode_control(&bytes, OPEN, 0)?;
+    let id = body["requestId"]
+        .as_str()
+        .filter(|s| (1..=128).contains(&s.encode_utf16().count()))
+        .ok_or_else(invalid)?;
+    let Some(sink) = Uuid::parse_str(id)
+        .ok()
+        .and_then(|token| attach(token).ok())
+    else {
+        let refusal =
+            json!({"requestId": id, "reason": "Unknown, used or expired video attachment."});
+        return write_record(&mut stream, &control(CLOSE, 0, &refusal)?).await;
+    };
+    let result = pump(stream, &sink, id).await;
+    sink.stop();
+    result
+}
+
+async fn pump(
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
+    sink: &MediaSink,
+    id: &str,
+) -> io::Result<()> {
+    let accepted = control(OPEN, STREAM, &json!({"requestId": id}))?;
+    write_record(&mut stream, &accepted).await?;
+    let (mut read, mut write) = tokio::io::split(stream);
+    // Keep partial feedback reads across frames. Finish each write before
+    // sending CLOSE so a stop cannot splice it into a FRAME payload.
+    let feedback = async {
+        while !sink.is_stopped() {
+            let Some(bytes) = framing::read_prefixed(&mut read, MAX_RECORD_BYTES).await? else {
+                break;
+            };
+            sink.feedback(Feedback::decode(&bytes, STREAM)?);
+        }
+        Ok(())
+    };
+    tokio::pin!(feedback);
+    let result = loop {
+        let next = tokio::select! {
+            result = &mut feedback => break result,
+            record = sink.next() => record,
+        };
+        match next {
+            Ok(Some(record)) => write_record(&mut write, &record).await?,
+            Ok(None) => break Ok(()),
+            Err(e) => break Err(e),
+        }
+    };
+    write_record(&mut write, &control(CLOSE, STREAM, &json!({}))?).await?;
+    result
+}
+
 #[derive(Default)]
 pub struct VideoCredit {
     outstanding: VecDeque<(u32, u32, usize, Instant)>,
@@ -174,7 +279,7 @@ impl VideoCredit {
     fn reserve(&mut self, now: Instant, f: &Frame) -> Option<(u32, u32)> {
         let size = f.payload.len() + FRAME_HEADER;
         if !self.ready(now, Duration::ZERO)
-            || self.outstanding.iter().map(|v| v.2).sum::<usize>() + size > MAX_BYTES
+            || self.outstanding.iter().map(|v| v.2).sum::<usize>() + size > MAX_IN_FLIGHT_BYTES
         {
             self.lost();
             return None;
@@ -268,14 +373,18 @@ impl MediaSink {
         self.0.stop.is_cancelled()
     }
     pub fn feedback(&self, msg: Feedback) {
-        let mut b = self.0.mailbox.lock();
         match msg {
             Feedback::Ack(e, n) => {
-                b.credit.acknowledge(e, n);
+                self.0.mailbox.lock().credit.acknowledge(e, n);
             }
-            Feedback::Key(e) if e == b.credit.epoch => b.credit.lost(),
-            Feedback::Rate(r) => b.rate = r,
-            _ => {}
+            Feedback::Key(e) => {
+                let mut b = self.0.mailbox.lock();
+                if e == b.credit.epoch {
+                    b.credit.lost();
+                }
+            }
+            Feedback::Rate(r) => self.0.mailbox.lock().rate = r,
+            Feedback::Close => self.stop(),
         }
     }
     pub fn refresh(&self) {
@@ -312,7 +421,9 @@ impl MediaSink {
         if b.latest.take().is_some() {
             b.credit.lost()
         }
-        if frame.payload.len() + FRAME_HEADER > MAX_BYTES || (!frame.key && b.credit.needs_key()) {
+        if frame.payload.len() + FRAME_HEADER > MAX_IN_FLIGHT_BYTES
+            || (!frame.key && b.credit.needs_key())
+        {
             b.credit.lost();
             return;
         }
@@ -333,7 +444,7 @@ impl MediaSink {
                     .and_then(|f| b.credit.reserve(Instant::now(), &f).map(|(n, k)| (f, n, k)))
             };
             if let Some((frame, n, k)) = item {
-                return frame.encode(1, n, k).map(Some);
+                return frame.encode(STREAM, n, k).map(Some);
             }
         }
     }
@@ -392,6 +503,7 @@ mod tests {
         for (name, msg) in [
             ("ackHex", Feedback::Ack(3, 10)),
             ("keyReqHex", Feedback::Key(3)),
+            ("closeHex", Feedback::Close),
             (
                 "rateHex",
                 Feedback::Rate(Rate {
@@ -422,6 +534,42 @@ mod tests {
         }
     }
     #[test]
+    fn reject_malformed_control_headers_and_wrong_handles() {
+        let open = control(OPEN, 0, &json!({"requestId":"token"})).unwrap();
+        for offset in [0, 1, 2, 4, 8] {
+            let mut bad = open.clone();
+            bad[offset] ^= 1;
+            assert!(decode_control(&bad, OPEN, 0).is_err());
+        }
+        let close = control(CLOSE, STREAM, &json!({"reason":"done"})).unwrap();
+        assert_eq!(Feedback::decode(&close, STREAM).unwrap(), Feedback::Close);
+        assert!(Feedback::decode(&close, STREAM + 1).is_err());
+        assert!(Feedback::decode(&close[..close.len() - 1], STREAM).is_err());
+    }
+    #[tokio::test]
+    async fn media_budget_includes_the_header_but_not_the_prefix() {
+        let mut frame = sample();
+        frame.payload.resize(4 * 1024 * 1024, 0);
+        let record = frame.encode(STREAM, 1, 1).unwrap();
+        let mut wire = Vec::new();
+        write_record(&mut wire, &record).await.unwrap();
+        assert_eq!(&wire[..4], &[0, 64, 0, 40]);
+        assert_eq!(
+            framing::read_prefixed(&mut &wire[..], MAX_RECORD_BYTES)
+                .await
+                .unwrap(),
+            Some(record)
+        );
+        assert_eq!(
+            framing::read_prefixed(&mut &[0, 64, 0, 41][..], MAX_RECORD_BYTES)
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(write_record(&mut Vec::new(), &wire).await.is_err());
+    }
+    #[test]
     fn bounded_credit() {
         let mut c = VideoCredit::default();
         let t = Instant::now();
@@ -438,7 +586,7 @@ mod tests {
         assert!(c.reserve(t, &f).is_none());
         f.key = true;
         assert_eq!(c.reserve(t, &f), Some((4, 4)));
-        f.payload.resize(MAX_BYTES, 0);
+        f.payload.resize(MAX_IN_FLIGHT_BYTES, 0);
         assert!(c.reserve(t, &f).is_none());
     }
     #[tokio::test]

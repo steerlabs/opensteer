@@ -145,6 +145,10 @@ impl PlatformBackend for LinuxBackend {
     fn capabilities(&self) -> DriverCapabilities {
         self.features.capabilities(self.backend)
     }
+    fn media(&self) -> Option<DriverMedia> {
+        (self.features.window || self.features.display)
+            .then(|| DriverMedia::with_jpeg_fallback(cfg!(feature = "native-media")))
+    }
     fn status_changes(&self) -> watch::Receiver<DesktopSessionStatus> {
         self.status.clone()
     }
