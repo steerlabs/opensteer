@@ -146,6 +146,7 @@ impl PlatformBackend for LinuxBackend {
         self.features.capabilities(self.backend)
     }
     fn media(&self) -> Option<DriverMedia> {
+        // Owner-selected portal streams still use the media pipe.
         (self.features.window || self.features.display)
             .then(|| DriverMedia::with_jpeg_fallback(cfg!(feature = "native-media")))
     }
@@ -273,7 +274,7 @@ impl PlatformBackend for LinuxBackend {
             height: rect.height as u32,
         };
         let mut size = original.fit(1440, 1_150_000);
-        let screenshot = if options.screenshot {
+        let screenshot = if options.screenshot && self.features.task_windows(self.backend) {
             let mut capture = self
                 .capture(&CaptureTarget::Window(Box::new(w.clone())))
                 .await?;

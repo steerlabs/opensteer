@@ -10,14 +10,14 @@ export interface SnapshotFile {
   readonly path: string;
 }
 
-// The package/2 identifier already belongs to the raw POSIX mode manifest.
-export const pluginPackageFormat = "opensteer.plugin-snapshot/2";
-export const legacyPackageFormats = [
-  "opensteer.plugin-package/2",
-  "opensteer.plugin-package/1",
-] as const;
+// A digest can be pinned before the Runner is known. Keep the raw-mode format
+// as the default on every Host, including Windows, until the reader opts in.
+export const pluginPackageFormat = "opensteer.plugin-package/2";
+export const portableSnapshotFormat = "opensteer.plugin-snapshot/2";
+export const legacyPackageFormats = [pluginPackageFormat, "opensteer.plugin-package/1"] as const;
+export type SnapshotFormat = typeof pluginPackageFormat | typeof portableSnapshotFormat;
 export const snapshotManifestName = ".opensteer-snapshot-manifest.json";
-type Format = typeof pluginPackageFormat | (typeof legacyPackageFormats)[number];
+type Format = SnapshotFormat | (typeof legacyPackageFormats)[number];
 
 export const comparePaths = (a: string, b: string) =>
   Buffer.compare(Buffer.from(a), Buffer.from(b));
@@ -71,12 +71,17 @@ function checkPaths(files: readonly SnapshotFile[], portable: boolean) {
   }
 }
 
-function manifest(files: readonly SnapshotFile[], format: Format): string {
-  checkPaths(files, format === pluginPackageFormat || process.platform === "win32");
+function manifest(
+  files: readonly SnapshotFile[],
+  format: Format,
+  platform = process.platform,
+): string {
+  const portable = format === portableSnapshotFormat;
+  checkPaths(files, portable || platform === "win32");
   const entries = files
     .map(({ path, mode, bytes }) => ({
       path,
-      ...(format === pluginPackageFormat ? { executable: (mode & 0o111) !== 0 } : { mode }),
+      ...(portable ? { executable: (mode & 0o111) !== 0 } : { mode }),
       size: bytes.byteLength,
       sha256: digestOf(bytes),
     }))
@@ -84,36 +89,45 @@ function manifest(files: readonly SnapshotFile[], format: Format): string {
   return canonicalJson({ format, files: entries });
 }
 
-export function pluginPackageManifest(files: readonly SnapshotFile[]): string {
-  return manifest(files, pluginPackageFormat);
+export function pluginPackageManifest(
+  files: readonly SnapshotFile[],
+  format: SnapshotFormat = pluginPackageFormat,
+): string {
+  return manifest(files, format);
 }
 
-export function pluginSnapshotDigest(files: readonly SnapshotFile[]): string {
-  return digestOf(pluginPackageManifest(files));
+export function pluginSnapshotDigest(
+  files: readonly SnapshotFile[],
+  format: SnapshotFormat = pluginPackageFormat,
+): string {
+  return digestOf(pluginPackageManifest(files, format));
 }
 
-/** Only a previously pinned digest can opt into raw modes and legacy POSIX filenames. */
+/** Only portable trees and Windows filesystems need a metadata sidecar. */
+export function needsSnapshotManifest(format: Format): boolean {
+  return format === portableSnapshotFormat || process.platform === "win32";
+}
+
+/** A pinned digest determines the format, regardless of the receiving OS. */
 export function matchingManifest(
   files: readonly SnapshotFile[],
   digest: string,
 ): string | undefined {
-  try {
-    const portable = pluginPackageManifest(files);
-    if (digestOf(portable) === digest) return portable;
-  } catch (error) {
-    if (process.platform === "win32") throw error;
-  }
   for (const format of legacyPackageFormats) {
     const legacy = manifest(files, format);
-    // Keep legacy POSIX trees byte-for-byte unchanged, including the former
-    // ability to have a regular file with the sidecar's name.
-    if (digestOf(legacy) === digest) return process.platform === "win32" ? legacy : undefined;
+    if (digestOf(legacy) === digest) return needsSnapshotManifest(format) ? legacy : undefined;
+  }
+  try {
+    const portable = manifest(files, portableSnapshotFormat);
+    if (digestOf(portable) === digest) return portable;
+  } catch {
+    // A changed POSIX package may contain names that cannot be portable.
   }
   throw new PluginPackageMismatchError();
 }
 
 const storedManifest = z.object({
-  format: z.enum([pluginPackageFormat, ...legacyPackageFormats]),
+  format: z.enum([portableSnapshotFormat, ...legacyPackageFormats]),
   files: z.array(
     z.object({
       path: z.string(),
@@ -131,7 +145,7 @@ export function restoreSnapshot(
   platform = process.platform,
 ): SnapshotFile[] {
   try {
-    let format: Format = pluginPackageFormat;
+    let format: Format = portableSnapshotFormat;
     if (platform === "win32") {
       const stored = storedManifest.parse(JSON.parse(text));
       format = stored.format;
@@ -140,11 +154,11 @@ export function restoreSnapshot(
         const entry = byPath.get(file.path);
         if (!entry) throw new PluginPackageMismatchError();
         const mode =
-          format === pluginPackageFormat ? (entry.executable ? 0o755 : 0o644) : entry.mode!;
+          format === portableSnapshotFormat ? (entry.executable ? 0o755 : 0o644) : entry.mode!;
         return { ...file, mode };
       });
     }
-    if (manifest(files, format) === text) return files;
+    if (manifest(files, format, platform) === text) return files;
   } catch {
     // Invalid metadata and changes to the tree are both cache misses.
   }

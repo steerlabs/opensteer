@@ -20,21 +20,26 @@ import {
   comparePaths,
   digestOf,
   matchingManifest,
+  needsSnapshotManifest,
+  pluginPackageFormat,
   pluginPackageManifest,
   PluginPackageMismatchError,
   restoreSnapshot,
   retryPluginFileOperation,
   snapshotManifestName,
   type SnapshotFile,
+  type SnapshotFormat,
 } from "./snapshot.js";
 export {
   legacyPackageFormats,
+  portableSnapshotFormat,
   pluginPackageFormat,
   pluginPackageManifest,
   PluginPackageMismatchError,
   pluginSnapshotDigest,
   retryPluginFileOperation,
   type SnapshotFile,
+  type SnapshotFormat,
 } from "./snapshot.js";
 
 const maximumArguments = 256;
@@ -340,7 +345,12 @@ async function readSnapshot(
       const relativePath = relativeDirectory ? `${relativeDirectory}/${name}` : name;
       const path = join(directory, name);
       const stat = await lstat(path);
-      if (relativePath === snapshotManifestName && !stat.isDirectory()) {
+      // An unpinned POSIX source can legitimately contain a file with this name.
+      if (
+        relativePath === snapshotManifestName &&
+        !stat.isDirectory() &&
+        (digest !== undefined || process.platform === "win32")
+      ) {
         const invalid = () => new PluginPackageMismatchError();
         const content = await readBoundedRegularFile(path, maximumPackageBytes, {
           invalidFileError: invalid,
@@ -400,9 +410,13 @@ export async function writePluginSnapshot(
   files: readonly SnapshotFile[],
   digest?: string,
 ): Promise<void> {
-  const manifest =
-    digest === undefined ? pluginPackageManifest(files) : matchingManifest(files, digest);
-  await writeSnapshot(root, files, manifest);
+  if (digest !== undefined) return writeSnapshot(root, files, matchingManifest(files, digest));
+  const manifest = pluginPackageManifest(files);
+  await writeSnapshot(
+    root,
+    files,
+    needsSnapshotManifest(pluginPackageFormat) ? manifest : undefined,
+  );
 }
 
 async function writeSnapshot(
@@ -484,8 +498,9 @@ async function snapshotPackage(
 export async function storePluginSnapshot(
   snapshotRoot: string,
   files: readonly SnapshotFile[],
+  format: SnapshotFormat = pluginPackageFormat,
 ): Promise<string> {
-  const manifest = pluginPackageManifest(files);
+  const manifest = pluginPackageManifest(files, format);
   const digest = digestOf(manifest);
   await mkdir(snapshotRoot, { mode: 0o700, recursive: true });
   const destination = join(snapshotRoot, digest);
@@ -499,7 +514,7 @@ export async function storePluginSnapshot(
   }
   const temporary = join(snapshotRoot, `.install-${randomUUID()}`);
   try {
-    await writeSnapshot(temporary, files, manifest);
+    await writeSnapshot(temporary, files, needsSnapshotManifest(format) ? manifest : undefined);
     try {
       await retryPluginFileOperation(() => rename(temporary, destination));
     } catch (error) {
@@ -523,7 +538,9 @@ async function directoryDigest(root: string): Promise<string> {
   const hash = createHash("sha256");
   const visit = async (directory: string): Promise<void> => {
     for (const entry of (await readdir(directory, { withFileTypes: true })).sort((left, right) =>
-      comparePaths(left.name, right.name),
+      process.platform === "darwin"
+        ? left.name.localeCompare(right.name)
+        : comparePaths(left.name, right.name),
     )) {
       const path = join(directory, entry.name);
       const stat = await lstat(path);

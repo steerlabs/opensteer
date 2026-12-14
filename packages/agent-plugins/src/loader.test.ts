@@ -1,6 +1,6 @@
 import { chmod, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { fixture } from "./loader.test-support.js";
 import {
   pluginPackageManifest,
@@ -124,6 +124,27 @@ test("validates skills and keeps approved text immutable", async () =>
     );
   }));
 
+test.skipIf(process.platform === "win32")("keeps the Mac skill cache key from 14064d1b82", () =>
+  fixture(async (root, load) => {
+    const directory = join(root, "skills/sample");
+    await mkdir(directory, { recursive: true });
+    // localeCompare puts data.txt first, while byte ordering puts SKILL.md first.
+    await writeFile(
+      join(directory, "SKILL.md"),
+      "---\nname: sample\ndescription: Example.\n---\nRead the data.\n",
+      { mode: 0o600 },
+    );
+    await writeFile(join(directory, "data.txt"), "sample", { mode: 0o600 });
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    try {
+      const plugin = await load({ name: "example", launch: { command: "node" } });
+      expect(plugin.skills[0]?.digest).toBe("ZK5lSqMhd3GpODXHJ9Oxhxwh5eZWMs68vDgTnompKqs");
+    } finally {
+      platform.mockRestore();
+    }
+  }),
+);
+
 test("names a file tree by a manifest no other tree shares, whatever order it was read in", () => {
   const file = (path: string, bytes: string) => ({ path, mode: 0o644, bytes: Buffer.from(bytes) });
   // Under a digest of path, mode and bytes run together, these two trees hashed the same input.
@@ -138,11 +159,11 @@ test("names a file tree by a manifest no other tree shares, whatever order it wa
   const tree = [file("bin/server.txt", "server"), file("bin.txt", "text"), file("Z", "upper")];
   expect(pluginSnapshotDigest(tree)).toBe(pluginSnapshotDigest([...tree].reverse()));
   expect(JSON.parse(pluginPackageManifest(tree))).toEqual({
-    format: "opensteer.plugin-snapshot/2",
+    format: "opensteer.plugin-package/2",
     files: [
-      { path: "Z", executable: false, size: 5, sha256: expect.stringMatching(/^[a-f0-9]{64}$/u) },
-      { path: "bin.txt", executable: false, size: 4, sha256: expect.any(String) },
-      { path: "bin/server.txt", executable: false, size: 6, sha256: expect.any(String) },
+      { path: "Z", mode: 0o644, size: 5, sha256: expect.stringMatching(/^[a-f0-9]{64}$/u) },
+      { path: "bin.txt", mode: 0o644, size: 4, sha256: expect.any(String) },
+      { path: "bin/server.txt", mode: 0o644, size: 6, sha256: expect.any(String) },
     ],
   });
   expect(() => pluginSnapshotDigest([file("a", "1"), file("a", "2")])).toThrow("twice");

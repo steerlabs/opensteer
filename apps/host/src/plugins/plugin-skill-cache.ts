@@ -4,6 +4,7 @@ import { basename, join } from "node:path";
 import { z } from "zod";
 import {
   pluginPackageFormat,
+  portableSnapshotFormat,
   legacyPackageFormats,
   retryPluginFileOperation,
   storePluginSnapshot,
@@ -13,7 +14,7 @@ import type { PinnedPluginSchema } from "@opensteer/protocol";
 import type { PluginOutput } from "./engine-protocol.js";
 
 const entrySchema = z.strictObject({
-  format: z.enum([pluginPackageFormat, ...legacyPackageFormats]),
+  format: z.enum([portableSnapshotFormat, ...legacyPackageFormats]),
   pluginId: z.string().regex(/^app_[0-9a-f-]{36}$/u),
   name: z.string().min(1).max(64),
   version: z.string().min(1),

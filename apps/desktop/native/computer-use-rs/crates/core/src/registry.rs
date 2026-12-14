@@ -166,8 +166,19 @@ impl SessionRegistry {
         if self.session(owner, &p.session_id)?.run != p.run_id {
             return Err(denied());
         }
-        if self.permit.is_some() {
-            return Err(busy());
+        let holder = SeatHolder {
+            session_id: p.session_id,
+            run_id: p.run_id,
+        };
+        if let Some(permit) = &self.permit {
+            if self.seat.holder.as_ref() != Some(&holder) {
+                return Err(DriverError::new(
+                    ErrorCode::SeatBusy,
+                    "Another task is using the input seat.",
+                ));
+            }
+            // Invalidate all outstanding clones without publishing an intermediate free seat.
+            permit.stop.cancel();
         }
         let start = chrono::Utc::now();
         let since = start.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -183,10 +194,7 @@ impl SessionRegistry {
             lease_id: Some(Uuid::new_v4()),
             graphical_session_id: status.graphical_session_id,
             state: SeatState::Held,
-            holder: Some(SeatHolder {
-                session_id: p.session_id,
-                run_id: p.run_id,
-            }),
+            holder: Some(holder),
             consent: Some(SeatConsent {
                 scope: c.scope,
                 app_key: c.app_key,
@@ -317,6 +325,36 @@ mod tests {
                 window_id: Some("w".into()),
             },
         }
+    }
+    #[test]
+    fn switching_apps_replaces_only_the_same_holders_permit() {
+        let (mut r, _status) = registry();
+        let first = r.acquire(1, params("a")).unwrap();
+        let old = r.permit(1, "a", first.lease_id, "app", "w").unwrap();
+        let mut events = r.events.subscribe();
+        let mut next = params("a");
+        next.ttl_ms *= 2;
+        next.consent.app_key = Some("other".into());
+        let second = r.acquire(1, next).unwrap();
+        assert_ne!(first.lease_id, second.lease_id);
+        assert!(old.check().is_err());
+        assert!(r.permit(1, "a", first.lease_id, "app", "w").is_err());
+        assert!(r.permit(1, "a", second.lease_id, "app", "w").is_err());
+        let current = r.permit(1, "a", second.lease_id, "other", "w").unwrap();
+        assert!(current.expires > old.expires);
+        assert_eq!(
+            events.try_recv().unwrap(),
+            Event::SeatChanged(Seat {
+                seat: second.clone()
+            })
+        );
+        assert_eq!(
+            r.acquire(1, params("b")).unwrap_err().code,
+            ErrorCode::SeatBusy
+        );
+        assert_eq!(r.seat, second);
+        assert!(current.check().is_ok());
+        assert!(events.is_empty());
     }
     #[test]
     fn exclusive_scoped_seat_and_revocation() {

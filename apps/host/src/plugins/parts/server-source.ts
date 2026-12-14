@@ -125,6 +125,7 @@ export async function collectAppSources(
   let total = 0;
   const maxBytes = input.launch ? 24 * 1024 * 1024 : hostedAppMaxUnpackedBytes;
   const maxFiles = input.launch ? maximumLocalServerFolderFiles : hostedAppMaxFileCount;
+  const windowsSource = pathFor(input.folder.path) === win32;
   const queue = [{ key: folderKey, prefix: "" }];
   for (const { key, prefix } of queue) {
     for await (const entry of entries(key)) {
@@ -160,14 +161,16 @@ export async function collectAppSources(
       if (content.byteLength !== entry.sizeBytes)
         throw refused("conflict", "The server folder changed during publication.");
       total += content.byteLength;
-      // A Device may report executable intent separately from its filesystem mode.
-      const mode =
-        (entry.mode & 0o777) | (entry.executable && (entry.mode & 0o111) === 0 ? 0o100 : 0);
-      const executable = (mode & 0o111) !== 0 || path.endsWith(".sh");
+      // POSIX launch packages pin the original mode. Only Windows synthesizes
+      // a mode that can be missing the Device's separately reported intent.
+      const mode = entry.mode & 0o777;
+      const launcherMode =
+        windowsSource && entry.executable && (mode & 0o111) === 0 ? mode | 0o100 : mode;
+      const executable = entry.executable || (mode & 0o111) !== 0 || path.endsWith(".sh");
       collected.push({
         path,
         content,
-        mode: input.launch ? mode : executable ? 0o755 : 0o644,
+        mode: input.launch ? launcherMode : executable ? 0o755 : 0o644,
       });
     }
   }

@@ -117,7 +117,11 @@ impl SessionRuntime {
                 .map(|(k, v)| (k.clone(), v.owner))
                 .collect();
             for (id, owner) in expired {
-                reset |= r.close(owner, &id)
+                reset |= r.close(owner, &id);
+                let _ = r.events.send(Event::Stopped(Stopped {
+                    session_id: id,
+                    reason: StopReason::Idle,
+                }));
             }
             let mut streams = vec![];
             r.streams.retain(|id, s| {
@@ -344,13 +348,25 @@ impl SessionRuntime {
                     }),
                     SessionBind(p) => {
                         let windows = self
-                            .windows(owner, &p.session_id, &p.app, p.window_id.as_deref(), true)
+                            .windows(
+                                owner,
+                                &p.session_id,
+                                &p.app,
+                                p.window_id.as_deref(),
+                                !p.no_launch,
+                            )
                             .await?;
                         value(Bound {
-                            window: windows
-                                .into_iter()
-                                .find(|w| w.current)
-                                .ok_or_else(DriverError::stale)?,
+                            window: windows.into_iter().find(|w| w.current).ok_or_else(|| {
+                                if p.no_launch {
+                                    DriverError::new(
+                                        ErrorCode::AppNotRunning,
+                                        "The app has no open window.",
+                                    )
+                                } else {
+                                    DriverError::stale()
+                                }
+                            })?,
                         })
                     }
                     SessionObserve(p) => value(Observed {
@@ -430,7 +446,7 @@ impl SessionRuntime {
         id: &str,
         app: &SessionApp,
         wanted: Option<&str>,
-        bind: bool,
+        allow_launch: bool,
     ) -> DriverResult<Vec<WindowInfo>> {
         let stop = {
             let mut r = self.registry.lock();
@@ -441,7 +457,7 @@ impl SessionRuntime {
             .backend
             .list_windows(Some(&app.identity), WindowOptions::default())
             .await?;
-        if windows.is_empty() && bind && wanted.is_none() && !stop.is_cancelled() {
+        if windows.is_empty() && allow_launch && wanted.is_none() && !stop.is_cancelled() {
             self.backend.app_launch(&app.identity).await?;
             for _ in 0..40 {
                 tokio::select! {
@@ -659,10 +675,17 @@ impl SessionRuntime {
             };
             if let Err(mut e) = result {
                 if e.code == ErrorCode::OutcomeUnknown {
-                    if let Ok(s) = self.registry.lock().session(owner, &p.session_id) {
-                        s.unknown = true
+                    let reset = {
+                        let mut r = self.registry.lock();
+                        if let Ok(s) = r.session(owner, &p.session_id) {
+                            s.unknown = true;
+                        }
+                        // A revoked action can finish after the holder switches apps.
+                        r.seat.lease_id == p.seat_lease_id && r.revoke(SeatReason::RevokedByOwner)
+                    };
+                    if reset {
+                        self.reset().await;
                     }
-                    self.cancel(owner).await;
                 }
                 if receipt.performed.is_empty() && e.remedy.is_some() {
                     return Err(e);
@@ -696,11 +719,17 @@ impl SessionRuntime {
         .map_err(|_| missing())
     }
     async fn resolve_display(&self, owner: u64, p: DisplayResolve) -> DriverResult<Value> {
+        let capabilities = self.backend.capabilities();
         let target = match &p.source {
             Source::TaskSession {
                 session_id,
                 app_key,
             } => {
+                if !capabilities.capture.video
+                    || !capabilities.capture.scopes.contains(&CaptureScope::Window)
+                {
+                    return Err(DriverError::unsupported());
+                }
                 let w = {
                     let mut r = self.registry.lock();
                     let s = r.session(owner, session_id)?;
@@ -725,7 +754,7 @@ impl SessionRuntime {
         {
             return Err(DriverError::stale());
         }
-        let platform = match self.backend.capabilities().backend {
+        let platform = match capabilities.backend {
             DriverBackend::Windows => Platform::Windows,
             _ => Platform::Linux,
         };

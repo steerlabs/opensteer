@@ -20,21 +20,27 @@ pub struct Features {
 }
 
 impl Features {
+    // Portal source IDs identify owner selections, never AT-SPI task windows.
+    pub fn task_windows(self, backend: DriverBackend) -> bool {
+        self.window && backend == DriverBackend::LinuxX11
+    }
+
     pub fn capabilities(self, backend: DriverBackend) -> DriverCapabilities {
+        let task_windows = self.task_windows(backend);
+        let owner_views = self.window || self.display;
         let mut scopes = Vec::new();
-        if self.window {
+        if task_windows {
             scopes.push(CaptureScope::Window);
         }
         if self.display {
             scopes.push(CaptureScope::Display);
         }
-        let video = !scopes.is_empty();
         DriverCapabilities {
             backend,
             capture: CaptureCapabilities {
                 scopes,
-                occluded_windows: self.window && backend == DriverBackend::LinuxX11,
-                video,
+                occluded_windows: task_windows,
+                video: task_windows,
                 consent: if backend == DriverBackend::LinuxWayland {
                     Consent::PerSession
                 } else {
@@ -56,8 +62,8 @@ impl Features {
                 installed: self.apps,
                 launch: self.apps,
             },
-            owner_input: video && self.input,
-            owner_views: video,
+            owner_input: owner_views && self.input,
+            owner_views,
             apple: AppleCapabilities::default(),
         }
     }
@@ -152,7 +158,10 @@ mod tests {
                         ..Default::default()
                     }
                     .capabilities(backend);
-                    assert_eq!(c.capture.video, window);
+                    assert_eq!(
+                        c.capture.video,
+                        window && backend == DriverBackend::LinuxX11
+                    );
                     assert_eq!(c.input.shared_desktop_input, input);
                     assert_eq!(c.owner_input, input && window);
                     assert!(!c.input.background_control);
@@ -160,6 +169,28 @@ mod tests {
                         c.capture.occluded_windows,
                         window && backend == DriverBackend::LinuxX11
                     );
+                }
+            }
+        }
+    }
+    #[test]
+    fn wayland_portal_sources_do_not_enable_task_capture() {
+        for tree in [false, true] {
+            for window in [false, true] {
+                for display in [false, true] {
+                    let c = Features {
+                        tree,
+                        window,
+                        display,
+                        ..Default::default()
+                    }
+                    .capabilities(DriverBackend::LinuxWayland);
+                    assert_eq!(c.accessibility_tree, tree);
+                    assert_eq!(c.owner_views, window || display);
+                    assert_eq!(c.capture.scopes.contains(&CaptureScope::Display), display);
+                    assert!(!c.capture.scopes.contains(&CaptureScope::Window));
+                    assert!(!c.capture.video);
+                    assert!(!c.capture.occluded_windows);
                 }
             }
         }

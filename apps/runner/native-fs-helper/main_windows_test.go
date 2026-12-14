@@ -573,8 +573,11 @@ func TestWindowsDirectoryLockProcessExit(t *testing.T) {
 		return
 	}
 	path := t.TempDir()
+	// Desktop and Runner may use different temporary directories for the same user.
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	childTemp := t.TempDir()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestWindowsDirectoryLockProcessExit$")
-	cmd.Env = append(os.Environ(), key+"="+path)
+	cmd.Env = append(os.Environ(), key+"="+path, "TEMP="+childTemp, "TMP="+childTemp)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

@@ -1,7 +1,7 @@
 use super::*;
 use serde::de::DeserializeOwned;
 use serde_json::json;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::{Notify, watch};
 
 fn fixture<T: DeserializeOwned>(name: &str) -> T {
@@ -23,6 +23,8 @@ fn fixture<T: DeserializeOwned>(name: &str) -> T {
 struct TestDesktop {
     tx: watch::Sender<DesktopSessionStatus>,
     revision: AtomicU64,
+    window_open: AtomicBool,
+    launches: AtomicU64,
     calls: AtomicU64,
     blocked: Notify,
 }
@@ -47,6 +49,9 @@ impl PlatformBackend for TestDesktop {
         identity: Option<&DesktopAppIdentity>,
         _: WindowOptions,
     ) -> DriverResult<Vec<NativeWindow>> {
+        if !self.window_open.load(Ordering::Relaxed) {
+            return Ok(vec![]);
+        }
         let mut windows = fixture::<Response<Windows>>("response session.windows")
             .result
             .windows;
@@ -113,6 +118,7 @@ impl PlatformBackend for TestDesktop {
         Err(DriverError::unsupported())
     }
     async fn app_launch(&self, _identity: &DesktopAppIdentity) -> DriverResult<()> {
+        self.launches.fetch_add(1, Ordering::Relaxed);
         Err(DriverError::unsupported())
     }
     async fn display_start(
@@ -152,6 +158,8 @@ async fn setup() -> (Arc<SessionRuntime>, Arc<TestDesktop>, Request) {
     let backend = Arc::new(TestDesktop {
         tx,
         revision: AtomicU64::new(1),
+        window_open: AtomicBool::new(true),
+        launches: AtomicU64::new(0),
         calls: AtomicU64::new(0),
         blocked: Notify::new(),
     });
@@ -193,6 +201,29 @@ async fn setup() -> (Arc<SessionRuntime>, Arc<TestDesktop>, Request) {
     (rt, backend, act)
 }
 #[tokio::test]
+async fn bind_without_launch_only_uses_existing_windows() {
+    let (rt, backend, _) = setup().await;
+    let mut bind: Value = fixture("request session.bind");
+    bind["params"]["windowId"] = Value::Null;
+    bind["params"]["noLaunch"] = json!(true);
+    let request: Request = serde_json::from_value(bind.clone()).unwrap();
+    assert_eq!(value(&request).unwrap(), bind);
+    rt.dispatch(1, request.clone()).await.unwrap();
+    backend.window_open.store(false, Ordering::Relaxed);
+    assert_eq!(
+        rt.dispatch(1, request).await.unwrap_err().code,
+        ErrorCode::AppNotRunning
+    );
+    assert_eq!(backend.launches.load(Ordering::Relaxed), 0);
+    bind["params"].as_object_mut().unwrap().remove("noLaunch");
+    let legacy = serde_json::from_value(bind).unwrap();
+    assert_eq!(
+        rt.dispatch(1, legacy).await.unwrap_err().code,
+        ErrorCode::Unsupported
+    );
+    assert_eq!(backend.launches.load(Ordering::Relaxed), 1);
+}
+#[tokio::test]
 async fn partial_receipt_prevents_replay() {
     let (rt, backend, act) = setup().await;
     let result = rt.dispatch(1, act.clone()).await.unwrap();
@@ -213,6 +244,37 @@ async fn changed_geometry_refuses_before_delivery() {
     assert_eq!(result["error"]["code"], "stale-observation");
     assert_eq!(result["performed"], json!([]));
     assert_eq!(backend.calls.load(Ordering::Relaxed), 0);
+}
+#[tokio::test]
+async fn interrupted_action_does_not_revoke_the_replacement_seat() {
+    let (rt, backend, mut act) = setup().await;
+    let Method::SessionAct(p) = &mut act.method else {
+        unreachable!()
+    };
+    p.actions = vec![Action::Key {
+        keys: "block".into(),
+    }];
+    let task = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.dispatch(1, act).await }
+    });
+    backend.blocked.notified().await;
+    let mut acquire: Request = fixture("request seat.acquire");
+    let Method::SeatAcquire(p) = &mut acquire.method else {
+        unreachable!()
+    };
+    p.consent.app_key = Some("another-app".into());
+    let replacement = rt.dispatch(1, acquire).await.unwrap();
+    let result = tokio::time::timeout(Duration::from_millis(200), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(result["error"]["code"], "outcome-unknown");
+    assert_eq!(
+        value(&rt.registry.lock().seat).unwrap(),
+        replacement["seat"]
+    );
 }
 #[tokio::test]
 async fn close_interrupts_hung_provider() {
@@ -312,6 +374,8 @@ async fn lock_revokes_seat_and_capture() {
 #[tokio::test]
 async fn session_and_process_idle() {
     let (rt, _, _) = setup().await;
+    let mut events = rt.subscribe();
+    let open: Value = fixture("request session.open");
     {
         let mut r = rt.registry.lock();
         for session in r.sessions.values_mut() {
@@ -321,7 +385,20 @@ async fn session_and_process_idle() {
     }
     rt.maintain().await;
     assert!(rt.process_idle());
-    assert!(rt.registry.lock().seat.holder.is_none());
+    let Event::SeatChanged(Seat { seat }) = events.try_recv().unwrap() else {
+        panic!("Expected a seat release")
+    };
+    assert!(seat.holder.is_none());
+    assert_eq!(seat.reason, Some(SeatReason::HolderEnded));
+    assert_eq!(
+        value(events.try_recv().unwrap()).unwrap(),
+        json!({
+            "event": "session.stopped",
+            "params": {"sessionId": open["params"]["sessionId"], "reason": "idle"}
+        })
+    );
+    rt.maintain().await;
+    assert!(events.is_empty());
 }
 #[test]
 fn walk_budget_stops_on_bytes_nodes_or_cancel() {

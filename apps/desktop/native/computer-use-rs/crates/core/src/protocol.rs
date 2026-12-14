@@ -93,6 +93,7 @@ pub enum ErrorCode {
     AppNotRunning,
     NoSession,
     Busy,
+    SeatBusy,
     OwnerInControl,
     StaleObservation,
     StoppedByUser,
@@ -1306,6 +1307,7 @@ pub enum StopReason {
     User,
     AppQuit,
     SeatLost,
+    Idle,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1517,6 +1519,12 @@ pub struct Bind {
     pub app: SessionApp,
     #[serde(deserialize_with = "nullable")]
     pub window_id: Option<String>,
+    #[serde(
+        default,
+        rename = "noLaunch",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub no_launch: bool,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
