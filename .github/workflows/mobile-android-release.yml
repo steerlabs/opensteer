@@ -213,7 +213,9 @@ jobs:
       - if: always()
         run: |
           rm -f "$RUNNER_TEMP/android-updates.pem" "$RUNNER_TEMP/google-services.json" "$RUNNER_TEMP/Opensteer-android.aab"
-          command -v ccache >/dev/null && ccache --show-stats >> "$GITHUB_STEP_SUMMARY" || true
+          if command -v ccache >/dev/null; then
+            ccache --show-stats >> "$GITHUB_STEP_SUMMARY" || true
+          fi
 
   # Even a failed update can follow a successful upload. Only this job can write tags.
   record:

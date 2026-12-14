@@ -14,7 +14,7 @@ import {
   verifyNativeLibraries,
   verifyPublishedUpdateGroup,
   verifyUploadCertificate,
-} from "./mobile-android-ota.ts";
+} from "../scripts/mobile-android-ota.ts";
 
 const fingerprint = "a".repeat(40);
 const group = "12345678-1111-4111-8111-111111111111";

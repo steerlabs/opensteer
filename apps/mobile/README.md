@@ -103,10 +103,13 @@ The commit supplies the version name (`0.1.N`).
   that exact Android group. Both Play tracks use `completed`, so approval can lead to a full
   production rollout once Play permits it.
 
-The workflow compares the target fingerprint with the highest submitted Play version code on
-that track. A match permits an OTA alone unless you request a fresh build. Reverting a native
-change requires a new AAB even if an older release had the same fingerprint. A track with only
-legacy build tags gets a fresh build to establish its version code.
+The workflow compares the target fingerprint with the binary Play currently serves on that track
+(the highest submitted `versionCode` on `stable` for production users, and the highest
+`versionCode` across both `beta` and `stable` for internal testers, since Play serves testers
+production builds with a higher version code). A match on the target track permits an OTA alone
+unless you request a fresh build. Reverting a native change or superseding `beta` with a newer
+`stable` AAB requires a new AAB with a higher version code. A track with only legacy build tags
+gets a fresh build to establish its version code.
 
 Before submission, the workflow verifies the signature, application ID, version, permissions,
 exported OAuth callback, update metadata, matching ARM library sets and 16 KB alignment of

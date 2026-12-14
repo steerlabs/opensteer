@@ -75,7 +75,7 @@ export function parseReleaseTag(tag: string) {
 
 // A promotion can submit an older commit with a higher Play versionCode. Legacy
 // tags have no ordering evidence, so bootstrap each track with a verified build.
-function currentBinary(tags: readonly string[], track: Track) {
+function latestTrackBinary(tags: readonly string[], track: Track) {
   const builds = tags
     .map(parseReleaseTag)
     .flatMap((record) =>
@@ -88,13 +88,31 @@ function currentBinary(tags: readonly string[], track: Track) {
   )[0];
 }
 
+// Play serves internal testers the highest versionCode across internal (beta)
+// and production (stable), while production users only receive stable builds.
+function servingBinary(tags: readonly string[], track: Track) {
+  const eligible: readonly Track[] = track === "beta" ? ANDROID_TRACKS : [track];
+  const candidates = eligible.flatMap((candidate) => {
+    const build = latestTrackBinary(tags, candidate);
+    return build ? [build] : [];
+  });
+  return candidates.sort(
+    (a, b) =>
+      b.versionCode - a.versionCode ||
+      // Play rejects duplicate versionCodes across tracks; if tags ever collide, prefer stable conservatively.
+      (a.track === b.track ? 0 : a.track === "stable" ? -1 : 1) ||
+      compareVersions(b.version, a.version),
+  )[0];
+}
+
 export function hasBinary(tags: readonly string[], track: Track, fingerprint: string) {
-  return currentBinary(tags, track)?.fingerprint === fingerprint;
+  const serving = servingBinary(tags, track);
+  return serving?.track === track && serving.fingerprint === fingerprint;
 }
 
 export function assertNewVersionCode(tags: readonly string[], versionCode: number) {
   for (const track of ANDROID_TRACKS) {
-    const current = currentBinary(tags, track);
+    const current = latestTrackBinary(tags, track);
     if (current && versionCode <= current.versionCode)
       throw new Error(
         `Play versionCode ${versionCode} must exceed ${track} ${current.versionCode}`,

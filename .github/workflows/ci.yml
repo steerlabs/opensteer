@@ -577,9 +577,7 @@ jobs:
           exec > >(tee "$RUNNER_TEMP/evidence/mobile-android.log") 2>&1
           sdkmanager "build-tools;37.0.0" "ndk;27.1.12297006"
           pnpm --filter @opensteer/mobile typecheck
-          # Root Vitest discovery excludes scripts.
-          echo 'export default { test: { include: ["scripts/mobile-android-*.test.ts"] } };' > "$RUNNER_TEMP/vitest.android.mjs"
-          pnpm exec vitest run --config "$RUNNER_TEMP/vitest.android.mjs"
+          pnpm exec vitest run tests/mobile-android-ota.test.ts tests/mobile-android-release.test.ts
           pnpm --filter @opensteer/mobile fingerprint:android
           cd apps/mobile
           pnpm exec expo prebuild --platform android --no-install

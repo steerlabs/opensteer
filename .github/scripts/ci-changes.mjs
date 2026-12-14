@@ -661,6 +661,7 @@ export function decide(
         (file) =>
           file.startsWith("apps/mobile/") ||
           file.startsWith("scripts/mobile-android-") ||
+          file.startsWith("tests/mobile-android-") ||
           file === "scripts/mobile-ios-release.ts" ||
           file === "scripts/mobile-ios-ota.ts" ||
           file === "scripts/release-version.cjs" ||

@@ -436,6 +436,7 @@ test("Check requires the Android job for either task, and the plan distinguishes
     ["apps/mobile/src/app.tsx", false, true],
     ["packages/client/src/index.ts", false, true],
     ["scripts/mobile-android-release.ts", false, true],
+    ["tests/mobile-android-release.test.ts", false, true],
     ["scripts/mobile-ios-ota.ts", false, true],
     [".github/workflows/mobile-android-release.yml", false, true],
     ["apps/mobile/modules/phone-display/android/build.gradle", true, true],

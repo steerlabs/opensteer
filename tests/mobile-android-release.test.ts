@@ -14,9 +14,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import type { ReleaseGit } from "./mobile-ios-release.ts";
-import { releaseEnv as iosEnv } from "./mobile-ios-release.ts";
-import { parseMobileIosFingerprint as parseFingerprint } from "./mobile-ios-ota.ts";
+import type { ReleaseGit } from "../scripts/mobile-ios-release.ts";
+import { releaseEnv as iosEnv } from "../scripts/mobile-ios-release.ts";
+import { parseMobileIosFingerprint as parseFingerprint } from "../scripts/mobile-ios-ota.ts";
 import {
   ANDROID_PACKAGE_NAME,
   assertNewVersionCode,
@@ -31,7 +31,7 @@ import {
   updateArgs,
   updateTag,
   verifyReleaseTargets,
-} from "./mobile-android-release.ts";
+} from "../scripts/mobile-android-release.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const mobile = path.join(root, "apps/mobile");
@@ -92,10 +92,11 @@ describe("Android release planning", () => {
     (track) => {
       const a = "a".repeat(40);
       const b = "b".repeat(40);
+      const otherCode = track === "beta" ? 99 : 102;
       const tags = [
         buildTag(track, "0.1.10", 101, b),
         buildTag(track, "0.1.9", 100, a),
-        buildTag(track === "beta" ? "stable" : "beta", "0.1.11", 102, a),
+        buildTag(track === "beta" ? "stable" : "beta", "0.1.11", otherCode, a),
         updateTag("beta", "0.1.9", a, group),
       ];
       expect(hasBinary(tags, track, a)).toBe(false);
@@ -103,7 +104,7 @@ describe("Android release planning", () => {
       const promote = () =>
         planRelease({ mode: "promote-stable", betaVersion: "0.1.9" }, history(tags));
       if (track === "stable") expect(promote()).toMatchObject({ needsBinary: true });
-      for (const stale of [99, 101, 102])
+      for (const stale of track === "beta" ? [98, 99, 100, 101] : [99, 101, 102])
         expect(() => assertNewVersionCode(tags, stale)).toThrow("versionCode");
       assertNewVersionCode(tags, 103);
       tags.push(buildTag(track, "0.1.9", 103, a));
@@ -112,6 +113,40 @@ describe("Android release planning", () => {
       if (track === "stable") expect(promote()).toMatchObject({ needsBinary: false });
     },
   );
+  it("requires a fresh beta AAB above a newer production build", () => {
+    const a = "a".repeat(40);
+    const b = "b".repeat(40);
+    // Internal testers on Play receive the highest versionCode across internal and production.
+    // Once production ships 104 (whether runtime B or runtime A on the stable channel), beta
+    // 103 is superseded and beta cannot resume OTA-only until a beta AAB > 104 ships.
+    for (const stableFp of [b, a]) {
+      const tags = [
+        buildTag("beta", "0.1.9", 103, a),
+        updateTag("beta", "0.1.9", a, group),
+        buildTag("stable", "0.1.8", 104, stableFp),
+      ];
+      expect(hasBinary(tags, "beta", a)).toBe(false);
+      expect(hasBinary(tags, "beta", b)).toBe(false);
+      expect(hasBinary(tags, "stable", stableFp)).toBe(true);
+      expect(planRelease({ mode: "auto", sourceSha: sha(10) }, history(tags, false))).toEqual({
+        kind: "beta",
+        version: "0.1.10",
+        sha: sha(10),
+        forceBuild: false,
+      });
+      tags.push(buildTag("beta", "0.1.10", 105, a));
+      expect(hasBinary(tags, "beta", a)).toBe(true);
+      // Production users never receive internal beta builds, so stable keeps serving 104.
+      expect(hasBinary(tags, "stable", stableFp)).toBe(true);
+      expect(planRelease({ mode: "auto", sourceSha: sha(10) }, history(tags, false))).toMatchObject(
+        { kind: "skip" },
+      );
+    }
+    // Duplicate versionCode collision across tracks fails closed for beta.
+    const collided = [buildTag("beta", "0.1.9", 104, a), buildTag("stable", "0.1.8", 104, a)];
+    expect(hasBinary(collided, "beta", a)).toBe(false);
+    expect(hasBinary(collided, "stable", a)).toBe(true);
+  });
   it("breaks versionCode ties by numeric release version", () => {
     const tags = [
       buildTag("beta", "0.1.9", 123, fp),
