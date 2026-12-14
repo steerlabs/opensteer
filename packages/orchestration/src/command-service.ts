@@ -112,6 +112,14 @@ export class CommandService {
       };
     });
   }
+  /** A person puts a task in their list: one personal write, admitted under that task. */
+  placeThread(
+    input: Parameters<OpensteerStore["placeThread"]>[0],
+  ): ReturnType<OpensteerStore["placeThread"]> {
+    return this.#admission.execute([threadKey(input.threadId)], byteSize(input), () =>
+      this.#store.placeThread(input),
+    );
+  }
   updateThreadAccessMode(input: {
     readonly accessMode: ThreadAccessMode;
     readonly requestedBy: UserId;

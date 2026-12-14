@@ -46,8 +46,8 @@ function sameTaskList(left: TaskList, right: TaskList): boolean {
     left === right ||
     (left.running === right.running &&
       left.hasMore === right.hasMore &&
-      sameRows(left.working, right.working) &&
-      sameRows(left.ready, right.ready) &&
+      sameRows(left.pinned, right.pinned) &&
+      sameRows(left.open, right.open) &&
       sameRows(left.done, right.done))
   );
 }
@@ -119,8 +119,8 @@ function taskDirectory(
 ): TaskDirectory {
   const list = taskList(snapshot, { openThreadId, previous });
   const rows = new Map<string, TaskRow>();
-  for (const row of [...list.working, ...list.ready, ...list.done]) rows.set(row.threadId, row);
-  const order = [...list.working, ...list.ready].map((row) => row.threadId);
+  for (const row of [...list.pinned, ...list.open, ...list.done]) rows.set(row.threadId, row);
+  const order = [...list.pinned, ...list.open].map((row) => row.threadId);
   const asks = taskAttention(snapshot);
   const attentionByThread = new Map(asks.map((ask) => [ask.threadId, ask]));
   const attention = order.flatMap((threadId) => {
@@ -159,7 +159,7 @@ export function useTaskStanding(hostClient: HostClient, threadId: string): TaskS
         source = snapshot;
         const list = taskList(snapshot);
         rows = new Map(
-          [...list.working, ...list.ready, ...list.done].map((row) => [row.threadId, row]),
+          [...list.pinned, ...list.open, ...list.done].map((row) => [row.threadId, row]),
         );
       }
       const row = rows.get(threadId);

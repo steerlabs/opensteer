@@ -255,6 +255,11 @@ export const HostCapabilitySchema = z.enum([
   "browser-profile-manage-v1",
   /** Clients can hold a voice call with its own agent through `voice.*`. */
   "voice-run-v1",
+  /**
+   * A person arranges their own task list: each open task carries `pinned` and `orderKey`, the
+   * Home pages the list in that order, and `thread.place` moves or pins a task.
+   */
+  "task-arrangement-v1",
 ]);
 export type HostCapability = z.infer<typeof HostCapabilitySchema>;
 

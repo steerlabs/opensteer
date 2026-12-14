@@ -1,7 +1,13 @@
-import { OpensteerError, taskWorkIsIdle } from "@opensteer/core";
+import {
+  OpensteerError,
+  TaskOrderKeySchema,
+  ThreadIdSchema,
+  taskWorkIsIdle,
+} from "@opensteer/core";
 import type { DatabaseSchema } from "./schema.js";
 import type { Thread, ThreadId, TaskWork, UserId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
+import { z } from "zod";
 import { personalShellSettledTasks } from "@opensteer/protocol/personal-sync";
 import type { PersonalMutationTransaction } from "./personal-mutation.js";
 import { authorizedSyncState, withPersonalSyncRead } from "./personal-sync-store.js";
@@ -21,10 +27,70 @@ import { outstandingDelegation } from "./work-predicates.js";
 
 export type TaskWindow = "recent" | "active" | "done";
 
-type TaskBoundary = {
-  readonly at: string;
-  readonly id: ThreadId;
-};
+/**
+ * Where a window's page ended, in that window's order. The open (`recent`) window reads in list
+ * order, as its person arranged it (`compareTaskPlace`); the active window by when work was last
+ * asked for, as it is loaded whole; Done by when each task was put there.
+ */
+export type TaskBoundary =
+  | {
+      readonly window: "active" | "done";
+      readonly at: string;
+      readonly id: ThreadId;
+    }
+  | {
+      readonly window: "recent";
+      readonly pinned: boolean;
+      readonly orderKey: string;
+      readonly id: ThreadId;
+    };
+
+const TaskCursorSchema = z.union([
+  z.tuple([z.enum(["active", "done"]), z.iso.datetime(), ThreadIdSchema]),
+  z.tuple([z.literal("recent"), z.boolean(), TaskOrderKeySchema, ThreadIdSchema]),
+]);
+
+/** A page's boundary as the opaque cursor clients send back; short enough for every page reply. */
+export function encodeTaskCursor(boundary: TaskBoundary): string {
+  const parts =
+    boundary.window === "recent"
+      ? [boundary.window, boundary.pinned, boundary.orderKey, boundary.id]
+      : [boundary.window, boundary.at, boundary.id];
+  return Buffer.from(JSON.stringify(parts)).toString("base64url");
+}
+
+/** The boundary a cursor names, refused unless it is one of `window`'s. */
+export function decodeTaskCursor(cursor: string, window: TaskWindow): TaskBoundary {
+  let parts: z.infer<typeof TaskCursorSchema>;
+  try {
+    parts = TaskCursorSchema.parse(JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")));
+  } catch {
+    throw new OpensteerError({ code: "bad_request", message: "Invalid task page cursor." });
+  }
+  if (parts[0] !== window)
+    throw new OpensteerError({
+      code: "bad_request",
+      message: "Task cursor belongs to another window",
+    });
+  return parts[0] === "recent"
+    ? { window: parts[0], pinned: parts[1], orderKey: parts[2], id: parts[3] }
+    : { window: parts[0], at: parts[1], id: parts[2] };
+}
+
+/** Where a page ending at `row` ended, in `window`'s order. */
+export function taskBoundaryAt(
+  window: TaskWindow,
+  row: {
+    readonly id: ThreadId;
+    readonly cursorAt: string;
+    readonly pinned: boolean;
+    readonly orderKey: string;
+  },
+): TaskBoundary {
+  return window === "recent"
+    ? { window, pinned: row.pinned, orderKey: row.orderKey, id: row.id }
+    : { window, at: row.cursorAt, id: row.id };
+}
 
 const taskFields = [
   "id",
@@ -49,6 +115,8 @@ const taskFields = [
   "environmentId",
   "harnessInstanceId",
   "originConnectionId",
+  "pinned",
+  "orderKey",
 ] as const;
 
 /** A Run of this thread waits to start and none is executing (the task row's `runQueued`). */
@@ -107,7 +175,7 @@ export function taskWindowQuery(
 ) {
   const key = input.window === "done" ? "done_at" : "asked_at";
   const date = sql.ref(key);
-  const query = currentSidebarTasks(tx, input.viewerId)
+  const ordered = currentSidebarTasks(tx, input.viewerId)
     .select(
       sql<string>`to_char(${date} at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as(
         "cursorAt",
@@ -127,13 +195,21 @@ export function taskWindowQuery(
           where d.parent_thread_id = threads.id and ${outstandingDelegation("d")} offset 0
         )`),
     )
-    .orderBy(date, "desc")
-    .orderBy("id", "desc")
+    .$if(input.window === "recent", (part) =>
+      part.orderBy("pinned", "desc").orderBy("orderKey", "asc").orderBy("id", "asc"),
+    )
+    .$if(input.window !== "recent", (part) => part.orderBy(date, "desc").orderBy("id", "desc"))
     .limit(input.limit);
   const before = input.before;
-  return before
-    ? query.where(sql<boolean>`(${date},id)<(${before.at}::timestamptz,${before.id})`)
-    : query;
+  if (!before) return ordered;
+  if (before.window === "recent")
+    // Pinned tasks list first, so a page that ended in Pinned goes on through the rest.
+    return ordered.where(
+      before.pinned
+        ? sql<boolean>`(not pinned or (order_key,id)>(${before.orderKey},${before.id}))`
+        : sql<boolean>`(not pinned and (order_key,id)>(${before.orderKey},${before.id}))`,
+    );
+  return ordered.where(sql<boolean>`(${date},id)<(${before.at}::timestamptz,${before.id})`);
 }
 
 function taskWindow(...args: Parameters<typeof taskWindowQuery>) {
@@ -178,7 +254,7 @@ export function readPersonalTaskPage(
     readonly viewerId: UserId;
     readonly window: TaskWindow;
     readonly limit?: number;
-    readonly before?: TaskBoundary & { readonly window: TaskWindow };
+    readonly before?: TaskBoundary;
   },
 ) {
   return withPersonalSyncRead(database, async (tx) => {
@@ -213,7 +289,7 @@ export function readPersonalTaskPage(
       ...(input.before
         ? {}
         : { totalItems: await countTaskWindow(tx, input.viewerId, input.window) }),
-      nextBefore: hasMore && last ? { at: last.cursorAt, id: last.id, window: input.window } : null,
+      nextBefore: hasMore && last ? taskBoundaryAt(input.window, last) : null,
     };
   });
 }
@@ -299,7 +375,12 @@ export async function readInitialTaskWindows(
   const first = selected ? withWork(selected, work) : undefined;
   const tasks = new Map<ThreadId, NonNullable<typeof first>>();
   if (first) tasks.set(first.id, first);
-  function add(rows: readonly (typeof recent)[number][], limit: number, budget: number) {
+  function add(
+    window: TaskWindow,
+    rows: readonly (typeof recent)[number][],
+    limit: number,
+    budget: number,
+  ) {
     const admitted: TaskBoundary[] = [];
     let bytes = 0;
     for (const { cursorAt, ...task } of rows.slice(0, limit)) {
@@ -310,12 +391,12 @@ export async function readInitialTaskWindows(
         bytes += size;
         tasks.set(row.id, row);
       }
-      admitted.push({ at: cursorAt, id: row.id });
+      admitted.push(taskBoundaryAt(window, { ...row, cursorAt }));
     }
     return admitted;
   }
-  const activeWindow = add(active, maxActiveTasks, activeTaskBytes);
-  const recentWindow = add(recent, personalShellSettledTasks, recentTaskBytes);
+  const activeWindow = add("active", active, maxActiveTasks, activeTaskBytes);
+  const recentWindow = add("recent", recent, personalShellSettledTasks, recentTaskBytes);
   const visits = tasks.size
     ? await tx
         .selectFrom("threadVisits")

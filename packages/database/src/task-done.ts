@@ -13,6 +13,7 @@ import {
   createId,
   nonTerminalRunStatuses,
   OpensteerError,
+  taskOrderKeyAt,
   type RunId,
   type ThreadId,
   type UserId,
@@ -390,6 +391,8 @@ export async function setThreadDone(
                   doneAt: row.doneAt ?? now,
                   doneReason: row.doneAt ? row.doneReason : input.quiet ? "quiet" : null,
                   doneBy: row.doneAt ? row.doneBy : doneBy,
+                  // Done takes a task out of the list, Pinned too.
+                  pinned: false,
                   inputQueuePaused: false,
                   inputQueuePausedBy: null,
                 })
@@ -402,6 +405,8 @@ export async function setThreadDone(
                   doneAt: null,
                   doneReason: null,
                   doneBy: null,
+                  // A reopened task comes back at the top of its person's list.
+                  ...(row.doneAt === null ? {} : { orderKey: taskOrderKeyAt(now) }),
                   updatedAt: now,
                 })
                 .where("id", "=", row.id)

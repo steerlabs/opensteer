@@ -2664,6 +2664,21 @@ export async function createHostServer(
         });
         return { type: command.type, ...visit };
       }
+      case "thread.place": {
+        const result = await dependencies.commands.placeThread({
+          threadId: command.threadId,
+          pinned: command.pinned,
+          after: command.after,
+          requestedBy: userId,
+          idempotencyKey: command.idempotencyKey,
+        });
+        return {
+          type: command.type,
+          thread: result.thread,
+          asOfSequence: result.asOfSequence,
+          wasDuplicate: result.wasDuplicate,
+        };
+      }
       case "thread.done.set": {
         const result = await dependencies.commands.setThreadDone({
           done: command.done,
@@ -3920,6 +3935,7 @@ export function advertisedCapabilities(
     "person-show-v1",
     "workspace-v1",
     "quiet-tasks-v1",
+    "task-arrangement-v1",
     "harness-update-v1",
     "iphone-apps-v1",
     "ownerViewWindows",

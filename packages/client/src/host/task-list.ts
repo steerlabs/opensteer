@@ -2,6 +2,7 @@ import { assignmentTitle, workerAssignment } from "./assignment-presentation.js"
 import {
   requestTitleText,
   runTerminationUnprovenCode,
+  taskPlaceOf,
   type IconName,
   requestOrigin,
   type AgentConnectionId,
@@ -14,11 +15,12 @@ import {
   type HostSnapshot,
   type TaskEntry,
   type TaskListState,
+  type TaskPlacement,
   type ThreadSummary,
 } from "./client.js";
 import { startOfDay } from "./automation-presentation.js";
 import { threadStartWait } from "./thread-activity.js";
-import { compareTaskOrder, mergeTaskEntries } from "./task-entries.js";
+import { mergeTaskEntries } from "./task-entries.js";
 import { conversationSurfaces, type SurfaceItem } from "./surfaces.js";
 import { formatRelativeTime } from "./thread-list-model.js";
 import { isThreadUnread } from "./thread-unread.js";
@@ -66,14 +68,20 @@ export interface TaskRow {
   readonly quietlyDone: boolean;
   readonly canBeDone: boolean;
   readonly askedAt: string;
+  /** In the person's Pinned list, or put there and not yet answered. */
+  readonly pinned: boolean;
 }
 
 export interface TaskList {
-  /** Work under way, asking the reader or not, newest asked first. */
-  readonly working: readonly TaskRow[];
-  /** Stopped tasks and unread or currently open Done tasks, newest asked first. */
-  readonly ready: readonly TaskRow[];
-  /** Shared Done tasks the reader has seen and closed, newest asked first. */
+  /** The person's Pinned tasks, in the order they put them. */
+  readonly pinned: readonly TaskRow[];
+  /**
+   * Every other open task, working or not, in the order the person put them, each new one on
+   * top. Nothing moves a task but the person. A Done task with something unread, or open on this
+   * screen, keeps its place until it is read.
+   */
+  readonly open: readonly TaskRow[];
+  /** Done tasks the reader has seen and closed, newest Done first. */
   readonly done: readonly TaskRow[];
   /** How many tasks are working right now. */
   readonly running: number;
@@ -100,6 +108,7 @@ const taskListSourceKeys = [
   "environments",
   "harnesses",
   "runQueue",
+  "taskPlacements",
 ] as const satisfies readonly (keyof HostSnapshot)[];
 
 export type TaskListSource = Pick<HostSnapshot, (typeof taskListSourceKeys)[number]>;
@@ -117,11 +126,11 @@ export interface TaskListOptions {
   /** The task this screen shows. */
   readonly openThreadId?: string | null | undefined;
   /**
-   * The list this screen last drew. An unread Done task waits in Ready, and
-   * reading it would move it to Done under the reader who just opened it, so
-   * while it is open it stays where that list showed it.
+   * The list this screen last drew. An unread Done task keeps its place in the
+   * open list, and reading it would take it out from under the reader who just
+   * opened it, so while it is open it stays where that list showed it.
    */
-  readonly previous?: Pick<TaskList, "ready"> | null | undefined;
+  readonly previous?: Pick<TaskList, "open"> | null | undefined;
 }
 
 // The tab store belongs to the client and stays the same across its snapshot publications.
@@ -142,10 +151,10 @@ export function taskList(snapshot: TaskListSource, options: TaskListOptions = {}
  * one above at the bottom. Null when it is the last task or not listed.
  */
 export function taskAfter(
-  list: Pick<TaskList, "working" | "ready">,
+  list: Pick<TaskList, "pinned" | "open">,
   threadId: string,
 ): string | null {
-  const order = [...list.working, ...list.ready];
+  const order = [...list.pinned, ...list.open];
   const at = order.findIndex((row) => row.threadId === threadId);
   if (at === -1) return null;
   return (order[at + 1] ?? order[at - 1])?.threadId ?? null;
@@ -238,57 +247,118 @@ function arrange(
   options: TaskListOptions,
   doneEntries: readonly TaskEntry[] = [],
 ): TaskList {
-  // An unread Done task waits in Ready, though only a Done list may hold it.
+  // An unread Done task keeps its place, though only a Done list may hold it.
   const unreadDone = doneEntries.filter(({ thread }) =>
     isThreadUnread({
       ...thread,
       lastVisitedAt: snapshot.threadVisits[thread.id] ?? thread.lastVisitedAt,
     }),
   );
+  // Merged in list order, which the sections below keep.
   const entries = mergeTaskEntries(tasks?.entries ?? [], activeTasks, unreadDone).filter(
     ({ thread }) => thread.listed && thread.purpose === "task",
   );
   const asks = attributedRequests(snapshot, entries);
-  const working: TaskRow[] = [];
-  const ready: TaskRow[] = [];
+  const pinned: TaskRow[] = [];
+  const open: TaskRow[] = [];
   const done: TaskRow[] = [];
   const { openThreadId, previous } = options;
   const previousRows = taskRows.get(snapshot.tabs);
   const nextRows = new Map<string, TaskRow>();
   const holdOpen =
     openThreadId != null &&
-    previous?.ready.some(({ threadId, done }) => done && threadId === openThreadId) === true;
+    previous?.open.some(({ threadId, done }) => done && threadId === openThreadId) === true;
+  let running = 0;
   for (const entry of entries) {
     const next = rowOf(snapshot, entry, asks.get(entry.thread.id) ?? []);
     const held = previousRows?.get(next.threadId);
     const row = held && sameTaskRow(held, next) ? held : next;
     nextRows.set(row.threadId, row);
+    if (row.tone === "working") running++;
     if (row.done)
-      (row.unread || (holdOpen && row.threadId === openThreadId) ? ready : done).push(row);
-    else if (row.stopped) ready.push(row);
-    else working.push(row);
+      (row.unread || (holdOpen && row.threadId === openThreadId) ? open : done).push(row);
+    else (row.pinned ? pinned : open).push(row);
   }
   taskRows.set(snapshot.tabs, nextRows);
-  // A task moves only when a person asks it for something. A question it asks
-  // back changes its mark, not its place. `sort` mutates the fresh arrays above,
-  // which Hermes needs because it lacks the change-by-copy array methods.
-  working.sort(newestAsked);
-  ready.sort(newestAsked);
-  done.sort(newestAsked);
-  return {
-    working,
-    ready,
-    done,
-    running: working.filter((row) => row.tone === "working").length,
-    hasMore: tasks?.window.hasMore ?? false,
-  };
+  placePending(pinned, open, snapshot.taskPlacements);
+  // `sort` mutates the fresh array above, which Hermes needs because it lacks the change-by-copy
+  // array methods.
+  done.sort(newestDone);
+  return { pinned, open, done, running, hasMore: tasks?.window.hasMore ?? false };
 }
 
-function newestAsked(left: TaskRow, right: TaskRow): number {
-  return compareTaskOrder(
-    { askedAt: left.askedAt, id: left.threadId },
-    { askedAt: right.askedAt, id: right.threadId },
+/**
+ * Shows each placement the Home has not answered yet exactly where the person put it: directly
+ * below its `after`, or atop its section, in the order they were made. A row already in its
+ * section by its pending `pinned` (`rowOf`) moves within it. One whose `after` has left that
+ * section stays where its key puts it until the Home answers, as the Home refuses it then.
+ */
+function placePending(
+  pinned: TaskRow[],
+  open: TaskRow[],
+  placements: ReadonlyMap<string, TaskPlacement> | undefined,
+): void {
+  if (placements === undefined || placements.size === 0) return;
+  for (const [threadId, placement] of placements) {
+    const section = placement.pinned ? pinned : open;
+    const from = section.findIndex((row) => row.threadId === threadId);
+    if (from < 0) continue;
+    const [row] = section.splice(from, 1);
+    const after =
+      placement.after === null
+        ? 0
+        : section.findIndex((candidate) => candidate.threadId === placement.after) + 1;
+    section.splice(placement.after !== null && after === 0 ? from : after, 0, row!);
+  }
+}
+
+function newestDone(left: TaskRow, right: TaskRow): number {
+  return (
+    (right.doneAt ?? "").localeCompare(left.doneAt ?? "") ||
+    right.threadId.localeCompare(left.threadId)
   );
+}
+
+/** Whether a person may move this row: an open task, on a Home that arranges lists. */
+export function taskArrangeable(
+  snapshot: Pick<HostSnapshot, "taskArrangementAvailable">,
+  row: Pick<TaskRow, "done">,
+): boolean {
+  return snapshot.taskArrangementAvailable === true && !row.done;
+}
+
+/**
+ * Where dropping `threadId` at `index` of a section puts it. `index` counts that section's rows
+ * as drawn, the dropped task left out; it goes below the nearest open task above that place.
+ */
+export function taskPlacement(
+  list: Pick<TaskList, "pinned" | "open">,
+  threadId: string,
+  pinned: boolean,
+  index: number,
+): TaskPlacement {
+  const rows = (pinned ? list.pinned : list.open).filter((row) => row.threadId !== threadId);
+  for (let at = Math.min(index, rows.length) - 1; at >= 0; at--)
+    if (!rows[at]!.done) return { pinned, after: rows[at]!.threadId };
+  return { pinned, after: null };
+}
+
+/**
+ * Where moving a task one step up (-1) or down (1) its own section puts it, past any Done row
+ * between; null at the section's end or for a task no section can move.
+ */
+export function taskStep(
+  list: Pick<TaskList, "pinned" | "open">,
+  threadId: string,
+  step: -1 | 1,
+): TaskPlacement | null {
+  const pinned = list.pinned.some((row) => row.threadId === threadId);
+  if (!pinned && !list.open.some((row) => row.threadId === threadId && !row.done)) return null;
+  const rows = (pinned ? list.pinned : list.open).filter((row) => !row.done);
+  const at = rows.findIndex((row) => row.threadId === threadId) + step;
+  if (at < 0 || at >= rows.length) return null;
+  const others = rows.filter((row) => row.threadId !== threadId);
+  return { pinned, after: at === 0 ? null : others[at - 1]!.threadId };
 }
 
 function listedTasks(entries: readonly TaskEntry[]): ReadonlySet<string> {
@@ -340,6 +410,7 @@ function rowOf(
     lastVisitedAt: snapshot.threadVisits[thread.id] ?? thread.lastVisitedAt,
   });
   const surface = tone === "working" ? workingSurface(snapshot, thread.id) : null;
+  const place = taskPlaceOf(thread);
   return {
     threadId: thread.id,
     ...(originConnectionId ? { originConnectionId } : {}),
@@ -366,6 +437,8 @@ function rowOf(
     stopped,
     quiet: stopped && !unread,
     askedAt: thread.askedAt,
+    // Done takes a task out of Pinned, whatever a stale copy says.
+    pinned: !done && (snapshot.taskPlacements?.get(thread.id)?.pinned ?? place.pinned),
   };
 }
 
@@ -500,7 +573,8 @@ export function sameTaskRow(left: TaskRow, right: TaskRow): boolean {
     left.doneAt === right.doneAt &&
     left.quietlyDone === right.quietlyDone &&
     left.canBeDone === right.canBeDone &&
-    left.askedAt === right.askedAt
+    left.askedAt === right.askedAt &&
+    left.pinned === right.pinned
   );
 }
 
@@ -599,8 +673,8 @@ export function attentionTarget(
     return { ...target, threadId };
   }
   const asks = new Map(taskAttention(snapshot).map((ask) => [ask.threadId, ask]));
-  const { working, ready, done } = taskList(snapshot);
-  for (const row of [...working, ...ready, ...done]) {
+  const { pinned, open, done } = taskList(snapshot);
+  for (const row of [...pinned, ...open, ...done]) {
     const ask = asks.get(row.threadId);
     if (ask) return { kind: "task", threadId: ask.threadId, requestId: ask.requestId };
   }

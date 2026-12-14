@@ -21,6 +21,7 @@ import {
 } from "./personal-sync-store.js";
 import {
   currentTasks,
+  encodeTaskCursor,
   readInitialTaskWindows,
   taskPageThreadSelections,
   taskPageThreadsFromRows,
@@ -33,15 +34,6 @@ import { readTaskWork } from "./task-work.js";
 type Tx = PersonalMutationTransaction;
 type SyncState = Awaited<ReturnType<typeof authorizedSyncState>>;
 type Task = Awaited<ReturnType<ReturnType<typeof currentTasks>["executeTakeFirstOrThrow"]>>;
-
-function encodeTaskBoundary(
-  boundary: { readonly at: string; readonly id: ThreadId } | null,
-  window: "active" | "recent",
-) {
-  return boundary
-    ? Buffer.from(JSON.stringify({ ...boundary, window })).toString("base64url")
-    : null;
-}
 
 export function taskView(
   task: Task,
@@ -56,6 +48,8 @@ export function taskView(
     title: task.title,
     icon: task.icon,
     color: task.color,
+    pinned: task.pinned,
+    orderKey: task.orderKey,
     ...(task.folder ? { folder: task.folder } : {}),
     revision: task.revision,
     status: task.status,
@@ -98,9 +92,9 @@ export async function buildPersonalShellSnapshot(
     tasks: window.tasks.map((task) => taskView(task, task.work)),
     recentTaskIds: window.recent,
     activeTaskIds: window.active,
-    activeNextBefore: encodeTaskBoundary(window.activeNextBefore, "active"),
+    activeNextBefore: window.activeNextBefore ? encodeTaskCursor(window.activeNextBefore) : null,
     taskCounts: window.taskCounts,
-    nextBefore: encodeTaskBoundary(window.recentNextBefore, "recent"),
+    nextBefore: window.recentNextBefore ? encodeTaskCursor(window.recentNextBefore) : null,
     visits: window.visits.map((visit) => ({
       ...visit,
       lastVisitedAt: visit.lastVisitedAt.toISOString(),

@@ -1,11 +1,21 @@
-import type { TaskEntry } from "./client.js";
+import { compareTaskPlace, taskOrderKeyAt } from "@opensteer/core";
+import type { TaskEntry, ThreadSummary } from "./client.js";
 
-/** Newest person request first, with a stable tie break shared by pages and rows. */
-export function compareTaskOrder(
-  left: { readonly askedAt: string; readonly id: string },
-  right: { readonly askedAt: string; readonly id: string },
-): number {
-  return right.askedAt.localeCompare(left.askedAt) || right.id.localeCompare(left.id);
+type Placed = Pick<ThreadSummary, "id" | "askedAt" | "pinned" | "orderKey">;
+
+/**
+ * List order (`compareTaskPlace`): Pinned first, then as the person put them; the Home pages in
+ * it. A task from an older Home stands where `taskPlaceOf` reads it.
+ */
+export function compareTaskOrder(left: Placed, right: Placed): number {
+  return compareTaskPlace(
+    { id: left.id, pinned: left.pinned ?? false, orderKey: left.orderKey ?? keyOf(left) },
+    { id: right.id, pinned: right.pinned ?? false, orderKey: right.orderKey ?? keyOf(right) },
+  );
+}
+
+function keyOf(task: Placed): string {
+  return taskOrderKeyAt(Date.parse(task.askedAt));
 }
 
 /** History and active pages can overlap; the freshest entry owns each task's row. */

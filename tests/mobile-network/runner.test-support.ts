@@ -323,7 +323,7 @@ export async function runMobileNetworkSample(options: {
       if (snapshot.session === "authenticated") mark("authenticated");
       if (snapshot.connection === "connected") mark("synchronized");
       const tasks = taskList(snapshot);
-      if (tasks.working.length + tasks.ready.length + tasks.done.length > 0)
+      if (tasks.pinned.length + tasks.open.length + tasks.done.length > 0)
         mark("taskListRenderable");
       if (placeList(snapshot).length === fixture.manifest.tabs) mark("tabsLoaded");
     };

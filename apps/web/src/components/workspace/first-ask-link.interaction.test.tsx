@@ -40,7 +40,8 @@ vi.mock("../../desktop/notifications.js", async (original) => ({
 function firstAsk() {
   const snapshot = client.getSnapshot();
   const asks = taskAttention(snapshot);
-  const row = taskList(snapshot).working.find((entry) =>
+  const list = taskList(snapshot);
+  const row = [...list.pinned, ...list.open].find((entry) =>
     asks.some(({ threadId }) => threadId === entry.threadId),
   );
   const ask = asks.find(({ threadId }) => threadId === row?.threadId);

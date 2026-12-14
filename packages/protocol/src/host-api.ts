@@ -660,6 +660,18 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     threadId: ThreadIdSchema,
     visitedAt: IsoDateTimeSchema,
   }),
+  /**
+   * A person puts one of their open tasks in their list: into Pinned or out of it, directly below
+   * `after` in that section, or at its top when `after` is null. Nothing else ever moves a task;
+   * a Done task leaves the list. Sent only to a Home advertising `task-arrangement-v1`.
+   */
+  z.strictObject({
+    type: z.literal("thread.place"),
+    idempotencyKey: idempotencyKeySchema,
+    threadId: ThreadIdSchema,
+    pinned: z.boolean(),
+    after: ThreadIdSchema.nullable(),
+  }),
   // The epoch-48 personal-placement command is accepted only to return a typed
   // update-required refusal. It must never reach shared Done or receipt lookup.
   z.strictObject({
@@ -1488,6 +1500,12 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     type: z.literal("thread.execution.update"),
   }),
   z.object({ type: z.literal("thread.visit"), ...ThreadVisitSchema.shape }),
+  z.object({
+    type: z.literal("thread.place"),
+    thread: ThreadViewSchema,
+    asOfSequence: SequenceSchema,
+    wasDuplicate: z.boolean(),
+  }),
   z.object({
     type: z.literal("thread.done.set"),
     thread: ThreadViewSchema,

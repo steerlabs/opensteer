@@ -286,7 +286,7 @@ async function measure(events: number) {
       tasks:
         await explain(sql`select id,title from threads where purpose='task' and parent_thread_id is null
         and removed_at is null and done_at is null
-        and status<>'archived' order by asked_at desc,id desc limit 26`),
+        and status<>'archived' order by pinned desc,order_key,id limit 26`),
       detail: await explain(sql`select id,position,revision,view from transcript_items
         where visible and thread_id=${run.threadId} and node_id is null order by position desc,id desc limit 101`),
       anchor: await explain(
@@ -318,7 +318,7 @@ async function measure(events: number) {
       settledCount: await explain(sql`select count(*) from (select id from threads
         where created_by=${run.userId} and purpose='task' and parent_thread_id is null and removed_at is null
         and done_at is null
-        and status not in ('archived','running','waiting') order by asked_at desc,id desc limit 10000) listed`),
+        and status not in ('archived','running','waiting') order by pinned desc,order_key,id limit 10000) listed`),
       toolCard: await explain(
         sql`select id from transcript_items where tool_call_id=(select id from tool_calls limit 1)`,
       ),
@@ -332,7 +332,7 @@ async function measure(events: number) {
     // With a long history the bounded counts read the owner's partial index, not the table.
     if (events >= 600_000) {
       expect(JSON.stringify(plans.doneCount)).toContain("threads_current_done");
-      expect(JSON.stringify(plans.settledCount)).toContain("threads_current_recent");
+      expect(JSON.stringify(plans.settledCount)).toContain("threads_current_open");
     }
     expect(JSON.stringify(plans.detail)).toContain("transcript_root");
     // Each computer's count stops at the cap: the hosting computer's scan ends after 1,000 rows,

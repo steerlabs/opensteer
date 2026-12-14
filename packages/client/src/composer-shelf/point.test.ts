@@ -32,8 +32,8 @@ it("does not expose a connected task, helper or completed task as a personal des
   const task = { canBeDone: true, threadId: "my-task", done: false } as TaskRow;
   expect(
     pointTasks({
-      working: [{ ...task, originConnectionId: "agent" }, task],
-      ready: [
+      pinned: [{ ...task, originConnectionId: "agent" }, task],
+      open: [
         { ...task, canBeDone: false },
         { ...task, done: true },
       ],

@@ -299,6 +299,7 @@ async function draw(
             onOpenLayoutPage: noop,
             onOpenScheduled: noop,
             onOpenQuietlyMoved: noop,
+            onArrangeTasks: noop,
             onOpenTask: noop,
             onSearch: noop,
             onSettings: noop,

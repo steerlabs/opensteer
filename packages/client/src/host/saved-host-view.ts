@@ -1,5 +1,4 @@
 import type { HostSnapshot } from "./client.js";
-import { compareTaskOrder } from "./task-entries.js";
 import { taskList } from "./task-list.js";
 import {
   CanonicalOriginSchema,
@@ -46,7 +45,8 @@ export const SavedTaskSchema = z.strictObject({
     icon: IconNameSchema.nullable(),
     color: MarkColorSchema.nullable(),
   }),
-  group: z.enum(["working", "ready", "done"]),
+  /** The list it stood in: Pinned, the rest of the open list, or Done. */
+  group: z.enum(["pinned", "open", "done"]),
 });
 export type SavedTask = z.infer<typeof SavedTaskSchema>;
 export const SavedHostViewSchema = SavedViewScopeSchema.extend({
@@ -95,31 +95,19 @@ export function projectSavedTasks(snapshot: HostSnapshot): SavedTask[] {
     runQueue: [],
     machines: [],
   });
-  const groups = ["working", "ready", "done"] as const;
-  const recent = new Set(
-    groups
-      .flatMap((group) => list[group])
-      .sort((a, b) =>
-        compareTaskOrder(
-          { askedAt: a.askedAt, id: a.threadId },
-          { askedAt: b.askedAt, id: b.threadId },
-        ),
-      )
-      .slice(0, 50)
-      .map(({ threadId }) => threadId),
-  );
-  return groups.flatMap((group) =>
-    list[group]
-      .filter(({ threadId }) => recent.has(threadId))
-      .map((row) =>
-        SavedTaskSchema.parse({
-          id: row.threadId,
-          title: boundedSavedText(row.title, 512),
-          glyph: { icon: row.icon, color: row.color ?? null },
-          group,
-        }),
-      ),
-  );
+  // The first rows as the list draws them, each under the list it stood in.
+  const groups = ["pinned", "open", "done"] as const;
+  return groups
+    .flatMap((group) => list[group].map((row) => ({ row, group })))
+    .slice(0, 50)
+    .map(({ row, group }) =>
+      SavedTaskSchema.parse({
+        id: row.threadId,
+        title: boundedSavedText(row.title, 512),
+        glyph: { icon: row.icon, color: row.color ?? null },
+        group,
+      }),
+    );
 }
 
 function boundedSavedText(value: string, bytes: number, tail = false): string {

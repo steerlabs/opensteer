@@ -404,7 +404,7 @@ it("says a queued task's account is getting ready in the task list, from its she
   host.client.mockAccountPreparing(thread.id);
   await vi.waitFor(() =>
     expect(
-      taskList(client.getSnapshot()).working.find((row) => row.threadId === thread.id)?.line,
+      taskList(client.getSnapshot()).open.find((row) => row.threadId === thread.id)?.line,
     ).toBe(accountGettingReady(harness.name)),
   );
 });

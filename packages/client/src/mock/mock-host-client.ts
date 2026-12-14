@@ -97,7 +97,20 @@ import { TranscriptFileController } from "../host/transcript-files.js";
 import { openWaitingMessageEditor } from "../host/waiting-message-editor.js";
 import { deviceAccess } from "@opensteer/protocol";
 import { hostsDeployment } from "../computers/computers.js";
-import { heldThread, listedRowThreadId } from "../host/task-list.js";
+import {
+  heldThread,
+  listedRowThreadId,
+  taskList as arrangedTasks,
+  type TaskRow,
+} from "../host/task-list.js";
+import {
+  taskOrderKeyAt,
+  taskOrderKeyBetween,
+  taskOrderKeyFirst,
+  taskOrderKeyMaxLength,
+  taskOrderKeysRespaced,
+  taskPlaceOf,
+} from "@opensteer/core";
 import { familyAutomations } from "../host/task-family.js";
 import { DeploymentSnapshotSchema } from "@opensteer/protocol";
 import { firstTriggerFireAt } from "@opensteer/triggers/schedule";
@@ -365,6 +378,7 @@ import type {
   SendMessageInput,
   TaskEntry,
   TaskListState,
+  TaskPlacement,
   ThreadSummary,
   ToolEntry,
   TranscriptEntry,
@@ -3363,6 +3377,18 @@ async function executeMockCommand(
       const visit = client.visitThread(command.threadId, command.visitedAt);
       return rpcSuccess({ ...visit, type: command.type });
     }
+    case "thread.place": {
+      const thread = client.placeTask(command.threadId, {
+        pinned: command.pinned,
+        after: command.after,
+      });
+      return rpcSuccess({
+        type: command.type,
+        thread: mockThread(thread),
+        asOfSequence: SequenceSchema.parse(String(client.getSnapshot().revision)),
+        wasDuplicate: false,
+      });
+    }
     case "thread.done.set": {
       await client.setTaskDone(command.threadId, command.done);
       return rpcSuccess({
@@ -4013,6 +4039,13 @@ function mockDoneTasks(entries: readonly TaskEntry[]) {
   return entries.filter(({ thread }) => thread.doneAt !== null).sort(newestDone);
 }
 
+/** A preview task keeps the place it was first listed at: asking it something never moves it. */
+function placedMockThread(thread: ThreadSummary): ThreadSummary {
+  return thread.orderKey === undefined
+    ? { ...thread, orderKey: taskOrderKeyAt(Date.parse(thread.askedAt)) }
+    : thread;
+}
+
 function mockThread(thread: ThreadSummary): Thread {
   return ThreadSchema.parse({
     returnHint: thread.returnHint ?? null,
@@ -4043,6 +4076,8 @@ function mockThread(thread: ThreadSummary): Thread {
     title: thread.title,
     icon: thread.icon,
     ...(thread.color === null ? {} : { color: thread.color }),
+    ...(thread.pinned === undefined ? {} : { pinned: thread.pinned }),
+    ...(thread.orderKey === undefined ? {} : { orderKey: thread.orderKey }),
     updatedAt: thread.updatedAt,
   });
 }
@@ -5899,6 +5934,24 @@ export class MockHostClient implements HostClient {
     });
   }
 
+  async placeTask(threadId: string, place: TaskPlacement): Promise<void> {
+    if (!this.#state.getSnapshot().taskArrangementAvailable)
+      throw new Error("This Home does not support arranging tasks.");
+    // As a Home client does: shown where the person put it at once, until the Home answers.
+    const token = this.#state.showTaskPlacement(threadId, place);
+    try {
+      await this.dispatch({
+        type: "thread.place",
+        threadId: ThreadIdSchema.parse(threadId),
+        pinned: place.pinned,
+        after: place.after === null ? null : ThreadIdSchema.parse(place.after),
+        idempotencyKey: crypto.randomUUID(),
+      });
+    } finally {
+      this.#state.settleTaskPlacement(threadId, token);
+    }
+  }
+
   /** The preview's task lists always hold every task, so there is no earlier page. */
   async loadEarlierTasks(): Promise<void> {}
   async loadEarlierNeedsYou(): Promise<void> {
@@ -7268,6 +7321,11 @@ class MockHostState {
   readonly #threadState = new ThreadStateProjection();
   readonly #provisionalTitles = new Set<string>();
   readonly #provisionalIcons = new Set<string>();
+  /** Where the person just put tasks, shown until the preview Home answers (`placeTask`). */
+  readonly #taskPlacements = new Map<
+    string,
+    { readonly placement: TaskPlacement; readonly token: symbol }
+  >();
   readonly #recentMarkColors = new Map<string, MarkColor[]>();
   readonly #titleTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -7532,6 +7590,19 @@ class MockHostState {
           ),
         );
       }
+      // As the Home does: Done takes a task out of Pinned, and reopening puts it on top.
+      const reopens = !done && this.snapshot.threads.some((item) => item.id === id && item.doneAt);
+      if (done || reopens)
+        this.snapshot = {
+          ...this.snapshot,
+          threads: this.snapshot.threads.map((item) =>
+            item.id !== id
+              ? item
+              : done
+                ? { ...item, pinned: false }
+                : { ...item, orderKey: taskOrderKeyAt(this.now()) },
+          ),
+        };
       const stopped = this.snapshot.threads.find((item) => item.id === id)!;
       this.publishThreadName(
         {
@@ -8931,6 +9002,8 @@ class MockHostState {
       askedAt: at,
       createdAt: at,
       updatedAt: at,
+      pinned: false,
+      orderKey: taskOrderKeyAt(Date.parse(at)),
       latestRunCompletedAt: null,
       lastVisitedAt: null,
       runQueued: false,
@@ -9411,7 +9484,9 @@ class MockHostState {
     this.snapshot = {
       ...this.snapshot,
       threads: this.snapshot.threads.map((thread) =>
-        thread.id === threadId ? { ...thread, askedAt: this.now().toISOString() } : thread,
+        thread.id === threadId
+          ? { ...placedMockThread(thread), askedAt: this.now().toISOString() }
+          : thread,
       ),
     };
     this.update(
@@ -13426,6 +13501,86 @@ class MockHostState {
     });
     return this.snapshot.threads.find((thread) => thread.id === threadId)!;
   }
+  showTaskPlacement(threadId: string, placement: TaskPlacement): symbol {
+    const token = Symbol(threadId);
+    this.#taskPlacements.delete(threadId);
+    this.#taskPlacements.set(threadId, { placement, token });
+    this.#publishTaskPlacements();
+    return token;
+  }
+
+  settleTaskPlacement(threadId: string, token: symbol): void {
+    if (this.#taskPlacements.get(threadId)?.token !== token) return;
+    this.#taskPlacements.delete(threadId);
+    this.#publishTaskPlacements();
+  }
+
+  #publishTaskPlacements(): void {
+    this.update({
+      ...this.snapshot,
+      taskPlacements:
+        this.#taskPlacements.size === 0
+          ? undefined
+          : new Map([...this.#taskPlacements].map(([id, { placement }]) => [id, placement])),
+    });
+  }
+
+  /** As the Home places a task: the key between its new neighbours, or the section respaced. */
+  placeTask(threadId: string, place: TaskPlacement): ThreadSummary {
+    const thread = this.snapshot.threads.find((item) => item.id === threadId);
+    if (!thread?.listed || thread.purpose !== "task") throw mockNotFound("Task not found");
+    if (thread.doneAt !== null)
+      throw mockConflict("This task is Done. Reopen it to put it in your list.");
+    // The Home's own order, by key: the person's unanswered placements are not its.
+    const list = arrangedTasks({ ...this.snapshot, taskPlacements: undefined });
+    const section = (place.pinned ? list.pinned : list.open).filter(
+      (row) => !row.done && row.threadId !== threadId,
+    );
+    const at =
+      place.after === null ? 0 : section.findIndex((row) => row.threadId === place.after) + 1;
+    if (place.after !== null && at === 0) throw mockConflict("Your list changed.");
+    const threads = new Map(this.snapshot.threads.map((item) => [item.id, item]));
+    const keyOf = (row: TaskRow | undefined) =>
+      row === undefined
+        ? null
+        : taskPlaceOf(threads.get(row.threadId) ?? { ...row, id: row.threadId }).orderKey;
+    const upper = at === 0 ? null : keyOf(section[at - 1]);
+    const lower = keyOf(section[at]);
+    const now = this.now().getTime();
+    const key =
+      upper !== null && upper === lower
+        ? null
+        : upper === null
+          ? taskOrderKeyFirst(lower, now)
+          : taskOrderKeyBetween(upper, lower);
+    const keys = new Map<string, string>();
+    if (key === null || key.length > taskOrderKeyMaxLength) {
+      const order = section.map((row) => row.threadId);
+      order.splice(at, 0, threadId);
+      const fresh = taskOrderKeysRespaced(order.length, now);
+      order.forEach((id, index) => keys.set(id, fresh[index]!));
+    } else keys.set(threadId, key);
+    this.sequence = Math.max(this.sequence, this.snapshot.revision) + 1;
+    const updatedAt = new Date(now).toISOString();
+    this.update({
+      ...this.snapshot,
+      threads: this.snapshot.threads.map((item) =>
+        keys.has(item.id)
+          ? this.#threadState.reconcile(
+              {
+                ...item,
+                orderKey: keys.get(item.id)!,
+                ...(item.id === threadId ? { pinned: place.pinned, updatedAt } : {}),
+              },
+              SequenceSchema.parse(String(this.sequence)),
+              item,
+            )
+          : item,
+      ),
+    });
+    return this.snapshot.threads.find((item) => item.id === threadId)!;
+  }
+
   setThreadIcon(threadId: string, icon: IconName | null): ThreadSummary {
     const thread = this.snapshot.threads.find((thread) => thread.id === threadId);
     if (!thread) throw new Error("Task not found.");
@@ -13589,6 +13744,8 @@ class MockHostState {
       askedAt: timestamp,
       createdAt: timestamp,
       updatedAt: timestamp,
+      // A new task lands at the top of its person's list.
+      orderKey: taskOrderKeyAt(Date.parse(timestamp)),
       doneAt: null,
       doneReason: null,
       accessMode: input.accessMode,
@@ -13881,7 +14038,9 @@ class MockHostState {
           {
             ...this.snapshot,
             threads: this.snapshot.threads.map((item) =>
-              item.id === thread.id ? { ...item, askedAt: timestamp, updatedAt: timestamp } : item,
+              item.id === thread.id
+                ? { ...placedMockThread(item), askedAt: timestamp, updatedAt: timestamp }
+                : item,
             ),
             transcripts: {
               ...this.snapshot.transcripts,
@@ -13909,7 +14068,7 @@ class MockHostState {
       ]);
     }
     const updated: ThreadSummary = {
-      ...thread,
+      ...placedMockThread(thread),
       askedAt: timestamp,
       inputQueuePaused: false,
       updatedAt: timestamp,
@@ -15906,6 +16065,8 @@ function mockWorkThreads(template: ThreadSummary, now: Date): ThreadSummary[] {
     createdAt: at,
     askedAt: at,
     updatedAt: at,
+    pinned: false,
+    orderKey: taskOrderKeyAt(Date.parse(at)),
     pendingRequests: 0,
     parentThreadId: null,
     listed: true,
@@ -16738,6 +16899,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     executionPreferences: emptyExecutionPreferences,
     threadRenameAvailable: true,
     taskMarksAvailable: true,
+    taskArrangementAvailable: true,
     harnessUpdateAvailable: true,
 
     tabReopenAvailable: true,

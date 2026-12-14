@@ -45,6 +45,7 @@ function flat(style: unknown): string {
 }
 
 type Press = { pressed: boolean };
+vi.mock("expo-haptics", () => ({ selectionAsync: async () => undefined }));
 vi.mock("react-native", () => ({
   AccessibilityInfo: {
     announceForAccessibility: () => undefined,
@@ -402,6 +403,7 @@ async function panel(host: HostClient, visible = true) {
     onOpenScheduled: vi.fn(),
     onAgents: vi.fn(),
     onOpenQuietlyMoved: vi.fn(),
+    onArrangeTasks: vi.fn(),
     onOpenTask: vi.fn(),
     onOpenLayoutPage: vi.fn(),
     onSearch: vi.fn(),
@@ -471,7 +473,7 @@ async function standardDrawn(container: HTMLElement, host: MockHostClient) {
   const list = taskList(host.getSnapshot());
   await vi.waitFor(() =>
     expect(taskIds(container)).toEqual(
-      [...list.working, ...list.ready].map(({ threadId }) => threadId),
+      [...list.pinned, ...list.open].map(({ threadId }) => threadId),
     ),
   );
   expect(has(container, /^Tabs\b/u)).toBe(true);
@@ -480,7 +482,7 @@ async function standardDrawn(container: HTMLElement, host: MockHostClient) {
 
 const [firstOpen, secondOpen] = (() => {
   const list = taskList(new MockHostClient({ latencyMs: 0 }).getSnapshot());
-  return [list.working[0]!, list.working[1]!];
+  return [list.open[0]!, list.open[1]!];
 })();
 
 describe("the sidebar drawn from a phone interface's tree", () => {
@@ -660,7 +662,7 @@ describe("the sidebar drawn from a phone interface's tree", () => {
     });
     const { container } = await panel(host);
     const list = taskList(host.getSnapshot());
-    const open = [...list.working, ...list.ready].map(({ threadId }) => threadId);
+    const open = [...list.pinned, ...list.open].map(({ threadId }) => threadId);
     await vi.waitFor(() =>
       expect(taskIds(container)).toEqual(
         open.filter((id) => id !== firstOpen.threadId && id !== secondOpen.threadId),
@@ -1409,7 +1411,7 @@ describe("a tree's menus", () => {
 describe("a tree's tasks", () => {
   it("draws a Done task as the Done page does, with Reopen and its Done time", async () => {
     const host = await home();
-    const ready = taskList(host.getSnapshot()).ready[0]!;
+    const ready = taskList(host.getSnapshot()).open.find((row) => row.tone !== "working")!;
     await act(async () => host.setTaskDone(ready.threadId, true));
     serve(host, { sidebar: () => tree({ type: "Task", thread: ready.threadId }) });
     const { container } = await panel(host);
@@ -1459,7 +1461,7 @@ describe("a tree's tasks", () => {
       sidebar: () =>
         tree({
           type: "Tasks",
-          exclude: [...list.working, ...list.ready].map(({ threadId }) => threadId),
+          exclude: [...list.pinned, ...list.open].map(({ threadId }) => threadId),
         }),
     });
     const { container } = await panel(host);
@@ -1539,7 +1541,7 @@ describe("a tree's tasks", () => {
 
   it("omits sidebar rowWidth for Task and Tasks nested inside a View so they measure their own width", async () => {
     const host = await home();
-    const open = taskList(host.getSnapshot()).ready;
+    const open = taskList(host.getSnapshot()).open;
     const [topTask, nestedTask] = open;
     expect(topTask).toBeDefined();
     expect(nestedTask).toBeDefined();

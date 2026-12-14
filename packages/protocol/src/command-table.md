@@ -5,7 +5,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 (an Auto answer that differs is shown beside it), (c) a connected agent with `everything`,
 (d) a connected agent with a selected grant. `nf`: not found.
 
-## Tasks, inputs, Requests (25)
+## Tasks, inputs, Requests (26)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -23,6 +23,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `thread.input.lease.release` | same | person-view | nf | nf | nf | nf |  |
 | `thread.input.edit` | waiting input ← `messageId` | identity | ask | ask | ask | nf | refused today: "Only the owner can edit waiting inputs." (`tsvc:344-347`); needs a lease-less edit |
 | `thread.visit` | the person's read marker ← `threadId` | person-view | nf | nf | nf | nf | an agent marking a task read would hide it from the person |
+| `thread.place` | the person's task list ← `threadId`,`after` | person-view | nf | nf | nf | nf | the person arranges their own list; an agent moving tasks would move them out from under the person |
 | `thread.done.set` | task ← `threadId`; `done:true` narrow / `done:false` widen-self | narrow / widen-self | now | now | now | now | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.execution.update` | task's engine account, model ← `threadId`,`harnessInstanceId` | preference | now | now | now | now | `tsvc:263`; X11: the task's later Runs use it, in the task's lineage, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.access.update` | task's mode ← `threadId`,`accessMode` vs stored; lower narrow / higher approve | narrow / approve | now/ask | now/ask | now/ask | now/ask | `server.ts:1906` owner-only |

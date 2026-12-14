@@ -391,6 +391,8 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
       onOpenScheduled: () => show("Schedules"),
       onOpenQuietlyMoved: (targetDeploymentId) =>
         present(StackActions.push("QuietlyMoved", { deploymentId: targetDeploymentId })),
+      onArrangeTasks: (targetDeploymentId) =>
+        present(StackActions.push("ArrangeTasks", { deploymentId: targetDeploymentId })),
       onAgents: (targetDeploymentId) =>
         present(StackActions.push("Agents", { deploymentId: targetDeploymentId })),
       onOpenTask: (targetDeploymentId, threadId, requestId) =>

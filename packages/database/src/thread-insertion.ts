@@ -2,6 +2,7 @@ import {
   OpensteerError,
   isAbsoluteThreadFolder,
   nextMarkColor,
+  taskOrderKeyAt,
   type EnvironmentId,
   type HarnessInstanceId,
   type UserId,
@@ -19,7 +20,7 @@ type ThreadParents = {
 };
 type ThreadValues = Omit<
   InsertObject<DatabaseSchema, "threads">,
-  keyof ThreadParents | "titleSource" | "color" | "createdAt" | "askedAt"
+  keyof ThreadParents | "titleSource" | "color" | "createdAt" | "askedAt" | "orderKey" | "pinned"
 > & {
   readonly titleSource: ThreadTitleSource;
 };
@@ -113,6 +114,8 @@ export async function prepareThreadInsertion(
         ...parents,
         createdAt,
         askedAt: createdAt,
+        // A new task lands at the top of its person's list.
+        orderKey: taskOrderKeyAt(createdAt),
         color: nextMarkColor(recent.map((row) => row.color)),
       })
       .returningAll()

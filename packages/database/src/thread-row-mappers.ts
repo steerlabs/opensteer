@@ -83,6 +83,8 @@ type ThreadReadRow = {
   readonly title: string;
   readonly icon: Thread["icon"];
   readonly color: NonNullable<Thread["color"]>;
+  readonly pinned?: boolean;
+  readonly orderKey?: string;
   readonly folder?: string | null;
   readonly environmentId: EnvironmentId;
   readonly harnessInstanceId: HarnessInstanceId;

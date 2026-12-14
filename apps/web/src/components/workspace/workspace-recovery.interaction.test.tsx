@@ -647,9 +647,7 @@ describe("stopping a task and finishing it: one Stop", () => {
   it("work still under way offers Mark Done", async () => {
     await mount("/");
     const list = taskList(client.getSnapshot());
-    const underWay = list.working.filter(
-      (row) => row.tone === "waiting" || row.tone === "needs-you",
-    );
+    const underWay = list.open.filter((row) => row.tone === "waiting" || row.tone === "needs-you");
     expect(underWay.length).toBeGreaterThan(0);
     for (const row of underWay) expect(row.stopped).toBe(false);
     await until("Work under way was never offered Mark Done", () => {

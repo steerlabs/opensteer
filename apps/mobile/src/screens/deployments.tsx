@@ -328,10 +328,11 @@ function shownAttention(snapshot: HostSnapshot): ComputerAttention {
     homeName === shownHeld.value.homeName
   )
     return shownHeld.value;
+  const list = taskList(snapshot);
   const value = {
     homeName,
     needsYou,
-    unread: taskList(snapshot).ready.some((row) => row.unread),
+    unread: list.pinned.some((row) => row.unread) || list.open.some((row) => row.unread),
   };
   shownHeld = { source: snapshot, value };
   return value;
