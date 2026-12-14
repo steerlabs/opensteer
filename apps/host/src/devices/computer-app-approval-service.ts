@@ -25,13 +25,20 @@ import {
   type IntegrationPlatformStore,
 } from "@opensteer/database";
 import {
+  canonicalComputerAppSlot,
   computerAppIdentitiesEqual,
   computerAppIdentityKey,
   computerAppNamesApp,
   computerAppUsesSessions,
+  computerConnectionApp,
   desktopAppKey,
   isComputerAppDefinition,
+  joinDesktopAppIdentity,
   macAppIdentityOf,
+  splitDesktopAppIdentity,
+  splitDesktopAppSlotValid,
+  type CanonicalDesktopAppIdentity,
+  type ComputerAppIdentity,
   type DesktopAppIdentity,
   type PortableDesktopAppIdentity,
 } from "@opensteer/integration-core/computer-app";
@@ -143,6 +150,30 @@ function computerAppReportRefusal(
     reason: "computer-app-not-offered",
     message: `This version of Opensteer on ${device} doesn't offer ${app}. Update Opensteer on ${device}.`,
   });
+}
+
+/**
+ * The canonical app a wire input names, read once at ingress: a Mac app from `app`, a Windows or
+ * Linux app from `desktopApp` beside `app: null`. A slot naming both is refused, never guessed.
+ */
+function ingressApp(input: {
+  readonly app?: ComputerAppIdentity | null | undefined;
+  readonly desktopApp?: PortableDesktopAppIdentity | undefined;
+}): CanonicalDesktopAppIdentity | null {
+  if (!splitDesktopAppSlotValid({ app: input.app ?? null, desktopApp: input.desktopApp }))
+    throw new OpensteerError({
+      code: "bad_request",
+      message: "An approval names one app: a Mac app, or a Windows or Linux app.",
+    });
+  return canonicalComputerAppSlot(input);
+}
+
+/** The stored key of the app a connection names, on any OS, or null for none. */
+function computerConnectionAppKey(
+  computer: Parameters<typeof computerConnectionApp>[0],
+): string | null {
+  const app = computerConnectionApp(computer);
+  return app === null ? null : computerAppIdentityKey(app);
 }
 
 /** Owner decisions consume exact pending requests; reductions need no new approval. */
@@ -262,12 +293,12 @@ export class ComputerAppApprovalService {
     let resolved = null;
     // A Mac app is asked for by its bundle id; a Windows or Linux one by its opaque app key,
     // which its v12 driver resolves to the same identity or refuses.
-    const wanted = request.app ?? request.desktopApp ?? null;
+    const wanted = joinDesktopAppIdentity(request);
     if (wanted) {
       try {
         if (!this.#computerUse) throw new Error("Helper unavailable");
         resolved = await this.#computerUse.resolveApp({
-          app: request.app ? request.app.bundleId : desktopAppKey(wanted),
+          app: macAppIdentityOf(wanted)?.bundleId ?? desktopAppKey(wanted),
           deviceId: request.deviceId,
         });
       } catch {
@@ -334,7 +365,9 @@ export class ComputerAppApprovalService {
         code: "bad_request",
         message: "Set the server secrets in Plugins.",
       });
-    if (input.decision === "allow" && request.app)
+    // The one app this approval names, on any OS: carried canonical from here to the store.
+    const requestedApp = joinDesktopAppIdentity(request);
+    if (input.decision === "allow" && requestedApp)
       await this.reviewComputerAppSetup({
         setupRequestId: request.id,
         ownerUserId: input.actorUserId,
@@ -362,7 +395,8 @@ export class ComputerAppApprovalService {
           : {
               kind: "app" as const,
               access: request.access,
-              app: request.app,
+              // Split only at the legacy wire boundary; `setComputerConnection` joins it again.
+              ...splitDesktopAppIdentity(requestedApp),
               definitionId: request.definitionId,
             }),
         deviceId: request.deviceId,
@@ -376,7 +410,7 @@ export class ComputerAppApprovalService {
         authorize: async () => {
           await input.authorize();
           if (
-            request.app &&
+            requestedApp &&
             !(await this.#computerApps.attached(request.deviceId, request.definitionId))
           )
             throw new OpensteerError({
@@ -447,7 +481,8 @@ export class ComputerAppApprovalService {
     // app, so an approval for a GUI app that arrives without one is refused
     // here rather than written as an app-less row.
     const requiresApp = computerAppNamesApp(definition.config);
-    const app = input.app ?? null;
+    // Normalized once at ingress: a Windows or Linux app arrives in `desktopApp` beside `app: null`.
+    const app = ingressApp(input);
     if (requiresApp !== (app !== null)) {
       throw new OpensteerError({
         code: "bad_request",
@@ -593,7 +628,7 @@ export class ComputerAppApprovalService {
           definitionDigest: digest,
           access: input.access,
           actorUserId: input.actorUserId,
-          app: input.app ?? null,
+          app: ingressApp(input),
           createIfMissing: (await computerApps.appStatus(input.deviceId, definition.id)) !== null,
           definitionId: definition.id,
           requestId: input.requestId,
@@ -780,7 +815,7 @@ export class ComputerAppApprovalService {
         apps: (byRunner.get(machine.deviceId) ?? []).flatMap((connection) => {
           // A Windows or Linux app is keyed by its storage key where a Mac app's bundle id goes:
           // one lowercase string every lookup here already compares.
-          const identity = connection.computer?.app ?? connection.computer?.desktopApp ?? null;
+          const identity = computerConnectionApp(connection.computer);
           return connection.definitionId === computerUseDefinitionId &&
             connection.computer &&
             identity
@@ -1044,9 +1079,7 @@ export class ComputerAppApprovalService {
         connection.definitionId === computerUseDefinitionId &&
         connection.status !== "revoked" &&
         connection.computer?.deviceId === input.deviceId &&
-        connection.computer.app &&
-        computerAppIdentityKey(connection.computer.app) ===
-          computerAppIdentityKey(resolved.identity),
+        computerConnectionAppKey(connection.computer) === computerAppIdentityKey(resolved.identity),
     );
     if (connection?.computer?.blockedAt)
       throw new OpensteerError({
@@ -1064,7 +1097,7 @@ export class ComputerAppApprovalService {
     };
     if (
       connection?.computer &&
-      computerAppIdentitiesEqual(connection.computer.app, resolved.identity) &&
+      computerAppIdentitiesEqual(computerConnectionApp(connection.computer), resolved.identity) &&
       integrationAccessCovers(connection.computer.access, input.access)
     ) {
       const toolRefs = computerToolRefs(await this.#listCallableTools(scope), connection.id);

@@ -62,6 +62,24 @@ const helperExitTimeoutMs = 1_000;
 interface RequestOptions {
   readonly deadline?: number | undefined;
   readonly signal?: AbortSignal | undefined;
+  /**
+   * Read in the same turn as the frame that may have an effect is written; false (or a throw)
+   * means it is never written. As `ComputerUseHelperRequestOptions.admitted`.
+   */
+  readonly admitted?: (() => boolean) | undefined;
+  /**
+   * Runs synchronously when the answer to the bridge method's own driver frame is read, before
+   * the request settles. As `ComputerUseHelperRequestOptions.onWireSettled`.
+   */
+  readonly onWireSettled?: (() => void) | undefined;
+}
+
+/** Options for a preparatory driver request (a seat take, a seat release): no wire callbacks. */
+function preparatory(options: RequestOptions): RequestOptions {
+  return {
+    ...(options.deadline === undefined ? {} : { deadline: options.deadline }),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  };
 }
 
 /** What only a Mac has; a Windows or Linux computer refuses it in these words. */
@@ -331,13 +349,16 @@ export class PortableComputerUseDriver {
     if (appleOnly.has(method))
       throw new ComputerUseHelperFailure("unsupported", "This is only available on a Mac.");
     await this.handshake(options.deadline);
+    // A preparatory request (the remedy read before a prompt, the seat around an act or a close)
+    // carries neither wire callback: those belong to the frame of the bridge method itself.
+    const prep = preparatory(options);
     switch (method) {
       case "permissions.get":
       case "permissions.request": {
         const result =
           method === "permissions.get"
             ? await this.#client.request("permissions.get", {}, options)
-            : await this.#requestRemedy(options);
+            : await this.#requestRemedy(options, prep);
         this.#describe({ ...result, seat: this.#description?.seat ?? null });
         return {
           computerUseVersion: 2,
@@ -368,7 +389,7 @@ export class PortableComputerUseDriver {
       }
       case "session.close": {
         const { sessionId } = params as { readonly sessionId: string };
-        await this.#releaseSeatOf(sessionId, options);
+        await this.#releaseSeatOf(sessionId, prep);
         this.#sessionRuns.delete(sessionId);
         return await this.#client.request("session.close", params, options);
       }
@@ -376,8 +397,15 @@ export class PortableComputerUseDriver {
       case "session.windowsExisting":
         return await this.#client.request("session.windows", tagSessionApp(params), options);
       case "session.bind":
-      case "session.bindExisting":
         return await this.#client.request("session.bind", tagSessionApp(params), options);
+      case "session.bindExisting":
+        // Read-only window discovery binds only a window the app already has: v12 says it with
+        // `noLaunch`, so the driver never launches an app nobody asked to open.
+        return await this.#client.request(
+          "session.bind",
+          { ...(tagSessionApp(params) as object), noLaunch: true },
+          options,
+        );
       case "session.observe": {
         const result = await this.#client.request(
           "session.observe",
@@ -392,7 +420,13 @@ export class PortableComputerUseDriver {
           readonly sessionId: string;
           readonly app: { readonly identity: DesktopAppIdentity };
         };
-        const seatLeaseId = await this.#takeSeat(tagged.sessionId, tagged.app.identity, options);
+        // Nothing is acquired for a request the person has already stopped.
+        if (options.admitted && !options.admitted())
+          throw new ComputerUseHelperFailure(
+            "stopped-by-user",
+            "Agents were stopped on this computer from Opensteer.",
+          );
+        const seatLeaseId = await this.#takeSeat(tagged.sessionId, tagged.app.identity, prep);
         return await this.#client.request(
           "session.act",
           seatLeaseId ? { ...tagged, seatLeaseId } : tagged,
@@ -436,12 +470,16 @@ export class PortableComputerUseDriver {
     }
   }
 
-  async #requestRemedy(options: RequestOptions) {
+  async #requestRemedy(options: RequestOptions, prep: RequestOptions) {
     // The protocol-11 pane names a macOS grant; a Windows or Linux driver is asked for the
     // first remedy it says it can raise a prompt for, and otherwise only re-read.
-    const current = await this.#client.request("permissions.get", {}, options);
+    const current = await this.#client.request("permissions.get", {}, prep);
     const requestable = current.remedies.find((remedy) => remedy.requestable);
-    if (!requestable) return current;
+    if (!requestable) {
+      // The read is the answer: its frame settled the request on the wire.
+      options.onWireSettled?.();
+      return current;
+    }
     return await this.#client.request("permissions.request", { remedy: requestable.code }, options);
   }
 
@@ -466,9 +504,12 @@ export class PortableComputerUseDriver {
       seat.holder?.sessionId === sessionId &&
       seat.consent?.appKey === appKey &&
       seat.leaseId &&
-      Date.parse(seat.consent?.expiresAt ?? "") > Date.now()
+      Date.parse(seat.consent?.expiresAt ?? "") > this.#now()
     )
       return seat.leaseId;
+    // A seat this same holder holds for another app is re-taken for this one: the driver
+    // replaces a holder's lease atomically (app A, then app B, in one task), and still refuses a
+    // seat another holder has (`busy`). Nothing is released first, so no other task can slip in.
     const result = await this.#client.request(
       "seat.acquire",
       {
@@ -480,7 +521,12 @@ export class PortableComputerUseDriver {
       options,
     );
     this.#setSeat(result.seat);
-    if (result.seat.state !== "held" || !result.seat.leaseId)
+    if (
+      result.seat.state !== "held" ||
+      !result.seat.leaseId ||
+      result.seat.holder?.sessionId !== sessionId ||
+      result.seat.consent?.appKey !== appKey
+    )
       throw new ComputerUseHelperFailure(
         "busy",
         "Another task is using the pointer and keyboard on this computer. Nothing was performed.",
@@ -512,16 +558,33 @@ export class PortableComputerUseDriver {
       case "seat.changed":
         this.#setSeat(event.params.seat);
         return;
-      case "session.stopped":
+      case "session.stopped": {
+        const { sessionId, reason } = event.params;
+        // The driver ended it: its Run is no longer this session's, and a seat it held is gone.
+        this.#sessionRuns.delete(sessionId);
+        const seat = this.#description?.seat;
+        if (seat?.state === "held" && seat.holder?.sessionId === sessionId)
+          this.#setSeat({
+            leaseId: null,
+            graphicalSessionId: seat.graphicalSessionId,
+            state: "free",
+            holder: null,
+            consent: null,
+            since: new Date(this.#now()).toISOString(),
+            reason: "holder-ended",
+          });
         this.#emit({
           event: "session.stopped",
           params: {
-            sessionId: event.params.sessionId,
-            // The person taking their pointer back is the person stopping the task there.
-            reason: event.params.reason === "app-quit" ? "app-quit" : "user",
+            sessionId,
+            // The person taking their pointer back is the person stopping the task there. An app
+            // that quit, or a session the driver expired idle, retires cleanly: the Run is not
+            // stopped and may open a new session.
+            reason: reason === "user" || reason === "seat-lost" ? "user" : "app-quit",
           },
         } as ComputerUseHelperEvent);
         return;
+      }
       default:
         this.#emit(event as ComputerUseHelperEvent);
     }

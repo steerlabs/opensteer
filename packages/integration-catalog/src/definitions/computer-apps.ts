@@ -958,13 +958,13 @@ export const computerAppIntegrations = [
   }),
   IntegrationDefinitionSchema.parse({
     adapter: "computer",
-    authMethods: [{ id: "computer", kind: "computer", label: "This computer" }],
+    authMethods: [{ id: "computer", kind: "computer", label: "This Mac" }],
     config: {
       accessLabels: { read: "Can see", readWrite: "Can see and control" },
       accessSummaries: {
-        read: "Allows observing the app: its accessibility tree and a screenshot. On a Mac it opens the app in the background if needed.",
+        read: "Allows observing the app: its accessibility tree and a screenshot, opening it in the background if needed.",
         readWrite:
-          "Allows observing the app, and clicking, typing, scrolling, pressing keys and setting values in it. On a Mac this happens in the background; on Windows and Linux it uses the computer's own pointer and keyboard, one task at a time.",
+          "Allows observing the app, and clicking, typing, scrolling, pressing keys and setting values in it, all in the background.",
       },
       kind: "gui",
       // Approval rows remain the authority units for computer_use.
@@ -1011,12 +1011,9 @@ export const computerAppIntegrations = [
           title: "Act",
         },
       ],
-      // One definition on every desktop: a Mac's approvals and grants keep their id, and a
-      // Windows or Linux computer serves it only through its desktop's v12 driver.
-      platforms: ["darwin", "win32", "linux"],
+      platforms: ["darwin"],
     },
-    description:
-      "See and operate apps on a computer. On a Mac this happens in the background while the person keeps using it; on Windows and Linux it uses the pointer and keyboard.",
+    description: "See and operate apps on a Mac in the background while the person keeps using it.",
     id: "macos-app",
     name: "Computer use",
     provider: "macos-app",

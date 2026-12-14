@@ -290,6 +290,19 @@ function projectDesktopComputerUse(
       ...(input.connected && entry?.desktopSession ? { session: entry.desktopSession } : {}),
       ...(input.connected && entry?.inputSeat ? { inputSeat: entry.inputSeat } : {}),
       sharedDesktopInput: input.sharedDesktopInput,
+      ...(input.connected && entry?.desktopCapabilities
+        ? {
+            capabilities: {
+              tree: entry.desktopCapabilities.tree,
+              screenshots: entry.desktopCapabilities.screenshots,
+              // Window video is served only when the signed descriptor promised it.
+              video: entry.desktopCapabilities.video && input.displayStreamSupported,
+              // This Host opens owner views of a Mac's apps and a phone's screen only: a
+              // Windows or Linux app's approval is never an owner view's target here.
+              ownerViews: false,
+            },
+          }
+        : {}),
     },
   };
 }

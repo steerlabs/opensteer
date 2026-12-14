@@ -47,6 +47,7 @@ import {
 import { RunFileExecutionSchema, RunFileTransferSchema, runFileMaxPerCall } from "./run-files.js";
 import { DesktopAppIdentitySchema } from "@opensteer/integration-core/computer-app";
 import {
+  DesktopCapabilitySummarySchema,
   DesktopSessionStateSchema,
   PermissionRemedyCodeSchema,
   PhysicalInputSeatLeaseSchema,
@@ -155,6 +156,8 @@ export const ComputerAppStatusEntrySchema = z.strictObject({
    */
   desktopSession: DesktopSessionStateSchema.optional(),
   inputSeat: PhysicalInputSeatLeaseSchema.optional(),
+  /** What the driver offers agents there: tree, screenshots, video, owner views. */
+  desktopCapabilities: DesktopCapabilitySummarySchema.optional(),
   definitionId: IntegrationDefinitionIdSchema,
   operations: z.array(ComputerAppOperationStatusSchema).max(64),
 });

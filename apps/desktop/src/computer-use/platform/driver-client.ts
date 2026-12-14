@@ -53,7 +53,25 @@ interface Pending {
   readonly method: DriverMethod;
   readonly resolve: (value: unknown) => void;
   readonly reject: (error: unknown) => void;
-  readonly timer: NodeJS.Timeout;
+  /** Clears the timer and removes the abort listener; every terminal path runs it once. */
+  readonly settle: () => void;
+  /** Runs synchronously when this request's response or error frame is read. */
+  readonly onWireSettled?: (() => void) | undefined;
+}
+
+export interface DriverRequestOptions {
+  readonly deadline?: number | undefined;
+  readonly signal?: AbortSignal | undefined;
+  /**
+   * Read in the same turn as the frame's write: false (or a throw) means it is never written,
+   * and the request fails as stopped by the person.
+   */
+  readonly admitted?: (() => boolean) | undefined;
+  /**
+   * Runs synchronously when a valid response or error frame for this request is read, before
+   * the request promise settles.
+   */
+  readonly onWireSettled?: (() => void) | undefined;
 }
 
 /**
@@ -118,14 +136,11 @@ export class ComputerUseDriverClient {
   async request<Method extends Exclude<DriverMethod, "hello">>(
     method: Method,
     params: unknown,
-    options: {
-      readonly deadline?: number | undefined;
-      readonly signal?: AbortSignal | undefined;
-    } = {},
+    options: DriverRequestOptions = {},
   ): Promise<DriverResult<Method>> {
     const deadline = options.deadline ?? this.#now() + defaultDriverDeadlineMs;
     await this.handshake(deadline);
-    return (await this.#send(method, params, deadline, options.signal)) as DriverResult<Method>;
+    return (await this.#send(method, params, deadline, options)) as DriverResult<Method>;
   }
 
   async close(): Promise<void> {
@@ -135,6 +150,11 @@ export class ComputerUseDriverClient {
 
   async #establish(deadline: number): Promise<DriverHelloResult> {
     const socket = await this.#open(deadline);
+    // Closed while it was connecting: this socket is nobody's, and is never adopted.
+    if (this.#closed) {
+      socket.destroy();
+      throw new ComputerUseHelperFailure("failed", "Computer use is shutting down.");
+    }
     this.#socket = socket;
     const reader = new LengthPrefixedJsonReader(computerUseDriverMaxFrameBytes);
     socket.on("data", (chunk: Buffer) => {
@@ -157,17 +177,31 @@ export class ComputerUseDriverClient {
         this.#drop(new ComputerUseHelperFailure("failed", "The computer use driver disconnected."));
     });
     socket.on("error", () => undefined);
-    const hello = (await this.#send(
-      "hello",
-      {
-        protocolVersion: computerUseDriverProtocolVersion,
-        minProtocolVersion: computerUseDriverProtocolVersion,
-        clientVersion: this.#options.clientVersion,
-        // This app relays a bitrate-capped stream from the media pipe when the driver offers one.
-        videoProfile: 1,
-      },
-      deadline,
-    )) as DriverHelloResult;
+    let hello: DriverHelloResult;
+    try {
+      hello = (await this.#send(
+        "hello",
+        {
+          protocolVersion: computerUseDriverProtocolVersion,
+          minProtocolVersion: computerUseDriverProtocolVersion,
+          clientVersion: this.#options.clientVersion,
+          // This app relays a bitrate-capped stream from the media pipe when the driver offers one.
+          videoProfile: 1,
+        },
+        deadline,
+      )) as DriverHelloResult;
+    } catch (error) {
+      // A hello that failed — timed out, refused, cut off — leaves no half-open socket behind:
+      // the next handshake opens a fresh one rather than leaking this one beside it.
+      if (this.#socket === socket) this.#drop(undefined);
+      else socket.destroy();
+      throw error;
+    }
+    // Replaced while the hello was in flight (a close, a newer connection): never adopted.
+    if (this.#socket !== socket) {
+      socket.destroy();
+      throw new ComputerUseHelperFailure("failed", "The computer use driver disconnected.");
+    }
     if (!driverSpeaksThisProtocol(hello)) {
       this.#drop(undefined);
       throw new ComputerUseHelperFailure(
@@ -185,19 +219,19 @@ export class ComputerUseDriverClient {
     const connect = this.#options.connect ?? ((endpoint: string) => createConnection(endpoint));
     const socket = connect(this.#options.endpoint);
     return await new Promise<Socket>((resolve, reject) => {
-      const timer = setTimeout(
-        () => {
-          socket.destroy();
-          reject(new ComputerUseHelperFailure("failed", "The computer use driver did not answer."));
-        },
-        Math.max(1, deadline - this.#now()),
-      );
-      socket.once("connect", () => {
+      const done = () => {
         clearTimeout(timer);
+        socket.off("connect", connected);
+        socket.off("error", failed);
+      };
+      const connected = () => {
+        done();
         resolve(socket);
-      });
-      socket.once("error", (error) => {
-        clearTimeout(timer);
+      };
+      const failed = (error: Error) => {
+        done();
+        // A socket that never connected is closed here, never left for the next attempt.
+        socket.destroy();
         reject(
           new ComputerUseHelperFailure(
             "unsupported",
@@ -205,7 +239,17 @@ export class ComputerUseDriverClient {
             { cause: error },
           ),
         );
-      });
+      };
+      const timer = setTimeout(
+        () => {
+          done();
+          socket.destroy();
+          reject(new ComputerUseHelperFailure("failed", "The computer use driver did not answer."));
+        },
+        Math.max(1, deadline - this.#now()),
+      );
+      socket.once("connect", connected);
+      socket.once("error", failed);
     });
   }
 
@@ -213,8 +257,9 @@ export class ComputerUseDriverClient {
     method: DriverMethod,
     params: unknown,
     deadline: number,
-    signal?: AbortSignal,
+    options: DriverRequestOptions = {},
   ): Promise<unknown> {
+    const { signal } = options;
     const socket = this.#socket;
     if (!socket)
       throw new ComputerUseHelperFailure("failed", "The computer use driver disconnected.");
@@ -242,8 +287,31 @@ export class ComputerUseDriverClient {
       throw new ComputerUseHelperFailure("failed", "That computer use request is too large.");
     }
     return await new Promise<unknown>((resolve, reject) => {
+      // Read in the same turn as the write below: a request the person stopped is never written.
+      try {
+        if (options.admitted && !options.admitted()) {
+          reject(
+            new ComputerUseHelperFailure(
+              "stopped-by-user",
+              "Agents were stopped on this computer from Opensteer.",
+            ),
+          );
+          return;
+        }
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      let settled = false;
+      const settle = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+      };
       const timer = setTimeout(() => {
         this.#pending.delete(id);
+        settle();
         reject(
           new ComputerUseHelperFailure(
             "outcome-unknown",
@@ -251,24 +319,38 @@ export class ComputerUseDriverClient {
           ),
         );
       }, remaining + driverAnswerGraceMs);
-      this.#pending.set(id, { method, resolve, reject, timer });
-      signal?.addEventListener(
-        "abort",
-        () => {
-          const pending = this.#pending.get(id);
-          if (!pending) return;
-          this.#pending.delete(id);
-          clearTimeout(pending.timer);
-          reject(
-            new ComputerUseHelperFailure(
-              "outcome-unknown",
-              "The computer use request was cancelled.",
-            ),
-          );
-        },
-        { once: true },
-      );
-      socket.write(frame);
+      const abort = () => {
+        if (!this.#pending.has(id)) return;
+        this.#pending.delete(id);
+        settle();
+        reject(
+          new ComputerUseHelperFailure(
+            "outcome-unknown",
+            "The computer use request was cancelled.",
+          ),
+        );
+      };
+      this.#pending.set(id, {
+        method,
+        resolve,
+        reject,
+        settle,
+        ...(options.onWireSettled ? { onWireSettled: options.onWireSettled } : {}),
+      });
+      signal?.addEventListener("abort", abort, { once: true });
+      try {
+        socket.write(frame);
+      } catch (error) {
+        // A socket that cannot take a frame has failed as a transport.
+        this.#pending.delete(id);
+        settle();
+        reject(
+          new ComputerUseHelperFailure("failed", "The computer use driver disconnected.", {
+            cause: error,
+          }),
+        );
+        this.#drop(undefined);
+      }
     });
   }
 
@@ -282,6 +364,7 @@ export class ComputerUseDriverClient {
     const failure = DriverErrorSchema.safeParse(frame);
     if (failure.success) {
       const pending = this.#take(failure.data.id);
+      pending?.onWireSettled?.();
       pending?.reject(
         new ComputerUseDriverFailure(
           failure.data.error.code,
@@ -295,6 +378,7 @@ export class ComputerUseDriverClient {
     if (!response.success) return;
     const pending = this.#take(response.data.id);
     if (!pending) return;
+    pending.onWireSettled?.();
     const result = driverResults[pending.method].safeParse(response.data.result);
     if (result.success) pending.resolve(result.data);
     else
@@ -310,7 +394,7 @@ export class ComputerUseDriverClient {
     const pending = this.#pending.get(id);
     if (!pending) return undefined;
     this.#pending.delete(id);
-    clearTimeout(pending.timer);
+    pending.settle();
     return pending;
   }
 
@@ -321,7 +405,7 @@ export class ComputerUseDriverClient {
     socket?.destroy();
     for (const [id, pending] of this.#pending) {
       this.#pending.delete(id);
-      clearTimeout(pending.timer);
+      pending.settle();
       pending.reject(
         error ?? new ComputerUseHelperFailure("failed", "The computer use driver disconnected."),
       );

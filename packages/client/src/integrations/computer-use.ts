@@ -15,10 +15,12 @@ import {
 import type { PhoneDisplayView, DeviceCapabilityReason } from "@opensteer/protocol";
 import { computerAppIdentityKey } from "@opensteer/integration-core";
 import {
+  computerUseSessionApps,
   type ComputerUsePermissions,
   type ComputerUseSessionSummary,
   type MachineComputerUse,
   type MachineSummary,
+  type PermissionRemedyCode,
 } from "@opensteer/protocol";
 import { turnComputer, type TranscriptGroup, type Turn } from "../host/agent-activity-model.js";
 import { mutationIdempotencyKey, unwrapRpcResult } from "../host/host-session-client.js";
@@ -294,7 +296,9 @@ export function computerUseView(input: {
   const sessions =
     input.hostConnected && machine.status === "online" ? (report?.sessions ?? []) : [];
   const held = new Set(
-    sessions.flatMap((session) => session.apps.map((app) => computerAppIdentityKey(app))),
+    sessions.flatMap((session) =>
+      computerUseSessionApps(session).map((app) => computerAppIdentityKey(app)),
+    ),
   );
   const apps = input.connections
     .flatMap((connection): ComputerUseAppRow[] => {
@@ -392,7 +396,7 @@ export function computerUseAppsPhrase(apps: readonly { readonly displayName: str
 export function computerUseSessionTitle(session: ComputerUseSessionSummary): string {
   return session.display
     ? "Using the whole screen"
-    : `Using ${computerUseAppsPhrase(session.apps)}`;
+    : `Using ${computerUseAppsPhrase(computerUseSessionApps(session))}`;
 }
 
 /**
@@ -428,7 +432,7 @@ export function computerUseStatusLine(view: ComputerUseView, viewer: ComputerUse
       if (view.sessions.length > 0) {
         const held = new Map(
           view.sessions
-            .flatMap((session) => session.apps)
+            .flatMap((session) => computerUseSessionApps(session))
             .map((app) => [computerAppIdentityKey(app), app] as const),
         );
         return `Using ${computerUseAppsPhrase([...held.values()])} now.`;
@@ -444,6 +448,143 @@ export function computerUseStatusLine(view: ComputerUseView, viewer: ComputerUse
         : `${approved} ${approved === 1 ? "app" : "apps"} approved.${seeOnly}`;
     }
   }
+}
+
+/** One thing a Windows or Linux computer needs before agents can do everything there. */
+export interface ComputerUseDesktopRemedyStep {
+  readonly code: PermissionRemedyCode;
+  readonly title: string;
+  readonly steps: string;
+}
+
+/**
+ * What a Windows or Linux driver's remedies ask of the person, in the order they matter. A
+ * Mac's grants are its own steps (`missing`), so a macOS code is never listed here.
+ */
+const desktopRemedySteps: Partial<
+  Record<PermissionRemedyCode, { readonly title: string; readonly steps: string }>
+> = {
+  "desktop-session-locked": {
+    title: "Unlock this computer",
+    steps: "Agents continue once the desktop is unlocked.",
+  },
+  "driver-update-required": {
+    title: "Update Opensteer",
+    steps: "Update the Opensteer desktop app on this computer to use computer use.",
+  },
+  "windows-session-disconnected": {
+    title: "Sign in to the desktop",
+    steps:
+      "This Windows session is disconnected. Sign in to the desktop so agents have a screen to work on.",
+  },
+  "windows-secure-desktop": {
+    title: "Finish the Windows prompt",
+    steps:
+      "Windows is showing a sign-in or administrator prompt. Answer it; agents continue on the normal desktop.",
+  },
+  "windows-graphics-capture-unavailable": {
+    title: "Update Windows",
+    steps:
+      "Windows cannot capture app windows here. Update Windows and the graphics driver so agents can see apps.",
+  },
+  "windows-elevated-target": {
+    title: "An app runs as administrator",
+    steps:
+      "Agents can see it but not operate it. Open that app without administrator rights to let agents use it.",
+  },
+  "linux-portal-unavailable": {
+    title: "Install a screen-sharing portal",
+    steps:
+      "Install xdg-desktop-portal and your desktop's portal backend, then sign out and back in.",
+  },
+  "linux-portal-screencast": {
+    title: "Allow screen sharing",
+    steps:
+      "When the desktop asks whether Opensteer may share the screen, choose Share. It asks once each session.",
+  },
+  "linux-portal-remote-desktop": {
+    title: "Allow remote control",
+    steps:
+      "When the desktop asks whether Opensteer may control the screen, allow it so agents can operate apps.",
+  },
+  "linux-x11-xtest-unavailable": {
+    title: "Turn on X11 input",
+    steps:
+      "This X server has no XTEST extension, so agents can see apps but not operate them. Enable XTEST to let them act.",
+  },
+  "linux-atspi-disabled": {
+    title: "Turn on accessibility",
+    steps:
+      "Turn on assistive technologies in the desktop's accessibility settings so agents can read app structure, not only pixels.",
+  },
+};
+const desktopRemedyOrder = Object.keys(desktopRemedySteps) as PermissionRemedyCode[];
+
+/**
+ * The steps a Windows or Linux computer's driver asks for, never hidden behind an empty list of
+ * macOS grants: each remedy it names, with what to do about it there.
+ */
+export function computerUseDesktopRemedies(
+  desktop: ComputerUseDesktop,
+): readonly ComputerUseDesktopRemedyStep[] {
+  const named = new Set(desktop.remedyCodes);
+  return desktopRemedyOrder.flatMap((code) => {
+    const step = desktopRemedySteps[code];
+    return named.has(code) && step ? [{ code, ...step }] : [];
+  });
+}
+
+/** One thing agents get, or do not, on a Windows or Linux computer. */
+export interface ComputerUseDesktopAbility {
+  readonly key: "tree" | "screenshots" | "video" | "ownerViews";
+  readonly label: string;
+  readonly available: boolean;
+  readonly detail: string;
+}
+
+/**
+ * What agents and the person get on a Windows or Linux computer, as its driver and this Host
+ * serve it; null until the computer's driver has described itself, so nothing is claimed early.
+ */
+export function computerUseDesktopAbilities(
+  desktop: ComputerUseDesktop,
+): readonly ComputerUseDesktopAbility[] | null {
+  const capabilities = desktop.capabilities;
+  if (!capabilities) return null;
+  return [
+    {
+      key: "tree",
+      label: "App structure",
+      available: capabilities.tree,
+      detail: capabilities.tree
+        ? "Agents read each app's buttons and text."
+        : "Agents work from screenshots only; this desktop does not share app structure.",
+    },
+    {
+      key: "screenshots",
+      label: "Screenshots",
+      available: capabilities.screenshots,
+      detail: capabilities.screenshots
+        ? "Agents see the app windows they work in."
+        : "This desktop cannot capture single app windows.",
+    },
+    {
+      key: "video",
+      label: "Live video",
+      available: capabilities.video,
+      detail: capabilities.video
+        ? "You can watch a task's window live."
+        : "A task's window is not streamed live from this computer.",
+    },
+    {
+      key: "ownerViews",
+      label: "Your own views",
+      available: capabilities.ownerViews,
+      detail: capabilities.ownerViews
+        ? "You can open a live view of an approved app."
+        : "Opening your own live view of an app is not available on this computer.",
+    },
+  ];
 }
 
 /**

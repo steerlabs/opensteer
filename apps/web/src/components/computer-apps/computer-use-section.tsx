@@ -33,6 +33,8 @@ import {
   computerUseApproveOn,
   computerUseAutomaticFootnote,
   computerUseConfirmApproval,
+  computerUseDesktopAbilities,
+  computerUseDesktopRemedies,
   computerUseFirstRun,
   computerUseGrantLabel,
   computerUseGrantOrder,
@@ -52,6 +54,7 @@ import {
   computerUseStops,
   takeBackComputerUseApp,
   type ComputerUseAppRow,
+  type ComputerUseDesktop,
   type ComputerUseGrant,
   type ComputerUsePendingApp,
   type ComputerUseTone,
@@ -307,6 +310,12 @@ export function ComputerUseBlock({
 
         {state.kind === "permission-required" && state.missing.length > 0 ? (
           <PermissionSteps local={local} machineName={machine.name} missing={state.missing} />
+        ) : null}
+
+        {/* A Windows or Linux computer names what it needs as its driver's remedies, and what
+            agents get there as its capabilities: never an empty list of macOS grants. */}
+        {view.desktop && state.kind !== "offline" ? (
+          <DesktopSetup desktop={view.desktop} ready={ready} />
         ) : null}
 
         {view.sessions.map((session) => (
@@ -615,6 +624,60 @@ function PermissionSteps({
           {computerUseSetUpFromSteps(machineName)}
         </p>
       )}
+    </div>
+  );
+}
+
+/**
+ * A Windows or Linux computer's remedies as steps, then what agents get there. Each step is
+ * done on that computer, in its own settings or prompt: nothing here grants it remotely.
+ */
+function DesktopSetup({
+  desktop,
+  ready,
+}: {
+  readonly desktop: ComputerUseDesktop;
+  readonly ready: boolean;
+}) {
+  const remedies = computerUseDesktopRemedies(desktop);
+  const abilities = ready ? computerUseDesktopAbilities(desktop) : null;
+  if (remedies.length === 0 && !abilities) return null;
+  return (
+    <div className="computer-use__setup computer-use__desktop">
+      {remedies.length > 0 ? (
+        <ol className="computer-use__grants computer-use__remedies">
+          {remedies.map((remedy) => (
+            <li className="computer-use__grant" key={remedy.code}>
+              <span aria-hidden className="computer-use__grant-mark" />
+              <span className="computer-use__grant-text">
+                <span>{remedy.title}</span>
+                <span className="computer-use__grant-why">{remedy.steps}</span>
+              </span>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+      {abilities ? (
+        <ul
+          aria-label="What agents get here"
+          className="computer-use__grants computer-use__abilities"
+        >
+          {abilities.map((ability) => (
+            <li
+              className={`computer-use__grant${ability.available ? " computer-use__grant--done" : ""}`}
+              key={ability.key}
+            >
+              <span aria-hidden className="computer-use__grant-mark">
+                {ability.available ? <Icon name="check" /> : null}
+              </span>
+              <span className="computer-use__grant-text">
+                <span>{ability.label}</span>
+                <span className="computer-use__grant-why">{ability.detail}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </div>
   );
 }

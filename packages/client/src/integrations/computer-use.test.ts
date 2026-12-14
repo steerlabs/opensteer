@@ -19,6 +19,8 @@ import { mockDeviceMachine } from "../mock/mock-device-machine.js";
 import {
   canWatchComputer,
   computerAppAccessApproval,
+  computerUseDesktopAbilities,
+  computerUseDesktopRemedies,
   computerUseNow,
   computerUseNowSummary,
   threadComputerUseNow,
@@ -626,6 +628,103 @@ describe("a Windows or Linux computer", () => {
     expect(computerUseStatusLine(seeOnly, studio)).toBe(
       "Ready. No apps approved yet. Agents can see apps but not operate them yet.",
     );
+  });
+});
+
+describe("what a Windows or Linux computer needs, and what agents get there", () => {
+  const paint = {
+    platform: "windows" as const,
+    kind: "desktop" as const,
+    appUserModelId: null,
+    packageFamily: null,
+    executableIdentity: "c:\\windows\\system32\\mspaint.exe",
+    publisherIdentity: "CN=Microsoft Corporation",
+    displayName: "Paint",
+  };
+  const textEditor = {
+    platform: "linux" as const,
+    desktopId: "org.gnome.TextEditor.desktop",
+    packageIdentity: "flatpak:org.gnome.TextEditor",
+    executableIdentity: "/app/bin/gnome-text-editor",
+    displayName: "Text Editor",
+  };
+  const desktop = (
+    overrides: Partial<NonNullable<NonNullable<MachineSummary["computerUse"]>["desktop"]>> = {},
+  ) => ({
+    view: "ready" as const,
+    act: "ready" as const,
+    remedyCodes: [],
+    sharedDesktopInput: true,
+    ...overrides,
+  });
+
+  it("lists each remedy its driver names as a step, never behind an empty macOS list", () => {
+    const wayland = desktop({
+      act: "permission-required",
+      remedyCodes: ["linux-portal-remote-desktop", "linux-atspi-disabled"],
+    });
+    expect(computerUseDesktopRemedies(wayland).map(({ code, title }) => [code, title])).toEqual([
+      ["linux-portal-remote-desktop", "Allow remote control"],
+      ["linux-atspi-disabled", "Turn on accessibility"],
+    ]);
+    expect(
+      computerUseDesktopRemedies(desktop({ remedyCodes: ["linux-x11-xtest-unavailable"] }))[0]
+        ?.steps,
+    ).toContain("XTEST");
+    expect(
+      computerUseDesktopRemedies(
+        desktop({ remedyCodes: ["windows-elevated-target", "windows-secure-desktop"] }),
+      ).map(({ code }) => code),
+    ).toEqual(["windows-secure-desktop", "windows-elevated-target"]);
+    // A Mac's grants are its own steps; they are never listed again here.
+    expect(computerUseDesktopRemedies(desktop({ remedyCodes: ["macos-accessibility"] }))).toEqual(
+      [],
+    );
+    // The state still carries no macOS grant, while the remedy is right beside it.
+    const blocked = machine({
+      computerUse: report("permission-required", {
+        detail: "Allow remote control in the desktop's sharing prompt.",
+        permissions: null,
+        desktop: wayland,
+      }),
+    });
+    expect(computerUseState(blocked)).toMatchObject({ kind: "permission-required", missing: [] });
+  });
+
+  it("says what agents get there only once the driver has described itself", () => {
+    expect(computerUseDesktopAbilities(desktop())).toBeNull();
+    const abilities = computerUseDesktopAbilities(
+      desktop({ capabilities: { tree: false, screenshots: true, video: true, ownerViews: false } }),
+    );
+    expect(abilities?.map(({ key, available }) => [key, available])).toEqual([
+      ["tree", false],
+      ["screenshots", true],
+      ["video", true],
+      ["ownerViews", false],
+    ]);
+    expect(abilities?.[0]?.detail).toContain("screenshots only");
+  });
+
+  it("names a Windows or Linux session's apps from desktopApps", () => {
+    const portable = {
+      ...session([]),
+      apps: [],
+      desktopApps: [paint, textEditor],
+    } as unknown as ComputerUseSessionSummary;
+    expect(computerUseSessionTitle(portable)).toBe("Using Paint and Text Editor");
+    const view = computerUseView({
+      connections: [],
+      definitions: [gui()],
+      hostConnected: true,
+      machine: machine({
+        computerUse: report("ready", {
+          permissions: null,
+          sessions: [portable],
+          desktop: desktop(),
+        }),
+      }),
+    })!;
+    expect(computerUseStatusLine(view, studio)).toBe("Using Paint and Text Editor now.");
   });
 });
 

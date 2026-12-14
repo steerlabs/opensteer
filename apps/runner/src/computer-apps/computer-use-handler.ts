@@ -145,6 +145,9 @@ export class ComputerUseHandler {
   readonly #sessionListeners = new Set<() => void>();
   readonly #grantListeners = new Set<() => void>();
   readonly #readinessListeners = new Set<(reason: ReadinessChange) => void>();
+  readonly #driverListeners = new Set<() => void>();
+  /** The driver capabilities last announced, so each description is announced once. */
+  #describedDriver: string | undefined;
   readonly #now: () => number;
   #readinessEpoch = 0;
   #readiness: (ComputerUseReadiness & { readonly at: number }) | undefined;
@@ -324,6 +327,14 @@ export class ComputerUseHandler {
           previous.driver?.capabilities.capture.video !== result.driver?.capabilities.capture.video)
       )
         this.#announceReadinessChanged("readiness-changed");
+      // A driver's first description — the first answer after a boot probe that timed out, or
+      // after the bridge came back — is announced too, unlike a readiness change, which needs one
+      // before it to differ from.
+      const described = result.driver ? JSON.stringify(result.driver.capabilities) : undefined;
+      if (described !== undefined && described !== this.#describedDriver) {
+        this.#describedDriver = described;
+        for (const listener of this.#driverListeners) listener();
+      }
     }
     return result;
   }
@@ -705,6 +716,12 @@ export class ComputerUseHandler {
   onGrantsChanged(listener: () => void): () => void {
     this.#grantListeners.add(listener);
     return () => this.#grantListeners.delete(listener);
+  }
+
+  /** A Windows or Linux driver described itself with capabilities not announced before. */
+  onDriverDescribed(listener: () => void): () => void {
+    this.#driverListeners.add(listener);
+    return () => this.#driverListeners.delete(listener);
   }
 
   /** A completed check changed window readiness, or its authority could not be checked. */

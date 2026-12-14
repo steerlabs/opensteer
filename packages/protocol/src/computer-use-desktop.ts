@@ -52,6 +52,22 @@ export const PermissionRemedyCodeSchema = z.enum([
 ]);
 export type PermissionRemedyCode = z.infer<typeof PermissionRemedyCodeSchema>;
 
+/**
+ * What agents get from a Windows or Linux computer, as its driver offers it: the facts a page
+ * needs to say what works there, never read from a sentence.
+ */
+export const DesktopCapabilitySummarySchema = z.strictObject({
+  /** Agents read each app's accessibility tree, not only its pixels. */
+  tree: z.boolean(),
+  /** A task's observations can carry screenshots of the app's window. */
+  screenshots: z.boolean(),
+  /** A task's window can stream live video to the person watching it. */
+  video: z.boolean(),
+  /** The person can open their own live view of an approved app's window. */
+  ownerViews: z.boolean(),
+});
+export type DesktopCapabilitySummary = z.infer<typeof DesktopCapabilitySummarySchema>;
+
 /** Which part of the work a remedy blocks; viewing survives a missing input grant. */
 export const PermissionRemedyBlockSchema = z.enum(["capture", "input", "tree", "apps"]);
 export type PermissionRemedyBlock = z.infer<typeof PermissionRemedyBlockSchema>;

@@ -866,6 +866,39 @@ describe("Machines projection", () => {
       expect(computerUse).not.toHaveProperty("macSession");
     });
 
+    it("reports tree access, screenshots and video as the driver offers them, and no owner views", () => {
+      const status = (video: boolean): MachineAppStatus[] => [
+        {
+          definitionId: "macos-app",
+          operations: [
+            { detail: null, operation: "observe", remedy: null, state: "ready" },
+            { detail: null, operation: "act", remedy: null, state: "ready" },
+          ],
+          desktopSession: "interactive",
+          desktopCapabilities: { tree: false, screenshots: true, video, ownerViews: true },
+        },
+      ];
+      // No window video promised in the signed descriptor: none is reported, whatever the
+      // driver captures; and this Host opens no owner view of a Windows or Linux app.
+      expect(projectDesktop("linux", status(true))?.desktop?.capabilities).toEqual({
+        tree: false,
+        screenshots: true,
+        video: false,
+        ownerViews: false,
+      });
+      expect(projectDesktop("win32", status(false))?.desktop?.capabilities).toMatchObject({
+        video: false,
+      });
+      // Before the driver has described itself, nothing is claimed.
+      expect(
+        projectDesktop("win32", [{ ...status(false)[0]!, desktopCapabilities: undefined }])
+          ?.desktop,
+      ).not.toHaveProperty("capabilities");
+      expect(projectDesktop("win32", status(true), false)?.desktop).not.toHaveProperty(
+        "capabilities",
+      );
+    });
+
     it("says the desktop app is missing without saying Mac, and nothing is ready offline", () => {
       expect(projectDesktop("linux", [])).toMatchObject({
         permissions: null,

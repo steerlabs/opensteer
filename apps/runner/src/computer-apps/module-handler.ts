@@ -7,6 +7,7 @@ import {
   PhoneDisplayCloseParamsSchema,
   PhoneDisplayInstalledAppsParamsSchema,
   PhoneDisplayOperationSchema,
+  desktopCapabilitySummary,
   getPhoneDisplayCodec,
   type DeviceDriverTarget,
   type DeviceScreenDriverAssignment,
@@ -1295,6 +1296,7 @@ export class ComputerAppModuleHandler {
           operations: [...operations],
           ...(driver ? { desktopSession: driver.session } : {}),
           ...(driver?.seat ? { inputSeat: driver.seat } : {}),
+          ...(driver ? { desktopCapabilities: desktopCapabilitySummary(driver.capabilities) } : {}),
         };
       }),
     );
@@ -1637,10 +1639,16 @@ function withoutDriverStatus<T extends IntegrationsStatus["apps"][number]>(entry
   if (
     entry.desktopSession === undefined &&
     entry.inputSeat === undefined &&
+    entry.desktopCapabilities === undefined &&
     entry.operations.every(({ remedyCode }) => remedyCode === undefined)
   )
     return entry;
-  const { desktopSession: _session, inputSeat: _seat, ...rest } = entry;
+  const {
+    desktopSession: _session,
+    inputSeat: _seat,
+    desktopCapabilities: _capabilities,
+    ...rest
+  } = entry;
   return {
     ...rest,
     operations: entry.operations.map(({ remedyCode: _code, ...operation }) => operation),

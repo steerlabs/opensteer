@@ -119,6 +119,50 @@ describe("the v11 ↔ v12 adapter in front of the Swift helper", () => {
     const target = { kind: "mac-window", bindingId: "b" };
     expect(macHelperRefusal("display.start", { target })).toBeNull();
   });
+
+  it("reads only the schema's identity positions and passes an opaque payload verbatim", () => {
+    // A data.invoke input is the caller's own JSON: whatever it happens to hold — a
+    // native-window target, a Windows identity, a tagged Mac identity — is never inspected.
+    const opaque = {
+      kind: "native-window",
+      platform: "linux",
+      nested: {
+        app: { platform: "macos", ...mac },
+        target: { kind: "native-display", platform: "windows", bindingId: "b" },
+        windows: v12WireIdentities.windowsDesktop,
+      },
+    };
+    const invoke = { connectionId: "c", operation: "notes.create", input: opaque };
+    expect(macHelperRefusal("data.invoke", invoke)).toBeNull();
+    const sent = macHelperParams(invoke, "data.invoke");
+    expect(sent).toBe(invoke);
+    expect(JSON.stringify(sent)).toBe(JSON.stringify(invoke));
+
+    // Beside the schema positions, other fields of a request are not read either.
+    const deep = {
+      sessionId: "s",
+      app: { access: "read", identity: mac },
+      note: { app: { identity: { platform: "macos", ...mac } }, target: opaque },
+    };
+    expect(macHelperRefusal("session.observe", deep)).toBeNull();
+    expect(macHelperParams(deep, "session.observe")).toBe(deep);
+
+    // The four positions themselves are still read.
+    expect(macHelperRefusal("window.resolve", { app: v12WireIdentities.linux })?.code).toBe(
+      "unsupported",
+    );
+    expect(
+      macHelperRefusal("display.start", {
+        target: { app: v12WireIdentities.windowsDesktop },
+      })?.code,
+    ).toBe("unsupported");
+    expect(macHelperParams({ app: { platform: "macos", ...mac } }, "view.windows")).toEqual({
+      app: mac,
+    });
+    expect(
+      macHelperParams({ target: { kind: "x", app: { platform: "macos", ...mac } } }, "y"),
+    ).toEqual({ target: { kind: "x", app: mac } });
+  });
 });
 
 interface FakeDriver {
@@ -257,6 +301,175 @@ describe("a Windows or Linux driver behind the bridge", () => {
     await driver.request("permissions.get", {});
     await expect(driver.request("session.act", act)).rejects.toMatchObject({ code: "busy" });
     expect(fake.received.some(({ method }) => method === "session.act")).toBe(false);
+  });
+
+  it("binds only an existing window for bindExisting, saying noLaunch on the v12 bind", async () => {
+    const { driver, fake } = await fakeDriver();
+    const bind = v12WireParams["session.bind"];
+    await driver.request("session.bindExisting", bind);
+    await driver.request("session.bind", bind);
+    const binds = fake.received.filter(({ method }) => method === "session.bind");
+    expect(binds).toHaveLength(2);
+    expect(binds[0]!.params).toMatchObject({ ...bind, noLaunch: true });
+    // A plain bind is the very frame it always was.
+    expect(binds[1]!.params).toEqual(bind);
+    expect(fake.received.some(({ method }) => method === "session.bindExisting")).toBe(false);
+  });
+
+  it("moves one task's seat from app A to app B, and refuses a second task app B", async () => {
+    const { driver, fake } = await fakeDriver();
+    const otherSession = "cus_00000000-0000-4000-8000-0000000000aa";
+    const otherRun = "run_00000000-0000-4000-8000-0000000000ab";
+    let holder: { sessionId: string; runId: string | null } | null = null;
+    let leases = 0;
+    fake.answer = (method, params) => {
+      if (method !== "seat.acquire") return (v12WireResults as Record<string, unknown>)[method];
+      const asking = params as {
+        sessionId: string;
+        runId: string | null;
+        consent: { appKey: string };
+      };
+      // The driver's rule: the same holder's acquire replaces its seat; another holder is busy.
+      if (holder && holder.sessionId !== asking.sessionId) return new Error("busy");
+      holder = { sessionId: asking.sessionId, runId: asking.runId };
+      leases += 1;
+      const grantedAt = new Date().toISOString();
+      return {
+        seat: {
+          leaseId: `00000000-0000-4000-8000-00000000010${leases}`,
+          graphicalSessionId: "windows:1",
+          state: "held",
+          holder,
+          consent: {
+            scope: "app",
+            appKey: asking.consent.appKey,
+            grantedAt,
+            expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+          },
+          since: grantedAt,
+        },
+      };
+    };
+    const appA = act;
+    const appB = {
+      ...act,
+      app: { access: "read-write", identity: v12WireIdentities.windowsPackaged },
+    };
+    await driver.request("session.open", v12WireParams["session.open"]);
+    await driver.request("session.act", appA);
+    await driver.request("session.act", appB);
+    const acquires = fake.received.filter(({ method }) => method === "seat.acquire");
+    expect(acquires.map(({ params }) => (params.consent as { appKey: string }).appKey)).toEqual([
+      desktopAppKey(v12WireIdentities.windowsDesktop),
+      desktopAppKey(v12WireIdentities.windowsPackaged),
+    ]);
+    // Never released in between: no other task could take the seat in the gap.
+    expect(fake.received.some(({ method }) => method === "seat.release")).toBe(false);
+    const acts = fake.received.filter(({ method }) => method === "session.act");
+    expect(acts.map(({ params }) => params.seatLeaseId)).toEqual([
+      "00000000-0000-4000-8000-000000000101",
+      "00000000-0000-4000-8000-000000000102",
+    ]);
+    expect(driver.description()?.seat).toMatchObject({
+      holder: { sessionId: act.sessionId },
+      consent: { appKey: desktopAppKey(v12WireIdentities.windowsPackaged) },
+    });
+
+    await driver.request("session.open", {
+      ...v12WireParams["session.open"],
+      sessionId: otherSession,
+      runId: otherRun,
+    });
+    await expect(
+      driver.request("session.act", { ...appB, sessionId: otherSession }),
+    ).rejects.toMatchObject({ code: "busy" });
+    expect(fake.received.filter(({ method }) => method === "session.act")).toHaveLength(2);
+  });
+
+  it("retires a session the driver expired idle without stopping its Run, freeing its seat", async () => {
+    const { driver, fake, sockets } = await fakeDriver();
+    const events: unknown[] = [];
+    driver.onEvent((event) => events.push(event));
+    await driver.request("session.open", v12WireParams["session.open"]);
+    // A held seat whose consent has not run out: the fixture's own instants are in the past.
+    const sample = v12WireResults["seat.acquire"].seat;
+    fake.answer = (method) =>
+      method === "seat.acquire"
+        ? {
+            seat: {
+              ...sample,
+              consent: {
+                ...sample.consent,
+                grantedAt: new Date().toISOString(),
+                expiresAt: new Date(Date.now() + 60_000).toISOString(),
+              },
+              since: new Date().toISOString(),
+            },
+          }
+        : (v12WireResults as Record<string, unknown>)[method];
+    await driver.request("session.act", act);
+    expect(driver.description()?.seat?.state).toBe("held");
+    for (const socket of sockets)
+      socket.write(
+        encodeDriverFrame({
+          event: "session.stopped",
+          params: { sessionId: act.sessionId, reason: "idle" },
+        }),
+      );
+    await vi.waitFor(() =>
+      expect(events).toContainEqual({
+        event: "session.stopped",
+        params: { sessionId: act.sessionId, reason: "app-quit" },
+      }),
+    );
+    expect(driver.description()?.seat).toMatchObject({ state: "free", holder: null });
+  });
+
+  it("carries admitted and onWireSettled to the bridge method's own frame, never a seat's", async () => {
+    const { driver, fake } = await fakeDriver();
+    const sample = v12WireResults["seat.acquire"].seat;
+    fake.answer = (method) =>
+      method === "seat.acquire"
+        ? {
+            seat: {
+              ...sample,
+              consent: {
+                ...sample.consent,
+                grantedAt: new Date().toISOString(),
+                expiresAt: new Date(Date.now() + 60_000).toISOString(),
+              },
+              since: new Date().toISOString(),
+            },
+          }
+        : (v12WireResults as Record<string, unknown>)[method];
+    await driver.request("session.open", v12WireParams["session.open"]);
+    const order: string[] = [];
+    await driver
+      .request("session.act", act, {
+        admitted: () => {
+          order.push("admitted");
+          return true;
+        },
+        onWireSettled: () => order.push("settled"),
+      })
+      .then(() => order.push("resolved"));
+    // One check before the seat, one in the act frame's write turn; settled once, before resolve.
+    expect(order).toEqual(["admitted", "admitted", "settled", "resolved"]);
+
+    // Stopped between the seat and the act's write: the act frame is never written.
+    let checks = 0;
+    const before = fake.received.filter(({ method }) => method === "session.act").length;
+    await expect(
+      driver.request("session.act", act, { admitted: () => ++checks < 2 }),
+    ).rejects.toMatchObject({ code: "stopped-by-user" });
+    expect(fake.received.filter(({ method }) => method === "session.act")).toHaveLength(before);
+
+    // Stopped before anything: not even a seat is taken.
+    const acquires = fake.received.filter(({ method }) => method === "seat.acquire").length;
+    await expect(
+      driver.request("session.act", act, { admitted: () => false }),
+    ).rejects.toMatchObject({ code: "stopped-by-user" });
+    expect(fake.received.filter(({ method }) => method === "seat.acquire")).toHaveLength(acquires);
   });
 
   it("refuses what only a Mac offers, and a driver of another protocol", async () => {

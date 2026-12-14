@@ -59,9 +59,11 @@ import { integrationDefinitionSummary } from "@opensteer/integration-core/adapte
 import {
   computerAppIdentityKey,
   computerAppNamesApp,
+  computerConnectionApp,
   isComputerAppDefinition,
+  macAppIdentityOf,
+  type CanonicalDesktopAppIdentity,
   type ComputerAppDefinition,
-  type ComputerAppIdentity,
   type ComputerAppOperation,
 } from "@opensteer/integration-core/computer-app";
 import {
@@ -671,7 +673,9 @@ export class DeviceService {
                   : `${connection.runnerName} is offline. Open Opensteer there, and update if prompted.`
               : computerAppAvailabilityDetail({
                   // A Computer use account is one app, which is what comes back.
-                  app: connection.connection.computer?.app?.displayName ?? entry.installation.title,
+                  app:
+                    computerConnectionApp(connection.connection.computer)?.displayName ??
+                    entry.installation.title,
                   attached,
                   computer: connection.runnerName,
                   runnerConnected,
@@ -702,7 +706,7 @@ export class DeviceService {
             entry.accounts.map(async (account) => {
               if (![...computerServers.values()].includes(computerUseDefinitionId)) return account;
               const connection = await connectionFor(account.connectionId);
-              const app = connection?.connection.computer?.app;
+              const app = computerConnectionApp(connection?.connection.computer);
               return app && connection
                 ? { ...account, account: `${app.displayName} on ${connection.runnerName}` }
                 : account;
@@ -764,9 +768,7 @@ export class DeviceService {
       // grant, so it ends with it rather than at its next call.
       const holding = computer
         ? computerUseHoldingOf(this.#definitions, {
-            appKey: computer.connection.computer?.app
-              ? computerAppIdentityKey(computer.connection.computer.app)
-              : null,
+            appKey: computerConnectionAppKey(computer.connection.computer),
             definitionId: computer.connection.definitionId,
           })
         : null;
@@ -1360,7 +1362,8 @@ export class DeviceService {
         "offline",
         mac
           ? computerAppTransportUnavailableDetail(
-              placement.connection.computer?.app?.displayName ?? callable.installation.title,
+              computerConnectionApp(placement.connection.computer)?.displayName ??
+                callable.installation.title,
               placement.runnerName,
               await this.#targetConnected(placement.deviceId, definition.id),
             )
@@ -1423,7 +1426,7 @@ export class DeviceService {
           scope.kind === "app"
             ? {
                 app: scope.app.displayName,
-                bundleId: scope.app.bundleId,
+                bundleId: computerAppActivityKey(scope.app),
                 computer: connection.runnerName,
                 runnerId: connection.deviceId,
               }
@@ -1474,7 +1477,10 @@ export class DeviceService {
           authority,
         );
       const initial = await admit(async (connection, access) => {
-        const scope = computerUseScope(definition, connection.connection.computer?.app ?? null);
+        const scope = computerUseScope(
+          definition,
+          computerConnectionApp(connection.connection.computer),
+        );
         if (!scope) throw new IntegrationAuthorizationRequiredError(callable);
         return { scope, access };
       });
@@ -1485,7 +1491,7 @@ export class DeviceService {
           authorizedTarget.access = access;
           if (
             canonicalJson(
-              computerUseScope(definition, connection.connection.computer?.app ?? null),
+              computerUseScope(definition, computerConnectionApp(connection.connection.computer)),
             ) !== canonicalJson(scope)
           )
             throw new IntegrationAuthorizationRequiredError(callable);
@@ -1621,7 +1627,11 @@ export class DeviceService {
                 ? { performed }
                 : toolResult;
       // A connected agent's handle holds its own target; it opens no tab in the person's list.
-      if (operation === "bind" && !run)
+      // A Windows or Linux app's window is not a native window tab either: those tabs name a
+      // Mac window and show the Mac's owner view, which these computers do not serve.
+      const boundApp = mac ? computerConnectionApp(placement.connection.computer) : null;
+      const portableApp = !existingTab && boundApp !== null && macAppIdentityOf(boundApp) === null;
+      if (operation === "bind" && (!run || portableApp))
         return {
           value: z.json().parse(
             mac
@@ -1779,10 +1789,12 @@ export class DeviceService {
     });
     if (!placement || placement.deviceId !== computerId) notThisAgentsTarget();
     const computer = placement.connection.computer;
+    // The one app this approval names, on any OS: a Windows or Linux one rides in `desktopApp`.
+    const approvedApp = computerConnectionApp(computer);
     const grant = integrationConnectionGrantTarget({
       id,
       deviceId: placement.deviceId,
-      computerApp: computer?.app ?? null,
+      computerApp: approvedApp,
       integrationDefinitionId: placement.connection.definitionId,
     });
     const currentGrant = await this.#store.requesterGrant(requester);
@@ -1796,11 +1808,14 @@ export class DeviceService {
       placement.connection.definitionId ?? undefined,
     );
     const driver = await this.#agentDeviceDriver(placement, true, { blocked });
-    const bundleId = computer?.app?.bundleId;
+    // A Mac app is named by its bundle id; a Windows or Linux app by its stored app key.
+    const bundleId = approvedApp
+      ? (macAppIdentityOf(approvedApp)?.bundleId ?? computerAppIdentityKey(approvedApp))
+      : undefined;
     // The name the person approved the app under: the alias a grant recorded, else the name the
     // approval itself stored (an app added from its device page has no grant). Never what the
     // agent sent; the identifier stays beside it.
-    const recordedName = (placement.recordedAppName ?? computer?.app?.displayName)
+    const recordedName = (placement.recordedAppName ?? approvedApp?.displayName)
       ?.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "")
       .trim();
     const appName = recordedName
@@ -1815,7 +1830,7 @@ export class DeviceService {
       target: AgentOperationTargetSchema.parse({
         grant,
         name: appTarget && appTarget.length <= 255 ? appTarget : (bundleId ?? placement.runnerName),
-        ...(computer?.app ? { untrustedTitle: computer.app.displayName } : {}),
+        ...(approvedApp ? { untrustedTitle: approvedApp.displayName } : {}),
         device: { id: placement.deviceId, name: placement.runnerName },
       }),
       generation: computerApprovalGeneration(driver, computer),
@@ -2657,11 +2672,32 @@ export class DeviceService {
  */
 function computerUseScope(
   definition: ComputerAppDefinition,
-  app: ComputerAppIdentity | null,
+  app: CanonicalDesktopAppIdentity | null,
 ): DeviceComputerScope | null {
   if (computerAppNamesApp(definition.config)) return app ? { app, kind: "app" } : null;
   if (!isPhoneDisplayDefinitionId(definition.id) || app !== null) return null;
   return { definitionId: definition.id, kind: "display" };
+}
+
+/** The stored key of the app a connection names, on any OS, or null for none. */
+function computerConnectionAppKey(
+  computer: Parameters<typeof computerConnectionApp>[0],
+): string | null {
+  const app = computerConnectionApp(computer);
+  return app === null ? null : computerAppIdentityKey(app);
+}
+
+/**
+ * The key a call's activity record groups an app by: a Mac app's bundle id exactly as before, and
+ * a Windows or Linux app's stored key, folded to a digest when it would not fit the record.
+ */
+function computerAppActivityKey(app: CanonicalDesktopAppIdentity): string {
+  const mac = macAppIdentityOf(app);
+  if (mac) return mac.bundleId;
+  const key = computerAppIdentityKey(app);
+  if (key.length <= 255) return key;
+  const platform = key.slice(0, key.indexOf(":"));
+  return `${platform}:sha256:${createHash("sha256").update(key).digest("base64url")}`;
 }
 
 /** A tool caller's exact execution, by the binding it was admitted under; never its task. */

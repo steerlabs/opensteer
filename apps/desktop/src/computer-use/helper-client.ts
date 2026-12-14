@@ -154,7 +154,7 @@ export function macHelperRefusal(method: string, params: unknown): ComputerUseHe
       "unsupported",
       "A Mac acts in the background and has no input seat to lease.",
     );
-  const foreign = findForeignDesktopValue(params, 0);
+  const foreign = findForeignDesktopValue(method, params);
   if (!foreign) return null;
   return new ComputerUseHelperFailure(
     "unsupported",
@@ -169,9 +169,8 @@ export function macHelperRefusal(method: string, params: unknown): ComputerUseHe
  * (`platform: "macos"`) becomes the untagged one. Anything else is returned as
  * it came, so every request a Mac already sends is byte for byte unchanged.
  */
-export function macHelperParams(params: unknown): unknown {
-  if (!containsTaggedMacIdentity(params, 0)) return params;
-  return untagMacIdentities(params, 0);
+export function macHelperParams(params: unknown, method = ""): unknown {
+  return untagMacIdentities(method, params) ?? params;
 }
 
 /**
@@ -194,54 +193,83 @@ export function macHelperDriverDescription(input: {
   };
 }
 
-const adapterMaxDepth = 8;
+/**
+ * The only places a bridge request names an app or a streamed target, by its
+ * schema: `app` (an identity, or `{ access, identity }`), `app.identity`,
+ * `target` and `target.app`. Nothing else is read, so a payload a method
+ * carries opaquely (a `data.invoke` input, an iMessage body) is never mistaken
+ * for an identity, refused for what it happens to contain, or rewritten.
+ */
+const identityPaths = ["app", "app.identity", "target.app"] as const;
+type IdentityPath = (typeof identityPaths)[number];
 
-function findForeignDesktopValue(value: unknown, depth: number): "identity" | "target" | null {
-  if (depth > adapterMaxDepth || typeof value !== "object" || value === null) return null;
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const found = findForeignDesktopValue(item, depth + 1);
-      if (found) return found;
-    }
-    return null;
-  }
-  const record = value as Record<string, unknown>;
-  if (record.kind === "native-window" || record.kind === "native-display") return "target";
-  if (
-    (record.platform === "windows" || record.platform === "linux") &&
-    typeof record.executableIdentity === "string"
-  )
-    return "identity";
-  for (const child of Object.values(record)) {
-    const found = findForeignDesktopValue(child, depth + 1);
-    if (found) return found;
-  }
-  return null;
+function recordAt(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 }
 
-function isTaggedMacIdentity(value: Record<string, unknown>): boolean {
-  return value.platform === "macos" && typeof value.bundleId === "string";
+/** Methods whose params are someone else's payload: no identity position is read in them. */
+function opaqueParams(method: string): boolean {
+  return method.startsWith("data.") || method.startsWith("imessage.");
 }
 
-function containsTaggedMacIdentity(value: unknown, depth: number): boolean {
-  if (depth > adapterMaxDepth || typeof value !== "object" || value === null) return false;
-  if (Array.isArray(value)) return value.some((item) => containsTaggedMacIdentity(item, depth + 1));
-  const record = value as Record<string, unknown>;
-  if (isTaggedMacIdentity(record)) return true;
-  return Object.values(record).some((child) => containsTaggedMacIdentity(child, depth + 1));
-}
-
-function untagMacIdentities(value: unknown, depth: number): unknown {
-  if (depth > adapterMaxDepth || typeof value !== "object" || value === null) return value;
-  if (Array.isArray(value)) return value.map((item) => untagMacIdentities(item, depth + 1));
-  const record = value as Record<string, unknown>;
-  if (isTaggedMacIdentity(record)) {
-    const { platform: _platform, ...untagged } = record;
-    return untagged;
+function identityAt(
+  params: Record<string, unknown>,
+  path: IdentityPath,
+): Record<string, unknown> | null {
+  switch (path) {
+    case "app":
+      return recordAt(params.app);
+    case "app.identity":
+      return recordAt(recordAt(params.app)?.identity);
+    case "target.app":
+      return recordAt(recordAt(params.target)?.app);
   }
-  return Object.fromEntries(
-    Object.entries(record).map(([key, child]) => [key, untagMacIdentities(child, depth + 1)]),
+}
+
+function isForeignIdentity(value: Record<string, unknown> | null): boolean {
+  return (
+    value !== null &&
+    (value.platform === "windows" || value.platform === "linux") &&
+    typeof value.executableIdentity === "string"
   );
+}
+
+function findForeignDesktopValue(method: string, params: unknown): "identity" | "target" | null {
+  const record = recordAt(params);
+  if (!record || opaqueParams(method)) return null;
+  const target = recordAt(record.target);
+  if (target && (target.kind === "native-window" || target.kind === "native-display"))
+    return "target";
+  return identityPaths.some((path) => isForeignIdentity(identityAt(record, path)))
+    ? "identity"
+    : null;
+}
+
+function isTaggedMacIdentity(value: Record<string, unknown> | null): boolean {
+  return value !== null && value.platform === "macos" && typeof value.bundleId === "string";
+}
+
+function untagged(value: Record<string, unknown>): Record<string, unknown> {
+  const { platform: _platform, ...rest } = value;
+  return rest;
+}
+
+/** The params with a tagged Mac identity at a schema position untagged; null when there is none. */
+function untagMacIdentities(method: string, params: unknown): Record<string, unknown> | null {
+  const record = recordAt(params);
+  if (!record || opaqueParams(method)) return null;
+  if (!identityPaths.some((path) => isTaggedMacIdentity(identityAt(record, path)))) return null;
+  let next = record;
+  const app = recordAt(record.app);
+  if (app && isTaggedMacIdentity(app)) next = { ...next, app: untagged(app) };
+  else if (app && isTaggedMacIdentity(recordAt(app.identity)))
+    next = { ...next, app: { ...app, identity: untagged(recordAt(app.identity)!) } };
+  const target = recordAt(record.target);
+  if (target && isTaggedMacIdentity(recordAt(target.app)))
+    next = { ...next, target: { ...target, app: untagged(recordAt(target.app)!) } };
+  return next;
 }
 
 /** A helper that cannot speak this app's protocol, said for whichever side is older. */
@@ -496,7 +524,7 @@ export class ComputerUseHelperClient {
     // The v12 → v11 adapter: what only a Windows or Linux driver reads never reaches Swift.
     const refusal = macHelperRefusal(method, params);
     if (refusal) throw refusal;
-    params = macHelperParams(params);
+    params = macHelperParams(params, method);
     const inputDeadline = options.ownerInputDeadline;
     const now = inputDeadline === undefined ? this.#now : () => performance.now();
     const deadline = inputDeadline ?? options.deadline ?? this.#defaultDeadline();

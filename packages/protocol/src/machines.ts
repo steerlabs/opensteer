@@ -50,6 +50,7 @@ export const MachineAppStatusSchema = z.object({
   ...ComputerAppStatusEntrySchema.shape,
   desktopSession: ComputerAppStatusEntrySchema.shape.desktopSession.catch(undefined),
   inputSeat: ComputerAppStatusEntrySchema.shape.inputSeat.catch(undefined),
+  desktopCapabilities: ComputerAppStatusEntrySchema.shape.desktopCapabilities.catch(undefined),
   // Host responses are forward tolerant at every reachable object. A newer
   // Host may add operation facts without making an older app reject the
   // entire machines list.

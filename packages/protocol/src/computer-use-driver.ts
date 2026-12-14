@@ -91,6 +91,7 @@ import {
   PhysicalInputSeatConsentScopeSchema,
   PhysicalInputSeatLeaseSchema,
   physicalInputSeatMaxLeaseMs,
+  type DesktopCapabilitySummary,
   type DesktopSessionState,
   type PermissionRemedy,
   type PermissionRemedyBlock,
@@ -715,6 +716,13 @@ export const driverParams = {
     ...sessionIdShape,
     app: DriverSessionAppSchema,
     windowId: WindowIdSchema.nullable(),
+    /**
+     * Bind only a window the app already has: never launch it. Read-only window
+     * discovery (`session.bindExisting` on the bridge) always sends `true`; absent
+     * reads as `false` (`#[serde(default)] no_launch`), so every existing frame is
+     * unchanged.
+     */
+    noLaunch: z.boolean().optional(),
   }),
   "session.observe": z.strictObject({
     ...sessionIdShape,
@@ -860,7 +868,8 @@ export const DriverEventSchema = z.discriminatedUnion("event", [
   z.strictObject({
     event: z.literal("session.stopped"),
     params: z.strictObject({
-      reason: z.enum(["user", "app-quit", "seat-lost"]),
+      /** `idle`: the driver expired a session nobody used, which the Host retires like any stop. */
+      reason: z.enum(["user", "app-quit", "seat-lost", "idle"]),
       sessionId: ComputerUseSessionIdSchema,
     }),
   }),
@@ -991,6 +1000,18 @@ export function legacyObservationFromDriver(
  * it the answer is byte for byte what a strict older Runner reads.
  */
 export const computerUseBridgeDriverHeader = "x-opensteer-computer-use-driver";
+
+/** A Windows or Linux driver's capabilities, as the summary a status entry carries. */
+export function desktopCapabilitySummary(
+  capabilities: DriverCapabilities,
+): DesktopCapabilitySummary {
+  return {
+    tree: capabilities.accessibilityTree,
+    screenshots: capabilities.capture.scopes.includes("window"),
+    video: capabilities.capture.video,
+    ownerViews: capabilities.ownerViews,
+  };
+}
 
 /** The driver behind a desktop's bridge, as a Runner reads it. */
 export const ComputerUseBridgeDriverSchema = z.strictObject({

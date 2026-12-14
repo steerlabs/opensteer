@@ -30,6 +30,7 @@ import {
   type HostIntegrationsComputerAppWindows,
   type IntegrationsModuleEvent,
 } from "@opensteer/protocol";
+import { v12WireCapabilities } from "@opensteer/protocol/test-support/computer-use-driver-wire";
 import type { RunnerModuleStream } from "@opensteer/runner-client";
 import { WebSocketServer, type WebSocket } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -315,6 +316,56 @@ describe("computer use over the desktop bridge", () => {
     expect(prepared?.descriptor.ownerViewVersion).toBe(3);
     prepared?.computerUse?.releaseSessions();
     expect(JSON.parse(JSON.stringify(prepared?.descriptor))).toEqual(descriptor);
+  });
+
+  it("restates a Windows or Linux driver's window video once it answers after a failed boot probe", async () => {
+    const bridge = await startFakeBridge();
+    teardown.push(() => bridge.close());
+    bridge.answer("permissions.get", () => ({
+      error: { code: "failed", message: "The driver is still starting." },
+    }));
+    const prepared = await prepareIntegrationsModule({
+      computerUseBridge: { token: bridgeToken, url: bridge.url },
+      dataDirectory: "/tmp/opensteer-portable-descriptor",
+      platform: "linux",
+    });
+    teardown.push(() => prepared?.close?.());
+    // The boot probe failed: the descriptor states only what the platform always is.
+    expect(prepared?.descriptor).toMatchObject({ computerUseVersion: 2, platform: "linux" });
+    expect(prepared?.descriptor).not.toHaveProperty("macWindowVideoVersion");
+    expect(prepared?.currentDescriptor?.()).toEqual(prepared?.descriptor);
+    const changed = vi.fn();
+    prepared?.onDescriptorChanged?.(changed);
+
+    const capabilities = v12WireCapabilities.linuxWayland;
+    const described = {
+      protocolVersion: 12,
+      capabilities: { ...capabilities, capture: { ...capabilities.capture, video: true } },
+      remedies: [],
+      session: "interactive",
+      seat: null,
+    };
+    bridge.answer("permissions.get", () => ({
+      result: {
+        permissions: { accessibility: "granted", screenRecording: "granted" },
+        computerUseVersion: 2,
+        driver: described,
+      },
+    }));
+    await prepared?.computerUse?.permissions();
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(prepared?.currentDescriptor?.()).toMatchObject({
+      computerUseVersion: 2,
+      computerUseDriver: { backend: "linux-wayland" },
+      macWindowVideoVersion: 1,
+      displayProfile: 1,
+    });
+
+    // The same description again is not news; a lost bridge keeps the last one.
+    await prepared?.computerUse?.revalidateReadiness();
+    bridge.dropSockets();
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(prepared?.currentDescriptor?.()).toHaveProperty("macWindowVideoVersion", 1);
   });
 
   it.each([

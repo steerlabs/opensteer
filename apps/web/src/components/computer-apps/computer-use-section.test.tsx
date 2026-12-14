@@ -438,6 +438,60 @@ describe("ComputerUseBlock", () => {
     );
   });
 
+  it("lists a Linux desktop's remedies as steps and what agents get there, with no macOS grant", async () => {
+    const { container } = await mount({
+      local: null,
+      view: view({
+        state: {
+          kind: "permission-required",
+          missing: [],
+          permissions: null,
+          detail: "Allow remote control in the desktop's sharing prompt.",
+        },
+        desktop: {
+          view: "ready",
+          act: "permission-required",
+          remedyCodes: ["linux-portal-remote-desktop"],
+          sharedDesktopInput: true,
+          capabilities: { tree: true, screenshots: true, video: false, ownerViews: false },
+        },
+      }),
+    });
+    const remedies = [...container.querySelectorAll(".computer-use__remedies > li")];
+    expect(remedies.map((step) => step.textContent)).toEqual([
+      expect.stringContaining("Allow remote control"),
+    ]);
+    const abilities = [...container.querySelectorAll(".computer-use__abilities > li")];
+    expect(
+      abilities.map((ability) => [
+        ability.querySelector(".computer-use__grant-text > span")?.textContent,
+        ability.classList.contains("computer-use__grant--done"),
+      ]),
+    ).toEqual([
+      ["App structure", true],
+      ["Screenshots", true],
+      ["Live video", false],
+      ["Your own views", false],
+    ]);
+    // Never a macOS grant list on Windows or Linux.
+    expect(container.textContent).not.toContain("Screen Recording");
+    expect(container.textContent).not.toContain("Set up on this Mac");
+  });
+
+  it("keeps a Mac's block exactly as it was: no desktop steps or abilities", async () => {
+    const { container } = await mount({
+      view: view({
+        state: {
+          kind: "permission-required",
+          missing: ["screen-recording"],
+          permissions: { accessibility: "granted", screenRecording: "denied" },
+        },
+      }),
+    });
+    expect(container.querySelector(".computer-use__desktop")).toBeNull();
+    expect(container.querySelectorAll(".computer-use__grants > li")).toHaveLength(2);
+  });
+
   it("shows one dialog at a time: the review takes the picker's place, and closing it returns there", async () => {
     const onChanged = vi.fn(async () => undefined);
     const { container } = await mount({

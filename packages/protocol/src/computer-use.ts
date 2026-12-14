@@ -23,8 +23,10 @@ import {
   ComputerAppIdentityViewSchema,
   ComputerUseAppApprovalSchema,
   DesktopAppIdentitySchema,
+  PortableDesktopAppIdentityViewSchema,
   computerAppIdentityKey,
   type ComputerAppIdentity,
+  type DesktopAppIdentity,
 } from "@opensteer/integration-core/computer-app";
 import { IntegrationAccessSchema } from "@opensteer/integration-core/access";
 import { z } from "zod";
@@ -538,10 +540,51 @@ export const ComputerUseActResultSchema = z
 export type ComputerUseActResult = z.infer<typeof ComputerUseActResultSchema>;
 
 /**
+ * The longest app key a session summary, presence patch or task Watch carries, as every released
+ * client reads it. A Mac app's lowercased bundle id and almost every Windows or Linux stored key
+ * fit; a longer Windows or Linux key travels in its bounded form, `computerUseSessionAppKey`.
+ */
+export const computerUseSessionAppKeyMaxLength = 255;
+const SessionAppKeySchema = z.string().min(1).max(computerUseSessionAppKeyMaxLength);
+
+/**
+ * The key a live session names an app by on the wire: its stored key when that fits, which is
+ * every Mac key, else a stable bounded form of it that any client can compute from the identity
+ * in `desktopApps`. Only names an app inside one session; it is never an authority.
+ */
+export function computerUseSessionAppKey(app: DesktopAppIdentity): string {
+  return boundedComputerUseSessionAppKey(computerAppIdentityKey(app));
+}
+
+/** A stored app key, bounded for the wire as `computerUseSessionAppKey` says. */
+export function boundedComputerUseSessionAppKey(key: string): string {
+  if (key.length <= computerUseSessionAppKeyMaxLength) return key;
+  const digest = `${fnv1a32(key, 0x811c9dc5)}${fnv1a32(key, 0x050c5d1f)}`;
+  let end = computerUseSessionAppKeyMaxLength - digest.length - 1;
+  // Never cut a surrogate pair in half.
+  const last = key.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return `${key.slice(0, end)}#${digest}`;
+}
+
+function fnv1a32(text: string, basis: number): string {
+  let hash = basis;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+/**
  * A live session as a computer's page and a Thread show it.
  *
- * A session holds either apps on a Mac or a phone's whole display, never
+ * A session holds either apps on a computer or a phone's whole display, never
  * both: `display` says which, and a display session names no app.
+ *
+ * `apps` is exactly the Mac identities every client already reads (bundle id and
+ * team required); a Windows or Linux app, which has neither, travels beside it in
+ * the additive `desktopApps`, present only when the session holds one.
  *
  * It is a `z.object` rather than a strict one because it reaches clients
  * inside `MachineSummary`, where every level stays forward tolerant.
@@ -553,12 +596,17 @@ export const ComputerUseSessionSummarySchema = z
     /** Who last acted in it, when that is not its owner (a subagent acting for its task). */
     actor: WorkOwnerViewSchema.nullable().optional(),
     /** Apps with accepted activity inside the acting window; presence patches keep it current. */
-    actingAppKeys: z.array(z.string().min(1).max(255)).max(computerUseMaxSessionApps).default([]),
+    actingAppKeys: z.array(SessionAppKeySchema).max(computerUseMaxSessionApps).default([]),
     apps: z.array(ComputerAppIdentityViewSchema).max(computerUseMaxSessionApps),
+    /** The Windows and Linux apps it holds; absent on a Mac's session and every older Host's. */
+    desktopApps: z
+      .array(PortableDesktopAppIdentityViewSchema)
+      .max(computerUseMaxSessionApps)
+      .optional(),
     windows: z
       .array(
         z.object({
-          appKey: z.string().min(1).max(255),
+          appKey: SessionAppKeySchema,
           windowId: WindowIdSchema,
           title: z.string().max(1_024),
         }),
@@ -575,11 +623,30 @@ export const ComputerUseSessionSummarySchema = z
     /** The task's title; null for a connected agent, whose label clients read from its connection. */
     threadTitle: z.string().max(240).nullable(),
   })
-  .refine((session) => session.display === (session.apps.length === 0), {
-    message: "A session holds apps or the whole display, never both and never neither",
-    path: ["apps"],
-  });
+  .refine(
+    (session) =>
+      session.display === (session.apps.length + (session.desktopApps?.length ?? 0) === 0),
+    {
+      message: "A session holds apps or the whole display, never both and never neither",
+      path: ["apps"],
+    },
+  )
+  .refine(
+    (session) =>
+      session.apps.length + (session.desktopApps?.length ?? 0) <= computerUseMaxSessionApps,
+    { message: `A session holds at most ${computerUseMaxSessionApps} apps`, path: ["desktopApps"] },
+  );
 export type ComputerUseSessionSummary = z.infer<typeof ComputerUseSessionSummarySchema>;
+
+/** Every app a live session holds, on any OS: its Mac `apps`, then its Windows and Linux ones. */
+export function computerUseSessionApps(
+  session: Pick<ComputerUseSessionSummary, "apps" | "desktopApps">,
+): readonly (
+  | ComputerUseSessionSummary["apps"][number]
+  | NonNullable<ComputerUseSessionSummary["desktopApps"]>[number]
+)[] {
+  return [...session.apps, ...(session.desktopApps ?? [])];
+}
 
 /** Live UI readiness only. This is never a permission or an input authorization. */
 export const MacSessionStateSchema = z.enum([
@@ -655,6 +722,19 @@ export const MachineComputerUseSchema = z.object({
       /** Acting takes the person's one pointer and keyboard; the seat says who holds them. */
       inputSeat: PhysicalInputSeatLeaseSchema.optional(),
       sharedDesktopInput: z.boolean(),
+      /**
+       * What agents get there, as the Host serves it: tree access, task screenshots, task
+       * video and owner views. Absent until the computer's driver has described itself.
+       */
+      capabilities: z
+        .object({
+          tree: z.boolean(),
+          screenshots: z.boolean(),
+          video: z.boolean(),
+          ownerViews: z.boolean(),
+        })
+        .optional()
+        .catch(undefined),
     })
     // A remedy or session a newer Host names drops this block, never the machines list.
     .optional()

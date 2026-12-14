@@ -14,11 +14,14 @@ import {
   type ComputerAppIdentity,
 } from "@opensteer/integration-core/computer-app";
 import {
+  ComputerUseSessionSummarySchema,
   RunnerAuxiliaryFrameFenceSchema,
+  computerUseSessionAppKey,
   type RunnerIntegrationsDeviceStatus,
   computerUseMaxTimeoutMs,
   mintComputerUseSessionId,
   physicalInputSeatMaxLeaseMs,
+  type PhysicalInputSeatLease,
   type AndroidPhoneObservation,
   type PhoneDisplayObservation,
   getPhoneDisplayCodec,
@@ -2894,6 +2897,164 @@ describe("Physical Input Seat", () => {
     expect(test.service.inputSeat(runnerId)?.holder?.runId).toBe(second.runId);
     test.now += physicalInputSeatMaxLeaseMs + 1;
     expect(test.service.inputSeat(runnerId)).toBeNull();
+  });
+
+  const paint = {
+    platform: "windows",
+    kind: "desktop",
+    appUserModelId: null,
+    packageFamily: null,
+    executableIdentity: "c:\\windows\\system32\\mspaint.exe",
+    publisherIdentity: "CN=Microsoft Corporation, O=Microsoft Corporation, C=US",
+    displayName: "Paint",
+  } as const;
+  const notepad = {
+    ...paint,
+    executableIdentity: "c:\\windows\\system32\\notepad.exe",
+    displayName: "Notepad",
+  } as const;
+  const windowsApp = (app: AppCallable["app"]): AppCallable => ({ ...callable, app });
+
+  it("names a Windows app whose key passes 255 characters by a bounded key every client reads", async () => {
+    const { service } = harness();
+    const tool = { ...paint, executableIdentity: `c:\\tools\\${"a".repeat(400)}\\tool.exe` };
+    expect(computerAppIdentityKey(tool).length).toBeGreaterThan(255);
+    await act(service, windowsApp(tool), keyBatch, context);
+    const [session] = service.sessionsForRunner(runnerId);
+    const wireKey = computerUseSessionAppKey(tool);
+    expect(session).toMatchObject({ apps: [], desktopApps: [tool], actingAppKeys: [wireKey] });
+    // What the Host sends is what a released client reads.
+    expect(ComputerUseSessionSummarySchema.safeParse(session).success).toBe(true);
+    // A task Watch names that app by the same key, and the Host finds it by it.
+    expect(service.isDisplaySessionLive(session!.sessionId, runnerId, wireKey)).toBe(true);
+    await expect(
+      service.authorizeDisplay(session!.sessionId, ownerUserId, wireKey),
+    ).resolves.toBeDefined();
+    expect(
+      service.isDisplaySessionLive(session!.sessionId, runnerId, computerAppIdentityKey(paint)),
+    ).toBe(false);
+  });
+
+  it("moves one task's seat from app A to app B on Windows, and refuses a second task app B", async () => {
+    const test = sharedDesktop();
+    await act(test.service, windowsApp(paint), keyBatch, context);
+    expect(test.service.inputSeat(runnerId)?.consent?.appKey).toBe(computerAppIdentityKey(paint));
+    // App B in the same task: the seat moves, nothing deadlocks on the task's own lease.
+    await act(test.service, windowsApp(notepad), keyBatch, context);
+    expect(test.service.inputSeat(runnerId)).toMatchObject({
+      holder: { runId: context.runId },
+      consent: { appKey: computerAppIdentityKey(notepad) },
+    });
+    const sentBefore = test.sent.length;
+    await expect(
+      act(test.service, windowsApp(notepad), keyBatch, otherRun()),
+    ).rejects.toMatchObject({ code: "busy" });
+    expect(test.sent.slice(sentBefore).filter(({ operation }) => operation === "act")).toEqual([]);
+  });
+
+  it("undoes a seat take when the act is refused, and keeps one whose outcome is unknown", async () => {
+    const test = sharedDesktop();
+    test.outcomes.push({
+      kind: "error",
+      code: "busy",
+      message: "Another task is using the pointer and keyboard. Nothing was performed.",
+      retryable: true,
+    });
+    await expect(act(test.service, windowsApp(paint), keyBatch, context)).rejects.toMatchObject({
+      code: "busy",
+    });
+    expect(test.service.inputSeat(runnerId)).toBeNull();
+
+    // A refused move to app B leaves the seat on app A, as the driver still has it.
+    await act(test.service, windowsApp(paint), keyBatch, context);
+    const held = test.service.inputSeat(runnerId);
+    test.outcomes.push({
+      kind: "error",
+      code: "unsupported",
+      message: "Refused.",
+      retryable: false,
+    });
+    await expect(act(test.service, windowsApp(notepad), keyBatch, context)).rejects.toBeDefined();
+    expect(test.service.inputSeat(runnerId)).toEqual(held);
+
+    // An act that may have happened keeps its take.
+    test.outcomes.push({
+      kind: "error",
+      code: "outcome-unknown",
+      message: "This may already have happened.",
+      retryable: false,
+    });
+    await expect(act(test.service, windowsApp(notepad), keyBatch, context)).rejects.toBeDefined();
+    expect(test.service.inputSeat(runnerId)?.consent?.appKey).toBe(computerAppIdentityKey(notepad));
+  });
+
+  it("adopts the driver's lease and expiry, and lets go of a seat the driver has since freed", async () => {
+    let reported: PhysicalInputSeatLease | null = null;
+    const test = harness({
+      hub: { inputSeatRequired: () => true, reportedInputSeat: () => reported },
+    });
+    await act(test.service, windowsApp(paint), keyBatch, context);
+    const sessionId = test.sent.at(-1)!.sessionId;
+    const taken = test.service.inputSeat(runnerId)!;
+    const driverLease = "00000000-0000-4000-8000-0000000000d1";
+    const grantedAt = new Date(test.now + 5).toISOString();
+    const expiresAt = new Date(test.now + 60_000).toISOString();
+    reported = {
+      leaseId: driverLease,
+      graphicalSessionId: "windows:1",
+      state: "held",
+      holder: { sessionId, runId: context.runId },
+      consent: { scope: "app", appKey: computerAppIdentityKey(paint), grantedAt, expiresAt },
+      since: grantedAt,
+    };
+    expect(test.service.inputSeat(runnerId)).toMatchObject({
+      leaseId: driverLease,
+      consent: { expiresAt },
+      holder: { sessionId },
+    });
+    expect(taken.leaseId).not.toBe(driverLease);
+    // The driver's expiry is the seat's: past it, the seat is free here too.
+    test.now += 60_001;
+    expect(test.service.inputSeat(runnerId)).toBeNull();
+
+    // A seat the driver reports free after this Host took it no longer blocks another task.
+    await act(test.service, windowsApp(paint), keyBatch, context);
+    reported = {
+      leaseId: null,
+      graphicalSessionId: "windows:1",
+      state: "yielded",
+      holder: null,
+      consent: null,
+      since: new Date(test.now + 1).toISOString(),
+      reason: "person-input",
+    };
+    expect(test.service.inputSeat(runnerId)).toBeNull();
+    // Another task takes it after that report, which says nothing about the new take.
+    test.now += 10;
+    await act(test.service, windowsApp(notepad), keyBatch, otherRun());
+    expect(test.service.inputSeat(runnerId)?.consent?.appKey).toBe(computerAppIdentityKey(notepad));
+  });
+
+  it("keeps its own take over a driver report older than it", async () => {
+    const test = harness({
+      hub: {
+        inputSeatRequired: () => true,
+        reportedInputSeat: () => ({
+          leaseId: null,
+          graphicalSessionId: "windows:1",
+          state: "free",
+          holder: null,
+          consent: null,
+          since: new Date(0).toISOString(),
+          reason: "released",
+        }),
+      },
+    });
+    await act(test.service, windowsApp(paint), keyBatch, context);
+    expect(test.service.inputSeat(runnerId)?.holder?.runId).toBe(context.runId);
+    await expect(
+      act(test.service, windowsApp(notepad), keyBatch, otherRun()),
+    ).rejects.toMatchObject({ code: "busy" });
   });
 
   it("never takes a seat on a Mac, where apps are operated in the background", async () => {

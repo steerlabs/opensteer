@@ -20,6 +20,7 @@ import {
   type DisplayStreamReason,
   type HostIntegrationsMediaStop,
   type HostIntegrationsMediaUplink,
+  type PhysicalInputSeatLease,
 } from "@opensteer/protocol";
 import { randomUUID } from "node:crypto";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -42,7 +43,10 @@ import {
 import { type ComputerAppIdentity } from "@opensteer/integration-core/computer-app";
 import { type IntegrationServerId } from "@opensteer/integration-core/ids";
 import { type IntegrationToolEffect } from "@opensteer/integration-core/effect";
-import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
+import {
+  computerAppServesPlatform,
+  isComputerAppDefinition,
+} from "@opensteer/integration-core/computer-app";
 import type { RunnerAuxiliaryStream, RunnerStreamLossReason } from "@opensteer/orchestration";
 import {
   computerUseRequestMayHaveEffect,
@@ -2242,6 +2246,15 @@ export class ComputerAppHub {
   }
 
   /**
+   * The Physical Input Seat this computer's driver last reported (on its `macos-app` status
+   * entry), or null when it reports none: the driver's own lease id, holder and consent expiry,
+   * which the Host's seat bookkeeping reconciles to rather than inventing its own.
+   */
+  reportedInputSeat(target: ComputerTargetId): PhysicalInputSeatLease | null {
+    return this.appStatus(target, "macos-app")?.inputSeat ?? null;
+  }
+
+  /**
    * Whether this computer's Runner parses what a connected agent's session adds to a frame
    * (`alwaysAsk`, `noLaunch`). One that does not is refused such an operation before any frame,
    * named, and recorded as needing an update; the rest of what it does keeps working.
@@ -3337,7 +3350,15 @@ export class ComputerAppHub {
       const definition = getDeviceDefinition(app.definitionId);
       if (!definition || !isComputerAppDefinition(definition)) return [app];
       const platform = integrations?.platform;
-      if (platform && !definition.config.platforms.includes(platform)) return [];
+      // Digest-excluded platforms count: `macos-app` serves Windows and Linux computers too.
+      if (
+        platform &&
+        !computerAppServesPlatform(
+          { id: definition.id, platforms: definition.config.platforms },
+          platform,
+        )
+      )
+        return [];
       const declared = new Set(definition.config.operations.map(({ name }) => name));
       const reported = new Set<string>();
       for (const operation of app.operations) {

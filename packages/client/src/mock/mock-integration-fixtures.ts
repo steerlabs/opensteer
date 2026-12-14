@@ -162,24 +162,23 @@ export const mockIphoneAppDefinitions: readonly IntegrationDefinitionSummary[] =
  */
 export const mockComputerUseDefinition = IntegrationDefinitionSummarySchema.parse({
   adapter: "computer",
-  authMethods: [{ id: "computer", kind: "computer", label: "This computer" }],
+  authMethods: [{ id: "computer", kind: "computer", label: "This Mac" }],
   computerApp: {
     accessLabels: { read: "Can see", readWrite: "Can see and control" },
     accessLevels: ["read", "read-write"],
     accessSummaries: {
-      read: "Allows observing the app: its accessibility tree and a screenshot. On a Mac it opens the app in the background if needed.",
+      read: "Allows observing the app: its accessibility tree and a screenshot, opening it in the background if needed.",
       readWrite:
-        "Allows observing the app, and clicking, typing, scrolling, pressing keys and setting values in it. On a Mac this happens in the background; on Windows and Linux it uses the computer's own pointer and keyboard, one task at a time.",
+        "Allows observing the app, and clicking, typing, scrolling, pressing keys and setting values in it, all in the background.",
     },
     kind: "gui",
     operations: [
       { effect: "read", name: "observe" },
       { effect: "write", name: "act" },
     ],
-    platforms: ["darwin", "win32", "linux"],
+    platforms: ["darwin"],
   },
-  description:
-    "See and operate apps on a computer. On a Mac this happens in the background while the person keeps using it; on Windows and Linux it uses the pointer and keyboard.",
+  description: "See and operate apps on a Mac in the background while the person keeps using it.",
   id: "macos-app",
   name: "Computer use",
   provider: "macos-app",

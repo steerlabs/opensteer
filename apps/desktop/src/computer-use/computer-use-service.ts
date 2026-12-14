@@ -934,9 +934,19 @@ export class ComputerUseService {
       this.#assertSupported();
       if (this.#stopped)
         throw new ComputerUseHelperFailure("failed", "Computer use is shutting down.");
+      // A relayed owner-input batch carries its own monotonic deadline; the driver client counts
+      // in this clock, so the time left is carried across rather than the default allowance.
+      const portableDeadline =
+        options.deadline === undefined && options.ownerInputDeadline !== undefined
+          ? this.#now() + Math.max(0, options.ownerInputDeadline - performance.now())
+          : deadline;
+      // The wire callbacks travel to the driver frame that can have an effect, so a Stop that
+      // lands before the write keeps it unwritten and the bridge's epoch commits on its answer.
       const result = await this.#portable.request(method, params, {
-        deadline,
+        deadline: portableDeadline,
         signal: options.signal,
+        admitted: options.admitted,
+        onWireSettled: options.onWireSettled,
       });
       if (method === "permissions.get" || method === "permissions.request")
         this.#rememberPermissions(result);

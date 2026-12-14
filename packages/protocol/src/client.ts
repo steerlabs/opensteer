@@ -42,7 +42,11 @@ import { z } from "zod";
 import { WorkspaceRequestSchema } from "./workspace.js";
 
 import { ProtocolErrorSchema, type RealtimeFrameDiagnostic } from "./common.js";
-import { ComputerUseSessionIdSchema, computerUseMaxSessionApps } from "./computer-use.js";
+import {
+  ComputerUseSessionIdSchema,
+  computerUseMaxSessionApps,
+  computerUseSessionAppKeyMaxLength,
+} from "./computer-use.js";
 import { TaskWorkViewSchema } from "./personal-sync.js";
 import { ShellCloseReasonSchema, ShellSessionSummarySchema } from "./shell.js";
 
@@ -356,7 +360,9 @@ export const HostToClientMessageSchema = z.discriminatedUnion("type", [
       .array(
         z.object({
           actingDisplay: z.boolean().optional(),
-          actingAppKeys: z.array(z.string().min(1).max(255)).max(computerUseMaxSessionApps),
+          actingAppKeys: z
+            .array(z.string().min(1).max(computerUseSessionAppKeyMaxLength))
+            .max(computerUseMaxSessionApps),
           sessionId: ComputerUseSessionIdSchema,
         }),
       )
