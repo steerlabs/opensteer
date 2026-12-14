@@ -87,13 +87,28 @@ fi
 
 [[ $(git rev-parse HEAD) == "$source" ]] && git -C "$root" diff --quiet HEAD -- ||
   { echo "Check out the requested revision with a clean working tree" >&2; exit 1; }
+derived=$(cd "$root" && node scripts/release-version.cjs "$source")
+[[ $derived == "$version" ]] ||
+  { echo "Requested version differs from derived source version $derived" >&2; exit 1; }
 # Both images and both Fly configs must come from the reviewed commit. Local
 # untracked or ignored files can otherwise enter the Docker build context.
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# Keep the local engine and Buildx discoverable without copying registry credentials.
+docker_config=${DOCKER_CONFIG:-"$HOME/.docker"}/config.json
+if [[ -z ${DOCKER_HOST:-} ]]; then
+  endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
+  if [[ $endpoint == unix://* ]]; then export DOCKER_HOST="$endpoint"; fi
+fi
 export DOCKER_CONFIG="$work/docker"
 mkdir "$work/source" "$DOCKER_CONFIG"
+if [[ -f $docker_config ]]; then
+  jq '{cliPluginsExtraDirs: (.cliPluginsExtraDirs // [])}' "$docker_config" > "$DOCKER_CONFIG/config.json"
+fi
 git -C "$root" archive "$source" | tar -x -C "$work/source"
+# The committed manifest records the base version. Stamp only the archived copy.
+jq --arg version "$derived" '.version = $version' "$work/source/package.json" > "$work/manifest"
+mv "$work/manifest" "$work/source/package.json"
 root="$work/source"
 config="$root/deploy/hosted-apps"
 

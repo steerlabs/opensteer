@@ -35,6 +35,12 @@ function fixture({ answers = {}, live } = {}) {
   cpSync(path.join(repository, "deploy/hosted-apps"), path.join(root, "deploy/hosted-apps"), {
     recursive: true,
   });
+  mkdirSync(path.join(root, "scripts"));
+  cpSync(
+    path.join(repository, "scripts/release-version.cjs"),
+    path.join(root, "scripts/release-version.cjs"),
+  );
+  writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: "0.1.998" }));
   const commit = (message) => {
     writeFileSync(path.join(root, "note"), message);
     git("add", ".");
@@ -78,6 +84,10 @@ if [[ "$1" == "$FAKE_FAILURE" ]]; then exit 7; fi
 if [[ "$1" == build ]]; then
   context="\${@: -1}"
   [[ ! -f "$context/untracked.txt" && -f "$context/deploy/hosted-apps/publisher.toml" ]]
+  [[ $(jq -r .version "$context/package.json") == 0.1.999 ]]
+  [[ $(jq -r .version "$FAKE_DIR/package.json") == 0.1.998 ]]
+  [[ $(jq -r '.cliPluginsExtraDirs[0]' "$DOCKER_CONFIG/config.json") == /custom/cli-plugins ]]
+  jq -e 'has("auths") | not' "$DOCKER_CONFIG/config.json" >/dev/null
 fi
 if [[ "$1 $2" == "image inspect" ]]; then
   tag="\${@: -1}"
@@ -93,8 +103,14 @@ node -e 'const a=require(process.env.FAKE_DIR+"/answers.json");const v=a[process
   );
   fake("sleep", "");
   fake("pnpm", 'if [[ "$FAKE_FAILURE" == "preflight" ]]; then exit 1; fi');
-  const run = (source, { env = {} } = {}) => {
-    const result = spawnSync("bash", [script, source, "0.1.999"], {
+  const dockerConfig = path.join(root, "docker-config");
+  mkdirSync(dockerConfig);
+  writeFileSync(
+    path.join(dockerConfig, "config.json"),
+    JSON.stringify({ cliPluginsExtraDirs: ["/custom/cli-plugins"], auths: {} }),
+  );
+  const run = (source, { env = {}, version = "0.1.999" } = {}) => {
+    const result = spawnSync("bash", [script, source, version], {
       cwd: root,
       encoding: "utf8",
       env: {
@@ -103,6 +119,7 @@ node -e 'const a=require(process.env.FAKE_DIR+"/answers.json");const v=a[process
         FLY_PUBLISHER_TOKEN: "publisher-token",
         FLY_EDGE_TOKEN: "edge-token",
         FAKE_FAILURE: "",
+        DOCKER_CONFIG: dockerConfig,
         ...env,
         FAKE_DIR: root,
         PATH: `${bin}:${process.env.PATH}`,
@@ -115,6 +132,21 @@ node -e 'const a=require(process.env.FAKE_DIR+"/answers.json");const v=a[process
   };
   return { older, newer, run, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
+
+test("rejects a mismatched version before any image build", () => {
+  const f = fixture();
+  try {
+    const result = f.run(f.newer, { version: "0.1.998" });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /differs from derived source version 0.1.999/);
+    assert.equal(
+      result.calls.some((call) => call.startsWith("docker")),
+      false,
+    );
+  } finally {
+    f.cleanup();
+  }
+});
 
 test("a failed domain check stops before contacting Fly or Docker", () => {
   const f = fixture();

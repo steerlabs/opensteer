@@ -167,8 +167,10 @@ before enabling publishing for users.
    GRANT UPDATE (last_used_at) ON public.published_app_access TO opensteer_edge;
    ```
 
-   Each service uses four pooled connections plus one direct listener.
+   Use the direct PostgreSQL endpoint for both services. Each service
+   uses four pooled connections plus one direct listener.
    A rolling update of either service fits the Developer plan's 20 connections.
+
 4. Run the [publisher](publisher.toml) in the infrastructure organization.
    It migrates the database and needs both buckets, the environment encryption
    key, the tenant Fly organization and its management token. Isolate the
@@ -176,13 +178,14 @@ before enabling publishing for users.
    the publisher. Never expose its TCP endpoint publicly or to tenant apps.
    See the [role configuration](../../apps/hosted-apps/src/config.ts).
 5. After the migration checks below, use a clean checkout of the reviewed
-   commit. Set `FLY_PUBLISHER_TOKEN` and `FLY_EDGE_TOKEN` for their respective
+   commit with full history. Set `FLY_PUBLISHER_TOKEN` and `FLY_EDGE_TOKEN` for their respective
    release apps. Use `HOSTED_APPS_BOOTSTRAP=1` only for a verified first
    deployment with no stamped publisher. Serialize releases. The
    [release script](../../.github/scripts/deploy-hosted-apps.sh) builds the
    stamped worker and edge, deploys by digest and checks both addresses.
 
    ```sh
+   RELEASE_VERSION=$(node scripts/release-version.cjs "$(git rev-parse HEAD)")
    bash .github/scripts/deploy-hosted-apps.sh "$(git rev-parse HEAD)" "$RELEASE_VERSION"
    ```
 
