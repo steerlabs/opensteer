@@ -398,4 +398,81 @@ final class OwnerInputStateTests: XCTestCase {
     XCTAssertTrue(unguarded.fatal)
   }
 
+  func testScrollAccumulatorPreservesExactFractionalTotalsWithoutOvershoot() {
+    let cases: [(delta: Double, count: Int, expected: Int32)] = [
+      (0.25, 100, 25),
+      (0.50, 100, 50),
+      (0.60, 100, 60),
+      (1.50, 100, 150),
+      (-0.60, 100, -60),
+    ]
+    for c in cases {
+      var acc = OwnerScrollAccumulator()
+      var totalY: Int32 = 0
+      for _ in 0..<c.count {
+        totalY += acc.consume(dx: 0, dy: c.delta, targetWindowID: 42).dy
+      }
+      XCTAssertEqual(totalY, c.expected, "delta=\(c.delta) x \(c.count)")
+    }
+    // Direction reversal and target window switch reset residuals cleanly.
+    var acc = OwnerScrollAccumulator()
+    _ = acc.consume(dx: 0, dy: 0.4, targetWindowID: 1) // rem +0.4
+    let reversed = acc.consume(dx: 0, dy: -0.6, targetWindowID: 1)
+    XCTAssertEqual(reversed.dy, -1)
+    _ = acc.consume(dx: 0, dy: -0.4, targetWindowID: 1) // rem -0.4
+    let switched = acc.consume(dx: 0, dy: -0.4, targetWindowID: 2)
+    XCTAssertEqual(switched.dy, 0)
+
+    // Idle axis preserves fractional residual without emitting alternating +/-1 oscillations.
+    var idleAcc = OwnerScrollAccumulator()
+    let horizontalInputs: [Double] = [0.5, 0, 0, 0, 0, 0, 0.5]
+    let emittedX = horizontalInputs.map { idleAcc.consume(dx: $0, dy: 1.0, targetWindowID: 7).dx }
+    XCTAssertEqual(emittedX, [1, 0, 0, 0, 0, 0, 0])
+  }
+
+  func testExpiredBurstWithPendingMailboxCannotWakeForInput() {
+    let mailbox = OwnerInputMailbox<Int>()
+    _ = mailbox.append(1)
+    let burst = OwnerInputBurst(started: 100)
+    let eligibleAt: (TimeInterval) -> Bool = { now in
+      burst.acceptsInput(at: now) && !mailbox.hasPending
+    }
+    // Queued item while burst is active: should drain via additionalInput, not wake-wait.
+    XCTAssertFalse(eligibleAt(101))
+    // After burst expires with pending input still queued: MUST remain false (sleep, never spin).
+    XCTAssertFalse(eligibleAt(106))
+    _ = mailbox.pop()
+    // Empty mailbox with active burst: wake-wait allowed; after expiry: disabled.
+    XCTAssertTrue(eligibleAt(101))
+    XCTAssertFalse(eligibleAt(106))
+  }
+
+  func testMailboxWaitForWakeWakesOnAppendTimeoutAndCancellation() async {
+    let mailbox = OwnerInputMailbox<Int>()
+    // 1. Timeout completes promptly when empty.
+    let t0 = ProcessInfo.processInfo.systemUptime
+    await mailbox.waitForWake(nanoseconds: 15_000_000)
+    XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - t0, 1.0)
+
+    // 2. Append wakes waiter before long timeout.
+    let t1 = ProcessInfo.processInfo.systemUptime
+    let appender = Task {
+      try? await Task.sleep(nanoseconds: 10_000_000)
+      _ = mailbox.append(7)
+    }
+    await mailbox.waitForWake(nanoseconds: 5_000_000_000)
+    await appender.value
+    XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - t1, 1.0)
+    XCTAssertEqual(mailbox.pop(), 7)
+
+    // 3. Cancellation resumes waiter cleanly without hanging.
+    let t2 = ProcessInfo.processInfo.systemUptime
+    let waiter = Task {
+      await mailbox.waitForWake(nanoseconds: 5_000_000_000)
+    }
+    try? await Task.sleep(nanoseconds: 10_000_000)
+    waiter.cancel()
+    await waiter.value
+    XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - t2, 1.0)
+  }
 }

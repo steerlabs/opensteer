@@ -7,6 +7,8 @@ export interface OrderedInputBatch<T> {
   /** Its size in UTF-8 bytes, as `inputBytes` counts it. */
   readonly bytes: number;
   readonly value: T;
+  /** Number of logical input batches represented by this entry (default 1; grows on merge). */
+  readonly logicalCount?: number;
   /** Every event in it lets go of something held (`releaseOnly`): it has the reserved room. */
   readonly release?: boolean;
 }
@@ -26,6 +28,11 @@ export interface OrderedInputLaneOptions<T> {
   readonly reset: (source: string) => Promise<void>;
   /** Answers a batch that never reached the helper. */
   readonly notSent: (value: T, expired?: true) => void;
+  /** Optional coalescer for adjacent queued batches from the same source. */
+  readonly merge?: (
+    previous: OrderedInputBatch<T>,
+    next: OrderedInputBatch<T>,
+  ) => OrderedInputBatch<T> | null;
 }
 
 /** Whether every event in a batch lets go of something held: a release has reserved room. */
@@ -46,7 +53,7 @@ export function inputBytes(events: readonly DisplayInputEvent[]): number {
 }
 
 type Queued<T> =
-  | { readonly kind: "input"; readonly batch: OrderedInputBatch<T>; readonly arrived: number }
+  | { readonly kind: "input"; batch: OrderedInputBatch<T>; readonly arrived: number }
   | { readonly kind: "reset"; readonly source: string; readonly started?: Promise<void> };
 
 /**
@@ -86,8 +93,37 @@ export class OrderedInputLane<T> {
   input(batch: OrderedInputBatch<T>): boolean {
     if (this.#ended) return false;
     const { maxBatches, maxBytes, maxReleaseBatches, maxReleaseBytes } = this.#options;
+    const incomingCount = Math.max(1, batch.logicalCount ?? 1);
+    const tail = this.#queue.at(-1);
+    if (
+      this.#options.merge &&
+      tail?.kind === "input" &&
+      tail.batch.source === batch.source &&
+      !tail.batch.release &&
+      !batch.release
+    ) {
+      const prevCount = Math.max(1, tail.batch.logicalCount ?? 1);
+      if (this.#batches + incomingCount <= maxBatches) {
+        const merged = this.#options.merge(tail.batch, batch);
+        if (merged) {
+          const mergedCount = Math.max(
+            prevCount + incomingCount,
+            merged.logicalCount ?? prevCount + incomingCount,
+          );
+          const nextBatches = this.#batches - prevCount + mergedCount;
+          const nextBytes = this.#bytes - tail.batch.bytes + merged.bytes;
+          if (nextBatches <= maxBatches && nextBytes <= maxBytes) {
+            this.#batches = nextBatches;
+            this.#bytes = nextBytes;
+            tail.batch = { ...merged, logicalCount: mergedCount };
+            void this.#pump();
+            return true;
+          }
+        }
+      }
+    }
     const fits = (batches: number, bytes: number) =>
-      this.#batches < batches && this.#bytes + batch.bytes <= bytes;
+      this.#batches + incomingCount <= batches && this.#bytes + batch.bytes <= bytes;
     if (!fits(maxBatches, maxBytes)) {
       if (!batch.release) return false;
       if (!fits(maxBatches + maxReleaseBatches, maxBytes + maxReleaseBytes)) {
@@ -96,7 +132,7 @@ export class OrderedInputLane<T> {
       }
     }
     this.#queue.push({ kind: "input", batch, arrived: this.#now() });
-    this.#batches++;
+    this.#batches += incomingCount;
     this.#bytes += batch.bytes;
     void this.#pump();
     return true;
@@ -153,7 +189,7 @@ export class OrderedInputLane<T> {
   }
 
   #take(batch: OrderedInputBatch<T>): void {
-    this.#batches--;
+    this.#batches -= Math.max(1, batch.logicalCount ?? 1);
     this.#bytes -= batch.bytes;
   }
 

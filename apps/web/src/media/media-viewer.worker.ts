@@ -284,7 +284,7 @@ export class StreamCanvasDecoder {
   ) {
     this.key = key;
     this.#canvas = canvas;
-    this.#ctx = canvas.getContext("2d", { alpha: false });
+    this.#ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
     canvas.addEventListener?.("contextlost", this.#contextLost);
     canvas.addEventListener?.("contextrestored", this.#contextRestored);
     this.#emit = emit;

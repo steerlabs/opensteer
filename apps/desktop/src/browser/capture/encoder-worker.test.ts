@@ -1524,14 +1524,14 @@ describe("StreamEncoderWorker", () => {
   });
 
   it.each([true, false])(
-    "falls back to default bitrate mode after async CBR rejection (cached=%s)",
+    "falls back to a distinct bitrate mode (constant) after async VBR rejection instead of retrying omitted VBR (cached=%s)",
     async (cached) => {
       vi.useFakeTimers();
       const env = setupEnvironment();
       const cachedCodec = {
         codec: "avc1.640033",
         hardwareAcceleration: "prefer-hardware",
-        bitrateMode: "constant",
+        bitrateMode: "variable",
       } as const;
       const worker = new StreamEncoderWorker({
         type: "start",
@@ -1555,12 +1555,12 @@ describe("StreamEncoderWorker", () => {
         env.enqueueFrame(1280, 800, 1_000);
         await vi.advanceTimersByTimeAsync(0);
         expect(env.encoders[0]!.configurations[0]).toMatchObject(cachedCodec);
-        // isConfigSupported advertises CBR, and configure returns before the error callback.
-        env.encoders[0]!.emitError(new Error("CBR initialization failed"));
+        // isConfigSupported advertises VBR, and configure returns before the async error callback.
+        env.encoders[0]!.emitError(new Error("VBR initialization failed"));
         await vi.advanceTimersByTimeAsync(0);
         expect(env.encoders).toHaveLength(2);
         const fallback = env.encoders[1]!;
-        expect(fallback.configurations[0]?.bitrateMode).toBeUndefined();
+        expect(fallback.configurations[0]?.bitrateMode).toBe("constant");
         expect(fallback.configurations[0]?.hardwareAcceleration).toBe("prefer-hardware");
         expect(fallback.encoded[0]?.keyFrame).toBe(true);
         fallback.emitChunk({
@@ -1580,7 +1580,7 @@ describe("StreamEncoderWorker", () => {
     },
   );
 
-  it("uses cachedCodec without probing, prefers constant bitrateMode with fallback, and re-probes if configure throws", async () => {
+  it("uses cachedCodec without probing, prefers variable bitrateMode with fallback, and re-probes if configure throws", async () => {
     vi.useFakeTimers();
     const env = setupEnvironment();
     const worker = new StreamEncoderWorker({
@@ -1600,7 +1600,7 @@ describe("StreamEncoderWorker", () => {
       cachedCodec: {
         codec: "avc1.4d0033",
         hardwareAcceleration: "prefer-hardware",
-        bitrateMode: "constant",
+        bitrateMode: "variable",
       },
       readable: env.readable,
       uplinkPort: env.uplinkPort as unknown as MessagePort,
@@ -1614,13 +1614,13 @@ describe("StreamEncoderWorker", () => {
       expect(env.encoders[0]!.configurations[0]).toMatchObject({
         codec: "avc1.4d0033",
         hardwareAcceleration: "prefer-hardware",
-        bitrateMode: "constant",
+        bitrateMode: "variable",
       });
     } finally {
       await worker.stop();
     }
 
-    // When CBR is unsupported, probe gracefully omits bitrateMode instead of failing.
+    // When VBR is unsupported, probe gracefully omits bitrateMode instead of failing.
     const env2 = setupEnvironment();
     env2.isConfigSupported.mockImplementation(async (cfg: VideoEncoderConfig) => ({
       supported: cfg.bitrateMode === undefined,

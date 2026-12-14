@@ -395,4 +395,47 @@ final class VideoReadinessStateTests: XCTestCase {
     videoQueue.sync {}
     XCTAssertEqual(target.events.suffix(3), ["flush", "stopRequestingMediaData", "flushAndRemoveImage"])
   }
+
+  func testMalformedSampleNotifiesRecoveryBeforeFlushAndSteadyVideoGateFencesStaleRev() {
+    let videoQueue = DispatchQueue(label: "test.malformed-sample-recovery")
+    let target = StrictQueueDisplayTarget(queue: videoQueue)
+    let worker = VideoDisplayWorker(displayTarget: target, videoQueue: videoQueue, now: { 10.0 })
+    let gate = SteadyVideoGate()
+    let token = RecordingToken()
+    var recoveryGens: [UInt64] = []
+    worker.onRecoveryStarted = { gen in
+      gate.invalidate()
+      recoveryGens.append(gen)
+    }
+
+    worker.resetForNewGeneration(gen: 3, canRender: true, flushMode: .flush)
+    worker.attachToken(gen: 3, token: token)
+    let revBefore = gate.currentRev()
+    XCTAssertTrue(gate.markLive(gen: 3, fence: 0, config: nil, expectedRev: revBefore))
+    XCTAssertTrue(gate.matches(gen: 3, fence: 0, config: nil))
+
+    // Malformed keyframe payload fails sample construction -> must fire onRecoveryStarted
+    // (invalidating SteadyVideoGate and bumping rev) before flushing displayTarget.
+    let badKey = MediaFrameHeader(
+      flags: .key, codec: .h264AnnexB, stream: 1, epoch: 1, sequence: 1, keySequence: 1,
+      payloadLength: 4, ptsMicros: 1_000, width: 128, height: 128
+    )
+    worker.handleFrame(gen: 3, fence: 0, header: badKey, payload: Data([0xde, 0xad, 0xbe, 0xef]))
+    videoQueue.sync {}
+
+    XCTAssertEqual(recoveryGens, [3])
+    XCTAssertFalse(gate.matches(gen: 3, fence: 0, config: nil))
+    // A delayed main-thread completion holding the pre-invalidation rev cannot re-arm the gate.
+    XCTAssertFalse(gate.markLive(gen: 3, fence: 0, config: nil, expectedRev: revBefore))
+    XCTAssertFalse(gate.matches(gen: 3, fence: 0, config: nil))
+    // A fresh sample captured at the post-invalidation rev can arm cleanly.
+    let revAfter = gate.currentRev()
+    XCTAssertNotEqual(revAfter, revBefore)
+    XCTAssertTrue(gate.markLive(gen: 3, fence: 0, config: nil, expectedRev: revAfter))
+    XCTAssertTrue(gate.matches(gen: 3, fence: 0, config: nil))
+    XCTAssertEqual(token.releasedSequences, [1])
+    XCTAssertEqual(token.keyRequests, 1)
+    worker.shutdown(releaseTargetOnMain: false)
+    videoQueue.sync {}
+  }
 }

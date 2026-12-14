@@ -417,10 +417,10 @@ describe("encoder page", () => {
 
   it("caches the boot-time VideoEncoder codec probe once and passes cachedCodec to every worker", async () => {
     const isConfigSupported = vi.fn(async (config: VideoEncoderConfig) => {
-      // Reject High profile candidates, accept CBR on Main profile (avc1.4d4028).
+      // Reject High profile candidates, accept VBR on Main profile (avc1.4d4028).
       if (config.codec.startsWith("avc1.64")) return { supported: false };
       return {
-        supported: config.codec === "avc1.4d4028" && config.bitrateMode === "constant",
+        supported: config.codec === "avc1.4d4028" && config.bitrateMode === "variable",
       };
     });
     const { start, workers } = await setupPage({ isConfigSupported });
@@ -443,7 +443,7 @@ describe("encoder page", () => {
           cachedCodec: {
             codec: "avc1.4d4028",
             hardwareAcceleration: "prefer-hardware",
-            bitrateMode: "constant",
+            bitrateMode: "variable",
           },
         }),
         expect.any(Array),

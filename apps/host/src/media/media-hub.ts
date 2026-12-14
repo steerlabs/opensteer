@@ -22,6 +22,7 @@ import {
   MEDIA_FRAME_HEADER_BYTES,
   MEDIA_MAX_BITRATE_BPS,
   MEDIA_MAX_FRAME_PAYLOAD_BYTES,
+  MEDIA_UNPROVEN_CEILING_BPS,
   MediaCodec,
   MediaLinkEstimator,
   MediaRecordType,
@@ -100,6 +101,7 @@ const maxQueuedMs = 250;
 const stillIntervalMs = 1_000;
 const defaultRoundTripPingMs = 2_000;
 const defaultProfileHysteresisMs = 150;
+const bitrateUpscaleHysteresisMs = 500;
 const resolutionDownscaleMs = 3_000;
 const motionDownscaleMs = 800;
 const resolutionUpscaleHoldMs = 1_000;
@@ -593,8 +595,12 @@ export class MediaHub {
 
     socket.on("pong", (data: Buffer) => {
       if (viewer.ping && viewer.ping.payload === data.toString()) {
-        viewer.link.roundTrip(this.#now() - viewer.ping.atMs, this.#now());
+        const now = this.#now();
+        viewer.link.roundTrip(now - viewer.ping.atMs, now);
         viewer.ping = null;
+        for (const sub of viewer.subscriptions.values()) {
+          this.#reconcileRate(sub.stream, now);
+        }
       }
     });
     this.#pingViewer(viewer);
@@ -1042,11 +1048,15 @@ export class MediaHub {
         sub.pacer.markConfigSent(header.epoch);
       }
       const congested = this.#congested(sub);
+      const prevCap = sub.viewer.link.capBps;
       if (sub.pacer.admit(frame, now, congested)) {
         sub.delivered = true;
         this.#sendBinary(sub.viewer.socket, raw, key ? sub : undefined);
-      } else if (sub.pacer.readyForKey && !congested) {
-        wantsKeyframe = true;
+      } else {
+        if (sub.viewer.link.capBps !== prevCap) this.#reconcileRate(stream, now);
+        if (sub.pacer.readyForKey && !congested) {
+          wantsKeyframe = true;
+        }
       }
     }
     if (wantsKeyframe) this.#requestKeyframe(stream, now);
@@ -1890,15 +1900,20 @@ export class MediaHub {
     const effectiveCap =
       stream.maxBitrateBps >= MEDIA_MAX_BITRATE_BPS ? null : stream.maxBitrateBps;
     const minFloor = isDisplay ? displayMinMaxLongSide : Math.min(view, 640);
-    const oneXFloor = Math.min(view, Math.max(1280, Math.min(1600, stream.viewportLongSide)));
+    // Display `viewportLongSide` tracks encoded raster pixels rather than logical window
+    // dimensions, so use a fixed 1x legibility floor independent of previous raster size.
+    const oneXFloor = isDisplay
+      ? Math.min(view, Math.max(displayMinMaxLongSide, 1280))
+      : Math.min(view, Math.max(1280, Math.min(1600, stream.viewportLongSide)));
     const computeTarget = (capBps: number | null): number => {
       if (isDisplay) {
-        const raw = legibleLongSide(
+        const raw = motionFirstLongSide(
           capBps,
           stream.captureAspectWidth,
           stream.captureAspectHeight,
           displayMinMaxLongSide,
-          displayMaxMaxLongSide,
+          oneXFloor,
+          Math.min(view, displayMaxMaxLongSide),
         );
         return Math.max(displayMinMaxLongSide, Math.min(displayMaxMaxLongSide, raw));
       }
@@ -1937,7 +1952,6 @@ export class MediaHub {
     // already justify a smaller step over the same interval.
     pending.longSide = Math.max(pending.longSide, target);
     const below30 =
-      !isDisplay &&
       effectiveCap !== null &&
       legibleLongSide(
         effectiveCap,
@@ -1961,22 +1975,41 @@ export class MediaHub {
 
     let changed = stream.maxFps !== defaultMaxFps;
     stream.maxFps = defaultMaxFps;
+    const prevBitrate = stream.maxBitrateBps;
     const decreasing = nextCap < stream.maxBitrateBps;
+    const hitsMax =
+      nextCap >= MEDIA_MAX_BITRATE_BPS && stream.maxBitrateBps < MEDIA_MAX_BITRATE_BPS;
     if (
       nextCap !== stream.maxBitrateBps &&
       (decreasing ||
-        (now - stream.bitrateAtMs >= 500 &&
-          Math.abs(nextCap - stream.maxBitrateBps) / Math.max(1, stream.maxBitrateBps) >= 0.15))
+        (now - stream.bitrateAtMs >= 300 &&
+          (hitsMax ||
+            Math.abs(nextCap - stream.maxBitrateBps) / Math.max(1, stream.maxBitrateBps) >= 0.1)))
     ) {
       stream.maxBitrateBps = nextCap;
       stream.bitrateAtMs = now;
       changed = true;
     }
+    const lanPromoted =
+      prevBitrate < MEDIA_UNPROVEN_CEILING_BPS &&
+      stream.maxBitrateBps >= MEDIA_UNPROVEN_CEILING_BPS;
 
     const view = this.#targetLongSide(stream);
     const next = this.#rateLongSide(stream, view, now);
-    if (next < Math.min(view, stream.maxLongSide)) stream.profileAtMs = now;
-    else if (next !== stream.maxLongSide) stream.profileAtMs ??= now + defaultProfileHysteresisMs;
+    if (
+      next < Math.min(view, stream.maxLongSide) ||
+      (lanPromoted && next > stream.maxLongSide && next >= view)
+    ) {
+      stream.profileAtMs = now;
+    } else if (next !== stream.maxLongSide) {
+      // Bitrate-driven upscales during Startup coalesce briefly so fast WAN ramps
+      // avoid multiple back-to-back encoder recreations and IDR bursts.
+      const hysteresisMs =
+        next > stream.maxLongSide && stream.maxBitrateBps < MEDIA_MAX_BITRATE_BPS
+          ? bitrateUpscaleHysteresisMs
+          : defaultProfileHysteresisMs;
+      stream.profileAtMs ??= now + hysteresisMs;
+    }
     if (stream.profileAtMs !== null && now >= stream.profileAtMs) {
       stream.profileAtMs = null;
       // Hysteresis spares small jitter, never a picture a viewer cannot decode.

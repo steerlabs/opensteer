@@ -23,8 +23,8 @@ struct MacVideoRate: Equatable {
   static let minBitrate = 150_000
   static let maxBitrate = 20_000_000
   /// Synced with `MEDIA_UNPROVEN_CEILING_BPS` in `packages/media/src/rate.ts`
-  /// so Retina Mac windows sustain 60 fps on gigabit LAN before saturation proof.
-  static let unprovenCeiling = 14_000_000
+  /// so up to 3024x1964 Retina Mac windows sustain 60 fps on gigabit LAN before saturation proof.
+  static let unprovenCeiling = 18_000_000
   static let legacyBitrate = 2_500_000
   static let ceilingBitsPerPixel = 0.15
   /// The Host's `legibleLongSide` shrinks display pictures to keep this at the slowest cadence.

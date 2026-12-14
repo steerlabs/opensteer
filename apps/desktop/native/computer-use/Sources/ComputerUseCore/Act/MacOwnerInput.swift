@@ -432,9 +432,22 @@ final class MacOwnerAttachment: @unchecked Sendable {
     else { throw MacOwnerInput.Refusal("stale") }
     // WindowServer geometry of root + extending members defines the picture-to-screen mapping.
     // Contained popups opening/resizing/closing inside root do not invalidate the crop.
-    for window in map.layoutWindows {
-      guard KeyWindow.captureState(window.windowID, processIdentifier: binding.target.process.processIdentifier)?.frame == window.frame
-      else { throw MacOwnerInput.Refusal("stale") }
+    let targetPID = binding.target.process.processIdentifier
+    if map.layoutWindows.count <= 1 {
+      for window in map.layoutWindows {
+        guard KeyWindow.captureState(window.windowID, processIdentifier: targetPID)?.frame == window.frame
+        else { throw MacOwnerInput.Refusal("stale") }
+      }
+    } else {
+      // Single WindowServer IPC for multi-window groups via AppWindows.all, preserving
+      // KeyWindow.captureState's exact predicates (off-Space inclusive, ownerPID, alpha > 0, size > 0).
+      let frames = Dictionary(
+        AppWindows.all(processIdentifier: targetPID).map { ($0.window.windowID, $0.window.frame) },
+        uniquingKeysWith: { first, _ in first }
+      )
+      for window in map.layoutWindows {
+        guard frames[window.windowID] == window.frame else { throw MacOwnerInput.Refusal("stale") }
+      }
     }
   }
 }
@@ -546,6 +559,7 @@ final class MacOwnerInputWorker {
   private struct HeldButton { let target: EventTarget }
   private var keys: [String: HeldKey] = [:]
   private var buttons: [String: HeldButton] = [:]
+  private var scrollAccumulator = OwnerScrollAccumulator()
   private var generation: Int?
   private var focusAfterClickUntil: TimeInterval = 0
   private var contextRevision = -1
@@ -566,6 +580,7 @@ final class MacOwnerInputWorker {
   func cleanup(_ lease: MacOwnerAttachment, forgetField: Bool = true) async {
     let keys = keys, buttons = buttons
     self.keys.removeAll(); self.buttons.removeAll()
+    scrollAccumulator.reset()
     if forgetField {
       focusAfterClickUntil = 0
       focusedField = nil; selection = nil
@@ -644,6 +659,15 @@ final class MacOwnerInputWorker {
               && !lease.mutations.hasWaitingInput
               && burst.current.acceptsInput(at: ProcessInfo.processInfo.systemUptime)
               && lease.mailbox.hasPending
+          },
+          canWakeForInput: {
+            lease.active.current && !lease.guardFailed.current
+              && !lease.mutations.hasWaitingInput
+              && burst.current.acceptsInput(at: ProcessInfo.processInfo.systemUptime)
+              && !lease.mailbox.hasPending
+          },
+          waitForInput: { ns in
+            await lease.mailbox.waitForWake(nanoseconds: ns)
           },
           releaseIfStopped: {
             if !lease.active.current, !self.keys.isEmpty || !self.buttons.isEmpty {
@@ -735,7 +759,8 @@ final class MacOwnerInputWorker {
         if changesEditing && effects.current { lease.mutations.notePersonEdit() }
       }
       try await OwnerInputAXBudget.$current.withValue(budget) {
-        try await dispatch(params, lease: lease, map: map, focusBoundary: focusBoundary, proceed: gate)
+        try await dispatch(params, lease: lease, map: map,
+          allowPointerSecure: allowPointerSecure, focusBoundary: focusBoundary, proceed: gate)
       }
       try gate()
       lease.count("outcome.dispatched")
@@ -764,13 +789,18 @@ final class MacOwnerInputWorker {
   /// batch stops at its first refusal. Anything that may already have taken effect is unknown.
   private func dispatch(_ params: MacOwnerInput.InputParams, lease: MacOwnerAttachment,
                         map: MacOwnerInputMap,
+                        allowPointerSecure: Bool,
                         focusBoundary: () throws -> Void,
                         proceed: @escaping @Sendable () throws -> Void) async throws {
-    for event in params.events {
+    for (index, event) in params.events.enumerated() {
       let isPointer = event.kind == "mouse" || event.kind == "scroll"
-      try focusBoundary()
-      try proceed()
-      try lease.check(map, allowPointerDuringSecureInput: isPointer)
+      // run() already verified focusBoundary + proceed + lease.check immediately before index 0;
+      // every event still executes its own pre-effect gate check immediately before posting.
+      if index > 0 || isPointer != allowPointerSecure {
+        try focusBoundary()
+        try proceed()
+        try lease.check(map, allowPointerDuringSecureInput: isPointer)
+      }
       lease.count("kind." + event.kind)
       MacVideoDiagnostic.write(["event": "owner-input-dispatch", "streamId": lease.streamID,
         "inputSequence": params.sequence, "generation": map.generation,
@@ -785,15 +815,23 @@ final class MacOwnerInputWorker {
         let resolved = try map.liveTarget(x: event.x!, y: event.y!, process: pid, liveWindows: liveWindows)
         let expectedFrame = resolved.frame
         let targetWindowID = resolved.target.windowID
-        try await SyntheticEvents.ownerScroll(dx: event.dx! * map.crop.width, dy: event.dy! * map.crop.height,
-          target: resolved.target, gate: {
-            try Self.beginEffect {
-              try proceed()
-              try lease.check(map, allowPointerDuringSecureInput: true)
-              guard KeyWindow.captureState(targetWindowID, processIdentifier: pid)?.frame == expectedFrame
-              else { throw MacOwnerInput.Refusal("stale") }
-            }
-          })
+        let rawDx = event.dx! * map.crop.width
+        let rawDy = event.dy! * map.crop.height
+        let step = scrollAccumulator.consume(dx: rawDx, dy: rawDy, targetWindowID: targetWindowID)
+        let scrollGate: @Sendable () throws -> Void = {
+          try Self.beginEffect {
+            try proceed()
+            try lease.check(map, allowPointerDuringSecureInput: true)
+            guard KeyWindow.captureState(targetWindowID, processIdentifier: pid)?.frame == expectedFrame
+            else { throw MacOwnerInput.Refusal("stale") }
+          }
+        }
+        if step.dx == 0 && step.dy == 0 {
+          try scrollGate()
+        } else {
+          try await SyntheticEvents.ownerScroll(
+            dx: Double(step.dx), dy: Double(step.dy), target: resolved.target, gate: scrollGate)
+        }
       case "key": try await key(event, lease: lease, map: map, proceed: proceed)
       case "command":
         let focused = try await keyboardAfterClick(lease, map: map, proceed: proceed)

@@ -7716,6 +7716,32 @@ it("scales mouseWheel deltas synchronously from getZoomFactor and cached pageSca
   }
 });
 
+it("reapplies backgroundThrottling=false after renderer replacement while rendering demand stays retained", async () => {
+  const hub = await hubPage("99");
+  const contents = hub.contents;
+  const unbind = hub.page.bindGeometry!(
+    (operation) => operation(),
+    async () => undefined,
+  );
+  try {
+    await hub.page.applyGeometry!({ person: { width: 800, height: 600 }, agent: null });
+    const person = await hub.page.cdp();
+    await person.send("Page.startScreencast", { format: "jpeg", maxWidth: 800, maxHeight: 600 });
+    expect(contents.backgroundThrottling).toBe(false);
+    // Simulate Chromium swapping in a replacement renderer that starts throttled while
+    // rendering demand and attachment state remain unchanged.
+    contents.backgroundThrottling = true;
+    for (const [name, listener] of [...contents.on.mock.calls, ...contents.once.mock.calls]) {
+      if (name === "did-navigate") (listener as (...args: unknown[]) => void)({});
+    }
+    expect(contents.backgroundThrottling).toBe(false);
+    await person.send("Page.stopScreencast");
+  } finally {
+    unbind();
+    await hub.browser.close();
+  }
+});
+
 it("keeps paint and page scale across live resizes but resets both at a document commit", async () => {
   const startCapture = vi.fn(async (_contents: unknown, releaseRender: () => void) => ({
     updateConfig: vi.fn(),

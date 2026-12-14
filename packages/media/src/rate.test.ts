@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ViewerStreamPacer } from "./pacing.js";
 import {
   MEDIA_INITIAL_BITRATE_BPS,
   MEDIA_MAX_BITRATE_BPS,
@@ -67,7 +68,12 @@ describe("MediaRatePlan & MediaLinkEstimator", () => {
     link.roundTrip(19, 10);
     expect(link.capBps).toBe(MEDIA_UNPROVEN_CEILING_BPS);
     expect(new MediaRatePlan(60, link.capBps).plan(2560, 1600)).toEqual({
-      bitrateBps: 14_000_000,
+      bitrateBps: MEDIA_UNPROVEN_CEILING_BPS,
+      fps: 60,
+    });
+    // 3024x1964 MacBook Pro 14" Retina also gets full 60 fps on LAN without waiting for saturation.
+    expect(new MediaRatePlan(60, link.capBps).plan(3024, 1964)).toEqual({
+      bitrateBps: MEDIA_UNPROVEN_CEILING_BPS,
       fps: 60,
     });
 
@@ -261,5 +267,282 @@ describe("MediaRatePlan & MediaLinkEstimator", () => {
     // A frame sent AFTER the measured cut stalling still cuts cleanly.
     link.stalled(2_200, 1_100);
     expect(link.capBps).toBeLessThan(measuredCap);
+  });
+
+  it("promotes an initial LAN link on the first fast frame ACK when no pong has arrived yet", () => {
+    const link = new MediaLinkEstimator();
+    expect(link.capBps).toBe(MEDIA_INITIAL_BITRATE_BPS);
+    link.sent(1, 1, 20_000, 100);
+    link.ack(1, 1, 104);
+    expect(link.capBps).toBe(MEDIA_UNPROVEN_CEILING_BPS);
+  });
+
+  it("ramps fast on clear WAN links and stays smooth without keyframe loops on constrained bottlenecks", () => {
+    function simulate(bottleneckBps: number, durationMs = 5_000, rttMs = 80) {
+      const link = new MediaLinkEstimator();
+      const pacer = new ViewerStreamPacer(1, link);
+      link.roundTrip(rttMs, 0);
+      const inFlight: Array<{ sequence: number; ackAt: number; wireDelayMs: number }> = [];
+      let sequence = 0;
+      let wireFreeAt = 0;
+      let ackedFrames = 0;
+      let keyframes = 0;
+      let maxWireDelayMs = 0;
+      let capAt1500Ms = 0;
+      let needKey = true;
+
+      const drainAcks = (now: number) => {
+        while (inFlight[0] && inFlight[0].ackAt <= now) {
+          const ack = inFlight.shift()!;
+          pacer.onAck(1, ack.sequence, ack.ackAt);
+          ackedFrames += 1;
+          maxWireDelayMs = Math.max(maxWireDelayMs, ack.wireDelayMs);
+        }
+      };
+
+      for (let now = 20; now <= durationMs; now += 20) {
+        drainAcks(now);
+        pacer.sweep(now, false);
+        const cap = link.capBps ?? MEDIA_MAX_BITRATE_BPS;
+        if (now === 1_500) capAt1500Ms = cap;
+        const key = needKey || pacer.readyForKey;
+        const deltaBytes = Math.round((cap * 0.8) / 400);
+        const bytes = key ? deltaBytes * 4 : deltaBytes;
+        const seq = ++sequence;
+        if (pacer.admit({ epoch: 1, sequence: seq, key, bytes }, now, false)) {
+          if (key) keyframes += 1;
+          needKey = false;
+          wireFreeAt = Math.max(now, wireFreeAt) + (bytes * 8_000) / bottleneckBps;
+          const ackAt = wireFreeAt + rttMs;
+          inFlight.push({ sequence: seq, ackAt, wireDelayMs: ackAt - now });
+        }
+      }
+      drainAcks(durationMs + 2_000);
+      return {
+        ackedFrames,
+        keyframes,
+        maxWireDelayMs,
+        capAt1500Ms,
+        finalCapBps: link.capBps ?? MEDIA_MAX_BITRATE_BPS,
+      };
+    }
+
+    const fast = simulate(1_000_000_000);
+    expect(fast.capAt1500Ms).toBeGreaterThanOrEqual(8_400_000);
+    expect(fast.finalCapBps).toBe(MEDIA_MAX_BITRATE_BPS);
+    expect(fast.keyframes).toBe(1);
+    expect(fast.ackedFrames).toBeGreaterThanOrEqual(245);
+
+    const fourG = simulate(9_000_000);
+    expect(fourG.keyframes).toBeLessThanOrEqual(2);
+    expect(fourG.ackedFrames).toBeGreaterThanOrEqual(235);
+
+    const constrained = simulate(3_000_000);
+    expect(constrained.keyframes).toBeLessThanOrEqual(2);
+    expect(constrained.ackedFrames).toBeGreaterThanOrEqual(235);
+    expect(constrained.finalCapBps).toBeLessThanOrEqual(3_800_000);
+
+    const slow = simulate(1_500_000);
+    expect(slow.keyframes).toBeLessThanOrEqual(2);
+    expect(slow.ackedFrames).toBeGreaterThanOrEqual(230);
+    expect(slow.finalCapBps).toBeLessThanOrEqual(2_000_000);
+  });
+
+  it("avoids recurring recovery keyframe stalls over 30 s across utilization ratios and frame rates", () => {
+    function simulateSteady(bottleneckBps: number, fps: number, util: number, durationMs = 30_000) {
+      const rttMs = 80;
+      const stepMs = 1_000 / fps;
+      const link = new MediaLinkEstimator();
+      const pacer = new ViewerStreamPacer(1, link);
+      link.roundTrip(rttMs, 0);
+      const inFlight: Array<{ sequence: number; ackAt: number }> = [];
+      let seq = 0;
+      let wireFreeAt = 0;
+      let acked = 0;
+      let total = 0;
+      let keyframes = 0;
+      let needKey = true;
+
+      const drain = (now: number) => {
+        while (inFlight[0] && inFlight[0].ackAt <= now) {
+          const ack = inFlight.shift()!;
+          pacer.onAck(1, ack.sequence, ack.ackAt);
+          acked += 1;
+        }
+      };
+
+      for (let now = stepMs; now <= durationMs; now += stepMs) {
+        total += 1;
+        drain(now);
+        pacer.sweep(now, false);
+        const cap = link.capBps ?? MEDIA_MAX_BITRATE_BPS;
+        const key = needKey || pacer.readyForKey;
+        const deltaBytes = Math.round((cap * util) / (8 * fps));
+        const bytes = key ? deltaBytes * 4 : deltaBytes;
+        const s = ++seq;
+        if (pacer.admit({ epoch: 1, sequence: s, key, bytes }, now, false)) {
+          if (key) keyframes += 1;
+          needKey = false;
+          wireFreeAt = Math.max(now, wireFreeAt) + (bytes * 8_000) / bottleneckBps;
+          inFlight.push({ sequence: s, ackAt: wireFreeAt + rttMs });
+        }
+      }
+      drain(durationMs + 2_000);
+      return { acked, total, keyframes };
+    }
+
+    for (const [fps, util] of [
+      [50, 0.8],
+      [50, 0.9],
+      [50, 1.0],
+      [30, 0.9],
+      [60, 0.9],
+    ] as const) {
+      const result = simulateSteady(3_000_000, fps, util);
+      expect(result.keyframes, `3Mbps ${fps}fps ${util * 100}%`).toBeLessThanOrEqual(4);
+      expect(result.acked / result.total, `3Mbps ${fps}fps ${util * 100}%`).toBeGreaterThanOrEqual(
+        0.97,
+      );
+    }
+  });
+
+  it("keeps a capacity-dependent ceiling when brief saturated traffic is followed by 10 s of idle ACKs", () => {
+    for (const bottleneckBps of [3_000_000, 4_000_000, 5_000_000]) {
+      const rttMs = 80;
+      const link = new MediaLinkEstimator();
+      const pacer = new ViewerStreamPacer(1, link);
+      link.roundTrip(rttMs, 0);
+      const inFlight: Array<{ sequence: number; ackAt: number; wireDelayMs: number }> = [];
+      let seq = 0;
+      let wireFreeAt = 0;
+      let needKey = true;
+      let resumePeakDelayMs = 0;
+
+      const drain = (now: number, trackResume: boolean) => {
+        while (inFlight[0] && inFlight[0].ackAt <= now) {
+          const ack = inFlight.shift()!;
+          pacer.onAck(1, ack.sequence, ack.ackAt);
+          if (trackResume) resumePeakDelayMs = Math.max(resumePeakDelayMs, ack.wireDelayMs);
+        }
+      };
+
+      const send = (now: number, bytes: number) => {
+        const key = needKey || pacer.readyForKey;
+        const s = ++seq;
+        if (pacer.admit({ epoch: 1, sequence: s, key, bytes }, now, false)) {
+          needKey = false;
+          wireFreeAt = Math.max(now, wireFreeAt) + (bytes * 8_000) / bottleneckBps;
+          inFlight.push({
+            sequence: s,
+            ackAt: wireFreeAt + rttMs,
+            wireDelayMs: wireFreeAt + rttMs - now,
+          });
+        }
+      };
+
+      for (let now = 20; now <= 600; now += 20) {
+        drain(now, false);
+        const cap = link.capBps ?? MEDIA_MAX_BITRATE_BPS;
+        const delta = Math.round((cap * 0.8) / 400);
+        send(now, needKey ? delta * 4 : delta);
+      }
+      for (let now = 1_100; now < 10_000; now += 500) {
+        drain(now, false);
+        send(now, 1_000);
+      }
+      drain(10_000, false);
+      const capAtResume = link.capBps ?? MEDIA_MAX_BITRATE_BPS;
+      expect(capAtResume).toBeLessThan(8_000_000);
+
+      for (let now = 10_020; now <= 15_000; now += 20) {
+        drain(now, true);
+        const cap = link.capBps ?? MEDIA_MAX_BITRATE_BPS;
+        send(now, Math.round((cap * 0.8) / 400));
+      }
+      drain(17_000, true);
+      expect(resumePeakDelayMs).toBeLessThan(300);
+    }
+  });
+
+  it("breaks large-keyframe (12x) credit loops and recovers promptly when bottleneck bandwidth expands", () => {
+    function runChronological(opts: {
+      bottleneckBps: number;
+      fps: number;
+      util: number;
+      keyMult: number;
+      durationMs: number;
+      expandAtMs?: number;
+      expandToBps?: number;
+    }) {
+      const rttMs = 80;
+      const stepMs = 1_000 / opts.fps;
+      const link = new MediaLinkEstimator();
+      const pacer = new ViewerStreamPacer(1, link);
+      link.roundTrip(rttMs, 0);
+      const inFlight: Array<{ sequence: number; ackAt: number }> = [];
+      let seq = 0;
+      let wireFreeAt = 0;
+      let acked = 0;
+      let total = 0;
+      let keyframes = 0;
+      let needKey = true;
+
+      const drain = (now: number) => {
+        while (inFlight[0] && inFlight[0].ackAt <= now) {
+          const ack = inFlight.shift()!;
+          pacer.onAck(1, ack.sequence, ack.ackAt);
+          acked += 1;
+        }
+      };
+
+      for (let now = stepMs; now <= opts.durationMs; now += stepMs) {
+        total += 1;
+        drain(now);
+        pacer.sweep(now, false);
+        const bw =
+          opts.expandAtMs !== undefined && now >= opts.expandAtMs
+            ? opts.expandToBps!
+            : opts.bottleneckBps;
+        const cap = link.capBps ?? MEDIA_MAX_BITRATE_BPS;
+        const key = needKey || pacer.readyForKey;
+        const deltaBytes = Math.round((cap * opts.util) / (8 * opts.fps));
+        const bytes = key ? deltaBytes * opts.keyMult : deltaBytes;
+        const s = ++seq;
+        if (pacer.admit({ epoch: 1, sequence: s, key, bytes }, now, false)) {
+          if (key) keyframes += 1;
+          needKey = false;
+          wireFreeAt = Math.max(now, wireFreeAt) + (bytes * 8_000) / bw;
+          inFlight.push({ sequence: s, ackAt: wireFreeAt + rttMs });
+        }
+      }
+      drain(opts.durationMs + 2_000);
+      return { acked, total, keyframes, finalCapBps: link.capBps ?? MEDIA_MAX_BITRATE_BPS };
+    }
+
+    // 12x keyframes at 9 Mbps, 30 fps, 100% utilization must not trap in keyframe-only stalls.
+    const largeKey = runChronological({
+      bottleneckBps: 9_000_000,
+      fps: 30,
+      util: 1.0,
+      keyMult: 12,
+      durationMs: 30_000,
+    });
+    expect(largeKey.acked).toBeGreaterThanOrEqual(820);
+    expect(largeKey.keyframes).toBeLessThanOrEqual(10);
+
+    // Bandwidth expanding from 3 Mbps -> 15 Mbps at 15 s must recover cleanly by 30 s
+    // without duplicate draining-ACK cuts compounding relaxation backoff.
+    const expanded = runChronological({
+      bottleneckBps: 3_000_000,
+      fps: 50,
+      util: 0.9,
+      keyMult: 4,
+      durationMs: 30_000,
+      expandAtMs: 15_000,
+      expandToBps: 15_000_000,
+    });
+    expect(expanded.finalCapBps).toBeGreaterThanOrEqual(12_000_000);
+    expect(expanded.acked / expanded.total).toBeGreaterThanOrEqual(0.97);
+    expect(expanded.keyframes).toBeLessThanOrEqual(4);
   });
 });

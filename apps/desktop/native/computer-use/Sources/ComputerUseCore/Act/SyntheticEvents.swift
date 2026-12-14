@@ -317,12 +317,17 @@ public enum SyntheticEvents {
 
   static func ownerScroll(dx: Double, dy: Double, target: EventTarget,
                           gate: @Sendable () throws -> Void = {}) throws {
+    let pixelY = Int32(-dy.rounded())
+    let pixelX = Int32(-dx.rounded())
     guard let setWindowLocation = PrivateAPI.setWindowLocation,
       let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-        wheel1: Int32(-dy.rounded()), wheel2: Int32(-dx.rounded()), wheel3: 0)
+        wheel1: pixelY, wheel2: pixelX, wheel3: 0)
     else { throw pointerUnsupported }
     event.flags = []
     event.location = target.screenPoint
+    // Mark continuous pixel scrolling while letting CoreGraphics's `.pixel` constructor
+    // retain its native point and fixed-point line-unit conversions.
+    event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
     event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(target.windowID))
     event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(target.windowID))
     stamp(event, for: target)

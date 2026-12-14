@@ -133,3 +133,81 @@ it("holds a person's input far beyond any typing burst", () => {
   // answers nothing: still under capacity.
   expect(inputLaneCapacity).toBeGreaterThanOrEqual(10 * 2 * 200);
 });
+
+it("coalesces trackpad vertical wheel bursts across 0/+1/-1 horizontal wobble while preserving genuine reversals", async () => {
+  const held = Promise.withResolvers<void>();
+  let first = true;
+  const execute = vi.fn(async (_message: BrowserClientMessage) => {
+    if (first) {
+      first = false;
+      await held.promise;
+    }
+  });
+  const refused = vi.fn(async () => undefined);
+  const lane = new BrowserInputLane(128, execute, refused);
+  const wheel = (
+    seq: number,
+    deltaX: number,
+    deltaY: number,
+    modifiers: ("alt" | "control" | "meta" | "shift")[] = [],
+    captureRevision = 1,
+    x = 0.5,
+  ) => ({
+    type: "input.wheel" as const,
+    surfaceId,
+    producerId,
+    inputGeneration: 0,
+    inputSequence: seq,
+    x,
+    y: 0.5,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+    geometryRevision: 1,
+    captureRevision,
+    deltaX,
+    deltaY,
+    modifiers,
+  });
+  const pending = [
+    lane.enqueue(wheel(1, 0, 18)), // in flight
+    lane.enqueue(wheel(2, 0, 18)), // queued start
+    lane.enqueue(wheel(3, 1, 18)), // 0 -> +1 wobble: merges!
+    lane.enqueue(wheel(4, -1, 18)), // +1 -> -1 minor-axis wobble: merges!
+    lane.enqueue(wheel(5, 0, 18)), // -1 -> 0: merges!
+    lane.enqueue(wheel(6, 0, -18)), // genuine vertical reversal: splits!
+    lane.enqueue(wheel(7, 18, 0)), // pure horizontal after pure vertical: perpendicular, splits!
+    lane.enqueue(wheel(8, 0, 18, ["control"])), // ctrl-wheel pinch zoom: never merges!
+    lane.enqueue(wheel(9, 0, 18, ["control"])), // second ctrl-wheel: stays separate!
+    lane.enqueue(wheel(10, 0, 20, [], 1, 0.25)), // captureRevision 1
+    lane.enqueue(wheel(11, 1, 20, [], 2, 0.75)), // captureRevision 2: must NOT merge across revisions!
+  ];
+  held.resolve();
+  await Promise.all(pending);
+  await lane.idle();
+  expect(execute).toHaveBeenCalledTimes(8);
+  expect(execute.mock.calls[1]![0]).toMatchObject({ deltaX: 0, deltaY: 72 });
+  expect(execute.mock.calls[2]![0]).toMatchObject({ deltaX: 0, deltaY: -18 });
+  expect(execute.mock.calls[3]![0]).toMatchObject({ deltaX: 18, deltaY: 0 });
+  expect(execute.mock.calls[4]![0]).toMatchObject({
+    deltaX: 0,
+    deltaY: 18,
+    modifiers: ["control"],
+  });
+  expect(execute.mock.calls[5]![0]).toMatchObject({
+    deltaX: 0,
+    deltaY: 18,
+    modifiers: ["control"],
+  });
+  expect(execute.mock.calls[6]![0]).toMatchObject({
+    deltaX: 0,
+    deltaY: 20,
+    captureRevision: 1,
+    x: 0.25,
+  });
+  expect(execute.mock.calls[7]![0]).toMatchObject({
+    deltaX: 1,
+    deltaY: 20,
+    captureRevision: 2,
+    x: 0.75,
+  });
+});
