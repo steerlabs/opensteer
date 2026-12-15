@@ -69,13 +69,18 @@ import {
   type WaitingRequest,
 } from "@opensteer/core";
 import {
-  ComputerAppIdentitySchema,
+  DesktopAppIdentitySchema,
   IntegrationAccessSchema,
   IntegrationConnectionRequirementSchema,
   IntegrationInstallManifestSchema,
+  canonicalDesktopAppIdentity,
   computerAppIdentitiesEqual,
+  desktopAppKey,
   integrationAccessCovers,
-  type ComputerAppIdentity,
+  macAppIdentityOf,
+  parseStoredDesktopAppIdentity,
+  splitDesktopAppIdentity,
+  type DesktopAppIdentity,
   type DeviceComputerAppSetupRequest as ComputerAppSetupRequest,
   type IntegrationAccess,
   type IntegrationConnectionId,
@@ -1139,8 +1144,11 @@ export class RequestStore {
     readonly reason: string;
     readonly threadTitle: string | null;
     readonly access: IntegrationAccess;
-    /** The Mac app the ask names, or null for a phone, whose connection is its display. */
-    readonly app: ComputerAppIdentity | null;
+    /**
+     * The desktop app the ask names — a Mac app, or a Windows or Linux app — or null for a
+     * phone, whose connection is its display.
+     */
+    readonly app: DesktopAppIdentity | null;
     /** Audit correlation for a connection written inline. */
     readonly auditRequestId: string;
     readonly definitionDigest: string;
@@ -1161,7 +1169,10 @@ export class RequestStore {
         message: "A Mac app access ask names its app; a phone access ask names none",
       });
     }
-    const app = input.app === null ? null : ComputerAppIdentitySchema.parse(input.app);
+    const app =
+      input.app === null
+        ? null
+        : canonicalDesktopAppIdentity(DesktopAppIdentitySchema.parse(input.app));
     const access = IntegrationAccessSchema.parse(input.access);
     const origins = [
       input.originatingRunId
@@ -1263,8 +1274,15 @@ export class RequestStore {
         );
         // Automatic approval never widens or re-identifies a connection, so an
         // ask it cannot answer is the prompt the ask policy would have shown.
-        // It is a Mac's "any app" and never reaches an ask that names no app.
-        if (app !== null && policy.appApproval === "automatic" && (!current || covered)) {
+        // It is a Mac's "any app" and never reaches an ask that names no app. A Windows or
+        // Linux app is never approved by policy: operating it shares the person's own mouse and
+        // keyboard (the physical input seat), which only an explicit answer may hand over.
+        if (
+          app !== null &&
+          macAppIdentityOf(app) !== null &&
+          policy.appApproval === "automatic" &&
+          (!current || covered)
+        ) {
           const approved = await approveComputerAppAutomaticallyInTransaction(transaction, {
             access,
             actorUserId: input.ownerUserId,
@@ -1330,7 +1348,7 @@ export class RequestStore {
           originatingThreadId: input.threadId,
           payload: {
             access,
-            app,
+            ...splitDesktopAppIdentity(app),
             definitionId: input.definitionId,
             kind: "computer.app.access",
             reason: input.reason,
@@ -3685,8 +3703,8 @@ async function createRequestInTransaction(
     // the Run gave it: the app, the computer and the access are the whole
     // subject, and the setup request they all name is unique per app already.
     // A phone's ask names no app, so its subject is the phone itself.
-    const { app } = input.payload;
-    const duplicate = await transaction
+    const { app, desktopApp } = input.payload;
+    const candidates = await transaction
       .selectFrom("requests")
       .selectAll()
       .where("kind", "=", "computer.app.access")
@@ -3700,15 +3718,26 @@ async function createRequestInTransaction(
         input.payload.deviceId,
       )
       .where(
-        app === null
-          ? sql<boolean>`payload->'app' = 'null'::jsonb`
-          : sql<boolean>`lower(payload->'app'->>'bundleId') = ${app.bundleId.toLowerCase()}`,
+        app !== null
+          ? sql<boolean>`lower(payload->'app'->>'bundleId') = ${app.bundleId.toLowerCase()}`
+          : desktopApp === undefined
+            ? sql<boolean>`payload->'app' = 'null'::jsonb and payload->'desktopApp' is null`
+            : sql<boolean>`payload->'app' = 'null'::jsonb and payload->'desktopApp'->>'platform' = ${desktopApp.platform}`,
       )
       .where(sql<string>`payload->>'access'`, "=", input.payload.access)
       .orderBy("createdAt", "asc")
       .orderBy("id", "asc")
-      .limit(1)
-      .executeTakeFirst();
+      .limit(desktopApp === undefined ? 1 : 64)
+      .execute();
+    // A Windows or Linux app is the same subject when its opaque app key is.
+    const duplicate =
+      desktopApp === undefined
+        ? candidates[0]
+        : candidates.find((candidate) => {
+            const payload = (candidate.payload ?? {}) as { readonly desktopApp?: unknown };
+            const stored = parseStoredDesktopAppIdentity(payload.desktopApp);
+            return stored !== null && desktopAppKey(stored) === desktopAppKey(desktopApp);
+          });
     if (duplicate) {
       return {
         replayed: true,

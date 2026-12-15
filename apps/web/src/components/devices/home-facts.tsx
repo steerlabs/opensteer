@@ -1,3 +1,4 @@
+import { resolveHostHomeKind } from "@opensteer/core";
 import { personalHomeShape } from "@opensteer/client/computers";
 import {
   deviceWords,
@@ -21,7 +22,7 @@ export function useHomeKind(): HomeKindFact {
   const cloud = useCloudComputer(useCloudComputerAccount());
   return homeKind({
     exposure: snapshot.identityConfig?.exposure,
-    homeKind: snapshot.identityConfig?.homeKind,
+    homeKind: resolveHostHomeKind(snapshot.identityConfig),
     deploymentId: snapshot.deploymentId,
     hostedHere: desktopDeployment?.onThisComputer === true,
     account: cloud.views,

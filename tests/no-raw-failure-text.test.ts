@@ -56,7 +56,7 @@ const reasons = {
 const allowed: Readonly<Record<string, { readonly count: number; readonly reason: string }>> = {
   "apps/desktop/src/app/background-mode.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/app/local-stop.ts": { count: 1, reason: reasons.desktop },
-  "apps/desktop/src/app/menu-bar.ts": { count: 2, reason: reasons.desktop },
+  "apps/desktop/src/app/menu-bar.ts": { count: 4, reason: reasons.desktop },
   "apps/desktop/src/app/quit-routing.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/bridge/methods/passwords.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/browser/browser-page-preload.ts": {
@@ -104,6 +104,9 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
     reason: reasons.desktop,
   },
   "apps/desktop/src/computer-use/helper-client.ts": { count: 2, reason: reasons.desktop },
+  "apps/desktop/src/computer-use/platform/driver-client.ts": { count: 1, reason: reasons.desktop },
+  "apps/desktop/src/computer-use/platform/portable.ts": { count: 1, reason: reasons.desktop },
+  "apps/desktop/src/computer-use/platform/sidecar.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/connections/desktop-host-api.ts": { count: 1, reason: reasons.wire },
   "apps/desktop/src/connections/host-transport.ts": { count: 1, reason: reasons.wire },
   "apps/desktop/src/connections/personal-remote-access.ts": { count: 1, reason: reasons.desktop },
@@ -115,6 +118,8 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
   "apps/desktop/src/passwords/broker-client.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/passwords/login-authority.ts": { count: 2, reason: reasons.desktop },
   "apps/desktop/src/passwords/passwords-service.ts": { count: 1, reason: reasons.desktop },
+  "apps/desktop/src/platform/linux/desktop-entry.ts": { count: 2, reason: reasons.desktop },
+  "apps/desktop/src/platform/pre-ready.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/runner-worker.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/signed-helpers/signed-helper.ts": { count: 2, reason: reasons.desktop },
   "apps/desktop/src/supervisor/browser-extension-directory.ts": {

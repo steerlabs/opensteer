@@ -928,7 +928,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         ) : null}
         {apps.error ? <SettingsError message={apps.error} /> : null}
 
-        {machine.device?.platform === "macos" &&
+        {keepAwakeComputers[machine.device?.platform ?? ""] &&
         !phone &&
         !(home && homeKind.kind === "cloud") &&
         machine.access ? (
@@ -1068,6 +1068,13 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
 }
 
 /** Lets the person prevent idle Mac sleep while plugged into AC power so agents can reach it. */
+/** The computers the app keeps awake while plugged in, by what this page calls each. */
+const keepAwakeComputers: Readonly<Partial<Record<string, string>>> = {
+  macos: "Mac",
+  windows: "PC",
+  linux: "computer",
+};
+
 function KeepAwakeSection({
   hostClient,
   machine,
@@ -1080,6 +1087,7 @@ function KeepAwakeSection({
   const access = machine.access;
   if (!access) return null;
   const checked = access.policy.keepAwakeWhilePluggedIn === true;
+  const computer = keepAwakeComputers[machine.device?.platform ?? ""] ?? "computer";
 
   async function toggle(next: boolean) {
     if (!access || saving) return;
@@ -1113,10 +1121,10 @@ function KeepAwakeSection({
         <div className="card__row">
           <span className="card__row-body">
             <span className="card__row-title" id="device-keep-awake">
-              Keep this Mac awake for agents while plugged in
+              Keep this {computer} awake for agents while plugged in
             </span>
             <span className="card__row-detail">
-              Prevents idle sleep while connected to power so agents can reach this Mac.
+              Prevents idle sleep while connected to power so agents can reach this {computer}.
             </span>
           </span>
           <span className="card__row-actions">

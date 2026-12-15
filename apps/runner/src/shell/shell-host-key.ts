@@ -22,7 +22,7 @@ export async function prepareShellModule(options: {
   readonly runKeygen?: (binary: string, directory: string) => Promise<string>;
 }): Promise<PreparedShellModule | undefined> {
   const platform = options.platform ?? process.platform;
-  if (platform !== "darwin" && platform !== "linux") return undefined;
+  if (platform !== "darwin" && platform !== "linux" && platform !== "win32") return undefined;
   const helperBinary = resolve(options.helperBinary);
   try {
     await access(helperBinary, constants.X_OK);
@@ -30,7 +30,10 @@ export async function prepareShellModule(options: {
     return undefined;
   }
 
-  const dataDirectory = resolve(options.dataDirectory);
+  // The Windows helper creates this directory with a protected user/SYSTEM
+  // ACL. It never rewrites the permissions of the Runner's data directory.
+  const dataDirectory =
+    platform === "win32" ? resolve(options.dataDirectory, "shell") : resolve(options.dataDirectory);
   const hostKeyPath = join(dataDirectory, "shell_host_ed25519");
   const publicKey = (
     await (options.runKeygen ?? runShellKeygen)(helperBinary, dataDirectory)
@@ -62,6 +65,7 @@ async function runShellKeygen(binary: string, directory: string): Promise<string
     encoding: "utf8",
     maxBuffer: 16 * 1_024,
     timeout: 15_000,
+    windowsHide: true,
   });
   const stdout = result.stdout.trim();
   if (!stdout) {

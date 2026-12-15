@@ -7,6 +7,7 @@ import {
   PhoneDisplayCloseParamsSchema,
   PhoneDisplayInstalledAppsParamsSchema,
   PhoneDisplayOperationSchema,
+  desktopCapabilitySummary,
   getPhoneDisplayCodec,
   type DeviceDriverTarget,
   type DeviceScreenDriverAssignment,
@@ -89,6 +90,11 @@ export interface ComputerAppModuleHandlerOptions {
    * there.
    */
   readonly computerUse?: ComputerUseHandler;
+  /**
+   * Whether a Windows or Linux desktop's driver streams live window video now. Absent on a
+   * Mac, whose window video its owner view version says.
+   */
+  readonly windowVideo?: () => boolean;
   readonly phoneScreens?: PhoneScreenDriver;
   readonly hostTransport?: HostTransport;
   /**
@@ -179,6 +185,7 @@ const computerUseMessageMaxLength = 1_000;
 export class ComputerAppModuleHandler {
   readonly #files: RunFiles | undefined;
   readonly #computerUse: ComputerUseHandler | undefined;
+  readonly #windowVideo: (() => boolean) | undefined;
   readonly #stopped: boolean;
   readonly #phoneScreens: PhoneScreenDriver | undefined;
   #screenConnection: PhoneScreenDriverConnection | undefined;
@@ -227,12 +234,16 @@ export class ComputerAppModuleHandler {
   #statusTimer: ReturnType<typeof setInterval> | undefined;
   /** While this Mac's helper has not answered, the next look comes this soon. */
   #pendingTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Backoff pacing for repeated failed portable readiness probes triggered by `grants.changed`. */
+  #grantFailureBackoffStep = 0;
+  #grantRetryTimer: ReturnType<typeof setTimeout> | undefined;
   #stream: RunnerModuleStream | undefined;
 
   constructor(options: ComputerAppModuleHandlerOptions) {
     this.#stopped = options.stopped === true;
     this.#files = options.files;
     this.#computerUse = options.computerUse;
+    this.#windowVideo = options.windowVideo;
     this.#phoneScreens = options.phoneScreens;
     this.#hostTransport = options.hostTransport;
     this.#mediaUplink = options.mediaUplink;
@@ -310,7 +321,11 @@ export class ComputerAppModuleHandler {
     }
     this.#detachGrantEvents = this.#computerUse?.onGrantsChanged(() => {
       this.#invalidatePasswordStatus(stream);
-      this.#queueInspection(stream);
+      if (this.#grantFailureBackoffStep === 0) {
+        this.#queueInspection(stream);
+        return;
+      }
+      this.#scheduleGrantRetry(stream);
     });
     this.#detachPasswordEvents = this.#computerUse?.onPasswordEvent((event) => {
       if (stream.passwordSignIn === 2)
@@ -1239,6 +1254,18 @@ export class ComputerAppModuleHandler {
     this.#pendingTimer.unref();
   }
 
+  #scheduleGrantRetry(stream: RunnerModuleStream): void {
+    if (this.#grantRetryTimer) return;
+    const delays = [250, 1_000, 2_000, 5_000, 10_000, 30_000] as const;
+    const delayMs =
+      delays[Math.min(this.#grantFailureBackoffStep - 1, delays.length - 1)] ?? delays[0];
+    this.#grantRetryTimer = setTimeout(() => {
+      this.#grantRetryTimer = undefined;
+      if (this.#stream === stream) this.#queueInspection(stream);
+    }, delayMs);
+    this.#grantRetryTimer.unref();
+  }
+
   #invalidatePasswordStatus(stream: RunnerModuleStream): void {
     const current = this.#publishedStatus;
     if (!current || (!current.loginText && !current.passwordSignIn)) return;
@@ -1278,7 +1305,18 @@ export class ComputerAppModuleHandler {
                 }))
               : [];
         }
-        return { definitionId: provider.definitionId, operations: [...operations] };
+        // A Windows or Linux driver's session and input seat ride on the desktop entry.
+        const driver =
+          provider.definitionId === "macos-app" && provider.platforms.includes("win32")
+            ? this.#computerUse?.driver()
+            : undefined;
+        return {
+          definitionId: provider.definitionId,
+          operations: [...operations],
+          ...(driver ? { desktopSession: driver.session } : {}),
+          ...(driver?.seat ? { inputSeat: driver.seat } : {}),
+          ...(driver ? { desktopCapabilities: desktopCapabilitySummary(driver.capabilities) } : {}),
+        };
       }),
     );
     if (this.#stream !== stream) return;
@@ -1300,6 +1338,19 @@ export class ComputerAppModuleHandler {
     const ownerViewPending = this.#computerUse ? !this.#computerUse.ownerViewKnown() : false;
     const ownerViewVersion = ownerViewPending ? undefined : this.#computerUse?.ownerViewVersion();
     if (this.#stream !== stream) return;
+    const portableUnready =
+      this.#computerUse !== undefined &&
+      stream.computerUseDriver === 12 &&
+      (this.#computerUse.driver() === undefined || this.#computerUse.readinessProbeFailed());
+    if (portableUnready) {
+      this.#grantFailureBackoffStep = Math.min(this.#grantFailureBackoffStep + 1, 6);
+    } else {
+      this.#grantFailureBackoffStep = 0;
+      if (this.#grantRetryTimer) {
+        clearTimeout(this.#grantRetryTimer);
+        this.#grantRetryTimer = undefined;
+      }
+    }
     if (ownerViewPending) this.#lookAgainSoon(stream);
     await this.#publishStatus(stream, {
       apps,
@@ -1307,8 +1358,12 @@ export class ComputerAppModuleHandler {
       ...(ownerViewVersion === undefined ? {} : { ownerViewVersion }),
       ...(ownerViewPending ? { ownerViewPending: true as const } : {}),
       // Desktop bundles this Runner with a helper that speaks the capture
-      // method, and replaces any older helper before a session can open.
-      ...(this.#computerUse ? { displayAvailable: ownerViewVersion === 3 } : {}),
+      // method, and replaces any older helper before a session can open. A
+      // Windows or Linux driver has no owner views: it streams when its media
+      // pipe does, which its description's capture video says.
+      ...(this.#computerUse
+        ? { displayAvailable: ownerViewVersion === 3 || this.#windowVideo?.() === true }
+        : {}),
       type: "runner.integrations.status",
     });
   }
@@ -1318,7 +1373,10 @@ export class ComputerAppModuleHandler {
     const session = stream.macSessionVersion === 1 ? this.#computerUse?.macSession() : undefined;
     const status: IntegrationsStatus = {
       ...report,
-      apps: report.apps.map((app) => {
+      apps: report.apps.map((entry) => {
+        // Driver-protocol-12 fields reach only a Host whose welcome accepted them; an
+        // older Host reads its strict status without them, through the legacy remedy.
+        const app = stream.computerUseDriver === 12 ? entry : withoutDriverStatus(entry);
         if (app.definitionId !== "macos-app" || app.macSession === session) return app;
         const { macSession: _old, ...base } = app;
         return session ? { ...base, macSession: session } : base;
@@ -1491,6 +1549,9 @@ export class ComputerAppModuleHandler {
     this.#statusTimer = undefined;
     if (this.#pendingTimer) clearTimeout(this.#pendingTimer);
     this.#pendingTimer = undefined;
+    if (this.#grantRetryTimer) clearTimeout(this.#grantRetryTimer);
+    this.#grantRetryTimer = undefined;
+    this.#grantFailureBackoffStep = 0;
     this.#stream = undefined;
     this.#lastStatus = undefined;
     this.#publishedStatus = undefined;
@@ -1606,4 +1667,25 @@ function isPersonFrame(message: HostToIntegrationsModuleMessage): boolean {
     default:
       return false;
   }
+}
+
+/** A status entry as a Host before driver protocol 12 reads it. */
+function withoutDriverStatus<T extends IntegrationsStatus["apps"][number]>(entry: T): T {
+  if (
+    entry.desktopSession === undefined &&
+    entry.inputSeat === undefined &&
+    entry.desktopCapabilities === undefined &&
+    entry.operations.every(({ remedyCode }) => remedyCode === undefined)
+  )
+    return entry;
+  const {
+    desktopSession: _session,
+    inputSeat: _seat,
+    desktopCapabilities: _capabilities,
+    ...rest
+  } = entry;
+  return {
+    ...rest,
+    operations: entry.operations.map(({ remedyCode: _code, ...operation }) => operation),
+  } as T;
 }

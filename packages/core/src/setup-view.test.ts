@@ -2,6 +2,21 @@ import { describe, expect, it } from "vitest";
 import { computeSetupView } from "./setup-view.js";
 
 describe("computeSetupView", () => {
+  it("names the person's own computer that holds the Home by what it runs", () => {
+    const homeRow = (platform: string) =>
+      computeSetupView({
+        homeKind: "mac",
+        viewer: "web",
+        harnesses: [],
+        machines: [{ id: "mch_home", name: "Desk", platform, status: "online", isHome: true }],
+      })
+        .sections.find((section) => section.id === "ready")!
+        .rows.find((row) => row.id === "ready-device:mch_home")?.detail;
+    expect(homeRow("macos")).toBe("This Mac · Home");
+    expect(homeRow("windows")).toBe("This PC · Home");
+    expect(homeRow("linux")).toBe("This computer · Home");
+  });
+
   it("computes the 5 sections for a Cloud Computer viewed from a phone", () => {
     const view = computeSetupView({
       homeKind: "cloud",

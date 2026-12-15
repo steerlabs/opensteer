@@ -104,6 +104,11 @@ export const DeviceNeedSchema = z.discriminatedUnion("kind", [
     deviceName: z.string().min(1).max(120),
     appName: z.string().min(1).max(160),
     bundleId: z.string().min(1).max(255).nullable().default(null),
+    /**
+     * A Windows or Linux app's opaque `desktopAppKey`, which has no bundle id; absent for a Mac
+     * app, which `bundleId` names exactly as before.
+     */
+    appKey: z.string().min(1).max(1_100).optional(),
     definitionId: z.string().min(1).max(120).optional(),
     offerAlwaysAllow: z.boolean().optional(),
     settledOn: z.literal("device"),
@@ -178,6 +183,8 @@ export interface DeviceNeedEvaluationState {
   readonly facts: DeviceFacts | null;
   readonly appApprovalMode?: "ask" | "automatic" | null;
   readonly approvedBundleIds?: ReadonlySet<string>;
+  /** Approved Windows and Linux apps by their opaque `desktopAppKey`. */
+  readonly approvedAppKeys?: ReadonlySet<string>;
   readonly approvedDefinitionIds?: ReadonlySet<string>;
   readonly runtimeVersion?: string | null;
   readonly updateRequired?: boolean;
@@ -200,6 +207,7 @@ export function isDeviceNeedMet(need: DeviceNeed, state: DeviceNeedEvaluationSta
       if (state.appApprovalMode === "automatic") return true;
       if (need.definitionId && state.approvedDefinitionIds?.has(need.definitionId)) return true;
       if (need.bundleId && state.approvedBundleIds?.has(need.bundleId.toLowerCase())) return true;
+      if (need.appKey && state.approvedAppKeys?.has(need.appKey)) return true;
       return false;
     case "update": {
       if (!state.online) return false;
@@ -229,7 +237,7 @@ export function deviceNeedsKey(needs: readonly DeviceNeed[]): string {
         case "os-permission":
           return `os:${need.deviceId}:${need.permission}`;
         case "app-approval":
-          return `app:${need.deviceId}:${(need.bundleId ?? need.definitionId ?? need.appName).toLowerCase()}`;
+          return `app:${need.deviceId}:${(need.bundleId ?? need.appKey ?? need.definitionId ?? need.appName).toLowerCase()}`;
         case "update":
           return `update:${need.deviceId}:${need.minVersion ?? ""}`;
       }

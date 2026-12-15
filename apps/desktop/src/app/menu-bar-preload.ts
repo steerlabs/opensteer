@@ -9,6 +9,7 @@ import { z } from "zod";
 import { menuBarChannels, menuBarPopoverUrl } from "./menu-bar-channels.js";
 
 const bridge: OpensteerMenuBarBridge = Object.freeze<OpensteerMenuBarBridge>({
+  platform: process.platform,
   status: async () => MenuBarStatusSchema.parse(await ipcRenderer.invoke(menuBarChannels.status)),
   onStatus: (listener) => {
     const receive = (_event: Electron.IpcRendererEvent, status: unknown) => {

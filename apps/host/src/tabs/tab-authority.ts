@@ -36,7 +36,10 @@ import {
   type TabRecord,
   type TabWrite,
 } from "@opensteer/database";
-import { computerAppIdentitiesEqual } from "@opensteer/integration-core/computer-app";
+import {
+  computerAppIdentitiesEqual,
+  macAppIdentityOf,
+} from "@opensteer/integration-core/computer-app";
 import { requireDeviceAccess } from "../administration/device-access.js";
 import type { TabActor } from "./ports.js";
 
@@ -317,7 +320,8 @@ function tabTargetAuthority(
               ("windowApp" in target
                 ? !target.windowApp ||
                   !computerAppIdentitiesEqual(connection.computerApp, target.windowApp)
-                : "bundleId" in target && connection.computerApp.bundleId !== target.bundleId)
+                : "bundleId" in target &&
+                  macAppIdentityOf(connection.computerApp)?.bundleId !== target.bundleId)
         )
           continue;
         const access = await resolveResourceAccess(database, {

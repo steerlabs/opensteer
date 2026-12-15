@@ -43,7 +43,17 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { appendFile, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { createServer as createNetServer } from "node:net";
@@ -118,7 +128,23 @@ await cp(builtExtension, extensionDirectory, { recursive: true });
 const nativeHostSourceDir = fileURLToPath(
   new URL("../../desktop/chrome-native-host", import.meta.url),
 );
-const nativeHostBinary = path.join(profile, "opensteer-chrome-native-host");
+const nativeHostTarget = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch === "x64" ? "amd64" : process.arch}`;
+const nativeHostDirectory = path.join(profile, "generated-native", nativeHostTarget);
+await mkdir(nativeHostDirectory, { recursive: true });
+const nativeHostBinary = path.join(
+  nativeHostDirectory,
+  process.platform === "win32"
+    ? "opensteer-chrome-native-host.exe"
+    : "opensteer-chrome-native-host",
+);
+if (process.platform !== "darwin") {
+  const fakeElectronDirectory = path.join(profile, "node_modules", "electron", "dist");
+  await mkdir(fakeElectronDirectory, { recursive: true });
+  await symlink(
+    process.execPath,
+    path.join(fakeElectronDirectory, process.platform === "win32" ? "electron.exe" : "electron"),
+  );
+}
 execFileSync("go", ["build", "-o", nativeHostBinary, "."], {
   cwd: nativeHostSourceDir,
   stdio: "pipe",
@@ -736,7 +762,7 @@ try {
         .nativeState === "needs-desktop",
     "startup native connect settled as needs-desktop",
   );
-  await popup.getByText("Open Opensteer on this Mac and sign in.").waitFor();
+  await popup.getByText(/Open Opensteer on this (Mac|computer) and sign in\./).waitFor();
   await popup.getByRole("button", { name: "Try again" }).waitFor();
   await shoot(popup, "popup-not-connected", "body");
   passed("popup asks to open Opensteer and sign in when the native host refuses");
@@ -1347,7 +1373,7 @@ try {
   await shoot(popup, "popup-disconnect-confirm", "body");
   const framesBeforeOfflineDisconnect = host.frames.length;
   await popup.getByRole("group").getByRole("button", { name: "Disconnect" }).click();
-  await popup.getByText("Open Opensteer on this Mac and sign in.").waitFor();
+  await popup.getByText(/Open Opensteer on this (Mac|computer) and sign in\./).waitFor();
   // An ended connection's card already shows that sentence, so it is on screen before the worker
   // has forgotten anything: wait for what is being checked.
   await waitUntil(async () => (await connections()).length === 0, "forgotten locally");
@@ -1504,7 +1530,7 @@ try {
   await popup.getByText("Home removes this Chrome too.").waitFor();
   await shoot(popup, "popup-disconnect-confirm-online", "body");
   await popup.getByRole("group").getByRole("button", { name: "Disconnect" }).click();
-  await popup.getByText("Open Opensteer on this Mac and sign in.").waitFor();
+  await popup.getByText(/Open Opensteer on this (Mac|computer) and sign in\./).waitFor();
   assert.deepEqual(host.disconnected, [office.sourceId, online.sourceId]);
   assert.equal(host.sources.get(online.sourceId).revoked, true);
   assert.deepEqual(await connections(), []);

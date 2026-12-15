@@ -799,6 +799,133 @@ describe("Machines projection", () => {
     });
   });
 
+  describe("computer use on Windows and Linux", () => {
+    function projectDesktop(
+      platform: "win32" | "linux",
+      apps: readonly MachineAppStatus[] | null,
+      connected = true,
+    ) {
+      const pc = runner({
+        connected,
+        modules: {
+          integrations: {
+            platform,
+            protocolVersion: 6,
+            computerUseVersion: 2,
+            computerUseDriver: {
+              protocolVersion: 12,
+              backend: platform === "win32" ? "windows" : "linux-x11",
+              inputScope: "shared-desktop",
+              backgroundControl: false,
+              sharedDesktopInput: true,
+            },
+          },
+        },
+      });
+      const [machine] = projectMachines({
+        apps: apps === null ? new Map() : new Map([[pc.id, apps]]),
+        access: new Map(),
+        deploymentOwnsMainComputer: false,
+        pendingRunners: [],
+        threadsByEnvironment: new Map(),
+        runners: [pc],
+      });
+      if (!machine) throw new Error("The projection returned no row.");
+      expect(MachineListSummarySchema.parse(machine)).toEqual(machine);
+      return machine.computerUse;
+    }
+
+    it("keeps viewing ready when acting is blocked, and never names a Mac grant", () => {
+      const computerUse = projectDesktop("win32", [
+        {
+          definitionId: "macos-app",
+          operations: [
+            { detail: null, operation: "observe", remedy: null, state: "ready" },
+            {
+              detail: "That window runs as administrator.",
+              operation: "act",
+              remedy: null,
+              remedyCode: "windows-elevated-target",
+              state: "permission-required",
+            },
+          ],
+          desktopSession: "interactive",
+        },
+      ]);
+      expect(computerUse).toMatchObject({
+        permissions: null,
+        state: "ready",
+        detail: "That window runs as administrator.",
+        desktop: {
+          view: "ready",
+          act: "permission-required",
+          remedyCodes: ["windows-elevated-target"],
+          session: "interactive",
+          sharedDesktopInput: true,
+        },
+      });
+      expect(computerUse).not.toHaveProperty("macSession");
+    });
+
+    it("reports tree access, screenshots and video as the driver offers them, and no owner views", () => {
+      const status = (video: boolean): MachineAppStatus[] => [
+        {
+          definitionId: "macos-app",
+          operations: [
+            { detail: null, operation: "observe", remedy: null, state: "ready" },
+            { detail: null, operation: "act", remedy: null, state: "ready" },
+          ],
+          desktopSession: "interactive",
+          desktopCapabilities: { tree: false, screenshots: true, video, ownerViews: true },
+        },
+      ];
+      // No window video promised in the signed descriptor: none is reported, whatever the
+      // driver captures; and this Host opens no owner view of a Windows or Linux app.
+      expect(projectDesktop("linux", status(true))?.desktop?.capabilities).toEqual({
+        tree: false,
+        screenshots: true,
+        video: false,
+        ownerViews: false,
+      });
+      expect(projectDesktop("win32", status(false))?.desktop?.capabilities).toMatchObject({
+        video: false,
+      });
+      // Before the driver has described itself, nothing is claimed.
+      expect(
+        projectDesktop("win32", [{ ...status(false)[0]!, desktopCapabilities: undefined }])
+          ?.desktop,
+      ).not.toHaveProperty("capabilities");
+      expect(projectDesktop("win32", status(true), false)?.desktop).not.toHaveProperty(
+        "capabilities",
+      );
+    });
+
+    it("says the desktop app is missing without saying Mac, and nothing is ready offline", () => {
+      expect(projectDesktop("linux", [])).toMatchObject({
+        permissions: null,
+        state: "unavailable",
+        detail: "Computer use needs the Opensteer desktop app on this computer.",
+        desktop: { view: "unavailable", act: "unavailable", remedyCodes: [] },
+      });
+      const offline = projectDesktop(
+        "linux",
+        [
+          {
+            definitionId: "macos-app",
+            operations: [
+              { detail: null, operation: "observe", remedy: null, state: "ready" },
+              { detail: null, operation: "act", remedy: null, state: "ready" },
+            ],
+            desktopSession: "interactive",
+          },
+        ],
+        false,
+      );
+      expect(offline).toMatchObject({ state: "unavailable", desktop: { act: "unavailable" } });
+      expect(offline?.desktop).not.toHaveProperty("session");
+    });
+  });
+
   it("emits rows the protocol schema accepts", () => {
     for (const machine of projectMachines({
       apps: new Map(),

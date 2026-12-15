@@ -81,6 +81,12 @@ export const RunnerAuxiliaryWelcomeSchema = z
     screenDriverStandby: z.literal(1).optional(),
     passwordSignIn: z.literal(2).optional(),
     macSessionVersion: z.literal(1).optional(),
+    /**
+     * Driver protocol 12 on a computer that is not a Mac: the Host reads structured remedy
+     * codes, the desktop session and the Physical Input Seat on the status. Opt in only
+     * when the descriptor carries `computerUseDriver`; older Hosts receive none of them.
+     */
+    computerUseDriver: z.literal(12).optional(),
     heartbeatIntervalMs: z.number().int().min(1_000).max(300_000),
     module: RunnerAuxiliaryModuleSchema,
     serverTime: IsoDateTimeSchema,
@@ -96,6 +102,10 @@ export const RunnerAuxiliaryWelcomeSchema = z
       welcome.screenDriverStandby === undefined ||
       (welcome.module === "integrations" && welcome.screenDrivers === 1),
     "Screen driver standby is negotiated with integrations screen drivers only",
+  )
+  .refine(
+    (welcome) => welcome.computerUseDriver === undefined || welcome.module === "integrations",
+    "The computer-use driver is negotiated on integrations only",
   );
 export type RunnerAuxiliaryWelcome = z.infer<typeof RunnerAuxiliaryWelcomeSchema>;
 

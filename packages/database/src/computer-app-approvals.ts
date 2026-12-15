@@ -11,7 +11,7 @@ import {
 } from "@opensteer/core";
 import {
   computerAppIdentitiesEqual,
-  type ComputerAppIdentity,
+  type DesktopAppIdentity,
 } from "@opensteer/integration-core/computer-app";
 import {
   integrationAccessCovers,
@@ -122,7 +122,7 @@ export async function askForComputerAppApprovalInTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: {
     readonly access: IntegrationAccess;
-    readonly app: ComputerAppIdentity | null;
+    readonly app: DesktopAppIdentity | null;
     readonly definitionDigest: string;
     readonly definitionId: string;
     readonly now: Date;
@@ -232,7 +232,7 @@ export interface SettledComputerConnection {
 
   readonly alias: string;
   /** The full identity the connection now holds, which a waiting approval must name. */
-  readonly app: ComputerAppIdentity | null;
+  readonly app: DesktopAppIdentity | null;
   /** The catalog digest this change was made under, which a waiting approval must share. */
   readonly definitionDigest: string;
   readonly connectionId: IntegrationConnectionId;

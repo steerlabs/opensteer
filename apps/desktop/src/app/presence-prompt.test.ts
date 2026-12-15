@@ -2,8 +2,37 @@ import { describe, expect, it, vi } from "vitest";
 import {
   macHomePresencePrompt,
   macPresencePrompt,
+  platformTouchId,
   type MacSignInAgain,
 } from "./presence-prompt.js";
+
+describe("platformTouchId", () => {
+  it("is macOS's own Touch ID on a Mac, unchanged", () => {
+    const system = { canPromptTouchID: () => true, promptTouchID: async () => undefined };
+    expect(platformTouchId(system, "darwin")).toBe(system);
+  });
+
+  it.each(["win32", "linux"] as const)(
+    "is never asked on %s, so Confirm it's you signs in again",
+    async (platform) => {
+      const system = { canPromptTouchID: vi.fn(() => true), promptTouchID: vi.fn(async () => {}) };
+      const touchId = platformTouchId(system, platform);
+      const prompt = macPresencePrompt(touchId);
+      expect(await prompt("add a phone")).toBe("unavailable");
+      const signInAgain = vi.fn<MacSignInAgain>(async () => "signed-in");
+      expect(
+        await macHomePresencePrompt(
+          touchId,
+          prompt,
+          signInAgain,
+        )({ reason: "add a phone", deploymentId: "dep_1", sessionId: "ses_1", canSign: true }),
+      ).toBe("signed-in-again");
+      await expect(touchId.promptTouchID("add a phone")).rejects.toThrow("only on macOS");
+      expect(system.canPromptTouchID).not.toHaveBeenCalled();
+      expect(system.promptTouchID).not.toHaveBeenCalled();
+    },
+  );
+});
 
 it("asks Touch ID with the action's own words, and reads a refusal as cancelled", async () => {
   const promptTouchID = vi.fn(async () => undefined);

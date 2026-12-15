@@ -10,6 +10,7 @@ import type { z } from "zod";
 import {
   ComputerUseBridgeFrameSchema,
   ComputerUseBridgeRequestSchema,
+  computerUseBridgeDriverHeader,
   computerUseBridgeMaxFrameBytes,
   computerUseBridgeMacSessionHeader,
   computerUseBridgeOwnerInputHeader,
@@ -112,10 +113,23 @@ export interface ComputerUseBridgeRequestOptions {
    */
   readonly deadline: number;
   readonly signal?: AbortSignal;
+  /**
+   * Called as the desktop's answer is read, before any frame after it is: an event the same
+   * read delivers next runs before the caller's own continuation does, and this says which
+   * came first.
+   */
+  readonly onAnswered?: () => void;
 }
 
 export interface ComputerUseBridgeClientOptions {
   readonly iphoneScreen?: boolean;
+  /**
+   * Whether this end asks the desktop to name its Driver Protocol v12 driver on
+   * `permissions.get`: a Windows or Linux desktop has one, a Mac's Swift helper
+   * none, so a Mac's connection sends exactly the headers it always sent. By
+   * default, whether this Runner runs anywhere but macOS.
+   */
+  readonly driverProtocol?: boolean;
   /** Readiness for the current Desktop connection, cleared on loss and reconnect. */
   readonly ownerInputVersion?: () => 2 | undefined;
   readonly videoProfile?: () => 1 | undefined;
@@ -147,6 +161,8 @@ interface PendingRequest {
   /** Whether, once written, this request may change something on the Mac. */
   readonly mayHaveEffect: boolean;
   readonly method: ComputerUseBridgeMethod;
+  /** The caller's `onAnswered`. */
+  readonly answered: (() => void) | undefined;
   readonly settle: (outcome: { error: ComputerUseBridgeError } | { value: unknown }) => void;
   /** Whether the frame was handed to the socket, which decides a lost answer. */
   written: boolean;
@@ -242,6 +258,7 @@ export class ComputerUseBridgeClient {
         abandoned: false,
         mayHaveEffect: computerUseRequestMayHaveEffect(method, params),
         method,
+        answered: options.onAnswered,
         settle: (outcome) => {
           if (settled) return;
           settled = true;
@@ -433,6 +450,10 @@ export class ComputerUseBridgeClient {
         [computerUseBridgeMacSessionHeader]: "1",
         [computerUseBridgeOwnerInputHeader]: "2",
         [computerUseBridgeVideoProfileHeader]: "1",
+        // Desktop then names its Driver Protocol v12 driver on `permissions.get`.
+        ...((this.#options.driverProtocol ?? process.platform !== "darwin")
+          ? { [computerUseBridgeDriverHeader]: "12" }
+          : {}),
       },
       maxPayload: computerUseBridgeMaxFrameBytes,
       perMessageDeflate: false,
@@ -481,6 +502,7 @@ export class ComputerUseBridgeClient {
     if (!pending) return;
     this.#pending.delete(frame.id);
     if (pending.abandoned) return;
+    pending.answered?.();
     if ("error" in frame) {
       pending.settle({ error: new ComputerUseBridgeError(frame.error.code, frame.error.message) });
       return;

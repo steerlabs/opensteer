@@ -3,6 +3,7 @@ import { ComputerUseWorkerCleanup, type ComputerUseSlotPort } from "./computer-u
 import { nodeTrustEnvironment } from "../../../../deploy/container/opensteer-node-trust.mjs";
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import { networkCredentialSecrets, redactNetworkCredentials } from "@opensteer/shared/safeMessage";
+import { windowsSystem32Path } from "@opensteer/shared/windowsSystem";
 import {
   confirmRunnerShutdown,
   runnerAgentsRunningSentinel,
@@ -150,6 +151,11 @@ const defaultRestartResetAfterMs = 5 * 60_000;
 
 interface PersonalDeploymentSupervisorOptions {
   readonly releaseTrack?: "beta" | "stable";
+  /**
+   * Whether this app runs with administrative rights, which PostgreSQL refuses to run with.
+   * Production asks the operating system (`postgresPrivilege`); tests decide.
+   */
+  readonly postgresPrivilege?: () => Promise<PostgresPrivilege>;
   /**
    * Where this app saves the person's Stop for this Mac. The hosting Runner
    * receives the saved mode at spawn, so no agent work starts here while it
@@ -398,6 +404,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   #runtime: PersonalHostRuntimeRecord | null = null;
   #ownerClaim: PersonalOwnerClaimCapability | null = null;
   readonly #shelf: PersonalHomeShelf | undefined;
+  readonly #postgresPrivilege: () => Promise<PostgresPrivilege>;
   readonly #moveHoldsHome: (() => Promise<boolean>) | undefined;
   readonly #onSuperseded: PersonalDeploymentSupervisorOptions["onSuperseded"];
   readonly #supersededPollMs: number;
@@ -434,6 +441,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     this.#inspectRunnerIdentity = options.inspectRunnerIdentity ?? inspectRunnerIdentity;
     this.#processes = options.processes;
     this.#readRunnerBootReceipt = options.readRunnerBootReceipt;
+    this.#postgresPrivilege = options.postgresPrivilege ?? postgresPrivilege;
     this.#runnerBootTimeoutMs = boundedDuration(
       options.runnerBootTimeoutMs ?? defaultRunnerBootTimeoutMs,
       "Runner boot receipt timeout",
@@ -2158,6 +2166,10 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     signal: AbortSignal,
   ): Promise<PersonalDeploymentManifest> {
     let manifest = manifestInput;
+    // Every start runs PostgreSQL, so say what to change before initdb or postgres refuses.
+    if ((await this.#postgresPrivilege()) === "elevated") {
+      throw new PersonalDatabaseInitializationError(elevatedPostgresMessage(process.platform));
+    }
     const observed = await this.#files.inspectDatabase(manifest);
     if (manifest.databaseInitialized) {
       if (observed !== "initialized") {
@@ -3396,6 +3408,43 @@ class PersonalUpdateRequiredError extends Error {
   }
 }
 
+export type PostgresPrivilege = "elevated" | "unprivileged";
+
+/**
+ * PostgreSQL will not run as root on Linux, nor with an elevated administrator token on
+ * Windows ("Run as administrator", or the built-in Administrator account). A Mac app never
+ * runs as root, so the Mac starts PostgreSQL as it always has.
+ */
+export async function postgresPrivilege(
+  platform: NodeJS.Platform = process.platform,
+  effectiveUserId: number | undefined = process.geteuid?.(),
+  windowsGroups: () => Promise<string> = readWindowsGroups,
+): Promise<PostgresPrivilege> {
+  if (platform === "linux") return effectiveUserId === 0 ? "elevated" : "unprivileged";
+  if (platform !== "win32") return "unprivileged";
+  // The token's integrity label: High (S-1-16-12288) when elevated, System (S-1-16-16384) for
+  // a service. SIDs, unlike whoami's group names and attributes, are not translated.
+  return /"S-1-16-(?:12288|16384)"/u.test(await windowsGroups()) ? "elevated" : "unprivileged";
+}
+
+async function readWindowsGroups(): Promise<string> {
+  const { execFile } = await import("node:child_process");
+  return new Promise((resolvePromise, rejectPromise) => {
+    execFile(
+      windowsSystem32Path(process.env, "whoami.exe"),
+      ["/groups", "/fo", "csv", "/nh"],
+      { timeout: 10_000, windowsHide: true },
+      (error, stdout) => (error ? rejectPromise(error) : resolvePromise(stdout)),
+    );
+  });
+}
+
+export function elevatedPostgresMessage(platform: NodeJS.Platform): string {
+  return platform === "win32"
+    ? "Opensteer can't start its database with administrator rights. Quit Opensteer and open it again normally, not with Run as administrator."
+    : "Opensteer can't start its database as root. Quit Opensteer and open it again as your own user, without sudo.";
+}
+
 class PersonalDatabaseInitializationError extends Error {
   constructor(message: string) {
     super(message);
@@ -3494,6 +3543,9 @@ function postgresSpec(
       String(manifest.postgresPort),
       "-c",
       "listen_addresses=127.0.0.1",
+      // Preserve existing macOS socket behavior; disable Unix sockets on Linux (avoid /tmp
+      // collisions) and Windows (no Unix domain socket needed; clients connect over loopback TCP).
+      ...(process.platform === "darwin" ? [] : ["-c", "unix_socket_directories="]),
       "-c",
       "password_encryption=scram-sha-256",
       "-c",

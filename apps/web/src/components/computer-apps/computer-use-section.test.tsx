@@ -8,7 +8,7 @@ import {
 import { HostClientRequestError, type HostClient } from "@opensteer/client/host";
 import type { ComputerUseView } from "@opensteer/client/integrations";
 import type { IntegrationDefinitionSummary } from "@opensteer/integration-core/adapter";
-import type { ComputerUseSessionSummary, MachineSummary } from "@opensteer/protocol";
+import { hostApi, type ComputerUseSessionSummary, type MachineSummary } from "@opensteer/protocol";
 import type { DesktopOpenComputerUsePermissionsPanelResult } from "@opensteer/protocol/desktop";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -351,6 +351,285 @@ describe("ComputerUseBlock", () => {
     await click(button(dialog(), "Allow"));
     expect(onChanged).toHaveBeenCalledOnce();
     expect(document.querySelector(".dialog")).toBeNull();
+  });
+
+  it("adds a Windows app from the driver's listing and asks for it by its own identity", async () => {
+    const notepad = {
+      platform: "windows" as const,
+      kind: "desktop" as const,
+      appUserModelId: null,
+      packageFamily: null,
+      executableIdentity: "c:\\windows\\system32\\notepad.exe",
+      publisherIdentity: "CN=Microsoft Windows",
+      displayName: "Notepad",
+    };
+    const paint = {
+      ...notepad,
+      executableIdentity: "c:\\windows\\system32\\mspaint.exe",
+      displayName: "Paint",
+    };
+    const dispatch = vi.fn(async (command: { type: string }) => ({
+      request: { id: setupRequestId },
+      type: command.type,
+    }));
+    // A Windows or Linux computer's apps travel in `desktopApps`; `apps` lists none.
+    const installed = vi.fn(async () => ({
+      data: {
+        apps: [],
+        desktopApps: [notepad, paint].map((identity) => ({ identity, running: false })),
+        total: 2,
+      },
+      ok: true,
+    }));
+    const { container } = await mount({
+      dispatch,
+      local: null,
+      rpc: { "integration.computer.apps.installed": installed },
+      view: view({
+        apps: [
+          {
+            access: "read",
+            blocked: false,
+            connectionId: "con_notepad",
+            identity: notepad,
+            inUse: false,
+          },
+        ],
+        desktop: {
+          view: "ready",
+          act: "ready",
+          remedyCodes: [],
+          sharedDesktopInput: true,
+        },
+      } as Partial<ComputerUseView>),
+    });
+
+    // Add app is offered on Windows and Linux too, not only on a Mac.
+    await click(button(container, "Add app"));
+    await settle();
+    expect(dialog().querySelector("input[type=search]")?.getAttribute("placeholder")).toBe(
+      "Search apps on this computer",
+    );
+    const candidates = [...dialog().querySelectorAll<HTMLElement>(".computer-use__list > li")];
+    expect(
+      candidates.map((element) => [
+        element.textContent,
+        [...element.querySelectorAll("button")].map((choice) => choice.textContent),
+      ]),
+    ).toEqual([
+      [expect.stringContaining("Approved · Can see"), []],
+      [expect.stringContaining("Paint"), ["Can see", "Can see and control"]],
+    ]);
+
+    await click(button(candidates[1] ?? dialog(), "Can see and control"));
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: {
+          access: "read-write",
+          app: null,
+          desktopApp: paint,
+          definitionId: "macos-app",
+          kind: "app",
+          runnerId: mac,
+        },
+        type: "integration.computer.setup.request",
+      }),
+    );
+  });
+
+  it.each([182, 260, 1_000])(
+    "asks for a Windows app whose executable path is %i characters within the Host's key limit",
+    async (length) => {
+      const directory = "c:\\program files\\";
+      const file = "\\tool.exe";
+      const executableIdentity = `${directory}${"a".repeat(length - directory.length - file.length)}${file}`;
+      expect(executableIdentity).toHaveLength(length);
+      const tool = {
+        platform: "windows" as const,
+        kind: "desktop" as const,
+        appUserModelId: null,
+        packageFamily: null,
+        executableIdentity,
+        publisherIdentity: "CN=Example Tools",
+        displayName: "Deep Tool",
+      };
+      const dispatch = vi.fn(async (command: { type: string }) => ({
+        request: { id: setupRequestId },
+        type: command.type,
+      }));
+      const installed = vi.fn(async () => ({
+        data: { apps: [], desktopApps: [{ identity: tool, running: false }], total: 1 },
+        ok: true,
+      }));
+      const { container } = await mount({
+        dispatch,
+        local: null,
+        rpc: { "integration.computer.apps.installed": installed },
+        view: view({
+          desktop: { view: "ready", act: "ready", remedyCodes: [], sharedDesktopInput: true },
+        } as Partial<ComputerUseView>),
+      });
+      await click(button(container, "Add app"));
+      await settle();
+      const [candidate] = [...dialog().querySelectorAll<HTMLElement>(".computer-use__list > li")];
+      await click(button(candidate ?? dialog(), "Can see and control"));
+      expect(dispatch).toHaveBeenCalledOnce();
+      const command = dispatch.mock.calls[0]![0] as unknown as {
+        readonly idempotencyKey: string;
+        readonly input: unknown;
+      };
+      expect(command.input).toMatchObject({ desktopApp: tool, kind: "app", runnerId: mac });
+      expect(command.idempotencyKey.length).toBeLessThanOrEqual(255);
+      expect(command.idempotencyKey.startsWith("computer-use:request:windows:desktop:")).toBe(true);
+      // The very command the client sends is one the Host's dispatch schema accepts.
+      expect(hostApi["commands.dispatch"].payload.safeParse(command).success).toBe(true);
+    },
+  );
+
+  it("keeps a Mac app's approval request key exactly as it was", async () => {
+    const dispatch = vi.fn(async (command: { type: string }) => ({
+      request: { id: setupRequestId },
+      type: command.type,
+    }));
+    const installed = vi.fn(async () => ({
+      data: { apps: [{ identity: preview, running: false }], total: 1 },
+      ok: true,
+    }));
+    const { container } = await mount({
+      dispatch,
+      local: null,
+      rpc: { "integration.computer.apps.installed": installed },
+      view: view({}),
+    });
+    await click(button(container, "Add app"));
+    await settle();
+    const [candidate] = [...dialog().querySelectorAll<HTMLElement>(".computer-use__list > li")];
+    await click(button(candidate ?? dialog(), "Can see"));
+    const command = dispatch.mock.calls[0]![0] as unknown as { readonly idempotencyKey: string };
+    expect(command.idempotencyKey).toMatch(
+      /^computer-use:request:com\.apple\.Preview:[0-9a-f-]{36}$/u,
+    );
+  });
+
+  it("lists a Linux desktop's remedies as steps and what agents get there, with no macOS grant", async () => {
+    const { container } = await mount({
+      local: null,
+      view: view({
+        state: {
+          kind: "permission-required",
+          missing: [],
+          permissions: null,
+          detail: "Allow remote control in the desktop's sharing prompt.",
+        },
+        desktop: {
+          view: "ready",
+          act: "permission-required",
+          remedyCodes: ["linux-portal-remote-desktop"],
+          sharedDesktopInput: true,
+          capabilities: { tree: true, screenshots: true, video: false, ownerViews: false },
+        },
+      }),
+    });
+    const remedies = [...container.querySelectorAll(".computer-use__remedies > li")];
+    expect(remedies.map((step) => step.textContent)).toEqual([
+      expect.stringContaining("Allow remote control"),
+    ]);
+    const abilities = [...container.querySelectorAll(".computer-use__abilities > li")];
+    expect(
+      abilities.map((ability) => [
+        ability.querySelector(".computer-use__grant-text > span")?.textContent,
+        ability.classList.contains("computer-use__grant--done"),
+      ]),
+    ).toEqual([
+      ["App structure", true],
+      ["Screenshots", true],
+      ["Live video", false],
+      ["Your own views", false],
+    ]);
+    // Never a macOS grant list on Windows or Linux.
+    expect(container.textContent).not.toContain("Screen Recording");
+    expect(container.textContent).not.toContain("Set up on this Mac");
+  });
+
+  it("raises a Wayland portal's consent prompt from its step, on the computer itself", async () => {
+    const requestPermission = vi.fn(async () => ({
+      accessibility: "granted",
+      screenRecording: "granted",
+    }));
+    const openPermissions = vi.fn(async () => ({ opened: true as const }));
+    const onChanged = vi.fn(async () => undefined);
+    const wayland = view({
+      state: {
+        kind: "permission-required",
+        missing: [],
+        permissions: null,
+        detail: "Allow screen sharing in the desktop's sharing prompt.",
+      },
+      desktop: {
+        view: "permission-required",
+        act: "permission-required",
+        remedyCodes: ["linux-portal-screencast", "linux-portal-remote-desktop"],
+        sharedDesktopInput: true,
+      },
+    });
+    const { container } = await mount({
+      local: { openPermissions, requestPermission },
+      onChanged,
+      view: wayland,
+    });
+    const steps = [...container.querySelectorAll<HTMLElement>(".computer-use__remedies > li")];
+    expect(
+      steps.map((step) =>
+        [...step.querySelectorAll("button")].map(({ textContent }) => textContent),
+      ),
+    ).toEqual([["Open the sharing prompt"], ["Open the control prompt"]]);
+
+    await click(button(steps[0]!, "Open the sharing prompt"));
+    await settle();
+    expect(requestPermission).toHaveBeenCalledWith("screen-recording");
+    await click(button(steps[1]!, "Open the control prompt"));
+    await settle();
+    expect(requestPermission).toHaveBeenLastCalledWith("accessibility");
+    expect(onChanged).toHaveBeenCalled();
+    // Never the macOS panel on Windows or Linux.
+    expect(openPermissions).not.toHaveBeenCalled();
+
+    // A viewer anywhere else reads the steps; only the computer itself can raise its prompt.
+    document.body.replaceChildren();
+    const remote = await mount({ local: null, view: wayland });
+    expect(remote.container.querySelectorAll(".computer-use__remedies button")).toHaveLength(0);
+    expect(remote.container.textContent).toContain("Allow screen sharing");
+  });
+
+  it("offers no prompt for a remedy only the person's settings can change", async () => {
+    const { container } = await mount({
+      local: { openPermissions: vi.fn(), requestPermission: vi.fn() },
+      view: view({
+        desktop: {
+          view: "permission-required",
+          act: "permission-required",
+          remedyCodes: ["linux-atspi-disabled", "windows-elevated-target"],
+          sharedDesktopInput: true,
+        },
+      }),
+    });
+    expect(container.querySelectorAll(".computer-use__remedies > li")).toHaveLength(2);
+    expect(container.querySelectorAll(".computer-use__remedies button")).toHaveLength(0);
+  });
+
+  it("keeps a Mac's block exactly as it was: no desktop steps or abilities", async () => {
+    const { container } = await mount({
+      view: view({
+        state: {
+          kind: "permission-required",
+          missing: ["screen-recording"],
+          permissions: { accessibility: "granted", screenRecording: "denied" },
+        },
+      }),
+    });
+    expect(container.querySelector(".computer-use__desktop")).toBeNull();
+    expect(container.querySelectorAll(".computer-use__grants > li")).toHaveLength(2);
   });
 
   it("shows one dialog at a time: the review takes the picker's place, and closing it returns there", async () => {

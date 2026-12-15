@@ -26,6 +26,7 @@ import {
   type ComputerUseResolvedApp,
   type IntegrationsModuleEvent,
 } from "@opensteer/protocol";
+import { desktopComputerUseUnsupported } from "@opensteer/protocol/desktop";
 
 import type { RunnerModuleStream } from "@opensteer/runner-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -62,6 +63,44 @@ afterEach(async () => {
 // The service installs and starts its helper under the macOS-only lifecycle
 // lock (`O_EXLOCK`), which no other platform has; macOS CI runs these suites.
 const onMac = process.platform === "darwin";
+
+describe("where computer use is off", () => {
+  it.each([
+    { name: "on a Mac", platform: "darwin", supported: true },
+    // A Linux computer needs a graphical session's runtime directory to reach its driver.
+    { name: "on Linux without a graphical session", platform: "linux", env: {}, supported: false },
+    // A Windows computer reaches its protocol-12 driver on its per-user pipe.
+    { name: "on Windows", platform: "win32", supported: true },
+    {
+      name: "in a trial on a Mac",
+      platform: "darwin",
+      off: "Off in this trial.",
+      supported: false,
+    },
+  ] as const)("is supported only $name without a reason to be off", async (input) => {
+    const run = vi.fn<ComputerUseHelperProcess>(async () => "");
+    const computerUse = new ComputerUseService({
+      appBundleId: "com.opensteer.desktop",
+      appVersion: "0.0.0",
+      bundledHelperPath: () => "/nowhere",
+      platform: input.platform,
+      run,
+      teamId: null,
+      ...("env" in input ? { env: input.env } : {}),
+      ...("off" in input ? { unsupported: input.off } : {}),
+    });
+    expect(computerUse.supported).toBe(input.supported);
+    if (input.supported) return;
+    const detail = "off" in input ? input.off : desktopComputerUseUnsupported;
+    await expect(computerUse.lockedUseStatus()).resolves.toEqual({ state: "unavailable", detail });
+    await expect(computerUse.setLockedUse(true)).resolves.toEqual({
+      state: "unavailable",
+      detail,
+    });
+    await expect(computerUse.startForSlot("dep_1")).resolves.toBeNull();
+    expect(run).not.toHaveBeenCalled();
+  });
+});
 
 // Failure: returning from System Settings leaves Messages reading denied after the helper connection idles out.
 // Failure: returning from System Settings leaves computer-use permissions stale after the helper connection idles out.

@@ -80,13 +80,18 @@ afterAll(async () => {
 });
 
 describe("PasswordsService off the platforms the broker runs on", () => {
-  it("reports unsupported off macOS and installs nothing", async () => {
+  it.each([
+    { name: "on Linux", options: { platform: "linux" } },
+    { name: "on Windows", options: { platform: "win32" } },
+    { name: "in a trial on a Mac", options: { platform: "darwin", enabled: false } },
+  ] as const)("reports unsupported $name and installs nothing", async ({ options }) => {
     const run = vi.fn<SignedHelperProcess>(async () => "");
     const service = new PasswordsService({
       appVersion: "9.9.9",
       bundledBrokerPath: () => "/nowhere",
       development: true,
-      platform: "linux",
+      osRelease: () => "25.0.0",
+      ...options,
       run,
     });
 

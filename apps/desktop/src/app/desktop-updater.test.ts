@@ -17,6 +17,8 @@ const mocks = await vi.hoisted(async () => {
     }),
     native: new EventEmitter(),
     power: new EventEmitter(),
+    AppImageUpdater: class {},
+    DebUpdater: class {},
   };
 });
 vi.mock("electron", () => ({
@@ -24,7 +26,11 @@ vi.mock("electron", () => ({
   autoUpdater: mocks.native,
   powerMonitor: mocks.power,
 }));
-vi.mock("electron-updater", () => ({ autoUpdater: mocks.updater }));
+vi.mock("electron-updater", () => ({
+  autoUpdater: mocks.updater,
+  AppImageUpdater: mocks.AppImageUpdater,
+  DebUpdater: mocks.DebUpdater,
+}));
 import { AppUpdater } from "electron-updater/out/AppUpdater.js";
 import {
   DesktopUpdater,
@@ -32,7 +38,12 @@ import {
   desktopUpdateFirstCheckMs,
   desktopUpdateResumeCooldownMs,
   desktopUpdateResumeDelayMs,
+  desktopUpdateUnavailableReason,
   handOffDesktopUpdate,
+  isDebVersionInstalled,
+  rawDebInstallerPath,
+  shouldRepairDebDependencies,
+  withCLocaleCommand,
 } from "./desktop-updater.js";
 
 const insider = { owner: "steerlabs", repo: "opensteer" } as const;
@@ -1565,4 +1576,107 @@ it("reports outside-applications vs unsupported unavailableReason accurately", (
     status: "unavailable",
     unavailableReason: "unsupported",
   });
+});
+
+it("updates the Mac arm64, Windows x64 and Linux AppImage and .deb releases only", () => {
+  const reason = (
+    platform: NodeJS.Platform,
+    architecture: string,
+    overrides: Partial<Parameters<typeof desktopUpdateUnavailableReason>[0]> = {},
+  ) =>
+    desktopUpdateUnavailableReason({
+      packaged: true,
+      platform,
+      architecture,
+      hasFeed: true,
+      inApplicationsFolder: () => true,
+      linuxPackage: () => "appimage",
+      ...overrides,
+    });
+  expect(reason("darwin", "arm64")).toBeNull();
+  expect(reason("win32", "x64")).toBeNull();
+  expect(reason("linux", "x64")).toBeNull();
+  expect(reason("linux", "x64", { linuxPackage: () => "deb" })).toBeNull();
+  expect(reason("linux", "x64", { linuxPackage: () => null })).toBe("linux-package-unsupported");
+  expect(reason("darwin", "arm64", { inApplicationsFolder: () => false })).toBe(
+    "outside-applications",
+  );
+  // Only a Mac copy has an Applications folder to be outside of.
+  const neverAsked = vi.fn(() => false);
+  expect(reason("win32", "x64", { inApplicationsFolder: neverAsked })).toBeNull();
+  expect(neverAsked).not.toHaveBeenCalled();
+  for (const [platform, architecture] of [
+    ["darwin", "x64"],
+    ["win32", "arm64"],
+    ["linux", "arm64"],
+    ["freebsd", "x64"],
+  ] as const)
+    expect(reason(platform, architecture)).toBe("unsupported");
+  expect(reason("win32", "x64", { hasFeed: false })).toBe("policy");
+  expect(reason("win32", "x64", { packaged: false })).toBe("development");
+  // Darwin preserves its previous unavailable-reason classifications.
+  expect(reason("darwin", "arm64", { packaged: false })).toBe("unsupported");
+  expect(reason("darwin", "arm64", { hasFeed: false })).toBe("unsupported");
+});
+
+it("only repairs Debian dependencies on real dpkg dependency failures and verifies installed version", () => {
+  expect(
+    shouldRepairDebDependencies(126, "Error executing command as another user: Request dismissed"),
+  ).toBe(false);
+  expect(shouldRepairDebDependencies(127, "pkexec: not authorized")).toBe(false);
+  expect(shouldRepairDebDependencies(2, "dpkg: error: cannot access archive")).toBe(false);
+  expect(
+    shouldRepairDebDependencies(
+      1,
+      "dpkg: dependency problems prevent configuration of opensteer:\n opensteer depends on libpipewire-0.3-0",
+    ),
+  ).toBe(true);
+  expect(isDebVersionInstalled("install ok installed\t0.2.0\n", "0.2.0")).toBe(true);
+  expect(isDebVersionInstalled("install ok installed\t0.1.9\n", "0.2.0")).toBe(false);
+  expect(isDebVersionInstalled("install ok unpacked\t0.2.0\n", "0.2.0")).toBe(false);
+  expect(
+    rawDebInstallerPath({
+      installerPath: "/tmp/My\\ Updates/opensteer\\ 1.0.deb",
+      downloadedUpdateHelper: {
+        downloadedFileInfo: {},
+        file: "/tmp/My Updates/opensteer 1.0.deb",
+      },
+    }),
+  ).toBe("/tmp/My Updates/opensteer 1.0.deb");
+  expect(withCLocaleCommand(["dpkg", "-i", "/tmp/a.deb"])).toEqual([
+    "env",
+    "LC_ALL=C",
+    "LANG=C",
+    "dpkg",
+    "-i",
+    "/tmp/a.deb",
+  ]);
+});
+
+it("hands a Windows update to the silent installer and arms on before-quit-for-update", async () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  vi.spyOn(process, "arch", "get").mockReturnValue("x64");
+  const updater = new DesktopUpdater({ updates: insider, log: vi.fn() });
+  expect(updater.state()).toMatchObject({ status: "idle", unavailableReason: null });
+
+  const markArmed = vi.fn();
+  const destroyWindows = vi.fn();
+  void handOffDesktopUpdate({ isReady: () => true, destroyWindows, controls: { markArmed } });
+  await vi.waitFor(() => expect(mocks.updater.quitAndInstall).toHaveBeenCalledWith(true, true));
+  expect(destroyWindows).toHaveBeenCalledOnce();
+  expect(mocks.native.listenerCount("update-downloaded")).toBe(0);
+  mocks.native.emit("before-quit-for-update");
+  expect(markArmed).toHaveBeenCalledOnce();
+  expect(mocks.native.listenerCount("before-quit-for-update")).toBe(0);
+
+  // electron-updater reports an install that could not start as its "error" event.
+  const failed = handOffDesktopUpdate({
+    isReady: () => true,
+    destroyWindows: vi.fn(),
+    controls: { markArmed: vi.fn() },
+  });
+  await vi.waitFor(() => expect(mocks.updater.quitAndInstall).toHaveBeenCalledTimes(2));
+  mocks.updater.emit("error", new Error("No update filepath provided"));
+  await expect(failed).rejects.toThrow("No update filepath provided");
+  expect(mocks.native.listenerCount("before-quit-for-update")).toBe(0);
 });

@@ -126,7 +126,10 @@ export const AgentGrantResourceSchema = z.discriminatedUnion("kind", [
    * switch and, for an app or a screen, the person's approval there.
    */
   z.strictObject({ kind: z.literal("device"), deviceId: DeviceIdSchema }),
-  /** Every Mac app approved on one computer, now or later; on a phone it holds nothing. */
+  /**
+   * Every desktop app approved on one computer, now or later — a Mac app, or a Windows or Linux
+   * app on those computers; on a phone it holds nothing.
+   */
   z.strictObject({ kind: z.literal("device-apps"), deviceId: DeviceIdSchema }),
   /** The Guest browser on one computer. */
   z.strictObject({ kind: z.literal("guest-browser"), deviceId: DeviceIdSchema }),
@@ -302,6 +305,13 @@ export type AgentGrantTarget =
       readonly deviceId: string;
       readonly app:
         | { readonly kind: "mac-app"; readonly bundleId: string; readonly teamId: string | null }
+        /**
+         * A Windows or Linux app, by its opaque `desktopAppKey` and its signer (the Windows
+         * publisher; null where the platform states none). No named grant resource spells
+         * one yet, so only a covering `device` or `device-apps` resource reaches it: a
+         * named Mac grant can never be read as a grant for an app that has no bundle id.
+         */
+        | { readonly kind: "desktop-app"; readonly appKey: string; readonly signer: string | null }
         | { readonly kind: "phone-screen"; readonly definitionId: string };
     }
   | { readonly kind: "plugin"; readonly target: AgentGrantPluginTarget }
@@ -358,7 +368,9 @@ function resourceAccess(
           : null;
       if (resource.kind === "device" || resource.kind === "device-apps")
         return resource.deviceId === target.deviceId &&
-          (resource.kind === "device" || target.app.kind === "mac-app")
+          (resource.kind === "device" ||
+            target.app.kind === "mac-app" ||
+            target.app.kind === "desktop-app")
           ? "read-write"
           : null;
       return null;
@@ -390,6 +402,7 @@ function sameApp(
 ): boolean {
   if (granted.kind === "phone-screen")
     return current.kind === "phone-screen" && current.definitionId === granted.definitionId;
+  // A named Mac grant pins a bundle id and team; a Windows or Linux app has neither.
   return (
     current.kind === "mac-app" &&
     current.bundleId.toLowerCase() === granted.bundleId &&

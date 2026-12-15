@@ -4,6 +4,7 @@ import {
   tailscaleHandoffMilliseconds,
   TailscaleCommandError,
   TailscaleShare,
+  windowsTailscaleExecutable,
   type TailscaleCommand,
   type TailscaleServeConfig,
 } from "./tailscale.js";
@@ -11,6 +12,7 @@ import {
 const host = "studio.tail1234.ts.net";
 const hostOrigin = "http://127.0.0.1:4100";
 const recordPath = "/data/tailscale-share.json";
+const macApp = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 
 describe("TailscaleShare", () => {
   it.each([
@@ -83,7 +85,7 @@ describe("TailscaleShare", () => {
     expect(await share({ installed: false }).tailscale.status()).toEqual({
       state: "not-installed",
     });
-    expect(await share({ platform: "win32" }).tailscale.status()).toEqual({
+    expect(await share({ platform: "freebsd" }).tailscale.status()).toEqual({
       state: "not-installed",
     });
     expect(await share({ backend: "NeedsLogin" }).tailscale.status()).toEqual({
@@ -104,6 +106,59 @@ describe("TailscaleShare", () => {
     // Someone pointed the port elsewhere: it is no longer what Opensteer shared.
     tailnet.serve.Web![`${host}:443`] = { Handlers: { "/": { Proxy: "http://127.0.0.1:9999" } } };
     expect(await tailnet.tailscale.status()).toMatchObject({ sharedOrigin: null });
+  });
+
+  it.each([
+    { name: "the Mac app's command line", existing: undefined, used: macApp },
+    { name: "tailscale on PATH without the Mac app", existing: [], used: "tailscale" },
+  ])("runs $name on macOS, as before", async ({ existing, used }) => {
+    const tailnet = share({ platform: "darwin", ...(existing ? { existing } : {}) });
+    expect(await tailnet.tailscale.status()).toMatchObject({ state: "ready" });
+    expect(tailnet.executables).toEqual([used]);
+  });
+
+  it("runs tailscale on PATH on Linux", async () => {
+    const tailnet = share({ platform: "linux" });
+    expect(await tailnet.tailscale.status()).toMatchObject({ state: "ready" });
+    expect(tailnet.executables).toEqual(["tailscale"]);
+  });
+
+  it("finds Tailscale on Windows in Program Files, else tailscale.exe on PATH", async () => {
+    const installed = "D:\\Apps\\Tailscale\\tailscale.exe";
+    const environment = { ProgramW6432: "D:\\Apps" };
+    const tailnet = share({ platform: "win32", environment, existing: [installed] });
+    expect(await tailnet.tailscale.status()).toMatchObject({ state: "ready" });
+    await tailnet.tailscale.share(hostOrigin);
+    expect(new Set(tailnet.executables)).toEqual(new Set([installed]));
+
+    const onPath = share({ platform: "win32", environment, existing: [] });
+    expect(await onPath.tailscale.status()).toMatchObject({ state: "ready" });
+    expect(onPath.executables).toEqual(["tailscale.exe"]);
+
+    expect(
+      await share({
+        platform: "win32",
+        environment,
+        existing: [],
+        installed: false,
+      }).tailscale.status(),
+    ).toEqual({ state: "not-installed" });
+  });
+
+  it("names the 64-bit Program Files that Tailscale's Windows installer uses", () => {
+    expect(
+      windowsTailscaleExecutable({
+        ProgramFiles: "C:\\Program Files (x86)",
+        ProgramW6432: "C:\\Program Files",
+      }),
+    ).toBe("C:\\Program Files\\Tailscale\\tailscale.exe");
+    expect(windowsTailscaleExecutable({ PROGRAMFILES: "E:\\Programs" })).toBe(
+      "E:\\Programs\\Tailscale\\tailscale.exe",
+    );
+    expect(windowsTailscaleExecutable({ ProgramW6432: "relative", ProgramFiles: " " })).toBe(
+      "C:\\Program Files\\Tailscale\\tailscale.exe",
+    );
+    expect(windowsTailscaleExecutable({})).toBe("C:\\Program Files\\Tailscale\\tailscale.exe");
   });
 
   it("takes 443, else 8443, around anything else served or funneled, and never Funnel itself", async () => {
@@ -285,6 +340,8 @@ function share(
     readonly appliedThenFailed?: boolean;
     readonly backend?: string;
     readonly daemonDown?: boolean;
+    readonly environment?: Readonly<Record<string, string | undefined>>;
+    readonly existing?: readonly string[];
     readonly installed?: boolean;
     readonly platform?: NodeJS.Platform;
     readonly serve?: TailscaleServeConfig;
@@ -300,8 +357,10 @@ function share(
     structuredClone(options.serve ?? {});
   const files = new Map<string, string>();
   const calls: string[][] = [];
-  const command: TailscaleCommand = async (_executable, args) => {
+  const executables: string[] = [];
+  const command: TailscaleCommand = async (executable, args) => {
     calls.push([...args]);
+    executables.push(executable);
     if (options.installed === false)
       throw new TailscaleCommandError({ stderr: "", stdout: "" }, true);
     const joined = args.join(" ");
@@ -341,7 +400,8 @@ function share(
   const create = () =>
     new TailscaleShare({
       command,
-      executableExists: async () => true,
+      ...(options.environment ? { environment: options.environment } : {}),
+      executableExists: async (path) => options.existing?.includes(path) ?? true,
       files: {
         readFile: async (path) => {
           const value = files.get(path);
@@ -361,6 +421,7 @@ function share(
     });
   return {
     calls,
+    executables,
     record: () => {
       const value = files.get(recordPath);
       return value === undefined ? null : (JSON.parse(value) as unknown);

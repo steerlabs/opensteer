@@ -1,6 +1,9 @@
 import {
-  ComputerAppIdentitySchema,
   agentGrantAccess,
+  desktopAppKey,
+  desktopAppSigner,
+  macAppIdentityOf,
+  parseStoredDesktopAppIdentity,
   isPhoneDisplayDefinitionId,
   type AgentGrant,
   type AgentGrantTarget,
@@ -27,14 +30,28 @@ export function integrationConnectionGrantTarget(row: {
       deviceId: row.deviceId,
       app: { kind: "phone-screen", definitionId: row.integrationDefinitionId },
     };
-  const app = ComputerAppIdentitySchema.safeParse(row.computerApp);
-  if (row.deviceId && app.success)
+  // Every stored app spelling: the legacy Mac identity, and the tagged Windows and Linux ones. A
+  // Windows or Linux row must never fall through to a device data account below, which a grant
+  // for that account would then reach.
+  const app = parseStoredDesktopAppIdentity(row.computerApp);
+  const mac = app ? macAppIdentityOf(app) : null;
+  if (row.deviceId && mac)
     return {
       kind: "computer-app",
       approvalId: row.id,
       deviceId: row.deviceId,
-      app: { kind: "mac-app", bundleId: app.data.bundleId, teamId: app.data.teamId },
+      app: { kind: "mac-app", bundleId: mac.bundleId, teamId: mac.teamId },
     };
+  if (row.deviceId && app)
+    return {
+      kind: "computer-app",
+      approvalId: row.id,
+      deviceId: row.deviceId,
+      app: { kind: "desktop-app", appKey: desktopAppKey(app), signer: desktopAppSigner(app) },
+    };
+  if (row.computerApp !== null && row.computerApp !== undefined)
+    // An app column this build cannot read names an app nobody here can check: no grant reaches it.
+    return { kind: "device" };
   return { kind: "plugin", target: { kind: "device-account", integrationConnectionId: row.id } };
 }
 
@@ -121,7 +138,7 @@ async function placeGranted(
   if (part.type !== "computer-app" && part.type !== "phone") return true;
   const place = part as unknown as {
     readonly machineId: string;
-    readonly app?: { readonly bundleId: string };
+    readonly app?: { readonly bundleId?: string; readonly appKey?: string };
   };
   const rows = await database
     .selectFrom("integrationConnections")
@@ -136,8 +153,12 @@ async function placeGranted(
     const matches =
       part.type === "phone"
         ? target.app.kind === "phone-screen"
-        : target.app.kind === "mac-app" &&
-          target.app.bundleId.toLowerCase() === place.app?.bundleId.toLowerCase();
+        : target.app.kind === "mac-app"
+          ? place.app?.bundleId !== undefined &&
+            target.app.bundleId.toLowerCase() === place.app.bundleId.toLowerCase()
+          : target.app.kind === "desktop-app" &&
+            place.app?.appKey !== undefined &&
+            target.app.appKey === place.app.appKey;
     return matches && agentGrantAccess(grant, target) !== null;
   });
 }

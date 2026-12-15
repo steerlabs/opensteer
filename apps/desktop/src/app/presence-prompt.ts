@@ -5,6 +5,21 @@ export type MacPresenceAnswer = "confirmed" | "cancelled" | "unavailable";
 /** Asks the person at this Mac to confirm one action, named in plain words. */
 export type MacPresencePrompt = (reason: string) => Promise<MacPresenceAnswer>;
 
+type TouchId = Pick<SystemPreferences, "canPromptTouchID" | "promptTouchID">;
+
+/**
+ * Touch ID as this platform has it. Electron's Touch ID exists only on macOS: elsewhere
+ * `canPromptTouchID` is not there to call, so another computer reads as a Mac without Touch ID,
+ * and "Confirm it's you" signs in to the account again instead.
+ */
+export function platformTouchId(system: TouchId, platform: NodeJS.Platform): TouchId {
+  if (platform === "darwin") return system;
+  return {
+    canPromptTouchID: () => false,
+    promptTouchID: () => Promise.reject(new Error("Touch ID is only on macOS.")),
+  };
+}
+
 /**
  * Touch ID through Electron, in main, with the action in macOS's own sentence ("Opensteer is
  * trying to remove Tim's iMac."). A failed or cancelled Touch ID is `cancelled`: nothing happens,
@@ -15,9 +30,7 @@ export type MacPresencePrompt = (reason: string) => Promise<MacPresenceAnswer>;
  * in this process to ask with `deviceOwnerAuthentication` instead (docs/known-limits.md). For the
  * Home's "Confirm it's you", `macHomePresencePrompt` gives such a Mac another way.
  */
-export function macPresencePrompt(
-  system: Pick<SystemPreferences, "canPromptTouchID" | "promptTouchID">,
-): MacPresencePrompt {
+export function macPresencePrompt(system: TouchId): MacPresencePrompt {
   return async (reason) => {
     if (!system.canPromptTouchID()) return "unavailable";
     try {

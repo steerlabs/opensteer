@@ -9,7 +9,7 @@ import {
   MacOwnerInputParamsSchema,
   MacOwnerInputEventSchema,
 } from "./mac-window-video.js";
-import { MacWindowTargetSchema, DisplayInputTimeoutSchema } from "./display-stream.js";
+import { NativeWindowTargetSchema, DisplayInputTimeoutSchema } from "./display-stream.js";
 import {
   ComputerViewAuthoritySchema,
   ComputerViewTargetSchema,
@@ -45,8 +45,14 @@ import {
   PasswordSignInAuthorityResultSchema,
 } from "./password-sign-in.js";
 import { RunFileExecutionSchema, RunFileTransferSchema, runFileMaxPerCall } from "./run-files.js";
+import { DesktopAppIdentitySchema } from "@opensteer/integration-core/computer-app";
 import {
-  ComputerAppIdentitySchema,
+  DesktopCapabilitySummarySchema,
+  DesktopSessionStateSchema,
+  PermissionRemedyCodeSchema,
+  PhysicalInputSeatLeaseSchema,
+} from "./computer-use-desktop.js";
+import {
   ComputerUseErrorCodeSchema,
   ComputerUseHelperEventSchema,
   ComputerUseOperationSchema,
@@ -131,6 +137,12 @@ export const ComputerAppOperationStatusSchema = z.strictObject({
   detail: z.string().min(1).max(1_000).nullable(),
   operation: McpIdentifierSchema,
   remedy: ComputerAppRemedySchema.nullable(),
+  /**
+   * The structured remedy a driver-protocol-12 computer names, so the Host never reads
+   * "Screen Recording" out of a sentence. Only on a stream whose welcome negotiated
+   * `computerUseDriver: 12`; `remedy` stays the legacy spelling older readers know.
+   */
+  remedyCode: PermissionRemedyCodeSchema.optional(),
   state: ComputerAppStateSchema,
 });
 export type ComputerAppOperationStatus = z.infer<typeof ComputerAppOperationStatusSchema>;
@@ -138,6 +150,14 @@ export type ComputerAppOperationStatus = z.infer<typeof ComputerAppOperationStat
 export const ComputerAppStatusEntrySchema = z.strictObject({
   /** Only for the macos-app entry on negotiated desktop streams. */
   macSession: MacSessionStateSchema.optional(),
+  /**
+   * A Windows or Linux desktop session, and the Physical Input Seat its driver shares
+   * with the person. Only on a stream whose welcome negotiated `computerUseDriver: 12`.
+   */
+  desktopSession: DesktopSessionStateSchema.optional(),
+  inputSeat: PhysicalInputSeatLeaseSchema.optional(),
+  /** What the driver offers agents there: tree, screenshots, video, owner views. */
+  desktopCapabilities: DesktopCapabilitySummarySchema.optional(),
   definitionId: IntegrationDefinitionIdSchema,
   operations: z.array(ComputerAppOperationStatusSchema).max(64),
 });
@@ -326,7 +346,8 @@ export const HostIntegrationsComputerUseSchema = z
     ...integrationsFrameBase,
     ...routedDeviceFields,
     access: IntegrationAccessSchema.nullable(),
-    app: ComputerAppIdentitySchema.nullable(),
+    /** A Mac app as before, or a tagged Windows or Linux app, which only reaches those computers. */
+    app: DesktopAppIdentitySchema.nullable(),
     /** Only the Host can distinguish Run claims from a binding's bookkeeping ID. */
     allowLockedUse: z.literal(true).optional(),
     definitionId: PhoneDisplayDefinitionIdSchema.optional(),
@@ -757,7 +778,7 @@ export const RunnerIntegrationsDisplayResolvedSchema = z
     ...integrationsFrameBase,
     type: z.literal("runner.integrations.display.resolved"),
     requestId: RunnerAuxiliaryRequestIdSchema,
-    target: MacWindowTargetSchema.nullable(),
+    target: NativeWindowTargetSchema.nullable(),
     /** The helper's public id of the resolved window. */
     windowId: WindowIdSchema.optional(),
     reason: DisplayStreamReasonSchema.optional(),
@@ -779,7 +800,7 @@ export const HostIntegrationsDisplayStartSchema = z
     ...routedDeviceFields,
     type: z.literal("host.integrations.display.start"),
     display: z.literal("main"),
-    target: MacWindowTargetSchema.optional(),
+    target: NativeWindowTargetSchema.optional(),
     streamId: DisplayStreamIdSchema,
     dataTicket: RunnerAuxiliaryTicketSchema,
     revision: DisplaySequenceSchema,
@@ -1002,7 +1023,7 @@ export const HostIntegrationsMediaStartSchema = z
     type: z.literal("host.integrations.media.start"),
     stream: IntegrationsMediaHandleSchema,
     streamId: DisplayStreamIdSchema,
-    target: MacWindowTargetSchema,
+    target: NativeWindowTargetSchema,
     sources: DisplayDemandSchema,
     maxLongSide: DisplayMaxLongSideSchema,
     maxFps: DisplayMaxFpsSchema,

@@ -1,4 +1,5 @@
 import type { CloudComputerView } from "@opensteer/control-plane-protocol";
+import { resolveHostHomeKind, type HostRuntimeHomeKind } from "@opensteer/core";
 import { homeKind, type HomeKindFact } from "@opensteer/client/computers";
 import type { HostSnapshot } from "@opensteer/client/host";
 import { useCloudComputer } from "@opensteer/client/react";
@@ -7,7 +8,8 @@ import { useMobileClient } from "../ui/mobile-client-context.js";
 /** What the Home kind needs from the Host, for callers to read through their own subscription. */
 export const selectHomeExposure = (snapshot: HostSnapshot) => snapshot.identityConfig?.exposure;
 export const selectHomeDeploymentId = (snapshot: HostSnapshot) => snapshot.deploymentId;
-export const selectHomeKind = (snapshot: HostSnapshot) => snapshot.identityConfig?.homeKind;
+export const selectHomeKind = (snapshot: HostSnapshot) =>
+  resolveHostHomeKind(snapshot.identityConfig);
 
 /**
  * What kind of Home the open Opensteer lives on, as the phone can tell: its exposure from the
@@ -17,7 +19,7 @@ export const selectHomeKind = (snapshot: HostSnapshot) => snapshot.identityConfi
  */
 export function usePhoneHome(input: {
   readonly exposure: "loopback" | "networked" | undefined;
-  readonly homeKind?: "mac" | "server" | "cloud-computer" | undefined;
+  readonly homeKind?: HostRuntimeHomeKind | undefined;
   readonly deploymentId: string | null;
 }): { readonly kind: HomeKindFact; readonly computer: CloudComputerView | null } {
   const views = useCloudComputer(useMobileClient().cloudComputers ?? null).views;

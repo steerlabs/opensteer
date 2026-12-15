@@ -1,7 +1,10 @@
+import { readFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
+import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { z } from "zod";
+import { desktopEntryExecArgument } from "../platform/linux/desktop-entry.js";
 
 export const hiddenDesktopLaunchArgument = "--opensteer-start-hidden";
 
@@ -14,13 +17,29 @@ interface LoginItemSettings {
   readonly openAtLogin: boolean;
 }
 
+/** What Electron reads back about the login item; `executableWillLaunchAtLogin` is Windows'. */
+interface LoginItemState {
+  readonly openAtLogin: boolean;
+  readonly executableWillLaunchAtLogin: boolean;
+}
+
 export interface OpenAtLoginDependencies {
   readonly applicationName: string;
+  /**
+   * On Linux, the AppImage file this app runs from. Autostart launches it, not the executable
+   * inside its mount, which moves on every launch.
+   */
+  readonly appImagePath?: string | null;
   readonly environment: NodeJS.ProcessEnv;
   readonly executablePath: string;
+  readonly getLoginItemSettings: (options?: {
+    readonly path?: string;
+    readonly args?: string[];
+  }) => LoginItemState;
   readonly homeDirectory: string;
   readonly packaged: boolean;
   readonly platform: NodeJS.Platform;
+  readonly readFile?: (file: string) => string;
   readonly replaceFile?: typeof replacePrivateFileAtomically;
   readonly setLoginItemSettings: (settings: LoginItemSettings) => void;
 }
@@ -59,9 +78,52 @@ export class OpenAtLoginService {
     }
     await (this.#dependencies.replaceFile ?? replacePrivateFileAtomically)(
       filePath,
-      linuxDesktopEntry(this.#dependencies.applicationName, this.#dependencies.executablePath),
+      linuxDesktopEntry(
+        this.#dependencies.applicationName,
+        this.#dependencies.appImagePath ?? this.#dependencies.executablePath,
+      ),
     );
   }
+
+  /**
+   * Whether the system will open Opensteer at login now, which the person may have changed outside
+   * Opensteer: macOS's Login Items, Windows' Startup apps (Task Manager or Settings), or their Linux
+   * desktop's startup applications. Null where it cannot be told.
+   */
+  systemEnabled(): boolean | null {
+    const dependencies = this.#dependencies;
+    if (!dependencies.packaged) return null;
+    switch (dependencies.platform) {
+      case "darwin":
+        return dependencies.getLoginItemSettings().openAtLogin;
+      case "win32":
+        return dependencies.getLoginItemSettings({
+          path: dependencies.executablePath,
+          args: [hiddenDesktopLaunchArgument],
+        }).executableWillLaunchAtLogin;
+      case "linux":
+        return this.#linuxAutostartEnabled();
+      default:
+        return null;
+    }
+  }
+
+  #linuxAutostartEnabled(): boolean | null {
+    let entry: string;
+    try {
+      entry = (this.#dependencies.readFile ?? readUtf8)(
+        linuxAutostartPath(this.#dependencies.environment, this.#dependencies.homeDirectory),
+      );
+    } catch (error) {
+      return nodeErrorCode(error) === "ENOENT" ? false : null;
+    }
+    // Desktops turn an autostart entry off in place: `Hidden=true`, or GNOME's own switch.
+    return !/^(?:Hidden=true|X-GNOME-Autostart-enabled=false)\s*$/mu.test(entry);
+  }
+}
+
+function readUtf8(file: string): string {
+  return readFileSync(file, "utf8");
 }
 
 const OpenAtLoginRecordSchema = z.object({
@@ -217,13 +279,9 @@ function linuxDesktopEntry(applicationName: string, executablePath: string): str
     "[Desktop Entry]",
     "Type=Application",
     `Name=${name}`,
-    `Exec=${desktopExecArgument(executable)} ${hiddenDesktopLaunchArgument}`,
+    `Exec=${desktopEntryExecArgument(executable)} ${hiddenDesktopLaunchArgument}`,
     "Terminal=false",
     "X-GNOME-Autostart-enabled=true",
     "",
   ].join("\n");
-}
-
-function desktopExecArgument(value: string): string {
-  return `"${value.replace(/[\\`"$]/gu, "\\$&")}"`;
 }

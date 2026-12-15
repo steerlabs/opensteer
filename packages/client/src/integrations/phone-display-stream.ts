@@ -1,5 +1,4 @@
 import { deviceDriverKey } from "../host/device-projection.js";
-import { computerAppIdentityKey } from "@opensteer/integration-core";
 import type { NativeViewerSource } from "../host/surfaces.js";
 import {
   DisplayInputEventSchema,
@@ -20,7 +19,11 @@ import {
   type DisplayViewerServerMessage,
   type DisplayViewerState,
 } from "@opensteer/protocol/display-stream";
-import type { MachineSummary } from "@opensteer/protocol";
+import {
+  computerUseSessionAppKey,
+  computerUseSessionApps,
+  type MachineSummary,
+} from "@opensteer/protocol";
 import type { HostClient, HostSnapshot } from "../host/client.js";
 import type { WebSocketClient } from "../host/host-session-client.js";
 import { canWatchComputer } from "./computer-reasons.js";
@@ -1141,8 +1144,11 @@ export function computerDisplayScope(
               session.sessionId === source.sessionId &&
               (source.appKey === undefined
                 ? session.display
-                : !session.display &&
-                  session.apps.some((app) => computerAppIdentityKey(app) === source.appKey)),
+                : // A task Watch names its app by the session's bounded key, on any OS.
+                  !session.display &&
+                  computerUseSessionApps(session).some(
+                    (app) => computerUseSessionAppKey(app) === source.appKey,
+                  )),
           )
         : candidate.computerUse?.ownerViews?.some(
             (view) =>

@@ -9,14 +9,18 @@ import {
 } from "@opensteer/protocol";
 import {
   agentSessionGuardsCapability,
+  runnerOffersProtectedInputFeature,
+  runnerComputerUseNeedsInputSeat,
+  runnerSupportsComputerUse,
   pluginServersCapability,
   pluginServersPhoneReason,
   pluginServersUpdateReason,
   type DisplayProducerSource,
-  type MacWindowTarget,
+  type NativeWindowTarget,
   type DisplayStreamReason,
   type HostIntegrationsMediaStop,
   type HostIntegrationsMediaUplink,
+  type PhysicalInputSeatLease,
 } from "@opensteer/protocol";
 import { randomUUID } from "node:crypto";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -39,7 +43,10 @@ import {
 import { type ComputerAppIdentity } from "@opensteer/integration-core/computer-app";
 import { type IntegrationServerId } from "@opensteer/integration-core/ids";
 import { type IntegrationToolEffect } from "@opensteer/integration-core/effect";
-import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
+import {
+  computerAppServesPlatform,
+  isComputerAppDefinition,
+} from "@opensteer/integration-core/computer-app";
 import type { RunnerAuxiliaryStream, RunnerStreamLossReason } from "@opensteer/orchestration";
 import {
   computerUseRequestMayHaveEffect,
@@ -285,13 +292,13 @@ export type NativeMediaEvent = Extract<
 >;
 
 type DisplayResolutionReply = {
-  readonly target: MacWindowTarget | null;
+  readonly target: NativeWindowTarget | null;
   readonly windowId?: WindowId | undefined;
   readonly reason?: DisplayStreamReason | undefined;
 };
 
 export type DisplayResolution =
-  | { readonly target: MacWindowTarget; readonly windowId: WindowId }
+  | { readonly target: NativeWindowTarget; readonly windowId: WindowId }
   | { readonly target: null; readonly reason: DisplayStreamReason };
 
 export interface ComputerUseSendInput {
@@ -1776,7 +1783,7 @@ export class ComputerAppHub {
     if (message.type === "runner.integrations.status") {
       const module = entry.stream.identity.modules?.integrations;
       entry.loginText =
-        module?.platform !== "ios" &&
+        runnerOffersProtectedInputFeature(module, "loginText") &&
         module?.loginText === 1 &&
         message.loginText &&
         (module.platform !== "android" ||
@@ -2227,8 +2234,29 @@ export class ComputerAppHub {
     return (
       this.passwordSignInSupported(runnerId) &&
       entry?.stream.identity.modules.integrations?.cardUse === 1 &&
+      runnerOffersProtectedInputFeature(entry.stream.identity.modules.integrations, "cardUse") &&
       entry.stream.identity.modules.browser?.cardFill === 1
     );
+  }
+
+  /**
+   * Whether acting on this computer takes its one Physical Input Seat: its driver can act only
+   * through the person's shared pointer and keyboard (a Windows or Linux desktop). A Mac's
+   * helper acts in the background and never needs one.
+   */
+  inputSeatRequired(target: ComputerTargetId): boolean {
+    return runnerComputerUseNeedsInputSeat(
+      this.#targetEntry(target)?.stream.identity.modules.integrations,
+    );
+  }
+
+  /**
+   * The Physical Input Seat this computer's driver last reported (on its `macos-app` status
+   * entry), or null when it reports none: the driver's own lease id, holder and consent expiry,
+   * which the Host's seat bookkeeping reconciles to rather than inventing its own.
+   */
+  reportedInputSeat(target: ComputerTargetId): PhysicalInputSeatLease | null {
+    return this.appStatus(target, "macos-app")?.inputSeat ?? null;
   }
 
   /**
@@ -2605,6 +2633,11 @@ export class ComputerAppHub {
         readonly fence: RunnerAuxiliaryFrameFence & { readonly module: "integrations" };
         readonly route?: DeviceDriverRoute | undefined;
         readonly mac?: true;
+        /**
+         * Its windows stream through the native window relay: a Mac's helper, or a Windows or
+         * Linux computer's v12 driver. `mac` stays only a Mac's (its owner-input and helper paths).
+         */
+        readonly nativeWindow?: true;
         readonly editingVersion?: 1;
         readonly displayCut?: 1;
         readonly sharedInput?: 1;
@@ -2632,14 +2665,21 @@ export class ComputerAppHub {
         : "unsupported";
     }
     if (module?.platform === "ios") return null;
+    const nativeWindow =
+      module?.platform === "darwin" ||
+      ((module?.platform === "win32" || module?.platform === "linux") &&
+        runnerSupportsComputerUse(module));
     if (
       stream.fence.module !== "integrations" ||
       (module?.platform !== "android" &&
-        (module?.platform !== "darwin" ||
-          module.macWindowVideoVersion !== 1 ||
-          !macWindowVideoOwnerViewVersions.includes(
-            this.#targetEntry(runnerId)?.ownerViewVersion ?? 0,
-          ))) ||
+        (!nativeWindow ||
+          module?.macWindowVideoVersion !== 1 ||
+          // Owner views are a Mac's; a Windows or Linux driver streams a task's window when its
+          // Runner reports the display available, which its media pipe decides.
+          (module.platform === "darwin" &&
+            !macWindowVideoOwnerViewVersions.includes(
+              this.#targetEntry(runnerId)?.ownerViewVersion ?? 0,
+            )))) ||
       !this.#targetEntry(runnerId)?.displayAvailable ||
       runnerIntegrationsCompatibilityReason(module) !== null
     )
@@ -2650,14 +2690,14 @@ export class ComputerAppHub {
       ...(module.platform === "android" && module.sharedInput === 1
         ? { sharedInput: 1 as const }
         : {}),
-      ...((module.platform === "android" || module.platform === "darwin") &&
-      module.displayProfile === 1
+      ...((module.platform === "android" || nativeWindow) && module.displayProfile === 1
         ? { displayProfile: 1 as const }
         : {}),
       ...(module.platform === "android" && module.phoneOwnerControl === 1
         ? { phoneOwnerControl: 1 as const }
         : {}),
       ...(module.platform === "darwin" ? { mac: true as const } : {}),
+      ...(nativeWindow ? { nativeWindow: true as const } : {}),
       ...(module.platform === "android" && module.editing === 1 && module.displayCut === 1
         ? { displayCut: 1 as const }
         : {}),
@@ -2691,7 +2731,7 @@ export class ComputerAppHub {
       !entry ||
       !live ||
       live === "unsupported" ||
-      !live.mac ||
+      !(live.mac || live.nativeWindow) ||
       entry.displayResolutions.size >= 8
     ) {
       return null;
@@ -3315,7 +3355,15 @@ export class ComputerAppHub {
       const definition = getDeviceDefinition(app.definitionId);
       if (!definition || !isComputerAppDefinition(definition)) return [app];
       const platform = integrations?.platform;
-      if (platform && !definition.config.platforms.includes(platform)) return [];
+      // Digest-excluded platforms count: `macos-app` serves Windows and Linux computers too.
+      if (
+        platform &&
+        !computerAppServesPlatform(
+          { id: definition.id, platforms: definition.config.platforms },
+          platform,
+        )
+      )
+        return [];
       const declared = new Set(definition.config.operations.map(({ name }) => name));
       const reported = new Set<string>();
       for (const operation of app.operations) {
@@ -3609,6 +3657,13 @@ function agentPendingCount(entry: AttachedIntegrations): number {
   return entry.pending.size;
 }
 
+/**
+ * Whether two status reports say the same thing, so an unchanged report is not announced again.
+ * Every fact a reader acts on counts: a Windows or Linux desktop's session, its Physical Input
+ * Seat and what its driver offers change without any operation's state changing, and a report
+ * that only moves the seat (taken, yielded, released) must still reach the Host's seat
+ * reconciliation and every page.
+ */
 function sameAppStatus(
   left: readonly MachineAppStatus[],
   right: readonly MachineAppStatus[],
@@ -3621,6 +3676,9 @@ function sameAppStatus(
         other !== undefined &&
         app.definitionId === other.definitionId &&
         app.macSession === other.macSession &&
+        app.desktopSession === other.desktopSession &&
+        sameJson(app.inputSeat, other.inputSeat) &&
+        sameJson(app.desktopCapabilities, other.desktopCapabilities) &&
         app.operations.length === other.operations.length &&
         app.operations.every((operation, operationIndex) => {
           const otherOperation = other.operations[operationIndex];
@@ -3629,11 +3687,30 @@ function sameAppStatus(
             operation.operation === otherOperation.operation &&
             operation.state === otherOperation.state &&
             operation.detail === otherOperation.detail &&
-            operation.remedy === otherOperation.remedy
+            operation.remedy === otherOperation.remedy &&
+            operation.remedyCode === otherOperation.remedyCode &&
+            operation.access === otherOperation.access
           );
         })
       );
     })
+  );
+}
+
+/** Structural equality of two parsed status values, whatever order their keys arrived in. */
+function sameJson(left: unknown, right: unknown): boolean {
+  return stableJson(left) === stableJson(right);
+}
+
+function stableJson(value: unknown): string | undefined {
+  return JSON.stringify(value, (_key, field: unknown) =>
+    typeof field === "object" && field !== null && !Array.isArray(field)
+      ? Object.fromEntries(
+          Object.entries(field as Record<string, unknown>).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0,
+          ),
+        )
+      : field,
   );
 }
 

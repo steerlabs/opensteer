@@ -13,6 +13,7 @@ import {
   deviceAccess,
   AndroidPhoneNavigationSchema,
   runnerIntegrationsCompatibilityReason,
+  runnerComputerUseNeedsInputSeat,
   type ComputerUsePermissions,
   type ComputerUseSessionSummary,
   type ComputerView,
@@ -239,6 +240,78 @@ function projectPhoneComputerUse(
 }
 
 /**
+ * A Windows or Linux computer's computer use, per operation.
+ *
+ * Its driver reports structured remedy codes and its desktop session, never macOS grants,
+ * so `permissions` is always null and nothing here reads a sentence. Viewing and acting
+ * are separate: a desktop that can be seen but not operated keeps `view` ready, and the
+ * summary `state` older clients read follows viewing, with `detail` saying what acting
+ * needs. Nothing is ready while the computer is offline.
+ */
+function projectDesktopComputerUse(
+  entry: MachineAppStatus | undefined,
+  input: {
+    readonly appApproval: "ask" | "automatic";
+    readonly connected: boolean;
+    readonly displayStreamSupported: boolean;
+    readonly sessions: readonly ComputerUseSessionSummary[];
+    readonly sharedDesktopInput: boolean;
+  },
+): MachineComputerUse {
+  const operations = entry?.operations ?? [];
+  const readiness = (act: boolean) => {
+    const own = operations.filter(({ operation }) => (operation === "act") === act);
+    const blocked = own.find(({ state }) => state !== "ready");
+    if (!input.connected || own.length === 0)
+      return { state: "unavailable" as const, detail: entry ? null : desktopNoDriverDetail };
+    if (!blocked) return { state: "ready" as const, detail: null };
+    return {
+      state:
+        blocked.state === "permission-required"
+          ? ("permission-required" as const)
+          : ("unavailable" as const),
+      detail: blocked.detail,
+    };
+  };
+  const view = readiness(false);
+  const act = readiness(true);
+  const remedyCodes = [
+    ...new Set(operations.flatMap(({ remedyCode }) => (remedyCode ? [remedyCode] : []))),
+  ];
+  return {
+    appApproval: input.appApproval,
+    detail: view.state !== "ready" ? view.detail : act.detail,
+    displayStreamSupported: input.displayStreamSupported,
+    permissions: null,
+    sessions: [...input.sessions],
+    state: view.state,
+    desktop: {
+      view: view.state,
+      act: act.state,
+      remedyCodes,
+      ...(input.connected && entry?.desktopSession ? { session: entry.desktopSession } : {}),
+      ...(input.connected && entry?.inputSeat ? { inputSeat: entry.inputSeat } : {}),
+      sharedDesktopInput: input.sharedDesktopInput,
+      ...(input.connected && entry?.desktopCapabilities
+        ? {
+            capabilities: {
+              tree: entry.desktopCapabilities.tree,
+              screenshots: entry.desktopCapabilities.screenshots,
+              // Window video is served only when the signed descriptor promised it.
+              video: entry.desktopCapabilities.video && input.displayStreamSupported,
+              // This Host opens owner views of a Mac's apps and a phone's screen only: a
+              // Windows or Linux app's approval is never an owner view's target here.
+              ownerViews: false,
+            },
+          }
+        : {}),
+    },
+  };
+}
+
+const desktopNoDriverDetail = "Computer use needs the Opensteer desktop app on this computer.";
+
+/**
  * What one computer's row says about computer use.
  *
  * The state is read from the `macos-app` status entry the Mac reports, and the
@@ -258,9 +331,18 @@ function projectComputerUse(
   displayStreamSupported = false,
   facts?: DeviceFacts | null,
   connected = true,
+  integrations?: RunnerModules["integrations"],
 ): MachineComputerUse {
   const { appApproval } = policy;
   const entry = apps?.find(({ definitionId }) => definitionId === computerUseDefinitionId);
+  if (integrations?.platform === "win32" || integrations?.platform === "linux")
+    return projectDesktopComputerUse(entry, {
+      appApproval,
+      connected,
+      displayStreamSupported,
+      sessions,
+      sharedDesktopInput: runnerComputerUseNeedsInputSeat(integrations),
+    });
   if (!entry) {
     const accessibility = facts?.permissions.accessibility;
     const screenRecording = facts?.permissions["screen-recording"];
@@ -393,6 +475,7 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
                   input.computerUseDisplayStreamSupported?.get(runner.id) ?? false,
                   visibleFacts,
                   runner.connected,
+                  runner.modules.integrations,
                 );
         const views = input.computerViews?.get(runner.id);
         return projected && views

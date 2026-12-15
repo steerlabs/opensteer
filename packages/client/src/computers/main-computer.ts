@@ -22,6 +22,8 @@ export const mainComputerCopy = {
   "change.title": "Change main computer",
   "change.lead": "Where should Opensteer live?",
   "change.macOnline": "Mac · Online",
+  "change.windowsOnline": "Windows · Online",
+  "change.linuxOnline": "Linux · Online",
   "change.macAsleep": "Asleep. Wake it to choose it.",
   "change.macAway": "Not connected. Open Opensteer on it to choose it.",
   "change.macUpdate": "Update Opensteer on it to choose it.",
@@ -30,7 +32,7 @@ export const mainComputerCopy = {
   "change.cloudPreparing": "Getting ready. You can choose it soon.",
   "change.cloudGet": "Get a Cloud Computer",
   "change.cloudGetDetail": "Always on, even when your Mac sleeps",
-  "change.noMacs": "Add another Mac to Devices to move Opensteer there.",
+  "change.noMacs": "Add another computer to Devices to move Opensteer there.",
   "change.whatHappens": "What happens",
   "change.pause":
     "Agents pause and running tasks stop while Opensteer moves. Keep both computers on until it’s done.",
@@ -197,7 +199,10 @@ export function mainComputerMovedLine(
   return mainComputerWords("moved.title", { target: mainComputerTargetName(status.target) });
 }
 
-/** Where Opensteer could live instead: a choice in Change main computer. */
+/**
+ * Where Opensteer could live instead: a choice in Change main computer. `mac` is any computer
+ * the Opensteer app runs on, a Mac, a Windows PC or a Linux computer, as the Account says it.
+ */
 export interface MainComputerChoice {
   readonly key: string;
   readonly kind: "mac" | "cloud-computer" | "get-cloud-computer";
@@ -214,16 +219,25 @@ export interface MainComputerChoice {
   readonly machine: MachineSummary | null;
 }
 
-function isMac(machine: MachineSummary): boolean {
+/** What an online computer of each platform says, as a Mac always has. */
+const onlineWords = {
+  macos: "change.macOnline",
+  windows: "change.windowsOnline",
+  linux: "change.linuxOnline",
+} as const;
+
+function isDesktopComputer(machine: MachineSummary): boolean {
+  const platform = machine.device?.platform;
   return (
     machine.kind === "computer" &&
-    machine.device?.platform === "macos" &&
+    (platform === "macos" || platform === "windows" || platform === "linux") &&
     !machine.phoneDisplay &&
     !isServiceMachine(machine)
   );
 }
 
-function macChoice(machine: MachineSummary): MainComputerChoice {
+function computerChoice(machine: MachineSummary): MainComputerChoice {
+  const platform = machine.device?.platform;
   const needsUpdate =
     machine.status === "needs-update" ||
     machine.status === "updating" ||
@@ -233,7 +247,11 @@ function macChoice(machine: MachineSummary): MainComputerChoice {
     : isDeviceAsleep(machine)
       ? mainComputerWords("change.macAsleep")
       : machine.status === "online"
-        ? mainComputerWords("change.macOnline")
+        ? mainComputerWords(
+            platform === "windows" || platform === "linux"
+              ? onlineWords[platform]
+              : onlineWords.macos,
+          )
         : mainComputerWords("change.macAway");
   return {
     key: machine.id,
@@ -247,8 +265,8 @@ function macChoice(machine: MachineSummary): MainComputerChoice {
 }
 
 /**
- * Where Opensteer can live: each other Mac of this Opensteer (one asleep or away can't be chosen
- * until it is back), then a Cloud Computer: the one bought for this Opensteer, else Get a Cloud
+ * Where Opensteer can live: each other computer of this Opensteer (one asleep or away can't be
+ * chosen until it is back), then a Cloud Computer: the one bought for this Opensteer, else Get a Cloud
  * Computer. Phones are never listed; nor is a Cloud Computer while Opensteer already runs on one.
  */
 export function mainComputerChoices(input: {
@@ -262,8 +280,8 @@ export function mainComputerChoices(input: {
 }): readonly MainComputerChoice[] {
   const macs = input.machines
     .filter((machine) => machine.id !== input.mainMachineId && machine.kind !== "home")
-    .filter(isMac)
-    .map(macChoice)
+    .filter(isDesktopComputer)
+    .map(computerChoice)
     .sort((a, b) => Number(b.available) - Number(a.available) || a.title.localeCompare(b.title));
   if (input.onCloudComputer) return macs;
   const bought = (input.cloudComputers ?? []).find(

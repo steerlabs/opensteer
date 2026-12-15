@@ -172,6 +172,7 @@ export async function openRunnerAuxiliaryStream(options: {
     ...(welcome.screenDriverStandby === 1 ? { screenDriverStandby: 1 } : {}),
     ...(welcome.loginText === 1 ? { loginText: 1 } : {}),
     ...(welcome.macSessionVersion === 1 ? { macSessionVersion: 1 } : {}),
+    ...(welcome.computerUseDriver === 12 ? { computerUseDriver: 12 } : {}),
     ...(welcome.passwordSignIn === 2 ? { passwordSignIn: 2 } : {}),
     ...(welcome.browserWireVersion ? { browserWireVersion: welcome.browserWireVersion } : {}),
     ...(welcome.passkeys === 1 ? { passkeys: 1 } : {}),

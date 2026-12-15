@@ -86,6 +86,7 @@ import {
   type RunnerDescriptor,
   type RunnerEnrollmentCredential,
   type RunnerHarnessDriver,
+  type RunnerIntegrationsModule,
   type RunnerMachineFacts,
   type RunnerOperationalReport,
   type RunnerToHostMessage,
@@ -112,7 +113,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { randomUUID, sign } from "node:crypto";
 import WebSocket, { type RawData } from "ws";
 import { ComputerAppModuleHandler } from "../computer-apps/module-handler.js";
-import type { PreparedIntegrationsModule } from "../computer-apps/prepare.js";
+import { descriptorSignature, type PreparedIntegrationsModule } from "../computer-apps/prepare.js";
 import type { PreparedMessagingModule } from "../messaging/prepare.js";
 import { BoundedRunnerInbox } from "../runtime/bounded-inbox.js";
 import {
@@ -255,6 +256,7 @@ function computerAppModuleHandler(
         }
       : {}),
     ...(integrations.computerUse ? { computerUse: integrations.computerUse } : {}),
+    ...(integrations.windowVideo ? { windowVideo: integrations.windowVideo } : {}),
     ...(integrations.phoneScreens ? { phoneScreens: integrations.phoneScreens } : {}),
     hostTransport,
     localMcp: integrations.localMcp,
@@ -386,7 +388,8 @@ export class ReconnectingHostConnection {
   readonly #fullDiskAccessProbe: FullDiskAccessProbeOptions;
   readonly #identityStore: ReconnectingHostConnectionOptions["identityStore"];
   readonly #computerUse: PreparedIntegrationsModule["computerUse"];
-  readonly #integrationsDescriptor: PreparedIntegrationsModule["descriptor"] | undefined;
+  readonly #computerUseOnMac: boolean;
+  readonly #integrationsModule: PreparedIntegrationsModule | undefined;
   /**
    * Provider work belongs to the Runner process, not one Host connection.
    * Keeping this handler across reconnects preserves its concurrency accounting
@@ -472,6 +475,9 @@ export class ReconnectingHostConnection {
   /** The last agent-stop notice sent, settled whether or not it reached the Home. */
   /** The engines the current socket's hello advertised; see `recheckEngines`. */
   #advertisedEngines: { readonly signature: string; readonly socket: WebSocket } | undefined;
+  /** The integrations descriptor the current socket's hello advertised; see `recheckIntegrations`. */
+  #advertisedIntegrations: { readonly signature: string; readonly socket: WebSocket } | undefined;
+  #integrationsRecheckTimer: ReturnType<typeof setTimeout> | undefined;
   /** The work this socket is serving, so a recheck can see whether any is still queued. */
   #work: { readonly socket: WebSocket; readonly work: RunnerWorkSession } | undefined;
   /** This Runner hung up itself to say hello again, which is not a failure. */
@@ -512,8 +518,10 @@ export class ReconnectingHostConnection {
     this.#logger = options.logger;
     this.#machineFacts =
       options.machineFacts ?? new MachineFactsSampler({ platform: this.#platform });
-    this.#integrationsDescriptor = options.integrationsModule?.descriptor;
+    this.#integrationsModule = options.integrationsModule;
+    options.integrationsModule?.onDescriptorChanged?.(() => this.recheckIntegrations());
     this.#computerUse = options.integrationsModule?.computerUse;
+    this.#computerUseOnMac = options.integrationsModule?.descriptor.platform === "darwin";
     this.#integrationsHandler = options.integrationsModule
       ? computerAppModuleHandler(
           options.integrationsModule,
@@ -823,6 +831,45 @@ export class ReconnectingHostConnection {
     advertised.socket.close(1000, "Runner engines changed");
   }
 
+  #clearIntegrationsRecheckTimer(): void {
+    if (this.#integrationsRecheckTimer === undefined) return;
+    clearTimeout(this.#integrationsRecheckTimer);
+    this.#integrationsRecheckTimer = undefined;
+  }
+
+  /** The integrations descriptor as this computer can state it now. */
+  #integrationsDescriptorNow(module: PreparedIntegrationsModule): RunnerIntegrationsModule {
+    return module.currentDescriptor?.() ?? module.descriptor;
+  }
+
+  /**
+   * Says hello again when what this computer's integrations can do changed after the hello: a
+   * Windows or Linux driver that answered only after the Runner's start probe gave up, and so
+   * was advertised without the window video it streams. Like `recheckEngines`, it waits for the
+   * Host commands this socket is still serving.
+   */
+  recheckIntegrations(): void {
+    this.#clearIntegrationsRecheckTimer();
+    const advertised = this.#advertisedIntegrations;
+    const module = this.#integrationsModule;
+    if (!advertised || !module || advertised.socket !== this.#socket) return;
+    if (advertised.socket.readyState !== WebSocket.OPEN) return;
+    if (descriptorSignature(this.#integrationsDescriptorNow(module)) === advertised.signature)
+      return;
+    const serving = this.#work;
+    if (serving?.socket === advertised.socket && !serving.work.settled()) {
+      this.#integrationsRecheckTimer = setTimeout(() => {
+        this.#integrationsRecheckTimer = undefined;
+        this.recheckIntegrations();
+      }, 2_000);
+      this.#integrationsRecheckTimer.unref?.();
+      return;
+    }
+    this.#reconnectForEngines = true;
+    this.#logger.info("This computer's integrations changed; reconnecting to tell the Host");
+    advertised.socket.close(1000, "Runner integrations changed");
+  }
+
   /** Connects and serves once; `session.servedMs` says how long it served after authenticating. */
   async #connectOnce(signal: AbortSignal, session: { servedMs?: number }): Promise<void> {
     const socket = this.#hostTransport.webSocket(hostInternalRoutePaths.runners, {
@@ -979,6 +1026,10 @@ export class ReconnectingHostConnection {
         this.#advertisedEngines = undefined;
         this.#clearEngineRecheckTimer();
       }
+      if (this.#advertisedIntegrations?.socket === socket) {
+        this.#advertisedIntegrations = undefined;
+        this.#clearIntegrationsRecheckTimer();
+      }
       if (sink) {
         await this.#onDisconnected?.();
         await this.#agents?.runtime.connectionLost(sink);
@@ -1080,6 +1131,10 @@ export class ReconnectingHostConnection {
     this.#advertisedEngines = advertisedDrivers
       ? { signature: engineSignature(advertisedDrivers), socket }
       : undefined;
+    const advertisedIntegrations = descriptor.modules.integrations;
+    this.#advertisedIntegrations = advertisedIntegrations
+      ? { signature: descriptorSignature(advertisedIntegrations), socket }
+      : undefined;
     this.#logger.info("Runner connected to Host", {
       connectionGeneration: response.connectionGeneration,
       environmentId: this.#identity.environmentId,
@@ -1173,7 +1228,9 @@ export class ReconnectingHostConnection {
               },
             }
           : {}),
-        ...(this.#integrationsDescriptor ? { integrations: this.#integrationsDescriptor } : {}),
+        ...(this.#integrationsModule
+          ? { integrations: this.#integrationsDescriptorNow(this.#integrationsModule) }
+          : {}),
         ...(this.#messagingDescriptor ? { messaging: this.#messagingDescriptor } : {}),
         ...(this.#shellModule ? { shell: this.#shellDescriptor(this.#shellModule) } : {}),
       },
@@ -1234,8 +1291,11 @@ export class ReconnectingHostConnection {
           : this.#probeFullDiskAccess().catch(() =>
               options.startup ? undefined : this.#fullDiskAccess,
             ),
-      this.#computerUse?.permissions().catch(() => null),
-      this.#computerUse?.dataGrants().catch(() => null),
+      // macOS grants and Apple data grants are a Mac's facts. A Windows or Linux driver's
+      // remedies travel as structured codes on the integrations status instead, never as
+      // "Screen Recording" or "Accessibility" on a computer that has neither.
+      this.#computerUseOnMac ? this.#computerUse?.permissions().catch(() => null) : undefined,
+      this.#computerUseOnMac ? this.#computerUse?.dataGrants().catch(() => null) : undefined,
     ]);
     if (fda !== undefined) permissions["full-disk-access"] = fda ? "granted" : "denied";
     if (cuPerms) {

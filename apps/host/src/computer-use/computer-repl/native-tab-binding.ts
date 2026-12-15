@@ -3,7 +3,7 @@ import { computerConnectionDeviceId, type DeviceComputerConnection } from "../de
 import type { DeviceId, RunnerId } from "@opensteer/core";
 import { isPhoneDisplayDefinitionId } from "@opensteer/core";
 import { ComputerUseTabBindingSchema } from "@opensteer/protocol";
-import { computerAppIdentitiesEqual } from "@opensteer/integration-core";
+import { computerAppIdentitiesEqual, computerConnectionApp } from "@opensteer/integration-core";
 import type { TabServicePort } from "../../tabs/ports.js";
 import type { RunToolScope } from "../../agents/run-tool-tokens.js";
 import type { NativeReplTabTarget } from "../native-tab-targets.js";
@@ -69,7 +69,7 @@ export async function bindNativeTab(
       computerConnectionDeviceId(entry) === target.computerId &&
       (target.kind === "phone"
         ? isPhoneDisplayDefinitionId(entry.definitionId)
-        : entry.computer.app && computerAppIdentitiesEqual(entry.computer.app, target.app)),
+        : computerAppIdentitiesEqual(computerConnectionApp(entry.computer), target.app)),
   );
   const blocked = await options.blocked?.(target);
   if (blocked)

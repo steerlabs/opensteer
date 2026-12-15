@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { access, constants } from "node:fs/promises";
+import path from "node:path";
 import type { PrivateFilesystem } from "@opensteer/client/connections";
 import {
   DesktopTailscaleShareResultSchema,
@@ -15,6 +16,23 @@ const maximumRecordBytes = 4_096;
 /** Ports Tailscale serves HTTPS on without extra setup; Opensteer takes the first one free. */
 const httpsPorts = [443, 8443] as const;
 type HttpsPort = (typeof httpsPorts)[number];
+
+/**
+ * Where Tailscale's Windows installer puts its command line: the 64-bit Program Files, which
+ * `ProgramW6432` names even to a 32-bit process.
+ */
+export function windowsTailscaleExecutable(
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  const programFiles = ["PROGRAMW6432", "PROGRAMFILES"]
+    .map((name) =>
+      Object.entries(env)
+        .find(([key]) => key.toUpperCase() === name)?.[1]
+        ?.trim(),
+    )
+    .find((value) => value && path.win32.isAbsolute(value));
+  return path.win32.join(programFiles ?? "C:\\Program Files", "Tailscale", "tailscale.exe");
+}
 
 export interface TailscaleCommandOutput {
   readonly stderr: string;
@@ -212,6 +230,8 @@ export interface TailscaleShareOptions {
   readonly recordPath: string;
   readonly files: Pick<PrivateFilesystem, "readFile" | "removeFile" | "writeFileAtomic">;
   readonly platform?: NodeJS.Platform;
+  /** The environment that names Program Files on Windows; this process's by default. */
+  readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly executableExists?: (path: string) => Promise<boolean>;
 }
 
@@ -223,6 +243,7 @@ export interface TailscaleShareOptions {
  */
 export class TailscaleShare {
   readonly #command: TailscaleCommand;
+  readonly #environment: Readonly<Record<string, string | undefined>>;
   readonly #executableExists: (path: string) => Promise<boolean>;
   readonly #files: TailscaleShareOptions["files"];
   readonly #platform: NodeJS.Platform;
@@ -239,6 +260,7 @@ export class TailscaleShare {
 
   constructor(options: TailscaleShareOptions) {
     this.#command = options.command;
+    this.#environment = options.environment ?? process.env;
     this.#executableExists =
       options.executableExists ??
       ((path) =>
@@ -424,10 +446,17 @@ export class TailscaleShare {
     }
   }
 
-  /** The Mac app's bundled command line first, then `tailscale` on the person's PATH. */
+  /**
+   * The installed app's own command line first (the Mac app's bundled one, or the one Tailscale's
+   * Windows installer puts in Program Files), then `tailscale` on the person's PATH.
+   */
   async #executable(): Promise<string | null> {
     if (this.#platform === "darwin" && (await this.#executableExists(macAppExecutable))) {
       return macAppExecutable;
+    }
+    if (this.#platform === "win32") {
+      const installed = windowsTailscaleExecutable(this.#environment);
+      return (await this.#executableExists(installed)) ? installed : "tailscale.exe";
     }
     return this.#platform === "darwin" || this.#platform === "linux" ? "tailscale" : null;
   }

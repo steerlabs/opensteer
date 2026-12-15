@@ -16,6 +16,9 @@ linux:
       Name: Opensteer
       StartupWMClass: Opensteer
   executableName: opensteer
+# electron-updater replaces an installed AppImage in place only when its name carries no version.
+appImage:
+  artifactName: opensteer-${arch}.${ext}
 deb:
   packageName: opensteer
 

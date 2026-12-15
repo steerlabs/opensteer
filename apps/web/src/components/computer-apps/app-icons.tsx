@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
-import type { ComputerAppIdentity } from "@opensteer/protocol";
+import type { DesktopAppIdentity } from "@opensteer/integration-core/computer-app";
 import type { HostClient } from "@opensteer/client/host";
 import { useAppIcon as useSharedAppIcon } from "@opensteer/client/react";
 
@@ -18,7 +18,7 @@ export function AppIconProvider({
 /** The app's own icon from its Mac; an initial is drawn until an authorized read answers. */
 export function useAppIcon(
   machineId: string | null | undefined,
-  identity: ComputerAppIdentity,
+  identity: DesktopAppIdentity,
 ): string | null {
   return useSharedAppIcon(useContext(AppIconContext), machineId, identity);
 }
@@ -30,7 +30,8 @@ export function AppMark({
   machineId,
 }: {
   readonly iconPng?: string | undefined;
-  readonly identity: ComputerAppIdentity;
+  /** A Mac app, or a Windows or Linux app, which is drawn as its initial. */
+  readonly identity: DesktopAppIdentity;
   /** The Mac the app is on, to read its real icon from; its initial until then. */
   readonly machineId?: string | null | undefined;
 }) {

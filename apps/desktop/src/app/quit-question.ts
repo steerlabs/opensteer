@@ -1,4 +1,4 @@
-import { menuBarWords } from "@opensteer/client/computers";
+import { menuBarPlatformText, menuBarWords } from "@opensteer/client/computers";
 import type { BrowserWindow, BrowserWindowConstructorOptions, MessageBoxOptions } from "electron";
 import { auxiliaryWindowOptions } from "./auxiliary-window.js";
 import type { QuitConfirmation } from "./background-mode.js";
@@ -50,7 +50,7 @@ export function parentedQuitQuestion(options: {
         defaultId: 1,
         cancelId: 1,
         message,
-        detail,
+        detail: menuBarPlatformText(detail, process.platform),
         signal,
       });
       options.shown?.();

@@ -22,6 +22,7 @@ export const unreleasedPaths = [
   ".github/dependabot.yml",
   ".github/workflows/ci.yml",
   ".github/workflows/agent-context-budget.yml",
+  ".github/workflows/desktop-packages.yml",
   ".github/actions/ci-browser/**",
   ".github/actions/ci-changes/**",
   ".github/actions/ci-setup/**",

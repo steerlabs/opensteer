@@ -11,8 +11,9 @@ import {
   setPrivateFileMode,
 } from "@opensteer/shared/privateFiles";
 import { safeMessage } from "@opensteer/shared/safeMessage";
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
 import type { RunnerLogger } from "../host/host-connection.js";
@@ -36,7 +37,7 @@ export interface MachineAccessRoutes {
   /** Fitted with the notice, so the notice names exactly what ssh_config addresses. */
   readonly inventory: MachineAccessRunContext;
   readonly notice: string;
-  readonly platform: "darwin" | "linux";
+  readonly platform: "darwin" | "linux" | "win32";
 }
 
 export type MachineAccessPlan = MachineAccessRoutes | MachineAccessUnavailable;
@@ -93,7 +94,7 @@ export interface MachineAccessValidationHook {
 
 /**
  * Whether this Run can reach the relay socket. Any engine is eligible on
- * macOS and Linux — the Runner's launch probe verifies the actual relay
+ * macOS, Linux and Windows — the Runner's launch probe verifies the actual relay
  * socket and `ssh` shim before the engine starts — except a driver whose own
  * command sandbox deterministically blocks AF_UNIX outside `full-access`
  * (`requiresFullAccess: true`, e.g. Codex).
@@ -103,7 +104,7 @@ export function machineAccessUnavailableReason(
   accessMode: ThreadAccessMode,
   options?: { readonly requiresFullAccess?: boolean },
 ): MachineAccessUnavailableReason | undefined {
-  if (platform !== "darwin" && platform !== "linux") return "platform";
+  if (platform !== "darwin" && platform !== "linux" && platform !== "win32") return "platform";
   if (options?.requiresFullAccess && accessMode !== "full-access") return "driver-access-mode";
   return undefined;
 }
@@ -135,15 +136,16 @@ export async function planMachineAccess(options: {
       ? { requiresFullAccess: options.requiresFullAccess }
       : undefined,
   );
-  if (ineligible || (platform !== "darwin" && platform !== "linux")) {
+  if (ineligible || (platform !== "darwin" && platform !== "linux" && platform !== "win32")) {
     return { reason: ineligible ?? "platform" };
   }
   // What the note lists is what the ssh config addresses: one fitted list
   // feeds both, so the note never names a computer the Run cannot reach.
   const inventory = fitMachineAccessNotice(options.machineAccess);
   if (inventory.machines.length === 0) return { reason: "none-reachable" };
-  const path = options.environment.PATH;
-  const clients = path ? await resolveClientBinaries(path) : undefined;
+  const path =
+    options.environment.PATH ?? (platform === "win32" ? options.environment.Path : undefined);
+  const clients = path ? await resolveClientBinaries(path, platform) : undefined;
   if (!clients) return { reason: "no-ssh" };
   return {
     clients,
@@ -202,7 +204,8 @@ export async function setupMachineAccess(options: {
   readonly wrapProcessLaunch: HarnessProcessLaunchWrapper;
 }): Promise<MachineAccessOutcome> {
   const { plan } = options;
-  const path = options.environment.PATH ?? "";
+  const windows = plan.platform === "win32";
+  const path = options.environment.PATH ?? (windows ? options.environment.Path : undefined) ?? "";
   let launchDirectory: string | undefined;
   let relay: ShellRelay | undefined;
   try {
@@ -213,8 +216,10 @@ export async function setupMachineAccess(options: {
     if (pathContains(canonicalPrivate, canonicalLaunch)) {
       throw new Error("Machine access launch directory resolved inside Runner private state");
     }
-    const relaySocket = join(canonicalLaunch, "relay.sock");
-    if (Buffer.byteLength(relaySocket, "utf8") > relaySocketPathMaxBytes) {
+    const relaySocket = windows
+      ? `opensteer-shell-${randomUUID()}`
+      : join(canonicalLaunch, "relay.sock");
+    if (!windows && Buffer.byteLength(relaySocket, "utf8") > relaySocketPathMaxBytes) {
       throw new Error("Machine access relay socket path must be shorter than 100 UTF-8 bytes");
     }
     const binDirectory = join(canonicalLaunch, "bin");
@@ -231,6 +236,7 @@ export async function setupMachineAccess(options: {
         helperBinary: plan.helperBinary,
         knownHostsPath,
         machines,
+        platform: plan.platform,
         relaySocket,
       }),
     );
@@ -241,6 +247,17 @@ export async function setupMachineAccess(options: {
     for (const name of ["ssh", "scp", "sftp"] as const) {
       const binary = plan.clients[name];
       if (!binary) continue;
+      if (windows) {
+        // OpenSSH and the harness both launch .exe files directly. The
+        // helper forwards argv to the real client with this Run's -F file.
+        await writePrivateFile(join(canonicalLaunch, `${name}.exe.path`), binary);
+        await copyFile(
+          plan.helperBinary,
+          join(binDirectory, `${name}.exe`),
+          constants.COPYFILE_EXCL,
+        );
+        continue;
+      }
       const shim = join(binDirectory, name);
       await writeFile(shim, renderShim(binary, configPath), { mode: 0o700 });
       await setFileMode(shim, 0o700);
@@ -249,7 +266,7 @@ export async function setupMachineAccess(options: {
     const validationTarget = createId("runner");
     relay = new ShellRelay({
       hostTransport: options.hostTransport,
-      socketPath: relaySocket,
+      socketPath: windows ? `\\\\.\\pipe\\${relaySocket}` : relaySocket,
       validationTarget,
     });
     await relay.start();
@@ -325,17 +342,21 @@ export function renderSshConfig(options: {
   readonly knownHostsPath: string;
   readonly machines: readonly MachineAccessRunMachine[];
   readonly relaySocket: string;
+  readonly platform?: NodeJS.Platform;
 }): string {
+  const windows = (options.platform ?? process.platform) === "win32";
   const blocks = options.machines.map((machine) => {
-    const proxyCommand = `${shellQuote(escapeSshTokens(options.helperBinary))} ssh-proxy --relay ${shellQuote(
-      escapeSshTokens(options.relaySocket),
-    )} %h`;
+    const proxyCommand = windows
+      ? `${sshToken(options.helperBinary.replaceAll("\\", "/"))} ssh-proxy --relay ${sshToken(options.relaySocket)} %h`
+      : `${shellQuote(escapeSshTokens(options.helperBinary))} ssh-proxy --relay ${shellQuote(
+          escapeSshTokens(options.relaySocket),
+        )} %h`;
     return [
       `Host ${machine.alias}`,
       `  HostName ${machine.runnerId}`,
       "  User opensteer",
       `  ProxyCommand ${proxyCommand}`,
-      `  UserKnownHostsFile ${sshToken(options.knownHostsPath)}`,
+      `  UserKnownHostsFile ${sshToken(windows ? options.knownHostsPath.replaceAll("\\", "/") : options.knownHostsPath)}`,
       "  StrictHostKeyChecking yes",
       "  CheckHostIP no",
       "  IdentitiesOnly yes",
@@ -352,7 +373,7 @@ export function renderSshConfig(options: {
       "  RequestTTY no",
       "  ServerAliveInterval 15",
       "  ServerAliveCountMax 3",
-      "  GlobalKnownHostsFile /dev/null",
+      windows ? "  GlobalKnownHostsFile none" : "  GlobalKnownHostsFile /dev/null",
       "  KnownHostsCommand none",
       "  VerifyHostKeyDNS no",
       "  UpdateHostKeys no",
@@ -618,7 +639,12 @@ export function renderMachineAccessNotice(
           (a.alias < b.alias ? -1 : a.alias > b.alias ? 1 : 0),
       )
       .map((machine) => {
-        const platform = machine.platform === "darwin" ? "macOS" : "Linux";
+        const platform =
+          machine.platform === "darwin"
+            ? "macOS"
+            : machine.platform === "win32"
+              ? "Windows"
+              : "Linux";
         const status =
           machine.status === "online" ? "online" : machine.lastSeenAt ? "offline" : "never seen";
         const details = [
@@ -627,7 +653,14 @@ export function renderMachineAccessNotice(
           ...(machine.home ? ["Home computer"] : []),
           ...(machine.live ? [formatLiveMachineFacts(machine.live)] : []),
         ].join(", ");
-        const shares = renderMachineNoticeShares(machine.shares);
+        const shares = renderMachineNoticeShares(
+          machine.platform === "win32"
+            ? machine.shares.map((share) => ({
+                ...share,
+                path: `/${share.path.replaceAll("\\", "/")}`,
+              }))
+            : machine.shares,
+        );
         return `- ${machine.alias} (${details}): ${shares}; commands ${machine.commands ? "allowed" : "off"}; port forwarding ${machine.forwarding ? "allowed" : "off"}${renderMachineNoticeFullAccess(machine)}.`;
       }),
   ];
@@ -747,11 +780,12 @@ async function collectProbeOutput(stream: AsyncIterable<Buffer>): Promise<string
 
 async function resolveClientBinaries(
   path: string,
+  platform: NodeJS.Platform,
 ): Promise<{ readonly scp?: string; readonly sftp?: string; readonly ssh: string } | undefined> {
   const [ssh, scp, sftp] = await Promise.all([
-    findExecutable("ssh", path),
-    findExecutable("scp", path),
-    findExecutable("sftp", path),
+    findExecutable(platform === "win32" ? "ssh.exe" : "ssh", path),
+    findExecutable(platform === "win32" ? "scp.exe" : "scp", path),
+    findExecutable(platform === "win32" ? "sftp.exe" : "sftp", path),
   ]);
   if (!ssh) return undefined;
   return {
@@ -819,7 +853,7 @@ function assertSingleLinePath(value: string): void {
 
 function parseSshG(output: string): Readonly<Record<string, string>> {
   const parsed: Record<string, string> = {};
-  for (const line of output.split("\n")) {
+  for (const line of output.split(/\r?\n/u)) {
     const space = line.indexOf(" ");
     if (space > 0) parsed[line.slice(0, space)] ??= line.slice(space + 1);
   }

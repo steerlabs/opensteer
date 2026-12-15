@@ -152,7 +152,13 @@ function reconcileAlerts(options?: {
       const connection = byId.get(options.notifySourceId);
       const state = connection ? displayState(connection) : null;
       const copy =
-        connection && state ? heldNotificationCopy(connection.deploymentName, state) : null;
+        connection && state
+          ? heldNotificationCopy(
+              connection.deploymentName,
+              state,
+              state === "route-changed" ? await localComputerName() : undefined,
+            )
+          : null;
       if (connection && copy) {
         await chrome.notifications
           .create(`${heldNotificationPrefix}${connection.sourceId}`, {
@@ -817,15 +823,28 @@ async function exportSite(
 const shareNotificationPrefix = "share\n";
 const heldNotificationPrefix = "held\n";
 
+async function localComputerName(): Promise<string> {
+  try {
+    const { os } = await chrome.runtime.getPlatformInfo();
+    if (os === "mac") return "Mac";
+    if (os === "win") return "Windows PC";
+    if (os === "linux") return "Linux computer";
+  } catch {
+    // The notification also works without platform information.
+  }
+  return "computer";
+}
+
 function heldNotificationCopy(
   deploymentName: string,
   state: ConnectionState,
+  computer = "computer",
 ): { readonly title: string; readonly message: string } | null {
   switch (state) {
     case "route-changed":
       return {
         title: `Reconnect Chrome to ${deploymentName}`,
-        message: "Open Opensteer on this Mac and sign in so Chrome can reconnect.",
+        message: `Open Opensteer on this ${computer} and sign in so Chrome can reconnect.`,
       };
     case "update-required":
       return {
@@ -957,7 +976,7 @@ function existingFor(
 }
 
 /**
- * Asks the Opensteer desktop app on this Mac for a fresh invitation over
+ * Asks the Opensteer desktop app on this computer for a fresh invitation over
  * Chrome Native Messaging and completes the challenge/registration flow.
  */
 async function connectViaNativeHost(options?: { readonly force?: boolean }): Promise<void> {

@@ -1,7 +1,10 @@
+import { execFile, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { access, copyFile, link, mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { app, autoUpdater as nativeUpdater, powerMonitor } from "electron";
-import { autoUpdater } from "electron-updater";
+import { AppImageUpdater, DebUpdater, autoUpdater } from "electron-updater";
 import {
   DesktopUpdateChannelSchema,
   type DesktopUpdateChannel,
@@ -21,7 +24,8 @@ import { z } from "zod";
 /**
  * Hands a locally downloaded update to Squirrel.Mac after clean desktop shutdown.
  * Registers `update-downloaded` before `quitAndInstall()` so `markArmed()` runs
- * before MacUpdater invokes Squirrel's quit-and-install.
+ * before MacUpdater invokes Squirrel's quit-and-install. Windows and Linux install
+ * from the downloaded installer or package instead: see `handOffInstallerUpdate`.
  */
 export async function handOffDesktopUpdate(options: {
   readonly isReady: () => boolean;
@@ -32,6 +36,7 @@ export async function handOffDesktopUpdate(options: {
   if (!options.isReady()) throw new Error("The desktop update is no longer ready.");
   if (options.verifyArchive && !(await options.verifyArchive()))
     throw new Error("The desktop update archive is no longer available.");
+  if (process.platform !== "darwin") return handOffInstallerUpdate(options);
   await new Promise<void>((_resolve, reject) => {
     if (!options.isReady()) {
       reject(new Error("The desktop update is no longer ready."));
@@ -56,6 +61,316 @@ export async function handOffDesktopUpdate(options: {
       reject(error);
     }
   });
+}
+
+/**
+ * electron-updater's Windows and Linux updaters start the install themselves, then announce
+ * `before-quit-for-update` on Electron's autoUpdater and quit; a failure before that arrives as
+ * their "error" event. The person already asked to restart, so the install is silent and the
+ * new version starts when it finishes.
+ */
+async function handOffInstallerUpdate(options: {
+  readonly isReady: () => boolean;
+  readonly destroyWindows: () => void;
+  readonly controls: DesktopUpdateHandoffControls;
+}): Promise<void> {
+  await new Promise<void>((_resolve, reject) => {
+    if (!options.isReady()) {
+      reject(new Error("The desktop update is no longer ready."));
+      return;
+    }
+    options.destroyWindows();
+    const stopListening = () => {
+      autoUpdater.off("error", onError);
+      nativeUpdater.off("before-quit-for-update", onArmed);
+    };
+    const onError = (error: unknown) => {
+      stopListening();
+      reject(error instanceof Error ? error : new Error("Desktop update install failed."));
+    };
+    const onArmed = () => {
+      stopListening();
+      options.controls.markArmed();
+    };
+    autoUpdater.once("error", onError);
+    nativeUpdater.once("before-quit-for-update", onArmed);
+    installDownloadedUpdate(options.controls).catch(onError);
+  });
+}
+
+async function installDownloadedUpdate(controls: DesktopUpdateHandoffControls): Promise<void> {
+  if (autoUpdater instanceof DebUpdater) return installDebInBackground(autoUpdater, controls);
+  if (autoUpdater instanceof AppImageUpdater) relaunchWithoutInheritedDescriptors(autoUpdater);
+  autoUpdater.quitAndInstall(true, true);
+}
+
+type SpawnLog = (command: string, args?: string[], ...rest: unknown[]) => Promise<boolean>;
+
+/**
+ * Electron holds the AppImage runtime's keepalive pipe and some files without O_CLOEXEC, and a
+ * relaunched AppImage inherits them, so the old runtime and its FUSE mount never exit. bash
+ * (AppRun already needs it; dash cannot close multi-digit descriptors) closes them before it
+ * execs the new AppImage. `-p` keeps BASH_ENV and exported functions out of this helper only.
+ */
+const closeInheritedDescriptorsThenExec =
+  'for fd in /proc/self/fd/*; do fd=${fd##*/}; case $fd in *[!0-9]*|[012]) ;; *) eval "exec $fd>&-" ;; esac; done; exec "$@"';
+
+function relaunchWithoutInheritedDescriptors(updater: AppImageUpdater): void {
+  const spawnLog = (AppImageUpdater.prototype as unknown as { spawnLog: SpawnLog }).spawnLog;
+  (updater as unknown as { spawnLog: SpawnLog }).spawnLog = function (command, args = [], ...rest) {
+    return spawnLog.call(
+      this,
+      "bash",
+      ["-p", "-c", closeInheritedDescriptorsThenExec, command, command, ...args],
+      ...rest,
+    );
+  };
+}
+
+/** The DebUpdater internals the background install reuses, as electron-updater 6.8 has them. */
+interface DebUpdaterInternals {
+  readonly installerPath: string | null;
+  readonly downloadedUpdateHelper: {
+    readonly downloadedFileInfo: unknown;
+    readonly file?: string | null;
+  } | null;
+  quitAndInstallCalled: boolean;
+  readonly app: { relaunch(): void };
+  readonly _logger: { warn(message: string): void };
+  hasCommand(command: string): boolean;
+  detectPackageManager(managers: string[]): string;
+  runCommandWithSudoIfNeeded(commandWithArgs: string[]): string;
+  spawnSyncLog(command: string, args?: string[], environment?: object): string;
+  sanitizeEnvPath(environmentPath: string): string;
+  doInstall(options: { readonly isForceRunAfter: boolean }): boolean;
+}
+
+const execFileAsync = promisify(execFile);
+const debInstallHandoffTimeoutMs = 10 * 60_000;
+const debCommandStderrLimitBytes = 16 * 1024;
+
+class DebCommandError extends Error {
+  readonly code: number | null;
+  readonly stderr: string;
+
+  constructor(code: number | null, stderr: string) {
+    super(`The package install exited with code ${code}.`);
+    this.name = "DebCommandError";
+    this.code = code;
+    this.stderr = stderr;
+  }
+}
+
+/**
+ * Whether a failed `dpkg -i` should be followed by `apt-get install -f -y`.
+ * Auth dismissal (`pkexec` 126/127), missing files, or general command errors must
+ * NOT trigger `apt-get install -f -y` (which can exit 0 without installing anything).
+ */
+export function shouldRepairDebDependencies(code: number | null, stderr: string): boolean {
+  if (code !== 1) return false;
+  return /dependency problems|depends on|unmet dependencies|unconfigured/iu.test(stderr);
+}
+
+/** Parses `dpkg-query -W -f=${Status}\t${Version}` output and verifies the expected version is installed. */
+export function isDebVersionInstalled(dpkgQueryOutput: string, expectedVersion: string): boolean {
+  const [status = "", installedVersion = ""] = dpkgQueryOutput.trim().split("\t");
+  return (
+    status.trim() === "install ok installed" && installedVersion.trim() === expectedVersion.trim()
+  );
+}
+
+/**
+ * Returns the unescaped filesystem path for `dpkg-deb` verification.
+ * `LinuxUpdater.installerPath` backslash-escapes spaces and shell metacharacters for
+ * `shell: true` installs; raw `execFile` calls must read `downloadedUpdateHelper.file`.
+ */
+export function rawDebInstallerPath(
+  updater: Pick<DebUpdaterInternals, "installerPath" | "downloadedUpdateHelper">,
+): string | null {
+  const unescaped = updater.downloadedUpdateHelper?.file;
+  if (typeof unescaped === "string" && unescaped.length > 0) return unescaped;
+  return updater.installerPath;
+}
+
+/** Prepends `env LC_ALL=C LANG=C` so `dpkg`/`apt-get` stderr stays English even across pkexec/sudo. */
+export function withCLocaleCommand(commandWithArgs: readonly string[]): string[] {
+  return ["env", "LC_ALL=C", "LANG=C", ...commandWithArgs];
+}
+
+async function verifyInstalledDebPackage(installerPath: string): Promise<void> {
+  const cLocaleEnv = { ...process.env, LC_ALL: "C", LANG: "C" };
+  const { stdout: debMeta } = await execFileAsync(
+    "dpkg-deb",
+    ["-f", installerPath, "Package", "Version"],
+    { timeout: 10_000, env: cLocaleEnv },
+  );
+  const packageName = /^Package:\s*(.+)$/mu.exec(debMeta)?.[1]?.trim();
+  const expectedVersion = /^Version:\s*(.+)$/mu.exec(debMeta)?.[1]?.trim();
+  if (!packageName || !expectedVersion) {
+    throw new Error("Could not read package metadata from the downloaded .deb update.");
+  }
+  const { stdout: installed } = await execFileAsync(
+    "dpkg-query",
+    ["-W", "-f=${Status}\\t${Version}", packageName],
+    { timeout: 10_000, env: cLocaleEnv },
+  );
+  if (!isDebVersionInstalled(installed, expectedVersion)) {
+    throw new Error(
+      `The .deb update did not install ${packageName} ${expectedVersion} (${installed.trim() || "not installed"}).`,
+    );
+  }
+}
+
+/**
+ * DebUpdater runs pkexec or sudo and dpkg through spawnSync, which freezes the main process for
+ * the whole polkit prompt and install. This resolves the exact command it would run (its sudo
+ * choice, quoting and PATH) and runs that in the background instead.
+ */
+function runWithSudoInBackground(
+  updater: DebUpdaterInternals,
+  commandWithArgs: string[],
+): Promise<void> {
+  let resolved: { readonly command: string; readonly args: string[] } | undefined;
+  updater.spawnSyncLog = function (command, args = [], environment) {
+    if (command === "command")
+      return DebUpdater.prototype["spawnSyncLog" as keyof DebUpdater].call(
+        this,
+        command,
+        args,
+        environment,
+      ) as string;
+    resolved = { command, args };
+    return "";
+  };
+  try {
+    updater.runCommandWithSudoIfNeeded(withCLocaleCommand(commandWithArgs));
+  } finally {
+    delete (updater as Partial<DebUpdaterInternals>).spawnSyncLog;
+  }
+  if (!resolved) return Promise.reject(new Error("The package install command is unavailable."));
+  const { command, args } = resolved;
+  return new Promise<void>((resolvePromise, rejectPromise) => {
+    const child = spawn(command, args, {
+      env: {
+        ...process.env,
+        LC_ALL: "C",
+        LANG: "C",
+        PATH: updater.sanitizeEnvPath(process.env.PATH ?? ""),
+      },
+      shell: true,
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    const stderrChunks: Buffer[] = [];
+    let stderrBytes = 0;
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderrBytes >= debCommandStderrLimitBytes) return;
+      const slice = chunk.subarray(0, debCommandStderrLimitBytes - stderrBytes);
+      stderrChunks.push(slice);
+      stderrBytes += slice.byteLength;
+    });
+    child.once("error", rejectPromise);
+    child.once("close", (status) => {
+      if (status === 0) resolvePromise();
+      else rejectPromise(new DebCommandError(status, Buffer.concat(stderrChunks).toString("utf8")));
+    });
+  });
+}
+
+async function installDebInBackground(
+  debUpdater: DebUpdater,
+  controls?: DesktopUpdateHandoffControls,
+): Promise<void> {
+  const updater = debUpdater as unknown as DebUpdaterInternals;
+  if (updater.quitAndInstallCalled) throw new Error("The desktop update is already installing.");
+  const installerPath = updater.installerPath;
+  const rawPath = rawDebInstallerPath(updater);
+  if (
+    installerPath === null ||
+    rawPath === null ||
+    updater.downloadedUpdateHelper?.downloadedFileInfo == null
+  )
+    throw new Error("The desktop update package is no longer available.");
+  if (!updater.hasCommand("dpkg") && !updater.hasCommand("apt"))
+    throw new Error("Neither dpkg nor apt is available to install the desktop update.");
+  // Record only the first command: this runner never throws, so upstream's fallback never runs.
+  let install: string[] | undefined;
+  DebUpdater.installWithCommandRunner(
+    updater.detectPackageManager(["dpkg", "apt"]) as "dpkg" | "apt",
+    installerPath,
+    (commandWithArgs) => {
+      install ??= commandWithArgs;
+    },
+    updater._logger as never,
+  );
+  if (!install) throw new Error("The desktop update package has no install command.");
+  const command = install;
+  controls?.extendHandoff?.(debInstallHandoffTimeoutMs);
+  updater.quitAndInstallCalled = true;
+  try {
+    await runWithSudoInBackground(updater, command).catch((error: unknown) => {
+      if (
+        command[0] !== "dpkg" ||
+        !(error instanceof DebCommandError) ||
+        !shouldRepairDebDependencies(error.code, error.stderr)
+      ) {
+        throw error;
+      }
+      updater._logger.warn(
+        "dpkg reported unmet dependencies for the update; repairing dependencies with apt-get",
+      );
+      return runWithSudoInBackground(updater, ["apt-get", "install", "-f", "-y"]);
+    });
+    await verifyInstalledDebPackage(rawPath);
+  } finally {
+    updater.quitAndInstallCalled = false;
+  }
+  // The package is verified installed: electron-updater's own quitAndInstall relaunches and quits.
+  updater.doInstall = function ({ isForceRunAfter }) {
+    if (isForceRunAfter) this.app.relaunch();
+    return true;
+  };
+  try {
+    debUpdater.quitAndInstall(true, true);
+  } finally {
+    delete (updater as Partial<DebUpdaterInternals>).doInstall;
+  }
+}
+
+/** How this Linux copy was installed, as electron-updater decides which updater to load. */
+function linuxUpdatePackage(): "appimage" | "deb" | null {
+  if (process.env.APPIMAGE) return "appimage";
+  try {
+    const packageType = readFileSync(path.join(process.resourcesPath, "package-type"), "utf8");
+    return packageType.trim() === "deb" ? "deb" : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The release platforms that update themselves, as `desktop-update-policy.ts` stages them. */
+const updatingPlatforms = new Set(["darwin/arm64", "win32/x64", "linux/x64"]);
+
+/** Why this copy cannot update itself, or null when it can. */
+export function desktopUpdateUnavailableReason(input: {
+  readonly packaged: boolean;
+  readonly platform: NodeJS.Platform;
+  readonly architecture: string;
+  readonly hasFeed: boolean;
+  readonly inApplicationsFolder: () => boolean;
+  readonly linuxPackage: () => "appimage" | "deb" | null;
+}): DesktopUpdateUnavailableReason | null {
+  if (input.platform === "darwin") {
+    // Preserve exact pre-existing macOS unavailable-reason classifications.
+    if (!input.packaged || input.architecture !== "arm64" || !input.hasFeed) return "unsupported";
+    if (!input.inApplicationsFolder()) return "outside-applications";
+    return null;
+  }
+  if (!input.packaged) return "development";
+  if (!updatingPlatforms.has(`${input.platform}/${input.architecture}`)) return "unsupported";
+  if (!input.hasFeed) return "policy";
+  if (input.platform === "linux" && input.linuxPackage() === null)
+    return "linux-package-unsupported";
+  return null;
 }
 
 export interface DesktopUpdateAction {
@@ -164,6 +479,8 @@ function updateFailureReason(error: unknown): "downgrade" | "other" | "signature
   // Squirrel.Mac's designated-requirement check for the downloaded bundle.
   if (parsed.data.domain === "SQRLCodeSignatureErrorDomain") return "signature";
   const message = parsed.data.message ?? "";
+  // The NSIS updater's Authenticode publisher check for the downloaded installer.
+  if (message.includes("is not signed by the application owner")) return "signature";
   // Squirrel.Mac's ElectronSquirrelPreventDowngrades refusal for an older bundle.
   if (
     message.includes("ElectronSquirrelPreventDowngrades") &&
@@ -224,18 +541,15 @@ export class DesktopUpdater {
     this.#log = options.log;
     this.#installRecordPath = options.installRecordPath;
     this.#preference = options.preference ?? { channel: "stable", save: async () => undefined };
-    const supportedPlatform =
-      app.isPackaged &&
-      process.platform === "darwin" &&
-      process.arch === "arm64" &&
-      options.updates !== undefined;
-    const inApplications = supportedPlatform && app.isInApplicationsFolder();
-    this.#enabled = supportedPlatform && inApplications;
-    const unavailableReason: DesktopUpdateUnavailableReason | null = this.#enabled
-      ? null
-      : supportedPlatform
-        ? "outside-applications"
-        : "unsupported";
+    const unavailableReason = desktopUpdateUnavailableReason({
+      packaged: app.isPackaged,
+      platform: process.platform,
+      architecture: process.arch,
+      hasFeed: options.updates !== undefined,
+      inApplicationsFolder: () => app.isInApplicationsFolder(),
+      linuxPackage: linuxUpdatePackage,
+    });
+    this.#enabled = unavailableReason === null;
     this.#state = {
       status: this.#enabled ? "idle" : "unavailable",
       unavailableReason,
@@ -563,7 +877,7 @@ export class DesktopUpdater {
     const pendingDir = path.dirname(filePath);
     const backupPath = path.join(
       path.dirname(pendingDir),
-      `.opensteer-retained-${process.pid}-${crypto.randomUUID()}.zip`,
+      `.opensteer-retained-${process.pid}-${crypto.randomUUID()}${path.extname(filePath)}`,
     );
     try {
       await link(filePath, backupPath);

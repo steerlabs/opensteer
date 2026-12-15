@@ -36,8 +36,10 @@ import {
   agentHomeFilesCapability,
   triggerStopGenerationCapability,
   runnerEnvironmentIds,
+  runnerIntegrationsProtocolVersion,
   RunnerToHostMessageSchema,
   type RunnerCommand,
+  type RunnerIntegrationsModule,
   type RunnerConnectionFence,
   type RunnerAppResult,
   type RunnerMachineFacts,
@@ -1561,6 +1563,142 @@ describe("ReconnectingHostConnection reconnect timers", () => {
       await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
     }
   }, 20_000);
+
+  it("says hello again when its integrations descriptor changes after the hello", async () => {
+    // A Windows or Linux driver that answered only after the Runner's boot probe gave up was
+    // advertised without its window video; its first description restates the module.
+    const environmentId = createId("environment");
+    const runnerId = createId("runner");
+    const bootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
+    const abort = new AbortController();
+    const server = createServer();
+    await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+    const address = server.address() as AddressInfo;
+    const webSockets = new WebSocketServer({ perMessageDeflate: false, server });
+    const advertised: unknown[] = [];
+    webSockets.on("connection", (socket, request) => {
+      if (request.url !== "/internal/v1/runners") {
+        socket.close();
+        return;
+      }
+      const generation = advertised.length + 1;
+      socket.send(
+        JSON.stringify({
+          challengeId: RunnerChallengeIdSchema.parse(`rch_${randomUUID()}`),
+          expiresAt: new Date(Date.now() + 30_000).toISOString(),
+          hostSessionId: randomUUID(),
+          nonce: randomUUID(),
+          proofFormatVersion: 2,
+          runEventsVersion: 2,
+          type: "host.challenge",
+        }),
+      );
+      socket.on("message", (raw) => {
+        const message = RunnerToHostMessageSchema.parse(JSON.parse(raw.toString("utf8")));
+        if (message.type !== "runner.enroll" && message.type !== "runner.authenticate") return;
+        advertised.push(message.descriptor.modules.integrations);
+        socket.send(
+          JSON.stringify({
+            bootId: message.descriptor.bootId,
+            connectionGeneration: generation,
+            connectionId: RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`),
+            connectionLeaseId: RunnerConnectionLeaseIdSchema.parse(`rls_${randomUUID()}`),
+            runnerId: message.descriptor.runnerId,
+            allowedModules: ["integrations"],
+            connectionLeaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+            environmentIds: runnerEnvironmentIds(message.descriptor),
+            heartbeatIntervalMs: 60_000,
+            serverTime: new Date().toISOString(),
+            type: "host.welcome",
+          }),
+        );
+      });
+    });
+    const pair = generateKeyPairSync("ed25519");
+    const identity = {
+      createdAt: new Date().toISOString(),
+      environmentId,
+      lastConnectionGeneration: 0,
+      privateKey: pair.privateKey,
+      publicKey: pair.publicKey,
+      publicKeyPem: pair.publicKey.export({ format: "pem", type: "spki" }).toString(),
+      runnerId,
+      version: 3 as const,
+    };
+    const initial = {
+      platform: "linux",
+      protocolVersion: runnerIntegrationsProtocolVersion,
+      computerUseVersion: 2,
+    } as const;
+    let current: RunnerIntegrationsModule = initial;
+    const listeners = new Set<() => void>();
+    const info = vi.fn();
+    let connected = 0;
+    const connection = new ReconnectingHostConnection({
+      bootId,
+      config: {
+        browserBridge: undefined,
+        dataDirectory: "/tmp/opensteer-integrations-descriptor-test",
+        deploymentShape: { kind: "personal" },
+        enrollmentToken: "i".repeat(32),
+        environmentId,
+        hostUrl: new URL(`http://127.0.0.1:${address.port}`),
+        maxConcurrentTriggerPrograms: 4,
+        mode: "development",
+        modules: ["integrations"],
+        name: "Linux desktop",
+        nodeExecutable: process.execPath,
+        runnerId,
+        runnerKind: "local",
+      } as unknown as RunnerConfig,
+      identity,
+      identityStore: {
+        acceptHostConnection: async ({ connectionGeneration }) => ({
+          ...identity,
+          lastConnectionGeneration: connectionGeneration,
+        }),
+      },
+      integrationsModule: {
+        descriptor: initial,
+        currentDescriptor: () => current,
+        onDescriptorChanged: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        localMcp: new LocalMcpServers(),
+        providers: [],
+      },
+      logger: { error: () => undefined, info },
+      onConnected: () => {
+        connected += 1;
+      },
+      platform: "linux",
+      runtimeVersion: "test",
+    });
+    const running = connection.run(abort.signal);
+    try {
+      const restated = "This computer's integrations changed; reconnecting to tell the Host";
+      await vi.waitFor(() => expect(connected).toBe(1));
+      expect(advertised).toEqual([initial]);
+      // Nothing new: the connection is kept. The check is synchronous, so it would have
+      // decided to reconnect by now.
+      for (const listener of listeners) listener();
+      expect(info).not.toHaveBeenCalledWith(restated);
+
+      current = { ...initial, macWindowVideoVersion: 1, displayProfile: 1 };
+      for (const listener of listeners) listener();
+      expect(info).toHaveBeenCalledWith(restated);
+      await vi.waitFor(() => expect(connected).toBe(2));
+      expect(advertised).toEqual([initial, current]);
+    } finally {
+      abort.abort(new Error("test complete"));
+      await running.catch(() => undefined);
+      connection.close();
+      for (const client of webSockets.clients) client.terminate();
+      await new Promise<void>((resolvePromise) => webSockets.close(() => resolvePromise()));
+      await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
+    }
+  });
 
   it("reopens a module stream whose lease expires without dropping the connection", async () => {
     // A helper runtime that cannot renew its stream lease is a helper runtime

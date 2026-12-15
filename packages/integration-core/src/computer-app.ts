@@ -13,38 +13,157 @@ export type ComputerAppPlatform = z.infer<typeof ComputerAppPlatformSchema>;
 export const ComputerAppPlatformViewSchema = ComputerAppPlatformSchema;
 export type ComputerAppPlatformView = z.infer<typeof ComputerAppPlatformViewSchema>;
 
+/**
+ * The operating systems a computer-app definition is served on beyond the
+ * `config.platforms` its catalog entry lists, kept outside the definition on
+ * purpose.
+ *
+ * A definition's digest is the hash of the whole definition, and every
+ * approval, grant, pending request and installation a person already has is
+ * pinned to it. `macos-app` serving Windows and Linux computers is additive
+ * platform support, not a change to what a Mac owner approved, so it never
+ * enters the definition: the Mac entry stays byte-for-byte the one every
+ * existing approval names, and this one table is the only place the wider
+ * platform list is read from (see {@link computerAppServedPlatforms}).
+ */
+const digestExcludedPlatforms: Readonly<Record<string, readonly ComputerAppPlatform[]>> = {
+  // Through the desktop app's Driver Protocol v12 driver; acting there uses the shared pointer.
+  "macos-app": ["win32", "linux"],
+};
+
+/**
+ * Every platform a definition is served on: its catalog `platforms`, then the
+ * digest-excluded additions for its id. Gates that admit a computer to a
+ * definition read this, never `config.platforms` alone.
+ */
+export function computerAppServedPlatforms(definition: {
+  readonly id: string;
+  readonly platforms: readonly ComputerAppPlatform[];
+}): readonly ComputerAppPlatform[] {
+  const additions = digestExcludedPlatforms[definition.id] ?? [];
+  return [...new Set([...definition.platforms, ...additions])];
+}
+
+/** Whether a computer of this platform serves the definition, including digest-excluded additions. */
+export function computerAppServesPlatform(
+  definition: { readonly id: string; readonly platforms: readonly ComputerAppPlatform[] },
+  platform: ComputerAppPlatform,
+): boolean {
+  return computerAppServedPlatforms(definition).includes(platform);
+}
+
 export {
   ComputerAppBundleIdSchema,
   ComputerAppTeamIdSchema,
   ComputerAppIdentitySchema,
   ComputerAppIdentityViewSchema,
+  DesktopAppIdentitySchema,
+  DesktopAppPlatformSchema,
+  LinuxDesktopAppIdentitySchema,
+  MacAppIdentitySchema,
+  MacosDesktopAppIdentitySchema,
+  PortableDesktopAppIdentitySchema,
+  PortableDesktopAppIdentityViewSchema,
+  WindowsDesktopAppIdentitySchema,
+  canonicalDesktopAppIdentity,
+  joinDesktopAppIdentity,
+  splitDesktopAppIdentity,
+  splitDesktopAppSlotValid,
+  desktopAppIdentitiesEqual,
+  desktopAppKey,
+  desktopAppKeyFromStorageKey,
+  desktopAppPlatform,
+  desktopAppSigner,
+  desktopAppStorageKey,
+  macAppIdentityOf,
+  parseDesktopAppKey,
+  parseStoredDesktopAppIdentity,
+  taggedDesktopAppIdentity,
+  type CanonicalDesktopAppIdentity,
   type ComputerAppIdentity,
+  type DesktopAppIdentity,
+  type DesktopAppPlatform,
+  type LinuxDesktopAppIdentity,
+  type MacAppIdentity,
+  type MacosDesktopAppIdentity,
+  type ParsedDesktopAppKey,
+  type PortableDesktopAppIdentity,
+  type SplitDesktopAppIdentity,
+  type WindowsDesktopAppIdentity,
 } from "@opensteer/core";
-import { type ComputerAppIdentity } from "@opensteer/core";
+import {
+  desktopAppIdentitiesEqual,
+  desktopAppStorageKey,
+  joinDesktopAppIdentity,
+  splitDesktopAppSlotValid,
+  type CanonicalDesktopAppIdentity,
+  type ComputerAppIdentity,
+  type DesktopAppIdentity,
+  type PortableDesktopAppIdentity,
+} from "@opensteer/core";
+
+/** A split app slot as every pre-Windows wire spells it: a Mac app, or `app: null` beside a portable one. */
+export interface ComputerAppSlot {
+  readonly app: ComputerAppIdentity | null;
+  readonly desktopApp?: PortableDesktopAppIdentity | undefined;
+}
 
 /**
- * The uniqueness key of one approved app.
+ * The one app a computer connection — or any split `{ app, desktopApp }` slot
+ * — names, in canonical form: a Windows or Linux app from `desktopApp`, else
+ * the Mac app in `app`, else none.
+ *
+ * Every Host and store path that executes, revalidates, looks up, places or
+ * records a connection reads its app through here, never `computer.app`
+ * alone: `app` is the Mac-only slot older readers parse, and a Windows or
+ * Linux connection always holds `app: null`.
+ */
+export function computerConnectionApp(
+  computer: ComputerAppSlot | null | undefined,
+): CanonicalDesktopAppIdentity | null {
+  if (!computer) return null;
+  return computer.desktopApp ?? computer.app ?? null;
+}
+
+/**
+ * Normalizes a split `{ app, desktopApp }` slot at ingress into the canonical
+ * identity carried internally, refusing a slot that names two apps.
+ */
+export function canonicalComputerAppSlot(slot: {
+  readonly app?: ComputerAppIdentity | null | undefined;
+  readonly desktopApp?: PortableDesktopAppIdentity | undefined;
+}): CanonicalDesktopAppIdentity | null {
+  const split = {
+    app: slot.app ?? null,
+    ...(slot.desktopApp === undefined ? {} : { desktopApp: slot.desktopApp }),
+  };
+  if (!splitDesktopAppSlotValid(split))
+    throw new Error("An approval names one app: a Mac app or a Windows or Linux app, never both");
+  return joinDesktopAppIdentity(split);
+}
+
+/**
+ * The uniqueness key of one approved app, as it is stored.
  *
  * macOS resolves bundle identifiers case-insensitively, so two spellings must
  * never become two approvals, two connections and two grants for one app. The
  * team and the display name are recorded facts about the app, never part of
  * the key: an app that is re-signed or renamed stays the same connection.
+ *
+ * A Mac app's key is its lowercased bundle identifier, exactly as before; a
+ * Windows or Linux app's is its `windows:` / `linux:` app key, so neither ever
+ * borrows `bundleId` (see `desktopAppStorageKey`).
  */
-export function computerAppIdentityKey(identity: ComputerAppIdentity): string {
-  return identity.bundleId.toLowerCase();
+export function computerAppIdentityKey(identity: DesktopAppIdentity): string {
+  return desktopAppStorageKey(identity);
 }
 
 /** Whether two values name the same complete reviewed identity; bundle-id case is not identity. */
 export function computerAppIdentitiesEqual(
-  left: ComputerAppIdentity | null,
-  right: ComputerAppIdentity | null,
+  left: DesktopAppIdentity | null,
+  right: DesktopAppIdentity | null,
 ): boolean {
-  if (left === null || right === null) return left === right;
-  return (
-    computerAppIdentityKey(left) === computerAppIdentityKey(right) &&
-    left.displayName === right.displayName &&
-    left.teamId === right.teamId
-  );
+  return desktopAppIdentitiesEqual(left, right);
 }
 
 export const ComputerAppOperationSchema = z.strictObject({

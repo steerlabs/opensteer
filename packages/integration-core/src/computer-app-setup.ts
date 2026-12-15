@@ -9,7 +9,13 @@ import {
   UserIdSchema,
   requestReasonMaxLength,
 } from "@opensteer/core";
-import { ComputerAppIdentitySchema, ComputerAppIdentityViewSchema } from "./computer-app.js";
+import {
+  ComputerAppIdentitySchema,
+  ComputerAppIdentityViewSchema,
+  PortableDesktopAppIdentitySchema,
+  PortableDesktopAppIdentityViewSchema,
+  splitDesktopAppSlotValid,
+} from "./computer-app.js";
 import { IntegrationServerIdSchema } from "./ids.js";
 import { IntegrationAccessSchema, type IntegrationAccess } from "./access.js";
 import { LocalMcpLaunchSchema, LocalMcpLaunchViewSchema } from "./local-mcp.js";
@@ -48,6 +54,11 @@ const computerAppSetupRequestShapeSchema = z.strictObject({
   kind: z.enum(["app", "policy", "server"]),
   policyAppApproval: z.literal("automatic").nullable(),
   app: ComputerAppIdentitySchema.nullable(),
+  /**
+   * A Windows or Linux app, with `app: null`; absent for a Mac app and for every
+   * request that names no app, so a Mac request reads byte-for-byte as before.
+   */
+  desktopApp: PortableDesktopAppIdentitySchema.optional(),
   /** Only a `kind: "server"` request names one; every other kind has none. */
   server: LocalMcpServerSetupSchema.nullable().default(null),
   reason: z.string().max(requestReasonMaxLength).nullable(),
@@ -60,11 +71,14 @@ const computerAppSetupRequestShapeSchema = z.strictObject({
 function validComputerAppSetupKind(request: {
   readonly access: IntegrationAccess;
   readonly app: unknown;
+  readonly desktopApp?: unknown;
   readonly definitionId: string;
   readonly kind: "app" | "policy" | "server";
   readonly policyAppApproval: "automatic" | null;
   readonly server: { readonly serverId: string } | null;
 }): boolean {
+  if (!splitDesktopAppSlotValid(request)) return false;
+  if (request.kind !== "app" && request.desktopApp !== undefined) return false;
   if (request.kind === "server") {
     return (
       request.server !== null &&
@@ -90,6 +104,7 @@ export const ComputerAppSetupRequestViewSchema = z.object({
   ...computerAppSetupRequestShapeSchema.shape,
   server: z.object(localMcpServerSetupShape).nullable(),
   app: ComputerAppIdentityViewSchema.nullable(),
+  desktopApp: PortableDesktopAppIdentityViewSchema.optional(),
 });
 /** Transient owner-only review; callers must not persist it in client snapshots. */
 export const ComputerAppSetupReviewRequestViewSchema = z.object({
@@ -103,6 +118,8 @@ const computerAppSetupInputSchema = z.strictObject({
   kind: z.literal("app"),
   access: IntegrationAccessSchema,
   app: ComputerAppIdentitySchema.nullable(),
+  /** A Windows or Linux app, with `app: null`. */
+  desktopApp: PortableDesktopAppIdentitySchema.optional(),
   definitionId: z.string().min(1).max(64),
   runnerId: RunnerIdSchema,
 });

@@ -30,7 +30,7 @@ import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFil
  *
  * Release inputs are never downloaded here. Release CI supplies the reviewed
  * PostgreSQL and Node distributions, and the macOS/Windows release identity
- * signs every Mach-O artifact before its digest is pinned, because the manifest
+ * signs every Mach-O or PE artifact before its digest is pinned, because the manifest
  * digest is immutable once packaging starts.
  */
 import { spawn } from "node:child_process";
@@ -43,6 +43,7 @@ import {
   open,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
   writeFile,
@@ -70,7 +71,9 @@ import { pluginEngineExternals } from "../../../scripts/plugin-engine/node-build
 import { runnerBuildPlugins } from "../../../scripts/runner-build-options.js";
 import { stagePluginEngineRuntime } from "../../../scripts/plugin-engine/stage-runtime.js";
 import { hostProcessEntries } from "../../host/src/process-entries.js";
+import { signWindowsProgram, windowsSignedPrograms } from "./windows-signing.cjs";
 import { postgresReleaseVersion } from "./postgres-release-version.js";
+import { pnpmInvocation } from "../../../scripts/pnpm-invocation.js";
 
 const {
   signingKeychainArguments,
@@ -240,50 +243,37 @@ async function main(): Promise<void> {
       )),
     );
     artifacts.push(...(await stageSharpRuntime(staging, targetOs, targetArch)));
-    const pluginArtifacts = await stagePluginRuntime(staging, targetOs, targetArch, postgresSource);
+    const pluginArtifacts = await stagePluginRuntime(
+      staging,
+      targetOs,
+      targetArch,
+      windowsVcRuntimeDirectories(process.env, postgresSource),
+    );
     artifacts.push(...pluginArtifacts);
     // The bridge carries the Host's plugin framework, which only its build produces.
-    await timePhase("runtime.plugin-framework", () =>
-      run(
-        process.platform === "win32" ? "pnpm.cmd" : "pnpm",
-        ["--filter", "apps", "build"],
-        repositoryRoot,
-      ),
-    );
-    await run(
-      process.platform === "win32" ? "pnpm.cmd" : "pnpm",
-      [
-        "exec",
-        "tsx",
-        "scripts/plugin-engine/prepare-host.ts",
-        path.join(staging, layout.pluginBridge),
-      ],
-      repositoryRoot,
-    );
+    await timePhase("runtime.plugin-framework", () => runPnpm(["--filter", "apps", "build"]));
+    await runPnpm([
+      "exec",
+      "tsx",
+      "scripts/plugin-engine/prepare-host.ts",
+      path.join(staging, layout.pluginBridge),
+    ]);
     await rm(path.join(staging, `${layout.pluginBridge}.map`), { force: true });
     artifacts.push(...(await pluginBridgeArtifacts(staging)));
     await timePhase("runtime.extension", () =>
-      run(
-        process.platform === "win32" ? "pnpm.cmd" : "pnpm",
-        ["--filter", "@opensteer/browser-extension", "build"],
-        repositoryRoot,
-      ),
+      runPnpm(["--filter", "@opensteer/browser-extension", "build"]),
     );
     await timePhase("runtime.web", () =>
-      run(
-        process.platform === "win32" ? "pnpm.cmd" : "pnpm",
-        [
-          "--filter",
-          "@opensteer/web",
-          "exec",
-          "vite",
-          "build",
-          "--outDir",
-          webBuildDirectory,
-          "--emptyOutDir",
-        ],
-        repositoryRoot,
-      ),
+      runPnpm([
+        "--filter",
+        "@opensteer/web",
+        "exec",
+        "vite",
+        "build",
+        "--outDir",
+        webBuildDirectory,
+        "--emptyOutDir",
+      ]),
     );
     if (!existsSync(path.join(webBuildDirectory, "browser-extension.zip"))) {
       throw new Error("Personal runtime Web distribution is missing the Chrome extension.");
@@ -296,7 +286,7 @@ async function main(): Promise<void> {
     });
     artifacts.push(...webArtifacts, { mode: "data", path: layout.webManifest });
 
-    const interpreter = `${layout.interpreter}${executableSuffix}`;
+    const interpreter = personalRuntimeInterpreter(targetOs);
     await stageFile(interpreterSource, path.join(staging, interpreter));
     artifacts.push({ mode: "executable", path: interpreter });
 
@@ -393,15 +383,7 @@ async function main(): Promise<void> {
       )),
     );
 
-    if (targetOs === "darwin") {
-      await assertNoExternalDarwinDependencies(staging, artifacts);
-    }
-
-    if (targetOs === "darwin") {
-      await timePhase("runtime.sign", () =>
-        signMachOArtifacts(staging, artifacts, personalRuntimeSigningIdentity()),
-      );
-    }
+    await prepareStagedPrograms(staging, artifacts, targetOs, postgresVersion);
 
     const workerd = pluginArtifacts.find((artifact) => artifact.mode === "executable");
     if (workerd)
@@ -425,7 +407,6 @@ async function main(): Promise<void> {
           repositoryRoot,
         );
       } else {
-        await setFileMode(staged, 0o755);
         version = await capture(staged, ["--version"], repositoryRoot);
       }
       if (version !== entry.runtime.expectedVersion) {
@@ -539,6 +520,49 @@ async function main(): Promise<void> {
   }
 }
 
+/** Finalize the executable bytes and permissions before the first staged probe or digest. */
+export async function prepareStagedPrograms(
+  staging: string,
+  artifacts: readonly StagedArtifact[],
+  targetOs: TargetOperatingSystem,
+  postgresVersion: string,
+): Promise<void> {
+  // Every file is staged 0644. The probes below and the bundle's own launchers execute these,
+  // so they become executable before anything runs them (signing sets the same mode on macOS).
+  if (targetOs !== "win32") {
+    for (const artifact of artifacts)
+      if (artifact.mode === "executable")
+        await setFileMode(path.join(staging, ...artifact.path.split("/")), 0o755);
+  }
+
+  if (targetOs === "win32" && process.env.OPENSTEER_DESKTOP_RELEASE === "1") {
+    await timePhase("runtime.sign", async () => {
+      for (const program of windowsSignedPrograms({ files: artifacts }))
+        await signWindowsProgram(path.join(staging, ...program.split("/")));
+    });
+  }
+
+  if (targetOs === "darwin") {
+    await assertNoExternalDarwinDependencies(staging, artifacts);
+    await timePhase("runtime.sign", () =>
+      signMachOArtifacts(staging, artifacts, personalRuntimeSigningIdentity()),
+    );
+  }
+
+  // The staged server must start from inside the bundle: on Windows its DLLs, and on Linux its
+  // runtime library path, are only proven by running the copy rather than the source.
+  if (targetOs !== "darwin") {
+    const stagedPostgres = path.join(staging, ...layout.postgres.split("/"));
+    const stagedVersion = await postgresReleaseVersion(
+      stagedPostgres,
+      targetOs,
+      (executable, args, timeoutMs) => capture(executable, args, stagedPostgres, timeoutMs),
+    );
+    if (stagedVersion !== postgresVersion)
+      throw new Error(`Personal runtime PostgreSQL reports ${stagedVersion} after staging.`);
+  }
+}
+
 export async function stageNativeFsHelper(
   staging: string,
   targetOs: TargetOperatingSystem,
@@ -621,22 +645,14 @@ export async function stageNodeService(
   );
 
   const launcherDirectory = path.dirname(path.join(staging, ...destination.launcher.split("/")));
+  const targetOs = targetOperatingSystem();
   await timePhase(`runtime.launcher.${service}`, () =>
     buildGo({
-      linkerFlags: [
-        `-X main.interpreterRelativePath=${path.posix.relative(
-          path.posix.dirname(destination.launcher),
-          layout.interpreter,
-        )}`,
-        `-X main.scriptRelativePath=${path.posix.relative(
-          path.posix.dirname(destination.launcher),
-          destination.script,
-        )}`,
-      ],
+      linkerFlags: launcherLinkerFlags(destination, personalRuntimeInterpreter(targetOs)),
       output: path.join(launcherDirectory, path.basename(destination.launcher)),
       sourceDirectory: path.join(desktopDirectory, "personal-runtime-launcher"),
       targetArch: targetArchitecture(),
-      targetOs: targetOperatingSystem(),
+      targetOs,
     }),
   );
 
@@ -650,6 +666,23 @@ export async function stageNodeService(
         }) as const,
     ),
     { mode: "executable", path: destination.launcher },
+  ];
+}
+
+/** The bundle's Node interpreter as the target names it: the launchers `Lstat` this exact file. */
+export function personalRuntimeInterpreter(targetOs: TargetOperatingSystem): string {
+  return `${layout.interpreter}${targetOs === "win32" ? ".exe" : ""}`;
+}
+
+/** The interpreter and script a launcher pins, each relative to the launcher's own directory. */
+export function launcherLinkerFlags(
+  destination: { readonly launcher: string; readonly script: string },
+  interpreter: string,
+): readonly string[] {
+  const directory = path.posix.dirname(destination.launcher);
+  return [
+    `-X main.interpreterRelativePath=${path.posix.relative(directory, interpreter)}`,
+    `-X main.scriptRelativePath=${path.posix.relative(directory, destination.script)}`,
   ];
 }
 
@@ -722,13 +755,9 @@ export async function stageSharpRuntime(
   const sharpEntry = hostRequire.resolve("sharp");
   const sharpDirectory = await installedPackageDirectory(sharpEntry, "sharp");
   const sharpRequire = createRequire(path.join(sharpDirectory, "package.json"));
-  const architecture = targetArch === "amd64" ? "x64" : "arm64";
-  let platformName: string = targetOs;
-  if (targetOs === "linux") {
-    const detectLibc = sharpRequire("detect-libc") as { readonly familySync: () => string | null };
-    if (detectLibc.familySync() === "musl") platformName = "linuxmusl";
-  }
-  const platformPackage = `${platformName}-${architecture}`;
+  // Desktop ships a glibc Electron and Node on Linux, so the addon is the glibc build whatever
+  // libc the build machine has; the packaged gate checks for exactly this package.
+  const platformPackage = `${targetOs}-${targetArch === "amd64" ? "x64" : "arm64"}`;
   const packages = [
     { name: "sharp", entry: sharpEntry },
     { name: "@img/colour", entry: sharpRequire.resolve("@img/colour") },
@@ -768,18 +797,16 @@ export async function stagePluginRuntime(
   staging: string,
   targetOs: TargetOperatingSystem,
   targetArch: TargetArchitecture,
-  nativeLibrariesSource?: string,
+  vcRuntimeDirectories: readonly string[] = [],
 ): Promise<readonly StagedArtifact[]> {
   const files = (
     await stagePluginEngineRuntime(path.join(staging, layout.serviceModules), targetOs, targetArch)
   ).map((file) => ({ ...file, path: `${layout.serviceModules}/${file.path}` }));
   const binary = files.find((file) => file.mode === "executable");
   if (targetOs === "win32" && binary) {
-    if (!nativeLibrariesSource)
-      throw new Error("Windows workerd needs the reviewed PostgreSQL runtime libraries");
     files.push(
       ...(await stageWorkerdWindowsLibraries(
-        nativeLibrariesSource,
+        vcRuntimeDirectories,
         staging,
         path.posix.dirname(binary.path),
       )),
@@ -788,22 +815,41 @@ export async function stagePluginRuntime(
   return files;
 }
 
+/**
+ * Where Windows workerd's Visual C++ runtime comes from: the reviewed redistributable directory
+ * `OPENSTEER_WINDOWS_VC_RUNTIME_DIR` names, else the copy the reviewed PostgreSQL distribution
+ * already ships beside its own programs.
+ */
+export function windowsVcRuntimeDirectories(
+  environment: NodeJS.ProcessEnv,
+  postgresSource: string,
+): readonly string[] {
+  const explicit = environment.OPENSTEER_WINDOWS_VC_RUNTIME_DIR?.trim();
+  if (explicit) return [path.resolve(explicit)];
+  return [path.join(postgresSource, "bin"), path.join(postgresSource, "lib")];
+}
+
+const windowsVcRuntimeLibraries = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
+
 export async function stageWorkerdWindowsLibraries(
-  source: string,
+  directories: readonly string[],
   staging: string,
   destination: string,
 ): Promise<StagedArtifact[]> {
   const libraries = new Map<string, string>();
-  for (const directory of ["bin", "lib"]) {
-    const root = path.join(source, directory);
-    for (const entry of await readdir(root, { withFileTypes: true }))
-      if (entry.isFile()) libraries.set(entry.name.toLowerCase(), path.join(root, entry.name));
+  for (const root of directories) {
+    const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries)
+      if (entry.isFile() && !libraries.has(entry.name.toLowerCase()))
+        libraries.set(entry.name.toLowerCase(), path.join(root, entry.name));
   }
   const artifacts: StagedArtifact[] = [];
-  for (const name of ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"]) {
+  for (const name of windowsVcRuntimeLibraries) {
     const library = libraries.get(name);
     if (!library)
-      throw new Error(`Windows workerd requires ${name} in the reviewed PostgreSQL distribution`);
+      throw new Error(
+        `Windows workerd requires ${name} from OPENSTEER_WINDOWS_VC_RUNTIME_DIR or the reviewed PostgreSQL distribution`,
+      );
     const relative = `${destination}/${name}`;
     await stageFile(library, path.join(staging, ...relative.split("/")));
     artifacts.push({ path: relative, mode: "code" });
@@ -1045,7 +1091,7 @@ export async function stageRuntimeTree(
  * development headers, documentation, and the client programs Desktop never
  * runs stay out of the signed release.
  */
-async function stagePostgres(
+export async function stagePostgres(
   source: string,
   staging: string,
   targetOs: TargetOperatingSystem,
@@ -1053,6 +1099,7 @@ async function stagePostgres(
     readonly entrypoints: readonly string[];
     readonly prefix: string;
   },
+  readDynamic: (file: string) => Promise<ElfDynamic> = readElfDynamic,
 ): Promise<readonly StagedArtifact[]> {
   const executableSuffix = targetOs === "win32" ? ".exe" : "";
   const artifacts: StagedArtifact[] = [];
@@ -1066,42 +1113,64 @@ async function stagePostgres(
   }
 
   const libraryExtension = targetOs === "darwin" ? ".dylib" : targetOs === "win32" ? ".dll" : ".so";
-  for (const entry of await readdir(path.join(source, "lib"), { withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith(libraryExtension)) continue;
-    const relative = `${options.prefix}/lib/${entry.name}`;
-    await stageFile(
-      path.join(source, "lib", entry.name),
-      path.join(staging, ...relative.split("/")),
-    );
-    artifacts.push({ mode: "code", path: relative });
-  }
-
-  if (targetOs !== "win32") {
-    // The reviewed distribution keeps loadable modules either flat in lib/
-    // (already staged by the shared-library loop above) or under
-    // lib/postgresql/. Each required module must ship from wherever this
-    // distribution actually puts it, preserving its relative location so the
-    // binaries' own $libdir resolution keeps working in the bundle.
-    for (const module of postgresRuntimeModules) {
-      const moduleName = `${module}${libraryExtension}`;
-      const nestedSource = path.join(source, "lib", "postgresql", moduleName);
-      const nestedPresent = await lstat(nestedSource).then(
-        (stats) => stats.isFile(),
-        () => false,
+  if (targetOs === "darwin") {
+    for (const entry of await readdir(path.join(source, "lib"), { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith(libraryExtension)) continue;
+      const relative = `${options.prefix}/lib/${entry.name}`;
+      await stageFile(
+        path.join(source, "lib", entry.name),
+        path.join(staging, ...relative.split("/")),
       );
-      if (nestedPresent) {
-        const relative = `${options.prefix}/lib/postgresql/${moduleName}`;
-        await stageFile(nestedSource, path.join(staging, ...relative.split("/")));
-        artifacts.push({ mode: "code", path: relative });
-        continue;
-      }
-      if (!artifacts.some((artifact) => artifact.path === `${options.prefix}/lib/${moduleName}`)) {
-        throw new Error(
-          `PostgreSQL runtime module ${moduleName} is missing from the reviewed distribution.`,
+      artifacts.push({ mode: "code", path: relative });
+    }
+  } else if (targetOs === "win32") {
+    // Windows resolves a program's DLLs from its own directory, so the client and runtime
+    // libraries ship beside the programs in bin/; loadable modules stay in lib/.
+    for (const directory of ["bin", "lib"]) {
+      for (const entry of await readdir(path.join(source, directory), { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".dll")) continue;
+        const relative = `${options.prefix}/${directory}/${entry.name}`;
+        await stageFile(
+          path.join(source, directory, entry.name),
+          path.join(staging, ...relative.split("/")),
         );
+        artifacts.push({ mode: "code", path: relative });
       }
     }
+  } else {
+    for (const [name, file] of await linuxSharedLibraries(path.join(source, "lib"), readDynamic)) {
+      const relative = `${options.prefix}/lib/${name}`;
+      await stageFile(file, path.join(staging, ...relative.split("/")));
+      artifacts.push({ mode: "code", path: relative });
+    }
   }
+
+  // The reviewed distribution keeps loadable modules either flat in lib/
+  // (already staged by the shared-library pass above) or under
+  // lib/postgresql/. Each required module must ship from wherever this
+  // distribution actually puts it, preserving its relative location so the
+  // binaries' own $libdir resolution keeps working in the bundle.
+  for (const module of postgresRuntimeModules) {
+    const moduleName = `${module}${libraryExtension}`;
+    const nestedSource = path.join(source, "lib", "postgresql", moduleName);
+    const nestedPresent = await lstat(nestedSource).then(
+      (stats) => stats.isFile(),
+      () => false,
+    );
+    if (nestedPresent) {
+      const relative = `${options.prefix}/lib/postgresql/${moduleName}`;
+      await stageFile(nestedSource, path.join(staging, ...relative.split("/")));
+      artifacts.push({ mode: "code", path: relative });
+      continue;
+    }
+    if (!artifacts.some((artifact) => artifact.path === `${options.prefix}/lib/${moduleName}`)) {
+      throw new Error(
+        `PostgreSQL runtime module ${moduleName} is missing from the reviewed distribution.`,
+      );
+    }
+  }
+
+  if (targetOs === "linux") await assertLinuxLibraryClosure(staging, artifacts, readDynamic);
 
   const shareRoot = path.join(source, "share");
   const walk = async (current: string, prefix: string): Promise<void> => {
@@ -1120,6 +1189,112 @@ async function stagePostgres(
   };
   await walk(shareRoot, `${options.prefix}/share`);
   return artifacts;
+}
+
+/** What the dynamic loader reads from one ELF file. */
+export interface ElfDynamic {
+  readonly needed: readonly string[];
+  readonly soname: string | null;
+  /** RUNPATH, else RPATH, entries in order. */
+  readonly runpath: readonly string[];
+}
+
+/** Parse `readelf --wide --dynamic`; a file with no dynamic section needs nothing. */
+export function parseElfDynamic(output: string): ElfDynamic {
+  const needed: string[] = [];
+  let soname: string | null = null;
+  let runpath: string[] | null = null;
+  let rpath: string[] = [];
+  for (const line of output.split("\n")) {
+    const match = /\((NEEDED|SONAME|RUNPATH|RPATH)\)\s+[^[]*\[([^\]]*)\]/u.exec(line);
+    if (!match) continue;
+    const [, tag, value = ""] = match;
+    if (tag === "NEEDED") needed.push(value);
+    else if (tag === "SONAME") soname = value;
+    else if (tag === "RUNPATH") runpath = value.split(":").filter(Boolean);
+    else rpath = value.split(":").filter(Boolean);
+  }
+  return { needed, soname, runpath: runpath ?? rpath };
+}
+
+async function readElfDynamic(file: string): Promise<ElfDynamic> {
+  // readelf reads either release architecture without executing the file.
+  return parseElfDynamic(
+    await capture("readelf", ["--wide", "--dynamic", file], repositoryRoot, 30_000, {
+      LC_ALL: "C",
+    }),
+  );
+}
+
+const linuxSharedLibraryName = /\.so(?:\.[0-9]+)*$/u;
+
+/**
+ * The shared libraries of a Linux PostgreSQL `lib/` directory as the bundle names them. A
+ * library is loaded by its SONAME (`libpq.so.5`), so each real file ships once under that name;
+ * the versioned file name and the unversioned link-time alias are symbolic links to it, which a
+ * release may not contain and the loader never asks for. A module without a SONAME
+ * (`plpgsql.so`) keeps its own name, the one PostgreSQL loads it by.
+ */
+export async function linuxSharedLibraries(
+  directory: string,
+  readDynamic: (file: string) => Promise<ElfDynamic> = readElfDynamic,
+): Promise<ReadonlyMap<string, string>> {
+  const root = await realpath(directory);
+  const libraries = new Map<string, string>();
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (!linuxSharedLibraryName.test(entry.name)) continue;
+    const file = path.join(directory, entry.name);
+    if (entry.isSymbolicLink()) {
+      const target = await realpath(file).catch(() => null);
+      if (!target || path.dirname(target) !== root || !(await lstat(target)).isFile())
+        throw new Error(`PostgreSQL library ${entry.name} links outside its distribution.`);
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    const name = (await readDynamic(file)).soname ?? entry.name;
+    if (libraries.has(name)) throw new Error(`PostgreSQL distribution has more than one ${name}.`);
+    libraries.set(name, file);
+  }
+  return libraries;
+}
+
+/** glibc's own libraries and zlib, which every desktop Linux the release supports installs. */
+const linuxSystemLibraries =
+  /^(?:libc\.so\.6|libm\.so\.6|libdl\.so\.2|libpthread\.so\.0|librt\.so\.1|libresolv\.so\.2|libutil\.so\.1|libz\.so\.1|ld-linux-(?:x86-64|aarch64)\.so\.[12])$/u;
+
+/**
+ * Every library a staged Linux PostgreSQL file needs is either a system library or one the
+ * bundle ships in its `lib/`, found there through an `$ORIGIN`-relative run path, so the
+ * staged server never loads a library from the build machine or a library path variable.
+ */
+export async function assertLinuxLibraryClosure(
+  staging: string,
+  artifacts: readonly StagedArtifact[],
+  readDynamic: (file: string) => Promise<ElfDynamic> = readElfDynamic,
+): Promise<void> {
+  const libraryDirectories = new Map<string, Set<string>>();
+  for (const artifact of artifacts) {
+    if (artifact.mode !== "code" || !linuxSharedLibraryName.test(artifact.path)) continue;
+    const directory = path.posix.dirname(artifact.path);
+    const names = libraryDirectories.get(directory) ?? new Set<string>();
+    names.add(path.posix.basename(artifact.path));
+    libraryDirectories.set(directory, names);
+  }
+  for (const artifact of artifacts) {
+    if (artifact.mode === "data") continue;
+    const dynamic = await readDynamic(path.join(staging, ...artifact.path.split("/")));
+    const origin = path.posix.dirname(artifact.path);
+    const searched = dynamic.runpath
+      .filter((entry) => /^\$(?:ORIGIN|\{ORIGIN\})(?:\/|$)/u.test(entry))
+      .map((entry) => path.posix.normalize(entry.replace(/^\$(?:ORIGIN|\{ORIGIN\})/u, origin)));
+    for (const library of dynamic.needed) {
+      if (linuxSystemLibraries.test(library)) continue;
+      if (searched.some((directory) => libraryDirectories.get(directory)?.has(library))) continue;
+      throw new Error(
+        `Personal runtime ${artifact.path} needs ${library}, which the bundle does not ship on its $ORIGIN run path.`,
+      );
+    }
+  }
 }
 
 /**
@@ -1340,10 +1515,22 @@ async function buildGo(options: {
 
 async function removeDirectory(directory: string): Promise<void> {
   // A finished bundle is read-only by design, so make it removable first.
-  await run("/bin/chmod", ["-R", "u+w", directory], repositoryRoot, {}, "ignore").catch(
-    () => undefined,
-  );
+  await allowOwnerWrites(directory).catch(() => undefined);
   await rm(directory, { force: true, recursive: true });
+}
+
+async function allowOwnerWrites(target: string): Promise<void> {
+  const metadata = await lstat(target);
+  if (metadata.isSymbolicLink()) return;
+  await setFileMode(target, (metadata.mode & 0o7777) | 0o200);
+  if (!metadata.isDirectory()) return;
+  for (const entry of await readdir(target)) await allowOwnerWrites(path.join(target, entry));
+}
+
+/** pnpm's own JavaScript entrypoint under this Node: a `pnpm` shim would need a shell on Windows. */
+async function runPnpm(arguments_: readonly string[]): Promise<void> {
+  const [node, pnpm] = pnpmInvocation(process.env);
+  await run(node, [pnpm, ...arguments_], repositoryRoot);
 }
 
 function targetOperatingSystem(): TargetOperatingSystem {
@@ -1365,14 +1552,13 @@ async function run(
   arguments_: readonly string[],
   cwd: string,
   environment: Readonly<Record<string, string>> = {},
-  stdio: "ignore" | "inherit" = "inherit",
 ): Promise<void> {
   await new Promise<void>((resolvePromise, rejectPromise) => {
     const child = spawn(executable, [...arguments_], {
       cwd,
       env: { ...process.env, ...environment },
       shell: false,
-      stdio,
+      stdio: "inherit",
     });
     child.once("error", rejectPromise);
     child.once("exit", (code, signal) => {
@@ -1387,11 +1573,12 @@ async function capture(
   arguments_: readonly string[],
   cwd: string,
   timeoutMs?: number,
+  environment: Readonly<Record<string, string>> = {},
 ): Promise<string> {
   return await new Promise<string>((resolvePromise, rejectPromise) => {
     const child = spawn(executable, [...arguments_], {
       cwd,
-      env: process.env,
+      env: { ...process.env, ...environment },
       shell: false,
       stdio: ["ignore", "pipe", "inherit"],
       ...(timeoutMs === undefined ? {} : { timeout: timeoutMs, killSignal: "SIGKILL" }),

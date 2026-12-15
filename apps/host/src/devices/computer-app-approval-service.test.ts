@@ -253,6 +253,34 @@ describe("owner-session computer app approvals", () => {
       expect(store.cancelDeviceComputerAppSetup).not.toHaveBeenCalled();
     },
   );
+  it("never turns on automatic approval for a Windows or Linux computer", async () => {
+    // There acting takes the person's own pointer, so "any app" would widen one approval
+    // to the whole desktop without asking.
+    for (const platform of ["win32", "linux"] as const) {
+      const { service, store, computerUse } = fixture({
+        ...request,
+        kind: "policy",
+        app: null,
+        policyAppApproval: "automatic",
+      });
+      computerUse.eligibleMachines.mockResolvedValue([
+        { deviceId, definitionId: "macos-app", platform } as never,
+      ]);
+      await expect(service.respondComputerAppSetup(answer)).rejects.toMatchObject({
+        code: "bad_request",
+        message: expect.stringContaining("Automatic approval is only for apps on a Mac."),
+      });
+      await expect(
+        service.requestComputerAppSetup({
+          deviceId,
+          actorUserId: ownerUserId,
+          kind: "policy",
+          policyAppApproval: "automatic",
+        } as never),
+      ).rejects.toMatchObject({ code: "bad_request" });
+      expect(store.setDeviceComputerUsePolicy).not.toHaveBeenCalled();
+    }
+  });
   it("passes the owner session into the automatic-policy transaction", async () => {
     const { service, store } = fixture({
       ...request,

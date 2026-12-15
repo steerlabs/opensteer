@@ -15,6 +15,7 @@ const {
   verifyPackagedDesktopRelease,
 } = require("./desktop-release-metadata.cjs");
 const { shippedHarnessArtifactModes } = require("./harness-artifact-modes.cjs");
+const { finishLinuxPackage } = require("./linux-package.cjs");
 const {
   agentPhoneReleaseSignerSha256,
   verifyAgentPhoneRelease,
@@ -44,7 +45,7 @@ async function verifyPackagedDesktopContents(context) {
     );
   }
   const desktop = readPackagedDesktopPolicy(archivePath);
-  verifyAppUpdateConfig(resources, desktop);
+  verifyAppUpdateConfig(resources, desktop, windowsUpdatePublisher(context.electronPlatformName));
   await timePhase("package.after-pack.extract-import-check", async () =>
     verifyPackagedRuntimeImports(archivePath),
   );
@@ -54,29 +55,19 @@ async function verifyPackagedDesktopContents(context) {
     context.packager.config.protocols,
   );
 
-  verifyDigestRelease(
-    resources,
-    context.electronPlatformName,
-    "cloudflared",
-    cloudflaredName(context),
-  );
-  verifyDigestRelease(resources, context.electronPlatformName, "runner", helperName(context));
+  verifyPinnedResources(resources, context);
   if (context.electronPlatformName === "win32" && isDesktopRelease()) {
-    requireValidAuthenticode(join(resources, "runner", helperName(context)));
+    require("./windows-signing.cjs").authenticodeIdentity(
+      join(resources, "runner", helperName(context)),
+    );
   }
-  verifyDigestRelease(
-    resources,
-    context.electronPlatformName,
-    "process-supervisor",
-    processSupervisorName(context),
-  );
-  verifyPersonalRuntime(resources, context.electronPlatformName);
   verifyAgentPhone(resources, isDesktopRelease());
+  const personalArchitecture = JSON.parse(
+    regularFile(join(resources, "personal-runtime", "release.json")).content.toString("utf8"),
+  ).architecture;
+  verifyChromeNativeHostBinary(resources, context.electronPlatformName, personalArchitecture);
+  if (context.electronPlatformName === "linux") finishLinuxPackage(context);
   if (context.electronPlatformName === "darwin") {
-    const personalArchitecture = JSON.parse(
-      regularFile(join(resources, "personal-runtime", "release.json")).content.toString("utf8"),
-    ).architecture;
-    verifyChromeNativeHostBinary(resources, personalArchitecture);
     require("./iphone-bridge-release.cjs").verifyIphoneBridgeRelease(
       join(resources, "iphone-bridge"),
       {
@@ -107,18 +98,23 @@ async function verifyPackagedDesktopContents(context) {
   }
 }
 
-/**
- * A separately signed helper app staged by `prepare-release-resources.ts`:
- * every program its `release.json` pins still has the digest it was staged
- * with, and the bundle's `CFBundleVersion` is the version pinned beside it,
- * so nothing between staging and packaging swapped a helper's code.
- */
-function verifyChromeNativeHostBinary(resources, architecture) {
-  const binary = join(resources, "chrome-native-host", "opensteer-chrome-native-host");
-  const bytes = regularFile(binary, true).content;
+/** The Chrome native messaging host is a program for this platform and the runtime's CPU. */
+function verifyChromeNativeHostBinary(resources, operatingSystem, architecture) {
+  const name = `opensteer-chrome-native-host${operatingSystem === "win32" ? ".exe" : ""}`;
+  const bytes = regularFile(
+    join(resources, "chrome-native-host", name),
+    operatingSystem !== "win32",
+  ).content;
+  if (!["arm64", "amd64"].includes(architecture)) {
+    throw new Error("Packaged chrome-native-host binary or architecture is invalid.");
+  }
+  if (operatingSystem !== "darwin") {
+    if (binaryArchitecture(bytes, operatingSystem) !== architecture)
+      throw new Error("Packaged chrome-native-host architecture does not match the runtime.");
+    return;
+  }
   const expectedCpu = architecture === "arm64" ? 0x0100000c : 0x01000007;
   if (
-    !["arm64", "amd64"].includes(architecture) ||
     bytes.length < 32 ||
     bytes.readUInt32LE(0) !== 0xfeedfacf ||
     bytes.readUInt32LE(4) !== expectedCpu
@@ -127,6 +123,12 @@ function verifyChromeNativeHostBinary(resources, architecture) {
   }
 }
 
+/**
+ * A separately signed helper app staged by `prepare-release-resources.ts`:
+ * every program its `release.json` pins still has the digest it was staged
+ * with, and the bundle's `CFBundleVersion` is the version pinned beside it,
+ * so nothing between staging and packaging swapped a helper's code.
+ */
 function verifyHelperBundleRelease(resources, directoryName, appName, programs) {
   const directory = join(resources, directoryName);
   const bundle = join(directory, appName);
@@ -194,6 +196,8 @@ module.exports.verifyDesktopApplicationIdentity = verifyDesktopApplicationIdenti
 module.exports.verifyPackagedRuntimeImports = verifyPackagedRuntimeImports;
 module.exports.verifyAgentPhone = verifyAgentPhone;
 module.exports.verifyHelperBundleRelease = verifyHelperBundleRelease;
+module.exports.verifyChromeNativeHostBinary = verifyChromeNativeHostBinary;
+module.exports.verifyPersonalRuntime = verifyPersonalRuntime;
 
 /**
  * Electron Builder owns the production dependency copy, while tsup leaves a
@@ -242,7 +246,7 @@ function readPackagedDesktopPolicy(archivePath) {
   const desktop = exactObject(
     desktopManifest,
     [...services, "application", "oauth", "schemaVersion"],
-    // Only Mac arm64 release builds carry updates.
+    // Only release builds for an updating platform (desktop-update-policy.ts) carry updates.
     ["updates"],
   );
   if (
@@ -292,7 +296,18 @@ function updateFeedOrAbsent(value) {
   );
 }
 
-function verifyAppUpdateConfig(resources, desktop) {
+/** The Authenticode publisher a Windows update's installer must be signed by. */
+function windowsUpdatePublisher(operatingSystem) {
+  return operatingSystem === "win32"
+    ? process.env.OPENSTEER_WINDOWS_PUBLISHER_NAME?.trim() || undefined
+    : undefined;
+}
+
+/**
+ * `publisherName` is how the NSIS updater checks the installer it downloaded: without it,
+ * electron-updater skips the signature check, so a Windows feed must name its publisher.
+ */
+function verifyAppUpdateConfig(resources, desktop, publisherName) {
   const file = join(resources, "app-update.yml");
   if (!desktop.updates) {
     if (existsSync(file)) throw new Error("Unexpected Desktop update configuration.");
@@ -304,13 +319,16 @@ function verifyAppUpdateConfig(resources, desktop) {
     owner: updates.owner,
     repo: updates.repo,
     ...(updates.host ? { host: updates.host } : {}),
+    ...(publisherName ? { publisherName: [publisherName] } : {}),
     updaterCacheDirName: "opensteer-updater",
   };
   const actual = require("yaml").parse(readFileSync(file, "utf8"));
   if (
     !actual ||
     Object.keys(actual).length !== Object.keys(expected).length ||
-    Object.entries(expected).some(([key, value]) => actual[key] !== value)
+    Object.entries(expected).some(
+      ([key, value]) => JSON.stringify(actual[key]) !== JSON.stringify(value),
+    )
   )
     throw new Error("Packaged Desktop update configuration does not match the policy.");
 }
@@ -394,23 +412,72 @@ function resourcesDirectory(context) {
   return join(context.appOutDir, "resources");
 }
 
-function requireValidAuthenticode(filePath) {
-  const script = [
-    "$signature = Get-AuthenticodeSignature -LiteralPath $args[0]",
-    "if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate) { exit 9 }",
-  ].join("; ");
-  const result = require("node:child_process").spawnSync(
-    "powershell.exe",
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script, filePath],
-    { encoding: "utf8", stdio: "pipe", windowsHide: true },
+// Both Windows gates verify the same staged bytes, including the standalone Runner copy.
+function verifyPinnedResources(resources, context) {
+  verifyDigestRelease(
+    resources,
+    context.electronPlatformName,
+    "cloudflared",
+    cloudflaredName(context),
   );
-  if (result.error) throw result.error;
-  if (result.status !== 0) {
-    throw new Error(
-      `Packaged Native filesystem helper Authenticode verification failed: ${filePath}`,
+  verifyDigestRelease(resources, context.electronPlatformName, "runner", helperName(context));
+  verifyDigestRelease(
+    resources,
+    context.electronPlatformName,
+    "process-supervisor",
+    processSupervisorName(context),
+  );
+  if (context.electronPlatformName === "win32") {
+    verifyDigestRelease(
+      resources,
+      "win32",
+      "chrome-native-host",
+      "opensteer-chrome-native-host.exe",
     );
   }
+  const personal = verifyPersonalRuntime(resources, context.electronPlatformName);
+  verifyPortableComputerUse(resources, context.electronPlatformName, personal.architecture);
+  return personal;
 }
+module.exports.verifyPinnedResources = verifyPinnedResources;
+
+function portableComputerUseName(operatingSystem) {
+  return operatingSystem === "win32" ? "opensteer-computer-use.exe" : "opensteer-computer-use";
+}
+
+/**
+ * The Windows or Linux computer use driver, which the packaged app launches only
+ * while it has the digest its `release.json` pins: exactly that program and that
+ * manifest, for this OS and the runtime's CPU. A contributor build may ship none
+ * (an empty directory); a release must ship it. A Mac's Swift helper is checked by
+ * `verifyHelperBundleRelease` instead. True when the driver ships.
+ */
+function verifyPortableComputerUse(
+  resources,
+  operatingSystem,
+  architecture,
+  required = isDesktopRelease(),
+) {
+  if (operatingSystem !== "win32" && operatingSystem !== "linux") return false;
+  const name = portableComputerUseName(operatingSystem);
+  const directory = join(resources, "computer-use");
+  const entries = existsSync(directory) ? readdirSync(directory).sort() : [];
+  if (entries.length === 0 && !required) return false;
+  if (JSON.stringify(entries) !== JSON.stringify([name, "release.json"].sort())) {
+    throw new Error(
+      required && entries.length === 0
+        ? "A Desktop release must ship the Windows and Linux computer use driver."
+        : "Packaged computer-use must hold exactly the driver and its release.json.",
+    );
+  }
+  verifyDigestRelease(resources, operatingSystem, "computer-use", name);
+  const manifest = JSON.parse(readFileSync(join(directory, "release.json"), "utf8"));
+  if (manifest.architecture !== architecture) {
+    throw new Error("Packaged computer-use architecture does not match the runtime.");
+  }
+  return true;
+}
+module.exports.verifyPortableComputerUse = verifyPortableComputerUse;
 
 function cloudflaredName(context) {
   return context.electronPlatformName === "win32" ? "cloudflared.exe" : "cloudflared";
@@ -524,11 +591,13 @@ function verifyPersonalRuntime(resources, operatingSystem) {
   const sharpAddon = manifest.files.filter(
     ({ path }) => path.startsWith(sharpPrefix) && path.endsWith(".node"),
   );
+  // `stageSharpRuntime` stages the glibc addon on Linux: Desktop's Electron and Node are glibc.
+  const sharpPackage = `${sharpPrefix}${operatingSystem}-${
+    { amd64: "x64", arm64: "arm64" }[manifest.architecture] ?? "unknown"
+  }/`;
   if (
     sharpAddon.length !== 1 ||
-    !sharpAddon[0].path.includes(
-      `sharp-${operatingSystem === "darwin" ? "darwin" : operatingSystem === "win32" ? "win32" : "linux"}-`,
-    ) ||
+    !sharpAddon[0].path.startsWith(sharpPackage) ||
     fileModes.get(sharpAddon[0].path) !== "code" ||
     fileModes.get("services/node_modules/sharp/package.json") !== "data" ||
     (operatingSystem !== "win32" &&
@@ -625,35 +694,40 @@ function verifyPersonalRuntime(resources, operatingSystem) {
     }
   }
   if (operatingSystem === "linux" || operatingSystem === "win32") {
-    for (const program of [
-      ...Object.values(manifest.entrypoints),
-      ...(manifest.legacyPostgres ? [manifest.legacyPostgres.postgres] : []),
-      ...manifest.files
-        .filter(
-          ({ path, mode }) =>
-            (mode === "executable" || mode === "code") &&
-            /node_modules\/@cloudflare\/workerd-[^/]+\/bin\/(?:workerd(?:\.exe)?|[^/]+\.dll)$/u.test(
-              path,
-            ),
-        )
-        .map(({ path }) => path),
-      ...manifest.files
-        .filter(
-          ({ path }) =>
-            path.startsWith(sharpPrefix) && /\.(?:node|dll|so(?:\.[0-9.]+)?)$/u.test(path),
-        )
-        .map(({ path }) => path),
-      // Only a platform executable has an architecture to check.
-      ...Object.entries(manifest.harnesses)
-        .filter(([kind]) => harnessModes[kind] === "executable")
-        .map(([, harness]) => harness),
-    ]) {
+    const programs =
+      operatingSystem === "win32"
+        ? require("./windows-signing.cjs").windowsSignedPrograms(manifest, harnessModes)
+        : [
+            ...Object.values(manifest.entrypoints),
+            ...(manifest.legacyPostgres ? [manifest.legacyPostgres.postgres] : []),
+            ...manifest.files
+              .filter(
+                ({ path, mode }) =>
+                  (mode === "executable" || mode === "code") &&
+                  /node_modules\/@cloudflare\/workerd-[^/]+\/bin\/(?:workerd(?:\.exe)?|[^/]+\.dll)$/u.test(
+                    path,
+                  ),
+              )
+              .map(({ path }) => path),
+            ...manifest.files
+              .filter(
+                ({ path }) =>
+                  path.startsWith(sharpPrefix) && /\.(?:node|dll|so(?:\.[0-9.]+)?)$/u.test(path),
+              )
+              .map(({ path }) => path),
+            // Only a platform executable has an architecture to check.
+            ...Object.entries(manifest.harnesses)
+              .filter(([kind]) => harnessModes[kind] === "executable")
+              .map(([, harness]) => harness),
+          ];
+    for (const program of programs) {
       const executable = regularFile(containedArtifact(directory, program));
       if (binaryArchitecture(executable.content, operatingSystem) !== manifest.architecture) {
         throw new Error(`Packaged Personal runtime program ${program} has the wrong architecture.`);
       }
     }
   }
+  return manifest;
 }
 
 /**

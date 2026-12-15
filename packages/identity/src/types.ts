@@ -111,6 +111,8 @@ export interface IdentityServiceOptions {
   readonly exposure: HostExposure;
   /** What kind of Home this is, when it is one. */
   readonly homeKind?: import("@opensteer/core").HostHomeKind;
+  /** Additive desktop Home OS for loopback personal Homes across macOS, Windows and Linux. */
+  readonly homePlatform?: import("@opensteer/core").HostHomePlatform;
   /**
    * Apex portal this Deployment belongs to. It is navigation metadata the
    * Deployment's own clients render as a way back, never a trust root, so a

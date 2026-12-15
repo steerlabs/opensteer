@@ -10,9 +10,11 @@ import {
 import { outsideName } from "@opensteer/shared/outsideName";
 import {
   DeviceComputerAppSetupRequestSchema,
+  canonicalDesktopAppIdentity,
   computerAppIdentityKey,
   computerAppIdentitiesEqual,
-  type ComputerAppIdentity,
+  splitDesktopAppIdentity,
+  type DesktopAppIdentity,
   type DeviceComputerAppSetupRequest,
   type IntegrationAccess,
   type LocalMcpServerSetup,
@@ -48,13 +50,13 @@ export interface ComputerAppScope {
  * `0049_computer_app_identity` migration for why the store owns the
  * lowercasing.
  */
-export function computerAppKeyOf(app: ComputerAppIdentity | null): string | null {
+export function computerAppKeyOf(app: DesktopAppIdentity | null): string | null {
   return app === null ? null : computerAppIdentityKey(app);
 }
 
 export function computerAppScopeOf(input: {
   readonly kind?: "app" | "policy";
-  readonly app: ComputerAppIdentity | null;
+  readonly app: DesktopAppIdentity | null;
   readonly definitionId: string;
   readonly deviceId: DeviceId;
 }): ComputerAppScope {
@@ -78,8 +80,11 @@ export function computerAppSetupRequestFromRow(
     runnerId: deviceId,
     ...rest
   } = row;
+  // The column holds the canonical identity on every OS; the transcript keeps a Mac app in
+  // `app` exactly as before and carries a Windows or Linux app in `desktopApp`.
   return DeviceComputerAppSetupRequestSchema.parse({
     ...rest,
+    ...splitDesktopAppIdentity(row.app),
     deviceId,
     createdAt: row.createdAt.toISOString(),
     expiresAt: row.expiresAt.toISOString(),
@@ -221,7 +226,11 @@ export async function relinkComputerAppAccessRequestsInTransaction(
     await transaction
       .updateTable("requests")
       .set({
-        payload: jsonValue({ ...request.payload, app: replacement.app, setupRequestId: input.to }),
+        payload: jsonValue({
+          ...withoutDesktopApp(request.payload),
+          ...splitDesktopAppIdentity(replacement.app),
+          setupRequestId: input.to,
+        }),
         presentation: jsonValue(
           computerAppAccessPresentation({
             access: request.payload.access,
@@ -237,13 +246,21 @@ export async function relinkComputerAppAccessRequestsInTransaction(
   }
 }
 
+/** A payload with its app slot cleared, so a replacement names only its own app. */
+function withoutDesktopApp<Payload extends { readonly desktopApp?: unknown }>(
+  payload: Payload,
+): Omit<Payload, "desktopApp"> {
+  const { desktopApp: _desktopApp, ...rest } = payload;
+  return rest;
+}
+
 /**
  * What the card for a `computer.app.access` Request says. A phone's ask names
  * no app, so its card names the phone and the owner's Opensteer controls.
  */
 export function computerAppAccessPresentation(input: {
   readonly access: IntegrationAccess;
-  readonly app: ComputerAppIdentity | null;
+  readonly app: DesktopAppIdentity | null;
   readonly reason: string;
   readonly runnerName: string;
   readonly setupRequestId: string;
@@ -283,7 +300,7 @@ export async function insertComputerAppSetupRequestInTransaction(
     readonly threadId?: ThreadId | null;
     readonly threadTitle?: string | null;
     readonly access: IntegrationAccess;
-    readonly app: ComputerAppIdentity | null;
+    readonly app: DesktopAppIdentity | null;
     readonly definitionDigest: string;
     readonly definitionId: string;
     readonly now: Date;
@@ -306,7 +323,7 @@ export async function insertComputerAppSetupRequestInTransaction(
       threadId: input.threadId ?? null,
       threadTitle: input.threadTitle ?? null,
       access: input.access,
-      app: input.app === null ? null : jsonValue(input.app),
+      app: input.app === null ? null : jsonValue(canonicalDesktopAppIdentity(input.app)),
       appKey: computerAppKeyOf(input.app),
       createdAt: input.now,
       definitionDigest: input.definitionDigest,
@@ -332,7 +349,7 @@ export function computerAppSetupRequestMatches(
   row: ComputerAppSetupRequestRow,
   input: {
     readonly access: IntegrationAccess;
-    readonly app: ComputerAppIdentity | null;
+    readonly app: DesktopAppIdentity | null;
     readonly definitionDigest: string;
     readonly now: Date;
     readonly ownerUserId: UserId;

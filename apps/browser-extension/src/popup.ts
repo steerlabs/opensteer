@@ -9,6 +9,14 @@ import {
 } from "./messages.js";
 import { h, hostOf, icon, relativeTime, requireElement } from "./ui.js";
 
+function thisComputerLabel(): string {
+  const platform =
+    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ??
+    navigator.platform ??
+    "";
+  return /mac/i.test(platform) ? "this Mac" : "this computer";
+}
+
 const root = requireElement<HTMLElement>("#popup");
 let current: Status | null = null;
 let confirming: string | null = null;
@@ -184,7 +192,7 @@ function fix(connection: ConnectionView): HTMLElement | null {
           h(
             "p",
             {},
-            "A different Opensteer answered at this address. Open Opensteer on this Mac and sign in to reconnect.",
+            `A different Opensteer answered at this address. Open Opensteer on ${thisComputerLabel()} and sign in to reconnect.`,
           ),
           h(
             "div.notice__actions",
@@ -213,10 +221,10 @@ function fix(connection: ConnectionView): HTMLElement | null {
             "p",
             {},
             connection.state === "waiting-for-desktop"
-              ? `Sign in to ${name} in Opensteer on this Mac. This browser will try again automatically.`
+              ? `Sign in to ${name} in Opensteer on ${thisComputerLabel()}. This browser will try again automatically.`
               : connection.state === "ended"
-                ? `To reconnect to ${name}, sign in to Opensteer on this Mac, then choose Try again.`
-                : `${name} moved to a new address. Sign in to Opensteer on this Mac, then choose Try again.`,
+                ? `To reconnect to ${name}, sign in to Opensteer on ${thisComputerLabel()}, then choose Try again.`
+                : `${name} moved to a new address. Sign in to Opensteer on ${thisComputerLabel()}, then choose Try again.`,
           ),
           h(
             "div.notice__actions",
@@ -425,7 +433,7 @@ function empty(nativeState: Status["nativeState"]): HTMLElement {
       {},
       nativeState === "connecting"
         ? "Connecting to Opensteer…"
-        : "Open Opensteer on this Mac and sign in.",
+        : `Open Opensteer on ${thisComputerLabel()} and sign in.`,
     ),
     nativeState === "connecting"
       ? null

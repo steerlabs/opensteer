@@ -7,6 +7,7 @@ import {
   DisplayStreamIdSchema,
   macOwnerViewVersion,
   mintComputerUseSessionId,
+  PhysicalInputSeatLeaseSchema,
   pluginServersCapability,
   pluginServersPhoneReason,
   pluginServersUpdateReason,
@@ -416,6 +417,128 @@ describe("ComputerAppHub", () => {
     };
   }
 
+  describe("a Windows or Linux computer's desktop entry", () => {
+    const heldSeat = PhysicalInputSeatLeaseSchema.parse({
+      leaseId: "00000000-0000-4000-8000-0000000000c1",
+      graphicalSessionId: "windows:1",
+      state: "held",
+      holder: {
+        sessionId: "cus_00000000-0000-4000-8000-0000000000c2",
+        runId: "run_00000000-0000-4000-8000-0000000000c3",
+      },
+      consent: {
+        scope: "app",
+        appKey: "windows:desktop:c:\\windows\\system32\\notepad.exe",
+        grantedAt: "2026-12-14T09:00:00.000Z",
+        expiresAt: "2026-12-14T09:10:00.000Z",
+      },
+      since: "2026-12-14T09:00:00.000Z",
+    });
+    const desktop: MachineAppStatus = {
+      definitionId: "macos-app",
+      desktopSession: "interactive",
+      inputSeat: heldSeat,
+      desktopCapabilities: { tree: true, screenshots: true, video: false, ownerViews: false },
+      operations: [
+        { detail: null, operation: "observe", remedy: null, state: "ready" },
+        {
+          detail: "Allow remote control in the desktop's sharing prompt.",
+          operation: "act",
+          remedy: null,
+          remedyCode: "linux-portal-remote-desktop",
+          state: "permission-required",
+        },
+      ],
+    };
+
+    function attachDesktop() {
+      known.add("macos-app");
+      const peer = controlPeer();
+      const base = integrationsStream({ runnerId });
+      const stream = {
+        ...base,
+        identity: {
+          ...base.identity,
+          modules: {
+            integrations: {
+              platform: "win32",
+              protocolVersion: runnerIntegrationsProtocolVersion,
+              computerUseVersion: 2,
+              computerUseDriver: {
+                protocolVersion: 12,
+                backend: "windows",
+                inputScope: "shared-desktop",
+                backgroundControl: false,
+                sharedDesktopInput: true,
+              },
+            },
+          },
+        },
+      } as RunnerAuxiliaryStream;
+      hub.attach(peer, stream);
+      return { peer, stream };
+    }
+
+    it.each([
+      {
+        name: "seat",
+        change: (app: MachineAppStatus): MachineAppStatus => ({
+          ...app,
+          inputSeat: {
+            leaseId: null,
+            graphicalSessionId: "windows:1",
+            state: "free",
+            holder: null,
+            consent: null,
+            since: "2026-12-14T09:01:00.000Z",
+            reason: "released",
+          },
+        }),
+      },
+      {
+        name: "desktop session",
+        change: (app: MachineAppStatus): MachineAppStatus => ({
+          ...app,
+          desktopSession: "secure-desktop",
+        }),
+      },
+      {
+        name: "capability",
+        change: (app: MachineAppStatus): MachineAppStatus => ({
+          ...app,
+          desktopCapabilities: { tree: true, screenshots: true, video: true, ownerViews: false },
+        }),
+      },
+      {
+        name: "remedy code",
+        change: (app: MachineAppStatus): MachineAppStatus => ({
+          ...app,
+          operations: app.operations.map((operation) =>
+            operation.operation === "act"
+              ? { ...operation, remedyCode: "linux-portal-unavailable" as const }
+              : operation,
+          ),
+        }),
+      },
+    ])("announces a report that changes only its $name", async ({ change }) => {
+      const { peer, stream } = attachDesktop();
+      await hub.handleMessage(peer, stream, statusFrame(stream, [desktop]));
+      const before = changed;
+      // The very same report, its keys in another order, is not news.
+      const reordered = Object.fromEntries(
+        Object.entries(desktop).reverse(),
+      ) as unknown as MachineAppStatus;
+      await hub.handleMessage(peer, stream, statusFrame(stream, [reordered]));
+      expect(changed).toBe(before);
+
+      const next = change(desktop);
+      await hub.handleMessage(peer, stream, statusFrame(stream, [next]));
+      expect(changed).toBe(before + 1);
+      expect(hub.appStatus(runnerId, "macos-app")).toEqual(next);
+      expect(hub.reportedInputSeat(runnerId)).toEqual(next.inputSeat ?? null);
+    });
+  });
+
   it("negotiates live receiver and authority status and clears them on loss", async () => {
     const peer = controlPeer();
     const base = integrationsStream({ runnerId });
@@ -798,6 +921,67 @@ describe("ComputerAppHub", () => {
         expect(hub.displayStream(runnerId)).toBe("unsupported");
       },
     );
+  });
+
+  describe("Windows and Linux window video", () => {
+    // A Windows or Linux Runner promises window video when its desktop's v12 driver streams it,
+    // and reports the display available from that driver; it has no owner views at all.
+    async function attachPortable(input: {
+      readonly platform: "win32" | "linux";
+      readonly video: boolean;
+      readonly displayAvailable: boolean;
+    }) {
+      known = new Set(["macos-app"]);
+      const initial = integrationsStream({ runnerId });
+      const stream = {
+        ...initial,
+        identity: {
+          ...initial.identity,
+          modules: {
+            integrations: {
+              platform: input.platform,
+              protocolVersion: runnerIntegrationsProtocolVersion,
+              computerUseVersion: 2 as const,
+              computerUseDriver: {
+                protocolVersion: 12,
+                backend:
+                  input.platform === "win32" ? ("windows" as const) : ("linux-wayland" as const),
+                inputScope: "shared-desktop" as const,
+                backgroundControl: false,
+                sharedDesktopInput: true,
+              },
+              ...(input.video
+                ? { macWindowVideoVersion: 1 as const, displayProfile: 1 as const }
+                : {}),
+            },
+          },
+        },
+      };
+      const peer = controlPeer();
+      hub.attach(peer, stream);
+      await hub.handleMessage(peer, stream, {
+        ...statusFrame(stream, []),
+        displayAvailable: input.displayAvailable,
+      });
+    }
+
+    it.each(["win32", "linux"] as const)(
+      "streams a %s computer whose driver streams video, without owner views",
+      async (platform) => {
+        await attachPortable({ platform, video: true, displayAvailable: true });
+        const stream = hub.displayStream(runnerId);
+        expect(stream).toMatchObject({ nativeWindow: true, displayProfile: 1 });
+        // Never a Mac: no Mac owner input or helper path is offered.
+        expect(stream).not.toHaveProperty("mac");
+      },
+    );
+
+    it("refuses a computer whose driver streams no video, or has not said it can now", async () => {
+      await attachPortable({ platform: "win32", video: false, displayAvailable: true });
+      expect(hub.displayStream(runnerId)).toBe("unsupported");
+      await attachPortable({ platform: "linux", video: true, displayAvailable: false });
+      expect(hub.displayStream(runnerId)).toBe("unsupported");
+    });
   });
 
   describe("invoking", () => {

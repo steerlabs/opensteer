@@ -7,7 +7,13 @@ import { DeviceCapabilitySwitchSchema, DeviceNeedSchema } from "./device-facts.j
 import { z } from "zod";
 import { AgentOperationTargetViewSchema } from "./agent-work.js";
 import { BrowserSiteSchema } from "./browser-sources.js";
-import { ComputerAppIdentitySchema } from "./computer-app.js";
+import {
+  ComputerAppIdentitySchema,
+  PortableDesktopAppIdentitySchema,
+  PortableDesktopAppIdentityViewSchema,
+  desktopAppKey,
+  splitDesktopAppSlotValid,
+} from "./computer-app.js";
 import {
   AgentConnectionIdSchema,
   AgentOperationIdSchema,
@@ -541,6 +547,11 @@ const requestPayloadVariants = [
     .strictObject({
       access: z.enum(["read", "read-write"]),
       app: z.strictObject(computerAppIdentityShape).nullable(),
+      /**
+       * A Windows or Linux app, with `app: null`. `macos-app` is the stable id of desktop
+       * computer use on every OS; a Mac app's request never carries this field.
+       */
+      desktopApp: PortableDesktopAppIdentitySchema.optional(),
       definitionId: z.union([z.literal("macos-app"), PhoneDisplayDefinitionIdSchema]),
       kind: z.literal("computer.app.access"),
       reason: RequestReasonSchema,
@@ -548,10 +559,14 @@ const requestPayloadVariants = [
       setupRequestId: z.uuid(),
     })
     .superRefine((payload, context) => {
-      if ((payload.app === null) !== isPhoneDisplayDefinitionId(payload.definitionId)) {
+      const namesApp = payload.app !== null || payload.desktopApp !== undefined;
+      if (
+        !splitDesktopAppSlotValid(payload) ||
+        namesApp === isPhoneDisplayDefinitionId(payload.definitionId)
+      ) {
         context.addIssue({
           code: "custom",
-          message: "A Mac app access request names its app; a phone access request names none",
+          message: "A desktop app access request names one app; a phone access request names none",
           path: ["app"],
         });
       }
@@ -615,6 +630,7 @@ const canonicalRequestPayloadViewSchema = z.discriminatedUnion("kind", [
   z.object({
     ...requestPayloadVariants[7].shape,
     app: z.object(computerAppIdentityShape).nullable(),
+    desktopApp: PortableDesktopAppIdentityViewSchema.optional(),
   }),
   z.object(requestPayloadVariants[8].shape),
   z.object(requestPayloadVariants[9].shape),
@@ -1423,7 +1439,8 @@ export function deriveRequestSettlement(
     case "computer.app.access": {
       const deviceId = request.payload.deviceId;
       const isPhone = isPhoneDisplayDefinitionId(request.payload.definitionId);
-      const deviceName = isPhone ? "Phone" : "Mac";
+      const desktopApp = request.payload.desktopApp;
+      const deviceName = isPhone ? "Phone" : desktopApp ? "Computer" : "Mac";
       return {
         mode: isPhone ? "owner-tap" : "owner-on-device",
         subjectKind: "device-needs",
@@ -1434,8 +1451,12 @@ export function deriveRequestSettlement(
             kind: "app-approval",
             deviceId,
             deviceName,
-            appName: request.payload.app?.displayName ?? request.payload.definitionId,
+            appName:
+              request.payload.app?.displayName ??
+              desktopApp?.displayName ??
+              request.payload.definitionId,
             bundleId: request.payload.app?.bundleId ?? null,
+            ...(desktopApp ? { appKey: desktopAppKey(desktopApp) } : {}),
             definitionId: request.payload.definitionId,
             offerAlwaysAllow: !isPhone,
             settledOn: "device",

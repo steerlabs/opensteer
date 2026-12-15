@@ -11,7 +11,7 @@ import {
 } from "@opensteer/core";
 import { WindowIdSchema } from "@opensteer/core";
 import type { ComputerView } from "@opensteer/protocol";
-import { computerAppIdentitiesEqual } from "@opensteer/integration-core";
+import { computerAppIdentitiesEqual, computerConnectionApp } from "@opensteer/integration-core";
 import type { ComputerViewService } from "./computer-view-service.js";
 import type {
   NativeTabTargetsPort,
@@ -193,9 +193,10 @@ export class NativeTabTargets implements NativeTabTargetsPort {
     connections: readonly DeviceComputerConnection[],
     app: ComputerAppIdentity,
   ): boolean {
-    return connections.some(
-      (entry) => entry.computer?.app && computerAppIdentitiesEqual(entry.computer.app, app),
-    );
+    return connections.some((entry) => {
+      const approved = computerConnectionApp(entry.computer);
+      return approved !== null && computerAppIdentitiesEqual(approved, app);
+    });
   }
   #filterComputerConnections(
     connections: readonly DeviceComputerConnection[],

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { DesktopOpenInChromeResult } from "@opensteer/protocol/desktop";
+import { chromiumExecutable, launchChromium } from "./external-browsers.js";
 
 const execute = promisify(execFile);
 
@@ -9,17 +10,21 @@ export const chromeBundleIdentifier = "com.google.Chrome";
 
 export type OpenCommand = (file: string, args: readonly string[]) => Promise<unknown>;
 
-/**
- * Opens a page in Google Chrome itself, not the default browser: connecting Chrome works only
- * from inside Chrome. macOS finds Chrome by its bundle identifier; when it can't, Chrome isn't
- * installed, and that is said rather than opening the page somewhere it can't work.
- */
+/** Open Chrome by bundle identifier on macOS and by executable on Windows and Linux. */
 export async function openInChrome(
   url: string,
-  run: OpenCommand = (file, args) => execute(file, [...args]),
+  run?: OpenCommand,
+  platform: NodeJS.Platform = process.platform,
 ): Promise<DesktopOpenInChromeResult> {
   try {
-    await run("/usr/bin/open", ["-b", chromeBundleIdentifier, url]);
+    if (platform === "darwin") {
+      await (run ?? execute)("/usr/bin/open", ["-b", chromeBundleIdentifier, url]);
+    } else {
+      const executable =
+        chromiumExecutable("chrome", platform) ?? chromiumExecutable("chromium", platform);
+      if (!executable) return { opened: false, reason: "chrome-not-installed" };
+      await (run ?? launchChromium)(executable, [url]);
+    }
     return { opened: true };
   } catch {
     return { opened: false, reason: "chrome-not-installed" };

@@ -1,6 +1,7 @@
 import type { DeviceFacts, DevicePermissionKey, DevicePermissionState } from "./device-facts.js";
 import { devicePermissionLabel } from "./device-facts.js";
 
+/** `mac`: the person's own computer holds the Home, whatever it runs. `linux`: a Linux server. */
 export type SetupHomeKind = "mac" | "cloud" | "linux";
 export type SetupViewerSurface = "mac" | "web" | "phone";
 
@@ -91,6 +92,18 @@ function isMacMachine(machine: SetupViewMachineInput): boolean {
   return platform === "macos" || platform === "darwin";
 }
 
+/** The Home row of the person's own computer, by what it runs. */
+function homeComputerDetail(platform: string | null | undefined): string {
+  switch (platform?.toLowerCase()) {
+    case "windows":
+      return "This PC · Home";
+    case "linux":
+      return "This computer · Home";
+    default:
+      return "This Mac · Home";
+  }
+}
+
 function isPhoneMachine(machine: SetupViewMachineInput): boolean {
   if (machine.isPhone) return true;
   const platform = machine.platform?.toLowerCase() ?? "";
@@ -169,7 +182,7 @@ export function computeSetupView(input: SetupViewInput): SetupView {
         ? "Cloud Computer · Home"
         : input.homeKind === "linux"
           ? "Linux server · Home"
-          : "This Mac · Home"
+          : homeComputerDetail(machine.platform)
       : machine.asleep
         ? "Asleep · wakes when used"
         : machine.status === "online"

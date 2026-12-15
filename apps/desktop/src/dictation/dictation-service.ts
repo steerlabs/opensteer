@@ -17,8 +17,17 @@ export class DictationService {
   #active: Active | null = null;
   #closed = false;
   #used = new Set<string>();
+  /** Apple's helper on a Mac; on Windows or Linux, that computer's own engine when it has one. */
+  readonly #client: DictationHelperClient;
   private readonly options: {
     client: DictationHelperClient;
+    /**
+     * A Windows or Linux computer's own speech engine (`local-whisper-provider.ts`), which
+     * answers for itself whether it can dictate. Never used on a Mac.
+     */
+    local?: DictationHelperClient;
+    /** False where this launch runs no native helpers (a trial): unavailable, as off macOS. */
+    enabled?: boolean;
     platform: string;
     arch: string;
     osMajor: number;
@@ -27,7 +36,8 @@ export class DictationService {
   };
   constructor(options: DictationService["options"]) {
     this.options = options;
-    options.client.subscribe(
+    this.#client = this.#localPlatform() ? options.local! : options.client;
+    this.#client.subscribe(
       (event) => this.#receive(event),
       () => this.#terminate("service-unavailable"),
     );
@@ -35,10 +45,19 @@ export class DictationService {
   async availability(): Promise<DictationAvailability> {
     const unavailable = this.#ineligible();
     if (unavailable) return unavailable;
-    return DictationAvailabilitySchema.parse(await this.options.client.call("availability"));
+    return DictationAvailabilitySchema.parse(await this.#client.call("availability"));
+  }
+  #localPlatform(): boolean {
+    return (
+      (this.options.platform === "win32" || this.options.platform === "linux") &&
+      this.options.local !== undefined
+    );
   }
   #ineligible(): DictationAvailability | null {
-    if (this.options.platform !== "darwin") return { available: false, reason: "platform" };
+    // A Windows or Linux engine says itself what it lacks; it has no macOS version or chip.
+    if (this.options.enabled !== false && this.#localPlatform()) return null;
+    if (this.options.enabled === false || this.options.platform !== "darwin")
+      return { available: false, reason: "platform" };
     if (this.options.osMajor < 25) return { available: false, reason: "os" };
     if (this.options.arch !== "arm64" || this.options.translated)
       return { available: false, reason: "hardware" };
@@ -66,7 +85,7 @@ export class DictationService {
         if (this.#active?.owner !== owner) return;
         const active = this.#active;
         this.#terminate(null, false);
-        void this.options.client.call("cancel", active.session).catch(() => undefined);
+        void this.#client.call("cancel", active.session).catch(() => undefined);
       };
       owner.once("destroyed", cancel);
       owner.once("render-process-gone", cancel);
@@ -87,7 +106,7 @@ export class DictationService {
     }
     const active = this.#active;
     try {
-      await this.options.client.call(method, session);
+      await this.#client.call(method, session);
     } catch (error) {
       if (this.#active === active) this.#terminate("service-unavailable");
       throw error;
@@ -99,14 +118,15 @@ export class DictationService {
   interrupt(): void {
     const active = this.#active;
     if (!active) return;
-    void this.options.client.call("interrupt").catch(() => {
+    void this.#client.call("interrupt").catch(() => {
       if (this.#active === active) this.#terminate("service-unavailable");
     });
   }
   close(): void {
     this.#closed = true;
     this.#terminate(null, false);
-    this.options.client.close();
+    this.#client.close();
+    if (this.#client !== this.options.client) this.options.client.close();
   }
   #send(owner: WebContents, event: DictationEvent): void {
     if (!owner.isDestroyed())
@@ -132,7 +152,7 @@ export class DictationService {
   #receive(value: unknown): void {
     const parsed = DictationEventSchema.safeParse(value);
     if (!parsed.success) {
-      this.options.client.disconnect();
+      this.#client.disconnect();
       this.#terminate("service-unavailable");
       return;
     }
@@ -140,7 +160,7 @@ export class DictationService {
     const active = this.#active;
     if (!active || event.session !== active.session || event.seq <= active.seq) return;
     if (event.seq !== active.seq + 1) {
-      void this.options.client.call("cancel", active.session).catch(() => undefined);
+      void this.#client.call("cancel", active.session).catch(() => undefined);
       this.#terminate("recognition-failed");
       return;
     }

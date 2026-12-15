@@ -1,4 +1,4 @@
-import type { MacWindowTarget } from "@opensteer/protocol";
+import type { NativeWindowTarget } from "@opensteer/protocol";
 import { computerRunnerGrant, serviceRunnerGrant } from "./runner-enrollment-grant.js";
 import {
   createHash,
@@ -581,7 +581,7 @@ export class RunnerAuthenticator {
   issueDisplayDataTicket(input: {
     readonly fence: RunnerAuxiliaryFrameFence;
     readonly display: "main";
-    readonly target?: MacWindowTarget;
+    readonly target?: NativeWindowTarget;
     readonly streamId: DisplayStreamId;
   }): { readonly claims: DisplayDataTicketClaims; readonly ticket: string } {
     if (input.fence.module !== "integrations") {

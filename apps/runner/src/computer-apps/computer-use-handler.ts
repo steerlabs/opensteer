@@ -12,6 +12,8 @@ import {
   macWindowVideoParams,
   displayMaxEnvelopeBytes,
   computerUseBridgePasswordsResults,
+  ComputerUseBridgePermissionsResultSchema,
+  type ComputerUseBridgeDriver,
   type PasswordSignInAuthorityCommand,
   type PasswordSignInAuthorityEvent,
   type LoginReceiverKey,
@@ -42,6 +44,7 @@ import {
   type ComputerUseSessionApp,
   type ComputerUseSessionId,
   type HostIntegrationsComputerUse,
+  type PermissionRemedy,
 } from "@opensteer/protocol";
 import { z } from "zod";
 import {
@@ -80,6 +83,8 @@ const imessageSendTimeoutMs = 45_000;
 
 const bridgeResults = {
   ...computerUseHelperResults,
+  // The bridge's own answer: a desktop with a v12 driver names it to a Runner that opted in.
+  "permissions.get": ComputerUseBridgePermissionsResultSchema,
   ...computerUseBridgePasswordsResults,
 } satisfies Readonly<Record<ComputerUseBridgeMethod, z.ZodType>>;
 
@@ -141,13 +146,25 @@ export class ComputerUseHandler {
   readonly #sessionListeners = new Set<() => void>();
   readonly #grantListeners = new Set<() => void>();
   readonly #readinessListeners = new Set<(reason: ReadinessChange) => void>();
+  readonly #driverListeners = new Set<() => void>();
+  /** The driver capabilities last announced, so each description is announced once. */
+  #describedDriver: string | undefined;
   readonly #now: () => number;
   #readinessEpoch = 0;
+  /** Bumped with the epoch when the bridge's readiness is dropped outright, never on a hint. */
+  #readinessResets = 0;
   #readiness: (ComputerUseReadiness & { readonly at: number }) | undefined;
+  /** Whether the most recent `permissions.get` probe failed, even if prior readiness is cached. */
+  #lastProbeFailed = false;
   readonly #stopped = new Set<ComputerUseSessionId>();
 
   constructor(options: {
     readonly bridge: { readonly token: string; readonly url: URL };
+    /**
+     * Whether the desktop behind this bridge is a Windows or Linux one whose Driver Protocol v12
+     * driver it names on `permissions.get`; by default, whether this Runner runs off macOS.
+     */
+    readonly driverProtocol?: boolean;
     /** How long past a deadline the bridge is waited for, shortened by tests. */
     readonly graceMs?: number;
     readonly now?: () => number;
@@ -155,6 +172,7 @@ export class ComputerUseHandler {
     this.#bridge = options.bridge;
     this.#now = options.now ?? Date.now;
     this.#client = new ComputerUseBridgeClient({
+      ...(options.driverProtocol === undefined ? {} : { driverProtocol: options.driverProtocol }),
       ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }),
       now: this.#now,
       iphoneScreen: true,
@@ -265,6 +283,28 @@ export class ComputerUseHandler {
     return permissions;
   }
 
+  /**
+   * The Driver Protocol v12 driver behind this bridge, as its desktop last described it, or
+   * undefined: a Mac helper that predates v12, or a probe that has not answered yet.
+   */
+  driver(): ComputerUseBridgeDriver | undefined {
+    const driver = this.#readiness?.driver;
+    return driver ? withWaylandWindowDiscovery(driver) : undefined;
+  }
+
+  /** Whether the most recent readiness probe failed (even when an older driver description is retained). */
+  readinessProbeFailed(): boolean {
+    return this.#lastProbeFailed;
+  }
+
+  /**
+   * Whether a Windows or Linux desktop's driver streams live window video right now; a Mac's
+   * window video is said by its owner view version instead.
+   */
+  streamsWindowVideo(): boolean {
+    return this.#readiness?.driver?.capabilities.capture.video === true;
+  }
+
   /** Revalidate owner media independently of an individual caller's request budget. */
   async revalidateReadiness(): Promise<void> {
     const epoch = this.#readinessEpoch;
@@ -279,7 +319,7 @@ export class ComputerUseHandler {
         (current?.permissions.accessibility !== "granted" ||
           current.permissions.screenRecording !== "granted" ||
           current.computerUseVersion !== 2 ||
-          current.ownerViewVersion !== 3)
+          (current.ownerViewVersion !== 3 && current.driver?.capabilities.capture.video !== true))
       )
         this.#announceReadinessChanged("readiness-unknown");
     } catch {
@@ -289,10 +329,34 @@ export class ComputerUseHandler {
 
   async #probePermissions(options: RequestOptions): Promise<ComputerUseReadiness> {
     const epoch = this.#readinessEpoch;
-    const result = await this.#request("permissions.get", {}, options);
-    if (epoch === this.#readinessEpoch) {
+    const resets = this.#readinessResets;
+    // Which came first is read as the answer arrives: a `grants.changed` the desktop sent after
+    // this answer can be read in the same turn and run before this continuation does.
+    let answeredEpoch: number | undefined;
+    let result: ComputerUseReadiness;
+    try {
+      result = await this.#request(
+        "permissions.get",
+        {},
+        {
+          ...options,
+          onAnswered: () => (answeredEpoch = this.#readinessEpoch),
+        },
+      );
+    } catch (error) {
+      this.#lastProbeFailed = true;
+      throw error;
+    }
+    this.#lastProbeFailed = false;
+    // An answer read after a `grants.changed` may predate that change, so it is not adopted. One
+    // read before it is adopted but already stale, exactly as if this continuation had run
+    // before the event: the next look asks again.
+    if (answeredEpoch === epoch && resets === this.#readinessResets) {
       const previous = this.#readiness;
-      this.#readiness = { ...result, at: this.#now() };
+      this.#readiness = {
+        ...result,
+        at: epoch === this.#readinessEpoch ? this.#now() : -Infinity,
+      };
       if (
         previous &&
         (previous.permissions.accessibility !== result.permissions.accessibility ||
@@ -300,9 +364,18 @@ export class ComputerUseHandler {
           previous.ownerViewVersion !== result.ownerViewVersion ||
           previous.ownerInputVersion !== result.ownerInputVersion ||
           previous.videoProfile !== result.videoProfile ||
-          previous.computerUseVersion !== result.computerUseVersion)
+          previous.computerUseVersion !== result.computerUseVersion ||
+          previous.driver?.capabilities.capture.video !== result.driver?.capabilities.capture.video)
       )
         this.#announceReadinessChanged("readiness-changed");
+      // A driver's first description — the first answer after a boot probe that timed out, or
+      // after the bridge came back — is announced too, unlike a readiness change, which needs one
+      // before it to differ from.
+      const described = result.driver ? JSON.stringify(result.driver.capabilities) : undefined;
+      if (described !== undefined && described !== this.#describedDriver) {
+        this.#describedDriver = described;
+        for (const listener of this.#driverListeners) listener();
+      }
     }
     return result;
   }
@@ -654,6 +727,7 @@ export class ComputerUseHandler {
   releaseSessions(): void {
     this.#setMacSession(undefined);
     this.#readinessEpoch += 1;
+    this.#readinessResets += 1;
     this.#readiness = undefined;
     this.#forgetEverySession();
     this.#passwordCapabilities = { authority: null, receiver: null };
@@ -686,6 +760,12 @@ export class ComputerUseHandler {
     return () => this.#grantListeners.delete(listener);
   }
 
+  /** A Windows or Linux driver described itself with capabilities not announced before. */
+  onDriverDescribed(listener: () => void): () => void {
+    this.#driverListeners.add(listener);
+    return () => this.#driverListeners.delete(listener);
+  }
+
   /** A completed check changed window readiness, or its authority could not be checked. */
   onReadinessChanged(listener: (reason: ReadinessChange) => void): () => void {
     this.#readinessListeners.add(listener);
@@ -703,6 +783,7 @@ export class ComputerUseHandler {
   close(): void {
     this.#setMacSession(undefined);
     this.#readinessEpoch += 1;
+    this.#readinessResets += 1;
     this.#readiness = undefined;
     this.#forgetEverySession();
     this.#client.close();
@@ -832,11 +913,12 @@ export class ComputerUseHandler {
   async #request<Method extends ComputerUseBridgeMethod>(
     method: Method,
     params: unknown,
-    options: RequestOptions,
+    options: RequestOptions & { readonly onAnswered?: () => void },
   ): Promise<z.infer<(typeof bridgeResults)[Method]>> {
     const answer = await this.#client.request(method, params, {
       deadline: options.deadline,
       ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.onAnswered ? { onAnswered: options.onAnswered } : {}),
     });
     const parsed = bridgeResults[method].safeParse(answer);
     if (!parsed.success) {
@@ -921,6 +1003,7 @@ export class ComputerUseHandler {
     this.#setMacSession(undefined);
     this.#passwordCapabilities = { authority: null, receiver: null };
     this.#readinessEpoch += 1;
+    this.#readinessResets += 1;
     this.#readiness = undefined;
     this.#announceReadinessChanged("readiness-unknown");
     for (const listener of this.#grantListeners) listener();
@@ -936,6 +1019,40 @@ export class ComputerUseHandler {
       });
     }
   }
+}
+
+/** What a Wayland desktop without AT-SPI is told, when its driver names no remedy of its own. */
+export const waylandAtspiRequiredSentence =
+  "Turn on assistive technologies in the desktop's accessibility settings. On Wayland, Opensteer finds app windows through them.";
+
+/**
+ * A driver description as readiness must read it on Wayland, where a window is found only
+ * through AT-SPI: the compositor lists none to anybody else. Without the accessibility tree no
+ * window can be listed, bound or observed, so seeing an app is blocked as surely as operating
+ * it, and readiness must never say `ready` for either. The `linux-atspi-disabled` remedy says so
+ * in its code and its sentence: the driver's own when it named one, widened to block capture,
+ * else one stated here. Every other backend, and a Wayland desktop with AT-SPI, is unchanged.
+ */
+export function withWaylandWindowDiscovery(
+  driver: ComputerUseBridgeDriver,
+): ComputerUseBridgeDriver {
+  if (driver.capabilities.backend !== "linux-wayland" || driver.capabilities.accessibilityTree)
+    return driver;
+  const named = driver.remedies.find((remedy) => remedy.code === "linux-atspi-disabled");
+  const blocks = [...new Set([...(named?.blocks ?? []), "tree", "capture"] as const)];
+  const remedy: PermissionRemedy = named
+    ? { ...named, blocks }
+    : {
+        code: "linux-atspi-disabled",
+        blocks,
+        detail: waylandAtspiRequiredSentence,
+        requestable: false,
+      };
+  // Last, so a portal consent that also blocks seeing is the first step the person is shown.
+  return {
+    ...driver,
+    remedies: [...driver.remedies.filter((entry) => entry !== named), remedy],
+  };
 }
 
 export interface RequestOptions {
