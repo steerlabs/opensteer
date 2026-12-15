@@ -210,7 +210,7 @@ describe("the account's main computer", () => {
 
   it.each([
     { ...detached, supported: false },
-    { ...attached, state: { ...state, status: "unavailable", unavailableReason: "development" } },
+    { ...attached, state: { ...state, status: "unavailable", unavailableReason: "unsupported" } },
   ] as const)("stops following an unsupported Home or development build %o", async (result) => {
     const h = fixture();
     h.start();

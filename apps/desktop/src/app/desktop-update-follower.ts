@@ -290,7 +290,9 @@ export class DesktopUpdateFollower {
     const pending = this.#target !== null && !this.#target.release;
     if (
       result?.supported === false ||
-      (state?.status === "unavailable" && state.unavailableReason === "development")
+      // A Home that cannot update itself (a development build, or no release for it) has no
+      // release to match. One outside Applications still runs a release, so keep following it.
+      (state?.status === "unavailable" && state.unavailableReason === "unsupported")
     ) {
       this.#setTarget(null);
       this.#options.updater.follow(null);
