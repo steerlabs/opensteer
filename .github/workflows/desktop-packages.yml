@@ -88,6 +88,8 @@ jobs:
         run: pnpm desktop:build-release:${{ matrix.platform }} --out "$RUNNER_TEMP/desktop-build" --unsigned
       - name: Check Desktop against the compiled computer use driver
         shell: bash
+        env:
+          OPENSTEER_REQUIRE_RUST_DRIVER: "1"
         run: |
           runner=()
           if [[ "$RUNNER_OS" == Linux ]]; then runner=(xvfb-run -a); fi

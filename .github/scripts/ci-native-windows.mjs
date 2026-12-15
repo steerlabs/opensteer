@@ -32,6 +32,8 @@ const evidence = dirname(environment.CI_INVENTORY_PATH);
 const steps = [
   ["go", "-C", "apps/desktop/process-supervisor", "test", "-count=1", "-v", "./..."],
   ["go", "-C", "apps/desktop/personal-runtime-launcher", "test", "-count=1", "-v", "./..."],
+  ["go", "-C", "apps/desktop/chrome-native-host", "test", "-count=1", "-v", "./..."],
+  ["go", "-C", "apps/desktop/native/passkeys-win", "test", "-count=1", "-v", "./..."],
   ["go", "-C", "apps/runner/native-fs-helper", "test", "-count=1", "-v", "-timeout=2m", "./..."],
   [
     process.execPath,

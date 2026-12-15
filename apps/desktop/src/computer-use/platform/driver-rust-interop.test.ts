@@ -29,6 +29,24 @@ function capture(chunks: Buffer[]) {
   };
 }
 
+it("encodes canonical v12 driver and media control frames and requires the Rust binary when requested", () => {
+  if (process.env.OPENSTEER_REQUIRE_RUST_DRIVER === "1") {
+    expect(binary).toBeTruthy();
+  }
+  const frame = encodeDriverFrame({ id: 1, result: { exiting: true } });
+  expect(Buffer.from(frame.subarray(4)).toString("utf8")).toBe(
+    '{"id":1,"result":{"exiting":true}}',
+  );
+  const record = encodeControlRecord({
+    type: MediaRecordType.CLOSE,
+    stream: 0,
+    body: { requestId: "req-1", reason: "done" },
+  });
+  const prefixed = lengthPrefixedMediaRecord(record);
+  expect(prefixed.readUInt32BE(0)).toBe(record.byteLength);
+  expect(prefixed.subarray(4)).toEqual(Buffer.from(record));
+});
+
 it.skipIf(!binary)("speaks v12 and media wire v1 with the Rust helper process", async () => {
   const root = windows
     ? undefined

@@ -19,23 +19,23 @@ systemd-logind and `at-spi2-core` available. A missing or unverified login
 session blocks capture and input. Check `--print-capabilities` for probed
 support and the driver permissions response for blockers and consent.
 
-* X11 uses XRes 1.2 and local process identity for windows, Composite for
+- X11 uses XRes 1.2 and local process identity for windows, Composite for
   window pixels and RandR for monitors. Shared input requires XTEST and
   XInput 2.1. Raw motion, button presses and key presses from devices other
   than the virtual core XTEST pair yield the input seat. Damage and
   file-descriptor SHM are optional. A window never falls back to root pixels.
-* Wayland needs PipeWire, a session manager such as WirePlumber,
+- Wayland needs PipeWire, a session manager such as WirePlumber,
   `xdg-desktop-portal` and the compositor's portal implementation. Viewing
   uses ScreenCast. Listing app windows and observing accessibility trees on
   Wayland require AT-SPI (probed dynamically on permission refresh so
   starting AT-SPI recovers without restarting the helper). Shared desktop
   input stays disabled on Wayland because portals do not expose physical
   mouse/keyboard takeover events; use an X11 session for agent app control.
-* A portal selection is an owner view. Standard ScreenCast metadata does not
+- A portal selection is an owner view. Standard ScreenCast metadata does not
   prove which application owns a selected window. App-bound AT-SPI windows
   can be observed as trees. The driver refuses to attach unrelated portal
   pixels to an app-bound request and refuses input delivery on Wayland.
-* Permission grants and restore tokens live only for the helper lifetime.
+- Permission grants and restore tokens live only for the helper lifetime.
   Lock, session change and portal closure invalidate active sharing.
 
 ## Verification
