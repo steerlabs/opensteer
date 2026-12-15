@@ -1,4 +1,4 @@
-import { harnessKinds, type HarnessKind } from "@opensteer/core";
+import type { HarnessKind } from "@opensteer/core";
 import { z } from "zod";
 
 /**
@@ -98,7 +98,19 @@ export function reportTime(at: Date | number | string): ReportTime {
 
 /** Every field a problem may carry. Each is an enum or a whole number. */
 const problemFieldSchemas = {
-  engine: z.enum(["other", ...harnessKinds] as const satisfies readonly (HarnessKind | "other")[]),
+  // Existing apps and report collectors read this closed set. New drivers
+  // use "other" until every supported reader can accept their names.
+  engine: z.enum([
+    "other",
+    "codex",
+    "claude",
+    "grok",
+    "antigravity",
+    "muse",
+    "opencode",
+    "pi",
+    "cursor",
+  ] as const satisfies readonly (HarnessKind | "other")[]),
   operation: z.enum(["agent-operation", "automation-firing", "chat-reply"]),
   surface: z.enum(["desktop", "native", "web"]),
   updateTarget: z.enum(["desktop", "home"]),
@@ -118,6 +130,10 @@ export const ProblemFieldsSchema = z.strictObject(
   ) as { [Name in ProblemFieldName]: z.ZodOptional<(typeof problemFieldSchemas)[Name]> },
 );
 export type ProblemFields = z.infer<typeof ProblemFieldsSchema>;
+
+export function problemEngine(driverKind: string | null): NonNullable<ProblemFields["engine"]> {
+  return problemFieldSchemas.engine.safeParse(driverKind).data ?? "other";
+}
 
 export type ProblemSeverity = "needs-you" | "worth-knowing";
 

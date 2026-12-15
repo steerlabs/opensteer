@@ -463,6 +463,23 @@ describe("EngineInstallationResolver", () => {
     expect(fetchJson).not.toHaveBeenCalled();
   });
 
+  it("rechecks an unchanged launcher after its unsupported target is upgraded, including after restart", async () => {
+    const { executable } = await installedCodex("lib/codex", []);
+    const versionCache = new Map<string, string>();
+    let version = "0.100.0";
+    const makeResolver = () =>
+      new EngineInstallationResolver({
+        environment: { PATH: "" },
+        run: async () => result(`codex-cli ${version}`),
+        versionCache,
+      });
+    const first = makeResolver();
+    expect((await first.resolve(executable, codex, "ambient")).descriptor.version).toBe(version);
+    version = "0.160.0";
+    expect(await makeResolver().readVersion(executable, codex)).toBe(version);
+    expect((await first.resolve(executable, codex, "ambient")).descriptor.version).toBe(version);
+  });
+
   it("evicts persistent versionCache entries on invalidate()", async () => {
     const { executable } = await installedCodex("lib/codex", []);
     const store = new Map<string, string>();

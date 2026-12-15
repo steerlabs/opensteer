@@ -228,7 +228,7 @@ describe("New tab's library", () => {
     );
   });
 
-  it("says why a computer can't show its apps in one notice, itself the way to its settings when its owner can fix it", async () => {
+  it("opens the computer's settings from its permission notice", async () => {
     await openStartPage();
     const asking = await startPlace("Alex's MacBook Pro");
     expect(asking.querySelector(".start-places__action")).toBeNull();
@@ -243,8 +243,10 @@ describe("New tab's library", () => {
     await until("The notice never opened the computer's page", () =>
       expect(history.at(-1)!.path).toMatch(/^\/settings\/devices\//u),
     );
+  });
+
+  it("explains why an offline computer's apps are unavailable without offering an action", async () => {
     await openStartPage();
-    // Away, it says what that means for its apps, and offers nothing to press.
     const away = await startPlace("Studio iMac");
     expect(element(".start-notice", away).textContent).toBe(
       "OfflineYou can open its apps once it’s back online.",

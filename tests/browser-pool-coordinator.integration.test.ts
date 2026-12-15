@@ -1189,7 +1189,7 @@ it("waits for a command in flight before it repairs a guest whose egress proxy i
     expect(home.gate.phase).toBe("open");
     command.release();
     // Its end lets the repair go, with no read of the status needed first.
-    await vi.waitFor(() => expect(f.controller.effects).toEqual(["start", "pause", "resume"]));
+    await f.until(() => expect(f.controller.effects).toEqual(["start", "pause", "resume"]));
   } finally {
     await f.close();
   }

@@ -202,7 +202,6 @@
   color: var(--text-soft);
 }
 
-.automation-row__where > .chat-orb,
 .automation-row__where > .task-mark {
   margin-right: var(--space-4);
   vertical-align: -3px;

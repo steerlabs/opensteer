@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { CodexAdditionalContext, legacyCodexContextKeys } from "./additional-context.js";
 import { requestToolNames } from "@opensteer/agent-tools";
 import { tmpdir } from "node:os";
-import { backgroundLightModels, voiceCallSeed } from "@opensteer/core";
+import { backgroundLightModels, harnessMinimumVersion, voiceCallSeed } from "@opensteer/core";
 import {
   forwardLoopbackOAuthCallback,
   parseLoopbackOAuthAuthorizationUrl,
@@ -5252,7 +5252,11 @@ function workerVersion(
     versions = new EngineInstallationResolver({ environment });
     standaloneVersions.set(environment, versions);
   }
-  return versions.readVersion(executable, { executableName: "Codex", version: codexCliVersion });
+  return versions.readVersion(executable, {
+    executableName: "Codex",
+    minimumVersion: harnessMinimumVersion("codex"),
+    version: codexCliVersion,
+  });
 }
 
 /** The exact file a launch starts. */

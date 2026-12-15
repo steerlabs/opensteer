@@ -2639,8 +2639,7 @@ export const hostFeatureCapabilities: Readonly<
   "command thread.rename": "thread-titles-v1",
   "command thread.icon.set": "task-marks-v1",
   "command tab.reopen": "tab-reopen-v1",
-  // These shipped without a capability of their own. Released apps keep at most 32
-  // capabilities, so they reuse plugin-account-access-v1: every Home that advertises it
+  // These shipped together. Every Home advertising plugin-account-access-v1
   // (0.1.913 and later) serves all of them.
   "command tab.registerLocal": "plugin-account-access-v1",
   "command tab.syncLocal": "plugin-account-access-v1",

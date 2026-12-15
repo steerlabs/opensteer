@@ -1,5 +1,5 @@
-import { harnessKinds } from "@opensteer/core";
 import {
+  problemEngine,
   reportTime,
   type Problem,
   type ProblemCode,
@@ -22,13 +22,11 @@ interface ProblemRow {
   readonly lastSeenAt: Date;
 }
 
-const engines = new Set<string>(harnessKinds);
-
 /** The one field each stored problem carries, from the row's `field` column. */
 function fieldsOf(code: ProblemCode, field: string | null): ProblemFields {
   switch (code) {
     case "engine.inspection_failed":
-      return { engine: field && engines.has(field) ? (field as never) : "other" };
+      return { engine: problemEngine(field) };
     case "operation.outcome_unknown":
       return { operation: field as NonNullable<ProblemFields["operation"]> };
     case "sign_in.unfinished":

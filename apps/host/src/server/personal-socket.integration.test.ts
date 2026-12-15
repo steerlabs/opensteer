@@ -14,7 +14,11 @@ import {
 import type { HostServerDependencies } from "../server.js";
 import { createPersonalReads } from "./personal-reads.js";
 import type { PersonalResources } from "./personal-resources.js";
-import { hostApiVersion } from "@opensteer/deployment-authority";
+import {
+  apiVersionHeaders,
+  hostApiVersion,
+  oldestSupportedHostApiVersion,
+} from "@opensteer/deployment-authority";
 import {
   cardWithProgress,
   HttpHostClient,
@@ -28,7 +32,6 @@ import { preparePersonalConversion } from "@opensteer/database/test-support/pers
 import { createHostRuntime, type PersonalHostRuntime } from "../runtime/runtime.js";
 import { expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { apiVersionHeaders } from "@opensteer/deployment-authority";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { createPersonalRunFixturePort } from "@opensteer/database/test-support/personal-run";
 import {
@@ -54,11 +57,11 @@ function deadline<T>(work: Promise<T>, purpose: string) {
   return withTimeout(work, 5_000, { timeoutError: () => new Error(purpose) });
 }
 
-async function connect(origin: URL, cookie: string) {
+async function connect(origin: URL, cookie: string, exactVersion?: number) {
   const url = new URL("/v1/realtime", origin);
   url.protocol = "ws:";
   const socket = new WebSocket(url, {
-    headers: { ...apiVersionHeaders(), cookie, origin: origin.origin },
+    headers: { ...apiVersionHeaders(exactVersion), cookie, origin: origin.origin },
   });
   const frames: ScopedHostMessage[] = [];
   let terminal: Error | undefined;
@@ -131,12 +134,13 @@ it("delivers a bound send key only to the sending login in live and retained vie
         Extract<ScopedClientMessage, { type: "client.attach" }>,
         "cursor" | "expectedSessionId"
       >,
+      apiVersion = hostApiVersion,
     ) => {
-      const peer = await connect(host.origin, cookie);
+      const peer = await connect(host.origin, cookie, apiVersion);
       sockets.push(peer.socket);
       peer.send({
         type: "client.attach",
-        apiVersion: hostApiVersion,
+        apiVersion,
         generation: 1,
         interests: [],
         installed: {},
@@ -149,7 +153,11 @@ it("delivers a bound send key only to the sending login in live and retained vie
       );
       return peer;
     };
-    const sender = await attach(host.ownerHeaders.cookie!);
+    const sender = await attach(
+      host.ownerHeaders.cookie!,
+      undefined,
+      oldestSupportedHostApiVersion,
+    );
     const shell = sender.frames.find(
       (frame) => frame.type === "host.snapshot" && frame.scope.kind === "shell",
     );
@@ -193,10 +201,15 @@ it("delivers a bound send key only to the sending login in live and retained vie
     });
     expect(stale.statusCode).toBe(403);
     expect(stale.json()).toMatchObject({ error: { reason: "session-changed" } });
+    const installedHeaders = {
+      ...host.ownerHeaders,
+      ...apiVersionHeaders(oldestSupportedHostApiVersion),
+      [expectedMutationSessionHeader]: login,
+    };
     const sent = await host.runtime.app.inject({
       method: "POST",
       url: "/v1/rpc/commands.dispatch",
-      headers: { ...host.ownerHeaders, [expectedMutationSessionHeader]: login },
+      headers: installedHeaders,
       payload,
     });
     expect(sent.statusCode, sent.body).toBe(200);
@@ -235,6 +248,31 @@ it("delivers a bound send key only to the sending login in live and retained vie
     expect(sentItem).toMatchObject({ id, clientSendKey: key });
     expect(viewerItem).toMatchObject({ id });
     expect(viewerItem).not.toHaveProperty("clientSendKey");
+    // Lose the response and disconnect before acknowledging the change. A retry
+    // from the same login must reconcile with the other device's committed item.
+    sender.socket.terminate();
+    const resumed = await attach(
+      host.ownerHeaders.cookie!,
+      {
+        cursor: {
+          deploymentId,
+          viewerId,
+          epoch,
+          scopeKey: "shell",
+          afterSequence: shell.throughSequence,
+        },
+        expectedSessionId: login,
+      },
+      oldestSupportedHostApiVersion,
+    );
+    const retry = await host.runtime.app.inject({
+      method: "POST",
+      url: "/v1/rpc/commands.dispatch",
+      headers: installedHeaders,
+      payload,
+    });
+    expect(retry.json()).toMatchObject({ data: { message: { id } } });
+    expect(await live(resumed)).toMatchObject({ id, clientSendKey: key });
     const page = (headers: Readonly<Record<string, string>>) =>
       host.runtime.app.inject({
         method: "GET",
@@ -254,6 +292,9 @@ it("delivers a bound send key only to the sending login in live and retained vie
       data: { items: expect.arrayContaining([expect.objectContaining({ id })]) },
     });
     expect(viewerPage.body).not.toContain(key);
+    const visible = viewerPage.json<{ data: { items: { id: string; kind: string }[] } }>().data
+      .items;
+    expect(visible.filter((item) => item.kind === "message").map((item) => item.id)).toEqual([id]);
   } finally {
     for (const socket of sockets) socket.terminate();
     try {

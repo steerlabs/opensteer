@@ -882,6 +882,50 @@ describe("mutation-owned harness catalog reconciliation", () => {
       await owner.close();
     }
   });
+  it("preserves the model list without retrying while stopped and reconciles again on resume", async () => {
+    let stopped = true;
+    let attempts = 0;
+    const inventory = vi.fn(async () => [harness]);
+    const recorded: HarnessInstanceCatalog[] = [];
+    const owner = new HarnessCatalogReconciliationOwner({
+      catalogs: {
+        listHarnessInstances: inventory,
+        recordHarnessCatalogs: async ({ catalogs }) => {
+          recorded.push(...catalogs);
+          return catalogs;
+        },
+      },
+      onError: () => undefined,
+      retryBaseMs: 5,
+      retryMaxMs: 20,
+      runners: {
+        isAvailable: () => true,
+        areAgentsStopped: () => stopped,
+        connectionGenerationFor: () => (stopped ? 1 : 2),
+        isReconciliationConfirmed: () => !stopped && attempts > 0,
+        reconcileHarnesses: async () => {
+          attempts++;
+          if (stopped) throw new Error("Agents are stopped on this computer");
+          return [readyCatalog()];
+        },
+      },
+    });
+    try {
+      expect((await owner.ensureReconciled(harnessEnvironmentId)).reconciled).toBe(false);
+      expect(inventory).not.toHaveBeenCalled();
+      await owner.syncDefinitions(harnessEnvironmentId);
+      expect(recorded).toEqual([]);
+      expect(inventory).not.toHaveBeenCalled();
+      expect(attempts).toBe(0);
+      stopped = false;
+      expect((await owner.ensureReconciled(harnessEnvironmentId)).reconciled).toBe(true);
+      expect(attempts).toBe(1);
+      expect(recorded.map((r) => r.status)).toEqual(["ready"]);
+    } finally {
+      await owner.close();
+    }
+  });
+
   it("retries empty-environment reconciliation with bounded backoff when explicit acknowledgement fails (H3)", async () => {
     let attempts = 0;
     let confirmed = false;

@@ -753,9 +753,7 @@ describe("native transcript prose", () => {
     },
   );
 
-  // Failure mode: the status line jumps from below the reply to above it when
-  // the run ends, or the agent's words remount as tools arrive.
-  it("leads with one status line and keeps the agent's words mounted as tools arrive and the run ends", () => {
+  it("keeps the words mounted as tools arrive and puts activity below a finished answer", () => {
     const { container, render } = setup();
     render([run, thought, note]);
     const message = container.querySelector("p");
@@ -765,16 +763,22 @@ describe("native transcript prose", () => {
     expect(container.querySelector("p")).toBe(message);
     expect(statusLine(container)).toBe(status);
     const answer = { ...note, id: "final-answer", body: "Final answer after the work." };
-    render([{ ...run, status: "completed" }, thought, note, command, next, answer]);
+    render([
+      { ...run, status: "completed", replyMessageId: answer.id },
+      thought,
+      note,
+      command,
+      next,
+      answer,
+    ]);
     expect(container.textContent).not.toContain(note.body);
     expect(container.textContent).toContain(answer.body);
-    expect(statusLine(container)).toBe(status);
-    expect(status.textContent).toBe("Worked for 2s");
+    expect(statusLine(container).textContent).toBe("View activity · 2s");
     const text = container.textContent!;
-    expect(text.indexOf("Worked")).toBeLessThan(text.indexOf(answer.body));
+    expect(text.indexOf(answer.body)).toBeLessThan(text.indexOf("View activity"));
   });
 
-  it("keeps the same status line through writing, waiting, stopping and the end, opening every step in place", () => {
+  it("keeps the live status through writing, waiting and stopping, then opens activity below the answer", () => {
     const { container, render } = setup();
     const answer = {
       ...note,
@@ -786,7 +790,7 @@ describe("native transcript prose", () => {
     const status = statusLine(container);
     const message = container.querySelectorAll("p")[1];
     const phases: readonly [RunEntry, string][] = [
-      [run, "Working for"],
+      [run, "Working ·"],
       [{ ...run, status: "waiting" }, "Waiting for you"],
       [{ ...run, stopping: true }, "Stopping"],
     ];
@@ -797,30 +801,35 @@ describe("native transcript prose", () => {
       expect(status.textContent).toContain(label);
     }
 
-    // Answered, the turn is its last word under a closed "Worked" line, and the
-    // steps are not drawn at all, not merely hidden.
+    // The answer leads and the folded steps are unmounted.
     const answered = [
-      { ...run, replyMessageId: answer.id, status: "completed" } satisfies RunEntry,
+      { ...run, attempt: 2, replyMessageId: answer.id, status: "completed" } satisfies RunEntry,
       command,
       note,
       { ...answer, streaming: false },
     ];
     render(answered);
-    expect(statusLine(container)).toBe(status);
-    expect(status.textContent).toMatch(/^Worked/u);
-    expect(status.getAttribute("aria-expanded")).toBe("false");
+    const activity = statusLine(container);
+    expect(activity.textContent).toBe("View activity · 2s");
+    expect(container.textContent).toContain("Restarted");
+    expect(activity.getAttribute("aria-expanded")).toBe("false");
     expect(container.querySelectorAll("p")).toHaveLength(1);
     expect(container.querySelector("p")).toBe(message);
     expect(container.textContent).not.toContain("Ran a command");
 
-    // Opened, every step is back where it happened, between the words.
-    act(() => status.click());
-    expect(status.getAttribute("aria-expanded")).toBe("true");
+    // The answer stays in place with the steps in time order below it.
+    act(() => activity.click());
+    expect(activity.getAttribute("aria-expanded")).toBe("true");
     const text = container.textContent!;
-    expect(text.indexOf("Worked")).toBeLessThan(text.indexOf("Ran a command"));
+    expect(activity.textContent).toBe("Hide activity · 2s");
+    expect(text.indexOf(answer.body)).toBeLessThan(text.indexOf("Hide activity"));
+    expect(text.indexOf("Hide activity")).toBeLessThan(text.indexOf("Ran a command"));
     expect(text.indexOf("Ran a command")).toBeLessThan(text.indexOf(note.body));
-    expect(text.indexOf(note.body)).toBeLessThan(text.indexOf(answer.body));
-    expect(container.querySelectorAll("p")[1]).toBe(message);
+    expect(container.querySelector("p")).toBe(message);
+    expect(container.querySelectorAll("[data-message-more]")).toHaveLength(1);
+    expect(container.querySelector("[data-message-more]")?.getAttribute("data-message-more")).toBe(
+      answer.id,
+    );
     // The reader's choice holds while the Thread moves on around it.
     render(answered.map((entry) => ({ ...entry })));
     expect(statusLine(container).getAttribute("aria-expanded")).toBe("true");
@@ -853,7 +862,7 @@ describe("native transcript prose", () => {
   });
 });
 
-/** A task's turn leads with its status line, which opens and closes its steps. */
+/** The task's one disclosure opens and closes its steps. */
 function statusLine(container: HTMLElement): HTMLElement {
   const line = container.querySelector("button");
   if (!line) throw new Error("No status line");
@@ -864,7 +873,7 @@ function statusLine(container: HTMLElement): HTMLElement {
 // handed the work out instead of the one that did it, where the task, its
 // result and the pages it used are; or a failure reads like a finish.
 describe("a turn's subagents", () => {
-  const threadId = "thread_subagents";
+  const threadId = createId("thread");
   const node = (title: string, minute: number, patch: Partial<NodeEntry> = {}): NodeEntry => {
     const nodeId = createId("executionNode");
     return {
@@ -965,9 +974,29 @@ describe("a turn's subagents", () => {
     expect(container.textContent).toContain("Waiting for capacity");
     placement.text = "worker";
     draw([run]);
-    expect(container.textContent).toContain("Working on a worker for");
+    expect(container.textContent).toContain("Working on a worker ·");
     draw([{ ...run, stopping: true }]);
     expect(container.textContent).toContain("Stopping");
+  });
+
+  it("attributes another agent's replies and keeps local and platform replies unbranded", async () => {
+    const { container, draw } = await pane();
+    const author = {
+      kind: "agent" as const,
+      displayName: "Architecture",
+      threadId,
+      runId: createId("run"),
+    };
+    for (const delivery of [{ direct: true }, {}] as const) {
+      for (const current of [note.author, author]) {
+        draw([{ ...note, author: current, ...delivery }]);
+        expect(container.textContent).toBe(note.body);
+        expect(container.querySelector("[data-chat-orb]")).toBeNull();
+      }
+      draw([{ ...note, author: { ...author, threadId: createId("thread") }, ...delivery }]);
+      expect(container.textContent).toBe("Architecture" + note.body);
+      expect(container.querySelector("[data-chat-orb]")).toBeNull();
+    }
   });
 
   const cards = (container: HTMLElement) =>
@@ -1777,7 +1806,7 @@ describe("a turn's trace", () => {
     expect(container.textContent).not.toContain("Then the calendar.");
     expect(container.textContent).not.toContain("Thinking");
     expect(shimmering(container)).toEqual([
-      expect.stringMatching(/^Working for /u),
+      expect.stringMatching(/^Working · /u),
       "Cross-referencing invite attendees.",
     ]);
     // Once a step runs after it, the thought's line stands above the step, and only the step shimmers.
@@ -1794,7 +1823,7 @@ describe("a turn's trace", () => {
       text.lastIndexOf("Calling plugin tools"),
     );
     expect(shimmering(container)).toEqual([
-      expect.stringMatching(/^Working for /u),
+      expect.stringMatching(/^Working · /u),
       "Calling plugin tools",
     ]);
     // The thought's line and the live head are one button: tapping either opens the group.
@@ -1813,7 +1842,7 @@ describe("a turn's trace", () => {
     expect(container.textContent).toContain("Calling plugin tools");
     // The call still running shimmers in its own row; what finished is still.
     expect(shimmering(container)).toEqual([
-      expect.stringMatching(/^Working for /u),
+      expect.stringMatching(/^Working · /u),
       "Calling plugin tools",
     ]);
   });
@@ -1857,7 +1886,7 @@ describe("a turn's trace", () => {
     render(entries);
     act(() => expanders(container, "false")[0]!.click());
     expect(shimmering(container)).toEqual([
-      expect.stringMatching(/^Working for /u),
+      expect.stringMatching(/^Working · /u),
       expect.stringMatching(/^Reading/u),
       "Calling plugin tools",
     ]);
@@ -1905,11 +1934,11 @@ describe("a turn's trace", () => {
     try {
       const { container, render } = setup();
       render([run, read]);
-      expect(statusLine(container).textContent).toBe("Working for 12s");
+      expect(statusLine(container).textContent).toBe("Working · 12s");
       act(() => {
         vi.advanceTimersByTime(1_000);
       });
-      expect(statusLine(container).textContent).toBe("Working for 13s");
+      expect(statusLine(container).textContent).toBe("Working · 13s");
       expect(statusLine(container).getAttribute("aria-expanded")).toBe("true");
       render([{ ...run, status: "completed", endedAt: new Date(Date.now()).toISOString() }, read]);
       expect(statusLine(container).textContent).toMatch(/^Worked/u);
@@ -1920,16 +1949,16 @@ describe("a turn's trace", () => {
   });
 
   // The first second already has its clock, so the line holds its width as it starts.
-  it("reads Working for 0s in its first second", () => {
+  it("reads Working · 0s in its first second", () => {
     vi.useFakeTimers({ now: Date.parse(run.createdAt) + 400, toFake: ["Date", "setInterval"] });
     try {
       const { container, render } = setup();
       render([run, read]);
-      expect(statusLine(container).textContent).toBe("Working for 0s");
+      expect(statusLine(container).textContent).toBe("Working · 0s");
       act(() => {
         vi.advanceTimersByTime(1_000);
       });
-      expect(statusLine(container).textContent).toBe("Working for 1s");
+      expect(statusLine(container).textContent).toBe("Working · 1s");
     } finally {
       vi.useRealTimers();
     }
@@ -1948,8 +1977,8 @@ describe("a turn's trace", () => {
       const [group] = expanders(container, "false");
       expect(group!.textContent).toBe("Read 1 file and called 1 plugin tool");
       render(entries);
-      expect(statusLine(container).textContent).toBe("Working for 12s");
-      expect(shimmering(container)).toContain("Working for 12s");
+      expect(statusLine(container).textContent).toBe("Working · 12s");
+      expect(shimmering(container)).toContain("Working · 12s");
     } finally {
       vi.useRealTimers();
     }

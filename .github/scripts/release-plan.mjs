@@ -401,8 +401,8 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
           : (() => {
               throw Error("Expected preflight or discover");
             })();
-    // Catch a blocked promotion before building. The publisher checks again against
-    // live releases just before making a draft public, including reused drafts.
+    // Catch a blocked promotion before building. The publisher checks the manifest SHA
+    // again before making a draft public, including reused drafts.
     if (process.argv[2] === "preflight" && !result.superseded && process.env.PUBLISH === "true")
       checkCandidate(`desktop-${result.channel}`, result.sha);
     if (result.superseded)

@@ -134,7 +134,7 @@ export interface Turn {
   /**
    * When this stretch's work began: its Run's start for the stretch that opens
    * the Run, when the message it follows joined the Run for one that carries it
-   * on, else its first entry. Fixed once the stretch exists, so "Working for"
+   * on, else its first entry. Fixed once the stretch exists, so the clock
    * never jumps back when the first step lands.
    */
   readonly since?: string;
@@ -617,14 +617,23 @@ function cardOfferNeed(reason: string): PasswordsNeed | null {
   }
 }
 
-/**
- * Whether a task's turn has steps to fold behind its status line. The line
- * leads the turn whether it is live or settled, so finishing changes only its
- * words. A turn that only spoke has nothing to fold.
- */
+/** Only another thread needs an attribution in the transcript. */
+export function assistantByline(author: MessageAuthor | undefined, threadId: string | null) {
+  return author?.kind === "agent" && author.threadId !== threadId ? author : null;
+}
+
+export function turnByline(turn: Turn, threadId: string | null) {
+  const spoken = turn.reply ?? turn.work.find((entry) => entry.kind === "message");
+  return assistantByline(spoken?.author, threadId);
+}
+
+/** A turn that only spoke has no activity to open. */
 export function turnFolds(turn: Turn): boolean {
   return (
-    turn.work.some((entry) => entry.kind !== "message") || (turn.deferredWork?.length ?? 0) > 0
+    turn.work.some(
+      (entry) =>
+        entry.kind !== "message" && (entry.kind !== "reasoning" || hasVisibleReasoning(entry)),
+    ) || (turn.deferredWork?.length ?? 0) > 0
   );
 }
 
@@ -1104,6 +1113,8 @@ function isProducing(entry: WorkEntry): boolean {
  * which says its own failures. A Run that failed says so below the turn.
  */
 export interface WorkSummary {
+  /** When present, this line opens activity beneath the named answer. */
+  readonly activityReplyId?: string;
   /**
    * While live, "Working", or why the turn is not working (stopping, waiting
    * for the person, queued, starting, running on in the background); once
@@ -1112,7 +1123,7 @@ export interface WorkSummary {
   readonly label: string;
   /**
    * When the work under way began, set only while the turn is plainly working:
-   * the line reads "Working for" the time since, and ticks. What the agent is
+   * the line reads "Working · 12s" and ticks. What the agent is
    * doing at that moment is the trace's live row, so the line never says it again.
    */
   readonly since?: string;
@@ -1131,7 +1142,7 @@ export interface WorkSummary {
  * without a reply, which only the line can say; a turn that settled on its
  * words alone did no work to sum up.
  */
-export function workSummary(turn: Turn): WorkSummary | null {
+export function workSummary(turn: Turn, open = false): WorkSummary | null {
   const { run } = turn;
   const state = turnState(turn);
   const silent = run?.status === "completed" && run.replyMessageId === null;
@@ -1145,6 +1156,18 @@ export function workSummary(turn: Turn): WorkSummary | null {
   // The work is what came before the reply: writing the answer is not more of it.
   const steps = stepsOf(turn);
   const duration = workDuration(steps, turn.deferredWork);
+  if (turn.reply) {
+    const action = open ? "Hide activity" : "View activity";
+    return {
+      activityReplyId: turn.reply.id,
+      label: foldedSubagentSummary(
+        duration ? `${action} · ${duration}` : action,
+        turnSubagentCount(turn),
+        turn.assignments.length,
+      ),
+      state,
+    };
+  }
   const deferredOnlyThinking = (turn.deferredWork ?? []).every(
     (entry) => entry.onlyThinking === true,
   );
@@ -1901,18 +1924,39 @@ function joinClauses(labels: readonly string[]): string {
  * The items an open trace draws: its latest, where the story is, with how
  * many earlier ones wait behind one control. A group is one item. A kept entry
  * extends the window back to the item that holds it, inside a group or not.
- * The last word stays drawn.
+ * A finished answer stands before its disclosure, outside the window. Keep
+ * the original keyed row so the same message stays mounted as it finishes.
  */
 export function traceWindow(
   items: readonly TraceItem[],
-  { showAll, keep }: { readonly showAll: boolean; readonly keep: string | null },
-): { items: readonly TraceItem[]; hidden: number } {
-  let hidden = showAll ? 0 : Math.max(0, items.length - traceWindowItems);
+  {
+    showAll,
+    keep,
+    replyId,
+  }: {
+    readonly showAll: boolean;
+    readonly keep: string | null;
+    readonly replyId?: string | undefined;
+  },
+): { items: readonly TraceItem[]; hidden: number; reply?: Extract<TraceItem, { kind: "row" }> } {
+  const answer =
+    replyId === undefined
+      ? undefined
+      : items.findLast(
+          (item): item is Extract<TraceItem, { kind: "row" }> =>
+            item.kind === "row" && item.row.kind === "note" && item.row.entry.id === replyId,
+        );
+  const steps = answer ? items.filter((item) => item !== answer) : items;
+  let hidden = showAll ? 0 : Math.max(0, steps.length - traceWindowItems);
   if (keep !== null && hidden > 0) {
-    const index = items.findIndex((item) => traceHolds(item, keep));
+    const index = steps.findIndex((item) => traceHolds(item, keep));
     if (index >= 0) hidden = Math.min(hidden, index);
   }
-  return { items: hidden === 0 ? items : items.slice(hidden), hidden };
+  return {
+    items: hidden === 0 ? steps : steps.slice(hidden),
+    hidden,
+    ...(answer ? { reply: answer } : {}),
+  };
 }
 
 // Bounds what a long turn mounts and redraws on each streamed step on a phone.

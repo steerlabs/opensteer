@@ -77,6 +77,7 @@ import {
 } from "react";
 import {
   type BrowserSessionUseSummary,
+  assistantByline,
   incomingMessageAction,
   conversationActivities,
   conversationActivityTurn,
@@ -103,6 +104,7 @@ import {
   messagePages,
   replyPlaces,
   threadActivityIndicator,
+  turnByline,
   turnComputer,
   turnState,
   turnTrace,
@@ -168,7 +170,7 @@ import { pageChip, sameChips, SurfaceChip, SurfaceChips } from "./surface-chips.
 import { MessageFold } from "./message-fold.js";
 import { AnsweredQuestionRow } from "./answered-question.js";
 import { useToast } from "./toast.js";
-import { TaskMark, AgentOrb } from "./workspace/task-mark.js";
+import { TaskMark } from "./workspace/task-mark.js";
 import { automationPath, useMediaQuery } from "../ui-utils.js";
 import { AreaLink } from "./workspace/area-link.js";
 import { DelegationLine } from "./task-line.js";
@@ -423,7 +425,7 @@ export const AgentTranscript = memo(function AgentTranscript({
   revealMessage?: { readonly id: string } | null;
   /** Why the Thread's queued work has not started, from `threadStartHold`. */
   startHold?: string | null;
-  /** The Thread this transcript is, whose mark its own replies wear. */
+  /** The Thread this transcript is, so only other agents need attribution. */
   threadId?: string | null;
   inputQueuePaused?: boolean;
   /**
@@ -933,7 +935,6 @@ function TurnView({
   )
     return <CompactionDivider run={turn.run} />;
   if (conversation) return <ConversationTurn turn={turn} turnKey={turnKey} />;
-  const spoken = turn.reply ?? turn.work.find((entry) => entry.kind === "message");
   const outcome = turn.run !== null && showsRunOutcome(turn.run);
   // The chips are the record of a turn that is done; while it works, its place is marked in the trace.
   const placesShown = !turn.continued && turnState(turn) === "settled";
@@ -942,7 +943,6 @@ function TurnView({
     <div className="turn" data-run-id={turn.runId ?? undefined}>
       {turn.run?.compaction ? <CompactionDivider run={turn.run} /> : null}
       {turn.run?.retry?.status === "retrying" ? <ProviderRetryNotice run={turn.run} /> : null}
-      <AgentByline author={spoken?.kind === "message" ? spoken.author : null} />
       <TurnContent
         fold={turnFolds(turn) ? { open, onToggle: () => setChosen(!open) } : undefined}
         turn={turn}
@@ -957,26 +957,8 @@ function TurnView({
   );
 }
 
-/**
- * Who speaks, when it is not the task itself: another task's work keeps
- * that task's mark and name, and the orb is Opensteer's for its own
- * conversation and its platform notes. A task's own turns have no byline,
- * because the header above them already names the task.
- */
-function AgentByline({ author }: { author: MessageEntry["author"] | null }) {
+function AgentByline({ agent }: { agent: NonNullable<ReturnType<typeof assistantByline>> }) {
   const reader = useContext(TranscriptHostClientContext);
-  const { threadId: transcriptThreadId } = useContext(Speakers);
-  const agent = author?.kind === "agent" ? author : null;
-  const threadId = agent?.threadId ?? transcriptThreadId;
-  if (author?.kind === "platform" || threadId === null) {
-    return (
-      <span className="msg--assistant__author">
-        <AgentOrb size={16} />
-        Opensteer
-      </span>
-    );
-  }
-  if (agent === null || agent.threadId === transcriptThreadId) return null;
   return (
     <span className="msg--assistant__author">
       {reader ? (
@@ -984,7 +966,7 @@ function AgentByline({ author }: { author: MessageEntry["author"] | null }) {
       ) : (
         <TaskMark size={16} mark={taskMark({ icon: null })} />
       )}
-      {agent.displayName}
+      <span>{agent.displayName}</span>
     </span>
   );
 }
@@ -1001,9 +983,8 @@ function BylineTaskMark({
 }
 
 /**
- * The turn's status line: "Working for 12s" ticking while it works, why it is
- * not working while it waits, how long it worked once it is done. It is the
- * one disclosure of the turn's steps, and a hairline under it marks them opened.
+ * The live status also opens the steps. After an answer it becomes the
+ * activity disclosure below the reply.
  * On the reader's Mac the line says where the agent is instead, with the Stop.
  */
 function WorkStatus({
@@ -1047,7 +1028,7 @@ function WorkStatus({
           restart
         ) : ticking ? (
           <>
-            {label} for <Elapsed live since={summary.since!} />
+            {label} · <Elapsed live since={summary.since!} />
           </>
         ) : (
           label
@@ -1056,7 +1037,12 @@ function WorkStatus({
       {ticking ? <span className="visually-hidden">{label}</span> : null}
     </>
   );
-  const className = ["work", live ? "work--live" : "", onToggle && open ? "work--open" : ""]
+  const className = [
+    "work",
+    live ? "work--live" : "",
+    summary.activityReplyId !== undefined ? "work--activity" : "",
+    onToggle && open ? "work--open" : "",
+  ]
     .filter(Boolean)
     .join(" ");
   return (
@@ -1919,10 +1905,7 @@ function TurnContent({
    */
   fold?: { readonly open: boolean; readonly onToggle: () => void } | undefined;
   live: boolean;
-  /**
-   * Whether the turn leads with its status line, which stays put while the
-   * turn runs and when it ends; a conversation's steps have none.
-   */
+  /** Conversation activity already has its own heading. */
   status?: boolean;
   turn: Turn;
 }) {
@@ -1932,7 +1915,12 @@ function TurnContent({
   const active = turnState(turn) !== "settled";
   const folded = fold !== undefined && !fold.open;
   const deferred = useDeferredWorkLoading(hostClient, threadId, turn.deferredWork, !folded);
-  const summary = useMemo(() => (status ? workSummary(turn) : null), [status, turn]);
+  const summary = useMemo(
+    () => (status ? workSummary(turn, fold?.open) : null),
+    [status, turn, fold?.open],
+  );
+  const agent = status ? turnByline(turn, threadId) : null;
+  const byline = agent ? <AgentByline agent={agent} /> : null;
   // A note keeps its row's key folded or not, so opening the steps never redraws it.
   // Folded, live helpers stand under the status line instead of after the words,
   // and the trace is the last word alone: no work under way, no tail.
@@ -1948,19 +1936,32 @@ function TurnContent({
     return turnTrace(workRows(entries ?? turn.work, { active }), turn);
   }, [active, entries, folded, turn]);
   const agents = useTurnAgents(turn, folded);
-  const trace = traceWindow(items, { showAll: folded || showAll, keep: reveal });
+  const trace = traceWindow(items, {
+    showAll: folded || showAll,
+    keep: reveal,
+    replyId: summary?.activityReplyId,
+  });
   const lastWord = active
     ? null
-    : trace.items.findLast((item) => item.kind === "row" && item.row.kind === "note");
-  const drawn = new Set<string>();
-  return (
-    <div className="turn__content">
-      {summary === null ? null : (
-        <WorkStatus
-          summary={summary}
-          turn={turn}
-          {...(fold ? { onToggle: fold.onToggle, open: fold.open } : {})}
-        />
+    : (trace.reply ??
+      trace.items.findLast((item) => item.kind === "row" && item.row.kind === "note"));
+  const line =
+    summary === null ? null : (
+      <WorkStatus
+        summary={summary}
+        turn={turn}
+        {...(fold ? { onToggle: fold.onToggle, open: fold.open } : {})}
+      />
+    );
+  const head = (
+    <Fragment key="work">
+      {trace.reply ? null : active && byline ? (
+        <div className="turn__speaker">
+          {byline}
+          {line}
+        </div>
+      ) : (
+        line
       )}
       {folded && agents?.keptOutside ? <AgentGroupRow group={agents.keptOutside} /> : null}
       {!folded && deferred.loading ? (
@@ -1977,34 +1978,43 @@ function TurnContent({
           Show earlier work
         </button>
       ) : null}
-      {trace.items.map((item) => {
-        if (item.kind !== "row") {
-          return <TraceItemView active={active} item={item} key={item.key} reveal={reveal} />;
-        }
-        const { row } = item;
-        if (row.kind === "note") {
-          return (
-            <Reply
-              copyable={item === lastWord}
-              key={row.key}
-              message={row.entry}
-              streaming={live && row.entry.streaming === true}
-            />
-          );
-        }
-        if (row.kind === "subagent") {
-          // A helper stands where it started, with the helpers that started beside it.
-          const place = agents?.placed.get(`node:${row.entry.nodeId}`);
-          if (!place || drawn.has(place.key)) return null;
-          drawn.add(place.key);
-          return place.kind === "group" ? (
-            <AgentGroupRow group={place.group} key={place.key} />
-          ) : (
-            <WorkflowRow card={place.card} key={place.key} />
-          );
-        }
-        return <TraceRow active={active} key={row.key} row={row} />;
-      })}
+    </Fragment>
+  );
+  const drawn = new Set<string>();
+  const renderItem = (item: TraceItem) => {
+    if (item.kind !== "row") {
+      return <TraceItemView active={active} item={item} key={item.key} reveal={reveal} />;
+    }
+    const { row } = item;
+    if (row.kind === "note") {
+      return (
+        <Reply
+          activity={item === trace.reply ? line : null}
+          copyable={item === lastWord}
+          key={row.key}
+          message={row.entry}
+          streaming={live && row.entry.streaming === true}
+        />
+      );
+    }
+    if (row.kind === "subagent") {
+      // A helper stands where it started, with the helpers that started beside it.
+      const place = agents?.placed.get(`node:${row.entry.nodeId}`);
+      if (!place || drawn.has(place.key)) return null;
+      drawn.add(place.key);
+      return place.kind === "group" ? (
+        <AgentGroupRow group={place.group} key={place.key} />
+      ) : (
+        <WorkflowRow card={place.card} key={place.key} />
+      );
+    }
+    return <TraceRow active={active} key={row.key} row={row} />;
+  };
+  // Keep one keyed list so the reply stays mounted while it moves ahead of its steps.
+  return (
+    <div className="turn__content">
+      {active ? null : byline}
+      {[trace.reply && renderItem(trace.reply), head, ...trace.items.map(renderItem)]}
     </div>
   );
 }
@@ -2172,10 +2182,12 @@ function SubagentMessage({
 /* ---- Messages ---- */
 
 function Reply({
+  activity,
   copyable = false,
   message: preview,
   streaming: wasStreaming,
 }: {
+  activity?: ReactNode;
   copyable?: boolean;
   message: MessageEntry;
   streaming: boolean;
@@ -2184,25 +2196,33 @@ function Reply({
   const { threadId } = useContext(Speakers);
   const message = useTranscriptMessage(client, threadId, preview, true);
   const streaming = wasStreaming || message.streaming === true;
+  const copy =
+    copyable && !streaming && message.body ? (
+      <CopyMark label="Copy reply" text={message.body} />
+    ) : null;
   return (
-    <div aria-busy={streaming} className="msg--assistant__body" data-message-id={message.id}>
-      {message.body ? (
-        <Suspense
-          fallback={<p className="md-prose md-prose--plain">{readableMarkdown(message.body)}</p>}
-        >
-          <Markdown streaming={streaming} text={message.body} />
-        </Suspense>
-      ) : null}
-      {streaming ? <span aria-hidden className="stream-caret" /> : null}
-      <MessagePages pages={message.pages ?? []} />
-      <MessagePlaces places={message.places ?? []} />
-      <MessageAttachments attachments={message.attachments ?? []} />
-      {copyable && !streaming && message.body ? (
-        <div className="msg--assistant__marks">
-          <CopyMark label="Copy reply" text={message.body} />
+    <>
+      <div aria-busy={streaming} className="msg--assistant__body" data-message-id={message.id}>
+        {message.body ? (
+          <Suspense
+            fallback={<p className="md-prose md-prose--plain">{readableMarkdown(message.body)}</p>}
+          >
+            <Markdown streaming={streaming} text={message.body} />
+          </Suspense>
+        ) : null}
+        {streaming ? <span aria-hidden className="stream-caret" /> : null}
+        <MessagePages pages={message.pages ?? []} />
+        <MessagePlaces places={message.places ?? []} />
+        <MessageAttachments attachments={message.attachments ?? []} />
+        {!activity && copy ? <div className="msg--assistant__marks">{copy}</div> : null}
+      </div>
+      {activity ? (
+        <div className="msg--assistant__marks msg--assistant__marks--activity">
+          {activity}
+          {copy}
         </div>
       ) : null}
-    </div>
+    </>
   );
 }
 
@@ -2236,14 +2256,16 @@ export function TranscriptMessage({
   viewerUserId: string | null;
 }) {
   const conversation = useContext(ConversationMode);
+  const { threadId } = useContext(Speakers);
   if (message.messageKind === "assistant") {
+    const agent = assistantByline(message.author, threadId);
     return conversation ? (
       <div className="turn turn--conversation">
         <ReplyBubble message={message} />
       </div>
     ) : (
       <div className="turn">
-        <AgentByline author={message.author} />
+        {agent ? <AgentByline agent={agent} /> : null}
         <Reply
           copyable={message.streaming !== true}
           message={message}

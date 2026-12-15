@@ -9,7 +9,7 @@ import { hostApi } from "./host-api.js";
  * with it as an ordinary question, its command part simply not read.
  */
 const baseline = JSON.parse(
-  readFileSync(new URL("./personal-wire.baseline.json", import.meta.url), "utf8"),
+  readFileSync(new URL("./command-request-v80.fixture.json", import.meta.url), "utf8"),
 ) as Record<"input" | "output", Record<string, z.core.JSONSchema.JSONSchema>>;
 function frozen(surface: "input" | "output", name: string) {
   const root = baseline[surface][name];
@@ -117,8 +117,7 @@ describe("a command Request on the wire", () => {
         }).success,
         JSON.stringify(response),
       ).toBe(true);
-    // Approving is its own command, never a respond: no release is kept yet (rule 6), so the
-    // frozen shapes are this branch's own and hold it; only the person's session sends it.
+    // API 80 already had a separate command for approval.
     expect(baseline.input["command request.command.approve"]).toBeDefined();
     const approve = (extra: Record<string, unknown>) =>
       hostApi["commands.dispatch"].payload.safeParse({

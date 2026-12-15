@@ -76,6 +76,9 @@ afterAll(async () => {
 });
 const newEngineKinds = new Set<HarnessKind>(["antigravity", "grok", "muse"]);
 const expectedAccessModes = {
+  acp: ["approval-required", "full-access"],
+  kiro: ["approval-required", "full-access"],
+  fx: ["approval-required", "auto"],
   antigravity: ["approval-required", "auto-accept-edits", "auto", "full-access"],
   grok: ["approval-required", "auto", "full-access"],
   muse: ["approval-required", "full-access"],

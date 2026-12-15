@@ -28,12 +28,12 @@ describe("harness catalog", () => {
       harnessCatalog
         .filter((entry) => entry.runtime.shape === "installed")
         .map((entry) => entry.kind),
-    ).toEqual(["claude", "grok", "muse", "cursor"]);
+    ).toEqual(["claude", "grok", "muse", "cursor", "kiro", "fx"]);
     expect(
       harnessCatalog
         .filter((entry) => entry.runtime.shape === "downloaded")
         .map((entry) => entry.kind),
-    ).toEqual(["antigravity"]);
+    ).toEqual(["antigravity", "acp"]);
     expect(shippedHarnessKindRecord((kind) => kind.length)).toEqual({
       codex: 5,
       opencode: 8,
@@ -98,7 +98,7 @@ describe("harness catalog", () => {
     }
   });
 
-  it.each(["cursor", "grok", "muse", "antigravity"] as const)(
+  it.each(["cursor", "grok", "muse", "antigravity", "kiro", "fx", "acp"] as const)(
     "refuses to state a distribution version for the unshipped %s engine",
     (kind) => {
       expect(() => harnessRuntimeExpectedVersion(kind)).toThrow(

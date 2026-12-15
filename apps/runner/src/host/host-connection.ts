@@ -487,6 +487,7 @@ export class ReconnectingHostConnection {
         readonly signature: string;
         readonly socket: WebSocket;
         readonly withheldContainment: boolean;
+        readonly supportsHarnessCatalogReconciled: boolean;
       }
     | undefined;
   /** The integrations descriptor the current socket's hello advertised; see `recheckIntegrations`. */
@@ -836,11 +837,12 @@ export class ReconnectingHostConnection {
     const runtime = this.#agents?.runtime;
     if (!advertised || !runtime || advertised.socket !== this.#socket) return;
     if (advertised.socket.readyState !== WebSocket.OPEN) return;
+    const drivers = driversForHost(
+      runtime.harnessDriverAvailability(),
+      advertised.supportsHarnessCatalogReconciled,
+    );
     const containmentReady = advertised.withheldContainment && !runtime.pendingEarlierStops.length;
-    if (
-      !containmentReady &&
-      engineSignature(runtime.harnessDriverAvailability()) === advertised.signature
-    ) {
+    if (!containmentReady && engineSignature(drivers) === advertised.signature) {
       if (advertised.withheldContainment) this.#scheduleCapabilityRecheck();
       return;
     }
@@ -1094,7 +1096,7 @@ export class ReconnectingHostConnection {
       throw new Error(runEventsUpdateReason);
     const supportsUsageWindowProviderIds = first.usageWindowProviderIds === true;
     const supportsHarnessCatalogReconciled = first.harnessCatalogReconciled === true;
-    const descriptor = await this.#descriptor(expiresAt, signal);
+    const descriptor = await this.#descriptor(expiresAt, signal, supportsHarnessCatalogReconciled);
     signal.throwIfAborted();
     if (Date.now() >= expiresAt) throw new Error("Host Runner challenge is expired");
     const proof = this.#proof(first, descriptor);
@@ -1169,7 +1171,12 @@ export class ReconnectingHostConnection {
         !descriptor.capabilities.includes("earlier-boots-contained-v1"))
     );
     this.#advertisedCapabilities = advertisedDrivers
-      ? { signature: engineSignature(advertisedDrivers), socket, withheldContainment }
+      ? {
+          signature: engineSignature(advertisedDrivers),
+          socket,
+          supportsHarnessCatalogReconciled,
+          withheldContainment,
+        }
       : undefined;
     if (this.#advertisedCapabilities?.withheldContainment) this.#scheduleCapabilityRecheck();
     const advertisedIntegrations = descriptor.modules.integrations;
@@ -1200,10 +1207,14 @@ export class ReconnectingHostConnection {
   }
 
   /** Exactly the modules this process runs, and nothing it merely could run. */
-  async #descriptor(expiresAt: number, signal: AbortSignal): Promise<RunnerDescriptor> {
+  async #descriptor(
+    expiresAt: number,
+    signal: AbortSignal,
+    supportsHarnessCatalogReconciled: boolean,
+  ): Promise<RunnerDescriptor> {
     const agents = this.#agents;
     const bridge = this.#browserBridge;
-    const [harnessDrivers, browserCapabilities, facts] = await withTimeout(
+    const [allDrivers, browserCapabilities, facts] = await withTimeout(
       Promise.all([
         agents ? agents.runtime.harnessDrivers() : [],
         bridge ? new LocalBrowserRuntimeBridge(bridge).capabilities() : {},
@@ -1213,6 +1224,7 @@ export class ReconnectingHostConnection {
       Math.min(handshakeTimeoutMs, expiresAt - Date.now()),
       { signal, timeoutError: () => new Error("Runner capability probes timed out") },
     );
+    const harnessDrivers = driversForHost(allDrivers, supportsHarnessCatalogReconciled);
     const pendingStops = !!agents?.runtime.pendingEarlierStops?.length;
     const deviceFacts = facts?.deviceFacts;
     if (this.#shellModule?.descriptor.platform === "darwin") this.#fullDiskAccess = facts?.fda;
@@ -3909,6 +3921,17 @@ export async function waitForRunnerReconnect(
 }
 
 /** What the Host would see change in a driver advertisement when a CLI appears or goes. */
+// Older Homes seed an empty account for every advertised driver, even when
+// its sources require an agent ID. Use the same view on hello and recheck.
+function driversForHost<T extends HarnessDriverAvailability>(
+  drivers: readonly T[],
+  supportsHarnessCatalogReconciled: boolean,
+): readonly T[] {
+  return supportsHarnessCatalogReconciled
+    ? drivers
+    : drivers.filter(({ driverKind }) => driverKind !== "acp");
+}
+
 function engineSignature(drivers: readonly HarnessDriverAvailability[]): string {
   return JSON.stringify(
     drivers.map(({ driverKind, readiness, sources }) => [

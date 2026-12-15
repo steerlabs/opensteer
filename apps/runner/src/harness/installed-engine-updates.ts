@@ -1,3 +1,4 @@
+import { release } from "node:os";
 import { codexCliVersion } from "@opensteer/harness-codex";
 import type { harnessCatalog } from "@opensteer/core";
 import type { InstalledEngineUpdateFacts, ResolvedEngineInstall } from "@opensteer/harness";
@@ -19,6 +20,20 @@ export const installedEngineUpdateFacts: Record<
   InstalledEngineKind,
   Omit<InstalledEngineUpdateFacts, "minimumVersion">
 > = {
+  kiro: {
+    executableName: "Kiro CLI",
+    version: { args: ["--version"], pattern: /(?:^|\s)(\d+\.\d+\.\d+)/m },
+  },
+  fx: {
+    executableName: "fx",
+    // Newer fx releases require macOS 15 (Darwin 24).
+    ...(process.platform === "darwin" && Number.parseInt(release(), 10) < 24
+      ? {}
+      : {
+          native: { realPathIncludes: ["/.fx/bin/"], updateArgs: ["upgrade"] },
+        }),
+    version: { args: ["--version"], pattern: /(?:^|\s)v?(\d+\.\d+\.\d+)/m },
+  },
   claude: {
     executableName: "Claude Code",
     homebrew: { cask: "claude-code" },

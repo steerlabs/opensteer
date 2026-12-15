@@ -1,3 +1,4 @@
+import { harnessMinimumVersion } from "@opensteer/core";
 import { existsSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -129,7 +130,11 @@ describe.skipIf(process.platform === "win32")("checking an installed Codex for w
     const versionCache = new Map<string, string>();
     const run = vi.fn(async () => ({ code: 0, stderr: "", stdout: "codex-cli 1.2.3" }));
     const boot = () => new EngineInstallationResolver({ run, versionCache });
-    await boot().readVersion(executable, { executableName: "Codex", version: codexCliVersion });
+    await boot().readVersion(executable, {
+      executableName: "Codex",
+      minimumVersion: harnessMinimumVersion("codex"),
+      version: codexCliVersion,
+    });
     const worker = engine(executable, boot());
     expect(await worker.version()).toBe("1.2.3");
     expect(run).toHaveBeenCalledOnce();

@@ -209,6 +209,37 @@ export const harnessCatalog = [
     },
     userEnvironmentVariables: ["CURSOR_CONFIG_DIR"],
   },
+  {
+    kind: "kiro",
+    label: "Kiro",
+    brandProviderId: "kiro",
+    runtime: {
+      command: "kiro-cli",
+      installUrl: "https://kiro.dev/docs/cli/",
+      minimumVersion: "2.27.0",
+      shape: "installed",
+    },
+    userEnvironmentVariables: [],
+  },
+  {
+    kind: "fx",
+    label: "fx",
+    brandProviderId: "fx",
+    runtime: {
+      command: "fx",
+      installUrl: "https://fx.sh",
+      minimumVersion: "0.0.13",
+      shape: "installed",
+    },
+    userEnvironmentVariables: ["FX_HOME"],
+  },
+  {
+    kind: "acp",
+    label: "ACP agents",
+    brandProviderId: "acp",
+    runtime: { shape: "downloaded" },
+    userEnvironmentVariables: [],
+  },
 ] as const satisfies readonly HarnessCatalogEntry[];
 
 export type HarnessKind = (typeof harnessCatalog)[number]["kind"];
