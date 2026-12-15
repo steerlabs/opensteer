@@ -278,7 +278,7 @@ jobs:
           pnpm desktop:build-release --out "$RUNNER_TEMP/macos-build"
       - name: Remove signing material before verification
         if: always()
-        run: &delete-signing-material |
+        run: |
           keychain="$RUNNER_TEMP/release-keys/signing.keychain-db"
           trap 'rm -rf "$RUNNER_TEMP/release-keys"' EXIT
           if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
@@ -325,7 +325,11 @@ jobs:
           if-no-files-found: error
       - name: Delete signing material
         if: always()
-        run: *delete-signing-material
+        run: |
+          keychain="$RUNNER_TEMP/release-keys/signing.keychain-db"
+          trap 'rm -rf "$RUNNER_TEMP/release-keys"' EXIT
+          if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
+          rm -rf "$RUNNER_TEMP/release-keys"
   account:
     # The hosted Account service ships before the Beta that may depend on it.
     needs: preflight
