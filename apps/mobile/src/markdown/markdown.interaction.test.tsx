@@ -146,7 +146,7 @@ import { RequestIdSchema, tabReferenceHref } from "@opensteer/core";
 import { color } from "../theme.js";
 import { ConversationLinksContext } from "../thread/link-context.js";
 import { CodeLines, Markdown, PlainProse } from "./markdown.js";
-import { ReferenceVisibility } from "./reference-context.js";
+import { ReferenceVisibility, useReferenceNavigation } from "./reference-context.js";
 import { PersonalReferenceProvider } from "./reference-navigation.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -450,6 +450,35 @@ describe("References on a phone", () => {
     });
     return client;
   }
+
+  it("keeps a restored screen mounted when the Host attaches and detaches", () => {
+    const owner = new MockHostClient({ latencyMs: 0 });
+    selection(deploymentId, owner);
+    function Screen() {
+      const reference = useReferenceNavigation();
+      return <output>{reference?.context.deploymentId ?? "waiting"}</output>;
+    }
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    roots.push(root);
+    const render = (client: HostClient | null) =>
+      act(() =>
+        root.render(
+          <PersonalReferenceProvider client={client} deploymentId={deploymentId} threadId={null}>
+            <Screen />
+          </PersonalReferenceProvider>,
+        ),
+      );
+    render(null);
+    const screen = container.firstChild;
+    expect(shown(container)).toBe("waiting");
+    render(owner);
+    expect(container.firstChild).toBe(screen);
+    expect(shown(container)).toBe(deploymentId);
+    render(null);
+    expect(container.firstChild).toBe(screen);
+    expect(shown(container)).toBe("waiting");
+  });
 
   it("opens what a link names at its parent, retries a failed look-up, and dims what is gone", async () => {
     const owner = await host({ failFirst: true });

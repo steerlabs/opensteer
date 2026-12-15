@@ -1,7 +1,7 @@
 import { scopedTranscriptFixture } from "@opensteer/client/test-support";
 import { mockBrowserPoolReport } from "@opensteer/client/mock";
 import { ClientOperationError, HostTransportError } from "@opensteer/client/connections";
-import { DeviceIdSchema } from "@opensteer/core";
+import { createId, DeviceIdSchema } from "@opensteer/core";
 // @vitest-environment happy-dom
 
 import { act, StrictMode, useEffect, type ReactNode } from "react";
@@ -1436,6 +1436,66 @@ function closeBeside(container: HTMLElement, title: string) {
   if (pill === null) throw new Error(`No pill for ${title}.`);
   press(pill, "Close");
 }
+
+describe("resuming a browser page", () => {
+  const profileId = createId("browserProfile");
+  const params = { tabId: TabIdSchema.parse("saved"), resume: { profileId, userId: "user-a" } };
+  const page = tabFixture({ tabId: params.tabId, profile: { profileId, name: "Personal" } });
+
+  it("waits for the inventory and confirms the existing page without opening another tab", async () => {
+    state.tabsComplete = false;
+    const opened = await setup(params);
+    expect(state.goBack).not.toHaveBeenCalled();
+    expect(state.setParams).not.toHaveBeenCalled();
+    expect(state.hostClient.activateTab).not.toHaveBeenCalled();
+    state.extraTabs = [page];
+    state.tabsComplete = true;
+    await opened.render();
+    expect(state.setParams).toHaveBeenCalledWith({ resume: undefined });
+    expect(state.goBack).not.toHaveBeenCalled();
+  });
+
+  it("never opens a held row while offline or after an unreadable inventory", async () => {
+    state.extraTabs = [page];
+    const opened = await setup(params, { snapshot: { ...snapshot([]), network: "offline" } });
+    expect(state.setParams).not.toHaveBeenCalled();
+    expect(state.hostClient.activateTab).not.toHaveBeenCalled();
+    expect(state.goBack).not.toHaveBeenCalled();
+    state.snapshot = { ...snapshot([]), unreadableResources: ["tab"] };
+    await opened.render();
+    expect(state.goBack).toHaveBeenCalled();
+    expect(state.setParams).not.toHaveBeenCalled();
+    expect(state.hostClient.activateTab).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["gone", []],
+    ["Guest", [{ ...page, profile: null }]],
+    ["unavailable", [{ ...page, state: "unavailable" as const }]],
+    [
+      "a different profile",
+      [{ ...page, profile: { profileId: createId("browserProfile"), name: "Other" } }],
+    ],
+    ["a phone", [tabFixture({ tabId: params.tabId, kind: "phone" })]],
+  ] as const)("returns to Tabs without activating a page that is %s", async (_, rows) => {
+    state.extraTabs = [...rows];
+    await setup(params);
+    expect(state.goBack).toHaveBeenCalled();
+    expect(state.hostClient.activateTab).not.toHaveBeenCalled();
+    expect(state.setParams).not.toHaveBeenCalled();
+  });
+
+  it("never activates another reader's page or pops over a newer destination", async () => {
+    state.extraTabs = [page];
+    state.focused = state.navigationFocused = false;
+    const opened = await setup({ ...params, resume: { profileId, userId: "user-b" } });
+    expect(state.goBack).not.toHaveBeenCalled();
+    state.focused = state.navigationFocused = true;
+    await opened.render();
+    expect(state.goBack).toHaveBeenCalled();
+    expect(state.hostClient.activateTab).not.toHaveBeenCalled();
+  });
+});
 
 describe("mobile pages", () => {
   /** Two pages of one browser, listed in that order. */

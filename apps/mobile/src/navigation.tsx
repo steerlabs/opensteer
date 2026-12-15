@@ -219,7 +219,9 @@ function RouteReferences(props: {
   const deploymentId = typeof params["deploymentId"] === "string" ? params["deploymentId"] : null;
   const threadId = typeof params["threadId"] === "string" ? params["threadId"] : null;
   const client = useAttachedHostOf(deploymentId);
-  if (deploymentId === null || client === null) return props.children;
+  // The Host attaches after the navigator mounts. Inserting a provider at that point
+  // remounts the screen and discards Home's restored tab router (and any live draft).
+  if (deploymentId === null) return props.children;
   return (
     <PersonalReferenceProvider client={client} deploymentId={deploymentId} threadId={threadId}>
       {props.children}

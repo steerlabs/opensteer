@@ -8,6 +8,8 @@ import {
 import {
   TabIdSchema,
   type BrowserPageContentPart,
+  type BrowserProfileId,
+  type Tab,
   type TabId,
   type WorkOwner,
 } from "@opensteer/core";
@@ -17,14 +19,18 @@ import { isRecord } from "@opensteer/shared/isRecord";
  * The tab screen's route: exactly one tab, by its tabId, whatever kind it is.
  * The route is this device's selection, so a link names exactly what it opens
  * and never a viewing lease, a browser session or a window number, which come
- * and go under the same tab. Where it was opened from — a conversation, Tabs,
- * the sidebar — decides only where Back goes, which the stack already knows.
+ * and go under the same tab. The stack determines where Back goes even when
+ * a selection from the tab sheet changes the tab in place.
  */
 export type TabRoute = {
   readonly deploymentId: string;
   readonly tabId: TabId;
+  /** A cold launch must confirm the reader and saved page before mounting a viewer. */
+  readonly resume?: { readonly userId: string; readonly profileId: BrowserProfileId } | undefined;
   /** The conversation it was opened from, when it was. */
   readonly threadId?: string;
+  /** Choosing from Tabs in place leaves no grid in the stack to identify this as browsing. */
+  readonly selectedFromTabs?: true;
   readonly editAddress?: boolean;
   /** A popup the person's input opened: when it ends they return to the page under it. */
   readonly popup?: boolean;
@@ -49,6 +55,21 @@ export type PlaceChoice =
 
 export function tabRoute(deploymentId: string, tabId: TabId, threadId?: string): TabRoute {
   return { deploymentId, tabId, ...(threadId === undefined ? {} : { threadId }) };
+}
+
+/** The tab sheet and its New tab picker both change the page under them in place. */
+export function selectedTabParams(tabId: TabId) {
+  return {
+    editAddress: false,
+    popup: false,
+    selectedFromTabs: true,
+    tabId,
+  } satisfies Partial<TabRoute>;
+}
+
+/** Only a page in a saved profile may be selected automatically on a cold launch. */
+export function resumableProfile(tab: Tab | undefined): BrowserProfileId | undefined {
+  return tab?.kind === "page" && tab.state !== "unavailable" ? tab.profile?.profileId : undefined;
 }
 
 /** The tab a route held in the stack, or a link, names; null for anything else. */

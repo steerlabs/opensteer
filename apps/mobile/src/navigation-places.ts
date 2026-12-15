@@ -28,7 +28,7 @@ export interface TopLevelTarget {
   readonly params: object;
 }
 
-/** Home's two places, in the order its navigator keeps them: the first is where Home opens. */
+/** Home's two places, in the order its navigator keeps them. */
 const homePlaces = ["NewTask", "Tabs"] as const;
 
 export type HomePlace = (typeof homePlaces)[number];
@@ -46,12 +46,19 @@ export function homePlace(route: StackRoute): HomePlace {
  * places, which mount as it first renders them.
  */
 export function showing(home: StackRoute, place: HomePlace): StackRoute {
-  const routes = home.state?.routes ?? homePlaces.map((name) => ({ name }));
+  return { ...home, state: homePlaceState(place, home.state?.routes) };
+}
+
+/** A cold launch and a dock switch use the same partial state for the tab router. */
+export function homePlaceState(
+  place: HomePlace,
+  routes: NestedState["routes"] = homePlaces.map((name) => ({ name })),
+) {
   const index = Math.max(
     0,
     routes.findIndex((route) => route.name === place),
   );
-  return { ...home, state: { index, routes, stale: true } };
+  return { index, routes: [...routes], stale: true as const };
 }
 
 /** The global grid and a task's grid share page navigation and a sidebar entry. */

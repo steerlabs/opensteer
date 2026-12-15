@@ -1388,11 +1388,13 @@ export function BrowserPage(props: {
     const next = pictureBox({ height: roomHeight - reserve.value, width: roomWidth }, aspect);
     return { height: next.height, left: next.left, width: next.width };
   });
+  // Capturing zoom itself also sends the gesture's native event handlers to the UI thread.
+  const { x: zoomX, y: zoomY, scale: zoomScale } = zoom;
   const placed = useAnimatedStyle(() => ({
     transform: [
-      { translateX: zoom.x.value },
-      { translateY: zoom.y.value + slide.value },
-      { scale: zoom.scale.value },
+      { translateX: zoomX.value },
+      { translateY: zoomY.value + slide.value },
+      { scale: zoomScale.value },
     ],
   }));
 

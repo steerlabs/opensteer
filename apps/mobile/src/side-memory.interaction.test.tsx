@@ -16,6 +16,7 @@ import {
   type ParamListBase,
 } from "@react-navigation/native";
 import { sideMemory } from "./side-memory.js";
+import { homePlaceState } from "./navigation-places.js";
 import { homePlace, isTopLevel, switchDock, type StackView } from "./top-level.js";
 
 // Keep the real navigator, router and prevent-remove event handling; only omit native views.
@@ -77,6 +78,35 @@ function HomeWithPlaces() {
 }
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+it("hydrates a cold browser stack with Tabs selected and Back returning to that same grid", async () => {
+  const navigation = createNavigationContainerRef<ParamListBase>();
+  const root = createRoot(document.createElement("div"));
+  const params = { deploymentId: "d" };
+  const home = { name: "Home", params, state: homePlaceState("Tabs") };
+  const page = { name: "WorkspaceBrowser", params: { ...params, tabId: "t" } };
+  try {
+    await act(async () =>
+      root.render(
+        <NavigationContainer ref={navigation} initialState={{ index: 1, routes: [home, page] }}>
+          <Stack.Navigator>
+            <Stack.Screen name="Home" component={HomeWithPlaces} />
+            <Stack.Screen name="WorkspaceBrowser" component={Screen} />
+          </Stack.Navigator>
+        </NavigationContainer>,
+      ),
+    );
+    expect(navigation.getCurrentRoute()?.name).toBe("WorkspaceBrowser");
+    const key = navigation.getRootState()?.routes[0]?.key;
+    await act(async () => navigation.goBack());
+    expect(navigation.getCurrentRoute()?.name).toBe("Tabs");
+    expect(navigation.getRootState()?.routes[0]?.key).toBe(key);
+    await act(async () => navigation.goBack());
+    expect(navigation.getCurrentRoute()?.name).toBe("NewTask");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 it("keeps Home, a task and its browser as the chain Back returns along, without a tab still opening", async () => {
   const navigation = createNavigationContainerRef<ParamListBase>();

@@ -28,7 +28,7 @@ import {
 } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { ToolbarLeave } from "../browser/place-bar.js";
-import { tabRoute } from "../browser/surface-route.js";
+import { selectedTabParams, tabRoute } from "../browser/surface-route.js";
 import { Toolbar, ToolbarButton, ToolbarCapsule } from "../browser/toolbar.js";
 import { BrowseWith } from "../omnibox/browse-with.js";
 import { OmniboxField } from "../omnibox/omnibox-field.js";
@@ -137,7 +137,7 @@ function OpenApp(props: {
       if (under?.name === "WorkspaceBrowser") {
         navigation.setOptions({ animation: "fade" });
         navigation.dispatch({
-          ...CommonActions.setParams({ editAddress: false, popup: false, tabId }),
+          ...CommonActions.setParams(selectedTabParams(tabId)),
           source: under.key,
         });
         navigation.goBack();

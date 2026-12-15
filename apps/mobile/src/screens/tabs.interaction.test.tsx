@@ -122,12 +122,14 @@ vi.mock("react-native", async () => {
       readonly accessibilityRole?: string;
       readonly accessibilityViewIsModal?: boolean;
       readonly children?: ReactNode;
+      readonly collapsable?: boolean;
       readonly importantForAccessibility?: string;
       readonly testID?: string;
     }) => (
       <div
         aria-hidden={props.accessibilityElementsHidden || undefined}
         aria-modal={props.accessibilityViewIsModal || undefined}
+        data-collapsable={props.collapsable}
         data-important-for-accessibility={props.importantForAccessibility}
         data-role={props.accessibilityRole}
         data-testid={props.testID}
@@ -568,7 +570,8 @@ describe("one mixed grid", () => {
   it("keeps the tabs it holds in view while the connection comes back", async () => {
     const { container, host } = await mount();
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
-    await act(async () => {
+    // Inspect the disconnect before the mock's reconnect timer can fire.
+    act(() => {
       host.goOffline();
       // What the Host's client does when its tab reads fall behind: rows stay, not complete.
       host.getSnapshot().tabs.markInventoryStale();
@@ -733,6 +736,24 @@ describe("one mixed grid", () => {
 });
 
 describe("unified omnibox", () => {
+  it("keeps the same focused field in a permanent native parent as results appear and disappear", async () => {
+    const { container } = await mount();
+    const field = omniboxInput(container);
+    await act(async () => field.focus());
+    // The DOM doesn't model Fabric flattening. Verify that the modal boundary already owns
+    // a native view before the first character, as well as after clearing the last one.
+    const parent = field.closest('[data-collapsable="false"]');
+    expect(parent).not.toBeNull();
+    for (const query of ["c", "co", "", " ", " coffee"]) {
+      await act(async () => typeInto(container, omniboxLabel, query));
+      expect(omniboxInput(container)).toBe(field);
+      expect(document.activeElement).toBe(field);
+      expect(field.value).toBe(query);
+      expect(field.closest('[data-collapsable="false"]')).toBe(parent);
+      expect(parent?.hasAttribute("aria-modal")).toBe(query.trim() !== "");
+    }
+  });
+
   it("finds tabs by title, site and group best first, and switches with arrival: new-tab", async () => {
     const { container, host } = await mount();
     await search(container, "coffee");
@@ -966,7 +987,14 @@ describe("unified omnibox", () => {
     )!;
     expect(harness.dispatch).toEqual([
       {
-        payload: { params: { editAddress: false, popup: false, tabId: created.tabId } },
+        payload: {
+          params: {
+            editAddress: false,
+            popup: false,
+            selectedFromTabs: true,
+            tabId: created.tabId,
+          },
+        },
         source: "page",
         type: "SET_PARAMS",
       },
@@ -1149,12 +1177,13 @@ describe("closing", () => {
       .mockResolvedValue({ tabs: [], layout: { revision: 1, items: [] }, closeTabIds: [] });
     let detach: () => void = () => {};
     try {
-      await act(async () => {
-        detach = bindLocalTabs(host, f.deploymentId, f.manager);
-      });
+      // Set up the offline case in one turn, before the first scheduled sync.
       act(() => {
+        detach = bindLocalTabs(host, f.deploymentId, f.manager);
         host.goOffline();
         host.getSnapshot().tabs.markInventoryStale();
+      });
+      act(() => {
         button(container, "Close krillion.com").click();
       });
       expect(host.getSnapshot().connection).not.toBe("connected");
@@ -1489,7 +1518,14 @@ describe("the tab sheet over a tab", () => {
     await press(row(container, "Pixel 7"));
     expect(harness.dispatch).toEqual([
       {
-        payload: { params: { editAddress: false, popup: false, tabId: idOf(host, "Pixel 7") } },
+        payload: {
+          params: {
+            editAddress: false,
+            popup: false,
+            selectedFromTabs: true,
+            tabId: idOf(host, "Pixel 7"),
+          },
+        },
         source: "page",
         type: "SET_PARAMS",
       },
@@ -1560,6 +1596,28 @@ describe("the tab sheet over a tab", () => {
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
     await press(scope(container, "This task"));
     expect(rowTitles(container).sort()).toEqual(used.map(({ title }) => title).sort());
+  });
+
+  it("marks the page chosen from a conversation's sheet without replacing the conversation", async () => {
+    harness.state = {
+      index: 2,
+      routes: [
+        { key: "thread", name: "Thread" },
+        { key: "page", name: "WorkspaceBrowser" },
+        { key: "sheet", name: "BrowserTabs" },
+      ],
+    };
+    const { container, host } = await mount("sheet", "thr_00000000-0000-4000-8000-000000000001");
+    await press(scope(container, "All tabs"));
+    await press(row(container, "Coffee shortlist"));
+    expect(harness.dispatch).toMatchObject([
+      {
+        type: "SET_PARAMS",
+        source: "page",
+        payload: { params: { selectedFromTabs: true, tabId: idOf(host, "Coffee shortlist") } },
+      },
+    ]);
+    expect(harness.goBack).toBe(1);
   });
 
   it("has no title or count of its own, and Done closes it", async () => {

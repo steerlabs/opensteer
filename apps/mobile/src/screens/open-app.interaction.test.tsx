@@ -1044,7 +1044,9 @@ it("over a tab, shows what is chosen in that tab's own screen and fades away, ne
     [
       {
         type: "SET_PARAMS",
-        payload: { params: { editAddress: false, popup: false, tabId: tab.tabId } },
+        payload: {
+          params: { editAddress: false, popup: false, selectedFromTabs: true, tabId: tab.tabId },
+        },
         source: "tab-a",
       },
     ],

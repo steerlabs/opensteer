@@ -8,7 +8,7 @@ import {
 } from "@react-navigation/native";
 import { useCallback, useRef, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
-import type { PlaceChoice } from "../browser/surface-route.js";
+import { selectedTabParams, type PlaceChoice } from "../browser/surface-route.js";
 import { TabList } from "../tabs/tab-list.js";
 import { useTaskTabScope } from "../tabs/use-tabs.js";
 import { useHostSelector, useTabsSyncing } from "@opensteer/client/react";
@@ -79,7 +79,7 @@ function BrowserTabs(props: {
       if (initialPageKey.current !== null && page?.key !== initialPageKey.current) return;
       if (id !== tabId && page !== undefined)
         navigation.dispatch({
-          ...CommonActions.setParams({ editAddress: false, popup: false, tabId: id }),
+          ...CommonActions.setParams(selectedTabParams(id)),
           source: page.key,
         });
       navigation.goBack();
