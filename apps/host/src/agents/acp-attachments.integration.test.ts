@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { harnessKindRecord, ModelSelectionSchema, type HarnessInstanceId } from "@opensteer/core";
-import { createHarnessRegistry } from "@opensteer/runner";
+import { ModelSelectionSchema, type HarnessInstanceId } from "@opensteer/core";
+import { HarnessRegistry } from "@opensteer/harness";
+import { AcpAgentDriver } from "@opensteer/harness-acp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readTestResource } from "../server/test-host-api-request.js";
 import {
@@ -32,7 +33,6 @@ describe.skipIf(!databaseUrl || process.platform === "win32")(
       const registrations = join(home, ".config", "opensteer", "acp");
       await mkdir(bin);
       await mkdir(registrations, { recursive: true });
-      // Only the fixtures can be discovered, even on a developer's signed-in machine.
       await symlink(process.execPath, join(bin, "node"));
       const program = await readFile(
         new URL(
@@ -49,14 +49,20 @@ describe.skipIf(!databaseUrl || process.platform === "win32")(
       vi.stubEnv("HOME", home);
       vi.stubEnv("PATH", bin + ":/usr/bin:/bin:/usr/sbin:/sbin");
       vi.stubEnv("FX_HOME", join(home, ".fx"));
-      const harnesses = createHarnessRegistry(
-        harnessKindRecord((kind) => join(home!, "unused", kind)),
-        {
-          nodeExecutable: process.execPath,
-          runtimeCacheDirectory: join(home, "runtime"),
-          modelServerHome: home,
-        },
+      // Keep the real Runner and the three fixture drivers. Registering every
+      // engine here also prepares unrelated, immutable runtime downloads.
+      const harnesses = new HarnessRegistry();
+      harnesses.registerDriver(
+        new AcpAgentDriver({
+          kind: "acp",
+          cache: join(home, "runtime"),
+          localDirectory: registrations,
+        }),
       );
+      harnesses.registerDriver(
+        new AcpAgentDriver({ kind: "kiro", executable: join(bin, "kiro-cli") }),
+      );
+      harnesses.registerDriver(new AcpAgentDriver({ kind: "fx", executable: join(bin, "fx") }));
       stack = await startVerticalStack({
         databaseUrl: databaseUrl!,
         harnesses,

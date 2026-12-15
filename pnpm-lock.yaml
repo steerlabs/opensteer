@@ -919,6 +919,9 @@ importers:
       '@opensteer/client':
         specifier: workspace:*
         version: link:../../packages/client
+      '@opensteer/harness-acp':
+        specifier: workspace:*
+        version: link:../../packages/harness-acp
       '@opensteer/harness-claude':
         specifier: workspace:*
         version: link:../../packages/harness-claude

@@ -73,6 +73,7 @@
     "@opensteer/channel-runtime": "workspace:*",
     "@opensteer/channel-slack": "workspace:*",
     "@opensteer/client": "workspace:*",
+    "@opensteer/harness-acp": "workspace:*",
     "@opensteer/harness-claude": "workspace:*",
     "@opensteer/harness-codex": "workspace:*",
     "@opensteer/harness-cursor": "workspace:*",
