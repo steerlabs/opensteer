@@ -55,7 +55,8 @@ const responseEnvelopes = new Map(
 
 export interface HttpHostApiClientOptions {
   readonly baseUrl: URL;
-  readonly supports?: (capability: HostCapability) => boolean;
+  /** Whether the Home advertises a capability; null or absent while that is unknown. */
+  readonly supports?: (capability: HostCapability) => boolean | null;
   readonly personalVersion?: ServedApiVersions | number;
   readonly fetch: Fetch;
   /**
@@ -252,7 +253,9 @@ async function request<Name extends keyof typeof hostApi>(
     name === "commands.dispatch" && "type" in payload
       ? hostFeatureCapabilities[`command ${payload.type}`]
       : hostFeatureCapabilities[`rpc ${name}`];
-  if (required && !options.supports?.(required)) return unsupported();
+  // Refuse here only what the Home is known to lack. Until its capabilities are read, the Home
+  // answers for itself: a guess would hide a feature an up-to-date Home has.
+  if (required && options.supports?.(required) === false) return unsupported();
   const serialized = JSON.stringify(payload);
   if (new TextEncoder().encode(serialized).byteLength > maximumRpcPayloadBytes)
     return rpcError("invalid-payload", `Input for ${name} exceeds the RPC byte limit.`, false);

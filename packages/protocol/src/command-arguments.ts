@@ -22,9 +22,15 @@ const variants = (() => {
   return byType;
 })();
 
+/** The schemas an app sends a command type with; none for a type apps cannot send. */
+export function appCommandVariants(type: string): readonly z.ZodObject[] {
+  return variants.get(type) ?? [];
+}
+
+/** The schemas an agent sends a command type with, which may leave out what only an app knows. */
 export function commandSchemaVariants(type: string, selected = false): readonly z.ZodObject[] {
   const row = Object.hasOwn(commandTable, type) ? commandTable[type as CommandType] : undefined;
-  return row?.agentSchemas?.(selected) ?? variants.get(type) ?? [];
+  return row?.agentSchemas?.(selected) ?? appCommandVariants(type);
 }
 
 /** The schema with the secret value at `path` (dotted) left out, where the schema has it. */

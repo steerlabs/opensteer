@@ -269,8 +269,12 @@ run("Browser Sessions through a whole deployment", () => {
         cookie: stack.sessionCookie,
         origin: stack.hostOrigin.origin,
       });
-      expect(response.statusCode, response.body).toBe(400);
-      expect(response.json<unknown>()).toMatchObject({ ok: false, error: { code: "bad_request" } });
+      // Only the Home opens a tab this way: apps have no such command to send.
+      expect(response.statusCode, response.body).toBe(404);
+      expect(response.json<unknown>()).toMatchObject({
+        ok: false,
+        error: { reason: "unsupported" },
+      });
     }
     const owner = await stack.host.store.firstUser();
     if (!owner) throw new Error("Missing owner");

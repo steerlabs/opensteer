@@ -267,6 +267,17 @@ it("accepts additive fields from a newer app without weakening credentials, appr
     const command = { ...commands[0], idempotencyKey: "newer-client" };
     expect((await post("commands.dispatch", { ...command, ...extra })).statusCode).toBe(200);
     expect(dispatch).toHaveBeenCalledWith(command, expect.anything());
+    // An agent proposes this without `identityHash`; an app sends it, and it must survive.
+    const attach = {
+      type: "iphone.screen.attach",
+      driverRunnerId: createId("runner"),
+      identityHash: "a".repeat(64),
+      target: { kind: "new", name: "Phone" },
+      idempotencyKey: "newer-attach",
+    };
+    const attached = await post("commands.dispatch", { ...attach, ...extra });
+    expect(attached.statusCode, attached.body).toBe(200);
+    expect(dispatch).toHaveBeenLastCalledWith(attach, expect.anything());
     expect(
       (await post("attention.get", { ...extra, deviceAccessRequests: "invalid" })).statusCode,
     ).toBe(400);
@@ -278,7 +289,7 @@ it("accepts additive fields from a newer app without weakening credentials, appr
       ok: false,
       error: { reason: "unsupported" },
     });
-    expect(dispatch).toHaveBeenCalledOnce();
+    expect(dispatch).toHaveBeenCalledTimes(2);
     for (const response of [
       await post("future.get", {}),
       await app.inject({ method: "GET", url: "/v1/rpc/future.get", headers }),

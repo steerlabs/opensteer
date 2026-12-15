@@ -800,16 +800,17 @@ describe("rpc envelope", () => {
     }
   });
 
-  it("keeps client rpc payload parsing strict", async () => {
+  it("serves a newer app's call without the field this Home does not know", async () => {
     const listRunners = vi.fn(async () => ({ nextCursor: null, runners: [] as const }));
     const app = await machinesServer({ listRunners });
     try {
       const response = await injectRpcRequest(app, "machines.list", {
         futureClientField: true,
       });
-      expect(response.statusCode).toBe(400);
-      expect(response.json()).toMatchObject({ error: { code: "bad_request" }, ok: false });
-      expect(listRunners).not.toHaveBeenCalled();
+      expect(response.statusCode, response.body).toBe(200);
+      expect(rpcData(response)).toEqual({ machines: [] });
+      expect(listRunners).toHaveBeenCalled();
+      expect(JSON.stringify(listRunners.mock.calls)).not.toContain("futureClientField");
     } finally {
       await app.close();
     }
@@ -838,7 +839,7 @@ describe("rpc envelope", () => {
     const app = await machinesServer();
     try {
       // A body the declared schema refuses: a person's app never draws what follows.
-      const response = await injectRpcRequest(app, "machines.list", { unexpected: true });
+      const response = await injectRpcRequest(app, "personal.readiness.get", { kind: "unknown" });
       expect(response.statusCode).toBe(400);
       expect(response.json()).toMatchObject({
         error: { code: "bad_request", reason: "invalid-request", retryable: false },
@@ -4144,10 +4145,16 @@ it("registers phone previews as a session mutation without durable command admis
     const spoof = await injectRpcRequest(
       app,
       "commands.dispatch",
-      { ...command, userId: createId("user") },
+      { ...command, userId: createId("user"), authSessionId: "another-session" },
       headers,
     );
-    expect(spoof.statusCode).toBe(400);
+    // Fields the command does not have are left out, so only the session says whose key this is.
+    expect(spoof.statusCode, spoof.body).toBe(200);
+    expect(register).toHaveBeenLastCalledWith({
+      ...command,
+      userId: session.user.id,
+      authSessionId: session.id,
+    });
   } finally {
     await app.close();
   }

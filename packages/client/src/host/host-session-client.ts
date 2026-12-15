@@ -1047,7 +1047,7 @@ export class HttpHostClient {
         }
       },
       personalVersion: hostApiVersions,
-      supports: (capability) => this.#capabilities?.includes(capability) === true,
+      supports: (capability) => this.#capabilities?.includes(capability) ?? null,
       ...(options.pacedUploads ? { pacedUploads: true } : {}),
       isResponseCurrent: (source) => isCurrentRpc(source),
       onSignedOut: () => this.#expireSession(),

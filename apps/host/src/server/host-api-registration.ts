@@ -2,7 +2,7 @@ import { rejectDuplicateCredentialHeaders } from "../identity/request-credential
 import { bindAnonymousClientAddress } from "../identity/anonymous-client-address.js";
 import {
   HostApiErrorSchema,
-  commandSchemaVariants,
+  appCommandVariants,
   rpcFailure,
   unsupportedHostFeature,
   expectedMutationSessionHeader,
@@ -368,7 +368,7 @@ function rpcInput<Declaration extends RpcDeclaration>(
   let object = schema;
   if (name === "commands.dispatch") {
     if (!("type" in raw) || typeof raw.type !== "string") throw parsed.error;
-    const variants = commandSchemaVariants(raw.type);
+    const variants = appCommandVariants(raw.type);
     if (!variants.length) throw new OpensteerError(unsupportedHostFeature);
     const row = commandTable[raw.type as CommandType];
     // Never discard part of a signed command, an approval, a secret-bearing or

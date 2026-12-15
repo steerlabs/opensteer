@@ -457,7 +457,12 @@ run("Browser Sessions through a whole deployment", () => {
         cookie: stack.sessionCookie,
         origin: stack.hostOrigin.origin,
       });
-      expect(response.statusCode, response.body).toBe(400);
+      // Only the Home opens a tab this way: apps have no such command to send, however it is formed.
+      expect(response.statusCode, response.body).toBe(404);
+      expect(response.json<unknown>()).toMatchObject({
+        ok: false,
+        error: { reason: "unsupported" },
+      });
       malformed.push({ status: response.statusCode, body: response.json<unknown>() });
     }
     expect(

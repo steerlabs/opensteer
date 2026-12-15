@@ -1093,6 +1093,13 @@ type DoorRoute =
 const doorRoutes = new Map<string, DoorRoute>([
   ["POST /v1/rpc/commands.dispatch", { kind: "door" }],
   [
+    "POST /v1/rpc/:method",
+    {
+      kind: "not a Home command",
+      why: "answers a newer app that this Home does not have the method it called; runs nothing",
+    },
+  ],
+  [
     "POST /v1/rpc/plugins.call",
     {
       kind: "not a Home command",

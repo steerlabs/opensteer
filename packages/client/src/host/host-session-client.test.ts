@@ -1560,3 +1560,18 @@ describe("mutation session fencing", () => {
     expect(modern.sent[1]).toHaveProperty("driverRunnerId", runnerId);
   });
 });
+
+it("asks the Home for an optional feature until its capabilities are known to lack it", async () => {
+  const called = async (capabilities: readonly "workspace-v1"[] | null) => {
+    const fetch = vi.fn(async () => Response.json({}, { status: 503 }));
+    const client = new HttpHostClient({ baseUrl: "http://scoped-host", capabilities, fetch });
+    try {
+      await client.rpc["automaticModels.get"]({});
+      return fetch.mock.calls.length > 0;
+    } finally {
+      client.dispose();
+    }
+  };
+  expect(await called(null)).toBe(true);
+  expect(await called(["workspace-v1"])).toBe(false);
+});

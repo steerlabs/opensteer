@@ -540,12 +540,6 @@ it("gates optional RPCs on the current verified descriptor without blocking the 
     supports: (capability) => enabled && capability === "automatic-models-v1",
   });
   const unsupported = { ok: false, error: { reason: "unsupported", retryable: false } };
-  const unverified = createHttpHostApiClient({
-    baseUrl: new URL("https://opensteer.example"),
-    fetch,
-    onAuthenticationRequired: vi.fn(),
-  });
-  await expect(unverified["automaticModels.get"]({})).resolves.toMatchObject(unsupported);
   await expect(client["automaticModels.get"]({})).resolves.toMatchObject(unsupported);
   await expect(
     client["commands.dispatch"]({ type: "tab.reopen", idempotencyKey: "newer-app" }),
@@ -556,3 +550,19 @@ it("gates optional RPCs on the current verified descriptor without blocking the 
   expect(fetch).toHaveBeenCalledOnce();
   expect(onVersionMismatch).not.toHaveBeenCalled();
 });
+
+it.each([undefined, () => null])(
+  "lets the Home answer an optional RPC while its capabilities are unknown",
+  async (supports) => {
+    const fetch = vi.fn(async () => Response.json({ ok: true, data: { type: "unread" } }));
+    const client = createHttpHostApiClient({
+      baseUrl: new URL("https://opensteer.example"),
+      fetch,
+      onAuthenticationRequired: vi.fn(),
+      ...(supports ? { supports } : {}),
+    });
+    await client["automaticModels.get"]({});
+    await client["commands.dispatch"]({ type: "tab.reopen", idempotencyKey: "unknown" });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  },
+);
