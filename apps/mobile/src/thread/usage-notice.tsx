@@ -7,9 +7,8 @@ import { AppText } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 
 /**
- * The quiet line under a composer whose AI has run out of plan capacity (see
- * `usageLimitNotice`). It sits outside the bar, so nothing tints the field,
- * and dismissing it changes nothing but whether it is shown on this phone.
+ * The account's usage limit can arrive after the composer. Keep it above the
+ * controls so its buttons never take the place of the field or its actions.
  */
 export function UsageNotice(props: {
   readonly notice: UsageLimitNotice | null;
@@ -65,11 +64,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     width: touchTarget,
   },
-  // The dock's row gap is for other controls; this caption sits directly below its bar.
   line: {
     alignItems: "center",
     flexDirection: "row",
-    marginTop: -space[8],
     paddingLeft: space[12],
   },
   words: { flex: 1, justifyContent: "center", minHeight: touchTarget },

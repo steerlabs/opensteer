@@ -3,6 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DictationController } from "@opensteer/client/dictation";
+import { createUsageNoticeDismissals } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
 import { createThreadDraftStore, newTaskDraftKey } from "../client/thread-drafts.js";
@@ -42,6 +43,7 @@ import {
 const geometry = vi.hoisted(() => ({
   frame: { height: 0, width: 0 },
   insets: { bottom: 0, left: 0, right: 0, top: 0 },
+  keyboardProgress: 0,
 }));
 
 vi.mock(
@@ -61,6 +63,7 @@ vi.mock("react-native-reanimated", async () => {
     FadeOut: chain,
     LinearTransition: chain,
     useAnimatedRef: () => ({ current: null }),
+    useAnimatedStyle: (run: () => unknown) => run(),
     useDerivedValue: (run: () => unknown) => ({ value: run() }),
   };
 });
@@ -68,7 +71,10 @@ vi.mock("react-native-keyboard-controller", async () => {
   const { ScrollView } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
   return {
     KeyboardChatScrollView: ScrollView,
-    useReanimatedKeyboardAnimation: () => ({ height: { value: 0 }, progress: { value: 0 } }),
+    useReanimatedKeyboardAnimation: () => ({
+      height: { value: -300 * geometry.keyboardProgress },
+      progress: { value: geometry.keyboardProgress },
+    }),
   };
 });
 vi.mock("react-native-safe-area-context", () => ({
@@ -176,19 +182,21 @@ const typed = vi.hoisted(() => ({ text: null as string | null }));
 vi.mock("../ui/mobile-client-context.js", async (actual) => ({
   ...(await actual<typeof import("../ui/mobile-client-context.js")>()),
   useMobileClient: () => ({
+    usageNotices,
     drafts: liveDrafts ?? {
       getKeyVersion: () => 0,
       readDictatedText: () => null,
       readDraft: () => (typed.text === null ? null : { text: typed.text }),
       readDraftUnsaved: () => false,
+      readTaskStart: () => null,
       subscribeKey: () => () => undefined,
       writeDraft: async (_deployment: string, _user: string, _key: string, text: string) => {
         typed.text = text;
       },
     },
   }),
-  useMobileSelector: <Value,>(select: (snapshot: { readonly rows: readonly [] }) => Value) =>
-    select({ rows: [] }),
+  useMobileSelector: <Value,>(select: (snapshot: unknown) => Value) =>
+    select({ rows: [{ deploymentId: "dep_mock", name: "Studio Mac" }] }),
 }));
 
 // The gate is not drawn here; only what stands once the computer has answered.
@@ -198,12 +206,13 @@ vi.mock("./deployment-gate.js", () => ({
 }));
 vi.mock("../threads/task-row.js", () => ({ TaskRowView: () => null, plainTaskTextInset: 24 }));
 
-const { HeldNewTaskPane, NewTaskPane } = await import("./new-task.js");
+const { NewTaskPane } = await import("./new-task.js");
 const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
 let liveClient: MockHostClient | null = null;
+const usageNotices = createUsageNoticeDismissals({ read: () => [], write: () => undefined });
 let liveDrafts: ReturnType<typeof createThreadDraftStore> | null = null;
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
@@ -212,6 +221,7 @@ afterEach(() => {
   liveDrafts = null;
   document.body.replaceChildren();
   layoutWindow.fontScale = 1;
+  geometry.keyboardProgress = 0;
   typed.text = null;
 });
 
@@ -283,26 +293,16 @@ async function home(
     root.render(
       <View style={{ height: phone.window.height, paddingTop: paneTop, width: phone.window.width }}>
         <View style={{ flex: 1 }}>
-          {liveClient === null ? (
-            <HeldNewTaskPane
-              avoidKeyboard
-              connection={null}
-              deploymentId="dep_mock"
-              name="Studio Mac"
-              topInset={topInset}
-              userId={"usr_mock" as never}
-            />
-          ) : (
-            <NewTaskPane
-              autoFocus={false}
-              avoidKeyboard
-              deploymentId={liveClient.getSnapshot().deploymentId!}
-              hostClient={liveClient}
-              onStarted={() => false}
-              root={options.root ? { scrollRef: { current: null } } : undefined}
-              topInset={topInset}
-            />
-          )}
+          <NewTaskPane
+            autoFocus={false}
+            avoidKeyboard
+            deploymentId={liveClient?.getSnapshot().deploymentId ?? "dep_mock"}
+            hostClient={liveClient}
+            onStarted={() => false}
+            root={options.root ? { scrollRef: { current: null } } : undefined}
+            savedUserId={liveClient === null ? ("usr_mock" as never) : null}
+            topInset={topInset}
+          />
         </View>
       </View>,
     ),
@@ -549,6 +549,86 @@ describe("Home's stage", () => {
 });
 
 describe("Home's composer", () => {
+  it("keeps the field and suggestions in place when a usage limit arrives", async () => {
+    const phone = layoutPhones[0]!;
+    const { container, frames } = await home(phone, 1, { live: true, root: true });
+    const bar = byTestId(container, "composer-bar");
+    const starters = byTestId(container, "starters");
+    const host = liveClient!;
+    const main = host.getSnapshot().environments.find((env) => env.kind === "main")!;
+    const catalog = main.harnessCatalogs.find((item) => item.driverKind === "codex")!;
+    await act(async () => {
+      host.setHarnessCatalog(main.id, {
+        ...catalog,
+        connections: catalog.connections.map((connection) => ({
+          ...connection,
+          usage: {
+            limitReached: true,
+            observedAt: new Date().toISOString(),
+            windows: [
+              {
+                label: "weekly",
+                usedPercent: 100,
+                resetsAt: new Date(Date.now() + 86400000).toISOString(),
+              },
+            ],
+          },
+        })),
+      });
+    });
+    const loaded = await layout(container, phone.window);
+    const dismiss = container.querySelector('[aria-label="Dismiss usage notice"]');
+    expect(dismiss).not.toBeNull();
+    expect(loaded.frame(bar)).toEqual(frames.frame(bar));
+    expect(loaded.frame(starters)).toEqual(frames.frame(starters));
+    expect(bottom(loaded.frame(dismiss!))).toBeLessThanOrEqual(loaded.frame(starters).y);
+  });
+
+  it("takes suggestions out of the keyboard's path before JS has received focus", async () => {
+    geometry.keyboardProgress = 0.1;
+    const { container, frames } = await home(layoutPhones[0]!, 1, { live: true, root: true });
+    expect(frames.frame(byTestId(container, "starters")).height).toBe(0);
+    expect(frames.frame(byTestId(container, "composer-bar")).height).toBeGreaterThan(0);
+  });
+
+  for (const fontScale of layoutTextSizes)
+    it(`keeps the input's hit area fixed as suggestions arrive at text size ${fontScale}`, async () => {
+      const phone = layoutPhones[0]!;
+      const { container } = await home(phone, fontScale, { live: true, root: true });
+      const field = container.querySelector("textarea")!;
+      const changeAccess = async (access: "off" | "all") => {
+        await act(async () => {
+          await liveClient!.dispatch({
+            type: "plugins.access.set",
+            pluginId: "plg_suggestions",
+            access,
+            idempotencyKey: crypto.randomUUID(),
+          });
+        });
+        return layout(container, phone.window);
+      };
+      const empty = await changeAccess("off");
+      expect(container.querySelector('[data-testid="starters"]')).toBeNull();
+      const bar = empty.frame(byTestId(container, "composer-bar"));
+      const loaded = await changeAccess("all");
+      expect(container.querySelector("textarea")).toBe(field);
+      expect(loaded.frame(byTestId(container, "composer-bar"))).toEqual(bar);
+      const starters = byTestId(container, "starters");
+      const dock = byTestId(container, "composer-dock-stack");
+      const ground = byTestId(container, "composer-dock-ground");
+      for (const button of starters.querySelectorAll('[role="button"]')) {
+        if (dock.contains(button)) {
+          expect(bottom(loaded.frame(button))).toBeLessThanOrEqual(bar.y);
+        } else {
+          // Large text scrolls behind the dock. The dock must be on top wherever they intersect.
+          expect(readableAboveDock(loaded, button, dock)).toBe(true);
+          const visible = loaded.visible(button);
+          if (visible && overlaps(visible, bar))
+            expect(coveringOf(container, loaded, button)).toContain(ground);
+        }
+      }
+    });
+
   for (const phone of layoutPanes)
     it(`rests as the one-line capsule with a draft, leaving the ways to begin behind, on ${phone.name}`, async () => {
       const { container, frames } = await home(phone, 1, {

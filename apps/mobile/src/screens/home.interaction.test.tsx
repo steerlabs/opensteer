@@ -10,8 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * no connection showed the composer under the pill on iOS while the web showed
  * the gate. A saved view keeps the composer: on a cold offline launch, before
  * any Host client exists, and as the saved list hands over to the live one.
- * The live composer is drawn as Home's root; both composers share their row
- * with the tab dock.
+ * The composer shares its row with the tab dock throughout.
  *
  * Its bar has a row for its Menu and Search, and the stack lays it out below
  * it, so nothing in it clears the bar again. Beside iPhone Duo's vertical bar,
@@ -25,6 +24,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const harness = vi.hoisted(() => ({
   attached: true,
   focused: true,
+  interact: undefined as (() => void) | undefined,
   phoneSetup: vi.fn(() => false),
   notificationsIntro: vi.fn(),
   options: [] as object[],
@@ -68,7 +68,12 @@ vi.mock("../ui/connection-title.js", () => ({ ConnectionTitle: () => null }));
 vi.mock("../ui/connection-gate.js", () => ({
   Gated: (props: { children: unknown; gate: unknown }) => props.gate ?? props.children,
 }));
-vi.mock("../ui/screen.js", () => ({ Screen: (props: { children: unknown }) => props.children }));
+vi.mock("../ui/screen.js", () => ({
+  Screen: (props: { children: unknown; onInteractionStart?: () => void }) => {
+    harness.interact = props.onInteractionStart;
+    return props.children;
+  },
+}));
 // Entering a root is `openTopLevel`'s own business (top-level.test.ts): here, what Home asks.
 vi.mock("../top-level.js", () => ({
   homePlace: (route: { state?: { index: number; routes: { name: string }[] } }) =>
@@ -124,11 +129,16 @@ vi.mock("./deployment-gate.js", () => ({
       : null,
 }));
 vi.mock("./new-task.js", () => ({
-  HeldNewTaskPane: (props: { tabDock?: boolean; topInset?: number }) =>
-    `held composer${props.tabDock ? " beside the dock" : ""}${props.topInset ? ` below ${props.topInset}` : ""}`,
-  NewTaskPane: (props: { root?: typeof harness.root; topInset?: number }) => {
+  NewTaskPane: (props: {
+    root?: typeof harness.root;
+    topInset?: number;
+    hostClient: unknown;
+    savedUserId?: string | null;
+  }) => {
     harness.root = props.root ?? null;
     harness.pane = props as Record<string, unknown>;
+    if (props.hostClient === null && props.savedUserId === "usr_1" && props.root)
+      return "saved root composer";
     return `${props.root ? "root " : ""}composer${props.topInset ? ` below ${props.topInset}` : ""}`;
   },
 }));
@@ -150,6 +160,7 @@ afterEach(() => {
     dispatched: [],
     dockScroll: null,
     focused: true,
+    interact: undefined,
     options: [],
     pane: null,
     root: null,
@@ -185,6 +196,32 @@ function home(place?: "NewTask" | "Tabs"): string {
 }
 
 describe("Home", () => {
+  it.each(["touch", "editor focus"])(
+    "defers late setup sheets to the next visit after %s on saved Home",
+    (event) => {
+      Object.assign(harness, { attached: false, readyRevision: 0, saved: "saved" });
+      expect(home()).toBe("saved root composer");
+      const before = harness.pane;
+      const touch = harness.interact!;
+      const interact = event === "touch" ? touch : (harness.pane!.onEditorFocus as () => void);
+      act(() => interact());
+      expect(harness.interact).toBe(touch);
+      expect(harness.pane).toBe(before);
+      const redraw = () => act(() => root!.render(<HomeScreen route={harness.home as never} />));
+      Object.assign(harness, { attached: true, readyRevision: 1, saved: "live" });
+      redraw();
+      expect(document.body.textContent).toBe("root composer");
+      expect(harness.phoneSetup).not.toHaveBeenCalled();
+      expect(harness.notificationsIntro).not.toHaveBeenCalled();
+      harness.focused = false;
+      redraw();
+      harness.focused = true;
+      redraw();
+      expect(harness.phoneSetup).toHaveBeenCalledOnce();
+      expect(harness.notificationsIntro).toHaveBeenCalledOnce();
+    },
+  );
+
   it("keeps the composer mounted without running the setup prompts behind another route", () => {
     Object.assign(harness, { attached: true, focused: false, readyRevision: 1, saved: "pending" });
     expect(home()).toContain("composer");
@@ -197,7 +234,7 @@ describe("Home", () => {
     { attached: true, readyRevision: 0, saved: "saved", shows: "root composer" },
     { attached: true, readyRevision: 0, saved: "live", shows: "root composer" },
     { attached: true, readyRevision: 1, saved: "pending", shows: "root composer" },
-    { attached: false, readyRevision: 0, saved: "saved", shows: "held composer beside the dock" },
+    { attached: false, readyRevision: 0, saved: "saved", shows: "saved root composer" },
     { attached: false, readyRevision: 0, saved: "pending", shows: "gate" },
   ] as const)(
     "shows the $shows when attached is $attached, ever ready is $readyRevision and the saved view is $saved",

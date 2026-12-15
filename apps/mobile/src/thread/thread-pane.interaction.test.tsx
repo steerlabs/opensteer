@@ -588,15 +588,20 @@ vi.mock("../ui/mobile-client-context.js", () => ({
     select({ rows: [{ deploymentId, name: "Studio Mac" }] }),
   useSelectedHostClient: () => harness.activeHost,
 }));
-vi.mock("../ui/notifications-context.js", () => ({
-  useMobileNotifications: () => ({
+vi.mock("../ui/notifications-context.js", () => {
+  // The provider owns one instance. Replacing it on each render would make
+  // the focus effect leave and reopen the conversation on every answer.
+  const notifications = {
     enterView: () => () => undefined,
     intro: null,
     registration: { afterSuccessfulSend: async () => {} },
     readingLatest: () => undefined,
-  }),
-  usePushRegistration: () => ({ status: "signed-out" }),
-}));
+  };
+  return {
+    useMobileNotifications: () => notifications,
+    usePushRegistration: () => ({ status: "signed-out" }),
+  };
+});
 vi.mock("../ui/keyboard.js", () => ({ useKeyboardVisible: () => false }));
 vi.mock("../ui/cellular.js", () => ({ useCellular: () => false }));
 vi.mock("../screens/deployment-gate.js", () => ({
@@ -6797,7 +6802,7 @@ it("doesn't start a new task offline, says so above the composer and keeps the d
 // A cold offline Home swallowed a refused save: the words stayed on screen
 // while a relaunch brought back only the older draft.
 it("says a refused Home draft isn't saved, before and after the computer answers", async () => {
-  const { HeldNewTaskPane, NewTaskPane } = await import("../screens/new-task.js");
+  const { NewTaskPane } = await import("../screens/new-task.js");
   class FullFilesystem extends MemoryPrivateFilesystem {
     full = false;
     override async writeFileAtomic(path: string, content: Uint8Array | string): Promise<void> {
@@ -6820,12 +6825,13 @@ it("says a refused Home draft isn't saved, before and after the computer answers
   roots.push(root);
   await act(async () =>
     root.render(
-      <HeldNewTaskPane
-        connection={null}
+      <NewTaskPane
+        autoFocus={false}
+        hostClient={null}
+        onStarted={() => false}
         deploymentId={deploymentId}
-        name="Mac mini"
         avoidKeyboard={false}
-        userId={userId}
+        savedUserId={userId}
       />,
     ),
   );
@@ -7533,6 +7539,7 @@ it("draws the scoped conversation cut on its first pane render", async () => {
   const fixture = conversationHistoryHost(source);
   try {
     await fixture.client.load();
+    const activate = vi.spyOn(fixture.client, "activateThread");
     const { container } = await mount(fixture, source.getSnapshot().threads[0]!.id);
     await vi.waitFor(
       () => {
@@ -7543,6 +7550,7 @@ it("draws the scoped conversation cut on its first pane render", async () => {
       },
       { timeout: 1000 },
     );
+    expect(activate).toHaveBeenCalledOnce();
   } finally {
     fixture.client.dispose();
     source.dispose();

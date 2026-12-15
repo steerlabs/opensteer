@@ -3,6 +3,7 @@ import { clientScopeKey, type ClientScope } from "@opensteer/client/connections"
 import { useStackedLayout } from "../ui/stacked-layout.js";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { hostMessageOutbox } from "@opensteer/client/host";
+import { useHomeSuggestions, VoiceContext } from "@opensteer/client/react";
 import { VoiceDock, VoiceMic } from "../voice/controls.js";
 import { useVoiceAvailable } from "../voice/use-voice-value.js";
 import { DictationRecovery, useComposerDictation } from "../dictation/composer-dictation.js";
@@ -200,6 +201,8 @@ export function executionLabel(
  */
 export interface FirstMessageBlocker {
   readonly choose: boolean;
+  /** A background account check needs no action in the toolbar. */
+  readonly checking?: true;
   readonly reason: string;
 }
 
@@ -214,7 +217,11 @@ export function firstMessageBlocker(input: {
   const wait = (reason: string): FirstMessageBlocker => ({ choose: false, reason });
   const { blocked, blockedPlacement, placements, runnable, selection } = input.execution;
   if (runnable.length === 0 && input.accountsKnown === false)
-    return wait("Checking your AI accounts. What you write here is kept.");
+    return {
+      choose: false,
+      checking: true,
+      reason: "Checking your AI accounts. What you write here is kept.",
+    };
   if (runnable.length === 0) {
     // An account getting ready, as one does after its computer starts, is
     // only a wait: naming it keeps the person from hunting for a fault. Their
@@ -227,9 +234,11 @@ export function firstMessageBlocker(input: {
           ? blockedPlacement
           : null;
     if (preparing !== null) {
-      return wait(
-        `${accountGettingReady(preparing.accountName)}. You can send as soon as it is done. What you write here is kept.`,
-      );
+      return {
+        choose: false,
+        checking: true,
+        reason: `${accountGettingReady(preparing.accountName)}. You can send as soon as it is done. What you write here is kept.`,
+      };
     }
     if (blockedPlacement !== null)
       return wait(`${blockedPlacement.accountName}: ${blockedPlacement.detail}`);
@@ -482,8 +491,9 @@ export function FirstMessageComposer(props: {
   readonly attach?: boolean;
   readonly inputRef: RefObject<ComposerEditorHandle | null>;
   readonly onChangeText: (text: string) => void;
+  readonly onEditorFocus?: (() => void) | undefined;
   readonly onChooseAI: (pickerAttemptId?: string, conversation?: boolean) => void;
-  readonly onDismissStarter?: ((id: string) => void) | undefined;
+  /** Offer ways to begin and let Home select the right computer when one is picked. */
   readonly onPickStarter?: ((starter: TaskStarter) => void) | undefined;
   readonly onSend: (selection: ExecutionSelection | null, committedText?: string) => void;
   /** What stands first on the stage, above the invitation: a notice the person must see. */
@@ -510,11 +520,6 @@ export function FirstMessageComposer(props: {
   readonly selectionLabel: string;
   readonly sending: boolean;
   readonly staged: DraftAttachments;
-  /**
-   * Ways to begin, offered in the dock while the bar rests empty. A page the
-   * bar picked up by itself is offered its own instead.
-   */
-  readonly starters?: readonly TaskStarter[] | undefined;
   readonly text: string;
   /**
    * The room above the content: the status bar's inset where a navigation
@@ -783,7 +788,7 @@ export function FirstMessageComposer(props: {
   // not be added). Its shelf says so, and the bar rests again once it is settled.
   // The same for a written message its AI cannot take as chosen: the bar opens on the choice that
   // has to change, with the reason beside it, rather than resting on a Send that cannot be pressed.
-  const blockedDraft = written && blocker !== null && !blocker.choose;
+  const blockedDraft = written && blocker !== null && !blocker.choose && !blocker.checking;
   const open =
     fieldFocused ||
     dictating ||
@@ -794,12 +799,6 @@ export function FirstMessageComposer(props: {
   const room = useComposerRoom(props.tabDock === true, focused && open);
   const holds = written || props.quote !== null;
   const auto = firstPlace?.auto === true ? firstPlace : null;
-  const starters =
-    open || holds || held || props.started === true || props.starters === undefined
-      ? []
-      : auto === null
-        ? props.starters
-        : pageStarters;
   const pickStarter = (starter: TaskStarter): void => {
     props.onPickStarter?.(starter);
     changeText(starter.text);
@@ -808,16 +807,16 @@ export function FirstMessageComposer(props: {
   // At an accessibility text size the ways to begin are rows that scroll with
   // the stage: in the dock they would stand over most of the screen.
   const starterList =
-    starters.length === 0 ? null : auto !== null && !stacked ? (
-      <StarterChips centered={stage.centered} onPick={pickStarter} starters={starters} />
-    ) : (
-      <StarterRows
-        inStage={stacked}
-        onDismiss={auto === null ? props.onDismissStarter : undefined}
+    props.onPickStarter && props.hostClient ? (
+      <FirstMessageStarters
+        centered={stage.centered}
+        hostClient={props.hostClient}
         onPick={pickStarter}
-        starters={starters}
+        page={auto !== null}
+        stacked={stacked}
+        visible={!open && !holds && !held && !props.started}
       />
-    );
+    ) : null;
   const topInset = props.topInset ?? 0;
   const paddingTop = topInset + (props.started || props.list ? space[8] : space[12]);
   // The stage's own height, the pane's less what stands over it, sizes the question.
@@ -840,10 +839,18 @@ export function FirstMessageComposer(props: {
       : open || written
         ? "send"
         : null;
-  const shownCircle =
-    circle === null || open || props.tabDock !== true || room.fits(micShown ? 2 : 1)
-      ? circle
-      : null;
+  // Reserve the resting controls before the device and account answer. A late Voice
+  // button must not displace the microphone into the area offered for typing.
+  const micSlot = micShown || (!voiceOn && speech.snapshot.availability === null);
+  const circleFits = open || props.tabDock !== true || room.fits(micSlot ? 2 : 1);
+  const shownCircle = circleFits ? circle : null;
+  const voiceAttached = use(VoiceContext) !== null;
+  const waitingForVoice =
+    !open &&
+    props.voice === true &&
+    circleFits &&
+    circle === null &&
+    (!voiceAttached || props.hostClient === null || blocker?.checking === true);
   const holdForMenu = (): void => {
     if (open) menu.hold();
   };
@@ -876,6 +883,14 @@ export function FirstMessageComposer(props: {
       tabDock={props.tabDock === true}
       dock={
         <>
+          <UsageNotice
+            notice={usageLimitNotice({
+              placements: props.execution.placements,
+              scope: props.usageScope,
+              selection: props.execution.selection,
+            })}
+            onOpen={chooseManually}
+          />
           {blocker === null ? null : (
             <AppText role="caption" style={styles.reason} tone="muted">
               {blocker.reason}
@@ -926,6 +941,7 @@ export function FirstMessageComposer(props: {
           {stacked ? null : starterList}
           <ComposerDockRow>
             <ComposerBar
+              restActionCount={Number(micSlot) + Number(shownCircle !== null || waitingForVoice)}
               shelf={
                 <ComposerShelf
                   disabled={held}
@@ -972,7 +988,7 @@ export function FirstMessageComposer(props: {
                 ) : undefined
               }
               action={
-                <View style={styles.actions}>
+                <View style={[styles.actions, waitingForVoice && styles.waitingForVoice]}>
                   {micShown ? (
                     <DictationMic
                       controller={speech.controller}
@@ -1019,6 +1035,7 @@ export function FirstMessageComposer(props: {
                   onBlur={field.onBlur}
                   onChangeText={changeText}
                   onFocus={() => {
+                    props.onEditorFocus?.();
                     menu.settle();
                     field.onFocus();
                   }}
@@ -1066,14 +1083,6 @@ export function FirstMessageComposer(props: {
                 </View>
               }
               shape={open ? "rounded" : "capsule"}
-            />
-            <UsageNotice
-              notice={usageLimitNotice({
-                placements: props.execution.placements,
-                scope: props.usageScope,
-                selection: props.execution.selection,
-              })}
-              onOpen={chooseManually}
             />
           </ComposerDockRow>
         </>
@@ -1291,6 +1300,44 @@ export function FirstMessageInvitation(props: {
 }
 
 /**
+ * Keep the read mounted while editing. A late result only updates this list,
+ * and is ready on blur without another round trip or a render of the editor.
+ */
+function FirstMessageStarters(props: {
+  readonly centered: boolean;
+  readonly hostClient: HostClient;
+  readonly onPick: (starter: TaskStarter) => void;
+  readonly page: boolean;
+  readonly stacked: boolean;
+  readonly visible: boolean;
+}): ReactNode {
+  const suggestions = useHomeSuggestions(props.page ? null : props.hostClient);
+  // The keyboard can lift the dock before JS receives focus. Remove the buttons
+  // from layout and hit testing in the same UI frame that starts the lift.
+  const { follow, progress } = useDockKeyboard();
+  const atRest = useAnimatedStyle<ViewStyle>(() => ({
+    display: follow && progress.value > 0 ? "none" : "flex",
+  }));
+  if (!props.visible) return null;
+  const starters = props.page ? pageStarters : suggestions.starters;
+  if (starters.length === 0) return null;
+  return (
+    <Animated.View style={atRest}>
+      {props.page && !props.stacked ? (
+        <StarterChips centered={props.centered} onPick={props.onPick} starters={starters} />
+      ) : (
+        <StarterRows
+          inStage={props.stacked}
+          onDismiss={props.page ? undefined : suggestions.dismiss}
+          onPick={props.onPick}
+          starters={starters}
+        />
+      )}
+    </Animated.View>
+  );
+}
+
+/**
  * Ways to begin with the attached page: one row the thumb slides along, or,
  * centred in a wide pane, all of them wrapped.
  */
@@ -1430,6 +1477,7 @@ const stageMinimumBelow = space[24];
 const styles = StyleSheet.create({
   above: { flexBasis: 0 },
   actions: { flexDirection: "row" },
+  waitingForVoice: { paddingRight: touchTarget },
   below: { flexBasis: 0, flexGrow: 1, minHeight: stageMinimumBelow },
   centeredText: { textAlign: "center" },
   computerName: { ...type.caption, color: color.textSoft, fontWeight: "600" },

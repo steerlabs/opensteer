@@ -19,12 +19,16 @@ export function Screen(props: {
   readonly children: ReactNode;
   /** Set when the screen reaches every edge and pads its own content. */
   readonly edgeToEdge?: boolean;
+  /** A touch or a focus event that bubbles up to the screen. */
+  readonly onInteractionStart?: (() => void) | undefined;
   readonly style?: StyleProp<ViewStyle>;
 }): ReactNode {
   const layout = useLayout();
   const insets = useContentInsets();
   return (
     <View
+      onFocus={props.onInteractionStart}
+      onTouchStart={props.onInteractionStart}
       style={[
         styles.screen,
         props.edgeToEdge === true

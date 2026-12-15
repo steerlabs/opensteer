@@ -7,8 +7,7 @@ import {
 import { clientIssue, clientIssueActions, presentClientIssue } from "@opensteer/client/feedback";
 import {
   useClientConnection,
-  useHomeSuggestions,
-  useHostSelector,
+  useHostSelectorWhen,
   useMainComputerAway,
 } from "@opensteer/client/react";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
@@ -67,7 +66,6 @@ import {
   forgetDraftFiles,
   sameDraftAttachmentKeys,
   useDraftAttachments,
-  type DraftAttachments,
 } from "../thread/draft-attachments.js";
 import {
   claimFirstMessage,
@@ -108,13 +106,16 @@ export interface HomeRoot {
  * window; both are views of the one Home draft. It mounts only once the
  * signed-in person is known, keyed by them, because its draft is theirs.
  */
-export function NewTaskPane(props: {
+interface NewTaskProps {
   readonly autoFocus: boolean;
   readonly deploymentId: string;
   /** Optional drafted task folder (relative to Agent home or absolute path). */
   readonly folder?: string | null | undefined;
-  readonly hostClient: HostClient;
-  /** Clears a custom Home bypass when a person wants to return to their custom Home app. */
+  readonly hostClient: HostClient | null;
+  /** The selected computer's connection while only its saved view is available. */
+  readonly savedConnection?: ClientConnection | null | undefined;
+  /** The native editor can take focus without a touch, including from a keyboard. */
+  readonly onEditorFocus?: (() => void) | undefined;
   /** Clears the drafted task folder so the task starts in Agent home instead. */
   readonly onClearFolder?: (() => void) | undefined;
   /**
@@ -132,8 +133,12 @@ export function NewTaskPane(props: {
   readonly savedUserId?: UserId | null;
   /** Drawn as Home rather than beside a page. */
   readonly root?: HomeRoot | undefined;
-}): ReactNode {
-  const userId = useHostSelector(props.hostClient, selectUserId) ?? props.savedUserId ?? null;
+}
+
+/** The draft owns the native editor. Attaching its Host must not replace a focused field. */
+export function NewTaskPane(props: NewTaskProps): ReactNode {
+  const userId =
+    useHostSelectorWhen(props.hostClient, true, selectUserId, null) ?? props.savedUserId ?? null;
   if (userId === null) {
     return (
       <View style={styles.waiting}>
@@ -144,25 +149,18 @@ export function NewTaskPane(props: {
   return <NewTask {...props} key={userId} userId={userId} />;
 }
 
-function NewTask(props: {
-  readonly autoFocus: boolean;
-  readonly deploymentId: string;
-  readonly folder?: string | null | undefined;
-  readonly hostClient: HostClient;
-  readonly onClearFolder?: (() => void) | undefined;
-  readonly onStarted: (threadId: string) => boolean;
-  readonly avoidKeyboard: boolean;
-  readonly topInset?: number | undefined;
-  readonly userId: UserId;
-  readonly voice?: boolean;
-  readonly root?: HomeRoot | undefined;
-}): ReactNode {
+function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
   const navigation = useNavigation<NativeStackNavigationProp<RootParamList>>();
   const client = useMobileClient();
   const drafts = client.drafts;
-  const snapshot = useHostSelector(props.hostClient, selectNewTaskHost, sameNewTaskHost);
   const { deploymentId, hostClient, onClearFolder, onStarted, userId } = props;
-  const suggestions = useHomeSuggestions(hostClient);
+  const snapshot = useHostSelectorWhen(
+    hostClient,
+    true,
+    selectNewTaskHost,
+    savedHost,
+    sameNewTaskHost,
+  );
   const root = props.root ?? null;
   const draftId = homeDraftId;
   const draftKey = newTaskDraftKey(draftId);
@@ -173,7 +171,11 @@ function NewTask(props: {
   const normalizedAgentHome = agentHome ? normalizeThreadFolder(agentHome) : null;
   const [confirmedOutsideFolder, setConfirmedOutsideFolder] = useState<string | null>(null);
   const text = draft?.text ?? "";
-  const { scope, phase, readyRevision } = useClientConnection(hostClient.connection);
+  const connection = hostClient?.connection ?? props.savedConnection ?? null;
+  const state = useClientConnection(connection);
+  const scope = hostClient ? (state?.scope ?? null) : null;
+  const phase = state?.phase;
+  const readyRevision = state?.readyRevision;
   const selectComputerName = useCallback(
     ({ rows }: MobileClientState) =>
       rows.find((row) => row.deploymentId === deploymentId)?.name ?? null,
@@ -277,24 +279,26 @@ function NewTask(props: {
       setChosenEnvironmentId(environmentId);
       setLocalPick(nextPick);
       if (next !== null) {
-        void hostClient.rememberExecution({ selection: next }).catch(noop);
+        void hostClient?.rememberExecution({ selection: next }).catch(noop);
       }
     },
     [hostClient, snapshot.environments, snapshot.executionPreferences, snapshot.harnesses],
   );
   const { placements, selection } = execution;
   // While the main computer is asleep no task can start: Send says so, in the one shared line.
-  const away = useMainComputerAway(hostClient.connection);
+  const away = useMainComputerAway(connection);
   // While Opensteer moves or is paused a new task waits and says so above the field.
-  const hold = mainComputerHold(useHostSelector(hostClient, selectMainComputer));
+  const hold = mainComputerHold(snapshot.mainComputer);
   const blocker = away
     ? { choose: false, reason: away.title }
-    : firstMessageBlocker({
-        attachmentsReady:
-          staged.items.every((item) => draftAttachmentPart(item) !== null) && !places.reading,
-        accountsKnown: snapshot.accountsKnown,
-        execution,
-      });
+    : hostClient === null
+      ? null
+      : firstMessageBlocker({
+          attachmentsReady:
+            staged.items.every((item) => draftAttachmentPart(item) !== null) && !places.reading,
+          accountsKnown: snapshot.accountsKnown,
+          execution,
+        });
 
   const changeText = (next: string): void => {
     setLine(null);
@@ -318,6 +322,16 @@ function NewTask(props: {
       committedText?: string,
     ): Promise<void> => {
       if (inFlight.current) return;
+      if (hostClient === null) {
+        const current = connection?.getSnapshot();
+        const issue = notSent("started", {
+          name: current?.name ?? computerName,
+          network: current?.network ?? "unknown",
+          target: "computer",
+        });
+        setLine(issueLine(issue, `not-started:${Date.now()}`));
+        return;
+      }
       const ownedScope = hostClient.connection.getSnapshot().scope;
       const ownerScope = clientScopeKey(ownedScope);
       if (!ownedScope || !ownerScope || (existing && existing.ownerScope !== ownerScope)) return;
@@ -601,6 +615,8 @@ function NewTask(props: {
       activeFolder,
       aiSharing,
       client,
+      computerName,
+      connection,
       confirmedOutsideFolder,
       deploymentId,
       draftKey,
@@ -646,7 +662,7 @@ function NewTask(props: {
       (cleared) => {
         if (cleared) {
           forgetDraftFiles(files, record.localUris ?? []);
-          if (scope && record.ownerScope === scopeKey)
+          if (hostClient && scope && record.ownerScope === scopeKey)
             void hostMessageOutbox(hostClient)
               ?.forgetHandoff(scope, record.idempotencyKey)
               .catch(noop);
@@ -656,7 +672,7 @@ function NewTask(props: {
       () => setLine(issueLine({ code: "storage-unavailable" }, record.idempotencyKey)),
     );
   };
-  const otherStart = savedStart !== null && held === null ? savedStart : null;
+  const otherStart = hostClient && held === null ? savedStart : null;
   const otherStartLine: ActionLineValue | null =
     otherStart && scopeKey
       ? {
@@ -719,12 +735,14 @@ function NewTask(props: {
       detail={selectedComputer?.detail}
       name={selectedComputer?.name ?? computerName}
       status={
-        phase !== "ready" || (selectedComputer && !selectedComputer.online)
-          ? "offline"
-          : selectedComputer &&
-              (!selectedComputer.canExecuteTasks || selectedComputer.agentsStopped)
-            ? "unavailable"
-            : "live"
+        hostClient === null
+          ? "held"
+          : phase !== "ready" || (selectedComputer && !selectedComputer.online)
+            ? "offline"
+            : selectedComputer &&
+                (!selectedComputer.canExecuteTasks || selectedComputer.agentsStopped)
+              ? "unavailable"
+              : "live"
       }
     />
   );
@@ -785,6 +803,7 @@ function NewTask(props: {
 
   return (
     <FirstMessageComposer
+      attach={hostClient !== null}
       autoFocus={props.autoFocus}
       avoidKeyboard={props.avoidKeyboard}
       blocker={blocker}
@@ -797,6 +816,7 @@ function NewTask(props: {
       hostClient={hostClient}
       inputRef={input}
       onChangeText={changeText}
+      onEditorFocus={props.onEditorFocus}
       onChooseAI={(pickerAttemptId, conversation) =>
         navigation.navigate("NewThread", {
           ...(conversation ? { conversation: true } : {}),
@@ -805,7 +825,6 @@ function NewTask(props: {
           ...(pickerAttemptId === undefined ? {} : { pickerAttemptId }),
         })
       }
-      onDismissStarter={suggestions.dismiss}
       onPickStarter={(starter) => {
         if (!starter.home) return;
         const home = computers.find((computer) => computer.home);
@@ -842,12 +861,11 @@ function NewTask(props: {
       sending={sending}
       staged={staged}
       started={sent !== null}
-      starters={suggestions.starters}
       // While what was sent is being written down, the draft still holds it.
       text={starting === null ? text : ""}
       topInset={props.topInset}
     >
-      {sent !== null ? (
+      {sent !== null && hostClient !== null ? (
         <View style={styles.invitation}>
           <FirstMessageStarted
             hostClient={hostClient}
@@ -880,109 +898,19 @@ function NewTask(props: {
   );
 }
 
-/**
- * Home over a saved view, before this computer has answered on this launch:
- * the composer keeps the person's draft, and Send says why no task started.
- * The live composer takes over, reading the same draft, once the Host is here.
- */
-export function HeldNewTaskPane(props: {
-  readonly deploymentId: string;
-  /** Whose saved view this is, and so whose draft. */
-  readonly userId: UserId;
-  readonly connection: ClientConnection | null;
-  readonly name: string | null;
-  readonly avoidKeyboard: boolean;
-  readonly topInset?: number | undefined;
-  readonly voice?: boolean;
-  /** What scrolls above the composer, for going back to its start. */
-  readonly scrollRef?: Ref<ScrollViewInstance> | undefined;
-  /** Drawn as Home: the composer shares its row with the tab dock. */
-  readonly tabDock?: boolean;
-}): ReactNode {
-  const navigation = useNavigation<NativeStackNavigationProp<RootParamList>>();
-  const { drafts } = useMobileClient();
-  const { connection, deploymentId, userId } = props;
-  const draftKey = newTaskDraftKey(homeDraftId);
-  useDraftVersion(drafts, deploymentId, userId, draftKey);
-  const text = drafts.readDraft(deploymentId, userId, draftKey)?.text ?? "";
-  const away = useMainComputerAway(connection);
-  const input = useRef<ComposerEditorHandle>(null);
-  const [line, setLine] = useState<ActionLineValue | null>(null);
-  const changeText = (next: string): void => {
-    setLine(null);
-    void drafts.writeDraft(deploymentId, userId, draftKey, next, { debounce: true }).catch(noop);
-  };
-  const send = (): void => {
-    const state = connection?.getSnapshot() ?? null;
-    const issue = notSent("started", {
-      name: state?.name ?? props.name,
-      network: state?.network ?? "unknown",
-      target: "computer",
-    });
-    setLine(issueLine(issue, `not-started:${Date.now()}`));
-  };
-  return (
-    <FirstMessageComposer
-      attach={false}
-      avoidKeyboard={props.avoidKeyboard}
-      blocker={away ? { choose: false, reason: away.title } : null}
-      draft={{ drafts, key: draftKey }}
-      execution={heldExecution}
-      held={false}
-      hostClient={null}
-      inputRef={input}
-      onChangeText={changeText}
-      onChooseAI={() => navigation.navigate("NewThread", { deploymentId })}
-      onRemoveQuote={noop}
-      onSend={send}
-      onVoiceLine={setLine}
-      placeholder="Ask Opensteer to…"
-      quote={null}
-      savedAttachmentKeys={[]}
-      scrollRef={props.scrollRef}
-      selectionLabel="Choose AI"
-      sending={false}
-      staged={noAttachments}
-      starters={undefined}
-      tabDock={props.tabDock === true}
-      text={text}
-      topInset={props.topInset}
-      usageScope={{ deploymentId, userId }}
-      voice={props.voice === true}
-    >
-      <View style={styles.invitation}>
-        <FirstMessageInvitation
-          context={<HomeContextLine name={props.name} status="held" />}
-          title={homeQuestion}
-        />
-        {line === null ? null : <ActionLine line={line} onDismiss={() => setLine(null)} />}
-        {drafts.readDraftUnsaved(deploymentId, userId, draftKey) ? <DraftUnsaved /> : null}
-      </View>
-    </FirstMessageComposer>
-  );
-}
-
 function DraftUnsaved(): ReactNode {
   const { title, detail } = presentClientIssue({ code: "draft-unsaved" });
   return <Notice detail={detail ?? ""} title={title} tone="neutral" />;
 }
 
-const heldExecution = firstMessageExecution({
+const savedHost: ReturnType<typeof selectNewTaskHost> = {
+  accountsKnown: false,
+  agentHome: null,
   environments: [],
   executionPreferences: emptyExecutionPreferences,
   harnesses: [],
-});
-const noAttachments: DraftAttachments = {
-  dismissNotice: noop,
-  items: [],
-  notice: null,
-  waiting: false,
-  pick: async () => undefined,
-  paste: async () => undefined,
-  release: noop,
-  remove: noop,
-  restore: noop,
-  retry: noop,
+  machines: [],
+  mainComputer: undefined,
 };
 
 function noop(): void {}
@@ -1004,6 +932,7 @@ function selectNewTaskHost(snapshot: HostSnapshot) {
     executionPreferences: snapshot.executionPreferences,
     harnesses: snapshot.harnesses,
     machines: snapshot.machines,
+    mainComputer: snapshot.mainComputer,
   };
 }
 
@@ -1017,7 +946,8 @@ function sameNewTaskHost(
     left.environments === right.environments &&
     left.executionPreferences === right.executionPreferences &&
     left.harnesses === right.harnesses &&
-    left.machines === right.machines
+    left.machines === right.machines &&
+    left.mainComputer === right.mainComputer
   );
 }
 
@@ -1049,5 +979,3 @@ const styles = StyleSheet.create({
   invitation: { gap: space[16] },
   waiting: { alignItems: "center", flex: 1, justifyContent: "center" },
 });
-
-const selectMainComputer = (snapshot: HostSnapshot) => snapshot.mainComputer;

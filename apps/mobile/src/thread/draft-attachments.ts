@@ -29,7 +29,6 @@ import {
   type PickedAttachmentSource,
 } from "../platform/attachment-draft-files.js";
 import { failureWords } from "../ui/client-feedback.js";
-import { useConnectionReady } from "../ui/connection-live.js";
 
 /**
  * One file on the draft. `localUri` names this phone's private copy; it is
@@ -246,6 +245,8 @@ function releaseUpload(
   if (notify) for (const observer of uploadObservers.get(drafts) ?? []) observer();
 }
 
+const noConnection = () => () => {};
+
 /**
  * The files on a draft. A picked file is copied into the app's own storage
  * first, then reserved and uploaded from that copy, so a relaunch can finish an
@@ -259,7 +260,7 @@ function releaseUpload(
  * starts exists to own them.
  */
 export function useDraftAttachments(options: {
-  readonly client: HostClient;
+  readonly client: HostClient | null;
   readonly drafts: ThreadDraftStore;
   /** The draft-store key: a Thread id, or a first message's reserved local key. */
   readonly draftKey: string;
@@ -269,13 +270,13 @@ export function useDraftAttachments(options: {
   const { client, draftKey, drafts } = options;
   const { deploymentId, userId } = options.files;
   // Out of reach, a file waits to upload rather than failing; it goes once the connection is back.
-  const ready = useConnectionReady(client.connection);
+  const readyRevision = useSyncExternalStore(client?.connection.subscribe ?? noConnection, () => {
+    const state = client?.connection.getSnapshot();
+    return state?.phase === "ready" ? state.readyRevision : null;
+  });
+  const ready = readyRevision !== null;
   const readyNow = useRef(ready);
   readyNow.current = ready;
-  const readyRevision = useSyncExternalStore(
-    client.connection.subscribe,
-    () => client.connection.getSnapshot().readyRevision,
-  );
   const draftVersion = useDraftVersion(drafts, deploymentId, userId, draftKey);
   // The scope is held by its own parts so that a caller's fresh object each
   // render does not restart uploads. A local scope is never a Thread scope.
@@ -370,7 +371,7 @@ export function useDraftAttachments(options: {
 
   const upload = useCallback(
     (item: ComposerAttachment) => {
-      if (!mounted.current) return;
+      if (!mounted.current || !client) return;
       const key = attachmentKey(item);
       if (controllers.current.has(key) || !readyNow.current) return;
       const controller = new AbortController();
@@ -438,7 +439,7 @@ export function useDraftAttachments(options: {
   );
 
   const resume = useCallback(() => {
-    if (!mounted.current) return;
+    if (!mounted.current || !client) return;
     const revision = client.connection.getSnapshot().readyRevision;
     for (const item of latest.current) {
       const failedUnder = interrupted.current.get(attachmentKey(item));
@@ -589,7 +590,8 @@ export function useDraftAttachments(options: {
     if (item?.localUri) forgetCopy(files, item.localUri);
     // Taken out before sending, so nothing will reference it. A refusal (it is
     // bound to a message, or already gone) leaves it to the Host.
-    if (item?.attachmentId) void client.discardAttachment(item.attachmentId).catch(() => undefined);
+    if (item?.attachmentId)
+      void client?.discardAttachment(item.attachmentId).catch(() => undefined);
   };
 
   const retry = (key: string): void => {

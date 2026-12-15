@@ -119,7 +119,7 @@ function fakeConnection() {
   };
 }
 
-async function mountStrip(connection: ReturnType<typeof fakeConnection>) {
+async function mountStrip(connection: ReturnType<typeof fakeConnection>, attached = true) {
   const drafts = createThreadDraftStore({
     filePath: "/private/drafts.json",
     now: () => new Date("2026-11-14T12:00:00.000Z"),
@@ -128,9 +128,9 @@ async function mountStrip(connection: ReturnType<typeof fakeConnection>) {
   await drafts.load();
   const client = { connection } as unknown as HostClient;
   const strip: { current: DraftAttachments | null } = { current: null };
-  function Harness() {
+  function Harness({ connected }: { connected: boolean }) {
     strip.current = useDraftAttachments({
-      client,
+      client: connected ? client : null,
       draftKey: threadId,
       drafts,
       files: { deploymentId, threadId, userId },
@@ -138,8 +138,10 @@ async function mountStrip(connection: ReturnType<typeof fakeConnection>) {
     return null;
   }
   const root = createRoot(document.createElement("div"));
-  await act(async () => root.render(<Harness />));
-  return { root, strip };
+  const render = (connected: boolean) =>
+    act(async () => root.render(<Harness connected={connected} />));
+  await render(attached);
+  return { root, strip, render };
 }
 
 function controlledUploads() {
@@ -166,6 +168,21 @@ const photo = {
   failed: 0,
   tooLarge: 0,
 };
+
+it("keeps a pasted file on the saved draft and starts one upload when the Host attaches", async () => {
+  const uploads = controlledUploads();
+  const { root, strip, render } = await mountStrip(fakeConnection(), false);
+  await act(async () => strip.current!.paste(photo));
+  expect(strip.current!.waiting).toBe(true);
+  expect(strip.current!.items[0]?.status).toBe("staged");
+  expect(uploads).toHaveLength(0);
+  await render(true);
+  expect(strip.current!.waiting).toBe(false);
+  expect(uploads).toHaveLength(1);
+  await act(async () => uploads[0]!.resolve(uploaded));
+  expect(strip.current!.items[0]?.status).toBe("ready");
+  await act(async () => root.unmount());
+});
 
 it("an upload the outage interrupted starts again by itself once the connection is back", async () => {
   const uploads = controlledUploads();

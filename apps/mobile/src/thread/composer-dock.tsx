@@ -27,7 +27,6 @@ import { bottomBarHeight, useBottomBar } from "../shell/bottom-bar.js";
 import { useTabDockReserve } from "../shell/tab-dock-room.js";
 import { color, space } from "../theme.js";
 import { dockOffset, useKeyboardLift } from "../ui/keyboard-lift.js";
-import { move } from "../ui/motion.js";
 
 export { dockOffset };
 
@@ -146,7 +145,9 @@ export function ComposerDockLayout(props: {
       <View style={styles.fill}>
         {props.children(clearance)}
         <OverDock>
-          <Animated.View layout={move} pointerEvents="box-none" style={styles.dock}>
+          {/* Grow upwards in one layout. Animating this origin lets a newly inserted
+              button travel through the input's hit area. OverDock owns keyboard motion. */}
+          <View pointerEvents="box-none" style={styles.dock}>
             {props.tabDock === true ? (
               <>
                 <View
@@ -154,7 +155,12 @@ export function ComposerDockLayout(props: {
                   style={[styles.fade, dockFadeStyle]}
                   testID="composer-dock-fade"
                 />
-                <View pointerEvents="none" style={styles.ground} testID="composer-dock-ground" />
+                {/* The opaque area between controls also covers scrolling buttons. */}
+                <View
+                  pointerEvents="box-only"
+                  style={styles.ground}
+                  testID="composer-dock-ground"
+                />
               </>
             ) : (
               <View pointerEvents="none" style={[styles.scrim, dockScrimStyle]} />
@@ -176,7 +182,7 @@ export function ComposerDockLayout(props: {
                 {props.dock}
               </View>
             </View>
-          </Animated.View>
+          </View>
         </OverDock>
       </View>
     </DockLayoutContext>

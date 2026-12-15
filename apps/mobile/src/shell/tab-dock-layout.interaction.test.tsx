@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DictationController } from "@opensteer/client/dictation";
 import { layoutPanes, layoutPhones, type LayoutPhone } from "../../test-support/layout-phones.js";
-import { layout, layoutWindow, type Frames, type Rect } from "../../test-support/yoga-frames.js";
+import { layout, layoutWindow, type Rect } from "../../test-support/yoga-frames.js";
 
 /*
  * The tab dock and Home's composer laid out together by React Native's own layout engine, as the
@@ -31,6 +31,7 @@ const geometry = vi.hoisted(() => ({
   draft: null as string | null,
   /** Whether this phone can dictate. */
   dictation: false,
+  voice: false,
 }));
 
 vi.mock(
@@ -126,9 +127,15 @@ vi.mock("expo-glass-effect", async () => {
     isLiquidGlassAvailable: () => false,
   };
 });
-vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null, VoiceMic: () => null }));
+vi.mock("../voice/controls.js", async () => {
+  const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
+  return {
+    VoiceDock: () => null,
+    VoiceMic: () => <View style={{ height: 44, width: 44 }} testID="voice-action" />,
+  };
+});
 vi.mock("../voice/use-voice-value.js", () => ({
-  useVoiceAvailable: () => false,
+  useVoiceAvailable: () => geometry.voice,
   useVoiceOn: () => false,
   useVoiceValue: () => false,
 }));
@@ -200,6 +207,7 @@ vi.mock("../ui/mobile-client-context.js", async (actual) => ({
       readDictatedText: () => null,
       readDraft: () => (geometry.draft === null ? null : { text: geometry.draft }),
       readDraftUnsaved: () => false,
+      readTaskStart: () => null,
       subscribeKey: () => () => undefined,
       writeDraft: async () => undefined,
     },
@@ -214,7 +222,7 @@ vi.mock("../screens/deployment-gate.js", () => ({
 }));
 vi.mock("../threads/task-row.js", () => ({ TaskRowView: () => null, plainTaskTextInset: 24 }));
 
-const { HeldNewTaskPane } = await import("../screens/new-task.js");
+const { NewTaskPane } = await import("../screens/new-task.js");
 const { TabDockLayer } = await import("./tab-dock.js");
 const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
 
@@ -227,6 +235,7 @@ afterEach(() => {
   geometry.keyboard = false;
   geometry.draft = null;
   geometry.dictation = false;
+  geometry.voice = false;
 });
 
 const bottom = (rect: Rect): number => rect.y + rect.height;
@@ -236,7 +245,7 @@ const right = (rect: Rect): number => rect.x + rect.width;
 async function tasks(
   phone: LayoutPhone,
   options: { readonly fontScale?: number; readonly placement?: "bar" | "rail" | null } = {},
-): Promise<{ readonly container: HTMLElement; readonly frames: Frames }> {
+) {
   geometry.insets = phone.insets;
   geometry.frame = phone.window;
   Object.assign(layoutWindow, phone.window, { fontScale: options.fontScale ?? 1 });
@@ -248,31 +257,35 @@ async function tasks(
   document.body.append(container);
   const root = createRoot(container);
   roots.push(root);
-  await act(async () =>
-    root.render(
-      <View style={{ height: phone.window.height, width: phone.window.width }}>
-        <TabDockLayer
-          covered={false}
-          current="NewTask"
-          onSelect={() => undefined}
-          placement={placement}
-        >
-          <View style={{ flex: 1, paddingTop: verticalBar ? 0 : phone.header }}>
-            <HeldNewTaskPane
-              avoidKeyboard
-              connection={null}
-              deploymentId="dep_mock"
-              name="Studio Mac"
-              tabDock
-              topInset={verticalBar ? phone.insets.top : 0}
-              userId={"usr_mock" as never}
-            />
-          </View>
-        </TabDockLayer>
-      </View>,
-    ),
-  );
-  return { container, frames: await layout(container, phone.window) };
+  const render = () =>
+    act(async () =>
+      root.render(
+        <View style={{ height: phone.window.height, width: phone.window.width }}>
+          <TabDockLayer
+            covered={false}
+            current="NewTask"
+            onSelect={() => undefined}
+            placement={placement}
+          >
+            <View style={{ flex: 1, paddingTop: verticalBar ? 0 : phone.header }}>
+              <NewTaskPane
+                avoidKeyboard
+                autoFocus={false}
+                hostClient={null}
+                onStarted={() => false}
+                deploymentId="dep_mock"
+                root={{ scrollRef: { current: null } }}
+                topInset={verticalBar ? phone.insets.top : 0}
+                savedUserId={"usr_mock" as never}
+                voice
+              />
+            </View>
+          </TabDockLayer>
+        </View>,
+      ),
+    );
+  await render();
+  return { container, frames: await layout(container, phone.window), render };
 }
 
 function byTestId(container: Element, id: string): Element {
@@ -402,6 +415,21 @@ function field(container: Element): HTMLTextAreaElement {
 const wholeRowEdge = (phone: LayoutPhone): number => phone.window.width - phone.insets.right - 8;
 
 describe("Home's bottom row as the field is used", () => {
+  it("keeps the microphone and typing lane fixed when Voice becomes available", async () => {
+    geometry.dictation = true;
+    const { container, frames, render } = await tasks(large);
+    const lane = field(container).parentElement!;
+    const mic = container.querySelector('[aria-label="Start dictation (English)"]')!;
+    expect(container.querySelector('[data-testid="voice-action"]')).toBeNull();
+    geometry.voice = true;
+    await render();
+    const loaded = await layout(container, large.window);
+    const voice = loaded.frame(byTestId(container, "voice-action"));
+    expect(loaded.frame(lane)).toEqual(frames.frame(lane));
+    expect(loaded.frame(mic)).toEqual(frames.frame(mic));
+    expect(voice.x).toBeGreaterThanOrEqual(right(loaded.frame(mic)));
+  });
+
   for (const phone of [compact, duo])
     for (const keyboard of [false, true])
       it(`gives the open bar the whole row the moment the field is focused, ${keyboard ? "with" : "with no"} on-screen keyboard, on ${phone.name}`, async () => {

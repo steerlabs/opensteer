@@ -79,18 +79,18 @@ const idleSubscribe = () => () => undefined;
 /**
  * Like `useHostSelector`, but creates and opens its `SnapshotReader` strictly while `active` is
  * true and calls `reader.close()` immediately when `active` flips to false so idle surfaces hold
- * zero resource subscriptions.
+ * zero resource subscriptions. A client that hasn't attached yet is also idle.
  */
 export function useHostSelectorWhen<Selection>(
-  hostClient: HostSnapshotSource,
+  hostClient: HostSnapshotSource | null,
   active: boolean,
   selector: HostSnapshotSelector<Selection>,
   fallback: Selection,
   isEqual: HostSelectionEquality<Selection> = Object.is,
 ): Selection {
-  const store = hostSnapshotStore(hostClient);
+  const store = hostClient && hostSnapshotStore(hostClient);
   const source = useMemo<SnapshotSource<HostSnapshot | null>>(() => {
-    if (!active) {
+    if (!active || !store) {
       return {
         getSnapshot: () => null,
         subscribe: idleSubscribe,

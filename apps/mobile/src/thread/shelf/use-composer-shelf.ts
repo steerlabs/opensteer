@@ -18,7 +18,7 @@ import {
   type ShelfTransfer,
 } from "@opensteer/client/composer-shelf";
 import type { HostClient, HostSnapshot, PlaceIcon, PlaceItem } from "@opensteer/client/host";
-import { useHostSelector, usePlaceList } from "@opensteer/client/react";
+import { useHostSelectorWhen, usePlaceList } from "@opensteer/client/react";
 import type { BrowserPageContentPart, PlaceContentPart } from "@opensteer/core";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { pageIdentity } from "../../browser/surface-route.js";
@@ -57,7 +57,7 @@ export interface ShelfPlace {
  * message brings it back.
  */
 export interface DraftPlaces {
-  readonly hostClient: HostClient;
+  readonly hostClient: HostClient | null;
   /** Every place a message can carry now, in the sidebar's order. */
   readonly listed: readonly PlaceItem[];
   /** The few most likely meant, newest first. */
@@ -97,7 +97,7 @@ const addWords = { label: "add this", done: "added", happened: "this was added" 
 const selectTabsKnown = (snapshot: HostSnapshot) => snapshot.loadedResources.includes("tab");
 
 export function useDraftPlaces(input: {
-  readonly hostClient: HostClient;
+  readonly hostClient: HostClient | null;
   readonly drafts: ThreadDraftStore;
   readonly deploymentId: string;
   readonly userId: string;
@@ -121,7 +121,7 @@ export function useDraftPlaces(input: {
       ),
     [all],
   );
-  const tabsKnown = useHostSelector(hostClient, selectTabsKnown);
+  const tabsKnown = useHostSelectorWhen(hostClient, true, selectTabsKnown, false);
   const [reads, setReads] = useState<readonly Read[]>(noReads);
   const readsRef = useRef(reads);
   readsRef.current = reads;
@@ -156,6 +156,7 @@ export function useDraftPlaces(input: {
 
   const add = useCallback(
     (places: readonly PlaceItem[]) => {
+      if (!hostClient) return;
       setError(null);
       for (const place of places) {
         const key = placeItemKey(place);
