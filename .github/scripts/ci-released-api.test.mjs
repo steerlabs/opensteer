@@ -8,6 +8,14 @@ import { releasedApiGaps } from "../../packages/deployment-authority/src/release
 import { buildTag, updateTag } from "../../scripts/mobile-ios-release.ts";
 import { checkCandidate, checkReleasedApis } from "./ci-released-api.mjs";
 
+// The temporary repository models the API 67 to 80 transition, even after all live apps moved to 80.
+const historicalGaps = [
+  "desktop-beta -> desktop-stable",
+  "desktop-stable -> desktop-beta",
+  "ios-app-store -> desktop-beta",
+  "ios-testflight -> desktop-stable",
+];
+
 function fixture(t) {
   const root = mkdtempSync(path.join(tmpdir(), "released-api-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -51,8 +59,29 @@ function fixture(t) {
     { surface: "ios-app-store", minimum: 67, current: 67 },
     { surface: "ios-testflight", minimum: 80, current: 80 },
   ];
-  return { root, git, commit, tag, ota, old, current, releases, appStore: "0.1.8", together: [] };
+  return {
+    root,
+    git,
+    commit,
+    tag,
+    ota,
+    old,
+    current,
+    releases,
+    appStore: "0.1.8",
+    together: [],
+    allowedGaps: historicalGaps,
+  };
 }
+
+test("rejects any unrecorded gap even on historical releases", async (t) => {
+  const f = fixture(t);
+  await assert.rejects(checkReleasedApis({ ...f, allowedGaps: [] }), /shrink-only/);
+  assert.throws(
+    () => checkCandidate("desktop-stable", f.old, f.root, f.releases, [], []),
+    /Incompatible/,
+  );
+});
 
 test("checks numeric tag order, historical exact APIs, and the live App Store fingerprint only", async (t) => {
   const f = fixture(t);
@@ -171,7 +200,7 @@ test("fails closed on missing tags or an unreadable API", async (t) => {
 test("a candidate may close gaps but cannot swap one for a different app or Home", (t) => {
   const { root, old, current, commit, releases } = fixture(t);
   const bridge = commit(80, 67);
-  const check = (surface, sha) => checkCandidate(surface, sha, root, releases, []);
+  const check = (surface, sha) => checkCandidate(surface, sha, root, releases, [], historicalGaps);
   for (const { surface } of releases) check(surface, bridge);
   check("ios-testflight", current);
   assert.throws(() => check("ios-app-store", current), /ios-app-store -> desktop-stable/);
@@ -184,7 +213,7 @@ test("a candidate may close gaps but cannot swap one for a different app or Home
   closed[0] = releases[0];
   assert.deepEqual(releasedApiGaps(closed), []);
   assert.throws(
-    () => checkCandidate("ios-testflight", current, root, closed, []),
+    () => checkCandidate("ios-testflight", current, root, closed, [], historicalGaps),
     /ios-testflight -> desktop-stable/,
   );
 });
@@ -192,7 +221,7 @@ test("a candidate may close gaps but cannot swap one for a different app or Home
 test("checks releases recorded as going live together as one step", async (t) => {
   const f = fixture(t);
   const check = (surface, sha, together) =>
-    checkCandidate(surface, sha, f.root, f.releases, together);
+    checkCandidate(surface, sha, f.root, f.releases, together, historicalGaps);
   // No build bridges 67 and 80, so either release alone locks someone out.
   assert.throws(() => check("desktop-stable", f.current, []), /ios-app-store -> desktop-stable/);
   assert.throws(() => check("ios-app-store", f.current, []), /ios-app-store -> desktop-stable/);

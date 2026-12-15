@@ -34,14 +34,14 @@ export interface ReleasedApi extends ServedApiVersions {
  * published tag; a draft, an upload or an approval pending manual release does not count.
  */
 export const releasedApis: readonly ReleasedApi[] = [
-  { surface: "desktop-stable", minimum: 67, current: 67 }, // desktop-v0.1.808
+  { surface: "desktop-stable", minimum: 80, current: 80 }, // desktop-v0.1.923
   { surface: "desktop-beta", minimum: 80, current: 80 },
-  { surface: "ios-app-store", minimum: 67, current: 67 },
+  { surface: "ios-app-store", minimum: 80, current: 80 },
   { surface: "ios-testflight", minimum: 80, current: 80 },
 ];
 
 /** The version Apple lists as live. Tags cannot say this: builds are tagged before review. */
-export const appStoreVersion = "0.1.803";
+export const appStoreVersion = "0.1.910";
 
 /**
  * Releases that no build can bridge, so they must go live together. Each one's release
@@ -51,18 +51,10 @@ export const appStoreVersion = "0.1.803";
 export const releasingTogether: readonly {
   readonly surface: ReleaseSurface;
   readonly sha: string;
-}[] = [
-  { surface: "desktop-stable", sha: "7b75f132d30782e2bff10e607680c3dd91a1b6eb" },
-  { surface: "ios-app-store", sha: "b565b57cfe55f26954389b363bb98bd0a0b0fe2d" },
-];
+}[] = [];
 
 // App -> Home. Remove each pair as soon as it overlaps. Never add one.
-export const existingApiGaps: readonly string[] = [
-  "desktop-beta -> desktop-stable",
-  "desktop-stable -> desktop-beta",
-  "ios-app-store -> desktop-beta",
-  "ios-testflight -> desktop-stable",
-];
+export const existingApiGaps: readonly string[] = [];
 
 /** A desktop release replaces both its app and its Home in the same comparison. */
 export function releasedApiGaps(
