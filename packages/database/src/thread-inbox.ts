@@ -53,6 +53,7 @@ import {
   sendEligible,
 } from "./resource-access.js";
 import { recordPersonWaited } from "./run-visibility.js";
+import { isBatchedExecuteSteerPayload, sqlPayloadFlag } from "./steer-delivery.js";
 import {
   taskQuestionCause,
   taskQuestionNoticeSource,
@@ -169,18 +170,13 @@ import {
   threadsAbove,
   topLevelThread,
 } from "./thread-lineage.js";
-import {
-  revokeRunGrants,
-  runHasActiveGrant,
-  runWasStopped,
-  type RevokedRunGrant,
-} from "./run-grants.js";
+import { revokeRunGrants, type RevokedRunGrant } from "./run-grants.js";
 import {
   pendingReplacementAttempt,
-  runHolder,
-  runSteeringMode,
+  resolveRunSteerFacts,
+  steeringModeForHolder,
   supersedeCurrentAttempt,
-  type SteeringMode,
+  type ResolvedRunHolder,
 } from "./run-attempts.js";
 import { claimMessageAttachments } from "./attachment-store.js";
 import { resolveMessageQuote } from "./message-quotes.js";
@@ -281,15 +277,17 @@ export async function readThreadInputQueue(
     .orderBy("runOrdinal")
     .limit(2)
     .execute();
-  const active = runs.find((run) => run.status === "running");
+  const head = runs[0];
+  const active =
+    head && steerableRunStatuses.some((status) => status === head.status) ? head : undefined;
   const steerable =
     !thread.inputQueuePaused &&
     thread.status !== "archived" &&
-    active &&
+    active !== undefined &&
     active.requestedBy === request.requestedBy &&
     active.environmentId === thread.environmentId &&
     active.harnessInstanceId === thread.harnessInstanceId &&
-    (await steerRoute(transaction, active.id)) !== null &&
+    (await resolveSteerTarget(transaction, active)) !== null &&
     (await threadExecutionIsAvailableToUser(transaction, thread.id, request.requestedBy));
   const rows = await waitingThreadInputs(transaction, thread.id);
   const messages = rows.length
@@ -433,35 +431,109 @@ export async function readThreadInputQueue(
   };
 }
 
+const steerableRunStatuses = ["queued", "starting", "running"] as const;
+
+type ResolvedSteerRoute = "join-queued" | "native" | "deferred-restart" | "restart";
+
+interface ResolvedSteerTarget {
+  readonly holder: ResolvedRunHolder;
+  readonly route: ResolvedSteerRoute;
+  /** True when joining an already-pending `steer_restart` replacement (no new interrupt needed). */
+  readonly joinExistingReplacement?: boolean;
+}
+
+type SteerCandidateRun = Pick<
+  RunRow,
+  | "bindingGeneration"
+  | "environmentId"
+  | "finishIntent"
+  | "harnessInstanceId"
+  | "id"
+  | "maintenance"
+  | "providerSessionId"
+  | "reportContext"
+  | "seedInputId"
+  | "startHoldReason"
+  | "status"
+>;
+
 /**
- * How a running Run takes a message steered into it now, or null when it
- * cannot. While a restart waits to start, every steered message joins it:
- * the attempt that would have been steered is already being interrupted.
- * Otherwise the Run needs its grant, and the Runner holding it decides.
+ * Resolves how an active Run (`queued`, `starting`, or `running`) can take a
+ * steered message right now, along with its resolved Runner/driver descriptor,
+ * or null when it cannot accept steering.
+ *
+ * - `join-queued`: Run has not dispatched `run.execute` yet; coalesces the
+ *   message into its initial batch (works for both native and restart drivers).
+ * - `native`: Native-steering driver; dispatches immediately if `running`, or
+ *   parks until `run.started` if `starting` (or `queued` at initial batch cap).
+ * - `deferred-restart`: Restart-only driver while `starting` (or `queued` at
+ *   batch cap); parks until `run.started` confirms the seed landed, then
+ *   triggers a single attempt restart.
+ * - `restart`: Restart-only driver while `running`, or joining an already
+ *   waiting `steer_restart` replacement attempt before it enters `starting`.
  */
-async function steerRoute(
+async function resolveSteerTarget(
   transaction: Transaction<DatabaseSchema>,
-  runId: RunId,
-): Promise<SteeringMode | null> {
-  const run = await transaction
-    .selectFrom("runs")
-    .select("maintenance")
-    .where("id", "=", runId)
-    .executeTakeFirst();
-  if (run?.maintenance) return null;
-  const replacement = await pendingReplacementAttempt(transaction, runId);
-  if (replacement?.reason === "recovery") return null;
-  if (replacement) {
-    if (await runWasStopped(transaction, runId)) return null;
-    return (await restartInputCount(transaction, runId)) < runExecuteInputsMax ? "restart" : null;
+  run: SteerCandidateRun,
+): Promise<ResolvedSteerTarget | null> {
+  if (
+    run.maintenance !== null ||
+    run.finishIntent !== null ||
+    run.startHoldReason !== null ||
+    !steerableRunStatuses.some((status) => status === run.status)
+  ) {
+    return null;
   }
-  if (!(await runHasActiveGrant(transaction, runId))) return null;
-  return runSteeringMode(transaction, runId);
+  const facts = await resolveRunSteerFacts(transaction, run);
+  if (!facts) return null;
+  if (facts.replacementReason === "recovery") return null;
+  // While Attempt 1 is winding down (`running`) or Attempt 2 is still `queued`
+  // before its first claim (`!replacementBatchFrozen`), additional steers join
+  // Attempt 2's batch directly. Once Attempt 2 enters `starting` (even if later
+  // returned to `queued` by retry), its batch is frozen and later steers defer
+  // to its start so order never inverts behind parked deferred steers.
+  if (
+    facts.replacementReason === "steer_restart" &&
+    (run.status === "running" || (run.status === "queued" && !facts.replacementBatchFrozen))
+  ) {
+    if (facts.wasStopped) return null;
+    if ((await restartInputCount(transaction, run.id)) >= runExecuteInputsMax) return null;
+    return { holder: facts.holder, joinExistingReplacement: true, route: "restart" };
+  }
+  if (run.status === "running" || run.bindingGeneration !== null) {
+    if (!facts.hasActiveGrant) return null;
+  } else if (facts.wasStopped) {
+    return null;
+  }
+  const mode = steeringModeForHolder(facts.holder);
+  if (!mode) return null;
+  if (run.status === "running") {
+    return { holder: facts.holder, route: mode };
+  }
+  // Only coalesce into the initial `run.execute` batch while `claimRunInputBatch`
+  // has not frozen it yet (`reportContext === null`). If a `starting` Run was
+  // returned to `queued` by retry/recovery after freezing its batch, later steers
+  // must park behind any steers parked during `starting` so order never inverts.
+  if (run.status === "queued" && run.reportContext === null) {
+    if ((await queuedBatchInputCount(transaction, run.id, run.seedInputId)) < runExecuteInputsMax) {
+      return { holder: facts.holder, route: "join-queued" };
+    }
+    if (mode === "native") return { holder: facts.holder, route: "native" };
+    return (await deferredRestartInputCount(transaction, run.id)) < runExecuteInputsMax
+      ? { holder: facts.holder, route: "deferred-restart" }
+      : null;
+  }
+  // `starting`, or a retried `queued` Run whose initial batch is already frozen.
+  if (mode === "native") return { holder: facts.holder, route: "native" };
+  return (await deferredRestartInputCount(transaction, run.id)) < runExecuteInputsMax
+    ? { holder: facts.holder, route: "deferred-restart" }
+    : null;
 }
 
 /**
- * The messages the Run's waiting replacement attempt starts with: those a
- * restart handed it, and a conversation's that its dispatch took along.
+ * The messages the Run's waiting replacement attempt starts with: those an
+ * active (non-deferred) restart handed it, and a conversation's that its
+ * dispatch took along.
  */
 async function restartInputCount(
   transaction: Transaction<DatabaseSchema>,
@@ -477,11 +549,146 @@ async function restartInputCount(
     .where((expression) =>
       expression.or([
         expression("threadInputs.steerCommandId", "is", null),
-        expression("commands.type", "=", "run.restart"),
+        expression.and([
+          expression("commands.type", "=", "run.restart"),
+          sqlPayloadFlag("commands", "deferred", false),
+        ]),
       ]),
     )
     .executeTakeFirstOrThrow();
   return Number(joined.count);
+}
+
+/** Deferred restart steers parked while the current attempt is still `starting`. */
+async function deferredRestartInputCount(
+  transaction: Transaction<DatabaseSchema>,
+  runId: RunId,
+): Promise<number> {
+  const parked = await transaction
+    .selectFrom("threadInputs")
+    .innerJoin("commands", "commands.id", "threadInputs.steerCommandId")
+    .select(({ fn }) => fn.countAll<string>().as("count"))
+    .where("threadInputs.runId", "=", runId)
+    .where("threadInputs.state", "=", "claimed")
+    .where("threadInputs.policy", "!=", "report")
+    .where("commands.type", "=", "run.restart")
+    .where(sqlPayloadFlag("commands", "deferred", true))
+    .executeTakeFirstOrThrow();
+  return Number(parked.count);
+}
+
+/** Messages that will travel in a queued Run's initial `run.execute` batch. */
+async function queuedBatchInputCount(
+  transaction: Transaction<DatabaseSchema>,
+  runId: RunId,
+  seedInputId: MessageId,
+): Promise<number> {
+  const row = await transaction
+    .selectFrom("threadInputs")
+    .leftJoin("commands", "commands.id", "threadInputs.steerCommandId")
+    .select(({ fn }) => fn.countAll<string>().as("count"))
+    .where("threadInputs.policy", "!=", "report")
+    .where((eb) =>
+      eb.or([
+        eb.and([
+          eb("threadInputs.messageId", "=", seedInputId),
+          eb("threadInputs.state", "=", "pending"),
+        ]),
+        eb.and([
+          eb("threadInputs.runId", "=", runId),
+          eb("threadInputs.state", "=", "claimed"),
+          eb.or([
+            eb("threadInputs.steerCommandId", "is", null),
+            eb.and([
+              eb("commands.type", "=", "run.steer"),
+              sqlPayloadFlag("commands", "batchedInExecute", true),
+            ]),
+          ]),
+        ]),
+      ]),
+    )
+    .executeTakeFirstOrThrow();
+  return Number(row.count);
+}
+
+function steerCommandSpec(
+  target: ResolvedSteerTarget,
+  run: Pick<RunRow, "bindingGeneration" | "id" | "status" | "threadId">,
+  messageId: MessageId,
+): {
+  readonly payload: Readonly<Record<string, unknown>>;
+  readonly status: "pending" | "succeeded";
+  readonly supersede: boolean;
+  readonly type: "run.steer" | "run.restart";
+  readonly wake: boolean;
+} {
+  switch (target.route) {
+    case "join-queued":
+      return {
+        type: "run.steer",
+        status: "pending",
+        payload: {
+          type: "run.steer",
+          runId: run.id,
+          threadId: run.threadId,
+          messageId,
+          batchedInExecute: true,
+        },
+        wake: false,
+        supersede: false,
+      };
+    case "native":
+      return {
+        type: "run.steer",
+        status: "pending",
+        payload: {
+          type: "run.steer",
+          runId: run.id,
+          threadId: run.threadId,
+          messageId,
+        },
+        // While `queued` or `starting`, `run.started` will wake dispatch as soon as the Run opens.
+        wake: run.status === "running",
+        supersede: false,
+      };
+    case "deferred-restart":
+      return {
+        type: "run.restart",
+        status: "pending",
+        payload: {
+          type: "run.restart",
+          runId: run.id,
+          threadId: run.threadId,
+          messageId,
+          deferred: true,
+        },
+        wake: false,
+        supersede: false,
+      };
+    case "restart":
+      if (target.joinExistingReplacement) {
+        return {
+          type: "run.restart",
+          status: "succeeded",
+          payload: {
+            ...(run.bindingGeneration !== null ? { bindingGeneration: run.bindingGeneration } : {}),
+            type: "run.restart",
+            runId: run.id,
+            threadId: run.threadId,
+            messageId,
+          },
+          wake: false,
+          supersede: false,
+        };
+      }
+      return {
+        type: "run.restart",
+        status: "pending",
+        payload: restartPayload(run, messageId),
+        wake: true,
+        supersede: true,
+      };
+  }
 }
 
 /**
@@ -833,20 +1040,35 @@ export async function deliverConversationInputsInTransaction(
     (onlyBackgroundAssignment || !(await conversationalReply(transaction, thread, run.replyTarget)))
   )
     return none;
-  const route = await steerRoute(transaction, run.id);
-  if (route === null || (backgroundAssignment && route !== "native")) return none;
+  const target = await resolveSteerTarget(transaction, run);
+  if (target === null || (backgroundAssignment && target.route !== "native")) return none;
   // Only a Runner whose drivers answer, in the same Run, a message accepted
   // while it replies is handed one. A Run an older Runner still holds from
   // before a Host upgrade answers it next, and that Run's dispatch asks for
   // the update.
-  const holder = await runHolder(transaction, run.id);
-  if (!holder || (!backgroundAssignment && !holder.capabilities.includes("steer-answer-v1")))
-    return none;
+  const holder = target.holder;
+  if (!backgroundAssignment && !holder.capabilities.includes("steer-answer-v1")) return none;
   if (!(await threadExecutionIsAvailableToUser(transaction, thread.id, run.requestedBy)))
     return none;
+  const route = target.route;
+  let restartInterruptQueued = Boolean(target.joinExistingReplacement);
+  if (route === "restart" && !restartInterruptQueued && run.bindingGeneration !== null) {
+    restartInterruptQueued =
+      (await transaction
+        .selectFrom("commands")
+        .select("id")
+        .where("runId", "=", run.id)
+        .where("type", "=", "run.restart")
+        .where("status", "in", ["pending", "dispatched"])
+        .where(sqlPayloadFlag("commands", "deferred", false))
+        .where(sql<string>`payload->>'bindingGeneration'`, "=", String(run.bindingGeneration))
+        .limit(1)
+        .executeTakeFirst()) !== undefined;
+  }
   const claimed = await claimFollowUps(transaction, run, thread, {
     backgroundAssignment,
     handOff: async (row) => {
+      const joiningRestart = route === "restart" && restartInterruptQueued;
       const payload =
         route === "native"
           ? ({
@@ -882,13 +1104,14 @@ export async function deliverConversationInputsInTransaction(
           payload: jsonValue(payload),
           requestedBy: run.requestedBy,
           runId: run.id,
-          status: "pending",
+          status: joiningRestart ? "succeeded" : "pending",
           threadId: thread.id,
           type: payload.type,
         })
         .returning("id")
         .executeTakeFirstOrThrow();
-      await wakeExecutionCommands(transaction);
+      if (route === "restart") restartInterruptQueued = true;
+      if (!joiningRestart) await wakeExecutionCommands(transaction);
       return command.id;
     },
     // A picture the engine cannot take mid-turn waits for the next Run's
@@ -1004,8 +1227,15 @@ export async function settleStoppedConversationInputs(
   if (run.voiceSessionId || !(await conversationalReply(transaction, thread, run.replyTarget)))
     return;
   const now = new Date();
+  const currentAttempt = await transaction
+    .selectFrom("runAttempts")
+    .select(["dispatchedAt", "reason"])
+    .where("runId", "=", run.id)
+    .where("status", "=", "current")
+    .executeTakeFirst();
   const replacement = await pendingReplacementAttempt(transaction, run.id);
-  const restartSent = replacement?.dispatchedAt != null;
+  const restartSent = run.bindingGeneration !== null && replacement?.dispatchedAt != null;
+  const currentAttemptSent = run.bindingGeneration !== null && currentAttempt?.dispatchedAt != null;
   const handed = await transaction
     .selectFrom("threadInputs")
     .innerJoin("commands", "commands.id", "threadInputs.steerCommandId")
@@ -1026,8 +1256,16 @@ export async function settleStoppedConversationInputs(
         expression.and([
           expression("commands.type", "=", "run.steer"),
           expression("commands.status", "=", "pending"),
+          ...(currentAttemptSent ? [sqlPayloadFlag("commands", "batchedInExecute", false)] : []),
         ]),
-        ...(restartSent ? [] : [expression("commands.type", "=", "run.restart")]),
+        ...(restartSent
+          ? [
+              expression.and([
+                expression("commands.type", "=", "run.restart"),
+                sqlPayloadFlag("commands", "deferred", true),
+              ]),
+            ]
+          : [expression("commands.type", "=", "run.restart")]),
       ]),
     )
     .execute();
@@ -1118,7 +1356,7 @@ function restartPayload(
  * waiting, and ends its tools now. Attempts and grants rank after the steered
  * input, so this is the steer's last write.
  */
-async function supersedeForRestart(
+export async function supersedeForRestart(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
 ): Promise<readonly RevokedRunGrant[]> {
@@ -1196,13 +1434,11 @@ export async function steerThreadInputInTransaction(
     });
   // A stopped or cancelled Run keeps running until its Runner winds it down,
   // but it takes nothing new.
-  const route = run.status === "running" ? await steerRoute(transaction, run.id) : null;
-  const holder = route === null ? null : await runHolder(transaction, run.id);
+  const target = await resolveSteerTarget(transaction, run);
   if (
-    route === null ||
+    target === null ||
     thread.inputQueuePaused ||
     thread.status === "archived" ||
-    run.status !== "running" ||
     run.requestedBy !== request.requestedBy ||
     run.environmentId !== thread.environmentId ||
     run.harnessInstanceId !== thread.harnessInstanceId ||
@@ -1221,7 +1457,7 @@ export async function steerThreadInputInTransaction(
     .executeTakeFirstOrThrow();
   const placeFailure = placeInputFailure(
     ContentPartSchema.array().parse(pendingMessage.content),
-    holder?.capabilities ?? [],
+    target.holder.capabilities,
   );
   if (placeFailure)
     throw new OpensteerError({
@@ -1239,15 +1475,7 @@ export async function steerThreadInputInTransaction(
       code: "conflict",
       message: "This message is no longer waiting in the queue",
     });
-  const payload =
-    route === "native"
-      ? ({
-          type: "run.steer",
-          runId: run.id,
-          threadId: thread.id,
-          messageId: row.messageId,
-        } as const)
-      : restartPayload(run, row.messageId);
+  const spec = steerCommandSpec(target, run, row.messageId);
   const command = await transaction
     .insertInto("commands")
     .values({
@@ -1258,16 +1486,16 @@ export async function steerThreadInputInTransaction(
       id: createId("command"),
       idempotencyKey: request.idempotencyKey,
       lastError: null,
-      payload: jsonValue(payload),
+      payload: jsonValue(spec.payload),
       requestedBy: request.requestedBy,
       runId: run.id,
-      status: "pending",
+      status: spec.status,
       threadId: thread.id,
-      type: payload.type,
+      type: spec.type,
     })
     .returningAll()
     .executeTakeFirstOrThrow();
-  await wakeExecutionCommands(transaction);
+  if (spec.wake) await wakeExecutionCommands(transaction);
   const promoted = await transaction
     .updateTable("threadInputs")
     .set({
@@ -1291,7 +1519,7 @@ export async function steerThreadInputInTransaction(
   await recordPersonWaited(transaction, run.id);
   await placeQueuedMessage(transaction, thread, row.messageId, run.id);
   await refreshInputQueue(transaction, thread.id, promoted.messageId);
-  const revokedGrants = route === "restart" ? await supersedeForRestart(transaction, run.id) : [];
+  const revokedGrants = spec.supersede ? await supersedeForRestart(transaction, run.id) : [];
   return {
     ...(await replayThreadInput(transaction, promoted)),
     revokedGrants,
@@ -1799,7 +2027,8 @@ export async function claimRunInputBatch(
     .where("id", "=", runId)
     .execute();
   for (const row of claimed) await refreshInputQueue(transaction, run.threadId, row.messageId);
-  await claimConversationBatch(transaction, runId, runExecuteInputsMax - 1);
+  const batched = await queuedBatchInputCount(transaction, runId, seed.messageId);
+  await claimConversationBatch(transaction, runId, Math.max(0, runExecuteInputsMax - batched));
 }
 
 /**
@@ -1930,6 +2159,7 @@ export async function settleSteer(
     .innerJoin("threads", "threads.id", "threadInputs.threadId")
     .select([
       "commands.id as commandId",
+      "commands.payload",
       "commands.runId",
       "threadInputs.authoritySource",
       "threadInputs.causalChainId",
@@ -1942,7 +2172,9 @@ export async function settleSteer(
     .where("commands.id", "=", commandId)
     .where("commands.type", "=", "run.steer")
     .executeTakeFirst();
-  if (!observed?.runId) return;
+  // Batched execute steers are delivered and settled exclusively with their Run's
+  // `run.execute` batch, never refused or requeued independently.
+  if (!observed?.runId || isBatchedExecuteSteerPayload(observed.payload)) return;
   // Every path that settles delivery against a Run takes the same global
   // order.  In particular, an RPC acknowledgement must never hold Command
   // while a terminal Runner event holds Run and waits for that Command.
@@ -2134,128 +2366,6 @@ async function returnHandOffsBehind(
       );
   }
 }
-export async function settleOutstandingSteersForRun(
-  transaction: Transaction<DatabaseSchema>,
-  runId: RunId,
-  _recoveringLostExecution = false,
-): Promise<void> {
-  // finalizeRunTransaction already owns the prefix in ./lock-order.ts. Commands
-  // are locked only after those scope locks, matching settleSteer and the ACK
-  // path. A promoted message is returned to its queue only with proof that
-  // dispatch never happened. An uncertain delivery cannot become new work.
-  const commands = await transaction
-    .selectFrom("commands")
-    .innerJoin("threadInputs", "threadInputs.steerCommandId", "commands.id")
-    .select([
-      "commands.id",
-      "commands.status",
-      "commands.type",
-      "threadInputs.authoritySource",
-      "threadInputs.causalChainId",
-      "threadInputs.messageId",
-      "threadInputs.policy",
-      "threadInputs.state",
-      "threadInputs.threadId",
-    ])
-    .where("commands.runId", "=", runId)
-    .where("commands.type", "in", ["run.steer", "run.restart"])
-    .where("threadInputs.state", "in", ["claimed", "unknown"])
-    .orderBy("commands.createdAt", "asc")
-    .forNoKeyUpdate("commands")
-    .execute();
-  // A restarted message is delivered by the next attempt's start, which has
-  // not happened: it was never sent, unless that attempt reached a Runner.
-  const replacement = commands.some((command) => command.type === "run.restart")
-    ? await pendingReplacementAttempt(transaction, runId)
-    : undefined;
-  const restartSent = replacement?.dispatchedAt != null;
-
-  for (const command of commands) {
-    const now = new Date();
-    const restart = command.type === "run.restart";
-    const provedDelivered = !restart && command.status === "succeeded";
-    // Retiring a command does not resolve its input's uncertain delivery.
-    const provedNotDispatched =
-      command.state !== "unknown" &&
-      (restart ? !restartSent : command.status === "pending" || command.status === "failed");
-    const stopped =
-      !provedDelivered &&
-      provedNotDispatched &&
-      (await endsWithStoppedReply(transaction, {
-        authoritySource: command.authoritySource,
-        policy: command.policy,
-        runId,
-        threadId: command.threadId,
-      }));
-    const row = await transaction
-      .updateTable("threadInputs")
-      .set(
-        provedDelivered
-          ? {
-              deliveredAt: now,
-              state: "delivered",
-              updatedAt: now,
-            }
-          : stopped
-            ? {
-                cancelReason: "stopped",
-                state: "cancelled",
-                updatedAt: now,
-              }
-            : !provedNotDispatched || command.state === "unknown"
-              ? {
-                  cancelReason: null,
-                  state: "unknown",
-                  updatedAt: now,
-                }
-              : command.policy === "queue"
-                ? {
-                    cancelReason: null,
-                    state: "pending",
-                    runId: null,
-                    steerCommandId: null,
-                    updatedAt: now,
-                  }
-                : {
-                    cancelReason: "steer-not-delivered",
-                    state: "cancelled",
-                    updatedAt: now,
-                  },
-      )
-      .where("messageId", "=", command.messageId)
-      .where("state", "in", ["claimed", "unknown"])
-      .returningAll()
-      .executeTakeFirst();
-    // Finalization fails a restart that never reached the Runner itself.
-    if (!restart && (command.status === "pending" || command.status === "dispatched")) {
-      await transaction
-        .updateTable("commands")
-        .set({
-          lastError: jsonValue({
-            message: provedNotDispatched
-              ? "The Run ended before this input could be dispatched"
-              : "The Run ended before delivery could be confirmed",
-          }),
-          status: !provedNotDispatched ? "unknown" : "failed",
-          updatedAt: now,
-        })
-        .where("id", "=", command.id)
-        .where("status", "in", ["pending", "dispatched"])
-        .execute();
-    }
-    if (!row) continue;
-    if (row.state === "pending") {
-      await transaction
-        .updateTable("messages")
-        .set({
-          runId: null,
-        })
-        .where("id", "=", row.messageId)
-        .execute();
-    }
-    await refreshInputQueue(transaction, row.threadId, row.messageId);
-  }
-}
 async function lockThreadInputPreconditions(
   transaction: Transaction<DatabaseSchema>,
   input: {
@@ -2289,7 +2399,16 @@ async function lockThreadInputPreconditions(
     .select("id")
     .where("threadId", "=", input.threadId)
     .where("status", "in", nonTerminalRunStatuses)
-    .where((eb) => eb.or([eb("status", "=", "running"), eb("maintenance", "is not", null)]))
+    .where((eb) =>
+      eb.or([
+        input.policy === "steer"
+          ? eb("status", "in", steerableRunStatuses)
+          : eb("status", "=", "running"),
+        eb("maintenance", "is not", null),
+      ]),
+    )
+    .orderBy("runOrdinal", "asc")
+    .limit(1)
     .executeTakeFirst();
   const sourceRunId =
     input.source.kind === "agent"
@@ -2991,14 +3110,24 @@ export async function enqueueThreadInputInTransaction(
       policy,
     );
   }
-  const activeRun = await // `waiting` is an unresolved tool/action boundary. The Runner may only be
-  // steered between tool calls, after it reports `running`.
-  transaction
-    .selectFrom("runs")
-    .selectAll()
-    .where("threadId", "=", thread.id)
-    .where("status", "=", "running")
-    .executeTakeFirst();
+  const activeRun =
+    policy === "steer"
+      ? await transaction
+          .selectFrom("runs")
+          .selectAll()
+          .where("threadId", "=", thread.id)
+          .where("status", "in", nonTerminalRunStatuses)
+          .orderBy("runOrdinal", "asc")
+          .limit(1)
+          .executeTakeFirst()
+      : await // `waiting` is an unresolved tool/action boundary. The Runner may only be
+        // steered between tool calls, after it reports `running`.
+        transaction
+          .selectFrom("runs")
+          .selectAll()
+          .where("threadId", "=", thread.id)
+          .where("status", "=", "running")
+          .executeTakeFirst();
   // The person writing in their conversation contributes to the reply under
   // way: the message is accepted like any other, then handed over by the one
   // operation every moment of readiness shares.
@@ -3025,7 +3154,7 @@ export async function enqueueThreadInputInTransaction(
     activeRun.harnessInstanceId === thread.harnessInstanceId &&
     isDeepStrictEqual(activeRun.modelSelection, thread.modelSelection) &&
     !(await inputLeaseBarrier(transaction, thread.id, thread.nextMessageSequence));
-  const route =
+  const steerTarget =
     (policy === "steer" || joinsBackground) &&
     !thread.inputQueuePaused &&
     executionValid &&
@@ -3036,12 +3165,17 @@ export async function enqueueThreadInputInTransaction(
     // Never steered into an execution that works under different authority.
     activeRun.connectionId === executionConnectionId &&
     (policy === "steer"
-      ? compatibleSteeringTarget(activeRun.replyTarget, facts)
+      ? activeRun.environmentId === thread.environmentId &&
+        activeRun.harnessInstanceId === thread.harnessInstanceId &&
+        compatibleSteeringTarget(activeRun.replyTarget, facts)
       : isDeepStrictEqual(activeRun.replyTarget, facts.replyTarget))
-      ? await steerRoute(transaction, activeRun.id)
+      ? await resolveSteerTarget(transaction, activeRun)
       : null;
+  const route = steerTarget?.route ?? null;
   const steerRun =
-    route !== null && activeRun && (policy === "steer" || route === "native") ? activeRun : null;
+    steerTarget !== null && activeRun && (policy === "steer" || route === "native")
+      ? activeRun
+      : null;
   const steer = steerRun !== null;
   if (policy === "steer" && !steer) {
     throw new OpensteerError({
@@ -3070,7 +3204,7 @@ export async function enqueueThreadInputInTransaction(
       environmentId: selected.environmentId,
       harnessInstanceId: selected.harnessInstanceId,
       modelSelection: selected.modelSelection,
-      // A restart hands the message to the next attempt as its first input.
+      // A queued batch or restart hands the message to the attempt's `run.execute`.
       steering: route === "native",
     });
   }
@@ -3122,35 +3256,29 @@ export async function enqueueThreadInputInTransaction(
     threadId: thread.id,
   });
   let steerCommand: CommandRow | null = null;
-  if (steerRun && steerCommandId) {
-    const payload =
-      route === "native"
-        ? ({
-            runId: steerRun.id,
-            threadId: thread.id,
-            type: "run.steer",
-          } as const)
-        : restartPayload(steerRun, messageId);
+  const steerSpec =
+    steerRun && steerTarget ? steerCommandSpec(steerTarget, steerRun, messageId) : null;
+  if (steerRun && steerCommandId && steerSpec) {
     steerCommand = await transaction
       .insertInto("commands")
       .values({
         actorPrincipalId: facts.actorPrincipalId,
         authoritySource: jsonValue(facts.authoritySource),
         dispatcherId: null,
-        environmentId: thread.environmentId,
+        environmentId: steerRun.environmentId,
         id: steerCommandId,
         idempotencyKey: `steer:${messageId}`,
         lastError: null,
-        payload: jsonValue(payload),
+        payload: jsonValue(steerSpec.payload),
         requestedBy: request.requestedBy,
         runId: steerRun.id,
-        status: "pending",
+        status: steerSpec.status,
         threadId: thread.id,
-        type: payload.type,
+        type: steerSpec.type,
       })
       .returningAll()
       .executeTakeFirstOrThrow();
-    await wakeExecutionCommands(transaction);
+    if (steerSpec.wake) await wakeExecutionCommands(transaction);
   }
   const inputRow = await transaction
     .insertInto("threadInputs")
@@ -3218,9 +3346,10 @@ export async function enqueueThreadInputInTransaction(
         }
       : result;
   };
-  if (steerCommand && steerRun) {
-    const revokedGrants =
-      route === "restart" ? await supersedeForRestart(transaction, steerRun.id) : [];
+  if (steerCommand && steerRun && steerSpec) {
+    const revokedGrants = steerSpec.supersede
+      ? await supersedeForRestart(transaction, steerRun.id)
+      : [];
     return credited({
       command: steerCommand,
       disposition: "steering",

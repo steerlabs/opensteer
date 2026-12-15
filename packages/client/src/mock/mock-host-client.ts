@@ -9852,17 +9852,21 @@ class MockHostState {
   }
 
   /**
-   * The queue as the Host would answer it from this snapshot: only the running
-   * Run of an unpaused Thread accepts promotions, and every queued message is
-   * the viewer's own, so all of them can be withdrawn. Null for an unknown Thread.
+   * The queue as the Host would answer it from this snapshot: the head active
+   * Run (`queued`, `starting`, or `running`) of an unpaused Thread accepts
+   * promotions, and every queued message is the viewer's own, so all of them
+   * can be withdrawn. Null for an unknown Thread.
    */
   private inputQueueView(snapshot: HostSnapshot, threadId: string): ThreadInputQueue | null {
     const thread = snapshot.threads.find((candidate) => candidate.id === threadId);
     if (!thread) return null;
-    const running = thread.inputQueuePaused
+    const head = thread.inputQueuePaused
       ? undefined
-      : snapshot.runQueue.find((run) => run.threadId === threadId && run.status === "running");
-    const steerRunId = running?.id ?? null;
+      : snapshot.runQueue.find((run) => run.threadId === threadId);
+    const steerRunId =
+      head && (head.status === "queued" || head.status === "starting" || head.status === "running")
+        ? head.id
+        : null;
     return ThreadInputQueueViewSchema.parse({
       threadId,
       paused: thread.inputQueuePaused,

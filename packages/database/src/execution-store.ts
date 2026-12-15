@@ -9,6 +9,7 @@ import { withPersonalReadTransaction } from "./personal-transaction.js";
 import "./connection.js";
 import { issueRunGrant, type RevokedRunGrant } from "./run-grants.js";
 import { pendingReplacementAttempt } from "./run-attempts.js";
+import { sqlPayloadFlag } from "./steer-delivery.js";
 import { earlierBootProvenContained } from "./execution-recovery.js";
 import { type CommandRow, type ProviderSessionTable, type DatabaseSchema } from "./schema.js";
 import {
@@ -452,16 +453,28 @@ export async function loadRunDispatchContext(
             .execute();
           // Pre-start broken-session recovery rotates onto a fresh session before
           // any prompt is sent, so there is no incident message—deliver the
-          // original claimed inputs verbatim alongside the fresh initialContext.
+          // original claimed inputs (plus any steers batched into initial execute)
+          // verbatim alongside the fresh initialContext.
           if (incident.length > 0 || runRow.startedAt !== null) return incident;
           return database
             .selectFrom("messages")
             .innerJoin("threadInputs", "threadInputs.messageId", "messages.id")
+            .leftJoin("commands", "commands.id", "threadInputs.steerCommandId")
             .selectAll("messages")
             .where("messages.runId", "=", command.runId)
+            .where("threadInputs.state", "=", "claimed")
             .where("threadInputs.policy", "!=", "report")
             .where("messages.kind", "in", ["input", "run-result", "continuation"])
-            .orderBy("sequence", "asc")
+            .where((expression) =>
+              expression.or([
+                expression("threadInputs.steerCommandId", "is", null),
+                expression.and([
+                  expression("commands.type", "=", "run.steer"),
+                  sqlPayloadFlag("commands", "batchedInExecute", true),
+                ]),
+              ]),
+            )
+            .orderBy("messages.sequence", "asc")
             .execute();
         })()
       : restart
@@ -473,12 +486,15 @@ export async function loadRunDispatchContext(
             .where("threadInputs.runId", "=", command.runId)
             .where("threadInputs.state", "=", "claimed")
             .where("threadInputs.policy", "!=", "report")
-            // What a restart handed over, and what a conversation's dispatch of
-            // the replacement took along with it.
+            // What an active restart handed over, and what a conversation's dispatch of
+            // the replacement took along with it. Deferred restarts wait for this attempt's start.
             .where((expression) =>
               expression.or([
                 expression("threadInputs.steerCommandId", "is", null),
-                expression("commands.type", "=", "run.restart"),
+                expression.and([
+                  expression("commands.type", "=", "run.restart"),
+                  sqlPayloadFlag("commands", "deferred", false),
+                ]),
               ]),
             )
             .orderBy("messages.sequence", "asc")
@@ -486,11 +502,24 @@ export async function loadRunDispatchContext(
         : database
             .selectFrom("messages")
             .innerJoin("threadInputs", "threadInputs.messageId", "messages.id")
+            .leftJoin("commands", "commands.id", "threadInputs.steerCommandId")
             .selectAll("messages")
             .where("messages.runId", "=", command.runId)
+            .where("threadInputs.state", "=", "claimed")
             .where("threadInputs.policy", "!=", "report")
             .where("messages.kind", "in", ["input", "run-result", "continuation"])
-            .orderBy("sequence", "asc")
+            // Exclude non-batched steers and deferred restarts committed after
+            // `run.execute` entered `starting`: they deliver once `run.started` fires.
+            .where((expression) =>
+              expression.or([
+                expression("threadInputs.steerCommandId", "is", null),
+                expression.and([
+                  expression("commands.type", "=", "run.steer"),
+                  sqlPayloadFlag("commands", "batchedInExecute", true),
+                ]),
+              ]),
+            )
+            .orderBy("messages.sequence", "asc")
             .execute(),
     database
       .selectFrom("providerSessions")

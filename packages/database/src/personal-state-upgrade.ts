@@ -26,6 +26,12 @@ import { runOfflineSettlement } from "./personal-transaction.js";
 import { createNextPersonalTranscriptOrderIndex } from "./personal-state-schema.js";
 import { runNewsAt } from "./personal-attention-store.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
+import {
+  sqlIsActiveRestart,
+  sqlIsBatchedExecuteSteer,
+  sqlIsDeferredRestart,
+  sqlPayloadFlag,
+} from "./steer-delivery.js";
 import { threadPathLinks } from "./store-primitives.js";
 import type { DatabaseSchema } from "./schema.js";
 import {
@@ -133,12 +139,18 @@ async function retireOfflineDelivery(tx: Tx, runId: RunId, cutAt: Date) {
         i.team_request_id is not null as team,
         case
           when c.type='run.steer' and c.status='succeeded' then 'delivered'
-          when (i.steer_command_id is null or c.type='run.restart') and
+          when (i.steer_command_id is null
+              or ${sqlIsActiveRestart("c")}
+              or ${sqlIsBatchedExecuteSteer("c")}) and
             a.first_event_at >= i.updated_at then 'delivered'
-          when c.type='run.steer' and c.status in ('pending','failed') and c.attempts=0 then 'unsent'
+          when c.type='run.steer' and ${sqlPayloadFlag("c", "batchedInExecute", false)}
+            and c.status in ('pending','failed') and c.attempts=0 then 'unsent'
+          when ${sqlIsDeferredRestart("c")} then 'unsent'
           when c.type='run.restart' and a.reason='steer_restart'
             and a.dispatched_at is null then 'unsent'
-          when i.steer_command_id is null and i.policy<>'report'
+          when (i.steer_command_id is null
+              or ${sqlIsBatchedExecuteSteer("c")})
+            and i.policy<>'report'
             and (r.binding_generation is null or (a.id is not null and a.dispatched_at is null))
             then 'unsent'
           else 'unknown'
@@ -185,10 +197,18 @@ async function retireOfflineDelivery(tx: Tx, runId: RunId, cutAt: Date) {
   }
   const batch = await sql<{ id: string; unsent: boolean }>`
       select c.id, (
-        (c.status='pending' and c.attempts=0)
-        or (c.type='run.execute' and r.binding_generation is null)
+        case
+          when ${sqlIsBatchedExecuteSteer("c")} then
+            (r.binding_generation is null or (a.id is not null and a.dispatched_at is null))
+          when ${sqlIsDeferredRestart("c")} then
+            true
+          else
+            (c.status='pending' and c.attempts=0)
+            or (c.type='run.execute' and r.binding_generation is null)
+        end
       ) as unsent
       from commands c join runs r on r.id=c.run_id
+      left join run_attempts a on a.run_id=c.run_id and a.status='current'
       where c.run_id=${runId} and c.type=any(${offlineCommandTypes}::text[])
         and c.status in ('pending','dispatched')
       order by c.id limit ${settlementBatchSize} for no key update of c

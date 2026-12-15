@@ -428,6 +428,79 @@ integration("Run attempts", () => {
       ]);
     },
   );
+  it(
+    "offers immediate Steer right after sending M1 and delivers M1 + M2 in one attempt when steered while queued",
+    {
+      timeout: 120_000,
+    },
+    async () => {
+      const { active, threadId } = await start();
+      // Hold network briefly so M1 stays queued while M2 arrives immediately after it.
+      active.network.block();
+      const first = await active.queueMessage({
+        text: "Draft the launch plan",
+        threadId,
+      });
+      const runId = first.runId;
+      if (!runId) throw new Error("M1 did not create a Run");
+      const second = await active.queueMessage({
+        text: "Use the blue palette",
+        threadId,
+      });
+      // Deterministically verify M1 is still `queued` before steering M2.
+      expect((await runRow(active, runId)).status).toBe("queued");
+      const queue = await active.api["thread.inputQueue.get"]({ threadId });
+      expect(queue.ok).toBe(true);
+      if (!queue.ok) throw new Error("Expected input queue response");
+      expect(queue.data).toMatchObject({
+        steerRunId: runId,
+        items: [
+          {
+            canSteer: true,
+            message: { id: second.messageId },
+          },
+        ],
+      });
+      const steered = await active.api["commands.dispatch"]({
+        expectedRunId: runId,
+        idempotencyKey: "vertical-steer-queued",
+        messageId: second.messageId,
+        threadId,
+        type: "thread.input.steer",
+      });
+      expect(steered.ok).toBe(true);
+      await expect(
+        active.host.store.database
+          .selectFrom("commands")
+          .select(["payload", "status", "type"])
+          .where("runId", "=", runId)
+          .where("type", "=", "run.steer")
+          .executeTakeFirstOrThrow(),
+      ).resolves.toMatchObject({
+        payload: { batchedInExecute: true, messageId: second.messageId },
+        status: "pending",
+        type: "run.steer",
+      });
+      active.network.unblock();
+      await settled(active, runId);
+      const journey = await record("steered while queued", active, runId, [
+        first.messageId,
+        second.messageId,
+      ]);
+      expect(journey.runStatus).toBe("completed");
+      expect(answeredWith(journey.reply)).toEqual([
+        "Draft the launch plan",
+        "Use the blue palette",
+      ]);
+      expect(journey.attempts.map((attempt) => [attempt.ordinal, attempt.outcome])).toEqual([
+        [1, "completed"],
+      ]);
+      expect(journey.inputs).toEqual([
+        { cancelReason: null, state: "delivered" },
+        { cancelReason: null, state: "delivered" },
+      ]);
+    },
+  );
 });
 async function waitFor(check: () => Promise<boolean>, label: string, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;

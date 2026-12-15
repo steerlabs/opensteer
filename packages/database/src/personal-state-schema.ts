@@ -63,6 +63,7 @@ export interface FinishIntent {
   readonly requestCancellationReason?: import("@opensteer/core").RequestCancellationReason;
   readonly queuedInputCancellation?: "activation-input" | "authority-cohort" | "seed-input";
   readonly failure?: RunFailure;
+  readonly currentAttemptUnsent?: boolean;
   readonly interruptedCause?: RunInterruptedCause;
   readonly statement?: {
     readonly ordinal: number;

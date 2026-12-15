@@ -39,6 +39,11 @@ import {
 } from "@opensteer/core";
 import type { Kysely, Transaction } from "kysely";
 import { ensureQueuedRun } from "./thread-inbox.js";
+import {
+  isBatchedExecuteSteerPayload,
+  isDeferredRestartPayload,
+  sqlPayloadFlag,
+} from "./steer-delivery.js";
 import { jsonValue, lockThreadRow, type ChannelLinks } from "./store-primitives.js";
 import { enqueueChannelConversationStatus, enqueueChannelReply } from "./channel-deliveries.js";
 import { runReply } from "./run-reply.js";
@@ -55,6 +60,8 @@ interface FinalizeRunRequest {
   readonly completedAt: Date;
   readonly expectedCommandId?: CommandRow["id"];
   readonly failure?: RunFailure;
+  /** Caller has already proven the current attempt never reached a Runner (e.g. `provenNotStarted`, pre-handoff disconnect, or unconfirmed stop). */
+  readonly currentAttemptUnsent?: boolean;
   readonly interruptedCause?: RunInterruptedCause;
   /** How a channel status message names the Thread it points at. */
   readonly links: ChannelLinks;
@@ -180,6 +187,7 @@ export async function finalizeRunTransaction(
         completedAt: input.completedAt.toISOString(),
         replyMessageId: reply?.id ?? null,
         ...(input.failure ? { failure: input.failure } : {}),
+        ...(input.currentAttemptUnsent ? { currentAttemptUnsent: true } : {}),
         ...(input.interruptedCause ? { interruptedCause: input.interruptedCause } : {}),
         ...(input.statement ? { statement: input.statement } : {}),
         ...(input.requestCancellationReason
@@ -219,21 +227,24 @@ export async function settleFinishChildren(
   runId: RunId,
   input: Pick<
     FinalizeRunRequest,
-    "completedAt" | "source" | "requestCancellationReason" | "failure"
+    "completedAt" | "source" | "requestCancellationReason" | "failure" | "currentAttemptUnsent"
   >,
   children: Awaited<ReturnType<typeof readFinishChildren>>,
   _recovering = false,
 ) {
-  if (children.steers.length) {
-    const run = await tx
-      .selectFrom("runs")
-      .select("threadId")
-      .where("id", "=", runId)
-      .executeTakeFirstOrThrow();
+  const runForSettlement =
+    children.steers.length > 0 || children.commands.length > 0
+      ? await tx
+          .selectFrom("runs")
+          .select(["bindingGeneration", "threadId"])
+          .where("id", "=", runId)
+          .executeTakeFirstOrThrow()
+      : undefined;
+  if (children.steers.length && runForSettlement) {
     const work = tx
       .selectFrom("threadWorkInputs")
       .select("causalChainId")
-      .where("threadId", "=", run.threadId)
+      .where("threadId", "=", runForSettlement.threadId)
       .where("state", "=", "pending")
       .orderBy("queueRank")
       .limit(100);
@@ -290,6 +301,23 @@ export async function settleFinishChildren(
       .execute();
   }
   const replacement = children.steers.length ? await pendingReplacementAttempt(tx, runId) : null;
+  const currentAttempt =
+    children.steers.length > 0 || children.commands.length > 0
+      ? await tx
+          .selectFrom("runAttempts")
+          .select("dispatchedAt")
+          .where("runId", "=", runId)
+          .where("status", "=", "current")
+          .executeTakeFirst()
+      : undefined;
+  const currentAttemptSent =
+    !input.currentAttemptUnsent &&
+    runForSettlement?.bindingGeneration != null &&
+    currentAttempt?.dispatchedAt != null;
+  const replacementSent =
+    !input.currentAttemptUnsent &&
+    runForSettlement?.bindingGeneration != null &&
+    replacement?.dispatchedAt != null;
   const stoppedConversation =
     children.steers.length > 0 && (await stoppedConversationReply(tx, runId));
   for (const id of children.steers) {
@@ -297,6 +325,7 @@ export async function settleFinishChildren(
       .selectFrom("threadInputs")
       .innerJoin("commands", "commands.id", "threadInputs.steerCommandId")
       .select([
+        "commands.payload",
         "commands.status",
         "commands.type",
         "threadInputs.authoritySource",
@@ -306,11 +335,16 @@ export async function settleFinishChildren(
       .where("threadInputs.messageId", "=", id)
       .executeTakeFirst();
     if (!current) continue;
+    const batched = current.type === "run.steer" && isBatchedExecuteSteerPayload(current.payload);
+    const deferred = current.type === "run.restart" && isDeferredRestartPayload(current.payload);
     const delivered = current.type === "run.steer" && current.status === "succeeded";
-    const unclaimed =
-      current.type === "run.restart"
-        ? replacement?.dispatchedAt == null
-        : current.status === "pending" || current.status === "failed";
+    const unclaimed = deferred
+      ? true
+      : current.type === "run.restart"
+        ? !replacementSent
+        : batched
+          ? !currentAttemptSent
+          : current.status === "pending" || current.status === "failed";
     const unknown = current.state === "unknown" || (!delivered && !unclaimed);
     const requeue = current.policy === "queue" && unclaimed && !delivered && !unknown;
     const stopped =
@@ -340,6 +374,9 @@ export async function settleFinishChildren(
     await publishExecutionInput(tx, row);
   }
   if (children.commands.length) {
+    const unknownSteerCommand = currentAttemptSent
+      ? sql<boolean>`type = 'run.steer' and (status = 'dispatched' or (status = 'pending' and ${sqlPayloadFlag("commands", "batchedInExecute", true)}))`
+      : sql<boolean>`type = 'run.steer' and status = 'dispatched'`;
     await tx
       .updateTable("commands")
       .set((eb) => ({
@@ -349,13 +386,13 @@ export async function settleFinishChildren(
                 .case()
                 .when("type", "=", "run.execute")
                 .then("succeeded" as const)
-                .when(sql<boolean>`type = 'run.steer' and status = 'dispatched'`)
+                .when(unknownSteerCommand)
                 .then("unknown" as const)
                 .else("failed" as const)
                 .end()
             : eb
                 .case()
-                .when(sql<boolean>`type = 'run.steer' and status = 'dispatched'`)
+                .when(unknownSteerCommand)
                 .then("unknown" as const)
                 .else("failed" as const)
                 .end(),
@@ -508,6 +545,7 @@ export async function drainRunFinish(
         source:
           (intent.mode ?? (intent.statement ? "runner" : "host")) === "runner" ? "runner" : "host",
         ...(intent.failure ? { failure: intent.failure } : {}),
+        ...(intent.currentAttemptUnsent ? { currentAttemptUnsent: true } : {}),
         ...(intent.interruptedCause ? { interruptedCause: intent.interruptedCause } : {}),
         ...(intent.requestCancellationReason
           ? { requestCancellationReason: intent.requestCancellationReason }
@@ -961,6 +999,7 @@ export async function endStoppedUnconfirmedRun(
 ): Promise<void> {
   await finalizeRunTransaction(transaction, {
     completedAt: new Date(),
+    currentAttemptUnsent: true,
     links: input.links,
     queuedInputCancellation: "activation-input",
     runId: input.runId,
