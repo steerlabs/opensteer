@@ -71,6 +71,34 @@ describe("HarnessRegistry inspection contract", () => {
     expect(inspectDriver).toHaveBeenCalledTimes(1);
   });
 
+  it("surfaces a persistent failure on the inspection triggered by a repair", async () => {
+    const registry = new HarnessRegistry();
+    const repair = Promise.withResolvers<void>();
+    const prepare = vi.fn(async (_context: HarnessPreparationContext) => repair.promise);
+    const failure = {
+      status: "unavailable",
+      retryPreparation: true,
+      detail: "Cannot start",
+    } as const;
+    registry.registerDriver(
+      driver({ inspect: async () => failure, prepare, tryPrepareFast: async () => true }),
+    );
+    registry.configureInstance(definition);
+    try {
+      const settled = Promise.withResolvers<void>();
+      registry.subscribePreparations(() => settled.resolve());
+      expect(await inspect(registry)).toMatchObject({ status: "preparing" });
+      repair.resolve();
+      await settled.promise;
+      expect(await inspect(registry)).toEqual(failure);
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ repair: true }));
+    } finally {
+      repair.resolve();
+      await registry.close();
+    }
+  });
+
   it("shares driver-keyed preparation across accounts without one account cancelling it", async () => {
     const registry = new HarnessRegistry();
     let finish!: () => void;
@@ -1073,6 +1101,13 @@ describe("HarnessRegistry choosing among copies of the person's CLI", () => {
       expect(await read()).toEqual(shipped.accessModes);
       expect(await read()).toEqual(shipped.accessModes);
       expect(probe).toHaveBeenCalledTimes(2);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+      try {
+        expect(await read()).toEqual(["approval-required", "full-access"]);
+        expect(probe).toHaveBeenCalledTimes(3);
+      } finally {
+        clock.mockRestore();
+      }
     } finally {
       await registry.close();
     }

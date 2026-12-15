@@ -35,6 +35,8 @@ export function needsLogin(error: unknown, useCode = true) {
   );
 }
 
+export class AgentInitializationError extends Error {}
+
 // Negotiation can restart an incompatible process. Never repeat a session creation,
 // an authentication attempt, or any other operation once initialize has succeeded.
 export async function withAgent<T>(
@@ -81,8 +83,9 @@ export async function withAgent<T>(
         });
         if (info.protocolVersion !== version) throw new Error("Unsupported ACP version");
       } catch (error) {
-        if (version === versions[0] && !signal.aborted && !needsLogin(error)) continue;
-        throw error;
+        if (signal.aborted || needsLogin(error)) throw error;
+        if (version === versions[0]) continue;
+        throw new AgentInitializationError("ACP initialization failed.", { cause: error });
       }
       return await use(client, info, version);
     } finally {

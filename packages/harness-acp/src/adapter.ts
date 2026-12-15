@@ -66,11 +66,13 @@ import type {
   AcpErrorContext,
   AcpHeldAssistantDecision,
   AcpHarnessOptions,
+  AcpInspectionSnapshot,
   AcpNormalizedUpdate,
   AcpPermissionChoice,
   AcpPermissionOption,
   AcpPermissionRequest,
   AcpPromptOutcomeCheck,
+  AcpProtocolVersion,
   AcpSessionSnapshot,
   AcpToolCall,
 } from "./types.js";
@@ -171,14 +173,18 @@ type PendingInteraction = { readonly root: boolean } & (
     }
 );
 
-/** Registry agents can negotiate a new protocol after updates. Stateful
- * extension handlers live for exactly one ACP connection. */
+type SessionConfiguration = Pick<AcpHarnessOptions, "hooks" | "policy">;
+type Negotiation = {
+  onInitialized?(version: AcpProtocolVersion): void;
+  retryInitialization?(error: unknown): SessionConfiguration | undefined;
+};
+
+/** Local and registry agents can negotiate a new protocol after updates.
+ * Stateful extension handlers live for exactly one ACP connection. */
 type AdapterOptions =
   | AcpHarnessOptions
   | (Omit<AcpHarnessOptions, "policy" | "hooks"> & {
-      forSession(
-        context: HarnessSessionContext,
-      ): Promise<Pick<AcpHarnessOptions, "hooks" | "policy">>;
+      forSession(context: HarnessSessionContext): SessionConfiguration & Negotiation;
     });
 
 /** Shared process and native-session owner for ACP engine drivers. */
@@ -229,7 +235,7 @@ export class AcpHarnessAdapter implements HarnessAdapter {
   async #open(context: HarnessSessionContext, mode: OpenMode): Promise<AcpHarnessSession> {
     const options =
       "forSession" in this.#options
-        ? { ...this.#options, ...(await this.#options.forSession(context)) }
+        ? { ...this.#options, ...this.#options.forSession(context) }
         : this.#options;
     return AcpHarnessSession.open(options, this.#dependencies, context, mode, (session) =>
       this.#sessions.release(session),
@@ -315,7 +321,7 @@ class AcpHarnessSession implements HarnessSession {
   }
 
   static async open(
-    options: AcpHarnessOptions,
+    { retryInitialization, ...options }: AcpHarnessOptions & Negotiation,
     dependencies: Required<AcpHarnessDependencies>,
     context: HarnessSessionContext,
     mode: OpenMode,
@@ -352,12 +358,28 @@ class AcpHarnessSession implements HarnessSession {
       sanitizer,
       onClose,
     );
+    let inspection: AcpInspectionSnapshot | undefined;
     try {
-      await session.#initialize(mode);
+      inspection = await session.#initialize();
+      options.onInitialized?.(options.policy.protocolVersion);
+      await session.#startOrResume(mode, inspection);
       session.#opening = false;
       return session;
     } catch (error) {
       await session.#stop(false);
+      // Only the handshake is safe to retry. The replacement gets fresh hooks
+      // and no retry callback, so even two incompatible versions stop here.
+      if (!inspection && !context.signal.aborted) {
+        const fallback = retryInitialization?.(error);
+        if (fallback)
+          return AcpHarnessSession.open(
+            { ...options, ...fallback },
+            dependencies,
+            context,
+            mode,
+            onClose,
+          );
+      }
       throw session.#classifyError(error, {
         operation: mode.type === "resume" ? "resume" : "new",
         stderrTail: session.#stderrTail(),
@@ -1025,7 +1047,7 @@ class AcpHarnessSession implements HarnessSession {
     return (this.#stopPromise ??= this.#stop(true));
   }
 
-  async #initialize(mode: OpenMode): Promise<void> {
+  async #initialize(): Promise<AcpInspectionSnapshot> {
     const inspection = await this.#client.initialize({
       capabilities: this.#options.policy.clientCapabilities,
       deadlineMs: this.#options.policy.initializeDeadlineMs,
@@ -1041,6 +1063,10 @@ class AcpHarnessSession implements HarnessSession {
         message: `ACP engine negotiated protocol ${inspection.protocolVersion}, expected ${this.#options.policy.protocolVersion}`,
       });
     }
+    return inspection;
+  }
+
+  async #startOrResume(mode: OpenMode, inspection: AcpInspectionSnapshot): Promise<void> {
     if (this.#options.policy.eagerAuthentication) {
       const method = this.#options.hooks.authenticationMethod?.(this.#context, inspection);
       if (method) await this.#client.authenticate(method, this.#lifetime.signal);

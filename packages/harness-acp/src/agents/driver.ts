@@ -22,6 +22,7 @@ import {
   type HarnessDriverCreateContext,
   type HarnessInspectionContext,
   type HarnessInspectionResult,
+  type HarnessPreparationContext,
   type HarnessProcessLaunch,
   type HarnessProviderState,
   type HarnessSessionContext,
@@ -35,6 +36,7 @@ import { fxCatalog, fxLaunch } from "./fx.js";
 import type { AcpProtocolVersion } from "../types.js";
 import { KiroSession, kiroCatalog } from "./kiro.js";
 import {
+  AgentInitializationError,
   canLogout,
   checkInstalledVersion,
   cliJson,
@@ -190,8 +192,8 @@ export class AcpAgentDriver implements HarnessDriver {
         );
         return z
           .object({ modes: z.array(z.object({ id: z.string() })) })
-          .safeParse(status)
-          .data?.modes.some((m) => m.id === "full-access")
+          .parse(status)
+          .modes.some((m) => m.id === "full-access")
           ? [...this.accessModes, "full-access"]
           : this.accessModes;
       };
@@ -220,7 +222,7 @@ export class AcpAgentDriver implements HarnessDriver {
     if (context.sourceId !== "acp-registry") return true;
     return this.#registry?.readiness(this.#config(context).agent) ?? false;
   }
-  async prepare(context: HarnessInspectionContext) {
+  async prepare(context: HarnessPreparationContext) {
     if (context.sourceId === "acp-registry" && this.#registry) {
       const { agent, integration } = this.#config(context);
       await this.#registry.prepare(
@@ -228,6 +230,7 @@ export class AcpAgentDriver implements HarnessDriver {
         {
           environment: context.environment,
           signal: context.signal,
+          ...(context.repair ? { repair: true } : {}),
         },
         async (command, signal) => {
           // Check the installed command before publishing it, without sending a
@@ -415,7 +418,11 @@ export class AcpAgentDriver implements HarnessDriver {
     } catch (error) {
       context.signal.throwIfAborted();
       if (needsLogin(error)) return signIn();
-      if (context.sourceId === "acp-registry" && (await this.tryPrepareFast(context)) === false) {
+      if (
+        context.sourceId === "acp-registry" &&
+        (error instanceof AgentInitializationError ||
+          (await this.tryPrepareFast(context)) === false)
+      ) {
         return {
           status: "unavailable",
           detail: `The installed ${label} command needs repair.`,
@@ -513,25 +520,22 @@ export class AcpAgentDriver implements HarnessDriver {
     return new AcpHarnessAdapter(context.instanceId, {
       engineLabel: config.agent,
       capabilities: this.capabilities,
-      forSession: async (run) => {
-        assertEngineMayRun(this.kind, run);
+      forSession: (run) => {
         const key = run.providerState.continuationKey;
-        let version = this.#versions.get(key) ?? (this.kind === "acp" ? undefined : 1);
-        // A Runner restart can restore an existing account without an inspection.
-        if (!version) {
-          const launch = await launchForRun(run);
-          version = await withAgent(
-            run.wrapProcessLaunch(launch),
-            run.signal,
-            preferredProtocol(config.integration),
-            async (_client, _info, result) => result,
-          );
-          this.#versions.set(key, version);
-        }
-        const kiro = config.integration === "kiro" ? new KiroSession() : undefined;
+        const preferred = this.#versions.get(key) ?? preferredProtocol(config.integration);
+        const configure = (version: AcpProtocolVersion) => {
+          const kiro = config.integration === "kiro" ? new KiroSession() : undefined;
+          return {
+            policy: agentPolicy(config.integration, version, kiro),
+            hooks: agentHooks(config.integration, config.agent, kiro),
+          };
+        };
+        if (this.kind !== "acp") return configure(preferred);
         return {
-          policy: agentPolicy(config.integration, version, kiro),
-          hooks: agentHooks(config.integration, config.agent, kiro),
+          ...configure(preferred),
+          onInitialized: (version) => this.#versions.set(key, version),
+          retryInitialization: (error) =>
+            needsLogin(error) ? undefined : configure(preferred === 1 ? 2 : 1),
         };
       },
       launch: ({ context: run }) => launchForRun(run),

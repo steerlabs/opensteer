@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createId, harnessSessionBrokenFailureCode, ModelSelectionSchema } from "@opensteer/core";
 import { HarnessRegistry } from "@opensteer/harness";
@@ -304,6 +305,17 @@ console.log(JSON.stringify({modes:process.env.FX_HOME && ${full}?[{id:"full-acce
       }
     },
   );
+  it.each(["process.exit(1)", 'console.log("not json")', 'console.log("{}")'])(
+    "treats a failed fx status as a retryable probe failure (%s)",
+    async (status) => {
+      const executable = join(dir, "fx.mjs");
+      await writeFile(executable, `#!/usr/bin/env node\n${status}\n`, { mode: 0o700 });
+      const agent = new AcpAgentDriver({ kind: "fx", executable });
+      await expect(
+        agent.probeAccessModes!(inspection.environment, inspection.signal),
+      ).rejects.toThrow();
+    },
+  );
   it.each(["kiro", "fx"] as const)(
     "delivers files, requests approval and resumes via the %s launch path",
     async (kind) => {
@@ -391,8 +403,10 @@ describe("registered ACP agents", () => {
     "installs %s on selection and sends the right ACP v%i capabilities through the Runner registry",
     async (id, version) => {
       await local(version);
+      const runtime = join(dir, "runtime.mjs");
       const program =
-        "#!/usr/bin/env node\n" + (await readFile(join(dir, "test agent.mjs"), "utf8"));
+        `#!/usr/bin/env node\nimport ${JSON.stringify(pathToFileURL(runtime).href)};\n` +
+        (await readFile(join(dir, "test agent.mjs"), "utf8"));
       const target = {
         archive: "https://agent.example.test/agent",
         cmd: "./lib/agent.mjs",
@@ -408,11 +422,13 @@ describe("registered ACP agents", () => {
         request: async (url) => {
           const address = url instanceof Request ? url.url : url.toString();
           requests.push(address);
-          return address === target.archive
-            ? new Response(program)
-            : Response.json({
-                agents: [{ name: "Fixture", id, version: "1.0.0", distribution: { binary } }],
-              });
+          if (address === target.archive) {
+            await writeFile(runtime, "export {};");
+            return new Response(program);
+          }
+          return Response.json({
+            agents: [{ name: "Fixture", id, version: "1.0.0", distribution: { binary } }],
+          });
         },
       });
       const registry = new HarnessRegistry();
@@ -486,16 +502,21 @@ describe("registered ACP agents", () => {
           target.archive,
         ]);
         if (id === "my-agent") {
-          const { executable } = await new RegistryInstaller(dir).command(id);
-          await rm(executable);
-          const repaired = Promise.withResolvers<void>();
-          registry.subscribePreparations((instanceId) => {
-            if (instanceId === definition.id) repaired.resolve();
-          });
-          expect(await inspect()).toMatchObject({ status: "preparing" });
-          await repaired.promise;
-          expect(await inspect()).toMatchObject({ status: "ready" });
-          expect(requests).toHaveLength(4);
+          const installer = new RegistryInstaller(dir);
+          const { executable } = await installer.command(id);
+          for (const file of [executable, runtime]) {
+            await rm(file);
+            expect(await installer.readiness(id)).toBe(file === runtime);
+            const repaired = Promise.withResolvers<void>();
+            const unsubscribe = registry.subscribePreparations((instanceId) => {
+              if (instanceId === definition.id) repaired.resolve();
+            });
+            expect(await inspect()).toMatchObject({ status: "preparing" });
+            await repaired.promise;
+            unsubscribe();
+            expect(await inspect()).toMatchObject({ status: "ready" });
+          }
+          expect(requests).toHaveLength(6);
         }
       } finally {
         await registry.close();
@@ -559,6 +580,30 @@ describe("registered ACP agents", () => {
       }
     },
   );
+  it("renegotiates an updated local command once before starting or resuming a session", async () => {
+    await local(1);
+    expect((await driver.inspect(inspection)).status).toBe("ready");
+    const run = context();
+    const adapter = await driver.create({
+      instanceId: run.harnessInstanceId,
+      sourceId: inspection.sourceId,
+      config: inspection.config,
+    });
+    try {
+      await local(2);
+      const session = await adapter.startSession(run);
+      await session.stop();
+      await local(1);
+      const resumed = await adapter.resumeSession("session-id", run);
+      await resumed.stop();
+      const logs = await readFile(join(dir, "requests.jsonl"), "utf8");
+      expect(logs.match(/"session\/new"/gu)).toHaveLength(2); // Inspection and start.
+      expect(logs.match(/"session\/(?:resume|load)"/gu)).toHaveLength(1);
+      expect(await readFile(join(dir, "versions.jsonl"), "utf8")).toBe("2\n1\n1\n2\n2\n1\n");
+    } finally {
+      await adapter.close();
+    }
+  });
   it("checks current capabilities before reopening a session and requests portable recovery when unsupported", async () => {
     await local(1);
     expect((await driver.inspect(inspection)).status).toBe("ready");
@@ -576,6 +621,7 @@ describe("registered ACP agents", () => {
       });
       const logs = await readFile(join(dir, "requests.jsonl"), "utf8");
       expect(logs).not.toMatch(/session\/(?:resume|load)/u);
+      expect(await readFile(join(dir, "versions.jsonl"), "utf8")).toBe("2\n1\n1\n");
     } finally {
       await adapter.close();
     }

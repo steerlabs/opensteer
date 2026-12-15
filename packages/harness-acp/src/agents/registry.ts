@@ -375,12 +375,14 @@ export class RegistryInstaller {
   }
   async prepare(
     id: string,
-    input: InstallContext,
+    input: InstallContext & { readonly repair?: true },
     verify?: (command: AgentCommand, signal: AbortSignal) => Promise<void>,
   ) {
     const root = this.directory(id);
     const current = await this.read(id);
-    let usable = current && (await this.resolve(current).catch(() => undefined));
+    // A failed handshake invalidates the whole release, including as an offline fallback.
+    let usable =
+      !input.repair && current ? await this.resolve(current).catch(() => undefined) : undefined;
     if (current && usable && Date.now() - current.checkedAt < updateInterval) return;
     await mkdir(root, { recursive: true, mode: 0o700 });
     const signal = AbortSignal.any([input.signal, AbortSignal.timeout(20 * 60_000)]);

@@ -73,6 +73,7 @@ interface PreparationEntry {
   readonly controller: AbortController;
   readonly instanceIds: Set<HarnessInstanceId>;
   readonly key: string;
+  readonly repairChecks?: Set<HarnessInstanceId>;
   fastCheck?: Promise<boolean | "refresh">;
   promise: Promise<void>;
   error?: unknown;
@@ -515,8 +516,17 @@ export class HarnessRegistry {
     const preparing = { detail: `Preparing ${definition.name}…`, status: "preparing" } as const;
     const preparation = await this.#prepareDefinition(definition, driver, context);
     if (preparation?.status === "pending") return preparing;
+    // A completed repair schedules another inspection for each affected account.
+    // Surface a persistent failure there instead of starting a reinstall loop.
+    const checkingRepair = preparation?.repairChecks?.has(definition.id);
     let result = await driver.inspect(context);
-    if (preparation && result.status === "unavailable" && result.retryPreparation) {
+    if (checkingRepair) preparation?.repairChecks?.delete(definition.id);
+    if (
+      preparation &&
+      !checkingRepair &&
+      result.status === "unavailable" &&
+      result.retryPreparation
+    ) {
       const repair = await this.#prepareDefinition(definition, driver, context, preparation);
       if (repair?.status === "pending") return preparing;
       if (repair?.status === "ready") result = await driver.inspect(context);
@@ -1011,13 +1021,19 @@ export class HarnessRegistry {
     const entry: PreparationEntry = {
       controller,
       instanceIds: existing?.instanceIds ?? new Set([definition.id]),
+      ...(existing ? { repairChecks: new Set(existing.instanceIds) } : {}),
       key,
       promise: Promise.resolve(),
       status: "pending",
     };
     const startFullPreparation = (): Promise<void> =>
       Promise.resolve()
-        .then(() => prepare.call(driver, preparationContext))
+        .then(() =>
+          prepare.call(
+            driver,
+            existing ? { ...preparationContext, repair: true } : preparationContext,
+          ),
+        )
         .then(
           () => {
             if (this.#closed || this.#preparations.get(key) !== entry) return;
@@ -1035,7 +1051,9 @@ export class HarnessRegistry {
     // Insert the tracked entry before running either tryPrepareFast() or prepare()
     // so close() / cancellation / superseding always abort its signal and await it.
     this.#preparations.set(key, entry);
-    if (driver.tryPrepareFast) {
+    // Inspection already rejected the cached installation. Its fast check may
+    // only check the launcher, so it cannot establish that a repair succeeded.
+    if (driver.tryPrepareFast && !existing) {
       const fastCheck = Promise.resolve()
         .then(async () => {
           if (this.#closed || controller.signal.aborted || this.#preparations.get(key) !== entry) {

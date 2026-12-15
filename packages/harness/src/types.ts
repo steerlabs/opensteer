@@ -690,7 +690,10 @@ export interface HarnessInspectionContext {
  * Provider-owned preparation whose lifetime belongs to the Runner registry,
  * rather than to the inspection request that happened to discover it.
  */
-export type HarnessPreparationContext = HarnessInspectionContext;
+export interface HarnessPreparationContext extends HarnessInspectionContext {
+  /** Inspection found a broken installation despite a previously successful preparation. */
+  readonly repair?: true;
+}
 
 export type HarnessSetupMethod =
   | {
