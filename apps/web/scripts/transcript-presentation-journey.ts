@@ -13,7 +13,7 @@
  * - a long message the reader sent shows in full;
  * - a turn that answered keeps every step on screen, or a turn that failed,
  *   stopped or is still working hides the steps that explain it;
- * - a folded turn cannot be opened again from its "Worked for" line;
+ * - a folded turn cannot be opened again from its activity disclosure;
  * - a task's own turn repeats the task's mark the header already shows;
  * - the docked chat's header spends its width on a state word and buttons,
  *   leaving the title a few letters, or loses Expand and Find from its menu;
@@ -188,6 +188,16 @@ const entries = [
   },
   tool(3, 1, 9),
   run(3, 10, "interrupted"),
+  {
+    ...reply(5, 7, 10, "I’ll check the stores across the river."),
+    author: {
+      ...agent(5),
+      threadId: id("thr", 77),
+      displayName:
+        "New Jersey pickup availability for all colours and capacities at every store within ten miles of Manhattan",
+    },
+  },
+  run(5, 10, "completed", id("msg", 7)),
   tool(4, 1, 11),
   tool(4, 2, 11, "running"),
   run(4, 11, "running"),
@@ -410,6 +420,10 @@ async function turnState(turn: Locator) {
       toggle: toggle
         ? { expanded: toggle.getAttribute("aria-expanded"), text: toggle.textContent?.trim() }
         : null,
+      answerFirst:
+        !!toggle &&
+        (node.querySelector(".msg--assistant__body")?.getBoundingClientRect().bottom ?? Infinity) <=
+          toggle.getBoundingClientRect().top,
       steps: node.querySelectorAll(".trace-line, .trace-live").length,
       reply: node.querySelector(".msg--assistant__body")?.textContent?.trim() ?? null,
       byline: node.querySelector(".msg--assistant__author") !== null,
@@ -496,7 +510,9 @@ try {
     await check(`${viewport.name}: Tab onto a link the fold hides opens the fold`, async () => {
       // The header's last focusable control (its "Open" link went with 9a6f085e4).
       await automation.locator(".input-card__copy").focus();
-      await page.keyboard.press("Tab");
+      // On macOS WebKit, Option-Tab includes links in keyboard navigation.
+      const webkit = page.context().browser()?.browserType().name() === "webkit";
+      await page.keyboard.press(webkit && process.platform === "darwin" ? "Alt+Tab" : "Tab");
       const observed = await automation.evaluate((node) => {
         const focused = document.activeElement;
         const fold = node.querySelector(".message-fold")!.getBoundingClientRect();
@@ -561,15 +577,17 @@ try {
       },
     );
 
-    await check(`${viewport.name}: a turn that answered folds behind Worked for`, async () => {
+    await check(`${viewport.name}: a completed answer leads its activity`, async () => {
       const turn = await turnOf(page, id("run", 1));
       await turn.scrollIntoViewIfNeeded();
       const folded = await turnState(turn);
       expectThat(
         folded,
-        folded.toggle?.expanded === "false" && (folded.toggle.text ?? "").startsWith("Worked for"),
-        "the answered turn has no closed Worked for line",
+        folded.toggle?.expanded === "false" &&
+          (folded.toggle.text ?? "").startsWith("View activity"),
+        "the answered turn has no closed View activity line",
       );
+      expectThat(folded, folded.answerFirst, "activity sits above or overlaps the answer");
       expectThat(folded, folded.steps === 0, "the folded turn still draws its steps");
       expectThat(
         folded,
@@ -580,13 +598,17 @@ try {
       await shot(page, `${viewport.name}-turn-folded`, turn);
       await turn.locator("button.work__toggle").click();
       const opened = await turnState(turn);
-      expectThat(opened, opened.toggle?.expanded === "true", "Worked for does not open");
+      expectThat(opened, opened.toggle?.expanded === "true", "View activity does not open");
       expectThat(opened, opened.steps > 0, "opening shows no steps");
-      expectThat(opened, opened.reply !== null, "opening loses the answer");
+      expectThat(
+        opened,
+        opened.answerFirst && opened.reply === folded.reply,
+        "opening moves or loses the answer",
+      );
       await shot(page, `${viewport.name}-turn-opened`, turn);
       await turn.locator("button.work__toggle").click();
       const closed = await turnState(turn);
-      expectThat(closed, closed.steps === 0, "Worked for does not fold the steps again");
+      expectThat(closed, closed.steps === 0, "View activity does not fold the steps again");
       return { folded, opened, closed };
     });
 
@@ -618,6 +640,33 @@ try {
       },
     );
 
+    await check(
+      `${viewport.name}: another agent's long name fits above a plain reply`,
+      async () => {
+        const turn = await turnOf(page, id("run", 5));
+        await turn.scrollIntoViewIfNeeded();
+        const observed = await turn.evaluate((node) => {
+          const byline = node.querySelector(".msg--assistant__author");
+          const name = byline?.getBoundingClientRect();
+          const body = node.querySelector(".msg--assistant__body")?.getBoundingClientRect();
+          return {
+            attributed: byline?.textContent?.includes("New Jersey pickup"),
+            contained: !!name && !!body && name.right <= body.right + 1 && name.bottom <= body.top,
+            overflow: node.scrollWidth > node.clientWidth,
+            status: !!node.querySelector(".work"),
+          };
+        });
+        expectThat(
+          observed,
+          !!observed.attributed && observed.contained && !observed.overflow,
+          "the agent's name is missing or spills out",
+        );
+        expectThat(observed, !observed.status, "a plain reply has empty activity");
+        await shot(page, `${viewport.name}-other-agent`, turn);
+        return observed;
+      },
+    );
+
     // A turn still working shows its steps; a settled one, failed or stopped too, folds to its
     // status line and keeps how it ended in view, and its steps open from that line in place
     // (9a6f085e4, 6d56df8f9).
@@ -634,6 +683,11 @@ try {
           const turn = await turnOf(page, id("run", number));
           const observed = await turnState(turn);
           if (name === "still working") {
+            expectThat(
+              observed,
+              !observed.byline && observed.toggle?.text?.startsWith("Working ·") === true,
+              "the live status repeats the agent or loses elapsed time",
+            );
             expectThat(
               observed,
               observed.steps > 0 && observed.toggle?.expanded === "true",

@@ -769,16 +769,12 @@
 
 /* ---- Task marks ---- */
 
-/* Task identity and lifecycle use independent space. */
-.task-mark,
-.chat-orb {
+/* The neutral tile and its edge. A coloured task's wash and glyph are inline. */
+.task-mark {
   position: relative;
   display: inline-grid;
   flex: none;
   place-items: center;
-}
-/* The neutral tile and its edge; a coloured task's wash and glyph are inline. */
-.task-mark {
   background: var(--surface-raised);
   box-shadow: inset 0 0 0 1px var(--line);
   color: var(--muted);
@@ -820,25 +816,6 @@
 }
 .task-mark--quiet {
   opacity: 0.6;
-}
-.chat-orb img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  border-radius: 50%;
-}
-
-/* The orb is a picture, which an inset light would sit beneath; its light
-   is a layer over it. */
-.chat-orb::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: var(--sheen-mark);
-  box-shadow: var(--edge-mark);
-  pointer-events: none;
 }
 .task-state {
   position: relative;

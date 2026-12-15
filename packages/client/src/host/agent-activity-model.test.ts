@@ -826,11 +826,24 @@ describe("workSummary", () => {
     }
     expect(
       workSummary(turns([run({ replyMessageId: reply.id }), reasoning(), reply])[0]!)?.label,
-    ).toBe("Thought for 3s");
+    ).toBe("View activity · 3s");
     expect(workSummary(turns([run({ endedAt: at(9), startedAt: at(1) })])[0]!)?.label).toBe(
       "Worked for 8s",
     );
     expect(workSummary(turns([run()])[0]!)?.label).toBe("Worked");
+  });
+
+  it("only offers activity for reasoning that can be read or fetched", () => {
+    const reply = message();
+    const answered = (previewTruncated: boolean) =>
+      turns([
+        run({ replyMessageId: reply.id }),
+        reasoning({ text: "  ", previewTruncated }),
+        reply,
+      ])[0]!;
+    expect(turnFolds(answered(false))).toBe(false);
+    expect(workSummary(answered(false))).toBeNull();
+    expect(turnFolds(answered(true))).toBe(true);
   });
 
   // The ways it could fail: a decision made long after the Run ended counted as
@@ -874,7 +887,11 @@ describe("workSummary", () => {
       { endedAt: end, itemCount: 84, itemId: "tool:anchor", startedAt: start },
     ]);
     expect(turnFolds(longTurn)).toBe(true);
-    expect(workSummary(longTurn)).toEqual({ label: "Worked for 1h 10m", state: "settled" });
+    expect(workSummary(longTurn)).toEqual({
+      activityReplyId: reply.id,
+      label: "View activity · 1h 10m",
+      state: "settled",
+    });
 
     const foldedThought = reasoning({
       completedAt: "2026-08-16T10:00:05.000Z",
@@ -888,7 +905,11 @@ describe("workSummary", () => {
       id: "thought:anchor",
     });
     const thoughtTurn = turns([run({ replyMessageId: reply.id }), foldedThought, reply])[0]!;
-    expect(workSummary(thoughtTurn)).toEqual({ label: "Thought for 45s", state: "settled" });
+    expect(workSummary(thoughtTurn)).toEqual({
+      activityReplyId: reply.id,
+      label: "View activity · 45s",
+      state: "settled",
+    });
 
     // Even when a subagent spawn tool is hidden from visible work steps, its deferredWork anchor survives.
     const spawnCallId = "call-spawn";
@@ -949,7 +970,8 @@ describe("a task's turn", () => {
     expect(turnOpen(answered, null)).toBe(false);
     expect(turnOpen(answered, true)).toBe(true);
     expect(turnWords(answered)).toEqual([reply]);
-    expect(workSummary(answered)?.label).toBe("Worked for 4s");
+    expect(workSummary(answered)?.label).toBe("View activity · 4s");
+    expect(workSummary(answered, true)?.label).toBe("Hide activity · 4s");
 
     // A Run that ended without naming a reply still leaves its last word in view.
     const failed = turns([run({ status: "failed" }), note, command("ls")])[0]!;
@@ -2170,8 +2192,10 @@ describe("a Computer use turn", () => {
   });
 
   it("says only how long it worked, however many of its steps failed", () => {
-    expect(workSummary(slackTurn("settled"))).toEqual({
-      label: "Worked for 1m 22s",
+    const turn = slackTurn("settled");
+    expect(workSummary(turn)).toEqual({
+      activityReplyId: turn.reply!.id,
+      label: "View activity · 1m 22s",
       state: "settled",
     });
   });
@@ -3010,6 +3034,17 @@ describe("traceWindow", () => {
       workRows(Array.from({ length: count }, (_, i) => message({ id: `note-${i}` }))),
       null,
     );
+
+  it("keeps the named reply outside the activity window, even before the latest steps", () => {
+    const items = notes(42);
+    const replyId = "note-1";
+    const recent = traceWindow(items, { showAll: false, keep: null, replyId });
+    expect(recent.reply).toBe(items[1]);
+    expect(recent.items).toEqual(items.slice(-traceWindowItems));
+    expect(recent.hidden).toBe(11);
+    const all = traceWindow(items, { showAll: true, keep: null, replyId });
+    expect(all.items).toEqual(items.filter((item) => item !== all.reply));
+  });
 
   it.each(["note-35", "note-5", "unknown"])("keeps %s mounted", (keep) => {
     const items = notes(40);

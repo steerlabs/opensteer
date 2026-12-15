@@ -259,7 +259,7 @@ describe("AgentTranscript work", () => {
     render(root, [{ ...run, status: "running" }, first, thought, second]);
 
     // The status line ticks; what is under way is the live row's to say.
-    expect(status(container).textContent).toMatch(/^Working for \d+/u);
+    expect(status(container).textContent).toMatch(/^Working · \d+/u);
     const live = container.querySelector<HTMLButtonElement>(".trace-live");
     expect(live?.getAttribute("aria-expanded")).toBe("false");
     expect(live?.querySelector(".trace-live__thought")?.textContent).toBe(
@@ -420,13 +420,24 @@ describe("AgentTranscript work", () => {
     expect(noteNode?.textContent).toContain(note.body);
     expect(stepNode?.textContent).toContain("Ran a command");
     expect(answerNode?.textContent).toBe(answer.body);
-    render(root, [run, note, first, answer]);
-    expect(content()).toEqual([head, answerNode]);
-    expect(head?.textContent).toContain("Worked for");
-    click(status(container));
-    expect(content()[1]?.textContent).toContain(note.body);
-    expect(content()[2]?.textContent).toContain("Ran a command");
-    expect(content().at(-1)).toBe(answerNode);
+    render(root, [{ ...run, replyMessageId: answer.id }, note, first, answer]);
+    const marks = container.querySelector(".msg--assistant__marks")!;
+    expect(content()).toEqual([answerNode, marks]);
+    expect(head?.isConnected).toBe(false);
+    expect(marks.textContent).toBe("View activity · 3s");
+    expect(marks.querySelector('[aria-label="Copy reply"]')).not.toBeNull();
+    const disclosure = status(container);
+    disclosure.focus();
+    click(disclosure);
+    expect(document.activeElement).toBe(disclosure);
+    expect(content()[0]).toBe(answerNode);
+    expect(content()[1]).toBe(marks);
+    expect(marks.textContent).toBe("Hide activity · 3s");
+    expect(content()[2]?.textContent).toContain(note.body);
+    expect(content()[3]?.textContent).toContain("Ran a command");
+    expect(container.querySelectorAll(".msg--assistant__marks")).toHaveLength(1);
+    click(disclosure);
+    expect(content()).toEqual([answerNode, marks]);
   });
 
   it("keeps a reader's closed live turn closed when it settles", () => {
@@ -444,7 +455,7 @@ describe("AgentTranscript work", () => {
 
   it("opens a folded turn for a linked intermediate message", () => {
     const entries = [
-      run,
+      { ...run, replyMessageId: "answer" },
       note,
       tool(),
       ...Array.from({ length: 35 }, (_, i) => ({ ...note, id: `later-${i}`, body: `Later ${i}` })),
@@ -547,7 +558,7 @@ describe("AgentTranscript work", () => {
     expect(button(container, "Show earlier work")).toBeUndefined();
   });
 
-  it("keeps the same status line above the reply through writing, waiting, stopping and completion", () => {
+  it("keeps the reply mounted as the live status gives way to the activity control", () => {
     const first = tool();
     const answer = {
       ...note,
@@ -560,21 +571,26 @@ describe("AgentTranscript work", () => {
     const statusNode = container.querySelector('[aria-label="Agent status"]');
     const message = container.querySelectorAll(".msg--assistant__body")[1];
     const phases: readonly [RunEntry, string][] = [
-      [{ ...run, status: "running" }, "Working for"],
+      [{ ...run, status: "running" }, "Working ·"],
       [{ ...run, status: "waiting" }, "Waiting for you"],
       [{ ...run, status: "running", stopping: true }, "Stopping"],
-      [run, "Worked"],
+      [{ ...run, replyMessageId: answer.id }, "View activity"],
     ];
     for (const [phase, label] of phases) {
       render(root, [phase, first, note, { ...answer, streaming: phase.status !== "completed" }]);
       expect(container.querySelector(`[data-message-id="${answer.id}"]`)).toBe(message);
-      expect(container.querySelector(".turn__content")?.firstElementChild).toBe(statusNode);
-      expect(statusNode?.textContent).toContain(label);
+      const content = container.querySelector(".turn__content")!;
+      if (phase.status === "completed") {
+        expect(content.firstElementChild).toBe(message);
+        expect(content.lastElementChild?.contains(status(container))).toBe(true);
+      } else expect(content.firstElementChild).toBe(statusNode);
+      expect(container.querySelector(".msg--assistant__author, .chat-orb")).toBeNull();
+      expect(status(container).textContent).toContain(label);
     }
   });
 
   // The clock is written into its own text each second: the transcript around it never redraws.
-  it("ticks its Working for clock each second without drawing the transcript again", async () => {
+  it("ticks its working clock each second without drawing the transcript again", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     vi.setSystemTime(new Date("2026-08-16T10:00:13.000Z"));
     const container = document.createElement("div");
@@ -596,7 +612,7 @@ describe("AgentTranscript work", () => {
     draw([{ ...run, status: "running" }, running]);
     // Counted from the Run's start, which opens the stretch.
     const label = container.querySelector(".work__label")!;
-    expect(label.textContent).toBe("Working for 13s");
+    expect(label.textContent).toBe("Working · 13s");
     // The line is in the transcript's live region: the ticking words are hidden from a screen
     // reader, which hears "Working" once.
     expect(label.getAttribute("aria-hidden")).toBe("true");
@@ -606,11 +622,11 @@ describe("AgentTranscript work", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3_000);
     });
-    expect(label.textContent).toBe("Working for 16s");
+    expect(label.textContent).toBe("Working · 16s");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
-    expect(label.textContent).toBe("Working for 1m 16s");
+    expect(label.textContent).toBe("Working · 1m 16s");
     expect(status(container).querySelector(".visually-hidden")).toBe(spoken);
     expect(spoken?.textContent).toBe("Working");
     expect(commits).toBe(drawn);
@@ -767,7 +783,7 @@ describe("a Computer use row", () => {
 
   it("updates the live row in place while it runs", () => {
     const container = mount(slack("running"));
-    expect(container.querySelector(".work__label")?.textContent).toMatch(/^Working for /u);
+    expect(container.querySelector(".work__label")?.textContent).toMatch(/^Working · /u);
     const live = container.querySelector<HTMLButtonElement>(".trace-live");
     expect(live?.querySelector(".trace-line__label--live")?.textContent).toBe("Clicking in Slack");
     expect(live?.querySelector(".trace-line__detail")?.textContent).toBe("on Alex's MacBook Pro");
@@ -889,6 +905,40 @@ it("opens the exact phone from its conversation chip and keeps Stop and the step
 });
 
 describe("task mark bylines", () => {
+  it("shows only another agent's identity, including on direct messages", () => {
+    const threadId = createId("thread");
+    const author = {
+      kind: "agent" as const,
+      displayName: "Architecture",
+      threadId,
+      runId: createId("run"),
+    };
+    const container = mount([]);
+    const root = roots.at(-1)!;
+    const draw = (message: MessageEntry) =>
+      act(() =>
+        root.render(
+          <MemoryRouter>
+            <AgentTranscript
+              threadId={threadId}
+              entries={[{ ...run, status: "running" }, message]}
+            />
+          </MemoryRouter>,
+        ),
+      );
+    for (const delivery of [{ direct: true }, {}] as const) {
+      for (const current of [note.author, author]) {
+        draw({ ...note, author: current, ...delivery });
+        expect(container.querySelector(".msg--assistant__author, .chat-orb")).toBeNull();
+        expect(container.textContent).not.toContain("Opensteer");
+      }
+      draw({ ...note, author: { ...author, threadId: createId("thread") }, ...delivery });
+      expect(container.querySelectorAll(".msg--assistant__author")).toHaveLength(1);
+      expect(container.querySelector(".msg--assistant__author")?.textContent).toBe("Architecture");
+      if (!("direct" in delivery))
+        expect(container.querySelector(".turn__speaker .work__head")).toBe(status(container));
+    }
+  });
   it("resolves a live ordinary task and falls back for an unknown author", async () => {
     const mock = new MockHostClient();
     try {
@@ -2060,7 +2110,7 @@ describe("deferred turn work hydration", () => {
     // Collapsed initially: does not fetch deferred work until expanded.
     expect(loadDeferredWork).not.toHaveBeenCalled();
     const toggle = Array.from(container.querySelectorAll("button")).find((btn) =>
-      btn.textContent?.includes("Worked for 5m"),
+      btn.textContent?.includes("View activity · 5m"),
     );
     expect(toggle).toBeDefined();
 
