@@ -1871,6 +1871,9 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           )}
           {voiceThread ? (
             <ComposerDockRow>
+              {snapshot.voiceHistory === "current" ? (
+                <UsageNotice notice={usageNotice} onOpen={openSettings} />
+              ) : null}
               <VoiceDock slot />
               {onCall ? null : previousVoice ? (
                 currentCalls ? (
@@ -1894,9 +1897,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   onChooseModel={openSettings}
                 />
               )}
-              {snapshot.voiceHistory === "current" ? (
-                <UsageNotice notice={usageNotice} onOpen={openSettings} />
-              ) : null}
             </ComposerDockRow>
           ) : endedMessage !== null ? (
             <ComposerDockRow>

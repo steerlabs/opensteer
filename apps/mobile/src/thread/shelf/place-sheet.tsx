@@ -169,7 +169,7 @@ export function PlaceSheet(props: {
 }
 
 function PlaceRow(props: {
-  readonly hostClient: HostClient;
+  readonly hostClient: HostClient | null;
   readonly onPress: () => void;
   readonly picked: boolean;
   readonly place: PlaceItem;

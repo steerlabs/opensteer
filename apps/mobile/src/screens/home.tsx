@@ -9,7 +9,16 @@ import {
   type StaticScreenProps,
 } from "@react-navigation/native";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import type { ScrollViewInstance } from "react-native";
 import type { MobileClientState } from "../client/mobile-client.js";
 import { searchHeaderOptions } from "../navigation-header.js";
@@ -25,7 +34,7 @@ import { useContentInsets } from "../ui/pane.js";
 import { Screen } from "../ui/screen.js";
 import { useVerticalBar } from "../ui/vertical-bar.js";
 import { DeploymentGate, useAttachedHostOf } from "./deployment-gate.js";
-import { HeldNewTaskPane, NewTaskPane, type HomeRoot } from "./new-task.js";
+import { NewTaskPane, type HomeRoot } from "./new-task.js";
 import { useNotificationsIntro } from "./notifications-intro.js";
 import { useAiSetup } from "./setup-ai.js";
 import { TabsPlace } from "./tabs.js";
@@ -170,7 +179,6 @@ const NewTaskPlace = memo(function NewTaskPlace(props: {
   const hostClient = useAttachedHostOf(deploymentId);
   const answered = useClientConnectionEverReady(hostClient?.connection ?? null);
   const view = useSavedSurface(deploymentId, "tasks");
-  const focused = useIsFocused();
   // A saved view stands in for the first answer, also while it hands over to
   // the live list, and before this launch has reached the computer at all.
   const savedUserId = view.source === "saved" ? view.userId : null;
@@ -179,19 +187,14 @@ const NewTaskPlace = memo(function NewTaskPlace(props: {
     ({ rows, selection }: MobileClientState) => {
       if (live || savedUserId === null || selection.deploymentId !== deploymentId) return null;
       const row = rows.find((candidate) => candidate.deploymentId === deploymentId);
-      return row?.signIn === null
-        ? { name: row.name, userId: savedUserId, connection: selection.session?.connection ?? null }
-        : null;
+      return row?.signIn === null ? { connection: selection.session?.connection ?? null } : null;
     },
     [deploymentId, live, savedUserId],
   );
   const held = useMobileSelector(
     selectHeldHome,
     (left, right) =>
-      left === right ||
-      (left?.name === right?.name &&
-        left?.userId === right?.userId &&
-        left?.connection === right?.connection),
+      left === right || (left !== null && right !== null && left.connection === right.connection),
   );
   const { onStarted: open } = props;
   const onStarted = useCallback(
@@ -208,56 +211,58 @@ const NewTaskPlace = memo(function NewTaskPlace(props: {
   const scroll = useRef<ScrollViewInstance>(null);
   useTabDockScroll("NewTask", () => scroll.current?.scrollTo({ animated: true, y: 0 }));
   const root = useMemo<HomeRoot>(() => ({ scrollRef: scroll }), []);
-  const defaultHome = live ? (
-    <NewTaskPane
-      autoFocus={false}
-      avoidKeyboard
-      deploymentId={deploymentId}
-      folder={folder}
-      hostClient={hostClient}
-      key={deploymentId}
-      onClearFolder={props.onClearFolder}
-      onStarted={onStarted}
-      root={root}
-      savedUserId={savedUserId}
-      topInset={topInset}
-      voice
-    />
-  ) : null;
   return (
-    <>
-      {focused ? <HomeSetupPrompts deploymentId={deploymentId} hostClient={hostClient} /> : null}
-      <Gated
-        gate={
-          live || held !== null ? null : (
-            <DeploymentGate deploymentId={deploymentId} paddingTop={topInset} />
-          )
-        }
-      >
-        {live ? (
-          <Screen edgeToEdge>{defaultHome}</Screen>
-        ) : held !== null ? (
-          <Screen edgeToEdge>
-            <HeldNewTaskPane
-              avoidKeyboard
-              connection={held.connection}
-              deploymentId={deploymentId}
-              key={deploymentId}
-              name={held.name}
-              scrollRef={scroll}
-              tabDock
-              topInset={topInset}
-              userId={held.userId}
-              voice
-            />
-          </Screen>
-        ) : null}
-      </Gated>
-    </>
+    <Gated
+      gate={
+        live || held !== null ? null : (
+          <DeploymentGate deploymentId={deploymentId} paddingTop={topInset} />
+        )
+      }
+    >
+      <HomeContent
+        autoFocus={false}
+        avoidKeyboard
+        deploymentId={deploymentId}
+        folder={folder}
+        hostClient={hostClient}
+        key={deploymentId}
+        onClearFolder={props.onClearFolder}
+        onStarted={onStarted}
+        root={root}
+        savedConnection={held?.connection}
+        savedUserId={savedUserId}
+        topInset={topInset}
+        voice
+      />
+    </Gated>
   );
 });
 
-function HomeSetupPrompts(props: { deploymentId: string; hostClient: HostClient | null }): null {
+// The first touch changes only the setup prompts, not the editor.
+const HomeComposer = memo(NewTaskPane);
+
+/** A late setup sheet must wait for the next visit once someone starts using Home. */
+function HomeContent(props: ComponentProps<typeof NewTaskPane>): ReactNode {
+  const focused = useIsFocused();
+  const [interacted, setInteracted] = useState(false);
+  // Removing the touch listener lets Fabric flatten the screen's children again.
+  // Reparenting the native editor on its first touch clears Android focus.
+  const startInteraction = useCallback(() => setInteracted(true), []);
+  useLayoutEffect(() => {
+    if (!focused) setInteracted(false);
+  }, [focused]);
+  const idle = focused && !interacted;
+  return (
+    <Screen edgeToEdge onInteractionStart={startInteraction}>
+      {idle && props.hostClient !== null ? (
+        <HomeSetupPrompts deploymentId={props.deploymentId} hostClient={props.hostClient} />
+      ) : null}
+      <HomeComposer {...props} onEditorFocus={startInteraction} />
+    </Screen>
+  );
+}
+
+function HomeSetupPrompts(props: { deploymentId: string; hostClient: HostClient }): null {
   const { deploymentId, hostClient } = props;
   const setupDue = usePhoneSetup(hostClient, deploymentId);
   const aiSetupDue = useAiSetup(setupDue ? null : hostClient, deploymentId);

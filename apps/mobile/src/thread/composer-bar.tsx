@@ -57,6 +57,8 @@ export function ComposerBar(props: {
   readonly accessory?: ReactNode;
   /** The trailing controls: the microphone, then send or stop. */
   readonly action?: ReactNode;
+  /** Known before native layout, including any controls still checking availability. */
+  readonly restActionCount?: number;
   readonly field: ReactNode;
   /** The `+` and its menu. */
   readonly leading?: ReactNode;
@@ -77,7 +79,9 @@ export function ComposerBar(props: {
   // their widths change with the controls present (a microphone, stop or send).
   // Reserve one target on first paint so the placeholder clears the + before native layout arrives.
   const [leadingWidth, setLeadingWidth] = useState(props.leading == null ? 0 : touchTarget);
-  const [actionWidth, setActionWidth] = useState(props.action == null ? 0 : touchTarget);
+  const [measuredWidth, setMeasuredWidth] = useState(props.action == null ? 0 : touchTarget);
+  const actionWidth =
+    props.restActionCount === undefined ? measuredWidth : props.restActionCount * touchTarget;
   const motion = reduceMotion ? {} : { layout: reshape };
   return (
     <Animated.View {...motion} style={styles.frame} testID="composer-bar">
@@ -114,7 +118,13 @@ export function ComposerBar(props: {
               </Animated.View>
             )}
           </View>
-          <View onLayout={(event) => setActionWidth(event.nativeEvent.layout.width)}>
+          <View
+            onLayout={
+              props.restActionCount === undefined
+                ? (event) => setMeasuredWidth(event.nativeEvent.layout.width)
+                : undefined
+            }
+          >
             {props.action}
           </View>
         </Animated.View>

@@ -9,11 +9,19 @@ import {
   type MainComputerAwayWords,
 } from "../feedback/client-issue.js";
 
-export function useClientConnection(connection: ClientConnection): ClientConnectionState {
-  return useSyncExternalStore(connection.subscribe, connection.getSnapshot, connection.getSnapshot);
-}
-
 const noConnection = () => () => {};
+const detached = () => null;
+
+export function useClientConnection(connection: ClientConnection): ClientConnectionState;
+export function useClientConnection(
+  connection: ClientConnection | null,
+): ClientConnectionState | null;
+export function useClientConnection(
+  connection: ClientConnection | null,
+): ClientConnectionState | null {
+  const read = connection?.getSnapshot ?? detached;
+  return useSyncExternalStore(connection?.subscribe ?? noConnection, read, read);
+}
 
 /** The connection's display name, redrawing only when it changes. */
 export function useClientConnectionName(connection: ClientConnection | null): string | null {

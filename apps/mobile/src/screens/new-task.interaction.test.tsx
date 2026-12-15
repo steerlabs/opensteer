@@ -14,7 +14,9 @@ import {
   EnvironmentIdSchema,
   ExecutionSelectionSchema,
   HarnessInstanceIdSchema,
+  UserIdSchema,
   type BrowserPageContentPart,
+  type UserId,
 } from "@opensteer/core";
 import { MockHostClient, type MockHostClientOptions } from "@opensteer/client/mock";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
@@ -39,6 +41,7 @@ interface MenuOption {
 }
 
 const harness = vi.hoisted(() => ({
+  onEditorFocus: vi.fn(),
   actionLines: [] as unknown[],
   autoPage: null as BrowserPageContentPart | null,
   menus: new Map<string, readonly (MenuOption | readonly MenuOption[])[]>(),
@@ -246,7 +249,7 @@ vi.mock("../thread/first-message.js", async () => {
   };
 });
 
-const { HeldNewTaskPane, NewTaskPane } = await import("./new-task.js");
+const { NewTaskPane } = await import("./new-task.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -260,6 +263,7 @@ afterEach(() => {
   client?.dispose();
   client = null;
   harness.actionLines = [];
+  harness.onEditorFocus.mockClear();
   harness.autoPage = null;
   harness.composerProps = null;
   harness.contextLineProps = null;
@@ -292,21 +296,23 @@ async function loadHome(suggestions?: MockHostClientOptions["suggestions"]) {
   document.body.append(container);
   const view = createRoot(container);
   root = view;
-  const render = (homeRoot?: HomeRoot) =>
+  const render = (homeRoot?: HomeRoot, savedUserId: UserId | null = null) =>
     act(async () => {
       view.render(
         <NewTaskPane
           autoFocus={false}
           avoidKeyboard={false}
           deploymentId={deploymentId}
-          hostClient={host}
+          hostClient={savedUserId === null ? host : null}
+          onEditorFocus={harness.onEditorFocus}
           onStarted={() => true}
           root={homeRoot}
+          savedUserId={savedUserId}
         />,
       );
     });
 
-  return { container, deploymentId, drafts, host, render, snapshot, view };
+  return { container, deploymentId, drafts, host, render, snapshot };
 }
 
 /** The `+` menu's choices, one row each, as the bar hands them to the system menu. */
@@ -468,6 +474,76 @@ async function tapStarter(container: HTMLElement, label: string): Promise<void> 
 }
 
 describe("NewTaskPane Home suggestions", () => {
+  it("keeps the first tap on the same editor when a saved Home connects and suggestions arrive", async () => {
+    const { container, host, snapshot, render } = await loadHome({
+      setup: "offered",
+    });
+    const pending = Promise.withResolvers<void>();
+    const rpc = host.rpc;
+    const get = vi.fn(async (...args: Parameters<(typeof rpc)["plugins.call"]>) => {
+      await pending.promise;
+      return rpc["plugins.call"](...args);
+    });
+    Object.defineProperty(host, "rpc", {
+      value: new Proxy(rpc, {
+        get: (target, key) => (key === "plugins.call" ? get : Reflect.get(target, key)),
+      }),
+    });
+    await render(homeRoot(), snapshot.user!.id);
+    const field = container.querySelector("textarea")!;
+    await act(async () => field.focus());
+    expect(harness.onEditorFocus).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(field);
+    await render(homeRoot());
+    expect(container.querySelector("textarea")).toBe(field);
+    expect(get).toHaveBeenCalledOnce();
+    const before = harness.composerProps;
+    await act(async () => pending.resolve());
+    expect(harness.composerProps).toBe(before);
+    expect(document.activeElement).toBe(field);
+    expect(starterLabels(container)).toEqual([]);
+    await act(async () => field.blur());
+    expect(starterLabels(container)).toEqual([setupLabel, "Dismiss Set up my Home"]);
+    expect(get).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a saved draft compact while accounts are loading, with Send disabled", async () => {
+    const { container, deploymentId, drafts, host, snapshot, render } = await loadHome();
+    const userId = snapshot.user!.id;
+    await drafts.writeDraft(deploymentId, userId, newTaskDraftKey(homeDraftId), "My draft");
+    await render(homeRoot(), userId);
+    const field = container.querySelector("textarea")!;
+    const line = container.querySelector('[data-testid="composer-rest-line"]');
+    expect(line?.textContent).toBe("My draft");
+    vi.spyOn(host, "getSnapshot").mockReturnValue({
+      ...snapshot,
+      environments: [],
+      harnesses: [],
+      loadedResources: [],
+    });
+    await render(homeRoot());
+    expect(container.textContent).toContain("Checking your AI accounts");
+    expect(container.querySelector("textarea")).toBe(field);
+    expect(container.querySelector('[data-testid="composer-rest-line"]')).toBe(line);
+    expect(harness.composerProps?.blocker?.choose).toBe(false);
+    await act(async () => field.focus());
+    expect(container.querySelector('[data-testid="composer-rest-line"]')).toBeNull();
+  });
+
+  it("starts a different editor if the connected account does not own the saved draft", async () => {
+    const { container, deploymentId, drafts, render } = await loadHome({ setup: "offered" });
+    const savedUserId = UserIdSchema.parse("usr_0192f4a1-0000-4000-8000-000000000002");
+    await drafts.writeDraft(deploymentId, savedUserId, newTaskDraftKey(homeDraftId), "My draft");
+    await render(homeRoot(), savedUserId);
+    const field = container.querySelector("textarea")!;
+    await act(async () => field.focus());
+    expect(field.value).toBe("My draft");
+    await render(homeRoot());
+    expect(container.querySelector("textarea")).not.toBe(field);
+    expect(container.querySelector("textarea")?.value).toBe("");
+    expect(starterLabels(container)).toContain(setupLabel);
+  });
+
   it("offers only setup until Suggestions access is turned off", async () => {
     const { container, host, render } = await loadHome({ setup: "offered", items });
     await render();
@@ -613,18 +689,8 @@ describe("NewTaskPane Home suggestions", () => {
   });
 
   it("leaves the offline draft without starters", async () => {
-    const { container, deploymentId, snapshot, view } = await loadHome({ setup: "offered" });
-    await act(async () => {
-      view.render(
-        <HeldNewTaskPane
-          avoidKeyboard={false}
-          connection={null}
-          deploymentId={deploymentId}
-          name="Mac mini"
-          userId={snapshot.user!.id}
-        />,
-      );
-    });
+    const { container, snapshot, render } = await loadHome({ setup: "offered" });
+    await render(homeRoot(), snapshot.user!.id);
     expect(container.querySelector('[data-testid="starters"]')).toBeNull();
   });
 

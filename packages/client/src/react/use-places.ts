@@ -12,7 +12,7 @@ import { useHostSelector, useHostSelectorWhen } from "./use-host-snapshot.js";
 
 const noPlaces: readonly PlaceItem[] = [];
 /** Every listed tab as drawn, in layout order. */
-export function usePlaceList(hostClient: HostClient, enabled = true) {
+export function usePlaceList(hostClient: HostClient | null, enabled = true) {
   return useHostSelectorWhen(hostClient, enabled, placeList, noPlaces);
 }
 function subscribePlace(hostClient: HostClient, key: string | null, listener: () => void) {

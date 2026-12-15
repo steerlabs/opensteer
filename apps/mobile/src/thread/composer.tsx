@@ -789,6 +789,9 @@ export const Composer = memo(function Composer(props: {
           </Pressable>
         </Animated.View>
       ) : null}
+      {view.readOnly ? null : (
+        <UsageNotice notice={props.usageNotice ?? null} onOpen={props.onChangeModel} />
+      )}
       {referenceQuery === null ? null : (
         <ComposerReferencePicker
           hostClient={hostClient}
@@ -1007,9 +1010,6 @@ export const Composer = memo(function Composer(props: {
                     }
                   : {})}
             />
-          )}
-          {view.readOnly ? null : (
-            <UsageNotice notice={props.usageNotice ?? null} onOpen={props.onChangeModel} />
           )}
         </ComposerDockRow>
       </View>
