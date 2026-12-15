@@ -10,6 +10,7 @@ import {
   reportTime,
   diskBucket,
   problemCodes,
+  problemEngine,
   problemTable,
   problemText,
   reportRefinements,
@@ -200,6 +201,13 @@ const report: HomeHealthReport = {
 };
 
 describe("problems", () => {
+  it("keeps engine diagnostics readable by existing apps and report collectors", () => {
+    expect(problemEngine("codex")).toBe("codex");
+    for (const kind of ["copilot", "acp", "kiro", "fx", "unknown", null]) {
+      expect(problemEngine(kind)).toBe("other");
+    }
+  });
+
   it("can hold no free text: every field of a report is an enum, a whole number, a time or a version", () => {
     for (const [name, schema] of [
       ["report", HomeHealthReportSchema],

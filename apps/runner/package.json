@@ -38,6 +38,7 @@
     "@opensteer/core": "workspace:*",
     "@opensteer/deployment-authority": "workspace:*",
     "@opensteer/harness": "workspace:*",
+    "@opensteer/harness-acp": "workspace:*",
     "@opensteer/harness-antigravity": "workspace:*",
     "@opensteer/harness-claude": "workspace:*",
     "@opensteer/harness-codex": "workspace:*",

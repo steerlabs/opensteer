@@ -255,12 +255,10 @@ describe("Cursor inspection", () => {
       workingDirectory: directory,
     });
     const invocations = await readCapture(capturePath);
-    expect(invocations.map((invocation) => invocation.argv[0])).toEqual([
-      "--version",
-      "status",
-      "about",
-      "models",
-    ]);
+    const commands = invocations.map((invocation) => invocation.argv[0]);
+    expect(commands.slice(0, 2)).toEqual(["--version", "status"]);
+    // After authentication the two catalog queries run concurrently.
+    expect(commands.slice(2).sort()).toEqual(["about", "models"]);
     for (const invocation of invocations)
       expect(invocation.argv).toContain("--disable-auto-update");
   });

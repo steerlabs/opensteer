@@ -51,17 +51,15 @@ function catalogUnavailable(): OpensteerError {
  * holding a partial list cannot reach it by passing a flag. Every reconciler
  * must hand over the environment's complete enabled set.
  */
-interface HarnessCatalogReconciler extends HarnessCatalogSource {
+interface HarnessCatalogReconciliationRunner extends HarnessCatalogSource {
   reconcileHarnesses(
     environmentId: EnvironmentId,
     harnesses: HarnessInspectionDefinitions,
     signal: AbortSignal,
     inspect?: readonly HarnessInstanceId[],
   ): Promise<readonly HarnessInstanceCatalog[]>;
-}
-
-interface HarnessCatalogReconciliationRunner extends HarnessCatalogReconciler {
   isAvailable(environmentId: EnvironmentId): boolean;
+  areAgentsStopped?(environmentId: EnvironmentId): boolean;
   isReconciliationConfirmed?(
     environmentId: EnvironmentId,
     harnesses: HarnessInspectionDefinitions,
@@ -361,35 +359,6 @@ export async function inspectAndRecordInvalidatedHarnessCatalog(options: {
       }
     }
   }
-}
-
-/**
- * The one way an environment's desired profile set reaches its Runner. The
- * caller passes the complete enabled set — anything absent from it is retired
- * on the Runner — and the answer is captured on the same path every read uses.
- */
-export async function reconcileAndRecordHarnessCatalogs(options: {
-  readonly catalogs: HarnessCatalogRecorder;
-  readonly environmentId: EnvironmentId;
-  readonly harnesses: HarnessInspectionDefinitions;
-  readonly runners: HarnessCatalogReconciler;
-  readonly signal: AbortSignal;
-  /** The registering connection; nothing is recorded once a newer one exists. */
-  readonly connectionGeneration: number;
-}): Promise<readonly HarnessInstanceCatalog[]> {
-  const catalogs = await options.runners.reconcileHarnesses(
-    options.environmentId,
-    options.harnesses,
-    options.signal,
-  );
-  return options.catalogs.recordHarnessCatalogs({
-    catalogs,
-    environmentId: options.environmentId,
-    connectionGeneration: options.connectionGeneration,
-    expectedRevisions: new Map(
-      options.harnesses.map(({ id, runtimeRevision }) => [id, runtimeRevision]),
-    ),
-  });
 }
 
 export interface HarnessReconciliationVerification {
@@ -708,7 +677,7 @@ export class HarnessCatalogReconciliationOwner {
     environmentId: EnvironmentId,
     signal?: AbortSignal,
   ): Promise<HarnessReconciliationVerification> {
-    if (this.#lifetime.signal.aborted || !this.#runners.isAvailable(environmentId)) {
+    if (this.#lifetime.signal.aborted || !this.#canReconcile(environmentId)) {
       return { reconciled: false, inspectedIds: new Set(), inspectedCatalogs: [] };
     }
     signal?.throwIfAborted();
@@ -739,7 +708,7 @@ export class HarnessCatalogReconciliationOwner {
         return { reconciled: false, inspectedIds: new Set(), inspectedCatalogs: [] };
       }
       const postReadGeneration = this.#runners.connectionGenerationFor(environmentId);
-      if (postReadGeneration === undefined) {
+      if (postReadGeneration === undefined || !this.#canReconcile(environmentId)) {
         return { reconciled: false, inspectedIds: new Set(), inspectedCatalogs: [] };
       }
       const currentConfirmed = this.#reconciled.get(environmentId);
@@ -770,12 +739,20 @@ export class HarnessCatalogReconciliationOwner {
       const postGeneration = this.#runners.connectionGenerationFor(environmentId);
       const inspectedIds = new Set(inspected.keys());
       const inspectedCatalogs = [...inspected.values()];
-      if (postGeneration === undefined || this.#lifetime.signal.aborted) {
+      if (
+        postGeneration === undefined ||
+        !this.#canReconcile(environmentId) ||
+        this.#lifetime.signal.aborted
+      ) {
         return { reconciled: false, inspectedIds, inspectedCatalogs };
       }
       const postDesired = await readDesiredOrRetry();
       const finalGeneration = this.#runners.connectionGenerationFor(environmentId);
-      if (finalGeneration === undefined || this.#lifetime.signal.aborted) {
+      if (
+        finalGeneration === undefined ||
+        !this.#canReconcile(environmentId) ||
+        this.#lifetime.signal.aborted
+      ) {
         return { reconciled: false, inspectedIds, inspectedCatalogs };
       }
       const postFingerprint = definitionsFingerprint(postDesired);
@@ -835,6 +812,14 @@ export class HarnessCatalogReconciliationOwner {
     });
   }
 
+  // The Runner stays connected for other modules when the person stops agents.
+  // Resume wakes reconciliation, so backing off here would just poll indefinitely.
+  #canReconcile(environmentId: EnvironmentId): boolean {
+    return (
+      this.#runners.isAvailable(environmentId) && !this.#runners.areAgentsStopped?.(environmentId)
+    );
+  }
+
   #isReconciled(
     environmentId: EnvironmentId,
     connectionGeneration: number,
@@ -870,7 +855,7 @@ export class HarnessCatalogReconciliationOwner {
     environmentId: EnvironmentId,
     inspect: "all" | ReadonlySet<HarnessInstanceId>,
   ): void {
-    if (this.#lifetime.signal.aborted || !this.#runners.isAvailable(environmentId)) return;
+    if (this.#lifetime.signal.aborted || !this.#canReconcile(environmentId)) return;
     const existing = this.#retryTimers.get(environmentId);
     if (existing) {
       existing.inspect = mergeReconciliationInspect(existing.inspect, inspect);
@@ -885,7 +870,7 @@ export class HarnessCatalogReconciliationOwner {
         const current = this.#retryTimers.get(environmentId);
         if (current !== scheduled) return;
         this.#retryTimers.delete(environmentId);
-        if (this.#lifetime.signal.aborted || !this.#runners.isAvailable(environmentId)) return;
+        if (this.#lifetime.signal.aborted || !this.#canReconcile(environmentId)) return;
         this.#enqueue(
           environmentId,
           current.inspect === "all" ? "all" : [...current.inspect],
@@ -928,7 +913,7 @@ export class HarnessCatalogReconciliationOwner {
         inspect: mergeReconciliationInspect(retry?.inspect, queuedRequest.inspect),
         verify: queuedRequest.verify || retry !== undefined,
       };
-      if (!this.#runners.isAvailable(environmentId)) {
+      if (!this.#canReconcile(environmentId)) {
         this.#reconciled.delete(environmentId);
         this.#retryAttempts.delete(environmentId);
         continue;
@@ -937,7 +922,7 @@ export class HarnessCatalogReconciliationOwner {
         const desired = await this.#desired(environmentId);
         if (this.#lifetime.signal.aborted) return;
         const connectionGeneration = this.#runners.connectionGenerationFor(environmentId);
-        if (connectionGeneration === undefined) {
+        if (connectionGeneration === undefined || !this.#canReconcile(environmentId)) {
           this.#reconciled.delete(environmentId);
           this.#retryAttempts.delete(environmentId);
           continue;
@@ -973,6 +958,7 @@ export class HarnessCatalogReconciliationOwner {
         if (this.#lifetime.signal.aborted) return;
         const current = await this.#desired(environmentId);
         if (this.#lifetime.signal.aborted) return;
+        if (!this.#canReconcile(environmentId)) continue;
         if (!sameHarnessDefinitions(desired, current)) {
           this.#reconciled.delete(environmentId);
           this.#enqueue(
@@ -996,7 +982,10 @@ export class HarnessCatalogReconciliationOwner {
         } else if (desired.length === 0 && inspectIds === "all") {
           this.#onCommitted?.(environmentId, [], captureStartedAt);
         }
-        if (this.#runners.connectionGenerationFor(environmentId) !== connectionGeneration) {
+        if (
+          !this.#canReconcile(environmentId) ||
+          this.#runners.connectionGenerationFor(environmentId) !== connectionGeneration
+        ) {
           this.#reconciled.delete(environmentId);
           continue;
         }
@@ -1069,9 +1058,8 @@ export class HarnessCatalogReconciliationOwner {
       } catch (error) {
         if (this.#lifetime.signal.aborted) return;
         this.#reconciled.delete(environmentId);
-        if (this.#runners.isAvailable(environmentId)) {
-          this.#scheduleRetry(environmentId, request.inspect);
-        }
+        if (this.#runners.areAgentsStopped?.(environmentId)) continue;
+        this.#scheduleRetry(environmentId, request.inspect);
         throw error;
       }
     }
@@ -1089,7 +1077,7 @@ export class HarnessCatalogReconciliationOwner {
  * Generation-scoped bounded-backoff retry scheduler for initial Runner startup
  * inventory preparation (default-profile seeding, inventory/catalog reads, and
  * initial sync). Ensures a transient database failure during `onRegistered`
- * never leaves preserved catalogs (such as `authentication-required`) stuck
+ * never leaves previously recorded catalogs stuck
  * without reconciliation or recapture, while superseding connections,
  * disconnects, and Host shutdown cancel stale timers immediately.
  */

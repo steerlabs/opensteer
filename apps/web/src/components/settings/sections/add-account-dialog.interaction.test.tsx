@@ -186,3 +186,38 @@ describe("adding an endpoint account", () => {
     expect(onSubmit).toHaveBeenCalledWith({ fields: { region: "us-east-1" }, source: region });
   });
 });
+
+it("suggests Copilot and only submits a valid registry ID and API key variable name", async () => {
+  const registry: HarnessSourceDescriptor = {
+    sourceId: "acp-registry",
+    kind: "gateway",
+    label: "ACP Registry",
+    stateKinds: ["isolated"],
+    quota: "none",
+    fields: [
+      { id: "agent", label: "Registry agent ID", kind: "text" },
+      { id: "keyVariable", label: "API key variable name", kind: "text", required: false },
+    ],
+  };
+  const { onSubmit, submit } = await mount([registry]);
+  const agent = document.querySelector<HTMLInputElement>("#add-account-agent")!;
+  const variable = document.querySelector<HTMLInputElement>("#add-account-keyVariable")!;
+  expect(submit().textContent).toBe("Install agent");
+  expect(agent.getAttribute("list")).toBe("acp-agents");
+  expect(
+    document.querySelector('#acp-agents option[value="github-copilot-cli"]')?.textContent,
+  ).toBe("GitHub Copilot");
+  expect(submit().disabled).toBe(true);
+  await enter(agent, "../agent");
+  expect(agent.getAttribute("aria-invalid")).toBe("true");
+  await enter(agent, " github-copilot-cli ");
+  await enter(variable, "a-secret-value");
+  expect(submit().disabled).toBe(true);
+  expect(variable.getAttribute("aria-invalid")).toBe("true");
+  await enter(variable, "");
+  await act(async () => submit().click());
+  expect(onSubmit).toHaveBeenCalledWith({
+    fields: { agent: "github-copilot-cli" },
+    source: registry,
+  });
+});

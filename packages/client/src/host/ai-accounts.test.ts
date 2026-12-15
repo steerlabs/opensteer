@@ -2,6 +2,8 @@ import { harnessCatalog, harnessKinds, ThreadAccessModeSchema } from "@opensteer
 import type { HarnessSourceDescriptor } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import {
+  accountCreateRequest,
+  addAccountComplete,
   aiEngineAccountLine,
   aiEngineActions,
   endpointAccountName,
@@ -92,7 +94,7 @@ describe("engineGroups", () => {
           },
         ],
       },
-      ...["grok", "antigravity", "muse", "opencode", "pi", "cursor"].map(
+      ...["grok", "antigravity", "muse", "opencode", "pi", "cursor", "kiro", "fx", "acp"].map(
         (driverKind): HarnessDriverSummary => ({
           accessModes: ["approval-required", "auto-accept-edits", "full-access"],
           driverKind,
@@ -133,6 +135,8 @@ describe("engineGroups", () => {
   it("offers the engines a computer can run and says how to install the rest", () => {
     const finds = "Opensteer finds it within a minute; if it doesn't, restart Opensteer.";
     const refused: Record<string, string> = {
+      fx: "Install fx",
+      kiro: "Install Kiro CLI",
       claude: `Install Claude Code from https://code.claude.com/docs/en/setup. ${finds}`,
       cursor: `Cursor's CLI is not installed on this computer. Install it from https://cursor.com/install. ${finds}`,
       grok: `Grok's CLI is not installed on this computer. Install it from https://x.ai/cli. ${finds}`,
@@ -154,6 +158,7 @@ describe("engineGroups", () => {
       "antigravity",
       "opencode",
       "pi",
+      "acp",
     ]);
     expect(
       Object.fromEntries(
@@ -510,4 +515,51 @@ describe("an AI engine row's actions", () => {
       ).menu,
     ).not.toContain("models");
   });
+});
+
+it("validates ACP names and variable names before an account request is submitted", () => {
+  const source: HarnessSourceDescriptor = {
+    kind: "gateway",
+    sourceId: "acp-registry",
+    label: "Registry",
+    stateKinds: ["isolated"],
+    quota: "none",
+    fields: [
+      { id: "agent", label: "ID", kind: "text" },
+      { id: "keyVariable", label: "Variable", required: false, kind: "text" },
+    ],
+  };
+  expect(addAccountComplete(source, { agent: "github-copilot-cli" })).toBe(true);
+  expect(addAccountComplete(source, { agent: "../my-cli" })).toBe(false);
+  expect(addAccountComplete(source, { agent: "my-agent", keyVariable: "MY_API_KEY" })).toBe(true);
+  expect(addAccountComplete(source, { agent: "my-agent", keyVariable: "a-secret-value" })).toBe(
+    false,
+  );
+});
+
+it("names an ACP profile after the selected agent and keeps custom registry IDs usable", () => {
+  const request = (agent: string) =>
+    accountCreateRequest({
+      driverKind: "acp",
+      engineName: "ACP agents",
+      environmentId: "environment-main",
+      harnesses: [],
+      choice: {
+        fields: { agent },
+        source: {
+          sourceId: "acp-registry",
+          kind: "gateway",
+          fields: [],
+          quota: "none",
+          label: "ACP Registry",
+          stateKinds: ["isolated"],
+        },
+      },
+    });
+  expect(request("github-copilot-cli")).toMatchObject({
+    name: "GitHub Copilot",
+    config: { agent: "github-copilot-cli" },
+    stateKind: "isolated",
+  });
+  expect(request("brand-new-agent").name).toBe("brand-new-agent");
 });

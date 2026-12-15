@@ -50,13 +50,16 @@ interface RegisteredDriver {
 
 interface InstalledChoice {
   /** The copies and what each file is on disk, so a change is noticed. */
-  readonly key: string;
+  readonly key: string | undefined;
   /** The person's copy that runs, unless Opensteer's own copy does. */
   readonly executable: string | undefined;
   /** Every copy here is too old, so the copy Opensteer ships runs. */
   readonly shipped: boolean;
   /** The newest version found here, when Opensteer's own copy runs instead. */
   readonly newestFound?: string;
+  /** A new executable choice always gets a fresh capability probe. */
+  accessModes?: readonly ThreadAccessMode[];
+  retryAccessModesAt?: number;
 }
 
 interface RegistryEntry {
@@ -70,7 +73,8 @@ interface PreparationEntry {
   readonly controller: AbortController;
   readonly instanceIds: Set<HarnessInstanceId>;
   readonly key: string;
-  fastCheck?: Promise<boolean>;
+  readonly repairChecks?: Set<HarnessInstanceId>;
+  fastCheck?: Promise<boolean | "refresh">;
   promise: Promise<void>;
   error?: unknown;
   status: "pending" | "ready" | "failed";
@@ -157,7 +161,7 @@ export class HarnessRegistry {
    * Reads which copy of the person's CLI runs: the newest one at or above the
    * engine's minimum, else, for an engine Opensteer also ships, Opensteer's
    * own copy, else the first on PATH, whose own check then says what to
-   * update. Versions are read again only when a copy changes on disk. Every
+   * update. Recheck unsuccessful choices even if a launcher hasn't changed. Every
    * caller of `#runningDriver` awaits this first.
    */
   async #chooseInstalled(registered: RegisteredDriver, signal?: AbortSignal): Promise<void> {
@@ -202,7 +206,7 @@ export class HarnessRegistry {
       installed.shippedVersion !== undefined;
     registered.choice = {
       executable: supported?.path ?? (shipped ? undefined : paths[0]),
-      key,
+      key: supported || !paths.length ? key : undefined,
       shipped,
       ...(shipped ? { newestFound: newest(read)!.version } : {}),
     };
@@ -330,6 +334,32 @@ export class HarnessRegistry {
     if (!registered || this.#availability(registered).readiness.status === "unavailable")
       return undefined;
     return registered.driver.accessModes;
+  }
+
+  async advertisedAccessModes(
+    kind: HarnessId,
+    environment: () => Promise<Readonly<Record<string, string>>>,
+    signal: AbortSignal,
+  ): Promise<readonly ThreadAccessMode[]> {
+    const baseline = this.driverAccessModes(kind);
+    const registered = this.#drivers.get(kind);
+    if (!baseline || !registered?.driver.probeAccessModes) return baseline ?? [];
+    await this.#chooseInstalled(registered, signal);
+    const choice = registered.choice;
+    if (choice?.accessModes) return choice.accessModes;
+    if (choice?.retryAccessModesAt && Date.now() < choice.retryAccessModesAt) return baseline;
+    try {
+      const driver = this.#runningDriver(registered, "ambient");
+      if ("unavailable" in driver || !driver.probeAccessModes) return baseline;
+      const modes = await driver.probeAccessModes(await environment(), signal);
+      if (choice) choice.accessModes = modes;
+      return modes;
+    } catch {
+      signal.throwIfAborted();
+      // A slow CLI must not hold up every other engine on repeated reconnects.
+      if (choice) choice.retryAccessModesAt = Date.now() + 60_000;
+      return baseline;
+    }
   }
 
   #serialize<T>(operation: () => Promise<T>): Promise<T> {
@@ -475,31 +505,32 @@ export class HarnessRegistry {
         status: "unavailable",
       };
     }
-    const preparation = await this.#prepareDefinition(
-      definition,
-      parsed.data,
-      environment,
-      providerState,
-      workingDirectory,
-      driver,
-    );
-    if (preparation) {
-      if (preparation.status === "failed") {
-        this.#preparations.delete(preparation.key);
-        throw preparation.error;
-      }
-      if (preparation.status === "pending") {
-        return { detail: `Preparing ${definition.name}…`, status: "preparing" };
-      }
-    }
-    const result = await driver.inspect({
+    const context = {
       config: parsed.data,
       environment,
       providerState,
       signal,
       sourceId: definition.sourceId,
       workingDirectory,
-    });
+    };
+    const preparing = { detail: `Preparing ${definition.name}…`, status: "preparing" } as const;
+    const preparation = await this.#prepareDefinition(definition, driver, context);
+    if (preparation?.status === "pending") return preparing;
+    // A completed repair schedules another inspection for each affected account.
+    // Surface a persistent failure there instead of starting a reinstall loop.
+    const checkingRepair = preparation?.repairChecks?.has(definition.id);
+    let result = await driver.inspect(context);
+    if (checkingRepair) preparation?.repairChecks?.delete(definition.id);
+    if (
+      preparation &&
+      !checkingRepair &&
+      result.status === "unavailable" &&
+      result.retryPreparation
+    ) {
+      const repair = await this.#prepareDefinition(definition, driver, context, preparation);
+      if (repair?.status === "pending") return preparing;
+      if (repair?.status === "ready") result = await driver.inspect(context);
+    }
     // Sign-in may belong to the person's CLI or cloud identity. Only a
     // managed setup method promises an authentication action from this driver.
     if ((result.setupMethods?.length ?? 0) > 0 && !driver.authenticate) {
@@ -548,19 +579,15 @@ export class HarnessRegistry {
         message: `Harness driver ${definition.driverKind} does not support managed sign-in`,
       });
     }
-    const parsedConfig = driver.configSchema.parse(definition.config);
-    const preparation = await this.#prepareDefinition(
-      definition,
-      parsedConfig,
+    const context = {
+      config: driver.configSchema.parse(definition.config),
       environment,
       providerState,
+      signal,
+      sourceId: definition.sourceId,
       workingDirectory,
-      driver,
-    );
-    if (preparation?.status === "failed") {
-      this.#preparations.delete(preparation.key);
-      throw preparation.error;
-    }
+    };
+    const preparation = await this.#prepareDefinition(definition, driver, context);
     if (preparation?.status === "pending") {
       throw new OpensteerError({
         code: "conflict",
@@ -568,17 +595,7 @@ export class HarnessRegistry {
         retryable: true,
       });
     }
-    return driver.authenticate(
-      {
-        config: parsedConfig,
-        environment,
-        providerState,
-        signal,
-        sourceId: definition.sourceId,
-        workingDirectory,
-      },
-      selection,
-    );
+    return driver.authenticate(context, selection);
   }
 
   async logoutDefinition(
@@ -925,26 +942,17 @@ export class HarnessRegistry {
 
   async #prepareDefinition(
     definition: HarnessInstanceDefinition,
-    config: unknown,
-    environment: Readonly<Record<string, string>>,
-    providerState: HarnessProviderState,
-    workingDirectory: string,
     driver: HarnessDriver,
+    context: HarnessPreparationContext,
+    invalid?: PreparationEntry,
   ): Promise<PreparationEntry | undefined> {
     const entry = await this.#serialize(() =>
-      this.#prepareDefinitionLocked(
-        definition,
-        config,
-        environment,
-        providerState,
-        workingDirectory,
-        driver,
-      ),
+      this.#prepareDefinitionLocked(definition, driver, context, invalid),
     );
     if (entry?.fastCheck) {
       await entry.fastCheck;
       this.#assertOpen();
-      this.#assertConfiguredDefinitionMatches(definition, config);
+      this.#assertConfiguredDefinitionMatches(definition, context.config);
       if (this.#preparations.get(entry.key) !== entry || !entry.instanceIds.has(definition.id)) {
         throw new OpensteerError({
           code: "conflict",
@@ -953,29 +961,27 @@ export class HarnessRegistry {
         });
       }
     }
+    if (entry?.status === "failed") {
+      if (this.#preparations.get(entry.key) === entry) this.#preparations.delete(entry.key);
+      throw entry.error;
+    }
     return entry;
   }
 
   async #prepareDefinitionLocked(
     definition: HarnessInstanceDefinition,
-    config: unknown,
-    environment: Readonly<Record<string, string>>,
-    providerState: HarnessProviderState,
-    workingDirectory: string,
     driver: HarnessDriver,
+    context: HarnessPreparationContext,
+    invalid?: PreparationEntry,
   ): Promise<PreparationEntry | undefined> {
     const prepare = driver.prepare;
     if (!prepare) return undefined;
     this.#assertOpen();
+    const { config, environment, providerState, workingDirectory } = context;
     this.#assertConfiguredDefinitionMatches(definition, config);
-    const preparationContext = {
-      config,
-      environment,
-      providerState,
-      signal: new AbortController().signal,
-      sourceId: definition.sourceId,
-      workingDirectory,
-    } satisfies HarnessPreparationContext;
+    // The registry owns preparation even if the inspecting client disconnects.
+    const controller = new AbortController();
+    const preparationContext = { ...context, signal: controller.signal };
     const sharedKey = driver.preparationKey?.(preparationContext);
     if (sharedKey !== undefined && sharedKey.length === 0) {
       throw new TypeError(
@@ -987,27 +993,9 @@ export class HarnessRegistry {
         ? preparationFingerprint(definition, config, environment, providerState, workingDirectory)
         : `${definition.driverKind}\0${sharedKey}`;
     const configured = this.#instances.get(definition.id);
-    const existing = this.#preparations.get(key);
-    if (existing) {
-      existing.instanceIds.add(definition.id);
-      if (configured) configured.preparationKey = key;
-      return existing;
-    }
-
-    const superseded = [...this.#preparations.values()].filter((preparation) =>
-      preparation.instanceIds.has(definition.id),
-    );
-    const retired: PreparationEntry[] = [];
-    for (const preparation of superseded) {
-      preparation.instanceIds.delete(definition.id);
-      if (preparation.instanceIds.size === 0) {
-        retired.push(preparation);
-        this.#trackRetiringPreparation(preparation.promise);
-        this.#preparations.delete(preparation.key);
-        preparation.controller.abort(new Error("Harness preparation inputs changed"));
-      }
-    }
-    await Promise.allSettled(retired.map(({ promise }) => promise));
+    // An account must leave its old preparation even when another account
+    // has already started the one it is joining.
+    if (configured?.preparationKey !== key) await this.#cancelPreparations(definition.id, key);
     this.#assertOpen();
     this.#assertConfiguredDefinitionMatches(definition, config);
     if (configured && this.#instances.get(definition.id) !== configured) {
@@ -1018,11 +1006,22 @@ export class HarnessRegistry {
       });
     }
     if (configured) configured.preparationKey = key;
+    const existing = this.#preparations.get(key);
+    if (existing && existing !== invalid) {
+      existing.instanceIds.add(definition.id);
+      return existing;
+    }
+    // Only retire the entry inspection actually observed. Concurrent refreshes
+    // join its replacement, and every account sharing it gets the repair event.
+    if (existing) {
+      existing.controller.abort(new Error("Prepared installation needs repair"));
+      this.#trackRetiringPreparation(existing.promise);
+    }
 
-    const controller = new AbortController();
     const entry: PreparationEntry = {
       controller,
-      instanceIds: new Set([definition.id]),
+      instanceIds: existing?.instanceIds ?? new Set([definition.id]),
+      ...(existing ? { repairChecks: new Set(existing.instanceIds) } : {}),
       key,
       promise: Promise.resolve(),
       status: "pending",
@@ -1030,14 +1029,10 @@ export class HarnessRegistry {
     const startFullPreparation = (): Promise<void> =>
       Promise.resolve()
         .then(() =>
-          prepare.call(driver, {
-            config,
-            environment,
-            providerState,
-            signal: controller.signal,
-            sourceId: definition.sourceId,
-            workingDirectory,
-          }),
+          prepare.call(
+            driver,
+            existing ? { ...preparationContext, repair: true } : preparationContext,
+          ),
         )
         .then(
           () => {
@@ -1047,6 +1042,7 @@ export class HarnessRegistry {
           },
           (error: unknown) => {
             if (this.#closed || this.#preparations.get(key) !== entry) return;
+            if (entry.status === "ready") return; // A background refresh failed.
             entry.error = error;
             entry.status = "failed";
             for (const instanceId of entry.instanceIds) this.#notifyPreparationSettled(instanceId);
@@ -1055,20 +1051,15 @@ export class HarnessRegistry {
     // Insert the tracked entry before running either tryPrepareFast() or prepare()
     // so close() / cancellation / superseding always abort its signal and await it.
     this.#preparations.set(key, entry);
-    if (driver.tryPrepareFast) {
+    // Inspection already rejected the cached installation. Its fast check may
+    // only check the launcher, so it cannot establish that a repair succeeded.
+    if (driver.tryPrepareFast && !existing) {
       const fastCheck = Promise.resolve()
         .then(async () => {
           if (this.#closed || controller.signal.aborted || this.#preparations.get(key) !== entry) {
             return false;
           }
-          const fastReady = await driver.tryPrepareFast!({
-            config,
-            environment,
-            providerState,
-            signal: controller.signal,
-            sourceId: definition.sourceId,
-            workingDirectory,
-          });
+          const fastReady = await driver.tryPrepareFast!(preparationContext);
           if (
             !fastReady ||
             this.#closed ||
@@ -1078,13 +1069,13 @@ export class HarnessRegistry {
             return false;
           }
           entry.status = "ready";
-          return true;
+          return fastReady;
         })
         .catch(() => false);
       entry.fastCheck = fastCheck;
       entry.promise = fastCheck.then((fastReady) => {
         if (
-          fastReady ||
+          fastReady === true ||
           this.#closed ||
           controller.signal.aborted ||
           this.#preparations.get(key) !== entry
@@ -1099,9 +1090,10 @@ export class HarnessRegistry {
     return entry;
   }
 
-  async #cancelPreparations(instanceId: HarnessInstanceId): Promise<void> {
-    const preparations = [...this.#preparations.values()].filter((preparation) =>
-      preparation.instanceIds.has(instanceId),
+  async #cancelPreparations(instanceId: HarnessInstanceId, replacementKey?: string): Promise<void> {
+    const preparations = [...this.#preparations.values()].filter(
+      (preparation) =>
+        preparation.key !== replacementKey && preparation.instanceIds.has(instanceId),
     );
     const retired: PreparationEntry[] = [];
     for (const preparation of preparations) {
@@ -1110,13 +1102,19 @@ export class HarnessRegistry {
         retired.push(preparation);
         this.#trackRetiringPreparation(preparation.promise);
         this.#preparations.delete(preparation.key);
-        preparation.controller.abort(new Error("Harness instance preparation was canceled"));
+        preparation.controller.abort(
+          new Error(
+            replacementKey === undefined
+              ? "Harness instance preparation was canceled"
+              : "Harness preparation inputs changed",
+          ),
+        );
       }
     }
     await Promise.allSettled(retired.map(({ promise }) => promise));
-    // Work held for the account waits on its preparation settling, and a
-    // cancelled one has settled too.
-    if (preparations.length > 0) this.#notifyPreparationSettled(instanceId);
+    // A replacement will notify waiters itself when it settles.
+    if (replacementKey === undefined && preparations.length > 0)
+      this.#notifyPreparationSettled(instanceId);
   }
 
   #trackRetiringPreparation(promise: Promise<void>): void {

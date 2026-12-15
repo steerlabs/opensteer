@@ -1,4 +1,12 @@
-import { harnessCatalogEntry, harnessDisplayRank, harnessDriverLabel } from "@opensteer/core";
+import {
+  acpAgents,
+  acpAgentId,
+  acpKeyVariable,
+  acpModelList,
+  harnessCatalogEntry,
+  harnessDisplayRank,
+  harnessDriverLabel,
+} from "@opensteer/core";
 import type {
   HarnessInstallation,
   HarnessInstallState,
@@ -424,20 +432,43 @@ export function addAccountInitialValues(
   );
 }
 
+export function accountFieldProblem(
+  source: HarnessSourceDescriptor,
+  field: HarnessSourceField,
+  value: string,
+): string | null {
+  if (!value) return null;
+  if (field.kind === "url") return serverAddressProblem(value);
+  if (source.sourceId !== "acp-registry" && source.sourceId !== "acp-local") return null;
+  if (field.id === "agent" && !acpAgentId.safeParse(value).success)
+    return "Use a lowercase agent ID of up to 100 characters, such as github-copilot-cli.";
+  if (field.id === "keyVariable" && !acpKeyVariable.safeParse(value).success)
+    return "Use a variable name such as GEMINI_API_KEY. Enter the secret only at sign-in.";
+  if (field.id === "models" && !acpModelList.safeParse(value).success)
+    return "Use up to 255 characters per model ID and 2,048 total.";
+  return null;
+}
+
 /** Whether a value can be sent for this field; an optional one may be blank. */
-function fieldAccepts(field: HarnessSourceField, value: string): boolean {
+function fieldAccepts(
+  source: HarnessSourceDescriptor,
+  field: HarnessSourceField,
+  value: string,
+): boolean {
   if (value === "") return field.required === false;
   if (field.kind === "select") {
     return field.options?.some((option) => option.value === value) ?? false;
   }
-  return field.kind !== "url" || serverAddressProblem(value) === null;
+  return accountFieldProblem(source, field, value) === null;
 }
 
 export function addAccountComplete(
   source: HarnessSourceDescriptor,
   values: Readonly<Record<string, string>>,
 ): boolean {
-  return source.fields.every((field) => fieldAccepts(field, (values[field.id] ?? "").trim()));
+  return source.fields.every((field) =>
+    fieldAccepts(source, field, (values[field.id] ?? "").trim()),
+  );
 }
 
 export function addAccountChoice(
@@ -477,8 +508,10 @@ export function accountCreateRequest(input: {
   // An account of the lab itself is named after the engine; one that talks
   // somewhere else is named after that place — the endpoint's host when the
   // person typed one — so "openrouter.ai" never reads as "Codex 2".
-  const baseName =
-    input.choice.source.kind === "first-party"
+  const selectedAgent = input.driverKind === "acp" ? input.choice.fields.agent : undefined;
+  const baseName = selectedAgent
+    ? (acpAgents.find((entry) => entry.id === selectedAgent)?.name ?? selectedAgent)
+    : input.choice.source.kind === "first-party"
       ? input.engineName
       : (endpointAccountName(input.choice.source, input.choice.fields) ??
         input.choice.source.label);

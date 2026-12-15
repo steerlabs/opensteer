@@ -3110,9 +3110,17 @@ export async function createHostRuntime(
         // and tasks say so at once, and on resume what it held starts now.
         onAgentWork: (identity, stoppedSince) => {
           void runnerChanged(true);
-          if (stoppedSince === null)
-            for (const environmentId of identity.environmentIds)
-              wakeEnvironmentDispatch(environmentId);
+          for (const environmentId of identity.environmentIds) {
+            if (stoppedSince === null) wakeEnvironmentDispatch(environmentId);
+            if (identity.modules.agents) {
+              administrationCatalogs?.clearEnvironment(
+                environmentId,
+                identity.connectionGeneration,
+              );
+              if (stoppedSince === null) administrationCatalogs?.schedule(environmentId);
+            }
+          }
+          catalogConvergence?.wake();
         },
         onShellFullDiskAccess: async (identity, value) => {
           const changed = await store.setRunnerShellFullDiskAccess(
@@ -3569,6 +3577,29 @@ export async function createHostRuntime(
                       store.listHarnessCatalogs([environmentId]),
                     ]);
                     if (!current()) return;
+                    // Stop applies to the computer. Keep the last provider
+                    // catalog for queueing and report this boot's stopped
+                    // state without overwriting it or probing a stopped service.
+                    if (runners.areAgentsStopped(environmentId)) {
+                      administrationCatalogs?.clearEnvironment(
+                        environmentId,
+                        identity.connectionGeneration,
+                      );
+                      const stopped = allHarnesses
+                        .filter((harness) => harness.enabled)
+                        .map(({ id, driverKind }): HarnessInstanceCatalog => ({
+                          driverKind,
+                          harnessInstanceId: id,
+                          connections: [],
+                          setupMethods: [],
+                          models: [],
+                          status: "unavailable",
+                          detail:
+                            "Agents are stopped on this computer. Resume them on this computer to continue.",
+                        }));
+                      observeRunnerCatalogs(identity, environmentId, stopped, true, new Date());
+                      continue;
+                    }
                     const storedById = new Map(
                       storedCatalogs.map((record) => [record.harnessInstanceId, record.catalog]),
                     );
@@ -4074,7 +4105,10 @@ export async function createHostRuntime(
         );
         return (await store.listEnvironments())
           .map((environment) => environment.id)
-          .filter((environmentId) => runners.isAvailable(environmentId));
+          .filter(
+            (environmentId) =>
+              runners.isAvailable(environmentId) && !runners.areAgentsStopped(environmentId),
+          );
       },
       onCommitted: (environmentId, catalogs) => {
         const identity = runners.identityForEnvironment(environmentId);

@@ -1122,6 +1122,15 @@ export class RunnerRuntime {
 
   async harnessDrivers(): Promise<readonly RunnerHarnessDriver[]> {
     const drivers = this.#harnesses.listDrivers();
+    const accessModes = await Promise.all(
+      drivers.map(({ kind }) =>
+        this.#harnesses.advertisedAccessModes(
+          kind,
+          () => this.#harnessEnvironment(kind),
+          this.#installationLifetime.signal,
+        ),
+      ),
+    );
     // Always revalidate Claude's local binary version immediately (stat-keyed disk
     // cache = <1ms when unchanged, zero network calls) so `runnerCapabilities`
     // advertises up-to-date `claude-compaction-v1` even after an external upgrade,
@@ -1173,7 +1182,7 @@ export class RunnerRuntime {
       }
       this.#refreshDriverInstallation(kind);
     }
-    return drivers.map(({ kind, readiness }) => {
+    return drivers.map(({ kind, readiness }, index) => {
       const installation =
         this.#driverInstallationOperations.get(kind) ?? this.#driverInstallationFacts.get(kind);
       if (readiness.status === "unavailable") {
@@ -1197,7 +1206,7 @@ export class RunnerRuntime {
         // A runnable driver always declares at least one access mode; the Host
         // refuses every mode a driver does not advertise, so an empty list
         // would leave the engine unable to run any Thread at all.
-        accessModes: [...(this.#harnesses.driverAccessModes(kind) ?? [])],
+        accessModes: [...accessModes[index]!],
         driverKind: kind,
         ...(installation ? { installation } : {}),
         ...(capabilities?.voiceCalls ? { voiceCalls: true } : {}),

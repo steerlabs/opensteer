@@ -1,10 +1,12 @@
 import {
+  accountFieldProblem,
   addAccountAddressField,
   addAccountComplete,
   addAccountInitialValues,
   normalizeServerAddress,
   serverAddressProblem,
 } from "@opensteer/client/host";
+import { acpAgents } from "@opensteer/core";
 import type { HarnessSourceDescriptor, HarnessSourceField } from "@opensteer/protocol";
 import { useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
@@ -96,15 +98,15 @@ export function AddAccountFields(props: {
         if (field.kind === "select")
           return <SelectField field={field} form={form} key={field.id} label={label} />;
         const problem =
-          field.kind === "url" && form.touched.has(field.id) && trimmed !== ""
-            ? serverAddressProblem(trimmed)
+          form.touched.has(field.id) && trimmed !== ""
+            ? accountFieldProblem(source, field, trimmed)
             : null;
         const hint =
           problem ??
           (server && field === address
             ? `Opensteer connects from ${props.whereLabel}, so localhost is that computer.`
             : field.detail);
-        return (
+        const input = (
           <Field
             {...(hint === undefined ? {} : { hint })}
             input={{
@@ -112,9 +114,9 @@ export function AddAccountFields(props: {
               autoCorrect: false,
               keyboardType: field.kind === "url" ? "url" : "default",
               onBlur: () => {
-                if (field.kind !== "url" || trimmed === "") return;
+                if (trimmed === "") return;
                 form.setTouched((current) => new Set(current).add(field.id));
-                if (serverAddressProblem(trimmed) === null)
+                if (field.kind === "url" && serverAddressProblem(trimmed) === null)
                   form.set(field.id, normalizeServerAddress(trimmed));
               },
               onChangeText: (value) => form.set(field.id, value),
@@ -125,6 +127,18 @@ export function AddAccountFields(props: {
             key={field.id}
             label={label}
           />
+        );
+        if (source.sourceId !== "acp-registry" || field.id !== "agent") return input;
+        return (
+          <View key={field.id} style={styles.sources}>
+            {input}
+            <ChoiceMenu
+              accessibilityLabel="Choose a registry agent"
+              label="Choose an agent…"
+              choices={acpAgents.map(({ id, name }) => ({ id, title: name }))}
+              onChoose={(id) => form.set(field.id, id)}
+            />
+          </View>
         );
       })}
     </>

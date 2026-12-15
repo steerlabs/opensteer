@@ -66,11 +66,13 @@ import type {
   AcpErrorContext,
   AcpHeldAssistantDecision,
   AcpHarnessOptions,
+  AcpInspectionSnapshot,
   AcpNormalizedUpdate,
   AcpPermissionChoice,
   AcpPermissionOption,
   AcpPermissionRequest,
   AcpPromptOutcomeCheck,
+  AcpProtocolVersion,
   AcpSessionSnapshot,
   AcpToolCall,
 } from "./types.js";
@@ -171,17 +173,31 @@ type PendingInteraction = { readonly root: boolean } & (
     }
 );
 
+type SessionConfiguration = Pick<AcpHarnessOptions, "hooks" | "policy">;
+type Negotiation = {
+  onInitialized?(version: AcpProtocolVersion): void;
+  retryInitialization?(error: unknown): SessionConfiguration | undefined;
+};
+
+/** Local and registry agents can negotiate a new protocol after updates.
+ * Stateful extension handlers live for exactly one ACP connection. */
+type AdapterOptions =
+  | AcpHarnessOptions
+  | (Omit<AcpHarnessOptions, "policy" | "hooks"> & {
+      forSession(context: HarnessSessionContext): SessionConfiguration & Negotiation;
+    });
+
 /** Shared process and native-session owner for ACP engine drivers. */
 export class AcpHarnessAdapter implements HarnessAdapter {
   readonly capabilities: AcpHarnessOptions["capabilities"];
   readonly instanceId: HarnessInstanceId;
   readonly #dependencies: Required<AcpHarnessDependencies>;
-  readonly #options: AcpHarnessOptions;
+  readonly #options: AdapterOptions;
   readonly #sessions: HarnessSessionRegistry<AcpHarnessSession>;
 
   constructor(
     instanceId: HarnessInstanceId,
-    options: AcpHarnessOptions,
+    options: AdapterOptions,
     dependencies: AcpHarnessDependencies = {},
   ) {
     this.capabilities = options.capabilities;
@@ -216,8 +232,12 @@ export class AcpHarnessAdapter implements HarnessAdapter {
     return this.#sessions.close();
   }
 
-  #open(context: HarnessSessionContext, mode: OpenMode): Promise<AcpHarnessSession> {
-    return AcpHarnessSession.open(this.#options, this.#dependencies, context, mode, (session) =>
+  async #open(context: HarnessSessionContext, mode: OpenMode): Promise<AcpHarnessSession> {
+    const options =
+      "forSession" in this.#options
+        ? { ...this.#options, ...this.#options.forSession(context) }
+        : this.#options;
+    return AcpHarnessSession.open(options, this.#dependencies, context, mode, (session) =>
       this.#sessions.release(session),
     );
   }
@@ -301,7 +321,7 @@ class AcpHarnessSession implements HarnessSession {
   }
 
   static async open(
-    options: AcpHarnessOptions,
+    { retryInitialization, ...options }: AcpHarnessOptions & Negotiation,
     dependencies: Required<AcpHarnessDependencies>,
     context: HarnessSessionContext,
     mode: OpenMode,
@@ -338,12 +358,28 @@ class AcpHarnessSession implements HarnessSession {
       sanitizer,
       onClose,
     );
+    let inspection: AcpInspectionSnapshot | undefined;
     try {
-      await session.#initialize(mode);
+      inspection = await session.#initialize();
+      options.onInitialized?.(options.policy.protocolVersion);
+      await session.#startOrResume(mode, inspection);
       session.#opening = false;
       return session;
     } catch (error) {
       await session.#stop(false);
+      // Only the handshake is safe to retry. The replacement gets fresh hooks
+      // and no retry callback, so even two incompatible versions stop here.
+      if (!inspection && !context.signal.aborted) {
+        const fallback = retryInitialization?.(error);
+        if (fallback)
+          return AcpHarnessSession.open(
+            { ...options, ...fallback },
+            dependencies,
+            context,
+            mode,
+            onClose,
+          );
+      }
       throw session.#classifyError(error, {
         operation: mode.type === "resume" ? "resume" : "new",
         stderrTail: session.#stderrTail(),
@@ -1011,7 +1047,7 @@ class AcpHarnessSession implements HarnessSession {
     return (this.#stopPromise ??= this.#stop(true));
   }
 
-  async #initialize(mode: OpenMode): Promise<void> {
+  async #initialize(): Promise<AcpInspectionSnapshot> {
     const inspection = await this.#client.initialize({
       capabilities: this.#options.policy.clientCapabilities,
       deadlineMs: this.#options.policy.initializeDeadlineMs,
@@ -1027,6 +1063,10 @@ class AcpHarnessSession implements HarnessSession {
         message: `ACP engine negotiated protocol ${inspection.protocolVersion}, expected ${this.#options.policy.protocolVersion}`,
       });
     }
+    return inspection;
+  }
+
+  async #startOrResume(mode: OpenMode, inspection: AcpInspectionSnapshot): Promise<void> {
     if (this.#options.policy.eagerAuthentication) {
       const method = this.#options.hooks.authenticationMethod?.(this.#context, inspection);
       if (method) await this.#client.authenticate(method, this.#lifetime.signal);
@@ -1042,12 +1082,29 @@ class AcpHarnessSession implements HarnessSession {
     if (mode.type === "start") {
       snapshot = await this.#client.newSession(environment, this.#lifetime.signal);
     } else {
-      this.#replaying = this.#options.policy.resume.suppressReplay;
+      let resume = this.#options.policy.resume;
+      if (resume === "discover") {
+        const capabilities = inspection.agentCapabilities;
+        const sessions = capabilities.sessionCapabilities;
+        if (inspection.protocolVersion === 2 || (isRecord(sessions) && isRecord(sessions.resume))) {
+          resume = { method: "resume", suppressReplay: false };
+        } else if (capabilities.loadSession === true) {
+          resume = { method: "load", suppressReplay: true };
+        } else {
+          // The Host can reconstruct the thread from its portable history.
+          throw new OpensteerError({
+            code: harnessSessionBrokenFailureCode,
+            retryable: true,
+            message: "This ACP agent cannot reopen a previous session.",
+          });
+        }
+      }
+      this.#replaying = resume.suppressReplay;
       try {
         snapshot = await this.#client.resumeSession(
           mode.reference,
           environment,
-          this.#options.policy.resume,
+          resume,
           this.#lifetime.signal,
         );
       } catch (error) {
@@ -1087,13 +1144,16 @@ class AcpHarnessSession implements HarnessSession {
   async #configureSession(snapshot: AcpSessionSnapshot): Promise<void> {
     const signal = this.#lifetime.signal;
     const sessionId = snapshot.sessionId;
-    const modeId = this.#options.policy.accessModeIds[this.#context.accessMode];
-    if (snapshot.modes?.availableModes.some((mode) => mode.id === modeId)) {
+    const policy = this.#options.policy.model;
+    if (policy.type === "discovered") {
+      return policy.configure(this.#client, snapshot, this.#context, signal);
+    }
+    const modeId = this.#options.policy.accessModeIds?.[this.#context.accessMode];
+    if (modeId && snapshot.modes?.availableModes.some((mode) => mode.id === modeId)) {
       await this.#client.setMode(sessionId, modeId, signal);
     }
     const selection = this.#context.modelSelection;
     const modelId = selection.nativeModelId ?? selection.modelId;
-    const policy = this.#options.policy.model;
     if (policy.type === "set-model") {
       const effort = policy.effortOptionId ? selection.options[policy.effortOptionId] : undefined;
       await this.#client.setModel(

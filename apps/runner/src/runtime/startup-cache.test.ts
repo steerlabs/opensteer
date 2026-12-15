@@ -22,7 +22,9 @@ describe("RunnerStartupCache", () => {
     await writeFile(fakeNode, "node-v1", { mode: 0o755 });
 
     const first = await RunnerStartupCache.load(root);
-    expect(await first.isNodeVerified(fakeNode)).toBe(false);
+    expect(first.isNodeFingerprintVerified(await first.executableFingerprint(fakeNode))).toBe(
+      false,
+    );
     expect(first.macDeviceForm("Mac15,9")).toBeUndefined();
     expect(first.get("claude\0key")).toBeUndefined();
 
@@ -33,13 +35,17 @@ describe("RunnerStartupCache", () => {
 
     const reloaded = await RunnerStartupCache.load(root);
     expect(reloaded.get("claude\0key")).toBe("2.1.100");
-    expect(await reloaded.isNodeVerified(fakeNode)).toBe(true);
+    expect(reloaded.isNodeFingerprintVerified(await reloaded.executableFingerprint(fakeNode))).toBe(
+      true,
+    );
     expect(reloaded.macDeviceForm("Mac15,9")).toBe("laptop");
     expect(reloaded.macDeviceForm("Mac16,1")).toBeUndefined();
 
     // Modifying the binary invalidates its stat-keyed Node verification automatically.
     await writeFile(fakeNode, "node-v2-upgraded", { mode: 0o755 });
-    expect(await reloaded.isNodeVerified(fakeNode)).toBe(false);
+    expect(reloaded.isNodeFingerprintVerified(await reloaded.executableFingerprint(fakeNode))).toBe(
+      false,
+    );
   });
 
   it("falls back cleanly when the cache file is corrupt", async () => {
@@ -64,7 +70,9 @@ describe("RunnerStartupCache", () => {
     const before = await cache.executableFingerprint(fakeNode);
     await writeFile(fakeNode, "node-v2-swapped-mid-verify", { mode: 0o755 });
     await cache.recordNodeVerified(fakeNode, before);
-    expect(await cache.isNodeVerified(fakeNode)).toBe(false);
+    expect(cache.isNodeFingerprintVerified(await cache.executableFingerprint(fakeNode))).toBe(
+      false,
+    );
   });
 
   it("refuses to certify an executable when the pre-verify fingerprint was undefined (M5)", async () => {
@@ -77,6 +85,8 @@ describe("RunnerStartupCache", () => {
     expect(before).toBeUndefined();
     await writeFile(missingNode, "node-appeared-later", { mode: 0o755 });
     await cache.recordNodeVerified(missingNode, before);
-    expect(await cache.isNodeVerified(missingNode)).toBe(false);
+    expect(cache.isNodeFingerprintVerified(await cache.executableFingerprint(missingNode))).toBe(
+      false,
+    );
   });
 });

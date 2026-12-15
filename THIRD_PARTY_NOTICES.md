@@ -12,6 +12,10 @@ Portions of the engine drivers in `packages/harness-claude`, `packages/harness-c
 `apps/mobile/src/ui/composer-editor-revision.ts`, and the live Markdown scanner in
 `apps/host/src/runtime/markdown-live-boundary.ts` are adapted from T3 Code.
 
+The registry, Copilot event handling, and Kiro and fx conventions in
+`packages/harness-acp` adapt the corresponding T3 Code providers at
+[68239d8](https://github.com/pingdotgg/t3code/tree/68239d8575aff2d26c44fd49f0011aba7d4661b7/packages).
+
 The desktop app's Windows and Linux support is adapted in part from T3 Code's desktop app: the
 AppImage environment cleanup in `packages/shared/src/appImageEnv.ts`, and the Linux secret-storage
 selection, desktop entry escaping and AppImage child process cleanup in

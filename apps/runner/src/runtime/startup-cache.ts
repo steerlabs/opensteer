@@ -101,10 +101,6 @@ export class RunnerStartupCache implements EngineVersionCache {
     return fingerprint !== undefined && this.#data.verifiedNode?.fingerprint === fingerprint;
   }
 
-  async isNodeVerified(executable: string): Promise<boolean> {
-    return this.isNodeFingerprintVerified(await executableFingerprint(executable));
-  }
-
   async recordNodeVerified(executable: string, expectedFingerprint?: string): Promise<void> {
     // When the caller explicitly supplied a pre-verification fingerprint slot and
     // it was unavailable (`undefined`), refuse to certify a subsequently appearing file.

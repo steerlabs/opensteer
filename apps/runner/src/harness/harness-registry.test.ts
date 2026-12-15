@@ -72,6 +72,15 @@ describe("Runner harness registry", () => {
     expect(
       Object.fromEntries(harnesses.listDrivers().map(({ kind, readiness }) => [kind, readiness])),
     ).toEqual({
+      acp: expect.objectContaining({ status: "runtime-check" }),
+      kiro: {
+        reason: `Kiro's CLI is not installed on this computer. Install it from https://kiro.dev/docs/cli/. ${finds}`,
+        status: "unavailable",
+      },
+      fx: {
+        reason: `fx's CLI is not installed on this computer. Install it from https://fx.sh. ${finds}`,
+        status: "unavailable",
+      },
       antigravity: expect.objectContaining({ status: "runtime-check" }),
       claude: { reason: claudeInstallGuidance, status: "unavailable" },
       codex: expect.objectContaining({ status: "runtime-check" }),
@@ -106,21 +115,29 @@ describe("Runner harness registry", () => {
     ).toContain("anthropic");
   });
 
-  it("declares the access modes every catalog engine can enforce", () => {
+  it("advertises the declared access modes without probing engines that use static modes", async () => {
     const harnesses = createHarnessRegistry(harnessExecutables, harnessRuntime);
+    const environment = vi.fn(async () => ({}));
+    const { signal } = new AbortController();
 
     // How far an engine can enforce the provider-neutral modes is the driver's
     // own statement, so this checks that every catalog kind registers and
     // declares a non-empty subset rather than restating each driver's list.
     const modes = ["approval-required", "auto-accept-edits", "auto", "full-access"];
     for (const entry of harnessCatalog) {
-      const declared = harnesses.driverAccessModes(HarnessIdSchema.parse(entry.kind));
+      const kind = HarnessIdSchema.parse(entry.kind);
+      const declared = harnesses.driverAccessModes(kind);
       expect({
         declaresOnlyKnownModes: declared?.every((mode) => modes.includes(mode)),
         kind: entry.kind,
         registered: (declared?.length ?? 0) > 0,
       }).toEqual({ declaresOnlyKnownModes: true, kind: entry.kind, registered: true });
+      // Only fx discovers additional modes from its installed version.
+      if (entry.kind !== "fx") {
+        expect(await harnesses.advertisedAccessModes(kind, environment, signal)).toEqual(declared);
+      }
     }
+    expect(environment).not.toHaveBeenCalled();
     // Codex and Claude Code translate all four explicitly, so nothing a Host
     // admits for them is refused.
     for (const kind of ["codex", "claude"]) {
