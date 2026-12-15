@@ -15,8 +15,14 @@ import type { SettingsFormProps } from "./settings-form.types.js";
  *   nothing.
  */
 
+// Settings rows draw their glyphs as Material Symbols on Android.
+vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
 vi.mock("react-native", () => ({ Linking: { openURL: vi.fn() } }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("react-native-worklets", () => ({
+  scheduleOnRN: (fn: (...args: unknown[]) => void, ...args: unknown[]) => fn(...args),
+  scheduleOnUI: (fn: () => void) => fn(),
+}));
 vi.mock("../theme.js", () => ({ color: new Proxy({}, { get: () => "#000000" }) }));
 vi.mock(
   "@expo/ui/jetpack-compose",

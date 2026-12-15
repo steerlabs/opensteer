@@ -5,14 +5,42 @@ import {
   IntegrationAuthorizationCancelledError,
 } from "@opensteer/client/integrations";
 
+/** How the session opens, in `expo-web-browser`'s own option names. */
+export interface AuthorizationSessionOptions {
+  readonly preferEphemeralSession: boolean;
+  /**
+   * Android's Custom Tab: its toolbar, its navigation bar and its page title. (`controlsColor` is
+   * iOS's Safari view only; a Custom Tab has no such option.)
+   */
+  readonly toolbarColor?: string;
+  readonly secondaryToolbarColor?: string;
+  readonly showTitle?: boolean;
+}
+
 /** `expo-web-browser`'s authentication session, as this adapter needs it. */
 export interface AuthorizationSessionOpener {
   dismissAuthSession(): void;
   openAuthSessionAsync(
     url: string,
     redirectUrl: string,
-    options: { readonly preferEphemeralSession: boolean },
+    options: AuthorizationSessionOptions,
   ): Promise<{ readonly type: string; readonly url?: string }>;
+}
+
+/**
+ * The session's options on `platform` (`Platform.OS`). The system browser's cookies are shared
+ * (see `createAuthorizationBrowser`). Android opens a Chrome Custom Tab, which would otherwise
+ * draw Chrome's white toolbar over a dark app: it takes the app's ground and says the page's
+ * title; Chrome tints its controls to contrast with that toolbar. iOS's authentication session has no such chrome to style.
+ */
+export function authorizationSessionOptions(platform?: string): AuthorizationSessionOptions {
+  if (platform !== "android") return { preferEphemeralSession: false };
+  return {
+    preferEphemeralSession: false,
+    toolbarColor: "#080808",
+    secondaryToolbarColor: "#171717",
+    showTitle: true,
+  };
 }
 
 /**
@@ -31,15 +59,19 @@ export function createAuthorizationBrowser(options: {
   readonly broker: { accept(url: string): boolean; settled(): Promise<void> };
   readonly browser: AuthorizationSessionOpener;
   readonly oauth: NativeOAuthIdentity;
+  /** `Platform.OS`, which chooses the session's look (`authorizationSessionOptions`). */
+  readonly platform?: string;
 }): (url: string, callback?: string) => Promise<void> {
   return async (url, callback) => {
     const redirect = authorizationRedirectOf(url, options.oauth, callback);
     // Host OAuth may federate to the Account immediately after Account OAuth.
     // Sharing the system browser's cookies turns that second trip into a
     // redirect instead of asking the person to authenticate twice.
-    const result = await options.browser.openAuthSessionAsync(url, redirect, {
-      preferEphemeralSession: false,
-    });
+    const result = await options.browser.openAuthSessionAsync(
+      url,
+      redirect,
+      authorizationSessionOptions(options.platform),
+    );
     // Typed, so the screen says "cancelled" from the failure's reason, never from its words.
     if (result.type !== "success") throw new IntegrationAuthorizationCancelledError();
     if (result.url === undefined || !options.broker.accept(result.url)) {
@@ -54,6 +86,8 @@ export function createAuthorizationBrowser(options: {
 /** Opens a provider flow that returns its attempt and optional finish proof to this app. */
 export function createIntegrationAuthorizationBrowser(options: {
   readonly browser: AuthorizationSessionOpener;
+  /** `Platform.OS`, which chooses the session's look (`authorizationSessionOptions`). */
+  readonly platform?: string;
 }): (url: string, signal?: AbortSignal) => Promise<string> {
   return async (url, signal) => {
     let launch: URL;
@@ -82,7 +116,7 @@ export function createIntegrationAuthorizationBrowser(options: {
       options.browser.openAuthSessionAsync(
         launch.toString(),
         opensteerMobileIntegrationAuthorizationCallback,
-        { preferEphemeralSession: false },
+        authorizationSessionOptions(options.platform),
       ),
       aborted,
     ]).finally(() => signal?.removeEventListener("abort", abort));

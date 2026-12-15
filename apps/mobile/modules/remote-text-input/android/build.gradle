@@ -9,6 +9,7 @@ android {
   defaultConfig {
     versionCode 1
     versionName '1.0.0'
+    consumerProguardFiles 'consumer-proguard-rules.pro'
     testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
   }
 }

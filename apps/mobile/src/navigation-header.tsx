@@ -54,7 +54,7 @@ export function headerActions(props: {
   readonly left?: HeaderActionSpec;
   readonly right?: HeaderActionSpec;
 }): NativeStackNavigationOptions {
-  const left = props.left === undefined ? null : <HeaderAction {...props.left} />;
+  const left = props.left === undefined ? null : <HeaderAction {...props.left} leading />;
   const right = props.right === undefined ? null : <HeaderAction {...props.right} />;
   return {
     ...(left === null
@@ -268,7 +268,7 @@ function MenuHeaderButton(
   );
 }
 
-function HeaderAction(props: HeaderActionSpec): ReactNode {
+function HeaderAction(props: HeaderActionSpec & { readonly leading?: boolean }): ReactNode {
   return (
     <Pressable
       accessibilityHint={props.accessibilityHint}
@@ -277,7 +277,7 @@ function HeaderAction(props: HeaderActionSpec): ReactNode {
       disabled={props.disabled}
       hitSlop={space[8]}
       onPress={props.onPress}
-      style={styles.headerAction}
+      style={[styles.headerAction, props.leading === true && styles.leadingAction]}
     >
       {/* The native header is a fixed height and its side slots a fixed width,
           so its labels are the one place text stops growing before the control
@@ -298,6 +298,9 @@ const styles = StyleSheet.create({
   leading: { flexDirection: "row", alignItems: "center" },
   talk: { alignItems: "center", height: 48, justifyContent: "center", width: 48 },
   headerAction: { justifyContent: "center", minHeight: touchTarget },
+  // Android's header sets a leading action's words straight against the title: a gap keeps a
+  // "Settings" from running into a title such as "Choose where to open Opensteer".
+  leadingAction: { marginRight: Platform.OS === "android" ? space[16] : 0 },
   // Material's own icon button: a 48-point target around a 24-point glyph.
   menu: {
     alignItems: "center",

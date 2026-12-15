@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { act, type ReactNode } from "react";
+import { act, type ReactNode, type Ref } from "react";
 import { AccessibilityInfo } from "react-native";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +18,9 @@ import type {
 } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 
+/** The menus opened without a touch of their own (`show()`), by the choices they hold. */
+const shownMenus = vi.hoisted(() => [] as string[]);
+
 vi.mock("./settings/engine-mark.js", () => ({ EngineMark: () => null }));
 vi.mock("react-native", () => {
   type Children = { readonly children?: ReactNode };
@@ -31,6 +34,7 @@ vi.mock("react-native", () => {
       props: Children & {
         readonly accessibilityLabel?: string;
         readonly accessibilityState?: { readonly expanded?: boolean };
+        readonly onLongPress?: () => void;
         readonly onPress?: () => void;
       },
     ) => (
@@ -38,6 +42,8 @@ vi.mock("react-native", () => {
         aria-expanded={props.accessibilityState?.expanded}
         aria-label={props.accessibilityLabel}
         onClick={props.onPress}
+        // A hold, as a test can fire one.
+        onContextMenu={props.onLongPress}
       >
         {props.children}
       </button>
@@ -59,26 +65,35 @@ vi.mock("../ui/motion.js", () => ({
   exit: undefined,
   move: undefined,
 }));
-vi.mock("@expo/ui/community/menu", () => ({
-  MenuView: (props: {
-    readonly children?: ReactNode;
-    readonly actions: readonly { id: string; title: string }[];
-    readonly onPressAction?: (event: { nativeEvent: { event: string } }) => void;
-  }) => (
-    <div>
-      {props.children}
-      {props.actions.map((action) => (
-        <button
-          data-menu-action={action.id}
-          key={action.id}
-          onClick={() => props.onPressAction?.({ nativeEvent: { event: action.id } })}
-        >
-          {action.title}
-        </button>
-      ))}
-    </div>
-  ),
-}));
+vi.mock("@expo/ui/community/menu", async () => {
+  const { useImperativeHandle } = await import("react");
+  return {
+    MenuView: (props: {
+      readonly children?: ReactNode;
+      readonly actions: readonly { id: string; title: string }[];
+      readonly onPressAction?: (event: { nativeEvent: { event: string } }) => void;
+      readonly ref?: Ref<{ show(): void }>;
+    }) => {
+      useImperativeHandle(props.ref, () => ({
+        show: () => shownMenus.push(props.actions.map((action) => action.id).join(",")),
+      }));
+      return (
+        <div>
+          {props.children}
+          {props.actions.map((action) => (
+            <button
+              data-menu-action={action.id}
+              key={action.id}
+              onClick={() => props.onPressAction?.({ nativeEvent: { event: action.id } })}
+            >
+              {action.title}
+            </button>
+          ))}
+        </div>
+      );
+    },
+  };
+});
 vi.mock("../ui/primitives.js", () => ({
   AppText: ({ children }: { readonly children?: ReactNode }) => <span>{children}</span>,
   monoFontFamily: "monospace",
@@ -132,6 +147,7 @@ afterEach(() => {
   for (const client of clients.splice(0)) client.dispose();
   document.body.replaceChildren();
   vi.restoreAllMocks();
+  shownMenus.length = 0;
 });
 
 /** The Host's tasks with `tasks` in place of its first, and `waiting` on the reader. */
@@ -300,6 +316,33 @@ describe("a task's row on a phone", () => {
     expect(cancel).not.toHaveBeenCalled();
     await act(async () => node.querySelector<HTMLButtonElement>("[data-confirm]")!.click());
     expect(cancel).toHaveBeenCalledExactlyOnceWith(tasks[0]!.id);
+  });
+
+  it("opens the task's menu from a hold on its row on Android, where the row takes the touch", async () => {
+    const { Platform } = await import("react-native");
+    const platform = Platform.OS;
+    try {
+      Object.assign(Platform, { OS: "android" });
+      const { node } = await linesFor((seeded) => [
+        variant(seeded, 0, { currentRunStatus: "running" }),
+      ]);
+      await act(async () =>
+        card(node).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })),
+      );
+      expect(shownMenus).toEqual(["open,stop"]);
+    } finally {
+      Object.assign(Platform, { OS: platform });
+    }
+  });
+
+  it("leaves a hold on the row to iOS's own context menu", async () => {
+    const { node } = await linesFor((seeded) => [
+      variant(seeded, 0, { currentRunStatus: "running" }),
+    ]);
+    await act(async () =>
+      card(node).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })),
+    );
+    expect(shownMenus).toEqual([]);
   });
 
   it("answers Stop out of reach under the task, without asking or sending", async () => {

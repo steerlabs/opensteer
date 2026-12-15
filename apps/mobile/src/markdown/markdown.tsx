@@ -1,4 +1,4 @@
-import { MenuView, type MenuComponentRef } from "@expo/ui/community/menu";
+import { MenuView, type MenuComponentRef } from "../ui/platform-menu.js";
 import { useTranscriptImages } from "@opensteer/client/react";
 import { SelectableText } from "@opensteer/mobile-selectable-text";
 import { classifyMarkdownImageSource } from "@opensteer/shared/markdownImages";

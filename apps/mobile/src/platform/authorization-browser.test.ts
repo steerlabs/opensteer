@@ -11,7 +11,9 @@ import {
   authorizationRedirectOf,
   createAuthorizationBrowser,
   createIntegrationAuthorizationBrowser,
+  authorizationSessionOptions,
   type AuthorizationSessionOpener,
+  type AuthorizationSessionOptions,
 } from "./authorization-browser.js";
 import { IntegrationAuthorizationCancelledError } from "@opensteer/client/integrations";
 
@@ -32,7 +34,7 @@ class FakeBrowser implements AuthorizationSessionOpener {
   }
   result: { readonly type: string; readonly url?: string } = { type: "dismiss" };
   opened: {
-    readonly options: { readonly preferEphemeralSession: boolean };
+    readonly options: AuthorizationSessionOptions;
     readonly redirect: string;
     readonly url: string;
   }[] = [];
@@ -40,7 +42,7 @@ class FakeBrowser implements AuthorizationSessionOpener {
   async openAuthSessionAsync(
     url: string,
     redirectUrl: string,
-    options: { readonly preferEphemeralSession: boolean },
+    options: AuthorizationSessionOptions,
   ) {
     this.opened.push({ options, redirect: redirectUrl, url });
     return this.result;
@@ -132,6 +134,29 @@ describe("createIntegrationAuthorizationBrowser", () => {
     await expect(open("https://host.example/launch")).rejects.toThrow(/cancelled/u);
     browser.result = { type: "success", url: oauth.accountCallback };
     await expect(open("https://host.example/launch")).rejects.toThrow(/integration attempt/u);
+  });
+});
+
+describe("authorizationSessionOptions", () => {
+  it("draws Android's Custom Tab in the app's dark chrome", () => {
+    expect(authorizationSessionOptions("android")).toEqual({
+      preferEphemeralSession: false,
+      toolbarColor: "#080808",
+      secondaryToolbarColor: "#171717",
+      showTitle: true,
+    });
+  });
+
+  it("leaves iOS's authentication session as it was", () => {
+    expect(authorizationSessionOptions("ios")).toEqual({ preferEphemeralSession: false });
+    expect(authorizationSessionOptions()).toEqual({ preferEphemeralSession: false });
+  });
+
+  it("opens Android's integration sign-in with those colours", async () => {
+    const browser = new FakeBrowser();
+    const open = createIntegrationAuthorizationBrowser({ browser, platform: "android" });
+    await expect(open("https://host.example/launch")).rejects.toThrow(/cancelled/u);
+    expect(browser.opened[0]?.options).toEqual(authorizationSessionOptions("android"));
   });
 });
 

@@ -2,6 +2,8 @@ package com.opensteer.phonebrowser
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.MutableContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -111,10 +113,10 @@ internal class PhoneBrowserPool(
   private val emit: (String, Map<String, Any?>) -> Unit
 ) {
   val main = Handler(Looper.getMainLooper())
+  private val appContext: Context = context.applicationContext ?: context
   val ledger = PoolLedger()
   val tabs = linkedMapOf<String, NativeTab>()
-  private val hosts = mutableMapOf<String, PhoneBrowserPoolHost>()
-  private val hostReady = mutableMapOf<String, CompletableFuture<Unit>>()
+  private val hostRegistry = HostRegistry<PhoneBrowserPoolHost>()
   private val pictures = linkedSetOf<PhoneBrowserPicture>()
   private var covered: FrameLayout? = null
   private var privacyCover: View? = null
@@ -136,20 +138,19 @@ internal class PhoneBrowserPool(
   var fixture: ((String) -> String?)? = null
 
   fun register(host: PhoneBrowserPoolHost) {
-    hosts[host.hostId] = host
-    if (host.isAttachedToWindow && host.width > 0 && host.height > 0) {
-      hostReady.getOrPut(host.hostId) { CompletableFuture() }.complete(Unit)
-      host.ready()
-    }
+    val ready = hostRegistry.register(
+      id = host.hostId,
+      host = host,
+      attached = host.isAttachedToWindow,
+      ready = host.isAttachedToWindow && host.width > 0 && host.height > 0,
+    )
+    if (ready) host.ready()
   }
 
   fun detach(host: PhoneBrowserPoolHost) {
-    if (hosts[host.hostId] !== host) return
-    hosts.remove(host.hostId)
-    hostReady.remove(host.hostId)
+    hostRegistry.detach(host)
     tabs.values.filter { it.view?.parent === host.frame }.forEach { tab ->
-      if (foreground) moveCovered(tab)
-      else { tab.view?.let(::detachView); tab.hostId = null }
+      parkOrCover(tab, preferCovered = foreground)
     }
   }
 
@@ -285,7 +286,7 @@ internal class PhoneBrowserPool(
     tab.marker = UUID.randomUUID().toString()
     tab.documentId = null
     tab.navigationVersion++
-    val browser = object : WebView(context) {
+    val browser = object : WebView(MutableContextWrapper(appContext)) {
       override fun overScrollBy(deltaX: Int, deltaY: Int, scrollX: Int, scrollY: Int, scrollRangeX: Int, scrollRangeY: Int, maxOverScrollX: Int, maxOverScrollY: Int, isTouchEvent: Boolean): Boolean {
         tab.presented?.overscrolled(deltaY, scrollY)
         return super.overScrollBy(deltaX, deltaY, scrollX, scrollY, scrollRangeX, scrollRangeY, maxOverScrollX, maxOverScrollY, isTouchEvent)
@@ -437,7 +438,9 @@ internal class PhoneBrowserPool(
           construct(tab, coveredPlace = wasLive && host == null)
           tab.live = wasLive
           if (host != null) {
-            host.present(tab, tab.view!!)
+            val fresh = tab.view!!
+            liveActivity(host.context)?.let { bindContext(fresh, it) } ?: unbindContext(fresh)
+            host.present(tab, fresh)
             tab.hostId = hostId
           }
         } catch (_: Throwable) {
@@ -477,7 +480,7 @@ internal class PhoneBrowserPool(
   }
 
   fun canTakeFocus(browser: WebView): Boolean {
-    val owner = activity() ?: return false
+    val owner = liveActivity() ?: return false
     if (!owner.window.decorView.hasWindowFocus()) return false
     val focused = owner.currentFocus ?: return true
     var current: View? = focused
@@ -534,7 +537,7 @@ internal class PhoneBrowserPool(
   }
 
   fun mount(epoch: Int, tabId: String, hostId: String, generation: Int) {
-    await(ui(epoch) { hostReady.getOrPut(hostId) { CompletableFuture() } })
+    await(ui(epoch) { hostRegistry.awaitReady(hostId) })
     val tab = ui(epoch) {
       val tab = tabs[tabId] ?: throw BrowserFailure("target-closed")
       if (generation < tab.presentationGeneration) throw BrowserFailure("stale-presentation")
@@ -542,7 +545,7 @@ internal class PhoneBrowserPool(
     }
     revive(epoch, tabId) {
       if (generation < tab.presentationGeneration) throw BrowserFailure("stale-presentation")
-      val host = hosts[hostId] ?: throw BrowserFailure("host-not-ready")
+      val host = hostRegistry.get(hostId) ?: throw BrowserFailure("host-not-ready")
       if (!host.isAttachedToWindow) throw BrowserFailure("host-not-ready")
       val browser = tab.view!!
       val needsReattach = MountAttachmentPolicy.needsReattach(
@@ -552,10 +555,21 @@ internal class PhoneBrowserPool(
         requestedHostId = hostId,
         actualParentMatchesHost = host.isPresenting(tab, browser),
       )
+      val owner = liveActivity(host.context)
       if (needsReattach) {
+        host.currentTabId()?.takeIf { it != tab.id }?.let { previousId ->
+          tabs[previousId]?.let { previous ->
+            if (previous.view?.parent === host.frame) {
+              previous.view?.let(::detachView)
+              previous.hostId = null
+            }
+          }
+        }
         detachView(browser)
+        if (owner != null) bindContext(browser, owner) else unbindContext(browser)
         host.present(tab, browser)
       } else {
+        if (owner != null) bindContext(browser, owner) else unbindContext(browser)
         host.ensurePresented(tab, browser)
       }
       size(browser, host.pageSize.first, host.pageSize.second)
@@ -628,23 +642,142 @@ internal class PhoneBrowserPool(
     ledger.retain(tab.id).forEach { discarded -> destroyView(tabs.getValue(discarded)) }
   }
 
-  private fun moveCovered(tab: NativeTab) {
-    if (!foreground) throw BrowserFailure("foreground-required")
-    val browser = tab.view ?: return
-    val root = covered ?: FrameLayout(context).also { holder ->
-      val decor = activity()?.window?.decorView as? ViewGroup ?: throw BrowserFailure("foreground-required")
+  private fun unwrapActivity(ctx: Context?): Activity? {
+    var current = ctx
+    while (current is ContextWrapper) {
+      if (current is Activity) return current
+      current = current.baseContext
+    }
+    return current as? Activity
+  }
+
+  private fun isActivityGone(ctx: Context?): Boolean {
+    val owner = unwrapActivity(ctx) ?: return false
+    return owner.isFinishing || owner.isDestroyed
+  }
+
+  private fun liveActivity(candidate: Context? = null): Activity? =
+    activity()?.takeIf { !it.isFinishing && !it.isDestroyed }
+      ?: unwrapActivity(candidate)?.takeIf { !it.isFinishing && !it.isDestroyed }
+
+  private fun bindContext(browser: WebView, owner: Activity) {
+    (browser.context as? MutableContextWrapper)?.baseContext = owner
+  }
+
+  private fun unbindContext(browser: WebView) {
+    (browser.context as? MutableContextWrapper)?.baseContext = appContext
+  }
+
+  private fun ensureCoveredRoot(owner: Activity, decor: ViewGroup): FrameLayout {
+    val existing = covered
+    if (existing != null && existing.parent === decor && unwrapActivity(existing.context) === owner && !isActivityGone(existing.context)) {
+      return existing
+    }
+    if (existing != null) {
+      releaseCoveredRoot(existing)
+    }
+    return FrameLayout(owner).also { holder ->
       decor.addView(holder, 0, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
       covered = holder
     }
+  }
+
+  private fun releaseCoveredRoot(holder: FrameLayout) {
+    for (index in holder.childCount - 1 downTo 0) {
+      val slot = holder.getChildAt(index) as? ViewGroup ?: continue
+      for (childIndex in slot.childCount - 1 downTo 0) {
+        val child = slot.getChildAt(childIndex)
+        if (child is WebView) {
+          slot.endViewTransition(child)
+          slot.removeView(child)
+          unbindContext(child)
+        }
+      }
+    }
+    holder.removeAllViews()
+    (holder.parent as? ViewGroup)?.removeView(holder)
+    if (covered === holder) covered = null
+  }
+
+  private fun releaseCoveredRootIfEmpty() {
+    val holder = covered ?: return
+    if (CoveredRootPolicy.shouldRelease(holder.childCount, isActivityGone(holder.context))) {
+      releaseCoveredRoot(holder)
+    }
+  }
+
+  /**
+   * Non-throwing detachment helper for framework detach and lifecycle suspension callbacks:
+   * keeps a live foreground tab covered only when a valid live Activity window exists, and
+   * otherwise detaches cleanly and resets `MutableContextWrapper.baseContext` to `appContext`.
+   */
+  private fun parkOrCover(tab: NativeTab, preferCovered: Boolean) {
+    val disposition = HostDetachPolicy.decide(
+      foreground = preferCovered,
+      tabLive = tab.live,
+      hasLiveActivity = liveActivity() != null,
+    )
+    if (disposition == DetachDisposition.MOVE_COVERED && tryMoveCovered(tab)) {
+      return
+    }
+    tab.view?.let(::detachView)
+    tab.hostId = null
+  }
+
+  private fun tryMoveCovered(tab: NativeTab): Boolean {
+    if (!foreground) return false
+    val browser = tab.view ?: return true
+    val owner = liveActivity() ?: return false
+    val decor = owner.window?.decorView as? ViewGroup ?: return false
+    val targetWidth = browser.width.takeIf { it > 0 } ?: tab.width
+    val targetHeight = browser.height.takeIf { it > 0 } ?: tab.height
+    if (targetWidth <= 0 || targetHeight <= 0) return false
     detachView(browser)
-    val slot = FrameLayout(context)
-    root.addView(slot, FrameLayout.LayoutParams(browser.width.takeIf { it > 0 } ?: tab.width, browser.height.takeIf { it > 0 } ?: tab.height))
+    val root = ensureCoveredRoot(owner, decor)
+    bindContext(browser, owner)
+    val slot = FrameLayout(owner)
+    root.addView(slot, FrameLayout.LayoutParams(targetWidth, targetHeight))
     slot.addView(browser, FrameLayout.LayoutParams(-1, -1))
-    slot.addView(View(context).apply { setBackgroundColor(Color.BLACK) }, FrameLayout.LayoutParams(-1, -1))
-    size(browser, browser.width.takeIf { it > 0 } ?: tab.width, browser.height.takeIf { it > 0 } ?: tab.height)
+    slot.addView(View(owner).apply { setBackgroundColor(Color.BLACK) }, FrameLayout.LayoutParams(-1, -1))
+    size(browser, targetWidth, targetHeight)
     slot.measure(View.MeasureSpec.makeMeasureSpec(browser.width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(browser.height, View.MeasureSpec.EXACTLY))
     slot.layout(0, 0, browser.width, browser.height)
     tab.hostId = null
+    return true
+  }
+
+  private fun moveCovered(tab: NativeTab) {
+    if (!tryMoveCovered(tab)) throw BrowserFailure("foreground-required")
+  }
+
+  /** Releases any covered root, privacy cover, registered hosts/pictures, or WebView `MutableContextWrapper` referencing [owner]. */
+  fun releaseActivity(owner: Activity) {
+    hostRegistry.purgeMatching { host -> unwrapActivity(host.context) === owner || isActivityGone(host.context) }
+    pictures.removeAll { picture -> unwrapActivity(picture.context) === owner || isActivityGone(picture.context) }
+    privacyCover?.let { cover ->
+      if (unwrapActivity(cover.context) === owner || isActivityGone(cover.context)) {
+        (cover.parent as? ViewGroup)?.removeView(cover)
+        privacyCover = null
+      }
+    }
+    covered?.let { holder ->
+      if (unwrapActivity(holder.context) === owner || isActivityGone(holder.context)) {
+        releaseCoveredRoot(holder)
+      }
+    }
+    tabs.values.forEach { tab ->
+      val browser = tab.view ?: return@forEach
+      val base = (browser.context as? MutableContextWrapper)?.baseContext
+      val boundToDestroyed = unwrapActivity(base) === owner || isActivityGone(base)
+      val parentView = browser.parent as? View
+      val parentDestroyed = parentView != null && (unwrapActivity(parentView.context) === owner || isActivityGone(parentView.context))
+      if (parentDestroyed) {
+        detachView(browser)
+        tab.hostId = null
+      } else if (boundToDestroyed) {
+        unbindContext(browser)
+      }
+    }
   }
 
   fun resize(epoch: Int, tabId: String, width: Int, height: Int, validate: () -> Unit = {}) {
@@ -827,7 +960,7 @@ internal class PhoneBrowserPool(
     }
   }
 
-  fun check(ref: TabRef, document: Boolean = false, geometry: Boolean = false): NativeTab {
+  fun check(ref: TabRefRecord, document: Boolean = false, geometry: Boolean = false): NativeTab {
     gate.check(ref.epoch)
     val tab = tabs[ref.tabId] ?: throw BrowserFailure("target-closed")
     if (tab.creating) throw BrowserFailure("target-not-ready")
@@ -899,6 +1032,7 @@ internal class PhoneBrowserPool(
     for (id in plan.discarded) {
       tabs[id]?.let(::destroyView)
     }
+    releaseCoveredRootIfEmpty()
   }
 
   // Cover the whole window, including the address bar and tab pictures, without
@@ -908,7 +1042,7 @@ internal class PhoneBrowserPool(
       privacyCover?.let { (it.parent as? ViewGroup)?.removeView(it) }
       privacyCover = null
     } else if (privacyCover == null && tabs.values.any { BrowserStartup.profiles?.guestActive(it.storeHandle) == true }) {
-      val decor = activity()?.window?.decorView as? ViewGroup ?: return
+      val decor = liveActivity()?.window?.decorView as? ViewGroup ?: return
       privacyCover = View(decor.context).apply {
         setBackgroundColor(Color.BLACK)
         decor.addView(this, ViewGroup.LayoutParams(-1, -1))
@@ -918,7 +1052,7 @@ internal class PhoneBrowserPool(
 
   fun foreground(active: Boolean) {
     foreground = active
-    if (active) schedulePictures()
+    if (active) schedulePictures() else releaseCoveredRootIfEmpty()
   }
 
   fun trim(critical: Boolean) {
@@ -941,7 +1075,7 @@ internal class PhoneBrowserPool(
       pictures.toList().forEach { picture ->
         val tab = tabs[picture.tabId]
         val browser = tab?.view
-        if (tab != null && browser != null && ledger.state(tab.id) == TabState.LIVE && tab.document.isDone && picture.width > 0 && picture.height > 0) {
+        if (tab != null && browser != null && ledger.state(tab.id) == TabState.LIVE && tab.document.isDone && picture.width > 0 && picture.height > 0 && browser.width > 0 && browser.height > 0) {
           val bitmap = Bitmap.createBitmap(picture.width, picture.height, Bitmap.Config.ARGB_8888)
           val canvas = Canvas(bitmap)
           canvas.scale(picture.width.toFloat() / browser.width, picture.height.toFloat() / browser.height)
@@ -1015,16 +1149,22 @@ internal class PhoneBrowserPool(
     // A leaving native-stack screen holds each of its views in a transition, which would keep the page's parent.
     parent?.endViewTransition(browser)
     parent?.removeView(browser)
-    if (parent?.parent === covered) covered?.removeView(parent)
+    val holder = covered
+    if (holder != null && parent?.parent === holder) {
+      holder.removeView(parent)
+      releaseCoveredRootIfEmpty()
+    }
+    unbindContext(browser)
   }
 
   fun close() {
     protectGuestSnapshot(true)
     foreground = false
+    hostRegistry.clear()
     pictures.clear()
     tabs.values.forEach(::destroyView)
     tabs.clear()
-    covered?.let { (it.parent as? ViewGroup)?.removeView(it) }
+    covered?.let(::releaseCoveredRoot)
     covered = null
   }
 

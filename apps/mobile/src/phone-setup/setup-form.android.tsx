@@ -1,5 +1,5 @@
-import { Text } from "@expo/ui/jetpack-compose";
-import { clickable, padding } from "@expo/ui/jetpack-compose/modifiers";
+import { Box, Text, TextButton } from "@expo/ui/jetpack-compose";
+import { clickable, defaultMinSize, padding } from "@expo/ui/jetpack-compose/modifiers";
 import type { ReactNode } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -65,13 +65,14 @@ function SetupForm(props: SetupFormProps): ReactNode {
       </Section>
       <ErrorText detail={props.failure} />
       {props.onNotNow === null ? null : (
-        <Text
-          color={color.ember}
-          modifiers={[clickable(props.onNotNow), padding(16, 12, 16, 12)]}
-          style={{ typography: "labelLarge" }}
-        >
-          Not now
-        </Text>
+        // A button TalkBack names as one, with Material's 48 dp target rather than a line of text.
+        <Box modifiers={[padding(4, 4, 4, 8)]}>
+          <TextButton modifiers={[defaultMinSize({ minHeight: 48 })]} onClick={props.onNotNow}>
+            <Text color={color.ember} style={{ typography: "labelLarge" }}>
+              Not now
+            </Text>
+          </TextButton>
+        </Box>
       )}
     </Page>
   );
@@ -110,10 +111,13 @@ function Page(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const insets = useSafeAreaInsets();
+  // The action is the list's footer, as on every Settings page: it sits under the list, clear of
+  // the navigation bar, and grows with the reader's text size instead of being clipped by a
+  // fixed-height bar. The list pads for the keyboard once, around both.
   return (
     <View style={{ flex: 1, backgroundColor: color.background, paddingTop: insets.top }}>
       <SettingsHost>
-        <SettingsList>
+        <SettingsList footer={props.action}>
           <Text
             color={color.text}
             modifiers={[padding(16, 24, 16, 16)]}
@@ -124,9 +128,6 @@ function Page(props: {
           {props.children}
         </SettingsList>
       </SettingsHost>
-      <View style={{ paddingBottom: insets.bottom, height: 72 + insets.bottom }}>
-        <SettingsHost>{props.action}</SettingsHost>
-      </View>
     </View>
   );
 }

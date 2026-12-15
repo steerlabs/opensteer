@@ -88,3 +88,78 @@ are in the update tags. To send a track back to the bundle inside its binary, us
 Add `--private-key-path` when updates are signed.
 
 A simulator cannot verify push delivery, system consent prompts or real keyboard behavior.
+
+## Android Play releases and OTA updates
+
+The **Mobile Android release** workflow ships `com.opensteer.mobile` from `main`. It builds signed
+ARMv7 and ARM64 app bundles on Linux with JDK 21. EAS increments the shared Play version code.
+The commit supplies the version name (`0.1.N`).
+
+- **Beta** uses Play internal testing and EAS channel `beta`. After a successful main CI run,
+  changes to mobile build inputs trigger a beta. Run `build-beta` to force a fresh AAB.
+- **Stable** uses Play production and EAS channel `stable`. Dispatch `promote-stable` with the
+  tested `beta_version` or leave it blank for the newest. Supply `beta_group` if that version has
+  multiple groups. A reviewer of `mobile-stable` approves the promotion. The workflow republishes
+  that exact Android group. Both Play tracks use `completed`, so approval can lead to a full
+  production rollout once Play permits it.
+
+The workflow compares the target fingerprint with the binary Play currently serves on that track
+(the highest submitted `versionCode` on `stable` for production users, and the highest
+`versionCode` across both `beta` and `stable` for internal testers, since Play serves testers
+production builds with a higher version code). A match on the target track permits an OTA alone
+unless you request a fresh build. Reverting a native change or superseding `beta` with a newer
+`stable` AAB requires a new AAB with a higher version code. A track with only legacy build tags
+gets a fresh build to establish its version code.
+
+Before submission, the workflow verifies the signature, application ID, version, permissions,
+exported OAuth callback, update metadata, matching ARM library sets and 16 KB alignment of
+64-bit ELF segments and uncompressed libraries. Build tags record the verified version code in
+`mobile-android-build/<track>/<version>/<versionCode>/<fingerprint>`.
+Update tags use `mobile-android-update/<track>/<version>/<fingerprint>/<group>`. Protect both
+namespaces against tag changes and deletion.
+
+### One-time Android setup
+
+1. Create the app in Play Console, enable Play App Signing and configure internal testers. From
+   `apps/mobile`, export `OPENSTEER_MOBILE_EAS_PROJECT_ID=<uuid>` for the linked Expo project.
+   Run `eas credentials --platform android` to provision the Android upload keystore in EAS.
+   Back it up and use the same upload key for both profiles. To pin that key, set the optional
+   GitHub secret `ANDROID_UPLOAD_CERT_SHA256` to the SHA-256 fingerprint of the **upload key
+   certificate** in Play Console. Use 64 hex digits, optionally separated by colons. Play lists
+   the app signing certificate separately.
+2. Follow [Expo's Play submission guide](https://docs.expo.dev/submit/android/). Grant a Google
+   service account access to this app's test and production releases. Add its key for **EAS Submit**
+   through `eas credentials --platform android`. The workflow uses the EAS-managed key.
+3. Set GitHub variable `MOBILE_EAS_PROJECT_ID` and secret `EXPO_TOKEN`. Configure required
+   reviewers on the `mobile-stable` environment. For signed OTA, set the shared
+   `MOBILE_UPDATES_CERTIFICATE_FILE` and `MOBILE_UPDATES_PRIVATE_KEY` pair as described above.
+   Configure `beta` and `stable` in EAS before the first run. Each active channel must point
+   unconditionally to one distinct branch. The workflow checks both mappings before publishing
+   and verifies the tested Android group and runtime on the beta branch before a stable build.
+4. For push, put the raw Firebase Android client JSON in secret `MOBILE_ANDROID_GOOGLE_SERVICES_JSON`.
+   The runner writes it to a temporary file and sets `OPENSTEER_MOBILE_GOOGLE_SERVICES_FILE`.
+   For local builds set that variable to the absolute path of the same file outside the checkout.
+   Missing configuration produces a warning and disables Android push. Malformed or mismatched
+   configuration stops the release. Keep the Play service account key separate.
+5. Google requires the first AAB upload through Play Console. Dispatch **Mobile Android release**
+   with action `build-aab` on `main` (which builds and verifies the signed `beta` AAB on Linux and
+   uploads it as a workflow artifact without submitting to Play), or build locally with
+   `eas build --local --platform android --profile beta` using the same project, Firebase and
+   public update certificate settings. Upload that AAB manually to internal testing. Complete the
+   listing and Play declarations, then run `build-beta` to verify automated submission.
+   Set repository variable `MOBILE_ANDROID_RELEASE_ENABLED=true` to enable automatic betas.
+   This keeps an existing Expo project from starting Android uploads before Play setup.
+
+To compare a checkout with the build tags, run
+`OPENSTEER_MOBILE_EAS_PROJECT_ID=<uuid> pnpm --filter @opensteer/mobile fingerprint:android`
+on Linux with the same Firebase and signing inputs. Runner OS and native dependencies matter.
+
+### Android rollback
+
+For stable, promote a known-good beta with the affected runtime fingerprint. For beta, run
+`eas update:republish --group <group> --destination-channel beta --platform android`.
+To restore the embedded bundle on a specific runtime, run
+`eas update:roll-back-to-embedded --channel <beta|stable> --runtime-version <fingerprint> --platform android`.
+Run these commands from `apps/mobile` with the project ID and, for signed updates, the public
+certificate setting and `--private-key-path <pem>`. An OTA cannot replace native code. A native
+regression requires a corrected AAB with a higher version code.

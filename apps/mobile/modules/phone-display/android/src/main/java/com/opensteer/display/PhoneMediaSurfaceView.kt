@@ -619,6 +619,7 @@ class PhoneMediaSurfaceView(
       header.height,
     ).apply {
       setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, requiredInput)
+      setInteger(MediaFormat.KEY_PRIORITY, 0)
       if (supportsAdaptive) {
         setInteger(MediaFormat.KEY_MAX_WIDTH, maxW)
         setInteger(MediaFormat.KEY_MAX_HEIGHT, maxH)
@@ -1370,9 +1371,4 @@ class PhoneMediaSurfaceView(
       Thread(runnable, "opensteer-picture-decode").apply { isDaemon = true }
     }
   }
-}
-
-internal fun zoomedViewLongSide(pixels: Int, zoomScale: Double): Int {
-  val zoom = if (zoomScale.isFinite()) max(1.0, zoomScale) else 1.0
-  return ceil(min(4096.0, pixels * zoom)).toInt()
 }

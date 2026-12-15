@@ -8,6 +8,7 @@
   "scripts": {
     "android": "EXPO_PUBLIC_OPENSTEER_ACCOUNT_ORIGIN=https://accounts.opensteer.com EXPO_PUBLIC_OPENSTEER_PORTAL_ORIGIN=https://app.opensteer.com expo run:android",
     "export": "EXPO_PUBLIC_OPENSTEER_ACCOUNT_ORIGIN=https://accounts.opensteer.com EXPO_PUBLIC_OPENSTEER_PORTAL_ORIGIN=https://app.opensteer.com expo export",
+    "fingerprint:android": "node ../../scripts/mobile-android-release.ts fingerprint",
     "fingerprint:ios": "node ../../scripts/mobile-ios-release.ts fingerprint",
     "ios": "EXPO_PUBLIC_OPENSTEER_ACCOUNT_ORIGIN=https://accounts.opensteer.com EXPO_PUBLIC_OPENSTEER_PORTAL_ORIGIN=https://app.opensteer.com expo run:ios",
     "start": "expo start",

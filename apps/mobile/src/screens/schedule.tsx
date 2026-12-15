@@ -217,7 +217,14 @@ function ScheduleView(props: {
         contentContainerStyle={[styles.content, insets]}
         contentInsetAdjustmentBehavior="automatic"
         refreshControl={
-          <RefreshControl onRefresh={pull} refreshing={refreshing} tintColor={color.muted} />
+          <RefreshControl
+            // Android's spinner, on the app's raised ground in its accent. iOS reads only the tint.
+            colors={[color.ember]}
+            onRefresh={pull}
+            progressBackgroundColor={color.surfaceRaised}
+            refreshing={refreshing}
+            tintColor={color.muted}
+          />
         }
       >
         {detail === null ? (

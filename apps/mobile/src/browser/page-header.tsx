@@ -183,7 +183,8 @@ export function usePageHeader(props: {
               onPresent={noop}
               onSettle={noop}
               options={appSections}
-              style={styles.ask}
+              // The whole 44 dp square is the trigger, not only the glyph centred in it.
+              triggerStyle={styles.ask}
             >
               <Symbol name="ellipsis" size={20} tint={color.text} />
             </NativeMenu>

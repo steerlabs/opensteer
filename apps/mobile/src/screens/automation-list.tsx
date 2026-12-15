@@ -99,7 +99,7 @@ export function AutomationList(props: AutomationListProps): ReactNode {
           <RefreshControl
             colors={[color.ember]}
             onRefresh={pull}
-            progressBackgroundColor={color.surfaceElevated}
+            progressBackgroundColor={color.surfaceRaised}
             refreshing={refreshing}
             tintColor={color.muted}
           />

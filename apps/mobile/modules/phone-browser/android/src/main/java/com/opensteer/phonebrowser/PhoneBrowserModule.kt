@@ -78,7 +78,14 @@ class PhoneBrowserModule : Module() {
     AsyncFunction("startMedia") { input: MediaStartRecord, promise: Promise -> priority(input, promise) { requireReady(input.epoch); media.start(input) } }
     AsyncFunction("stopMedia") { input: MediaStopRecord, promise: Promise -> priority(input, promise) { media.stop(input) } }
     AsyncFunction("captureOnce") { input: CaptureRecord, promise: Promise -> work(promise) { requireReady(input.epoch); capture.once(input) } }
-    AsyncFunction("capturePreview") { _: Map<String, Any?>, promise: Promise -> promise.resolve(null) }
+    AsyncFunction("capturePreview") { input: PreviewRecord, promise: Promise ->
+      val owner = browserOwner
+      if (owner == null) {
+        promise.resolve(null)
+      } else {
+        owner.capture.preview(input, promise)
+      }
+    }
     AsyncFunction("authorizeCdp") { input: AuthorizeRecord, promise: Promise -> work(promise) { requireReady(input.epoch); cdp.authorize(input, files) } }
     AsyncFunction("openCdpPipe") { input: OpenPipeRecord, promise: Promise -> work(promise) { requireReady(input.epoch); cdp.open(input) } }
     AsyncFunction("sendCdp") { input: SendCdpRecord, promise: Promise -> work(promise) {
@@ -99,7 +106,12 @@ class PhoneBrowserModule : Module() {
     View(PhoneBrowserPoolHost::class) {
       Name("PhoneBrowserHost")
       Events("onReady", "onPageScroll")
-      Prop("hostId") { view: PhoneBrowserPoolHost, id: String -> view.hostId = id; PhoneBrowserPool.current?.register(view) }
+      Prop("hostId") { view: PhoneBrowserPoolHost, id: String ->
+        view.hostId = id
+        if (view.isAttachedToWindow) {
+          PhoneBrowserPool.current?.register(view)
+        }
+      }
       Prop("barInsets") { view: PhoneBrowserPoolHost, insets: BarInsetsRecord? -> view.barInsets = insets?.let { it.top to it.bottom } }
       Prop("pageGestures") { view: PhoneBrowserPoolHost, on: Boolean? -> view.pageGestures = on ?: false }
       Prop("pageScroll") { view: PhoneBrowserPoolHost, on: Boolean? -> view.pageScroll = on ?: false }

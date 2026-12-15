@@ -1,7 +1,7 @@
 import type { ProfileHomeChoice, ProfileHomeOption } from "@opensteer/client/host";
-import { MenuView } from "@expo/ui/community/menu";
-import type { ReactNode } from "react";
-import { Platform, StyleSheet, Text, View } from "react-native";
+import { MenuView, type MenuComponentRef } from "../ui/platform-menu.js";
+import { useRef, type ReactNode } from "react";
+import { Platform, StyleSheet, Text, View, type AccessibilityActionEvent } from "react-native";
 import { color, controlFontScaleLimit, space, touchTarget, type } from "../theme.js";
 import { Symbol } from "../ui/symbol.js";
 import { computerSymbols } from "./settings-model.js";
@@ -21,9 +21,21 @@ export function HomeMenu(props: {
 }): ReactNode {
   const chosen = props.homes.options.find(({ id }) => id === props.home)!;
   const name = homeName(chosen);
+  const menu = useRef<MenuComponentRef>(null);
+  const label = `Keep its sign-ins on ${name}`;
   const trigger = (
     <View
-      accessibilityLabel={`Keep its sign-ins on ${name}`}
+      // Android's menu trigger leaves the node to this view, so TalkBack's activation opens the
+      // menu here; iOS's SwiftUI menu answers VoiceOver itself.
+      {...(Platform.OS === "android" && !props.disabled
+        ? {
+            accessibilityActions: [{ label, name: "activate" }],
+            onAccessibilityAction: ({ nativeEvent }: AccessibilityActionEvent) => {
+              if (nativeEvent.actionName === "activate") menu.current?.show();
+            },
+          }
+        : {})}
+      accessibilityLabel={label}
       accessibilityRole="button"
       accessibilityState={{ disabled: props.disabled }}
       accessible
@@ -50,6 +62,7 @@ export function HomeMenu(props: {
         title: homeName(option),
       }))}
       onPressAction={({ nativeEvent }) => props.onChoose(nativeEvent.event)}
+      {...(Platform.OS === "android" ? { ref: menu } : {})}
       style={styles.homeMenu}
       title="Keep its sign-ins on"
     >
