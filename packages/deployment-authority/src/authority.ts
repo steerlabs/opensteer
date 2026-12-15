@@ -152,8 +152,6 @@ export const HostCapabilitySchema = z.enum([
   "model-access-v1",
   "notification-preview-v1",
   "tab-reopen-v1",
-  "local-tabs-v1",
-  "hosted-plugin-commands-v1",
   "iphone-apps-v1",
   "ownerViewWindows",
   /** Browser viewers can observe a target without requesting pictures. */

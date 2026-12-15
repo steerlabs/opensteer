@@ -1,4 +1,3 @@
-import { CapabilityVerificationError } from "@opensteer/client/connections";
 import { realtimeIdleProbeDeadlineMs, realtimeIdleProbeMs } from "@opensteer/client/host";
 import type { AgentConnectionAuthorizationTarget } from "@opensteer/protocol";
 import type { DesktopLocalExecutionStatus } from "@opensteer/protocol/desktop";
@@ -45,6 +44,7 @@ import { StartupFailure } from "../components/onboarding-card.js";
 import { StartFreshScreen } from "../components/start-fresh-screen.js";
 import { useStartFresh } from "./start-fresh.js";
 import {
+  createDesktopHomeVersion,
   createDesktopHostFetch,
   createDesktopHostWebSocketFactory,
 } from "./desktop-host-transport.js";
@@ -282,9 +282,10 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     if (!selected || passkeyMode === null || admittedIdentity !== hostTransportIdentity)
       return null;
     const sameComputerOwner = selected.onThisComputer && selected.access === "owner";
-    const reverify = bridge.reverifyHome;
-    let currentApiVersion = selectedConnection?.currentApiVersion;
-    let capabilities = selectedConnection?.capabilities ?? [];
+    const home = createDesktopHomeVersion(bridge, DeploymentIdSchema.parse(selected.id), {
+      capabilities: selectedConnection?.capabilities,
+      currentApiVersion: selectedConnection?.currentApiVersion,
+    });
     return createBrowserHostClient({
       desktopMedia: true,
       ...(selectedConnection?.authorityKey
@@ -310,20 +311,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       },
       ...(bridge.iphoneSetup ? { iphoneSetup: bridge.iphoneSetup } : {}),
       baseUrl: selected.canonicalOrigin,
-      capabilities: reverify
-        ? async (options) => {
-            if (options?.revalidate) {
-              const result = await reverify({
-                deploymentId: DeploymentIdSchema.parse(selected.id),
-              });
-              if (typeof result === "string") throw new CapabilityVerificationError(result);
-              currentApiVersion = result.currentApiVersion;
-              capabilities = result.capabilities;
-            }
-            return capabilities;
-          }
-        : (selectedConnection?.capabilities ?? null),
-      currentApiVersion: () => currentApiVersion,
+      capabilities: home.capabilities,
+      currentApiVersion: home.currentApiVersion,
       fetch: createDesktopHostFetch(bridge, selected.canonicalOrigin, selected.id),
       pacedUploads: true,
       realtimeLiveness: {

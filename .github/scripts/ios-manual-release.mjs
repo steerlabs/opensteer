@@ -32,6 +32,12 @@ export async function requireManualRelease(version, request) {
 }
 
 if (import.meta.main) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: VERSION=X.Y.Z node .github/scripts/ios-manual-release.mjs\nSets the App Store version to manual release. Needs APPLE_API_KEY_P8, APPLE_API_KEY_ID and APPLE_API_ISSUER.",
+    );
+    process.exit(0);
+  }
   const {
     APPLE_API_KEY_P8: key,
     APPLE_API_KEY_ID: kid,

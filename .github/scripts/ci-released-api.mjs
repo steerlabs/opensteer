@@ -156,6 +156,12 @@ export function checkCandidate(
 }
 
 if (import.meta.main) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    console.log(
+      "Usage: node .github/scripts/ci-released-api.mjs [--live | --candidate SURFACE SHA]\nChecks released-api.ts against published tags; --live also asks GitHub and Apple, and --candidate refuses a release that would leave an app unable to reach a Home.",
+    );
+    process.exit(0);
+  }
   const [mode, surface, sha] = process.argv.slice(2);
   if (mode && mode !== "--live" && mode !== "--candidate")
     throw Error("Expected --live or --candidate SURFACE SHA");

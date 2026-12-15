@@ -371,9 +371,11 @@ function rpcInput<Declaration extends RpcDeclaration>(
     const variants = commandSchemaVariants(raw.type);
     if (!variants.length) throw new OpensteerError(unsupportedHostFeature);
     const row = commandTable[raw.type as CommandType];
-    // Never discard part of a signed command, an approval or a secret-bearing
-    // operation, or turn one variant of an operation into another.
+    // Never discard part of a signed command, an approval, a secret-bearing or
+    // plugin operation (whose caller context the Home alone supplies), or turn one
+    // variant of an operation into another.
     if (
+      raw.type.startsWith("plugins.") ||
       request.headers[presenceHeader] !== undefined ||
       row.presence ||
       row.answersAsk ||
@@ -385,7 +387,7 @@ function rpcInput<Declaration extends RpcDeclaration>(
     object = variants[0]!;
   } else if (
     name.startsWith("auth.") ||
-    name === "plugins.call" ||
+    name.startsWith("plugins.") ||
     name === "browser.password-sign-in.get" ||
     declaration.binaryRequest
   )
