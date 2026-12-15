@@ -122,18 +122,28 @@ export function preflight(
   const github = client(root, run);
   const { git, findRelease, manifest } = github;
   git("fetch", "origin", "main", "--tags");
+  // Preflight checks out github.sha directly, so both workflow_run and
+  // workflow_dispatch share one immutable tooling revision from main.
+  const toolingSha =
+    event === "workflow_run" || mainSha
+      ? mainSha
+      : git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}");
+  if (!exactSha.test(toolingSha)) throw Error("Expected the main commit this release started from");
+  if (
+    !git("rev-list", "--first-parent", "refs/remotes/origin/main").split("\n").includes(toolingSha)
+  )
+    throw Error("Release tooling must be on first-parent main");
   let sha;
   let version;
   if (event === "workflow_run") {
     channel = "beta";
     if (!exactSha.test(sourceSha))
       throw Error("Expected the exact SHA of the CI run that succeeded");
-    if (!exactSha.test(mainSha)) throw Error("Expected the main commit this release started from");
-    sha = newestGreen(sourceSha, mainSha, github);
+    sha = newestGreen(sourceSha, toolingSha, github);
     version = deriveReleaseVersion({ repositoryRoot: root, revision: sha });
   } else if (channel === "insider") {
     channel = "beta";
-    sha = git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}");
+    sha = toolingSha;
     version = deriveReleaseVersion({ repositoryRoot: root, revision: sha });
   } else if (channel === "stable" && insiderPattern.test(insiderTag)) {
     const release = findRelease(insiderTag);
@@ -166,7 +176,7 @@ export function preflight(
   const tag = channel === "beta" ? `v${version}-insider` : `desktop-v${version}`;
   if (git("tag", "--list", tag) && git("rev-parse", `${tag}^{commit}`) !== sha)
     throw Error("Existing tag points to another source");
-  const source = { sha, version, channel, tag };
+  const source = { sha, tooling_sha: toolingSha, version, channel, tag };
   return qualify(source, github, event);
 }
 function qualify(source, github, event) {
@@ -185,9 +195,10 @@ function qualify(source, github, event) {
  * comes from that main commit, so it is never older than the source.
  */
 function newestGreen(sourceSha, mainSha, { git, newest }) {
-  // Preflight fetched main after this run started, so it holds mainSha.
-  const main = git("rev-list", "--first-parent", mainSha).split("\n");
-  const index = main.indexOf(sourceSha);
+  const main = git("rev-list", "--first-parent", "refs/remotes/origin/main").split("\n");
+  const start = main.indexOf(mainSha);
+  if (start < 0) throw Error("Release tooling must be on first-parent main");
+  const index = main.indexOf(sourceSha, start);
   if (index < 0) throw Error("Release source must be on first-parent main");
   const newestRun = new Map();
   for (const item of newest(
@@ -203,7 +214,8 @@ function newestGreen(sourceSha, mainSha, { git, newest }) {
       newestRun.set(item.head_sha, item);
   // requireSourceChecks then verifies the chosen commit's newest CI run and Check in full.
   return (
-    main.slice(0, index).find((sha) => newestRun.get(sha)?.conclusion === "success") ?? sourceSha
+    main.slice(start, index).find((sha) => newestRun.get(sha)?.conclusion === "success") ??
+    sourceSha
   );
 }
 /** A commit whose releasable files a published insider already holds does not release again. */

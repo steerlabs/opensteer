@@ -546,6 +546,8 @@ export class MobileClient {
     });
     const accountSessions = new AccountBrokeredHostSessions({
       catalog: this.catalog,
+      authorization: (id) => this.sessions.authorization(id, options.now?.() ?? new Date()),
+      fetch: (_id, input, init) => options.fetch(input, init),
       clearDeploymentSession: async (deploymentId) => {
         await this.sessions.clear(DeploymentIdSchema.parse(deploymentId));
       },

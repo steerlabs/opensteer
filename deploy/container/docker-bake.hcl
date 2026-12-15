@@ -94,9 +94,9 @@ target "_common" {
   platforms  = ["linux/amd64"]
   attest     = ["type=provenance,disabled=true"]
   args = {
-    NODE_IMAGE  = "${DOCKERHUB_MIRROR}/library/node:24.22.2-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c"
+    NODE_IMAGE  = "${DOCKERHUB_MIRROR}/library/node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8"
     GO_IMAGE    = "${DOCKERHUB_MIRROR}/library/golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff"
-    CADDY_IMAGE = "${DOCKERHUB_MIRROR}/library/caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d"
+    CADDY_IMAGE = "${DOCKERHUB_MIRROR}/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
     OPENSTEER_IMAGE_REGISTRY = REGISTRY
     OPENSTEER_RUNNER_ARTIFACT_BASE_URL = RUNNER_ARTIFACT_BASE_URL
     OPENSTEER_RELEASE_VERSION = "${RELEASE_VERSION}"

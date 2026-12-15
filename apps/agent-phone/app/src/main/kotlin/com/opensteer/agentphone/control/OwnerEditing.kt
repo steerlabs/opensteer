@@ -78,7 +78,7 @@ class OwnerEditing(private val service: AccessibilityService, private val device
         val bounds = Rect().also(node::getBoundsInScreen)
         var caret = RectF(bounds)
         val offset = node.textSelectionEnd
-        if (offset >= 0 && !sensitive(node) && node.availableExtraData.contains(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY)) {
+        if (offset >= 0 && !node.passwordMode().sensitive && node.availableExtraData.contains(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY)) {
             val start = (offset - 1).coerceAtLeast(0)
             val args = Bundle().apply {
                 putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, start)
@@ -93,7 +93,7 @@ class OwnerEditing(private val service: AccessibilityService, private val device
         val w = width.coerceAtLeast(1).toDouble()
         val h = height.coerceAtLeast(1).toDouble()
         return jsonObject("contextId" to jsonOf(id), "field" to jsonObject(
-            "kind" to jsonOf("text"), "multiline" to jsonOf(node.isMultiLine), "sensitive" to jsonOf(sensitive(node)), "inputMode" to jsonOf(mode)),
+            "kind" to jsonOf("text"), "multiline" to jsonOf(node.isMultiLine), "sensitive" to jsonOf(node.passwordMode().sensitive), "inputMode" to jsonOf(mode)),
             "caret" to jsonObject("x" to JsonNumber((caret.left / w).coerceIn(0.0, 1.0)), "y" to JsonNumber((caret.top / h).coerceIn(0.0, 1.0)),
                 "height" to JsonNumber((caret.height() / h).coerceIn(0.0, 1.0))))
     }
@@ -140,14 +140,6 @@ class OwnerEditing(private val service: AccessibilityService, private val device
         return native(node, id, event, admit)
     }
 
-    private fun sensitive(node: AccessibilityNodeInfo): Boolean {
-        val type = node.inputType
-        val variation = type and InputType.TYPE_MASK_VARIATION
-        return node.isPassword || (type and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT && variation in setOf(
-            InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD, InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD)) ||
-            (type and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_NUMBER && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD)
-    }
-
     @android.annotation.TargetApi(33)
     private data class Bound(val ime: OwnerInputMethod, val epoch: Long, val connection: AccessibilityInputConnection, val selectionStart: Int, val selectionEnd: Int)
 
@@ -184,7 +176,7 @@ class OwnerEditing(private val service: AccessibilityService, private val device
 
     @android.annotation.TargetApi(33)
     private fun native(node: AccessibilityNodeInfo, id: String, event: DisplayInput, admit: () -> Unit): Result {
-        if ((event is DisplayInput.Copy || event is DisplayInput.Cut) && sensitive(node)) return Result("refused", "sensitive", Clipboard("refused"))
+        if ((event is DisplayInput.Copy || event is DisplayInput.Cut) && node.passwordMode().sensitive) return Result("refused", "sensitive", Clipboard("refused"))
         val bound = bind(node, admit) ?: run {
             android.util.Log.d("OpensteerDisplay", "Owner editing refused stage=connection-unbound")
             return refused("unsupported")
@@ -245,7 +237,7 @@ class OwnerEditing(private val service: AccessibilityService, private val device
                     if (event.action == "up") Result() else effect { connection.commitText(event.text, 1, null) }
                 } else {
                     val code = keyCode(event) ?: return refused("unsupported")
-                    if (sensitive(node) && code in setOf(KeyEvent.KEYCODE_C, KeyEvent.KEYCODE_X) && event.modifiers.any { it == "control" || it == "primary" }) return refused("sensitive")
+                    if (node.passwordMode().sensitive && code in setOf(KeyEvent.KEYCODE_C, KeyEvent.KEYCODE_X) && event.modifiers.any { it == "control" || it == "primary" }) return refused("sensitive")
                     effect(backspace = event.action != "up" && code == KeyEvent.KEYCODE_DEL) {
                         sendKey(connection, key(event.action, code, meta(event.modifiers), event.repeat == true))
                         if (event.action == "up") heldKeys.remove(code)
@@ -297,7 +289,7 @@ class OwnerEditing(private val service: AccessibilityService, private val device
                     val current = connection.getSurroundingText(0, 0, 0)
                     current != null && current.offset == surrounding.offset &&
                         current.selectionStart == surrounding.selectionStart && current.selectionEnd == surrounding.selectionEnd &&
-                        current.text.toString() == surrounding.text.toString() && !sensitive(node)
+                        current.text.toString() == surrounding.text.toString() && !node.passwordMode().sensitive
                 }) { connection.commitText("", 1, null) }
                 if (result.outcome == "dispatched") result.copy(clipboard = Clipboard("cut", selected)) else result
             }

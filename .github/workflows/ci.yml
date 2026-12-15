@@ -54,7 +54,7 @@ jobs:
           fetch-depth: 2
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version: 24.22.2
+          node-version: "24.24.0"
       - id: changes
         uses: ./.github/actions/ci-changes
       - id: android
@@ -739,7 +739,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version: "24.22.2"
+          node-version: "24.24.0"
       # One folder per artifact: ci-check.ts reads each file only from the job that owns it.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:

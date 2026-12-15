@@ -31,7 +31,7 @@ describe("local development initialization", () => {
       commands.push(
         [command, ...(command === "pnpm" ? arguments_.slice(1) : arguments_)].join(" "),
       );
-      if (command === "pnpm") return "10.29.3\n";
+      if (command === "pnpm") return "10.34.10\n";
       if (command === "go") return "go version go1.26.2 test/arch\n";
       return "ok\n";
     });
@@ -78,7 +78,7 @@ describe("local development initialization", () => {
       { mode: 0o644 },
     );
     const runCommand = async (command: string, arguments_: readonly string[]) => {
-      if (tool(command, arguments_) === "pnpm") return "10.29.3";
+      if (tool(command, arguments_) === "pnpm") return "10.34.10";
       if (command === "go") return "go version go1.25.0 test/arch";
       return "ok";
     };
@@ -100,7 +100,7 @@ describe("local development initialization", () => {
     await mkdir(repositoryRoot, { recursive: true });
     await writeFile(join(repositoryRoot, ".env.example"), template);
     const runCommand = async (command: string, arguments_: readonly string[]) => {
-      if (tool(command, arguments_) === "pnpm") return "10.29.3";
+      if (tool(command, arguments_) === "pnpm") return "10.34.10";
       if (command === "go") return "go version go1.26.0 test/arch";
       return "ok";
     };
@@ -146,7 +146,7 @@ describe("local development initialization", () => {
         environment,
         runCommand: async (command, arguments_) =>
           tool(command, arguments_) === "pnpm"
-            ? "10.29.3"
+            ? "10.34.10"
             : command === "go"
               ? "go version go1.26.0 test/arch"
               : "ok",

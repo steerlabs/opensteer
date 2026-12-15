@@ -79,8 +79,10 @@ if [ "$mode" = bench ]; then
     node /opensteer/fixture.mjs &
     chromium=$(cat /opensteer/chromium-path)
     # (As the runtime does: its tab-restore records are deleted before launch.)
-    for f in "$profile/chromium/Default/Sessions/"*; do
-        case "${f##*/}" in Session_*|Tabs_*|"Current Session"|"Last Session"|"Current Tabs"|"Last Tabs") rm -f "$f" ;; esac
+    for dir in Sessions Sessions_Encrypted; do
+        for f in "$profile/chromium/Default/$dir/"*; do
+            case "${f##*/}" in Session_*|Tabs_*|"Current Session"|"Last Session"|"Current Tabs"|"Last Tabs") rm -f "$f" ;; esac
+        done
     done
     setpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs \
         "$chromium" --user-data-dir="$profile/chromium" --remote-debugging-port=9222 \

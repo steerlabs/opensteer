@@ -171,8 +171,10 @@ export function prepareAppHtml(
   realOrigin = false,
   options: PrepareAppHtmlOptions = {},
 ): string {
-  const doctype = /^(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/iu.exec(html);
-  if (!doctype) html = "<!doctype html>" + html;
+  if (html.charCodeAt(0) === 0xfeff) html = html.slice(1);
+  const leadingEnd = skipLeadingWhitespaceAndComments(html, 0);
+  const doctypeEnd = scanDoctype(html, leadingEnd);
+  if (doctypeEnd === -1) html = "<!doctype html>" + html;
   const sdkSnippet = appSdkBootstrapSnippet({
     available: options.bridgeAvailable ?? realOrigin,
     mockBridge: options.mockBridge === true,
@@ -196,10 +198,11 @@ export function prepareAppHtml(
   const framed=()=>native()||around!==window;
   // The page around the app hands this script, and only it, the way to ask for a page: it listens
   // before any of the app's listeners and keeps the message from them.
-  let port=null;
+  let port=null,uiActionsAllowed=false;
   addEventListener('message',e=>{const data=apply(eventData,e,[]);
     if(apply(eventSource,e,[])!==around||!data||data.type!=='${appLinkPortMessage}')return;
-    apply(stop,e,[]);const given=apply(eventPorts,e,[])[0];if(!port&&given)port=given},true);
+    apply(stop,e,[]);const given=apply(eventPorts,e,[])[0];
+    if(!port&&given){port=given;uiActionsAllowed=data.uiActions!==false}},true);
   // A phone's WebView opens a window only for a person's tap, and its native side decides where.
   // In a frame, this asks the page around the app, and only for a press inside this frame, which
   // is this frame's own user activation: the app cannot fake it, and a press outside never gives it.
@@ -251,26 +254,225 @@ export function prepareAppHtml(
   addEventListener('DOMContentLoaded',()=>{const observer=new ResizeObserver(schedule);observer.observe(document.body);observer.observe(document.documentElement);schedule()},{once:true});
   addEventListener('load',schedule);addEventListener('resize',schedule);
 })();</script>`;
-  const end = bootstrapOffset(html, doctype?.[0].length ?? "<!doctype html>".length);
+  const end = bootstrapOffset(html, doctypeEnd === -1 ? "<!doctype html>".length : doctypeEnd);
   return html.slice(0, end) + bootstrap + html.slice(end);
+}
+
+function isAsciiWhitespace(code: number): boolean {
+  return code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d || code === 0x20;
+}
+
+function startsWithAsciiIgnoreCase(input: string, pos: number, lowerAscii: string): boolean {
+  if (pos + lowerAscii.length > input.length) return false;
+  for (let i = 0; i < lowerAscii.length; i++) {
+    let code = input.charCodeAt(pos + i);
+    if (code >= 0x41 && code <= 0x5a) code |= 0x20;
+    if (code !== lowerAscii.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
+/**
+ * Scans one WHATWG HTML5 comment starting at `pos` (§13.2.5.43–§13.2.5.50).
+ * Handles abrupt empty closers (`<!-->`, `<!--->`) and the earliest `-->` or `--!>`.
+ * Returns the offset immediately after `>`, or -1 if absent or unclosed at EOF.
+ */
+function scanHtmlComment(html: string, pos: number): number {
+  if (!html.startsWith("<!--", pos)) return -1;
+  const body = pos + 4;
+  if (html.charCodeAt(body) === 0x3e /* > */) return body + 1;
+  if (html.charCodeAt(body) === 0x2d /* - */ && html.charCodeAt(body + 1) === 0x3e /* > */) {
+    return body + 2;
+  }
+  for (let i = body; i < html.length;) {
+    const dash = html.indexOf("--", i);
+    if (dash === -1) return -1;
+    const after = html.charCodeAt(dash + 2);
+    if (after === 0x3e /* > */) return dash + 3;
+    if (after === 0x21 /* ! */ && html.charCodeAt(dash + 3) === 0x3e /* > */) return dash + 4;
+    i = dash + 1;
+  }
+  return -1;
+}
+
+function skipLeadingWhitespaceAndComments(html: string, start: number): number {
+  let at = start;
+  while (at < html.length) {
+    if (isAsciiWhitespace(html.charCodeAt(at))) {
+      at++;
+      continue;
+    }
+    const commentEnd = scanHtmlComment(html, at);
+    if (commentEnd === -1) break;
+    at = commentEnd;
+  }
+  return at;
+}
+
+/**
+ * Scans a WHATWG HTML5 DOCTYPE token starting at `pos` (§13.2.5.52–§13.2.5.67).
+ * In every HTML5 DOCTYPE state, the first `>` terminates the token.
+ * Returns the offset immediately after `>`, or -1 if absent or unclosed at EOF.
+ */
+function scanDoctype(html: string, pos: number): number {
+  if (!startsWithAsciiIgnoreCase(html, pos, "<!doctype")) return -1;
+  const end = html.indexOf(">", pos + 9);
+  return end === -1 ? -1 : end + 1;
+}
+
+type StartTagState =
+  | "beforeAttrName"
+  | "attrName"
+  | "afterAttrName"
+  | "beforeAttrValue"
+  | "attrValueDouble"
+  | "attrValueSingle"
+  | "attrValueUnquoted"
+  | "afterAttrValueQuoted"
+  | "selfClosing";
+
+/**
+ * Scans a WHATWG HTML5 start tag for `tagName` at `pos` (§13.2.5.8, §13.2.5.32–§13.2.5.40).
+ * Returns the offset immediately after the tag's closing `>`, or -1 if `pos` does not
+ * hold a complete start tag with that exact ASCII name.
+ */
+function scanStartTag(html: string, pos: number, tagName: string): number {
+  if (html.charCodeAt(pos) !== 0x3c /* < */) return -1;
+  if (!startsWithAsciiIgnoreCase(html, pos + 1, tagName)) return -1;
+  let i = pos + 1 + tagName.length;
+  if (i >= html.length) return -1;
+
+  const delim = html.charCodeAt(i);
+  let state: StartTagState;
+  if (delim === 0x3e /* > */) return i + 1;
+  if (delim === 0x2f /* / */) {
+    state = "selfClosing";
+    i++;
+  } else if (isAsciiWhitespace(delim)) {
+    state = "beforeAttrName";
+    i++;
+  } else {
+    return -1;
+  }
+
+  while (i < html.length) {
+    const code = html.charCodeAt(i);
+    switch (state) {
+      case "beforeAttrName":
+        if (isAsciiWhitespace(code)) {
+          i++;
+        } else if (code === 0x2f /* / */) {
+          state = "selfClosing";
+          i++;
+        } else if (code === 0x3e /* > */) {
+          return i + 1;
+        } else {
+          state = "attrName";
+          i++;
+        }
+        break;
+      case "attrName":
+        if (isAsciiWhitespace(code)) {
+          state = "afterAttrName";
+          i++;
+        } else if (code === 0x2f /* / */) {
+          state = "selfClosing";
+          i++;
+        } else if (code === 0x3d /* = */) {
+          state = "beforeAttrValue";
+          i++;
+        } else if (code === 0x3e /* > */) {
+          return i + 1;
+        } else {
+          i++;
+        }
+        break;
+      case "afterAttrName":
+        if (isAsciiWhitespace(code)) {
+          i++;
+        } else if (code === 0x2f /* / */) {
+          state = "selfClosing";
+          i++;
+        } else if (code === 0x3d /* = */) {
+          state = "beforeAttrValue";
+          i++;
+        } else if (code === 0x3e /* > */) {
+          return i + 1;
+        } else {
+          state = "attrName";
+          i++;
+        }
+        break;
+      case "beforeAttrValue":
+        if (isAsciiWhitespace(code)) {
+          i++;
+        } else if (code === 0x22 /* " */) {
+          state = "attrValueDouble";
+          i++;
+        } else if (code === 0x27 /* ' */) {
+          state = "attrValueSingle";
+          i++;
+        } else if (code === 0x3e /* > */) {
+          return i + 1;
+        } else {
+          state = "attrValueUnquoted";
+          i++;
+        }
+        break;
+      case "attrValueDouble":
+        if (code === 0x22 /* " */) state = "afterAttrValueQuoted";
+        i++;
+        break;
+      case "attrValueSingle":
+        if (code === 0x27 /* ' */) state = "afterAttrValueQuoted";
+        i++;
+        break;
+      case "attrValueUnquoted":
+        if (isAsciiWhitespace(code)) {
+          state = "beforeAttrName";
+          i++;
+        } else if (code === 0x3e /* > */) {
+          return i + 1;
+        } else {
+          i++;
+        }
+        break;
+      case "afterAttrValueQuoted":
+        if (isAsciiWhitespace(code)) {
+          state = "beforeAttrName";
+          i++;
+        } else if (code === 0x2f /* / */) {
+          state = "selfClosing";
+          i++;
+        } else if (code === 0x3e /* > */) {
+          return i + 1;
+        } else {
+          state = "beforeAttrName";
+        }
+        break;
+      case "selfClosing":
+        if (code === 0x3e /* > */) return i + 1;
+        state = "beforeAttrName";
+        break;
+    }
+  }
+  return -1;
 }
 
 /**
  * Where the bootstrap goes: past the doctype, then past the app's own opening
- * `<html>` and `<head>` tags if they come next, with only space and comments
- * between. Anything else the app wrote comes after it, so nothing of the
- * app's runs first, and a `<head>` mentioned in a later comment or script is
- * never mistaken for one. Placed before an opening tag the parser has already
- * implied, the app's attributes on it would be dropped.
+ * `<html>` and `<head>` tags if they come next, with only ASCII whitespace and
+ * spec-closed HTML5 comments between. Anything else the app wrote comes after
+ * it, so nothing of the app's runs first, and a `<head>` mentioned in a later
+ * comment or script is never mistaken for one. Placed before an opening tag the
+ * parser has already implied, the app's attributes on it would be dropped.
  */
 function bootstrapOffset(html: string, start: number): number {
-  const filler = /^(?:\s|<!--[\s\S]*?-->)*/u;
-  const attributes = String.raw`(?:\s+(?:[^>"']|"[^"]*"|'[^']*')*)?\s*>`;
   let at = start;
   for (const name of ["html", "head"]) {
-    const skipped = at + filler.exec(html.slice(at))![0].length;
-    const tag = new RegExp(`^<${name}${attributes}`, "iu").exec(html.slice(skipped));
-    if (tag) at = skipped + tag[0].length;
+    const skipped = skipLeadingWhitespaceAndComments(html, at);
+    const tagEnd = scanStartTag(html, skipped, name);
+    if (tagEnd !== -1) at = tagEnd;
   }
   return at;
 }

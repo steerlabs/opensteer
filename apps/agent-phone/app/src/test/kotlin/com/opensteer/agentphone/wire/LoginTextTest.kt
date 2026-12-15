@@ -21,6 +21,18 @@ object LoginVectors {
     fun binding(vector: JsonObject = valid) = LoginBinding.decode(vector.fields.getValue("expectedBinding"))
     fun envelope(vector: JsonObject = valid) = SealedLoginEnvelope.decode(vector.fields.getValue("envelope"))
     fun now(vector: JsonObject = valid) = (vector.fields.getValue("now") as JsonNumber).value.toLong()
+    /** Seal test-only values with the synthetic vector key and a fresh nonce. */
+    fun seal(bytes: ByteArray, binding: LoginBinding = binding()): SealedLoginEnvelope {
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        val key = Base64Url.decode((valid.fields.getValue("derivedKey") as JsonString).value)
+        try {
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"))
+            cipher.updateAAD(CanonicalJson.encode(binding.toJson()).toByteArray(Charsets.UTF_8))
+            val sealed = cipher.doFinal(bytes)
+            return envelope().copy(binding = binding, nonce = cipher.iv,
+                ciphertext = sealed.copyOfRange(0, sealed.size - 16), tag = sealed.takeLast(16).toByteArray())
+        } finally { key.fill(0); bytes.fill(0) }
+    }
     fun receiver(vector: JsonObject = valid, clock: () -> Long = { now(vector) }): LoginTextReceiver {
         val params = AlgorithmParameters.getInstance("EC").apply { init(ECGenParameterSpec("secp256r1")) }.getParameterSpec(ECParameterSpec::class.java)
         val scalar = Base64Url.decode((vector.fields.getValue("receiverPrivateKey") as JsonString).value)
@@ -146,21 +158,10 @@ class LoginTextReceiverTest {
 
     @Test fun rejectsAuthenticatedInvalidUtf8AndOversizeValuesButAcceptsTheLimit() {
         val original = LoginVectors.envelope()
-        fun seal(bytes: ByteArray): SealedLoginEnvelope {
-            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
-            val key = Base64Url.decode((LoginVectors.valid.fields.getValue("derivedKey") as JsonString).value)
-            try {
-                cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"), javax.crypto.spec.GCMParameterSpec(128, original.nonce))
-                cipher.updateAAD(CanonicalJson.encode(original.binding.toJson()).toByteArray(Charsets.UTF_8))
-                val sealed = cipher.doFinal(bytes)
-                return original.copy(ciphertext = sealed.copyOfRange(0, sealed.size - 16), tag = sealed.takeLast(16).toByteArray())
-            } finally { key.fill(0); bytes.fill(0) }
-        }
-        // Only fixed synthetic oracle keys are used; no shared fixture is regenerated.
         for (invalid in listOf(byteArrayOf(0xc3.toByte(), 0x28), ByteArray(4097) { 65 })) {
-            assertThrows(LoginTextException::class.java) { LoginVectors.receiver().preflight(listOf(seal(invalid) to original.binding)) }
+            assertThrows(LoginTextException::class.java) { LoginVectors.receiver().preflight(listOf(LoginVectors.seal(invalid) to original.binding)) }
         }
-        val maximum = seal(ByteArray(4096) { 65 })
+        val maximum = LoginVectors.seal(ByteArray(4096) { 65 })
         LoginVectors.receiver().preflight(listOf(maximum to original.binding)).single().useText { assertEquals(4096, it.size) }
     }
 

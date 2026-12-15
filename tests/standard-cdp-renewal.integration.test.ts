@@ -129,7 +129,8 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       .spyOn(globalThis, "setTimeout")
       .mockImplementation((callback, delay, ...args) => {
         const timer = setTimer(callback, delay, ...args);
-        if (new Error().stack?.includes("RunnerBrowserRuntimeRouter.#scheduleRenewal")) {
+        const stack = new Error().stack ?? "";
+        if (stack.includes("#scheduleRenewal") && stack.includes("runner-browser-runtime.")) {
           scheduled.resolve(() => {
             clearTimeout(timer);
             callback(...args);

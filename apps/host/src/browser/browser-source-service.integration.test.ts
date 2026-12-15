@@ -64,6 +64,7 @@ import { createServer, request as httpRequest } from "node:http";
 import { connect as connectTcp } from "node:net";
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
+import { installTrustedProxy } from "../identity/anonymous-client-address.js";
 import { registerBrowserSourceWire } from "../server/browser-source-registration.js";
 import { normalizeHostError } from "../server/http-errors.js";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
@@ -718,6 +719,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
         version: browserSourceProtocolVersion,
       },
       sourceOrigin,
+      "127.0.0.1",
     );
   }
 
@@ -2175,6 +2177,111 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     expect(await continuationCount(orphan.requestId)).toBe(1);
   });
 
+  const proxyHeaders = (address: string) => ({
+    host: new URL(sourceOrigin).host,
+    origin: `chrome-extension://${"a".repeat(32)}`,
+    "x-forwarded-for": `192.0.2.1, ${address}`,
+  });
+
+  it("separates proxied challenge and redemption budgets and limits attempts before consuming a code", async () => {
+    const host = Fastify();
+    installTrustedProxy(host, "loopback");
+    host.setErrorHandler((error, _request, reply) => {
+      const normalized = normalizeHostError(error);
+      void reply.status(normalized.status).send({ error: normalized.error });
+    });
+    await host.register(websocket);
+    registerBrowserSourceWire(host, service, sourceOrigin);
+    const from = "198.51.100.10";
+    const owner = "198.51.100.11";
+    const post = (address: string, code?: string) =>
+      host.inject({
+        method: "POST",
+        url: code
+          ? "/internal/v1/browser-sources/pair"
+          : "/internal/v1/browser-sources/pair/challenge",
+        remoteAddress: "127.0.0.1",
+        headers: proxyHeaders(address),
+        payload: code
+          ? {
+              ...sourceDestination,
+              code,
+              name: "Chrome",
+              replaces: null,
+              version: browserSourceProtocolVersion,
+            }
+          : { ...sourceDestination, nonce: randomUUID() },
+      });
+    const consume = vi.spyOn(sourceStore, "consumePairing");
+    try {
+      for (let i = 0; i < 30; i++) expect((await post(from)).statusCode).toBe(200);
+      expect((await post(from)).statusCode).toBe(429);
+      expect((await post(owner)).statusCode).toBe(200);
+
+      const pairing = await service.createPairing({
+        caller: thisMac,
+        ownerId: personal.userId,
+        route: null,
+      });
+      for (let i = 0; i < 30; i++) expect((await post(from, randomUUID())).statusCode).toBe(403);
+      expect(consume).toHaveBeenCalledTimes(30);
+      expect((await post(from, pairing.code)).statusCode).toBe(429);
+      expect(consume).toHaveBeenCalledTimes(30);
+      expect((await post(owner, pairing.code)).statusCode).toBe(200);
+      expect(consume).toHaveBeenCalledTimes(31);
+    } finally {
+      consume.mockRestore();
+      await host.close();
+    }
+  });
+
+  it("isolates pending handshakes by proxied address and bounds them across addresses", async () => {
+    const host = Fastify();
+    installTrustedProxy(host, "loopback");
+    await host.register(websocket);
+    registerBrowserSourceWire(host, service, sourceOrigin);
+    const address = new URL(await host.listen({ host: "127.0.0.1", port: 0 }));
+    const sockets: WebSocket[] = [];
+    const connect = (ip: string) => {
+      const socket = new WebSocket(`ws://${address.host}/internal/v1/browser-sources/connect`, {
+        headers: proxyHeaders(ip),
+      });
+      sockets.push(socket);
+      return new Promise<string | number>((resolve, reject) => {
+        socket.once("error", reject);
+        socket.once("close", (code) => resolve(code));
+        socket.once("message", (raw) => resolve(JSON.parse(raw.toString()).type));
+        socket.once("open", () => {
+          socket.send(
+            JSON.stringify({
+              ...sourceDestination,
+              type: "source.challenge",
+              sourceId: createId("browserSource"),
+              nonce: randomUUID(),
+            }),
+          );
+        });
+      });
+    };
+    try {
+      for (let i = 0; i < 8; i++) expect(await connect("198.51.100.1")).toBe("source.proof");
+      expect(await connect("198.51.100.1")).toBe(1013);
+      expect(await connect("198.51.100.2")).toBe("source.proof");
+
+      // Keep every accepted socket unauthenticated until the global limit is reached.
+      for (let i = 9; i < 128; i++) expect(await connect(`203.0.113.${i}`)).toBe("source.proof");
+      expect(await connect("198.51.100.3")).toBe(1013);
+      const first = sockets[0]!;
+      const closed = new Promise<void>((resolve) => first.once("close", () => resolve()));
+      first.close();
+      await closed;
+      expect(await connect("198.51.100.1")).toBe("source.proof");
+    } finally {
+      for (const socket of sockets) socket.terminate();
+      await host.close();
+    }
+  });
+
   it("pairs and proves canonical HTTPS authority through a proxy without forwarded protocol", async () => {
     const ownerId = personal.userId;
     const pairing = await service.createPairing({ caller: thisMac, ownerId, route: null });
@@ -2324,6 +2431,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
           routeGeneration: 1,
         },
         remoteOrigin,
+        "127.0.0.1",
       ),
     ).rejects.toMatchObject({ code: "forbidden" });
     await expect(
@@ -2337,6 +2445,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
           routeGeneration: 2,
         },
         remoteOrigin,
+        "127.0.0.1",
       ),
     ).rejects.toMatchObject({ code: "forbidden" });
     const local = await service.pair(
@@ -2348,6 +2457,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
         ...sourceDestination,
       },
       sourceOrigin,
+      "127.0.0.1",
     );
     expect(local.token).toBeTruthy();
     const fresh = await service.createPairing({ caller: thisMac, ownerId, route: currentRoute });
@@ -2361,6 +2471,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
         routeGeneration: 2,
       },
       remoteOrigin,
+      "127.0.0.1",
     );
     expect(remote.sourceId).not.toBe(local.sourceId);
     ingressOrigin = remoteOrigin;
@@ -3421,6 +3532,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
       service.pair(
         { ...sourceDestination, code: pairing.code, name: "Chrome", replaces: null, version },
         sourceOrigin,
+        "127.0.0.1",
       );
     for (const version of [3, browserSourceWireCurrent + 1]) {
       await expect(pair(version)).rejects.toMatchObject({ reason: "unsupported-version" });
@@ -3973,6 +4085,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
         version: browserSourceProtocolVersion,
       },
       sourceOrigin,
+      "127.0.0.1",
     );
 
     const state = await service.listState({ ownerId });
@@ -4094,6 +4207,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
         version: browserSourceProtocolVersion,
       },
       remoteOrigin,
+      "127.0.0.1",
     );
     currentRoute = remoteRoute(remoteOrigin, 2);
     expect(
@@ -4146,6 +4260,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
           version: browserSourceProtocolVersion,
         },
         sourceOrigin,
+        "127.0.0.1",
       ),
     ).rejects.toMatchObject({ code: "conflict", reason: "wrong-browser-profile" });
 
@@ -4173,6 +4288,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
           version: browserSourceProtocolVersion,
         },
         sourceOrigin,
+        "127.0.0.1",
       ),
     ).rejects.toMatchObject({ code: "conflict", reason: "stale-pairing" });
 
@@ -4195,6 +4311,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
         version: browserSourceProtocolVersion,
       },
       sourceOrigin,
+      "127.0.0.1",
     );
     const finalState = await service.listState({ ownerId });
     expect(finalState.sources).toEqual([

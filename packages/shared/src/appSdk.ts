@@ -272,11 +272,11 @@ export function appSdkBootstrapSnippet(options: {
   };
   const uiPressAction=(payload)=>{
     if(native()){send(payload);return true}
+    if(!port||!uiActionsAllowed)return false;
     if(!(isActive?apply(isActive,activation,[]):false)&&spent===presses)return false;
     if(spent===presses)return false;
     spent=presses;
-    if(port){apply(portPost,port,[payload]);return true}
-    return false;
+    apply(portPost,port,[payload]);return true;
   };
   const themeListeners=new Set();
   addEventListener('opensteer:theme',ev=>{

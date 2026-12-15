@@ -21,6 +21,7 @@ import {
 import type { BrowserSourceService } from "../browser/browser-source-service.js";
 import type { PasswordSignInService } from "../browser/password-sign-in-service.js";
 import { exchangeRouteOrigin } from "../access/session-exchange-routes.js";
+import { anonymousClientAddress } from "../identity/anonymous-client-address.js";
 import { hostInternalRoutePaths } from "./internal-routes.js";
 
 export interface BrowserSourceRpcOptions {
@@ -273,7 +274,7 @@ export function registerBrowserSourceWire(
         await service.pairChallenge(
           request.body,
           browserSourceIngressOrigin(request, canonicalOrigin),
-          request.raw.socket.remoteAddress ?? "unknown",
+          anonymousClientAddress(request),
         ),
       );
     },
@@ -286,7 +287,11 @@ export function registerBrowserSourceWire(
         return reply.status(403).send();
       void reply.header("cache-control", "no-store");
       return BrowserSourcePairResultSchema.parse(
-        await service.pair(request.body, browserSourceIngressOrigin(request, canonicalOrigin)),
+        await service.pair(
+          request.body,
+          browserSourceIngressOrigin(request, canonicalOrigin),
+          anonymousClientAddress(request),
+        ),
       );
     },
   );
@@ -302,7 +307,7 @@ export function registerBrowserSourceWire(
       service.acceptSocket(
         socket,
         browserSourceIngressOrigin(request, canonicalOrigin),
-        request.raw.socket.remoteAddress ?? "unknown",
+        anonymousClientAddress(request),
         new URL(request.url, "http://upgrade.invalid").searchParams,
       );
     } catch {

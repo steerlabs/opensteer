@@ -885,6 +885,226 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
     }
   });
 
+  it("revokes exactly the native grant, including its JWTs before and after rotation", async () => {
+    const auth = createControlPlaneAuth(database, config);
+    const authenticator = new ControlPlaneAuthenticator(auth, database, publicOrigin);
+    const server = await createControlPlaneServer({
+      auth,
+      authenticator,
+      connectLifecycle,
+      portalOrigin: config.portalOrigin,
+      publicOrigin,
+      store,
+    });
+    try {
+      const first = await sessionCookie(auth, accountId);
+      const other = await sessionCookie(auth, accountId);
+      const original = await authorizeAndExchange(server, first.cookie, "consent");
+      // Simulate the short-lived JWTs already in circulation during deployment.
+      const legacy = await auth.api.signJWT({
+        body: {
+          payload: {
+            iss: publicOrigin.origin,
+            aud: publicOrigin.origin,
+            azp: opensteerDesktopOAuthClientId,
+            iat: Math.floor(Date.now() / 1_000),
+            sid: first.sessionId,
+            sub: accountId,
+            scope: "deployments:read deployments:write",
+          },
+        },
+      });
+      const previous = { accessToken: legacy.token };
+      const current = await refreshTokens(server, original.refreshToken);
+      const replacement = await authorizeAndExchange(server, first.cookie, "consent");
+      const second = await authorizeAndExchange(server, other.cookie, "consent");
+      const headers = (token: string) => ({ authorization: `Bearer ${token}` });
+      const directory = (token: string) =>
+        server.inject({ method: "GET", url: "/v1/account/deployments", headers: headers(token) });
+      const revoke = (
+        token: string,
+        clientId: string = opensteerDesktopOAuthClientId,
+        secret?: string,
+      ) =>
+        server.inject({
+          method: "POST",
+          url: "/api/auth/oauth2/revoke",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          payload: new URLSearchParams({
+            client_id: clientId,
+            ...(secret ? { client_secret: secret } : {}),
+            token,
+            token_type_hint: "refresh_token",
+          }).toString(),
+        });
+      // RFC 7009 success alone says nothing about token ownership.
+      expect((await revoke(randomBytes(32).toString("base64url"))).statusCode).toBe(400);
+      expect((await revoke(current.refreshToken, opensteerMobileClient.clientId)).statusCode).toBe(
+        200,
+      );
+      expect([400, 401]).toContain((await revoke(current.refreshToken, "unregistered")).statusCode);
+      expect([400, 401]).toContain(
+        (await revoke(current.refreshToken, opensteerDesktopOAuthClientId, "invalid")).statusCode,
+      );
+      for (const { accessToken } of [original, current, replacement, second, previous]) {
+        const response = await directory(accessToken);
+        expect(response.statusCode, response.body).toBe(200);
+        await expect(
+          authenticator.authenticate(new Headers(headers(accessToken)), { signedInAt: true }),
+        ).resolves.toMatchObject({ accountId, signedInAt: expect.any(Date) });
+      }
+      // Signing out with the pre-rotation refresh token (e.g. after a lost refresh
+      // response) still revokes its live successor and JWTs without touching other logins.
+      const revocations = await Promise.all([
+        revoke(original.refreshToken),
+        revoke(current.refreshToken),
+      ]);
+      expect(revocations.map((reply) => reply.statusCode)).toEqual([200, 200]);
+      for (const { accessToken } of [original, current, previous]) {
+        expect((await directory(accessToken)).statusCode).toBe(401);
+        const grant = await server.inject({
+          method: "POST",
+          url: `/v1/account/deployments/dep_${crypto.randomUUID()}/personal-session-grants`,
+          headers: headers(accessToken),
+          payload: {},
+        });
+        expect(grant.statusCode, grant.body).toBe(401);
+        expect(grant.json()).toMatchObject({ error: { code: "unauthorized" } });
+      }
+      expect((await revoke(current.refreshToken)).statusCode).toBe(200);
+      expect((await requestRefresh(server, current.refreshToken)).statusCode).toBe(400);
+      for (const { accessToken, refreshToken } of [replacement, second]) {
+        expect((await directory(accessToken)).statusCode).toBe(200);
+        expect((await requestRefresh(server, refreshToken)).statusCode).toBe(200);
+      }
+      await database
+        .updateTable("oauthRefreshToken")
+        .set({ authTime: null })
+        .where("sessionId", "=", other.sessionId)
+        .execute();
+      expect((await directory(second.accessToken)).statusCode).toBe(200);
+      await expect(
+        authenticator.authenticate(new Headers(headers(second.accessToken)), { signedInAt: true }),
+      ).rejects.toMatchObject({ code: "unauthorized" });
+      await database
+        .updateTable("oauthRefreshToken")
+        .set({ expiresAt: new Date(0) })
+        .where("sessionId", "=", other.sessionId)
+        .execute();
+      expect((await directory(second.accessToken)).statusCode).toBe(401);
+      for (const { cookie } of [first, other])
+        await expect(authenticator.authenticate(new Headers({ cookie }))).resolves.toMatchObject({
+          accountId,
+          kind: "session",
+        });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps Desktop rotation atomic and isolates concurrent refresh/sign-out from other logins", async () => {
+    const auth = createControlPlaneAuth(database, config);
+    const authenticator = new ControlPlaneAuthenticator(auth, database, publicOrigin);
+    const server = await createControlPlaneServer({
+      auth,
+      authenticator,
+      connectLifecycle,
+      portalOrigin: config.portalOrigin,
+      publicOrigin,
+      store,
+    });
+    try {
+      const desktopA = await sessionCookie(auth, accountId);
+      const desktopB = await sessionCookie(auth, accountId);
+      const loginA = await authorizeAndExchange(server, desktopA.cookie, "consent");
+      const loginB = await authorizeAndExchange(server, desktopB.cookie, "consent");
+      const directory = (token: string) =>
+        server.inject({
+          method: "GET",
+          url: "/v1/account/deployments",
+          headers: { authorization: `Bearer ${token}` },
+        });
+      const revoke = (token: string) =>
+        server.inject({
+          method: "POST",
+          url: "/api/auth/oauth2/revoke",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          payload: new URLSearchParams({
+            client_id: opensteerDesktopOAuthClientId,
+            token,
+            token_type_hint: "refresh_token",
+          }).toString(),
+        });
+
+      // 1a. Signing failure during Desktop rotation never consumes the previous grant.
+      const savedKeys = await database
+        .selectFrom("authJwks")
+        .select(["id", "privateKey"])
+        .execute();
+      expect(savedKeys.length).toBeGreaterThan(0);
+      await database.updateTable("authJwks").set({ privateKey: "corrupted-key" }).execute();
+      try {
+        const failedSign = await requestRefresh(server, loginA.refreshToken);
+        expect(failedSign.statusCode).toBeGreaterThanOrEqual(500);
+      } finally {
+        for (const row of savedKeys) {
+          await database
+            .updateTable("authJwks")
+            .set({ privateKey: row.privateKey })
+            .where("id", "=", row.id)
+            .execute();
+        }
+      }
+      expect((await directory(loginA.accessToken)).statusCode).toBe(200);
+
+      // 1b. Failed successor insert rolls back Desktop rotation cleanly: the
+      //     previous grant stays active and its access/refresh tokens still work.
+      await sql`alter table oauth_refresh_token add constraint test_desktop_rotation_fail
+        check (revoked is not null) not valid`.execute(database);
+      try {
+        const failed = await requestRefresh(server, loginA.refreshToken);
+        expect(failed.statusCode).toBeGreaterThanOrEqual(500);
+      } finally {
+        await sql`alter table oauth_refresh_token drop constraint test_desktop_rotation_fail`.execute(
+          database,
+        );
+      }
+      expect((await directory(loginA.accessToken)).statusCode).toBe(200);
+
+      // 2. Concurrent Account API reads during ordinary Desktop rotation never see a 401 gap.
+      const [rotatedResponse, ...reads] = await Promise.all([
+        requestRefresh(server, loginA.refreshToken),
+        ...Array.from({ length: 8 }, () => directory(loginA.accessToken)),
+      ]);
+      expect(rotatedResponse.statusCode).toBe(200);
+      expect(reads.map((reply) => reply.statusCode)).toEqual(Array(8).fill(200));
+      const rotatedA = rotatedResponse.json<{ access_token: string; refresh_token: string }>();
+
+      // 3. Concurrent refresh + explicit sign-out on Desktop A always succeeds
+      //    for revocation and never invalidates Desktop B.
+      const [concurrentRefresh, concurrentRevoke] = await Promise.all([
+        requestRefresh(server, rotatedA.refresh_token),
+        revoke(rotatedA.refresh_token),
+      ]);
+      expect([200, 400]).toContain(concurrentRefresh.statusCode);
+      expect(concurrentRevoke.statusCode).toBe(200);
+      // If rotation committed after revoke's transaction, a subsequent revoke using
+      // either the pre-rotation or successor token still ends Desktop A cleanly.
+      if (concurrentRefresh.statusCode === 200) {
+        const winner = concurrentRefresh.json<{ refresh_token: string }>();
+        expect((await revoke(rotatedA.refresh_token)).statusCode).toBe(200);
+        expect((await requestRefresh(server, winner.refresh_token)).statusCode).toBe(400);
+      } else {
+        expect((await requestRefresh(server, rotatedA.refresh_token)).statusCode).toBe(400);
+      }
+      expect((await directory(rotatedA.access_token)).statusCode).toBe(401);
+      expect((await directory(loginB.accessToken)).statusCode).toBe(200);
+      expect((await requestRefresh(server, loginB.refreshToken)).statusCode).toBe(200);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("revokes offline credentials when the Account browser session signs out", async () => {
     const auth = createControlPlaneAuth(database, config);
     const authenticator = new ControlPlaneAuthenticator(auth, database, publicOrigin);

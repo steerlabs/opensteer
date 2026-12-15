@@ -43,6 +43,7 @@ const auto = (runId, workflowRun = {}) => ({
 const dispatch = (channel, runId = 1) => ({
   github: {
     event_name: "workflow_dispatch",
+    ref: "refs/heads/main",
     run_id: runId,
     repository: "steerlabs/opensteer",
     event: {},
@@ -127,10 +128,20 @@ test("only green main push CI and explicit dispatch can release", () => {
   const starts = (event_name, workflow_run, repository = "steerlabs/opensteer") =>
     Boolean(
       runInNewContext(preflight.if, {
-        github: { repository, event_name, event: { workflow_run } },
+        github: { repository, event_name, ref: "refs/heads/main", event: { workflow_run } },
       }),
     );
   assert.equal(starts("workflow_dispatch"), true);
+  for (const ref of ["refs/heads/other", "refs/tags/main", "refs/tags/v1.2.4-insider"]) {
+    for (const channel of ["insider", "stable"]) {
+      const context = dispatch(channel);
+      context.github.ref = ref;
+      assert.equal(runInNewContext(preflight.if, context), false);
+      assert.equal(render(workflow.concurrency.group, context), "release-desktop-ignored-1");
+    }
+  }
+  assert.equal(preflight.steps[0].with.ref, "${{ github.sha }}");
+  assert.equal(preflight.outputs.tooling_sha, "${{ steps.resolve.outputs.tooling_sha }}");
   assert.equal(starts("workflow_dispatch", undefined, "someone/fork"), false);
   assert.equal(starts("workflow_run", run), true);
   assert.equal(starts("workflow_run", run, "someone/fork"), false);
@@ -317,6 +328,7 @@ test("read-only preflight, secret-free discovery and only stable publication app
     step.uses?.startsWith("actions/checkout@"),
   );
   assert.equal(checkout.with["fetch-depth"], 0);
+  assert.equal(checkout.with.ref, "${{ needs.preflight.outputs.sha }}");
   const names = [...text.matchAll(/secrets\.([A-Z0-9_]+)/g)].map((match) => match[1]);
   assert.equal(names.filter((name) => name === "ACCOUNT_EXTENSION_CONFIG").length, 1);
   assert.deepEqual(
@@ -411,6 +423,18 @@ test("signing puts its ephemeral keychain on the user search list before buildin
     /security delete-keychain "\$keychain"/,
   );
 });
+test("signing material is removed before verification and again when the job ends", () => {
+  const steps = workflow.jobs.build.steps;
+  const signed = steps.findIndex((step) => step.name === "Sign, notarize and staple desktop");
+  const cleanup = steps[signed + 1];
+  assert.equal(cleanup.if, "always()");
+  assert.match(cleanup.run, /security delete-keychain "\$keychain"/);
+  assert.match(cleanup.run, /rm -rf "\$RUNNER_TEMP\/release-keys"/);
+  assert.equal(steps[signed + 2].name, "Verify and prepare exact release bytes");
+  assert.doesNotMatch(JSON.stringify(steps.slice(signed + 2, -1)), /release-keys|secrets\./);
+  assert.equal(steps.at(-1).if, "always()");
+  assert.equal(steps.at(-1).run, cleanup.run);
+});
 test("the macOS build installs the Go toolchain every bundled Go module needs before building", () => {
   const steps = workflow.jobs.build.steps;
   const setupGo = steps.findIndex((step) => step.uses?.startsWith("actions/setup-go@"));
@@ -454,7 +478,13 @@ function fixture({ publishedInsider = true } = {}) {
   git("update-ref", "refs/remotes/origin/main", sha);
   // A local tag stands for a published release (see ls-remote below).
   if (publishedInsider) git("tag", "--no-sign", "v1.2.4-insider");
-  const source = { sha, version: "1.2.4", channel: "beta", tag: "v1.2.4-insider" };
+  const source = {
+    sha,
+    tooling_sha: sha,
+    version: "1.2.4",
+    channel: "beta",
+    tag: "v1.2.4-insider",
+  };
   const state = {
     releases: [],
     manifest: {
@@ -629,10 +659,16 @@ test("CI completing red, rerun green, or out of order releases main's newest gre
       [newerRun, { ...newerRun, id: 46, run_number: 9, conclusion: "failure" }],
     ]) {
       f.state.runs = [valid, ...runs];
-      assert.deepEqual(automatic(), f.source, JSON.stringify(runs));
+      assert.deepEqual(automatic(), { ...f.source, tooling_sha: newer }, JSON.stringify(runs));
     }
     // The newer commit went green: whichever of the two runs starts releases it.
-    const newerSource = { sha: newer, version: "1.2.5", channel: "beta", tag: "v1.2.5-insider" };
+    const newerSource = {
+      sha: newer,
+      tooling_sha: newer,
+      version: "1.2.5",
+      channel: "beta",
+      tag: "v1.2.5-insider",
+    };
     f.state.runs = [valid, newerRun];
     assert.deepEqual(automatic(), newerSource);
     assert.deepEqual(automatic(newer), newerSource);
@@ -651,7 +687,13 @@ test("CI completing red, rerun green, or out of order releases main's newest gre
     const side = f.git("rev-parse", "HEAD");
     f.state.runs = [{ ...valid, head_sha: side }];
     assert.throws(() => automatic(side), /first-parent main/);
-    assert.throws(() => automatic(side, side), /merge-base --is-ancestor/);
+    assert.throws(() => automatic(side, side), /tooling must be on first-parent main/);
+    // Even a merged side commit can never supply privileged tooling for a valid source.
+    f.git("switch", "main");
+    f.git("merge", "--no-ff", "-s", "ours", "side", "-m", "merge side");
+    f.git("update-ref", "refs/remotes/origin/main", "HEAD");
+    f.state.runs = [valid];
+    assert.throws(() => automatic(f.source.sha, side), /tooling must be on first-parent main/);
   } finally {
     f.close();
   }
@@ -678,7 +720,7 @@ test("the run that replaced a newer commit's waiting release releases that newer
     assert.deepEqual(github.cancelled, ["newer"]);
     assert.deepEqual(
       preflight({ root: f.root, event: "workflow_run", sourceSha: older, mainSha: newer }, f.run),
-      { sha: newer, version: "1.2.5", channel: "beta", tag: "v1.2.5-insider" },
+      { sha: newer, tooling_sha: newer, version: "1.2.5", channel: "beta", tag: "v1.2.5-insider" },
     );
   } finally {
     f.close();
@@ -728,6 +770,7 @@ test("a commit whose releasable files a published insider already holds does not
     );
     assert.deepEqual(automatic(docs), {
       sha: docs,
+      tooling_sha: docs,
       version: "1.2.5",
       channel: "beta",
       tag: "v1.2.5-insider",
@@ -742,6 +785,7 @@ test("a commit whose releasable files a published insider already holds does not
     const code = commit({ change: "code", "docs/guide.md": "more" }, "code");
     assert.deepEqual(automatic(code), {
       sha: code,
+      tooling_sha: code,
       version: "1.2.7",
       channel: "beta",
       tag: "v1.2.7-insider",
@@ -762,7 +806,7 @@ test("stable promotes the exact published insider source and version, even after
         { root: f.root, event: "workflow_dispatch", channel: "stable", insiderTag: f.source.tag },
         f.run,
       ),
-      { ...f.source, channel: "stable", tag: "desktop-v1.2.4" },
+      { ...f.source, tooling_sha: f.main(), channel: "stable", tag: "desktop-v1.2.4" },
     );
     for (const mutation of [
       { immutable: false },
@@ -1080,25 +1124,25 @@ test("publication needs no certificate and verifies the resolved source", () => 
       mode: 0o755,
     });
     // Promoting a source that predates the publisher's flags: the publisher still
-    // comes from this run's commit, and the source only names what it must verify.
+    // comes from verified main, and the source names what it must verify.
     const source = "1".repeat(40);
     const context = {
       github: { sha: "2".repeat(40) },
-      needs: { preflight: { outputs: { sha: source } } },
+      needs: { preflight: { outputs: { sha: source, tooling_sha: "3".repeat(40) } } },
     };
     const draftCheckout = workflow.jobs.draft.steps.find((s) =>
       s.uses?.startsWith("actions/checkout@"),
     );
     assert.equal(
       runInNewContext(draftCheckout.with.ref.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), context),
-      context.github.sha,
+      context.needs.preflight.outputs.tooling_sha,
     );
     for (const job of ["publish-insider", "publish-stable"]) {
       const { steps } = workflow.jobs[job];
       const checkout = steps.find((s) => s.uses?.startsWith("actions/checkout@"));
       assert.equal(
         runInNewContext(checkout.with.ref.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), context),
-        context.github.sha,
+        context.needs.preflight.outputs.tooling_sha,
       );
       const step = steps.find((s) => s.run?.includes("publish --repo"));
       assert.equal(step.env.CERTIFIED_ZIP_SHA256, undefined);
@@ -1368,10 +1412,10 @@ test("final release bytes launch before upload, before insider publication, with
   assert.equal(steps.find((s) => s.name === "Launch failure artifacts").if, "failure()");
 });
 
-test("launch tooling comes from the workflow commit", () => {
+test("launch tooling comes from the verified main commit", () => {
   const steps = workflow.jobs.build.steps;
   const checkout = steps.find((step) => step.name === "Checkout launch tooling");
-  assert.equal(checkout.with.ref, "${{ github.sha }}");
+  assert.equal(checkout.with.ref, "${{ needs.preflight.outputs.tooling_sha }}");
   assert.equal(checkout.with["persist-credentials"], false);
   assert.match(
     steps.find((step) => step.name === "Launch check").run,

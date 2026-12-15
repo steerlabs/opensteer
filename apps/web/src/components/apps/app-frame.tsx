@@ -195,7 +195,12 @@ export function AppFrame({
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
-  const origin = isAppOriginUrl(url) ? new URL(url).origin : "null";
+  const parsed = new URL(url);
+  const origin = isAppOriginUrl(url) ? parsed.origin : "null";
+  const src =
+    origin === "null" && globalThis.location?.protocol === "app:"
+      ? `${appFrameScheme}://view${parsed.pathname}${parsed.search}`
+      : url;
   const foundWorkspace = useOptionalWorkspace();
   const activeWorkspace = workspaceLinks ? foundWorkspace : null;
   const linkPlaces = useRef<AppLinkPlaces>({ open: null });
@@ -223,13 +228,24 @@ export function AppFrame({
   };
   // Each document the frame loads gets its own port when it says it is ready, kept for the
   // frame's life so a re-run listener never strands the port a document already holds.
+  // On an opaque sandbox (`origin === "null"`), a navigated third-party page also has origin
+  // `"null"`, so at most one port is issued for the initial load and subsequent loads revoke it.
   const ports = useRef<MessagePort[]>([]);
-  useEffect(
-    () => () => {
-      for (const port of ports.current.splice(0)) port.close();
-    },
-    [],
-  );
+  const opaquePortIssued = useRef(false);
+  const opaqueInitialLoadSeen = useRef(false);
+  const closePorts = () => {
+    for (const port of ports.current.splice(0)) {
+      port.onmessage = null;
+      port.close();
+    }
+  };
+  useEffect(() => {
+    opaquePortIssued.current = false;
+    opaqueInitialLoadSeen.current = false;
+    return () => {
+      closePorts();
+    };
+  }, [src]);
   useEffect(() => {
     const handleUiAction = (action: AppUiAction) => {
       const { hostClient: client, workspace: ws } = contextRef.current;
@@ -300,8 +316,8 @@ export function AppFrame({
         }
       }
     };
-    let lastPressAt = 0;
     const givePort = (target: Window) => {
+      let lastPressAt = 0;
       const channel = new MessageChannel();
       channel.port1.onmessage = (event: MessageEvent) => {
         if (appPressReport(event.data)) {
@@ -311,6 +327,7 @@ export function AppFrame({
         }
         const uiAction = appUiActionRequest(event.data);
         if (uiAction !== null) {
+          if (origin === "null") return;
           // Defense-in-depth: require a recent trusted press reported on this shielded port.
           if (Date.now() - lastPressAt > 2_000) return;
           lastPressAt = 0;
@@ -324,19 +341,27 @@ export function AppFrame({
       ports.current.push(channel.port1);
       // A document keeps the first port it is given, and says it is ready once; only an app
       // repeating that itself could reach this bound, and only its own links stop.
-      while (ports.current.length > 32) ports.current.shift()!.close();
-      target.postMessage({ type: appLinkPortMessage }, origin === "null" ? "*" : origin, [
-        channel.port2,
-      ]);
+      while (ports.current.length > 32) {
+        const oldest = ports.current.shift()!;
+        oldest.onmessage = null;
+        oldest.close();
+      }
+      target.postMessage(
+        { type: appLinkPortMessage, uiActions: origin !== "null" },
+        origin === "null" ? "*" : origin,
+        [channel.port2],
+      );
     };
     const receive = (event: MessageEvent) => {
       const target = frame.current?.contentWindow;
       if (!target || event.source !== target || event.origin !== origin) return;
       if (appFrameReady(event.data)) {
+        if (origin === "null" && opaquePortIssued.current) return;
         readyUrl.current = url;
         setLoaded(true);
         setFailed(false);
         setRuntimeError(null);
+        if (origin === "null") opaquePortIssued.current = true;
         givePort(target);
         sendTheme();
         return;
@@ -396,11 +421,6 @@ export function AppFrame({
   useEffect(() => {
     if (readyUrl.current === url) sendTheme();
   }, [theme, url]);
-  const parsed = new URL(url);
-  const src =
-    origin === "null" && globalThis.location?.protocol === "app:"
-      ? `${appFrameScheme}://view${parsed.pathname}${parsed.search}`
-      : url;
   return (
     <div className={fill ? "app-frame app-frame--fill" : "app-frame"}>
       {runtimeError && !failed ? (
@@ -452,7 +472,17 @@ export function AppFrame({
         }}
         onError={() => setFailed(true)}
         onLoad={() => {
-          if (readyUrl.current !== url) setFailed(true);
+          if (origin === "null") {
+            if (opaqueInitialLoadSeen.current) {
+              opaquePortIssued.current = true;
+              closePorts();
+            } else {
+              opaqueInitialLoadSeen.current = true;
+            }
+          }
+          if (readyUrl.current !== url) {
+            setFailed(true);
+          }
         }}
       />
     </div>

@@ -462,4 +462,45 @@ describe("worker native messaging auto-connect", () => {
     ]);
     expect(openedSockets.some((url) => url.startsWith("ws://127.0.0.1:4310/"))).toBe(true);
   });
+
+  it("surfaces nativeState busy when pairing returns HTTP 429", async () => {
+    const origin = "http://127.0.0.1:4310";
+    const signed = await makeSignedInvitation(origin, "dep_22222222-2222-4222-8222-222222222222");
+    sendNativeMessage.mockResolvedValue({
+      defaultName: "Chrome on Device Mac",
+      invitation: signed.invitation,
+      ok: true,
+    });
+    fetchMock.mockImplementation(async (input: URL | string, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.href;
+      if (url.endsWith("/internal/v1/browser-sources/pair/challenge")) {
+        const body = JSON.parse(String(init?.body)) as {
+          nonce: string;
+          origin: string;
+          routeGeneration: number | null;
+        };
+        return new Response(
+          JSON.stringify({
+            signature: await signed.signBytes(browserSourcePairChallengeBytes(body)),
+          }),
+          { headers: { "content-type": "application/json" }, status: 200 },
+        );
+      }
+      if (url.endsWith("/internal/v1/browser-sources/pair")) {
+        return new Response(
+          JSON.stringify({ error: { code: "resource_exhausted", message: "Wait a minute" } }),
+          { headers: { "content-type": "application/json" }, status: 429 },
+        );
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    await import("./worker.js");
+    await vi.waitFor(async () => {
+      expect(await ask({ type: "ui.status" })).toMatchObject({
+        ok: true,
+        value: { nativeState: "busy" },
+      });
+    });
+  });
 });

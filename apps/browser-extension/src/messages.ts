@@ -30,7 +30,7 @@ export const ConnectionStateSchema = z.enum([
 ]);
 export type ConnectionState = z.infer<typeof ConnectionStateSchema>;
 
-export const NativeConnectStateSchema = z.enum(["idle", "connecting", "needs-desktop"]);
+export const NativeConnectStateSchema = z.enum(["idle", "connecting", "needs-desktop", "busy"]);
 export type NativeConnectState = z.infer<typeof NativeConnectStateSchema>;
 
 export const ConnectionViewSchema = z.object({

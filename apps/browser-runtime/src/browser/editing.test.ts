@@ -1286,11 +1286,11 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
         expect(await read("t.value.length")).toBe(400000);
         checks.push("400k CJK native paste in bounded parts");
         await read(
-          "t.onpaste=e=>{window.pastedImage={trusted:e.isTrusted,type:e.clipboardData.files[0]?.type,size:e.clipboardData.files[0]?.size};window.pastedImageBytes=e.clipboardData.files[0]?.arrayBuffer().then(buffer=>{let binary='';const bytes=new Uint8Array(buffer);for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(binary)});e.preventDefault()}",
+          `t.onpaste=e=>{const file=e.clipboardData.files[0];window.pastedImage={trusted:e.isTrusted,type:file?.type,size:file?.size};window.pastedImagePixels=file?createImageBitmap(file).then(bmp=>{const c=document.createElement('canvas');c.width=bmp.width;c.height=bmp.height;const x=c.getContext('2d');x.drawImage(bmp,0,0);const actual=x.getImageData(0,0,c.width,c.height).data;let diffs=0;if(actual.length!==window.expectedImagePixels.length)return{width:bmp.width,height:bmp.height,diffs:-1};for(let i=0;i<actual.length;i++)if(actual[i]!==window.expectedImagePixels[i])diffs++;return{width:bmp.width,height:bmp.height,diffs}}):null;e.preventDefault()}`,
         );
         const png = Buffer.from(
           await read<string>(
-            "(()=>{const c=document.createElement('canvas');c.width=640;c.height=640;const x=c.getContext('2d'),d=x.createImageData(c.width,c.height);let n=123456789;for(let i=0;i<d.data.length;i++){n^=n<<13;n^=n>>>17;n^=n<<5;d.data[i]=n&255;}x.putImageData(d,0,0);return c.toDataURL('image/png').split(',')[1]})()",
+            "(()=>{const c=document.createElement('canvas');c.width=640;c.height=640;const x=c.getContext('2d'),d=x.createImageData(c.width,c.height);let n=123456789;for(let i=0;i<d.data.length;i++){n^=n<<13;n^=n>>>17;n^=n<<5;d.data[i]=n&255;}x.putImageData(d,0,0);window.expectedImagePixels=x.getImageData(0,0,c.width,c.height).data;return c.toDataURL('image/png').split(',')[1]})()",
           ),
           "base64",
         );
@@ -1302,12 +1302,16 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
         ).toMatchObject({
           outcome: "pasted",
         });
-        expect(await read("pastedImage")).toEqual({
-          trusted: true,
-          type: "image/png",
-          size: png.length,
-        });
-        expect(await read("pastedImageBytes")).toBe(png.toString("base64"));
+        // Chromium's clipboard writer sanitizes/re-encodes PNGs per W3C Clipboard API,
+        // so container byte length can vary slightly across encoders while pixels remain lossless.
+        const pasted = (await read("pastedImage")) as {
+          trusted: boolean;
+          type: string;
+          size: number;
+        };
+        expect(pasted).toMatchObject({ trusted: true, type: "image/png" });
+        expect(pasted.size).toBeGreaterThan(3 * editingClipboardPartMaxBytes);
+        expect(await read("pastedImagePixels")).toEqual({ width: 640, height: 640, diffs: 0 });
         checks.push("multi-part PNG native file paste in bounded parts");
       }
       if (editorAssets && mode === "pressure") {

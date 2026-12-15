@@ -433,7 +433,9 @@ function empty(nativeState: Status["nativeState"]): HTMLElement {
       {},
       nativeState === "connecting"
         ? "Connecting to Opensteer…"
-        : `Open Opensteer on ${thisComputerLabel()} and sign in.`,
+        : nativeState === "busy"
+          ? "Too many connection attempts. Wait a minute and try again."
+          : `Open Opensteer on ${thisComputerLabel()} and sign in.`,
     ),
     nativeState === "connecting"
       ? null

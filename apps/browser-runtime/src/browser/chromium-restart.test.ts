@@ -53,8 +53,8 @@ async function evaluate<T>(cdp: Cdp, expression: string): Promise<T> {
   return response.result?.value as T;
 }
 
-const sessionsOf = (directory: string) =>
-  readdir(path.join(directory, "Default", "Sessions")).catch(() => [] as string[]);
+const sessionsOf = (directory: string, folder: "Sessions" | "Sessions_Encrypted" = "Sessions") =>
+  readdir(path.join(directory, "Default", folder)).catch(() => [] as string[]);
 
 it.each(["clean exit", "SIGKILL"] as const)(
   "never loads Chromium's last session after a %s: nothing of the last run loads, and the Home's tab opens fresh at its address (L1)",
@@ -114,6 +114,11 @@ it.each(["clean exit", "SIGKILL"] as const)(
     expect(targets.targetInfos.filter((target) => target.url.includes("/article"))).toEqual([]);
     expect(server.hits("/article")).toBe(loads);
     expect((await sessionsOf(directory)).filter((name) => name.startsWith("Session_"))).toEqual([]);
+    expect(
+      (await sessionsOf(directory, "Sessions_Encrypted")).filter((name) =>
+        name.startsWith("Session_"),
+      ),
+    ).toEqual([]);
 
     // The Home's tab comes back as a fresh page at its address, without the last run's state.
     const ledger2 = new SurfaceLedger(second.context);

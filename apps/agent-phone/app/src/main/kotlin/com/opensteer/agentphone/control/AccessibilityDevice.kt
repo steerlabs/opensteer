@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.text.InputType
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
@@ -32,6 +33,21 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+
+/** A password hint warrants redaction. Only Android's password flag can also establish masking. */
+internal fun PasswordMode.Companion.of(isPassword: Boolean, inputType: Int): PasswordMode {
+    val kind = inputType and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)
+    return when {
+        inputType and InputType.TYPE_MASK_VARIATION == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD -> PasswordMode.UNMASKED
+        isPassword -> PasswordMode.MASKED
+        kind == (InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD) ||
+            kind == (InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD) ||
+            kind == (InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD) -> PasswordMode.UNMASKED
+        else -> PasswordMode.NONE
+    }
+}
+
+internal fun AccessibilityNodeInfo.passwordMode() = PasswordMode.of(isPassword, inputType)
 
 /**
  * The phone as the accessibility service sees and moves it. Every method
@@ -82,7 +98,7 @@ class AccessibilityDevice(private val service: AccessibilityService, private val
         val description: String?,
         val hint: String?,
         val editable: Boolean,
-        val password: Boolean,
+        val passwordMode: PasswordMode,
     ) : ElementRef
 
     override fun display(): DisplayState {
@@ -264,11 +280,11 @@ class AccessibilityDevice(private val service: AccessibilityService, private val
         val node = element.node
         if (!node.refresh() || !node.isVisibleToUser || node.windowId != element.windowId) return null
         if (node.className?.toString() != element.className || node.viewIdResourceName != element.viewId) return null
-        if (node.isEditable != element.editable || node.isPassword != element.password) return null
-        if (!element.password && (node.contentDescription?.toString() != element.description || node.hintText?.toString() != element.hint)) return null
+        if (node.isEditable != element.editable || node.passwordMode() != element.passwordMode) return null
+        if (!element.passwordMode.sensitive && (node.contentDescription?.toString() != element.description || node.hintText?.toString() != element.hint)) return null
         // Current field text can change as its owner types; its semantic label
         // cannot, or a recycled editor would write into another row's field.
-        if (!element.password && !element.editable && node.text?.toString() != element.text) return null
+        if (!element.passwordMode.sensitive && !element.editable && node.text?.toString() != element.text) return null
         return live(node, element)
     }
 
@@ -424,7 +440,11 @@ class AccessibilityDevice(private val service: AccessibilityService, private val
     }
 
     override fun setText(element: LiveElement, text: String, admit: () -> Unit): Boolean {
-        val node = (element.ref as NodeRef).node
+        val ref = element.ref as NodeRef
+        val node = ref.node
+        // Taking focus can change a widget's password visibility before the write.
+        if (ref.passwordMode == PasswordMode.MASKED &&
+            (!node.refresh() || !node.isEditable || node.passwordMode() != PasswordMode.MASKED)) return false
         val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
         admit()
         return try { node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args) } finally { args.clear() }
@@ -559,8 +579,9 @@ class AccessibilityDevice(private val service: AccessibilityService, private val
             label = fieldName(node),
             role = role(node),
             editable = node.isEditable,
-            password = node.isPassword,
-            text = if (node.isShowingHintText || node.isPassword) "" else node.text?.toString() ?: "",
+            password = ref.passwordMode.sensitive,
+            passwordMode = ref.passwordMode,
+            text = if (node.isShowingHintText || ref.passwordMode.sensitive) "" else node.text?.toString() ?: "",
             textLength = if (node.isShowingHintText) 0 else node.text?.length ?: 0,
             selectionStart = node.textSelectionStart,
             selectionEnd = node.textSelectionEnd,
@@ -568,27 +589,27 @@ class AccessibilityDevice(private val service: AccessibilityService, private val
         )
     }
 
-    private fun ref(node: AccessibilityNodeInfo, windowId: Int) = NodeRef(
+    private fun ref(node: AccessibilityNodeInfo, windowId: Int, mode: PasswordMode = node.passwordMode()) = NodeRef(
         node = node,
         windowId = windowId,
         className = node.className?.toString(),
         viewId = node.viewIdResourceName,
-        text = if (node.isPassword) null else node.text?.toString(),
-        description = if (node.isPassword) null else node.contentDescription?.toString(),
-        hint = if (node.isPassword) null else node.hintText?.toString(),
+        text = if (mode.sensitive) null else node.text?.toString(),
+        description = if (mode.sensitive) null else node.contentDescription?.toString(),
+        hint = if (mode.sensitive) null else node.hintText?.toString(),
         editable = node.isEditable,
-        password = node.isPassword,
+        passwordMode = mode,
     )
 
     /** What the tree shows of an element: its text, else its description, else a field's hint. */
-    private fun treeLabel(node: AccessibilityNodeInfo): String? = if (node.isPassword) "Password" else listOfNotNull(
+    private fun treeLabel(node: AccessibilityNodeInfo): String? = if (node.passwordMode().sensitive) "Password" else listOfNotNull(
         node.text?.toString(),
         node.contentDescription?.toString(),
         node.hintText?.toString(),
     ).map(String::trim).firstOrNull(String::isNotEmpty)
 
     /** What a person calls an element: for a field its name, never what was typed into it. */
-    private fun fieldName(node: AccessibilityNodeInfo): String? = if (node.isPassword) "Password" else if (node.isEditable) {
+    private fun fieldName(node: AccessibilityNodeInfo): String? = if (node.passwordMode().sensitive) "Password" else if (node.isEditable) {
         listOfNotNull(node.contentDescription?.toString(), node.hintText?.toString()).map(String::trim).firstOrNull(String::isNotEmpty)
     } else {
         treeLabel(node)
@@ -606,7 +627,7 @@ class AccessibilityDevice(private val service: AccessibilityService, private val
         if (node.isSelected) add("selected")
         if (node.isFocused) add("focused")
         if (!node.isEnabled) add("disabled")
-        if (node.isPassword) add("password")
+        if (node.passwordMode().sensitive) add("password")
     }
 
     /** API 36 adds a partly checked state; earlier releases know only checked or not. */

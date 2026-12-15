@@ -24,7 +24,7 @@ catalog:
   "@types/node": 26.2.0
   "@types/pg": 8.21.0
   "@types/ws": 8.18.1
-  fastify: 5.12.6
+  fastify: 5.12.9
   kysely: 0.29.4
   pg: 8.23.0
   react: 19.3.0
@@ -33,7 +33,7 @@ catalog:
   tsup: 8.5.1
   tsx: 4.23.11
   typescript: 7.0.2
-  vite: 8.2.4
+  vite: 8.4.4
   vitest: 4.1.12
   ws: 8.23.1
   yaml: 2.9.0
@@ -66,7 +66,7 @@ patchedDependencies:
   "tailwindcss-iso@1.0.7": patches/plugin-engine-tailwindcss-iso@1.0.7.patch
   expo-notifications@58.1.6: patches/expo-notifications@58.1.6.patch
   expo-symbols@58.0.4: patches/expo-symbols@58.0.4.patch
-  playwright-core@1.62.1: patches/playwright-core@1.62.1.patch
+  playwright-core@1.66.0: patches/playwright-core@1.66.0.patch
   react-native-screens@4.30.0: patches/react-native-screens@4.30.0.patch
   react-native-webrtc@155.0.1: patches/react-native-webrtc@155.0.1.patch
 
@@ -74,11 +74,14 @@ overrides:
   effect: 4.1.4
   "@effect/platform-node": 4.1.4
   "@effect/platform-node-shared": 4.1.4
-  "@earendil-works/pi-coding-agent>undici": 8.12.2
+  "undici@>=6.0.0 <6.29.2": 6.29.2
+  "undici@>=7.0.0 <7.30.5": 7.30.5
+  "undici@>=8.0.0 <8.14.1": 8.14.1
   "postcss>source-map-js": 1.2.2
   # Vitest pins its own Vite; keep every copy on the patched release.
-  "vite@<8.2.4": 8.2.4
+  "vite@<8.4.4": 8.4.4
   # Keep transitive production dependency copies on patched releases.
+  "workerd@<1.20261214.1": 1.20261214.1
   "fflate@>=0.8.0 <0.8.3": 0.8.3
   "ws@>=7.0.0 <7.5.14": 7.5.14
   "ws@>=8.0.0 <8.23.0": 8.23.1

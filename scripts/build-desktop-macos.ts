@@ -111,9 +111,9 @@ Object.assign(env, { OPENSTEER_SOURCE_REVISION: sha, OPENSTEER_RELEASE_VERSION: 
 
 // Official distributions, pinned independently of the runner's installed packages.
 await download(
-  "https://nodejs.org/dist/v24.22.2/node-v24.22.2-darwin-arm64.tar.gz",
+  "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.gz",
   path.join(out, "node.tgz"),
-  "aa9549349e47dffaa42dcf95d6e06ade8c4bdafc980979883b88767670df385a",
+  "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
 );
 await run("tar", ["-xzf", path.join(out, "node.tgz"), "-C", out]);
 const postgres = path.join(out, "postgres");
@@ -223,7 +223,7 @@ for (const file of [supervisor, cloudflared, iphoneBridge]) {
 Object.assign(env, {
   OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE: postgres,
   OPENSTEER_PERSONAL_RUNTIME_LEGACY_POSTGRES_17_SOURCE: postgresLegacy17,
-  OPENSTEER_PERSONAL_RUNTIME_NODE_SOURCE: path.join(out, "node-v24.22.2-darwin-arm64"),
+  OPENSTEER_PERSONAL_RUNTIME_NODE_SOURCE: path.join(out, "node-v24.24.0-darwin-arm64"),
   OPENSTEER_PERSONAL_RUNTIME_SOURCE: path.join(out, "runtime"),
   OPENSTEER_PERSONAL_RUNTIME_OUTPUT: path.join(out, "runtime"),
   OPENSTEER_IPHONE_BRIDGE_BINARY_SOURCE: iphoneBridge,

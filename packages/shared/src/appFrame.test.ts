@@ -307,6 +307,107 @@ it("runs the bootstrap before anything the app wrote, inside the app's own openi
   }
 });
 
+it("injects the bootstrap before untrusted scripts across WHATWG HTML5 comment, doctype, and tag-attribute edge cases", () => {
+  const bootstrapAt = (document: string) => document.indexOf('<meta charset="utf-8">');
+  const hostilePayloads = [
+    // Abrupt empty comments (§13.2.5.43–§13.2.5.44) and bang-closed comments (§13.2.5.50).
+    "<!--><script>evil()</script><!--><!doctype html>",
+    "<!---><script>evil()</script><!--><html><head>",
+    "<!-- foo --!><script>evil()</script><!--><head>",
+    "<!doctype html><!--><script>evil()</script><!--><html><head>",
+    "<!doctype html><html><!-- x --!><script>evil()</script><!--><head>",
+    "<!----><script>evil()</script><!--><head>",
+    "<!----!><script>evil()</script><!--><head>",
+    "<!-- nested <!--><script>evil()</script><!--><head>",
+    "<!-- nested <!--!><script>evil()</script><!--><head>",
+    // Bogus comments, processing instructions, and non-ASCII whitespace before tags.
+    "<!bogus><script>evil()</script><!doctype html><html><head>",
+    '<?xml version="1.0"?><script>evil()</script><!doctype html><html><head>',
+    "<!doctype html><!bogus><script>evil()</script><html><head>",
+    '<!doctype html><?xml version="1.0"?><script>evil()</script><html><head>',
+    "<!doctype html>\u00a0<script>evil()</script><html><head>",
+    "<!doctype html><html\u000b><script>evil()</script><html><head>",
+    "<!doctype html><header><script>evil()</script></header>",
+    // HTML5 DOCTYPE closes on the first `>` even inside quotes (§13.2.5.59).
+    '<!doctype "a><script>evil()</script>"><html><head>',
+    // Quotes in attribute names or unquoted values do not start quoted strings (§13.2.5.32–§13.2.5.38),
+    // and backslashes do not escape double quotes in HTML5.
+    '<!doctype html><html a"=x><script>evil()</script>"><head>',
+    '<!doctype html><html a=b"c><script>evil()</script>"><head>',
+    '<!doctype html><html "a><script>evil()</script>"><head>',
+    '<!doctype html><html a="b\\""><script>evil()</script>"><head>',
+  ];
+  for (const html of hostilePayloads) {
+    const document = prepareAppHtml(html, "dark", true);
+    const boot = bootstrapAt(document);
+    const evil = document.indexOf("<script>evil()</script>");
+    expect(boot, html).toBeGreaterThanOrEqual(0);
+    expect(evil, html).toBeGreaterThan(boot);
+    const links = document.indexOf("opensteer-app:links");
+    const replaceState = document.indexOf("history.replaceState");
+    expect(links, html).toBeGreaterThanOrEqual(0);
+    expect(replaceState, html).toBeGreaterThanOrEqual(0);
+    expect(links, html).toBeLessThan(evil);
+    expect(replaceState, html).toBeLessThan(evil);
+  }
+
+  // Unclosed comments, doctypes, and tags never swallow the bootstrap.
+  for (const unclosed of [
+    "<!-- unclosed",
+    "<!doctype html><!-- unclosed",
+    "<!doctype html",
+    '<!doctype html><html lang="en"',
+    '<!doctype html><html lang="unclosed',
+  ]) {
+    const document = prepareAppHtml(unclosed, "dark");
+    const boot = bootstrapAt(document);
+    expect(boot, unclosed).toBeGreaterThanOrEqual(0);
+    expect(document.startsWith("<!doctype html>"), unclosed).toBe(true);
+    const tail = unclosed.startsWith("<!doctype html>")
+      ? unclosed.slice("<!doctype html>".length)
+      : unclosed;
+    expect(document.indexOf(tail, boot), unclosed).toBeGreaterThan(boot);
+  }
+
+  // Valid HTML5 comments, BOM, and tag attributes (including `>` inside quotes and `/` delimiters)
+  // are preserved before the bootstrap.
+  const validCases: [string, string, string][] = [
+    [
+      '<!doctype html><html lang="en" data-x="a>b"><head data-y=\'c>d\'><script>app()</script></head></html>',
+      "<head data-y='c>d'>",
+      "app()",
+    ],
+    [
+      '<!-- leading --><!doctype html><!-- mid --><html/lang="en"><!-- pre-head --><head/data-x="a>b"><script>app()</script></head></html>',
+      '<head/data-x="a>b">',
+      "app()",
+    ],
+    [
+      '\uFEFF<!doctype html><html lang="en"><head><script>app()</script></head></html>',
+      "<head>",
+      "app()",
+    ],
+    [
+      "<head data-x=\"a>b\"data-y='c>d'><script>app()</script></head>",
+      "<head data-x=\"a>b\"data-y='c>d'>",
+      "app()",
+    ],
+    [
+      "<!---!> still comment --!-> <script>not-run</script> --><html itemscope data-a=foo/bar data-b=><head><script>app()</script></head></html>",
+      "<head>",
+      "app()",
+    ],
+  ];
+  for (const [html, before, after] of validCases) {
+    const document = prepareAppHtml(html, "dark");
+    const boot = bootstrapAt(document);
+    const beforeIndex = document.indexOf(before);
+    expect(beforeIndex, html).toBeGreaterThanOrEqual(0);
+    expect(beforeIndex + before.length, html).toBeLessThanOrEqual(boot);
+    expect(document.indexOf(after, boot), html).toBeGreaterThan(boot);
+  }
+});
+
 it("validates UI actions including real browser surface tabIds and press-gates navigate", async () => {
   const { appUiActionRequest } = await import("./appSdk.js");
   expect(appUiActionRequest({ action: "navigate", target: { tabId: "target-ABC123" } })).toEqual({
@@ -318,6 +419,7 @@ it("validates UI actions including real browser surface tabIds and press-gates n
   expect(appUiActionRequest({ action: "navigate", target: { path: "/settings" } })).toBeNull();
   const doc = prepareAppHtml("<!doctype html><body></body>", "dark", true);
   expect(doc).toContain("navigate:(target)=>uiPressAction({action:'navigate',target})");
+  expect(doc).toContain("if(!port||!uiActionsAllowed)return false;");
   expect(doc).toContain("draft:(input)=>uiPressAction({action:'draft-message',...(input||{})})");
 
   // draft-message supports folder without text and rejects traversal/control chars.

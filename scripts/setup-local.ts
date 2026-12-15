@@ -10,7 +10,7 @@ import { parseEnv } from "node:util";
 import { assertDevelopmentEnvironment } from "./dev-supervisor.js";
 import { pnpmInvocation } from "./pnpm-invocation.js";
 
-const requiredPnpmVersion = "10.29.3";
+const requiredPnpmVersion = "10.34.10";
 const minimumNodeVersion = [24, 13, 0] as const;
 const minimumGoVersion = [1, 25, 0] as const;
 
