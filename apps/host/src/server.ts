@@ -1300,18 +1300,43 @@ export async function createHostServer(
   }
 
   // Signing in changes what an AI engine offers, and the Runner is attached at
-  // exactly that moment, so the captured catalog is refreshed here rather than
-  // left to expire on the next reconnect. The sign-in itself has already
-  // succeeded, so a refusal to re-inspect is reported and left for the next
-  // capture rather than failing the caller's request.
+  // exactly that moment, so the captured catalog is refreshed once per completed
+  // sign-in transition rather than left to expire on the next reconnect — and
+  // without allowing subsequent passive `harness.authentication.get` reads to
+  // wipe an already-captured post-sign-in catalog.
+  const pendingAuthenticatedCaptures = new Map<string, Promise<void>>();
+  const unsubscribeAuthenticatedCapture = harnessAuthenticationCoordinator.onAuthenticated(
+    (environmentId, harnessInstanceId) => {
+      const key = `${environmentId}:${harnessInstanceId}`;
+      const capture = (async () => {
+        harnessCatalogs.clearPreservedReadyCatalog?.(harnessInstanceId);
+        await dependencies.store.discardHarnessCatalog(environmentId, harnessInstanceId);
+        harnessCatalogReconciliations.schedule(environmentId, [harnessInstanceId]);
+      })()
+        .catch((error: unknown) => {
+          app.log.warn(
+            { environmentId, harnessInstanceId, err: error },
+            "Post-authentication harness catalog refresh failed",
+          );
+        })
+        .finally(() => {
+          if (pendingAuthenticatedCaptures.get(key) === capture) {
+            pendingAuthenticatedCaptures.delete(key);
+          }
+        });
+      pendingAuthenticatedCaptures.set(key, capture);
+    },
+  );
+  app.addHook("onClose", async () => {
+    unsubscribeAuthenticatedCapture();
+    await Promise.allSettled(pendingAuthenticatedCaptures.values());
+  });
   const captureAuthenticatedHarness = async (
     target: Awaited<ReturnType<typeof managedHarnessAuthenticationTarget>>,
     authentication: HarnessAuthenticationState,
   ): Promise<void> => {
     if (authentication.status !== "ready") return;
-    harnessCatalogs.clearPreservedReadyCatalog?.(target.harness.id);
-    await dependencies.store.discardHarnessCatalog(target.environment.id, target.harness.id);
-    harnessCatalogReconciliations.schedule(target.environment.id, [target.harness.id]);
+    await pendingAuthenticatedCaptures.get(`${target.environment.id}:${target.harness.id}`);
   };
 
   /**

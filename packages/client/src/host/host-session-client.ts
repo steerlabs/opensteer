@@ -217,7 +217,7 @@ const scopedRealtimeTypes = new Set([
 
 type Fetch = typeof globalThis.fetch;
 type Timer = ReturnType<typeof globalThis.setTimeout>;
-const handshakeDiagnosticCooldownMs = 2_000;
+const handshakeDiagnosticCooldownMs = 0;
 const handshakeDiagnosticDeadlineMs = 5_000;
 const realtimeAttachDeadlineMs = 15_000;
 

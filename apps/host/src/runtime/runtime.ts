@@ -482,13 +482,13 @@ export async function confirmRunnerRegistration(
   return false;
 }
 
-export function runnerAttachedReaction(
-  wake: () => void,
-  reconcile: () => Promise<void>,
-): () => Promise<void> {
-  return async () => {
-    wake();
-    await reconcile();
+export function runnerAttachedReaction<T = void>(
+  wake: (identity: T) => void,
+  reconcile: (identity: T) => Promise<void>,
+): (identity: T) => Promise<void> {
+  return async (identity) => {
+    wake(identity);
+    await reconcile(identity);
   };
 }
 
@@ -661,6 +661,7 @@ export async function createHostRuntime(
   });
   const backgroundStartupTasks: Promise<unknown>[] = [];
   const backgroundCatalogRevalidations = new Set<Promise<unknown>>();
+  const startupSyncedConnections = new Set<string>();
   const startupCatalogRetries = new RunnerStartupCatalogRetryScheduler();
   let hostClosing = false;
   const deferStartupTask = (label: string, run: () => Promise<unknown>): void => {
@@ -2984,6 +2985,15 @@ export async function createHostRuntime(
       shell: (stream, reason) => shellHub?.detachRunner(stream.identity.runnerId, reason),
     };
     let naming: ThreadNaming | undefined;
+    const reconcileNamingWhenReady = (identity: RunnerIdentity): void => {
+      if (hostClosing || !runners.isCurrentConnection(identity)) return;
+      if (!startupSyncedConnections.has(identity.connectionId)) return;
+      if (!identity.environmentIds.some((environmentId) => runners.isAttached(environmentId))) {
+        return;
+      }
+      startupSyncedConnections.delete(identity.connectionId);
+      void naming?.reconcile().catch(reportThreadNamingError);
+    };
     // What a Runner's connection, modules and readiness change, read live from the registry.
     const runnerChanged = (readinessOnly = false) =>
       resourceRevisions.bump(
@@ -3358,6 +3368,7 @@ export async function createHostRuntime(
             .onRunnerDisconnected(identity.runnerId, identity.connectionId)
             .catch((error) => app.log.warn({ err: error }, "App disconnect handling failed"));
           tabs?.changed();
+          startupSyncedConnections.delete(identity.connectionId);
           startupCatalogRetries.clear(identity.runnerId, identity.connectionGeneration);
           for (const environmentId of identity.environmentIds) {
             administrationCatalogs?.clearEnvironment(environmentId, identity.connectionGeneration);
@@ -3455,7 +3466,10 @@ export async function createHostRuntime(
             ? renewProxyToken(identity, request)
             : { browserCdp: null, mcp: null, reason: "Token renewal is unavailable." },
         onAttached: runnerAttachedReaction(
-          () => wakeExecutionCoordinator(),
+          (identity) => {
+            wakeExecutionCoordinator();
+            reconcileNamingWhenReady(identity);
+          },
           () => idleCompactionService?.reconcile() ?? Promise.resolve(),
         ),
         onRunDispatchAvailable: () => wakeExecutionCoordinator(),
@@ -3566,23 +3580,23 @@ export async function createHostRuntime(
                       const driverAvailable =
                         driverReadiness !== undefined && driverReadiness !== "unavailable";
                       const stored = storedById.get(harness.id);
-                      // Keep persisted ready/auth-required catalogs in Postgres for immediate
-                      // UI display while RunnerRegistry's live execution cache waits for a live
-                      // per-engine confirmation from this Runner boot (preserving continuation
-                      // identity and preparation invariants on first turn).
+                      // Keep persisted ready catalogs in Postgres for immediate UI display while
+                      // RunnerRegistry's live execution cache waits for a live per-engine
+                      // confirmation from this Runner boot (preserving continuation identity and
+                      // preparation invariants on first turn). Non-ready catalogs (including
+                      // authentication-required, error, preparing, unavailable) are discarded
+                      // immediately on reconnect so superseded prompts never linger if the
+                      // replacement capture fails.
                       const canKeepPersisted =
                         supportsSelectiveReconcile &&
                         harness.enabled &&
                         driverAvailable &&
-                        (stored?.status === "ready" ||
-                          stored?.status === "authentication-required");
+                        stored?.status === "ready";
                       if (canKeepPersisted) {
-                        if (stored.status === "ready") {
-                          harnessCatalogs.preserveReadyCatalog(
-                            harness.id,
-                            identity.connectionGeneration,
-                          );
-                        }
+                        harnessCatalogs.preserveReadyCatalog(
+                          harness.id,
+                          identity.connectionGeneration,
+                        );
                       } else {
                         harnessCatalogs.clearPreservedReadyCatalog(
                           harness.id,
@@ -3788,9 +3802,12 @@ export async function createHostRuntime(
                   }
                   if (attempt > 0 && current()) catalogConvergence?.wake();
                 }
+                if (current() && identity.environmentIds.length > 0) {
+                  startupSyncedConnections.add(identity.connectionId);
+                  reconcileNamingWhenReady(identity);
+                }
               };
               await runStartupCatalogSync(0);
-              void naming?.reconcile().catch(reportThreadNamingError);
             } finally {
               watchService?.runnerRegistered(identity);
               if (!backgroundRevalidationStarted) {
