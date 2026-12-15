@@ -134,7 +134,12 @@ export function messageViewFromRow(row: Selectable<MessageTable>) {
   return { ...messageFromRow(row), ...(edit ? { edit } : {}) };
 }
 
-export function messageFromRow(row: Selectable<MessageTable>): Message {
+export function messageFromRow(
+  row: Pick<
+    Selectable<MessageTable>,
+    "author" | "content" | "createdAt" | "id" | "kind" | "quote" | "runId" | "sequence" | "threadId"
+  >,
+): Message {
   return MessageSchema.parse(messageValueFromRow(row));
 }
 /**
@@ -165,7 +170,12 @@ export function messageOriginFromRow(
   const parsed = MessageOriginSchema.safeParse(row.origin);
   return parsed.success ? parsed.data : undefined;
 }
-function messageValueFromRow(row: Selectable<MessageTable>) {
+function messageValueFromRow(
+  row: Pick<
+    Selectable<MessageTable>,
+    "author" | "content" | "createdAt" | "id" | "kind" | "quote" | "runId" | "sequence" | "threadId"
+  >,
+) {
   return {
     ...(row.quote
       ? {

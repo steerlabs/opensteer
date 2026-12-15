@@ -13,6 +13,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   HarnessIdSchema,
   ModelSelectionSchema,
+  PendingRequestSchema,
   ThreadAccessModeSchema,
   createId,
   type EnvironmentId,
@@ -32,6 +33,10 @@ import { describe, expect, it as baseIt } from "vitest";
 import { createDatabase, OpensteerStore } from "./index.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { AttachmentStore } from "./attachment-store.js";
+import { refuseSteer } from "./command-store.js";
+import { connectionAttempts } from "./connection-disconnect.js";
+import { enqueueNodeStop } from "./node-control.js";
+import { installPersonalMutationHooks } from "./personal-mutation.js";
 const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
 const integration = databaseUrl ? describe : describe.skip;
 const modelSelection = ModelSelectionSchema.parse({
@@ -62,10 +67,26 @@ integration.sequential("thread input queue promotion", () => {
     });
     const store = new OpensteerStore(database, {});
     const attachments = new AttachmentStore(database);
-    async function fixture(suffix: string) {
+    async function fixture(
+      suffix: string,
+      options?: {
+        readonly capabilities?: RunnerDescriptor["capabilities"];
+        readonly phase?: "queued" | "starting-unbound" | "starting-bound" | "running";
+        readonly purpose?: "task" | "voice";
+        readonly steering?: boolean;
+      },
+    ) {
+      const phase = options?.phase ?? "running";
       const personal = await personalFixtureOwner(database, databaseUrl);
       const { userId: ownerId, runnerId, environmentId } = personal;
-      await enrollRunner({ environmentId, runnerId, suffix, userId: ownerId });
+      await enrollRunner({
+        ...(options?.capabilities ? { capabilities: options.capabilities } : {}),
+        environmentId,
+        runnerId,
+        ...(options?.steering !== undefined ? { steering: options.steering } : {}),
+        suffix,
+        userId: ownerId,
+      });
       const harness = await store.createHarnessInstance({
         config: {
           model: "test",
@@ -103,6 +124,7 @@ integration.sequential("thread input queue promotion", () => {
         harnessInstanceId: harness.id,
         idempotencyKey: `thread-${suffix}`,
         modelSelection,
+        ...(options?.purpose ? { purpose: options.purpose } : {}),
         title: `Thread ${suffix}`,
       });
       const initial = await store.enqueueThreadInput({
@@ -121,36 +143,44 @@ integration.sequential("thread input queue promotion", () => {
         threadId: thread.id,
       });
       if (!initial.command || !initial.run) throw new Error("Expected initial Run");
-      await store.claimCommand(initial.command.id, `${suffix}-dispatcher`);
       const runnerBootId = `boot-${suffix}`;
-      const binding = await store.acquireExecutionBinding({
-        bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
-        continuationIdentity,
-        harnessInstanceId: harness.id,
-        leaseTokenHash: `${suffix}-lease`,
-        runnerBootId,
-        runnerId,
-        runId: initial.run.id,
-        threadId: thread.id,
-      });
-      await store.commitRunnerEvent({
-        environmentId,
-        event: pendingEvent({
-          bindingGeneration: binding.bindingGeneration,
-          data: {
-            status: "running",
-          },
-          environmentId,
-          ordinal: 0,
+      let bindingGeneration = 0;
+      if (phase !== "queued") {
+        await store.claimCommand(initial.command.id, `${suffix}-dispatcher`);
+      }
+      if (phase === "starting-bound" || phase === "running") {
+        const binding = await store.acquireExecutionBinding({
+          bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+          continuationIdentity,
+          harnessInstanceId: harness.id,
+          leaseTokenHash: `${suffix}-lease`,
+          runnerBootId,
+          runnerId,
           runId: initial.run.id,
           threadId: thread.id,
-          type: "run.started",
-        }),
-        runnerBootId,
-        runnerId,
-      });
+        });
+        bindingGeneration = binding.bindingGeneration;
+      }
+      if (phase === "running") {
+        await store.commitRunnerEvent({
+          environmentId,
+          event: pendingEvent({
+            bindingGeneration,
+            data: {
+              status: "running",
+            },
+            environmentId,
+            ordinal: 0,
+            runId: initial.run.id,
+            threadId: thread.id,
+            type: "run.started",
+          }),
+          runnerBootId,
+          runnerId,
+        });
+      }
       return {
-        bindingGeneration: binding.bindingGeneration,
+        bindingGeneration,
         environmentId,
         harness,
         initial,
@@ -274,14 +304,16 @@ integration.sequential("thread input queue promotion", () => {
       return page.items;
     }
     async function enrollRunner(input: {
+      capabilities?: RunnerDescriptor["capabilities"];
       environmentId: EnvironmentId;
       runnerId: RunnerId;
+      steering?: boolean;
       suffix: string;
       userId: UserId;
     }) {
       const descriptor: RunnerDescriptor = {
         bootId: `rbt_${randomUUID()}` as RunnerDescriptor["bootId"],
-        capabilities: ["filesystem"],
+        capabilities: input.capabilities ?? ["filesystem"],
         name: "Main runner",
         runnerId: input.runnerId,
         runnerKind: "main",
@@ -294,7 +326,7 @@ integration.sequential("thread input queue promotion", () => {
                 accessModes: ThreadAccessModeSchema.options,
                 driverKind: HarnessIdSchema.parse("native"),
                 readiness: "configured",
-                steering: true,
+                steering: input.steering ?? true,
                 sources: [
                   {
                     fields: [],
@@ -1877,15 +1909,15 @@ integration.sequential("thread input queue promotion", () => {
       runnerBootId: f.runnerBootId,
       runnerId: f.runnerId,
     });
-    await expect(
-      database
-        .selectFrom("runs")
-        .select(["seedInputId", "status"])
-        .where("threadId", "=", f.thread.id)
-        .where("status", "=", "queued")
-        .execute(),
-    ).resolves.toEqual([
+    const queuedRuns = await database
+      .selectFrom("runs")
+      .select(["id", "seedInputId", "status"])
+      .where("threadId", "=", f.thread.id)
+      .where("status", "=", "queued")
+      .execute();
+    expect(queuedRuns).toEqual([
       {
+        id: expect.any(String),
         seedInputId: accepted.message.id,
         status: "queued",
       },
@@ -1897,7 +1929,18 @@ integration.sequential("thread input queue promotion", () => {
       }),
     ).resolves.toMatchObject({
       items: [],
-      steerRunId: null,
+      steerRunId: queuedRuns[0]!.id,
+    });
+    await expect(
+      store.steerThreadInput({
+        expectedRunId: queuedRuns[0]!.id,
+        idempotencyKey: "steer-own-seed",
+        messageId: accepted.message.id,
+        requestedBy: f.userId,
+        threadId: f.thread.id,
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
     });
     await expect(
       store.cancelThreadInput({
@@ -2727,6 +2770,2327 @@ integration.sequential("thread input queue promotion", () => {
     expect(proseIdx).toBeGreaterThan(reasoningIdx);
     expect(steerIdx).toBeGreaterThan(proseIdx);
     expect(items[steerIdx]?.view).toMatchObject({ published: true });
+  });
+
+  it("offers immediate steering across queued, starting, and working phases while excluding waiting and unsupported drivers", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, database } = storeFixture;
+    for (const mode of [
+      { name: "native", steering: true, capabilities: ["filesystem"] as const },
+      { name: "restart", steering: false, capabilities: ["filesystem", "attempts-v1"] as const },
+    ]) {
+      const f = await fixture(`immediate-${mode.name}`, {
+        phase: "queued",
+        steering: mode.steering,
+        capabilities: [...mode.capabilities],
+      });
+      const follow = await queued(f, `immediate-${mode.name}-m2`);
+      const runId = f.initial.run!.id;
+
+      // 1. Immediately while Run 1 is still `queued` (before claim or engine spawn).
+      await expect(
+        store.getThreadInputQueue({ requestedBy: f.userId, threadId: f.thread.id }),
+      ).resolves.toMatchObject({
+        steerRunId: runId,
+        items: [{ message: { id: follow.message.id }, canSteer: true }],
+      });
+
+      // 2. While Run 1 is `starting` (unbound, right after `run.execute` claim).
+      await store.claimCommand(f.initial.command!.id, `imm-disp-${mode.name}`);
+      await expect(
+        store.getThreadInputQueue({ requestedBy: f.userId, threadId: f.thread.id }),
+      ).resolves.toMatchObject({
+        steerRunId: runId,
+        items: [{ message: { id: follow.message.id }, canSteer: true }],
+      });
+
+      // 3. While Run 1 is `starting` (bound, spawning / waiting on TTFT with `working_at` set).
+      const binding = await store.acquireExecutionBinding({
+        bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+        continuationIdentity,
+        harnessInstanceId: f.harness.id,
+        leaseTokenHash: `imm-lease-${mode.name}`,
+        runnerBootId: f.runnerBootId,
+        runnerId: f.runnerId,
+        runId,
+        threadId: f.thread.id,
+      });
+      await database
+        .updateTable("runAttempts")
+        .set({ workingAt: new Date() })
+        .where("runId", "=", runId)
+        .where("status", "=", "current")
+        .execute();
+      await expect(
+        store.getThreadInputQueue({ requestedBy: f.userId, threadId: f.thread.id }),
+      ).resolves.toMatchObject({
+        steerRunId: runId,
+        items: [{ message: { id: follow.message.id }, canSteer: true }],
+      });
+
+      // 4. `waiting` (open live Request) must still disable steering.
+      await database
+        .updateTable("runs")
+        .set({ status: "waiting" })
+        .where("id", "=", runId)
+        .execute();
+      await expect(
+        store.getThreadInputQueue({ requestedBy: f.userId, threadId: f.thread.id }),
+      ).resolves.toMatchObject({
+        steerRunId: null,
+        items: [{ message: { id: follow.message.id }, canSteer: false }],
+      });
+      await database
+        .updateTable("runs")
+        .set({ status: "starting" })
+        .where("id", "=", runId)
+        .execute();
+
+      // 5. `run.started` transitions to `running` seamlessly with steering still available.
+      await store.commitRunnerEvent({
+        environmentId: f.environmentId,
+        event: pendingEvent({
+          bindingGeneration: binding.bindingGeneration,
+          data: { status: "running" },
+          environmentId: f.environmentId,
+          ordinal: 0,
+          runId,
+          threadId: f.thread.id,
+          type: "run.started",
+        }),
+        runnerBootId: f.runnerBootId,
+        runnerId: f.runnerId,
+      });
+      await expect(
+        store.getThreadInputQueue({ requestedBy: f.userId, threadId: f.thread.id }),
+      ).resolves.toMatchObject({
+        steerRunId: runId,
+        items: [{ message: { id: follow.message.id }, canSteer: true }],
+      });
+    }
+
+    // A driver without native steering AND without `attempts-v1` stays non-steerable.
+    const unsupported = await fixture("immediate-unsupported", {
+      phase: "queued",
+      steering: false,
+      capabilities: ["filesystem"],
+    });
+    const unsupportedMsg = await queued(unsupported, "immediate-unsupported-m2");
+    await expect(
+      store.getThreadInputQueue({
+        requestedBy: unsupported.userId,
+        threadId: unsupported.thread.id,
+      }),
+    ).resolves.toMatchObject({
+      steerRunId: null,
+      items: [{ message: { id: unsupportedMsg.message.id }, canSteer: false }],
+    });
+  });
+
+  it("coalesces a message steered while queued into the initial run.execute batch and delivers both on run.started", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, database, threadItems } = storeFixture;
+    // Works identically on restart-only drivers too (zero wasted restarts!).
+    const f = await fixture("steer-queued", {
+      phase: "queued",
+      steering: false,
+      capabilities: ["filesystem", "attempts-v1"],
+    });
+    const runId = f.initial.run!.id;
+    const m2 = await queued(f, "steer-queued-m2");
+    const steered = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-queued-key",
+      messageId: m2.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    expect(steered.disposition).toBe("steering");
+    expect(steered.command?.type).toBe("run.steer");
+    expect(steered.command?.payload).toMatchObject({
+      batchedInExecute: true,
+      messageId: m2.message.id,
+    });
+    // Idempotent replay succeeds.
+    await expect(
+      store.steerThreadInput({
+        expectedRunId: runId,
+        idempotencyKey: "steer-queued-key",
+        messageId: m2.message.id,
+        requestedBy: f.userId,
+        threadId: f.thread.id,
+      }),
+    ).resolves.toMatchObject({ wasDuplicate: true });
+
+    // Removed from queue and immediately placed in the transcript.
+    await expect(
+      store.getThreadInputQueue({ requestedBy: f.userId, threadId: f.thread.id }),
+    ).resolves.toMatchObject({ items: [], steerRunId: runId });
+    await expect(threadItems(f)).resolves.toContainEqual(
+      expect.objectContaining({ kind: "message", messageId: m2.message.id, runId }),
+    );
+
+    // The batched steer command is never listed or claimed separately.
+    const listed = await store.listPendingCommands();
+    expect(listed.map(({ id }) => id)).not.toContain(steered.command!.id);
+    expect(await store.claimCommand(steered.command!.id, "batched-disp")).toBeNull();
+
+    // Claiming `run.execute` loads both M1 and M2 in sequence order.
+    const claimedExecute = await store.claimCommand(f.initial.command!.id, "batched-disp");
+    expect(claimedExecute).not.toBeNull();
+    const dispatchContext = await store.loadRunDispatchContext(f.initial.command!.id);
+    expect(dispatchContext.inputs.map(({ id }) => id)).toEqual([
+      f.initial.message.id,
+      m2.message.id,
+    ]);
+
+    const binding = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity,
+      harnessInstanceId: f.harness.id,
+      leaseTokenHash: "steer-queued-lease",
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      runId,
+      threadId: f.thread.id,
+    });
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: binding.bindingGeneration,
+        data: { status: "running" },
+        environmentId: f.environmentId,
+        ordinal: 0,
+        runId,
+        threadId: f.thread.id,
+        type: "run.started",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    // Both M1 and M2 are marked delivered and the batched steer command succeeds.
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["messageId", "state"])
+        .where("messageId", "in", [f.initial.message.id, m2.message.id])
+        .orderBy("queueRank", "asc")
+        .execute(),
+    ).resolves.toEqual([
+      { messageId: f.initial.message.id, state: "delivered" },
+      { messageId: m2.message.id, state: "delivered" },
+    ]);
+    await expect(
+      database
+        .selectFrom("commands")
+        .select("status")
+        .where("id", "=", steered.command!.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ status: "succeeded" });
+  });
+
+  it("settles batched queued steers safely: requeues before dispatch, marks unknown after unproven dispatch", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, database } = storeFixture;
+
+    // (a) Run fails BEFORE dispatch (`dispatchedAt == null`) -> M2 cleanly requeues to `pending`.
+    const before = await fixture("batched-fail-before", { phase: "queued" });
+    const m2Before = await queued(before, "batched-fail-before-m2");
+    const steerBefore = await store.steerThreadInput({
+      expectedRunId: before.initial.run!.id,
+      idempotencyKey: "steer-batched-before",
+      messageId: m2Before.message.id,
+      requestedBy: before.userId,
+      threadId: before.thread.id,
+    });
+    await store.claimCommand(before.initial.command!.id, "fail-before-disp");
+    await store.failCommand(before.initial.command!.id, "Failed before Runner binding");
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["runId", "state", "steerCommandId"])
+        .where("messageId", "=", m2Before.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ runId: null, state: "pending", steerCommandId: null });
+    await expect(
+      database
+        .selectFrom("commands")
+        .select("status")
+        .where("id", "=", steerBefore.command!.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ status: "failed" });
+
+    // (b) Run fails AFTER binding/dispatch without `run.started` -> M2 is marked `unknown` (never duplicated).
+    const after = await fixture("batched-fail-after", { phase: "queued" });
+    const m2After = await queued(after, "batched-fail-after-m2");
+    const steerAfter = await store.steerThreadInput({
+      expectedRunId: after.initial.run!.id,
+      idempotencyKey: "steer-batched-after",
+      messageId: m2After.message.id,
+      requestedBy: after.userId,
+      threadId: after.thread.id,
+    });
+    await store.claimCommand(after.initial.command!.id, "fail-after-disp");
+    const binding = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity,
+      harnessInstanceId: after.harness.id,
+      leaseTokenHash: "fail-after-lease",
+      runnerBootId: after.runnerBootId,
+      runnerId: after.runnerId,
+      runId: after.initial.run!.id,
+      threadId: after.thread.id,
+    });
+    await store.commitRunnerEvent({
+      environmentId: after.environmentId,
+      event: pendingEvent({
+        bindingGeneration: binding.bindingGeneration,
+        data: {
+          code: "harness_error",
+          message: "Crashed before run.started",
+          retryable: false,
+          status: "failed",
+        },
+        environmentId: after.environmentId,
+        ordinal: 0,
+        runId: after.initial.run!.id,
+        threadId: after.thread.id,
+        type: "run.failed",
+      }),
+      runnerBootId: after.runnerBootId,
+      runnerId: after.runnerId,
+    });
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["state", "cancelReason"])
+        .where("messageId", "=", m2After.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ state: "unknown", cancelReason: null });
+    await expect(
+      database
+        .selectFrom("commands")
+        .select("status")
+        .where("id", "=", steerAfter.command!.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ status: "unknown" });
+  });
+
+  it("parks a native steer during starting, excludes it from run.execute, and dispatches it immediately on run.started", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, database } = storeFixture;
+    const f = await fixture("steer-starting-native", {
+      phase: "starting-unbound",
+      steering: true,
+    });
+    const runId = f.initial.run!.id;
+    const m2 = await queued(f, "steer-starting-native-m2");
+    const steered = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-starting-native-key",
+      messageId: m2.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    expect(steered.disposition).toBe("steering");
+    expect(steered.command?.type).toBe("run.steer");
+    expect(steered.command?.status).toBe("pending");
+
+    // Excluded from `run.execute.inputs` (no double delivery even if committed before loadRunDispatchContext).
+    const dispatchContext = await store.loadRunDispatchContext(f.initial.command!.id);
+    expect(dispatchContext.inputs.map(({ id }) => id)).toEqual([f.initial.message.id]);
+
+    // Held while `starting` (not listed, and direct claim returns null without failing it).
+    expect((await store.listPendingCommands()).map(({ id }) => id)).not.toContain(
+      steered.command!.id,
+    );
+    expect(await store.claimCommand(steered.command!.id, "starting-disp")).toBeNull();
+    await expect(
+      database
+        .selectFrom("commands")
+        .select("status")
+        .where("id", "=", steered.command!.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ status: "pending" });
+
+    // Bind and emit `run.started`: M1 is delivered, M2 stays `claimed` and immediately becomes dispatchable.
+    const binding = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity,
+      harnessInstanceId: f.harness.id,
+      leaseTokenHash: "steer-starting-native-lease",
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      runId,
+      threadId: f.thread.id,
+    });
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: binding.bindingGeneration,
+        data: { status: "running" },
+        environmentId: f.environmentId,
+        ordinal: 0,
+        runId,
+        threadId: f.thread.id,
+        type: "run.started",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["messageId", "state"])
+        .where("messageId", "in", [f.initial.message.id, m2.message.id])
+        .orderBy("queueRank", "asc")
+        .execute(),
+    ).resolves.toEqual([
+      { messageId: f.initial.message.id, state: "delivered" },
+      { messageId: m2.message.id, state: "claimed" },
+    ]);
+    expect((await store.listPendingCommands()).map(({ id }) => id)).toContain(steered.command!.id);
+    const claimedSteer = await store.claimCommand(steered.command!.id, "starting-disp");
+    expect(claimedSteer?.command.id).toBe(steered.command!.id);
+    const steerInput = await store.loadSteerDispatchInput(steered.command!.id);
+    expect(steerInput.message.id).toBe(m2.message.id);
+    await store.succeedCommand(steered.command!.id);
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select("state")
+        .where("messageId", "=", m2.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ state: "delivered" });
+
+    // If a `starting` Run fails before `run.started`, a parked native steer cleanly requeues to `pending`.
+    const failed = await fixture("steer-starting-native-fail", {
+      phase: "starting-bound",
+      steering: true,
+    });
+    const m2Fail = await queued(failed, "steer-starting-native-fail-m2");
+    await store.steerThreadInput({
+      expectedRunId: failed.initial.run!.id,
+      idempotencyKey: "steer-starting-native-fail-key",
+      messageId: m2Fail.message.id,
+      requestedBy: failed.userId,
+      threadId: failed.thread.id,
+    });
+    await store.commitRunnerEvent({
+      environmentId: failed.environmentId,
+      event: pendingEvent({
+        bindingGeneration: failed.bindingGeneration,
+        data: {
+          code: "harness_error",
+          message: "Failed before start",
+          retryable: false,
+          status: "failed",
+        },
+        environmentId: failed.environmentId,
+        ordinal: 0,
+        runId: failed.initial.run!.id,
+        threadId: failed.thread.id,
+        type: "run.failed",
+      }),
+      runnerBootId: failed.runnerBootId,
+      runnerId: failed.runnerId,
+    });
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["runId", "state", "steerCommandId"])
+        .where("messageId", "=", m2Fail.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ runId: null, state: "pending", steerCommandId: null });
+  });
+
+  it("defers restart steers during starting, activates a single restart on run.started, and allows joining a queued replacement", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, database } = storeFixture;
+    const f = await fixture("steer-starting-restart", {
+      phase: "starting-bound",
+      steering: false,
+      capabilities: ["filesystem", "attempts-v1"],
+    });
+    const runId = f.initial.run!.id;
+    const m2 = await queued(f, "steer-starting-restart-m2");
+    const m3 = await queued(f, "steer-starting-restart-m3");
+
+    const s2 = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-starting-restart-2",
+      messageId: m2.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    const s3 = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-starting-restart-3",
+      messageId: m3.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    expect(s2.command?.type).toBe("run.restart");
+    expect(s2.command?.payload).toMatchObject({ deferred: true, messageId: m2.message.id });
+    expect(s3.command?.payload).toMatchObject({ deferred: true, messageId: m3.message.id });
+    expect(s2.revokedGrants).toEqual([]);
+    expect(s3.revokedGrants).toEqual([]);
+
+    // Deferred restarts are held while `starting`.
+    const pendingBeforeStart = await store.listPendingCommands();
+    expect(pendingBeforeStart.map(({ id }) => id)).not.toContain(s2.command!.id);
+    expect(pendingBeforeStart.map(({ id }) => id)).not.toContain(s3.command!.id);
+    expect(await store.claimCommand(s2.command!.id, "restart-disp")).toBeNull();
+
+    // `run.started` confirms M1, keeps M2/M3 `claimed`, activates ONE pending `run.restart`,
+    // supersedes Attempt 1, and revokes Attempt 1's grant.
+    const started = await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: { status: "running" },
+        environmentId: f.environmentId,
+        ordinal: 0,
+        runId,
+        threadId: f.thread.id,
+        type: "run.started",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    expect(started.revokedGrants).toHaveLength(1);
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["messageId", "state"])
+        .where("messageId", "in", [f.initial.message.id, m2.message.id, m3.message.id])
+        .orderBy("queueRank", "asc")
+        .execute(),
+    ).resolves.toEqual([
+      { messageId: f.initial.message.id, state: "delivered" },
+      { messageId: m2.message.id, state: "claimed" },
+      { messageId: m3.message.id, state: "claimed" },
+    ]);
+    await expect(
+      database
+        .selectFrom("commands")
+        .select(["id", "status", "payload"])
+        .where("id", "in", [s2.command!.id, s3.command!.id])
+        .orderBy("createdAt", "asc")
+        .execute(),
+    ).resolves.toEqual([
+      {
+        id: s2.command!.id,
+        status: "pending",
+        payload: {
+          bindingGeneration: f.bindingGeneration,
+          messageId: m2.message.id,
+          runId,
+          threadId: f.thread.id,
+          type: "run.restart",
+        },
+      },
+      {
+        id: s3.command!.id,
+        status: "succeeded",
+        payload: {
+          bindingGeneration: f.bindingGeneration,
+          messageId: m3.message.id,
+          runId,
+          threadId: f.thread.id,
+          type: "run.restart",
+        },
+      },
+    ]);
+    expect((await store.listPendingCommands()).map(({ id }) => id)).toContain(s2.command!.id);
+    await store.claimCommand(s2.command!.id, "restart-disp");
+    await store.succeedCommand(s2.command!.id);
+
+    // Attempt 1 ends -> Run returns to `queued` with `bindingGeneration === null`.
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: { status: "interrupted" },
+        environmentId: f.environmentId,
+        ordinal: 1,
+        runId,
+        threadId: f.thread.id,
+        type: "run.interrupted",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    // Steering M4 while Attempt 2 is `queued` (`bindingGeneration === null`) joins cleanly with no bogus interrupt.
+    const m4 = await queued(f, "steer-starting-restart-m4");
+    const s4 = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-starting-restart-4",
+      messageId: m4.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    expect(s4.command?.type).toBe("run.restart");
+    expect(s4.command?.status).toBe("succeeded");
+
+    const replacementExecute = await database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", runId)
+      .where("type", "=", "run.execute")
+      .where("status", "=", "pending")
+      .executeTakeFirstOrThrow();
+    await store.claimCommand(replacementExecute.id, "restart-disp-2");
+    const replacementContext = await store.loadRunDispatchContext(replacementExecute.id);
+    expect(replacementContext.inputs.map(({ id }) => id)).toEqual([
+      m2.message.id,
+      m3.message.id,
+      m4.message.id,
+    ]);
+    const binding2 = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity,
+      harnessInstanceId: f.harness.id,
+      leaseTokenHash: "steer-starting-restart-lease-2",
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      runId,
+      threadId: f.thread.id,
+    });
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: binding2.bindingGeneration,
+        data: { status: "running" },
+        environmentId: f.environmentId,
+        ordinal: 2,
+        runId,
+        threadId: f.thread.id,
+        type: "run.started",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["messageId", "state"])
+        .where("messageId", "in", [m2.message.id, m3.message.id, m4.message.id])
+        .orderBy("queueRank", "asc")
+        .execute(),
+    ).resolves.toEqual([
+      { messageId: m2.message.id, state: "delivered" },
+      { messageId: m3.message.id, state: "delivered" },
+      { messageId: m4.message.id, state: "delivered" },
+    ]);
+
+    // Stop (`run.interrupt`) is never blocked by a deferred `run.restart`, and failing before start requeues it.
+    const stopped = await fixture("steer-starting-restart-stop", {
+      phase: "starting-bound",
+      steering: false,
+      capabilities: ["filesystem", "attempts-v1"],
+    });
+    const mStop = await queued(stopped, "steer-starting-restart-stop-m2");
+    await store.steerThreadInput({
+      expectedRunId: stopped.initial.run!.id,
+      idempotencyKey: "steer-starting-restart-stop-steer",
+      messageId: mStop.message.id,
+      requestedBy: stopped.userId,
+      threadId: stopped.thread.id,
+    });
+    const interrupt = await store.enqueueRunnerControl({
+      idempotencyKey: "steer-starting-restart-stop-int",
+      requestedBy: stopped.userId,
+      runId: stopped.initial.run!.id,
+      threadId: stopped.thread.id,
+      type: "run.interrupt",
+    });
+    expect(await store.claimCommand(interrupt.command.id, "stop-disp")).toMatchObject({
+      command: { id: interrupt.command.id, type: "run.interrupt", status: "dispatched" },
+    });
+    await store.commitRunnerEvent({
+      environmentId: stopped.environmentId,
+      event: pendingEvent({
+        bindingGeneration: stopped.bindingGeneration,
+        data: { status: "interrupted" },
+        environmentId: stopped.environmentId,
+        ordinal: 0,
+        runId: stopped.initial.run!.id,
+        threadId: stopped.thread.id,
+        type: "run.interrupted",
+      }),
+      runnerBootId: stopped.runnerBootId,
+      runnerId: stopped.runnerId,
+    });
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["runId", "state", "steerCommandId"])
+        .where("messageId", "=", mStop.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ runId: null, state: "pending", steerCommandId: null });
+  });
+
+  it("preserves batched and parked pre-start steers across pre-start broken-session recovery", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, database } = storeFixture;
+    const f = await fixture("steer-prestart-recovery", {
+      phase: "queued",
+      steering: true,
+    });
+    const runId = f.initial.run!.id;
+    // Mark the provider session as having a prior native reference so broken-session recovery engages.
+    const initialRun = await database
+      .selectFrom("runs")
+      .select("providerSessionId")
+      .where("id", "=", runId)
+      .executeTakeFirstOrThrow();
+    await database
+      .updateTable("providerSessions")
+      .set({ providerSessionReference: "dead-native-session" })
+      .where("id", "=", initialRun.providerSessionId!)
+      .execute();
+
+    // M2 joins while `queued` (`batchedInExecute`).
+    const m2 = await queued(f, "steer-prestart-recovery-m2");
+    const s2 = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-prestart-recovery-2",
+      messageId: m2.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    await store.claimCommand(f.initial.command!.id, "recovery-disp-1");
+    const binding1 = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity,
+      harnessInstanceId: f.harness.id,
+      leaseTokenHash: "recovery-lease-1",
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      runId,
+      threadId: f.thread.id,
+    });
+    // M3 steers while `starting` (parked native `run.steer`).
+    const m3 = await queued(f, "steer-prestart-recovery-m3");
+    const s3 = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-prestart-recovery-3",
+      messageId: m3.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+
+    // Attempt 1 fails pre-start with `harness_session_broken` -> transparent Attempt 2 recovery!
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: binding1.bindingGeneration,
+        data: {
+          code: "harness_session_broken",
+          message: "Native session file disappeared",
+          retryable: false,
+          status: "failed",
+        },
+        environmentId: f.environmentId,
+        ordinal: 0,
+        runId,
+        threadId: f.thread.id,
+        type: "run.failed",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+
+    // Both M2 and M3 remain claimed on the Run with pending commands.
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["messageId", "runId", "state"])
+        .where("messageId", "in", [m2.message.id, m3.message.id])
+        .orderBy("queueRank", "asc")
+        .execute(),
+    ).resolves.toEqual([
+      { messageId: m2.message.id, runId, state: "claimed" },
+      { messageId: m3.message.id, runId, state: "claimed" },
+    ]);
+
+    const recoveryExecute = await database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", runId)
+      .where("type", "=", "run.execute")
+      .where("status", "=", "pending")
+      .executeTakeFirstOrThrow();
+    await store.claimCommand(recoveryExecute.id, "recovery-disp-2");
+    const recoveryContext = await store.loadRunDispatchContext(recoveryExecute.id);
+    // Attempt 2's initial execute batch carries [M1, M2] and excludes M3!
+    expect(recoveryContext.inputs.map(({ id }) => id)).toEqual([
+      f.initial.message.id,
+      m2.message.id,
+    ]);
+    const binding2 = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity,
+      harnessInstanceId: f.harness.id,
+      leaseTokenHash: "recovery-lease-2",
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      runId,
+      threadId: f.thread.id,
+    });
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: binding2.bindingGeneration,
+        data: { status: "running" },
+        environmentId: f.environmentId,
+        ordinal: 1,
+        runId,
+        threadId: f.thread.id,
+        type: "run.started",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    // Attempt 2's `run.started` delivers M1 & M2, succeeds s2, and unblocks s3 for dispatch!
+    await expect(
+      database
+        .selectFrom("commands")
+        .select(["id", "status"])
+        .where("id", "in", [s2.command!.id, s3.command!.id])
+        .orderBy("createdAt", "asc")
+        .execute(),
+    ).resolves.toEqual([
+      { id: s2.command!.id, status: "succeeded" },
+      { id: s3.command!.id, status: "pending" },
+    ]);
+    expect(await store.claimCommand(s3.command!.id, "recovery-disp-2")).toMatchObject({
+      command: { id: s3.command!.id, status: "dispatched" },
+    });
+  });
+
+  it("does not deadlock request.respond behind a parked native steer and delivers the steer once the run resumes", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, database } = storeFixture;
+    const f = await fixture("steer-parked-live-request", {
+      phase: "starting-bound",
+      steering: true,
+    });
+    const runId = f.initial.run!.id;
+    const m2 = await queued(f, "steer-parked-live-request-m2");
+    const steer = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-parked-live-request-s2",
+      messageId: m2.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    if (!steer.command) throw new Error("Expected parked native steer command");
+
+    // Run starts and immediately opens a live Request before the parked steer is claimed.
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: { status: "running" },
+        environmentId: f.environmentId,
+        ordinal: 0,
+        runId,
+        threadId: f.thread.id,
+        type: "run.started",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    const request = PendingRequestSchema.parse({
+      callId: "call-parked-steer",
+      cancellationReason: null,
+      createdAt: new Date().toISOString(),
+      id: createId("request"),
+      kind: "harness.approval",
+      mode: "live",
+      originatingOccurrenceId: null,
+      originatingRunId: runId,
+      originatingThreadId: f.thread.id,
+      payload: { kind: "harness.approval" },
+      presentation: {
+        detail: "Confirm action",
+        kind: "choice",
+        options: [{ hint: "confirm", id: "yes", label: "Yes" }],
+        title: "Continue?",
+      },
+      requestedBy: f.userId,
+      requiredActor: "requester",
+      resolvedAt: null,
+      resolvedBy: null,
+      response: null,
+      status: "pending",
+    });
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: { request },
+        environmentId: f.environmentId,
+        ordinal: 1,
+        runId,
+        threadId: f.thread.id,
+        type: "request.opened",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+
+    // While waiting on the Request, the parked steer cannot be claimed.
+    expect(await store.claimCommand(steer.command.id, "req-deadlock-disp")).toBeNull();
+
+    // User answers the Request; `request.respond` must bypass the pending parked steer.
+    const answer = await store.enqueueRunnerControl({
+      expectedRevision: (await store.requests.revision(request.id))!,
+      idempotencyKey: "steer-parked-live-request-answer",
+      requestId: request.id,
+      requestedBy: f.userId,
+      response: { kind: "choice", optionId: "yes" },
+      runId,
+      sealedResponse: {
+        envelope: Buffer.from("encrypted-response"),
+        keyVersion: 1,
+        requestFingerprint: "hmac-sha256-v1:1:steer-parked-live-request",
+      },
+      threadId: f.thread.id,
+      type: "request.respond",
+    });
+    const claimedAnswer = await store.claimCommand(answer.command.id, "req-deadlock-disp");
+    expect(claimedAnswer).toMatchObject({
+      command: { id: answer.command.id, status: "dispatched", type: "request.respond" },
+    });
+    await store.succeedCommand(answer.command.id);
+
+    // Run resumes `running`, and the parked steer is now claimable and loadable.
+    await expect(
+      database
+        .selectFrom("runs")
+        .select("status")
+        .where("id", "=", runId)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ status: "running" });
+    expect(await store.claimCommand(steer.command.id, "req-deadlock-disp")).toMatchObject({
+      command: { id: steer.command.id, status: "dispatched", type: "run.steer" },
+    });
+    const loaded = await store.loadSteerDispatchInput(steer.command.id);
+    expect(loaded.message.id).toBe(m2.message.id);
+    expect(loaded.run.id).toBe(runId);
+    await store.succeedCommand(steer.command.id);
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select("state")
+        .where("messageId", "=", m2.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ state: "delivered" });
+  });
+
+  it("does not suppress Attempt 2 restart when Attempt 1 restart ACK is still dispatched", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, database } = storeFixture;
+    const f = await fixture("steer-stale-restart-ack", {
+      capabilities: ["filesystem", "attempts-v1", "steer-answer-v1"],
+      phase: "running",
+      purpose: "voice",
+      steering: false,
+    });
+    const runId = f.initial.run!.id;
+
+    // Attempt 1 (gen 1) receives M2 -> queues gen-1 `run.restart` and claims it without ACKing.
+    const m2 = await queued(f, "steer-stale-restart-m2");
+    const gen1Restart = await database
+      .selectFrom("commands")
+      .select(["id", "payload", "status"])
+      .where("runId", "=", runId)
+      .where("type", "=", "run.restart")
+      .executeTakeFirstOrThrow();
+    expect(gen1Restart.status).toBe("pending");
+    expect(gen1Restart.payload).toMatchObject({
+      bindingGeneration: f.bindingGeneration,
+      messageId: m2.message.id,
+    });
+    await store.claimCommand(gen1Restart.id, "stale-ack-disp-1");
+
+    // Attempt 1 finishes (`run.interrupted`) BEFORE gen-1's restart ACK commits.
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: { status: "interrupted" },
+        environmentId: f.environmentId,
+        ordinal: 1,
+        runId,
+        threadId: f.thread.id,
+        type: "run.interrupted",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+
+    // Attempt 2 starts (`starting`, gen 2), and conversational M3 arrives during Attempt 2 startup.
+    const exec2 = await database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", runId)
+      .where("type", "=", "run.execute")
+      .where("status", "=", "pending")
+      .executeTakeFirstOrThrow();
+    await store.claimCommand(exec2.id, "stale-ack-disp-2");
+    const binding2 = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity,
+      harnessInstanceId: f.harness.id,
+      leaseTokenHash: "stale-ack-lease-2",
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      runId,
+      threadId: f.thread.id,
+    });
+    const m3 = await queued(f, "steer-stale-restart-m3");
+
+    // Attempt 2 emits `run.started` while gen-1 `run.restart` is STILL `dispatched`.
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: binding2.bindingGeneration,
+        data: { status: "running" },
+        environmentId: f.environmentId,
+        ordinal: 2,
+        runId,
+        threadId: f.thread.id,
+        type: "run.started",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+
+    // Gen-2's `run.restart` MUST be `pending` with gen 2, NOT falsely `succeeded`!
+    const gen2Restart = await database
+      .selectFrom("commands")
+      .select(["id", "payload", "status"])
+      .where("runId", "=", runId)
+      .where("type", "=", "run.restart")
+      .where("id", "!=", gen1Restart.id)
+      .executeTakeFirstOrThrow();
+    expect(gen2Restart).toMatchObject({
+      payload: expect.objectContaining({
+        bindingGeneration: binding2.bindingGeneration,
+        messageId: m3.message.id,
+      }),
+      status: "pending",
+    });
+
+    // Once the stale gen-1 ACK arrives, gen-2's restart claims cleanly.
+    await store.succeedCommand(gen1Restart.id);
+    expect(await store.claimCommand(gen2Restart.id, "stale-ack-disp-3")).toMatchObject({
+      command: { id: gen2Restart.id, status: "dispatched", type: "run.restart" },
+    });
+  });
+
+  it("preserves steer order and avoids false unknown when returnRunToQueue retries a starting run", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, database } = storeFixture;
+
+    // (a) M1 enters `starting`, M2 parks as native steer, `retryCommand` returns M1 to `queued`,
+    //     then M3 steers -> M3 MUST park behind M2 (never jump ahead via `batchedInExecute`).
+    const ordered = await fixture("steer-retry-order", {
+      phase: "starting-bound",
+      steering: true,
+    });
+    const orderedRunId = ordered.initial.run!.id;
+    const m2 = await queued(ordered, "steer-retry-order-m2");
+    const s2 = await store.steerThreadInput({
+      expectedRunId: orderedRunId,
+      idempotencyKey: "steer-retry-order-s2",
+      messageId: m2.message.id,
+      requestedBy: ordered.userId,
+      threadId: ordered.thread.id,
+    });
+    await store.retryCommand(
+      ordered.initial.command!.id,
+      new Error("Runner refused before start"),
+      { provenNotStarted: true },
+    );
+    await expect(
+      database
+        .selectFrom("runs")
+        .select(["bindingGeneration", "status"])
+        .where("id", "=", orderedRunId)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ bindingGeneration: null, status: "queued" });
+
+    const m3 = await queued(ordered, "steer-retry-order-m3");
+    const s3 = await store.steerThreadInput({
+      expectedRunId: orderedRunId,
+      idempotencyKey: "steer-retry-order-s3",
+      messageId: m3.message.id,
+      requestedBy: ordered.userId,
+      threadId: ordered.thread.id,
+    });
+    expect(
+      (s3.command?.payload as Record<string, unknown> | undefined)?.batchedInExecute,
+    ).toBeUndefined();
+
+    // Re-claim `run.execute`: initial batch must stay `[M1]` only (never `[M1, M3]` ahead of `M2`).
+    await store.claimCommand(ordered.initial.command!.id, "retry-order-disp-2");
+    const retriedBatch = await store.loadRunDispatchContext(ordered.initial.command!.id);
+    expect(retriedBatch.inputs.map(({ id }) => id)).toEqual([ordered.initial.message.id]);
+
+    const binding2 = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity,
+      harnessInstanceId: ordered.harness.id,
+      leaseTokenHash: "retry-order-lease-2",
+      runnerBootId: ordered.runnerBootId,
+      runnerId: ordered.runnerId,
+      runId: orderedRunId,
+      threadId: ordered.thread.id,
+    });
+    await store.commitRunnerEvent({
+      environmentId: ordered.environmentId,
+      event: pendingEvent({
+        bindingGeneration: binding2.bindingGeneration,
+        data: { status: "running" },
+        environmentId: ordered.environmentId,
+        ordinal: 0,
+        runId: orderedRunId,
+        threadId: ordered.thread.id,
+        type: "run.started",
+      }),
+      runnerBootId: ordered.runnerBootId,
+      runnerId: ordered.runnerId,
+    });
+    // Strict FIFO control order: M3 cannot overtake M2.
+    expect(await store.claimCommand(s3.command!.id, "retry-order-disp-2")).toBeNull();
+    expect(await store.claimCommand(s2.command!.id, "retry-order-disp-2")).toMatchObject({
+      command: { id: s2.command!.id, status: "dispatched" },
+    });
+    await store.succeedCommand(s2.command!.id);
+    expect(await store.claimCommand(s3.command!.id, "retry-order-disp-2")).toMatchObject({
+      command: { id: s3.command!.id, status: "dispatched" },
+    });
+
+    // (b) M2 joins while `queued` (`batchedInExecute`), execute binds then retries as proven not started,
+    //     then the Run fails before re-binding -> M2 cleanly requeues to `pending` (NOT `unknown`).
+    const retried = await fixture("steer-retry-batched-fail", { phase: "queued", steering: true });
+    const retriedRunId = retried.initial.run!.id;
+    const mBatched = await queued(retried, "steer-retry-batched-m2");
+    const sBatched = await store.steerThreadInput({
+      expectedRunId: retriedRunId,
+      idempotencyKey: "steer-retry-batched-s2",
+      messageId: mBatched.message.id,
+      requestedBy: retried.userId,
+      threadId: retried.thread.id,
+    });
+    expect(sBatched.command?.payload).toMatchObject({ batchedInExecute: true });
+    await store.claimCommand(retried.initial.command!.id, "retry-batched-disp-1");
+    await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity,
+      harnessInstanceId: retried.harness.id,
+      leaseTokenHash: "retry-batched-lease-1",
+      runnerBootId: retried.runnerBootId,
+      runnerId: retried.runnerId,
+      runId: retriedRunId,
+      threadId: retried.thread.id,
+    });
+    await store.retryCommand(retried.initial.command!.id, new Error("Aborted before wire send"), {
+      provenNotStarted: true,
+    });
+    await store.claimCommand(retried.initial.command!.id, "retry-batched-disp-2");
+    await store.failCommand(retried.initial.command!.id, "Failed before second binding");
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["runId", "state", "steerCommandId"])
+        .where("messageId", "=", mBatched.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ runId: null, state: "pending", steerCommandId: null });
+    await expect(
+      database
+        .selectFrom("commands")
+        .select("status")
+        .where("id", "=", sBatched.command!.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ status: "failed" });
+  });
+
+  it("never lets refuseSteer(pendingOnly) or connection cleanup requeue a bound batchedInExecute steer", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, database } = storeFixture;
+    const f = await fixture("steer-batched-disconnect-guard", { phase: "queued", steering: true });
+    const runId = f.initial.run!.id;
+    const m2 = await queued(f, "steer-batched-disconnect-m2");
+    const s2 = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-batched-disconnect-s2",
+      messageId: m2.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    if (!s2.command) throw new Error("Expected batched steer command");
+    await store.claimCommand(f.initial.command!.id, "batched-guard-disp");
+    const binding = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity,
+      harnessInstanceId: f.harness.id,
+      leaseTokenHash: "batched-guard-lease",
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      runId,
+      threadId: f.thread.id,
+    });
+
+    // Attach a revoked connection lineage to verify connectionAttempts excludes batched steers.
+    const connections = new AgentConnectionStore(database);
+    const created = await connections.create({
+      accessMode: "full-access",
+      clientName: "Batched steer disconnect check",
+      expiresAt: new Date(Date.now() + 60_000),
+      label: "Batched steer disconnect check",
+      resource: "https://test-host.invalid",
+      userId: f.userId,
+    });
+    await connections.connect(created.id, { accessHash: randomUUID() });
+    await database
+      .updateTable("threadInputs")
+      .set({ connectionId: created.id })
+      .where("messageId", "=", f.initial.message.id)
+      .execute();
+    await database
+      .updateTable("runs")
+      .set({
+        admittedAccessMode: "full-access",
+        admittedGrantRevision: 0,
+        connectionId: created.id,
+      })
+      .where("id", "=", runId)
+      .execute();
+    await connections.revoke(f.userId, created.id);
+    const attempts = await connectionAttempts(database, created.id);
+    expect(
+      attempts.some((a) => (a.kind === "run" || a.kind === "run-attempt") && a.id === runId),
+    ).toBe(true);
+    expect(attempts.some((a) => a.kind === "steer" && a.id === s2.command!.id)).toBe(false);
+
+    // Defensive guard in `settleSteer` also refuses to touch a `batchedInExecute` steer.
+    await refuseSteer(database, s2.command.id, "Connection narrowed", undefined, true);
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["runId", "state", "steerCommandId"])
+        .where("messageId", "=", m2.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ runId, state: "claimed", steerCommandId: s2.command.id });
+    await expect(
+      database
+        .selectFrom("commands")
+        .select("status")
+        .where("id", "=", s2.command.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ status: "pending" });
+
+    // `run.started` delivers the batched steer normally.
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: binding.bindingGeneration,
+        data: { status: "running" },
+        environmentId: f.environmentId,
+        ordinal: 0,
+        runId,
+        threadId: f.thread.id,
+        type: "run.started",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select("state")
+        .where("messageId", "=", m2.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ state: "delivered" });
+  });
+
+  it("allows direct cross-task policy: steer from an agent Run whose ID sorts after the target queued Run without lock-order violation", async ({
+    storeFixture,
+  }) => {
+    const { fixture, store, database } = storeFixture;
+    const first = await fixture("steer-cross-task-a", { phase: "queued", steering: true });
+    const second = await fixture("steer-cross-task-b", { phase: "queued", steering: true });
+
+    // Pick whichever Run ID sorts first as the target (queued) and the larger ID as the caller (running)
+    // so `targetRun.id < callerRun.id` is guaranteed on every execution.
+    const [target, caller] =
+      first.initial.run!.id < second.initial.run!.id ? [first, second] : [second, first];
+    await store.claimCommand(caller.initial.command!.id, "cross-task-caller-disp");
+    const callerBinding = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity,
+      harnessInstanceId: caller.harness.id,
+      leaseTokenHash: "cross-task-caller-lease",
+      runnerBootId: caller.runnerBootId,
+      runnerId: caller.runnerId,
+      runId: caller.initial.run!.id,
+      threadId: caller.thread.id,
+    });
+    await store.commitRunnerEvent({
+      environmentId: caller.environmentId,
+      event: pendingEvent({
+        bindingGeneration: callerBinding.bindingGeneration,
+        data: { status: "running" },
+        environmentId: caller.environmentId,
+        ordinal: 0,
+        runId: caller.initial.run!.id,
+        threadId: caller.thread.id,
+        type: "run.started",
+      }),
+      runnerBootId: caller.runnerBootId,
+      runnerId: caller.runnerId,
+    });
+
+    expect(target.initial.run!.id < caller.initial.run!.id).toBe(true);
+    const steered = await store.enqueueThreadInput({
+      authority: {
+        accessMode: caller.thread.accessMode,
+        kind: "run",
+        scope: {
+          bindingGeneration: callerBinding.bindingGeneration,
+          environmentId: caller.environmentId,
+          requestedBy: caller.userId,
+          runId: caller.initial.run!.id,
+          runnerBootId: caller.runnerBootId,
+          runnerId: caller.runnerId,
+          threadId: caller.thread.id,
+        },
+        userId: caller.userId,
+      },
+      content: [{ text: "Cross-task steer into queued run", type: "text" }],
+      idempotencyKey: "cross-task-direct-steer-queued",
+      policy: "steer",
+      requestedBy: caller.userId,
+      source: {
+        kind: "agent",
+        runId: caller.initial.run!.id,
+      },
+      threadId: target.thread.id,
+    });
+    expect(steered.command).toMatchObject({
+      payload: {
+        batchedInExecute: true,
+        messageId: steered.message.id,
+        runId: target.initial.run!.id,
+        threadId: target.thread.id,
+        type: "run.steer",
+      },
+      status: "pending",
+      type: "run.steer",
+    });
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["runId", "state"])
+        .where("messageId", "=", steered.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ runId: target.initial.run!.id, state: "claimed" });
+  });
+
+  it("activates deferred restarts on Attempt 2 startup and suppresses activation when Stop races run.started", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, database } = storeFixture;
+
+    // (a) Deferred restart during Attempt 2's `starting` phase activates on Attempt 2's `run.started`.
+    const f = await fixture("steer-attempt2-deferred", {
+      capabilities: ["filesystem", "attempts-v1"],
+      phase: "running",
+      steering: false,
+    });
+    const runId = f.initial.run!.id;
+    const m2 = await queued(f, "steer-attempt2-deferred-m2");
+    const s2 = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-attempt2-deferred-s2",
+      messageId: m2.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    await store.claimCommand(s2.command!.id, "attempt2-def-disp-1");
+    await store.succeedCommand(s2.command!.id);
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: { status: "interrupted" },
+        environmentId: f.environmentId,
+        ordinal: 1,
+        runId,
+        threadId: f.thread.id,
+        type: "run.interrupted",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    const exec2 = await database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", runId)
+      .where("type", "=", "run.execute")
+      .where("status", "=", "pending")
+      .executeTakeFirstOrThrow();
+    await store.claimCommand(exec2.id, "attempt2-def-disp-2");
+    const binding2 = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity,
+      harnessInstanceId: f.harness.id,
+      leaseTokenHash: "attempt2-def-lease-2",
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      runId,
+      threadId: f.thread.id,
+    });
+    // Steer M3 while Attempt 2 is `starting` -> parks as `deferred` restart.
+    const m3 = await queued(f, "steer-attempt2-deferred-m3");
+    const s3 = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-attempt2-deferred-s3",
+      messageId: m3.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    expect(s3.command?.payload).toMatchObject({ deferred: true, messageId: m3.message.id });
+
+    // Attempt 2 emits `run.started`: M2 delivers, M3 activates for gen 2 and creates Attempt 3.
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: binding2.bindingGeneration,
+        data: { status: "running" },
+        environmentId: f.environmentId,
+        ordinal: 2,
+        runId,
+        threadId: f.thread.id,
+        type: "run.started",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["messageId", "state"])
+        .where("messageId", "in", [m2.message.id, m3.message.id])
+        .orderBy("queueRank", "asc")
+        .execute(),
+    ).resolves.toEqual([
+      { messageId: m2.message.id, state: "delivered" },
+      { messageId: m3.message.id, state: "claimed" },
+    ]);
+    await expect(
+      database
+        .selectFrom("commands")
+        .select(["payload", "status"])
+        .where("id", "=", s3.command!.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({
+      payload: {
+        bindingGeneration: binding2.bindingGeneration,
+        messageId: m3.message.id,
+        runId,
+        threadId: f.thread.id,
+        type: "run.restart",
+      },
+      status: "pending",
+    });
+
+    // (b) Stop racing `run.started` suppresses deferred restart activation and requeues M2 on interrupt.
+    const raced = await fixture("steer-stop-races-started", {
+      capabilities: ["filesystem", "attempts-v1"],
+      phase: "starting-bound",
+      steering: false,
+    });
+    const racedRunId = raced.initial.run!.id;
+    const mRaced = await queued(raced, "steer-stop-races-started-m2");
+    const sRaced = await store.steerThreadInput({
+      expectedRunId: racedRunId,
+      idempotencyKey: "steer-stop-races-started-s2",
+      messageId: mRaced.message.id,
+      requestedBy: raced.userId,
+      threadId: raced.thread.id,
+    });
+    await store.enqueueRunnerControl({
+      idempotencyKey: "steer-stop-races-started-int",
+      requestedBy: raced.userId,
+      runId: racedRunId,
+      threadId: raced.thread.id,
+      type: "run.interrupt",
+    });
+    // `run.started` arrives after Stop was recorded: must NOT activate deferred restart or supersede!
+    await store.commitRunnerEvent({
+      environmentId: raced.environmentId,
+      event: pendingEvent({
+        bindingGeneration: raced.bindingGeneration,
+        data: { status: "running" },
+        environmentId: raced.environmentId,
+        ordinal: 0,
+        runId: racedRunId,
+        threadId: raced.thread.id,
+        type: "run.started",
+      }),
+      runnerBootId: raced.runnerBootId,
+      runnerId: raced.runnerId,
+    });
+    await expect(
+      database
+        .selectFrom("commands")
+        .select(["payload", "status"])
+        .where("id", "=", sRaced.command!.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({
+      payload: expect.objectContaining({ deferred: true }),
+      status: "pending",
+    });
+    await expect(
+      database
+        .selectFrom("runAttempts")
+        .select(["ordinal", "status"])
+        .where("runId", "=", racedRunId)
+        .execute(),
+    ).resolves.toEqual([{ ordinal: 1, status: "current" }]);
+
+    // Subsequent `run.interrupted` cleanly requeues M2 back to `pending`.
+    await store.commitRunnerEvent({
+      environmentId: raced.environmentId,
+      event: pendingEvent({
+        bindingGeneration: raced.bindingGeneration,
+        data: { status: "interrupted" },
+        environmentId: raced.environmentId,
+        ordinal: 1,
+        runId: racedRunId,
+        threadId: raced.thread.id,
+        type: "run.interrupted",
+      }),
+      runnerBootId: raced.runnerBootId,
+      runnerId: raced.runnerId,
+    });
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["runId", "state", "steerCommandId"])
+        .where("messageId", "=", mRaced.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ runId: null, state: "pending", steerCommandId: null });
+  });
+
+  it("preserves steer and conversation order when retrying a steer_restart replacement attempt", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, database } = storeFixture;
+
+    // (a) Task thread: M2 restarts Attempt 1 -> Attempt 2 claims (`attempts: 1`), M3 parks as deferred,
+    //     Attempt 2 retries (`provenNotStarted: true`) -> M4 MUST park as deferred behind M3 (M2 -> M3 -> M4).
+    const f = await fixture("steer-retry-replacement-order", {
+      capabilities: ["filesystem", "attempts-v1"],
+      phase: "running",
+      steering: false,
+    });
+    const runId = f.initial.run!.id;
+    const m2 = await queued(f, "steer-retry-replacement-m2");
+    const s2 = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-retry-replacement-s2",
+      messageId: m2.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    await store.claimCommand(s2.command!.id, "retry-repl-disp-1");
+    await store.succeedCommand(s2.command!.id);
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: { status: "interrupted" },
+        environmentId: f.environmentId,
+        ordinal: 1,
+        runId,
+        threadId: f.thread.id,
+        type: "run.interrupted",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    const exec2 = await database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", runId)
+      .where("type", "=", "run.execute")
+      .where("status", "=", "pending")
+      .executeTakeFirstOrThrow();
+    await store.claimCommand(exec2.id, "retry-repl-disp-2");
+    // Steer M3 while Attempt 2 is `starting` -> deferred for Attempt 3.
+    const m3 = await queued(f, "steer-retry-replacement-m3");
+    const s3 = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-retry-replacement-s3",
+      messageId: m3.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    expect(s3.command?.payload).toMatchObject({ deferred: true, messageId: m3.message.id });
+
+    // Retry Attempt 2's execute -> returns to `queued`, with `attempts = 1` (batch frozen!).
+    await store.retryCommand(exec2.id, new Error("Runner busy"), { provenNotStarted: true });
+    // Steer M4 while Attempt 2 is `queued` again -> MUST park as `deferred` behind M3, NOT join Attempt 2.
+    const m4 = await queued(f, "steer-retry-replacement-m4");
+    const s4 = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-retry-replacement-s4",
+      messageId: m4.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    expect(s4.command?.payload).toMatchObject({ deferred: true, messageId: m4.message.id });
+
+    // Re-claim Attempt 2 -> carries ONLY [M2] (never [M2, M4] ahead of M3!).
+    await store.claimCommand(exec2.id, "retry-repl-disp-3");
+    const attempt2Context = await store.loadRunDispatchContext(exec2.id);
+    expect(attempt2Context.inputs.map(({ id }) => id)).toEqual([m2.message.id]);
+
+    // Attempt 2 starts -> M2 delivers, M3 & M4 activate for Attempt 3 in exact order [M3, M4].
+    const binding2 = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity,
+      harnessInstanceId: f.harness.id,
+      leaseTokenHash: "retry-repl-lease-2",
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      runId,
+      threadId: f.thread.id,
+    });
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: binding2.bindingGeneration,
+        data: { status: "running" },
+        environmentId: f.environmentId,
+        ordinal: 2,
+        runId,
+        threadId: f.thread.id,
+        type: "run.started",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    await store.claimCommand(s3.command!.id, "retry-repl-disp-3");
+    await store.succeedCommand(s3.command!.id);
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: binding2.bindingGeneration,
+        data: { status: "interrupted" },
+        environmentId: f.environmentId,
+        ordinal: 3,
+        runId,
+        threadId: f.thread.id,
+        type: "run.interrupted",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    const exec3 = await database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", runId)
+      .where("type", "=", "run.execute")
+      .where("status", "=", "pending")
+      .executeTakeFirstOrThrow();
+    await store.claimCommand(exec3.id, "retry-repl-disp-4");
+    const attempt3Context = await store.loadRunDispatchContext(exec3.id);
+    expect(attempt3Context.inputs.map(({ id }) => id)).toEqual([m3.message.id, m4.message.id]);
+
+    // (b) Conversational thread: re-claiming a retried replacement (`attempts === 2`) does not
+    //     let `claimConversationBatch` pull a newer follow-up ahead of parked deferred steers.
+    const conv = await fixture("steer-retry-replacement-conv", {
+      capabilities: ["filesystem", "attempts-v1", "steer-answer-v1"],
+      phase: "running",
+      purpose: "voice",
+      steering: false,
+    });
+    const convRunId = conv.initial.run!.id;
+    const cm2 = await queued(conv, "steer-retry-repl-conv-m2");
+    const convRestart = await database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", convRunId)
+      .where("type", "=", "run.restart")
+      .executeTakeFirstOrThrow();
+    await store.claimCommand(convRestart.id, "retry-conv-disp-1");
+    await store.succeedCommand(convRestart.id);
+    await store.commitRunnerEvent({
+      environmentId: conv.environmentId,
+      event: pendingEvent({
+        bindingGeneration: conv.bindingGeneration,
+        data: { status: "interrupted" },
+        environmentId: conv.environmentId,
+        ordinal: 1,
+        runId: convRunId,
+        threadId: conv.thread.id,
+        type: "run.interrupted",
+      }),
+      runnerBootId: conv.runnerBootId,
+      runnerId: conv.runnerId,
+    });
+    const convExec2 = await database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", convRunId)
+      .where("type", "=", "run.execute")
+      .where("status", "=", "pending")
+      .executeTakeFirstOrThrow();
+    await store.claimCommand(convExec2.id, "retry-conv-disp-2");
+    const cm3 = await queued(conv, "steer-retry-repl-conv-m3");
+    await store.steerThreadInput({
+      expectedRunId: convRunId,
+      idempotencyKey: "steer-retry-repl-conv-s3",
+      messageId: cm3.message.id,
+      requestedBy: conv.userId,
+      threadId: conv.thread.id,
+    });
+    await store.retryCommand(convExec2.id, new Error("Runner busy"), { provenNotStarted: true });
+    // Newer conversational follow-up arrives while Attempt 2 is back in `queued`.
+    const cm4 = await queued(conv, "steer-retry-repl-conv-m4");
+    await store.claimCommand(convExec2.id, "retry-conv-disp-3");
+    const convAttempt2 = await store.loadRunDispatchContext(convExec2.id);
+    expect(convAttempt2.inputs.map(({ id }) => id)).toEqual([cm2.message.id]);
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select("state")
+        .where("messageId", "=", cm4.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ state: "pending" });
+  });
+
+  it("includes batchedInExecute steers in lost-run recovery context while excluding parked standalone steers", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, database } = storeFixture;
+    const f = await fixture("steer-lost-run-recovery", {
+      phase: "queued",
+      steering: true,
+    });
+    const runId = f.initial.run!.id;
+    const runRow = await database
+      .selectFrom("runs")
+      .select("providerSessionId")
+      .where("id", "=", runId)
+      .executeTakeFirstOrThrow();
+    await database
+      .updateTable("providerSessions")
+      .set({ providerSessionReference: "existing-native-session" })
+      .where("id", "=", runRow.providerSessionId!)
+      .execute();
+
+    // M2 joins initial `run.execute` batch while `queued`.
+    const m2 = await queued(f, "steer-lost-run-recovery-m2");
+    const s2 = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-lost-run-recovery-s2",
+      messageId: m2.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    await store.claimCommand(f.initial.command!.id, "lost-rec-disp-1");
+    await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity,
+      harnessInstanceId: f.harness.id,
+      leaseTokenHash: "lost-rec-lease-1",
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      runId,
+      threadId: f.thread.id,
+    });
+    // M3 parks as standalone native steer while `starting` (never entered `run.execute`).
+    const m3 = await queued(f, "steer-lost-run-recovery-m3");
+    const s3 = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-lost-run-recovery-s3",
+      messageId: m3.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+
+    // Runner reconnects on a new boot without this Run before `run.started` -> `recoverLostRunTransaction`.
+    await store.attachRunnerExecutions({
+      dispatchingRunIds: [],
+      executions: [],
+      leaseExpiresAt: new Date(Date.now() + 60_000),
+      runnerBootId: `rbt_${randomUUID()}`,
+      runnerId: f.runnerId,
+    });
+
+    // Recovery incident message quotes M1 AND batched M2, and omits parked M3.
+    const recoveryExecute = await database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", runId)
+      .where("type", "=", "run.execute")
+      .where("status", "=", "pending")
+      .executeTakeFirstOrThrow();
+    await store.claimCommand(recoveryExecute.id, "lost-rec-disp-2");
+    const recoveryContext = await store.loadRunDispatchContext(recoveryExecute.id);
+    const incidentText = JSON.stringify(recoveryContext.inputs);
+    expect(incidentText).toContain(f.initial.message.id);
+    expect(incidentText).toContain(m2.message.id);
+    expect(incidentText).not.toContain(m3.message.id);
+
+    // Batched M2 preserves its uncertain (`unknown`) receipt; parked M3 cleanly requeues to `pending`.
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["messageId", "runId", "state"])
+        .where("messageId", "in", [m2.message.id, m3.message.id])
+        .orderBy("queueRank", "asc")
+        .execute(),
+    ).resolves.toEqual([
+      { messageId: m2.message.id, runId, state: "unknown" },
+      { messageId: m3.message.id, runId: null, state: "pending" },
+    ]);
+    await expect(
+      database
+        .selectFrom("commands")
+        .select(["id", "status"])
+        .where("id", "in", [s2.command!.id, s3.command!.id])
+        .orderBy("createdAt", "asc")
+        .execute(),
+    ).resolves.toEqual([
+      { id: s2.command!.id, status: "unknown" },
+      { id: s3.command!.id, status: "failed" },
+    ]);
+  });
+
+  it("requeues a batchedInExecute steer cleanly when pre-handoff connection cleanup finalizes the Run locally", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, database } = storeFixture;
+    const f = await fixture("steer-pre-handoff-disconnect", {
+      phase: "queued",
+      steering: true,
+    });
+    const runId = f.initial.run!.id;
+    const connections = new AgentConnectionStore(database);
+    const created = await connections.create({
+      accessMode: "full-access",
+      clientName: "Pre-handoff disconnect check",
+      expiresAt: new Date(Date.now() + 60_000),
+      label: "Pre-handoff disconnect check",
+      resource: "https://test-host.invalid",
+      userId: f.userId,
+    });
+    await connections.connect(created.id, { accessHash: randomUUID() });
+    await database
+      .updateTable("threadInputs")
+      .set({ connectionId: created.id })
+      .where("messageId", "=", f.initial.message.id)
+      .execute();
+    await database
+      .updateTable("runs")
+      .set({
+        admittedAccessMode: "full-access",
+        admittedGrantRevision: 0,
+        connectionId: created.id,
+      })
+      .where("id", "=", runId)
+      .execute();
+
+    // Promote M2 into the queued connection-owned Run (`batchedInExecute: true`).
+    const m2 = await queued(f, "steer-pre-handoff-disconnect-m2");
+    const s2 = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-pre-handoff-disconnect-s2",
+      messageId: m2.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    expect(s2.command?.payload).toMatchObject({ batchedInExecute: true });
+
+    // Claim & bind execute WITHOUT stamping `recordConnectionRunHandoff` (`admittedGrantRevision` stays null).
+    await store.claimCommand(f.initial.command!.id, "pre-handoff-disp");
+    const binding = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity,
+      harnessInstanceId: f.harness.id,
+      leaseTokenHash: "pre-handoff-lease",
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      runId,
+      threadId: f.thread.id,
+    });
+
+    // Disconnect and issue generation-fenced connection cleanup interrupt -> `endsHere` finalizes locally.
+    await connections.revoke(f.userId, created.id);
+    const interrupted = await store.enqueueRunnerControl({
+      expectedBindingGeneration: binding.bindingGeneration,
+      idempotencyKey: "steer-pre-handoff-disconnect-int",
+      requestedBy: f.userId,
+      runId,
+      stop: { bootId: f.runnerBootId, id: createId("command") },
+      threadId: f.thread.id,
+      type: "run.interrupt",
+    });
+    expect(interrupted.command.status).toBe("succeeded");
+
+    // Because handoff never occurred, M2 and its command MUST NOT be marked `unknown`.
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["runId", "state", "steerCommandId"])
+        .where("messageId", "=", m2.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ runId: null, state: "pending", steerCommandId: null });
+    await expect(
+      database
+        .selectFrom("commands")
+        .select("status")
+        .where("id", "=", s2.command!.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ status: "failed" });
+  });
+
+  it("prevents simultaneous dispatched controls when node.stop bypasses an older pending steer", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, database } = storeFixture;
+    const f = await fixture("steer-node-stop-fence", {
+      phase: "running",
+      steering: true,
+    });
+    const runId = f.initial.run!.id;
+    const attempt = await database
+      .selectFrom("runAttempts")
+      .select("id")
+      .where("runId", "=", runId)
+      .where("status", "=", "current")
+      .executeTakeFirstOrThrow();
+    const nodeId = createId("executionNode");
+    await database
+      .insertInto("executionNodes")
+      .values({
+        attemptId: attempt.id,
+        effort: null,
+        endedAt: null,
+        id: nodeId,
+        kind: "subagent",
+        model: null,
+        nativeRef: `native:${nodeId}`,
+        originCallId: null,
+        parentNodeId: null,
+        phaseIndex: null,
+        phases: sql`'[]'::jsonb`,
+        prompt: null,
+        result: null,
+        runId,
+        sessionRef: null,
+        startedAt: new Date(),
+        status: "running",
+        stopSupported: true,
+        title: "Subagent",
+      })
+      .execute();
+
+    // Older pending steer (T=1), newer pending node.stop (T=2).
+    const m2 = await queued(f, "steer-node-stop-fence-m2");
+    const steer = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-node-stop-fence-s2",
+      messageId: m2.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    const stop = await enqueueNodeStop(database, {
+      idempotencyKey: "steer-node-stop-fence-stop",
+      nodeId,
+      requestedBy: f.userId,
+      runId,
+      threadId: f.thread.id,
+    });
+
+    // Claim newer `node.stop` first (allowed to bypass pending steer).
+    expect(await store.claimCommand(stop.command.id, "node-stop-disp")).toMatchObject({
+      command: { id: stop.command.id, status: "dispatched", type: "node.stop" },
+    });
+    // While `node.stop` is dispatched, older `run.steer` MUST NOT also become dispatched!
+    expect(await store.claimCommand(steer.command!.id, "node-stop-disp")).toBeNull();
+
+    // Once `node.stop` settles, the older `run.steer` claims cleanly.
+    await store.succeedCommand(stop.command.id);
+    expect(await store.claimCommand(steer.command!.id, "node-stop-disp")).toMatchObject({
+      command: { id: steer.command!.id, status: "dispatched", type: "run.steer" },
+    });
+  });
+
+  it("wakes parked native steers when provider request.cancelled returns a waiting Run to running", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, database } = storeFixture;
+    const f = await fixture("steer-request-cancelled-wake", {
+      phase: "starting-bound",
+      steering: true,
+    });
+    const runId = f.initial.run!.id;
+    const m2 = await queued(f, "steer-request-cancelled-wake-m2");
+    const steer = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-request-cancelled-wake-s2",
+      messageId: m2.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: { status: "running" },
+        environmentId: f.environmentId,
+        ordinal: 0,
+        runId,
+        threadId: f.thread.id,
+        type: "run.started",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    const request = PendingRequestSchema.parse({
+      callId: "call-cancel-wake",
+      cancellationReason: null,
+      createdAt: new Date().toISOString(),
+      id: createId("request"),
+      kind: "harness.approval",
+      mode: "live",
+      originatingOccurrenceId: null,
+      originatingRunId: runId,
+      originatingThreadId: f.thread.id,
+      payload: { kind: "harness.approval" },
+      presentation: {
+        detail: "Confirm",
+        kind: "choice",
+        options: [{ hint: "confirm", id: "yes", label: "Yes" }],
+        title: "Continue?",
+      },
+      requestedBy: f.userId,
+      requiredActor: "requester",
+      resolvedAt: null,
+      resolvedBy: null,
+      response: null,
+      status: "pending",
+    });
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: { request },
+        environmentId: f.environmentId,
+        ordinal: 1,
+        runId,
+        threadId: f.thread.id,
+        type: "request.opened",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+    expect(await store.claimCommand(steer.command!.id, "cancel-wake-disp")).toBeNull();
+
+    // Provider cancels the live Request -> Run returns to `running` and MUST emit `executionCommandsChanged`.
+    const reactions: string[] = [];
+    const unsubscribe = installPersonalMutationHooks(database, {
+      onFailure(error) {
+        throw error;
+      },
+      react(reaction) {
+        reactions.push(reaction.type);
+      },
+      wake() {},
+    });
+    try {
+      await store.commitRunnerEvent({
+        environmentId: f.environmentId,
+        event: pendingEvent({
+          bindingGeneration: f.bindingGeneration,
+          data: { reason: "source-closed", requestId: request.id },
+          environmentId: f.environmentId,
+          ordinal: 2,
+          runId,
+          threadId: f.thread.id,
+          type: "request.cancelled",
+        }),
+        runnerBootId: f.runnerBootId,
+        runnerId: f.runnerId,
+      });
+    } finally {
+      unsubscribe();
+    }
+    expect(reactions).toContain("executionCommandsChanged");
+    await expect(
+      database
+        .selectFrom("runs")
+        .select("status")
+        .where("id", "=", runId)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ status: "running" });
+    expect(await store.claimCommand(steer.command!.id, "cancel-wake-disp")).toMatchObject({
+      command: { id: steer.command!.id, status: "dispatched", type: "run.steer" },
+    });
+  });
+
+  it("requeues a bound batchedInExecute steer cleanly when failCommand proves the Run never started", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, database } = storeFixture;
+    const f = await fixture("steer-fail-proven-not-started", {
+      phase: "queued",
+      steering: true,
+    });
+    const runId = f.initial.run!.id;
+    const m2 = await queued(f, "steer-fail-proven-not-started-m2");
+    const s2 = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-fail-proven-not-started-s2",
+      messageId: m2.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    expect(s2.command?.payload).toMatchObject({ batchedInExecute: true });
+
+    await store.claimCommand(f.initial.command!.id, "fail-proven-disp");
+    await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity,
+      harnessInstanceId: f.harness.id,
+      leaseTokenHash: "fail-proven-lease",
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      runId,
+      threadId: f.thread.id,
+    });
+
+    await store.failCommand(
+      f.initial.command!.id,
+      "Runner refused before starting",
+      "activation-input",
+      "dispatch_failed",
+      { provenNotStarted: true },
+    );
+
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["runId", "state", "steerCommandId"])
+        .where("messageId", "=", m2.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ runId: null, state: "pending", steerCommandId: null });
+    await expect(
+      database
+        .selectFrom("commands")
+        .select("status")
+        .where("id", "=", s2.command!.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ status: "failed" });
+  });
+
+  it("requeues a replacement restart steer cleanly when pre-handoff connection cleanup ends Attempt 2 locally", async ({
+    storeFixture,
+  }) => {
+    const { fixture, queued, store, database } = storeFixture;
+    const f = await fixture("steer-replacement-pre-handoff", {
+      capabilities: ["filesystem", "attempts-v1"],
+      phase: "running",
+      steering: false,
+    });
+    const runId = f.initial.run!.id;
+    const connections = new AgentConnectionStore(database);
+    const created = await connections.create({
+      accessMode: "full-access",
+      clientName: "Replacement pre-handoff check",
+      expiresAt: new Date(Date.now() + 60_000),
+      label: "Replacement pre-handoff check",
+      resource: "https://test-host.invalid",
+      userId: f.userId,
+    });
+    await connections.connect(created.id, { accessHash: randomUUID() });
+    await database
+      .updateTable("threadInputs")
+      .set({ connectionId: created.id })
+      .where("messageId", "=", f.initial.message.id)
+      .execute();
+    await database
+      .updateTable("runs")
+      .set({
+        admittedAccessMode: "full-access",
+        admittedGrantRevision: 0,
+        connectionId: created.id,
+      })
+      .where("id", "=", runId)
+      .execute();
+
+    // Steer M2 into running Attempt 1 -> queues Attempt 2 (`steer_restart`).
+    const m2 = await queued(f, "steer-replacement-pre-handoff-m2");
+    const s2 = await store.steerThreadInput({
+      expectedRunId: runId,
+      idempotencyKey: "steer-replacement-pre-handoff-s2",
+      messageId: m2.message.id,
+      requestedBy: f.userId,
+      threadId: f.thread.id,
+    });
+    expect(s2.command?.type).toBe("run.restart");
+    await store.claimCommand(s2.command!.id, "repl-pre-handoff-disp-1");
+    await store.succeedCommand(s2.command!.id);
+    await store.commitRunnerEvent({
+      environmentId: f.environmentId,
+      event: pendingEvent({
+        bindingGeneration: f.bindingGeneration,
+        data: { status: "interrupted" },
+        environmentId: f.environmentId,
+        ordinal: 1,
+        runId,
+        threadId: f.thread.id,
+        type: "run.interrupted",
+      }),
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+    });
+
+    // Claim and bind Attempt 2 WITHOUT stamping `recordConnectionRunHandoff` (`admittedGrantRevision` is null).
+    const exec2 = await database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", runId)
+      .where("type", "=", "run.execute")
+      .where("status", "=", "pending")
+      .executeTakeFirstOrThrow();
+    await store.claimCommand(exec2.id, "repl-pre-handoff-disp-2");
+    const binding2 = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity,
+      harnessInstanceId: f.harness.id,
+      leaseTokenHash: "repl-pre-handoff-lease-2",
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      runId,
+      threadId: f.thread.id,
+    });
+
+    // Disconnect and issue generation-fenced connection cleanup interrupt -> `endsHere` finalizes locally.
+    await connections.revoke(f.userId, created.id);
+    const interrupted = await store.enqueueRunnerControl({
+      expectedBindingGeneration: binding2.bindingGeneration,
+      idempotencyKey: "steer-replacement-pre-handoff-int",
+      requestedBy: f.userId,
+      runId,
+      stop: { bootId: f.runnerBootId, id: createId("command") },
+      threadId: f.thread.id,
+      type: "run.interrupt",
+    });
+    expect(interrupted.command.status).toBe("succeeded");
+
+    // Attempt 2 was proven unsent before handoff, so M2 MUST cleanly requeue (NOT become `unknown`).
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["runId", "state", "steerCommandId"])
+        .where("messageId", "=", m2.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ runId: null, state: "pending", steerCommandId: null });
+  });
+
+  it("requeues a batchedInExecute steer cleanly when retrying a bound voice Run with provenNotStarted", async ({
+    storeFixture,
+  }) => {
+    const { fixture, store, database } = storeFixture;
+    const f = await fixture("steer-voice-retry-proven-not-started", {
+      phase: "queued",
+      steering: true,
+    });
+    const call = await store.startVoiceCall({
+      environmentId: f.environmentId,
+      harnessInstanceId: f.harness.id,
+      ownerId: f.userId,
+      sessionId: randomUUID(),
+    });
+    if (call.busy) throw new Error("Expected idle voice thread");
+    const voiceExecute = await database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", call.runId)
+      .where("type", "=", "run.execute")
+      .executeTakeFirstOrThrow();
+
+    // Queue and steer M2 into the queued voice Run (`batchedInExecute: true`).
+    const m2 = await store.enqueueThreadInput({
+      content: [{ text: "Voice batched follow-up", type: "text" }],
+      idempotencyKey: "steer-voice-retry-m2",
+      policy: "queue",
+      requestedBy: f.userId,
+      source: { kind: "human" },
+      threadId: call.threadId,
+    });
+    const s2 = await store.steerThreadInput({
+      expectedRunId: call.runId,
+      idempotencyKey: "steer-voice-retry-s2",
+      messageId: m2.message.id,
+      requestedBy: f.userId,
+      threadId: call.threadId,
+    });
+    expect(s2.command?.payload).toMatchObject({ batchedInExecute: true });
+
+    await store.claimCommand(voiceExecute.id, "voice-retry-disp");
+    await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity,
+      harnessInstanceId: f.harness.id,
+      leaseTokenHash: "voice-retry-lease",
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      runId: call.runId,
+      threadId: call.threadId,
+    });
+
+    await store.retryCommand(voiceExecute.id, new Error("Runner refused voice run"), {
+      provenNotStarted: true,
+    });
+
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["runId", "state", "steerCommandId"])
+        .where("messageId", "=", m2.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ runId: null, state: "pending", steerCommandId: null });
+    await expect(
+      database
+        .selectFrom("commands")
+        .select("status")
+        .where("id", "=", s2.command!.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ status: "failed" });
   });
 });
 function pendingEvent<T extends PendingAgentEvent>(input: Omit<T, "emittedAt">): T {
