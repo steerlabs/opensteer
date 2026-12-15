@@ -212,7 +212,7 @@ it("stops a Claude given up on, but not while one says that it is renewing", asy
   // Its input ends, and it does not.
   hung.end.mockImplementation(() => undefined);
   await pass(signInRenewalAbandonMs - 5_000);
-  expect(hung.end).toHaveBeenCalled();
+  await vi.waitFor(() => expect(hung.end).toHaveBeenCalled());
   expect(hung.stop).not.toHaveBeenCalled();
   // A Claude saves the sign-in just then, for longer than the giving up is waited for.
   await pass(150_000, renewingLock);

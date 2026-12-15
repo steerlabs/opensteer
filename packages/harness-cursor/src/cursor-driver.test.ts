@@ -258,11 +258,12 @@ describe("Cursor inspection", () => {
       workingDirectory: directory,
     });
     const invocations = await readCapture(capturePath);
-    expect(invocations.map((invocation) => invocation.argv[0])).toEqual([
+    // Some run together, so the order they start in is not fixed.
+    expect(invocations.map((invocation) => invocation.argv[0]).sort()).toEqual([
       "--version",
-      "status",
       "about",
       "models",
+      "status",
     ]);
     for (const invocation of invocations)
       expect(invocation.argv).toContain("--disable-auto-update");
