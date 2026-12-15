@@ -291,35 +291,26 @@ integration("what a connection is shown", () => {
         return true;
       });
       const seen = { a: 0, b: 0, c: 0 };
-      // Explicit profile IDs and the default can name the same context.
-      // Each connection sends its browser code one call at a time, even within one grant.
-      const batches: [string, Args][][] = [];
-      for (const call of swept) {
-        const last = batches.at(-1);
-        if (
-          !last ||
-          last.length === 16 ||
-          call[0] === "browser_use" ||
-          last[0]?.[0] === "browser_use"
-        )
-          batches.push([call]);
-        else last.push(call);
-      }
-      for (const batch of batches)
+      // A connection's browser code runs in one context for each profile, which takes one call at
+      // a time and refuses a second. Two of one connection's calls at once would race for it, and
+      // which of them is refused would differ between grants, so each connection sends its
+      // browser code one call after another.
+      const browserCode: Record<"a" | "b" | "c", Promise<unknown>> = {
+        a: Promise.resolve(),
+        b: Promise.resolve(),
+        c: Promise.resolve(),
+      };
+      for (let start = 0; start < swept.length; start += 16)
         await Promise.all(
-          batch.map(async ([name, args]) => {
+          swept.slice(start, start + 16).map(async ([name, args]) => {
             const replyOf = async (key: "a" | "b" | "c") => {
               const values = grants[key].values;
-              const raw = await reply(agents[key], name, resolve(args, values) as Args);
-              return normalised(raw, values, agents[key].id);
+              const turn = name === "browser_use" ? browserCode[key] : Promise.resolve();
+              const sent = turn.then(() => reply(agents[key], name, resolve(args, values) as Args));
+              if (name === "browser_use") browserCode[key] = sent;
+              return normalised(await sent, values, agents[key].id);
             };
-            // All three grants target the same personal profile. Its one
-            // browser context runs one code request at a time. Compare
-            // like-for-like replies without racing that exclusive slot.
-            const [a, b, c] =
-              name === "browser_use"
-                ? [await replyOf("a"), await replyOf("b"), await replyOf("c")]
-                : await Promise.all([replyOf("a"), replyOf("b"), replyOf("c")]);
+            const [a, b, c] = await Promise.all([replyOf("a"), replyOf("b"), replyOf("c")]);
             const label = `${name} ${JSON.stringify(resolve(args, grants.a.values))}`;
             // Against a grant naming an approval that never existed: always the same.
             expect(a === c, `${label} (C)${parting(a, c)}`).toBe(true);
