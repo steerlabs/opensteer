@@ -1644,6 +1644,23 @@
   padding-top: var(--space-2);
 }
 
+/* Where Pinned ends and the rest of the list begins: a hairline, inset as the
+   rows' own content is, never anything to point at. */
+.side-list > .side-rule {
+  position: relative;
+  flex: none;
+  height: var(--space-10);
+  pointer-events: none;
+}
+.side-rule::after {
+  position: absolute;
+  top: 50%;
+  right: var(--space-8);
+  left: var(--space-8);
+  border-top: 1px solid var(--line);
+  content: "";
+}
+
 /* The card the "+N" opens: what moved, why, and the way back. */
 .popover.popover--quiet-moved {
   width: min(300px, calc(100vw - 20px));
@@ -4502,12 +4519,15 @@
   content: "";
 }
 
-/* Drag-and-drop in the tab list. While a row is lifted the rows move by
-   `translate` alone and nothing lays out; the slides between orders use
-   `transform`, so the two compose. A row joining or leaving a group eases
-   in and out of the group's indent. */
-.side-section--tabs .side-list {
+/* Drag-and-drop in the tab and task lists. While a row is lifted the rows
+   move by `translate` alone and nothing lays out; the slides between orders
+   use `transform`, so the two compose. A tab joining or leaving a group eases
+   in and out of the group's indent. Rows are measured from their list. */
+.side-section--tabs .side-list,
+.side-section--tasks .side-list {
   position: relative;
+}
+.side-section--tabs .side-list {
   /* Rows re-sort under the reader; the browser must not scroll to chase one. */
   overflow-anchor: none;
 }
@@ -4557,11 +4577,11 @@
   box-shadow: var(--edge-plate);
   border-color: var(--tab-group-color);
 }
-html[data-tab-sorting] {
+html[data-row-sorting] {
   user-select: none;
 }
-html[data-tab-sorting],
-html[data-tab-sorting] * {
+html[data-row-sorting],
+html[data-row-sorting] * {
   cursor: grabbing !important;
 }
 .side-tab-group__main {

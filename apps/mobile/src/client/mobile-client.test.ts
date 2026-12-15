@@ -2581,7 +2581,7 @@ describe("MobileClient cold saved launch", () => {
           id: createId("thread"),
           title: "Private saved task",
           glyph: { icon: null, color: null },
-          group: "ready" as const,
+          group: "open" as const,
         },
       ],
     };

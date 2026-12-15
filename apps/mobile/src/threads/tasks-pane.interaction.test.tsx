@@ -17,6 +17,7 @@ vi.mock("@opensteer/client/react", async (load) => ({
     snapshot: client.getSnapshot(),
   }),
 }));
+vi.mock("expo-haptics", () => ({ selectionAsync: async () => undefined }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios", Version: "26" },
   ActivityIndicator: () => <span>Loading</span>,

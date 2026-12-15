@@ -25,7 +25,7 @@ const stripTab = (key: string) => element<HTMLElement>(`.tab-strip__tab[data-pla
 const shown = () => new URLSearchParams(history.at(-1)!.search).get("tab");
 /** A task of the person's that needs nobody, to open beside a tab. */
 const quietTask = () =>
-  taskList(client.getSnapshot()).working.find((row) => row.tone !== "needs-you")!;
+  taskList(client.getSnapshot()).open.find((row) => row.tone !== "needs-you" && !row.done)!;
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -176,9 +176,8 @@ describe("the task switcher", () => {
     const rows = [...document.querySelectorAll<HTMLElement>(".task-switcher__row")];
     expect(rows.find((row) => row.getAttribute("aria-current") === "true")).toBeTruthy();
     const other = rows.find((row) => row.getAttribute("aria-current") !== "true")!;
-    const target = taskList(client.getSnapshot())
-      .working.concat(taskList(client.getSnapshot()).ready)
-      .find((row) => row.title === other.title)!;
+    const listed = taskList(client.getSnapshot());
+    const target = [...listed.pinned, ...listed.open].find((row) => row.title === other.title)!;
     await click(other);
     await until("The conversation never changed", () =>
       expect(history.at(-1)!.path).toBe(`/tasks/${target.threadId}`),

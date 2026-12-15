@@ -145,7 +145,8 @@ export function revealInList(row: HTMLElement): void {
   placeInView(list, row);
 }
 
-function placeInView(list: HTMLElement, row: HTMLElement): void {
+/** Brings a row fully into its list's view, flush with the edge it comes in at, where layout puts it. */
+export function placeInView(list: HTMLElement, row: HTMLElement): void {
   const { top, bottom } = windowEdges(list);
   const box = row.getBoundingClientRect();
   if (box.top < top - landing) list.scrollTop -= top - box.top;

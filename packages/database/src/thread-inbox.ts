@@ -60,7 +60,7 @@ import {
 } from "./task-question-notices.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { z } from "zod";
-import { isPlaceContentPart } from "@opensteer/core";
+import { isPlaceContentPart, taskOrderKeyAt } from "@opensteer/core";
 import { lockRunProjectionRows, lockThreadProjectionParents } from "./run-projection-locks.js";
 import { recordIncludedBrowserPages } from "./browser-session-store.js";
 import { TransactionScopeChanged } from "./connection.js";
@@ -2843,6 +2843,8 @@ export async function enqueueThreadInputInTransaction(
         doneAt: null,
         doneReason: null,
         doneBy: null,
+        // A reopened task comes back at the top of its person's list.
+        orderKey: taskOrderKeyAt(new Date()),
       })
       .where("id", "=", thread.id)
       .execute();
@@ -5933,8 +5935,10 @@ export async function delegateThreadInTransaction(
     ? promoted
       ? await transaction
           .updateTable("threads")
+          // A task promoted into its person's list lands at the top, as a new one does.
           .set({
             parentThreadId: null,
+            orderKey: taskOrderKeyAt(new Date()),
           })
           .where("id", "=", threadId)
           .returningAll()

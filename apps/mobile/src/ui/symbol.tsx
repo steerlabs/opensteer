@@ -37,6 +37,7 @@ export type SFSymbolName =
   | "arrow.triangle.branch"
   | "arrow.turn.down.right"
   | "arrow.up"
+  | "arrow.up.arrow.down"
   | "arrow.up.left.and.arrow.down.right"
   | "arrowshape.turn.up.left"
   | "asterisk"
@@ -106,6 +107,7 @@ export type SFSymbolName =
   | "person.crop.circle.badge.exclamationmark"
   | "photo"
   | "pin"
+  | "pin.slash"
   | "play"
   | "plus"
   | "powerplug"
@@ -272,6 +274,7 @@ const glyph: Record<SFSymbolName, string> = {
   "arrow.triangle.branch": "⑂",
   "arrow.turn.down.right": "↳",
   "arrow.up": "↑",
+  "arrow.up.arrow.down": "⇅",
   "arrow.up.left.and.arrow.down.right": "⤢",
   "arrowshape.turn.up.left": "↩\uFE0E",
   asterisk: "✱",
@@ -341,6 +344,7 @@ const glyph: Record<SFSymbolName, string> = {
   "person.crop.circle.badge.exclamationmark": "☻",
   photo: "▨",
   pin: "⚲",
+  "pin.slash": "⊘",
   play: "▶\uFE0E",
   plus: "+",
   powerplug: "⌁",

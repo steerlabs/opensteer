@@ -17,6 +17,7 @@ import {
   mainDoneTasks,
   type HostSnapshot,
   type TaskEntry,
+  type TaskPlacement,
   type WaitingRequestView,
 } from "./client.js";
 import {
@@ -28,8 +29,11 @@ import {
   heldThread,
   listedRowThreadId,
   sameTaskRow,
+  taskArrangeable,
   taskList,
   taskAfter,
+  taskPlacement,
+  taskStep,
   taskAttention,
   taskRowLabel,
   taskTime,
@@ -65,17 +69,17 @@ it("keeps unchanged TaskRow objects across machine presence updates", () => {
       entries: initial.tasks!.entries.map((item) => ({ ...item, thread: { ...item.thread } })),
     },
   });
-  expect([...before.working, ...before.ready]).toHaveLength(2);
-  expect(presence.working[0]).toBe(before.working[0]);
-  expect(presence.ready[0]).toBe(before.ready[0]);
+  expect(before.open).toHaveLength(2);
+  expect(presence.open[0]).toBe(before.open[0]);
+  expect(presence.open[1]).toBe(before.open[1]);
 
   const changed = taskList({
     ...initial,
     waitingRequests: [asking(1, "Confirm the change")],
   });
-  expect(changed.working[0]).not.toBe(before.working[0]);
-  expect(changed.working[0]?.tone).toBe("needs-you");
-  expect(changed.ready[0]).toBe(before.ready[0]);
+  expect(changed.open[0]).not.toBe(before.open[0]);
+  expect(changed.open[0]?.tone).toBe("needs-you");
+  expect(changed.open[1]).toBe(before.open[1]);
 });
 
 it("keeps outstanding work in the open activity group and counts only working tasks", () => {
@@ -95,13 +99,13 @@ it("keeps outstanding work in the open activity group and counts only working ta
   ].map(({ work, ...row }) => ({ ...row, thread: { ...row.thread, work } }));
   const source = snapshot(entries);
   expect(taskList(source)).toMatchObject({
-    working: [
+    pinned: [],
+    open: [
       { tone: "working", line: "Waiting on 2 tasks", badge: 2, stopped: false, quiet: false },
       { tone: "waiting", line: "1 task stopped", badge: 0, stopped: false, quiet: false },
       { tone: "idle", line: "1 command running", badge: 0, stopped: false, quiet: false },
     ],
     running: 1,
-    ready: [],
   });
   expect(liveWork(source)).toMatchObject([
     { title: "Delegated", statusLine: "Waiting on 2 tasks" },
@@ -122,8 +126,8 @@ it("uses live work first, then the task status, without adding stalled children 
   ] as const;
   const source = snapshot(rows.map(([row, work]) => ({ ...row, thread: { ...row.thread, work } })));
   const list = taskList(source);
-  expect(list.ready.map(({ tone }) => tone)).toEqual(["failed"]);
-  expect(list.working.map(({ title, tone }) => [title, tone])).toEqual([
+  expect(list.open.map(({ title, tone }) => [title, tone])).toEqual([
+    ["Failed parent", "failed"],
     ["Running parent", "working"],
     ["Waiting parent", "waiting"],
     ["Idle parent", "waiting"],
@@ -250,25 +254,25 @@ describe("taskList", () => {
         },
       );
       const list = taskList(source);
-      const row = [...list.working, ...list.ready][0];
+      const row = [...list.pinned, ...list.open][0];
       expect(row).toMatchObject({
         threadId: ancestor.thread.id,
         tone: "needs-you",
         line: "Choose an option",
       });
       expect(
-        [...list.working, ...list.ready].some(({ threadId }) => threadId === worker.thread.id),
+        [...list.pinned, ...list.open].some(({ threadId }) => threadId === worker.thread.id),
       ).toBe(false);
     },
   );
 
   it("redraws for a mark-only edit without moving the task or changing its state", () => {
     const original = entry(1, "Tokyo flights in May", "running", 2, 1);
-    const row = taskList(snapshot([original])).working[0]!;
+    const row = taskList(snapshot([original])).open[0]!;
     expect(row).toMatchObject({ icon: original.thread.icon, color: original.thread.color });
     const changed = taskList(
       snapshot([{ ...original, thread: { ...original.thread, icon: "plane", color: "purple" } }]),
-    ).working[0]!;
+    ).open[0]!;
     expect(sameTaskRow(row, { ...row, icon: row.icon === "plane" ? "hotel" : "plane" })).toBe(
       false,
     );
@@ -284,7 +288,7 @@ describe("taskList", () => {
     });
   });
 
-  it("keeps a task that asks its reader in its asked place among the work under way", () => {
+  it("keeps a task that asks its reader in its place among the rest", () => {
     const list = taskList(
       snapshot(
         [
@@ -296,20 +300,20 @@ describe("taskList", () => {
         { waiting: [asking(1, "Pick a night")] },
       ),
     );
-    expect(titles(list.working)).toEqual([
+    expect(titles(list.open)).toEqual([
       "Newest running",
       "Waiting on someone",
       "Older running",
       "Asks the reader",
     ]);
-    expect(list.working.map((row) => row.tone)).toEqual([
+    expect(list.open.map((row) => row.tone)).toEqual([
       "working",
       "waiting",
       "working",
       "needs-you",
     ]);
-    expect(list.working[3]!.line).toBe("Pick a night");
-    expect(list.ready).toEqual([]);
+    expect(list.open[3]!.line).toBe("Pick a night");
+    expect(list.pinned).toEqual([]);
   });
 
   it("moves no task when one asks its reader something or the reader answers", () => {
@@ -319,9 +323,9 @@ describe("taskList", () => {
       entry(3, "Newest", "running", 1, 0),
     ];
     const order = (waiting: readonly WaitingRequest[]) =>
-      titles(taskList(snapshot(entries, { waiting })).working);
+      titles(taskList(snapshot(entries, { waiting })).open);
     const asked = taskList(snapshot(entries, { waiting: [asking(1, "Pick a night")] }));
-    expect(asked.working.map(({ tone }) => tone)).toEqual(["working", "waiting", "needs-you"]);
+    expect(asked.open.map(({ tone }) => tone)).toEqual(["working", "waiting", "needs-you"]);
     expect(order([])).toEqual(["Newest", "Middle", "Oldest"]);
     expect(order([asking(1, "Pick a night")])).toEqual(["Newest", "Middle", "Oldest"]);
     expect(order([asking(1, "Pick a night"), asking(2, "Approve the reply")])).toEqual([
@@ -331,7 +335,7 @@ describe("taskList", () => {
     ]);
   });
 
-  it("lists finished and failed tasks by when a person last asked, so their times read in order", () => {
+  it("lists an older Home's tasks newest asked first, so their times read in order", () => {
     const list = taskList(
       snapshot([
         entry(1, "Made first, changed last", "idle", 30, 2),
@@ -339,13 +343,13 @@ describe("taskList", () => {
         entry(3, "Made last, changed first", "idle", 1, 20),
       ]),
     );
-    expect(titles(list.ready)).toEqual([
+    expect(titles(list.open)).toEqual([
       "Made last, changed first",
       "Failed",
       "Made first, changed last",
     ]);
-    expect(list.ready.map((row) => taskTime(row, now))).toEqual(["1h", "5h", "1d"]);
-    expect(list.working).toEqual([]);
+    expect(list.open.map((row) => taskTime(row, now))).toEqual(["1h", "5h", "1d"]);
+    expect(list.pinned).toEqual([]);
   });
 
   it("settles a task a person stopped like a finished one, with its queue held behind Resume", () => {
@@ -353,8 +357,7 @@ describe("taskList", () => {
     const list = taskList(
       snapshot([{ ...stopped, thread: { ...stopped.thread, inputQueuePaused: true } }]),
     );
-    expect(list.working).toEqual([]);
-    expect(list.ready).toEqual([
+    expect(list.open).toEqual([
       expect.objectContaining({
         tone: "finished",
         line: "Got halfway",
@@ -363,7 +366,7 @@ describe("taskList", () => {
         quiet: true,
       }),
     ]);
-    expect(taskTime(list.ready[0]!, now)).toBe("3h");
+    expect(taskTime(list.open[0]!, now)).toBe("3h");
   });
 
   it("quiets only settled work the reader has seen; live work, asks and news stay bright", () => {
@@ -389,7 +392,7 @@ describe("taskList", () => {
       ),
     );
     const quiet = Object.fromEntries(
-      [...list.working, ...list.ready, ...list.done].map((row) => [row.title, row.quiet]),
+      [...list.pinned, ...list.open, ...list.done].map((row) => [row.title, row.quiet]),
     );
     expect(quiet).toEqual({
       "Finished, seen": true,
@@ -405,23 +408,23 @@ describe("taskList", () => {
     });
   });
 
-  it("never marks old work Done automatically, and keeps unread shared Done in Ready until read", () => {
+  it("never marks old work Done automatically, and keeps unread shared Done in its place until read", () => {
     const old = entry(1, "Still open", "idle", 60, 47);
     const completed = entry(2, "Shared Done", "idle", 61, 48);
     const done = { ...completed, thread: { ...completed.thread, doneAt: hoursAgo(1) } };
     const unread = taskList(snapshot([old, done], { unread: [2] }));
-    expect(titles(unread.ready)).toEqual(["Still open", "Shared Done"]);
+    expect(titles(unread.open)).toEqual(["Still open", "Shared Done"]);
     expect(unread.done).toEqual([]);
-    expect(unread.ready[1]).toMatchObject({ done: true, canBeDone: true });
+    expect(unread.open[1]).toMatchObject({ done: true, canBeDone: true });
     const read = taskList(snapshot([old, done]));
-    expect(titles(read.ready)).toEqual(["Still open"]);
+    expect(titles(read.open)).toEqual(["Still open"]);
     expect(titles(read.done)).toEqual(["Shared Done"]);
-    // Opened from Ready while unread, reading it does not move it while it is open.
+    // Opened from the list while unread, reading it does not move it while it is open.
     const opened = taskList(snapshot([old, done]), {
       openThreadId: done.thread.id,
       previous: unread,
     });
-    expect(titles(opened.ready)).toEqual(["Still open", "Shared Done"]);
+    expect(titles(opened.open)).toEqual(["Still open", "Shared Done"]);
     expect(opened.done).toEqual([]);
     // Opened from the Done shelf, it is already where it belongs and stays there.
     const fromShelf = taskList(snapshot([old, done]), {
@@ -454,9 +457,9 @@ describe("taskList", () => {
         { tabs },
       ),
     );
-    expect(list.working[0]!.place).toBe("united.com");
-    expect(list.working[0]!.line).toBe("On www.united.com");
-    expect(list.ready[0]!.place).toBeNull();
+    expect(list.open[0]!.place).toBe("united.com");
+    expect(list.open[0]!.line).toBe("On www.united.com");
+    expect(list.open[1]!.place).toBeNull();
   });
 
   it("deduplicates history and active entries using the freshest thread", () => {
@@ -467,7 +470,7 @@ describe("taskList", () => {
       ...snapshot([stale]),
       activeTasks: [fresh],
     };
-    expect(titles(taskList(source).working)).toEqual(["Fresher"]);
+    expect(titles(taskList(source).open)).toEqual(["Fresher"]);
     expect(taskList(source).running).toBe(1);
     expect(liveWork(source).map((group) => group.title)).toEqual(["Fresher"]);
     const completed = {
@@ -483,12 +486,12 @@ describe("taskList", () => {
 describe("taskAfter", () => {
   const rows = (...ids: string[]) => ids.map((id) => ({ threadId: id }) as TaskRow);
 
-  it("goes down across Working into Ready, up from the bottom, and nowhere from the last task", () => {
-    const list = { working: rows("a", "b"), ready: rows("c") };
+  it("goes down across Pinned into the list, up from the bottom, and nowhere from the last task", () => {
+    const list = { pinned: rows("a", "b"), open: rows("c") };
     expect(taskAfter(list, "a")).toBe("b");
     expect(taskAfter(list, "b")).toBe("c");
     expect(taskAfter(list, "c")).toBe("b");
-    expect(taskAfter({ working: [], ready: rows("a") }, "a")).toBeNull();
+    expect(taskAfter({ pinned: [], open: rows("a") }, "a")).toBeNull();
     expect(taskAfter(list, "unlisted")).toBeNull();
   });
 });
@@ -507,8 +510,7 @@ describe("taskTime", () => {
         { waiting: [asking(1, "Approve")] },
       ),
     );
-    expect(list.working.map((row) => taskTime(row, now))).toEqual([null, null, null]);
-    expect(list.ready.map((row) => taskTime(row, now))).toEqual(["1h", "1h"]);
+    expect(list.open.map((row) => taskTime(row, now))).toEqual([null, null, null, "1h", "1h"]);
   });
 });
 
@@ -529,15 +531,13 @@ describe("taskRowLabel", () => {
         { chat: 1, unread: [4], waiting: [asking(2, "Approve sending the reply")] },
       ),
     );
-    expect(taskRowLabel(list.ready.find(({ title }) => title === "Trip planning")!)).toContain(
+    expect(taskRowLabel(list.open.find(({ title }) => title === "Trip planning")!)).toContain(
       "The best one is the down blend.",
     );
-    expect(list.working.map((row) => taskRowLabel(row))).toEqual([
+    expect(list.open.map((row) => taskRowLabel(row))).toEqual([
       "Landlord: Waiting",
       "Check prices, working",
       "Reply to Ana, asking: Approve sending the reply",
-    ]);
-    expect(list.ready.map((row) => taskRowLabel(row))).toEqual([
       "Amazon orders, finished: Both arrive Thursday.",
       "Name this sign-in, unread, couldn’t finish: Couldn’t open the page",
       "Trip planning, finished: The best one is the down blend.",
@@ -547,8 +547,9 @@ describe("taskRowLabel", () => {
 
 describe("sameTaskRow", () => {
   it("tells rows apart by anything a row shows", () => {
-    const [row] = taskList(snapshot([entry(1, "Running", "running", 1, 0)])).working;
+    const [row] = taskList(snapshot([entry(1, "Running", "running", 1, 0)])).open;
     expect(sameTaskRow(row!, { ...row! })).toBe(true);
+    expect(sameTaskRow(row!, { ...row!, pinned: true })).toBe(false);
     expect(sameTaskRow(row!, { ...row!, place: "united.com" })).toBe(false);
     expect(sameTaskRow(row!, { ...row!, unread: true })).toBe(false);
     expect(sameTaskRow(row!, { ...row!, tone: "finished" })).toBe(false);
@@ -688,21 +689,31 @@ describe("threadRequester", () => {
   });
 });
 
-it("moves only for a person's ask, ties by descending id, and merges freshest copies", () => {
-  const a = entry(1, "A", "idle", 3, 2);
-  const b = entry(2, "B", "idle", 3, 1);
-  const titlesOf = (entries: readonly TaskEntry[]) => titles(taskList(snapshot(entries)).ready);
-  expect(titlesOf([a, b])).toEqual(["B", "A"]);
+it("moves only where its person puts it, ties by id, and merges freshest copies", () => {
+  const placed = (index: number, title: string, orderKey: string, pinned = false): TaskEntry => {
+    const row = entry(index, title, "idle", 3, 2);
+    return { ...row, thread: { ...row.thread, orderKey, pinned } };
+  };
+  const a = placed(1, "A", "8");
+  const b = placed(2, "B", "8");
+  const titlesOf = (entries: readonly TaskEntry[]) => titles(taskList(snapshot(entries)).open);
+  expect(titlesOf([b, a])).toEqual(["A", "B"]);
   const changed = {
     ...a,
     thread: { ...a.thread, title: "Edited", icon: "plane" as const, updatedAt: hoursAgo(0) },
   };
-  expect(titlesOf([changed, b])).toEqual(["B", "Edited"]);
+  expect(titlesOf([changed, b])).toEqual(["Edited", "B"]);
+  // Asking it something never moves it: only its place does.
   const asked = { ...changed, thread: { ...changed.thread, askedAt: hoursAgo(0) } };
-  expect(titlesOf([asked, b])).toEqual(["Edited", "B"]);
+  const lowered = { ...b, thread: { ...b.thread, askedAt: hoursAgo(0) } };
+  expect(titlesOf([asked, lowered])).toEqual(["Edited", "B"]);
+  expect(titlesOf([{ ...a, thread: { ...a.thread, orderKey: "9" } }, b])).toEqual(["B", "A"]);
+  const list = taskList(snapshot([a, b, placed(3, "Pinned", "f", true)]));
+  expect(titles(list.pinned)).toEqual(["Pinned"]);
+  expect(titles(list.open)).toEqual(["A", "B"]);
   expect(mergeTaskEntries([a, b], [changed]).map(({ thread }) => thread.title)).toEqual([
-    "B",
     "Edited",
+    "B",
   ]);
 });
 
@@ -732,7 +743,7 @@ describe("doneTaskList", () => {
       "Asked long ago, Done just now",
       "Asked lately, Done earlier",
     ]);
-    expect(titles(taskList(state).ready)).toEqual(["Reported after Done"]);
+    expect(titles(taskList(state).open)).toEqual(["Reported after Done"]);
   });
 });
 
@@ -741,7 +752,7 @@ it("keeps an asking task visible when its decision is outside the loaded page", 
   const state = snapshot([{ ...task, thread: { ...task.thread, pendingRequests: 1 } }]);
   const rows = taskList({ ...state, needsYou: { ...base.needsYou!, entries: [] } });
   expect(
-    [...rows.working, ...rows.ready, ...rows.done].find((row) => row.threadId === task.thread.id)
+    [...rows.pinned, ...rows.open, ...rows.done].find((row) => row.threadId === task.thread.id)
       ?.tone,
   ).toBe("needs-you");
 });
@@ -804,7 +815,7 @@ describe("taskWaitingReason", () => {
           failureCode: "execution_termination_unproven",
         },
       ]),
-    ).ready[0]!;
+    ).open[0]!;
     expect(unprovenRow.line).toBe("Couldn’t confirm it stopped");
     expect(unprovenRow.line).not.toContain("Couldn’t finish");
     expect(taskRowLabel(unprovenRow)).toContain("couldn’t confirm it stopped");
@@ -829,7 +840,7 @@ describe("taskWaitingReason", () => {
       },
     };
     const list = taskList(snapshot([retrying]));
-    expect(list.working[0]).toMatchObject({
+    expect(list.open[0]).toMatchObject({
       threadId: task.thread.id,
       tone: "working",
       line: "Retrying (2/5)",
@@ -839,7 +850,7 @@ describe("taskWaitingReason", () => {
       ...retrying,
       thread: { ...retrying.thread, retry: null },
     };
-    expect(taskList(snapshot([recovered])).working[0]).toMatchObject({
+    expect(taskList(snapshot([recovered])).open[0]).toMatchObject({
       threadId: task.thread.id,
       tone: "working",
       line: "Working",
@@ -865,7 +876,8 @@ describe("where the person answers what waits on them", () => {
     const { snapshot } = await home();
     expect(snapshot.waitingRequests.some(agentAsk)).toBe(true);
     const asks = new Map(taskAttention(snapshot).map((ask) => [ask.threadId, ask]));
-    const listed = taskList(snapshot).working.find((row) => asks.has(row.threadId))!;
+    const { pinned, open } = taskList(snapshot);
+    const listed = [...pinned, ...open].find((row) => asks.has(row.threadId))!;
     expect(attentionTarget(snapshot)).toEqual({
       kind: "task",
       threadId: listed.threadId,
@@ -966,10 +978,96 @@ describe("where the person answers what waits on them", () => {
   it("never lists a connected agent's work in Tasks or Done", async () => {
     const { before, snapshot } = await home();
     const rows = (source: HostSnapshot) => {
-      const { working, ready, done } = taskList(source);
-      return [...working, ...ready, ...done].map(({ threadId }) => threadId);
+      const { pinned, open, done } = taskList(source);
+      return [...pinned, ...open, ...done].map(({ threadId }) => threadId);
     };
     expect(rows(snapshot)).toEqual(rows(before));
     expect(snapshot.threads.map(({ id }) => id)).toEqual(before.threads.map(({ id }) => id));
+  });
+});
+
+describe("arranging the list", () => {
+  const row = (threadId: string, extra: Partial<TaskRow> = {}) =>
+    ({ threadId, pinned: false, done: false, ...extra }) as TaskRow;
+  const list = {
+    pinned: [row("p1", { pinned: true }), row("p2", { pinned: true })],
+    open: [row("a"), row("done", { done: true }), row("b"), row("c")],
+  };
+
+  it("drops a task below the nearest open task above the place, Done rows passed over", () => {
+    expect(taskPlacement(list, "c", false, 0)).toEqual({ pinned: false, after: null });
+    expect(taskPlacement(list, "c", false, 1)).toEqual({ pinned: false, after: "a" });
+    expect(taskPlacement(list, "c", false, 2)).toEqual({ pinned: false, after: "a" });
+    expect(taskPlacement(list, "a", false, 3)).toEqual({ pinned: false, after: "c" });
+    expect(taskPlacement(list, "a", true, 1)).toEqual({ pinned: true, after: "p1" });
+    expect(taskPlacement(list, "p1", true, 9)).toEqual({ pinned: true, after: "p2" });
+  });
+
+  it("steps a task within its own section, and not past either end", () => {
+    expect(taskStep(list, "b", -1)).toEqual({ pinned: false, after: null });
+    expect(taskStep(list, "a", 1)).toEqual({ pinned: false, after: "b" });
+    expect(taskStep(list, "b", 1)).toEqual({ pinned: false, after: "c" });
+    expect(taskStep(list, "a", -1)).toBeNull();
+    expect(taskStep(list, "c", 1)).toBeNull();
+    expect(taskStep(list, "p2", -1)).toEqual({ pinned: true, after: null });
+    expect(taskStep(list, "p1", -1)).toBeNull();
+    expect(taskStep(list, "done", -1)).toBeNull();
+    expect(taskStep(list, "missing", 1)).toBeNull();
+  });
+
+  it("shows each unanswered placement where it was put, in the order they were made", () => {
+    // Every one shares a key, as tasks from before arranging do: no key could show these.
+    const tied = ["A", "B", "C", "D"].map((title, index) => {
+      const row = entry(index + 1, title, "idle", 3, 2);
+      return { ...row, thread: { ...row.thread, orderKey: "8" } };
+    });
+    const id = (index: number) => tied[index]!.thread.id;
+    const shown = (...placements: [number, TaskPlacement][]) => {
+      const list = taskList({
+        ...snapshot(tied),
+        taskPlacements: new Map(placements.map(([index, placement]) => [id(index), placement])),
+      });
+      return [titles(list.pinned), titles(list.open)];
+    };
+    expect(shown()).toEqual([[], ["A", "B", "C", "D"]]);
+    expect(shown([0, { pinned: false, after: id(2) }])).toEqual([[], ["B", "C", "A", "D"]]);
+    expect(shown([3, { pinned: false, after: null }])).toEqual([[], ["D", "A", "B", "C"]]);
+    expect(shown([2, { pinned: true, after: null }], [1, { pinned: true, after: id(2) }])).toEqual([
+      ["C", "B"],
+      ["A", "D"],
+    ]);
+    expect(
+      shown([0, { pinned: false, after: id(3) }], [3, { pinned: false, after: null }]),
+    ).toEqual([[], ["D", "B", "C", "A"]]);
+    // Below a task no longer in that section: where its key puts it, until the Home refuses it.
+    expect(shown([0, { pinned: false, after: "gone" }])).toEqual([[], ["A", "B", "C", "D"]]);
+  });
+
+  it("arranges only open tasks, and only on a Home that arranges lists", () => {
+    expect(taskArrangeable({ taskArrangementAvailable: true }, { done: false })).toBe(true);
+    expect(taskArrangeable({ taskArrangementAvailable: true }, { done: true })).toBe(false);
+    expect(taskArrangeable({ taskArrangementAvailable: false }, { done: false })).toBe(false);
+    expect(taskArrangeable({}, { done: false })).toBe(false);
+  });
+
+  it("lists a Done task outside Pinned, whatever a stale copy says", () => {
+    const pinned = entry(1, "Pinned", "idle", 1, 1);
+    const finished = entry(2, "Done and unread", "idle", 2, 2);
+    const list = taskList(
+      snapshot(
+        [
+          { ...pinned, thread: { ...pinned.thread, pinned: true, orderKey: "8" } },
+          {
+            ...finished,
+            thread: { ...finished.thread, pinned: true, orderKey: "4", doneAt: hoursAgo(0) },
+          },
+        ],
+        { unread: [2] },
+      ),
+    );
+    expect(titles(list.pinned)).toEqual(["Pinned"]);
+    expect(list.open).toEqual([
+      expect.objectContaining({ title: "Done and unread", pinned: false }),
+    ]);
   });
 });

@@ -323,6 +323,8 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * quiet-task read drops it. Tab membership locks read icon references without fetching favicon bytes.
  * Shared apps follow their active versions, so Home startup reads the shared apps whose links are
  * behind.
+ * A person arranges their own tasks: the task windows read each task's `pinned` and `order_key`,
+ * the settled window pages in the order clients draw, and the quiet-task read passes over Pinned.
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",

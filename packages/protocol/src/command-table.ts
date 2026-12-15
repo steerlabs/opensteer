@@ -395,6 +395,14 @@ export const commandTable: CommandTable = {
     governs: task,
     effect: "database",
   },
+  "thread.place": {
+    family: "tasks",
+    scope: "task",
+    faces: [personView],
+    governsKinds: ["task"],
+    governs: task,
+    effect: "database",
+  },
   "thread.done.set": {
     family: "tasks",
     scope: "task",

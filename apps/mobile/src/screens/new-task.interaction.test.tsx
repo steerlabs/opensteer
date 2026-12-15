@@ -655,12 +655,12 @@ describe("NewTaskPane drawn as Home", () => {
     const { taskList } = await import("@opensteer/client/host");
     const shared = taskList(host.getSnapshot());
     expect(
-      shared.working.length + shared.ready.length,
+      shared.pinned.length + shared.open.length,
       "the mock Home has open tasks",
     ).toBeGreaterThan(0);
     await render(homeRoot());
     // None of them is drawn, by title or otherwise.
-    for (const row of [...shared.working, ...shared.ready])
+    for (const row of [...shared.pinned, ...shared.open])
       expect(container.textContent).not.toContain(row.title);
     // Done and Scheduled are at the end of the sidebar's Recent, not here.
     expect(container.querySelector('[aria-label="Scheduled"]')).toBeNull();

@@ -868,6 +868,7 @@ async function finalizeRunOutcome(
           doneAt,
           doneReason: null,
           doneBy: "agent",
+          pinned: false,
           inputQueuePaused: false,
           inputQueuePausedBy: null,
         })

@@ -16,9 +16,9 @@ import { TaskBadge, TaskMark, WorkingRing, taskStateWords } from "./task-mark.js
 import { useWorkspace } from "./workspace-context.js";
 
 /**
- * The person's tasks under way, the list ⌥⌘↑/↓ walks: what needs them, what
- * is working, and what is ready to read. Choosing one changes the conversation
- * only; the tab in the middle stays exactly as it is.
+ * The person's tasks under way, the list ⌥⌘↑/↓ walks, in their own order:
+ * Pinned, then the rest. Choosing one changes the conversation only; the tab
+ * in the middle stays exactly as it is.
  */
 export function TaskSwitcher({
   hostClient,
@@ -68,8 +68,8 @@ export function TaskSwitcher({
     <div aria-label="Switch task" className="task-switcher" role="group">
       <div className="task-switcher__list">
         {/* In the list's own order: a task asking the person shows its badge, not a new place. */}
-        {section("Working", list.working)}
-        {section("Ready", list.ready)}
+        {section("Pinned", list.pinned)}
+        {section("Recent", list.open)}
       </div>
       <button
         aria-keyshortcuts="Meta+N"
@@ -124,14 +124,14 @@ function TaskSwitcherRow({
 }
 
 /** The person's own task list, worked out again only when what it is drawn from changed. */
-function personTasks(): (snapshot: HostSnapshot) => Pick<TaskList, "working" | "ready"> {
+function personTasks(): (snapshot: HostSnapshot) => Pick<TaskList, "pinned" | "open"> {
   let source: HostSnapshot | null = null;
-  let list: Pick<TaskList, "working" | "ready"> = { working: [], ready: [] };
+  let list: Pick<TaskList, "pinned" | "open"> = { pinned: [], open: [] };
   return (snapshot) => {
     if (source === null || !sameTaskListSource(source, snapshot)) {
       source = snapshot;
       const next = taskList(snapshot);
-      list = { working: next.working, ready: next.ready };
+      list = { pinned: next.pinned, open: next.open };
     }
     return list;
   };

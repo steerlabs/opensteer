@@ -30,6 +30,7 @@ import {
 import { MarkColorSchema } from "./marks.js";
 import { isBareOrigin } from "./origins.js";
 import { IconNameSchema } from "./icons.js";
+import { TaskOrderKeySchema } from "./task-order.js";
 
 // Keep accepted instants stable across validator upgrades: seconds are optional.
 export const IsoDateTimeSchema = z
@@ -468,6 +469,16 @@ export const ThreadSchema = z.object({
   icon: IconNameSchema.nullable().default(null),
   /** The task's own colour, fixed at creation; see `MarkColorSchema`. */
   color: MarkColorSchema.optional(),
+  /**
+   * In its person's Pinned list, above every other task; never while Done. Absent from older
+   * Homes, whose lists have no Pinned: absent reads as not pinned.
+   */
+  pinned: z.boolean().optional(),
+  /**
+   * Where it stands in its list (`compareTaskPlace`). Absent from older Homes, whose lists stand
+   * newest asked first: absent reads as `taskOrderKeyAt(askedAt)`.
+   */
+  orderKey: TaskOrderKeySchema.optional(),
   updatedAt: IsoDateTimeSchema,
   lastVisitedAt: IsoDateTimeSchema.nullable().default(null),
   latestRunCompletedAt: IsoDateTimeSchema.nullable().default(null),
@@ -477,6 +488,8 @@ export const ThreadViewSchema = z.object({
   ...ThreadSchema.shape,
   // A colour a newer Host added reads as none rather than failing the view.
   color: MarkColorSchema.optional().catch(undefined),
+  pinned: z.boolean().optional().catch(undefined),
+  orderKey: TaskOrderKeySchema.optional().catch(undefined),
   doneReason: ThreadDoneReasonSchema.nullable().default(null).catch(null),
   doneBy: ThreadDoneBySchema.nullable().optional().catch(null),
   folder: ThreadFolderSchema.nullable().optional().catch(null),

@@ -89,6 +89,7 @@ import { SidebarShell } from "./sidebar/sidebar-shell.js";
 import { DoneTasksScreen } from "./screens/done-tasks.js";
 import { color } from "./theme.js";
 import { QuietlyMovedScreen } from "./threads/quietly-moved-sheet.js";
+import { ArrangeTasksScreen } from "./threads/arrange-tasks-sheet.js";
 import { PublishHeaderClearance } from "./ui/header-clearance.js";
 import { ConnectionSheetScreen } from "./screens/connection-sheet.js";
 import { Pane } from "./ui/pane.js";
@@ -263,6 +264,16 @@ const RootStack = createNativeStackNavigator({
     QuietlyMoved: {
       screen: QuietlyMovedScreen,
       options: sheet("QuietlyMoved", "Moved to Done for you"),
+    },
+    // Every open task to put in the person's own order, from Arrange Tasks in a task's menu.
+    // Full height, and closed only by its Close: a downward drag there moves a task.
+    ArrangeTasks: {
+      screen: ArrangeTasksScreen,
+      options: {
+        ...sheet("ArrangeTasks", "Arrange Tasks", "full"),
+        gestureEnabled: false,
+        sheetGrabberVisible: false,
+      },
     },
     // The person's published apps, from All apps in New tab or the settings beside it, with
     // their compact title.
@@ -520,6 +531,7 @@ const RootStack = createNativeStackNavigator({
 type OpensteerRootParamList = {
   readonly DoneTasks: { readonly deploymentId: string };
   readonly QuietlyMoved: { readonly deploymentId: string };
+  readonly ArrangeTasks: { readonly deploymentId: string };
   /** "tasks", the open computer. */
   readonly ConnectionDetails: { readonly session: string };
   readonly SetUpPhone: { readonly deploymentId: string };

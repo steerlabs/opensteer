@@ -231,8 +231,15 @@ export interface ThreadSummary {
   lastVisitedAt: string | null;
   latestRunCompletedAt: string | null;
   latestDirectMessageAt?: string | null | undefined;
-  /** When a person last asked for work; task lists order by this time. */
+  /** When a person last asked for work. */
   askedAt: string;
+  /** In the person's Pinned list. Absent from a Home without `task-arrangement-v1`. */
+  pinned?: boolean | undefined;
+  /**
+   * Where it stands in its list (`taskPlaceOf`). Absent from a Home without
+   * `task-arrangement-v1`, whose lists stand newest asked first.
+   */
+  orderKey?: string | undefined;
   doneAt: string | null;
   /** "quiet" when the Host moved it to Done because nothing touched it. */
   doneReason: ThreadDoneReason | null;
@@ -305,6 +312,15 @@ export interface TaskEntry {
   readonly failureCode?: string | null;
   readonly lastReply: string | null;
   readonly thread: ThreadSummary;
+}
+
+/**
+ * Where a person puts a task in their list: Pinned or the rest of the open list, and the open
+ * task directly above it there, or null for that section's top.
+ */
+export interface TaskPlacement {
+  readonly pinned: boolean;
+  readonly after: string | null;
 }
 
 export const mainDoneTasks = "*";
@@ -1021,6 +1037,17 @@ export interface HostSnapshot {
    * newest Done first, and reopens a Done task when its writer may reopen it.
    */
   quietTasksAvailable?: boolean;
+  /**
+   * The Home serves `task-arrangement-v1`: a person pins tasks and puts them where they like in
+   * their list (`placeTask`), and nothing else moves them.
+   */
+  taskArrangementAvailable?: boolean;
+  /**
+   * Where the person has just put tasks, in the order they did, until the Home answers each
+   * (`placeTask`): the task list shows each directly below its `after`, or atop its section, at
+   * once, whatever keys the Home then gives it. A refused placement leaves, and its task goes back.
+   */
+  taskPlacements?: ReadonlyMap<string, TaskPlacement> | undefined;
   /** The Host accepts installed-engine update commands. */
   harnessUpdateAvailable?: boolean;
   /** The Host serves `agent-images-v1`: transcript images load from the hosting computer. */
@@ -1366,6 +1393,12 @@ export interface HostClient extends TabsClient {
   visitThread(threadId: string, visitedAt: string): Promise<void>;
   /** Sets shared Done or reopens the task. */
   setTaskDone(threadId: string, done: boolean): Promise<void>;
+  /**
+   * Puts an open task in the person's list, at once on screen and then on the Home: into Pinned
+   * or out of it (`pinned`), directly below `after` in that section, or at its top when `after`
+   * is null (`taskPlacement` reads both from a drop). Only while `taskArrangementAvailable`.
+   */
+  placeTask(threadId: string, place: TaskPlacement): Promise<void>;
   /**
    * Stops a connected agent: its work ends, its pending asks close, and every call it makes is
    * refused until `agentResume`. True when this stopped it; false when it was already stopped.

@@ -6,6 +6,8 @@ import { space } from "../theme.js";
 import { AppText } from "../ui/primitives.js";
 import { TaskMark } from "../ui/task-mark.js";
 
+const savedGroupNames = { pinned: "Pinned", open: "Recent", done: "Done" } as const;
+
 /** Historical group and subject only: no navigation, mutation, attention or status badge. */
 export function SavedTasks(props: {
   readonly tasks: readonly SavedTask[];
@@ -17,21 +19,17 @@ export function SavedTasks(props: {
       <AppText role="caption" tone="muted">
         {label}
       </AppText>
-      {(["working", "ready", "done"] as const).map((group) => {
+      {(["pinned", "open", "done"] as const).map((group) => {
         const tasks = props.tasks.filter((task) => task.group === group);
         return tasks.length ? (
           <View key={group} style={{ gap: space[8] }}>
             <AppText role="caption" tone="muted">
-              {group === "working"
-                ? "Last seen Working"
-                : group === "ready"
-                  ? "Last seen Ready"
-                  : "Last seen Done"}
+              {`Last seen in ${savedGroupNames[group]}`}
             </AppText>
             {tasks.map((task) => (
               <View
                 key={task.id}
-                accessibilityLabel={`${task.title}, last seen ${group}`}
+                accessibilityLabel={`${task.title}, last seen in ${savedGroupNames[group]}`}
                 style={{
                   alignItems: "center",
                   flexDirection: "row",

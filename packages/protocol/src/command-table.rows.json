@@ -332,6 +332,29 @@
       }
     },
     {
+      "type": "thread.place",
+      "family": "tasks",
+      "governs": "the person's task list ← `threadId`,`after`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "the person arranges their own list; an agent moving tasks would move them out from under the person",
+      "effect": {
+        "where": "database",
+        "why": "server.ts:2667 → command-service.ts:116: one personal mutation (task-placement.ts placeThread)",
+        "ongoing": false
+      }
+    },
+    {
       "type": "thread.done.set",
       "family": "tasks",
       "governs": "task ← `threadId`; `done:true` narrow / `done:false` widen-self",
@@ -4175,6 +4198,7 @@
     "thread.input.edit content.[].sizeBytes": "same class; omitted: as the content says (schema only)",
     "thread.input.edit leaseId": "same class; omitted: the edit without a lease, refused to agents today (thread-service.ts:339-347)",
     "thread.done.set done": "face: true narrow, false widen-self",
+    "thread.place pinned": "person-view: not an agent's",
     "settings.idleCompaction.set policy.mode": "same class",
     "viewer.quietTasks.update quietTaskDays": "same class",
     "thread.execution.update continuation": "same class; omitted: no continuation change (schema only)",

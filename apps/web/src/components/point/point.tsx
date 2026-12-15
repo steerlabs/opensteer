@@ -261,7 +261,7 @@ export function PointProvider({ children }: { children: ReactNode }) {
 }
 
 const source = (snapshot: HostSnapshot) => snapshot;
-const ownTask = (row: TaskRow) => pointTasks({ working: [row], ready: [] }).length > 0;
+const ownTask = (row: TaskRow) => pointTasks({ pinned: [row], open: [] }).length > 0;
 const emptyTrimmedIds: ReadonlySet<string> = new Set();
 
 /** The text a quote piece names itself by: its first line, briefly. */
@@ -1069,8 +1069,9 @@ function PointDestination({
     !needle ||
     row.title.toLocaleLowerCase().includes(needle) ||
     row.line.toLocaleLowerCase().includes(needle);
-  const working = list.working.filter((row) => ownTask(row) && matches(row));
-  const ready = list.ready.filter((row) => ownTask(row) && matches(row));
+  // The person's own order, Pinned first, as the sidebar lists it.
+  const pinned = list.pinned.filter((row) => ownTask(row) && matches(row));
+  const recent = list.open.filter((row) => ownTask(row) && matches(row));
   const dismiss = () => {
     setOpen(false);
     setQuery("");
@@ -1079,8 +1080,9 @@ function PointDestination({
     dismiss();
     onChoose(id);
   };
-  const row = (item: TaskRow, glyph: IconName) => {
+  const row = (item: TaskRow) => {
     const checked = item.threadId === threadId;
+    const glyph: IconName = item.tone === "working" ? "activity" : "reply";
     return (
       <button
         aria-checked={checked}
@@ -1159,19 +1161,19 @@ function PointDestination({
                 </span>
               </button>
             )}
-            {working.length ? (
-              <div aria-label="Working" className="picker__section" role="group">
-                <span className="picker__heading">Working</span>
-                {working.map((item) => row(item, "activity"))}
+            {pinned.length ? (
+              <div aria-label="Pinned" className="picker__section" role="group">
+                <span className="picker__heading">Pinned</span>
+                {pinned.map(row)}
               </div>
             ) : null}
-            {ready.length ? (
-              <div aria-label="Ready" className="picker__section" role="group">
-                <span className="picker__heading">Ready</span>
-                {ready.map((item) => row(item, "reply"))}
+            {recent.length ? (
+              <div aria-label="Recent" className="picker__section" role="group">
+                <span className="picker__heading">Recent</span>
+                {recent.map(row)}
               </div>
             ) : null}
-            {needle && !working.length && !ready.length ? (
+            {needle && !pinned.length && !recent.length ? (
               <p className="picker__empty">No tasks match “{query.trim()}”.</p>
             ) : null}
           </div>

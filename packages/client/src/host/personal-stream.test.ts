@@ -2732,7 +2732,7 @@ test.each(["a shell change", "a new shell cut"] as const)(
         host.commit([upsert("task", helper, { ...helperRow, revision: "3" })]);
       else host.repairShell([task, { ...helperRow, revision: "3" }]);
       await vi.waitFor(() =>
-        expect(taskList(client.getSnapshot()).working.map((row) => row.threadId)).toContain(helper),
+        expect(taskList(client.getSnapshot()).open.map((row) => row.threadId)).toContain(helper),
       );
       expect(heldThread(client.getSnapshot(), helper)).toMatchObject({
         listed: true,
@@ -3828,7 +3828,7 @@ describe("task lists from the shell and its pages", () => {
       expect(snapshot.doneTasks[mainDoneTasks]?.entries.map(({ thread }) => thread.id)).toContain(
         doneId,
       );
-      expect(taskList(snapshot).ready.map(({ threadId }) => threadId)).toEqual([
+      expect(taskList(snapshot).open.map(({ threadId }) => threadId)).toEqual([
         ...recent.map(({ id }) => id),
         openId,
         ordinaryId,
@@ -6108,6 +6108,149 @@ test("shell snapshot and live task changes carry icon and color into unopened ta
       .tasks?.entries.find(({ thread }) => thread.id === target.id);
     expect(afterFailure?.thread.icon).toBe("rocket");
     expect(afterFailure?.thread.color).toBe(target.color);
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});
+
+test("a person's placement shows at once, never steps back as the Home answers, and a refused one does", async () => {
+  const mock = new MockHostClient({ latencyMs: 0 });
+  const host = new MockPersonalHost(mock);
+  let refusePlace = false;
+  let placing: PromiseWithResolvers<void> | null = null;
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: ["task-arrangement-v1"],
+    fetch: async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const placeCommand =
+        new URL(url).pathname.endsWith("/commands.dispatch") &&
+        typeof init?.body === "string" &&
+        init.body.includes('"thread.place"');
+      if (placeCommand && placing) await placing.promise;
+      if (placeCommand && refusePlace)
+        return Response.json(
+          {
+            ok: false,
+            error: { code: "conflict", message: "Your list changed.", retryable: true },
+          },
+          { status: 409 },
+        );
+      return host.fetch(input, init);
+    },
+    webSocketFactory: host.connect,
+  });
+  const order = () => {
+    const { pinned, open } = taskList(client.getSnapshot());
+    return {
+      pinned: pinned.map(({ threadId }) => threadId),
+      open: open.map(({ threadId }) => threadId),
+    };
+  };
+  try {
+    await client.load();
+    expect(client.getSnapshot().taskArrangementAvailable).toBe(true);
+    const before = order().open.filter(
+      (id) => !taskList(client.getSnapshot()).open.find((row) => row.threadId === id)?.done,
+    );
+    expect(before.length).toBeGreaterThan(2);
+    const last = before.at(-1)!;
+
+    // Shown on top before the Home answers, and on top in every list drawn after, until the
+    // shell carries the Home's keys and the placement goes.
+    const drawn: number[] = [];
+    const stop = client.subscribe(() => drawn.push(order().open.indexOf(last)));
+    placing = Promise.withResolvers<void>();
+    const moved = client.placeTask(last, { pinned: false, after: null });
+    expect(order().open[0]).toBe(last);
+    expect(client.getSnapshot().taskPlacements?.get(last)).toEqual({ pinned: false, after: null });
+    placing.resolve();
+    placing = null;
+    await moved;
+    await vi.waitFor(() => expect(client.getSnapshot().taskPlacements).toBeUndefined());
+    stop();
+    expect(mock.getSnapshot().threads.find(({ id }) => id === last)?.orderKey).toBeDefined();
+    expect(order().open[0]).toBe(last);
+    expect(drawn.length).toBeGreaterThan(0);
+    expect(drawn.every((index) => index === 0)).toBe(true);
+
+    // Pinned goes above every other task.
+    const pinned = before[1]!;
+    await client.placeTask(pinned, { pinned: true, after: null });
+    expect(order().pinned).toEqual([pinned]);
+    expect(order().open).not.toContain(pinned);
+    await vi.waitFor(() => {
+      const row = client
+        .getSnapshot()
+        .tasks?.entries.find(({ thread }) => thread.id === pinned)?.thread;
+      expect(row?.pinned).toBe(true);
+      expect(client.getSnapshot().taskPlacements).toBeUndefined();
+    });
+    expect(order().pinned).toEqual([pinned]);
+
+    // A placement the Home refuses shows until then, and steps back to where the Home has it.
+    const held = order();
+    const bottom = held.open.at(-1)!;
+    refusePlace = true;
+    placing = Promise.withResolvers<void>();
+    const refused = client.placeTask(bottom, { pinned: false, after: null });
+    expect(order().open[0]).toBe(bottom);
+    placing.resolve();
+    placing = null;
+    await expect(refused).rejects.toThrow();
+    expect(order()).toEqual(held);
+    expect(client.getSnapshot().taskPlacements).toBeUndefined();
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});
+
+test("a person's moves reach the Home one at a time, in the order they made them", async () => {
+  const mock = new MockHostClient({ latencyMs: 0 });
+  const host = new MockPersonalHost(mock);
+  const sent: string[] = [];
+  let holdFirst: PromiseWithResolvers<void> | null = null;
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: ["task-arrangement-v1"],
+    fetch: async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (
+        new URL(url).pathname.endsWith("/commands.dispatch") &&
+        typeof init?.body === "string" &&
+        init.body.includes('"thread.place"')
+      ) {
+        sent.push(init.body.includes('"after":null') ? "top" : "below");
+        const held = holdFirst;
+        holdFirst = null;
+        if (held) await held.promise;
+      }
+      return host.fetch(input, init);
+    },
+    webSocketFactory: host.connect,
+  });
+  const open = () => taskList(client.getSnapshot()).open.map(({ threadId }) => threadId);
+  try {
+    await client.load();
+    const before = open();
+    const [first, second] = before;
+    const task = before.at(-1)!;
+    // Two quick moves of one task, the first still on its way: to the top, then below `second`.
+    holdFirst = Promise.withResolvers<void>();
+    const release = holdFirst;
+    const toTop = client.placeTask(task, { pinned: false, after: null });
+    const below = client.placeTask(task, { pinned: false, after: second! });
+    // The latest shows at once; the second waits for the Home to answer the first.
+    expect(open().slice(0, 3)).toEqual([first, second, task]);
+    await vi.waitFor(() => expect(sent).toEqual(["top"]));
+    release.resolve();
+    await Promise.all([toTop, below]);
+    expect(sent).toEqual(["top", "below"]);
+    await vi.waitFor(() => expect(client.getSnapshot().taskPlacements).toBeUndefined());
+    // Where the person last put it, as the Home keeps it.
+    expect(open().slice(0, 3)).toEqual([first, second, task]);
   } finally {
     client.dispose();
     host.dispose();

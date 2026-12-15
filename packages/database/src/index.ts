@@ -146,7 +146,15 @@ export * from "./device-driver-store.js";
 export { deviceOwnershipIn } from "./machine-ownership.js";
 
 export type { DeviceRemovalEffects } from "./device-removal-store.js";
-export { readPersonalTaskPage, readTaskPageThreads } from "./personal-task-store.js";
+export { placeThread, type PlaceThreadInput, type PlaceThreadResult } from "./task-placement.js";
+export {
+  decodeTaskCursor,
+  encodeTaskCursor,
+  readPersonalTaskPage,
+  readTaskPageThreads,
+  taskBoundaryAt,
+  type TaskBoundary,
+} from "./personal-task-store.js";
 export type { RequestResponseSendFence } from "./command-store.js";
 export { createRunFinishDrain, drainRunFinish } from "./run-finalization.js";
 export { transcriptIdentity, toolCallId } from "./transcript-store.js";
