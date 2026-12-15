@@ -4,7 +4,7 @@ import {
   cardAgentResult,
   chromeCookiesAgentResult,
 } from "../browser/agent-request-results.js";
-import { requestResult } from "./request-result.js";
+import { commandReceipt, pluginAccountResult, requestResult } from "./request-result.js";
 import { OpensteerError, RequestIdSchema, type Request } from "@opensteer/core";
 import type { HeldRunStopReason, OpensteerStore } from "@opensteer/database";
 import { PasswordSignInRequestResponseSchema } from "@opensteer/protocol";
@@ -84,7 +84,7 @@ export class RequestHold {
           claims.runId,
           input.steersAtAdmission,
         );
-        if (!snapshot) return null;
+        if (!snapshot || snapshot.request.command?.resumeTask === false) return null;
         if (["completed", "failed", "interrupted"].includes(snapshot.run.status))
           throw executionEnded;
         if (!stopped) {
@@ -160,6 +160,15 @@ function outcomeRecord(
   },
 ): Record<string, unknown> {
   const { request, loginRef } = outcome;
+  if (request.command?.type === "plugins.account.link" && tool === "access_request")
+    return pluginAccountResult(request);
+  if (request.command && tool === "opensteer_command") {
+    const result = commandReceipt(request);
+    if (result) {
+      const { waitingFor: _waitingFor, onPending: _onPending, ...receipt } = pending;
+      return { ...receipt, ...result };
+    }
+  }
   const response =
     request.payload.kind === "browser.password-sign-in" && request.status === "fulfilled"
       ? PasswordSignInRequestResponseSchema.parse(

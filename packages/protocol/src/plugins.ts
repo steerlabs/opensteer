@@ -451,6 +451,17 @@ export const PluginTargetInputSchema = z.strictObject({
   scope: PluginScopeSchema,
 });
 export type PluginRequirementTarget = z.infer<typeof PluginTargetInputSchema>;
+export const PluginLinkProposalSchema = PluginTargetInputSchema.extend({
+  type: z.literal("plugins.account.link"),
+  idempotencyKey,
+});
+
+export const PluginWebhookProposalSchema = z.strictObject({
+  type: z.literal("plugins.webhook.setup.complete"),
+  idempotencyKey,
+  pluginId: PluginIdSchema,
+  webhookId: name,
+});
 
 /** One account field an API-key method asks for. */
 export const PluginAccountFieldViewSchema = z.object({
@@ -990,10 +1001,7 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
       "Enter a name or description.",
     ),
   z.strictObject({ type: z.literal("plugins.account.remove"), idempotencyKey, accountId: name }),
-  z.strictObject({
-    type: z.literal("plugins.account.link"),
-    idempotencyKey,
-    ...PluginTargetInputSchema.shape,
+  PluginLinkProposalSchema.extend({
     accountId: name,
     consent: PluginConsentInputSchema,
   }),
@@ -1043,11 +1051,7 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
     pluginId: PluginIdSchema,
     webhookId: name,
   }),
-  z.strictObject({
-    type: z.literal("plugins.webhook.setup.complete"),
-    idempotencyKey,
-    pluginId: PluginIdSchema,
-    webhookId: name,
+  PluginWebhookProposalSchema.extend({
     revision: name,
     state: json,
     secret: z.string().min(1).max(4_096).optional(),

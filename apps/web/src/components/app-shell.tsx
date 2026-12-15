@@ -9,6 +9,7 @@ import {
   changedTaskDraft,
   startAccountSignIn,
   type AccountSignInFlow,
+  type RequestedSignIn,
   type LoopbackAuthRelay,
 } from "@opensteer/client/host";
 import {
@@ -131,7 +132,12 @@ import {
 } from "./workspace/navigation.js";
 import { needsYouSearchParam } from "./workspace/paths.js";
 import { DeploymentOperationBanner } from "./deployment-operation.js";
-import { StandardInterfaceNotice, WebInterfaceRefresh } from "./settings/sections/interface.js";
+import {
+  ReviewInterface,
+  type InterfaceSelection,
+  StandardInterfaceNotice,
+  WebInterfaceRefresh,
+} from "./settings/sections/interface.js";
 import { DeviceRemovedScreen } from "./devices/device-removed.js";
 import {
   deviceNotificationsOn,
@@ -207,9 +213,14 @@ export interface ShellContext {
   /** Returns from Settings to the workspace address left behind, or Home if opened there. */
   leaveSettings: () => void;
   openMobileNavigation: () => void;
+  openInterfaceReview: (selection: InterfaceSelection) => void;
   addHarnessAccount: ((input: AddHarnessAccount) => void) | null;
   openHarnessAuthentication:
-    ((placement: ThreadPlacementOption, options?: { readonly methodId?: string }) => void) | null;
+    | ((
+        placement: ThreadPlacementOption,
+        options?: { readonly methodId?: string; readonly request?: RequestedSignIn },
+      ) => void)
+    | null;
   refreshHarnessCatalog: (placement: ThreadPlacementOption) => Promise<void>;
   placements: ThreadPlacementOption[];
   /** True while the Host realtime connection is connecting or reconnecting. */
@@ -634,7 +645,10 @@ export function AppShell({
   // A sign-in that cannot start says so. Dropping the request silently left the
   // reader clicking a control that appeared to do nothing.
   const openHarnessAuthentication = useCallback(
-    (placement: ThreadPlacementOption, options?: { readonly methodId?: string }) => {
+    (
+      placement: ThreadPlacementOption,
+      options?: { readonly methodId?: string; readonly request?: RequestedSignIn },
+    ) => {
       if (!harnessAuthenticationEnvironmentIds.has(placement.environmentId)) {
         toast.error(`${placement.whereLabel} does not allow signing agents in from here.`);
         return;
@@ -658,6 +672,7 @@ export function AppShell({
             environmentId: placement.environmentId,
             harnessInstanceId: placement.harnessInstanceId,
             kind: "existing",
+            ...(options?.request ? { request: options.request } : {}),
           },
           ...(methodId ? { selectMethod: () => methodId } : {}),
         }),
@@ -670,14 +685,14 @@ export function AppShell({
     },
     [harnessAuthenticationEnvironmentIds, hostClient, loopbackRelay, thisMachineId, toast],
   );
-  // The flow outlives a dialog closing but not the shell: leaving this
-  // Deployment must not keep signing in, or leave an account half added, unseen.
+  // Leaving a Deployment stops this view and cleans up unfinished new accounts.
+  // An existing account's challenge may still be open on another device.
   const accountSignInFlow = useRef<AccountSignInFlow | null>(null);
   useEffect(() => {
     accountSignInFlow.current = accountSignIn?.flow ?? null;
     setAccountSignInAside(false);
   }, [accountSignIn]);
-  useEffect(() => () => void accountSignInFlow.current?.cancel(), []);
+  useEffect(() => () => void accountSignInFlow.current?.cancel("leave"), []);
   const addHarnessAccount = useCallback(
     ({
       continued = false,
@@ -724,10 +739,10 @@ export function AppShell({
     [hostClient, reportActionError],
   );
   const closeAccountSignIn = useCallback(
-    (flow: AccountSignInFlow) => {
+    (flow: AccountSignInFlow, intent?: "leave") => {
       setAccountSignIn(null);
       // The dialog is gone by now, so a cleanup that failed has only a toast left to say so.
-      void flow.cancel().then(() => {
+      void flow.cancel(intent).then(() => {
         const state = flow.getState();
         if (state.kind === "failed") toast.error(state.message);
       });
@@ -1055,6 +1070,8 @@ export function AppShell({
     return starting;
   }, [hostedEnvironmentId, personalSetup, snapshot.environments, viewedLocalExecutionStatus]);
 
+  // The request can settle and disappear while the window is still switching.
+  const [interfaceReview, openInterfaceReview] = useState<InterfaceSelection | null>(null);
   // The one shell for everything AppShell draws, routed or not.
   const shell = useMemo<ShellContext>(
     () => ({
@@ -1071,6 +1088,7 @@ export function AppShell({
       localRunner,
       leaveSettings: nav.leaveSettings,
       openMobileNavigation,
+      openInterfaceReview,
       addHarnessAccount: harnessAuthenticationEnvironmentIds.size > 0 ? addHarnessAccount : null,
       openHarnessAuthentication:
         harnessAuthenticationEnvironmentIds.size > 0 ? openHarnessAuthentication : null,
@@ -1318,11 +1336,18 @@ export function AppShell({
                   />
                 ) : null}
 
+                {interfaceReview && (
+                  <ReviewInterface
+                    choice={interfaceReview}
+                    onClose={() => openInterfaceReview(null)}
+                  />
+                )}
                 {accountSignIn && !accountSignInAside ? (
                   <AccountSignInDialog
                     continued={accountSignIn.continued}
                     flow={accountSignIn.flow}
-                    onClose={() => closeAccountSignIn(accountSignIn.flow)}
+                    onClose={() => closeAccountSignIn(accountSignIn.flow, "leave")}
+                    onCancel={() => closeAccountSignIn(accountSignIn.flow)}
                     onDone={(state) => {
                       finishAccountSignIn(state.accountLabel, accountSignIn.added);
                       accountSignIn.onAdded?.(state.harnessInstanceId);

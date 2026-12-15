@@ -1,4 +1,9 @@
-import { AgentOperationIdSchema, CommandAgentStatusSchema } from "@opensteer/core";
+import {
+  commandRequestOutcomeSchema,
+  AgentOperationIdSchema,
+  CommandAgentStatusSchema,
+  RequestCancellationReasonSchema,
+} from "@opensteer/core";
 import { TabIdSchema } from "@opensteer/core";
 import { AppSchema, AppListItemSchema } from "@opensteer/core";
 import {
@@ -144,6 +149,7 @@ export const DefaultsReadOutputSchema = DefaultsOutputSchema.extend({
   idleCompactionPolicy: IdleCompactionPolicyViewSchema,
   /** Null until the person sets one in Settings → Account. */
   ownerName: PersonNameSchema.nullable(),
+  ownerNameVersion: z.string().nullable(),
 });
 export const DefaultsUpdateOutputSchema = DefaultsOutputSchema.partial().extend({
   ok: z.literal(true),
@@ -312,6 +318,10 @@ export const RequestOutputSchema = z.object({
   kind: RequestKindSchema,
   // A command Request reads its value-free status, as every agent surface does.
   status: z.union([RequestStatusSchema, CommandAgentStatusSchema]),
+  type: z.string().optional(),
+  waitingFor: z.enum(["approval", "person-action"]).optional(),
+  cancellationReason: RequestCancellationReasonSchema.optional(),
+  outcome: commandRequestOutcomeSchema.optional(),
   reason: z.string().nullable().optional(),
   originatingTaskId: ThreadIdSchema.nullable().optional(),
   connectionId: z.string().optional(),
@@ -524,6 +534,7 @@ export { AgentMediaContentSchema, ComputerUseOutputSchema } from "./computer-out
 
 /** A timeline entry addressed by its stable item ID. */
 export const ThreadItemSchema = z.object({
+  subagentId: ExecutionNodeViewSchema.shape.id.optional(),
   link: AgentLinkSchema.optional(),
   itemId: z.string(),
   type: z.string(),
@@ -575,6 +586,7 @@ export const ThreadQueueOutputSchema = z.object({
       z.object({
         link: AgentLinkSchema.optional(),
         messageId: MessageIdSchema,
+        revision: z.number().int().nonnegative(),
         author: ToolMessageAuthorSchema,
         preview: z.string().max(500),
         truncated: z.boolean(),

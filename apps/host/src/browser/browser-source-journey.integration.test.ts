@@ -45,7 +45,6 @@ import { hostApiVersion } from "@opensteer/deployment-authority";
 import {
   BrowserServerMessageSchema,
   hostApiVersionHeader,
-  personalWebBuildId,
   type BrowserViewerSurface,
   type HostToRunnerMessage,
   HostToRunnerMessageSchema,
@@ -86,7 +85,7 @@ import { chromium, type BrowserContext, type Page, type Worker } from "playwrigh
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { createDatabase } from "@opensteer/database";
-import { writeWebDistributionManifest } from "../../../../scripts/write-web-distribution-manifest.mjs";
+import { buildTestWeb } from "../runtime/web-distribution.test-support.js";
 import { testRpcData } from "../server/test-host-api-request.js";
 
 // Chromium supplies this API inside Playwright's extension worker callbacks.
@@ -107,7 +106,6 @@ const journey = databaseUrl ? describe : describe.skip;
 const artifactDirectory =
   process.env.OPENSTEER_BROWSER_SOURCE_E2E_ARTIFACT_DIR ??
   join(tmpdir(), "opensteer-browser-source-e2e");
-const hostReleaseVersion = "0.0.0-chrome-sign-ins-e2e";
 const pinnedExtension = join(
   repositoryRoot,
   "apps/browser-extension/compat/opensteer-extension-0.1.565.zip",
@@ -151,6 +149,7 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
   const runtimeLogs: string[] = [];
   const agentResults: unknown[] = [];
   const cleanups: (() => Promise<void>)[] = [];
+  let webDistribution: Awaited<ReturnType<typeof buildTestWeb>>;
   let scratch = "";
   let nativeHostBinary = "";
   /** This run's own directory under `scratch`, and its artifacts under `artifactDirectory`. */
@@ -208,25 +207,7 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
       stdio: "pipe",
       timeout: 120_000,
     });
-    execFileSync(
-      "pnpm",
-      [
-        "--filter",
-        "@opensteer/web",
-        "exec",
-        "vite",
-        "build",
-        "--outDir",
-        join(scratch, "web"),
-        "--emptyOutDir",
-      ],
-      { cwd: repositoryRoot, stdio: "pipe", timeout: 240_000 },
-    );
-    await writeWebDistributionManifest({
-      buildId: personalWebBuildId,
-      directory: join(scratch, "web"),
-      hostVersion: hostReleaseVersion,
-    });
+    webDistribution = await buildTestWeb(join(scratch, "web"));
   }, 360_000);
 
   afterEach(async () => {
@@ -346,11 +327,7 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
       agentHome: { computerId: createId("runner"), path: join(run, "home") },
       engineArguments: ["--scenario=interrupt"],
       hostLog: (line) => hostLogs.push(line),
-      webDistribution: {
-        directory: join(scratch, "web"),
-        expectedHostVersion: hostReleaseVersion,
-        manifestPath: join(scratch, "web", "opensteer-web.json"),
-      },
+      webDistribution,
       runnerWire: {
         filter(direction, frame) {
           const parsed = HostToRunnerMessageSchema.safeParse(frame);

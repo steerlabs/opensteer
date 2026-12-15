@@ -1476,17 +1476,15 @@ export class PluginExecutions {
       await this.#cancel(row);
     }
   }
-  async cancelPlugin(owner: UserId, plugin: string) {
+  async cancelPlugin(
+    owner: UserId,
+    plugin: string,
+    reason: "removed" | "off" | "account" = "removed",
+  ) {
     await this.#reports;
     const ids = new Set(this.options.authority.executionsFor(plugin));
-    const requests = await this.options.store.database
-      .selectFrom("requests")
-      .select("id")
-      .where("requestedBy", "=", owner)
-      .where("kind", "=", "plugin.account")
-      .where("status", "=", "pending")
-      .where((eb) => eb(eb.ref("payload", "->>").key("plugin"), "=", plugin))
-      .execute();
+    const requests =
+      reason === "account" ? [] : await this.options.records.pendingAccountLinks(owner, plugin);
     if (requests.length)
       await this.options.store.requests.cancelPluginRequests(
         requests.map(({ id }) => id),

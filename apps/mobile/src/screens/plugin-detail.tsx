@@ -74,13 +74,18 @@ const when = (value: string) =>
 /** One plugin, the same sections as on a computer, in the phone's settings rows. */
 export function PluginDetailScreen({
   route,
-}: StaticScreenProps<{ readonly deploymentId: string; readonly pluginId: string }>): ReactNode {
+}: StaticScreenProps<{
+  readonly deploymentId: string;
+  readonly pluginId: string;
+  readonly webhookId?: string;
+}>): ReactNode {
   const host = useAttachedHost(route.params.deploymentId);
   return host ? (
     <PluginDetail
       deploymentId={route.params.deploymentId}
       host={host}
-      key={route.params.pluginId}
+      key={JSON.stringify([route.params.pluginId, route.params.webhookId])}
+      initialWebhook={route.params.webhookId ?? null}
       pluginId={route.params.pluginId}
     />
   ) : (
@@ -88,7 +93,12 @@ export function PluginDetailScreen({
   );
 }
 
-function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId: string }) {
+function PluginDetail(props: {
+  deploymentId: string;
+  host: HostClient;
+  pluginId: string;
+  initialWebhook: string | null;
+}) {
   const { deploymentId, host, pluginId } = props;
   const navigation = useNavigation();
   const { plugin: data, error, retry } = usePlugin(host, pluginId);
@@ -110,7 +120,7 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
   const [starting, setStarting] = useState<Workflow | null>(null);
   const [pageOpen, setPageOpen] = useState(false);
   const closePage = useCallback(() => setPageOpen(false), []);
-  const [webhook, setWebhook] = useState<string | null>(null);
+  const [webhook, setWebhook] = useState(props.initialWebhook);
   const [editing, setEditing] = useState<ConnectedAccountView | null>(null);
   const [naming, setNaming] = useState(false);
   const runs = usePluginScheduleRuns(host, pluginId);

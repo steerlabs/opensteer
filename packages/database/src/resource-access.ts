@@ -806,11 +806,20 @@ export async function connectionTaskReadScope(
   return grant.scope;
 }
 
-export function connectionTaskRequestScope(
+export async function connectionTaskRequestScope(
   database: Kysely<DatabaseSchema>,
   input: Parameters<typeof connectionTaskReadScope>[1],
-): Promise<"everything" | "selected"> {
-  return connectionTaskReadScope(database, input, "Request is unavailable");
+): Promise<"everything" | "selected" | "direct"> {
+  const { grant, accessMode } = await liveAgentConnection(
+    database,
+    input.userId,
+    input.connectionId,
+    { acting: true },
+  );
+  if (!threadAccessModeAtMost(input.accessMode, accessMode))
+    throw forbidden("Request is unavailable");
+  // A direct operation belongs to this connection even without a Tasks grant.
+  return agentGrantAllowsTasks(grant) ? grant.scope : "direct";
 }
 
 /**
@@ -2279,6 +2288,16 @@ export function commandRule(
       .reduce((left, right) => stricter(left, right));
   const shape = row.faces[face];
   if (!shape) return { answer: "not_found" };
+  // A task of the owner's can ask for review of a personal action. The
+  // proposal is not authority to perform or approve it, even at Full access.
+  if (
+    shape.personOnly &&
+    row.personProposal &&
+    !caller.connection &&
+    caller.subject?.kind === "binding" &&
+    /^(run|thread):/.test(caller.subject.bindingId)
+  )
+    return { answer: "ask", reason: "approval" };
   if (row.personOnHome) return actsAsPersonOnHome(caller);
   const classes = shape.also ? [shape.class, shape.also] : [shape.class];
   const answer = classes

@@ -8,35 +8,33 @@ export function pluginTargetBlocked(input: {
   reason: string;
   requirements: Readonly<Record<string, { scope: "app" | "user" }>>;
   canRequestAccount?: boolean;
-  /** A connected agent, which finds plugins with `discover` and never asks for an account. */
+  /** A connected agent asks through the shared command API. */
   connection?: boolean;
   readiness: EngineAccountMetadata["readiness"];
 }): Blocked {
-  if (Object.values(input.readiness).some(({ state }) => state === "consent-needs-review"))
-    return {
-      code: "sign_in_required",
-      message: `${input.name} needs its account link reviewed.`,
-      next: "The person can review the changed account link in Plugins. Continue without this plugin until it is reviewed.",
-    };
-  const missing = Object.entries(input.requirements).filter(
-    ([requirement]) => input.readiness[requirement]?.state === "required-but-missing",
-  );
+  const missing = Object.entries(input.requirements).filter(([requirement]) => {
+    const state = input.readiness[requirement]?.state;
+    return state === "consent-needs-review" || state === "required-but-missing";
+  });
+  const review = missing.some(([name]) => input.readiness[name]?.state === "consent-needs-review");
   return missing.length
     ? {
         code: "sign_in_required",
-        message: `${input.name} needs a connected account.`,
+        message: review
+          ? `${input.name} needs its account link reviewed.`
+          : `${input.name} needs a connected account.`,
         next:
-          input.connection === true
-            ? "The person can connect or link this account in Plugins. Continue without this plugin until it is connected."
-            : input.canRequestAccount === false
-              ? "The person can connect or link this account in Plugins. Only a task Run can ask with access_request; continue without this plugin until it is connected."
-              : missing
-                  .map(
-                    ([requirement, { scope }]) =>
-                      `Call ${accessRequestCall({ kind: "plugin-account", pluginId: input.id, requirement, scope })}.`,
-                  )
-                  .join(" ")
-                  .slice(0, 2000),
+          input.canRequestAccount === false
+            ? "Ask the person to review this account in Plugins. This access does not allow requesting a link."
+            : missing
+                .map(([requirement, { scope }]) => {
+                  const target = { pluginId: input.id, requirement, scope };
+                  return input.connection
+                    ? `Call opensteer_command ${JSON.stringify({ command: { type: "plugins.account.link", ...target }, reason: "<why you need it>" })}.`
+                    : `Call ${accessRequestCall({ kind: "plugin-account", ...target })}.`;
+                })
+                .join(" ")
+                .slice(0, 2000),
       }
     : {
         code: "unavailable",

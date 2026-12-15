@@ -10,8 +10,30 @@ Streamable HTTP. A local address works on the Mac running your Home.
   it appears and configure it as a bearer token in the client.
 
 The MCP `initialize` response includes instructions for this connection.
-`discover` lists shared resources. An agent can use `access_request` to ask
-for additional access on a device where **Let agents use** is on.
+`discover` lists shared resources. You can change what you share in
+**Connected agents**. When an agent proposes a change to its grant, you
+review the change before it takes effect.
 
 The agent has its own activity view. **Stop** interrupts its work and blocks
 new calls until you select **Resume**. **Disconnect** ends the connection.
+
+## How an agent follows a request
+
+1. Use `opensteer_commands` to find an operation. Pass its `type` to get the
+   input schema and the sources for IDs. Use `opensteer_state` or the named
+   read to get current values.
+2. Send the command with `opensteer_command`. If the result is `pending`,
+   keep the `requestId`. The agent can share the returned Opensteer link,
+   explain the request or keep working. You can also open it in **Needs you**.
+3. Check `waitingFor`. With `approval`, you can allow or decline the proposed
+   change. With `person-action`, you complete a step such as signing in to
+   the named account. An answer to `ask_person` never grants permission.
+4. Call `opensteer_request_read` with the ID to check the result. Optional
+   `waitMs` waits up to 25 seconds. A timeout leaves the request open.
+   Check the outcome before reporting success.
+
+Connected agents get the pending result immediately. Inside an Opensteer
+task, `onPending` defaults to `hold` to wait in the call. Choose `notify` to
+continue working and resume the task when the request settles, or `return`
+to handle follow-up yourself. When several calls share a request, the
+receipt tells each caller how it will receive the answer.

@@ -474,7 +474,12 @@ describe("startAccountSignIn loopback relay and location-aware selection", () =>
         refresh: vi.fn(async () => undefined),
         rpc: {
           "harness.authentication.get": vi.fn(async () => ({
-            data: pendingEnvelope,
+            data: dispatched.length
+              ? pendingEnvelope
+              : {
+                  environmentStatus: "connected",
+                  authentication: { status: "not-started" },
+                },
             ok: true as const,
           })),
         },

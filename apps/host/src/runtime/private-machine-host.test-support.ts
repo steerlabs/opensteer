@@ -6,6 +6,7 @@ import {
   createId,
   PendingRequestSchema,
   type EnvironmentId,
+  type HarnessInstanceId,
   type RequestId,
   type RunId,
   type RunnerId,
@@ -23,6 +24,9 @@ import {
   runEventsCapability,
   runnerProofFormatVersion,
   type HostToRunnerMessage,
+  type HarnessAuthenticationState,
+  type HarnessInstanceCatalog,
+  type RunnerHarnessDriver,
   type MachineAccessRunContext,
   type RunnerBootId,
   type RunnerConnectionFence,
@@ -438,6 +442,14 @@ export interface CallerMachine {
 export async function connectCallerMachine(
   host: PrivateMachineHost,
   input: {
+    /** A second engine can need sign-in while the caller keeps running on Codex. */
+    readonly engine?: {
+      readonly driver: RunnerHarnessDriver;
+      readonly catalog: (id: HarnessInstanceId) => HarnessInstanceCatalog;
+      readonly authentication: (
+        request: Extract<HostToRunnerMessage, { type: "host.harness-authentication" }>["request"],
+      ) => HarnessAuthenticationState;
+    };
     /**
      * The actual hosting computer’s execution environment.
      */
@@ -521,6 +533,7 @@ export async function connectCallerMachine(
               },
             ],
           },
+          ...(input.engine ? [input.engine.driver] : []),
         ],
       },
     },
@@ -541,13 +554,17 @@ export async function connectCallerMachine(
     const message = JSON.parse(raw.toString()) as HostToRunnerMessage;
     if (message.type === "host.harness-authentication") {
       const request = message.request;
+      const driverKind = "harness" in request ? request.harness.driverKind : request.driverKind;
       primary.socket.send(
         JSON.stringify({
           ...primary.fence,
-          driverKind: "harness" in request ? request.harness.driverKind : request.driverKind,
+          driverKind,
           harnessInstanceId: "harness" in request ? request.harness.id : request.harnessInstanceId,
           requestId: message.requestId,
-          state: { status: "not-started" },
+          state:
+            input.engine?.driver.driverKind === driverKind
+              ? input.engine.authentication(request)
+              : { status: "not-started" },
           type: "runner.harness-authentication",
         }),
       );
@@ -568,37 +585,39 @@ export async function connectCallerMachine(
       JSON.stringify({
         ...primary.fence,
         catalogs: inspected.map((harness) =>
-          HarnessInstanceCatalogSchema.parse({
-            continuationIdentity: {
-              continuationKey: "runner:v1:8tErnQuB1d-nw979Rab9a4JN0RE_tKRvI_Rtmy45Bbo",
-              driverKind: harness.driverKind,
-            },
-            detail: descriptor.bootId,
-            driverKind: harness.driverKind,
-            harnessInstanceId: harness.id,
-            models: [
-              {
-                ...(input.rendersImages ? { acceptsImages: true } : {}),
-                displayName: "GPT-5.6 Sol",
-                isDefault: true,
-                modelId: "gpt-5.6-sol",
-                options: [
+          input.engine?.driver.driverKind === harness.driverKind
+            ? input.engine.catalog(harness.id)
+            : HarnessInstanceCatalogSchema.parse({
+                continuationIdentity: {
+                  continuationKey: "runner:v1:8tErnQuB1d-nw979Rab9a4JN0RE_tKRvI_Rtmy45Bbo",
+                  driverKind: harness.driverKind,
+                },
+                detail: descriptor.bootId,
+                driverKind: harness.driverKind,
+                harnessInstanceId: harness.id,
+                models: [
                   {
-                    defaultValue: "low",
-                    id: "effort",
-                    label: "Reasoning effort",
-                    type: "select",
-                    values: [
-                      { label: "Low", value: "low" },
-                      { label: "Medium", value: "medium" },
+                    ...(input.rendersImages ? { acceptsImages: true } : {}),
+                    displayName: "GPT-5.6 Sol",
+                    isDefault: true,
+                    modelId: "gpt-5.6-sol",
+                    options: [
+                      {
+                        defaultValue: "low",
+                        id: "effort",
+                        label: "Reasoning effort",
+                        type: "select",
+                        values: [
+                          { label: "Low", value: "low" },
+                          { label: "Medium", value: "medium" },
+                        ],
+                      },
                     ],
+                    providerId: "openai",
                   },
                 ],
-                providerId: "openai",
-              },
-            ],
-            status: "ready",
-          }),
+                status: "ready",
+              }),
         ),
         requestId: message.requestId,
         type: "runner.harness-catalog",

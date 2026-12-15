@@ -35,6 +35,7 @@ export function ConnectChrome({
   intro = null,
   invitation = null,
   onConnected,
+  requestOwned = false,
   replaceSourceId = null,
   requireUpdate = false,
   sourcesState,
@@ -52,6 +53,8 @@ export function ConnectChrome({
   readonly intro?: string | null;
   readonly invitation?: string | null;
   readonly onConnected?: (source: BrowserSourceSummary) => void;
+  /** A Request closes on the exact pairing observed by the Home. */
+  readonly requestOwned?: boolean;
   /** The Chrome being replaced or reconnected, when known. */
   readonly replaceSourceId?: BrowserSourceId | null;
   /** The extension must be updated before reconnecting counts as done. */
@@ -129,7 +132,7 @@ export function ConnectChrome({
 
   // Watch for the extension to connect on its own.
   useEffect(() => {
-    if (!client || stage.kind === "connected") return;
+    if (!client || requestOwned || stage.kind === "connected") return;
     let active = true;
     const timer = window.setInterval(() => {
       void client.rpc["browser.sources.get"]({})
@@ -167,7 +170,7 @@ export function ConnectChrome({
       active = false;
       window.clearInterval(timer);
     };
-  }, [client, stage.kind]);
+  }, [client, requestOwned, stage.kind]);
 
   useEffect(() => {
     if (stage.kind === "connected") {

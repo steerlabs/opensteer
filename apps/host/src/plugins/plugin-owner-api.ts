@@ -144,7 +144,11 @@ export interface PluginOwnerApiOptions {
   readonly assertOwner: (userId: UserId) => Promise<void>;
   /** The owner's device data apps and local servers in the plugin namespace, read live. */
   readonly localTools?: (owner: UserId, id?: string) => Promise<readonly LocalTool[]>;
-  readonly cancelPlugin?: (owner: UserId, plugin: string) => Promise<void>;
+  readonly cancelPlugin?: (
+    owner: UserId,
+    plugin: string,
+    reason: "off" | "account",
+  ) => Promise<void>;
   /** Tells the owner's clients to reread what they show. */
   readonly changed: (owner: UserId, change?: PluginChange) => void;
   /** A published version has a page: counted, anonymously, as the `app_publish` feature. */
@@ -673,7 +677,11 @@ export class PluginOwnerApi {
           command.expectedAccountAccess,
         );
         if (command.access === "off" || narrowed)
-          await this.#options.cancelPlugin?.(userId, pluginId);
+          await this.#options.cancelPlugin?.(
+            userId,
+            pluginId,
+            command.access === "off" ? "off" : "account",
+          );
         // Only changing plugin access takes the page away or brings it back.
         this.#options.changed(
           userId,
@@ -733,7 +741,7 @@ export class PluginOwnerApi {
           service.removeAccount({ account: command.accountId }, owner),
         );
         await Promise.all(
-          affectedPlugins.map((plugin) => this.#options.cancelPlugin?.(userId, plugin)),
+          affectedPlugins.map((plugin) => this.#options.cancelPlugin?.(userId, plugin, "account")),
         );
         changed();
         return { type: command.type };
@@ -754,7 +762,7 @@ export class PluginOwnerApi {
             owner,
           ),
         );
-        await this.#options.cancelPlugin?.(userId, command.pluginId);
+        await this.#options.cancelPlugin?.(userId, command.pluginId, "account");
         changed();
         return { type: command.type };
       case "plugins.schedule.configure":

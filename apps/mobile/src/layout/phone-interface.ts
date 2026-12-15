@@ -82,7 +82,9 @@ export function usePhoneInterface(hostClient: HostClient | null) {
     subscribeInvalidation: (invalidate) =>
       hostClient?.watchPersonalResource(interfaceStaleWith, invalidate) ?? (() => undefined),
   });
-  return { ...read, data: read.data?.phone ?? null, platforms: read.data?.platforms ?? null };
+  return read.status === "ready"
+    ? { ...read, data: read.data.phone, platforms: read.data.platforms }
+    : { ...read, platforms: null };
 }
 
 /** The resource whose change makes the interface read stale, as Settings → Interface on web reads it. */

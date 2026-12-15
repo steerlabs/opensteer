@@ -1,7 +1,12 @@
 import { deviceRoute } from "./devices/device-routes.js";
 import { useHereId } from "./computers/here.js";
 import { RequestExtrasSlot } from "./request-extras.js";
+import { ConnectChrome } from "./chrome/connect-chrome.js";
+import { useShellChromeEnvironment } from "./chrome/use-shell-chrome-environment.js";
+import { WebhookSetup } from "./plugins/plugin-page.js";
+import { PluginConnectDialog } from "./plugins/plugin-connect.js";
 import {
+  chatLinkAction,
   commandApproval,
   commandApprovalRefusal,
   commandApproveArmMs,
@@ -10,7 +15,9 @@ import {
   commandRequestView,
   commandRequestWords,
   mutationIdempotencyKey,
+  requestedSignIn,
   type CommandRequestView,
+  type PersonalCommandAction,
   type RequestView,
 } from "@opensteer/client/host";
 import type { CommandRequestOutcome } from "@opensteer/core";
@@ -18,6 +25,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { useNavigate } from "react-router";
 import { ActionLine } from "./action-line.js";
 import { useShell } from "./app-shell.js";
+import { InterfaceRequestAction } from "./settings/sections/interface.js";
 import { Refusal, requestAnswer, useAction } from "./use-action.js";
 
 const approveAction = {
@@ -60,7 +68,7 @@ export function CommandRequestPanel({
   readonly request: RequestView;
   readonly view: CommandRequestView;
 }) {
-  const { hostClient, snapshot } = useShell();
+  const { hostClient, snapshot, placements, openHarnessAuthentication } = useShell();
   const hereId = useHereId();
   const navigate = useNavigate();
   const identity = view.identity;
@@ -135,7 +143,13 @@ export function CommandRequestPanel({
   const busy = disabled || approve.running || answer.running;
   const ready = armed && seenEnd;
   const screen = shown.personOnly?.screen;
-  const addMac = shown.personOnly?.addMac;
+  const action = shown.personOnly?.action;
+  const addMac =
+    action?.type === "iphone.screen.attach"
+      ? { driverRunnerId: action.driverRunnerId, deviceId: action.target.deviceId }
+      : null;
+  const signIn =
+    action?.type === "harness.authentication.begin" ? requestedSignIn(placements, action) : null;
   const triggerId = (request.command?.command as { readonly triggerId?: unknown } | undefined)
     ?.triggerId;
   const screenPath =
@@ -227,6 +241,37 @@ export function CommandRequestPanel({
       {shown.next ? <p className="command-request__next">{shown.next}</p> : null}
       {shown.decline ? (
         <div className="operation-request__answers">
+          {action?.type === "harness.authentication.begin" ? (
+            signIn && openHarnessAuthentication ? (
+              <button
+                className="btn btn--primary"
+                disabled={busy}
+                type="button"
+                onClick={() =>
+                  openHarnessAuthentication(signIn.placement, { request: signIn.request })
+                }
+              >
+                {signIn.label}
+              </button>
+            ) : (
+              <p role="status">
+                Sign-in is unavailable for this account here. Check the account in AI settings.
+              </p>
+            )
+          ) : null}
+          {action?.type === "ui.activate" ? (
+            <InterfaceRequestAction key={identity} goal={action} disabled={busy} />
+          ) : null}
+          {action?.type === "browser.source.pair" ? (
+            <ChromeAction key={identity} goal={action} disabled={busy} />
+          ) : null}
+          {action?.type === "plugins.account.link" ||
+          action?.type === "plugins.webhook.setup.complete" ? (
+            <PluginAction key={identity} goal={action} disabled={busy} />
+          ) : null}
+          {action?.type === "channel.me.link" ? (
+            <ChatAction key={identity} goal={action} disabled={busy} />
+          ) : null}
           {addMac && hereId === addMac.driverRunnerId && hostClient.iphoneSetup ? (
             <button
               className="btn btn--primary"
@@ -286,5 +331,88 @@ export function CommandRequestPanel({
       {approve.line ? <ActionLine line={approve.line} wrap /> : null}
       {answer.line ? <ActionLine line={answer.line} wrap /> : null}
     </fieldset>
+  );
+}
+
+interface ActionProps<Type extends PersonalCommandAction["type"]> {
+  readonly goal: Extract<PersonalCommandAction, { type: Type }>;
+  readonly disabled: boolean;
+}
+
+function PluginAction({
+  goal,
+  disabled,
+}: ActionProps<"plugins.account.link" | "plugins.webhook.setup.complete">) {
+  const [open, setOpen] = useState(false);
+  const close = () => setOpen(false);
+  return (
+    <>
+      <button
+        className="btn btn--primary"
+        type="button"
+        disabled={disabled}
+        onClick={() => setOpen(true)}
+      >
+        {goal.type === "plugins.account.link" ? "Connect account" : "Set up webhook"}
+      </button>
+      {open &&
+        (goal.type === "plugins.account.link" ? (
+          <PluginConnectDialog
+            target={{ pluginId: goal.pluginId, requirement: goal.requirement, scope: goal.scope }}
+            onClose={close}
+            onLinked={close}
+          />
+        ) : (
+          <WebhookSetup pluginId={goal.pluginId} webhookId={goal.webhookId} onClose={close} />
+        ))}
+    </>
+  );
+}
+
+function ChromeAction({ goal, disabled }: ActionProps<"browser.source.pair">) {
+  const { hostClient } = useShell();
+  const environment = useShellChromeEnvironment();
+  const [open, setOpen] = useState(false);
+  return open ? (
+    <ConnectChrome
+      requestOwned
+      compact
+      client={hostClient}
+      environment={environment}
+      replaceSourceId={goal.replaceSourceId ?? null}
+    />
+  ) : (
+    <button
+      className="btn btn--primary"
+      type="button"
+      disabled={disabled}
+      onClick={() => setOpen(true)}
+    >
+      {goal.replaceSourceId ? "Reconnect Chrome" : "Pair Chrome"}
+    </button>
+  );
+}
+
+function ChatAction({ goal, disabled }: ActionProps<"channel.me.link">) {
+  const { hostClient } = useShell();
+  const [code, setCode] = useState("");
+  const action = useAction(
+    hostClient,
+    chatLinkAction(hostClient, goal, setCode),
+    `chat-link:${goal.accountId}`,
+  );
+  return (
+    <>
+      {code ? <p role="status">{code}</p> : null}
+      <button
+        className="btn btn--primary"
+        type="button"
+        disabled={disabled || action.running}
+        onClick={() => void action.run(undefined)}
+      >
+        {code ? "Get a new code" : "Get code"}
+      </button>
+      {action.line ? <ActionLine line={action.line} wrap /> : null}
+    </>
   );
 }

@@ -6,13 +6,13 @@ exports[`snapshots the personal guide and model-facing inventory 1`] = `
 discover lists what is shared, with the IDs the tools below take.
 Do the work yourself: browser_use for one script or browser_connect for a CDP endpoint (Playwright or Puppeteer); computer_use for a device script; plugin_call for a plugin.
 The person can watch what you do and stop it at any time.
-While the person's reply is pending, structuredContent holds operationId and status. Repeating the same call with the returned operationId waits up to 25 seconds for the answer; give the person time between calls.
+If a pending call returned operationId, repeat that call with the same arguments and that ID to wait up to 25 seconds.
 For pending plugin input, use plugin_resume with the returned executionId instead.
 unknown means it may have happened: check the current state before acting again. stopped_by_person: the person stopped you in Opensteer. Every call is refused until they press Resume there; stop, tell them, and ask them to press Resume. declined_by_person: do not retry that action.
 opensteer_task_* tools drive tasks run by the person's own agents; their taskId names such a task and nothing you do directly.
 Page logins and cards come from saved_login_request and card_request; Opensteer fills them into the page without returning them.
 ask_person is for help or a decision, never for secrets.
-opensteer_commands lists what you can change in Opensteer itself.
+opensteer_commands lists what you can change. For a pending opensteer_command, use opensteer_request_read with requestId and optional waitMs.
 To show the person a plugin page you published, run opensteer_command with tab.open and target { kind: "plugin", pluginId }.",
   "ordinary": "Complete the person's request within their authorization. Use available context, instructions and relevant skills. Make routine choices and repair failures you can. Preserve the objective through follow-ups.
 
@@ -20,7 +20,7 @@ Opensteer is one person, their one agent, and their tasks. A task holds private 
 
 Authority:
 - Your access mode is a ceiling that delegation cannot raise. Within it, act directly, including administration and reducing access.
-- Never grant access, raise your power, or manage sign-in sessions, pairing or enrollment. Except for the phone PIN, sign-in-code and webhook cases here, never retrieve or reveal credentials.
+- Never grant yourself access or approve a request. Use the commands offered to propose sign-in or pairing and share the request link. For a new device, ask the person to add it in Opensteer and check devices. The person completes it in Opensteer. A chat answer cannot authorize a change. Except for the phone PIN, sign-in-code and webhook cases here, never retrieve or reveal credentials.
 - To sign in, \`chrome_cookies_request\` or \`saved_login_request\` come before asking the person. Cards come from \`card_request\`; profiles, apps, device switches and plugin accounts from \`access_request\`. Opensteer fills secrets into the page without returning them; scripts in that page can read them, so never read back, print, log, copy or save filled values. Credentials go in the Request UI. \`computer_use\` raises Requests itself for a sleeping device, an off switch, missing OS permissions or a required update. Otherwise ask with \`ask_person\`, or on a delegation ask the delegating task.
 - A request to sign in covers its SMS/email code unless the person says otherwise: retrieve the fresh code through an already-granted plugin and enter it only into the genuine challenge. Never approve an Opensteer Request, repeat the code in replies or retain it.
 - A webhook result's address and secret are for the requested setup only: never commit them, put them in memory or send them elsewhere.
@@ -88,7 +88,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List what you can change in Opensteer: no input lists families, family lists its commands (each runs now, asks the person, or asks in person: approved only at their own device), type gives one command's input. A command not listed is unavailable. Current setup is in opensteer_state.",
+    "description": "List families, pass family for offered commands, or type for inputs and where to find IDs. Now runs directly. Ask requires approval. Ask in person requires presence. Person action creates a request the person completes on their own screen. Use opensteer_state for current facts.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -134,6 +134,15 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           ],
           "type": "object",
         },
+        "onPending": {
+          "description": "In a task, hold waits here (default), notify returns now and continues the task on settlement, return leaves follow-up to you. Reusing an open request keeps its original notification choice.",
+          "enum": [
+            "hold",
+            "notify",
+            "return",
+          ],
+          "type": "string",
+        },
         "reason": {
           "maxLength": 500,
           "minLength": 1,
@@ -160,7 +169,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "See what is set up in Opensteer now, as the person's apps show it, cut to what you may see. connections: connected agents (the other AI apps the person connected) and what each may use. Pass connectionId for its activity and before for its next page. devices: the person's devices and what each allows. chats: chat accounts and their chats. engines: AI engine accounts. requests: what waits for the person and what happened after recent approvals and declines. activity: what agents did. problems: what is going wrong with this Home. settings: owner name, model and access defaults, quietTaskDays and idleCompactionPolicy. view: during a live call, the foreground screen, visible IDs in order, atSpeech if the person moved, and current actions for show_to_person. ui: Home source revision and interface builds. Read here what another agent, a device or a chat can use. An area you cannot see is unavailable.",
+    "description": "See what is set up in Opensteer now, limited to what you may see. view: the foreground app during a live call. settings: owner name, model and access defaults, quietTaskDays and idleCompactionPolicy. ui: Home source revision and interface builds. connections: connected agents (other AI apps the person connected) and what each may use. devices: devices and what each allows. device-apps: app connections, grants, pending setup requests and enablement settings for plugins, apps and skills. chats: chat accounts/chats. engines: AI accounts, connections, sign-in methods and each connected computer’s drivers, sources, install and update status. Pass modelPage with harnessInstanceId and optional offset for native model IDs. sessions: signed-in devices and session IDs. browser-sources: paired Chrome sources and connectivity. remote-access: mode, reachability and current operation. requests: what waits for the person and the results of recent approvals and declines. activity: agent actions. problems: what is going wrong with this Home. Use connectionId for its activity and before for the next page. During a live call, view includes visible IDs, atSpeech and the current actions for show_to_person.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -172,8 +181,12 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
             "ui",
             "connections",
             "devices",
+            "device-apps",
             "chats",
             "engines",
+            "sessions",
+            "browser-sources",
+            "remote-access",
             "requests",
             "activity",
             "problems",
@@ -190,6 +203,24 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "maxLength": 255,
           "minLength": 1,
           "type": "string",
+        },
+        "modelPage": {
+          "additionalProperties": false,
+          "properties": {
+            "harnessInstanceId": {
+              "pattern": "^hin_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string",
+            },
+            "offset": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer",
+            },
+          },
+          "required": [
+            "harnessInstanceId",
+          ],
+          "type": "object",
         },
       },
       "required": [
@@ -1456,7 +1487,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Find plugins available to install by service name or purpose. Returns catalog ids, names, one-line descriptions and required account methods. Pass cursor to continue; null ends paging. Use the returned id with opensteer_plugin_install; installation never links an account.",
+    "description": "Find plugins available to install by service name or purpose. Returns catalog ids, names, one-line descriptions and required account methods. Pass cursor to continue. Supply the id as source.catalogId with plugins.install via opensteer_command. Installation leaves existing grants and account links unchanged.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1993,7 +2024,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List installed plugins you can reach. An app is a plugin with a page: pass hasPage true for those. Filter by name with query, or pass a plugin ID to see its versions. For plugins.access.set, copy accountAccess (null allows all) to expectedAccountAccess and preserve unrelated entries. The person selects hidden accounts in Plugins. links[].access shows effective access. Pass the returned cursor to continue. Use the tool namespace (slug) with plugin_search. When details say load on use, use plugin_describe to check a tool's readiness. A server shows its computer and state, and a page server its localUrl to call from that computer.",
+    "description": "List installed plugins you can reach. An app is a plugin with a page: pass hasPage true for those. Filter by name with query, or pass a plugin ID to see its versions. For plugins.access.set, copy accountAccess (null allows all) to expectedAccountAccess and preserve unrelated entries. The person selects hidden accounts in Plugins. links[].access shows effective access. Pass the returned cursor to continue. Use the tool namespace (slug) with plugin_search. When details say load on use, use plugin_describe to check a tool's readiness. With a selected grant, links omit identities and servers show state only. With Home-wide access a server includes its computer and a page server its localUrl.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2891,7 +2922,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Read a Request's status, revision and non-secret question details or answer.",
+    "description": "Read a Request's status, revision and non-secret details or answer. Set waitMs to wait up to 25000 ms for settlement. A timeout returns the current state and leaves the request open.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2899,6 +2930,11 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
         "requestId": {
           "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
+        },
+        "waitMs": {
+          "maximum": 25000,
+          "minimum": 0,
+          "type": "integer",
         },
       },
       "required": [

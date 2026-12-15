@@ -26,7 +26,10 @@ import { RunFileRelay } from "../../agents/run-file-relay.js";
 import type { HomeFilesTransport } from "../../threads/rooted-file-reader.js";
 
 interface PluginFixture {
-  pluginFixtureFiles(revision: number): { readonly path: string; readonly content: string }[];
+  pluginFixtureFiles(
+    revision: number,
+    sites?: string[],
+  ): { readonly path: string; readonly content: string }[];
   pluginFixtureRegistry(
     waiting?: () => void,
     catalogFiles?: readonly { readonly path: string; readonly content: string }[],

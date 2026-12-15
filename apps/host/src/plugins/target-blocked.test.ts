@@ -13,7 +13,7 @@ it("names the missing plugin account without suggesting credentials or another i
     readiness: { mail: { state: "required-but-missing" as const, consent: null } },
   };
   expect(pluginTargetBlocked({ ...input, canRequestAccount: false }).next).toContain(
-    "Only a task Run",
+    "does not allow requesting a link",
   );
   expect(
     pluginTargetBlocked({
@@ -23,8 +23,14 @@ it("names the missing plugin account without suggesting credentials or another i
   ).toMatchObject({
     code: "sign_in_required",
     message: "Mail needs its account link reviewed.",
-    next: expect.stringContaining("review the changed account link in Plugins"),
+    next: expect.stringContaining('access_request {"ask":{"kind":"plugin-account"'),
   });
+  expect(pluginTargetBlocked({ ...input, connection: true }).next).toBe(
+    'Call opensteer_command {"command":{"type":"plugins.account.link","pluginId":"plugin-mail","requirement":"mail","scope":"user"},"reason":"<why you need it>"}.',
+  );
+  expect(
+    pluginTargetBlocked({ ...input, connection: true, canRequestAccount: false }).next,
+  ).not.toContain("opensteer_command");
   const blocked = pluginTargetBlocked(input);
   expect(BlockedSchema.parse(blocked)).toEqual({
     code: "sign_in_required",

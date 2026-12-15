@@ -2154,6 +2154,14 @@ export class IdentityService {
 
   async listSessions(current: AuthenticatedSession): Promise<readonly AuthSessionSummary[]> {
     const authenticated = AuthenticatedSessionSchema.parse(current);
+    return this.listUserSessions(authenticated.user.id, authenticated.id);
+  }
+
+  /** An admitted caller can read its owner's inventory without inventing a current session. */
+  async listUserSessions(
+    userId: UserId,
+    currentId?: AuthSessionId,
+  ): Promise<readonly AuthSessionSummary[]> {
     const rows = await this.#database
       .selectFrom("authSessions")
       .select([
@@ -2167,7 +2175,7 @@ export class IdentityService {
         "authSessions.lastSeenAt",
         "authSessions.userAgent",
       ])
-      .where("authSessions.userId", "=", authenticated.user.id)
+      .where("authSessions.userId", "=", UserIdSchema.parse(userId))
       .where("authSessions.expiresAt", ">", new Date())
       .where("authSessions.absoluteExpiresAt", ">", new Date())
       .orderBy("authSessions.lastSeenAt", "desc")
@@ -2184,7 +2192,7 @@ export class IdentityService {
       return {
         absoluteExpiresAt: row.absoluteExpiresAt.toISOString(),
         createdAt: row.createdAt.toISOString(),
-        current: row.id === authenticated.id,
+        current: row.id === currentId,
         deviceLabel: device?.label ?? row.deviceLabel,
         deviceId: row.deviceId,
         expiresAt: row.expiresAt.toISOString(),

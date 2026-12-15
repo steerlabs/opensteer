@@ -1,5 +1,5 @@
 import { createId, HarnessIdSchema, OpensteerError } from "@opensteer/core";
-import type { HarnessAuthenticationState } from "@opensteer/protocol";
+import { RunnerBootIdSchema, type HarnessAuthenticationState } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
 import {
   HarnessAuthenticationCoordinator,
@@ -43,6 +43,7 @@ function coordinatorFixture(
   } = {},
 ) {
   let connected = options.connected ?? false;
+  let bootId = RunnerBootIdSchema.parse("rbt_b3ee196a-c163-441b-8b36-d5a25ade87c1");
   let now = options.now ?? 1_000;
   let state = options.state ?? pending;
   let failure: unknown;
@@ -58,7 +59,7 @@ function coordinatorFixture(
     },
   );
   const runners: HarnessAuthenticationRunnerRegistry = {
-    isAvailable: () => connected,
+    identityForEnvironment: () => (connected ? { bootId } : undefined),
     manageHarnessAuthentication,
   };
   const coordinator = new HarnessAuthenticationCoordinator({
@@ -75,6 +76,9 @@ function coordinatorFixture(
     manageHarnessAuthentication,
     setConnected(value: boolean) {
       connected = value;
+    },
+    replaceRunner() {
+      bootId = RunnerBootIdSchema.parse("rbt_974d204a-72f4-4452-8fc2-f251cb19baae");
     },
     setFailure(value: unknown) {
       failure = value;
@@ -101,6 +105,79 @@ function runnerDetached(): OpensteerError {
 }
 
 describe("HarnessAuthenticationCoordinator", () => {
+  it("follows an accepted but still starting provider through a transient read failure, without any client", async () => {
+    vi.useFakeTimers();
+    const fixture = coordinatorFixture({ connected: true, state: { status: "not-started" } });
+    try {
+      const ready = vi.fn();
+      fixture.coordinator.onAuthenticated(ready);
+      await fixture.coordinator.ensure(target, signal, selection);
+      fixture.setFailure(new Error("transient failure"));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(ready).not.toHaveBeenCalled();
+      fixture.setFailure(undefined);
+      fixture.setState(pending);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await fixture.coordinator.submit(target, "input", signal);
+      expect(ready).not.toHaveBeenCalled();
+      fixture.setState({ status: "ready" });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(ready).toHaveBeenCalledTimes(1);
+      expect(fixture.coordinator.hasPendingAttempt(environmentId)).toBe(false);
+    } finally {
+      fixture.coordinator.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not attribute an older ready result to a refused start", async () => {
+    vi.useFakeTimers();
+    const fixture = coordinatorFixture({ connected: true });
+    try {
+      const ready = vi.fn();
+      fixture.coordinator.onAuthenticated(ready);
+      fixture.setFailure(new Error("Busy"));
+      await expect(fixture.coordinator.ensure(target, signal, selection)).rejects.toThrow("Busy");
+      fixture.setFailure(undefined);
+      fixture.setState({ status: "ready" });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(fixture.manageHarnessAuthentication).toHaveBeenCalledTimes(1);
+      await fixture.coordinator.read(target, signal);
+      expect(ready).not.toHaveBeenCalled();
+    } finally {
+      fixture.coordinator.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("observes completion without a client, once, and stops after cancellation or expiry", async () => {
+    vi.useFakeTimers();
+    try {
+      const fixture = coordinatorFixture({ connected: true });
+      const { coordinator, manageHarnessAuthentication } = fixture;
+      const ready = vi.fn();
+      coordinator.onAuthenticated(ready);
+      await coordinator.ensure(target, signal, { ...selection, connectionSlot: "work" });
+      await coordinator.ensure(target, signal, { ...selection, connectionSlot: "work" });
+      fixture.setState({ status: "ready" });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(ready).toHaveBeenCalledTimes(1);
+      expect(ready).toHaveBeenCalledWith(environmentId, harnessInstanceId);
+      expect(manageHarnessAuthentication).toHaveBeenCalledTimes(3);
+      fixture.setState(pending);
+      await coordinator.ensure(target, signal, selection);
+      await coordinator.cancel(target, signal);
+      await coordinator.ensure(target, signal, selection);
+      fixture.setNow(1_000_000);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(manageHarnessAuthentication).toHaveBeenCalledTimes(6);
+      expect(coordinator.isLive(environmentId, harnessInstanceId)).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps repeated ensures on one attempt with the original hard expiry", async () => {
     const fixture = coordinatorFixture({ maximumLifetimeMs: 1_000, now: 10_000 });
 
@@ -142,12 +219,13 @@ describe("HarnessAuthenticationCoordinator", () => {
     expect(fixture.coordinator.hasPendingAttempt(environmentId)).toBe(true);
   });
 
-  it("moves waking attempts to pending and re-starts them on every registration", async () => {
+  it("starts a waking attempt again when a replacement Runner registers", async () => {
     const fixture = coordinatorFixture();
     await fixture.coordinator.ensure(target, signal, selection);
     fixture.setConnected(true);
 
     await fixture.coordinator.onRunnerConnected(environmentId);
+    fixture.replaceRunner();
     await fixture.coordinator.onRunnerConnected(environmentId);
 
     expect(fixture.getHarnessInstance).toHaveBeenCalledTimes(2);
@@ -156,6 +234,46 @@ describe("HarnessAuthenticationCoordinator", () => {
       fixture.manageHarnessAuthentication.mock.calls.map(([, request]) => request.action),
     ).toEqual(["start", "start"]);
     expect(fixture.coordinator.hasPendingAttempt(environmentId)).toBe(true);
+  });
+
+  it.each(["reconnect", "ensure"] as const)(
+    "reads the accepted sign-in on %s when it finished while disconnected",
+    async (event) => {
+      const fixture = coordinatorFixture({ connected: true });
+      const ready = vi.fn();
+      fixture.coordinator.onAuthenticated(ready);
+      await fixture.coordinator.ensure(target, signal, selection);
+      fixture.setConnected(false);
+      fixture.setState({ status: "ready" });
+      fixture.setConnected(true);
+      if (event === "reconnect") await fixture.coordinator.onRunnerConnected(environmentId);
+      else await fixture.coordinator.ensure(target, signal, selection);
+      expect(
+        fixture.manageHarnessAuthentication.mock.calls.map(([, request]) => request.action),
+      ).toEqual(["start", "read"]);
+      expect(ready).toHaveBeenCalledTimes(1);
+      expect(fixture.coordinator.hasPendingAttempt(environmentId)).toBe(false);
+    },
+  );
+
+  it("does not count a replacement Runner's earlier result as proof of this attempt", async () => {
+    const fixture = coordinatorFixture({ connected: true });
+    const ready = vi.fn();
+    fixture.coordinator.onAuthenticated(ready);
+    await fixture.coordinator.ensure(target, signal, selection);
+    fixture.replaceRunner();
+    fixture.setState({ status: "ready" });
+    await fixture.coordinator.read(target, signal);
+    expect(ready).not.toHaveBeenCalled();
+    expect(fixture.coordinator.hasPendingAttempt(environmentId)).toBe(true);
+    fixture.setState(pending);
+    await fixture.coordinator.onRunnerConnected(environmentId);
+    expect(
+      fixture.manageHarnessAuthentication.mock.calls.map(([, request]) => request.action),
+    ).toEqual(["start", "read", "start"]);
+    fixture.setState({ status: "ready" });
+    await fixture.coordinator.read(target, signal);
+    expect(ready).toHaveBeenCalledTimes(1);
   });
 
   it("lazily prunes expired attempts without cancelling a live Runner flow", async () => {

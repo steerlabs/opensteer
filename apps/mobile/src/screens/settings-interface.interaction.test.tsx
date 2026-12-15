@@ -58,8 +58,12 @@ async function home(layout: boolean): Promise<MockHostClient> {
   return host;
 }
 
-function Settings(props: { readonly client: HostClient | null }): ReactNode {
-  const setting = useInterfaceSetting(props.client);
+type ReviewGoal = Parameters<typeof useInterfaceSetting>[1];
+function Settings(props: {
+  readonly client: HostClient | null;
+  readonly goal: ReviewGoal;
+}): ReactNode {
+  const setting = useInterfaceSetting(props.client, props.goal);
   const form: SettingsFormProps = {
     deployment: {
       mark: null,
@@ -81,12 +85,12 @@ function Settings(props: { readonly client: HostClient | null }): ReactNode {
   return <GeneralSettingsForm {...form} />;
 }
 
-async function render(client: HostClient | null): Promise<void> {
+async function render(client: HostClient | null, goal?: ReviewGoal): Promise<void> {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   roots.push(root);
-  await act(async () => root.render(<Settings client={client} />));
+  await act(async () => root.render(<Settings client={client} goal={goal} />));
   await act(async () => undefined);
 }
 
@@ -183,6 +187,57 @@ describe("Settings → Interface", () => {
       }),
     );
     expect(button("Enable & use sidebar")).toBeNull();
+  });
+
+  it("binds an agent's review to the requested sidebar even when another one is listed first", async () => {
+    const host = await home(false);
+    const draft = host.phoneInterface.publish(mockPhoneLayout);
+    host.phoneInterface.activate(null);
+    answering(host, (mobile) => {
+      if (!mobile["active"])
+        mobile["builds"] = [
+          { ...draft, buildId: "uib_00000000-0000-4000-8000-000000000001" },
+          { ...draft, draft: true, review: { replaces: null, sidebar: mockPhoneLayout.sidebar } },
+        ];
+    });
+    const dispatch = vi.spyOn(host, "dispatch");
+    const goal = {
+      type: "ui.activate",
+      platform: "mobile",
+      expectedActiveBuildId: null,
+      buildId: draft.buildId,
+    } as const;
+    await render(host, goal);
+    await vi.waitFor(() => expect(button("Review interface")).not.toBeNull());
+    await act(async () => button("Review interface")!.click());
+    expect(text()).toContain(mockPhoneLayout.sidebar.plugin);
+    expect(dispatch).not.toHaveBeenCalled();
+    await act(async () => button("Enable & use sidebar")!.click());
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining(goal));
+    await vi.waitFor(() => expect(text()).toContain("One of your plugins draws the sidebar."));
+    expect(text()).not.toContain("Interface unavailable");
+    expect(button("Review interface")).toBeNull();
+  });
+
+  it("shows a retry if the request cannot check the current sidebar", async () => {
+    const host = await home(false);
+    const draft = host.phoneInterface.publish(mockPhoneLayout);
+    let first = true;
+    answering(host, () => {
+      if (first) {
+        first = false;
+        throw new Error("Offline");
+      }
+    });
+    await render(host, {
+      type: "ui.activate",
+      platform: "mobile",
+      buildId: draft.buildId,
+      expectedActiveBuildId: null,
+    });
+    await vi.waitFor(() => expect(button("Try again")).not.toBeNull());
+    await act(async () => button("Try again")!.click());
+    await vi.waitFor(() => expect(text()).toContain("One of your plugins draws the sidebar."));
   });
 
   it("offers nothing to undo while the standard interface is active", async () => {

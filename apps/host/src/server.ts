@@ -218,7 +218,6 @@ import {
   rpcSuccess,
   type AgentPhoneHostTarget,
   type ComputerUseSessionSummary,
-  type HarnessAuthenticationState,
   type HarnessSourceDescriptor,
   type HostApiCommand,
   type HostApiCommandOutput,
@@ -455,8 +454,8 @@ export interface HostServerDependencies {
   readonly problems?: Pick<import("./problems/home-problems.js").HomeProblems, "view">;
   /** The person's Requests for Home commands agents propose. */
   readonly commandRequests?: import("./commands/requests.js").CommandRequestService;
-  /** Hands the agents' state tool the person's read handlers once they are built. */
-  readonly personReads?: (handlers: Readonly<Record<string, unknown>>) => void;
+  /** Scoped facts only. Agent callers never receive the personal RPC table. */
+  readonly personReads?: (reads: import("./mcp/handlers/commands.js").OwnerStateReads) => void;
   /** Hands the agents' command door the owner's commands it runs for an admitted agent. */
   readonly ownerCommands?: (run: import("./commands/owner-commands.js").OwnerCommandRun) => void;
   /** The owner's plugin API; personal Hosts only. */
@@ -843,6 +842,18 @@ export async function createHostServer(
     (fields, message) => app.log.warn(fields, message),
   );
   const harnessAuthenticationCoordinator = dependencies.harnessAuthenticationCoordinator;
+  // Older Runners don't invalidate their catalog after sign-in. Refresh in place:
+  // a newer Runner may have already published its fresh observation.
+  const stopCatalogRefresh = harnessAuthenticationCoordinator.onAuthenticated(
+    (environmentId, accountId) => {
+      harnessCatalogs.clearPreservedReadyCatalog?.(accountId);
+      harnessCatalogReconciliations.schedule(environmentId, [accountId]);
+    },
+  );
+  app.addHook("onClose", async () => {
+    stopCatalogRefresh();
+    harnessAuthenticationCoordinator.close();
+  });
   const harnessSignInBrowser = new HarnessSignInBrowser({
     browserAvailable: (runnerId) =>
       dependencies.browser.resourcePlacements([runnerId]).some((placement) => placement.available),
@@ -1299,46 +1310,6 @@ export async function createHostServer(
     });
   }
 
-  // Signing in changes what an AI engine offers, and the Runner is attached at
-  // exactly that moment, so the captured catalog is refreshed once per completed
-  // sign-in transition rather than left to expire on the next reconnect — and
-  // without allowing subsequent passive `harness.authentication.get` reads to
-  // wipe an already-captured post-sign-in catalog.
-  const pendingAuthenticatedCaptures = new Map<string, Promise<void>>();
-  const unsubscribeAuthenticatedCapture = harnessAuthenticationCoordinator.onAuthenticated(
-    (environmentId, harnessInstanceId) => {
-      const key = `${environmentId}:${harnessInstanceId}`;
-      const capture = (async () => {
-        harnessCatalogs.clearPreservedReadyCatalog?.(harnessInstanceId);
-        await dependencies.store.discardHarnessCatalog(environmentId, harnessInstanceId);
-        harnessCatalogReconciliations.schedule(environmentId, [harnessInstanceId]);
-      })()
-        .catch((error: unknown) => {
-          app.log.warn(
-            { environmentId, harnessInstanceId, err: error },
-            "Post-authentication harness catalog refresh failed",
-          );
-        })
-        .finally(() => {
-          if (pendingAuthenticatedCaptures.get(key) === capture) {
-            pendingAuthenticatedCaptures.delete(key);
-          }
-        });
-      pendingAuthenticatedCaptures.set(key, capture);
-    },
-  );
-  app.addHook("onClose", async () => {
-    unsubscribeAuthenticatedCapture();
-    await Promise.allSettled(pendingAuthenticatedCaptures.values());
-  });
-  const captureAuthenticatedHarness = async (
-    target: Awaited<ReturnType<typeof managedHarnessAuthenticationTarget>>,
-    authentication: HarnessAuthenticationState,
-  ): Promise<void> => {
-    if (authentication.status !== "ready") return;
-    await pendingAuthenticatedCaptures.get(`${target.environment.id}:${target.harness.id}`);
-  };
-
   /**
    * Refuses to pull an AI engine out from under work that is still running.
    *
@@ -1441,7 +1412,7 @@ export async function createHostServer(
   };
 
   const machineRegistryRows = async (
-    session: NonNullable<HostApiServerContext["session"]>,
+    ownerId: UserId,
     store: OpensteerStore,
     page?: {
       readonly runnerIds: readonly RunnerId[];
@@ -1449,7 +1420,6 @@ export async function createHostServer(
       readonly asOf: Date;
     },
   ): Promise<Omit<MachineProjectionInput, "deploymentOwnsMainComputer">> => {
-    const ownerId = session.user.id;
     await requirePersonalOwner(store.database, ownerId);
     const includeDeployment = true;
     const [runnerPage, pendingRunners] = await Promise.all([
@@ -1641,7 +1611,7 @@ export async function createHostServer(
   };
 
   const machineSummaries = async (
-    session: NonNullable<HostApiServerContext["session"]>,
+    ownerId: UserId,
     page?: {
       readonly tx: PersonalMutationTransaction;
       readonly deviceIds: readonly string[];
@@ -1653,7 +1623,7 @@ export async function createHostServer(
     const ids = page?.deviceIds.map((id) => DeviceIdSchema.parse(id));
     const [devices, drivers] = await Promise.all([
       store.listDevices({
-        ownerId: session.user.id,
+        ownerId,
         includeDeployment: true,
         limit: machinePageLimit,
         ...(ids ? { ids } : {}),
@@ -1661,7 +1631,7 @@ export async function createHostServer(
       store.listDeviceDrivers({ includeDetached: true, ...(ids ? { deviceIds: ids } : {}) }),
     ]);
     const registry = await machineRegistryRows(
-      session,
+      ownerId,
       store,
       page && {
         runnerIds: [
@@ -1672,8 +1642,8 @@ export async function createHostServer(
       },
     );
     const connections = ids
-      ? await listIntegrationConnections(store.database, session.user.id, ids)
-      : await dependencies.integrations.devices.deviceConnections(session.user.id);
+      ? await listIntegrationConnections(store.database, ownerId, ids)
+      : await dependencies.integrations.devices.deviceConnections(ownerId);
     const access = new Map(registry.access);
     const computerViews = new Map(registry.computerViews);
     const computerUseSessions = new Map(registry.computerUseSessions);
@@ -1720,7 +1690,7 @@ export async function createHostServer(
         if (dependencies.computerViews)
           computerViews.set(device.id, {
             ...computerViews.get(selfRunnerId ?? device.id),
-            ownerViews: await dependencies.computerViews.list(session.user.id, device.id),
+            ownerViews: await dependencies.computerViews.list(ownerId, device.id),
           });
         computerUseSessions.set(
           device.id,
@@ -1787,6 +1757,17 @@ export async function createHostServer(
     });
   };
 
+  const listMachines = async (owner: UserId) => {
+    const summaries = await machineSummaries(owner);
+    return hostApi["machines.list"].success.parse({
+      machines: summaries.map((machine) => {
+        const live = machine.selfRunnerId
+          ? dependencies.runners.liveMachineFacts?.(machine.selfRunnerId)
+          : undefined;
+        return live ? { ...machine, live } : machine;
+      }),
+    });
+  };
   const personalResources = new PersonalResources(dependencies, machineSummaries);
   const personalReads = createPersonalReads(dependencies, personalResources, readSendKeys);
   const coreRpcHandlers = {
@@ -1837,7 +1818,6 @@ export async function createHostServer(
         target,
         AbortSignal.timeout(30_000),
       );
-      await captureAuthenticatedHarness(target, envelope.authentication);
       return rpcSuccess(envelope);
     },
     "harness.catalog.refresh": async (input, context) => {
@@ -1926,20 +1906,8 @@ export async function createHostServer(
         });
       return rpcSuccess(hostApi["problems.get"].success.parse(await dependencies.problems.view()));
     },
-    "machines.list": async (_input, context) => {
-      const session = requireRpcSession(context);
-      const summaries = await machineSummaries(session);
-      return rpcSuccess(
-        hostApi["machines.list"].success.parse({
-          machines: summaries.map((machine) => {
-            const live = machine.selfRunnerId
-              ? dependencies.runners.liveMachineFacts?.(machine.selfRunnerId)
-              : undefined;
-            return live ? { ...machine, live } : machine;
-          }),
-        }),
-      );
-    },
+    "machines.list": async (_input, context) =>
+      rpcSuccess(await listMachines(requireRpcSession(context).user.id)),
     "thread.messages.list": async (input, context) => {
       const page = await readThreadHistory(dependencies.store.database, {
         threadId: input.threadId,
@@ -3086,7 +3054,6 @@ export async function createHostServer(
           AbortSignal.timeout(30_000),
           selection,
         );
-        await captureAuthenticatedHarness(target, envelope.authentication);
         if (
           envelope.authentication.status === "ready" &&
           dependencies.personalTelemetry?.markHarnessLinked(target.harness.id)
@@ -3116,7 +3083,6 @@ export async function createHostServer(
           command.value,
           AbortSignal.timeout(30_000),
         );
-        await captureAuthenticatedHarness(target, envelope.authentication);
         if (
           envelope.authentication.status === "ready" &&
           dependencies.personalTelemetry?.markHarnessLinked(target.harness.id)
@@ -3409,8 +3375,33 @@ export async function createHostServer(
       return rpcSuccess(await service.administration.status(context.session!));
     },
   };
-  // The agents' state tool reads what the person's apps read: these same handlers (AC1).
-  dependencies.personReads?.(hostApiHandlers as never);
+  // The same reads serve both callers. The command door supplies the admitted
+  // owner's ID. Session-bound operations stay on the authenticated app surface.
+  dependencies.personReads?.({
+    machines: listMachines,
+    deviceApps: (owner) => dependencies.integrations.devices.deviceAppState(owner),
+    harnesses: async (owner) => {
+      const { data } = await personalResources.detail(owner, { kind: "harness" });
+      if (data.kind !== "harness") throw new Error("Expected the harness resource");
+      return data.harnesses;
+    },
+    requests: async (owner) =>
+      (await dependencies.store.requests.waitingOnUserPage({ userId: owner, limit: 100 })).requests,
+    chats: (owner) => dependencies.channels.service.dashboard(owner),
+    chrome: (owner) => dependencies.browserSources.listState({ ownerId: owner }),
+    ...(dependencies.ui ? { ui: (owner) => dependencies.ui!.get(owner) } : {}),
+    ...(dependencies.problems
+      ? { problems: async () => (await dependencies.problems!.view()).problems }
+      : {}),
+    ...(dependencies.personalRemoteAccess
+      ? {
+          remoteAccess: (owner) =>
+            dependencies.personalRemoteAccess!.service.administration.status({
+              user: { id: owner },
+            }),
+        }
+      : {}),
+  });
   // The agents' command door runs the person's own code for these, as the owner (no session).
   dependencies.ownerCommands?.(async (userId, command, idempotencyKey) => {
     const owner = { userId, sessionId: null };

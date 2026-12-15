@@ -8,6 +8,7 @@ import {
   type EngineGroup,
   type EnvironmentSummary,
   type HostClient,
+  type RequestedSignIn,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
 import type { TabId } from "@opensteer/core";
@@ -66,7 +67,8 @@ export function useAccountSignIn(
         choosing={open.choosing}
         flow={open.flow}
         key={open.key}
-        onClose={close}
+        onClose={() => close("leave")}
+        {...(!open.added ? { onCancel: close } : {})}
         onOtherSources={open.otherSources}
         onDone={({ accountLabel }) => done(open.added, accountLabel)}
         onShowTab={
@@ -101,6 +103,8 @@ export function useAccountSignInStep(
   options: {
     /** Closes the route sheet the step is in. */
     readonly onCloseSheet: () => void;
+    /** Closes the route sheet before opening the Home browser. */
+    readonly onOpenPage?: (tabId: TabId) => void;
   },
 ) {
   const { close, done, open, signIn } = useSignInSession(client, report);
@@ -110,7 +114,9 @@ export function useAccountSignInStep(
         choosing={open.choosing}
         flow={open.flow}
         key={open.key}
-        onClose={close}
+        onClose={() => close("leave")}
+        onCancel={close}
+        onShowTab={options.onOpenPage ?? null}
         onCloseSheet={options.onCloseSheet}
         onOtherSources={open.otherSources}
         onDone={({ accountLabel }) => done(open.added, accountLabel)}
@@ -121,6 +127,8 @@ export function useAccountSignInStep(
   return { signIn, step };
 }
 
+export type OpenAccountSignIn = ReturnType<typeof useAccountSignIn>["signIn"];
+
 /** The sign-in under way, wherever it is drawn: its flow, what it is called, and how it ends. */
 function useSignInSession(client: HostClient, report: (outcome: AccountSignInOutcome) => void) {
   const [open, setOpen] = useState<OpenSheet | null>(null);
@@ -130,7 +138,7 @@ function useSignInSession(client: HostClient, report: (outcome: AccountSignInOut
   const nextKey = useRef(0);
   useEffect(
     () => () => {
-      void flowRef.current?.cancel();
+      void flowRef.current?.cancel("leave");
     },
     [],
   );
@@ -227,6 +235,7 @@ function useSignInSession(client: HostClient, report: (outcome: AccountSignInOut
   const signIn = (input: {
     readonly environmentId: string;
     readonly harnessInstanceId: string;
+    readonly request?: RequestedSignIn;
     readonly selectMethod?: (methods: readonly HarnessSetupMethod[]) => string | undefined;
     readonly title: string;
     readonly whereLabel: string;
@@ -237,6 +246,7 @@ function useSignInSession(client: HostClient, report: (outcome: AccountSignInOut
         environmentId: input.environmentId,
         harnessInstanceId: input.harnessInstanceId,
         kind: "existing",
+        ...(input.request ? { request: input.request } : {}),
       },
       input.title,
       input.whereLabel,
@@ -244,13 +254,13 @@ function useSignInSession(client: HostClient, report: (outcome: AccountSignInOut
       input.selectMethod,
     );
   };
-  const close = (): void => {
+  const close = (intent?: "leave"): void => {
     const flow = flowRef.current;
     flowRef.current = null;
     setAside(false);
     setOpen(null);
     // The sign-in is gone by now, so a cleanup that failed can only be said where it was started.
-    void flow?.cancel().then(() => {
+    void flow?.cancel(intent).then(() => {
       const state = flow.getState();
       if (state.kind === "failed") report({ kind: "failed", message: state.message });
     });

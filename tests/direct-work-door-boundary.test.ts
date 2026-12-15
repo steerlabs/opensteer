@@ -12,18 +12,24 @@ const repositoryRoot = path.resolve(import.meta.dirname, "..");
  * - Every tool offered to a connected agent belongs to a known door: direct work
  *   (`connectionDirectTools` -> `AgentWorkService.run()`), Home commands/state
  *   (`opensteer_commands`, `opensteer_command`, `opensteer_state` -> `dispatchCommand`),
- *   or discovery / person-agent task tools (`discover`, `opensteer_task_*`).
+ *   or reads and task tools, which never start direct operations.
  * - `opensteer_command` is never a direct `AgentWorkService.run()` operation.
  * - Connected-agent operations live in task/connection activity, never in `TranscriptItemSchema`.
  */
 
 const commandDoorTools = new Set(["opensteer_commands", "opensteer_command", "opensteer_state"]);
 const discoveryAndTaskTools = new Set([
+  "opensteer_request_read",
+  "opensteer_automation_list",
+  "opensteer_automation_read",
   "discover",
   "opensteer_task_create",
   "opensteer_task_send",
   "opensteer_task_read",
   "opensteer_task_wait",
+  "opensteer_task_queue",
+  "plugin_resources",
+  "opensteer_plugin_catalog",
   "opensteer_task_interrupt",
 ]);
 

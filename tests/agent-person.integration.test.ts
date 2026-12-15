@@ -418,7 +418,12 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
           operationKey: "ask",
           title: "Check the phone",
           detail: "Enter the code in the tab.",
-          questions: [{ question: "Did you enter it?" }],
+          questions: [
+            {
+              question: "Did you enter it?",
+              options: [{ label: "Done" }, { label: "Unable to do it" }],
+            },
+          ],
         }),
       );
       expect(question.row.agentOperation).toBeNull();
@@ -479,6 +484,38 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         status: "completed",
         answer: "Done",
       });
+
+      for (const [key, options] of [
+        ["typed", {}],
+        ["alternative", { options: [{ label: "Today" }, { label: "Tomorrow" }], custom: true }],
+      ] as const) {
+        const free = await pending("person.question", () =>
+          call("ask_person", {
+            operationKey: key,
+            title: "Pick a delivery day",
+            questions: [{ question: "When should it arrive?", ...options }],
+          }),
+        );
+        expect(free.row.presentation).toMatchObject({
+          fields: [expect.objectContaining({ custom: true, multiSelect: false, secret: false })],
+        });
+        await testRpcData(
+          host.origin,
+          "commands.dispatch",
+          {
+            type: "request.respond",
+            requestId: free.requestId,
+            expectedRevision: free.expectedRevision,
+            idempotencyKey: key,
+            response: { kind: "form", answers: { question_1: ["Next Friday"] } },
+          },
+          owner,
+        );
+        expect((await free.result).structuredContent).toMatchObject({
+          status: "completed",
+          answer: "Next Friday",
+        });
+      }
 
       const script = (operationKey: string, code: string) =>
         call("browser_use", {

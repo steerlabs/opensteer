@@ -56,7 +56,7 @@ const AskPersonOptionSchema = z.strictObject({
   description: z.string().trim().min(1).max(requestChoiceTextMaxLength).optional(),
 });
 
-const AskPersonQuestionSchema = z
+export const SingleAnswerQuestionSchema = z
   .strictObject({
     question: z.string().trim().min(1).max(requestTextMaxLength),
     options: z
@@ -65,19 +65,12 @@ const AskPersonQuestionSchema = z
       .max(askPersonOptionLimit)
       .optional()
       .describe("Omit for an open question."),
-    multiSelect: z.boolean().optional(),
     custom: z.boolean().optional(),
   })
   .superRefine((question, context) => {
     const labels = question.options?.map(({ label }) => label) ?? [];
     if (new Set(labels).size !== labels.length)
       context.addIssue({ code: "custom", message: "Option labels must differ", path: ["options"] });
-    if (question.multiSelect === true && question.options === undefined)
-      context.addIssue({
-        code: "custom",
-        message: "multiSelect needs options",
-        path: ["multiSelect"],
-      });
     if (question.custom === false && question.options === undefined)
       context.addIssue({
         code: "custom",
@@ -85,6 +78,17 @@ const AskPersonQuestionSchema = z
         path: ["custom"],
       });
   });
+
+const AskPersonQuestionSchema = SingleAnswerQuestionSchema.safeExtend({
+  multiSelect: z.boolean().optional(),
+}).superRefine((question, context) => {
+  if (question.multiSelect === true && question.options === undefined)
+    context.addIssue({
+      code: "custom",
+      message: "multiSelect needs options",
+      path: ["multiSelect"],
+    });
+});
 
 export const ask_person = defineAgentTool({
   name: "ask_person",

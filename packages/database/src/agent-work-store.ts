@@ -1,4 +1,5 @@
 import {
+  requestFormAnswersProblem,
   AgentConnectionIdSchema,
   AgentOperationTargetSchema,
   agentWorkIdleMs,
@@ -1074,12 +1075,12 @@ export async function respondToAgentOperation(
         response.kind !== "form" ||
         Object.keys(response.answers).length !== 1 ||
         answers?.length !== 1 ||
-        !field.choices?.some(({ value }) => value === answers[0])
+        requestFormAnswersProblem([field], response.answers, response.attachments) !== null
       )
         throw new OpensteerError({
           code: "bad_request",
           message:
-            "Choose an answer shown on the Request. Enter passwords or codes only in the page.",
+            "Give one answer that fits the question. Enter passwords or codes only in the page.",
         });
       allowedResponse = true;
     } else {

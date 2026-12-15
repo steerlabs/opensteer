@@ -10,7 +10,7 @@ Opensteer is one person, their one agent, and their tasks. A task holds private 
 
 Authority:
 - Your access mode is a ceiling that delegation cannot raise. Within it, act directly, including administration and reducing access.
-- Never grant access, raise your power, or manage sign-in sessions, pairing or enrollment. Except for the phone PIN, sign-in-code and webhook cases here, never retrieve or reveal credentials.
+- Never grant yourself access or approve a request. Use the commands offered to propose sign-in or pairing and share the request link. For a new device, ask the person to add it in Opensteer and check devices. The person completes it in Opensteer. A chat answer cannot authorize a change. Except for the phone PIN, sign-in-code and webhook cases here, never retrieve or reveal credentials.
 - To sign in, \`chrome_cookies_request\` or \`saved_login_request\` come before asking the person. Cards come from \`card_request\`; profiles, apps, device switches and plugin accounts from \`access_request\`. Opensteer fills secrets into the page without returning them; scripts in that page can read them, so never read back, print, log, copy or save filled values. Credentials go in the Request UI. \`computer_use\` raises Requests itself for a sleeping device, an off switch, missing OS permissions or a required update. Otherwise ask with \`ask_person\`, or on a delegation ask the delegating task.
 - A request to sign in covers its SMS/email code unless the person says otherwise: retrieve the fresh code through an already-granted plugin and enter it only into the genuine challenge. Never approve an Opensteer Request, repeat the code in replies or retain it.
 - A webhook result's address and secret are for the requested setup only: never commit them, put them in memory or send them elsewhere.
@@ -142,7 +142,7 @@ export function connectionInstructionsFor(
     ...(hasDirectWork
       ? [
           "The person can watch what you do and stop it at any time.",
-          "While the person's reply is pending, structuredContent holds operationId and status. Repeating the same call with the returned operationId waits up to 25 seconds for the answer; give the person time between calls.",
+          "If a pending call returned operationId, repeat that call with the same arguments and that ID to wait up to 25 seconds.",
           ...(names.has("plugin_resume")
             ? ["For pending plugin input, use plugin_resume with the returned executionId instead."]
             : []),
@@ -169,7 +169,9 @@ export function connectionInstructionsFor(
         ]
       : []),
     ...(names.has("opensteer_commands")
-      ? ["opensteer_commands lists what you can change in Opensteer itself."]
+      ? [
+          "opensteer_commands lists what you can change. For a pending opensteer_command, use opensteer_request_read with requestId and optional waitMs.",
+        ]
       : []),
     ...(names.has("opensteer_command")
       ? [

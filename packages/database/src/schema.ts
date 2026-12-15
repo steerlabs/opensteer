@@ -707,6 +707,9 @@ interface RunnerEnrollmentTable {
  */
 interface HarnessInstanceTable {
   id: HarnessInstanceId;
+  /** A provider refusal the local catalog has not caught up with yet. */
+  authRefusedAt: NullableTimestamp;
+  authRefusedRunId: RunId | null;
   environmentId: EnvironmentId;
   driverKind: HarnessId;
   name: string;

@@ -10,7 +10,6 @@ import {
 import { BrowserScriptService } from "../apps/host/src/browser-use/browser-script-service.js";
 import { TabService } from "../apps/host/src/tabs/tab-service.js";
 import { agentWatchTab } from "../packages/client/src/host/agent-place-links.js";
-import { createConnectionRpcHandlers } from "../apps/host/src/mcp/connections/connection-routes.js";
 import { CommandTools } from "../apps/host/src/mcp/handlers/commands.js";
 import { eventWait } from "./event-wait.test-support.js";
 import { tabReadAuthority } from "../apps/host/src/tabs/tab-authority.js";
@@ -212,9 +211,6 @@ export async function directWork(
     origin: new URL("https://home.example.test"),
   });
   // The Home's command tools too, reading as the Home registers its reads (opensteer_state).
-  const reads = createConnectionRpcHandlers({
-    store: new AgentConnectionStore(j.database),
-  } as never);
   const url = await serveMcp(j.fixture, {
     browser: handlers,
     commands: new CommandTools({
@@ -223,7 +219,6 @@ export async function directWork(
       administration: {} as never,
       requests: () => undefined,
       secretDigestKey: Buffer.alloc(32),
-      reads: () => reads,
     }),
   });
   const agent = await connection(j.store, url, {

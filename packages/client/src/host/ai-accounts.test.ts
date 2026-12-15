@@ -5,6 +5,7 @@ import {
   accountCreateRequest,
   addAccountComplete,
   aiEngineAccountLine,
+  aiEngineAccountRow,
   aiEngineActions,
   endpointAccountName,
   engineGroups,
@@ -447,6 +448,37 @@ describe("an AI engine row's actions", () => {
   const labels = (actions: ReturnType<typeof aiEngineActions>) => ({
     menu: actions.menu.map(({ id }) => id),
     primary: actions.primary?.id ?? null,
+  });
+
+  it("offers sign-in after a provider refusal even if the local catalog is ready", () => {
+    const catalog = {
+      ...ready([model("sample")]),
+      setupMethods: [
+        {
+          kind: "device-code",
+          label: "Plan",
+          methodId: "plan",
+          connectionSlot: "primary",
+        } as const,
+      ],
+    };
+    const input = {
+      environment,
+      catalog,
+      profile: { ...profile, reportedSignedOut: true },
+      source: null,
+    };
+    expect(aiEngineActions({ ...input, setupOpenable: true }).primary?.id).toBe("sign-in");
+    expect(
+      aiEngineAccountRow({ ...input, engineName: "Engine", unavailableReason: null }),
+    ).toMatchObject({
+      line: null,
+      status: { label: "Sign in required" },
+    });
+    expect(
+      aiEngineAccountRow({ ...input, profile, engineName: "Engine", unavailableReason: null })
+        .status,
+    ).toBeNull();
   });
 
   it("leads with setting up models only when a context size would make one usable", () => {

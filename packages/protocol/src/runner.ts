@@ -1095,6 +1095,9 @@ export const HarnessInstanceCatalogSchema = z.discriminatedUnion("status", [
     lightModel: DelegationModelChoiceSchema.optional(),
     models: z.array(HarnessModelDescriptorSchema).min(1).max(maxHarnessModelsPerCatalog),
     status: z.literal("ready"),
+    /** Wire only. Elapsed time since this Runner observed a successful
+     * sign-in. The Home consumes this proof before storing the catalog. */
+    signInAgeMs: z.int().nonnegative().optional(),
     steering: z.boolean().default(false),
     /**
      * Projected continuation keys this profile's native session store answered
@@ -2038,6 +2041,8 @@ export const RunnerChallengeSchema = z.object({
   usageWindowProviderIds: z.literal(true).optional(),
   /** Advertised by Hosts whose strict `runner.harness-catalog` schema accepts `reconciled`. */
   harnessCatalogReconciled: z.literal(true).optional(),
+  /** Older Hosts strictly parse catalogs and cannot accept sign-in evidence. */
+  catalogSignInAge: z.literal(true).optional(),
   /**
    * Kept for 0.1.808: advertised by Hosts that read `confirmed` on `runner.integrations.mcp.closed`.
    * A Runner sends `confirmed` only to one of them; a 0.1.808 Home's strict schema refuses it.

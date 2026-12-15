@@ -71,7 +71,7 @@ export type ThreadServiceStore = Pick<
 > & {
   readonly requests?: Pick<
     OpensteerStore["requests"],
-    "mayHavePendingHomeAuth" | "settleHomeAuthForHarness"
+    "mayNeedHomeAuth" | "settleHomeAuthForHarness"
   >;
 };
 export class ThreadService {
@@ -390,7 +390,7 @@ export class ThreadService {
     });
     if (
       thread.harnessInstanceId !== command.harnessInstanceId &&
-      this.options.store.requests?.mayHavePendingHomeAuth(thread.harnessInstanceId)
+      this.options.store.requests?.mayNeedHomeAuth(thread.harnessInstanceId)
     ) {
       const { requests } = await this.options.store.requests.settleHomeAuthForHarness(
         thread.harnessInstanceId,

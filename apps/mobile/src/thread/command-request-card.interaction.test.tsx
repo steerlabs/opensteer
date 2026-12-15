@@ -1,6 +1,10 @@
 // @vitest-environment happy-dom
 import { MockHostClient } from "@opensteer/client/mock";
-import { commandRequestView, type RequestView } from "@opensteer/client/host";
+import {
+  commandRequestView,
+  threadPlacementOptions,
+  type RequestView,
+} from "@opensteer/client/host";
 import type { CommandRequestPart } from "@opensteer/core";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -18,6 +22,18 @@ const scroller = vi.hoisted(() => ({
   },
 }));
 const navigation = vi.hoisted(() => ({ navigate: vi.fn() }));
+vi.mock("../tabs/viewer-open.js", () => ({ useShowTab: () => navigation.navigate }));
+// The native modal itself has a separate interaction suite. Keep the real
+// sign-in session, catalog and dispatch in the card test.
+vi.mock("../screens/account-sign-in-sheet.js", () => ({
+  AccountSignInSheet: ({ title, onShowTab }: { title: string; onShowTab?: unknown }) => (
+    <div role="dialog" data-browser={!!onShowTab}>
+      {title}
+    </div>
+  ),
+  AccountSignInAside: () => null,
+  AccountSignInStep: () => null,
+}));
 vi.mock("../navigation-ref.js", () => ({
   navigationRef: { isReady: () => true, navigate: navigation.navigate },
 }));
@@ -166,6 +182,65 @@ const press = async (node: HTMLElement, label: string) =>
   });
 
 describe("a command an agent proposed, on the phone", () => {
+  it("opens the sign-in sheet for the requested account on tap without approving any command", async () => {
+    const host = new MockHostClient({ latencyMs: 0 });
+    host.connection.start();
+    await vi.waitFor(() => expect(host.connection.getSnapshot().phase).toBe("ready"), {
+      timeout: 3000,
+    });
+    const snap = host.getSnapshot();
+    const target = threadPlacementOptions(snap.environments, snap.harnesses).find(
+      (item) =>
+        item.setupAvailable &&
+        item.harnessAuthenticationAllowed &&
+        item.setupMethods.some((method) => method.kind === "device-code"),
+    );
+    if (!target) throw new Error("Fixture needs a sign-in capable account");
+    const { environmentId, harnessInstanceId } = target;
+    const type = "harness.authentication.begin";
+    const dispatch = vi.spyOn(host, "dispatch");
+    const node = await mount(host, {
+      ...request,
+      command: { ...part, type, command: { type, environmentId, harnessInstanceId } },
+    });
+    expect(node.querySelector('[aria-label="Allow"]')).toBeNull();
+    expect(dispatch).not.toHaveBeenCalled();
+    await press(node, `Sign in to ${target.accountName}`);
+    expect(node.querySelector('[role="dialog"]')?.textContent).toContain(target.engineName);
+    expect(node.querySelector('[role="dialog"]')?.getAttribute("data-browser")).toBe("true");
+    await vi.waitFor(() =>
+      expect(dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type,
+          environmentId,
+          harnessInstanceId,
+          methodId: "device-code",
+          connectionSlot: "primary",
+        }),
+      ),
+    );
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("directs desktop interface review to a computer without offering a phone override", async () => {
+    const type = "ui.activate";
+    const node = await mount(new MockHostClient(), {
+      ...request,
+      command: {
+        ...part,
+        type,
+        command: {
+          type,
+          platform: "web",
+          buildId: "uib_00000000-0000-4000-8000-000000000001",
+          expectedActiveBuildId: null,
+        },
+      },
+    });
+    expect(node.textContent).toContain("Open this request on a computer");
+    expect(node.querySelector('[aria-label="Allow"]')).toBeNull();
+    expect(node.querySelector('[aria-label="Review interface"]')).toBeNull();
+  });
   it("shows every argument whole, what the Home knows beside it, and the agent's words apart", async () => {
     const node = await mount(new MockHostClient());
     const row = (path: string) =>
@@ -272,6 +347,49 @@ describe("a command an agent proposed, on the phone", () => {
     await arm();
     expect(approve()).toBe(false);
   });
+
+  it.each([
+    {
+      goal: {
+        type: "plugins.webhook.setup.complete",
+        pluginId: "plg_mail",
+        webhookId: "whk_inbox",
+      },
+      label: "Set up webhook",
+      screen: "PluginDetail",
+    },
+    {
+      goal: {
+        type: "plugins.account.link",
+        pluginId: "plg_mail",
+        requirement: "inbox",
+        scope: "user",
+      },
+      label: "Connect account",
+      screen: "PluginConnect",
+    },
+  ])(
+    "opens $screen at the requested plugin and target without generic approval",
+    async ({ goal, label, screen }) => {
+      const host = new MockHostClient();
+      const dispatch = vi.spyOn(host, "dispatch");
+      const { type, ...target } = goal;
+      const node = await mount(host, {
+        ...request,
+        command: { ...part, type, command: goal, editor: { screen: "plugin" } },
+      } as unknown as RequestView);
+      expect(node.querySelector('button[aria-label="Allow"]')).toBeNull();
+      expect(node.querySelector('button[aria-label="I did it myself"]')).toBeNull();
+      await press(node, label);
+      await vi.waitFor(() =>
+        expect(navigation.navigate).toHaveBeenCalledWith(screen, {
+          deploymentId: "dep_1",
+          ...target,
+        }),
+      );
+      expect(dispatch).not.toHaveBeenCalled();
+    },
+  );
 
   it("offers no Approve for a command that carries a secret: its own screen, I did it myself, or Decline", async () => {
     const host = new MockHostClient();

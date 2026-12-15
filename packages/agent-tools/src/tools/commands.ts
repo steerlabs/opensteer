@@ -1,18 +1,24 @@
-import { RequestIdSchema, ThreadIdSchema } from "@opensteer/core";
+import {
+  commandRequestOutcomeSchema,
+  HarnessInstanceIdSchema,
+  RequestIdSchema,
+  ThreadIdSchema,
+} from "@opensteer/core";
 import { z } from "zod";
 import { defineAgentTool } from "../registry.js";
+import { AgentLinkSchema } from "./agent-links.js";
 
 /**
  * How the Home answers a command for this caller: it runs, it asks the person, or it depends.
  * `ask in person`: it always asks, and the person approves it only at one of their own devices.
  */
-const CommandAnswerSchema = z.enum(["now", "ask", "now or ask", "ask in person"]);
+const CommandAnswerSchema = z.enum(["now", "ask", "now or ask", "ask in person", "person action"]);
 
 export const opensteer_commands = defineAgentTool({
   name: "opensteer_commands",
   title: "List what you can change",
   description:
-    "List what you can change in Opensteer: no input lists families, family lists its commands (each runs now, asks the person, or asks in person: approved only at their own device), type gives one command's input. A command not listed is unavailable. Current setup is in opensteer_state.",
+    "List families, pass family for offered commands, or type for inputs and where to find IDs. Now runs directly. Ask requires approval. Ask in person requires presence. Person action creates a request the person completes on their own screen. Use opensteer_state for current facts.",
   input: z.strictObject({
     family: z.string().min(1).max(40).optional(),
     type: z.string().min(1).max(100).optional(),
@@ -39,6 +45,7 @@ export const opensteer_commands = defineAgentTool({
       title: z.string(),
       answer: CommandAnswerSchema,
       input: z.record(z.string(), z.unknown()),
+      sources: z.record(z.string(), z.string()).optional(),
     }),
   ]),
   access: "read",
@@ -57,6 +64,12 @@ export const opensteer_command = defineAgentTool({
       .optional(),
     reason: z.string().trim().min(1).max(500).optional(),
     withdraw: RequestIdSchema.optional(),
+    onPending: z
+      .enum(["hold", "notify", "return"])
+      .optional()
+      .describe(
+        "In a task, hold waits here (default), notify returns now and continues the task on settlement, return leaves follow-up to you. Reusing an open request keeps its original notification choice.",
+      ),
     taskId: ThreadIdSchema.optional().describe("Ignored. Kept so older prompts still work."),
   }),
   output: z.union([
@@ -64,6 +77,9 @@ export const opensteer_command = defineAgentTool({
     z.object({
       status: z.literal("pending"),
       requestId: RequestIdSchema,
+      link: AgentLinkSchema,
+      waitingFor: z.enum(["approval", "person-action"]),
+      onPending: z.enum(["hold", "notify", "return"]),
       next: z.string(),
     }),
     z.object({
@@ -75,7 +91,7 @@ export const opensteer_command = defineAgentTool({
     z.object({
       status: z.literal("answered"),
       requestId: RequestIdSchema,
-      outcome: z.object({ status: z.string() }).catchall(z.unknown()),
+      outcome: commandRequestOutcomeSchema,
     }),
   ]),
   access: "write",
@@ -90,8 +106,12 @@ export const stateAreas = [
   "ui",
   "connections",
   "devices",
+  "device-apps",
   "chats",
   "engines",
+  "sessions",
+  "browser-sources",
+  "remote-access",
   "requests",
   "activity",
   "problems",
@@ -114,13 +134,11 @@ export function connectionStateAreas(
   return stateAreas.filter((area) => {
     if (area === "chats" || area === "view") return false;
     if (grant.scope === "everything") return true;
-    if (area === "settings" || area === "engines" || area === "problems" || area === "ui")
-      return false;
     if (area === "devices")
       return grant.resources.some((resource) =>
         ["computer-app", "device", "device-apps", "guest-browser"].includes(resource.kind),
       );
-    return true;
+    return area === "connections" || area === "requests" || area === "activity";
   });
 }
 
@@ -132,8 +150,14 @@ const stateAreaWords: Readonly<Record<StateArea, string>> = {
   connections:
     "connections: connected agents (other AI apps the person connected) and what each may use.",
   devices: "devices: devices and what each allows.",
+  "device-apps":
+    "device-apps: app connections, grants, pending setup requests and enablement settings for plugins, apps and skills.",
   chats: "chats: chat accounts/chats.",
-  engines: "engines: AI accounts.",
+  engines:
+    "engines: AI accounts, connections, sign-in methods and each connected computer’s drivers, sources, install and update status. Pass modelPage with harnessInstanceId and optional offset for native model IDs.",
+  sessions: "sessions: signed-in devices and session IDs.",
+  "browser-sources": "browser-sources: paired Chrome sources and connectivity.",
+  "remote-access": "remote-access: mode, reachability and current operation.",
   requests: "requests: what waits for the person and the results of recent approvals and declines.",
   activity: "activity: agent actions.",
   problems: "problems: what is going wrong with this Home.",
@@ -158,32 +182,55 @@ export function connectionStateDescription(
   return [stateLead, ...words].join(" ");
 }
 
+const baseStateInput = z
+  .strictObject({
+    area: z.enum(stateAreas),
+    connectionId: z
+      .string()
+      .min(1)
+      .max(255)
+      .optional()
+      .describe("For connections, read this connection's activity."),
+    before: z
+      .string()
+      .max(255)
+      .optional()
+      .describe("Page through a connection's activity using nextBefore."),
+  })
+  .refine(
+    ({ area, connectionId, before }) =>
+      (connectionId === undefined && before === undefined) ||
+      (area === "connections" && connectionId !== undefined),
+    "Activity pagination requires a connectionId in the connections area.",
+  );
+const stateInput = baseStateInput
+  .safeExtend({
+    modelPage: z
+      .strictObject({
+        harnessInstanceId: HarnessInstanceIdSchema,
+        offset: z.number().int().nonnegative().optional(),
+      })
+      .optional(),
+  })
+  .refine(
+    ({ area, modelPage }) => !modelPage || area === "engines",
+    "modelPage requires the engines area.",
+  );
+
+export function stateInputFor(areas: readonly StateArea[]) {
+  const base = areas.includes("engines") ? stateInput : baseStateInput;
+  return base.safeExtend({ area: z.enum(areas) });
+}
+
 export const opensteer_state = defineAgentTool({
   name: "opensteer_state",
   title: "See what is set up",
-  description:
-    "See what is set up in Opensteer now, as the person's apps show it, cut to what you may see. connections: connected agents (the other AI apps the person connected) and what each may use. Pass connectionId for its activity and before for its next page. devices: the person's devices and what each allows. chats: chat accounts and their chats. engines: AI engine accounts. requests: what waits for the person and what happened after recent approvals and declines. activity: what agents did. problems: what is going wrong with this Home. settings: owner name, model and access defaults, quietTaskDays and idleCompactionPolicy. view: during a live call, the foreground screen, visible IDs in order, atSpeech if the person moved, and current actions for show_to_person. ui: Home source revision and interface builds. Read here what another agent, a device or a chat can use. An area you cannot see is unavailable.",
-  input: z
-    .strictObject({
-      area: z.enum(stateAreas),
-      connectionId: z
-        .string()
-        .min(1)
-        .max(255)
-        .optional()
-        .describe("For connections, read this connection's activity."),
-      before: z
-        .string()
-        .max(255)
-        .optional()
-        .describe("Page through a connection's activity using nextBefore."),
-    })
-    .refine(
-      ({ area, connectionId, before }) =>
-        (connectionId === undefined && before === undefined) ||
-        (area === "connections" && connectionId !== undefined),
-      "Activity pagination requires a connectionId in the connections area.",
-    ),
+  description: [
+    stateLead,
+    ...stateAreas.map((area) => stateAreaWords[area]),
+    "Use connectionId for its activity and before for the next page. During a live call, view includes visible IDs, atSpeech and the current actions for show_to_person.",
+  ].join(" "),
+  input: stateInput,
   output: z.object({ area: z.string(), view: z.record(z.string(), z.unknown()) }),
   access: "read",
   callers: ["run", "program", "connection"] as const,

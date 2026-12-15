@@ -18,6 +18,7 @@ import { useReduceMotion } from "../ui/reduce-motion.js";
 import { TaskMark } from "../ui/task-mark.js";
 import { waitingQuestion } from "./docked-requests.js";
 import { CommandRequestCard } from "./command-request-card.js";
+import type { OpenAccountSignIn } from "../screens/use-account-sign-in.js";
 import { QuestionRequestCard } from "./question-card.js";
 import { RequestCard } from "./request-card.js";
 import { RequestSource } from "./request-tray.js";
@@ -87,6 +88,7 @@ export function WaitingQuestions(props: {
 
 /** A question answered as the Thread that asked it, through that Thread's mutation gate. */
 export function QuestionCard(props: {
+  readonly onSignIn?: OpenAccountSignIn;
   readonly canRespond: boolean;
   readonly deploymentId: string;
   readonly drafts: ThreadDraftStore;
@@ -127,6 +129,7 @@ export function QuestionCard(props: {
       {command ? (
         <CommandRequestCard
           deploymentId={props.deploymentId}
+          onSignIn={props.onSignIn}
           disabled={!props.canRespond || props.surface.denied !== null}
           hostClient={props.hostClient}
           key={props.surface.request.id}

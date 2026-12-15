@@ -88,16 +88,22 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
       "card_request",
       "computer_use",
       "discover",
+      "opensteer_automation_list",
+      "opensteer_automation_read",
       "opensteer_command",
       "opensteer_commands",
+      "opensteer_plugin_catalog",
+      "opensteer_request_read",
       "opensteer_state",
       "opensteer_task_create",
       "opensteer_task_interrupt",
+      "opensteer_task_queue",
       "opensteer_task_read",
       "opensteer_task_send",
       "opensteer_task_wait",
       "plugin_call",
       "plugin_execute",
+      "plugin_resources",
       "plugin_resume",
       "saved_login_request",
     ]);
@@ -529,12 +535,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
       userId: f.userId,
       accessMode: "full-access",
     });
-    for (const name of [
-      "opensteer_ai_account_list",
-      "opensteer_request_list",
-      "opensteer_automation_list",
-      "computer_apps",
-    ]) {
+    for (const name of ["opensteer_ai_account_list", "opensteer_request_list", "computer_apps"]) {
       await expectUnknownTool(agent.client, name);
       const result = await native.callTool({ name, arguments: {} });
       expect(result.isError, `${name}: ${toolErrors.join("\n")}`).not.toBe(true);
@@ -746,9 +747,32 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
       });
     expect(await queue()).toMatchObject({ paused: true });
     await expectUnknownTool(agent.client, "opensteer_task_resume", task);
-    await expectUnknownTool(agent.client, "opensteer_task_queue", { ...task, action: "resume" });
     const sent = await send(agent, f.thread.id, "wait-while-paused");
     expect(sent.isError).not.toBe(true);
+    const items = await queue();
+    const messageId = items.items[0]!.message.id;
+    const callQueue = (input: Record<string, unknown>) =>
+      agent.client.callTool({
+        name: "opensteer_task_queue",
+        arguments: { ...task, ...input },
+      });
+    const listed = await callQueue({ action: "list" });
+    expect(listed.structuredContent, JSON.stringify(listed.content)).toMatchObject({
+      paused: true,
+      items: [{ messageId, revision: 0 }],
+    });
+    for (const input of [
+      { action: "resume" },
+      { action: "cancel", messageId },
+      { action: "move", messageId, beforeMessageId: null },
+      { action: "steer", messageId, expectedRunId: f.run.id },
+      { action: "list", messageId },
+    ]) {
+      const refused = await callQueue(input);
+      expect(refused.isError).toBe(true);
+      expect(refused.structuredContent).toMatchObject({ error: { code: "invalid_input" } });
+    }
+    expect(await queue()).toEqual(items);
     expect(sent.structuredContent).toMatchObject({ disposition: "pending", runId: null });
     expect(await queue()).toMatchObject({
       paused: true,
@@ -1212,7 +1236,13 @@ describeStore("connection grants and lineage", (it) => {
       listed.filter(
         (name) =>
           name.startsWith("opensteer_") &&
-          !["opensteer_commands", "opensteer_command", "opensteer_state"].includes(name),
+          ![
+            "opensteer_commands",
+            "opensteer_command",
+            "opensteer_state",
+            "opensteer_request_read",
+            "opensteer_plugin_catalog",
+          ].includes(name),
       ),
     ).toEqual([]);
     for (const name of [
@@ -1312,9 +1342,17 @@ describeStore("connection grants and lineage", (it) => {
     expect(pending.structuredContent).toMatchObject({ pendingRequest: { id: owned.request.id } });
     expect(JSON.stringify(pending)).not.toContain(owners.request.id);
     await expectUnknownTool(agent.client, "opensteer_request_list");
-    await expectUnknownTool(agent.client, "opensteer_request_read", {
-      requestId: owners.request.id,
+    const readRequest = (requestId: string) =>
+      agent.client.callTool({
+        name: "opensteer_request_read",
+        arguments: { requestId },
+      });
+    expect((await readRequest(owned.request.id)).structuredContent).toMatchObject({
+      request: { id: owned.request.id },
     });
+    const unseen = await readRequest(owners.request.id);
+    expect(unseen.isError).toBe(true);
+    expect(unseen).toEqual(await readRequest(createId("request")));
 
     const triggers = new TriggerStore(database);
     const lineage = await triggers.create({
@@ -1332,7 +1370,23 @@ describeStore("connection grants and lineage", (it) => {
       { id: lineage.trigger.id, originConnectionId: agent.id },
       { id: owner.trigger.id, originConnectionId: null },
     ]);
-    await expectUnknownTool(agent.client, "opensteer_automation_list");
+    const direct = await agent.client.callTool({
+      name: "opensteer_automation_list",
+      arguments: {},
+    });
+    expect(direct.structuredContent).toMatchObject({ automations: [{ id: lineage.trigger.id }] });
+    expect(JSON.stringify(direct)).not.toContain(owner.trigger.id);
+    const readAutomation = (automationId: string) =>
+      agent.client.callTool({
+        name: "opensteer_automation_read",
+        arguments: { automationId },
+      });
+    expect((await readAutomation(lineage.trigger.id)).structuredContent).toMatchObject({
+      automation: { id: lineage.trigger.id },
+    });
+    const unseenAutomation = await readAutomation(owner.trigger.id);
+    expect(unseenAutomation.isError).toBe(true);
+    expect(unseenAutomation).toEqual(await readAutomation(createId("trigger")));
     const scopedRun = await runClient(
       await serveMcp(storeFixture, {
         runScope: fixtureRunScope({ ...f, ...active, threadId: own }),
@@ -1349,7 +1403,6 @@ describeStore("connection grants and lineage", (it) => {
       (requestIds.structuredContent as { requests: { id: string }[] }).requests.map(({ id }) => id),
     ).toEqual([owned.request.id]);
     for (const [name, args] of [
-      ["opensteer_automation_read", { automationId: owner.trigger.id }],
       ["opensteer_automation_control", { automationId: owner.trigger.id, action: "pause" }],
       [
         "opensteer_automation_update",

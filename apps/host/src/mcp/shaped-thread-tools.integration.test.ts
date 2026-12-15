@@ -1229,6 +1229,14 @@ describeStore("shaped agent task tools", (it) => {
         }),
         operationKey: randomUUID(),
       });
+    const activity = await s.product.opensteer_task_read({
+      caller: s.caller,
+      input: opensteer_task_read.input.parse({ taskId: f.thread.id, view: "activity" }),
+      operationKey: randomUUID(),
+    });
+    expect(ThreadReadOutputSchema.parse(productToolOutput(activity)).items).toContainEqual(
+      expect.objectContaining({ type: "node.started", subagentId: nodeId }),
+    );
     const page = await read();
     expect(ThreadReadOutputSchema.parse(productToolOutput(page)).subagent).toMatchObject({
       id: nodeId,
@@ -2308,13 +2316,18 @@ describeStore("shaped agent task tools", (it) => {
         isError: true,
         structuredContent: { error: { code: "not_found" } },
       });
-      for (const [name, input] of [
-        ["opensteer_task_configure", { modelSelection: testModelSelection }],
-        ["opensteer_task_queue", { action: "list" }],
-      ] as const)
-        expect(JSON.stringify(await mcp.callToolResult("token", name, input, options))).toBe(
-          JSON.stringify(absent),
-        );
+      expect(
+        await mcp.callToolResult(
+          "token",
+          "opensteer_task_configure",
+          { modelSelection: testModelSelection },
+          options,
+        ),
+      ).toEqual(absent);
+      // Connections may list a named task's queue. Unlike a Run, they have no default task.
+      expect(
+        await mcp.callToolResult("token", "opensteer_task_queue", { action: "list" }, options),
+      ).toMatchObject({ isError: true, structuredContent: { error: { code: "invalid_input" } } });
     } finally {
       await mcp.close();
     }
@@ -2358,6 +2371,7 @@ describeStore("shaped agent task tools", (it) => {
     expect(queue.items).toContainEqual(
       expect.objectContaining({
         messageId: sent.messageId,
+        revision: 0,
         link,
         preview: label.slice(0, 500),
         truncated: true,
@@ -3418,7 +3432,7 @@ describeStore("person tools from delegated work", (it) => {
       administration: {} as never,
       secretDigestKey: Buffer.alloc(32, 0x33),
       // The person sees nothing of their own here: what each caller lists is its own page.
-      reads: () => ({ "requests.list": async () => ({ ok: true, data: { requests: [] } }) }),
+      reads: () => ({ requests: async () => [] }),
     });
     const listed = async (caller: AgentCaller) => {
       const state = (await tools.opensteer_state({

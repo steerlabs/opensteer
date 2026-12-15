@@ -25,6 +25,7 @@ import {
 import { directOutcomeUnknown, projectDirectPluginTools } from "./local-tool-results.js";
 import {
   agentDefinitions,
+  sharedWebhook,
   agentScheduledRun,
   agentWorkflowRun,
   detailSection,
@@ -2261,17 +2262,52 @@ export async function startEngine(
                 ...(yield* definitions("workflows.list")),
               };
             }
-            if (input.resource === "webhooks") return yield* engine.webhooks.list({ app });
+            // Connected callers and tasks under selected grants can identify the
+            // resource they manage without learning linked accounts or owner IDs.
+            const shared = permission.connected || permission.visible !== undefined;
+            if (input.resource === "webhooks") {
+              const webhooks = yield* engine.webhooks.list({ app });
+              return shared ? webhooks.map(sharedWebhook) : webhooks;
+            }
             const page = yield* scheduledRunPage(composed.sql, {
               app,
               owner,
               limit: 20,
               ...cursor,
             });
+            const schedules = input.cursor
+              ? undefined
+              : yield* engine.schedules.list({ app, owner });
             return {
               ...(yield* definitions("schedules.definitions")),
-              ...(input.cursor ? {} : { schedules: yield* engine.schedules.list({ app, owner }) }),
-              runs: page.runs.map(agentScheduledRun),
+              ...(schedules
+                ? {
+                    schedules: shared
+                      ? schedules.map(
+                          ({
+                            id,
+                            name,
+                            enabled,
+                            timing,
+                            nextAt,
+                            activeRun,
+                            accountRequired,
+                            reconnectAccount,
+                          }) => ({
+                            id,
+                            name,
+                            enabled,
+                            timing,
+                            nextAt,
+                            activeRun,
+                            accountRequired,
+                            needsReconnect: !!reconnectAccount,
+                          }),
+                        )
+                      : schedules,
+                  }
+                : {}),
+              runs: page.runs.map((run) => agentScheduledRun(run, shared)),
               ...(page.next ? { next: page.next } : {}),
             };
           }

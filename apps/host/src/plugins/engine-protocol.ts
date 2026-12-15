@@ -156,6 +156,7 @@ export const EngineAccountMetadataSchema = z.object({
       requirement: id,
       scope: z.enum(["app", "user"]),
       account: id,
+      linkedAt: z.number().optional(),
       current: z.boolean(),
       label: z.string().optional(),
       identity: z.string().optional(),

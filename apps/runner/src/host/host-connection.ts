@@ -958,6 +958,7 @@ export class ReconnectingHostConnection {
         mcpClosedConfirmed,
         supportsHarnessCatalogReconciled,
         supportsUsageWindowProviderIds,
+        supportsCatalogSignInAge,
         welcome,
       } = await this.#authenticate(
         socket,
@@ -1012,7 +1013,7 @@ export class ReconnectingHostConnection {
         sink,
         iterator,
         welcome,
-        { supportsHarnessCatalogReconciled, supportsUsageWindowProviderIds },
+        { supportsHarnessCatalogReconciled, supportsUsageWindowProviderIds, supportsCatalogSignInAge },
         handlers,
         AbortSignal.any([signal, connectionLifetime.signal]),
       );
@@ -1075,6 +1076,7 @@ export class ReconnectingHostConnection {
     readonly mcpClosedConfirmed: boolean;
     readonly supportsHarnessCatalogReconciled: boolean;
     readonly supportsUsageWindowProviderIds: boolean;
+    readonly supportsCatalogSignInAge: boolean;
     readonly welcome: Extract<HostToRunnerMessage, { readonly type: "host.welcome" }>;
   }> {
     const first = await nextHostMessage(iterator, signal, "Host did not issue a Runner challenge");
@@ -1183,6 +1185,7 @@ export class ReconnectingHostConnection {
       mcpClosedConfirmed: first.mcpClosedConfirmed === true,
       supportsHarnessCatalogReconciled,
       supportsUsageWindowProviderIds,
+      supportsCatalogSignInAge: first.catalogSignInAge === true,
       welcome: response,
     };
   }
@@ -1817,6 +1820,7 @@ export class ReconnectingHostConnection {
     hostCapabilities: {
       readonly supportsHarnessCatalogReconciled: boolean;
       readonly supportsUsageWindowProviderIds: boolean;
+      readonly supportsCatalogSignInAge: boolean;
     },
     handlers: readonly {
       readonly handler: RunnerModuleHandler;
@@ -1850,6 +1854,7 @@ export class ReconnectingHostConnection {
           sink,
           supportsHarnessCatalogReconciled: hostCapabilities.supportsHarnessCatalogReconciled,
           supportsUsageWindowProviderIds: hostCapabilities.supportsUsageWindowProviderIds,
+          supportsCatalogSignInAge: hostCapabilities.supportsCatalogSignInAge,
         })
       : reachOnlyWorkSession(sink, undefined, hostCapabilities.supportsHarnessCatalogReconciled);
     this.#work = { socket, work };
@@ -2187,6 +2192,7 @@ interface AgentsWorkSessionOptions {
   readonly supportsHarnessCatalogReconciled?: boolean;
   /** False when connected to an older Host whose strict window schema predates `providerIds`. */
   readonly supportsUsageWindowProviderIds?: boolean;
+  readonly supportsCatalogSignInAge?: boolean;
 }
 
 /** One connection's worth of agent work: harness catalogs, commands, storage. */
@@ -2563,10 +2569,16 @@ export class AgentsWorkSession implements RunnerWorkSession {
     const response = attempt
       .then(async (result) => {
         if (this.#signal.aborted) return;
-        const wireCatalogs =
-          this.#options.supportsUsageWindowProviderIds === false
-            ? result.catalogs.map(stripUsageWindowProviderIds)
-            : [...result.catalogs];
+        const wireCatalogs = result.catalogs.map((item) => {
+          const catalog =
+            this.#options.supportsUsageWindowProviderIds === false
+              ? stripUsageWindowProviderIds(item)
+              : item;
+          if (!this.#options.supportsCatalogSignInAge || catalog.status !== "ready") return catalog;
+          // Measure at send time, including time spent inspecting or sharing a capture.
+          const signInAgeMs = runtime.signInAgeMs(catalog.harnessInstanceId, catalog.driverKind);
+          return signInAgeMs === undefined ? catalog : { ...catalog, signInAgeMs };
+        });
         await this.#options.sink.send({
           catalogs: wireCatalogs,
           ...(message.type === "host.reconcile-harnesses" &&

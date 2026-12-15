@@ -338,10 +338,11 @@ export async function listAgentHarnessInstancesForUser(
     readonly id?: HarnessInstanceId;
     readonly limit?: number;
   } = {},
-): Promise<readonly HarnessInstanceRecord[]> {
+): Promise<readonly (HarnessInstanceRecord & { readonly reportedSignedOut?: boolean })[]> {
   let query = database
     .selectFrom("harnessInstances")
-    .selectAll("harnessInstances")
+    .select(harnessInstanceColumns)
+    .select(sql<boolean>`auth_refused_at is not null`.as("reportedSignedOut"))
     .where("harnessInstances.removedAt", "is", null)
     .where(executionEnvironmentAdmitted(sql.ref("harnessInstances.environmentId"), userId))
     .orderBy("harnessInstances.id", "asc")
@@ -724,6 +725,7 @@ export async function recordHarnessCatalogs(
   database: Kysely<DatabaseSchema>,
   input: {
     readonly catalogs: readonly HarnessInstanceCatalog[];
+    readonly inspectedAt?: number;
     readonly environmentId: EnvironmentId;
     readonly expectedRevisions: ReadonlyMap<HarnessInstanceId, number>;
     /** Records nothing once this Runner connection generation is superseded. */
@@ -750,7 +752,15 @@ export async function recordHarnessCatalogs(
       return [];
     const harnesses = await transaction
       .selectFrom("harnessInstances")
-      .select(["driverKind", "enabled", "environmentId", "id", "removedAt", "runtimeRevision"])
+      .select([
+        "driverKind",
+        "enabled",
+        "environmentId",
+        "id",
+        "removedAt",
+        "runtimeRevision",
+        "authRefusedAt",
+      ])
       .where(
         "id",
         "in",
@@ -760,7 +770,7 @@ export async function recordHarnessCatalogs(
       .forNoKeyUpdate()
       .execute();
     const harnessesById = new Map(harnesses.map((harness) => [harness.id, harness]));
-    const currentCatalogs = catalogs.filter((catalog) => {
+    const accepted = catalogs.filter((catalog) => {
       const harness = harnessesById.get(catalog.harnessInstanceId);
       return (
         harness?.environmentId === input.environmentId &&
@@ -770,7 +780,7 @@ export async function recordHarnessCatalogs(
         harness.runtimeRevision === input.expectedRevisions.get(catalog.harnessInstanceId)
       );
     });
-    const replacements = currentCatalogs.filter(
+    const replacements = accepted.filter(
       (catalog): catalog is Extract<HarnessInstanceCatalog, { status: "ready" }> =>
         catalog.status === "ready" && catalog.supersededContinuationIdentities.length > 0,
     );
@@ -825,7 +835,30 @@ export async function recordHarnessCatalogs(
     }
     // Publish catalogs only after every affected Thread and provider row is fenced.
     const capturedAt = executionDate(transaction);
-    for (const catalog of currentCatalogs) {
+    const inspectedAt = input.inspectedAt ?? capturedAt.getTime();
+    const currentCatalogs: HarnessInstanceCatalog[] = [];
+    for (const observation of accepted) {
+      // A refusal overrides repeated local "ready" checks until the Runner
+      // catches up (requires sign-in) or proves it signed in after the refusal.
+      // Subtracting age at reply from the Home's request time gives a lower
+      // bound on completion without comparing two computers' clocks.
+      let proofAt = observation.status === "authentication-required" ? inspectedAt : undefined;
+      let catalog = observation;
+      if (observation.status === "ready" && observation.signInAgeMs !== undefined) {
+        const { signInAgeMs, ...snapshot } = observation;
+        catalog = snapshot;
+        if (input.inspectedAt !== undefined) proofAt = input.inspectedAt - signInAgeMs;
+      }
+      const refusedAt = harnessesById.get(catalog.harnessInstanceId)?.authRefusedAt;
+      if (refusedAt && proofAt !== undefined && refusedAt.getTime() < proofAt) {
+        await transaction
+          .updateTable("harnessInstances")
+          .set({ authRefusedAt: null, authRefusedRunId: null })
+          .where("id", "=", catalog.harnessInstanceId)
+          .execute();
+        mutation.bumpResource("harness");
+      }
+      currentCatalogs.push(catalog);
       await transaction
         .insertInto("harnessCatalogs")
         .values({
@@ -841,6 +874,14 @@ export async function recordHarnessCatalogs(
           }),
         )
         .execute();
+      // Only a capture that passed the Runner generation and revision fences
+      // can be evidence for a waiting Request, regardless of who refreshed it.
+      mutation.react({
+        type: "harnessCatalogRecorded",
+        harnessInstanceId: catalog.harnessInstanceId,
+        status: catalog.status,
+        inspectedAt,
+      });
     }
     if (currentCatalogs.length) {
       mutation.bumpResource("harness-catalog");

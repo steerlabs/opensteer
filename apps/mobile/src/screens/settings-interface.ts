@@ -2,12 +2,14 @@ import { useState } from "react";
 import {
   interfaceChangeScope,
   interfaceDraft,
+  interfaceReviewChoice,
+  type PersonalCommandAction,
   selectInterface,
   unwrapRpcResult,
   type HostClient,
 } from "@opensteer/client/host";
 import { usePhoneInterface, type PhoneInterface } from "../layout/phone-interface.js";
-import { notDone, settingsFooter, useScreenAction } from "../ui/client-feedback.js";
+import { notDone, readLine, settingsFooter, useScreenAction } from "../ui/client-feedback.js";
 import type { InterfaceSetting } from "./settings-form.types.js";
 
 /** The words for what the Home has chosen for this phone. */
@@ -44,7 +46,10 @@ export function interfaceSettingModel(phone: PhoneInterface): {
 type Switch = { expected: string | null; buildId: string | null };
 
 /** Both native settings forms use the same review and the Home's existing phone read. */
-export function useInterfaceSetting(hostClient: HostClient | null): InterfaceSetting | null {
+export function useInterfaceSetting(
+  hostClient: HostClient | null,
+  goal?: Extract<PersonalCommandAction, { type: "ui.activate" }>,
+): InterfaceSetting | null {
   const phone = usePhoneInterface(hostClient);
   const [review, setReview] = useState<(Switch & { client: HostClient }) | null>(null);
   const change = useScreenAction<Switch, void>(hostClient, "mobile-interface", {
@@ -70,10 +75,36 @@ export function useInterfaceSetting(hostClient: HostClient | null): InterfaceSet
       return { kind: "confirmed", value: undefined };
     },
   });
+  if (goal && phone.status === "failed")
+    return {
+      title: "Couldn’t check the sidebar",
+      detail: readLine(phone, phone.refresh)?.text ?? "Check your connection and try again.",
+      actions: [{ label: "Try again", disabled: false, onPress: phone.refresh }],
+      line: null,
+    };
   if (!hostClient || !phone.data || !phone.platforms) return null;
   const { mobile, web } = phone.platforms;
-  const model = interfaceSettingModel(phone.data);
+  const line = settingsFooter(change.line) ?? null;
   const expected = mobile.active?.buildId ?? null;
+  if (
+    goal?.platform === "mobile" &&
+    goal.buildId === expected &&
+    mobile.active?.compatible !== false
+  ) {
+    return { ...interfaceSettingModel(phone.data), actions: [], line };
+  }
+  const requested =
+    goal && goal.platform === "mobile"
+      ? interfaceReviewChoice({ platforms: phone.platforms }, goal)
+      : null;
+  if (goal && !requested)
+    return {
+      title: "Interface unavailable",
+      detail: "This selection has changed. Check the current interface in Settings.",
+      actions: [],
+      line,
+    };
+  const model = interfaceSettingModel(phone.data);
   const draft = interfaceDraft(mobile);
   const previous =
     mobile.supportsReview &&
@@ -84,7 +115,9 @@ export function useInterfaceSetting(hostClient: HostClient | null): InterfaceSet
         (!mobile.active || build.buildId === mobile.active.review?.replaces),
     );
   const pending = review?.client === hostClient && review.expected === expected ? review : null;
-  const candidate = [draft, previous].find((build) => build?.buildId === pending?.buildId);
+  const candidate = (requested ? [requested.build] : [draft, previous]).find(
+    (build) => build?.buildId === pending?.buildId,
+  );
   const action = (label: string, onPress: () => void) => ({
     label,
     disabled: change.running,
@@ -92,7 +125,6 @@ export function useInterfaceSetting(hostClient: HostClient | null): InterfaceSet
   });
   const choose = (label: string, buildId: string | null) =>
     action(label, () => setReview({ client: hostClient, expected, buildId }));
-  const line = settingsFooter(change.line) ?? null;
   if (pending && (candidate || pending.buildId === null)) {
     const sidebar = candidate?.review?.sidebar;
     const source = sidebar ? "Provided by " + sidebar.plugin + " using " + sidebar.tool + ". " : "";
@@ -123,6 +155,13 @@ export function useInterfaceSetting(hostClient: HostClient | null): InterfaceSet
       line,
     };
   }
+  if (requested)
+    return {
+      title: "Phone sidebar",
+      detail: interfaceChangeScope.mobile,
+      actions: [choose("Review interface", requested.build?.buildId ?? null)],
+      line,
+    };
   const other = interfaceDraft(web)
     ? " Review your desktop and web preview on a computer."
     : web.active?.compatible === false

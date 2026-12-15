@@ -1,4 +1,4 @@
-import { requestDecision } from "@opensteer/client/host";
+import { requestDecision, threadPlacementOptions } from "@opensteer/client/host";
 // @vitest-environment happy-dom
 import { controlledClientSession } from "@opensteer/client/test-support";
 import { DeviceIdSchema } from "@opensteer/core";
@@ -205,7 +205,44 @@ vi.mock("../markdown/markdown.js", () => ({
   Markdown: ({ text }: { text: string }) => <p>{text}</p>,
 }));
 // A question opens as its card, which question.interaction.test.tsx covers.
-vi.mock("./waiting-questions.js", () => ({ QuestionCard: () => null }));
+vi.mock("./waiting-questions.js", () => ({
+  QuestionCard: ({
+    onSignIn,
+    surface,
+  }: {
+    onSignIn: (input: unknown) => void;
+    surface: SurfaceModel;
+  }) => (
+    <button
+      onClick={() =>
+        onSignIn({
+          ...surface.request.command?.command,
+          title: "Sign in to Muse",
+          whereLabel: "Mac",
+        })
+      }
+    >
+      Sign in
+    </button>
+  ),
+}));
+vi.mock("../screens/account-sign-in-sheet.js", () => ({
+  AccountSignInSheet: () => <div>Nested modal</div>,
+  AccountSignInAside: () => null,
+  AccountSignInStep: ({
+    title,
+    onClose,
+    onShowTab,
+  }: {
+    title: string;
+    onClose: () => void;
+    onShowTab?: unknown;
+  }) => (
+    <button data-browser={!!onShowTab} onClick={onClose}>
+      {title}
+    </button>
+  ),
+}));
 vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
 vi.mock("../ui/sheet-bar.js", () => import("../../test-support/sheet-bar-mock.js"));
 vi.mock("react-native-safe-area-context", () => ({
@@ -1759,10 +1796,102 @@ describe("RequestSheetScreen opened from a link", () => {
   const settled = "req_0192f4a1-1111-4000-8000-000000000001";
   const threadId = "thr_00000000-0000-4000-8000-000000000003";
 
-  async function open(requestId: string, refreshing = false) {
+  async function open(
+    requestId: string,
+    refreshing = false,
+    signIn: boolean | "signed-out" = false,
+  ) {
     const host = new MockHostClient({ latencyMs: 0 });
     await host.load();
-    if (refreshing) {
+    const snapshot = host.getSnapshot();
+    const target = threadPlacementOptions(snapshot.environments, snapshot.harnesses).find(
+      (placement) =>
+        placement.setupAvailable &&
+        placement.harnessAuthenticationAllowed &&
+        placement.setupMethods.some((method) => method.kind === "device-code"),
+    );
+    if (signIn) {
+      if (!target) throw new Error("A device-code account is required");
+      const source = host.getThreadTranscript(threadId);
+      const account = { id: target.harnessInstanceId, environmentId: target.environmentId };
+      const type = "harness.authentication.begin";
+      const { reviewedRevision, ...request } = (await host.readRequest(threadId, requestId))!;
+      const pending =
+        signIn === "signed-out"
+          ? {
+              ...request,
+              kind: "person.question",
+              mode: "durable",
+              payload: { kind: "person.question" },
+              presentation: {
+                kind: "external",
+                title: "Resume task",
+                subject: { kind: "home.auth", id: account.id },
+              },
+              settlement: {
+                mode: "account-link",
+                subjectKind: "home-auth",
+                authReason: "signed-out",
+                harnessInstanceId: account.id,
+                externalAction: {
+                  kind: "sign-in-engine",
+                  label: "Sign in to continue",
+                  targetId: account.id,
+                },
+              },
+            }
+          : {
+              ...request,
+              kind: "person.question",
+              mode: "durable",
+              payload: { kind: "person.question" },
+              presentation: {
+                kind: "form",
+                title: "Sign in",
+                fields: [
+                  {
+                    id: "decision",
+                    prompt: "Sign in or decline.",
+                    choices: [{ label: "Decline", value: "decline" }],
+                    multiSelect: false,
+                    custom: false,
+                    secret: false,
+                  },
+                ],
+              },
+              command: {
+                type,
+                family: "engines",
+                face: "secret",
+                summary: "Sign in",
+                sentence: "Sign in",
+                gives: null,
+                command: {
+                  type,
+                  harnessInstanceId: account.id,
+                  environmentId: account.environmentId,
+                },
+                secretPaths: ["methodId"],
+                governs: { kind: "engine", id: account.id },
+                askKey: "0".repeat(64),
+                argumentsDigest: "1".repeat(64),
+                proposer: { kind: "run", name: "Agent", taskTitle: "Task", key: "thread:test" },
+                notes: [],
+                agentReason: null,
+                editor: null,
+              },
+            };
+      const state = {
+        ...source.getSnapshot(),
+        synchronized: true,
+        requests: [{ ...RequestSchema.parse(pending), reviewedRevision }],
+        pendingRequestIds: [requestId],
+      };
+      vi.spyOn(host, "getThreadTranscript").mockReturnValue({
+        ...source,
+        getSnapshot: () => state,
+      });
+    } else if (refreshing) {
       expect(
         host.getSnapshot().waitingRequests.some(({ request }) => request.id === requestId),
       ).toBe(true);
@@ -1806,7 +1935,7 @@ describe("RequestSheetScreen opened from a link", () => {
         />,
       ),
     );
-    return { container, dispatch, goBack };
+    return { container, dispatch, goBack, target };
   }
 
   async function settledSheet() {
@@ -1818,6 +1947,31 @@ describe("RequestSheetScreen opened from a link", () => {
     );
     return opened;
   }
+
+  it("starts a paused task's sign-in in the same sheet for the affected account", async () => {
+    const { container, dispatch, goBack, target } = await open(settled, false, "signed-out");
+    await vi.waitFor(() => expect(container.textContent).toContain("Sign in to continue"));
+    await click("Sign in to continue");
+    expect(container.textContent).toContain("Sign in to " + target!.engineName);
+    expect(container.textContent).not.toContain("Nested modal");
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(goBack).not.toHaveBeenCalled();
+  });
+
+  it("opens an account request as a step of the link sheet and returns to it without presenting another modal", async () => {
+    const { container, goBack } = await open(settled, false, true);
+    const findButton = (text: string) =>
+      [...container.querySelectorAll("button")].find((node) => node.textContent === text);
+    await vi.waitFor(() => expect(findButton("Sign in")).toBeDefined());
+    await act(async () => findButton("Sign in")!.click());
+    const step = findButton("Sign in to Muse")!;
+    expect(step.getAttribute("data-browser")).toBe("true");
+    expect(container.textContent).not.toContain("Nested modal");
+    expect(findButton("Sign in")).toBeUndefined();
+    await act(async () => step.click());
+    expect(findButton("Sign in")).toBeDefined();
+    expect(goBack).not.toHaveBeenCalled();
+  });
 
   it("draws the sheets' one bar over a settled Request, and closes from it", async () => {
     const { container, dispatch, goBack } = await settledSheet();

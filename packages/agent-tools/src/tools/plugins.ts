@@ -151,7 +151,7 @@ export const opensteer_plugin_list = defineAgentTool({
   access: "read",
   callers: ["run", "program", "connection"],
   description:
-    "List installed plugins you can reach. An app is a plugin with a page: pass hasPage true for those. Filter by name with query, or pass a plugin ID to see its versions. For plugins.access.set, copy accountAccess (null allows all) to expectedAccountAccess and preserve unrelated entries. The person selects hidden accounts in Plugins. links[].access shows effective access. Pass the returned cursor to continue. Use the tool namespace (slug) with plugin_search. When details say load on use, use plugin_describe to check a tool's readiness. A server shows its computer and state, and a page server its localUrl to call from that computer.",
+    "List installed plugins you can reach. An app is a plugin with a page: pass hasPage true for those. Filter by name with query, or pass a plugin ID to see its versions. For plugins.access.set, copy accountAccess (null allows all) to expectedAccountAccess and preserve unrelated entries. The person selects hidden accounts in Plugins. links[].access shows effective access. Pass the returned cursor to continue. Use the tool namespace (slug) with plugin_search. When details say load on use, use plugin_describe to check a tool's readiness. With a selected grant, links omit identities and servers show state only. With Home-wide access a server includes its computer and a page server its localUrl.",
   input: z.strictObject({
     pluginId: id.optional(),
     hasPage: z.boolean().optional(),
@@ -182,7 +182,7 @@ export const opensteer_plugin_list = defineAgentTool({
             z.object({
               requirement: z.string(),
               scope: z.string(),
-              account: z.string(),
+              account: z.string().optional(),
               label: z.string().optional(),
               description: z.string().optional(),
               identity: z.string().optional(),
@@ -283,7 +283,7 @@ export const opensteer_plugin_catalog = defineAgentTool({
   access: "read",
   callers: ["run", "program", "connection"],
   description:
-    "Find plugins available to install by service name or purpose. Returns catalog ids, names, one-line descriptions and required account methods. Pass cursor to continue; null ends paging. Use the returned id with opensteer_plugin_install; installation never links an account.",
+    "Find plugins available to install by service name or purpose. Returns catalog ids, names, one-line descriptions and required account methods. Pass cursor to continue. Supply the id as source.catalogId with plugins.install via opensteer_command. Installation leaves existing grants and account links unchanged.",
   input: z.strictObject({
     search: z.string().max(2000).optional(),
     cursor: id.optional(),

@@ -67,6 +67,13 @@ const administrationTypes = [
   "integration.disconnect",
   "integration.grant.revoke",
 ] as const satisfies readonly CommandType[];
+const connectScreen = new Set<CommandType>([
+  "plugins.account.create",
+  "plugin.authorization.prepare",
+  "plugin.authorization.begin",
+  "plugin.authorization.return",
+  "plugin.authorization.cancel",
+]);
 /**
  * What every agent asks about even at Full access: the person's name and pairing a phone's screen
  * are their identity. The administration service once refused two more, idle compaction (a
@@ -1135,14 +1142,11 @@ describeStore("one admission for Home commands", (it) => {
     const alwaysAsk = new Set<CommandType>([
       "plugins.share.grant",
       "plugins.server.secrets.set",
-      "plugins.account.create",
       "plugins.account.link",
-      "plugin.authorization.prepare",
-      "plugin.authorization.begin",
-      "plugin.authorization.return",
+      "plugins.webhook.setup.complete",
       "plugin.oauthApp.save",
     ]);
-    const commands: { command: Command; answer: "now" | "ask" }[] = [];
+    const commands: { command: Command; answer: "now" | "ask" | "not_found" }[] = [];
     for (const type of Object.keys(commandTable) as CommandType[]) {
       if (commandTable[type].family !== "plugins") continue;
       const { command: sample } = sampleCommand(type);
@@ -1156,8 +1160,9 @@ describeStore("one admission for Home commands", (it) => {
               : sample.type === "plugins.publish" || "pluginId" in sample
                 ? { ...sample, pluginId }
                 : sample;
-      const answer =
-        alwaysAsk.has(type) || (command.type === "plugins.access.set" && command.access === "all")
+      const answer = connectScreen.has(type)
+        ? "not_found"
+        : alwaysAsk.has(type) || (command.type === "plugins.access.set" && command.access === "all")
           ? "ask"
           : "now";
       commands.push({ command, answer });
@@ -1302,14 +1307,6 @@ describeStore("one admission for Home commands", (it) => {
     const commands: Command[] = [
       { type: "plugins.version.activate", pluginId, version: 1, idempotencyKey },
       {
-        type: "plugins.webhook.setup.complete",
-        pluginId,
-        webhookId: "hook",
-        revision: "revision",
-        state: {},
-        idempotencyKey,
-      },
-      {
         type: "plugins.publish",
         pluginId,
         name: "Connection plugin",
@@ -1324,6 +1321,14 @@ describeStore("one admission for Home commands", (it) => {
       expect.soft(await admit(`run:${f.run.id}`, command), command.type).toMatchObject({
         answer: "now",
       });
+    // Setup includes the provider's state and its signing secret, entered locally.
+    const webhook = {
+      type: "plugins.webhook.setup.complete",
+      pluginId,
+      webhookId: "hook",
+      idempotencyKey,
+    } as Command;
+    expect(await admit(`run:${f.run.id}`, webhook)).toMatchObject({ answer: "ask" });
     // Nobody enabled this schedule, so its early run borrows no one's authority: the scheduler
     // declines the firing. Another connection has nothing to ask the person about.
     const other = await connect({ scope: "everything" });
@@ -1370,13 +1375,31 @@ describeStore("one admission for Home commands", (it) => {
       const row = commandTable[type] as CommandRow;
       if (row.scope !== "nameable") return [];
       const sample = sampleCommand(type).command;
-      const command = {
-        ...sample,
-        pluginId: "board",
-        ...(sample.type === "plugin.authorization.prepare"
-          ? { input: { ...sample.input, plugin: "board" } }
-          : {}),
-      } as Command;
+      // Only the Connect screen supplies the chosen account and consent. Use
+      // the offered proposal here so admission tests the grant, not those fields.
+      const command =
+        sample.type === "plugins.webhook.setup.complete"
+          ? ({
+              type: sample.type,
+              pluginId: "board",
+              webhookId: sample.webhookId,
+              idempotencyKey: randomUUID(),
+            } as Command)
+          : sample.type === "plugins.account.link"
+            ? ({
+                type: sample.type,
+                pluginId: "board",
+                requirement: sample.requirement,
+                scope: sample.scope,
+                idempotencyKey: randomUUID(),
+              } as Command)
+            : ({
+                ...sample,
+                pluginId: "board",
+                ...(sample.type === "plugin.authorization.prepare"
+                  ? { input: { ...sample.input, plugin: "board" } }
+                  : {}),
+              } as Command);
       const governed = row.governs(command as never);
       return governed.kind === "plugin" && governed.id === "board" ? [command] : [];
     });
@@ -1422,7 +1445,18 @@ describeStore("one admission for Home commands", (it) => {
     for (const command of commands) {
       const row = commandTable[command.type] as CommandRow;
       const face = commandFace(command);
-      if (command.type === "plugins.hosted.inspect") {
+      if (command.type === "plugins.account.link") {
+        await expect(admit(writes.id, command)).resolves.toMatchObject({ answer: "ask" });
+        await expect(admit(reads.id, command)).rejects.toMatchObject(readOnlyRefusal);
+        const ownerForm = { ...sampleCommand(command.type).command, pluginId: "board" } as Command;
+        for (const agent of [reads, writes])
+          await expect(admit(agent.id, ownerForm)).resolves.toMatchObject({ answer: "not_found" });
+      } else if (connectScreen.has(command.type)) {
+        await expect(admit(writes.id, command), command.type).resolves.toMatchObject({
+          answer: "not_found",
+        });
+        await expect(admit(reads.id, command), command.type).rejects.toMatchObject(readOnlyRefusal);
+      } else if (command.type === "plugins.hosted.inspect") {
         // Build and runtime logs can contain private data from the cloud copy.
         await expect(admit(reads.id, command)).resolves.toMatchObject({ answer: "not_found" });
         await expect(admit(writes.id, command)).resolves.not.toMatchObject({ answer: "not_found" });

@@ -8,6 +8,7 @@ import pg from "pg";
 import { sql, type Kysely } from "kysely";
 import type { DatabaseSchema } from "@opensteer/database";
 import { PluginResourceCategorySchema, type PluginResourceCategory } from "@opensteer/protocol";
+import type { EngineScheduledRunSchema } from "./engine-feature-schemas.js";
 import { pluginOwnerId } from "./engine-protocol.js";
 
 export type EngineDemand = { busy: boolean; dueInMs: number | null };
@@ -155,7 +156,7 @@ export const lockEngineApp = (sql: SqlClient.SqlClient, app: string) =>
   sql`select id from plugin_engine_apps where id = ${app} for no key update`;
 
 export const readEngineLinks = (sql: SqlClient.SqlClient, app: string) =>
-  sql`select requirement, scope, account, consent from opensteer_account_links where app = ${app} order by created_at, account`;
+  sql`select requirement, scope, account, consent, floor(extract(epoch from created_at) * 1000)::float8 as "linkedAt" from opensteer_account_links where app = ${app} order by created_at, account`;
 
 /** Coalesce committed metadata without waiting for background activity to become quiet. */
 export function backgroundResourceChanges(
@@ -235,7 +236,9 @@ export function scheduledRunPage(
   return Effect.gen(function* () {
     const filter = digest(["schedules", raw.app, raw.owner, raw.pending === true]);
     const cursor = yield* readCursor(raw.cursor, filter);
-    const rows = yield* sql<{ id: string; at: string }>`select id, schedule_id as "scheduleId",
+    const rows = yield* sql<
+      z.infer<typeof EngineScheduledRunSchema> & { at: string }
+    >`select id, schedule_id as "scheduleId",
         app, owner, name, status, ${sql.literal(iso("scheduled_at"))} as "scheduledAt",
         ${sql.literal(iso("started_at"))} as "startedAt", ${sql.literal(iso("finished_at"))} as "finishedAt",
         request_id as "requestId", ${sql.literal(iso("expires_at"))} as "expiresAt",

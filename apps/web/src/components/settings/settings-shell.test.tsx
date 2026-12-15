@@ -210,6 +210,7 @@ function renderSettings(overrides: Partial<ShellContext>, path: string): string 
     refreshHarnessCatalog: async () => undefined,
     leaveSettings: noOp,
     openMobileNavigation: noOp,
+    openInterfaceReview: noOp,
     placements: [],
     rememberExecution: noOp,
     reportActionError: noOp,

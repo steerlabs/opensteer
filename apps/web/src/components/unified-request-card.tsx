@@ -19,6 +19,7 @@ import {
   removedDeviceForId,
   removedDeviceLabel,
   requestDecision,
+  requestedSignIn,
 } from "@opensteer/client/host";
 import { turnOnDeviceAccess } from "@opensteer/client/computers";
 import { deviceAccess, isDevicePolicyCapability, type MachineSummary } from "@opensteer/protocol";
@@ -89,7 +90,8 @@ export function UnifiedRequestAction({
   readonly request: Request;
   readonly settlement: RequestSettlement;
 }) {
-  const { desktopBridge, hostClient, placements, snapshot } = useShell();
+  const { desktopBridge, hostClient, placements, snapshot, openHarnessAuthentication } = useShell();
+  const signIn = openHarnessAuthentication ? requestedSignIn(placements, settlement) : null;
   const navigate = useNavigate();
   const hereId = useHereId();
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -192,12 +194,18 @@ export function UnifiedRequestAction({
     }
   }
 
+  function signInToEngine() {
+    if (signIn && openHarnessAuthentication)
+      openHarnessAuthentication(signIn.placement, { request: signIn.request });
+    else void navigate("/settings/ai");
+  }
+
   async function runExternalAction() {
     const action = settlement.externalAction;
     if (!action || busyKey || disabled) return;
     switch (action.kind) {
       case "sign-in-engine":
-        void navigate("/settings/ai");
+        signInToEngine();
         return;
       case "restart-app":
         await restartApp();
@@ -220,7 +228,7 @@ export function UnifiedRequestAction({
   }
 
   if (settlement.subjectKind === "home-auth") {
-    const label = settlement.externalAction?.label ?? "Sign in";
+    const label = signIn?.label ?? settlement.externalAction?.label ?? "Sign in";
     const fallbacks = settlement.fallbackHarnesses ?? [];
     return (
       <div className="unified-ask">
@@ -233,7 +241,7 @@ export function UnifiedRequestAction({
           <button
             className="btn btn--primary"
             disabled={disabled || busyKey !== null}
-            onClick={() => void navigate("/settings/ai")}
+            onClick={signInToEngine}
             type="button"
           >
             {label}

@@ -5,9 +5,11 @@ import {
   type HostApiClient,
   type HostApiCommandInput,
 } from "@opensteer/protocol";
-import type { TabId } from "@opensteer/core";
+import type { TabId, RequestSettlement } from "@opensteer/core";
 import { observedAccountConnection } from "./connection-usage.js";
 import type { HarnessAuthenticationEnvelope, HostClient } from "./client.js";
+import type { ThreadPlacementOption } from "./thread-placement.js";
+import type { PersonalCommandAction } from "./command-request.js";
 import { mutationIdempotencyKey, unwrapRpcResult } from "./host-session-client.js";
 
 const harnessAuthenticationPollIntervalMs = 1_500;
@@ -313,6 +315,48 @@ function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export interface RequestedSignIn {
+  readonly connectionSlot?: string;
+  /** Only offered after a tap explicitly labelled as using the computer's sign-in. */
+  readonly useLocalSignIn: boolean;
+}
+
+function methodsForSlot(methods: readonly HarnessSetupMethod[], slot?: string) {
+  if (slot) return methods.filter((method) => method.connectionSlot === slot);
+  // A new catalog may have added a second connection since the request was made.
+  return new Set(methods.map((method) => method.connectionSlot)).size === 1 ? methods : [];
+}
+
+/** Resolve the exact account using the client's live catalog. Never use the default account. */
+export function requestedSignIn(
+  placements: readonly ThreadPlacementOption[],
+  goal:
+    Extract<PersonalCommandAction, { type: "harness.authentication.begin" }> | RequestSettlement,
+) {
+  // A usage limit can require choosing a different account. Only a signed-out
+  // task or an explicit proposal targets a particular sign-in.
+  if (!("type" in goal) && (goal.subjectKind !== "home-auth" || goal.authReason !== "signed-out"))
+    return null;
+  const { environmentId, connectionSlot } =
+    "type" in goal ? goal : { environmentId: undefined, connectionSlot: undefined };
+  const placement = placements.find(
+    (entry) =>
+      (!environmentId || entry.environmentId === environmentId) &&
+      entry.harnessInstanceId === goal.harnessInstanceId,
+  );
+  if (!placement?.harnessAuthenticationAllowed || !placement.setupAvailable) return null;
+  const methods = methodsForSlot(placement.setupMethods, connectionSlot);
+  if (!methods.length) return null;
+  const useLocalSignIn = methods.every((method) => method.kind === "local-import");
+  return {
+    placement,
+    label: useLocalSignIn
+      ? `Use the sign-in on ${placement.whereLabel}`
+      : `Sign in to ${placement.accountName}`,
+    request: { ...(connectionSlot ? { connectionSlot } : {}), useLocalSignIn },
+  };
+}
+
 export type AccountSignInTarget =
   | {
       readonly kind: "create";
@@ -322,6 +366,7 @@ export type AccountSignInTarget =
       readonly kind: "existing";
       readonly environmentId: string;
       readonly harnessInstanceId: string;
+      readonly request?: RequestedSignIn;
     };
 
 /**
@@ -410,7 +455,8 @@ export interface AccountSignInFlow {
   retry(): void;
   keepDuplicate(): void;
   removeDuplicate(): Promise<void>;
-  cancel(): Promise<void>;
+  /** Leaving an existing account stops this view. An explicit cancel stops the shared attempt. */
+  cancel(intent?: "leave"): Promise<void>;
 }
 
 export function startAccountSignIn({
@@ -446,6 +492,9 @@ export function startAccountSignIn({
     target.kind === "create" ? target.request.environmentId : target.environmentId;
   if (typeof environmentId !== "string") throw new Error("The account needs a work location.");
   let harnessInstanceId = target.kind === "existing" ? target.harnessInstanceId : null;
+  const requested = target.kind === "existing" ? target.request : undefined;
+  let live:
+    Extract<HarnessAuthenticationEnvelope["authentication"], { status: "pending" }> | undefined;
   let run: HarnessAuthenticationRun | null = null;
   let unsubscribe: (() => void) | null = null;
   let generation = 0;
@@ -456,7 +505,7 @@ export function startAccountSignIn({
   let switchPromise: Promise<void> = Promise.resolve();
   let finishTimer: ReturnType<typeof setTimeout> | null = null;
   let finishGeneration = 0;
-  let finishingCatalog: object | undefined;
+  let readyBeforeSignIn: { readonly capturedAt?: string | undefined } | undefined;
   let activeRelayUrl: string | null = null;
 
   const stopRelay = () => {
@@ -555,11 +604,25 @@ export function startAccountSignIn({
         : { kind: "done", harnessInstanceId, accountLabel },
     );
   };
+  const finishFromCatalog = () => {
+    const current = catalog();
+    if (current?.status !== "ready") return;
+    // Re-authenticating can leave the previous identity in the snapshot.
+    // Reading the same capture again, even as a new object, proves nothing
+    // about the new label. The deadline can still finish without a label.
+    if (
+      readyBeforeSignIn &&
+      (!current.capturedAt ||
+        !readyBeforeSignIn.capturedAt ||
+        Date.parse(current.capturedAt) <= Date.parse(readyBeforeSignIn.capturedAt))
+    )
+      return;
+    complete(observedAccountConnection(current.connections)?.accountLabel ?? null);
+  };
   const finish = () => {
     if (cancelling || state.kind === "finishing" || harnessInstanceId === null) return;
     run?.stop();
     generation += 1;
-    finishingCatalog = catalog();
     const token = ++finishGeneration;
     publish({ kind: "finishing", harnessInstanceId });
     if (cancelling || token !== finishGeneration) return;
@@ -574,9 +637,7 @@ export function startAccountSignIn({
     void client.refresh().then(
       () => {
         if (token !== finishGeneration || cancelling) return;
-        const fresh = catalog();
-        if (fresh?.status === "ready")
-          complete(observedAccountConnection(fresh.connections)?.accountLabel ?? null);
+        finishFromCatalog();
       },
       () => undefined,
     );
@@ -611,6 +672,8 @@ export function startAccountSignIn({
     const method = methods.find((item) => item.methodId === methodId);
     if (!method || harnessInstanceId === null || cancelling) return;
     stopRelay();
+    const current = catalog();
+    readyBeforeSignIn = current?.status === "ready" ? current : undefined;
     const token = ++generation;
     publish({
       kind: "signing-in",
@@ -655,12 +718,8 @@ export function startAccountSignIn({
   };
   const inspect = () => {
     if (cancelling) return;
+    if (state.kind === "finishing") return finishFromCatalog();
     const current = catalog();
-    if (state.kind === "finishing") {
-      if (current !== finishingCatalog && current?.status === "ready")
-        complete(observedAccountConnection(current.connections)?.accountLabel ?? null);
-      return;
-    }
     if (
       state.kind !== "preparing" ||
       harnessInstanceId === null ||
@@ -680,22 +739,61 @@ export function startAccountSignIn({
     } else if (!environment?.harnessAuthenticationAllowed || current.setupMethods.length === 0) {
       fail(new Error(current.detail ?? "This account does not offer sign-in on this computer."));
     } else {
+      const methods = requested
+        ? methodsForSlot(current.setupMethods, requested.connectionSlot).filter(
+            (method) => (method.kind === "local-import") === requested.useLocalSignIn,
+          )
+        : current.setupMethods;
       const preferBrowser = isLocalEnvironment() || Boolean(loopbackRelay);
       const defaultMethod = () =>
-        current.setupMethods.find((item) => item.kind === "local-import") ??
+        methods.find((item) => item.kind === "local-import") ??
         (preferBrowser
-          ? current.setupMethods.find((item) => item.kind === "browser-code")
-          : current.setupMethods.find((item) => item.kind === "device-code")) ??
-        current.setupMethods[0]!;
-      const methodId = selectMethod ? selectMethod(current.setupMethods) : defaultMethod().methodId;
-      if (methodId === undefined) {
+          ? methods.find((item) => item.kind === "browser-code")
+          : methods.find((item) => item.kind === "device-code")) ??
+        methods[0];
+      // Only an explicit choice on this account can replace an open method.
+      // Opening a request or revisiting Settings rejoins the live challenge.
+      const methodId = selectMethod
+        ? selectMethod(methods)
+        : live
+          ? methods.find(
+              (method) =>
+                (live?.methodId
+                  ? method.methodId === live.methodId
+                  : method.kind === live?.challenge.kind) &&
+                (!live?.connectionSlot || method.connectionSlot === live.connectionSlot),
+            )?.methodId
+          : defaultMethod()?.methodId;
+      const selected = methods.find((method) => method.methodId === methodId);
+      if (
+        live &&
+        methods.length &&
+        (!selected || (live.connectionSlot && selected.connectionSlot !== live.connectionSlot))
+      ) {
+        publish({
+          kind: "failed",
+          message:
+            "Another sign-in is open for this account. Finish it or cancel it in AI settings, then try again.",
+        });
+      } else if (!selected) {
         fail(new Error(current.detail ?? "This account does not offer that sign-in here."));
       } else {
-        begin(current.setupMethods, methodId);
+        begin(methods, selected.methodId);
       }
     }
   };
   const prepare = async () => {
+    if (target.kind === "existing" && harnessInstanceId !== null) {
+      // Another device may already be showing the challenge. Rejoin its method
+      // instead of replacing it with the local client's preference.
+      const { authentication } = unwrapRpcResult(
+        await client.rpc["harness.authentication.get"]({
+          environmentId,
+          harnessInstanceId,
+        }),
+      );
+      live = authentication.status === "pending" ? authentication : undefined;
+    }
     if (target.kind === "create" && harnessInstanceId === null) {
       const result = await client.dispatch(target.request);
       if (result.type !== "harness.create") throw new Error("AI engine create command mismatch.");
@@ -736,7 +834,7 @@ export function startAccountSignIn({
         else throw cause;
       });
   };
-  const cancel = () => {
+  const cancel = (intent?: "leave") => {
     if (cancelPromise) return cancelPromise;
     if (state.kind === "done" || state.kind === "cancelled") return Promise.resolve();
     // The sign-in already succeeded: closing stops the wait for its details, not the account.
@@ -747,6 +845,10 @@ export function startAccountSignIn({
     cancelling = true;
     generation += 1;
     stopWatching();
+    if (target.kind === "existing" && intent === "leave") {
+      publish({ kind: "cancelled" });
+      return Promise.resolve();
+    }
     cancelPromise = (async () => {
       let failure: unknown;
       try {

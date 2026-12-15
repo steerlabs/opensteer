@@ -197,6 +197,7 @@ export class BrowserSourceService {
   #cachedManifestMtimeMs: number | null = null;
   #cachedManifestVersion: string | null = null;
   readonly #currentRoute: () => Promise<PersonalHostAccessRouteEnvelope | null>;
+  readonly #onSourcesChanged: () => void;
   readonly #log: (event: string, fields: Record<string, unknown>) => void;
   readonly #onError: (error: unknown) => void;
   readonly #now: () => number;
@@ -230,6 +231,7 @@ export class BrowserSourceService {
     /** Version of the bundled extension; derived from `extensionDirectory/manifest.json` when omitted. */
     readonly bundledExtensionVersion?: string | null;
     readonly currentRoute: () => Promise<PersonalHostAccessRouteEnvelope | null>;
+    readonly onSourcesChanged?: () => void;
     readonly log?: (event: string, fields: Record<string, unknown>) => void;
     readonly onError?: (error: unknown) => void;
     readonly now?: () => number;
@@ -246,6 +248,7 @@ export class BrowserSourceService {
         ? normalizeDottedVersion(options.bundledExtensionVersion)
         : undefined;
     this.#currentRoute = options.currentRoute;
+    this.#onSourcesChanged = options.onSourcesChanged ?? (() => {});
     this.#log = options.log ?? (() => {});
     this.#onError = options.onError ?? (() => {});
     this.#now = options.now ?? Date.now;
@@ -316,6 +319,7 @@ export class BrowserSourceService {
     for (const retiredId of source.replacedSourceIds) {
       this.#endConnections(retiredId, source.ownerId);
     }
+    this.#onSourcesChanged();
     this.#log("browser_source.paired", {
       sourceId: source.id,
       replacedCount: source.replacedSourceIds.length,
@@ -518,6 +522,11 @@ export class BrowserSourceService {
     socket.on("error", () => socket.close());
   }
 
+  connected(ownerId: UserId, sourceId: BrowserSourceId) {
+    const peer = this.#connections.get(sourceId);
+    return peer?.ownerId === ownerId && peer.ready;
+  }
+
   async listState(input: { readonly ownerId: UserId }): Promise<BrowserSourcesState> {
     const [sources, grants, currentRoute] = await Promise.all([
       this.#store.list(input.ownerId),
@@ -611,6 +620,7 @@ export class BrowserSourceService {
   }): Promise<boolean> {
     const revoked = await this.#store.revoke(input);
     if (revoked) {
+      this.#onSourcesChanged();
       this.#endConnections(input.sourceId, input.ownerId);
     }
     return revoked;
@@ -620,6 +630,7 @@ export class BrowserSourceService {
   disconnectSources(
     sources: readonly { readonly id: BrowserSourceId; readonly ownerId: UserId }[],
   ): void {
+    if (sources.length) this.#onSourcesChanged();
     for (const source of sources) {
       this.#endConnections(source.id, source.ownerId);
     }
@@ -938,7 +949,9 @@ export class BrowserSourceService {
         extensionVersion: peer.extensionVersion,
         extensionInstallType: peer.extensionInstallType,
       }),
-    ).catch(this.#onError);
+    )
+      .then(this.#onSourcesChanged)
+      .catch(this.#onError);
     const previous = this.#drains.get(peer.ownerId) ?? Promise.resolve();
     const drain = previous
       .then(() => this.#drain(peer.ownerId, peer.sourceId))

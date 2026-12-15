@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { commandInputSchemas } from "./commands.js";
+import { commandInputSchemas } from "../command-input.js";
 
 describe("a command's input schema (AD8)", () => {
   it("lists the same narrow proposal and account scope the command parser accepts", () => {

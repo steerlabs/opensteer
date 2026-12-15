@@ -1,12 +1,13 @@
 import {
   createId,
+  isRaisedBeforeEffect,
   HarnessIdSchema,
   type BrowserProfileId,
   type RunnerId,
   type TabId,
   type UserId,
 } from "@opensteer/core";
-import type { HarnessAuthenticationState } from "@opensteer/protocol";
+import { RunnerBootIdSchema, type HarnessAuthenticationState } from "@opensteer/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   HarnessAuthenticationCoordinator,
@@ -15,6 +16,7 @@ import {
 import { HarnessSignInBrowser, harnessSignInProfileName } from "./harness-sign-in-browser.js";
 
 const ownerId = createId("user") as UserId;
+const bootId = RunnerBootIdSchema.parse("rbt_107f2c6d-d091-4b44-b2d9-dcb567725696");
 const homeRunner = createId("runner") as RunnerId;
 const otherRunner = createId("runner") as RunnerId;
 const environmentId = createId("environment");
@@ -66,7 +68,7 @@ function fixture(
     maximumLifetimeMs: 15 * 60_000,
     now: () => now,
     runners: {
-      isAvailable: () => true,
+      identityForEnvironment: () => ({ bootId }),
       manageHarnessAuthentication: async (_environmentId, request) =>
         request.action === "cancel" ? { status: "not-started" } : state,
     },
@@ -262,7 +264,10 @@ describe("HarnessSignInBrowser", () => {
       { challenge: { inputLabel: "API key", kind: "secret-input" }, status: "pending" },
     ] satisfies HarnessAuthenticationState[]) {
       signIn.setState(state);
-      await expect(signIn.browse()).rejects.toMatchObject({
+      const result = await signIn.browse().catch((error: unknown) => error);
+      expect(isRaisedBeforeEffect(result)).toBe(true);
+      expect(result).toMatchObject({
+        reason: "harness-sign-in-on-device",
         message: "This sign-in finishes on your own device, not in a browser on that computer.",
       });
     }
@@ -277,7 +282,7 @@ describe("HarnessSignInBrowser", () => {
     const coordinator = new HarnessAuthenticationCoordinator({
       harnesses: { getHarnessInstance: async () => ({ ...target.harness, enabled: true }) },
       runners: {
-        isAvailable: () => true,
+        identityForEnvironment: () => ({ bootId }),
         manageHarnessAuthentication: async (_environmentId, request) =>
           request.action === "cancel" ? { status: "not-started" } : state,
       },

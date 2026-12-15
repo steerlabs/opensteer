@@ -43,6 +43,14 @@ export interface AiEngineAction {
   readonly label: string;
 }
 
+// A local catalog can still see credentials after the provider refused them.
+function needsSignIn(profile: HarnessSummary, catalog: HarnessCatalog | undefined) {
+  return (
+    catalog?.status === "authentication-required" ||
+    (catalog?.status === "ready" && profile.reportedSignedOut === true)
+  );
+}
+
 /**
  * Which controls one account row offers: at most one primary button, with
  * everything else behind the row's overflow menu so a row never becomes a
@@ -63,6 +71,7 @@ export function aiEngineActions({
   readonly source?: HarnessSourceDescriptor | null;
 }): { readonly menu: readonly AiEngineAction[]; readonly primary: AiEngineAction | null } {
   const allowed = environment.harnessAuthenticationAllowed;
+  const signIn = needsSignIn(profile, catalog);
   const setupReady =
     profile.enabled &&
     allowed &&
@@ -84,7 +93,7 @@ export function aiEngineActions({
   // offline, though nothing can be changed or chosen until it answers.
   const saved = Object.keys(profile.modelSettings ?? {}).length > 0;
   const checkAgain =
-    live && catalog?.status === "authentication-required" && catalog.setupMethods.length === 0
+    live && signIn && catalog?.setupMethods.length === 0
       ? ({ id: "refresh-models", label: "Check again" } as const)
       : null;
   const menu: AiEngineAction[] = [];
@@ -110,7 +119,7 @@ export function aiEngineActions({
           (connection) => connection.connectionSlot === method.connectionSlot,
         ),
     );
-  if (setupReady && catalog.status !== "authentication-required" && hasEmptyConnectionSlot) {
+  if (setupReady && !signIn && hasEmptyConnectionSlot) {
     menu.push({ id: "add-connection", label: "Add connection" });
   }
   if (
@@ -133,7 +142,7 @@ export function aiEngineActions({
   return {
     menu,
     primary:
-      setupReady && catalog.status === "authentication-required"
+      setupReady && signIn
         ? { id: "sign-in", label: "Sign in" }
         : stuck
           ? { id: "models", label: "Set up models" }
@@ -293,6 +302,7 @@ export interface AiEngineStatus {
 
 function aiEngineStatus(
   environment: EnvironmentSummary | null,
+  profile: HarnessSummary,
   catalog: HarnessCatalog | undefined,
   unavailableReason: string | null = null,
   modelSettings = false,
@@ -304,6 +314,16 @@ function aiEngineStatus(
   // the account and the only thing worth saying is its own sentence.
   if (unavailableReason !== null) {
     return { detail: unavailableReason, label: "Needs attention", tone: "bad" };
+  }
+  if (needsSignIn(profile, catalog)) {
+    return {
+      detail:
+        catalog?.status === "authentication-required"
+          ? catalog.detail
+          : "Sign in again on that computer, then run a task with this account.",
+      label: "Sign in required",
+      tone: "warn",
+    };
   }
   // The server answered, but a ready catalog with nothing runnable is not ready.
   if (catalog?.status === "ready" && !catalog.models.some((model) => !model.unavailableReason)) {
@@ -326,9 +346,6 @@ function aiEngineStatus(
   }
   if (catalog?.status === "preparing") {
     return { detail: catalog.detail, label: "Preparing", tone: "warn" };
-  }
-  if (catalog?.status === "authentication-required") {
-    return { detail: catalog.detail, label: "Sign in required", tone: "warn" };
   }
   return {
     detail: catalog?.detail ?? "Checking this AI engine",
@@ -368,7 +385,13 @@ export function aiEngineAccountRow({
   readonly status: AiEngineStatus | null;
 } {
   const status: AiEngineStatus = profile.enabled
-    ? aiEngineStatus(environment, catalog, unavailableReason, source?.modelSettings === true)
+    ? aiEngineStatus(
+        environment,
+        profile,
+        catalog,
+        unavailableReason,
+        source?.modelSettings === true,
+      )
     : {
         detail: "Turned off. Threads that use it keep it selected but cannot run.",
         label: "Off",
@@ -398,7 +421,7 @@ export function aiEngineAccountRow({
   const ready = status.tone === "ok";
   // The Sign in button says all there is to say about an account that has one.
   const signInOffered =
-    catalog?.status === "authentication-required" && catalog.setupMethods.length > 0;
+    needsSignIn(profile, catalog) && catalog !== undefined && catalog.setupMethods.length > 0;
   return {
     connection,
     line: ready ? accountLine : signInOffered ? null : status.detail,

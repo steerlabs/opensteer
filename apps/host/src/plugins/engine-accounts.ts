@@ -107,6 +107,7 @@ const rows = Schema.Array(
     scope: Schema.Literals(["app", "user"]),
     account: AccountId,
     consent: Schema.String,
+    linkedAt: Schema.Number,
   }),
 );
 const storage = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -366,12 +367,13 @@ export function engineAccounts(options: {
       );
       return {
         readiness,
-        links: links.map(({ requirement, scope, account, consent }) => {
+        links: links.map(({ requirement, scope, account, consent, linkedAt }) => {
           const expected = readiness[requirement]?.consent;
           return {
             requirement,
             scope,
             account,
+            linkedAt,
             current:
               expected != null &&
               app.requirements.accounts[requirement]?.scope === scope &&
@@ -538,7 +540,12 @@ export function engineAccounts(options: {
             );
           yield* sdk[StorageHost].write(
             table,
-            sql`insert into opensteer_account_links (app, requirement, scope, account, consent) values (${appId}, ${input.requirement}, ${input.scope}, ${accountId}, ${canonical(reviewed)}) on conflict (app, requirement, scope, account) do update set consent = excluded.consent`,
+            // A request and the review that satisfies it share the Home clock,
+            // including when the database server runs on a different machine.
+            sql`insert into opensteer_account_links (app, requirement, scope, account, consent, created_at)
+                values (${appId}, ${input.requirement}, ${input.scope}, ${accountId}, ${canonical(reviewed)}, ${new Date().toISOString()})
+                on conflict (app, requirement, scope, account) do update set
+                  consent = excluded.consent, created_at = excluded.created_at`,
           );
           for (const row of replaced) yield* syncSource(sdk, appId, row.account);
           yield* syncSource(sdk, appId, accountId);

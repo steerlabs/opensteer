@@ -2797,12 +2797,18 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
-  it.each([false, true])(
-    "gates usage window providerIds on Host challenge advertisement (%s)",
-    async (usageWindowProviderIds) => {
-      const host = await fakeAgentsHost(
-        usageWindowProviderIds ? { usageWindowProviderIds: true } : {},
-      );
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ] as const)(
+    "gates usage window providerIds (%s) and sign-in evidence (%s) on their own Host advertisements",
+    async (usageWindowProviderIds, catalogSignInAge) => {
+      const host = await fakeAgentsHost({
+        ...(usageWindowProviderIds ? { usageWindowProviderIds: true } : {}),
+        ...(catalogSignInAge ? { catalogSignInAge: true } : {}),
+      });
       const runner = engineRecheckRunner(host.url, () => true);
       const driverKind = HarnessIdSchema.parse("antigravity");
       const harness = {
@@ -2814,6 +2820,7 @@ describe("ReconnectingHostConnection engine rechecks", () => {
         sourceId: "oauth-personal",
         stateKind: "isolated" as const,
       };
+      const age = vi.spyOn(runner.runtime, "signInAgeMs").mockReturnValue(4231);
       vi.spyOn(runner.runtime, "inspectHarnesses").mockResolvedValue([
         HarnessInstanceCatalogSchema.parse({
           connections: [
@@ -2870,6 +2877,13 @@ describe("ReconnectingHostConnection engine rechecks", () => {
           "the catalog response",
         );
         const reply = host.catalogs.find((response) => response.requestId === "usage-compat")!;
+        if (catalogSignInAge) {
+          expect(age).toHaveBeenCalledWith(harness.id, driverKind);
+          expect(reply.catalogs[0]).toHaveProperty("signInAgeMs", 4231);
+        } else {
+          expect(age).not.toHaveBeenCalled();
+          expect(reply.catalogs[0]).not.toHaveProperty("signInAgeMs");
+        }
         const connection = reply.catalogs[0]?.connections[0];
         if (usageWindowProviderIds) {
           expect(connection?.usage?.windows).toEqual([
@@ -3633,6 +3647,7 @@ async function fakeAgentsHost(
         readonly harnessCatalogReconciled?: true;
         readonly legacyAgentHome?: string;
         readonly usageWindowProviderIds?: true;
+        readonly catalogSignInAge?: true;
       },
 ) {
   const legacyAgentHome = typeof arg === "string" ? arg : arg?.legacyAgentHome;
@@ -3695,6 +3710,7 @@ async function fakeAgentsHost(
         runEventsVersion: 2,
         ...(options.usageWindowProviderIds ? { usageWindowProviderIds: true } : {}),
         ...(options.harnessCatalogReconciled ? { harnessCatalogReconciled: true } : {}),
+        ...(options.catalogSignInAge ? { catalogSignInAge: true } : {}),
         type: "host.challenge",
       }),
     );

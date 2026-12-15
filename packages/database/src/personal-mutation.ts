@@ -5,6 +5,7 @@ import type {
   DeploymentId,
   DeviceId,
   EnvironmentId,
+  HarnessInstanceId,
   ExecutionNodeId,
   MessageId,
   RequestId,
@@ -114,6 +115,12 @@ export interface CommitNotice {
 }
 
 export type PersonalCommitReaction =
+  | {
+      readonly type: "harnessCatalogRecorded";
+      readonly harnessInstanceId: HarnessInstanceId;
+      readonly status: import("@opensteer/protocol").HarnessInstanceCatalog["status"];
+      readonly inspectedAt: number;
+    }
   | { readonly type: "executionDeadlinesChanged" }
   | { readonly type: "executionCommandsChanged" }
   | { readonly type: "continuationsChanged" }

@@ -10,7 +10,6 @@ import {
   driverSupportsVoice,
   excludedBackgroundAccounts,
   runnerAgentToolsFailure,
-  type AuthenticatedSession,
   type BrowserSessionId,
   type UserId,
 } from "@opensteer/core";
@@ -83,16 +82,13 @@ export class PersonalResources {
   readonly #inventory = new Map<string, Promise<z.infer<typeof PersonalResourceDetailSchema>>>();
 
   readonly #machines: (
-    session: AuthenticatedSession,
+    ownerId: UserId,
     page: MachinePage,
   ) => Promise<readonly MachineListSummary[]>;
 
   constructor(
     dependencies: HostServerDependencies,
-    machines: (
-      session: AuthenticatedSession,
-      page: MachinePage,
-    ) => Promise<readonly MachineListSummary[]>,
+    machines: (ownerId: UserId, page: MachinePage) => Promise<readonly MachineListSummary[]>,
   ) {
     this.#dependencies = dependencies;
     this.#machines = machines;
@@ -117,11 +113,10 @@ export class PersonalResources {
       );
   }
 
-  async detail(session: AuthenticatedSession, input: ResourceInput) {
+  async detail(ownerId: UserId, input: ResourceInput) {
     // Taken before the read opens, so the data is never older than the revision it reports.
     const revision = this.#dependencies.resourceRevisions.get(input.kind);
     return withPersonalSyncRead(this.#dependencies.store.database, async (tx) => {
-      const ownerId = session.user.id;
       const state = await authorizedSyncState(tx, ownerId);
       let after: string | undefined;
       if (input.cursor) {
@@ -228,7 +223,7 @@ export class PersonalResources {
             : Promise.resolve(undefined),
         ]);
         const candidates = rows.slice(0, maxRows);
-        const values = await this.#machines(session, {
+        const values = await this.#machines(ownerId, {
           tx,
           asOf,
           deviceIds: candidates.filter(({ source }) => source === "device").map(({ id }) => id),
@@ -420,7 +415,7 @@ export class PersonalResources {
       ) {
         return PersonalResourceDetailSchema.parse({
           revision,
-          data: await this.#compactDetail(tx, session, kind),
+          data: await this.#compactDetail(tx, ownerId, kind),
           next: null,
         });
       }
@@ -486,6 +481,7 @@ export class PersonalResources {
         return page(
           rows.map((harness) => ({
             ...harnessView(harness),
+            ...(harness.reportedSignedOut ? { reportedSignedOut: true } : {}),
             automaticEligible: automaticallyEligible(harness, excluded),
           })),
           (harnesses) => ({ kind: "harness", harnesses }),
@@ -547,11 +543,10 @@ export class PersonalResources {
 
   async #compactDetail(
     tx: PersonalMutationTransaction,
-    session: AuthenticatedSession,
+    ownerId: UserId,
     kind: "identity" | "owner-profile" | "settings" | "browser-availability",
   ): Promise<Detail> {
     const { authenticator, ownerProfile } = this.#dependencies;
-    const ownerId = session.user.id;
     switch (kind) {
       case "settings": {
         const { settings, executionPreferences, quietTaskDays } = await readPersonalSettings(

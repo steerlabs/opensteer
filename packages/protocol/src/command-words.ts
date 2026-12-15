@@ -132,7 +132,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "plugins.workflow.stop": "Stop a plugin workflow",
   "plugins.webhook.remove": "Remove a plugin webhook",
   "plugins.webhook.removal.confirm": "Confirm a webhook was removed at the provider",
-  "plugins.webhook.setup.complete": "Confirm a webhook was set up at the provider",
+  "plugins.webhook.setup.complete": "Finish setting up a webhook",
   "plugin.authorization.prepare": "Prepare a plugin sign-in",
   "plugin.authorization.begin": "Sign in to a plugin account",
   "plugin.authorization.return": "Finish a plugin sign-in",
@@ -201,12 +201,11 @@ const noEditor = new Set<CommandType>([
   "connection.remove",
   "session.revoke",
   "plugins.webhook.removal.confirm",
-  "plugins.webhook.setup.complete",
   "runner.enrollment.retire",
   "iphone.screen.detach",
-  "browser.source.pair",
 ]);
 const screenFor: Partial<Record<CommandType, CommandEditor>> = {
+  "browser.source.pair": { screen: "chrome" },
   "runner.enrollment.createLocal": { screen: "add-device" },
   "runner.enrollment.createPhone": { screen: "add-device" },
   "browser.source.rename": { screen: "chrome" },

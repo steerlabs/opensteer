@@ -187,7 +187,7 @@ export async function delegationPlacement(
 type DelegationEngine = Pick<
   HarnessInstanceRecord,
   "driverKind" | "enabled" | "environmentId" | "id" | "name" | "runtimeRevision"
->;
+> & { readonly reportedSignedOut?: boolean };
 type EngineCatalogStore = Pick<OpensteerStore, "listHarnessCatalogs">;
 interface EngineDiscovery {
   readonly input: Pick<AiAccountListInput, "query" | "aiAccountId" | "cursor">;
@@ -224,7 +224,8 @@ export async function delegationEngines(
   ].sort();
   let remaining = 40;
   let remainingBytes = discoveryModelBytes;
-  return harnesses.map(({ driverKind, enabled, environmentId, id, name, runtimeRevision }) => {
+  return harnesses.map((account) => {
+    const { driverKind, enabled, environmentId, id, name, runtimeRevision } = account;
     const catalog = catalogs.find(
       (row) => row.environmentId === environmentId && row.harnessInstanceId === id,
     )?.catalog;
@@ -234,7 +235,9 @@ export async function delegationEngines(
         ? "disconnected"
         : !discovery.canRun(environmentId, driverKind)
           ? "unavailable"
-          : (catalog?.status ?? "unreported");
+          : account.reportedSignedOut
+            ? "authentication-required"
+            : (catalog?.status ?? "unreported");
     const offered =
       status === "ready"
         ? catalog!.models.filter((model) => {

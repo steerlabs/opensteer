@@ -60,9 +60,9 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `harness.enabled.set` | engine account; `false` narrow / `true` widen-self | narrow / widen-self | now | ask | now | nf | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `harness.default.set` | default account per engine | preference | now | ask | now | nf | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `harness.authentication.begin` | engine sign-in ← `harnessInstanceId`,`methodId` | secret | ask | ask | ask | nf | collected on the person's screen |
-| `harness.authentication.submit` | the typed sign-in value | secret | ask | ask | ask | nf |  |
+| `harness.authentication.submit` | the typed sign-in value | secret | nf | nf | nf | nf | Only the person supplies a sign-in response. Agents use harness.authentication.begin. |
 | `harness.authentication.cancel` | a pending sign-in | narrow | now | ask | now | nf |  |
-| `harness.authentication.browse` | sign-in opened as a tab | secret | ask | ask | ask | nf | redirect |
+| `harness.authentication.browse` | sign-in opened as a tab | secret | nf | nf | nf | nf | Only the sign-in client can open a live challenge. Agents use harness.authentication.begin. |
 | `harness.authentication.logout` | engine sign-in | narrow | now | ask | now | nf | ambient CLI rule stays (`server.ts:2313`) |
 
 ## Devices (13)
@@ -79,8 +79,8 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `iphone.screen.detach` | same | narrow | now | ask | now | nf | ends what the screen driver could do; needs no session |
 | `computer.view.close` | the person's live view | person-view | nf | nf | nf | nf |  |
 | `computer.view.renew` | same | person-view | nf | nf | nf | nf |  |
-| `runner.enrollment.createLocal` | a new device; returns a one-use token | widen-other + secret | ask | ask | ask | nf | token is never returned to an agent |
-| `runner.enrollment.createPhone` | a new phone; returns token and pairing | widen-other + secret | ask | ask | ask | nf |  |
+| `runner.enrollment.createLocal` | a new device; returns a one-use token | widen-other + secret | nf | nf | nf | nf | The new device must consume its own one-use enrollment material. |
+| `runner.enrollment.createPhone` | a new phone; returns token and pairing | widen-other + secret | nf | nf | nf | nf | The phone must consume its own one-use enrollment material. |
 | `runner.enrollment.retire` | a pending enrollment ← `enrollmentId` | narrow | now | ask | now | nf | `server.ts:2495` |
 
 ## Device apps, approvals, local servers (11)
@@ -104,11 +104,11 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `ui.publish` | interface ← `platform` | preference | now | ask | now | nf | Agents can stage a preview. Applying it requires a separate owner action. |
-| `ui.activate` | interface ← `platform` | preference | nf | nf | nf | nf | Only the owner can switch interfaces. |
+| `ui.activate` | interface ← `platform` | preference | ask | ask | nf | nf | Only the owner can switch interfaces. Their own task may request review of an exact replacement. |
 | `ui.update` | interface ← `platform` | preference | nf | nf | nf | nf | Only the owner can start an update task. It prepares a preview. |
 | `personal.remoteAccess.request` | Remote access ← `intent`; on widen-other / off narrow | widen-other / narrow | now/ask | ask | now/ask | nf | session-bound service (`server.ts:2393`) |
-| `personal.accountLink.approve` | the Home's link to the Opensteer account | identity | ask | ask | ask | nf |  |
-| `personal.accountLink.complete` | same | identity | ask | ask | ask | nf |  |
+| `personal.accountLink.approve` | the Home's link to the Opensteer account | identity | nf | nf | nf | nf | Proof is exchanged only on the signed-in Account screen. |
+| `personal.accountLink.complete` | same | identity | nf | nf | nf | nf | Proof is exchanged only on the signed-in Account screen. |
 | `personal.accountLink.resume` | same | identity | ask | ask | ask | nf |  |
 | `personal.accountLink.unlink` | same | identity | ask | ask | ask | nf |  |
 | `backup.run` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
@@ -120,7 +120,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `connection.authorize` | a pending consent ← its request id | widen-other / narrow | ask | ask | nf | nf | the ask points at the consent screen itself; review G2: denying a consent ends the ask (`apps/host/src/mcp/connections/connection-oauth.ts:374-408`) |
+| `connection.authorize` | a pending consent ← its request id | widen-other / narrow | nf | nf | nf | nf | Only the person sees and answers this consent. |
 | `connection.intent.create` | what the person is connecting ← its directory id | person-view | nf | nf | nf | nf | the person's own choice of what to connect; an agent must not mark its own sign-in expected |
 | `connection.token.create` | a new token connection ← label, accessMode, grant | person-view | nf | nf | nf | nf | creates a direct access token shown once to the person; never available to agents or Runs |
 | `connection.update` | a connection, a chat included ← `connectionId`; grant ⊆ and mode ≤ narrow / otherwise widen-other | narrow / widen-other | now/ask | ask | now/ask | now/ask | on the branch a chat's grant and mode are edited here (`channel-handlers.ts:64-65` comment); (c)(d): own connection only — a chat is another principal, not_found |
@@ -152,7 +152,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `plugins.version.activate` | a plugin version ← `pluginId`,`version` | widen-self | now | ask | now | now | Changes the active version of an existing plugin. A selected grant must cover the plugin. A connection asks when the plugin belongs to another lineage (X11). |
 | `plugins.remove` | a plugin ← `pluginId` | destroy | now | ask | now | ask | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `plugins.access.set` | agents' access to a plugin ← `pluginId`,`access`; only Home-wide callers can replace the reviewed account selection | narrow / approve | now/ask | ask | now/ask | now/ask |  |
-| `plugins.account.create` | an API-key account ← `pluginId`, fields | secret | ask | ask | ask | ask | today's `access_request` (kind `plugin-account`) |
+| `plugins.account.create` | an API-key account ← `pluginId`, fields | secret | nf | nf | nf | nf | Credentials are provided on the Connect screen. Agents request plugins.account.link. |
 | `plugins.account.update` | a saved plugin account ← `accountId` | preference | now | ask | now | nf | The name and description apply across plugins. Only Home-wide access covers these edits. Links and permissions stay the same. |
 | `plugins.account.remove` | a plugin account | narrow | now | ask | now | now |  |
 | `plugins.account.link` | link an account to a plugin | approve | ask | ask | ask | ask | today's `access_request` (kind `plugin-account`) |
@@ -163,11 +163,11 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `plugins.workflow.stop` | same ← `runId` | narrow | now | ask | now | now | lineage B |
 | `plugins.webhook.remove` | a webhook | narrow | now | ask | now | now | lineage B |
 | `plugins.webhook.removal.confirm` | confirms manual cleanup at the provider | narrow | now | ask | now | now |  |
-| `plugins.webhook.setup.complete` | confirms manual setup at the provider | widen-self | now | ask | now | now | Completing setup enables delivery in the plugin engine. A connection asks when the plugin belongs to another lineage. The signing secret remains person-entered. |
-| `plugin.authorization.prepare` | plugin OAuth sign-in ← connection, method | secret | ask | ask | ask | ask | redirect on the person's device |
-| `plugin.authorization.begin` | same | secret | ask | ask | ask | ask |  |
-| `plugin.authorization.return` | same | secret | ask | ask | ask | ask |  |
-| `plugin.authorization.cancel` | a pending sign-in | narrow | now | ask | now | now |  |
+| `plugins.webhook.setup.complete` | confirms manual setup at the provider | secret | ask | ask | ask | ask | The person finishes setup with the provider. Only an active subscription fulfills the request. |
+| `plugin.authorization.prepare` | plugin OAuth sign-in ← connection, method | secret | nf | nf | nf | nf | The Connect screen owns OAuth. Agents request plugins.account.link. |
+| `plugin.authorization.begin` | same | secret | nf | nf | nf | nf | The Connect screen owns OAuth. Agents request plugins.account.link. |
+| `plugin.authorization.return` | same | secret | nf | nf | nf | nf | The Connect screen owns OAuth. Agents request plugins.account.link. |
+| `plugin.authorization.cancel` | a pending sign-in | narrow | nf | nf | nf | nf | The Connect screen owns the attempt. Agents can withdraw a link request. |
 | `plugin.oauthApp.save` | a custom OAuth client | secret | ask | ask | ask | nf |  |
 | `plugin.oauthApp.remove` | same | narrow | now | ask | now | nf |  |
 

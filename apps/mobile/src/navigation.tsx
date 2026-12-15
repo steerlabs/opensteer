@@ -602,7 +602,11 @@ type OpensteerRootParamList = {
   readonly PluginSkills: { readonly deploymentId: string };
   readonly PluginAccounts: { readonly deploymentId: string };
   readonly PluginCatalog: { readonly deploymentId: string };
-  readonly PluginDetail: { readonly deploymentId: string; readonly pluginId: string };
+  readonly PluginDetail: {
+    readonly deploymentId: string;
+    readonly pluginId: string;
+    readonly webhookId?: string;
+  };
   readonly PluginConnect: {
     readonly deploymentId: string;
     readonly pluginId: string;

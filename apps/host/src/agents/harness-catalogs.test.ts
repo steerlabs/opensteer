@@ -697,6 +697,7 @@ describe("mutation-owned harness catalog reconciliation", () => {
     expect(reconcileHarnesses.mock.calls[1]?.[3]).toBeUndefined();
     expect(recordHarnessCatalogs).toHaveBeenCalledWith({
       catalogs: [],
+      inspectedAt: expect.any(Number),
       connectionGeneration: 1,
       environmentId: harnessEnvironmentId,
       expectedRevisions: new Map(),

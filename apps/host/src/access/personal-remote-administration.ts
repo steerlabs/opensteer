@@ -1,11 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
-import {
-  OpensteerError,
-  type AuthenticatedSession,
-  type AuthSessionId,
-  type UserId,
-} from "@opensteer/core";
+import { OpensteerError, type AuthSessionId, type UserId } from "@opensteer/core";
 import {
   requestSettlementActor,
   requirePersonalOwner,
@@ -97,7 +92,7 @@ export class PersonalRemoteAdministration {
     for (const listener of this.#listeners) listener();
   }
 
-  async status(session: AuthenticatedSession): Promise<PersonalRemoteAdministrationStatus> {
+  async status(session: PersonalRemoteRequester): Promise<PersonalRemoteAdministrationStatus> {
     await requirePersonalAdministrator(this.#database, session);
     const revision = this.#revision;
     const [access, row] = await Promise.all([this.#readAccess(), this.#latest()]);

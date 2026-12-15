@@ -462,7 +462,7 @@ integration("Machine access audit, transfer and realtime", () => {
       new PersonalResources(
         { store: host.store, resourceRevisions: new ResourceRevisions(() => undefined) } as never,
         async () => [],
-      ).detail({ user: { id: outsider } } as never, { kind: "machine" }),
+      ).detail(outsider, { kind: "machine" }),
     ).rejects.toMatchObject({ code: "forbidden" });
     let seen = revision(ownerFeed);
     const settle = async (change: string) => {

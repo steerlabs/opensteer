@@ -47,6 +47,7 @@ import {
   uiUpdatesMigrationName,
   phoneLayoutsMigrationName,
   taskArrangementMigrationName,
+  harnessAuthRefusalMigrationName,
   waitingInputEditsMigrationName,
 } from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -3523,6 +3524,48 @@ it("lists the iPhone app's own device as a phone (0162)", async () => {
     dev_linux: "unknown",
     dev_agent_phone: "agent-phone",
   });
+});
+
+it("preserves only the last outstanding provider refusal per account on upgrade (0210)", async () => {
+  await startBefore(harnessAuthRefusalMigrationName);
+  const person = await seedPersonalFixture(database, "/tmp/opensteer-auth-refusal");
+  const [account, other] = [createId("harnessInstance"), createId("harnessInstance")];
+  const run = createId("run");
+  await sql`insert into harness_instances(id,environment_id,driver_kind,name,config,runtime_revision,state_kind,enabled,is_default,source_id)
+    values(${account},${person.environmentId},'codex','One','{}',1,'isolated',true,true,'codex'),
+          (${other},${person.environmentId},'codex','Two','{}',1,'isolated',true,false,'codex')`.execute(
+    database,
+  );
+  const refused = "2026-11-02T00:00:00.000Z";
+  for (const [id, reason, status, created, sourceRunId] of [
+    [account, "signed-out", "pending", "2026-11-01T00:00:00.000Z", createId("run")],
+    [account, "signed-out", "pending", refused, run],
+    [account, "usage-limit", "pending", "2026-11-03T00:00:00.000Z", createId("run")],
+    [other, "signed-out", "declined", refused, createId("run")],
+    [other, "usage-limit", "pending", refused, createId("run")],
+  ] as const) {
+    const settlement = {
+      mode: "account-link",
+      subjectKind: "home-auth",
+      harnessInstanceId: id,
+      authReason: reason,
+      sourceRunId,
+    };
+    await sql`insert into requests (id,kind,mode,status,originating_home_key,call_id,requested_by,required_actor,presentation,payload,settlement,created_at)
+      values (${createId("request")},'person.question','durable',${status},${"auth:" + id},${"home-auth:" + sourceRunId},
+        ${person.userId},'owner','{}','{"kind":"person.question"}',${JSON.stringify(settlement)}::jsonb,${created}::timestamptz)`.execute(
+      database,
+    );
+  }
+  await migrateToLatest(database);
+  const read = (id: typeof account) =>
+    database
+      .selectFrom("harnessInstances")
+      .select(["authRefusedAt", "authRefusedRunId"])
+      .where("id", "=", id)
+      .executeTakeFirstOrThrow();
+  expect(await read(account)).toEqual({ authRefusedAt: new Date(refused), authRefusedRunId: run });
+  expect(await read(other)).toEqual({ authRefusedAt: null, authRefusedRunId: null });
 });
 
 it("lists every task where it showed, newest asked first, and orders the open list by place (0209)", async () => {

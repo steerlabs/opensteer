@@ -126,8 +126,15 @@ it("reads exactly the editable account selection and limits each visible link to
     expect(await list(true, limits, "tools.mail")).not.toHaveProperty("accountAccess");
     const limited = await list(true, limits);
     expect(limited).not.toHaveProperty("accountAccess");
-    expect(limited).toMatchObject({ links: [{ account: "acc_work", access: "read" }] });
+    expect(limited).toMatchObject({
+      links: [{ scope: "user", requirement: "mail", access: "read" }],
+    });
+    expect(JSON.stringify(limited)).not.toContain("acc_work");
     expect(JSON.stringify(limited)).not.toContain("acc_personal");
+    grant.resources[0]!.accounts[0]!.access = "read-write";
+    const writable = await list(true, limits);
+    expect(writable).toMatchObject({ links: [{ account: "acc_work", access: "read-write" }] });
+    expect(JSON.stringify(writable)).not.toContain("acc_personal");
   } finally {
     versions.mockRestore();
   }
@@ -136,12 +143,15 @@ it("reads exactly the editable account selection and limits each visible link to
 function catalogTool(
   page: { items: unknown[]; cursor: string | null; feed: { status: string } },
   defaultCatalog?: PluginToolHandlers["options"]["defaultCatalog"],
+  selected = false,
 ) {
   const service = { catalogList: vi.fn(async () => page) };
   const handlers = new PluginToolHandlers({
     service,
     authority: {
       admit: () => ({ caller: "run", mode: "automatic" }),
+      listingGrant: async () =>
+        selected ? { scope: "selected", tasks: true, resources: [] } : undefined,
       scoped: (_caller: unknown, work: () => unknown) => work(),
     },
     ...(defaultCatalog ? { defaultCatalog } : {}),
@@ -194,6 +204,20 @@ describe("opensteer_plugin_catalog", () => {
       { items: [], cursor: null, feed: { status: "listed" } },
       defaultCatalog,
     );
+    const sharedFeed = catalogTool(
+      {
+        items: [{ id: "mail", name: "Mail", description: "Public", auth: [] }],
+        cursor: null,
+        feed: { status: "listed" },
+      },
+      defaultCatalog,
+      true,
+    );
+    expect(await sharedFeed()).toEqual({
+      items: [{ id: "mail", name: "Mail", description: "Public", accounts: [] }],
+      cursor: null,
+    });
+    expect(defaultCatalog).not.toHaveBeenCalled();
     expect(await listedFeed()).toEqual({ items: [listed], cursor: null });
     expect(await listedFeed("next")).toEqual({ items: [], cursor: null });
     const unread = catalogTool(

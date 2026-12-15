@@ -21,6 +21,7 @@ import {
   AgentConnectionStore,
   automationLineageStands,
   commandSubject,
+  commandRequestState,
   iphoneScreenMacForSetup,
   listDeviceDrivers,
   proposalSubject,
@@ -29,10 +30,12 @@ import {
   storedProposal,
   type AuthoritySubject,
   type CommandRequestOrigin,
+  type CommandRequestOpened,
   type CommandRequestStore,
   type DatabaseSchema,
 } from "@opensteer/database";
 import type { HostApiCommand, HostApiCommandOutput } from "@opensteer/protocol";
+import { PersonalActions, type ActionReaders } from "./personal-actions.js";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import {
   commandAgentOutput,
@@ -129,11 +132,14 @@ export interface CommandProposer {
 
 /** What an agent's proposal came to: a Request the person has, or what became of it. */
 export type CommandProposed =
+  | { readonly status: "done"; readonly output: unknown }
   | {
       readonly status: "pending";
       readonly requestId: RequestId;
       /** The same ask was already open (or this call already opened it). */
       readonly existing: boolean;
+      readonly onPending: "hold" | "notify" | "return";
+      readonly waitingFor: "person-action" | "approval";
     }
   | { readonly status: "declined"; readonly requestId: RequestId }
   /** The person says they did it themselves; nothing claims it happened. */
@@ -176,6 +182,13 @@ function completedOnDevice(part: CommandRequestPart) {
   return commandTable[part.type as CommandType]?.personProposal !== undefined;
 }
 
+/** The same pending command has the same meaning on submission, list and read. */
+export function commandWaitingFor(part: CommandRequestPart) {
+  return completedOnDevice(part) || part.secretPaths.length
+    ? ("person-action" as const)
+    : ("approval" as const);
+}
+
 function localInputs(row: CommandRow) {
   return [...(row.secretFields ?? []), ...(row.personProposal?.localFields ?? [])];
 }
@@ -203,6 +216,8 @@ export class CommandRequestService {
   readonly #store: CommandRequestStore;
   readonly #database: Kysely<DatabaseSchema>;
   readonly #requests: { get(id: RequestId): Promise<Request | null> };
+  readonly actions: PersonalActions;
+  readonly #onObservationError: ActionReaders["onObservationError"];
   readonly #homeKind: HostRuntimeHomeKind | undefined;
   /** Runs a lost receipt's one later write: the Request's own, and its outside attempt's. */
   readonly #later: LaterWork;
@@ -220,18 +235,22 @@ export class CommandRequestService {
     if (left > 0) this.#inFlight.set(requestId, left);
     else this.#inFlight.delete(requestId);
   }
-  constructor(options: {
-    readonly store: CommandRequestStore;
-    readonly database: Kysely<DatabaseSchema>;
-    readonly requests: { get(id: RequestId): Promise<Request | null> };
-    /** What this Home's own computer is (its configuration): where its own work runs. */
-    readonly homeKind?: HostRuntimeHomeKind | undefined;
-    /** When a lost receipt is written once more (default: after 30 seconds). */
-    readonly later?: LaterWork;
-  }) {
+  constructor(
+    options: ActionReaders & {
+      readonly store: CommandRequestStore;
+      readonly database: Kysely<DatabaseSchema>;
+      readonly requests: { get(id: RequestId): Promise<Request | null> };
+      /** What this Home's own computer is (its configuration): where its own work runs. */
+      readonly homeKind?: HostRuntimeHomeKind | undefined;
+      /** When a lost receipt is written once more (default: after 30 seconds). */
+      readonly later?: LaterWork;
+    },
+  ) {
     this.#store = options.store;
     this.#database = options.database;
     this.#requests = options.requests;
+    this.actions = new PersonalActions(options);
+    this.#onObservationError = options.onObservationError;
     this.#homeKind = options.homeKind;
     this.#later = options.later ?? laterBy(30_000);
   }
@@ -263,6 +282,7 @@ export class CommandRequestService {
     readonly origin: CommandRequestOrigin;
     /** The agent's own key for this call: the same call is the same Request. */
     readonly callKey: string;
+    readonly onPending?: "hold" | "notify" | "return";
     readonly reason?: string | undefined;
   }): Promise<CommandProposed> {
     const row = commandRow(input.command.type) as CommandRow;
@@ -326,10 +346,13 @@ export class CommandRequestService {
       });
       if (settled && settled.status !== "pending") return settled;
     }
-    if (early) {
-      if (early.status !== "pending") return early;
-      return { status: "pending", requestId: early.request.id, existing: early.replayed };
-    }
+    if (early) return this.#proposalResult(early, command, input.origin, input.onPending);
+    const observeSince =
+      command.type === "plugins.account.link" || command.type === "browser.source.pair"
+        ? Date.now()
+        : undefined;
+    const ready = await this.actions.preflight(input.ownerUserId, command);
+    if (ready) return { status: "done", output: ready };
     const words = await this.#words(
       command,
       face,
@@ -356,11 +379,13 @@ export class CommandRequestService {
         ? { homeAdded: ["tabIds"] }
         : {}),
       secretPaths,
+      ...(observeSince === undefined ? {} : { observeSince }),
       governs: JSON.parse(JSON.stringify(governs)) as CommandRequestPart["governs"],
       askKey,
       argumentsDigest,
       proposer: { ...input.proposer },
       agentReason: reason,
+      ...(input.onPending === "return" ? { resumeTask: false } : {}),
       notes: words.notes,
       editor: commandEditor(command.type),
     };
@@ -388,8 +413,33 @@ export class CommandRequestService {
           }
         : {}),
     });
+    return this.#proposalResult(opened, command, input.origin, input.onPending);
+  }
+
+  async #proposalResult(
+    opened: CommandRequestOpened,
+    command: HostApiCommand,
+    origin: CommandRequestOrigin,
+    onPending?: "hold" | "notify" | "return",
+  ): Promise<CommandProposed> {
     if (opened.status !== "pending") return opened;
-    return { status: "pending", requestId: opened.request.id, existing: opened.replayed };
+    // A person can finish from Settings between preflight and insert. Recheck
+    // on a replay too, in case the first observation failed after commit.
+    if ((commandRow(command.type) as CommandRow).personProposal) {
+      try {
+        await this.actions.observe(command);
+        const current = await this.#requests.get(opened.request.id);
+        if (current?.command) {
+          const answer = commandRequestState({ ...current, command: current.command });
+          if (answer) return answer;
+        }
+      } catch (error) {
+        // Both reads are best effort. Once committed, always return the
+        // Request ID so the agent can follow it without asking twice.
+        this.#onObservationError?.(error);
+      }
+    }
+    return pendingProposal(opened, origin, onPending);
   }
 
   /**
@@ -422,7 +472,7 @@ export class CommandRequestService {
     readonly proposerKey: ProposerLineageKey;
     /** Under a connection's grant, the caller as it stands: an ask it no longer reaches is unknown. */
     readonly caller?: AuthoritySubject;
-  }): Promise<CommandProposed> {
+  }) {
     const { caller, ...rest } = input;
     return this.#store.withdraw({
       ...rest,
@@ -454,6 +504,20 @@ export class CommandRequestService {
     // or, where the card offers it, that the person did it themselves. Nothing typed is kept, and
     // nothing typed reaches the agent (an agent's reason may ask for a secret in the box).
     const pending = await this.#requests.get(input.requestId);
+    // A released app may offer "I did it myself" on a newer personal action.
+    // A self-report is neither evidence nor a decline to remember.
+    if (
+      pending?.command &&
+      completedOnDevice(pending.command) &&
+      input.response.kind === "form" &&
+      input.response.answers[commandRequestAnswers.field]?.[0] === commandRequestAnswers.doneMyself
+    ) {
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "command-needs-person-screen",
+        message: "Opensteer hasn’t verified this yet. Complete it on its own screen or decline.",
+      });
+    }
     const doneMyself =
       pending?.command !== undefined &&
       !completedOnDevice(pending.command) &&
@@ -648,8 +712,8 @@ export class CommandRequestService {
         if ("receipt" in effect && effect.receipt) {
           outcome = effect.receipt;
         } else if (effect.status === "done") {
-          // What a proposer reads of a person's command: everything for your own agents' Runs;
-          // under a connection's grant only that it ran (rule 5).
+          // Under a connection's grant only explicitly shared result fields
+          // can leave the person's approval (rule 5).
           let result: unknown = null;
           try {
             result = JSON.parse(
@@ -717,11 +781,8 @@ export class CommandRequestService {
     }
   }
 
-  /**
-   * The person's own command succeeded. Every pending proposal of that owner with
-   * the same type and arguments digest (which leaves out the key and those values) is settled as
-   * done by the person. Any proposer; no other matching.
-   */
+  /** Synchronous operations match the reviewed arguments. Personal actions
+   * finish on evidence supplied by the owner of the affected resource. */
   async settleDoneByPerson(
     owner: UserId,
     command: HostApiCommand,
@@ -729,7 +790,20 @@ export class CommandRequestService {
   ): Promise<void> {
     const row = commandRow(command.type) as CommandRow;
     if (!row.secretFields?.length && !row.personProposal) return;
+    // A sign-in command can finish before the account has a usable model.
+    // The catalog commit below the sign-in coordinator is the wake-up signal.
+    if (
+      command.type === "harness.authentication.begin" ||
+      command.type === "harness.authentication.submit"
+    )
+      return;
     let stillCurrent: ((tx: Kysely<DatabaseSchema>) => Promise<boolean>) | undefined;
+    if (row.personProposal && command.type !== "iphone.screen.attach") {
+      // A dispatch can mint a code or open an editor. Only committed state
+      // can prove a personal action, including a change made from Settings.
+      await this.actions.observe(command);
+      return;
+    }
     if (command.type === "iphone.screen.attach") {
       if (
         command.target.kind !== "existing" ||
@@ -752,8 +826,7 @@ export class CommandRequestService {
     await this.#store.settleDoneByPerson({
       ownerUserId: owner,
       ...(stillCurrent ? { stillCurrent } : {}),
-      type: command.type,
-      argumentsDigest: digest(proposedCommand(row, command)),
+      match: { type: command.type, argumentsDigest: digest(proposedCommand(row, command)) },
     });
   }
 
@@ -778,6 +851,12 @@ export class CommandRequestService {
     const names = await this.name(governs, owner, database);
     const notes = await this.#notes(command, proposedCommand(row, command), owner, database);
     let sentence = commandSentence(command, () => names);
+    if (command.type === "ui.activate") {
+      const platform = command.platform === "web" ? "desktop and web" : "phones";
+      sentence = command.buildId
+        ? `Review a custom interface for ${platform}`
+        : `Review returning to Standard on ${platform}`;
+    }
     if (command.type === "iphone.screen.attach") {
       const name =
         command.target.kind === "existing"
@@ -1206,6 +1285,29 @@ export function commandPresentation(
         secret: false,
       },
     ],
+  };
+}
+
+function pendingProposal(
+  { request, replayed }: { request: Request; replayed: boolean },
+  origin: CommandRequestOrigin,
+  choice: "hold" | "notify" | "return" = "hold",
+): CommandProposed {
+  // A replay cannot move the continuation to another task or hold another Run.
+  const canNotify =
+    "runId" in origin &&
+    request.originatingThreadId === origin.threadId &&
+    request.command?.resumeTask !== false;
+  return {
+    status: "pending",
+    requestId: request.id,
+    existing: replayed,
+    onPending: !canNotify
+      ? "return"
+      : choice === "hold" && request.originatingRunId === origin.runId
+        ? "hold"
+        : "notify",
+    waitingFor: request.command ? commandWaitingFor(request.command) : "approval",
   };
 }
 

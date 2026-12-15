@@ -517,6 +517,63 @@ export class DeviceService {
     return this.#listConnections(owner);
   }
 
+  /** The targets of the device-app commands, from the same owner reads as
+   * Settings. Setup launch arguments and identity data stay on the review screen. */
+  async deviceAppState(owner: UserId) {
+    const [connections, grants, requests, overview, installations] = await Promise.all([
+      this.deviceConnections(owner),
+      this.#store.listGrants({ ownerUserId: owner }),
+      this.#store.listDeviceComputerAppSetupRequests(owner),
+      this.#store.settings.overview(owner),
+      this.#store.listInstallations(),
+    ]);
+    return {
+      installations: installations.map(({ id, name, title, sourceKind, status, provenance }) => ({
+        id,
+        name,
+        title,
+        sourceKind,
+        status,
+        definitionId: typeof provenance.definitionId === "string" ? provenance.definitionId : null,
+      })),
+      placements: overview.rows.map(({ target, title, placement, permissions }) => ({
+        target,
+        title,
+        ...placement,
+        canEnable: permissions.canEnable,
+      })),
+      connections: connections.map(({ id, displayName, definitionId, status, computer }) => ({
+        id,
+        displayName,
+        definitionId,
+        status,
+        deviceId: computer?.deviceId ?? null,
+        app: computer?.app ?? null,
+        desktopApp: computer?.desktopApp ?? null,
+        access: computer?.access ?? null,
+        blocked: !!computer?.blockedAt,
+      })),
+      grants: grants
+        .filter((item) => item.status === "active")
+        .map(({ id, alias, connectionId, installationId, access, isDefault }) => ({
+          id,
+          alias,
+          connectionId,
+          installationId,
+          access,
+          isDefault,
+        })),
+      setupRequests: requests.map(({ id, definitionId, deviceId, access, kind, expiresAt }) => ({
+        id,
+        definitionId,
+        deviceId,
+        access,
+        kind,
+        expiresAt,
+      })),
+    };
+  }
+
   get store(): IntegrationPlatformStore {
     return this.#store;
   }

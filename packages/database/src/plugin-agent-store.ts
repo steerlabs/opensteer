@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import {
+  CommandRequestPartSchema,
   OpensteerError,
   raisedBeforeEffect,
   accountAccessCovers,
@@ -29,6 +30,12 @@ export const pluginAccountDisconnected =
 const liveExecutionStates = ["running", "waiting", "answered"] as const;
 const pluginRequestKinds = ["plugin.account", "plugin.approval", "plugin.input"] as const;
 const expiredPayloadTitle = "Plugin data expired";
+const linkCommand = sql<boolean>`command->>'type' = 'plugins.account.link'`;
+const isPluginRequest = sql<boolean>`(kind = any(${pluginRequestKinds}::text[]) or ${linkCommand})`;
+const linksFor = (pluginIds: readonly string[]) => sql<boolean>`(
+  (kind = 'plugin.account' and payload->>'plugin' = any(${pluginIds}::text[]))
+  or (${linkCommand} and command #>> '{command,pluginId}' = any(${pluginIds}::text[]))
+)`;
 
 type PluginToolNamespace = { namespace: string; path: string };
 type PluginPayloadTarget = PluginToolNamespace & { id: string };
@@ -49,9 +56,40 @@ function callsToPlugins(plugins: readonly PluginToolNamespace[]) {
 
 async function scrubRequest(
   tx: Transaction<DatabaseSchema>,
-  request: Pick<RequestRow, "id" | "kind" | "status" | "payload">,
+  request: Pick<RequestRow, "id" | "kind" | "status" | "payload" | "command">,
   title: string,
 ) {
+  // Keep the target and digests for re-admission, deduplication and a remembered
+  // decline. No account, consent, free text or approval result belongs here.
+  if (request.command?.type === "plugins.account.link") {
+    const part = CommandRequestPartSchema.parse(request.command);
+    const { pluginId, requirement, scope } = part.command;
+    await tx
+      .updateTable("requests")
+      .set({
+        command: jsonValue(
+          CommandRequestPartSchema.parse({
+            ...part,
+            command: { type: part.type, pluginId, requirement, scope },
+            agentReason: null,
+            notes: [],
+            summary: title,
+            sentence: title,
+            gives: null,
+            proposer: { ...part.proposer, taskTitle: null },
+            ...(part.outcome?.status === "done" ? { outcome: { status: "done" } } : {}),
+          }),
+        ),
+        presentation: jsonValue({
+          kind: "external",
+          title,
+          subject: { kind: request.kind, id: request.id },
+        }),
+      })
+      .where("id", "=", request.id)
+      .execute();
+    return;
+  }
   // Keep a valid historical receipt. Drop its message, schema, arguments, consent and answer.
   const payload =
     request.payload.kind === "plugin.account"
@@ -240,13 +278,11 @@ export class PluginAgentStore {
       const related = tx
         .selectFrom("requests")
         .where("requestedBy", "=", owner)
-        .where("kind", "in", pluginRequestKinds);
+        .where(isPluginRequest);
       const pluginRequest = sql<boolean>`(
         presentation #>> '{plugin,plugin,id}' = any(${pluginIds}::text[])
-        or (kind = 'plugin.account' and (
-          payload ->> 'plugin' = any(${pluginIds}::text[])
-          or coalesce((payload #> '{consent,sites}') ?| ${accountSites}::text[], false)
-        ))
+        or ${linksFor(pluginIds)}
+        or (kind = 'plugin.account' and coalesce((payload #> '{consent,sites}') ?| ${accountSites}::text[], false))
       )`;
       const executionId = sql<string>`payload ->> 'executionId'`;
       const workspaceExecutions = tx
@@ -308,14 +344,22 @@ export class PluginAgentStore {
         ),
       );
       const requests = await requestsToScrub
-        .select(["id", "kind", "status", "payload", "originatingThreadId", "originatingNodeId"])
+        .select([
+          "id",
+          "kind",
+          "status",
+          "payload",
+          "command",
+          "originatingThreadId",
+          "originatingNodeId",
+        ])
         .orderBy("id")
         .forNoKeyUpdate()
         .execute();
       for (const request of requests) {
         await scrubRequest(tx, request, title);
         await refreshRequestState(tx, request.id);
-        mutation.purge(`thread:${request.originatingThreadId}`);
+        if (request.originatingThreadId) mutation.purge(`thread:${request.originatingThreadId}`);
         if (request.originatingNodeId) mutation.fence(`node:${request.originatingNodeId}`);
       }
       if (requests.length) mutation.fence("shell");
@@ -339,6 +383,15 @@ export class PluginAgentStore {
       }
     });
   }
+  pendingAccountLinks(owner: UserId, pluginId: string) {
+    return this.database
+      .selectFrom("requests")
+      .select("id")
+      .where("requestedBy", "=", owner)
+      .where("status", "=", "pending")
+      .where(linksFor([pluginId]))
+      .execute();
+  }
   async purgeAccountData(
     owner: UserId,
     plugins: readonly PluginPayloadTarget[],
@@ -350,7 +403,7 @@ export class PluginAgentStore {
       const related = tx
         .selectFrom("requests")
         .where("requestedBy", "=", owner)
-        .where("kind", "in", pluginRequestKinds);
+        .where(isPluginRequest);
       const pluginIds = plugins.map(({ id }) => id);
       const requestsForPlugins = related.where(
         sql<boolean>`presentation #>> '{plugin,plugin,id}' = any(${pluginIds}::text[])`,
@@ -378,13 +431,25 @@ export class PluginAgentStore {
         .execute();
       const ids = executions.map(({ id }) => id);
       const requests = await related
+        // The person can unlink A to satisfy an outstanding ask with B.
+        // Only an execution is tied to the old account.
+        .where(sql<boolean>`not (status = 'pending' and coalesce(${linksFor(pluginIds)},false))`)
         .where((eb) =>
           eb.or([
+            linksFor(pluginIds),
             sql<boolean>`presentation #>> '{plugin,plugin,id}' = any(${pluginIds}::text[])`,
             sql<boolean>`payload ->> 'executionId' = any(${ids}::text[])`,
           ]),
         )
-        .select(["id", "kind", "status", "payload", "originatingThreadId", "originatingNodeId"])
+        .select([
+          "id",
+          "kind",
+          "status",
+          "payload",
+          "command",
+          "originatingThreadId",
+          "originatingNodeId",
+        ])
         .orderBy("id")
         .execute();
       const now = mutation.state.now;
@@ -430,7 +495,7 @@ export class PluginAgentStore {
       const cancelled = new Set(await cancellation?.apply());
       for (const request of requests) {
         if (!cancelled.has(request.id)) await refreshRequestState(tx, request.id);
-        mutation.purge(`thread:${request.originatingThreadId}`);
+        if (request.originatingThreadId) mutation.purge(`thread:${request.originatingThreadId}`);
         if (request.originatingNodeId) mutation.fence(`node:${request.originatingNodeId}`);
       }
       if (requests.length) mutation.fence("shell");

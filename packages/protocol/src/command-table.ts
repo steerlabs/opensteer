@@ -1,8 +1,26 @@
-import { isLoopbackHostname, isOpensteerCommandTool, type ToolIdentity } from "@opensteer/core";
+import {
+  approvedCommandResult,
+  isLoopbackHostname,
+  isOpensteerCommandTool,
+  type ToolIdentity,
+} from "@opensteer/core";
 import { parseHttpEndpointBaseUrl } from "@opensteer/shared/httpEndpoint";
 import type { z } from "zod";
-import { PluginAccessSwitchSchema, PluginAccountEditSchema } from "./plugins.js";
-import { hostApi, IphoneScreenAttachProposalSchema, type HostApiCommand } from "./host-api.js";
+import {
+  PluginAccessSwitchSchema,
+  PluginAccountEditSchema,
+  PluginLinkProposalSchema,
+  PluginWebhookProposalSchema,
+} from "./plugins.js";
+import {
+  hostApi,
+  AccountUnlinkSchema,
+  AgentThreadSendMessageSchema,
+  HarnessSignInProposalSchema,
+  InterfaceReviewProposalSchema,
+  IphoneScreenAttachProposalSchema,
+  type HostApiCommand,
+} from "./host-api.js";
 
 /**
  * What every Home command governs and what it does, as data. One row per command type of
@@ -319,6 +337,7 @@ export const commandTable: CommandTable = {
   },
   "thread.sendMessage": {
     family: "tasks",
+    agentSchemas: () => [AgentThreadSendMessageSchema],
     scope: "task",
     faces: one("widen-self"),
     governsKinds: ["task"],
@@ -550,6 +569,13 @@ export const commandTable: CommandTable = {
   "ui.activate": {
     family: "home",
     scope: "home",
+    agentSchemas: () => [InterfaceReviewProposalSchema],
+    personProposal: {
+      // The confirmation belongs to the owner's review screen. Older clients
+      // also use this field list to withhold generic approval.
+      localFields: ["confirmation"],
+      next: "The owner can review this exact build and switch interfaces in Opensteer. Check opensteer_state ui for the active build.",
+    },
     editor: { screen: "general-settings" },
     faces: one("preference", { personOnly: true }),
     governsKinds: ["home"],
@@ -664,6 +690,11 @@ export const commandTable: CommandTable = {
   "harness.authentication.begin": {
     family: "engines",
     scope: "home",
+    agentSchemas: () => [HarnessSignInProposalSchema],
+    personProposal: {
+      localFields: ["methodId"],
+      next: "The person can open this request to sign in. Check opensteer_state engines for the account and connection. Starting sign-in leaves the request pending.",
+    },
     faces: one("secret"),
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
@@ -671,7 +702,8 @@ export const commandTable: CommandTable = {
   "harness.authentication.submit": {
     family: "engines",
     scope: "home",
-    faces: one("secret"),
+    // Only the person supplies a sign-in response. Agents use harness.authentication.begin.
+    faces: one("secret", { personOnly: true }),
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
     secretFields: ["value"],
@@ -686,7 +718,8 @@ export const commandTable: CommandTable = {
   "harness.authentication.browse": {
     family: "engines",
     scope: "home",
-    faces: one("secret"),
+    // Only the sign-in client can open a live challenge. Agents use harness.authentication.begin.
+    faces: one("secret", { personOnly: true }),
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
   },
@@ -755,7 +788,7 @@ export const commandTable: CommandTable = {
     agentSchemas: () => [IphoneScreenAttachProposalSchema],
     personProposal: {
       localFields: ["identityHash", "target.expectedGeneration"],
-      next: "Ask the person to open this request on the selected Mac and choose Add this Mac. They may need to connect the iPhone by USB, unlock it and tap Trust. Check opensteer_state devices for that Mac in phoneDisplay.drivers. Attached means paired. Check active availability or standbyPresent separately.",
+      next: "The person pairs the iPhone on the selected Mac. Check opensteer_state devices for that Mac in phoneDisplay.drivers. Pairing and current availability are separate.",
     },
     // Pairing a phone's screen with a Mac names a physical device: the person's own identity.
     faces: one("identity"),
@@ -786,7 +819,8 @@ export const commandTable: CommandTable = {
   "runner.enrollment.createLocal": {
     family: "devices",
     scope: "home",
-    faces: one("widen-other", { also: "secret" }),
+    // The new device must consume its own one-use enrollment material.
+    faces: one("widen-other", { also: "secret", personOnly: true }),
     governsKinds: ["enrollment"],
     governs: () => resource("enrollment"),
     presence: "unless-own-key",
@@ -794,7 +828,8 @@ export const commandTable: CommandTable = {
   "runner.enrollment.createPhone": {
     family: "devices",
     scope: "home",
-    faces: one("widen-other", { also: "secret" }),
+    // The phone must consume its own one-use enrollment material.
+    faces: one("widen-other", { also: "secret", personOnly: true }),
     governsKinds: ["enrollment"],
     governs: () => resource("enrollment"),
     presence: "unless-own-key",
@@ -922,14 +957,16 @@ export const commandTable: CommandTable = {
   "personal.accountLink.approve": {
     family: "home",
     scope: "home",
-    faces: one("identity"),
+    // Proof exchanged by the Account service and the person’s signed-in app.
+    faces: one("identity", { personOnly: true }),
     governsKinds: ["home"],
     governs: home("account-link"),
   },
   "personal.accountLink.complete": {
     family: "home",
     scope: "home",
-    faces: one("identity"),
+    // Proof exchanged by the Account service and the person’s signed-in app.
+    faces: one("identity", { personOnly: true }),
     governsKinds: ["home"],
     governs: home("account-link"),
   },
@@ -941,6 +978,7 @@ export const commandTable: CommandTable = {
     governs: home("account-link"),
   },
   "personal.accountLink.unlink": {
+    agentSchemas: () => [AccountUnlinkSchema],
     family: "home",
     scope: "home",
     faces: one("identity"),
@@ -984,8 +1022,8 @@ export const commandTable: CommandTable = {
   "connection.authorize": {
     family: "connections",
     scope: "other-connection",
-    // Approving a consent gives an agent authority; denying it ends the ask.
-    faces: two({ class: "widen-other" }, { class: "narrow" }),
+    // Only the person sees this consent, which is not a Home Request.
+    faces: two({ class: "widen-other", personOnly: true }, { class: "narrow", personOnly: true }),
     face: (c) => (c.decision.kind === "deny" ? 1 : 0),
     governsKinds: ["connection"],
     governs: (c) => resource("connection", c.requestId),
@@ -1221,7 +1259,8 @@ export const commandTable: CommandTable = {
   "plugins.account.create": {
     family: "plugins",
     scope: "nameable",
-    faces: one("secret"),
+    // Credentials are provided on the Connect screen. Agents request plugins.account.link.
+    faces: one("secret", { personOnly: true }),
     governsKinds: ["plugin-account"],
     governs: () => resource("plugin-account"),
     secretFields: ["fields"],
@@ -1244,6 +1283,11 @@ export const commandTable: CommandTable = {
   "plugins.account.link": {
     family: "plugins",
     scope: "nameable",
+    agentSchemas: () => [PluginLinkProposalSchema],
+    personProposal: {
+      localFields: ["accountId", "consent"],
+      next: "The person chooses an account and reviews what this plugin can do. Linking does not expand your grant.",
+    },
     faces: one("approve"),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
@@ -1304,8 +1348,14 @@ export const commandTable: CommandTable = {
   "plugins.webhook.setup.complete": {
     family: "plugins",
     scope: "nameable",
-    // A webhook set up delivers on in the plugin engine (AD4, X11).
-    faces: one("widen-self", { lineage: true }),
+    // The trusted setup form holds the current revision, provider fields
+    // and signing secret. Agents can identify the subscription by ID.
+    agentSchemas: () => [PluginWebhookProposalSchema],
+    personProposal: {
+      localFields: ["revision", "state"],
+      next: "The person completes setup with the provider. The request closes when this webhook is active.",
+    },
+    faces: one("secret"),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
     // The signing secret the person copies from the provider.
@@ -1314,14 +1364,16 @@ export const commandTable: CommandTable = {
   "plugin.authorization.prepare": {
     family: "plugins",
     scope: "nameable",
-    faces: one("secret"),
+    // The Connect screen owns OAuth. Agents request plugins.account.link.
+    faces: one("secret", { personOnly: true }),
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.input.plugin),
   },
   "plugin.authorization.begin": {
     family: "plugins",
     scope: "nameable",
-    faces: one("secret"),
+    // The Connect screen owns OAuth. Agents request plugins.account.link.
+    faces: one("secret", { personOnly: true }),
     governsKinds: ["plugin-sign-in"],
     governs: () => resource("plugin-sign-in"),
     secretFields: ["input.client.clientSecret"],
@@ -1329,7 +1381,8 @@ export const commandTable: CommandTable = {
   "plugin.authorization.return": {
     family: "plugins",
     scope: "nameable",
-    faces: one("secret"),
+    // The Connect screen owns OAuth. Agents request plugins.account.link.
+    faces: one("secret", { personOnly: true }),
     governsKinds: ["plugin-sign-in"],
     governs: (c) => resource("plugin-sign-in", c.attemptId),
     // The proof the provider's redirect handed to the person's browser.
@@ -1338,7 +1391,8 @@ export const commandTable: CommandTable = {
   "plugin.authorization.cancel": {
     family: "plugins",
     scope: "nameable",
-    faces: one("narrow"),
+    // Only Connect holds the attempt. The agent can withdraw its link Request.
+    faces: one("narrow", { personOnly: true }),
     governsKinds: ["plugin-sign-in"],
     governs: (c) => resource("plugin-sign-in", c.attemptId),
   },
@@ -1403,6 +1457,10 @@ export const commandTable: CommandTable = {
   "channel.me.link": {
     family: "chats",
     scope: "other-connection",
+    personProposal: {
+      localFields: ["code"],
+      next: "The person can open this request to link their identity. Check opensteer_state chats for that account’s me entry.",
+    },
     faces: one("identity"),
     governsKinds: ["chat-account"],
     governs: (c) => resource("chat-account", c.accountId),
@@ -1482,6 +1540,10 @@ export const commandTable: CommandTable = {
   "browser.source.pair": {
     family: "browser",
     scope: "home",
+    personProposal: {
+      localFields: ["pairing"],
+      next: "The person can open this request on the computer with Chrome. Check opensteer_state browser-sources for the paired source and its connection status.",
+    },
     faces: one("widen-other", { also: "secret" }),
     governsKinds: ["chrome"],
     governs: () => resource("chrome"),
@@ -1749,17 +1811,16 @@ export function commandEffect(row: Pick<CommandRow, "effect">): "database" | "ou
 }
 
 /**
- * What an agent may read of a command's result. A command that hands out a secret or an identity
- * (a device's one-use token, a pairing code, a sign-in link, a chat's link code) returns only its
- * type to an agent: the value is for the person's screen.
+ * A sensitive command or an approved change under a grant shares only explicitly
+ * projected facts. A device token, pairing code or sign-in link stays on the person's screen.
  */
 export function commandAgentOutput(
   command: Command,
   output: unknown,
   /**
    * The caller works under a connection's grant (a connected agent, or a Run or an automation in
-   * its lineage): it reads only that the command ran, never what the person's command answered,
-   * which can name what lies outside its grant (rule 5).
+   * its lineage). The person's reply may name things beyond that grant.
+   * Only fields explicitly allowed in approvedCommandResult can cross it.
    */
   grantBound = false,
 ): unknown {
@@ -1779,7 +1840,7 @@ export function commandAgentOutput(
   const sensitive = faces.some(
     (face) => face.class === "secret" || face.class === "identity" || face.also === "secret",
   );
-  if (grantBound || sensitive) return { type: command.type };
+  if (sensitive || grantBound) return approvedCommandResult(command.type, output);
   // A tab command answers with the person's whole layout: never an agent's to read.
   if (
     command.type.startsWith("tab.") &&
@@ -1813,6 +1874,7 @@ interface AllowedShape {
 
 /** Non-command top-level arguments declared by `opensteer_command` (recorded as they are). */
 const opensteerCommandPassthroughKeys: ReadonlySet<string> = new Set([
+  "onPending",
   "reason",
   "withdraw",
   "taskId",

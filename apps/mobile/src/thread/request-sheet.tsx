@@ -23,6 +23,7 @@ import {
   isQuestionRequest,
   mutationIdempotencyKey,
   threadPlacementOptions,
+  requestedSignIn,
   passwordSignInAccountList,
   passwordSignInAllowRemembers,
   passwordSignInConsent,
@@ -93,6 +94,11 @@ import { useComputerAppApproval } from "../computers/computer-app-approval.js";
 import { useHereDeviceId } from "../computers/here-device.js";
 import { HomeMenu } from "../screens/profile-home-menu.js";
 import { useShowTab } from "../tabs/viewer-open.js";
+import {
+  placementSignIn,
+  useAccountSignInStep,
+  type AccountSignInOutcome,
+} from "../screens/use-account-sign-in.js";
 import { color, controlFontScaleLimit, radius, space, touchTarget, type } from "../theme.js";
 import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
 import { AppText, Chip, monoFontFamily, Notice, StatusDot } from "../ui/primitives.js";
@@ -552,14 +558,25 @@ function SheetForRequest(props: {
   };
   const { drafts } = useMobileClient();
   const { gate, owner } = useThreadMutation({ deploymentId, threadId, userId });
+  const [feedback, setFeedback] = useState<AccountSignInOutcome | null>(null);
+  const { signIn, step } = useAccountSignInStep(hostClient, setFeedback, {
+    onCloseSheet: props.onClose,
+    onOpenPage: openPage,
+  });
+  const signInFeedback = feedback && (
+    <AppText role="caption" tone={feedback.kind === "failed" ? "danger" : "muted"}>
+      {feedback.message}
+    </AppText>
+  );
   const archived = useHostSelector(
     hostClient,
     (snapshot) => snapshot.threads.find(({ id }) => id === threadId)?.status === "archived",
   );
   if (surface === null) return null;
-  // A question reads the same wherever it opens: its card, with the answer it
-  // was given there, and its own field because no composer stands below.
-  if (isQuestionRequest(surface.request) && surface.denied === null)
+  // Reuse the same cards as the composer. A sign-in started here replaces
+  // the sheet's contents, so there is never a second modal over the first.
+  if (step && props.canRespond && surface.denied === null) return step;
+  if ((surface.request.command || isQuestionRequest(surface.request)) && surface.denied === null)
     return (
       <ScrollView keyboardShouldPersistTaps="handled" stickyHeaderIndices={[0]}>
         <SheetBar onClose={props.onClose} title={requestSheetTitle} />
@@ -570,9 +587,14 @@ function SheetForRequest(props: {
             deploymentId={deploymentId}
             drafts={drafts}
             hostClient={hostClient}
+            onSignIn={(input) => {
+              setFeedback(null);
+              signIn(input);
+            }}
             surface={surface}
             userId={userId}
           />
+          {signInFeedback}
         </View>
       </ScrollView>
     );
@@ -596,7 +618,19 @@ function SheetForRequest(props: {
       onClose={props.onClose}
       onOpenPage={openPage}
       reason={props.reason}
+      signInFeedback={signInFeedback}
       onOpenAiAccounts={() => {
+        setFeedback(null);
+        const { settlement } = surface.request;
+        const { environments, harnesses } = hostClient.getSnapshot();
+        const target =
+          settlement &&
+          requestedSignIn(threadPlacementOptions(environments, harnesses), settlement);
+        // A local import needs the explicit "Use the sign-in on…" choice in Settings.
+        if (target && !target.request.useLocalSignIn) {
+          signIn({ ...placementSignIn(target.placement), request: target.request });
+          return;
+        }
         props.onClose();
         navigation.dispatch(StackActions.push("SettingsAI", { deploymentId }));
       }}
@@ -656,7 +690,8 @@ export function RequestSheetContent(props: {
   readonly machines: readonly MachineSummary[];
   readonly onClose: () => void;
   readonly reason: boolean;
-  /** Opens the AI settings screen when an AI engine needs sign-in or hits a usage limit. */
+  readonly signInFeedback?: ReactNode;
+  /** Opens sign-in for this account or Settings to choose another one. */
   readonly onOpenAiAccounts?: () => void;
   /** Opens the asking subagent's own view, where it can be answered too. */
   readonly onOpenSubagent?: (asker: RequestAsker) => void;
@@ -849,6 +884,7 @@ export function RequestSheetContent(props: {
             surface={surface}
           />
         )}
+        {props.signInFeedback}
         {/* What the sheet commits is its own button under what it asks, never a bar button. */}
         {send === null ? null : <AnswerRow>{send}</AnswerRow>}
       </View>

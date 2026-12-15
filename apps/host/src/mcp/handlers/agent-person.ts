@@ -16,6 +16,35 @@ import type { ConnectionCaller } from "../agent-caller.js";
 import { directResult } from "./direct.js";
 import type { ToolCall } from "./types.js";
 
+/** The same form is presented on every client. Only a Run can receive attachments.
+ * Connected agents retain fixed choices unless they explicitly allow another answer. */
+export function questionFields(
+  questions: ToolCall<"ask_person">["input"]["questions"],
+  kind: ToolCall<"ask_person">["caller"]["kind"],
+) {
+  return questions.map((question, index) => ({
+    ...(question.options === undefined
+      ? {}
+      : {
+          choices: question.options.map(({ description, label }) => ({
+            ...(description === undefined ? {} : { description }),
+            label,
+            value: label,
+          })),
+        }),
+    custom: question.custom ?? (kind !== "connection" || question.options === undefined),
+    id: `question_${index + 1}`,
+    multiSelect: question.multiSelect === true,
+    prompt: question.question,
+    secret: false,
+    // A Run hears the answer as task input, which carries the person's files;
+    // a trigger or watch has no Run to hand them to.
+    ...(kind === "run" && (question.options === undefined || question.custom !== false)
+      ? { attachments: true as const }
+      : {}),
+  }));
+}
+
 function tabRefusal() {
   return refused("forbidden", "This tab is unavailable to this connected agent.");
 }
@@ -215,9 +244,6 @@ export class AgentPersonTools {
     const question = input.questions[0];
     if (input.questions.length !== 1 || !question || question.multiSelect)
       throw refused("bad_request", "Ask one question with a single answer.");
-    const choices = (question.options ?? [{ label: "Done" }, { label: "Unable to do it" }]).map(
-      ({ label }) => ({ label, value: label }),
-    );
     const {
       taskId: _taskId,
       operationId: _id,
@@ -261,16 +287,7 @@ export class AgentPersonTools {
             detail: (
               "Enter passwords and codes only in the page.\n\nThe agent wrote:\n\n" + quote
             ).slice(0, 20_000),
-            fields: [
-              {
-                id: "question_1",
-                prompt: question.question,
-                choices,
-                custom: false,
-                multiSelect: false,
-                secret: false,
-              },
-            ],
+            fields: questionFields(input.questions, caller.kind),
           };
         },
         execute: (context) => answer(context.requestId),

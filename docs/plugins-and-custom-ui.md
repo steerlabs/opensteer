@@ -10,6 +10,11 @@ a web build that runs as you. On a phone, a custom interface can supply a sideba
 and web screens. The sidebar calls its own plugin. Web screens use your session
 and need a separate web origin. Navigation and the composer stay in the phone app.
 
+An agent working in your Home can ask you to review a specific interface build.
+You decide whether to apply it. The request completes when that build is active.
+If it becomes unavailable or another selection replaces the one you were
+reviewing, the request closes and the agent can check the current builds.
+
 ## Name an account and choose who can use it
 
 In **Plugins**, open a plugin and choose **Edit** beside a connected account.
@@ -20,6 +25,11 @@ same. Agents with Home-wide access can use `plugins.account.update`. Sharing a
 plugin with an agent lets it use the account within the access you grant.
 Even write access through that plugin leaves the shared name and description
 under your control.
+
+Installing a plugin, sharing it with a connected agent and linking an account
+are separate choices. A link request opens the plugin's current account review.
+Connecting the account from **Plugins** also completes the request. Linking
+keeps the agent's existing access limits.
 
 Under **Agent access**, each user account can be **Off**, **Read only** or
 **Read and write**. All accounts are included by default. Once you choose

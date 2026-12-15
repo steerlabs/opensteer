@@ -24,6 +24,7 @@ import { bindAnswerAttachments, lockAnswerAttachments } from "./attachment-store
 import {
   AssignmentIdSchema,
   BrowserProfileIdSchema,
+  HarnessInstanceIdSchema,
   OpensteerError,
   PendingRequestSchema,
   RequestIdSchema,
@@ -256,19 +257,34 @@ interface PendingRequestContinuation {
   readonly status: "waiting" | "queued" | "undeliverable";
 }
 
+const personAuthorities = ["user-session"];
+const observedActions = [
+  "ui.activate",
+  "browser.source.pair",
+  "channel.me.link",
+  "plugins.account.link",
+  "plugins.webhook.setup.complete",
+  "harness.authentication.begin",
+] as const;
+export type ObservedAction = (typeof observedActions)[number];
+// Legacy clients could ask to submit a code. The same ready fact settles it.
+const legacySubmit = "harness.authentication.submit";
+
 /**
  * Persistence for the single Request lifecycle. Kind-specific authority
  * changes remain explicit callers of this store, but creation, visibility,
  * replay, withdrawal, cancellation, and continuation bookkeeping do not fork.
  */
-const personAuthorities = ["user-session"];
 export class RequestStore {
   readonly #database: Kysely<DatabaseSchema>;
   readonly #links: ChannelLinks;
   readonly #executionNow: () => number;
   #pendingDeviceNeedsDevices: Set<DeviceId> | null = null;
-  #pendingHomeAuthHarnesses: Set<string> | null = null;
+  #homeAuthAccounts: Set<string> | null = null;
   readonly #deviceNeedsWriteSeq = new Map<DeviceId, number>();
+  // A cheap filter on frequent catalog/settings events. The durable Request
+  // is authoritative. Never cache challenges, progress or grant decisions.
+  readonly #pendingActions = new Map<RequestId, { type: ObservedAction; target?: string }>();
   readonly #homeAuthWriteSeq = new Map<string, number>();
   constructor(
     database: Kysely<DatabaseSchema>,
@@ -286,29 +302,45 @@ export class RequestStore {
    */
   markNoPendingUnifiedAsks(): void {
     this.#pendingDeviceNeedsDevices = new Set();
-    this.#pendingHomeAuthHarnesses = new Set();
+    this.#homeAuthAccounts = new Set();
   }
 
   /**
-   * Seeds the in-memory pending unified-ask sets on Home boot with one
-   * lightweight read-only query so subsequent Runner connects and catalog updates
-   * stay O(1) without losing track of asks created before a restart.
+   * Seed the pending requests and any provider refusals that still need proof.
+   * A person can dismiss the task's warning without signing the account in.
    */
   async seedPendingUnifiedAsks(): Promise<void> {
     const rows = await this.#database
       .selectFrom("requests")
       .select([
+        "id",
+        sql<string | null>`command->>'type'`.as("commandType"),
+        sql<string | null>`command->'command'->>'harnessInstanceId'`.as("accountId"),
+        sql<string | null>`command->'command'->>'pluginId'`.as("pluginId"),
         sql<string | null>`settlement->>'subjectKind'`.as("subjectKind"),
         sql<string | null>`settlement->>'deviceId'`.as("deviceId"),
         sql<string | null>`settlement->>'harnessInstanceId'`.as("harnessInstanceId"),
       ])
       .where("status", "=", "pending")
-      .where("settlement", "is not", null)
-      .distinct()
+      .where(
+        sql<boolean>`settlement is not null or command->>'type' in (${sql.join([...observedActions, legacySubmit])})`,
+      )
       .execute();
     const devices = this.#pendingDeviceNeedsDevices ?? new Set<DeviceId>();
-    const harnesses = this.#pendingHomeAuthHarnesses ?? new Set<string>();
+    const refused = await this.#database
+      .selectFrom("harnessInstances")
+      .select("id")
+      .where("authRefusedAt", "is not", null)
+      .where("removedAt", "is", null)
+      .execute();
+    const harnesses = this.#homeAuthAccounts ?? new Set<string>();
+    for (const account of refused) harnesses.add(account.id);
     for (const row of rows) {
+      if (row.commandType)
+        this.trackAction(row.id, row.commandType, {
+          harnessInstanceId: row.accountId,
+          pluginId: row.pluginId,
+        });
       if (row.subjectKind === "device-needs" && row.deviceId) {
         const parsed = DeviceIdSchema.safeParse(row.deviceId);
         if (parsed.success) devices.add(parsed.data);
@@ -317,7 +349,41 @@ export class RequestStore {
       }
     }
     this.#pendingDeviceNeedsDevices = devices;
-    this.#pendingHomeAuthHarnesses = harnesses;
+    this.#homeAuthAccounts = harnesses;
+  }
+
+  trackAction(id: RequestId, type: string, command: Record<string, unknown>): void {
+    const action =
+      type === legacySubmit
+        ? "harness.authentication.begin"
+        : observedActions.find((name) => name === type);
+    if (!action) return;
+    if (action === "harness.authentication.begin") {
+      const parsed = HarnessInstanceIdSchema.safeParse(command.harnessInstanceId);
+      if (parsed.success) this.#pendingActions.set(id, { type: action, target: parsed.data });
+    } else if (action === "plugins.account.link" || action === "plugins.webhook.setup.complete") {
+      if (typeof command.pluginId === "string")
+        this.#pendingActions.set(id, { type: action, target: command.pluginId });
+    } else {
+      this.#pendingActions.set(id, { type: action });
+    }
+  }
+
+  forgetAction(id: RequestId): void {
+    this.#pendingActions.delete(id);
+  }
+
+  actionTargets(type: ObservedAction): string[] {
+    const targets = new Set<string>();
+    for (const key of this.#pendingActions.values())
+      if (key.type === type && key.target) targets.add(key.target);
+    return [...targets];
+  }
+
+  pendingActions(type: ObservedAction, target?: string): RequestId[] {
+    return Array.from(this.#pendingActions).flatMap(([id, key]) =>
+      key.type === type && (target === undefined || key.target === target) ? [id] : [],
+    );
   }
 
   mayHavePendingDeviceAsks(deviceId?: DeviceId): boolean {
@@ -327,11 +393,11 @@ export class RequestStore {
       : this.#pendingDeviceNeedsDevices.size > 0;
   }
 
-  mayHavePendingHomeAuth(harnessInstanceId?: string): boolean {
-    if (this.#pendingHomeAuthHarnesses === null) return true;
+  mayNeedHomeAuth(harnessInstanceId?: string): boolean {
+    if (this.#homeAuthAccounts === null) return true;
     return harnessInstanceId
-      ? this.#pendingHomeAuthHarnesses.has(harnessInstanceId)
-      : this.#pendingHomeAuthHarnesses.size > 0;
+      ? this.#homeAuthAccounts.has(harnessInstanceId)
+      : this.#homeAuthAccounts.size > 0;
   }
 
   /**
@@ -680,7 +746,10 @@ export class RequestStore {
     if (!requestIds.length) return Promise.resolve([]);
     return commitPersonalMutation(this.#database, (tx) =>
       cancelPending(tx, { requestIds, reason, resolvedAt: new Date() }),
-    );
+    ).then((closed) => {
+      for (const id of closed) this.forgetAction(id);
+      return closed;
+    });
   }
   async endPluginExecutionRequest(
     requestId: RequestId,
@@ -1833,8 +1902,8 @@ export class RequestStore {
       );
     };
     bumpWriteSeq();
-    const created = await commitPersonalMutation(this.#database, async (transaction) => {
-      return createRequestInTransaction(this.#links, transaction, {
+    const created = await commitPersonalMutation(this.#database, async (transaction, mutation) => {
+      const result = await createRequestInTransaction(this.#links, transaction, {
         callId: input.callId,
         kind: "person.question",
         mode: "durable",
@@ -1866,10 +1935,41 @@ export class RequestStore {
           },
         },
       });
+      // Remember a refusal the local catalog has not caught up with yet.
+      // Changing engines, stopping a task or dismissing a warning cannot
+      // reverse it. Once the catalog itself requires sign-in, a subsequent
+      // ready observation is a genuine change.
+      if (
+        input.authReason === "signed-out" &&
+        result.request.status === "pending" &&
+        (!result.replayed || result.request.callId !== input.callId)
+      ) {
+        const changed = await transaction
+          .updateTable("harnessInstances")
+          .set({
+            authRefusedAt: result.replayed ? new Date() : new Date(result.request.createdAt),
+            authRefusedRunId: input.sourceRunId ?? null,
+          })
+          .where(sql<string>`id`, "=", input.harnessInstanceId)
+          .where("removedAt", "is", null)
+          .where(({ not, exists, selectFrom }) =>
+            not(
+              exists(
+                selectFrom("harnessCatalogs")
+                  .select("harnessInstanceId")
+                  .whereRef("harnessCatalogs.harnessInstanceId", "=", "harnessInstances.id")
+                  .where(sql<string>`catalog->>'status'`, "=", "authentication-required"),
+              ),
+            ),
+          )
+          .executeTakeFirst();
+        if (changed.numUpdatedRows) mutation.bumpResource("harness");
+      }
+      return result;
     });
     if (created.request.status === "pending") {
       bumpWriteSeq();
-      this.#pendingHomeAuthHarnesses?.add(input.harnessInstanceId);
+      this.#homeAuthAccounts?.add(input.harnessInstanceId);
     }
     return created;
   }
@@ -1890,30 +1990,77 @@ export class RequestStore {
       readonly switchedToHarnessLabel?: string;
       readonly includeUsageLimit?: boolean;
       /**
-       * When settling from a catalog observation, require the capture to have started
-       * strictly after the ask was created so a stale pre-failure `ready` catalog
-       * can never settle a freshly opened ask.
+       * A ready catalog can settle an older warning only when the provider
+       * refusal has already cleared. A repeated local ready is not proof.
        */
       readonly inspectedAt?: Date;
-      /**
-       * Skip enqueuing a continuation (e.g. when settling because a Run on the same
-       * thread just completed on this engine).
-       */
-      readonly skipContinuation?: boolean;
+      /** A successful Run proves sign-in for the account. Only its own task
+       * proved it can run within its limit and already has its answer. */
+      readonly completedRun?: {
+        readonly threadId: ThreadId;
+        readonly runOrdinal: number;
+        readonly dispatchedAt: Date;
+      };
     },
   ): Promise<{ requests: Request[] }> {
-    if (!this.mayHavePendingHomeAuth(harnessInstanceId)) return { requests: [] };
+    if (!this.mayNeedHomeAuth(harnessInstanceId)) return { requests: [] };
     const seqBefore = this.#homeAuthWriteSeq.get(harnessInstanceId) ?? 0;
     let skipped = 0;
-    const result = await commitPersonalMutation(this.#database, async (transaction) => {
+    const result = await commitPersonalMutation(this.#database, async (transaction, mutation) => {
+      const run = options?.completedRun;
+      const evidenceAt = run?.dispatchedAt ?? options?.inspectedAt;
+      const provesRecovery = async (refusedAt: Date, source?: RunId | null) => {
+        if (!evidenceAt || refusedAt < evidenceAt) return true;
+        // A retry may have started before the earlier failure's warning was
+        // saved. Only within the same task is Run order stronger than time.
+        if (!run || !source) return false;
+        return Boolean(
+          await transaction
+            .selectFrom("runs")
+            .select("id")
+            .where("id", "=", source)
+            .where("threadId", "=", run.threadId)
+            .where("runOrdinal", "<", run.runOrdinal)
+            .executeTakeFirst(),
+        );
+      };
+      let onlyTask = options?.threadId;
+      if (!onlyTask && !options?.switchedToHarnessLabel) {
+        const account = await transaction
+          .selectFrom("harnessInstances")
+          .select(["id", "authRefusedAt", "authRefusedRunId"])
+          .where(sql<string>`id`, "=", harnessInstanceId)
+          .where("authRefusedAt", "is not", null)
+          .forNoKeyUpdate()
+          .executeTakeFirst();
+        if (account?.authRefusedAt) {
+          if (
+            options?.inspectedAt ||
+            !(await provesRecovery(account.authRefusedAt, account.authRefusedRunId))
+          ) {
+            skipped += 1;
+            if (!run) return { requests: [] };
+            // A different task may have failed since this one started. Its
+            // refusal stands, but don't wake the finished task again later.
+            onlyTask = run.threadId;
+          } else {
+            await transaction
+              .updateTable("harnessInstances")
+              .set({ authRefusedAt: null, authRefusedRunId: null })
+              .where("id", "=", account.id)
+              .execute();
+            mutation.bumpResource("harness");
+          }
+        }
+      }
       let pending = transaction
         .selectFrom("requests")
         .selectAll()
         .where("status", "=", "pending")
         .where(sql<string>`settlement->>'subjectKind'`, "=", "home-auth")
         .where(sql<string>`settlement->>'harnessInstanceId'`, "=", harnessInstanceId);
-      if (options?.threadId) {
-        pending = pending.where("originatingThreadId", "=", options.threadId);
+      if (onlyTask) {
+        pending = pending.where("originatingThreadId", "=", onlyTask);
       }
       const parents = await pending
         .clearSelect()
@@ -1930,15 +2077,18 @@ export class RequestStore {
       for (const row of rows) {
         const parsedSettlement = RequestSettlementSchema.safeParse(row.settlement);
         const authReason = parsedSettlement.success ? parsedSettlement.data.authReason : undefined;
+        const sameTask = options?.completedRun?.threadId === row.originatingThreadId;
         if (
           authReason === "usage-limit" &&
           !options?.switchedToHarnessLabel &&
-          !options?.includeUsageLimit
+          !options?.includeUsageLimit &&
+          !sameTask
         ) {
           skipped += 1;
           continue;
         }
-        if (options?.inspectedAt && row.createdAt.getTime() >= options.inspectedAt.getTime()) {
+        const source = parsedSettlement.success ? parsedSettlement.data.sourceRunId : null;
+        if (!(await provesRecovery(row.createdAt, sameTask ? source : null))) {
           skipped += 1;
           continue;
         }
@@ -1975,7 +2125,7 @@ export class RequestStore {
           .executeTakeFirst();
         if (!resolved) continue;
         const request = requestFromRow(resolved);
-        if (!options?.skipContinuation) {
+        if (!sameTask) {
           await enqueueContinuation(transaction, request, now);
         }
         await refreshRequestState(transaction, request.id);
@@ -1985,10 +2135,11 @@ export class RequestStore {
     });
     if (
       !options?.threadId &&
+      !options?.switchedToHarnessLabel &&
       skipped === 0 &&
       (this.#homeAuthWriteSeq.get(harnessInstanceId) ?? 0) === seqBefore
     ) {
-      this.#pendingHomeAuthHarnesses?.delete(harnessInstanceId);
+      this.#homeAuthAccounts?.delete(harnessInstanceId);
     }
     return result;
   }
@@ -3019,6 +3170,9 @@ export class RequestStore {
                         .select("sibling.id")
                         .whereRef("sibling.originatingRunId", "=", "originRun.id")
                         .where("sibling.mode", "=", "durable")
+                        .where(
+                          sql<boolean>`sibling.command->>'resumeTask' is distinct from 'false'`,
+                        )
                         .where("sibling.status", "=", "pending"),
                     ),
                   ),
@@ -4003,6 +4157,7 @@ export async function enqueueContinuation(
 ): Promise<void> {
   if (
     request.mode !== "durable" ||
+    request.command?.resumeTask === false ||
     (request.status !== "fulfilled" && request.status !== "declined")
   ) {
     return;

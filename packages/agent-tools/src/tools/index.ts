@@ -83,7 +83,13 @@ export const requestToolNames: readonly AgentToolName[] = agentTools
   .filter((tool) => "opensRequest" in tool && tool.opensRequest === true)
   .map(({ name }) => name);
 
-export { connectionStateAreas, connectionStateDescription, type StateArea } from "./commands.js";
+export {
+  opensteer_command,
+  stateAreas,
+  connectionStateAreas,
+  connectionStateDescription,
+  type StateArea,
+} from "./commands.js";
 export * from "./access.js";
 export * from "./browser.js";
 export * from "./computer.js";

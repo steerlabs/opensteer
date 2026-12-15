@@ -26,8 +26,6 @@ const completedOnReply: Partial<Record<CommandType, string>> = {
   "harness.authentication.logout":
     "Requests logout. The authentication envelope is its own UI state.",
   "harness.authentication.cancel": "Cancels the authentication flow. Its state is the output.",
-  "harness.install":
-    "Starts installing an AI engine on the work location's Runner. Its install status is the async job's lifecycle.",
   "integration.computer.setup.set": "The setup choice was saved. Connection readiness is separate.",
   "plugins.hosted.inspect":
     "Inspection completed. The returned status belongs to the hosted release.",
@@ -102,6 +100,26 @@ function recorded() {
 }
 
 describe("the one way a command acts (G4)", () => {
+  it("records only the accepted install phase without Runner details or commands", async () => {
+    const { attempts } = recorded();
+    const type = "harness.install";
+    const output = {
+      type,
+      install: { status: "installing", detail: "Private local path", manualCommand: "Do not copy" },
+    };
+    const effect = await runCommandEffect({
+      row: commandTable[type] as CommandRow,
+      attempts,
+      attempt: { ...attempt, type },
+      act: async () => output,
+    });
+    expect(effect).toEqual({
+      status: "done",
+      output,
+      receipt: { status: "done", result: { type, install: { status: "installing" } } },
+    });
+  });
+
   it("records an outside command before it acts and settles what is known of it", async () => {
     const { attempts, states } = recorded();
     expect(

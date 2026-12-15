@@ -224,7 +224,7 @@ describe("connected agents list", () => {
     expect(detail.editable).toBe(false);
   });
 
-  it("offers a connected agent three safety modes and a chat all four, in the task picker's words", () => {
+  it("offers three modes to agents and all four to chats, and explains Auto for direct actions", () => {
     const options = (detail: ReturnType<typeof connectedAgentDetail>) =>
       detail.modeOptions.map(({ mode, label }) => [mode, label]);
     expect(
@@ -245,9 +245,10 @@ describe("connected agents list", () => {
       "auto",
       "full-access",
     ]);
-    expect(connectionAccessModeOptions("agent")).toEqual(
-      accessModeOptions.filter(({ mode }) => mode !== "auto-accept-edits"),
-    );
+    expect(connectionAccessModeOptions("chat")).toEqual(accessModeOptions);
+    expect(
+      connectionAccessModeOptions("agent").find(({ mode }) => mode === "auto")?.description,
+    ).toBe("Ask before direct changes. In tasks, approve routine actions automatically.");
   });
 
   it("says what each active agent can use and its mode, in a few words", () => {

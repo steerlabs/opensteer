@@ -1,13 +1,18 @@
-import { DeviceIdSchema, requestOperationCallsMaxLength, type AgentGrant } from "@opensteer/core";
+import {
+  DeviceIdSchema,
+  ThreadIdSchema,
+  requestOperationCallsMaxLength,
+  type AgentGrant,
+} from "@opensteer/core";
 import { z } from "zod";
 import type { AgentTool, AgentToolName } from "./tools/index.js";
 import { opensteer_task_create } from "./tools/threads.js";
 import {
   connectionStateAreas,
   connectionStateDescription,
-  type StateArea,
+  stateInputFor,
 } from "./tools/commands.js";
-import { ask_person } from "./tools/person.js";
+import { SingleAnswerQuestionSchema } from "./tools/person.js";
 
 const callsLimit = requestOperationCallsMaxLength.toLocaleString("en-US");
 
@@ -18,12 +23,16 @@ const descriptions = {
     'Request a card for tabId and site. In browser_use: const page = await openPage(tabId); focus the field, then await page.cdp("Opensteer.fillCard", {cardRef, field}) with field number, expiry, expiry-month, expiry-year, cvc, name or billing-postal-code. Opensteer fills the card into the page without returning it. A script in that page can read it. Never read it back or store it. Filling is not purchase approval; get that from the person.',
   plugin_call: `Call one plugin's {path,input} from discover (at most ${callsLimit} JSON characters). Pending input: plugin_resume(executionId). Pending approval: repeat with operationId.`,
   plugin_execute: `Run JavaScript in one namespace from discover, up to ${callsLimit} characters. Pending input: plugin_resume(executionId). Pending approval: repeat with operationId.`,
+  plugin_resources:
+    "List shared plugin schedules, workflow runs or webhook metadata by pluginId. This read omits workflow outputs and definitions.",
   plugin_resume:
     "Resume plugin input with executionId. Each call waits up to 25 seconds while pending.",
   opensteer_task_create:
     "Start a task for the person's agent with their default account and model. Its taskId works with opensteer_task_wait and opensteer_task_read.",
   opensteer_task_read:
     "Read messages or activity of a task run by the person's agent; itemId reads one full item.",
+  opensteer_task_queue:
+    "List waiting inputs for a task. Use the IDs and revisions with commands offered by opensteer_commands.",
   opensteer_task_send:
     "Send to a task run by the person's agent: report leaves context, queue requests a turn and waits if paused, steer speaks to its current turn. freshContext applies only to queue. Accepted does not mean read.",
   opensteer_task_interrupt:
@@ -31,7 +40,7 @@ const descriptions = {
   opensteer_task_wait:
     "Wait for a task run by the person's agent to settle or ask a question; a child taskId from discover gets its delegated result. A timeout leaves work running. If hasMore, wait again after the last message.",
   ask_person:
-    "Ask the person one single-choice question: the decision in title, the prepared work in detail. Give at least two options, or omit options for Done and Unable to do it. Never ask for secrets.",
+    "Ask one question. Omit options for a typed answer or offer at least two choices. Set custom to allow a typed alternative. Answers give information only. Never ask for secrets or use an answer as approval.",
 } satisfies Partial<Record<AgentToolName, string>>;
 
 /** What a grant, as the Home holds it, lets `computer_use` reach: desktop apps, phone screens. */
@@ -61,6 +70,7 @@ export const connectionDirectTools: ReadonlySet<string> = new Set([
 ]);
 
 const personAgentTaskTools: ReadonlySet<string> = new Set([
+  "opensteer_task_queue",
   "opensteer_task_read",
   "opensteer_task_send",
   "opensteer_task_interrupt",
@@ -107,8 +117,6 @@ export function connectionToolDescription(tool: AgentTool, grant: AgentGrant): s
   return descriptions[tool.name as keyof typeof descriptions] ?? tool.description;
 }
 
-const { question, options } = ask_person.input.shape.questions.element.shape;
-const singleQuestion = z.strictObject({ question, options });
 const pluginArguments = z.strictObject({ path: z.string(), input: z.unknown().nonoptional() });
 
 export const connectionTaskCreateInput = z
@@ -120,16 +128,32 @@ export const connectionTaskCreateInput = z
     ),
   });
 
-export function connectionToolInput(tool: AgentTool, grant: AgentGrant): z.ZodObject {
-  let input: z.ZodObject = tool.input;
+const queueListInput = z.strictObject({ taskId: ThreadIdSchema, action: z.literal("list") });
+
+/** The actual input contract for connected callers. Use it when parsing calls
+ * as well as when describing the supported input. */
+export function connectionCallInput(tool: AgentTool) {
   switch (tool.name) {
+    case "opensteer_task_create":
+      return connectionTaskCreateInput;
+    case "opensteer_task_queue":
+      return queueListInput;
+    default:
+      return tool.input;
+  }
+}
+
+export function connectionToolInput(tool: AgentTool, grant: AgentGrant): z.ZodObject {
+  let input: z.ZodObject = connectionCallInput(tool);
+  switch (tool.name) {
+    case "opensteer_command":
+      input = tool.input.omit({ onPending: true });
+      break;
     case "opensteer_state":
-      input = tool.input.safeExtend({
-        area: z.enum(connectionStateAreas(grant) as [StateArea, ...StateArea[]]),
-      });
+      input = stateInputFor(connectionStateAreas(grant));
       break;
     case "ask_person":
-      input = tool.input.safeExtend({ questions: z.array(singleQuestion).length(1) });
+      input = tool.input.safeExtend({ questions: z.array(SingleAnswerQuestionSchema).length(1) });
       break;
     case "saved_login_request":
     case "card_request":
@@ -158,9 +182,6 @@ export function connectionToolInput(tool: AgentTool, grant: AgentGrant): z.ZodOb
       input = tool.input
         .required({ namespace: true })
         .safeExtend({ code: z.string().min(1).max(requestOperationCallsMaxLength) });
-      break;
-    case "opensteer_task_create":
-      input = connectionTaskCreateInput;
       break;
   }
   if (connectionTaskKind(tool.name) === "person-agent" && "taskId" in input.shape)

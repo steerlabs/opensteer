@@ -1,4 +1,5 @@
 import {
+  chatLinkAction,
   commandApproval,
   commandApprovalRefusal,
   commandApproveArmMs,
@@ -7,12 +8,16 @@ import {
   commandRequestView,
   commandRequestWords,
   mutationIdempotencyKey,
+  requestedSignIn,
+  threadPlacementOptions,
   type CommandRequestView,
   type HostClient,
+  type PersonalCommandAction,
   type RequestView,
 } from "@opensteer/client/host";
 import type { CommandRequestOutcome } from "@opensteer/core";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useHostSelector } from "@opensteer/client/react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ScrollView,
   StyleSheet,
@@ -21,6 +26,14 @@ import {
   type ScrollViewInstance,
 } from "react-native";
 import { color, space } from "../theme.js";
+import { useInterfaceSetting } from "../screens/settings-interface.js";
+import {
+  placementSignIn,
+  useAccountSignIn,
+  type AccountSignInOutcome,
+  type OpenAccountSignIn,
+} from "../screens/use-account-sign-in.js";
+import { useShowTab } from "../tabs/viewer-open.js";
 import { ActionLine } from "../ui/action-line.js";
 import { refusal as homeRefusal, useScreenAction } from "../ui/client-feedback.js";
 import { AppText, monoFontFamily } from "../ui/primitives.js";
@@ -53,7 +66,8 @@ const commandScreenRoutes: Readonly<Record<string, string>> = {
  */
 export function CommandRequestCard(props: {
   readonly hostClient: HostClient;
-  readonly deploymentId?: string;
+  readonly deploymentId: string;
+  readonly onSignIn?: OpenAccountSignIn | undefined;
   readonly request: RequestView;
   readonly view: CommandRequestView;
   readonly disabled: boolean;
@@ -143,6 +157,7 @@ export function CommandRequestCard(props: {
   const ready = armed && seen;
   const line = approve.line ?? answer.line;
   const screen = view.personOnly?.screen;
+  const action = view.decline ? view.personOnly?.action : undefined;
   const triggerId = (request.command?.command as { readonly triggerId?: unknown } | undefined)
     ?.triggerId;
   // An automation's Secrets are on that automation's own page.
@@ -260,6 +275,66 @@ export function CommandRequestCard(props: {
             {view.next}
           </AppText>
         ) : null}
+        {action?.type === "harness.authentication.begin" ? (
+          props.onSignIn ? (
+            <AccountAction
+              key={identity}
+              hostClient={hostClient}
+              goal={action}
+              disabled={busy}
+              signIn={props.onSignIn}
+            />
+          ) : (
+            <AccountModal
+              key={identity}
+              deploymentId={props.deploymentId}
+              request={request}
+              hostClient={hostClient}
+              goal={action}
+              disabled={busy}
+            />
+          )
+        ) : null}
+        {action?.type === "ui.activate" ? (
+          action.platform === "mobile" ? (
+            <SidebarAction key={identity} hostClient={hostClient} goal={action} disabled={busy} />
+          ) : (
+            <AppText role="caption" tone="muted">
+              Open this request on a computer to review the desktop and web interface.
+            </AppText>
+          )
+        ) : null}
+        {action?.type === "plugins.account.link" ||
+        action?.type === "plugins.webhook.setup.complete" ? (
+          <AnswerPill
+            label={action.type === "plugins.account.link" ? "Connect account" : "Set up webhook"}
+            disabled={busy}
+            tone="primary"
+            onPress={() => {
+              const { pluginId } = action;
+              const { deploymentId } = props;
+              void import("../navigation-ref.js").then(({ navigationRef }) => {
+                if (!navigationRef.isReady()) return;
+                if (action.type === "plugins.account.link")
+                  navigationRef.navigate("PluginConnect", {
+                    deploymentId,
+                    pluginId,
+                    requirement: action.requirement,
+                    scope: action.scope,
+                  });
+                else
+                  navigationRef.navigate("PluginDetail", {
+                    deploymentId,
+                    pluginId,
+                    webhookId: action.webhookId,
+                  });
+              });
+            }}
+          />
+        ) : null}
+        {action?.type === "channel.me.link" ? (
+          <ChatAction key={identity} goal={action} disabled={busy} hostClient={hostClient} />
+        ) : null}
         {screen && opens ? (
           <AnswerPill
             label={`Open ${screen.label}`}
@@ -314,6 +389,118 @@ export function CommandRequestCard(props: {
         {line === null ? null : <ActionLine line={line} />}
       </View>
     </RequestTray>
+  );
+}
+
+interface ActionProps<Type extends PersonalCommandAction["type"]> {
+  readonly hostClient: HostClient;
+  readonly goal: Extract<PersonalCommandAction, { type: Type }>;
+  readonly disabled: boolean;
+}
+
+function ChatAction({ hostClient, goal, disabled }: ActionProps<"channel.me.link">) {
+  const [code, setCode] = useState("");
+  const action = useScreenAction(
+    hostClient,
+    `chat-link:${goal.accountId}`,
+    chatLinkAction(hostClient, goal, setCode),
+  );
+  return (
+    <>
+      {code ? (
+        <AppText role="body" selectable>
+          {code}
+        </AppText>
+      ) : null}
+      <AnswerPill
+        label={code ? "Get a new code" : "Get code"}
+        disabled={disabled || action.running}
+        tone="primary"
+        onPress={() => void action.run(undefined)}
+      />
+      {action.line ? <ActionLine line={action.line} /> : null}
+    </>
+  );
+}
+
+function AccountModal({
+  deploymentId,
+  request,
+  ...props
+}: ActionProps<"harness.authentication.begin"> & {
+  readonly deploymentId: string;
+  readonly request: RequestView;
+}) {
+  const showTab = useShowTab(deploymentId, request.originatingThreadId ?? undefined);
+  const [feedback, setFeedback] = useState<AccountSignInOutcome | null>(null);
+  const { signIn, sheet } = useAccountSignIn(props.hostClient, setFeedback, { showTab });
+  return (
+    <>
+      <AccountAction
+        {...props}
+        signIn={(input) => {
+          setFeedback(null);
+          signIn(input);
+        }}
+      />
+      {feedback && (
+        <AppText role="caption" tone={feedback.kind === "failed" ? "danger" : "muted"}>
+          {feedback.message}
+        </AppText>
+      )}
+      {sheet}
+    </>
+  );
+}
+
+function AccountAction({
+  hostClient,
+  goal,
+  disabled,
+  signIn,
+}: ActionProps<"harness.authentication.begin"> & { readonly signIn: OpenAccountSignIn }) {
+  const environments = useHostSelector(hostClient, (snapshot) => snapshot.environments);
+  const harnesses = useHostSelector(hostClient, (snapshot) => snapshot.harnesses);
+  const target = useMemo(
+    () => requestedSignIn(threadPlacementOptions(environments, harnesses), goal),
+    [environments, harnesses, goal],
+  );
+  return target ? (
+    <AnswerPill
+      disabled={disabled}
+      tone="primary"
+      label={target.label}
+      onPress={() => {
+        signIn({ ...placementSignIn(target.placement), request: target.request });
+      }}
+    />
+  ) : (
+    <AppText role="caption" tone="muted">
+      Sign-in is unavailable for this account here. Check the account in AI settings.
+    </AppText>
+  );
+}
+
+function SidebarAction({ hostClient, goal, disabled }: ActionProps<"ui.activate">) {
+  const setting = useInterfaceSetting(hostClient, goal);
+  if (!setting) return <AppText role="caption">Checking the sidebar…</AppText>;
+  return (
+    <>
+      <AppText role="secondary">{setting.title}</AppText>
+      <AppText role="caption" tone="muted">
+        {setting.detail}
+      </AppText>
+      {setting.actions.map((option, index) => (
+        <AnswerPill
+          key={option.label}
+          disabled={disabled || option.disabled}
+          tone={index === 0 ? "primary" : "secondary"}
+          label={option.label}
+          onPress={option.onPress}
+        />
+      ))}
+      {setting.line && <AppText role="caption">{setting.line.text}</AppText>}
+    </>
   );
 }
 

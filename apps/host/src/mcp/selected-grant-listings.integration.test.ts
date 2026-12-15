@@ -339,6 +339,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         "discover",
         "opensteer_command",
         "opensteer_commands",
+        "opensteer_request_read",
         "opensteer_state",
       ].sort(),
     );

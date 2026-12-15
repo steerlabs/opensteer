@@ -1,3 +1,4 @@
+import { commandAgentReceipt, createId, HarnessIdSchema } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import { commandTable, type CommandType } from "./command-table.js";
 import {
@@ -119,6 +120,35 @@ describe("the proposed command as the person reviews it", () => {
 });
 
 describe("what an agent reads of a person's command", () => {
+  it.each([
+    { type: "harness.install", install: { status: "installing" } },
+    { type: "harness.update", installation: { update: "updating" } },
+  ] as const)(
+    "shares only the accepted start of $type on approval and replay",
+    async (expected) => {
+      const { commandAgentOutput } = await import("./command-table.js");
+      const privateFields = { detail: "Private path", manualCommand: "Local instructions" };
+      const result =
+        expected.type === "harness.install"
+          ? { type: expected.type, install: { ...expected.install, ...privateFields } }
+          : { type: expected.type, installation: { ...expected.installation, ...privateFields } };
+      const command = {
+        type: expected.type,
+        driverKind: HarnessIdSchema.parse("muse"),
+        environmentId: createId("environment"),
+        idempotencyKey: "install-or-update",
+      };
+      expect(commandAgentOutput(command, result, true)).toEqual(expected);
+      expect(commandAgentReceipt(expected.type, { status: "done", result }, true)).toEqual({
+        status: "done",
+        result: expected,
+      });
+      expect(commandAgentOutput(command, { ...result, type: "plugins.install" }, true)).toEqual({
+        type: expected.type,
+      });
+    },
+  );
+
   it("never reads the person's tab layout, and under a connection's grant only that it ran (C1)", async () => {
     const { commandAgentOutput } = await import("./command-table.js");
     const output = {

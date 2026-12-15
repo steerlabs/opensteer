@@ -19,6 +19,8 @@ it("offers discovery for both browser grants and reserves saved fills for profil
     "discover",
     "opensteer_command",
     "opensteer_commands",
+    "opensteer_plugin_catalog",
+    "opensteer_request_read",
     "opensteer_state",
     "saved_login_request",
   ]);

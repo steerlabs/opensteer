@@ -3,6 +3,7 @@ import { dataAppName } from "../devices/access-requests.js";
 import { localTargetBlocked } from "../devices/target-blocked.js";
 import {
   commandAgentStatus,
+  commandStartedWork,
   formatAnswerAttachments,
   isPhoneDisplayDefinitionId,
   requestFormAttachmentParts,
@@ -761,6 +762,8 @@ export function commandContinuation(request: Request): string {
   if (request.status === "withdrawn") return `${Asked} was withdrawn; nothing changed.`;
   switch (commandAgentStatus(request)) {
     case "closed":
+      if (request.cancellationReason === "resource-deleted")
+        return `${Asked} closed because its target changed or is no longer available. Read the current state before continuing.`;
       return request.cancellationReason === "authority-revoked"
         ? `${Asked} closed: you can no longer ask for it, so nothing changed.`
         : `${Asked} closed before it was answered; nothing changed.`;
@@ -772,9 +775,15 @@ export function commandContinuation(request: Request): string {
     case "person-says-done":
       return `The person says they did this themselves (${asked}). Nothing here shows that it happened, and your proposal did not run. Read the current state before relying on it.`;
     case "done-by-person":
-      return `The person did what you proposed themselves, with their own command (${asked}); your proposal itself did not run.`;
-    case "approved-done":
+      if (command.type === "plugins.account.link")
+        return `The person linked the requested plugin account (${asked}). Use plugin_search to check which tools are available to you.`;
+      return `Opensteer verified the requested change (${asked}). Check current state before relying on it.`;
+    case "approved-done": {
+      const started = commandStartedWork(command.type);
+      if (started)
+        return `The person approved ${asked}. ${started} Check opensteer_state engines for the current result.`;
       return `The person approved ${asked}, and it was made.${!command.proposer.connectionId && command.outcome?.status === "done" && command.outcome.result !== undefined ? ` Result: ${JSON.stringify(command.outcome.result).slice(0, command.type === "plugins.install" ? 8_000 : 4_000)}` : ""}`;
+    }
     case "approved-failed":
       return `The person approved ${asked}, but it did not happen (${command.outcome?.status === "failed" ? command.outcome.code : "failed"}): ${command.outcome?.status === "failed" ? command.outcome.message : ""}`;
     case "approved-unknown":

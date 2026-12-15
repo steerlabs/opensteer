@@ -813,6 +813,11 @@ export const CommandRequestPartSchema = z.object({
   }),
   /** The agent's own words, not checked. */
   agentReason: z.string().max(500).nullable(),
+  /** Absent on released cards, which continue their task on settlement. */
+  resumeTask: z.literal(false).optional(),
+  /** For a new pairing or link, count evidence from before the initial read.
+   * An existing link cannot by itself prove that the person reviewed this ask. */
+  observeSince: z.number().nonnegative().optional(),
   /**
    * What the Home knows beside a proposed value (`command-review` in the protocol), by the value's
    * path: what an id names and what the value is now. Never a value itself: every value the
@@ -881,6 +886,49 @@ export function commandAgentStatus(request: {
   }
 }
 export type CommandRequestOutcome = z.infer<typeof commandRequestOutcomeSchema>;
+
+// A grant-bound agent can name the plugin it just installed in a grant
+// request, and distinguish an engine installation starting from finishing.
+// Project only those facts, never the computer's instructions or diagnostics.
+const sharedCommandResults = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("plugins.install"),
+    result: z.object({ status: z.literal("installed"), pluginId: z.string().min(1).max(200) }),
+  }),
+  z.object({
+    type: z.literal("harness.install"),
+    install: z.object({ status: z.literal("installing") }),
+  }),
+  z.object({
+    type: z.literal("harness.update"),
+    installation: z.object({ update: z.literal("updating") }),
+  }),
+]);
+
+export function approvedCommandResult(type: string, result: unknown) {
+  const shared = sharedCommandResults.safeParse(result).data;
+  return shared?.type === type ? shared : { type };
+}
+
+/** Keep the same result boundary on replay, held calls and explicit Request
+ * reads, including receipts saved before a connection's grant changed. */
+export function commandAgentReceipt(
+  type: string,
+  outcome: CommandRequestOutcome,
+  grantBound: boolean,
+): CommandRequestOutcome {
+  return grantBound && outcome.status === "done" && outcome.result !== undefined
+    ? { status: "done", result: approvedCommandResult(type, outcome.result) }
+    : outcome;
+}
+
+/** These commands ask a Runner to start work. A successful dispatch proves
+ * acceptance only. Read the driver for its current installation state. */
+export function commandStartedWork(type: string): string | undefined {
+  if (type === "harness.install") return "Installation started.";
+  if (type === "harness.update") return "Update started.";
+  return undefined;
+}
 
 /** The words for a failure the command itself confirmed, as shown on the approved Request. */
 export function commandRequestReportedFailure(
@@ -1337,6 +1385,11 @@ export function requestOutcomeText(request: Request): string {
         return "You declined this. Opensteer did not run it.";
       case "approved-running":
         return "You approved this. Opensteer is still running it.";
+      case "approved-done": {
+        const started = commandStartedWork(request.command.type);
+        if (started) return started;
+        break;
+      }
       case "approved-failed":
         return (
           commandRequestReportedFailure(request.command.outcome) ??

@@ -5,10 +5,15 @@ import {
   type HarnessId,
   type HarnessInstanceId,
 } from "@opensteer/core";
-import type { HarnessAuthenticationState, HostToRunnerMessage } from "@opensteer/protocol";
+import type {
+  HarnessAuthenticationState,
+  HostToRunnerMessage,
+  RunnerBootId,
+} from "@opensteer/protocol";
 
 const defaultMaximumLifetimeMs = 15 * 60_000;
 const runnerNudgeTimeoutMs = 30_000;
+const unattendedCheckMs = 5_000;
 
 type HarnessAuthenticationRequest = Extract<
   HostToRunnerMessage,
@@ -16,16 +21,12 @@ type HarnessAuthenticationRequest = Extract<
 >["request"];
 type HarnessAuthenticationStartRequest = Extract<HarnessAuthenticationRequest, { action: "start" }>;
 
-/**
- * One person's open request to sign an AI engine in on one managed Runner.
- *
- * An attempt records no progress of its own. Runner start is idempotent and
- * every registration replays every live attempt, so a stage marker here could
- * only ever be a second, staler copy of what the Runner already knows — and the
- * envelope's environmentStatus, not this record, is what tells a waiting browser
- * whether the Runner is reachable.
- */
+/** The person's intent and deadline. Only the Runner holds the live challenge. */
 interface HarnessAuthenticationAttempt {
+  /** A passive read is evidence only on the boot that accepted this start. */
+  acceptedBy?: RunnerBootId;
+  timer?: ReturnType<typeof setTimeout>;
+  readonly stop: AbortController;
   readonly connectionSlot?: string;
   readonly createdAt: number;
   readonly driverKind: HarnessId;
@@ -62,7 +63,9 @@ export interface HarnessAuthenticationHarnessSource {
 }
 
 export interface HarnessAuthenticationRunnerRegistry {
-  isAvailable(environmentId: EnvironmentId): boolean;
+  identityForEnvironment(
+    environmentId: EnvironmentId,
+  ): { readonly bootId: RunnerBootId } | undefined;
   manageHarnessAuthentication(
     environmentId: EnvironmentId,
     request: HarnessAuthenticationRequest,
@@ -73,12 +76,10 @@ export interface HarnessAuthenticationRunnerRegistry {
 /**
  * Owns the process-lifetime intent behind managed AI-engine authentication.
  *
- * Attempts are demand, not a cache of Runner state, and they carry no stage of
- * their own: every attempt is replayed on every Runner registration, and Runner
- * start is idempotent, so an attempt is either live or gone. What a waiting
- * browser needs to know while it waits comes from the envelope's environmentStatus.
+ * While a Runner is alive, rejoin the attempt it accepted. A replacement
+ * has lost that state, so it gets a fresh start. No challenge is cached here.
  *
- * Their deadline is fixed at creation and polling can never move it: otherwise
+ * The deadline is fixed at creation and polling can never move it: otherwise
  * a browser left open would become unbounded process-lifetime demand. Ready and
  * failed observations are deleted rather than retained because the Runner's
  * private home is the durable outcome; keeping terminal copies here would only
@@ -119,22 +120,8 @@ export class HarnessAuthenticationCoordinator {
     selection: { readonly connectionSlot?: string; readonly methodId: string },
   ): Promise<HarnessAuthenticationEnvelope> {
     const attempt = this.#ensureAttempt(target, selection);
-    if (!this.#runners.isAvailable(target.environment.id)) {
-      return this.#envelope(target, false, { status: "not-started" });
-    }
-
-    const authentication = await this.#manage(
-      target.environment.id,
-      {
-        action: "start",
-        ...(selection.connectionSlot ? { connectionSlot: selection.connectionSlot } : {}),
-        harness: target.harness,
-        methodId: selection.methodId,
-      },
-      signal,
-    );
+    const authentication = await this.#ensureOnRunner(attempt, target.harness, signal);
     if (!authentication) return this.#envelope(target, false, { status: "not-started" });
-    this.#deleteIfTerminal(attempt, authentication);
     return this.#envelope(target, true, authentication);
   }
 
@@ -147,8 +134,8 @@ export class HarnessAuthenticationCoordinator {
     signal: AbortSignal,
   ): Promise<HarnessAuthenticationEnvelope> {
     const attempt = this.#liveAttempt(target.environment.id, target.harness.id);
-    const connected = this.#runners.isAvailable(target.environment.id);
-    if (!connected) return this.#envelope(target, false, { status: "not-started" });
+    const runner = this.#runners.identityForEnvironment(target.environment.id);
+    if (!runner) return this.#envelope(target, false, { status: "not-started" });
 
     const authentication = await this.#manage(
       target.environment.id,
@@ -160,7 +147,14 @@ export class HarnessAuthenticationCoordinator {
       signal,
     );
     if (!authentication) return this.#envelope(target, false, { status: "not-started" });
-    if (attempt) this.#deleteIfTerminal(attempt, authentication);
+    if (
+      attempt &&
+      (attempt.acceptedBy === runner.bootId ||
+        (!attempt.acceptedBy && authentication.status === "failed"))
+    ) {
+      this.#deleteIfTerminal(attempt, authentication);
+      this.#follow(attempt);
+    }
     return this.#envelope(target, true, authentication);
   }
 
@@ -171,8 +165,8 @@ export class HarnessAuthenticationCoordinator {
   ): Promise<HarnessAuthenticationEnvelope> {
     const attempt = this.#liveAttempt(target.environment.id, target.harness.id);
     if (attempt) this.#deleteAttempt(attempt);
-    const connected = this.#runners.isAvailable(target.environment.id);
-    if (!connected) return this.#envelope(target, false, { status: "not-started" });
+    const runner = this.#runners.identityForEnvironment(target.environment.id);
+    if (!runner) return this.#envelope(target, false, { status: "not-started" });
 
     const authentication = await this.#manage(
       target.environment.id,
@@ -195,7 +189,7 @@ export class HarnessAuthenticationCoordinator {
     if (value.length === 0) {
       throw new OpensteerError({ code: "bad_request", message: "Sign-in code is required" });
     }
-    if (!this.#runners.isAvailable(target.environment.id)) {
+    if (!this.#runners.identityForEnvironment(target.environment.id)) {
       return this.#envelope(target, false, { status: "not-started" });
     }
     const attempt = this.#liveAttempt(target.environment.id, target.harness.id);
@@ -223,9 +217,10 @@ export class HarnessAuthenticationCoordinator {
     signal: AbortSignal,
     connectionSlot?: string,
   ): Promise<HarnessAuthenticationEnvelope> {
-    if (!this.#runners.isAvailable(target.environment.id)) {
+    if (!this.#runners.identityForEnvironment(target.environment.id)) {
       return this.#envelope(target, false, { status: "not-started" });
     }
+    const attempt = this.#liveAttempt(target.environment.id, target.harness.id);
     const authentication = await this.#manage(
       target.environment.id,
       {
@@ -235,19 +230,21 @@ export class HarnessAuthenticationCoordinator {
       },
       signal,
     );
+    if (attempt && authentication?.status === "not-started") this.#deleteAttempt(attempt);
     return authentication
       ? this.#envelope(target, true, authentication)
       : this.#envelope(target, false, { status: "not-started" });
   }
 
   async remove(target: HarnessAuthenticationTarget, signal: AbortSignal): Promise<void> {
-    if (!this.#runners.isAvailable(target.environment.id)) {
+    if (!this.#runners.identityForEnvironment(target.environment.id)) {
       throw new OpensteerError({
         code: "conflict",
         message: "Reconnect this work location before removing the AI engine",
         retryable: true,
       });
     }
+    const attempt = this.#liveAttempt(target.environment.id, target.harness.id);
     const authentication = await this.#manage(
       target.environment.id,
       { action: "remove", harness: target.harness },
@@ -260,14 +257,10 @@ export class HarnessAuthenticationCoordinator {
         retryable: true,
       });
     }
+    if (attempt && authentication.status === "not-started") this.#deleteAttempt(attempt);
   }
 
-  /**
-   * Replays every still-live attempt whenever a managed Runner registers,
-   * including one a Runner already accepted: a replacement sandbox has lost the
-   * old device flow, and Runner start is idempotent on the same sandbox. That
-   * is why an attempt needs no record of how far it got.
-   */
+  /** A managed Runner may reconnect after the person already finished sign-in. */
   async onRunnerConnected(environmentId: EnvironmentId): Promise<void> {
     const attempts = this.#liveAttempts(environmentId);
     await Promise.all(attempts.map((attempt) => this.#startAfterRegistration(attempt)));
@@ -285,6 +278,18 @@ export class HarnessAuthenticationCoordinator {
   /** Whether someone is still signing this AI engine in. */
   isLive(environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId): boolean {
     return this.#liveAttempt(environmentId, harnessInstanceId) !== undefined;
+  }
+
+  /** A caller can plan around an attempt without possessing its challenge. */
+  activeMethod(environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId) {
+    const attempt = this.#liveAttempt(environmentId, harnessInstanceId);
+    return attempt
+      ? {
+          methodId: attempt.methodId,
+          ...(attempt.connectionSlot ? { connectionSlot: attempt.connectionSlot } : {}),
+          expiresAt: new Date(attempt.hardExpiresAt).toISOString(),
+        }
+      : null;
   }
 
   /** The time left on this exact attempt, or zero after it ends or is replaced. */
@@ -322,10 +327,91 @@ export class HarnessAuthenticationCoordinator {
     for (const listener of this.#authenticated) listener(environmentId, harnessInstanceId);
   }
 
+  close(): void {
+    for (const attempt of this.#attempts.values()) this.#deleteAttempt(attempt);
+  }
+
+  async #ensureOnRunner(
+    attempt: HarnessAuthenticationAttempt,
+    harness: HarnessAuthenticationTarget["harness"],
+    signal: AbortSignal,
+  ): Promise<HarnessAuthenticationState | undefined> {
+    const { environmentId, harnessInstanceId, driverKind, connectionSlot, methodId } = attempt;
+    const runner = this.#runners.identityForEnvironment(environmentId);
+    if (!runner) return;
+    // Starting an already finished interaction would replace its result with a
+    // new code. Read it on the same boot, even after a transport reconnect.
+    const sameBoot = () =>
+      this.#runners.identityForEnvironment(environmentId)?.bootId === runner.bootId;
+    let state: HarnessAuthenticationState | undefined;
+    if (attempt.acceptedBy === runner.bootId) {
+      state = await this.#manage(
+        environmentId,
+        { action: "read", driverKind, harnessInstanceId },
+        signal,
+      );
+      if (!state || !sameBoot() || this.#liveAttempt(environmentId, harnessInstanceId) !== attempt)
+        return;
+    }
+    // The Runner can expire a challenge before a restarted Home. A start
+    // joins any matching startup still in progress and replaces an absent one.
+    if (!state || state.status === "not-started") {
+      state = await this.#manage(
+        environmentId,
+        { action: "start", harness, methodId, ...(connectionSlot ? { connectionSlot } : {}) },
+        signal,
+      );
+      if (!state || !sameBoot()) return;
+    }
+    // A start can return not-started while its provider is still preparing.
+    attempt.acceptedBy = runner.bootId;
+    this.#deleteIfTerminal(attempt, state);
+    this.#follow(attempt);
+    return state;
+  }
+
+  /** A client normally reads more often. Keep observing if it leaves mid-challenge.
+   * Never start, prolong, or retain a copy of a Runner challenge here. */
+  #follow(attempt: HarnessAuthenticationAttempt): void {
+    const { environmentId, harnessInstanceId, hardExpiresAt } = attempt;
+    if (this.#liveAttempt(environmentId, harnessInstanceId) !== attempt) return;
+    clearTimeout(attempt.timer);
+    attempt.timer = setTimeout(
+      () => void this.#checkAttempt(attempt),
+      Math.min(
+        attempt.acceptedBy ? unattendedCheckMs : this.#maximumLifetimeMs,
+        Math.max(0, hardExpiresAt - this.#now()),
+      ),
+    );
+    attempt.timer.unref();
+  }
+
+  async #checkAttempt(attempt: HarnessAuthenticationAttempt): Promise<void> {
+    const { environmentId, harnessInstanceId, driverKind } = attempt;
+    if (this.#liveAttempt(environmentId, harnessInstanceId) !== attempt) return;
+    try {
+      const bootId = this.#runners.identityForEnvironment(environmentId)?.bootId;
+      if (!bootId || attempt.acceptedBy !== bootId) return;
+      const state = await this.#manage(
+        environmentId,
+        { action: "read", driverKind, harnessInstanceId },
+        AbortSignal.any([attempt.stop.signal, AbortSignal.timeout(runnerNudgeTimeoutMs)]),
+      );
+      if (state && attempt.acceptedBy === bootId) this.#deleteIfTerminal(attempt, state);
+    } catch {
+      // A transport error says nothing about the sign-in. The next check is
+      // bounded by the same hard deadline, even while the Runner is offline.
+    } finally {
+      this.#follow(attempt);
+    }
+  }
+
   #deleteAttempt(attempt: HarnessAuthenticationAttempt): void {
     const key = this.#key(attempt.environmentId, attempt.harnessInstanceId);
     if (this.#attempts.get(key) !== attempt) return;
     this.#attempts.delete(key);
+    clearTimeout(attempt.timer);
+    attempt.stop.abort();
     for (const listener of this.#ended) listener(attempt.environmentId, attempt.harnessInstanceId);
   }
 
@@ -334,8 +420,8 @@ export class HarnessAuthenticationCoordinator {
     authentication: HarnessAuthenticationState,
   ): void {
     if (authentication.status === "ready" || authentication.status === "failed") {
-      const key = this.#key(attempt.environmentId, attempt.harnessInstanceId);
-      const stillCurrent = this.#attempts.get(key) === attempt;
+      const stillCurrent =
+        this.#attempts.get(this.#key(attempt.environmentId, attempt.harnessInstanceId)) === attempt;
       this.#deleteAttempt(attempt);
       if (stillCurrent && authentication.status === "ready") {
         this.#notifyAuthenticated(attempt.environmentId, attempt.harnessInstanceId);
@@ -358,6 +444,7 @@ export class HarnessAuthenticationCoordinator {
     if (existing) this.#deleteAttempt(existing);
     const createdAt = this.#now();
     const attempt: HarnessAuthenticationAttempt = {
+      stop: new AbortController(),
       createdAt,
       ...(selection.connectionSlot ? { connectionSlot: selection.connectionSlot } : {}),
       driverKind: target.harness.driverKind,
@@ -367,6 +454,7 @@ export class HarnessAuthenticationCoordinator {
       methodId: selection.methodId,
     };
     this.#attempts.set(this.#key(attempt.environmentId, attempt.harnessInstanceId), attempt);
+    this.#follow(attempt);
     return attempt;
   }
 
@@ -449,25 +537,19 @@ export class HarnessAuthenticationCoordinator {
     if (this.#liveAttempt(attempt.environmentId, attempt.harnessInstanceId) !== attempt) {
       return;
     }
-    const authentication = await this.#manage(
-      attempt.environmentId,
+    await this.#ensureOnRunner(
+      attempt,
       {
-        action: "start",
-        ...(attempt.connectionSlot ? { connectionSlot: attempt.connectionSlot } : {}),
-        harness: {
-          config: harness.config,
-          driverKind: harness.driverKind,
-          id: harness.id,
-          name: harness.name,
-          runtimeRevision: harness.runtimeRevision,
-          sourceId: harness.sourceId,
-          stateKind: harness.stateKind,
-        },
-        methodId: attempt.methodId,
+        config: harness.config,
+        driverKind: harness.driverKind,
+        id: harness.id,
+        name: harness.name,
+        runtimeRevision: harness.runtimeRevision,
+        sourceId: harness.sourceId,
+        stateKind: harness.stateKind,
       },
       AbortSignal.timeout(runnerNudgeTimeoutMs),
     );
-    if (authentication) this.#deleteIfTerminal(attempt, authentication);
   }
 }
 

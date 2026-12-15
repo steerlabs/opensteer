@@ -325,6 +325,8 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * behind.
  * A person arranges their own tasks: the task windows read each task's `pinned` and `order_key`,
  * the settled window pages in the order clients draw, and the quiet-task read passes over Pinned.
+ * Task reads include the ID of the joined execution node. Continuation selection skips siblings
+ * whose caller chose to read the result itself. Both changes preserve the statement counts.
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",

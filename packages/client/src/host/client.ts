@@ -196,6 +196,7 @@ export interface HarnessSummary {
   stateKind: "ambient" | "isolated";
   /** The Host's word on whether this viewer's defaults may use it; absent means they may. */
   automaticEligible?: boolean | undefined;
+  reportedSignedOut?: boolean | undefined;
 }
 
 /** The revision belongs to the request body returned by the same Host read. */

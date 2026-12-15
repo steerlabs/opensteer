@@ -304,8 +304,11 @@ describe("Expo engine/account/model journeys", () => {
       refresh: async () => undefined,
       rpc: {
         "harness.authentication.get": async () => ({
-          authentication: { status: "not-started" },
-          environmentStatus: "connected",
+          ok: true,
+          data: {
+            authentication: { status: "not-started" },
+            environmentStatus: "connected",
+          },
         }),
       },
     });
@@ -359,7 +362,7 @@ describe("Expo engine/account/model journeys", () => {
     // Back leaves the sign-in and returns to this conversation's accounts, closing nothing.
     await act(async () =>
       document
-        .querySelector<HTMLButtonElement>('[aria-label="Back"][aria-description^="Stops"]')!
+        .querySelector<HTMLButtonElement>('[aria-label="Back"][aria-description^="Returns"]')!
         .click(),
     );
     expect(button("Codex 2")).toBeDefined();
@@ -367,6 +370,9 @@ describe("Expo engine/account/model journeys", () => {
       Array.from(document.querySelectorAll('[role="header"]')).map((title) => title.textContent),
     ).toEqual(["This conversation"]);
     expect(navigation.goBack).not.toHaveBeenCalled();
+    expect(begin).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "harness.authentication.cancel" }),
+    );
   });
 
   it("closes the whole sheet from the sign-in step's Close", async () => {
@@ -380,8 +386,11 @@ describe("Expo engine/account/model journeys", () => {
       refresh: async () => undefined,
       rpc: {
         "harness.authentication.get": async () => ({
-          authentication: { status: "not-started" },
-          environmentStatus: "connected",
+          ok: true,
+          data: {
+            authentication: { status: "not-started" },
+            environmentStatus: "connected",
+          },
         }),
       },
     });

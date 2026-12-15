@@ -2620,6 +2620,7 @@ describe("durable harness catalogs", () => {
         options.connected && id === (options.resourcePlace?.environmentId ?? environmentId)
           ? {
               runnerId,
+              bootId: "rbt_aaf63132-64ab-4d94-b6c4-a8a46c881cd9",
               capabilities: options.runnerCapabilities ?? ["agent-tools-plan-v1"],
               modules: {
                 agents: {

@@ -212,6 +212,7 @@ function shellContext(input: {
     refreshHarnessCatalog: async () => undefined,
     leaveSettings: noOp,
     openMobileNavigation: noOp,
+    openInterfaceReview: noOp,
     placements: [],
     rememberExecution: noOp,
     reportActionError: noOp,

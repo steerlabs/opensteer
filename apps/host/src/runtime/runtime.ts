@@ -348,7 +348,7 @@ import { exportDeployment } from "../transfer/deployment-transfer.js";
 import { CommandRequestService } from "../commands/requests.js";
 import { agentCommandRegistry } from "../commands/agent-door.js";
 import { deriveCommandSecretDigestKey } from "../commands/secret-digest.js";
-import { CommandTools } from "../mcp/handlers/commands.js";
+import { CommandTools, type OwnerStateReads } from "../mcp/handlers/commands.js";
 import { CommandRequestStore } from "@opensteer/database";
 import { UiBuildService } from "../ui/ui-build-service.js";
 import { uiUpdateCause, type StartUiUpdateTask } from "../ui/ui-updates.js";
@@ -680,7 +680,7 @@ export async function createHostRuntime(
   // The agents' tools are built before the Home's command Requests; they read it when called.
   let commandRequestsForTools: CommandRequestService | undefined;
   // The person's read handlers, handed over when the server builds them; read by the state tool.
-  let personReadHandlers: Readonly<Record<string, unknown>> | undefined;
+  let personReadHandlers: OwnerStateReads | undefined;
   // The owner's own commands the agents' door runs for an admitted agent, once the server is up.
   let ownerCommandRun: OwnerCommandRun | undefined;
   let executionLeaseLoop: DeadlineDrain | undefined;
@@ -877,7 +877,12 @@ export async function createHostRuntime(
           tabs?.changed(undefined, [...notice.changedTabs] as import("@opensteer/core").TabId[]);
         else if (notice.resourceKinds.has("tab-layout")) tabs?.changed();
         // Before clients hear the settings moved, so the page they reload is the new one.
-        if (notice.resourceKinds.has("settings")) uiBuilds?.changed();
+        if (notice.resourceKinds.has("settings")) {
+          uiBuilds?.changed();
+          void commandRequestsForTools?.actions.observeInterfaces().catch(reportMutationFailure);
+        }
+        if (notice.resourceKinds.has("harness"))
+          void commandRequestsForTools?.actions.observeAccounts().catch(reportMutationFailure);
         realtime.wake(notice.head, notice.changedScopes);
         refreshReturnHints(notice.resourceKinds);
         // A durable card can pass an on-screen provisional one: move that card to the new tail.
@@ -921,24 +926,10 @@ export async function createHostRuntime(
     if (seeded) {
       resourceRevisions.seed(seeded.resourceRevisions);
     }
-    const lastObservedHarnessCatalogStatus = new Map<string, HarnessInstanceCatalog["status"]>();
-    // Rule 7 (`personal-hot-paths`): a fresh Home with zero committed mutations cannot hold
-    // persisted asks, sleep markers, or catalogs, so skip boot-seeding queries until the Home
-    // has committed state. Any restarted Home seeds all three caches unconditionally.
-    if (isFreshDeploymentBoot) {
-      store.requests.markNoPendingUnifiedAsks();
-    } else {
-      await store.requests.seedPendingUnifiedAsks();
-      if (store.requests.mayHavePendingHomeAuth()) {
-        const existingCatalogs = await database
-          .selectFrom("harnessCatalogs")
-          .select(["harnessInstanceId", "catalog"])
-          .execute();
-        for (const row of existingCatalogs) {
-          lastObservedHarnessCatalogStatus.set(row.harnessInstanceId, row.catalog.status);
-        }
-      }
-    }
+    // A fresh Home with zero committed mutations has no persisted asks or
+    // provider refusals. Every subsequent boot seeds these indexes from storage.
+    if (isFreshDeploymentBoot) store.requests.markNoPendingUnifiedAsks();
+    else await store.requests.seedPendingUnifiedAsks();
     const announceResources = (...kinds: PersonalResourceKind[]) =>
       resourceRevisions.bump(...kinds);
     await recoverAssignmentResultWaits(database);
@@ -960,6 +951,7 @@ export async function createHostRuntime(
     });
     pluginChangeNotices = notices;
     const pluginsChanged = (owner?: UserId, change: PluginChange = {}) => {
+      void commandRequestsForTools?.actions.observePlugins().catch(reportMutationFailure);
       // The Runner inventory follows committed plugin changes, independent of which client
       // resources or named plugins the notice refreshes.
       queuePluginSync();
@@ -1868,6 +1860,8 @@ export async function createHostRuntime(
         : passwordSignIns.validateLease(input),
     );
     const browserSources = new BrowserSourceService({
+      onSourcesChanged: () =>
+        void commandRequestsForTools?.actions.observeChrome().catch(reportMutationFailure),
       deploymentId: deployment.id,
       browser,
       canonicalOrigin: config.canonicalOrigin.origin,
@@ -2044,6 +2038,8 @@ export async function createHostRuntime(
         const status = JSON.stringify(engine);
         if (status !== lastEngineStatus) {
           lastEngineStatus = status;
+          if (state.status === "ready")
+            void commandRequestsForTools?.actions.observePlugins().catch(reportMutationFailure);
           announceResources("plugin-engine");
         }
         if (state.status === "restarting" || state.status === "unavailable")
@@ -2470,6 +2466,20 @@ export async function createHostRuntime(
       const runs = shadowRunsTouched(reaction);
       if (runs !== undefined) browser.shadowRunsChanged(runs);
       switch (reaction.type) {
+        case "harnessCatalogRecorded": {
+          const { harnessInstanceId, status, inspectedAt } = reaction;
+          // Every accepted capture, including a manual refresh, has already
+          // reconciled its evidence with any provider refusal in the store.
+          if (status === "ready" && store.requests.mayNeedHomeAuth(harnessInstanceId)) {
+            void settleAccountRequests(harnessInstanceId, {
+              inspectedAt: new Date(inspectedAt),
+            }).catch(reportMutationFailure);
+          }
+          void commandRequestsForTools?.actions
+            .observeAccounts(harnessInstanceId)
+            .catch(reportMutationFailure);
+          break;
+        }
         case "deadlinesChanged":
           deadlines?.wake();
           break;
@@ -3201,7 +3211,7 @@ export async function createHostRuntime(
           if (committed.revokedGrants.length) endGrants(committed.revokedGrants);
           if (event.type === "run.started")
             await trackLiveRun(event.runId, event.bindingGeneration).catch(reportMutationFailure);
-          if (event.type === "run.completed" && store.requests.mayHavePendingHomeAuth()) {
+          if (event.type === "run.completed" && store.requests.mayNeedHomeAuth()) {
             void settleHomeAuthForCompletedRun(event.runId).catch(reportMutationFailure);
           }
           if (event.type === "run.failed") {
@@ -3484,7 +3494,6 @@ export async function createHostRuntime(
         onHarnessInstallation: async () => runnerChanged(),
         onHarnessInstall: async () => runnerChanged(),
         onHarnessCatalogInvalidated: (identity, invalidation) => {
-          const captureStartedAt = new Date();
           return recaptureInvalidatedHarnessCatalog({
             catalogs: harnessCatalogs,
             connectionGeneration: identity.connectionGeneration,
@@ -3494,7 +3503,7 @@ export async function createHostRuntime(
             signal: AbortSignal.timeout(harnessCatalogCaptureTimeoutMs),
             store,
             onCaptured: (environmentId, captured) => {
-              observeRunnerCatalogs(identity, environmentId, captured, false, captureStartedAt);
+              observeRunnerCatalogs(identity, environmentId, captured);
               // An unsettled answer (preparing, unavailable, error) is looked at again at its deadline.
               catalogConvergence?.wake();
             },
@@ -3597,7 +3606,7 @@ export async function createHostRuntime(
                           detail:
                             "Agents are stopped on this computer. Resume them on this computer to continue.",
                         }));
-                      observeRunnerCatalogs(identity, environmentId, stopped, true, new Date());
+                      observeRunnerCatalogs(identity, environmentId, stopped, true);
                       continue;
                     }
                     const storedById = new Map(
@@ -3673,12 +3682,10 @@ export async function createHostRuntime(
                   return;
                 }
                 if (current()) catalogResetCompleted.add(identity.connectionId);
-                // Managed AI-engine sign-in attempts survive reconnects, so a
-                // managed Runner replays them when it registers again.
+                // Rejoin an accepted sign-in or start it on a replacement Runner.
                 if (identity.runnerKind === "managed") {
                   for (const environmentId of identity.environmentIds) {
-                    // This nudge never holds registration or catalog capture up;
-                    // the Runner start itself is idempotent.
+                    // Registration and catalog capture can continue in parallel.
                     void harnessAuthenticationCoordinator
                       ?.onRunnerConnected(environmentId)
                       .catch((error: unknown) =>
@@ -3759,7 +3766,7 @@ export async function createHostRuntime(
                         }
                         if (!current()) return;
                         if (latestEnabled.length === 0) {
-                          observeRunnerCatalogs(identity, environmentId, [], true, new Date());
+                          observeRunnerCatalogs(identity, environmentId, [], true);
                           return;
                         }
                         const remaining = latestEnabled.filter(
@@ -3769,7 +3776,7 @@ export async function createHostRuntime(
                           remaining.map(async (harness) => {
                             if (!current()) return;
                             const definition = harnessInspectionDefinition(harness);
-                            const captureStartedAt = new Date();
+                            const inspectedAt = Date.now();
                             try {
                               const connectionGeneration =
                                 runners.connectionGenerationFor(environmentId);
@@ -3787,6 +3794,7 @@ export async function createHostRuntime(
                                 return;
                               }
                               const recorded = await harnessCatalogs.recordHarnessCatalogs({
+                                inspectedAt,
                                 catalogs: [catalog],
                                 environmentId,
                                 connectionGeneration,
@@ -3794,13 +3802,7 @@ export async function createHostRuntime(
                                   [definition.id, definition.runtimeRevision],
                                 ]),
                               });
-                              observeRunnerCatalogs(
-                                identity,
-                                environmentId,
-                                recorded,
-                                true,
-                                captureStartedAt,
-                              );
+                              observeRunnerCatalogs(identity, environmentId, recorded, true);
                             } catch (error) {
                               if (!current()) return;
                               reportHarnessCatalogConvergenceError(error);
@@ -3949,13 +3951,12 @@ export async function createHostRuntime(
       if (!authReason) return;
       const run = await database
         .selectFrom("runs")
-        .innerJoin("threads", "threads.id", "runs.threadId")
-        .innerJoin("harnessInstances", "harnessInstances.id", "threads.harnessInstanceId")
+        .innerJoin("harnessInstances", "harnessInstances.id", "runs.harnessInstanceId")
         .select([
           "runs.id",
           "runs.threadId",
           "runs.requestedBy",
-          "threads.environmentId",
+          "runs.environmentId",
           "harnessInstances.id as harnessInstanceId",
           "harnessInstances.driverKind",
           "harnessInstances.name as harnessName",
@@ -3963,17 +3964,9 @@ export async function createHostRuntime(
         .where("runs.id", "=", runId)
         .executeTakeFirst();
       if (!run) return;
-      if (authReason === "signed-out") {
-        const currentCatalog = await store.getHarnessCatalog(
-          run.environmentId,
-          run.harnessInstanceId,
-        );
-        if (currentCatalog && !lastObservedHarnessCatalogStatus.has(run.harnessInstanceId)) {
-          lastObservedHarnessCatalogStatus.set(run.harnessInstanceId, currentCatalog.status);
-        }
-      }
-      const allHarnesses = await store.listHarnessInstances({
-        environmentIds: [run.environmentId],
+      const allHarnesses = await store.listAgentHarnessInstancesForUser(run.requestedBy, {
+        environmentId: run.environmentId,
+        limit: 1_000,
       });
       const fallbackHarnesses: {
         readonly harnessId: string;
@@ -3981,7 +3974,7 @@ export async function createHostRuntime(
         readonly label: string;
       }[] = [];
       for (const candidate of allHarnesses) {
-        if (!candidate.enabled || candidate.id === run.harnessInstanceId) continue;
+        if (candidate.reportedSignedOut || candidate.id === run.harnessInstanceId) continue;
         const catalog = await store.getHarnessCatalog(run.environmentId, candidate.id);
         if (
           catalog?.status === "ready" &&
@@ -4007,24 +4000,43 @@ export async function createHostRuntime(
         ...(fallbackHarnesses.length > 0 ? { fallbackHarnesses } : {}),
       });
       if (authReason === "signed-out") {
-        // Trigger a fresh inspection so local status catches up to authentication-required
-        // if the CLI actually lost its credentials; if it still reports ready, transition
-        // gating below prevents auto-settling into a loop.
+        // Let local status catch up. A repeated ready cannot erase a refusal.
         catalogConvergence?.owe(run.harnessInstanceId);
       }
     };
+    async function settleAccountRequests(
+      harnessInstanceId: import("@opensteer/core").HarnessInstanceId,
+      evidence: Parameters<typeof store.requests.settleHomeAuthForHarness>[1],
+    ) {
+      const { requests } = await store.requests.settleHomeAuthForHarness(
+        harnessInstanceId,
+        evidence,
+      );
+      if (requests.length > 0) notifyIntegrationContinuations();
+    }
     const settleHomeAuthForCompletedRun = async (runId: RunId): Promise<void> => {
+      // The Home records dispatch. A Runner's run.started time may use a
+      // different clock, and a task can switch accounts while this settles.
       const run = await database
         .selectFrom("runs")
-        .innerJoin("threads", "threads.id", "runs.threadId")
-        .select(["runs.threadId", "threads.harnessInstanceId"])
+        .innerJoin("runAttempts", "runAttempts.runId", "runs.id")
+        .select([
+          "runs.threadId",
+          "runs.harnessInstanceId",
+          "runs.runOrdinal",
+          "runAttempts.dispatchedAt",
+        ])
         .where("runs.id", "=", runId)
+        .where("runs.status", "=", "completed")
+        .where("runAttempts.status", "=", "current")
         .executeTakeFirst();
-      if (!run || !store.requests.mayHavePendingHomeAuth(run.harnessInstanceId)) return;
-      await store.requests.settleHomeAuthForHarness(run.harnessInstanceId, {
-        threadId: run.threadId,
-        includeUsageLimit: true,
-        skipContinuation: true,
+      if (!run?.dispatchedAt || !store.requests.mayNeedHomeAuth(run.harnessInstanceId)) return;
+      await settleAccountRequests(run.harnessInstanceId, {
+        completedRun: {
+          threadId: run.threadId,
+          runOrdinal: run.runOrdinal,
+          dispatchedAt: run.dispatchedAt,
+        },
       });
     };
     function observeRunnerCatalogs(
@@ -4032,36 +4044,13 @@ export async function createHostRuntime(
       environmentId: EnvironmentId,
       catalogs: readonly HarnessInstanceCatalog[],
       afterRegistrationReset = false,
-      captureStartedAt?: Date,
     ): void {
       if (
         hostClosing ||
+        !options.onRunnerCatalogsCommitted ||
         runners.identityForEnvironment(environmentId)?.connectionId !== identity.connectionId
       )
         return;
-      for (const catalog of catalogs) {
-        const previousStatus = lastObservedHarnessCatalogStatus.get(catalog.harnessInstanceId);
-        lastObservedHarnessCatalogStatus.set(catalog.harnessInstanceId, catalog.status);
-        // Only settle signed-out asks when the catalog genuinely became ready (never on a
-        // repeated ready observation from a harness whose local check never turned non-ready)
-        // and the capture started after the ask was opened.
-        if (
-          catalog.status === "ready" &&
-          previousStatus !== "ready" &&
-          store.requests.mayHavePendingHomeAuth(catalog.harnessInstanceId)
-        ) {
-          void store.requests
-            .settleHomeAuthForHarness(
-              catalog.harnessInstanceId,
-              captureStartedAt ? { inspectedAt: captureStartedAt } : undefined,
-            )
-            .then(({ requests }) => {
-              if (requests.length > 0) notifyIntegrationContinuations();
-            })
-            .catch(reportMutationFailure);
-        }
-      }
-      if (!options.onRunnerCatalogsCommitted) return;
       try {
         void Promise.resolve(
           options.onRunnerCatalogsCommitted(
@@ -4081,17 +4070,15 @@ export async function createHostRuntime(
       catalogs: harnessCatalogs,
       reconcileTimeoutMs: harnessCatalogCaptureTimeoutMs,
       runners,
-      onCommitted: (environmentId, catalogs, captureStartedAt) => {
+      onCommitted: (environmentId, catalogs) => {
         const identity = runners.identityForEnvironment(environmentId);
-        if (identity)
-          observeRunnerCatalogs(identity, environmentId, catalogs, false, captureStartedAt);
+        if (identity) observeRunnerCatalogs(identity, environmentId, catalogs);
       },
       onError: (environmentId, error) =>
         app.log.warn({ environmentId, err: error }, "Harness catalog reconciliation failed"),
     });
     // A capture that failed on connect, an answer still preparing and a ready
     // catalog older than thirty minutes are looked at again at a deadline.
-    let convergencePassStartedAt: Date | undefined;
     catalogConvergence = createHarnessCatalogConvergence({
       ...(options.executionClock ? { clock: options.executionClock } : {}),
       catalogs: harnessCatalogs,
@@ -4100,9 +4087,6 @@ export async function createHostRuntime(
       runners,
       captureTimeoutMs: harnessCatalogCaptureTimeoutMs,
       connectedEnvironmentIds: async () => {
-        convergencePassStartedAt = new Date(
-          options.executionClock ? options.executionClock.now() : Date.now(),
-        );
         return (await store.listEnvironments())
           .map((environment) => environment.id)
           .filter(
@@ -4112,8 +4096,7 @@ export async function createHostRuntime(
       },
       onCommitted: (environmentId, catalogs) => {
         const identity = runners.identityForEnvironment(environmentId);
-        if (identity)
-          observeRunnerCatalogs(identity, environmentId, catalogs, false, convergencePassStartedAt);
+        if (identity) observeRunnerCatalogs(identity, environmentId, catalogs);
       },
       onError: (error) => reportHarnessCatalogConvergenceError(error),
     });
@@ -4374,7 +4357,10 @@ export async function createHostRuntime(
     const messagingDemand = config.messagingDemand;
     const channels = new ChannelService({
       onError: (error) => app.log.error({ err: error }, "Channel ingress failed"),
-      onChanged: () => realtime.broadcast({ type: "host.connections-changed" }),
+      onChanged: () => {
+        realtime.broadcast({ type: "host.connections-changed" });
+        void commandRequestsForTools?.actions.observeChats().catch(reportMutationFailure);
+      },
       channels: new ChannelStore(database),
       credentials,
       relay: messagingRelay,
@@ -4642,13 +4628,10 @@ export async function createHostRuntime(
       runners,
     });
     harnessAuthenticationCoordinator.onAuthenticated((_environmentId, harnessInstanceId) => {
-      if (!store.requests.mayHavePendingHomeAuth(harnessInstanceId)) return;
-      void store.requests
-        .settleHomeAuthForHarness(harnessInstanceId, { includeUsageLimit: true })
-        .then(({ requests }) => {
-          if (requests.length > 0) notifyIntegrationContinuations();
-        })
-        .catch(reportMutationFailure);
+      if (!store.requests.mayNeedHomeAuth(harnessInstanceId)) return;
+      void settleAccountRequests(harnessInstanceId, { includeUsageLimit: true }).catch(
+        reportMutationFailure,
+      );
     });
     const localBootstrap = localSetupToken
       ? new LocalBootstrapService({
@@ -4801,8 +4784,8 @@ export async function createHostRuntime(
       accountLinked: (input) => pluginTools.accountLinked(input),
       assertOwner: (userId) => requirePersonalOwner(database, userId),
       localTools: (owner, id) => providerNames.owned(owner, id),
-      cancelPlugin: (owner, plugin) =>
-        pluginExecutions?.cancelPlugin(owner, plugin) ?? Promise.resolve(),
+      cancelPlugin: (owner, plugin, reason) =>
+        pluginExecutions?.cancelPlugin(owner, plugin, reason) ?? Promise.resolve(),
       changed: pluginsChanged,
       pagePublished: () => personalTelemetry?.emitFeature("app_publish"),
       recordWorkflowStart: (owner, subject, pluginId, key) =>
@@ -4897,6 +4880,7 @@ export async function createHostRuntime(
       realtime,
       database,
       reads: () => personReadHandlers,
+      authentication: harnessAuthenticationCoordinator,
       registry: agentCommandRegistry({
         administration: administration.service,
         automations: triggerTools,
@@ -5140,11 +5124,18 @@ export async function createHostRuntime(
       store: commandRequestStore,
       database: store.database,
       requests: store.requests,
+      interfaces: (owner) => ui.get(owner),
+      pluginLinks: (owner, pluginId) => pluginTools.accountLinks(owner, pluginId),
+      pluginWebhooks: (owner, pluginId) => pluginTools.webhookStatuses(owner, pluginId),
+      chromeConnected: (owner, id) => browserSources.connected(owner, id),
+      onObservationError: reportMutationFailure,
       // Where an automation's script would run on this Home's own computer (T4).
       homeKind: personalHomeKind(config),
     }));
     // An approval cut off by a restart may have taken effect: it is unknown, never run again.
     await commandRequestStore.recoverRunning();
+    if (!isFreshDeploymentBoot)
+      void commandRequests.actions.recoverActions().catch(reportMutationFailure);
     // A command that was acting outside the database when the Home stopped may have happened.
     await recoverCommandAttempts(store.database);
     const app = await createHostServer(

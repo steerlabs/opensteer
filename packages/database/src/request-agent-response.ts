@@ -138,24 +138,26 @@ async function connectionRequestsQuery(
       .where((eb) =>
         eb.or([
           eb("requests.originatingConnectionId", "=", authority.connectionId as AgentConnectionId),
-          eb.and([
-            eb("threads.createdBy", "=", authority.userId),
-            threadExecutionAdmitted(authority.userId),
-            scope === "selected"
-              ? eb("threads.originConnectionId", "=", authority.connectionId)
-              : eb.or([
-                  eb("threads.originConnectionId", "is", null),
-                  eb("threads.originConnectionId", "=", authority.connectionId),
-                  eb.exists(
-                    eb
-                      .selectFrom("agentConnections")
-                      .select("agentConnections.id")
-                      .whereRef("agentConnections.id", "=", "threads.originConnectionId")
-                      .where(connectionState(), "!=", "ended"),
-                  ),
-                ]),
-            taskAskedBy(eb, authority.connectionId, scope),
-          ]),
+          scope === "direct"
+            ? eb.val(false)
+            : eb.and([
+                eb("threads.createdBy", "=", authority.userId),
+                threadExecutionAdmitted(authority.userId),
+                scope === "selected"
+                  ? eb("threads.originConnectionId", "=", authority.connectionId)
+                  : eb.or([
+                      eb("threads.originConnectionId", "is", null),
+                      eb("threads.originConnectionId", "=", authority.connectionId),
+                      eb.exists(
+                        eb
+                          .selectFrom("agentConnections")
+                          .select("agentConnections.id")
+                          .whereRef("agentConnections.id", "=", "threads.originConnectionId")
+                          .where(connectionState(), "!=", "ended"),
+                      ),
+                    ]),
+                taskAskedBy(eb, authority.connectionId, scope),
+              ]),
         ]),
       )
   );

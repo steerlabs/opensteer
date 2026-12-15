@@ -938,7 +938,7 @@ function WebhooksSection({
   );
 }
 
-function WebhookSetup({
+export function WebhookSetup({
   onClose,
   pluginId,
   webhookId,

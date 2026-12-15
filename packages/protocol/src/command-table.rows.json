@@ -1032,14 +1032,14 @@
           "when": null,
           "class": "secret",
           "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
             "d": "not_found"
           }
         }
       ],
-      "note": "",
+      "note": "Only the person supplies a sign-in response. Agents use harness.authentication.begin.",
       "effect": {
         "where": "outside",
         "why": "server.ts:2279: the engine's sign-in on the Runner",
@@ -1078,14 +1078,14 @@
           "when": null,
           "class": "secret",
           "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
             "d": "not_found"
           }
         }
       ],
-      "note": "redirect",
+      "note": "Only the sign-in client can open a live challenge. Agents use harness.authentication.begin.",
       "effect": {
         "where": "outside",
         "why": "server.ts:2303: the engine's sign-in on the Runner",
@@ -1364,14 +1364,14 @@
           "when": null,
           "class": "widen-other + secret",
           "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
             "d": "not_found"
           }
         }
       ],
-      "note": "token is never returned to an agent",
+      "note": "The new device must consume its own one-use enrollment material.",
       "effect": {
         "where": "outside",
         "why": "server.ts:2467: not shown to be one transaction",
@@ -1387,14 +1387,14 @@
           "when": null,
           "class": "widen-other + secret",
           "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
             "d": "not_found"
           }
         }
       ],
-      "note": "",
+      "note": "The phone must consume its own one-use enrollment material.",
       "effect": {
         "where": "outside",
         "why": "server.ts:2489: not shown to be one transaction",
@@ -1729,14 +1729,14 @@
           "when": null,
           "class": "preference",
           "answers": {
-            "a": "not_found",
-            "b": "not_found",
+            "a": "ask",
+            "b": "ask",
             "c": "not_found",
             "d": "not_found"
           }
         }
       ],
-      "note": "Only the owner can switch interfaces.",
+      "note": "Only the owner can switch interfaces. Their own task may request review of an exact replacement.",
       "effect": {
         "where": "database",
         "why": "ui-build-service.ts:369 makes the retained build active in one database transaction",
@@ -1810,14 +1810,14 @@
           "when": null,
           "class": "identity",
           "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
             "d": "not_found"
           }
         }
       ],
-      "note": "",
+      "note": "Proof is exchanged only on the signed-in Account screen.",
       "effect": {
         "where": "outside",
         "why": "server.ts:2439: the Opensteer account service",
@@ -1833,14 +1833,14 @@
           "when": null,
           "class": "identity",
           "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
             "d": "not_found"
           }
         }
       ],
-      "note": "",
+      "note": "Proof is exchanged only on the signed-in Account screen.",
       "effect": {
         "where": "outside",
         "why": "server.ts:2440: the Opensteer account service",
@@ -1996,8 +1996,8 @@
           "when": "decision approve",
           "class": "widen-other",
           "answers": {
-            "a": "ask",
-            "b": "ask",
+            "a": "not_found",
+            "b": "not_found",
             "c": "not_found",
             "d": "not_found"
           }
@@ -2006,14 +2006,14 @@
           "when": "decision deny",
           "class": "narrow",
           "answers": {
-            "a": "ask",
-            "b": "ask",
+            "a": "not_found",
+            "b": "not_found",
             "c": "not_found",
             "d": "not_found"
           }
         }
       ],
-      "note": "the ask points at the consent screen itself; review G2: denying a consent ends the ask (`apps/host/src/mcp/connections/connection-oauth.ts:374-408`)",
+      "note": "Only the person sees and answers this consent.",
       "effect": {
         "where": "outside",
         "why": "connection-routes.ts:404: not shown to be one transaction",
@@ -2657,14 +2657,14 @@
           "when": null,
           "class": "secret",
           "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
-            "d": "ask"
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
           }
         }
       ],
-      "note": "today's `access_request` (kind `plugin-account`)",
+      "note": "Credentials are provided on the Connect screen. Agents request plugins.account.link.",
       "effect": {
         "where": "outside",
         "why": "plugin-owner-api.ts:1096: the plugin engine's own work",
@@ -2918,20 +2918,21 @@
       "faces": [
         {
           "when": null,
-          "class": "widen-self",
+          "class": "secret",
           "answers": {
-            "a": "now",
+            "a": "ask",
             "b": "ask",
-            "c": "now",
-            "d": "now"
+            "c": "ask",
+            "d": "ask"
           }
         }
       ],
-      "note": "Completing setup enables delivery in the plugin engine. A connection asks when the plugin belongs to another lineage. The signing secret remains person-entered.",
+      "note": "The person finishes setup with the provider. Only an active subscription fulfills the request.",
       "effect": {
         "where": "outside",
-        "why": "plugin-owner-api.ts:1188: the plugin engine's own work",
-        "ongoing": true
+        "why": "plugin-owner-api.ts:826: the plugin engine's own work",
+        "ongoing": true,
+        "lineageWhy": "Only the person completes setup on the provider screen. Deliveries keep the subscription's existing identity."
       }
     },
     {
@@ -2943,14 +2944,14 @@
           "when": null,
           "class": "secret",
           "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
-            "d": "ask"
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
           }
         }
       ],
-      "note": "redirect on the person's device",
+      "note": "The Connect screen owns OAuth. Agents request plugins.account.link.",
       "effect": {
         "where": "outside",
         "why": "plugin-oauth-routes.ts:57: the provider's sign-in",
@@ -2966,14 +2967,14 @@
           "when": null,
           "class": "secret",
           "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
-            "d": "ask"
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
           }
         }
       ],
-      "note": "",
+      "note": "The Connect screen owns OAuth. Agents request plugins.account.link.",
       "effect": {
         "where": "outside",
         "why": "plugin-oauth-routes.ts:66: the provider's sign-in",
@@ -2989,14 +2990,14 @@
           "when": null,
           "class": "secret",
           "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
-            "d": "ask"
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
           }
         }
       ],
-      "note": "",
+      "note": "The Connect screen owns OAuth. Agents request plugins.account.link.",
       "effect": {
         "where": "outside",
         "why": "plugin-oauth-routes.ts:76: the provider's sign-in",
@@ -3012,14 +3013,14 @@
           "when": null,
           "class": "narrow",
           "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "now"
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
           }
         }
       ],
-      "note": "",
+      "note": "The Connect screen owns the attempt. Agents can withdraw a link request.",
       "effect": {
         "where": "outside",
         "why": "plugin-oauth-routes.ts:81: the provider's sign-in",

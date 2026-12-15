@@ -12,7 +12,7 @@ import {
   type CommandType,
 } from "@opensteer/protocol/command-table";
 import { outsideProse } from "@opensteer/protocol/command-review";
-import { PluginCommandResultSchema } from "@opensteer/protocol";
+import { HarnessInstallStateSchema, PluginCommandResultSchema } from "@opensteer/protocol";
 import { BrowserSignInOutcomeSchema } from "@opensteer/protocol/browser-sources";
 import { isRecord } from "@opensteer/shared/isRecord";
 import type { Kysely } from "kysely";
@@ -134,6 +134,14 @@ export const commandResultReceipts: Partial<
       }
   >
 > = {
+  "harness.install": ({ type, install }) => {
+    const state = HarnessInstallStateSchema.safeParse(install).data;
+    // An accepted start is a real outcome. Never copy manual commands or
+    // diagnostic text from the computer into the receipt.
+    if (state?.status === "installing")
+      return { status: "done", result: { type, install: { status: state.status } } };
+    return undefined;
+  },
   "machine.access.update": ({ type, outcome }) =>
     outcome === "conflict"
       ? failed("The device's access settings changed before this command ran.", { type, outcome })

@@ -59,7 +59,25 @@ it("answers every plugin command the one not found for a plugin that is not ther
     /** Every command that names a plugin, aimed at `pluginId`. */
     const named = (pluginId: string) =>
       (Object.keys(commandTable) as CommandType[]).flatMap((type) => {
-        const command = { ...sampleCommand(type).command, pluginId, idempotencyKey: randomUUID() };
+        const sample = sampleCommand(type).command;
+        // The person supplies their account and current disclosure in Connect.
+        const command =
+          sample.type === "plugins.webhook.setup.complete"
+            ? {
+                type: sample.type,
+                pluginId,
+                webhookId: sample.webhookId,
+                idempotencyKey: randomUUID(),
+              }
+            : sample.type === "plugins.account.link"
+              ? {
+                  type: sample.type,
+                  pluginId,
+                  requirement: sample.requirement,
+                  scope: sample.scope,
+                  idempotencyKey: randomUUID(),
+                }
+              : { ...sample, pluginId, idempotencyKey: randomUUID() };
         const governed = (commandTable[type] as CommandRow).governs(command as never);
         return governed.kind === "plugin" && governed.id === pluginId ? [command] : [];
       });

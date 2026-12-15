@@ -1,3 +1,5 @@
+import { pluginCommands } from "./plugin-command.test-support.js";
+import type { CommandRequestService } from "../apps/host/src/commands/requests.js";
 import { discoverHandler } from "../apps/host/src/mcp/handlers/discover.js";
 import { localToolPath } from "../apps/host/src/plugins/provider-names.js";
 import {
@@ -65,12 +67,8 @@ import {
   pluginInterruptedReason,
 } from "../apps/host/src/plugins/plugin-executions.js";
 import { PluginToolHandlers } from "../apps/host/src/mcp/handlers/plugins.js";
-import { CommandTools } from "../apps/host/src/mcp/handlers/commands.js";
-import type { AdministrationToolHandlers } from "../apps/host/src/mcp/handlers/administration.js";
 import type { ToolCall } from "../apps/host/src/mcp/handlers/index.js";
-import { pluginCommandHandler, type CommandRegistry } from "../apps/host/src/commands/registry.js";
 import { OpensteerMcpService } from "../apps/host/src/mcp/opensteer-mcp-service.js";
-import { commandTable, type CommandType } from "../packages/protocol/src/command-table.js";
 import { pluginSourceFiles, exportPluginSource } from "../apps/host/src/plugins/plugin-source.js";
 import type { AgentCaller, RunCaller } from "../apps/host/src/mcp/agent-caller.js";
 import { fixtureConnectionCaller } from "./connection-caller.test-support.js";
@@ -100,6 +98,7 @@ let authority: PluginAuthority;
 let service: PluginService;
 let executions: PluginExecutions;
 let handlers: PluginToolHandlers;
+let commandRequests: CommandRequestService;
 let agentWork: AgentWorkService;
 let mcp: OpensteerMcpService;
 let registry: Awaited<ReturnType<typeof pluginFixtureRegistry>>;
@@ -288,7 +287,7 @@ function pluginOwnerApi() {
     settings: records,
     assertOwner: async () => {},
     accountLinked: async () => {},
-    cancelPlugin: (owner, plugin) => executions.cancelPlugin(owner, plugin),
+    cancelPlugin: (owner, plugin, reason) => executions.cancelPlugin(owner, plugin, reason),
     changed: () => {},
     recordWorkflowStart: (owner, subject, pluginId, key) =>
       recordWorkflowStart(database, owner, subject, pluginId, key),
@@ -303,27 +302,14 @@ function pluginOwner() {
   };
 }
 
-/** The command door: the plugin commands an agent sends, as the person's own. */
-function pluginCommands() {
-  const api = pluginOwnerApi();
-  return new CommandTools({
-    database,
-    // Every plugin command reaches the owner's plugin code after the door, as the Host wires it.
-    registry: Object.fromEntries(
-      (Object.keys(commandTable) as CommandType[]).flatMap((type) => {
-        const handler = pluginCommandHandler(type, api);
-        return handler ? [[type, handler]] : [];
-      }),
-    ) as unknown as CommandRegistry,
-    requests: () => undefined,
-    administration: {} as AdministrationToolHandlers,
-    secretDigestKey: Buffer.alloc(32, 0x33),
-  });
-}
-
 function createPluginMcp(pluginService = service) {
-  const commands = pluginCommands();
-  const pluginHandlers = new PluginToolHandlers({
+  const { tools: commands, requests } = pluginCommands(
+    store,
+    (): PluginToolHandlers => pluginHandlers,
+    pluginOwnerApi(),
+  );
+  const pluginHandlers: PluginToolHandlers = new PluginToolHandlers({
+    changed: () => void requests.actions.observePlugins().catch((error) => errors.push(error)),
     agentWork: () => agentWork,
     command: (call) => commands.opensteer_command(call),
     service: pluginService,
@@ -337,7 +323,10 @@ function createPluginMcp(pluginService = service) {
       return exportPluginSource(homeFiles, d, f.files, authorize, signal);
     },
   });
-  if (pluginService === service) handlers = pluginHandlers;
+  if (pluginService === service) {
+    handlers = pluginHandlers;
+    commandRequests = requests;
+  }
   const lookups = {
     ...pluginHandlers.handlers(),
     // As agentToolHandlers routes it: a plugin-account ask goes to the plugin domain.
@@ -361,6 +350,7 @@ function createPluginMcp(pluginService = service) {
     handlers: {
       ...lookups,
       opensteer_command: (c) => commands.opensteer_command(c),
+      opensteer_state: (c) => commands.opensteer_state(c),
       discover: (c) => {
         if (c.caller.kind !== "connection") throw new Error("Expected a connection");
         return discover({ ...c, caller: c.caller });
@@ -752,12 +742,7 @@ async function connect(
   return fixtureConnectionCaller(connection);
 }
 
-const readCall = { calls: { path: "tools.fixture.read", input: { amount: 1 } } };
-const writeCall = { calls: { path: "tools.fixture.reviewed", input: { amount: 7 } } };
-
-test("a Run reads hidden and missing plugins alike", async () => {
-  const uninstalled = "app_uninstalled";
-  const connection = await connect("full-access", "read", uninstalled, true);
+async function connectedRun(connection: Awaited<ReturnType<typeof connect>>) {
   const started = await run("full-access");
   await database
     .updateTable("runs")
@@ -768,7 +753,16 @@ test("a Run reads hidden and missing plugins alike", async () => {
     ownerUserId: started.userId,
     subject: { kind: "binding", bindingId: started.key },
   });
-  const caller = { ...started, agentConnection: live.agentConnection! };
+  return { ...started, agentConnection: live.agentConnection! };
+}
+
+const readCall = { calls: { path: "tools.fixture.read", input: { amount: 1 } } };
+const writeCall = { calls: { path: "tools.fixture.reviewed", input: { amount: 7 } } };
+
+test("a Run reads hidden and missing plugins alike", async () => {
+  const uninstalled = "app_uninstalled";
+  const connection = await connect("full-access", "read", uninstalled, true);
+  const caller = await connectedRun(connection);
   const read = (pluginId: string) =>
     mcp.callToolResult(
       "token",
@@ -883,8 +877,13 @@ test("connected discovery reads published data without running a plugin's linked
       },
     });
     for (const resource of ["schedules", "workflows"] as const)
-      await expectRemoved(caller, "plugin_resources", { resource, pluginId: id });
+      expect(await call(caller, "plugin_resources", { resource, pluginId: id })).toMatchObject({
+        definitions: null,
+      });
     expect(discoveryWrites).toEqual([]);
+    expect(
+      await call(caller, "plugin_resources", { resource: "webhooks", pluginId: id }, true),
+    ).toEqual({ webhooks: [] });
     // Reading opened no work of the agent's.
     expect(
       await database
@@ -1027,6 +1026,20 @@ test("a connected plugin write is reviewed once, can be declined, and records th
   });
   expect(pending).not.toHaveProperty("executionId");
   expect(effects).toBe(before);
+  const state = await call(writer, "opensteer_state", { area: "requests" });
+  const listed = z
+    .object({ requests: z.array(z.object({ request: record })) })
+    .parse(state.view)
+    .requests.find(({ request }) => request.id === pending.requestId);
+  expect(listed?.request).toMatchObject({
+    id: pending.requestId,
+    status: "pending",
+    reason: "My reason",
+  });
+  expect(listed?.request).not.toHaveProperty("question");
+  for (const field of ["callId", "payload", "presentation", "settlement", "agentOperation"])
+    expect(listed!.request).not.toHaveProperty(field);
+  expect(JSON.stringify(listed)).not.toContain("tools.fixture.reviewed");
   await reply(pending, "allow");
   const done = await invoke("plugin-allow");
   expect(done).toMatchObject({
@@ -2528,14 +2541,15 @@ test("removing a Workspace plugin scrubs resolved account Requests and completed
     reason: canary,
   });
   const requestId = RequestIdSchema.parse(pending.requestId);
-  await store.requests.settlePluginRequest({
+  await commandRequests.decline({
     requestId,
-    decision: "declined",
+    expectedRevision: (await store.requests.revision(requestId))!,
     resolvedBy: caller.userId,
+    response: { kind: "external", value: { decision: "declined" } },
   });
   const accountRequest = await store.requests.get(requestId);
   expect(accountRequest?.payload).not.toHaveProperty("executionId");
-  expect(accountRequest?.presentation.detail).toContain(canary);
+  expect(accountRequest?.command?.agentReason).toContain(canary);
   const { request: unsettled } = await store.requests.create({
     callId: "another-account",
     kind: "plugin.account",
@@ -2598,7 +2612,12 @@ test("removing a Workspace plugin scrubs resolved account Requests and completed
   expect(receipt).toMatchObject({
     status: "declined",
     presentation: { title: "Plugin removed" },
-    payload: { kind: "plugin.account", plugin: "disconnected", consent: { sites: [] } },
+    command: {
+      type: "plugins.account.link",
+      command: { pluginId, requirement: "service", scope: "user" },
+      agentReason: null,
+      notes: [],
+    },
   });
   expect(JSON.stringify(receipt)).not.toContain(canary);
   for (const id of resultIds)
@@ -2715,7 +2734,7 @@ test("retention still names a Workspace plugin removed before its versions had n
 });
 
 test.each(["off", "remove", "unlink", "delete account"] as const)(
-  "plugin %s cancels its execution and removes the pending Request",
+  "plugin %s cancels execution and preserves only still-actionable link requests",
   async (change) => {
     const caller = await run();
     const files = pluginFixtureFiles(1, ["api.fixture.invalid"]);
@@ -2767,6 +2786,37 @@ test.each(["off", "remove", "unlink", "delete account"] as const)(
       },
       reason: "Review this link",
     });
+    // Released clients persisted a different kind with the disclosure at
+    // the time of asking. Replacing an account must still resolve those rows.
+    const { request: legacy } = await store.requests.create({
+      callId: "legacy-link",
+      kind: "plugin.account",
+      mode: "durable",
+      originatingRunId: caller.claims.runId,
+      originatingThreadId: caller.thread.id,
+      requestedBy: caller.userId,
+      requiredActor: "owner",
+      payload: {
+        kind: "plugin.account",
+        ...target,
+        consent: { digest: "e".repeat(64), sites: ["old.fixture.invalid"], credential: "sealed" },
+      },
+      presentation: {
+        kind: "external",
+        title: "Connect this plugin",
+        subject: { kind: "plugin.account", id: pluginId },
+      },
+    });
+    // Replaying a previously completed authorization is no new evidence.
+    await handlers.accountLinked({
+      owner: personal.userId,
+      ...target,
+      consent: await service.reviewAccountLink(target, ownerContext),
+    });
+    expect((await store.requests.get(legacy.id))?.status).toBe("pending");
+    expect(
+      (await store.requests.get(z.custom<RequestId>().parse(accountRequest.requestId)))?.status,
+    ).toBe("pending");
     let earlier: Record<string, unknown> | undefined;
     let unrelated: Record<string, unknown> | undefined;
     const cachedExecutions: string[] = [];
@@ -2860,17 +2910,49 @@ test.each(["off", "remove", "unlink", "delete account"] as const)(
       cancellationReason: "plugin-interrupted",
     });
     const accountRequestId = z.custom<RequestId>().parse(accountRequest.requestId);
-    expect(await store.requests.get(accountRequestId)).toMatchObject({
-      status: "cancelled",
-      cancellationReason: "plugin-interrupted",
-    });
-    await expect(
+    const continuation = () =>
       database
         .selectFrom("requestContinuations")
         .select("status")
         .where("requestId", "=", accountRequestId)
-        .executeTakeFirst(),
-    ).resolves.toEqual({ status: "waiting" });
+        .executeTakeFirst();
+    if (change === "remove" || change === "off") {
+      expect((await store.requests.get(legacy.id))?.status).toBe("cancelled");
+      expect(await store.requests.get(accountRequestId)).toMatchObject({
+        status: "cancelled",
+        cancellationReason: "plugin-interrupted",
+      });
+      await expect(continuation()).resolves.toEqual({ status: "waiting" });
+    } else {
+      expect((await store.requests.get(legacy.id))?.status).toBe("pending");
+      expect((await store.requests.get(accountRequestId))?.status).toBe("pending");
+      await expect(continuation()).resolves.toBeUndefined();
+      const replacement = await service.createApiKeyAccount(
+        {
+          provider: installed.plugin.requirements.accounts.service!.provider,
+          method: "key",
+          fields: { token: "replacement-key" },
+        },
+        ownerContext,
+      );
+      const consent = await service.reviewAccountLink(target, ownerContext);
+      await service.linkAccount({ ...target, account: replacement.id, consent }, ownerContext);
+      await handlers.accountLinked({ owner: personal.userId, ...target, consent });
+      await vi.waitFor(
+        async () => expect((await store.requests.get(accountRequestId))?.status).toBe("fulfilled"),
+        { timeout: 10000 },
+      );
+      expect((await store.requests.get(legacy.id))?.status).toBe("fulfilled");
+      await expect(continuation()).resolves.toEqual({ status: "waiting" });
+      await service.unlinkAccount({ ...target, account: replacement.id }, ownerContext);
+      const history = await store.requests.get(accountRequestId);
+      expect(history).toMatchObject({
+        status: "fulfilled",
+        presentation: { title: "Plugin account disconnected" },
+        command: { agentReason: null, notes: [] },
+      });
+      expect(JSON.stringify(history)).not.toContain("Review this link");
+    }
     if (earlier && unrelated) {
       for (const id of cachedExecutions) {
         expect(await records.execution(id)).toMatchObject({ state: "interrupted", result: null });
@@ -3113,6 +3195,25 @@ test("account selections reach discovery, direct calls and programs before plugi
   expect(await editLabel(personalId)).toEqual(missingAccount);
   expect(await editLabel(work)).toEqual(missingAccount);
   const listing = await call(caller, "discover", { id: `tools.${slug}` });
+  const writableLink = { accountId: personalId, requirement: "service", access: "read-write" };
+  expect(record.parse(listing.item).accounts, JSON.stringify(listing.item)).toEqual([writableLink]);
+  const selectedRun = await connectedRun(
+    await connect("full-access", "read-write", id, true, selection),
+  );
+  const writable = await call(selectedRun, "opensteer_plugin_list", { pluginId: id });
+  expect(writable.plugins).toMatchObject([
+    {
+      id,
+      links: expect.arrayContaining([
+        { requirement: "service", scope: "user", account: personalId, access: "read-write" },
+        { requirement: "service", scope: "user", access: "read" },
+      ]),
+    },
+  ]);
+  for (const hidden of [shared, other, work, "identity", "label", "description", "accountAccess"]) {
+    expect(JSON.stringify(listing.item)).not.toContain(hidden);
+    expect(JSON.stringify(writable.plugins)).not.toContain(hidden);
+  }
   expect(JSON.stringify(listing)).not.toContain(other);
   expect(JSON.stringify(listing)).toContain("list");
   const invoke = (who: AgentCaller, tool: string) =>
@@ -3145,8 +3246,31 @@ test("account selections reach discovery, direct calls and programs before plugi
     accounts: [{ accountId: work, access: "read-write" }],
   });
   expect(JSON.stringify(detail)).not.toContain(personalId);
+  const scoped = await connectedRun(
+    await connect("full-access", "read-write", id, true, selection),
+  );
+  const selectedListing = await call(scoped, "opensteer_plugin_list", { pluginId: id });
+  expect(selectedListing.plugins).toMatchObject([
+    {
+      id,
+      links: expect.arrayContaining([{ requirement: "service", scope: "user", access: "read" }]),
+    },
+  ]);
+  for (const hidden of [
+    work,
+    shared,
+    personalId,
+    other,
+    "accountAccess",
+    "identity",
+    "label",
+    "description",
+  ])
+    expect(JSON.stringify(selectedListing.plugins)).not.toContain(hidden);
   const narrowed = await call(caller, "discover", { id: `tools.${slug}` });
+  expect(narrowed.item).toMatchObject({ pluginId: id, requirements: expect.any(Object) });
   expect(narrowed.item).not.toHaveProperty("accountAccess");
+  expect(narrowed.item).not.toHaveProperty("accounts");
   expect(narrowed.items).toContainEqual(expect.objectContaining({ id: `tools.${slug}.shared` }));
   // Home and connection have no writable user account in common. A mutation can
   // still use the app's own account, and receives no user accounts.
@@ -3207,7 +3331,7 @@ test("account selections reach discovery, direct calls and programs before plugi
   const refuse = async () => {
     throw new Error("owner required");
   };
-  // This fixture has no request sink. The door must stop and ask, leaving the grant intact.
+  // The actual Request is open. The grant remains intact until the person acts.
   await expect(
     call(native, "opensteer_command", {
       command: {
@@ -3218,7 +3342,14 @@ test("account selections reach discovery, direct calls and programs before plugi
         expectedAccountAccess: [{ accountId: work, access: "read-write" }],
       },
     }),
-  ).rejects.toMatchObject({ reason: "asks-person" });
+  ).resolves.toMatchObject({ status: "pending", waitingFor: "approval" });
+  expect(await records.settings(personal.userId)).toContainEqual(
+    expect.objectContaining({
+      pluginId: id,
+      access: "all",
+      accountAccess: [{ accountId: work, access: "read-write" }],
+    }),
+  );
   await expect(records.setAccess(personal.userId, id, "off", refuse, null)).rejects.toThrow(
     "owner required",
   );
@@ -3297,7 +3428,9 @@ test("an empty many account slot is usable and changed consent needs owner revie
   const guidance = {
     code: "sign_in_required",
     message: expect.stringContaining("account link reviewed"),
-    next: expect.stringContaining("review the changed account link in Plugins"),
+    next: expect.stringContaining(
+      `access_request {"ask":{"kind":"plugin-account","pluginId":"${id}","requirement":"service","scope":"user"}`,
+    ),
   };
   expect(await toolList()).toMatchObject({ status: "unavailable", blocked: guidance });
   const stoppedService = createPluginService(join(directory, "stopped-readiness"));
@@ -3328,10 +3461,10 @@ test("an empty many account slot is usable and changed consent needs owner revie
   });
 });
 
-test("account Request pins disclosure and a person-reviewed link fulfils it", async () => {
+test("account Request uses current disclosure and both tools share the person-reviewed link", async () => {
   const caller = await run();
-  // An older version from the catalog, then the active one an agent made: the Request names the
-  // author of the version it asks about.
+  // A new version can change the disclosure. The person reviews the current
+  // version in Connect, while the Request only identifies the target.
   const older = await service.install(
     {
       kind: "files",
@@ -3389,19 +3522,49 @@ test("account Request pins disclosure and a person-reviewed link fulfils it", as
     reason: "Read this account",
   });
   const request = (await store.requests.get(z.custom<RequestId>().parse(result.requestId)))!;
+  expect(result).toMatchObject({ kind: "plugin.account", status: "pending" });
+  const goal = {
+    type: "plugins.account.link",
+    pluginId: target.plugin,
+    requirement: target.requirement,
+    scope: target.scope,
+  };
   expect(request).toMatchObject({
-    kind: "plugin.account",
+    kind: "person.question",
     mode: "durable",
-    presentation: {
-      plugin: {
-        plugin: { author: "agent" },
-        decision: {
-          kind: "account",
-          consent: { sites: ["api.fixture.invalid"], credential: "sealed" },
-        },
-      },
-    },
+    command: { command: goal, secretPaths: ["accountId", "consent"] },
   });
+  expect(request.command?.command).toEqual(goal);
+  expect(JSON.stringify(request)).not.toContain("api.fixture.invalid");
+  const same = await call(caller, "opensteer_command", { command: goal });
+  expect(same).toMatchObject({
+    status: "pending",
+    requestId: request.id,
+    waitingFor: "person-action",
+  });
+  const reader = await connect("full-access", "read", target.plugin);
+  const writer = await connect("full-access", "read-write", target.plugin);
+  const discoveryId = localToolPath(installed.plugin.slug);
+  const readable = await call(reader, "discover", { id: discoveryId });
+  expect(readable.item).toMatchObject({ pluginId: target.plugin, access: "read-only" });
+  expect(JSON.stringify(readable.item)).not.toContain("opensteer_command");
+  await expect(call(reader, "opensteer_command", { command: goal })).rejects.toThrow();
+  const writable = await call(writer, "discover", { id: discoveryId });
+  expect(writable.item).toMatchObject({
+    pluginId: target.plugin,
+    access: "read-write",
+    requirements: { service: { scope: "user" } },
+    blocked: { next: expect.stringContaining("plugins.account.link") },
+  });
+  const grantBefore = structuredClone(writer.grant);
+  const connectedKey = randomUUID();
+  const external = await call(writer, "opensteer_command", { command: goal }, false, connectedKey);
+  expect(external).toMatchObject({
+    status: "pending",
+    onPending: "return",
+    waitingFor: "person-action",
+  });
+  expect(external.requestId).not.toBe(request.id);
   const requirement = installed.plugin.requirements.accounts.service!;
   const account = await service.createApiKeyAccount(
     { provider: requirement.provider, method: "key", fields: { token: "fixture-key" } },
@@ -3410,9 +3573,43 @@ test("account Request pins disclosure and a person-reviewed link fulfils it", as
   const consent = await service.reviewAccountLink(target, ownerContext);
   await service.linkAccount({ ...target, account: account.id, consent }, ownerContext);
   await handlers.accountLinked({ owner: personal.userId, ...target, consent });
+  await vi.waitFor(
+    async () => expect((await store.requests.get(request.id))?.status).toBe("fulfilled"),
+    { timeout: 10000 },
+  );
   const fulfilled = (await store.requests.get(request.id))!;
-  expect(fulfilled.status).toBe("fulfilled");
   expect(await continuationMessage(fulfilled, {} as never)).toContain("plugin_search");
+  const receipt = await call(writer, "opensteer_command", { command: goal }, false, connectedKey);
+  expect(receipt).toEqual({ status: "done-by-person", requestId: external.requestId });
+  expect(
+    (await new AgentConnectionStore(database).list(personal.userId)).find(
+      (row) => row.id === writer.connectionId,
+    )?.grant,
+  ).toEqual(grantBefore);
+  expect(JSON.stringify(receipt)).not.toContain(account.id);
+
+  const manual = await call(caller, "opensteer_command", { command: goal, onPending: "return" });
+  expect(manual).toMatchObject({ status: "pending", onPending: "return" });
+  const follow = await call(
+    caller,
+    "access_request",
+    {
+      ask: {
+        kind: "plugin-account",
+        pluginId: target.plugin,
+        requirement: target.requirement,
+        scope: target.scope,
+      },
+      reason: "Use the account selected by the person",
+    },
+    true,
+  );
+  expect(follow).toMatchObject({
+    status: "pending",
+    requestId: manual.requestId,
+    kind: "plugin.account",
+    next: expect.stringContaining("opensteer_request_read"),
+  });
 });
 
 test("a draft's build errors are data; an agent rolls back by version number and exports it", async () => {
@@ -3914,7 +4111,7 @@ test.each(["cloud", "resource"] as const)(
           pluginId: plugin,
           change: { action: "workflow.start", workflow: "quick", input: {}, key: randomUUID() },
         }),
-      ).rejects.toMatchObject({ code: "conflict", reason: "asks-person" });
+      ).resolves.toMatchObject({ status: "pending", waitingFor: "approval" });
       expect(
         await service.manage(
           { operation: "workflowRuns.list", input: { app: plugin } },
@@ -4054,22 +4251,12 @@ test("new plugin tools enforce their caller and standing-access matrix", async (
     await records.setAccess(personal.userId, plugin, access);
     for (const caller of callers) {
       if (caller.kind === "connection") {
-        await expectRemoved(caller, "opensteer_plugin_catalog", { search: "fixture" });
-        await expectRemoved(caller, "plugin_resources", {
-          pluginId: plugin,
-          resource: "workflows",
-        });
         expect(
-          await handlers.handlers().opensteer_plugin_catalog!({
-            caller,
-            input: { search: "fixture" },
-            operationKey: randomUUID(),
-          }),
+          await call(caller, "opensteer_plugin_catalog", { search: "fixture" }),
         ).toHaveProperty("items");
-        const history = await handlers.handlers().plugin_resources!({
-          caller,
-          input: { resource: "workflows", pluginId: plugin },
-          operationKey: randomUUID(),
+        const history = await call(caller, "plugin_resources", {
+          resource: "workflows",
+          pluginId: plugin,
         });
         expect(history).toMatchObject({
           definitions: null,
@@ -4129,6 +4316,16 @@ test("new plugin tools enforce their caller and standing-access matrix", async (
         await expect(update).resolves.toMatchObject({
           status: "done",
           result: { type: "plugins.workflow.start", runId: expect.any(String) },
+        });
+      else if (
+        caller.kind === "run" &&
+        caller.accessMode === "approval-required" &&
+        access === "all"
+      )
+        await expect(update).resolves.toMatchObject({
+          status: "pending",
+          waitingFor: "approval",
+          requestId: expect.any(String),
         });
       else await expect(update).rejects.toThrow();
     }
