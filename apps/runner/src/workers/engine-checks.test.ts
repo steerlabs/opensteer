@@ -45,7 +45,10 @@ async function installed(name = "engine") {
 }
 
 /** One start of the Runner. Its folder is kept from one to the next. */
-function runner(engines: WorkerEngine[], options: { available?: () => number | undefined } = {}) {
+function runner(
+  engines: WorkerEngine[],
+  options: { available?: () => number | undefined; probingInstallations?: () => boolean } = {},
+) {
   const log = vi.fn((_event: string, _fields: Record<string, unknown>) => undefined);
   const placement = new WorkerPlacement(
     new PccClient("test"),
@@ -64,6 +67,7 @@ function runner(engines: WorkerEngine[], options: { available?: () => number | u
     containment: containment as never,
     workers: placement,
     engines: usable,
+    ...(options.probingInstallations ? { probingInstallations: options.probingInstallations } : {}),
     log,
   });
   running.push(checks);
@@ -118,6 +122,37 @@ it("checks each engine ahead of need, once, and remembers a pass across restarts
   expect(one.examine).toHaveBeenCalledOnce();
   expect(two.examine).toHaveBeenCalledOnce();
   expect(second.logged()).toEqual([]);
+});
+
+it("leaves room for startup probes and checks a new copy after the old one finishes", async () => {
+  const engine = await installed();
+  let probing = true;
+  const { checks, usable } = runner([engine], { probingInstallations: () => probing });
+  await checks.lookAhead();
+  expect(await checks.placeable(engine)).toBe(false);
+  expect(usable).not.toHaveBeenCalled();
+  expect(engine.examine).not.toHaveBeenCalled();
+
+  probing = false;
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<WorkerEngineFinding>();
+  engine.examine.mockImplementationOnce(() => {
+    started.resolve();
+    return finish.promise;
+  });
+  // The previously deferred check must wake up without another catalog request.
+  await vi.advanceTimersByTimeAsync(minute);
+  await started.promise;
+  try {
+    await appendFile(engine.executable, "update");
+    expect(await checks.placeable(engine)).toBe(false);
+    expect(engine.examine).toHaveBeenCalledOnce();
+  } finally {
+    finish.resolve(passed);
+  }
+  await vi.waitFor(() => expect(engine.examine).toHaveBeenCalledTimes(2));
+  await checks.lookAhead();
+  expect(await checks.placeable(engine)).toBe(true);
 });
 
 it("checks again after the file, what it starts or the check itself changed", async () => {

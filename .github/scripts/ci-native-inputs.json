@@ -648,6 +648,7 @@
     "apps/runner/src/runtime/readiness-file.ts",
     "apps/runner/src/runtime/run-journal.ts",
     "apps/runner/src/runtime/runtime.ts",
+    "apps/runner/src/runtime/startup-cache.ts",
     "apps/runner/src/runtime/termination.ts",
     "apps/runner/src/runtime/warm-engine-pool.ts",
     "apps/runner/src/settings/agent-home-settings.ts",

@@ -302,6 +302,7 @@ import {
   HarnessCatalogReconciliationOwner,
   harnessInspectionDefinition,
   inspectAndRecordHarnessCatalogs,
+  type HarnessCatalogInventoryStore,
 } from "./agents/harness-catalogs.js";
 import type { RunnerAuthenticator } from "./agents/runner-authenticator.js";
 import type { AttachmentService } from "./attachments/attachment-service.js";
@@ -596,6 +597,10 @@ export interface HostServerDependencies {
   };
   /** Shared with Runner registration so live sign-in attempts resume on reconnect. */
   readonly harnessAuthenticationCoordinator: HarnessAuthenticationCoordinator;
+  /** Shared catalog recorder (including startup display-catalog retention) when hosted by HostRuntime. */
+  readonly harnessCatalogs?: HarnessCatalogInventoryStore;
+  /** Shared per-environment reconciliation owner across startup, admin edits, and recovery. */
+  readonly harnessCatalogReconciliations?: HarnessCatalogReconciliationOwner;
   /** Present when reachability is loopback and no account is attached. */
   readonly localBootstrap?: { readonly service: LocalBootstrapService } | undefined;
   /** Present when reachability is routed personal. */
@@ -834,19 +839,24 @@ export async function createHostServer(
   installHostHttpBoundary(app);
   installRunnerIngressRule(app);
   await registerResponseCompression(app);
-  const harnessCatalogs = {
+  const harnessCatalogs: HarnessCatalogInventoryStore = dependencies.harnessCatalogs ?? {
     recordHarnessCatalogs: (...args: Parameters<OpensteerStore["recordHarnessCatalogs"]>) =>
       dependencies.store.recordHarnessCatalogs(...args),
     listHarnessInstances: (options?: Parameters<OpensteerStore["listHarnessInstances"]>[0]) =>
       dependencies.store.listHarnessInstances(options),
   };
-  const harnessCatalogReconciliations = new HarnessCatalogReconciliationOwner({
-    catalogs: harnessCatalogs,
-    onError: (environmentId, error) =>
-      app.log.warn({ environmentId, err: error }, "Harness catalog reconciliation failed"),
-    runners: dependencies.runners,
-  });
-  app.addHook("onClose", async () => harnessCatalogReconciliations.close());
+  const ownsHarnessCatalogReconciliations = !dependencies.harnessCatalogReconciliations;
+  const harnessCatalogReconciliations =
+    dependencies.harnessCatalogReconciliations ??
+    new HarnessCatalogReconciliationOwner({
+      catalogs: harnessCatalogs,
+      onError: (environmentId, error) =>
+        app.log.warn({ environmentId, err: error }, "Harness catalog reconciliation failed"),
+      runners: dependencies.runners,
+    });
+  if (ownsHarnessCatalogReconciliations) {
+    app.addHook("onClose", async () => harnessCatalogReconciliations.close());
+  }
   const administration = new AdministrationService(
     dependencies,
     (id) => harnessCatalogReconciliations.schedule(id),
@@ -1324,17 +1334,43 @@ export async function createHostServer(
   }
 
   // Signing in changes what an AI engine offers, and the Runner is attached at
-  // exactly that moment, so the captured catalog is refreshed here rather than
-  // left to expire on the next reconnect. The sign-in itself has already
-  // succeeded, so a refusal to re-inspect is reported and left for the next
-  // capture rather than failing the caller's request.
+  // exactly that moment, so the captured catalog is refreshed once per completed
+  // sign-in transition rather than left to expire on the next reconnect — and
+  // without allowing subsequent passive `harness.authentication.get` reads to
+  // wipe an already-captured post-sign-in catalog.
+  const pendingAuthenticatedCaptures = new Map<string, Promise<void>>();
+  const unsubscribeAuthenticatedCapture = harnessAuthenticationCoordinator.onAuthenticated(
+    (environmentId, harnessInstanceId) => {
+      const key = `${environmentId}:${harnessInstanceId}`;
+      const capture = (async () => {
+        harnessCatalogs.clearPreservedReadyCatalog?.(harnessInstanceId);
+        await dependencies.store.discardHarnessCatalog(environmentId, harnessInstanceId);
+        harnessCatalogReconciliations.schedule(environmentId, [harnessInstanceId]);
+      })()
+        .catch((error: unknown) => {
+          app.log.warn(
+            { environmentId, harnessInstanceId, err: error },
+            "Post-authentication harness catalog refresh failed",
+          );
+        })
+        .finally(() => {
+          if (pendingAuthenticatedCaptures.get(key) === capture) {
+            pendingAuthenticatedCaptures.delete(key);
+          }
+        });
+      pendingAuthenticatedCaptures.set(key, capture);
+    },
+  );
+  app.addHook("onClose", async () => {
+    unsubscribeAuthenticatedCapture();
+    await Promise.allSettled(pendingAuthenticatedCaptures.values());
+  });
   const captureAuthenticatedHarness = async (
     target: Awaited<ReturnType<typeof managedHarnessAuthenticationTarget>>,
     authentication: HarnessAuthenticationState,
   ): Promise<void> => {
     if (authentication.status !== "ready") return;
-    await dependencies.store.discardHarnessCatalog(target.environment.id, target.harness.id);
-    harnessCatalogReconciliations.schedule(target.environment.id, [target.harness.id]);
+    await pendingAuthenticatedCaptures.get(`${target.environment.id}:${target.harness.id}`);
   };
 
   /**
@@ -1851,6 +1887,7 @@ export async function createHostServer(
       // rather than a transport failure.
       const deadline = AbortSignal.timeout(interactiveRunnerRequestTimeoutMs);
       try {
+        harnessCatalogs.clearPreservedReadyCatalog?.(target.harness.id);
         await dependencies.store.discardHarnessCatalog(target.environment.id, target.harness.id);
         await inspectAndRecordHarnessCatalogs({
           catalogs: harnessCatalogs,
@@ -2423,6 +2460,7 @@ export async function createHostServer(
           AbortSignal.timeout(30_000),
           command.connectionSlot,
         );
+        harnessCatalogs.clearPreservedReadyCatalog?.(target.harness.id);
         await dependencies.store.discardHarnessCatalog(target.environment.id, target.harness.id);
         harnessCatalogReconciliations.schedule(target.environment.id, [target.harness.id]);
         return { ...envelope, type: command.type };

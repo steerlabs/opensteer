@@ -10,6 +10,7 @@ interface ComputerPickerProps {
   readonly disabled?: boolean;
   readonly onSelect: (environmentId: string) => void;
   readonly selectedEnvironmentId: string | null;
+  readonly startingEnvironmentIds?: ReadonlySet<string> | null | undefined;
 }
 
 /**
@@ -22,6 +23,7 @@ export function ComputerPicker({
   disabled = false,
   onSelect,
   selectedEnvironmentId,
+  startingEnvironmentIds = null,
 }: ComputerPickerProps) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLButtonElement | null>(null);
@@ -29,7 +31,12 @@ export function ComputerPicker({
   const selected =
     computers.find((computer) => computer.environmentId === selectedEnvironmentId) ?? computers[0];
   if (!selected) return null;
-  const unavailable = !selected.online || !selected.canExecuteTasks || selected.agentsStopped;
+  const starting =
+    !selected.online &&
+    !selected.agentsStopped &&
+    startingEnvironmentIds?.has(selected.environmentId) === true;
+  const unavailable =
+    !starting && (!selected.online || !selected.canExecuteTasks || selected.agentsStopped);
 
   return (
     <>
@@ -110,13 +117,15 @@ export function ComputerPicker({
  */
 export function ComputerLabel({
   computer,
+  starting = false,
 }: {
   readonly computer: Pick<
     ExecutionComputer,
     "agentsStopped" | "detail" | "glyph" | "name" | "online"
   >;
+  readonly starting?: boolean | undefined;
 }) {
-  const unavailable = !computer.online || computer.agentsStopped;
+  const unavailable = (!computer.online && !starting) || computer.agentsStopped;
   return (
     <span
       aria-label={`Runs on ${computer.name}`}

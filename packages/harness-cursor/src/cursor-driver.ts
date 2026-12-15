@@ -269,8 +269,12 @@ export class CursorHarnessDriver implements HarnessDriver {
       const observed = await this.#readJson(context, ["status", "--format", "json"]);
       if (observed?.isAuthenticated !== true) return signInRequired;
       status = observed;
-      about = await this.#readJson(context, ["about", "--format", "json"]);
-      modelOutput = (await this.#run(context, ["models"])).stdout;
+      const [aboutResult, modelsResult] = await Promise.all([
+        this.#readJson(context, ["about", "--format", "json"]),
+        this.#run(context, ["models"]),
+      ]);
+      about = aboutResult;
+      modelOutput = modelsResult.stdout;
     } catch (error) {
       const stderr =
         error instanceof OpensteerError && typeof error.details?.stderr === "string"

@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   BrowserRuntime,
   BrowserRuntimeServer,
@@ -51,6 +52,11 @@ async function start(config: ReturnType<typeof readBrowserRuntimeConfig>): Promi
   });
   const launcher = new PlaywrightChromiumLauncher({
     probePasskeys: true,
+    passkeyProbeCachePath: path.join(
+      config.profileRoot,
+      ".opensteer-runtime",
+      "passkey-probe-cache.v1.json",
+    ),
     onNativeOpenTiming: (timing) =>
       process.stdout.write(
         `${JSON.stringify({ event: "browser.native.open.timing", ...timing })}\n`,

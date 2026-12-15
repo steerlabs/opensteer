@@ -15,10 +15,15 @@ import {
   HarnessIdSchema,
   ThreadAccessModeSchema,
   type EnvironmentId,
+  type HarnessInstanceId,
   type RunId,
   type ThreadId,
 } from "@opensteer/core";
-import { HarnessRegistry, type HarnessDriver } from "@opensteer/harness";
+import {
+  HarnessRegistry,
+  type HarnessDriver,
+  type HarnessInstanceDefinition,
+} from "@opensteer/harness";
 import { z } from "zod";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
@@ -39,6 +44,7 @@ import {
   runnerIntegrationsProtocolVersion,
   RunnerToHostMessageSchema,
   type RunnerCommand,
+  type HarnessInstanceCatalog,
   type RunnerIntegrationsModule,
   type RunnerConnectionFence,
   type RunnerAppResult,
@@ -234,6 +240,167 @@ describe("AgentsWorkSession", () => {
       }
     },
   );
+
+  it("flushes preparation invalidation per profile without blocking on unrelated slow catalog requests", async () => {
+    const slowId = createId("harnessInstance");
+    const fastId = createId("harnessInstance");
+    const environmentId = createId("environment");
+    const slowInspect = Promise.withResolvers<readonly HarnessInstanceCatalog[]>();
+    let onPrepared: ((id: HarnessInstanceId) => void) | undefined;
+    const messages: RunnerOperationalReport[] = [];
+    const sink = new CausallyOrderedRunnerSink({
+      send: async (message) => {
+        messages.push(message);
+      },
+    });
+    const runtime = {
+      appServers: { observe: () => () => undefined },
+      attachInventory: () => [],
+      initializeAgentHome: async () => undefined,
+      inspectHarnesses: (harnesses: readonly HarnessInstanceDefinition[]) =>
+        harnesses.some((h) => h.id === slowId) ? slowInspect.promise : Promise.resolve([]),
+      observeAgentHomeSettings: () => undefined,
+      observeAgentHomeSkills: () => undefined,
+      reconcileHarnesses: async () => undefined,
+      setHostRunRetryEvents: () => undefined,
+      setHostRunWorking: () => undefined,
+      setHostRunPlacement: () => undefined,
+      subscribeHarnessPreparation: (listener: (id: HarnessInstanceId) => void) => {
+        onPrepared = listener;
+        return () => {
+          onPrepared = undefined;
+        };
+      },
+    } as unknown as RunnerRuntime;
+    const fail = vi.fn();
+    const fence: RunnerConnectionFence = {
+      bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+      connectionGeneration: 1,
+      connectionId: RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`),
+      connectionLeaseId: RunnerConnectionLeaseIdSchema.parse(`rls_${randomUUID()}`),
+      runnerId: createId("runner"),
+    };
+    const work = new AgentsWorkSession({
+      agents: { runtime },
+      environmentId: () => environmentId,
+      fail,
+      fence: new RunnerConnectionFenceLedger(),
+      heartbeatNow: () => undefined,
+      hostTransport: createHostTransport({
+        hostOrigin: new URL("http://localhost"),
+        mode: "development",
+      }),
+      signal: new AbortController().signal,
+      sink,
+    });
+    try {
+      const slowHarness = {
+        config: {},
+        driverKind: "codex",
+        id: slowId,
+        name: "Codex",
+        runtimeRevision: 1,
+        sourceId: "codex-cli",
+        stateKind: "isolated",
+      } as unknown as HarnessInstanceDefinition;
+      await work.handle({
+        ...fence,
+        harnesses: [slowHarness],
+        requestId: CorrelationIdSchema.parse("slow-req"),
+        type: "host.inspect-harnesses",
+      });
+      onPrepared?.(fastId);
+      onPrepared?.(slowId);
+      await vi.waitFor(() =>
+        expect(messages).toContainEqual({
+          harnessInstanceId: fastId,
+          type: "runner.harness-catalog-invalidated",
+        }),
+      );
+      expect(messages).not.toContainEqual({
+        harnessInstanceId: slowId,
+        type: "runner.harness-catalog-invalidated",
+      });
+      slowInspect.resolve([]);
+      await vi.waitFor(() =>
+        expect(messages).toContainEqual({
+          harnessInstanceId: slowId,
+          type: "runner.harness-catalog-invalidated",
+        }),
+      );
+      expect(fail).not.toHaveBeenCalled();
+    } finally {
+      slowInspect.resolve([]);
+      await work.close();
+      sink.close();
+    }
+  });
+
+  it("answers empty-inspection host.reconcile-harnesses without calling inspectHarnesses", async () => {
+    const environmentId = createId("environment");
+    const messages: RunnerOperationalReport[] = [];
+    const sink = new CausallyOrderedRunnerSink({
+      send: async (message) => {
+        messages.push(message);
+      },
+    });
+    const inspectHarnesses = vi.fn(async () => []);
+    const runtime = {
+      appServers: { observe: () => () => undefined },
+      attachInventory: () => [],
+      initializeAgentHome: async () => undefined,
+      inspectHarnesses,
+      observeAgentHomeSettings: () => undefined,
+      observeAgentHomeSkills: () => undefined,
+      reconcileHarnesses: vi.fn(async () => undefined),
+      setHostRunRetryEvents: () => undefined,
+      setHostRunWorking: () => undefined,
+      setHostRunPlacement: () => undefined,
+      subscribeHarnessPreparation: () => () => undefined,
+    } as unknown as RunnerRuntime;
+    const fail = vi.fn();
+    const fence: RunnerConnectionFence = {
+      bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+      connectionGeneration: 1,
+      connectionId: RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`),
+      connectionLeaseId: RunnerConnectionLeaseIdSchema.parse(`rls_${randomUUID()}`),
+      runnerId: createId("runner"),
+    };
+    const work = new AgentsWorkSession({
+      agents: { runtime },
+      environmentId: () => environmentId,
+      fail,
+      fence: new RunnerConnectionFenceLedger(),
+      heartbeatNow: () => undefined,
+      hostTransport: createHostTransport({
+        hostOrigin: new URL("http://localhost"),
+        mode: "development",
+      }),
+      signal: new AbortController().signal,
+      sink,
+    });
+    try {
+      await work.handle({
+        ...fence,
+        harnesses: [],
+        inspect: [],
+        requestId: CorrelationIdSchema.parse("empty-reconcile"),
+        type: "host.reconcile-harnesses",
+      });
+      await vi.waitFor(() =>
+        expect(messages).toContainEqual({
+          catalogs: [],
+          requestId: CorrelationIdSchema.parse("empty-reconcile"),
+          type: "runner.harness-catalog",
+        }),
+      );
+      expect(inspectHarnesses).not.toHaveBeenCalled();
+      expect(fail).not.toHaveBeenCalled();
+    } finally {
+      await work.close();
+      sink.close();
+    }
+  });
 });
 
 describe("CausallyOrderedRunnerSink", () => {
@@ -2510,6 +2677,130 @@ describe("ReconnectingHostConnection engine rechecks", () => {
   );
 
   it.each([false, true])(
+    "reports explicit reconciled acknowledgement for empty and inspect-none reconciliations when Host advertises support (failure: %s) (H3)",
+    async (failure) => {
+      const host = await fakeAgentsHost({ harnessCatalogReconciled: true });
+      const runner = engineRecheckRunner(host.url, () => false);
+      vi.spyOn(runner.runtime, "reconcileHarnesses").mockImplementation(async () => {
+        if (failure) throw new Error("Cannot reconcile empty set");
+      });
+      const abort = new AbortController();
+      const running = runner.connection.run(abort.signal);
+      try {
+        await host.until(() => host.attaches.length === 1, "the Runner attachment");
+        host.send(1, {
+          harnesses: [],
+          inspect: [],
+          requestId: "empty-reconcile",
+          type: "host.reconcile-harnesses",
+        });
+        await host.until(
+          () => host.catalogs.some((response) => response.requestId === "empty-reconcile"),
+          "empty reconciliation response",
+        );
+        expect(
+          host.catalogs.find((response) => response.requestId === "empty-reconcile"),
+        ).toMatchObject({
+          catalogs: [],
+          reconciled: !failure,
+          requestId: "empty-reconcile",
+          type: "runner.harness-catalog",
+        });
+      } finally {
+        abort.abort(new Error("test complete"));
+        await running;
+        await runner.runtime.close();
+        await host.close();
+      }
+    },
+  );
+
+  it("fences reconciliation deduplication across intervening authoritative reconciliations ([A] -> [A,B] -> [A]) (H3/H4)", async () => {
+    const host = await fakeAgentsHost({ harnessCatalogReconciled: true });
+    const runner = engineRecheckRunner(host.url, () => false);
+    const profileA = {
+      config: {} as unknown as RunnerConfig,
+      driverKind,
+      id: createId("harnessInstance"),
+      name: "A",
+      runtimeRevision: 1,
+      sourceId: "test",
+      stateKind: "ambient" as const,
+    };
+    const profileB = { ...profileA, id: createId("harnessInstance"), name: "B" };
+    const catalogFor = (harness: typeof profileA) =>
+      HarnessInstanceCatalogSchema.parse({
+        detail: "Not installed",
+        driverKind,
+        harnessInstanceId: harness.id,
+        models: [],
+        status: "unavailable",
+      });
+    const appliedSets: HarnessInstanceId[][] = [];
+    vi.spyOn(runner.runtime, "reconcileHarnesses").mockImplementation(async (desired) => {
+      appliedSets.push(desired.map((item) => item.id));
+    });
+    const slowFirstInspection = Promise.withResolvers<readonly ReturnType<typeof catalogFor>[]>();
+    let inspectCall = 0;
+    vi.spyOn(runner.runtime, "inspectHarnesses").mockImplementation(async (definitions) => {
+      inspectCall += 1;
+      if (inspectCall === 1) return await slowFirstInspection.promise;
+      return definitions.map((definition) => catalogFor({ ...profileA, id: definition.id }));
+    });
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      await host.until(() => host.attaches.length === 1, "the Runner attachment");
+      // 1. Reconcile [A] with slow inspection remaining in flight.
+      host.send(1, {
+        harnesses: [profileA],
+        inspect: [profileA.id],
+        requestId: "reconcile-a-1",
+        type: "host.reconcile-harnesses",
+      });
+      await vi.waitFor(() => expect(appliedSets).toEqual([[profileA.id]]));
+      // 2. Intervening reconciliation adds B -> [A, B].
+      host.send(1, {
+        harnesses: [profileA, profileB],
+        inspect: [],
+        requestId: "reconcile-ab",
+        type: "host.reconcile-harnesses",
+      });
+      await host.until(
+        () => host.catalogs.some((response) => response.requestId === "reconcile-ab"),
+        "[A, B] reconciliation response",
+      );
+      // 3. Subsequent reconciliation removes B -> [A] while reconcile-a-1 is STILL slow in flight.
+      // Must NOT join reconcile-a-1; must run runtime.reconcileHarnesses([A]) again to retire B!
+      host.send(1, {
+        harnesses: [profileA],
+        inspect: [profileA.id],
+        requestId: "reconcile-a-2",
+        type: "host.reconcile-harnesses",
+      });
+      await host.until(
+        () => host.catalogs.some((response) => response.requestId === "reconcile-a-2"),
+        "second [A] reconciliation response",
+      );
+      expect(appliedSets).toEqual([[profileA.id], [profileA.id, profileB.id], [profileA.id]]);
+      expect(
+        host.catalogs.find((response) => response.requestId === "reconcile-a-2"),
+      ).toMatchObject({ reconciled: true });
+      slowFirstInspection.resolve([catalogFor(profileA)]);
+      await host.until(
+        () => host.catalogs.some((response) => response.requestId === "reconcile-a-1"),
+        "first [A] reconciliation response",
+      );
+    } finally {
+      slowFirstInspection.resolve([]);
+      abort.abort(new Error("test complete"));
+      await running;
+      await runner.runtime.close();
+      await host.close();
+    }
+  });
+
+  it.each([false, true])(
     "gates usage window providerIds on Host challenge advertisement (%s)",
     async (usageWindowProviderIds) => {
       const host = await fakeAgentsHost(
@@ -3442,6 +3733,7 @@ async function fakeAgentsHost(
     | string
     | {
         readonly agentHome?: string;
+        readonly harnessCatalogReconciled?: true;
         readonly legacyAgentHome?: string;
         readonly usageWindowProviderIds?: true;
       },
@@ -3507,6 +3799,7 @@ async function fakeAgentsHost(
         proofFormatVersion: 2,
         runEventsVersion: 2,
         ...(options.usageWindowProviderIds ? { usageWindowProviderIds: true } : {}),
+        ...(options.harnessCatalogReconciled ? { harnessCatalogReconciled: true } : {}),
         type: "host.challenge",
       }),
     );
@@ -3866,6 +4159,168 @@ it("routes host.plugins.sync to pluginSync and sends fenced runner.plugins.sync-
     abort.abort(new Error("test complete"));
     connection.close();
     await running;
+    for (const client of webSockets.clients) client.terminate();
+    await new Promise<void>((resolve) => webSockets.close(() => resolve()));
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it("does not allow an older slow permission probe to overwrite a newer unchanged denied observation (H8)", async () => {
+  const server = createServer();
+  const webSockets = new WebSocketServer({
+    path: "/internal/v1/runners",
+    perMessageDeflate: false,
+    server,
+  });
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  const address = server.address() as AddressInfo;
+  const hostUrl = new URL(`http://127.0.0.1:${address.port}`);
+  const environmentId = createId("environment");
+  const runnerId = createId("runner");
+  const bootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const identity = {
+    createdAt: new Date().toISOString(),
+    environmentId,
+    lastConnectionGeneration: 0,
+    privateKey,
+    publicKey,
+    publicKeyPem: publicKey.export({ format: "pem", type: "spki" }).toString(),
+    runnerId,
+    version: 3 as const,
+  };
+  const reportedDeviceFacts: RunnerToHostMessage[] = [];
+  const connected = Promise.withResolvers<void>();
+  webSockets.on("connection", (socket) => {
+    socket.send(
+      JSON.stringify({
+        challengeId: RunnerChallengeIdSchema.parse(`rch_${randomUUID()}`),
+        expiresAt: new Date(Date.now() + 30_000).toISOString(),
+        hostSessionId: randomUUID(),
+        nonce: randomUUID(),
+        proofFormatVersion: 2,
+        runEventsVersion: 2,
+        type: "host.challenge",
+      }),
+    );
+    socket.on("message", (raw) => {
+      const message = RunnerToHostMessageSchema.parse(JSON.parse(raw.toString("utf8")));
+      if (message.type === "runner.enroll" || message.type === "runner.authenticate") {
+        socket.send(
+          JSON.stringify({
+            acceptsDeviceFacts: true,
+            allowedModules: ["integrations"],
+            bootId: message.descriptor.bootId,
+            connectionGeneration: 1,
+            connectionId: RunnerConnectionIdSchema.parse(`rcn_${randomUUID()}`),
+            connectionLeaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+            connectionLeaseId: RunnerConnectionLeaseIdSchema.parse(`rls_${randomUUID()}`),
+            environmentIds: runnerEnvironmentIds(message.descriptor),
+            heartbeatIntervalMs: 60_000,
+            runnerId: message.descriptor.runnerId,
+            serverTime: new Date().toISOString(),
+            type: "host.welcome",
+          }),
+        );
+      } else if (message.type === "runner.device.facts") {
+        reportedDeviceFacts.push(message);
+      }
+    });
+  });
+
+  const slowStaleProbe = Promise.withResolvers<{
+    readonly accessibility: "granted" | "denied";
+    readonly screenRecording: "granted" | "denied";
+  }>();
+  let grantListener: (() => void) | undefined;
+  let probeCall = 0;
+  let dataGrantCalls = 0;
+  const abort = new AbortController();
+  const connection = new ReconnectingHostConnection({
+    bootId,
+    config: {
+      browserBridge: undefined,
+      dataDirectory: "/tmp/opensteer-device-facts-gen-test",
+      deploymentShape: serverDeploymentShape,
+      enrollmentToken: "g".repeat(32),
+      environmentId,
+      hostUrl,
+      maxConcurrentTriggerPrograms: 4,
+      mode: "development",
+      modules: ["integrations"],
+      name: "MacBook Pro",
+      nodeExecutable: process.execPath,
+      runnerId,
+      runnerKind: "local",
+    } as unknown as RunnerConfig,
+    hostTransport: createHostTransport({ hostOrigin: hostUrl, mode: "development" }),
+    identity,
+    identityStore: {
+      acceptHostConnection: async ({ connectionGeneration }) => ({
+        ...identity,
+        lastConnectionGeneration: connectionGeneration,
+      }),
+    },
+    integrationsModule: {
+      computerUse: {
+        dataGrants: async () => {
+          dataGrantCalls += 1;
+          return null;
+        },
+        onGrantsChanged: (listener: () => void) => {
+          grantListener = listener;
+          return () => {
+            grantListener = undefined;
+          };
+        },
+        permissions: async () => {
+          probeCall += 1;
+          if (probeCall === 1) {
+            return { accessibility: "denied", screenRecording: "denied" };
+          }
+          if (probeCall === 2) {
+            // Older slow probe returning stale granted.
+            return slowStaleProbe.promise;
+          }
+          // Newer probe returning unchanged denied.
+          return { accessibility: "denied", screenRecording: "denied" };
+        },
+      } as never,
+      descriptor: { platform: "darwin" },
+      localMcp: new LocalMcpServers(),
+      providers: [],
+    },
+    logger: { error: () => undefined, info: () => undefined },
+    onConnected: () => connected.resolve(),
+    platform: "darwin",
+    runtimeVersion: "test",
+  });
+  const running = connection.run(abort.signal);
+  try {
+    await connected.promise;
+    // Wait for initial post-welcome probe (#1: denied) to publish.
+    await vi.waitFor(() => expect(reportedDeviceFacts).toHaveLength(1));
+    expect(reportedDeviceFacts[0]).toMatchObject({
+      facts: { permissions: { accessibility: "denied", "screen-recording": "denied" } },
+      type: "runner.device.facts",
+    });
+    // Trigger probe #2 (slow, will return stale granted) then probe #3 (fast, returns unchanged denied).
+    grantListener?.();
+    await vi.waitFor(() => expect(probeCall).toBe(2));
+    grantListener?.();
+    await vi.waitFor(() => expect(probeCall).toBe(3));
+    await vi.waitFor(() => expect(dataGrantCalls).toBe(3));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    // Now release the older slow probe #2 with stale "granted". It MUST be dropped.
+    slowStaleProbe.resolve({ accessibility: "granted", screenRecording: "granted" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(reportedDeviceFacts).toHaveLength(1);
+  } finally {
+    slowStaleProbe.resolve({ accessibility: "denied", screenRecording: "denied" });
+    abort.abort(new Error("test complete"));
+    connection.close();
+    await running.catch(() => undefined);
     for (const client of webSockets.clients) client.terminate();
     await new Promise<void>((resolve) => webSockets.close(() => resolve()));
     await new Promise<void>((resolve) => server.close(() => resolve()));

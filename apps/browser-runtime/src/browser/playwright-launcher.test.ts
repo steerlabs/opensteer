@@ -2374,3 +2374,59 @@ async function nativeCloseFixture(
   });
   return { directory, launcher, context, browser, cdp, exit };
 }
+
+describe("PlaywrightChromiumLauncher passkey probe cache (M7)", () => {
+  it("never persists a failed or timed-out passkey Security probe across restarts", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opensteer-passkey-cache-"));
+    const cachePath = join(root, ".passkey-probe-cache.v1.json");
+    try {
+      const fakeCdp = {
+        send: vi.fn().mockRejectedValue(new Error("CDP transient error")),
+        on: vi.fn(),
+        off: vi.fn(),
+      };
+      const fakeBrowser = {
+        newContext: vi.fn().mockResolvedValue({
+          newPage: vi.fn().mockResolvedValue({}),
+          newCDPSession: vi.fn().mockResolvedValue(fakeCdp),
+        }),
+      };
+      const fakeServer = {
+        wsEndpoint: () => "ws://127.0.0.1:1/test",
+        kill: vi.fn().mockResolvedValue(undefined),
+        process: () => new ChildProcess(),
+      };
+      const launchSpy = vi.spyOn(chromium, "launchServer").mockResolvedValue(fakeServer as never);
+      const connectSpy = vi.spyOn(chromium, "connect").mockResolvedValue(fakeBrowser as never);
+      try {
+        const first = new PlaywrightChromiumLauncher({
+          executablePath: process.execPath,
+          headless: true,
+          chromiumSandbox: true,
+          probePasskeys: true,
+          passkeyProbeCachePath: cachePath,
+        });
+        await first.prepare();
+        expect(first.passkeys).toBeUndefined();
+        expect(launchSpy).toHaveBeenCalledTimes(1);
+
+        // Second launcher must re-probe live rather than reading a cached false.
+        const second = new PlaywrightChromiumLauncher({
+          executablePath: process.execPath,
+          headless: true,
+          chromiumSandbox: true,
+          probePasskeys: true,
+          passkeyProbeCachePath: cachePath,
+        });
+        await second.prepare();
+        expect(second.passkeys).toBeUndefined();
+        expect(launchSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        launchSpy.mockRestore();
+        connectSpy.mockRestore();
+      }
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+});

@@ -39,7 +39,7 @@ import {
   type PlacedRun,
   type WorkerEnd,
 } from "../workers/worker-placement.js";
-import { EngineChecks } from "../workers/engine-checks.js";
+import { EngineChecks, engineCheckStopMs } from "../workers/engine-checks.js";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -646,10 +646,19 @@ export class RunnerRuntime {
   readonly #harnessMaintenance = new Set<HarnessInstanceId>();
   readonly #driverMaintenance = new Set<HarnessId>();
   readonly #driverInstallationFacts = new Map<HarnessId, HarnessInstallation>();
-  readonly #driverInstallationInspections = new Map<HarnessId, Promise<void>>();
+  readonly #driverInstallationGenerations = new Map<HarnessId, number>();
+  readonly #activeDriverInstallationInspections = new Map<
+    HarnessId,
+    { readonly generation: number; readonly controller: AbortController }
+  >();
+  readonly #driverInstallationInspections = new Set<Promise<void>>();
+  readonly #foregroundInstallationProbes = new Set<Promise<void>>();
   readonly #driverInstallationOperations = new Map<HarnessId, HarnessInstallation>();
   readonly #driverInstallOperations = new Map<HarnessId, HarnessInstallState>();
-  readonly #pendingDriverInstallationAdvertisements = new Map<HarnessId, HarnessInstallation>();
+  readonly #pendingDriverInstallationAdvertisements = new Map<
+    HarnessId,
+    { readonly installation: HarnessInstallation; readonly generation?: number }
+  >();
   readonly #pendingDriverInstallAdvertisements = new Map<HarnessId, HarnessInstallState>();
   readonly #enginesChangedListeners = new Set<() => void>();
   readonly #pendingHarnessCatalogInvalidations = new Set<HarnessInstanceId>();
@@ -1034,6 +1043,9 @@ export class RunnerRuntime {
         ),
         containment: this.#containment,
         workers: this.#workers,
+        probingInstallations: () =>
+          this.#driverInstallationInspections.size > 0 ||
+          this.#foregroundInstallationProbes.size > 0,
         engines: () => this.#workerEngines(),
         log: (event, fields) => this.#logger?.info(event, fields),
       });
@@ -1184,11 +1196,59 @@ export class RunnerRuntime {
   }
 
   async harnessDrivers(): Promise<readonly RunnerHarnessDriver[]> {
-    for (const { kind } of this.#harnesses.listDrivers()) this.#refreshDriverInstallation(kind);
-    const claude = this.#harnesses.listDrivers().find(({ kind }) => kind === "claude");
-    if (claude) await this.#driverInstallationInspections.get(claude.kind);
-    return this.#harnesses.listDrivers().map(({ kind, readiness }) => {
+    const drivers = this.#harnesses.listDrivers();
+    // Always revalidate Claude's local binary version immediately (stat-keyed disk
+    // cache = <1ms when unchanged, zero network calls) so `runnerCapabilities`
+    // advertises up-to-date `claude-compaction-v1` even after an external upgrade,
+    // without blocking Runner registration on `npm view` / `brew info` / `npm root`.
+    const claude = drivers.find(({ kind }) => kind === "claude");
+    let claudeRefreshGeneration: number | undefined;
+    if (claude) {
+      const probeGeneration = this.#advanceDriverInstallationGeneration(claude.kind);
+      const probe = this.#harnesses
+        .driverLocalVersion(claude.kind, this.#installationLifetime.signal)
+        .catch(() => undefined);
+      const trackedProbe = probe.then(() => undefined);
+      this.#foregroundInstallationProbes.add(trackedProbe);
+      let version: string | undefined;
+      try {
+        version = await probe;
+      } finally {
+        this.#foregroundInstallationProbes.delete(trackedProbe);
+      }
+      if ((this.#driverInstallationGenerations.get(claude.kind) ?? 0) === probeGeneration) {
+        if (version) {
+          claudeRefreshGeneration = probeGeneration;
+          const existing = this.#driverInstallationFacts.get(claude.kind);
+          if (!existing || existing.version !== version) {
+            this.#driverInstallationFacts.set(claude.kind, {
+              latestVersion: null,
+              scope: "all",
+              update: "unknown",
+              version,
+            });
+          }
+        } else {
+          this.#driverInstallationFacts.delete(claude.kind);
+          if (!this.#driverInstallationOperations.has(claude.kind)) {
+            this.#pendingDriverInstallationAdvertisements.delete(claude.kind);
+          }
+        }
+      }
+    }
+    // Kick off full update/ownership checks in the background (abortable on shutdown
+    // and generation-fenced against foreground revalidations) and publish updates via
+    // `runner.harness-installation` once settled.
+    for (const { kind } of drivers) {
+      if (kind === "claude") {
+        if (claudeRefreshGeneration !== undefined) {
+          this.#refreshDriverInstallation(kind, claudeRefreshGeneration);
+        }
+        continue;
+      }
       this.#refreshDriverInstallation(kind);
+    }
+    return drivers.map(({ kind, readiness }) => {
       const installation =
         this.#driverInstallationOperations.get(kind) ?? this.#driverInstallationFacts.get(kind);
       if (readiness.status === "unavailable") {
@@ -1247,12 +1307,45 @@ export class RunnerRuntime {
     });
   }
 
-  #refreshDriverInstallation(kind: HarnessId): void {
-    if (this.#driverInstallationInspections.has(kind)) return;
+  #advanceDriverInstallationGeneration(kind: HarnessId): number {
+    const next = (this.#driverInstallationGenerations.get(kind) ?? 0) + 1;
+    this.#driverInstallationGenerations.set(kind, next);
+    const active = this.#activeDriverInstallationInspections.get(kind);
+    if (active) {
+      active.controller.abort(new Error("Superseded by newer driver installation verification"));
+      this.#activeDriverInstallationInspections.delete(kind);
+    }
+    if (!this.#driverInstallationOperations.has(kind)) {
+      this.#pendingDriverInstallationAdvertisements.delete(kind);
+    }
+    return next;
+  }
+
+  #refreshDriverInstallation(kind: HarnessId, expectedGeneration?: number): void {
+    if (this.#installationLifetime.signal.aborted) return;
+    const generation = this.#driverInstallationGenerations.get(kind) ?? 0;
+    if (expectedGeneration !== undefined && generation !== expectedGeneration) return;
+    const active = this.#activeDriverInstallationInspections.get(kind);
+    if (active?.generation === generation) return;
+    if (active) {
+      active.controller.abort(new Error("Superseded by newer driver installation check"));
+      this.#activeDriverInstallationInspections.delete(kind);
+    }
+    const controller = new AbortController();
+    const signal = AbortSignal.any([this.#installationLifetime.signal, controller.signal]);
+    const entry = { controller, generation };
+    this.#activeDriverInstallationInspections.set(kind, entry);
     const inspection = this.#harnesses
-      .driverInstallation(kind)
+      .driverInstallation(kind, signal)
       .then(async (resolved) => {
-        if (!resolved) return;
+        if (
+          !resolved ||
+          this.#installationLifetime.signal.aborted ||
+          controller.signal.aborted ||
+          (this.#driverInstallationGenerations.get(kind) ?? 0) !== generation
+        ) {
+          return;
+        }
         const previous = this.#driverInstallationFacts.get(kind);
         this.#driverInstallationFacts.set(kind, resolved.descriptor);
         if (
@@ -1260,23 +1353,39 @@ export class RunnerRuntime {
           JSON.stringify(previous) === JSON.stringify(resolved.descriptor)
         )
           return;
-        await this.#publishDriverInstallation(kind, resolved.descriptor);
+        await this.#publishDriverInstallation(kind, resolved.descriptor, undefined, generation);
       })
       .catch(() => undefined)
-      .finally(() => this.#driverInstallationInspections.delete(kind));
-    this.#driverInstallationInspections.set(kind, inspection);
+      .finally(() => {
+        this.#driverInstallationInspections.delete(inspection);
+        if (this.#activeDriverInstallationInspections.get(kind) === entry) {
+          this.#activeDriverInstallationInspections.delete(kind);
+        }
+      });
+    this.#driverInstallationInspections.add(inspection);
   }
 
   async #publishDriverInstallation(
     driverKind: HarnessId,
     installation: HarnessInstallation,
     fallback?: RunnerMessageSink,
+    expectedGeneration?: number,
   ): Promise<void> {
-    this.#pendingDriverInstallationAdvertisements.set(driverKind, installation);
+    if (
+      expectedGeneration !== undefined &&
+      (this.#driverInstallationGenerations.get(driverKind) ?? 0) !== expectedGeneration
+    ) {
+      return;
+    }
+    const pendingEntry = {
+      installation,
+      ...(expectedGeneration !== undefined ? { generation: expectedGeneration } : {}),
+    };
+    this.#pendingDriverInstallationAdvertisements.set(driverKind, pendingEntry);
     const connection = this.#connection ?? fallback;
     if (!connection) return;
     await connection.send({ driverKind, installation, type: "runner.harness-installation" });
-    if (this.#pendingDriverInstallationAdvertisements.get(driverKind) === installation) {
+    if (this.#pendingDriverInstallationAdvertisements.get(driverKind) === pendingEntry) {
       this.#pendingDriverInstallationAdvertisements.delete(driverKind);
     }
   }
@@ -1513,6 +1622,9 @@ export class RunnerRuntime {
               status: "preparing",
             });
           }
+          // A definitions-only reconnect can precede preparation. A matching Codex
+          // marker skips full preparation and its notification, but never the worker check.
+          if (result.status === "ready") void this.#engineChecks?.lookAhead();
           const connections = this.#sanitizeObservedConnections(definition, result.connections);
           if (result.status !== "ready") {
             if (result.status === "authentication-required") {
@@ -2463,6 +2575,7 @@ export class RunnerRuntime {
           { secrets: this.#safeMessageOptions.secrets },
         );
       }
+      this.#advanceDriverInstallationGeneration(driverKind);
       this.#driverInstallationFacts.set(driverKind, resolved.descriptor);
       const updating: HarnessInstallation = { ...resolved.descriptor, update: "updating" };
       this.#driverInstallationOperations.set(driverKind, updating);
@@ -2470,7 +2583,10 @@ export class RunnerRuntime {
         await this.#publishDriverInstallation(driverKind, updating, sink);
       } catch (error) {
         this.#driverInstallationOperations.delete(driverKind);
-        this.#pendingDriverInstallationAdvertisements.set(driverKind, resolved.descriptor);
+        this.#pendingDriverInstallationAdvertisements.set(driverKind, {
+          generation: this.#driverInstallationGenerations.get(driverKind) ?? 0,
+          installation: resolved.descriptor,
+        });
         throw error;
       }
       const task = this.#performHarnessUpdate(driverKind, resolved.plan, resolved.descriptor, sink);
@@ -2575,6 +2691,7 @@ export class RunnerRuntime {
         update: "succeeded",
       };
       const current = refreshed?.descriptor ?? previous;
+      this.#advanceDriverInstallationGeneration(driverKind);
       this.#driverInstallationFacts.set(driverKind, current);
       outcome = succeeded;
     } catch (error) {
@@ -2745,7 +2862,10 @@ export class RunnerRuntime {
         });
       }
       const refreshed = await this.#harnesses.driverInstallation(driverKind).catch(() => undefined);
-      if (refreshed) this.#driverInstallationFacts.set(driverKind, refreshed.descriptor);
+      if (refreshed) {
+        this.#advanceDriverInstallationGeneration(driverKind);
+        this.#driverInstallationFacts.set(driverKind, refreshed.descriptor);
+      }
       outcome = {
         ...(previous.manualCommand ? { manualCommand: previous.manualCommand } : {}),
         detail: "Install finished.",
@@ -3432,8 +3552,18 @@ export class RunnerRuntime {
   }
 
   async #replayConnectionReports(sink: RunnerMessageSink): Promise<void> {
-    for (const [driverKind, installation] of this.#pendingDriverInstallationAdvertisements) {
+    for (const [driverKind, pending] of this.#pendingDriverInstallationAdvertisements) {
       if (this.#connection !== sink) return;
+      const { installation, generation } = pending;
+      if (
+        generation !== undefined &&
+        (this.#driverInstallationGenerations.get(driverKind) ?? 0) !== generation
+      ) {
+        if (this.#pendingDriverInstallationAdvertisements.get(driverKind) === pending) {
+          this.#pendingDriverInstallationAdvertisements.delete(driverKind);
+        }
+        continue;
+      }
       const operation = this.#driverInstallationOperations.get(driverKind);
       if (
         operation === installation &&
@@ -3441,7 +3571,7 @@ export class RunnerRuntime {
       ) {
         await this.#publishDriverInstallationOutcome(driverKind, installation, sink);
       } else {
-        await this.#publishDriverInstallation(driverKind, installation, sink);
+        await this.#publishDriverInstallation(driverKind, installation, sink, generation);
       }
     }
     for (const [driverKind, install] of this.#pendingDriverInstallAdvertisements) {
@@ -4031,12 +4161,18 @@ export class RunnerRuntime {
     for (const active of runs) void this.#discardJournal(active);
     await Promise.all(this.#journalCleanups);
     await this.#watchSupervisor.close();
-    await settlesWithin([...this.#harnessAuthenticationStartups], runtimeTaskStopWaitMs);
-    await settlesWithin([...this.#installationTasks], runtimeTaskStopWaitMs);
-    if (this.#engineChecks)
-      await settlesWithin([this.#engineChecks.shutdown()], runtimeTaskStopWaitMs);
-    await settlesWithin([...this.#driverInstallationInspections.values()], runtimeTaskStopWaitMs);
-    await settlesWithin([this.#warm.close()], runtimeTaskStopWaitMs);
+    await Promise.all([
+      settlesWithin([...this.#harnessAuthenticationStartups], 2_000),
+      settlesWithin([...this.#installationTasks], 2_000),
+      settlesWithin(
+        [...this.#driverInstallationInspections, ...this.#foregroundInstallationProbes],
+        3_000,
+      ),
+      ...(this.#engineChecks
+        ? [settlesWithin([this.#engineChecks.shutdown()], engineCheckStopMs + executionStopGraceMs)]
+        : []),
+      settlesWithin([this.#warm.close()], 2_000),
+    ]);
     await this.#renewalsFinished();
     await this.#sessions.stopAll();
     await this.#harnesses.close();

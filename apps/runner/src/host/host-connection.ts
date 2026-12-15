@@ -152,9 +152,9 @@ const handshakeTimeoutMs = 15_000;
  * stop was planned. Work stops meanwhile; the Home answers in milliseconds, and
  * one that does not delays the disconnect by at most this long.
  */
-const stoppingRecordTimeoutMs = 2_000;
+const stoppingRecordTimeoutMs = 750;
 const wakeProbeTimeoutMs = 2_500;
-const connectionOperationStopWaitMs = 15_000;
+const connectionOperationStopWaitMs = 2_000;
 const maximumReconnectDelayMs = 30_000;
 /**
  * A Runner holding Runs has only their leases to get back to the Host in, so
@@ -414,6 +414,8 @@ export class ReconnectingHostConnection {
   readonly #onDeviceAsk: ReconnectingHostConnectionOptions["onDeviceAsk"];
   readonly #onDeviceAskClear: ReconnectingHostConnectionOptions["onDeviceAskClear"];
   #lastReportedDeviceFacts: DeviceFacts | undefined;
+  #deviceFactsGeneration = 0;
+  #deviceFactsAppliedGeneration = 0;
   readonly #openDeviceAsks = new Set<RequestId>();
   #deviceAskPollTimer: ReturnType<typeof setInterval> | undefined;
   readonly #runtimeVersion: string;
@@ -957,12 +959,16 @@ export class ReconnectingHostConnection {
     try {
       await waitForOpen(socket, signal);
       const iterator = inbox[Symbol.asyncIterator]();
-      const { mcpClosedConfirmed, supportsUsageWindowProviderIds, welcome } =
-        await this.#authenticate(
-          socket,
-          iterator,
-          AbortSignal.any([signal, connectionLifetime.signal]),
-        );
+      const {
+        mcpClosedConfirmed,
+        supportsHarnessCatalogReconciled,
+        supportsUsageWindowProviderIds,
+        welcome,
+      } = await this.#authenticate(
+        socket,
+        iterator,
+        AbortSignal.any([signal, connectionLifetime.signal]),
+      );
       this.#authenticatedSocket = socket;
       authenticatedAt = performance.now();
       sink = new CausallyOrderedRunnerSink(
@@ -1011,7 +1017,7 @@ export class ReconnectingHostConnection {
         sink,
         iterator,
         welcome,
-        { supportsUsageWindowProviderIds },
+        { supportsHarnessCatalogReconciled, supportsUsageWindowProviderIds },
         handlers,
         AbortSignal.any([signal, connectionLifetime.signal]),
       );
@@ -1072,6 +1078,7 @@ export class ReconnectingHostConnection {
     signal: AbortSignal,
   ): Promise<{
     readonly mcpClosedConfirmed: boolean;
+    readonly supportsHarnessCatalogReconciled: boolean;
     readonly supportsUsageWindowProviderIds: boolean;
     readonly welcome: Extract<HostToRunnerMessage, { readonly type: "host.welcome" }>;
   }> {
@@ -1086,6 +1093,7 @@ export class ReconnectingHostConnection {
     if (this.#agents && first.runEventsVersion !== runEventsVersion)
       throw new Error(runEventsUpdateReason);
     const supportsUsageWindowProviderIds = first.usageWindowProviderIds === true;
+    const supportsHarnessCatalogReconciled = first.harnessCatalogReconciled === true;
     const descriptor = await this.#descriptor(expiresAt, signal);
     signal.throwIfAborted();
     if (Date.now() >= expiresAt) throw new Error("Host Runner challenge is expired");
@@ -1185,6 +1193,7 @@ export class ReconnectingHostConnection {
     }
     return {
       mcpClosedConfirmed: first.mcpClosedConfirmed === true,
+      supportsHarnessCatalogReconciled,
       supportsUsageWindowProviderIds,
       welcome: response,
     };
@@ -1207,7 +1216,8 @@ export class ReconnectingHostConnection {
     const pendingStops = !!agents?.runtime.pendingEarlierStops?.length;
     const deviceFacts = facts?.deviceFacts;
     if (this.#shellModule?.descriptor.platform === "darwin") this.#fullDiskAccess = facts?.fda;
-    if (deviceFacts) this.#lastReportedDeviceFacts = deviceFacts;
+    this.#deviceFactsAppliedGeneration = ++this.#deviceFactsGeneration;
+    this.#lastReportedDeviceFacts = deviceFacts;
     return {
       ...(this.#agentsStoppedSince === undefined
         ? {}
@@ -1320,6 +1330,12 @@ export class ReconnectingHostConnection {
     options: { readonly probeFda?: boolean; readonly startup?: boolean } = {},
   ) {
     const permissions: DevicePermissionsMap = {};
+    // During startup handshake, never block runner.authenticate on launching or
+    // codesign-verifying the macOS Computer Use helper (which can take 5–10s on
+    // update/cold start). Leave Computer Use grants omitted/unknown until the
+    // live async probe reports them via `runner.device.facts` right after
+    // `host.welcome` — never copy stale cached grants that may have been revoked.
+    const shouldQueryComputerUse = this.#computerUseOnMac && !options.startup;
     const [fda, cuPerms, dataGrants] = await Promise.all([
       this.#shellModule?.descriptor.platform !== "darwin"
         ? undefined
@@ -1331,8 +1347,8 @@ export class ReconnectingHostConnection {
       // macOS grants and Apple data grants are a Mac's facts. A Windows or Linux driver's
       // remedies travel as structured codes on the integrations status instead, never as
       // "Screen Recording" or "Accessibility" on a computer that has neither.
-      this.#computerUseOnMac ? this.#computerUse?.permissions().catch(() => null) : undefined,
-      this.#computerUseOnMac ? this.#computerUse?.dataGrants().catch(() => null) : undefined,
+      shouldQueryComputerUse ? this.#computerUse?.permissions().catch(() => null) : undefined,
+      shouldQueryComputerUse ? this.#computerUse?.dataGrants().catch(() => null) : undefined,
     ]);
     if (fda !== undefined) permissions["full-disk-access"] = fda ? "granted" : "denied";
     if (cuPerms) {
@@ -1375,17 +1391,30 @@ export class ReconnectingHostConnection {
     options: { readonly probeFda?: boolean } = {},
   ): void {
     if (!acceptsDeviceFacts) return;
+    const probeGeneration = ++this.#deviceFactsGeneration;
     void this.#collectDeviceFacts(options)
       .then(async ({ deviceFacts: facts, fda }) => {
         if (this.#socket !== socket || socket.readyState !== WebSocket.OPEN) return;
+        if (probeGeneration < this.#deviceFactsAppliedGeneration) return;
+        // Advance the applied generation BEFORE checking whether facts changed so a
+        // newer probe observing an unchanged state still fences out any older slow probe.
+        this.#deviceFactsAppliedGeneration = probeGeneration;
         if (fda !== undefined && options.probeFda !== false) this.#fullDiskAccess = fda;
         if (!deviceFactsChanged(this.#lastReportedDeviceFacts, facts)) return;
-        await sendWireMessage(socket, {
-          ...this.#fence.fence,
-          facts,
-          type: "runner.device.facts",
-        });
+        const previous = this.#lastReportedDeviceFacts;
         this.#lastReportedDeviceFacts = facts;
+        try {
+          await sendWireMessage(socket, {
+            ...this.#fence.fence,
+            facts,
+            type: "runner.device.facts",
+          });
+        } catch (error) {
+          if (this.#deviceFactsAppliedGeneration === probeGeneration) {
+            this.#lastReportedDeviceFacts = previous;
+          }
+          throw error;
+        }
       })
       .catch((error: unknown) =>
         this.#logger.error("Device facts probe failed", {
@@ -1797,6 +1826,7 @@ export class ReconnectingHostConnection {
     iterator: AsyncIterator<InboundFrame>,
     welcome: Extract<HostToRunnerMessage, { readonly type: "host.welcome" }>,
     hostCapabilities: {
+      readonly supportsHarnessCatalogReconciled: boolean;
       readonly supportsUsageWindowProviderIds: boolean;
     },
     handlers: readonly {
@@ -1806,6 +1836,8 @@ export class ReconnectingHostConnection {
     signal: AbortSignal,
   ): Promise<void> {
     const agents = this.#agents;
+    const serveLifetime = new AbortController();
+    const serveSignal = AbortSignal.any([signal, serveLifetime.signal]);
     const work: RunnerWorkSession = agents
       ? new AgentsWorkSession({
           agents,
@@ -1827,11 +1859,12 @@ export class ReconnectingHostConnection {
           fence: this.#fence,
           heartbeatNow: () => sendHeartbeat(),
           logger: this.#logger,
-          signal,
+          signal: serveSignal,
           sink,
+          supportsHarnessCatalogReconciled: hostCapabilities.supportsHarnessCatalogReconciled,
           supportsUsageWindowProviderIds: hostCapabilities.supportsUsageWindowProviderIds,
         })
-      : reachOnlyWorkSession(sink);
+      : reachOnlyWorkSession(sink, undefined, hostCapabilities.supportsHarnessCatalogReconciled);
     this.#work = { socket, work };
     this.#updateModules = handlers.map(({ handler }) => handler);
     // Module streams are opened from inside the serving loop, because the
@@ -1839,8 +1872,14 @@ export class ReconnectingHostConnection {
     // the only reader of it, so it is the only place that can hand a ticket
     // over. Their own lifetime ends with this connection, never before it.
     const stopped = this.#agentsStoppedSince != null;
-    const stoppedReplies = stopped ? reachOnlyWorkSession(sink, "stopped") : undefined;
-    const updateReplies = reachOnlyWorkSession(sink, "update");
+    const stoppedReplies = stopped
+      ? reachOnlyWorkSession(sink, "stopped", hostCapabilities.supportsHarnessCatalogReconciled)
+      : undefined;
+    const updateReplies = reachOnlyWorkSession(
+      sink,
+      "update",
+      hostCapabilities.supportsHarnessCatalogReconciled,
+    );
     const modules = new Map<RunnerAuxiliaryModule, OpenedRunnerModule>();
     const moduleLifetime = new AbortController();
     const moduleSignal = AbortSignal.any([signal, moduleLifetime.signal]);
@@ -1901,6 +1940,35 @@ export class ReconnectingHostConnection {
             this.#reportDeviceFacts(socket, acceptsDeviceFacts);
           })
         : undefined;
+    // Populate live macOS Computer Use permissions & data grants asynchronously now
+    // that registration has succeeded, so helper install/launch never stalls connect.
+    if (acceptsDeviceFacts && this.#computerUseOnMac && this.#computerUse) {
+      this.#reportDeviceFacts(socket, acceptsDeviceFacts, { probeFda: false });
+    }
+    let initialAttachError: unknown;
+    // The Host hears the first settings.json read, then every Run this Runner
+    // holds, and answers which continue here before it dispatches anything.
+    // Run this concurrently with the inbound frame loop so `host.auxiliary.ticket`
+    // (browser / integrations / shell streams) and control frames are never
+    // head-of-line blocked waiting for Agent home initialization.
+    const initialAttach = (async () => {
+      await work.initialReports();
+      if (serveSignal.aborted) return;
+      const firings =
+        welcome.acceptsAutomationScripts === true ? work.attachFiringInventory?.() : undefined;
+      await sink.send({
+        complete: true,
+        executions: work.attachInventory(),
+        ...(firings && firings.length > 0 ? { firings } : {}),
+        type: "runner.executions.attach",
+      });
+    })();
+    void initialAttach.catch((error: unknown) => {
+      initialAttachError = error;
+      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+        socket.close(1011, "Initial runner reports failed");
+      }
+    });
     const dispatcher = new FencedInboundDispatcher({
       accepts: (fence: RunnerConnectionFence) => this.#fence.accepts(fence),
       fence: hostMessageFence,
@@ -1964,20 +2032,12 @@ export class ReconnectingHostConnection {
       },
     });
     try {
-      // The Host hears the first settings.json read, then every Run this Runner
-      // holds, and answers which continue here before it dispatches anything.
-      await work.initialReports();
-      const firings =
-        welcome.acceptsAutomationScripts === true ? work.attachFiringInventory?.() : undefined;
-      await sink.send({
-        complete: true,
-        executions: work.attachInventory(),
-        ...(firings && firings.length > 0 ? { firings } : {}),
-        type: "runner.executions.attach",
-      });
       for (;;) {
         const next = await iterator.next();
-        if (next.done) return;
+        if (next.done) {
+          if (initialAttachError !== undefined) throw initialAttachError;
+          return;
+        }
         clearWakeProbe();
         const message = parseHostFrame(next.value);
         if (message.type === "host.challenge") {
@@ -1994,19 +2054,28 @@ export class ReconnectingHostConnection {
       stopGrantsWatch?.();
       this.#clearDeviceAskPolling();
       this.#openDeviceAsks.clear();
-      await dispatcher.abortAndDrain(new Error("Runner connection closed"));
       clearInterval(heartbeat);
-      moduleLifetime.abort(new Error("Runner connection closed"));
+      const closedError = new Error("Runner connection closed");
+      serveLifetime.abort(closedError);
+      moduleLifetime.abort(closedError);
       for (const waiter of this.#ticketWaiters.values()) {
-        waiter.reject(new Error("Runner connection closed"));
+        waiter.reject(closedError);
       }
       this.#ticketWaiters.clear();
       this.#credentialWaiters.clear();
       for (const recorded of this.#stoppingWaiters.values()) recorded();
       this.#stoppingWaiters.clear();
       this.#proxyTokenWaiters.clear();
+      await dispatcher.abortAndDrain(closedError);
       await Promise.allSettled(supervision);
       await work.close();
+      await withTimeout(
+        initialAttach.catch(() => undefined),
+        250,
+        {
+          timeoutError: () => new Error("Initial attach cleanup timed out"),
+        },
+      ).catch(() => undefined);
     }
   }
 }
@@ -2131,6 +2200,8 @@ interface AgentsWorkSessionOptions {
   readonly heartbeatNow: () => void;
   readonly signal: AbortSignal;
   readonly sink: CausallyOrderedRunnerSink;
+  /** False when connected to an older Host whose strict catalog schema predates `reconciled`. */
+  readonly supportsHarnessCatalogReconciled?: boolean;
   /** False when connected to an older Host whose strict window schema predates `providerIds`. */
   readonly supportsUsageWindowProviderIds?: boolean;
 }
@@ -2151,8 +2222,20 @@ export class AgentsWorkSession implements RunnerWorkSession {
   readonly #options: AgentsWorkSessionOptions;
   readonly #lifetime = new AbortController();
   readonly #signal: AbortSignal;
-  readonly #catalogAttempts = new Map<string, Promise<readonly HarnessInstanceCatalog[]>>();
-  readonly #catalogResponses = new Map<Promise<void>, Set<HarnessInstanceId>>();
+  readonly #catalogAttempts = new Map<
+    string,
+    Promise<{ readonly catalogs: readonly HarnessInstanceCatalog[]; readonly reconciled?: boolean }>
+  >();
+  /**
+   * Monotonic reconciliation epoch bumped whenever an authoritative
+   * `host.reconcile-harnesses` changes the desired profile set. Adjacent
+   * identical reconciliations can still coalesce, while an intervening change
+   * (`[A] -> [A,B] -> [A]`) fences deduplication so the superseded `[A]` attempt
+   * can never acknowledge the later `[A]` reconciliation.
+   */
+  #reconcileEpoch = 0;
+  #lastReconcileDesiredFingerprint: string | undefined;
+  readonly #catalogResponses = new Map<Promise<void>, ReadonlySet<HarnessInstanceId>>();
   readonly #authenticationResponses = new Set<Promise<void>>();
   readonly #modelServerResponses = new Set<Promise<void>>();
   readonly #commandResponses = new Set<Promise<void>>();
@@ -2451,25 +2534,44 @@ export class AgentsWorkSession implements RunnerWorkSession {
       message.type === "host.reconcile-harnesses" && message.inspect !== undefined
         ? message.harnesses.filter((harness) => message.inspect?.includes(harness.id))
         : message.harnesses;
+    const desiredFingerprint = JSON.stringify(message.harnesses);
     const fingerprint = JSON.stringify([message.harnesses, inspected]);
-    const key = `${message.type}:${fingerprint}`;
+    const isReconcile = message.type === "host.reconcile-harnesses";
+    if (isReconcile && this.#lastReconcileDesiredFingerprint !== desiredFingerprint) {
+      this.#reconcileEpoch += 1;
+      this.#lastReconcileDesiredFingerprint = desiredFingerprint;
+    }
+    const epoch = this.#reconcileEpoch;
+    const key = `${epoch}:${message.type}:${fingerprint}`;
     let attempt =
       this.#catalogAttempts.get(key) ??
-      (message.type === "host.inspect-harnesses"
-        ? this.#catalogAttempts.get(`host.reconcile-harnesses:${fingerprint}`)
-        : undefined);
+      (isReconcile
+        ? undefined
+        : this.#catalogAttempts.get(`${epoch}:host.reconcile-harnesses:${fingerprint}`));
     if (!attempt) {
       // The Host reconciles on every connect, so an escaping failure here
       // must become per-profile error catalogs instead of a reconnect loop.
       const failed = (error: unknown) => inspected.map((harness) => errorCatalog(harness, error));
-      if (message.type === "host.reconcile-harnesses") {
+      if (isReconcile) {
         const reconciled = this.#inOrder(() => runtime.reconcileHarnesses(message.harnesses));
         attempt = reconciled.then(
-          () => runtime.inspectHarnesses(inspected, this.#signal).catch(failed),
-          failed,
+          async () => ({
+            catalogs:
+              inspected.length === 0
+                ? []
+                : await runtime.inspectHarnesses(inspected, this.#signal).catch(failed),
+            reconciled: true,
+          }),
+          (error) => ({
+            catalogs: failed(error),
+            reconciled: false,
+          }),
         );
       } else {
-        attempt = runtime.inspectHarnesses(message.harnesses, this.#signal).catch(failed);
+        attempt = runtime
+          .inspectHarnesses(message.harnesses, this.#signal)
+          .catch(failed)
+          .then((catalogs) => ({ catalogs }));
       }
       this.#catalogAttempts.set(key, attempt);
       const forget = () => {
@@ -2477,15 +2579,21 @@ export class AgentsWorkSession implements RunnerWorkSession {
       };
       void attempt.then(forget, forget);
     }
+    const inspectedIds = new Set(inspected.map((harness) => harness.id));
     const response = attempt
-      .then(async (catalogs) => {
+      .then(async (result) => {
         if (this.#signal.aborted) return;
         const wireCatalogs =
           this.#options.supportsUsageWindowProviderIds === false
-            ? catalogs.map(stripUsageWindowProviderIds)
-            : [...catalogs];
+            ? result.catalogs.map(stripUsageWindowProviderIds)
+            : [...result.catalogs];
         await this.#options.sink.send({
           catalogs: wireCatalogs,
+          ...(message.type === "host.reconcile-harnesses" &&
+          this.#options.supportsHarnessCatalogReconciled &&
+          result.reconciled !== undefined
+            ? { reconciled: result.reconciled }
+            : {}),
           requestId: message.requestId,
           type: "runner.harness-catalog",
         });
@@ -2494,7 +2602,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
         this.#catalogResponses.delete(response);
         this.#flushPreparationNotifications();
       });
-    this.#catalogResponses.set(response, new Set(inspected.map(({ id }) => id)));
+    this.#catalogResponses.set(response, inspectedIds);
     void response.catch(() => this.#options.fail("Harness catalog response failed"));
   }
 
@@ -3088,14 +3196,21 @@ export class AgentsWorkSession implements RunnerWorkSession {
   }
 
   #flushPreparationNotifications(): void {
+    if (this.#invalidatedHarnesses.size === 0) return;
     for (const harnessInstanceId of this.#invalidatedHarnesses) {
-      if ([...this.#catalogResponses.values()].some((pending) => pending.has(harnessInstanceId)))
-        continue;
+      if (this.#hasInFlightCatalogResponse(harnessInstanceId)) continue;
       this.#invalidatedHarnesses.delete(harnessInstanceId);
       void this.#options.sink
         .send({ type: "runner.harness-catalog-invalidated", harnessInstanceId })
         .catch(() => this.#options.fail("Harness preparation notification failed"));
     }
+  }
+
+  #hasInFlightCatalogResponse(harnessInstanceId: HarnessInstanceId): boolean {
+    for (const ids of this.#catalogResponses.values()) {
+      if (ids.has(harnessInstanceId)) return true;
+    }
+    return false;
   }
 }
 
@@ -3109,6 +3224,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
 function reachOnlyWorkSession(
   sink: CausallyOrderedRunnerSink,
   mode?: "stopped" | "update",
+  supportsHarnessCatalogReconciled = false,
 ): RunnerWorkSession {
   const notRunningAgents =
     mode === "stopped"
@@ -3147,6 +3263,9 @@ function reachOnlyWorkSession(
                   message.inspect.includes(harness.id),
               )
               .map((harness) => errorCatalog(harness, new Error(notRunningAgents))),
+            ...(message.type === "host.reconcile-harnesses" && supportsHarnessCatalogReconciled
+              ? { reconciled: false }
+              : {}),
             requestId: message.requestId,
             type: "runner.harness-catalog",
           });

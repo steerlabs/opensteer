@@ -473,6 +473,34 @@ describe("menu bar service", () => {
     ).rejects.toThrow(/can’t be changed/);
     expect(dispatched).toEqual([]);
   });
+
+  it("shares a single machines.list read when the shown Home is this Mac's hosted Home", async () => {
+    const { host } = fakeHost();
+    const menu = service(host);
+    await menu.refresh();
+    expect(host["machines.list"]).toHaveBeenCalledTimes(1);
+    expect(host["personal.shell.get"]).toHaveBeenCalledTimes(1);
+    const status = await menu.status();
+    expect(status.thisMac?.machineId).toBe(runnerId);
+    expect(status.rightNow.length).toBeGreaterThan(0);
+  });
+
+  it("keeps shown Home switches populated when personal.shell.get fails while machines.list succeeds", async () => {
+    const { host } = fakeHost();
+    const partialHost: HomeHost = {
+      ...host,
+      "personal.shell.get": vi.fn(async () => ({
+        ok: false as const,
+        error: { code: "internal" as const, message: "shell unavailable", retryable: true },
+      })),
+    };
+    const menu = service(partialHost);
+    await menu.refresh();
+    expect(partialHost["machines.list"]).toHaveBeenCalledTimes(1);
+    expect(partialHost["personal.shell.get"]).toHaveBeenCalledTimes(1);
+    const status = await menu.status();
+    expect(status.thisMac?.machineId).toBe(runnerId);
+  });
 });
 
 describe("activity for quitting and updating", () => {

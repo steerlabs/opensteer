@@ -1,5 +1,5 @@
 import type { HarnessKind } from "@opensteer/core";
-import type { HarnessDriver } from "@opensteer/harness";
+import type { EngineInstallationResolver, HarnessDriver } from "@opensteer/harness";
 import { AntigravityHarnessDriver } from "@opensteer/harness-antigravity";
 import {
   ClaudeHarnessDriver,
@@ -40,7 +40,11 @@ export interface HarnessDriverRuntime {
 
 export interface HarnessDriverFactory {
   /** Construct the driver for the executable this distribution named. */
-  readonly create: (executable: string, runtime: HarnessDriverRuntime) => HarnessDriver;
+  readonly create: (
+    executable: string,
+    runtime: HarnessDriverRuntime,
+    versions?: EngineInstallationResolver,
+  ) => HarnessDriver;
   /**
    * Where the Runner looks when no distribution named an executable: the
    * package this Runner declares for an engine whose bytes it ships, or the
@@ -83,7 +87,8 @@ export const harnessDriverFactories: Record<HarnessKind, HarnessDriverFactory> =
     defaultExecutable: () => "claude",
   },
   codex: {
-    create: (executable) => new CodexHarnessDriver({ launch: { arguments: [], executable } }),
+    create: (executable, _runtime, versions) =>
+      new CodexHarnessDriver({ launch: { arguments: [], executable, versions } }),
     defaultExecutable: packagedCodexExecutable,
   },
   cursor: {

@@ -15,7 +15,13 @@ import {
 } from "@opensteer/protocol";
 import type { z } from "zod";
 import { hostApiData } from "../connections/desktop-host-api.js";
-import { homeReadTimeoutMs, readHome, type HomeHost, type HomeRead } from "./desktop-activity.js";
+import {
+  homeReadTimeoutMs,
+  readHome,
+  readHomeMachines,
+  type HomeHost,
+  type HomeRead,
+} from "./desktop-activity.js";
 import type { ShutdownLog } from "./desktop-shutdown.js";
 
 export const switchConflictSentence = menuBarWords("menubar.switch.conflict");
@@ -272,9 +278,14 @@ export class DesktopMenuBarService {
         this.#emitPowerState();
         this.changed();
       });
+    const selected = this.#options.selected();
+    const sharedHostedMachines =
+      hostedHome && selected && hostedHome.deploymentId === selected.deploymentId
+        ? readHomeMachines(this.#options.host(hostedHome.deploymentId))
+        : undefined;
     await Promise.allSettled([
-      published(this.#readShown(hostedHome, deviceHomes)),
-      published(this.#readHosted(hostedHome)),
+      published(this.#readShown(hostedHome, deviceHomes, selected, sharedHostedMachines)),
+      published(this.#readHosted(hostedHome, sharedHostedMachines)),
       ...[...homes].map((deploymentId) => published(this.#readNeedsYou(deploymentId))),
     ]);
   }
@@ -328,7 +339,10 @@ export class DesktopMenuBarService {
   }
 
   /** This Mac's own Home: the tasks running here, whichever Home the window shows. */
-  async #readHosted(hostedHome: MenuBarHostedHome | null): Promise<void> {
+  async #readHosted(
+    hostedHome: MenuBarHostedHome | null,
+    machines?: ReturnType<typeof readHomeMachines>,
+  ): Promise<void> {
     if (!hostedHome) {
       this.#hostedRead = null;
       return;
@@ -338,6 +352,7 @@ export class DesktopMenuBarService {
         deploymentId: hostedHome.deploymentId,
         runnerId: hostedHome.runnerId,
         hosted: true,
+        ...(machines ? { machines } : {}),
       });
     } catch {
       this.#options.log("desktop.menu-bar.host-read-failed", {});
@@ -348,8 +363,9 @@ export class DesktopMenuBarService {
   async #readShown(
     hostedHome: MenuBarHostedHome | null,
     deviceHomes: readonly MenuBarDeviceHome[],
+    selected: ReturnType<DesktopMenuBarServiceOptions["selected"]>,
+    sharedHostedMachines?: ReturnType<typeof readHomeMachines>,
   ): Promise<void> {
-    const selected = this.#options.selected();
     const hosted = hostedHome?.deploymentId === selected?.deploymentId ? hostedHome : null;
     const device = deviceHomes.find((home) => home.deploymentId === selected?.deploymentId);
     if (!selected || (!hosted && !device)) {
@@ -359,8 +375,9 @@ export class DesktopMenuBarService {
     try {
       const read = await readHome(this.#options.host(selected.deploymentId), {
         deploymentId: selected.deploymentId,
-        runnerId: hosted?.runnerId ?? device?.runnerId ?? null,
+        runnerId: hosted ? hosted.runnerId : (device?.runnerId ?? null),
         hosted: false,
+        ...(hosted && sharedHostedMachines ? { machines: sharedHostedMachines } : {}),
       });
       this.#read = { ...read, devicesAvailable: selected.devicesAvailable };
     } catch {

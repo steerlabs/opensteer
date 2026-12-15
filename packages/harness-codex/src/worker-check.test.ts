@@ -2,9 +2,10 @@ import { existsSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EngineInstallationResolver } from "@opensteer/harness";
 import { examineWorkerEngine } from "@opensteer/harness/test-support/worker-engine-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { codexWorkerEngine } from "./codex-driver.js";
+import { codexCliVersion, codexWorkerEngine } from "./codex-driver.js";
 import { codexTransportDefaults } from "./process.js";
 
 const directories: string[] = [];
@@ -106,8 +107,8 @@ process.stdin.on("end", () => process.exit(0));
   };
 }
 
-const engine = (executable: string) =>
-  codexWorkerEngine({ executable, arguments: [] }, codexTransportDefaults, {
+const engine = (executable: string, versions?: EngineInstallationResolver) =>
+  codexWorkerEngine({ executable, arguments: [], versions }, codexTransportDefaults, {
     environment,
     // Never read: an examination is given a home of its own.
     providerState: {
@@ -123,6 +124,22 @@ const answer = (code: number) =>
   `return send({ id, error: { code: ${code}, message: "unknown variant" } });`;
 
 describe.skipIf(process.platform === "win32")("checking an installed Codex for workers", () => {
+  it("reuses the Runner's cached Codex version across boots until the file changes", async () => {
+    const { executable } = await fakeCodex();
+    const versionCache = new Map<string, string>();
+    const run = vi.fn(async () => ({ code: 0, stderr: "", stdout: "codex-cli 1.2.3" }));
+    const boot = () => new EngineInstallationResolver({ run, versionCache });
+    await boot().readVersion(executable, { executableName: "Codex", version: codexCliVersion });
+    const worker = engine(executable, boot());
+    expect(await worker.version()).toBe("1.2.3");
+    expect(run).toHaveBeenCalledOnce();
+
+    await writeFile(executable, "updated");
+    run.mockResolvedValue({ code: 0, stderr: "", stdout: "codex-cli 2.0.0" });
+    expect(await worker.version()).toBe("2.0.0");
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
   it("shares version reads by executable identity and retries empty and unsuccessful reads", async () => {
     const { executable } = await fakeCodex();
     const calls = executable + ".calls";

@@ -1623,59 +1623,79 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       if (!cleanup && enrolled && !runnerRequiresContainment)
         this.#setStatus({ step: "preparing-agent-home" });
       else publishReady("preparing-agent-home");
-      await this.#startupStep("agent-home", () =>
-        withTimeout(
-          this.#host.ensureAgentHome(origin, manifest.deploymentId, signal),
-          this.#startupTimeoutMs,
-          {
-            abortFallback: "Personal setup was cancelled.",
-            signal,
-            timeoutError: () => new Error("Personal agent home readiness timed out."),
-          },
-        ),
-      );
-      this.#assertCompleteStack();
-      this.#setStatus({
-        components: componentState(this.#status.components, "runner", "ready"),
-      });
-
-      // The placement poll gets its own controller so no outcome — success,
-      // timeout, or stack teardown — can leave it polling a Host this operation
-      // no longer owns.
-      const placementAbort = new AbortController();
-      const relayAbort = () => placementAbort.abort(signal.reason);
-      if (signal.aborted) relayAbort();
-      else signal.addEventListener("abort", relayAbort, { once: true });
+      // Run agent-home and browser-placement readiness concurrently (with optional
+      // messaging afterward) so browser placement does not wait behind agent-home,
+      // while a shared abort controller cancels siblings on failure.
+      const postRunnerAbort = new AbortController();
+      const relayPostRunnerAbort = () => postRunnerAbort.abort(signal.reason);
+      if (signal.aborted) relayPostRunnerAbort();
+      else signal.addEventListener("abort", relayPostRunnerAbort, { once: true });
+      const postRunnerSignal = postRunnerAbort.signal;
       try {
-        await this.#startupStep("browser-placement", () =>
+        const agentHomeStep = this.#startupStep("agent-home", () =>
           withTimeout(
-            this.#host.waitForBrowserPlacement(
-              origin,
-              manifest.deploymentId,
-              manifest.environmentId as EnvironmentId,
-              browser.runtimeId,
-              placementAbort.signal,
-            ),
+            this.#host.ensureAgentHome(origin, manifest.deploymentId, postRunnerSignal),
             this.#startupTimeoutMs,
             {
               abortFallback: "Personal setup was cancelled.",
-              signal,
-              timeoutError: () =>
-                new Error("This computer's Browser Runtime did not become available in time."),
+              signal: postRunnerSignal,
+              timeoutError: () => new Error("Personal agent home readiness timed out."),
             },
           ),
-        );
-      } catch (error) {
-        if (signal.aborted) throw error;
-        throw new PersonalBrowserUnavailableError(safeErrorDetail(error), { cause: error });
+        ).then(() => {
+          this.#assertCompleteStack();
+          this.#setStatus({
+            components: componentState(this.#status.components, "runner", "ready"),
+          });
+        });
+
+        const browserPlacementStep = (async () => {
+          const placementAbort = new AbortController();
+          const relayPlacementAbort = () => placementAbort.abort(postRunnerSignal.reason);
+          if (postRunnerSignal.aborted) relayPlacementAbort();
+          else postRunnerSignal.addEventListener("abort", relayPlacementAbort, { once: true });
+          try {
+            await this.#startupStep("browser-placement", () =>
+              withTimeout(
+                this.#host.waitForBrowserPlacement(
+                  origin,
+                  manifest.deploymentId,
+                  manifest.environmentId as EnvironmentId,
+                  browser.runtimeId,
+                  placementAbort.signal,
+                ),
+                this.#startupTimeoutMs,
+                {
+                  abortFallback: "Personal setup was cancelled.",
+                  signal: postRunnerSignal,
+                  timeoutError: () =>
+                    new Error("This computer's Browser Runtime did not become available in time."),
+                },
+              ),
+            );
+          } catch (error) {
+            if (signal.aborted || postRunnerSignal.aborted) throw error;
+            throw new PersonalBrowserUnavailableError(safeErrorDetail(error), { cause: error });
+          } finally {
+            postRunnerSignal.removeEventListener("abort", relayPlacementAbort);
+            placementAbort.abort(new Error("Personal browser placement wait ended."));
+          }
+          this.#assertCompleteStack();
+          this.#setStatus({
+            components: componentState(this.#status.components, "browser", "ready"),
+          });
+        })();
+
+        try {
+          await Promise.all([agentHomeStep, browserPlacementStep]);
+        } catch (error) {
+          postRunnerAbort.abort(error);
+          await Promise.allSettled([agentHomeStep, browserPlacementStep]);
+          throw error;
+        }
       } finally {
-        signal.removeEventListener("abort", relayAbort);
-        placementAbort.abort(new Error("Personal browser placement wait ended."));
+        signal.removeEventListener("abort", relayPostRunnerAbort);
       }
-      this.#assertCompleteStack();
-      this.#setStatus({
-        components: componentState(this.#status.components, "browser", "ready"),
-      });
 
       // Last, and never gating: messaging carries Slack, and a Deployment with no
       // messaging account connected is complete without it. Leave `channel-runtime`
@@ -2253,6 +2273,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     signal: AbortSignal,
   ): Promise<void> {
     const operation = (async () => {
+      let pollMs = 25;
       while (true) {
         throwIfAborted(signal, "Personal setup was cancelled.");
         const result = await this.#processes.run(
@@ -2272,7 +2293,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           { signal, timeoutMs: Math.min(this.#startupTimeoutMs, 2_000) },
         );
         if (result.code === 0) return;
-        await delay(200, signal);
+        await delay(pollMs, signal);
+        pollMs = Math.min(200, pollMs * 2);
       }
     })();
     await withTimeout(operation, this.#startupTimeoutMs, {

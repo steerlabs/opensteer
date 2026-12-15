@@ -2055,8 +2055,24 @@ async function runDesktop(
       probe: (deploymentId, signal) => deploymentProbe.probe(deploymentId, signal),
     },
   });
-  await access.initialize();
+  await access.initialize({ awaitStartupRefresh: false });
   shutdown.signal.throwIfAborted();
+  // Kick off Personal stack boot immediately after local catalog initialization
+  // rather than waiting on external account directory refresh, Chrome native host
+  // registration, or UI panel construction.
+  // Sign out on the main computer leaves this Mac's Opensteer stopped until its account signs
+  // in again (the reconciler starts it then), and one replaced by the account's Opensteer on
+  // another computer never starts again. Marks that can't be read leave it stopped too: an
+  // account signing in starts it, and its Host then says whose it is. Everything else (no
+  // marks file at all, as on a Mac from before marks) starts as it always did.
+  void (async () => {
+    const [manifest, marks] = await Promise.all([
+      personalFiles.load().catch(() => null),
+      mainComputerMarks.read().catch((): StoredMainComputerMarks => "unreadable"),
+    ]);
+    if (!resumesAtLaunch(manifest?.deploymentId ?? null, marks)) return;
+    await personal.resumeIfConfigured();
+  })().catch((error) => reportNonFatal("desktop.personal.resume-failed", error));
   nativeAuth.subscribe((state) => {
     if (state.account.status !== "signed-in") return;
     mainComputerMove.signedIn();
@@ -2251,14 +2267,15 @@ async function runDesktop(
       access.snapshot().deployments.map((deployment) => ({
         deploymentId: DeploymentIdSchema.parse(deployment.id),
         currentApiVersion: deployment.currentApiVersion,
-        // Only skip Homes known to be signed out, awaiting auth, lacking remote
-        // access, or offline. `checking` / `starting` / `attention` / `ready`
-        // Homes are signed in and should maintain notification streams.
+        // Skip Homes known to be signed out, awaiting auth, lacking remote
+        // access, offline, or a local Personal Home whose Host has not started yet
+        // (personal.subscribe triggers sync the moment it transitions to ready).
         signedOut:
           deployment.status === "needs-sign-in" ||
           deployment.status === "authorizing" ||
           deployment.status === "needs-remote-access" ||
-          deployment.statusInfo.status === "offline",
+          deployment.statusInfo.status === "offline" ||
+          (deployment.onThisComputer && personal.status.state !== "ready"),
       })),
     selectedDeploymentId: () => {
       const selected = access.snapshot().selectedDeploymentId;
@@ -2574,19 +2591,6 @@ async function runDesktop(
     },
     runner: localRunner,
   });
-  // Sign out on the main computer leaves this Mac's Opensteer stopped until its account signs
-  // in again (the reconciler starts it then), and one replaced by the account's Opensteer on
-  // another computer never starts again. Marks that can't be read leave it stopped too: an
-  // account signing in starts it, and its Host then says whose it is. Everything else (no
-  // marks file at all, as on a Mac from before marks) starts as it always did.
-  void (async () => {
-    const [manifest, marks] = await Promise.all([
-      personalFiles.load().catch(() => null),
-      mainComputerMarks.read().catch((): StoredMainComputerMarks => "unreadable"),
-    ]);
-    if (!resumesAtLaunch(manifest?.deploymentId ?? null, marks)) return;
-    await personal.resumeIfConfigured();
-  })().catch((error) => reportNonFatal("desktop.personal.resume-failed", error));
   // Resolves once the initial Home-UI system-gate evaluation completes so the first
   // window entry URL knows both the cached build and whether Standard UI is required.
   let firstHomeUiSystemCheck: Promise<void> = Promise.resolve();
@@ -3608,19 +3612,36 @@ function reportEvent(
   writeDiagnostic("stdout", { event, ...fields });
 }
 
+const timeMachineExcludeXattr = "com.apple.metadata:com_apple_backup_excludeItem";
+
 function excludeCredentialKeysFromTimeMachine(directory: string): Promise<void> {
   return new Promise((resolve) => {
-    execFile("/usr/bin/tmutil", ["addexclusion", directory], { timeout: 2_000 }, (error) => {
-      if (error) {
-        reportNonFatal(
-          "desktop.credential-keys.backup-exclusion-failed",
-          new Error(
-            "Time Machine did not confirm the Personal credential key directory exclusion.",
-          ),
-        );
-      }
-      resolve();
-    });
+    // Check the exclusion extended attribute directly first (~3 ms) so restarts
+    // skip `tmutil` (whose XPC handshake with `backupd` frequently stalls 2-10s).
+    execFile(
+      "/usr/bin/xattr",
+      ["-p", timeMachineExcludeXattr, directory],
+      { timeout: 500 },
+      (checkError) => {
+        if (!checkError) {
+          resolve();
+          return;
+        }
+        // On first-time key creation (attribute absent), await bounded `tmutil`
+        // so the directory is excluded before credential key files are written.
+        execFile("/usr/bin/tmutil", ["addexclusion", directory], { timeout: 2_000 }, (error) => {
+          if (error) {
+            reportNonFatal(
+              "desktop.credential-keys.backup-exclusion-failed",
+              new Error(
+                "Time Machine did not confirm the Personal credential key directory exclusion.",
+              ),
+            );
+          }
+          resolve();
+        });
+      },
+    );
   });
 }
 

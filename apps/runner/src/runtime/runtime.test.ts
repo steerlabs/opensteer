@@ -12271,9 +12271,9 @@ it("gives a placed run dedicated launch, worker facts and no reusable engine", a
   }
 });
 
-it.skipIf(process.platform === "win32")(
-  "checks an account's engine when the Runner learns of it and after an update, and ends a check when it closes",
-  async () => {
+it.skipIf(process.platform === "win32").each([true, false])(
+  "checks an account's engine when the Runner learns of it and after an update, and ends a check when it closes (fast preparation: %s)",
+  async (fast) => {
     const root = await mkdtemp(join(tmpdir(), "opensteer-engine-checks-"));
     const executable = join(root, "test-engine");
     await writeFile(
@@ -12296,8 +12296,10 @@ it.skipIf(process.platform === "win32")(
       examine,
     }));
     const base = catalogDriver(driverKind);
+    const prepare = vi.fn(async () => undefined);
     const driver: HarnessDriver = {
       ...base,
+      ...(fast ? { prepare, tryPrepareFast: async () => true } : {}),
       create: async (context) => ({ ...(await base.create(context)), workerEngine }),
     };
     const registry = new HarnessRegistry();
@@ -12333,7 +12335,15 @@ it.skipIf(process.platform === "win32")(
       expect(workerEngine).not.toHaveBeenCalled();
 
       enabled.mockReturnValue(true);
+      // The Host syncs definitions first, then revalidates its saved catalog.
+      const adapter = vi.spyOn(registry, "adapter");
       await runtime.reconcileHarnesses(definitions);
+      if (fast) {
+        await vi.waitFor(() => expect(adapter).toHaveBeenCalled());
+        expect(workerEngine).not.toHaveBeenCalled();
+        await runtime.inspectHarnesses(definitions, new AbortController().signal);
+        expect(prepare).not.toHaveBeenCalled();
+      }
       await vi.waitFor(() =>
         expect(info).toHaveBeenCalledWith(
           "worker.engine-check",
@@ -12353,10 +12363,17 @@ it.skipIf(process.platform === "win32")(
         signal.addEventListener("abort", () => ended.reject(new Error("aborted")));
         return ended.promise;
       });
+      const invalidated = Promise.withResolvers<void>();
       await runtime.handleCommand(updateCommand(environmentId, driverKind), {
-        send: async () => undefined,
+        send: async (report) => {
+          if (report.type === "runner.harness-catalog-invalidated") invalidated.resolve();
+        },
       });
-      await vi.waitFor(() => expect(examine).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+      if (fast) {
+        await invalidated.promise;
+        await runtime.inspectHarnesses(definitions, new AbortController().signal);
+      }
+      await vi.waitFor(() => expect(examine).toHaveBeenCalledTimes(2));
       await runtime.close();
       expect(signal!.aborted).toBe(true);
     } finally {

@@ -1,6 +1,10 @@
 import { claudeInstallGuidance } from "@opensteer/harness-claude";
 import { harnessCatalog } from "@opensteer/core";
-import { EngineInstallationResolver, HarnessRegistry } from "@opensteer/harness";
+import {
+  EngineInstallationResolver,
+  HarnessRegistry,
+  type EngineVersionCache,
+} from "@opensteer/harness";
 import {
   hostCommandPlatform,
   resolveCommand,
@@ -28,10 +32,16 @@ export function createHarnessRegistry(
   executables: AgentExecutionConfig["harnessExecutables"],
   runtime: HarnessDriverRuntime,
   logger?: RunnerLogger,
-  pcc = false,
+  options?: { readonly pcc?: boolean; readonly versionCache?: EngineVersionCache },
 ): HarnessRegistry {
-  const registry = new HarnessRegistry(
-    logger
+  // One shared resolver so `#chooseInstalled` and `driverInstallation` reuse
+  // the exact same stat-keyed version cache without running `--version` twice.
+  const versions = new EngineInstallationResolver(
+    options?.versionCache ? { versionCache: options.versionCache } : {},
+  );
+  const registry = new HarnessRegistry({
+    installationResolver: versions,
+    ...(logger
       ? {
           log: (level, message, fields) => {
             const scrubbedMessage = redactNetworkCredentials(message);
@@ -47,10 +57,8 @@ export function createHarnessRegistry(
             else logger.info(scrubbedMessage, scrubbedFields);
           },
         }
-      : {},
-  );
-  // Reads each copy's own `--version`; the registry asks again only when a copy changes.
-  const versions = new EngineInstallationResolver();
+      : {}),
+  });
   for (const entry of harnessCatalog) {
     const factory = harnessDriverFactories[entry.kind];
     const installed =
@@ -70,16 +78,19 @@ export function createHarnessRegistry(
       const update = {
         ...installedEngineUpdateFacts[kind],
         minimumVersion,
-        ...(pcc && (kind === "claude" || kind === "codex") ? ({ pccCommand: kind } as const) : {}),
+        ...(options?.pcc && (kind === "claude" || kind === "codex")
+          ? ({ pccCommand: kind } as const)
+          : {}),
       };
       return {
         install: () => resolveInstalledEngineInstall(kind),
         update,
-        version: (executable: string) => versions.readVersion(executable, update),
+        version: (executable: string, signal?: AbortSignal) =>
+          versions.readVersion(executable, update, signal),
       };
     };
     registry.registerDriver(
-      factory.create(executables[entry.kind], runtime),
+      factory.create(executables[entry.kind], runtime, versions),
       {
         note: `${entry.label} availability and models are inspected per configured engine`,
         status: "runtime-check",
@@ -100,7 +111,7 @@ export function createHarnessRegistry(
             environment: process.env,
             platform: hostCommandPlatform(),
           }).map(({ path }) => path),
-        create: (executable) => factory.create(executable, runtime),
+        create: (executable) => factory.create(executable, runtime, versions),
         missing:
           entry.kind === "claude"
             ? claudeInstallGuidance

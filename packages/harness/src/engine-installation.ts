@@ -76,11 +76,19 @@ interface CommandResult {
   readonly stdout: string;
 }
 
+export interface EngineVersionCache {
+  get(key: string): string | undefined;
+  set(key: string, version: string): void;
+  delete?(key: string): void;
+  clear?(): void;
+}
+
 export interface EngineInstallationResolverOptions {
   readonly environment?: NodeJS.ProcessEnv;
   readonly inspectionTimeoutMs?: number;
   readonly now?: () => number;
   readonly platform?: NodeJS.Platform;
+  readonly versionCache?: EngineVersionCache;
   readonly run?: (
     executable: string,
     args: readonly string[],
@@ -92,6 +100,7 @@ export interface EngineInstallationResolverOptions {
 
 interface CachedResolution {
   readonly expiresAt: number;
+  readonly statKey: string | undefined;
   readonly value: ResolvedEngineInstallation;
 }
 
@@ -112,6 +121,10 @@ const defaultInspectionTimeoutMs = 5_000;
 /** Resolves only ownership the filesystem or package manager can prove. */
 export class EngineInstallationResolver {
   readonly #cache = new Map<string, CachedResolution>();
+  readonly #versionReads = new Map<string, Promise<string>>();
+  readonly #versionMemoryCache = new Map<string, string>();
+  readonly #versionKeysByExecutable = new Map<string, Set<string>>();
+  readonly #versionCache: EngineVersionCache | undefined;
   readonly #environment: NodeJS.ProcessEnv;
   readonly #platform: NodeJS.Platform;
   readonly #inspectionTimeoutMs: number;
@@ -124,6 +137,7 @@ export class EngineInstallationResolver {
     this.#platform = options.platform ?? process.platform;
     this.#inspectionTimeoutMs = options.inspectionTimeoutMs ?? defaultInspectionTimeoutMs;
     this.#now = options.now ?? Date.now;
+    this.#versionCache = options.versionCache;
     this.#run = options.run ?? runSupervised;
     this.#fetchJson =
       options.fetchJson ??
@@ -135,22 +149,57 @@ export class EngineInstallationResolver {
   }
 
   invalidate(executable?: string): void {
-    if (!executable) this.#cache.clear();
-    else this.#cache.delete(executable);
+    if (!executable) {
+      this.#cache.clear();
+      this.#versionReads.clear();
+      this.#versionMemoryCache.clear();
+      if (this.#versionCache?.clear) {
+        this.#versionCache.clear();
+      } else {
+        for (const keys of this.#versionKeysByExecutable.values()) {
+          for (const key of keys) this.#versionCache?.delete?.(key);
+        }
+      }
+      this.#versionKeysByExecutable.clear();
+    } else {
+      this.#cache.delete(executable);
+      const keys = this.#versionKeysByExecutable.get(executable);
+      if (keys) {
+        for (const key of keys) {
+          this.#versionReads.delete(key);
+          this.#versionMemoryCache.delete(key);
+          this.#versionCache?.delete?.(key);
+        }
+        this.#versionKeysByExecutable.delete(executable);
+      }
+      for (const key of this.#versionMemoryCache.keys()) {
+        if (key.startsWith(`${executable}:`)) {
+          this.#versionReads.delete(key);
+          this.#versionMemoryCache.delete(key);
+          this.#versionCache?.delete?.(key);
+        }
+      }
+    }
   }
 
   async resolve(
     visibleExecutable: string,
     facts: InstalledEngineUpdateFacts,
     scope: HarnessInstallation["scope"],
+    signal?: AbortSignal,
   ): Promise<ResolvedEngineInstallation> {
-    const cached = this.#cache.get(visibleExecutable);
-    if (cached && cached.expiresAt > this.#now()) return cached.value;
+    signal?.throwIfAborted();
     const executable = await realpath(visibleExecutable).catch(() => visibleExecutable);
-    const version = await this.#readVersion(executable, facts);
-    const ownership = await this.#ownership(visibleExecutable, executable, facts);
+    const statKey = await versionCacheKey(executable, facts.version.args);
+    const cached = this.#cache.get(visibleExecutable);
+    if (cached && cached.expiresAt > this.#now() && cached.statKey === statKey) return cached.value;
+    const version = await this.#readVersion(visibleExecutable, executable, facts, signal);
+    const ownership = await this.#ownership(visibleExecutable, executable, facts, signal);
     // The latest release is optional: without it the person can still run the updater.
-    const latestVersion = await this.#latest(ownership, facts).catch(() => null);
+    const latestVersion = await this.#latest(ownership, facts, signal).catch((error) => {
+      if (signal?.aborted) throw error;
+      return null;
+    });
     const belowMinimum = !meetsMinimumVersion(version, facts.minimumVersion);
     const hasNewer = latestVersion
       ? (facts.comparison === "revision" ? compareRevisionVersions : compareVersions)(
@@ -184,35 +233,82 @@ export class EngineInstallationResolver {
       },
       ...(plan ? { plan } : {}),
     };
-    this.#cache.set(visibleExecutable, { expiresAt: this.#now() + hourMs, value });
+    this.#cache.set(visibleExecutable, { expiresAt: this.#now() + hourMs, statKey, value });
     return value;
   }
 
   /** The version one copy of an engine reports, or `undefined` when it cannot be read. */
   async readVersion(
     executable: string,
-    facts: InstalledEngineUpdateFacts,
+    facts: Pick<InstalledEngineUpdateFacts, "executableName" | "version">,
+    signal?: AbortSignal,
   ): Promise<string | undefined> {
+    if (signal?.aborted) return undefined;
     const target = await realpath(executable).catch(() => executable);
-    return this.#readVersion(target, facts).catch(() => undefined);
+    return this.#readVersion(executable, target, facts, signal).catch(() => undefined);
   }
 
-  async #readVersion(executable: string, facts: InstalledEngineUpdateFacts): Promise<string> {
-    const result = await this.#runInspection(
+  async #readVersion(
+    visibleExecutable: string,
+    executable: string,
+    facts: Pick<InstalledEngineUpdateFacts, "executableName" | "version">,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    signal?.throwIfAborted();
+    const statKey = await versionCacheKey(executable, facts.version.args);
+    if (statKey) {
+      this.#trackVersionKey(visibleExecutable, executable, statKey);
+      const hit = this.#versionMemoryCache.get(statKey) ?? this.#versionCache?.get(statKey);
+      if (hit) {
+        this.#versionMemoryCache.set(statKey, hit);
+        return hit;
+      }
+    }
+    // A generation that owns an abort signal must be able to end its own probe.
+    const sharedKey = signal ? undefined : statKey;
+    const pending = sharedKey && this.#versionReads.get(sharedKey);
+    if (pending) return pending;
+    const reading = this.#runInspection(
       executable,
       facts.version.args,
       processEnvironment(this.#environment, this.#platform),
-    );
-    const match = facts.version.pattern.exec(`${result.stdout}\n${result.stderr}`);
-    if (result.code !== 0 || !match?.[1])
-      throw new Error(`Could not read ${facts.executableName} version`);
-    return match[1];
+      signal,
+    ).then((result) => {
+      signal?.throwIfAborted();
+      const match = facts.version.pattern.exec(`${result.stdout}\n${result.stderr}`);
+      if (result.code !== 0 || !match?.[1])
+        throw new Error(`Could not read ${facts.executableName} version`);
+      if (statKey && (!sharedKey || this.#versionReads.get(sharedKey) === reading)) {
+        this.#versionMemoryCache.set(statKey, match[1]);
+        this.#versionCache?.set(statKey, match[1]);
+      }
+      return match[1];
+    });
+    if (!sharedKey) return reading;
+    this.#versionReads.set(sharedKey, reading);
+    try {
+      return await reading;
+    } finally {
+      if (this.#versionReads.get(sharedKey) === reading) this.#versionReads.delete(sharedKey);
+    }
+  }
+
+  #trackVersionKey(visibleExecutable: string, executable: string, key: string): void {
+    for (const name of new Set([visibleExecutable, executable])) {
+      let keys = this.#versionKeysByExecutable.get(name);
+      if (!keys) {
+        keys = new Set();
+        this.#versionKeysByExecutable.set(name, keys);
+      }
+      keys.add(key);
+    }
   }
 
   async #ownership(
     visibleExecutable: string,
     executable: string,
     facts: InstalledEngineUpdateFacts,
+    signal?: AbortSignal,
   ): Promise<ResolvedOwnership> {
     const command = facts.pccCommand;
     const home = this.#environment.HOME;
@@ -247,11 +343,11 @@ export class EngineInstallationResolver {
     }
 
     if (facts.packageName) {
-      const manager = await this.#nodePackageOwnership(executable, facts.packageName);
+      const manager = await this.#nodePackageOwnership(executable, facts.packageName, signal);
       if (manager) return packageManagerPlan(manager, facts, this.#environment, this.#platform);
     }
 
-    const brew = await this.#homebrewOwnership(executable, facts);
+    const brew = await this.#homebrewOwnership(executable, facts, signal);
     if (brew) return brew;
 
     const nativeRecognized =
@@ -281,6 +377,7 @@ export class EngineInstallationResolver {
   async #nodePackageOwnership(
     executable: string,
     packageName: string,
+    signal?: AbortSignal,
   ): Promise<
     | { readonly kind: Exclude<EnginePackageManager, "homebrew">; readonly executable: string }
     | undefined
@@ -315,12 +412,26 @@ export class EngineInstallationResolver {
         if (command) return { executable: command, kind: "volta" };
       }
     }
+    // On POSIX npm links its global executables into `<prefix>/bin` pointing at
+    // `<npmRoot>/<packageName>/...`, so after `realpath` an npm-owned executable
+    // always contains `/node_modules/<packageName>/`. Windows (and cross-platform
+    // tests) place shims beside `<npmRoot>` (`dirname(executable)/node_modules/<pkg>`).
+    // Checking that directory via a cheap `stat` avoids spawning `npm root --global`
+    // for Homebrew and native binaries.
+    if (
+      this.#platform !== "win32" &&
+      !containsPackage &&
+      !(await isDirectory(join(dirname(executable), "node_modules", packageName)))
+    ) {
+      return undefined;
+    }
     const npm = this.#onPath("npm");
     if (npm) {
       const rootResult = await this.#runInspection(
         npm,
         ["root", "--global"],
         processEnvironment(this.#environment, this.#platform),
+        signal,
       );
       const root = rootResult.code === 0 ? rootResult.stdout.trim() : "";
       if (root) {
@@ -342,6 +453,7 @@ export class EngineInstallationResolver {
   async #homebrewOwnership(
     executable: string,
     facts: InstalledEngineUpdateFacts,
+    signal?: AbortSignal,
   ): Promise<
     | {
         readonly kind: "homebrew";
@@ -364,6 +476,7 @@ export class EngineInstallationResolver {
       manager,
       ["--prefix"],
       processEnvironment(this.#environment, this.#platform),
+      signal,
     );
     const vouchedPrefix = await realpath(prefix.stdout.trim()).catch(() =>
       normalize(prefix.stdout.trim()),
@@ -387,6 +500,7 @@ export class EngineInstallationResolver {
   async #latest(
     ownership: ResolvedOwnership,
     facts: InstalledEngineUpdateFacts,
+    signal?: AbortSignal,
   ): Promise<string | null> {
     if (
       ownership.kind === "homebrew" &&
@@ -398,6 +512,7 @@ export class EngineInstallationResolver {
         ownership.manager,
         ["info", "--json=v2", ownership.brewName],
         processEnvironment(this.#environment, this.#platform),
+        signal,
       );
       if (result.code !== 0) return null;
       return parseBrewLatestVersion(result.stdout, ownership.brewType);
@@ -408,7 +523,10 @@ export class EngineInstallationResolver {
         (requested ? facts.latest.channels[requested] : undefined) ??
         facts.latest.channels[facts.latest.defaultChannel];
       if (!channel) return null;
-      const manifest = await this.#fetchInspection(facts.latest.url.replace("{channel}", channel));
+      const manifest = await this.#fetchInspection(
+        facts.latest.url.replace("{channel}", channel),
+        signal,
+      );
       return readStringField(manifest, facts.latest.versionField);
     }
     if (!facts.packageName) return null;
@@ -418,6 +536,7 @@ export class EngineInstallationResolver {
       npm,
       ["view", "--json", `${facts.packageName}@latest`, "version"],
       processEnvironment(this.#environment, this.#platform),
+      signal,
     );
     return result.code === 0 ? parseNpmLatestVersion(result.stdout) : null;
   }
@@ -434,15 +553,42 @@ export class EngineInstallationResolver {
     executable: string,
     args: readonly string[],
     environment: Readonly<Record<string, string>>,
+    callerSignal?: AbortSignal,
   ): Promise<CommandResult> {
-    const signal = AbortSignal.timeout(this.#inspectionTimeoutMs);
+    if (callerSignal?.aborted) return Promise.reject(callerSignal.reason);
+    const timeout = AbortSignal.timeout(this.#inspectionTimeoutMs);
+    const signal = callerSignal ? AbortSignal.any([timeout, callerSignal]) : timeout;
+    if (signal.aborted) return Promise.reject(signal.reason);
+    if (this.#run === runSupervised) {
+      // `runSupervised` wires `signal` into `spawnSupervised` and waits for
+      // `process.exited` so shutdown containment never races an exiting child.
+      return this.#run(executable, args, environment, signal);
+    }
     return abortable(this.#run(executable, args, environment, signal), signal);
   }
 
-  #fetchInspection(url: string): Promise<unknown> {
-    const signal = AbortSignal.timeout(this.#inspectionTimeoutMs);
+  #fetchInspection(url: string, callerSignal?: AbortSignal): Promise<unknown> {
+    if (callerSignal?.aborted) return Promise.reject(callerSignal.reason);
+    const timeout = AbortSignal.timeout(this.#inspectionTimeoutMs);
+    const signal = callerSignal ? AbortSignal.any([timeout, callerSignal]) : timeout;
+    if (signal.aborted) return Promise.reject(signal.reason);
     return abortable(this.#fetchJson(url, signal), signal);
   }
+}
+
+async function versionCacheKey(
+  executable: string,
+  args: readonly string[],
+): Promise<string | undefined> {
+  const identity = await engineFileIdentity(executable).catch(() => undefined);
+  return identity && `${identity}\0${args.join("\0")}`;
+}
+
+/** File identity shared by CLI version reads, Codex preparation and worker verdicts. */
+export async function engineFileIdentity(path: string): Promise<string | undefined> {
+  const file = await stat(path, { bigint: true });
+  if (!file.isFile()) return undefined;
+  return [path, file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(":");
 }
 
 function packageManagerPlan(
@@ -545,23 +691,22 @@ async function runSupervised(
   environment: Readonly<Record<string, string>>,
   signal: AbortSignal,
 ): Promise<CommandResult> {
+  signal.throwIfAborted();
   const process = spawnSupervised({
+    abortGraceMs: 500,
     args,
     cwd: processCwd(environment),
     environment,
     executable,
     maxOutputBytes: maxInspectionBytes,
+    signal,
   });
-  const abort = () => void process.terminate(0).catch(() => undefined);
-  signal.addEventListener("abort", abort, { once: true });
   const stdout = collect(process.stdout);
   const stderr = collect(process.stderr);
-  try {
-    const exit = await process.exited;
-    return { code: exit.code, stderr: await stderr, stdout: await stdout };
-  } finally {
-    signal.removeEventListener("abort", abort);
-  }
+  const exit = await process.exited;
+  const [out, err] = await Promise.all([stdout, stderr]);
+  signal.throwIfAborted();
+  return { code: exit.code, stderr: err, stdout: out };
 }
 
 function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {

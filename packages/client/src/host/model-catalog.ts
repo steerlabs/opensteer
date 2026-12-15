@@ -62,6 +62,64 @@ export function accountStatus(
   }
 }
 
+const explicitUnavailableStates = new Set<ThreadPlacementOption["availability"]>([
+  "authentication-required",
+  "disabled",
+  "missing",
+  "unavailable",
+]);
+
+/**
+ * Whether a non-runnable placement or selection is still starting up, loading
+ * resources, or probing its models (a calm transient state) rather than
+ * genuinely unavailable (requiring attention, offline, or switched off).
+ */
+export function isPlacementPending(input: {
+  readonly placement: Pick<
+    ThreadPlacementOption,
+    "availability" | "available" | "environmentId"
+  > | null;
+  readonly resourcesLoaded?: boolean | undefined;
+  readonly resourcesUnreadable?: boolean | undefined;
+  readonly startingEnvironmentIds?: ReadonlySet<string> | null | undefined;
+  readonly selectionEnvironmentId?: string | null | undefined;
+  readonly reconnecting?: boolean | undefined;
+}): boolean {
+  if (input.placement?.available) return false;
+  // Explicit auth/disabled/missing/unavailable states are never masked as pending,
+  // even while other resources are loading or the realtime socket reconnects.
+  if (input.placement && explicitUnavailableStates.has(input.placement.availability)) {
+    return false;
+  }
+  if (input.resourcesUnreadable === true) return false;
+  if (input.placement) {
+    if (
+      input.placement.availability === "preparing" ||
+      input.placement.availability === "runtime-check"
+    ) {
+      return true;
+    }
+    if (
+      input.placement.availability === "disconnected" &&
+      (input.resourcesLoaded === false ||
+        input.reconnecting === true ||
+        input.startingEnvironmentIds?.has(input.placement.environmentId) === true)
+    ) {
+      return true;
+    }
+    return false;
+  }
+  if (input.resourcesLoaded === false) return true;
+  if (input.reconnecting === true) return true;
+  if (
+    input.selectionEnvironmentId &&
+    input.startingEnvironmentIds?.has(input.selectionEnvironmentId) === true
+  ) {
+    return true;
+  }
+  return false;
+}
+
 const statusRank: Readonly<Record<ExecutionStatus, number>> = { attention: 1, idle: 2, ready: 0 };
 
 /**

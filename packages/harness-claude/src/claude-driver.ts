@@ -1289,11 +1289,14 @@ export class ClaudeHarnessDriver implements HarnessDriver {
     if (context.signal.aborted) abort();
     else context.signal.addEventListener("abort", abort, { once: true });
     try {
-      const environment = await claudeProviderEnvironment(
-        context.environment,
-        config.provider,
-        context.providerState,
-      );
+      const environment = {
+        ...(await claudeProviderEnvironment(
+          context.environment,
+          config.provider,
+          context.providerState,
+        )),
+        CLAUDE_CODE_AUTO_CONNECT_IDE: "0",
+      };
       const signInFile =
         config.provider === "anthropic" ? await claudeSignInFile(context) : undefined;
       context.signal.throwIfAborted();

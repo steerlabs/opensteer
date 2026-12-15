@@ -101,6 +101,19 @@ export interface RunnerPeer {
  */
 export const runnerIdentityRevokedCloseCode = 4010;
 
+/**
+ * Maximum concurrent catalog requests (`host.reconcile-harnesses` + `host.inspect-harnesses`)
+ * allowed on the wire per Runner connection across startup, convergence, invalidation,
+ * admin refresh, and dispatch. Stays well below the Runner's 64-item catalog request queue.
+ */
+const maximumConcurrentCatalogRequests = 8;
+
+interface CatalogSlotWaiter {
+  highPriority: boolean;
+  readonly grant: () => void;
+  readonly reject: (error: unknown) => void;
+}
+
 /** The close reason that travels with it, so a log says why without a lookup. */
 export const runnerIdentityRevokedMessage = "Runner identity was revoked";
 
@@ -452,8 +465,13 @@ export type HarnessCatalogRequestDefinitions = Extract<
 >["harnesses"];
 interface PendingCatalog {
   readonly expected: ReadonlyMap<string, string>;
+  readonly expectsReconciliation: boolean;
+  readonly onWireSettled: () => void;
   readonly reject: (error: unknown) => void;
-  readonly resolve: (catalogs: readonly HarnessInstanceCatalog[]) => void;
+  readonly resolve: (result: {
+    readonly catalogs: readonly HarnessInstanceCatalog[];
+    readonly reconciled?: boolean;
+  }) => void;
 }
 interface PendingHarnessAuthentication {
   readonly driverKind: HarnessId;
@@ -602,6 +620,8 @@ interface RunnerConnection {
    * meant one slow Runner turned every dispatch check into head-of-line waiting.
    */
   reconciliationTail: Promise<void>;
+  /** Exact `catalogFingerprint(desired)` last explicitly confirmed with `reconciled: true`. */
+  confirmedReconciliationFingerprint: string | undefined;
   /**
    * What each module last reported about itself. A module absent from this map
    * has said nothing since this connection began and is not routable, which is
@@ -620,10 +640,22 @@ interface RunnerConnection {
    */
   readonly inFlightCatalogs: Map<string, InFlightCatalog>;
   /**
-   * Requests every waiter gave up on. A late reply to one is dropped instead of
-   * refused as stale, which would otherwise fault a Runner that was only slow.
+   * Single-profile lookup onto in-flight catalog requests (including selective
+   * `host.reconcile-harnesses` inspecting a subset of profiles), keyed by each
+   * inspected profile's single-profile fingerprint so a concurrent first-turn
+   * `inspectHarnesses([selected])` coalesces onto the in-flight reconciliation.
    */
-  readonly abandonedCatalogs: Set<string>;
+  readonly inFlightCatalogsByProfile: Map<string, InFlightCatalog>;
+  /** Shared per-connection catalog concurrency gate (<= maximumConcurrentCatalogRequests). */
+  catalogSlotsActive: number;
+  readonly catalogSlotQueue: CatalogSlotWaiter[];
+  /**
+   * Requests already sent on the wire whose callers all gave up. Each entry holds
+   * the request's wire-slot release callback until the Runner's late reply arrives
+   * (or the connection disconnects), so abandoned requests stay counted against
+   * `maximumConcurrentCatalogRequests` and late replies are dropped cleanly.
+   */
+  readonly abandonedCatalogs: Map<string, () => void>;
   readonly catalogCache: Map<
     string,
     {
@@ -849,7 +881,10 @@ export class RunnerRegistry {
       },
       identity,
       inFlightCatalogs: new Map(),
-      abandonedCatalogs: new Set(),
+      inFlightCatalogsByProfile: new Map(),
+      catalogSlotsActive: 0,
+      catalogSlotQueue: [],
+      abandonedCatalogs: new Map(),
       catalogCache: new Map(),
       preparingHarnesses: new Set(),
       catalogGenerations: new Map(),
@@ -860,6 +895,7 @@ export class RunnerRegistry {
       leaseTimer: undefined,
       readiness: new Map(),
       reconciliationTail: Promise.resolve(),
+      confirmedReconciliationFingerprint: undefined,
       revokedRunIds: new Set(),
       peer,
       pluginSyncTail: Promise.resolve(),
@@ -1617,6 +1653,7 @@ export class RunnerRegistry {
     signal: AbortSignal,
     inspect?: readonly HarnessInstanceId[],
   ): Promise<readonly HarnessInstanceCatalog[]> {
+    signal.throwIfAborted();
     const connection = this.#byEnvironment.get(environmentId);
     if (!connection) return [];
     const priorReconciliation = connection.reconciliationTail;
@@ -1642,6 +1679,7 @@ export class RunnerRegistry {
         "host.reconcile-harnesses",
         signal,
         connection.identity.modules.agents?.reconcileHarnessInspection === 1 ? inspect : undefined,
+        true,
       );
     } finally {
       gate.resolve();
@@ -1658,11 +1696,14 @@ export class RunnerRegistry {
     harnesses: HarnessCatalogRequestDefinitions,
     signal: AbortSignal,
     options?: {
-      readonly fresh: boolean;
+      readonly fresh?: boolean;
+      readonly priority?: "interactive" | "background";
     },
   ): Promise<readonly HarnessInstanceCatalog[]> {
+    signal.throwIfAborted();
     const connection = this.#byEnvironment.get(environmentId);
     if (!connection) return [];
+    const highPriority = (options?.priority ?? "interactive") === "interactive";
     return await Promise.all(
       harnesses.map(async (harness) => {
         const cached = options?.fresh ? undefined : this.#cachedCatalog(connection, harness);
@@ -1672,6 +1713,8 @@ export class RunnerRegistry {
           [harness],
           "host.inspect-harnesses",
           signal,
+          undefined,
+          highPriority,
         );
         const catalog = catalogs[0];
         if (!catalog) throw new Error("Runner returned no catalog for the requested AI account");
@@ -1679,6 +1722,19 @@ export class RunnerRegistry {
       }),
     );
   }
+  /**
+   * Returns true when this Runner explicitly acknowledged reconciling the exact
+   * desired profile definitions on the current connection (`reconciled: true`).
+   */
+  isReconciliationConfirmed(
+    environmentId: EnvironmentId,
+    harnesses: HarnessCatalogRequestDefinitions,
+  ): boolean {
+    const connection = this.#byEnvironment.get(environmentId);
+    if (!connection) return false;
+    return connection.confirmedReconciliationFingerprint === catalogFingerprint(harnesses);
+  }
+
   /**
    * Returns a valid, fingerprint-matched cached catalog for this profile without
    * triggering a Runner inspection, or undefined when inspection is needed.
@@ -1708,9 +1764,10 @@ export class RunnerRegistry {
   }
 
   /**
-   * One catalog round trip, deduplicated by the exact set it asks about. A
-   * caller that joins an in-flight request still races it against its own
-   * signal, so joining never extends anybody's deadline.
+   * One catalog round trip, deduplicated by the exact set it asks about (and
+   * per-profile for single-profile reads joining an in-flight selective
+   * reconciliation). A caller that joins an in-flight request still races it
+   * against its own signal, so joining never extends anybody's deadline.
    */
   async #requestCatalogs(
     connection: RunnerConnection,
@@ -1718,7 +1775,9 @@ export class RunnerRegistry {
     type: "host.inspect-harnesses" | "host.reconcile-harnesses",
     signal: AbortSignal,
     inspect?: readonly HarnessInstanceId[],
+    highPriority = false,
   ): Promise<readonly HarnessInstanceCatalog[]> {
+    signal.throwIfAborted();
     if (inspect?.some((id) => !harnesses.some((harness) => harness.id === id))) {
       throw new Error("Inspected harnesses must belong to the desired set");
     }
@@ -1726,32 +1785,88 @@ export class RunnerRegistry {
       inspect === undefined
         ? harnesses
         : harnesses.filter((harness) => inspect.includes(harness.id));
-    const fingerprint = JSON.stringify([
-      catalogFingerprint(harnesses),
-      catalogFingerprint(inspected),
-    ]);
+    const desiredFingerprint = catalogFingerprint(harnesses);
+    const fingerprint = JSON.stringify([desiredFingerprint, catalogFingerprint(inspected)]);
     const definitionFingerprints = new Map(
       harnesses.map((harness) => [harness.id, catalogFingerprint([harness])]),
+    );
+    const inspectedProfileKeys = inspected.map((harness) =>
+      definitionFingerprints.get(harness.id)!,
     );
     const generations = inspected.map(
       (harness) => [harness.id, connection.catalogGenerations.get(harness.id) ?? 0] as const,
     );
-    const joined = connection.inFlightCatalogs.get(fingerprint);
+    const singleProfileKey =
+      type === "host.inspect-harnesses" && inspected.length === 1
+        ? inspectedProfileKeys[0]
+        : undefined;
+    const exactJoined = connection.inFlightCatalogs.get(fingerprint);
+    const profileJoined =
+      !exactJoined && singleProfileKey
+        ? connection.inFlightCatalogsByProfile.get(singleProfileKey)
+        : undefined;
+    const joined = exactJoined ?? profileJoined;
     // A reconciliation always issues its own request; only a read may join one.
-    if (joined && type === "host.inspect-harnesses") return await awaitCatalog(joined, signal);
+    if (joined && type === "host.inspect-harnesses") {
+      if (highPriority) joined.promote();
+      const catalogs = await awaitCatalog(joined, signal);
+      if (profileJoined && inspected[0]) {
+        const targetId = inspected[0].id;
+        return catalogs.filter((catalog) => catalog.harnessInstanceId === targetId);
+      }
+      return catalogs;
+    }
     const revision = ++connection.catalogRequestRevision;
     const requestId = CorrelationIdSchema.parse(`catalog:${randomUUID()}`);
-    const pending = deferred<readonly HarnessInstanceCatalog[]>();
+    const pending = deferred<{
+      readonly catalogs: readonly HarnessInstanceCatalog[];
+      readonly reconciled?: boolean;
+    }>();
     // Abandonment can reject this while the send is still in flight, before the
     // capture below awaits it; it must never be an unobserved rejection.
     pending.promise.catch(() => undefined);
+    const slotAbort = new AbortController();
     let settled = false;
-    connection.pendingCatalogs.set(requestId, {
-      expected: new Map(inspected.map((harness) => [harness.id, harness.driverKind])),
-      reject: pending.reject,
-      resolve: pending.resolve,
-    });
-    const capture = (async (): Promise<readonly HarnessInstanceCatalog[]> => {
+    let slotHeld = false;
+    let sentOrSending = false;
+    let promoteQueuedWaiter: (() => void) | undefined;
+    const releaseSlotOnce = () => {
+      if (!slotHeld) return;
+      slotHeld = false;
+      this.#releaseCatalogSlot(connection);
+    };
+    const capture = (async (): Promise<{
+      readonly catalogs: readonly HarnessInstanceCatalog[];
+      readonly reconciled?: boolean;
+    }> => {
+      await this.#acquireCatalogSlot(connection, slotAbort.signal, highPriority, (promote) => {
+        promoteQueuedWaiter = promote;
+      });
+      promoteQueuedWaiter = undefined;
+      slotHeld = true;
+      if (
+        settled ||
+        connection.disconnected.controller.signal.aborted ||
+        this.#byPeer.get(connection.peer.id) !== connection
+      ) {
+        releaseSlotOnce();
+        throw new OpensteerError({
+          code: "conflict",
+          message: settled ? "Harness catalog request abandoned" : "Runner disconnected",
+          retryable: true,
+        });
+      }
+      if (type === "host.reconcile-harnesses") {
+        connection.confirmedReconciliationFingerprint = undefined;
+      }
+      sentOrSending = true;
+      connection.pendingCatalogs.set(requestId, {
+        expected: new Map(inspected.map((harness) => [harness.id, harness.driverKind])),
+        expectsReconciliation: type === "host.reconcile-harnesses",
+        onWireSettled: releaseSlotOnce,
+        reject: pending.reject,
+        resolve: pending.resolve,
+      });
       try {
         await connection.peer.send({
           ...connection.identity.fence,
@@ -1764,16 +1879,36 @@ export class RunnerRegistry {
           requestId,
           type,
         });
-        // Catalog startup can include provider-owned index recovery. It belongs
-        // to the attached Runner lifecycle, while each caller still races this
-        // shared attempt against its own signal below.
-        return await withAbort(pending.promise, this.#lifetime.signal);
-      } finally {
+      } catch (error) {
         settled = true;
         connection.pendingCatalogs.delete(requestId);
+        connection.abandonedCatalogs.delete(requestId);
+        releaseSlotOnce();
+        throw error;
+      }
+      // Catalog startup can include provider-owned index recovery. It belongs
+      // to the attached Runner lifecycle, while each caller still races this
+      // shared attempt against its own signal below. Notice the semaphore slot
+      // stays held until the Runner replies (even if all callers abandon) or the
+      // connection closes, so cancelled callers can never overrun the Runner queue.
+      try {
+        return await withAbort(
+          pending.promise,
+          AbortSignal.any([this.#lifetime.signal, connection.disconnected.controller.signal]),
+        );
+      } finally {
+        settled = true;
+        if (connection.pendingCatalogs.delete(requestId)) {
+          releaseSlotOnce();
+        }
       }
     })();
-    const attempt = capture.then((catalogs) => {
+    const attempt = capture.then((result) => {
+      if (type === "host.reconcile-harnesses") {
+        connection.confirmedReconciliationFingerprint =
+          result.reconciled === true ? desiredFingerprint : undefined;
+      }
+      const catalogs = result.catalogs;
       if (
         generations.some(
           ([id, generation]) => (connection.catalogGenerations.get(id) ?? 0) !== generation,
@@ -1815,33 +1950,145 @@ export class RunnerRegistry {
     // Nothing must observe an unhandled rejection on the shared promise while
     // its only awaiters are racing it.
     attempt.catch(() => undefined);
+    const singleProfileRegistrationKey =
+      inspectedProfileKeys.length === 1 ? inspectedProfileKeys[0] : undefined;
+    const clearInFlight = (target: InFlightCatalog) => {
+      if (connection.inFlightCatalogs.get(fingerprint) === target) {
+        connection.inFlightCatalogs.delete(fingerprint);
+      }
+      if (
+        singleProfileRegistrationKey &&
+        connection.inFlightCatalogsByProfile.get(singleProfileRegistrationKey) === target
+      ) {
+        connection.inFlightCatalogsByProfile.delete(singleProfileRegistrationKey);
+      }
+    };
     const entry: InFlightCatalog = {
       attempt,
       harnesses: new Set(inspected.map((harness) => harness.id)),
       waiters: 0,
+      promote: () => {
+        promoteQueuedWaiter?.();
+      },
       // Every caller's own deadline passed with no reply: the request is
       // abandoned, so the next attempt sends a new one instead of joining it.
       abandon: () => {
         if (settled) return;
-        if (connection.inFlightCatalogs.get(fingerprint) === entry)
-          connection.inFlightCatalogs.delete(fingerprint);
-        connection.pendingCatalogs.delete(requestId);
-        connection.abandonedCatalogs.add(requestId);
-        if (connection.abandonedCatalogs.size > 64)
-          connection.abandonedCatalogs.delete(connection.abandonedCatalogs.values().next().value!);
-        pending.reject(new Error("Harness catalog request abandoned"));
+        settled = true;
+        clearInFlight(entry);
+        const pendingEntry = connection.pendingCatalogs.get(requestId);
+        if (pendingEntry) {
+          connection.pendingCatalogs.delete(requestId);
+          connection.abandonedCatalogs.set(requestId, pendingEntry.onWireSettled);
+        } else if (!sentOrSending && slotHeld) {
+          releaseSlotOnce();
+        }
+        const abandoned = new Error("Harness catalog request abandoned");
+        slotAbort.abort(abandoned);
+        pending.reject(abandoned);
       },
     };
-    if (!joined) {
+    if (!exactJoined) {
       connection.inFlightCatalogs.set(fingerprint, entry);
-      const forget = () => {
-        if (connection.inFlightCatalogs.get(fingerprint) === entry) {
-          connection.inFlightCatalogs.delete(fingerprint);
-        }
-      };
+      // Only register single-profile requests in the per-profile join index so a
+      // targeted single-profile read joins an in-flight selective reconciliation
+      // for that same profile without getting stuck behind a slow multi-profile batch.
+      if (
+        singleProfileRegistrationKey &&
+        (type === "host.reconcile-harnesses" ||
+          !connection.inFlightCatalogsByProfile.has(singleProfileRegistrationKey))
+      ) {
+        connection.inFlightCatalogsByProfile.set(singleProfileRegistrationKey, entry);
+      }
+      const forget = () => clearInFlight(entry);
       void attempt.then(forget, forget);
     }
     return await awaitCatalog(entry, signal);
+  }
+
+  #enqueueCatalogSlotWaiter(connection: RunnerConnection, waiter: CatalogSlotWaiter): void {
+    if (!waiter.highPriority) {
+      connection.catalogSlotQueue.push(waiter);
+      return;
+    }
+    const insertAt = connection.catalogSlotQueue.findIndex((queued) => !queued.highPriority);
+    if (insertAt === -1) connection.catalogSlotQueue.push(waiter);
+    else connection.catalogSlotQueue.splice(insertAt, 0, waiter);
+  }
+
+  async #acquireCatalogSlot(
+    connection: RunnerConnection,
+    signal: AbortSignal,
+    highPriority: boolean,
+    onQueued?: (promote: () => void) => void,
+  ): Promise<void> {
+    if (
+      connection.disconnected.controller.signal.aborted ||
+      this.#byPeer.get(connection.peer.id) !== connection
+    ) {
+      throw new OpensteerError({
+        code: "conflict",
+        message: "Runner disconnected",
+        retryable: true,
+      });
+    }
+    signal.throwIfAborted();
+    this.#lifetime.signal.throwIfAborted();
+    if (connection.catalogSlotsActive < maximumConcurrentCatalogRequests) {
+      connection.catalogSlotsActive += 1;
+      return;
+    }
+    const wait = deferred<void>();
+    const waiter: CatalogSlotWaiter = {
+      highPriority,
+      grant: () => wait.resolve(),
+      reject: (error: unknown) => wait.reject(error),
+    };
+    this.#enqueueCatalogSlotWaiter(connection, waiter);
+    onQueued?.(() => {
+      if (waiter.highPriority) return;
+      waiter.highPriority = true;
+      const index = connection.catalogSlotQueue.indexOf(waiter);
+      if (index === -1) return;
+      connection.catalogSlotQueue.splice(index, 1);
+      this.#enqueueCatalogSlotWaiter(connection, waiter);
+    });
+    const cancel = (reason: unknown) => {
+      const index = connection.catalogSlotQueue.indexOf(waiter);
+      if (index !== -1) connection.catalogSlotQueue.splice(index, 1);
+      wait.reject(reason);
+    };
+    const onSignalAbort = () => cancel(signal.reason);
+    const onLifetimeAbort = () => cancel(this.#lifetime.signal.reason);
+    const onDisconnect = () => cancel(connection.disconnected.controller.signal.reason);
+    signal.addEventListener("abort", onSignalAbort, { once: true });
+    this.#lifetime.signal.addEventListener("abort", onLifetimeAbort, { once: true });
+    connection.disconnected.controller.signal.addEventListener("abort", onDisconnect, {
+      once: true,
+    });
+    try {
+      await wait.promise;
+    } finally {
+      signal.removeEventListener("abort", onSignalAbort);
+      this.#lifetime.signal.removeEventListener("abort", onLifetimeAbort);
+      connection.disconnected.controller.signal.removeEventListener("abort", onDisconnect);
+    }
+  }
+
+  #releaseCatalogSlot(connection: RunnerConnection): void {
+    if (
+      connection.disconnected.controller.signal.aborted ||
+      this.#byPeer.get(connection.peer.id) !== connection
+    ) {
+      connection.catalogSlotsActive = 0;
+      return;
+    }
+    const next = connection.catalogSlotQueue.shift();
+    if (next) {
+      next.grant();
+      return;
+    }
+    if (connection.catalogSlotsActive > 0) connection.catalogSlotsActive -= 1;
   }
   catalogForHarness(
     environmentId: EnvironmentId,
@@ -3450,13 +3697,22 @@ export class RunnerRegistry {
       }
       case "runner.harness-catalog": {
         const pending = connection.pendingCatalogs.get(message.requestId);
-        if (!pending && connection.abandonedCatalogs.delete(message.requestId)) break;
+        const releaseAbandoned = !pending
+          ? connection.abandonedCatalogs.get(message.requestId)
+          : undefined;
+        if (!pending && releaseAbandoned) {
+          connection.abandonedCatalogs.delete(message.requestId);
+          releaseAbandoned();
+          break;
+        }
         if (!pending) {
           throw new OpensteerError({
             code: "conflict",
             message: "Harness catalog request is stale",
           });
         }
+        connection.pendingCatalogs.delete(message.requestId);
+        pending.onWireSettled();
         const received = new Set<string>();
         for (const catalog of message.catalogs) {
           if (
@@ -3476,7 +3732,21 @@ export class RunnerRegistry {
             message: "Runner returned an incomplete harness catalog",
           });
         }
-        pending.resolve(message.catalogs);
+        if (pending.expectsReconciliation && message.reconciled === false) {
+          connection.confirmedReconciliationFingerprint = undefined;
+          pending.reject(
+            new OpensteerError({
+              code: "harness_error",
+              message: "Runner failed to reconcile AI engine profiles",
+              retryable: true,
+            }),
+          );
+          break;
+        }
+        pending.resolve({
+          catalogs: message.catalogs,
+          ...(message.reconciled !== undefined ? { reconciled: message.reconciled } : {}),
+        });
         break;
       }
       case "runner.harness-authentication": {
@@ -3557,6 +3827,11 @@ export class RunnerRegistry {
         for (const [fingerprint, entry] of connection.inFlightCatalogs) {
           if (entry.harnesses.has(message.harnessInstanceId)) {
             connection.inFlightCatalogs.delete(fingerprint);
+          }
+        }
+        for (const [profileKey, entry] of connection.inFlightCatalogsByProfile) {
+          if (entry.harnesses.has(message.harnessInstanceId)) {
+            connection.inFlightCatalogsByProfile.delete(profileKey);
           }
         }
         if (this.#hooks.onHarnessCatalogInvalidated) {
@@ -3939,6 +4214,12 @@ export class RunnerRegistry {
       if (this.#byEnvironment.get(environmentId) === connection)
         this.#byEnvironment.delete(environmentId);
     }
+    for (const waiter of connection.catalogSlotQueue.splice(0)) waiter.reject(error);
+    connection.catalogSlotsActive = 0;
+    connection.abandonedCatalogs.clear();
+    connection.confirmedReconciliationFingerprint = undefined;
+    connection.inFlightCatalogs.clear();
+    connection.inFlightCatalogsByProfile.clear();
     for (const pending of connection.pendingAcks.values()) pending.reject(error);
     for (const pending of connection.pendingCatalogs.values()) pending.reject(error);
     for (const pending of connection.pendingHarnessAuthentications.values()) pending.reject(error);
@@ -4160,18 +4441,32 @@ interface InFlightCatalog {
   readonly harnesses: ReadonlySet<HarnessInstanceId>;
   waiters: number;
   abandon(): void;
+  promote(): void;
 }
 
-/** Waits for a shared catalog request; the last waiter to give up abandons it. */
+/**
+ * Waits for a shared catalog request; the last live waiter to give up abandons
+ * it synchronously on abort so a cancelled waiter never lets a newly granted
+ * wire slot dispatch to the Runner while other live waiters stay unaffected.
+ */
 async function awaitCatalog(
   entry: InFlightCatalog,
   signal: AbortSignal,
 ): Promise<readonly HarnessInstanceCatalog[]> {
-  entry.waiters++;
+  signal.throwIfAborted();
+  entry.waiters += 1;
+  let counted = true;
+  const releaseWaiter = () => {
+    if (!counted) return;
+    counted = false;
+    if (--entry.waiters === 0) entry.abandon();
+  };
+  signal.addEventListener("abort", releaseWaiter, { once: true });
   try {
     return await withAbort(entry.attempt, signal);
   } finally {
-    if (--entry.waiters === 0) entry.abandon();
+    signal.removeEventListener("abort", releaseWaiter);
+    releaseWaiter();
   }
 }
 

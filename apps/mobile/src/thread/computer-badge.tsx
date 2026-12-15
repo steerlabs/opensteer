@@ -14,8 +14,10 @@ export function ComputerBadge(props: {
     ExecutionComputer,
     "agentsStopped" | "detail" | "glyph" | "name" | "online"
   >;
+  readonly pending?: boolean | undefined;
 }): ReactNode {
-  const unavailable = !props.computer.online || props.computer.agentsStopped;
+  const unavailable =
+    (!props.computer.online && props.pending !== true) || props.computer.agentsStopped;
   return (
     <View
       accessibilityLabel={

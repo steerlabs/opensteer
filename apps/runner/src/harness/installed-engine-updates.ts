@@ -1,3 +1,4 @@
+import { codexCliVersion } from "@opensteer/harness-codex";
 import type { harnessCatalog } from "@opensteer/core";
 import type { InstalledEngineUpdateFacts, ResolvedEngineInstall } from "@opensteer/harness";
 import { selectEnvironment } from "@opensteer/shared/userEnvironment";
@@ -36,7 +37,7 @@ export const installedEngineUpdateFacts: Record<
       updateArgs: ["update"],
     },
     packageName: "@openai/codex",
-    version: { args: ["--version"], pattern: /codex-cli\s+(\d+\.\d+\.\d+)/m },
+    version: codexCliVersion,
   },
   grok: {
     executableName: "Grok",

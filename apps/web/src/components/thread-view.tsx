@@ -145,13 +145,17 @@ export function ThreadRoute() {
 export function ThreadSurface({ threadId }: { readonly threadId: string | null }) {
   const {
     executionPreferences,
+    executionResourcesLoaded = true,
+    executionResourcesUnreadable = false,
     hostClient,
     localRunner = null,
     openHarnessAuthentication,
     placements,
+    reconnecting = false,
     refreshHarnessCatalog,
     reportActionError,
     snapshot,
+    startingEnvironmentIds,
   } = useShell();
   const { nav } = useWorkspace();
   const navigate = useNavigate();
@@ -235,17 +239,25 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
   const shell = useMemo<ThreadShell>(
     () => ({
       executionPreferences,
+      executionResourcesLoaded,
+      executionResourcesUnreadable,
       hostClient,
       openHarnessAuthentication,
+      reconnecting,
       refreshHarnessCatalog,
       reportActionError,
+      startingEnvironmentIds,
     }),
     [
       executionPreferences,
+      executionResourcesLoaded,
+      executionResourcesUnreadable,
       hostClient,
       openHarnessAuthentication,
+      reconnecting,
       refreshHarnessCatalog,
       reportActionError,
+      startingEnvironmentIds,
     ],
   );
   const deploymentId = snapshot.deploymentId;
@@ -296,10 +308,14 @@ const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
 type ThreadShell = Pick<
   ShellContext,
   | "executionPreferences"
+  | "executionResourcesLoaded"
+  | "executionResourcesUnreadable"
   | "hostClient"
   | "openHarnessAuthentication"
+  | "reconnecting"
   | "refreshHarnessCatalog"
   | "reportActionError"
+  | "startingEnvironmentIds"
 >;
 
 interface ThreadViewProps {
@@ -386,10 +402,14 @@ const ThreadView = memo(function ThreadView({
   const keyboardInset = useVisualViewportKeyboardInset();
   const {
     executionPreferences,
+    executionResourcesLoaded = true,
+    executionResourcesUnreadable = false,
     hostClient,
     openHarnessAuthentication,
+    reconnecting = false,
     refreshHarnessCatalog,
     reportActionError,
+    startingEnvironmentIds,
   } = shell;
   // This task's handed-out work, its questions and its browsers, and nothing of anyone else's.
   const scope = useThreadScope(hostClient, thread.id, entries);
@@ -1782,9 +1802,13 @@ const ThreadView = memo(function ThreadView({
                         onApply={applyExecution}
                         placements={executionPlacements}
                         preferences={executionPreferences}
+                        reconnecting={reconnecting}
+                        resourcesLoaded={executionResourcesLoaded}
+                        resourcesUnreadable={executionResourcesUnreadable}
                         review={reviewSelection}
                         reviewFresh={reviewFresh}
                         selection={threadSelection}
+                        startingEnvironmentIds={startingEnvironmentIds}
                       />
                     }
                   />
@@ -1865,10 +1889,14 @@ const ThreadView = memo(function ThreadView({
                           onApply={applyExecution}
                           placements={executionPlacements}
                           preferences={executionPreferences}
+                          reconnecting={reconnecting}
+                          resourcesLoaded={executionResourcesLoaded}
+                          resourcesUnreadable={executionResourcesUnreadable}
                           returnFocusRef={composerInputRef}
                           review={reviewSelection}
                           reviewFresh={reviewFresh}
                           selection={threadSelection}
+                          startingEnvironmentIds={startingEnvironmentIds}
                         />
                       </>
                     }

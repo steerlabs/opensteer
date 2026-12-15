@@ -404,6 +404,22 @@ async function inspectExtractedRelease(
   }
 }
 
+/** Returns the already-cached pinned runtime from disk without downloading, or null on miss. */
+export async function tryPreparedAntigravityRuntime(
+  cacheDirectory: string,
+  platform: AntigravityPlatform | undefined = antigravityPlatform(),
+): Promise<PreparedAntigravityRuntime | null> {
+  if (!platform) return null;
+  const asset = antigravityReleaseManifest.platforms[platform];
+  const destination = join(resolve(cacheDirectory, "antigravity"), asset.archive.sha256);
+  try {
+    return await assertReleaseDirectory(destination, asset, antigravityReleaseManifest.version);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
 /** Downloads, verifies, validates, and atomically publishes Google's pinned runtime. */
 export async function prepareAntigravityRuntime(
   options: PrepareAntigravityRuntimeOptions,

@@ -22,6 +22,7 @@ import {
 import {
   accountGettingReady,
   accessModeConflict,
+  isPlacementPending,
   placementForSelection,
   pageStarters,
   preparingPlacement,
@@ -510,6 +511,9 @@ export function FirstMessageComposer(props: {
   readonly pinned?: ReactNode;
   /** What scrolls is a list read from the top, rather than an invitation in the middle of the room. */
   readonly list?: boolean;
+  readonly reconnecting?: boolean | undefined;
+  readonly resourcesLoaded?: boolean | undefined;
+  readonly resourcesUnreadable?: boolean | undefined;
   /** The scrolling content's own pull to refresh. */
   readonly refreshControl?: ReactElement<RefreshControlProps> | undefined;
   /** The scrolling content, for going back to its start. */
@@ -866,6 +870,17 @@ export function FirstMessageComposer(props: {
   };
   const away = props.computers?.away ?? null;
 
+  const executionPending =
+    props.execution.blocked !== null &&
+    isPlacementPending({
+      placement: props.execution.blockedPlacement ?? placement,
+      reconnecting: props.reconnecting,
+      resourcesLoaded:
+        props.resourcesLoaded ??
+        (props.execution.placements.length > 0 || props.blocker?.checking !== true),
+      resourcesUnreadable: props.resourcesUnreadable,
+      selectionEnvironmentId: props.execution.blocked.environmentId,
+    });
   const pills = (
     <ComposerPills
       accessMode={props.execution.accessMode}
@@ -873,11 +888,17 @@ export function FirstMessageComposer(props: {
       disabledReason={held || sending ? "Wait for the current change to finish." : null}
       blockedReason={
         props.execution.accessReason ??
-        (props.execution.blocked === null ? null : props.blocker?.reason)
+        (props.execution.blocked === null || executionPending ? null : props.blocker?.reason)
       }
+      pending={executionPending}
       driverKind={placement?.driverKind}
       engineName={
-        placement?.engineName ?? (selection === null ? "Choose an agent" : "Agent unavailable")
+        placement?.engineName ??
+        (selection === null
+          ? "Choose an agent"
+          : executionPending
+            ? "Getting ready"
+            : "Agent unavailable")
       }
       model={model}
       modelLabel={props.selectionLabel}

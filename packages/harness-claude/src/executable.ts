@@ -1,5 +1,6 @@
+import { realpath } from "node:fs/promises";
 import { posix, win32 } from "node:path";
-import { meetsMinimumVersion, runSupervisedCommand } from "@opensteer/harness";
+import { engineFileIdentity, meetsMinimumVersion, runSupervisedCommand } from "@opensteer/harness";
 import {
   hostCommandPlatform,
   nodeCommandProbes,
@@ -55,6 +56,16 @@ export type ClaudeExecutableInspection =
     }
   | { readonly status: "unavailable" | "unsupported"; readonly detail: string };
 
+type CachedClaudeVersion =
+  | { readonly status: "available"; readonly version: string }
+  | { readonly status: "unsupported"; readonly detail: string };
+
+const inspectedVersionCache = new Map<string, CachedClaudeVersion>();
+
+export function clearClaudeExecutableVersionCache(): void {
+  inspectedVersionCache.clear();
+}
+
 export async function inspectClaudeExecutable(
   executable: string,
   environment: NodeJS.ProcessEnv,
@@ -62,6 +73,18 @@ export async function inspectClaudeExecutable(
 ): Promise<ClaudeExecutableInspection> {
   const resolved = resolveClaudeExecutable(executable, environment);
   if (!resolved) return { status: "unavailable", detail: claudeInstallGuidance };
+  const real = await realpath(resolved).catch(() => resolved);
+  const identity = await engineFileIdentity(real).catch(() => undefined);
+  const cacheKey = identity && `${identity}\0${resolved.endsWith(".js") ? nodeExecutable : ""}`;
+  if (cacheKey) {
+    const cached = inspectedVersionCache.get(cacheKey);
+    if (cached) {
+      // Return the caller's live resolved path, never a cached symlink alias.
+      return cached.status === "available"
+        ? { status: "available", executable: resolved, version: cached.version }
+        : cached;
+    }
+  }
   try {
     // The SDK also runs legacy cli.js through Node; auth uses the same target.
     const script = resolved.endsWith(".js");
@@ -72,12 +95,20 @@ export async function inspectClaudeExecutable(
     );
     const version = /^(\d+\.\d+\.\d+)(?:\s|$)/u.exec(stdout.trim())?.[1];
     if (!version || !meetsMinimumVersion(version, MINIMUM_CLAUDE_CODE_VERSION)) {
-      return {
-        status: "unsupported",
+      const unsupported = {
+        status: "unsupported" as const,
         detail: `Claude Code ${version ?? stdout.trim()} is older than Opensteer supports; update it to ${MINIMUM_CLAUDE_CODE_VERSION} or newer`,
       };
+      if (cacheKey) inspectedVersionCache.set(cacheKey, unsupported);
+      return unsupported;
     }
-    return { status: "available", executable: resolved, version };
+    const available: ClaudeExecutableInspection = {
+      status: "available",
+      executable: resolved,
+      version,
+    };
+    if (cacheKey) inspectedVersionCache.set(cacheKey, { status: "available", version });
+    return available;
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "ENOENT")
       return { status: "unavailable", detail: claudeInstallGuidance };

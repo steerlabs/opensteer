@@ -34,6 +34,8 @@ export function ComposerPills(props: {
   readonly modelOptions: ModelSelection["options"];
   readonly onOpenModel: () => void;
   readonly onPresent: () => void;
+  /** True while models or computer status are still starting up or loading (never painted red). */
+  readonly pending?: boolean | undefined;
 }): ReactNode {
   const accessLabel =
     accessModeOptions.find((option) => option.mode === props.accessMode)?.label ?? props.accessMode;
@@ -41,10 +43,10 @@ export function ComposerPills(props: {
   const level = props.model ? reasoningLevel(props.model, props.modelOptions) : null;
   const label = `${props.engineName} · ${props.modelLabel}`;
   const fullLabel = `AI: ${label}${reasoningLabel === null ? "" : ` · ${reasoningLabel}`}`;
-  const blockedReason =
-    props.blockedReason ??
-    props.model?.unavailableReason ??
-    accessModeUnavailableReason(props.accessMode, props);
+  const accountBlockedReason = props.pending === true ? null : (props.blockedReason ?? null);
+  const independentBlockedReason =
+    props.model?.unavailableReason ?? accessModeUnavailableReason(props.accessMode, props);
+  const blockedReason = accountBlockedReason ?? independentBlockedReason;
   const blocked = blockedReason !== null;
   const summary =
     [reasoningLabel, blocked ? "Unavailable" : null].filter(Boolean).join(" · ") || null;

@@ -1,8 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { mkdir, realpath, rm, stat } from "node:fs/promises";
+import { mkdir, realpath, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { WorkerEngine, WorkerEngineNotes, WorkerEngineVerdicts } from "@opensteer/harness";
+import {
+  engineFileIdentity,
+  type WorkerEngine,
+  type WorkerEngineNotes,
+  type WorkerEngineVerdicts,
+} from "@opensteer/harness";
 import { isRecord } from "@opensteer/shared/isRecord";
 import type { ExecutionContainment } from "../runtime/execution-containment.js";
 import { trackMemory } from "./run-memory.js";
@@ -12,7 +17,7 @@ const minute = 60_000;
 /** A check takes a few seconds, and up to twenty on a busy computer. */
 const checkMs = 30_000;
 /** An engine told to stop gets this long before its processes are ended. */
-const stopMs = 5_000;
+export const engineCheckStopMs = 5_000;
 /** One that could not be finished is tried again after these pauses, the last repeating. */
 const retryMs = [2 * minute, 10 * minute, 30 * minute] as const;
 /** Without the memory for a check, it waits this long for some. */
@@ -46,6 +51,8 @@ export interface EngineChecksOptions {
   readonly directory: string;
   readonly containment: Pick<ExecutionContainment, "groupDirectory" | "terminate" | "wrap">;
   readonly workers: Pick<WorkerPlacement, "reserveCheck">;
+  /** Leave startup memory to the Runner's installation probes before starting a self-check. */
+  readonly probingInstallations?: () => boolean;
   /** The engines whose subscription runs could be placed now; undefined while none can be. */
   readonly engines: () => Promise<readonly WorkerEngine[] | undefined>;
   readonly log?: ((event: string, fields: Record<string, unknown>) => void) | undefined;
@@ -96,7 +103,10 @@ export class EngineChecks {
     const copy = await this.#copy(engine);
     if (!copy) return false;
     const known = this.#known(copy);
-    if (!known) void this.#check(engine, copy);
+    if (!known) {
+      if (this.#options.probingInstallations?.()) void this.lookAhead();
+      else void this.#check(engine, copy);
+    }
     if (known?.outcome !== "passed") return false;
     return !account || !this.#known({ ...copy, key: this.#accountKey(account, copy) });
   }
@@ -141,7 +151,9 @@ export class EngineChecks {
       let available = false;
       while (this.#lookAgain && !this.#shutdown.signal.aborted) {
         this.#lookAgain = false;
-        const engines = await this.#options.engines().catch(() => undefined);
+        const engines = await (this.#options.probingInstallations?.()
+          ? undefined
+          : this.#options.engines().catch(() => undefined));
         available = engines !== undefined;
         for (const engine of engines ?? []) {
           const copy = await this.#copy(engine);
@@ -182,17 +194,9 @@ export class EngineChecks {
     try {
       const [path, version] = await Promise.all([realpath(engine.executable), engine.version()]);
       if (!version?.trim()) return undefined;
-      const file = await stat(path, { bigint: true });
-      const identity = [
-        engine.revision,
-        path,
-        file.dev,
-        file.ino,
-        file.size,
-        file.mtimeNs,
-        file.ctimeNs,
-        version,
-      ].join(":");
+      const file = await engineFileIdentity(path);
+      if (!file) return undefined;
+      const identity = [engine.revision, file, version].join(":");
       const copy = { key: `${engine.name}:${engine.executable}`, identity, version };
       this.#copies.set(engine, copy);
       return copy;
@@ -219,16 +223,18 @@ export class EngineChecks {
   }
 
   #check(engine: WorkerEngine, copy: Copy): Promise<void> {
-    const running = this.#checking.get(copy.key);
+    // An update can arrive while the old copy is still being examined.
+    const key = copy.key + "\0" + copy.identity;
+    const running = this.#checking.get(key);
     if (running) return running;
     const check = this.#last
       .then(() => this.#examine(engine, copy))
       .catch(() => undefined)
       .finally(() => {
-        this.#checking.delete(copy.key);
+        this.#checking.delete(key);
         this.#schedule();
       });
-    this.#checking.set(copy.key, check);
+    this.#checking.set(key, check);
     this.#last = check;
     return check;
   }
@@ -274,7 +280,7 @@ export class EngineChecks {
         new Promise<never>((_resolve, reject) => {
           const stopping = () => {
             clearTimeout(timer);
-            timer = setTimeout(() => reject(signal.reason as Error), stopMs).unref();
+            timer = setTimeout(() => reject(signal.reason as Error), engineCheckStopMs).unref();
           };
           signal.addEventListener("abort", stopping, { once: true });
         }),

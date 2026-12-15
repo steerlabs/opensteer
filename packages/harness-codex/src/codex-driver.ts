@@ -2,7 +2,8 @@ import {
   type HarnessWorkerContext,
   type HarnessWorkerLaunch,
   type WorkerEngine,
-  runSupervisedCommand,
+  EngineInstallationResolver,
+  engineFileIdentity,
   workerEligibility,
 } from "@opensteer/harness";
 import { toolOutputWithImages } from "@opensteer/harness";
@@ -46,6 +47,7 @@ import {
   lstat,
   mkdir,
   open,
+  readFile,
   readdir,
   readlink,
   realpath,
@@ -168,6 +170,7 @@ import {
   assertEngineMayRun,
   checkCodexEffectiveConfig,
   checkCodexOthersHome,
+  codexAmbientHome,
   ManagedAuthFile,
   isolateEngineHome,
 } from "@opensteer/harness";
@@ -340,6 +343,8 @@ export interface CodexHarnessDependencies {
 }
 
 export interface CodexLaunch {
+  /** Runner-owned cache shared with installation and update checks. */
+  readonly versions?: EngineInstallationResolver | undefined;
   readonly executable: string;
   readonly arguments: readonly string[];
 }
@@ -503,6 +508,56 @@ export class CodexHarnessDriver implements HarnessDriver {
     });
   }
 
+  async tryPrepareFast(context: HarnessInspectionContext): Promise<boolean> {
+    const config = CodexHarnessConfigSchema.parse(context.config);
+    const source = codexSourceSelection(config, context.sourceId);
+    if (source.sourceId === codexCompatibleSourceId) {
+      await codexProcessEnvironment(context.environment, context.providerState, source, {
+        ...context,
+        transport: this.#transport,
+        launch: this.#dependencies.launch,
+      });
+      return true;
+    }
+    const expected = await expectedCodexInitializedMarker(
+      context.providerState,
+      context.environment,
+      this.#dependencies.launch,
+    );
+    if (!expected) return false;
+    if (
+      context.providerState.kind === "isolated" &&
+      providerHomesAwaitingSeed.has(expected.effectiveCodexHome)
+    ) {
+      return false;
+    }
+    if (!(await hasMatchingCodexInitializedMarker(context.providerState, expected))) {
+      return false;
+    }
+    const sqliteEntries = await readdir(expected.sqliteHome, { withFileTypes: true }).catch(
+      () => [] as Dirent[],
+    );
+    if (!sqliteEntries.some((entry) => entry.isFile() && /^state_.*\.sqlite$/u.test(entry.name))) {
+      return false;
+    }
+    if (context.providerState.kind === "isolated") {
+      if (expected.storeDirectory !== expected.effectiveCodexHome) {
+        const linkedEntries = await Promise.all(
+          codexStoreLinkedEntries.map((entry) =>
+            lstat(join(expected.effectiveCodexHome, entry)).catch(() => undefined),
+          ),
+        );
+        if (linkedEntries.some((entry) => !entry)) return false;
+      }
+      await codexProcessEnvironment(context.environment, context.providerState, source, {
+        ...context,
+        transport: this.#transport,
+        launch: this.#dependencies.launch,
+      });
+    }
+    return true;
+  }
+
   async prepare(context: HarnessInspectionContext): Promise<void> {
     const config = CodexHarnessConfigSchema.parse(context.config);
     const source = codexSourceSelection(config, context.sourceId);
@@ -517,11 +572,26 @@ export class CodexHarnessDriver implements HarnessDriver {
     if (source.sourceId === codexCompatibleSourceId) return;
     // Existing homes and new Codex database versions may still need indexing;
     // the registry owns this cancellable handshake, not a catalog deadline.
+    // Capture the launch/home fingerprint BEFORE initializing so a binary swapped
+    // mid-initialization is never certified as already initialized.
+    const beforeMarker = await expectedCodexInitializedMarker(
+      context.providerState,
+      environment,
+      this.#dependencies.launch,
+    );
     await initializeCodexHome(context.providerState, environment, {
       ...context,
       transport: this.#transport,
       launch: this.#dependencies.launch,
     });
+    if (beforeMarker) {
+      await recordCodexHomeInitialized(
+        context.providerState,
+        environment,
+        this.#dependencies.launch,
+        beforeMarker,
+      );
+    }
   }
 
   async authenticate(
@@ -4115,11 +4185,12 @@ async function inspectCodexHarness(
         status: "authentication-required",
       };
     }
-    const parsed = codexCatalogModels(await listCodexModels(client), context.sourceId);
+    const [rawModels, usage] = await Promise.all([listCodexModels(client), readCodexUsage(client)]);
+    const parsed = codexCatalogModels(rawModels, context.sourceId);
     if (parsed.length === 0) {
       return { detail: "Codex did not report any available models", status: "unavailable" };
     }
-    const connection = codexConnectionSummary(account.account, await readCodexUsage(client));
+    const connection = codexConnectionSummary(account.account, usage);
     return {
       connections: [connection],
       detail: "Codex is signed in and ready",
@@ -4616,6 +4687,122 @@ async function prepareLinkedCodexHome(
   providerHomesAwaitingSeed.delete(providerHome);
 }
 
+const codexInitializedMarkerSchemaVersion = 1;
+
+interface CodexInitializedMarker {
+  readonly schemaVersion: typeof codexInitializedMarkerSchemaVersion;
+  readonly effectiveCodexHome: string;
+  readonly sqliteHome: string;
+  readonly storeDirectory: string;
+  readonly launchFingerprint: string;
+}
+
+const CodexInitializedMarkerSchema = z.object({
+  schemaVersion: z.literal(codexInitializedMarkerSchemaVersion),
+  effectiveCodexHome: z.string(),
+  sqliteHome: z.string(),
+  storeDirectory: z.string(),
+  launchFingerprint: z.string(),
+});
+
+async function codexLaunchFingerprint(launch: CodexLaunch): Promise<string | undefined> {
+  const realExecutable = await realpath(launch.executable).catch(() => launch.executable);
+  const identity = await engineFileIdentity(realExecutable).catch(() => undefined);
+  return identity && JSON.stringify([identity, launch.arguments]);
+}
+
+async function expectedCodexInitializedMarker(
+  providerState: HarnessProviderState,
+  environment: Readonly<Record<string, string>>,
+  launch: CodexLaunch,
+): Promise<CodexInitializedMarker | undefined> {
+  const launchFingerprint = await codexLaunchFingerprint(launch);
+  if (!launchFingerprint) return undefined;
+  if (providerState.kind === "isolated") {
+    const effectiveCodexHome = isolatedCodexProviderHome(providerState);
+    return {
+      schemaVersion: codexInitializedMarkerSchemaVersion,
+      effectiveCodexHome,
+      sqliteHome: codexSqliteHome(effectiveCodexHome),
+      storeDirectory: resolve(providerState.store.directory),
+      launchFingerprint,
+    };
+  }
+  const ambientHome = codexAmbientHome(environment);
+  if (!ambientHome) return undefined;
+  const effectiveCodexHome = resolve(ambientHome);
+  const configuredSqliteHome = environment.CODEX_SQLITE_HOME?.trim();
+  return {
+    schemaVersion: codexInitializedMarkerSchemaVersion,
+    effectiveCodexHome,
+    sqliteHome: configuredSqliteHome ? resolve(configuredSqliteHome) : effectiveCodexHome,
+    storeDirectory: resolve(providerState.store.directory),
+    launchFingerprint,
+  };
+}
+
+function codexInitializedMarkerPath(
+  providerState: Pick<HarnessProviderState, "privateStateRoot">,
+  effectiveCodexHome: string,
+): string {
+  const digest = createHash("sha256")
+    .update(resolve(effectiveCodexHome))
+    .digest("hex")
+    .slice(0, 16);
+  return join(
+    resolve(providerState.privateStateRoot),
+    "codex-home-initialized",
+    `${digest}.v1.json`,
+  );
+}
+
+async function hasMatchingCodexInitializedMarker(
+  providerState: Pick<HarnessProviderState, "privateStateRoot">,
+  expected: CodexInitializedMarker,
+): Promise<boolean> {
+  const markerPath = codexInitializedMarkerPath(providerState, expected.effectiveCodexHome);
+  try {
+    const info = await stat(markerPath);
+    if (!info.isFile() || info.size > 16 * 1_024) return false;
+    const raw: unknown = JSON.parse(await readFile(markerPath, "utf8"));
+    const parsed = CodexInitializedMarkerSchema.safeParse(raw);
+    if (!parsed.success) return false;
+    return (
+      parsed.data.effectiveCodexHome === expected.effectiveCodexHome &&
+      parsed.data.sqliteHome === expected.sqliteHome &&
+      parsed.data.storeDirectory === expected.storeDirectory &&
+      parsed.data.launchFingerprint === expected.launchFingerprint
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function recordCodexHomeInitialized(
+  providerState: HarnessProviderState,
+  environment: Readonly<Record<string, string>>,
+  launch: CodexLaunch,
+  expectedBefore: CodexInitializedMarker,
+): Promise<void> {
+  const afterMarker = await expectedCodexInitializedMarker(providerState, environment, launch);
+  if (
+    !afterMarker ||
+    afterMarker.effectiveCodexHome !== expectedBefore.effectiveCodexHome ||
+    afterMarker.sqliteHome !== expectedBefore.sqliteHome ||
+    afterMarker.storeDirectory !== expectedBefore.storeDirectory ||
+    afterMarker.launchFingerprint !== expectedBefore.launchFingerprint
+  ) {
+    return;
+  }
+  const markerPath = codexInitializedMarkerPath(providerState, afterMarker.effectiveCodexHome);
+  try {
+    await mkdir(dirname(markerPath), { mode: 0o700, recursive: true });
+    await replacePrivateFileAtomically(markerPath, `${JSON.stringify(afterMarker)}\n`);
+  } catch {
+    // Missing marker simply causes the next startup to run full Codex initialization.
+  }
+}
+
 async function initializeCodexHome(
   providerState: HarnessProviderState,
   environment: Readonly<Record<string, string>>,
@@ -5051,30 +5238,21 @@ function codexAuthFile(providerState: HarnessProviderState): string {
   return join(providerState.providerHomeDirectory ?? providerState.store.directory, "auth.json");
 }
 
-// Share successful version probes and in-flight reads across adapters for
-// the same executable. An empty or failed read is never a new engine.
-const workerVersions = new Map<string, { file: string; reading: Promise<string | undefined> }>();
-async function workerVersion(executable: string, environment: Readonly<Record<string, string>>) {
-  const info = await stat(executable, { bigint: true });
-  const file = [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
-  const known = workerVersions.get(executable);
-  if (known?.file === file) return known.reading;
-  const reading = runSupervisedCommand({
-    executable,
-    args: ["--version"],
-    cwd: process.cwd(),
-    environment,
-    maxOutputBytes: 64 * 1024,
-    timeoutMs: 10_000,
-  }).then(
-    ({ stdout, code }) => (code === 0 ? /^codex-cli (\S+)/u.exec(stdout)?.[1] : undefined),
-    () => undefined,
-  );
-  workerVersions.set(executable, { file, reading });
-  const version = await reading;
-  if (!version && workerVersions.get(executable)?.reading === reading)
-    workerVersions.delete(executable);
-  return version;
+export const codexCliVersion = { args: ["--version"], pattern: /codex-cli\s+(\d+\.\d+\.\d+)/m };
+
+// Standalone adapters have no Runner registry. Keep their environments separate.
+const standaloneVersions = new WeakMap<object, EngineInstallationResolver>();
+function workerVersion(
+  launch: CodexLaunch,
+  executable: string,
+  environment: Readonly<Record<string, string>>,
+) {
+  let versions = launch.versions ?? standaloneVersions.get(environment);
+  if (!versions) {
+    versions = new EngineInstallationResolver({ environment });
+    standaloneVersions.set(environment, versions);
+  }
+  return versions.readVersion(executable, { executableName: "Codex", version: codexCliVersion });
 }
 
 /** The exact file a launch starts. */
@@ -5107,7 +5285,7 @@ export function codexWorkerEngine(
     executable,
     // 2: the computer's own copy must also be seen to renew a sign-in.
     revision: 2,
-    version: () => workerVersion(executable, environment),
+    version: () => workerVersion(launch, executable, environment),
     examine: (examination) =>
       examineCodexHostTokens({
         ...examination,
@@ -5241,7 +5419,7 @@ async function codexRenewal({
   const found = codexExecutable(input.launch, input.environment);
   // An update moves the link it was found by; the copy itself stays.
   const executable = await realpath(found).catch(() => found);
-  const currentVersion = () => workerVersion(executable, input.environment).catch(() => undefined);
+  const currentVersion = () => workerVersion(input.launch, executable, input.environment);
   const version = await currentVersion();
   // One that was abandoned may still answer while the next is under way.
   let latest: { answered: boolean } = { answered: false };
