@@ -1,9 +1,5 @@
 import type { HostClient } from "@opensteer/client/host";
-import {
-  useAnsweredQuestion,
-  useTranscriptMessage,
-  useTranscriptText,
-} from "@opensteer/client/react";
+import { useTranscriptMessage, useTranscriptText } from "@opensteer/client/react";
 import {
   compactionDisclosure,
   compactionLabel,
@@ -175,7 +171,7 @@ export const TranscriptGroupRow = memo(function TranscriptGroupRow(props: {
    * it across rows leaving the list's mounted window.
    */
   readonly open: boolean | null;
-  readonly onToggleOpen: (rowKey: string, open: boolean) => void;
+  readonly onToggleOpen: (rowKey: string, open: boolean, kind?: "question") => void;
   readonly reveal?: string | null;
   readonly highlightRequestId: string | null;
   /** Opens one step's detail. */
@@ -230,7 +226,11 @@ export const TranscriptGroupRow = memo(function TranscriptGroupRow(props: {
       ) : group.kind === "delegation" ? (
         <DelegationLine delegation={group.entry} onOpenThread={props.onOpenThread} />
       ) : group.kind === "question" ? (
-        <AnsweredQuestionRow entry={group.entry} />
+        <AnsweredQuestionRow
+          entry={group.entry}
+          open={props.open === true}
+          onToggle={() => props.onToggleOpen(group.key, props.open === true, group.kind)}
+        />
       ) : props.voiceThread === true &&
         group.entry.messageKind !== "assistant" &&
         group.entry.body === voiceCallSeed ? (
@@ -1865,30 +1865,24 @@ function OwnMessage(props: {
 
 const ignoreDeliveryAction = () => {};
 
-/**
- * An answered question in its thread: the record the thread carries, read
- * whole from its Request when the reader opens one that was cut to fit.
- */
-function AnsweredQuestionRow(props: { readonly entry: AnsweredQuestionEntry }): ReactNode {
+function AnsweredQuestionRow(props: {
+  readonly entry: AnsweredQuestionEntry;
+  readonly open: boolean;
+  readonly onToggle: () => void;
+}): ReactNode {
   const { entry } = props;
   const scope = useContext(TaskScopeContext);
-  const [open, setOpen] = useState(false);
-  const { question, read, reload } = useAnsweredQuestion({
-    client: scope?.hostClient ?? null,
-    threadId: scope?.threadId ?? null,
-    requestId: entry.requestId,
-    question: entry.question,
-    open,
-  });
   return (
     <AnsweredQuestionView
       answeredAt={entry.createdAt}
-      cut={entry.question.truncated === true}
-      onRetry={reload}
-      onToggle={() => setOpen(!open)}
-      open={open}
-      question={question}
-      read={read}
+      onToggle={props.onToggle}
+      open={props.open}
+      question={entry.question}
+      source={{
+        client: scope?.hostClient ?? null,
+        threadId: scope?.threadId ?? null,
+        requestId: entry.requestId,
+      }}
       title={entry.title}
     />
   );

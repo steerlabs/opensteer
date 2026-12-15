@@ -3,10 +3,58 @@ import type { TranscriptGroup } from "./agent-activity-model.js";
 import { uiUpdateCause, uiUpdateDetails } from "@opensteer/protocol";
 import type { MessageEntry } from "./client.js";
 import {
+  answeredQuestionContent,
   incomingMessagePreview,
   conversationPlaces,
   conversationTimeLabel,
 } from "./conversation-presentation.js";
+
+describe("answeredQuestionContent", () => {
+  it("keeps multiple answers attached to their own prompts, in order", () => {
+    const answers = [
+      { prompt: "When?", answer: ["Tuesday", "Wednesday"] },
+      { prompt: "Where?", answer: ["Lobby"] },
+    ];
+    const content = answeredQuestionContent({ outcome: "answered", answers }, "Visit", false);
+    expect(content.answers.map(({ prompt, text }) => [prompt, text])).toEqual([
+      ["When?", "Tuesday, Wednesday"],
+      ["Where?", "Lobby"],
+    ]);
+    expect(content.expandable).toBe(false);
+  });
+
+  it("reveals all dismissed prompts without implying a reply", () => {
+    const question = {
+      outcome: "dismissed" as const,
+      answers: [
+        { prompt: "When?", answer: [] },
+        { prompt: "Where?", answer: [] },
+      ],
+    };
+    expect(answeredQuestionContent(question, "Visit", false)).toMatchObject({
+      prompts: [],
+      answers: [],
+      expandable: true,
+    });
+    expect(answeredQuestionContent(question, "Visit", true)).toMatchObject({
+      prompts: ["When?", "Where?"],
+      answers: [],
+    });
+  });
+
+  it("bounds a long local answer by lines and characters, with no loss on opening", () => {
+    for (const words of ["one\ntwo\nthree\nfour\nfive", "🛠".repeat(300)]) {
+      const question = {
+        outcome: "answered" as const,
+        answers: [{ prompt: "Notes", answer: [words] }],
+      };
+      const closed = answeredQuestionContent(question, "Notes", false);
+      expect(closed.expandable).toBe(true);
+      expect(closed.answers[0]?.text).toMatch(/…$/u);
+      expect(answeredQuestionContent(question, "Notes", true).answers[0]?.text).toBe(words);
+    }
+  });
+});
 
 it("shows the complete edited interface request and folds the agent’s build notes", () => {
   const text = "Keep my sidebar.\n\nAdd an inbox.";

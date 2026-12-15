@@ -1255,74 +1255,115 @@ button.computer-now__where:focus-visible .computer-now__action {
   height: 14px;
 }
 
-/* ---- An answered question: what was asked, then the person's answer ---- */
-
+/* A question and its answer share the trace's glyph column. The guide runs
+   only between the two marks, growing with the question when it opens. */
 .answered-question {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.answered-question__question {
+  position: relative;
+  padding-bottom: var(--space-14);
+}
+
+.answered-question__question::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(var(--trace-slot) / 2);
+  top: var(--space-24);
+  bottom: var(--space-2);
+  width: 1px;
+  background: var(--line-strong);
+  pointer-events: none;
+}
+
+@media (pointer: coarse) {
+  .answered-question__question:has(button.trace-line__head)::before {
+    top: var(--space-32);
+  }
+}
+
+.answered-question__question .trace-line__icon .icon {
+  width: var(--space-18);
+  height: var(--space-18);
+}
+
+.answered-question__question .trace-line__chevron {
+  height: 20px;
+  opacity: 1;
+}
+
+.answered-question__context,
+.answered-question__response {
+  min-width: 0;
+  margin-inline-start: var(--trace-indent);
+}
+
+.answered-question__context:not(:empty) {
   display: flex;
   flex-direction: column;
   gap: var(--space-8);
-  padding-left: var(--space-14);
-  border-left: 2px solid var(--line);
+  padding-top: var(--space-6);
+  color: var(--text);
+  font-size: var(--text-lg);
+  line-height: 1.55;
 }
 
-.answered-question__head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-6);
+.answered-question__context > p,
+.answered-question__status,
+.answered-question__answer > p {
   margin: 0;
+  white-space: pre-wrap;
+}
+
+.answered-question__status,
+.answered-question__issue,
+.answered-question__prompt {
   color: var(--muted);
   font-size: var(--text-sm);
+  line-height: 18px;
 }
 
-.answered-question__head .icon {
-  width: 13px;
-  height: 13px;
+.answered-question__status {
+  position: relative;
+  font-variant-numeric: tabular-nums;
+}
+
+.answered-question__status .icon {
+  position: absolute;
+  inset-inline-start: calc(0px - var(--trace-indent));
+  top: 0;
+  width: var(--trace-slot);
+  height: 18px;
   color: var(--green);
 }
 
-.answered-question__title {
-  margin: 0;
-  color: var(--text);
-  font-weight: var(--weight-strong);
-}
-
-/* What was asked reads as the conversation does, not as the card's aside. */
-.answered-question .request-detail {
-  color: var(--text);
-  font-size: var(--text-2xl);
-  line-height: 1.5;
+.answered-question__status[data-dismissed] .icon {
+  color: var(--muted);
 }
 
 .answered-question__answer {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-4);
+  margin-top: var(--space-4);
 }
 
-.answered-question__prompt {
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--text-sm);
+.answered-question__answer + .answered-question__answer {
+  margin-top: var(--space-12);
 }
 
 .answered-question__words {
-  margin: 0;
-  padding: var(--space-4) var(--space-12);
-  border-radius: var(--radius-md);
-  background: var(--green-wash);
   color: var(--text);
-  white-space: pre-wrap;
-  word-break: break-word;
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-medium);
+  line-height: 1.5;
 }
 
-.answered-question__issue {
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--text-sm);
+.answered-question__answer .message-attachments > li {
+  min-width: 0;
+  max-width: 100%;
 }
 
-.answered-question__retry {
-  color: var(--text-soft);
-  text-decoration: underline;
+.answered-question__issue .link-button {
+  min-height: var(--control-height);
+  padding-inline: var(--space-6);
 }

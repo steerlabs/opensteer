@@ -3101,6 +3101,46 @@ describe("a message that joins the reply under way", () => {
   });
 });
 
+function answeredVisit(): RequestReceiptEntry {
+  return {
+    ...answered(null, "Schedule a visit"),
+    requestKind: "person.question",
+    outcome: "Fulfilled · Answered",
+    question: {
+      outcome: "answered",
+      answers: [{ prompt: "Which day works?", answer: ["Friday"] }],
+    },
+  };
+}
+
+it("keeps a question in view when it grows past the foot and follows again after folding", async () => {
+  const host = fakeHost(snapshotFor({ entries: [answeredVisit()], run: null, threadId: workId }));
+  const { container } = await mount(host, workId);
+  const resize = (height: number) => act(() => harness.list!.onContentSizeChange?.(390, height));
+  act(() => {
+    harness.list!.onLayout?.({ nativeEvent: { layout: { height: 600, width: 390 } } });
+  });
+  resize(800);
+  expect(harness.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 200 });
+  harness.scrollToOffset.mockClear();
+  await press(container, "Schedule a visit");
+  resize(1600);
+  expect(harness.scrollToOffset).not.toHaveBeenCalled();
+  expect(text(container)).toContain("Which day works?");
+  await press(container, "Schedule a visit");
+  resize(800);
+  expect(harness.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 200 });
+});
+
+it.each([conversationId, workId])("opens the linked question in place in %s", async (threadId) => {
+  const receipt = answeredVisit();
+  const host = fakeHost(snapshotFor({ entries: [receipt], run: null, threadId }));
+  const { container } = await mount(host, threadId, { requestId: receipt.requestId });
+  expect(harness.navigate).not.toHaveBeenCalled();
+  expect(text(container)).toContain("Which day works?");
+  expect(text(container)).toContain("Friday");
+});
+
 describe("a link to an approval", () => {
   /** An exchange whose approval was answered on the way to its reply. */
   function exchange(question: string, answer: string) {
