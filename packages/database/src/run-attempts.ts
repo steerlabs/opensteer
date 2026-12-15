@@ -6,7 +6,8 @@ import {
   type RunnerId,
 } from "@opensteer/core";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
-import type { DatabaseSchema, RunAttemptTable } from "./schema.js";
+import type { DatabaseSchema, RunAttemptTable, RunRow } from "./schema.js";
+import { sqlPayloadFlag } from "./steer-delivery.js";
 import { jsonValue } from "./store-primitives.js";
 
 export type RunAttemptRow = Selectable<RunAttemptTable>;
@@ -199,6 +200,134 @@ export async function endOpenAttempts(
 
 export type SteeringMode = "native" | "restart";
 
+/** What the Runner holding or targeted by a Run last advertised for its engine. */
+export type ResolvedRunHolder = NonNullable<Awaited<ReturnType<typeof runHolder>>>;
+
+function extractAvailableHolder(holder: {
+  readonly driverKind: string;
+  readonly capabilities: Selectable<DatabaseSchema["runners"]>["capabilities"];
+  readonly moduleDescriptors: Selectable<DatabaseSchema["runners"]>["moduleDescriptors"];
+}): ResolvedRunHolder | null {
+  const driver = holder.moduleDescriptors.agents?.harnessDrivers.find(
+    (candidate) => candidate.driverKind === holder.driverKind,
+  );
+  if (!driver || driver.readiness === "unavailable") return null;
+  return { capabilities: holder.capabilities, driver };
+}
+
+/**
+ * Resolves a Run's Runner/driver descriptor alongside its active replacement,
+ * grant, and stop state in one SQL statement so hot inbox reads and steer
+ * admissions avoid 3–4 sequential round-trips.
+ */
+export async function resolveRunSteerFacts(
+  transaction: Transaction<DatabaseSchema>,
+  run: Pick<
+    RunRow,
+    "bindingGeneration" | "environmentId" | "harnessInstanceId" | "id" | "providerSessionId"
+  >,
+): Promise<{
+  readonly hasActiveGrant: boolean;
+  readonly holder: ResolvedRunHolder;
+  readonly replacementBatchFrozen: boolean;
+  readonly replacementReason: "steer_restart" | "recovery" | null;
+  readonly wasStopped: boolean;
+} | null> {
+  const isBound = run.bindingGeneration !== null && run.providerSessionId !== null;
+  const replacementBatchFrozenSql = sql<boolean>`exists(
+    select 1 from commands
+    where run_id = ${run.id}
+      and status = 'pending'
+      and (
+        (type = 'run.execute' and attempts > 0)
+        or (type = 'run.restart' and ${sqlPayloadFlag("commands", "deferred", true)})
+      )
+  )`.as("replacementBatchFrozen");
+  const row = isBound
+    ? await transaction
+        .selectFrom("providerSessions")
+        .innerJoin("runners", "runners.id", "providerSessions.runnerId")
+        .innerJoin("harnessInstances", (join) =>
+          join.on("harnessInstances.id", "=", run.harnessInstanceId),
+        )
+        .select([
+          "harnessInstances.driverKind",
+          "runners.capabilities",
+          "runners.moduleDescriptors",
+          replacementBatchFrozenSql,
+          sql<"steer_restart" | "recovery" | null>`(
+            select reason from run_attempts
+            where run_id = ${run.id} and status = 'current'
+              and reason in ('steer_restart', 'recovery')
+              and first_event_at is null
+            limit 1
+          )`.as("replacementReason"),
+          sql<boolean>`exists(
+            select 1 from grants
+            where run_id = ${run.id} and status = 'active'
+          )`.as("hasActiveGrant"),
+          sql<boolean>`exists(
+            select 1 from commands
+            where run_id = ${run.id} and type = 'run.interrupt'
+              and (payload->'stop' is null or payload->>'expectedBindingGeneration' = ${String(run.bindingGeneration)})
+          )`.as("wasStopped"),
+        ])
+        .where("providerSessions.id", "=", run.providerSessionId!)
+        .where("providerSessions.bindingGeneration", "=", run.bindingGeneration!)
+        .executeTakeFirst()
+    : await transaction
+        .selectFrom("executionEnvironments")
+        .innerJoin("runners", "runners.id", "executionEnvironments.runnerId")
+        .innerJoin("harnessInstances", (join) =>
+          join.on("harnessInstances.id", "=", run.harnessInstanceId),
+        )
+        .select([
+          "harnessInstances.driverKind",
+          "runners.capabilities",
+          "runners.moduleDescriptors",
+          replacementBatchFrozenSql,
+          sql<"steer_restart" | "recovery" | null>`(
+            select reason from run_attempts
+            where run_id = ${run.id} and status = 'current'
+              and reason in ('steer_restart', 'recovery')
+              and first_event_at is null
+            limit 1
+          )`.as("replacementReason"),
+          sql<boolean>`false`.as("hasActiveGrant"),
+          sql<boolean>`exists(
+            select 1 from commands
+            where run_id = ${run.id} and type = 'run.interrupt'
+              and payload->'stop' is null
+          )`.as("wasStopped"),
+        ])
+        .where("executionEnvironments.id", "=", run.environmentId)
+        .where("runners.revokedAt", "is", null)
+        .where("harnessInstances.environmentId", "=", run.environmentId)
+        .where("harnessInstances.enabled", "=", true)
+        .where("harnessInstances.removedAt", "is", null)
+        .executeTakeFirst();
+  if (!row) return null;
+  const holder = extractAvailableHolder(row);
+  if (!holder) return null;
+  return {
+    hasActiveGrant: row.hasActiveGrant,
+    holder,
+    replacementBatchFrozen: row.replacementBatchFrozen,
+    replacementReason: row.replacementReason,
+    wasStopped: row.wasStopped,
+  };
+}
+
+/**
+ * How a resolved Runner/driver pair takes a steered message: its engine's own
+ * native steering, or an attempt restart with the message as the next attempt's
+ * input. Null when it supports neither.
+ */
+export function steeringModeForHolder(holder: ResolvedRunHolder): SteeringMode | null {
+  if (holder.driver.steering === true) return "native";
+  return holder.capabilities.includes("attempts-v1") ? "restart" : null;
+}
+
 /**
  * What the Runner holding this Run last advertised: its capabilities and the
  * Run's engine driver. Null when no Runner holds the Run or the driver is
@@ -233,8 +362,7 @@ export async function runSteeringMode(
 ): Promise<SteeringMode | null> {
   const holder = await runHolder(transaction, runId);
   if (!holder) return null;
-  if (holder.driver.steering === true) return "native";
-  return holder.capabilities.includes("attempts-v1") ? "restart" : null;
+  return steeringModeForHolder(holder);
 }
 
 export interface RunUsage {

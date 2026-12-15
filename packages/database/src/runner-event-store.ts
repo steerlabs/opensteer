@@ -13,6 +13,7 @@ import {
 import { refreshRequestState } from "./request-persistence.js";
 import {
   commitPersonalMutation,
+  wakeExecutionCommands,
   wakeTriggerSchedules,
   wakeWatches,
   type PersonalMutation,
@@ -38,6 +39,7 @@ import {
 } from "./run-recovery.js";
 import { moveTranscriptMessageToTail } from "./message-visibility.js";
 import { clearThreadStartHold } from "./execution-recovery.js";
+import { sqlPayloadFlag, wakeParkedSteersIfAny } from "./steer-delivery.js";
 import {
   contentSaysSomething,
   harnessSessionBrokenFailureCode,
@@ -81,7 +83,12 @@ import { requestInsert } from "./request-store.js";
 import { enqueueChannelConversationStatus, enqueueChannelReply } from "./channel-deliveries.js";
 import { executionBindingHolds, refuseExecutionBinding } from "./execution-authority.js";
 import { runReply } from "./run-reply.js";
-import { runHasActiveGrant, runWasStopped, type RevokedRunGrant } from "./run-grants.js";
+import {
+  revokeRunGrants,
+  runHasActiveGrant,
+  runWasStopped,
+  type RevokedRunGrant,
+} from "./run-grants.js";
 import { deliverConversationInputsInTransaction } from "./thread-inbox.js";
 import {
   completeExecutionNode,
@@ -89,7 +96,12 @@ import {
   startExecutionNode,
   updateExecutionNode,
 } from "./execution-nodes.js";
-import { markAttemptStarted, recordAttemptUsage, type RunAttemptRow } from "./run-attempts.js";
+import {
+  markAttemptStarted,
+  recordAttemptUsage,
+  supersedeCurrentAttempt,
+  type RunAttemptRow,
+} from "./run-attempts.js";
 function assertRunnerEventTransition(
   run: Pick<
     RunRow,
@@ -444,6 +456,7 @@ async function applyEventProjection(
         if (resumedStatus === "running") {
           const handed = await deliverConversationInputsInTransaction(transaction, event.runId);
           revokedGrants = handed.revokedGrants;
+          await wakeParkedSteersIfAny(transaction, event.runId);
         }
       }
       break;
@@ -548,31 +561,91 @@ async function applyEventProjection(
           })
           .where("id", "=", event.runId)
           .execute();
-        await transaction
-          .selectFrom("runAttempts")
-          .select("id")
-          .where("runId", "=", event.runId)
-          .where("endedAt", "is", null)
-          .orderBy("id")
-          .forNoKeyUpdate()
-          .execute();
         // The attempt's start delivers its fixed batch: a first attempt's
-        // claimed work, or the messages a restart was started with.
+        // claimed work (including any steers batched into `run.execute`), or
+        // the non-deferred messages a restart was started with.
         const fixedBatch = await transaction
           .selectFrom("threadInputs")
           .innerJoin("messages", "messages.id", "threadInputs.messageId")
           .leftJoin("commands", "commands.id", "threadInputs.steerCommandId")
-          .select("threadInputs.messageId")
+          .select([
+            "threadInputs.messageId",
+            "threadInputs.steerCommandId",
+            "commands.type as commandType",
+          ])
           .where("threadInputs.runId", "=", event.runId)
           .where((expression) =>
             expression.or([
               expression("threadInputs.steerCommandId", "is", null),
-              expression("commands.type", "=", "run.restart"),
+              expression.and([
+                expression("commands.type", "=", "run.restart"),
+                sqlPayloadFlag("commands", "deferred", false),
+              ]),
+              expression.and([
+                expression("commands.type", "=", "run.steer"),
+                sqlPayloadFlag("commands", "batchedInExecute", true),
+              ]),
             ]),
           )
           .where("threadInputs.state", "=", "claimed")
           .orderBy("messages.sequence", "asc")
           .execute();
+        const batchedCommandIds = fixedBatch
+          .filter((entry) => entry.commandType === "run.steer" && entry.steerCommandId !== null)
+          .map((entry) => entry.steerCommandId!)
+          .sort();
+        if (batchedCommandIds.length > 0) {
+          await transaction
+            .updateTable("commands")
+            .set({
+              status: "succeeded",
+              updatedAt: now,
+            })
+            .where("id", "in", batchedCommandIds)
+            .where("status", "=", "pending")
+            .execute();
+        }
+        const deferredRestarts = await transaction
+          .selectFrom("commands")
+          .innerJoin("threadInputs", "threadInputs.steerCommandId", "commands.id")
+          .select(["commands.id", "commands.payload"])
+          .where("commands.runId", "=", event.runId)
+          .where("commands.type", "=", "run.restart")
+          .where("commands.status", "=", "pending")
+          .where("threadInputs.state", "=", "claimed")
+          .where(sqlPayloadFlag("commands", "deferred", true))
+          .orderBy("commands.createdAt", "asc")
+          .orderBy("commands.id", "asc")
+          .execute();
+        let activateDeferredRestart = false;
+        if (
+          deferredRestarts.length > 0 &&
+          !(await runWasStopped(transaction, event.runId)) &&
+          (await runHasActiveGrant(transaction, event.runId))
+        ) {
+          activateDeferredRestart = true;
+          for (const [index, deferred] of deferredRestarts.entries()) {
+            const { deferred: _cleared, ...rest } = deferred.payload as Readonly<
+              Record<string, unknown>
+            >;
+            await transaction
+              .updateTable("commands")
+              .set({
+                payload: jsonValue({
+                  ...rest,
+                  bindingGeneration: event.bindingGeneration,
+                }),
+                status: index === 0 ? "pending" : "succeeded",
+                updatedAt: now,
+              })
+              .where("id", "=", deferred.id)
+              .where("status", "=", "pending")
+              .execute();
+          }
+          await wakeExecutionCommands(transaction);
+        } else {
+          await wakeParkedSteersIfAny(transaction, event.runId);
+        }
         const deliveredRows =
           fixedBatch.length === 0
             ? []
@@ -603,11 +676,25 @@ async function applyEventProjection(
             .orderBy("id")
             .forNoKeyUpdate()
             .execute();
+        await transaction
+          .selectFrom("runAttempts")
+          .select("id")
+          .where("runId", "=", event.runId)
+          .where("endedAt", "is", null)
+          .orderBy("id")
+          .forNoKeyUpdate()
+          .execute();
+        await markAttemptStarted(transaction, event.runId, event.bindingGeneration);
+        if (activateDeferredRestart) {
+          await supersedeCurrentAttempt(transaction, event.runId);
+        }
         // What the person wrote while the engine was starting is the started
         // turn's to take now.
         const handed = await deliverConversationInputsInTransaction(transaction, event.runId);
-        revokedGrants = handed.revokedGrants;
-        await markAttemptStarted(transaction, event.runId, event.bindingGeneration);
+        const deferredRevoked = activateDeferredRestart
+          ? await revokeRunGrants(transaction, [event.runId], "superseded")
+          : [];
+        revokedGrants = [...handed.revokedGrants, ...deferredRevoked];
         const deliveredById = new Map(deliveredRows.map((row) => [row.messageId, row]));
         for (const { messageId } of fixedBatch) {
           const row = deliveredById.get(messageId);
@@ -637,6 +724,9 @@ async function applyEventProjection(
           })
           .where("id", "=", event.runId)
           .execute();
+        if (projectedStatus === "running" && run.status !== "running") {
+          await wakeParkedSteersIfAny(transaction, event.runId);
+        }
       }
 
       break;

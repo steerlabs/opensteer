@@ -30,6 +30,7 @@ import { senderUnlinkedFailure } from "./bridge-admission.js";
 import { activePersonalMutation, commitPersonalMutation } from "./personal-mutation.js";
 import { closeLostConnectionProposals } from "./command-proposal-reach.js";
 import { publishThreadSummary } from "./thread-status.js";
+import { sqlPayloadFlag } from "./steer-delivery.js";
 import type { DatabaseSchema } from "./schema.js";
 import {
   chatEndReason,
@@ -275,6 +276,7 @@ export async function connectionAttempts(
         null, null, c.status <> 'pending', null, null, null
       from commands c join lineage_runs r on r.id = c.run_id cross join floor f
       where c.type = 'run.steer'
+        and ${sqlPayloadFlag("c", "batchedInExecute", false)}
         and (c.status = 'pending' or (c.status in ('dispatched','unknown')
           and exists (select 1 from held_attempts a where a.run_id = r.id
             and a.terminal_evidence_at is null)))

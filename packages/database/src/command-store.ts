@@ -96,6 +96,14 @@ import {
   settleSteer,
   settleStoppedConversationInputs,
 } from "./thread-inbox.js";
+import {
+  isBatchedExecuteSteerPayload,
+  isDeferredRestartPayload,
+  sqlDispatchableRunRestart,
+  sqlDispatchableRunSteer,
+  sqlPayloadFlag,
+  wakeParkedSteersIfAny,
+} from "./steer-delivery.js";
 import { publishThreadQueues } from "./personal-queue-view.js";
 import {
   publishExecutionInput,
@@ -178,6 +186,12 @@ async function claimObservedCommand(
   > & { readonly connectionId: string | null },
   dispatcherId: string,
 ): Promise<ClaimedCommand | BlockedCommandClaim | null> {
+  if (
+    (observed.type === "run.steer" && isBatchedExecuteSteerPayload(observed.payload)) ||
+    (observed.type === "run.restart" && isDeferredRestartPayload(observed.payload))
+  ) {
+    return null;
+  }
   const lineage =
     observed.type === "run.execute" || observed.type === "run.steer" ? observed.connectionId : null;
   await lockLineageConnection(transaction, lineage);
@@ -271,6 +285,13 @@ async function claimObservedCommand(
     : undefined;
   if (run?.finishIntent) return null;
   if (
+    observed.type === "run.steer" &&
+    run &&
+    (run.status === "queued" || run.status === "starting" || run.status === "waiting")
+  ) {
+    return null;
+  }
+  if (
     run?.assignmentId &&
     observed.type !== "run.interrupt" &&
     (await assignmentWasCancelled(transaction, run.assignmentId))
@@ -314,8 +335,20 @@ async function claimObservedCommand(
       .innerJoin("commands as candidate", (join) => join.on("candidate.id", "=", observed.id))
       .select("predecessor.id")
       .whereRef("predecessor.threadId", "=", "candidate.threadId")
+      .where("predecessor.id", "!=", observed.id)
       .where("predecessor.type", "in", runnerControlCommandTypes)
-      .where("predecessor.status", "in", ["pending", "dispatched"])
+      .where((expression) =>
+        expression.and([
+          expression.or([
+            expression("predecessor.type", "!=", "run.steer"),
+            sqlPayloadFlag("predecessor", "batchedInExecute", false),
+          ]),
+          expression.or([
+            expression("predecessor.type", "!=", "run.restart"),
+            sqlPayloadFlag("predecessor", "deferred", false),
+          ]),
+        ]),
+      )
       .$if(observed.type === "run.interrupt" && observed.runId !== null, (query) =>
         query.where((expression) =>
           expression.or([
@@ -324,8 +357,28 @@ async function claimObservedCommand(
           ]),
         ),
       )
-      .where(
-        sql<boolean>`(predecessor.created_at, predecessor.id) < (candidate.created_at, candidate.id)`,
+      .$if(
+        (observed.type === "request.respond" || observed.type === "node.stop") &&
+          observed.runId !== null,
+        (query) =>
+          query.where((expression) =>
+            expression.or([
+              expression("predecessor.type", "!=", "run.steer"),
+              expression("predecessor.status", "!=", "pending"),
+              expression("predecessor.runId", "is distinct from", observed.runId),
+            ]),
+          ),
+      )
+      .where((expression) =>
+        expression.or([
+          // Fence any already-dispatched control regardless of creation order so
+          // bypassing a pending steer never allows two simultaneous in-flight controls.
+          expression("predecessor.status", "=", "dispatched"),
+          expression.and([
+            expression("predecessor.status", "=", "pending"),
+            sql<boolean>`(predecessor.created_at, predecessor.id) < (candidate.created_at, candidate.id)`,
+          ]),
+        ]),
       )
       .executeTakeFirst();
     if (predecessor) return null;
@@ -519,7 +572,7 @@ async function claimObservedCommand(
       throw new Error("Claimed Run state changed");
     }
     if (!restart) await claimRunInputBatch(transaction, run.id);
-    else if (restart.reason !== "recovery")
+    else if (restart.reason !== "recovery" && command.attempts === 1)
       await claimConversationBatch(
         transaction,
         run.id,
@@ -721,6 +774,7 @@ async function succeedCommandInTransaction(
         );
         const handed = await deliverConversationInputsInTransaction(transaction, observed.runId);
         revokedGrants = handed.revokedGrants;
+        await wakeParkedSteersIfAny(transaction, observed.runId);
       }
     }
     await assignmentActivityEventsForRun(transaction, observed.runId);
@@ -1272,6 +1326,7 @@ async function applyRunnerControl(
   if (endsHere) {
     await finalizeRunTransaction(transaction, {
       completedAt: new Date(),
+      currentAttemptUnsent: true,
       links,
       source: "host",
       queuedInputCancellation: "activation-input",
@@ -1353,6 +1408,8 @@ export async function claimNextCommand(
       ])
       .where("commands.environmentId", "=", environmentId)
       .where("commands.status", "=", "pending")
+      .where(sqlDispatchableRunSteer("commands"))
+      .where(sqlDispatchableRunRestart("commands"))
       .where((expression) => expression.not(chatWorkHeld()))
       .where((expression) =>
         expression.or([
@@ -1608,6 +1665,8 @@ export async function listPendingCommands(
       .select("runs.harnessInstanceId as runHarnessInstanceId")
       .where("commands.status", "=", "pending")
       .where("runs.finishIntent", "is", null)
+      .where(sqlDispatchableRunSteer("commands"))
+      .where(sqlDispatchableRunRestart("commands"))
       .where((expression) =>
         expression.or([
           expression("commands.type", "!=", "run.execute"),
@@ -1800,8 +1859,22 @@ export async function loadSteerDispatchInput(
     .selectFrom("commands")
     .innerJoin("threadInputs", "threadInputs.steerCommandId", "commands.id")
     .innerJoin("messages", "messages.id", "threadInputs.messageId")
-    .selectAll("messages")
-    .select(["commands.runId as targetRunId", "commands.threadId as targetThreadId"])
+    .innerJoin("runs", "runs.id", "commands.runId")
+    .selectAll("runs")
+    .select([
+      "commands.runId as targetRunId",
+      "commands.threadId as targetThreadId",
+      "messages.author as messageAuthor",
+      "messages.content as messageContent",
+      "messages.createdAt as messageCreatedAt",
+      "messages.id as messageId",
+      "messages.kind as messageKind",
+      "messages.origin as messageOrigin",
+      "messages.quote as messageQuote",
+      "messages.runId as messageRunId",
+      "messages.sequence as messageSequence",
+      "messages.threadId as messageThreadId",
+    ])
     .where("commands.id", "=", commandId)
     .where("commands.type", "=", "run.steer")
     .executeTakeFirst();
@@ -1811,16 +1884,23 @@ export async function loadSteerDispatchInput(
       message: "Steer input not found",
     });
   }
-  const runRow = await database
-    .selectFrom("runs")
-    .selectAll()
-    .where("id", "=", row.targetRunId)
-    .executeTakeFirstOrThrow();
+  const message = messageFromRow({
+    author: row.messageAuthor,
+    content: row.messageContent,
+    createdAt: row.messageCreatedAt,
+    id: row.messageId,
+    kind: row.messageKind,
+    quote: row.messageQuote,
+    runId: row.messageRunId,
+    sequence: row.messageSequence,
+    threadId: row.messageThreadId,
+  });
+  const origin = messageOriginFromRow({ origin: row.messageOrigin });
   return {
-    message: messageFromRow(row),
-    origin: messageOriginFromRow(row),
-    run: runFromRow(runRow),
-    ...(runRow.connectionId
+    message,
+    origin,
+    run: runFromRow(row),
+    ...(row.connectionId
       ? {
           reauthorize: async () => {
             const current = await database
@@ -1833,15 +1913,15 @@ export async function loadSteerDispatchInput(
                 "runs.admittedAccessMode",
                 "threads.originConnectionId",
               ])
-              .where("runs.id", "=", runRow.id)
+              .where("runs.id", "=", row.id)
               .executeTakeFirst();
             // Still holding the computer the Run works on, in the same standing statement.
             const connection = await liveAgentConnection(
               database,
-              runRow.requestedBy,
-              runRow.connectionId!,
+              row.requestedBy,
+              row.connectionId!,
               // A Run is the person's task's work: Stop does not reach it.
-              { acting: false, computer: { environmentId: runRow.environmentId } },
+              { acting: false, computer: { environmentId: row.environmentId } },
             ).catch((error: unknown) => {
               if (error instanceof OpensteerError && error.code === "not_found")
                 throw new OpensteerError({
@@ -1853,7 +1933,7 @@ export async function loadSteerDispatchInput(
             });
             if (
               !current ||
-              current.bindingGeneration !== runRow.bindingGeneration ||
+              current.bindingGeneration !== row.bindingGeneration ||
               !["running", "waiting"].includes(current.status) ||
               !agentGrantAllowsTasks(connection.grant) ||
               !sendEligible(connection, current.originConnectionId) ||
@@ -1949,6 +2029,7 @@ export async function retryCommand(
         return finalizeRunTransaction(transaction, {
           runId: run.id,
           completedAt: new Date(),
+          ...(options?.provenNotStarted ? { currentAttemptUnsent: true } : {}),
           links,
           source: "host",
           status: "interrupted",
@@ -2113,6 +2194,7 @@ export async function failCommand(
   await commitPersonalMutation(database, (transaction) =>
     finalizeRunTransaction(transaction, {
       completedAt: new Date(),
+      ...(options?.provenNotStarted ? { currentAttemptUnsent: true } : {}),
       expectedCommandId: commandId,
       failure,
       links,

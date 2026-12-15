@@ -884,6 +884,186 @@ test("settles proven, unsent and uncertain deliveries under the upgrade cursor",
   }
 });
 
+test("settles bound vs unbound batchedInExecute steers and deferred restarts consistently during offline upgrade", async () => {
+  const fixture = await createStoreFixture();
+  const { database, store } = fixture;
+  try {
+    // 1. Bound `starting` Run (`bindingGeneration` set, `dispatched_at` set, `first_event_at` null)
+    //    with a `batchedInExecute` steer AND a `deferred` restart.
+    const bound = await fixture.createRunFixture("offline-batched-bound");
+    const boundSeed = await store.enqueueThreadInput({
+      requestedBy: bound.userId,
+      threadId: bound.threadId,
+      content: [{ type: "text", text: "Bound seed" }],
+      source: { kind: "human" },
+      policy: "queue",
+      idempotencyKey: "offline-batched-bound:seed",
+    });
+    if (!boundSeed.run || !boundSeed.command) throw new Error("Expected bound seed run");
+    const boundBatched = await store.enqueueThreadInput({
+      requestedBy: bound.userId,
+      threadId: bound.threadId,
+      content: [{ type: "text", text: "Bound batched steer" }],
+      source: { kind: "human" },
+      policy: "queue",
+      idempotencyKey: "offline-batched-bound:batched",
+    });
+    const boundBatchedCommandId = createId("command");
+    await sql`insert into commands(id,environment_id,thread_id,run_id,requested_by,actor_principal_id,
+      authority_source,idempotency_key,type,payload,status,attempts)
+      select ${boundBatchedCommandId},environment_id,thread_id,run_id,requested_by,actor_principal_id,authority_source,
+        ${boundBatchedCommandId},'run.steer',
+        jsonb_build_object('type','run.steer','runId',run_id,'threadId',thread_id,'messageId',${boundBatched.message.id}::text,'batchedInExecute',true),
+        'pending',0 from commands where id=${boundSeed.command.id}`.execute(database);
+    await database
+      .updateTable("threadInputs")
+      .set({ runId: boundSeed.run.id, state: "claimed", steerCommandId: boundBatchedCommandId })
+      .where("messageId", "=", boundBatched.message.id)
+      .execute();
+    await database
+      .updateTable("messages")
+      .set({ runId: boundSeed.run.id })
+      .where("id", "=", boundBatched.message.id)
+      .execute();
+
+    // Claim + bind the Run so it is `starting` with `dispatched_at` set and `first_event_at` null.
+    await store.claimCommand(boundSeed.command.id, "offline-upgrade-disp");
+    await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity: {
+        continuationKey: "runner:v1:gloDaTsWIkNBQ7kNDmrhYJ4LgXV9NgDqGfcuVjZ08-Y",
+        driverKind: bound.harnessInstance.driverKind,
+      },
+      harnessInstanceId: bound.harnessInstance.id,
+      leaseTokenHash: "offline-batched-bound-lease",
+      runnerBootId: `rbt_${crypto.randomUUID()}`,
+      runnerId: bound.runnerId,
+      runId: boundSeed.run.id,
+      threadId: bound.threadId,
+    });
+
+    const boundDeferred = await store.enqueueThreadInput({
+      requestedBy: bound.userId,
+      threadId: bound.threadId,
+      content: [{ type: "text", text: "Bound deferred restart" }],
+      source: { kind: "human" },
+      policy: "queue",
+      idempotencyKey: "offline-batched-bound:deferred",
+    });
+    const boundDeferredCommandId = createId("command");
+    await sql`insert into commands(id,environment_id,thread_id,run_id,requested_by,actor_principal_id,
+      authority_source,idempotency_key,type,payload,status,attempts)
+      select ${boundDeferredCommandId},environment_id,thread_id,run_id,requested_by,actor_principal_id,authority_source,
+        ${boundDeferredCommandId},'run.restart',
+        jsonb_build_object('type','run.restart','runId',run_id,'threadId',thread_id,'messageId',${boundDeferred.message.id}::text,'deferred',true),
+        'pending',0 from commands where id=${boundSeed.command.id}`.execute(database);
+    await database
+      .updateTable("threadInputs")
+      .set({ runId: boundSeed.run.id, state: "claimed", steerCommandId: boundDeferredCommandId })
+      .where("messageId", "=", boundDeferred.message.id)
+      .execute();
+    await database
+      .updateTable("messages")
+      .set({ runId: boundSeed.run.id })
+      .where("id", "=", boundDeferred.message.id)
+      .execute();
+
+    // 2. Unbound `queued` Run (`bindingGeneration` null) with a `batchedInExecute` steer.
+    const unbound = await fixture.createRunFixture("offline-batched-unbound");
+    const unboundSeed = await store.enqueueThreadInput({
+      requestedBy: unbound.userId,
+      threadId: unbound.threadId,
+      content: [{ type: "text", text: "Unbound seed" }],
+      source: { kind: "human" },
+      policy: "queue",
+      idempotencyKey: "offline-batched-unbound:seed",
+    });
+    if (!unboundSeed.run || !unboundSeed.command) throw new Error("Expected unbound seed run");
+    const unboundBatched = await store.enqueueThreadInput({
+      requestedBy: unbound.userId,
+      threadId: unbound.threadId,
+      content: [{ type: "text", text: "Unbound batched steer" }],
+      source: { kind: "human" },
+      policy: "queue",
+      idempotencyKey: "offline-batched-unbound:batched",
+    });
+    const unboundBatchedCommandId = createId("command");
+    await sql`insert into commands(id,environment_id,thread_id,run_id,requested_by,actor_principal_id,
+      authority_source,idempotency_key,type,payload,status,attempts)
+      select ${unboundBatchedCommandId},environment_id,thread_id,run_id,requested_by,actor_principal_id,authority_source,
+        ${unboundBatchedCommandId},'run.steer',
+        jsonb_build_object('type','run.steer','runId',run_id,'threadId',thread_id,'messageId',${unboundBatched.message.id}::text,'batchedInExecute',true),
+        'pending',0 from commands where id=${unboundSeed.command.id}`.execute(database);
+    await database
+      .updateTable("threadInputs")
+      .set({ runId: unboundSeed.run.id, state: "claimed", steerCommandId: unboundBatchedCommandId })
+      .where("messageId", "=", unboundBatched.message.id)
+      .execute();
+    await database
+      .updateTable("messages")
+      .set({ runId: unboundSeed.run.id })
+      .where("id", "=", unboundBatched.message.id)
+      .execute();
+
+    await preparePersonalConversion(database);
+    await finishPersonalStateUpgrade(database);
+
+    // Bound `batchedInExecute`: BOTH input and command are `unknown` (no contradictory `failed` command).
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["state", "runId", "steerCommandId"])
+        .where("messageId", "=", boundBatched.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({
+      state: "unknown",
+      runId: boundSeed.run.id,
+      steerCommandId: boundBatchedCommandId,
+    });
+    await expect(
+      database
+        .selectFrom("commands")
+        .select("status")
+        .where("id", "=", boundBatchedCommandId)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ status: "unknown" });
+
+    // Bound `deferred` restart: provably unsent -> input requeued `pending`, command `failed`.
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["state", "runId", "steerCommandId"])
+        .where("messageId", "=", boundDeferred.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ state: "pending", runId: null, steerCommandId: null });
+    await expect(
+      database
+        .selectFrom("commands")
+        .select("status")
+        .where("id", "=", boundDeferredCommandId)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ status: "failed" });
+
+    // Unbound `batchedInExecute`: provably unsent -> input requeued `pending`, command `failed`.
+    await expect(
+      database
+        .selectFrom("threadInputs")
+        .select(["state", "runId", "steerCommandId"])
+        .where("messageId", "=", unboundBatched.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ state: "pending", runId: null, steerCommandId: null });
+    await expect(
+      database
+        .selectFrom("commands")
+        .select("status")
+        .where("id", "=", unboundBatchedCommandId)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ status: "failed" });
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("resumes offline settlement of a Run with a large live node set", async () => {
   const fixture = await createStoreFixture();
   const { database } = fixture;

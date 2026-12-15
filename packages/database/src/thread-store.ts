@@ -2462,7 +2462,13 @@ export async function enqueueThreadInput(
 ): Promise<EnqueuedThreadInput> {
   return commitPersonalMutation(database, async (transaction) => {
     await lockThreadInputIdempotency(transaction, input);
-    await lockThreadCaller(transaction, input.authority);
+    await lockThreadCaller(
+      transaction,
+      input.authority,
+      [],
+      false,
+      input.authority?.kind === "run" ? input.threadId : undefined,
+    );
     const result = await enqueueThreadInputInTransaction(transaction, input);
     await assertThreadCaller(transaction, input.authority, {
       threadId: input.threadId,

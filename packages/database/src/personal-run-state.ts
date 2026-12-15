@@ -89,7 +89,11 @@ export async function readFinishChildren(
   tx: Tx,
   runId: RunId,
   steer?: Pick<FinishIntent, "attemptId" | "bindingGeneration">,
-  options?: { readonly runnerProvenExecute?: boolean },
+  options?: {
+    readonly runnerProvenExecute?: boolean;
+    /** Keep pending pre-start steers/deferred restarts across transparent broken-session recovery. */
+    readonly preservePreStartSteers?: boolean;
+  },
 ) {
   let remaining = 128;
   let hasMore = false;
@@ -135,10 +139,19 @@ export async function readFinishChildren(
     : await pick((limit) =>
         tx
           .selectFrom("threadInputs")
-          .select("messageId as id")
-          .where("runId", "=", runId)
-          .where(sql<boolean>`state='claimed' and steer_command_id is not null`)
-          .orderBy("messageId")
+          .$if(options?.preservePreStartSteers === true, (query) =>
+            query
+              .innerJoin("commands", "commands.id", "threadInputs.steerCommandId")
+              .where(
+                sql<boolean>`not (commands.status = 'pending' and commands.type in ('run.steer', 'run.restart'))`,
+              ),
+          )
+          .select("threadInputs.messageId as id")
+          .where("threadInputs.runId", "=", runId)
+          .where(
+            sql<boolean>`thread_inputs.state='claimed' and thread_inputs.steer_command_id is not null`,
+          )
+          .orderBy("threadInputs.messageId")
           .limit(limit)
           .execute(),
       );
@@ -153,6 +166,11 @@ export async function readFinishChildren(
             options?.runnerProvenExecute
               ? sql<boolean>`(status in ('pending','dispatched') or (type = 'run.execute' and status = 'unknown'))`
               : sql<boolean>`status in ('pending','dispatched')`,
+          )
+          .$if(options?.preservePreStartSteers === true, (query) =>
+            query.where(
+              sql<boolean>`not (status = 'pending' and type in ('run.steer', 'run.restart'))`,
+            ),
           )
           .orderBy("id")
           .limit(limit)

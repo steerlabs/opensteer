@@ -28,6 +28,7 @@ import { isMemoryPassWake } from "./memory-pass-store.js";
 import { moveTranscriptMessageToTail } from "./message-visibility.js";
 import { endAttempt, type RunAttemptRow } from "./run-attempts.js";
 import { settleFinishChildren, finalizeRunTransaction } from "./run-finalization.js";
+import { sqlPayloadFlag } from "./steer-delivery.js";
 import { runWasStopped, type RevokedRunGrant } from "./run-grants.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
 import type { FinishIntent } from "./personal-state-schema.js";
@@ -222,11 +223,28 @@ export async function recoverLostRunTransaction(
   const claimed = await transaction
     .selectFrom("messages")
     .innerJoin("threadInputs", "threadInputs.messageId", "messages.id")
+    .leftJoin("commands", "commands.id", "threadInputs.steerCommandId")
     .selectAll("messages")
     .where("threadInputs.runId", "=", run.id)
     .where("threadInputs.state", "=", "claimed")
     .where("threadInputs.policy", "!=", "report")
-    .where("threadInputs.steerCommandId", "is", null)
+    .where((expression) =>
+      expression.or([
+        expression("threadInputs.steerCommandId", "is", null),
+        expression.and([
+          expression("commands.type", "=", "run.steer"),
+          sqlPayloadFlag("commands", "batchedInExecute", true),
+        ]),
+        ...(lost.reason === "steer_restart"
+          ? [
+              expression.and([
+                expression("commands.type", "=", "run.restart"),
+                sqlPayloadFlag("commands", "deferred", false),
+              ]),
+            ]
+          : []),
+      ]),
+    )
     .orderBy("messages.sequence", "asc")
     .limit(101)
     .execute();
@@ -662,7 +680,10 @@ export async function recoverPreStartBrokenSessionTransaction(
     .executeTakeFirst();
   if (!current || current.id !== attempt.id) return false;
 
-  const children = await readFinishChildren(tx, run.id, undefined, { runnerProvenExecute: true });
+  const children = await readFinishChildren(tx, run.id, undefined, {
+    runnerProvenExecute: true,
+    preservePreStartSteers: true,
+  });
   if (children.hasMore) return false;
 
   const seed = await tx
