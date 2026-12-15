@@ -63,12 +63,8 @@ for name in checks.get("writable", []): directory(name, True)
 if "instructions" in checks:
     shared(checks["instructions"], True).mkdir(mode=0o700, exist_ok=True)
     directory(checks["instructions"], True)
-if "skillPlugin" in plan:
-    plugin = plan["skillPlugin"]
-    directory(plugin["projectRoot"])
-    for name in plugin["paths"]:
-        directory(name)
-        readable(Path(name) / ".claude-plugin" / "plugin.json")
+for name in plan.get("requiredDirectories", []): directory(name)
+for name in plan.get("requiredFiles", []): readable(name)
 store = shared(plan["store"], True)
 base = Path(os.environ["PCC_PRIVATE_DIR"])
 if not base.is_absolute(): sys.exit(1)

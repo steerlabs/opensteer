@@ -1247,13 +1247,11 @@ export class ClaudeHarnessDriver implements HarnessDriver {
   async removeProfile(context: HarnessAuthenticationContext): Promise<void> {
     // Removing the Opensteer record never removes ambient provider files: an
     // ambient profile shares the machine's own Claude configuration.
-    await removeRetiredClaudeWorkerToken(context.providerState);
     if (context.providerState.kind !== "isolated") return;
     if (claudeProviderForSource(context.sourceId) === "anthropic") await this.logout(context);
   }
 
   async inspect(context: HarnessInspectionContext): Promise<HarnessInspectionResult> {
-    await removeRetiredClaudeWorkerToken(context.providerState);
     let dependencies: ClaudeHarnessDependencies;
     try {
       dependencies = await this.#runtimeDependencies(context.environment);
@@ -1558,7 +1556,15 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
         ? { executable: nodeExecutable ?? process.execPath, script: executable }
         : { executable }),
       mcpConfig: join(context.threadStateDirectory, `mcp-config-${randomUUID()}.json`),
-      ...(skillPlugin ? { skillPlugin } : {}),
+      ...(skillPlugin
+        ? {
+            skillPlugin,
+            requiredDirectories: [skillPlugin.projectRoot, ...skillPlugin.paths],
+            requiredFiles: skillPlugin.paths.map((path) =>
+              join(path, ".claude-plugin", "plugin.json"),
+            ),
+          }
+        : {}),
     };
   }
 
@@ -4487,20 +4493,6 @@ function claudeProfileApiKey(providerState: HarnessProviderState) {
     description: "Anthropic API key",
     maximumBytes: claudeProfileApiKeyMaxBytes,
   });
-}
-
-/**
- * Runners built between 3ef1340070 and 0ad5606ad9 could keep a second Claude
- * sign-in for workers in the profile directory. Nothing reads it any more, so
- * delete it unread wherever it was left.
- */
-export async function removeRetiredClaudeWorkerToken(
-  providerState: HarnessProviderState,
-): Promise<void> {
-  if (!providerState.profileDirectory) return;
-  await rm(join(resolve(providerState.profileDirectory), "claude-worker-token"), {
-    force: true,
-  }).catch(() => undefined);
 }
 
 async function removeClaudeProfileApiKey(providerState: HarnessProviderState): Promise<void> {

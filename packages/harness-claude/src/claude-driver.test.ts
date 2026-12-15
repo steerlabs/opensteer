@@ -2,7 +2,7 @@ import { defaultLiveEventBufferItems, createToolImageStore } from "@opensteer/ha
 import { agentTools } from "@opensteer/agent-tools";
 import { collisionSkills } from "@opensteer/shared/test-support/agentSkills";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -334,44 +334,6 @@ describe("Claude Agent SDK harness", () => {
     await mkdir(isolated.providerHomeDirectory, { recursive: true });
     await driver.removeProfile?.({ ...removal, providerState: isolated });
     expect(spawned).toBe(1);
-  });
-
-  it("deletes the retired worker sign-in a previous Runner may have left in the profile", async () => {
-    const directory = await temporaryDirectory();
-    const profileDirectory = join(directory, "profile");
-    const token = join(profileDirectory, "claude-worker-token");
-    const unrelated = join(profileDirectory, "anthropic-api-key");
-    const providerState = { ...testProviderState(directory, "ambient"), profileDirectory };
-    const driver = new ClaudeHarnessDriver({
-      executable: fakeClaudeExecutable,
-      sdk: new FakeSdk(() => scriptedQuery([]), []),
-    });
-    const context = {
-      config: {},
-      environment: {},
-      providerState,
-      signal: new AbortController().signal,
-      sourceId: "anthropic",
-      workingDirectory: directory,
-    } as const;
-    await mkdir(profileDirectory, { recursive: true });
-
-    await writeFile(token, "left by an earlier Runner", { mode: 0o600 });
-    await writeFile(unrelated, "kept", { mode: 0o600 });
-    await driver.inspect(context);
-    await expect(stat(token)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(readFile(unrelated, "utf8")).resolves.toBe("kept");
-
-    await writeFile(token, "left by an earlier Runner", { mode: 0o600 });
-    await driver.removeProfile?.(context);
-    await expect(stat(token)).rejects.toMatchObject({ code: "ENOENT" });
-
-    // Nothing to delete, or no profile directory at all, is not a failure.
-    await driver.removeProfile?.(context);
-    await driver.removeProfile?.({
-      ...context,
-      providerState: testProviderState(directory, "ambient"),
-    });
   });
 
   it("gates isolated macOS subscription accounts behind the Keychain qualification", async () => {

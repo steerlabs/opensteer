@@ -472,9 +472,7 @@ it.for([
         links: ["sessions"],
         credentials: {},
         homeVariable: "TEST",
-        ...(stage === "plugin"
-          ? { skillPlugin: { paths: [missing], skills: [], projectRoot: f.root } }
-          : {}),
+        ...(stage === "plugin" ? { requiredFiles: [missing], requiredDirectories: [f.root] } : {}),
         ...(stage === "MCP" ? { mcpConfig: join(local, "mcp.json") } : {}),
         ...(stage === "script" ? { script: missing } : {}),
       }),

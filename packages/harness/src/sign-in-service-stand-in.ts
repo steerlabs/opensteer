@@ -1,4 +1,5 @@
-import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createSecureServer } from "node:https";
 import type { AddressInfo, Socket } from "node:net";
@@ -32,7 +33,7 @@ export async function startSignInServiceStandIn({
   hosts,
   otherHost,
 }: SignInServiceStandInOptions): Promise<SignInServiceStandIn> {
-  const { certificate, key } = standInCertificate(hosts);
+  const { certificate, key } = await standInCertificate(hosts);
   const sockets = new Set<Socket>();
   const secure = createSecureServer({ cert: certificate, key }, (request, response) => {
     const chunks: Buffer[] = [];
@@ -83,80 +84,31 @@ export async function startSignInServiceStandIn({
   };
 }
 
-/**
- * A self-signed X.509 certificate for `hosts`, valid for a day around now.
- * Node makes keys and signatures but no certificates, so its few fields are
- * written here as DER (RFC 5280, section 4.1).
- */
-function standInCertificate(hosts: readonly string[]): { certificate: string; key: string } {
-  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
-  const ecdsaWithSha256 = der(0x30, der(0x06, Buffer.from("2a8648ce3d040302", "hex")));
-  const commonName = der(0x06, Buffer.from("550403", "hex"));
-  const name = der(
-    0x30,
-    der(0x31, der(0x30, commonName, der(0x0c, Buffer.from("Opensteer stand-in")))),
+// The PCC image ships OpenSSL. Keep both PEM blocks in the pipe and give
+// the examined engine only the certificate, never the private key.
+async function standInCertificate(hosts: readonly string[]) {
+  const { stdout } = await promisify(execFile)(
+    process.platform === "linux" ? "/usr/bin/openssl" : "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:P-256",
+      "-nodes",
+      "-days",
+      "1",
+      "-subj",
+      "/CN=Opensteer stand-in",
+      "-addext",
+      "subjectAltName=" + hosts.map((host) => "DNS:" + host).join(","),
+      "-keyout",
+      "-",
+    ],
+    { timeout: 5000 },
   );
-  const day = 24 * 60 * 60_000;
-  // UTCTime, with two digits for the year, is what dates before 2050 must use.
-  const time = (at: number) =>
-    der(
-      0x17,
-      Buffer.from(
-        new Date(at)
-          .toISOString()
-          .slice(2)
-          .replace(/[-:T]|\.\d+/gu, ""),
-      ),
-    );
-  const extension = (id: string, critical: boolean, value: Buffer) =>
-    der(
-      0x30,
-      der(0x06, Buffer.from(id, "hex")),
-      ...(critical ? [der(0x01, Buffer.from([0xff]))] : []),
-      der(0x04, value),
-    );
-  const contents = der(
-    0x30,
-    der(0xa0, der(0x02, Buffer.from([2]))),
-    // Positive and without a leading zero byte.
-    der(0x02, Buffer.concat([Buffer.from([0x40]), randomBytes(8)])),
-    ecdsaWithSha256,
-    name,
-    der(0x30, time(Date.now() - day), time(Date.now() + day)),
-    name,
-    publicKey.export({ type: "spki", format: "der" }),
-    der(
-      0xa3,
-      der(
-        0x30,
-        // Trusted directly, so it stands for its own authority.
-        extension("551d13", true, der(0x30, der(0x01, Buffer.from([0xff])))),
-        extension("551d11", false, der(0x30, ...hosts.map((host) => der(0x82, Buffer.from(host))))),
-      ),
-    ),
-  );
-  const signature = sign("sha256", contents, privateKey);
-  const certificate = der(
-    0x30,
-    contents,
-    ecdsaWithSha256,
-    der(0x03, Buffer.concat([Buffer.from([0]), signature])),
-  );
-  const lines = certificate.toString("base64").replace(/.{1,64}/gu, "$&\n");
-  return {
-    certificate: `-----BEGIN CERTIFICATE-----\n${lines}-----END CERTIFICATE-----\n`,
-    key: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
-  };
-}
-
-/** One DER value: its tag, its length and its contents. */
-function der(tag: number, ...contents: readonly Buffer[]): Buffer {
-  const body = Buffer.concat(contents);
-  const length =
-    body.length < 0x80
-      ? [body.length]
-      : body.length < 0x100
-        ? [0x81, body.length]
-        : [0x82, body.length >> 8, body.length & 0xff];
-  return Buffer.concat([Buffer.from([tag, ...length]), body]);
+  const split = stdout.indexOf("-----BEGIN CERTIFICATE-----");
+  if (split <= 0) throw new Error("OpenSSL did not return a key and certificate");
+  return { key: stdout.slice(0, split), certificate: stdout.slice(split) };
 }

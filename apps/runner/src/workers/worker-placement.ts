@@ -92,11 +92,8 @@ function sharedLaunch(
     input.cwd,
     executable,
     plan.script,
-    plan.skillPlugin?.projectRoot,
-    ...(plan.skillPlugin?.paths ?? []).flatMap((path) => [
-      path,
-      join(path, ".claude-plugin", "plugin.json"),
-    ]),
+    ...(plan.requiredDirectories ?? []),
+    ...(plan.requiredFiles ?? []),
     ...(checks?.files ?? []),
     ...(checks?.directories ?? []),
   ];

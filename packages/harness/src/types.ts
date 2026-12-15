@@ -621,6 +621,9 @@ export interface HarnessWorkerRelay {
 
 /** Only the named transcript directories link back to the account's store. */
 export interface HarnessWorkerLaunch extends HarnessWorkerCommand {
+  /** Shared paths the adapter needs to be readable before launch. */
+  readonly requiredFiles?: readonly string[];
+  readonly requiredDirectories?: readonly string[];
   readonly credentials: Readonly<Record<string, string>>;
   /** Started once a worker is reserved, and closed when the Run ends. */
   readonly relay?: () => Promise<HarnessWorkerRelay>;
