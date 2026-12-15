@@ -393,7 +393,8 @@ export class WorkerPlacement {
         const ready =
           [...this.#opening.values()].some((w) => !w.cold) ||
           (status && status.ready > 0 && status.active < status.limit && !this.#drain);
-        if (this.memory.idle && !this.#held.size && !ready && (!remote || this.#status))
+        // An idle computer waits only for a worker that this run can use.
+        if (this.memory.idle && (!remote || (!this.#held.size && !ready && this.#status)))
           return local("idle", "local");
         if (remaining <= 0 && Date.now() >= this.#nextOverflow) {
           this.#nextOverflow = Date.now() + overflowSpacingMs;

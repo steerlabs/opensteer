@@ -1775,6 +1775,23 @@ it("starts on an otherwise idle computer even below the initial estimate", async
   expect(f.client.create).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["an engine without a worker launch", { adapter: {} }],
+  ["an engine not yet checked", {}],
+])("starts %s at once on an idle computer despite a ready worker", async (_, override) => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.pool.enabled();
+  await vi.advanceTimersByTimeAsync(1);
+  f.pool.memory.finished(f.busy, "other", undefined, false);
+  f.workerLaunch.mockResolvedValue(undefined);
+  const settled = vi.fn();
+  void f.pool.place({ ...f.input, ...override }).then(settled);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(settled).toHaveBeenCalledExactlyOnceWith(undefined);
+  expect(f.client.create).not.toHaveBeenCalled();
+});
+
 it("sends the first run to a ready or held worker when the computer is short of memory", async () => {
   vi.useFakeTimers();
   const f = fixture();
