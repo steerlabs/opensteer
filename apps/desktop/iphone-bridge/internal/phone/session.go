@@ -31,22 +31,23 @@ type RSD interface {
 	Close() error
 }
 type Session struct {
-	mu             sync.Mutex
-	closeOnce      sync.Once
-	closeErr       error
-	tunnel         *tunnel.Userspace
-	dialTCP        func(context.Context, uint16) (net.Conn, error)
-	identity       string
-	services       ios.RsdHandshakeResponse
-	announced      bool
-	newRSD         func(context.Context) (RSD, error)
-	openLockdown   func(context.Context) (*ios.LockDownConnection, error)
-	screen         *screenSession
-	mediaAvailable bool
-	visionOCR      VisionOCRFunc
-	directWifi     bool
-	closed         bool
-	ddiReason      wire.Reason
+	mu           sync.Mutex
+	closeOnce    sync.Once
+	closeErr     error
+	tunnel       *tunnel.Userspace
+	dialTCP      func(context.Context, uint16) (net.Conn, error)
+	identity     string
+	services     ios.RsdHandshakeResponse
+	displaySeen  bool
+	announced    bool
+	newRSD       func(context.Context) (RSD, error)
+	openLockdown func(context.Context) (*ios.LockDownConnection, error)
+	screen       *screenSession
+	mediaFactory MediaPipelineFactory
+	visionOCR    VisionOCRFunc
+	directWifi   bool
+	closed       bool
+	ddiReason    wire.Reason
 }
 
 func OpenSession(lifetime, setup context.Context, device ios.DeviceEntry) (*Session, error) {
@@ -129,6 +130,7 @@ func (s *Session) Refresh(ctx context.Context) error {
 		return wire.Fail(wire.IdentityMismatch)
 	}
 	s.announced = true
+	s.displaySeen = s.displaySeen || reply.GetPort(DisplayService) > 0
 	s.services = reply
 	return nil
 }

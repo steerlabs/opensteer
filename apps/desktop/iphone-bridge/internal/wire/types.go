@@ -190,6 +190,7 @@ type Capabilities struct {
 	IndexedTargets *Reason `json:"indexedTargets"`
 	LiveVideo      *Reason `json:"liveVideo"`
 	Wake           *Reason `json:"wake"`
+	Unlock         *Reason `json:"unlock"`
 }
 type Roster struct {
 	Revision   uint64      `json:"revision"`

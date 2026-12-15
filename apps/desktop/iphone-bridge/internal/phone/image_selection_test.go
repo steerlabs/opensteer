@@ -114,7 +114,18 @@ func (f *prepareUSB) Open(context.Context, context.Context, ios.DeviceEntry) (*S
 }
 
 func TestPrepareReusesAlreadyWorkingDeveloperServicesWithoutMounting(t *testing.T) {
+	for _, service := range []string{screenshotService, DisplayService} {
+		t.Run(service, func(t *testing.T) { checkPreparedCaptureService(t, service) })
+	}
+}
+
+func checkPreparedCaptureService(t *testing.T, service string) {
+	t.Helper()
 	m := newTestManager(t)
+	m.SetDisplayBackend(func(context.Context, *Session, MediaPipelineConfig) (MediaPipeline, error) {
+		t.Fatal("checking service availability must not start a stream")
+		return nil, nil
+	}, nil, nil)
 	// Mac has only an older local DDI (e.g. Xcode 27.1), while the iPhone already exposes live services from another Mac's 27.2 DDI.
 	older := filepath.Join(t.TempDir(), "Xcode27.1")
 	writeSetupImageBuild(t, older, "27A9275", "27.1.9275.0")
@@ -122,7 +133,7 @@ func TestPrepareReusesAlreadyWorkingDeveloperServicesWithoutMounting(t *testing.
 
 	identity := "cross-mac-ddi-fixture"
 	services := map[string]ios.RsdServiceEntry{
-		screenshotService: {Port: 1001},
+		service:           {Port: 1001},
 		hidService:        {Port: 1002},
 		deviceInfoService: {Port: 1003},
 	}

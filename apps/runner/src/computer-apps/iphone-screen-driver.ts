@@ -188,6 +188,7 @@ function capabilitySupported<K extends keyof PhoneCapabilities>(
 ): boolean {
   if (!capabilities) return false;
   const reason = capabilities[key];
+  if (key === "unlock" && reason === undefined) return false;
   if (reason === null) return true;
   if (qualificationBlocker(reason) !== null) return false;
   // Once linked and DDI services are live (observe === null), native-service-missing
@@ -208,6 +209,13 @@ function errorBody(error: unknown) {
     : { code: "failed" as const, message: "The iPhone request failed." };
 }
 function nativeError(code: string, effect: string) {
+  if (code === "passcode-rejected") {
+    return {
+      code: "permission-required" as const,
+      message:
+        "The iPhone passcode was rejected. Do not guess or retry; ask the person for the correct passcode.",
+    };
+  }
   const parsed = ComputerUseErrorCodeSchema.safeParse(code);
   return {
     code:
@@ -670,6 +678,64 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
         const params = IphoneScreenDispatchActParamsSchema.parse(input);
         if (context.access !== "read-write")
           failure("permission-required", "This iPhone session permits observation only.");
+        const unlockAction =
+          params.actions.length === 1 && params.actions[0]?.type === "unlock"
+            ? params.actions[0]
+            : null;
+        if (unlockAction) {
+          if (this.#now() + 2000 >= context.deadline)
+            failure("failed", "There is not enough time to unlock and observe this iPhone.");
+          const session = await this.#open(phone, work, check);
+          check();
+          if (
+            phone.target?.capabilities &&
+            !capabilitySupported(phone.target.capabilities, "unlock")
+          )
+            failure("unsupported", "Unlock this iPhone on the phone.");
+          phone.latest = undefined;
+          const performed: string[] = [];
+          let error: IphoneScreenActResult["error"] = null;
+          try {
+            const remaining = context.deadline - this.#now();
+            const observeReserve = Math.min(12_000, Math.floor(remaining / 2));
+            const unlockDeadline = Math.min(
+              context.deadline - observeReserve,
+              this.#now() + 25_000,
+            );
+            const result = await this.#bridge.iphoneRequest(
+              "iphone.unlock",
+              {
+                ...sessionParams(session),
+                nativeEpoch: session.epoch,
+                passcode: unlockAction.passcode,
+              },
+              { deadline: unlockDeadline, signal: work.abort.signal },
+            );
+            if ("error" in result) {
+              error = nativeError(
+                result.error.code,
+                result.error.completedSteps > 0 ? "submitted" : result.error.effect,
+              );
+            } else if (result.completedSteps === 1) {
+              performed.push("Unlocked the iPhone.");
+            } else {
+              error = {
+                code: "outcome-unknown",
+                message: "The iPhone did not confirm the unlock; observe again.",
+              };
+            }
+          } catch (caught) {
+            error = errorBody(caught);
+          }
+          try {
+            check();
+            const result = await this.#observe(phone, work, check, params.includeScreenshot);
+            return { performed, error, ...result };
+          } catch (caught) {
+            this.#cancelSession(phone);
+            return { performed, error: error ?? errorBody(caught), observation: null };
+          }
+        }
         const wakeOnly = params.actions.length === 1 && params.actions[0]?.type === "wake";
         let snapshot = phone.latest;
         if (
@@ -919,6 +985,8 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
           if (!capabilitySupported(phone.target?.capabilities, "wake"))
             failure("unsupported", "Wake this iPhone on the phone.");
           return [{ kind: "wake" }];
+        case "unlock":
+          failure("unsupported", "Run unlock by itself before other iPhone actions.");
         case "wait":
           return [{ kind: "wait", durationMs: action.ms }];
         case "type":
@@ -1672,6 +1740,7 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
       ? capabilitySupported(capabilities, "act")
       : available && qualificationBlocker(phone.target?.reason) === null;
     const wakeSupported = capabilitySupported(capabilities, "wake");
+    const unlockSupported = capabilitySupported(capabilities, "unlock");
     const inventoryReady =
       available ||
       (Boolean(phone.target?.nativeEpoch) &&
@@ -1727,6 +1796,7 @@ class IphoneScreenConnection implements PhoneScreenDriverConnection {
       })),
       actions,
       wake: wakeSupported,
+      ...(unlockSupported ? { unlock: true } : {}),
       lock: wakeSupported ? true : null,
       ...(phone.target?.transport !== undefined ? { transport: phone.target.transport } : {}),
       ...(phone.target?.identityHash ? { identityHash: phone.target.identityHash } : {}),

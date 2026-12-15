@@ -717,6 +717,7 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
                 "wait",
               ],
           wake: screen ? (screenStatus?.wake ?? false) : true,
+          ...(screen && screenStatus?.unlock !== undefined ? { unlock: screenStatus.unlock } : {}),
           lock: screen ? (screenStatus?.lock ?? null) : null,
           setup: screen
             ? {

@@ -53,13 +53,15 @@ type audioDisplayService interface {
 }
 
 type PipelineConfig struct {
-	StreamID    string
-	DisplayID   uint64
-	Rotation    int
-	MaxLongSide int
-	MaxFPS      int
-	SocketPath  string
-	OnState     func(DisplayEvent)
+	// SnapshotOnly decodes a frame locally without opening a viewer socket.
+	SnapshotOnly bool
+	StreamID     string
+	DisplayID    uint64
+	Rotation     int
+	MaxLongSide  int
+	MaxFPS       int
+	SocketPath   string
+	OnState      func(DisplayEvent)
 }
 
 type phoneStream struct {
@@ -87,6 +89,18 @@ func (s *phoneStream) addStreamID(id uint32) {
 		}
 	}
 	s.streamIDs = append(s.streamIDs, id)
+}
+
+// A rejection means iOS did not start this stream. A lost reply may
+// leave it running, so include the offered ID in scoped cleanup.
+func (s *phoneStream) startFailed(service string, id uint32, err error) {
+	var rejection *coredevice.Error
+	if errors.As(err, &rejection) {
+		slog.Debug("bridge.service", "service", service, "reason", "rejected", "nativeCode", rejection.Code)
+		return
+	}
+	slog.Debug("bridge.service", "service", service, "reason", "start-failed")
+	s.addStreamID(id)
 }
 
 func (s *phoneStream) wakeReads() {
@@ -144,7 +158,7 @@ type Pipeline struct {
 	nextEncode           time.Time
 	forceKey             bool
 	keyframeSeq          uint64
-	latest               *VideoFrame
+	pictureReady         chan struct{}
 	picture              decodedPicture
 	pictureAt            time.Time
 	lastEncodedAt        time.Time
@@ -163,7 +177,14 @@ func NewPipeline(cfg PipelineConfig, udp UDPTransport, svc DisplayService) (*Pip
 }
 
 func newPipeline(cfg PipelineConfig, udp UDPTransport, svc DisplayService, codecs codecFactory) (*Pipeline, error) {
-	if !displayStreamID.MatchString(cfg.StreamID) || !filepath.IsAbs(cfg.SocketPath) || udp == nil || svc == nil {
+	if cfg.SnapshotOnly {
+		if cfg.StreamID != "" || cfg.SocketPath != "" || cfg.OnState != nil {
+			return nil, errors.New("snapshot cannot have viewer output")
+		}
+	} else if !displayStreamID.MatchString(cfg.StreamID) || !filepath.IsAbs(cfg.SocketPath) {
+		return nil, errors.New("invalid display output")
+	}
+	if udp == nil || svc == nil {
 		return nil, errors.New("invalid display pipeline configuration")
 	}
 	if cfg.DisplayID == 0 {
@@ -240,13 +261,17 @@ func (p *Pipeline) Start(ctx context.Context) (string, error) {
 			p.publishLocked("starting", "")
 		}
 	}
-	listener, err := openMediaSocket(cfg.SocketPath)
-	if err != nil {
-		p.mu.Unlock()
-		p.finish(nil, nil, err, "data-socket-failed")
-		return "", err
+	var err error
+	var listener *net.UnixListener
+	if !cfg.SnapshotOnly {
+		listener, err = openMediaSocket(cfg.SocketPath)
+		if err != nil {
+			p.mu.Unlock()
+			p.finish(nil, nil, err, "data-socket-failed")
+			return "", err
+		}
+		p.listener = listener
 	}
-	p.listener = listener
 	shouldOpen := !p.hidden && !p.demandPaused
 	p.mu.Unlock()
 
@@ -284,7 +309,9 @@ func (p *Pipeline) Start(ctx context.Context) (string, error) {
 	if codecDone != nil {
 		go p.runCodec(lifetime, codecDone)
 	}
-	go p.acceptSockets(listener)
+	if listener != nil {
+		go p.acceptSockets(listener)
+	}
 	go p.runIngress(lifetime, stream, epoch)
 	if stopping {
 		return "", context.Canceled
@@ -423,11 +450,7 @@ func (p *Pipeline) openStream(parent context.Context, cfg PipelineConfig) (_ *ph
 		}
 		_, audioOut, err := audioSvc.StartAudioStreamWithOffer(ctx, audioReq, audioOffer)
 		if err != nil {
-			var cdErr *coredevice.Error
-			if !errors.As(err, &cdErr) {
-				// Timeout or transport loss after send may have started the stream on iOS.
-				stream.addStreamID(audioSessionID)
-			}
+			stream.startFailed("display-audio", audioSessionID, err)
 			return nil, nil, err
 		}
 		audioAnswer := ParseAudioAnswer(audioOut, audioSessionID)
@@ -447,16 +470,14 @@ func (p *Pipeline) openStream(parent context.Context, cfg PipelineConfig) (_ *ph
 	}
 	_, output, err := p.svc.StartVideoStreamWithOffer(ctx, req, offer)
 	if err != nil {
-		var cdErr *coredevice.Error
-		if !errors.As(err, &cdErr) {
-			stream.addStreamID(sessionID)
-		}
+		stream.startFailed("display-video", sessionID, err)
 		return nil, nil, err
 	}
 	videoStopID := ParseStreamRemoteSSRC(output, sessionID)
 	stream.addStreamID(videoStopID)
 	stream.answer, err = ParseVideoAnswer(output)
 	if err != nil {
+		slog.Debug("bridge.service", "service", "display-video", "reason", "invalid-answer")
 		return nil, nil, err
 	}
 	if stream.answer.RemoteSSRC == 0 {
@@ -552,6 +573,12 @@ func (p *Pipeline) closeStream(ctx context.Context, stream *phoneStream) error {
 	return err
 }
 
+// A paused viewer needs no new stream. An agent waiting for a picture
+// still does, e.g. when the phone unlocks during the viewer grace period.
+func (p *Pipeline) wantsIngressLocked() bool {
+	return !p.demandPaused || p.pictureReady != nil
+}
+
 // runIngress exclusively owns RTP/RTCP UDP I/O so codec work never stalls
 // packet reception or causes gVisor UDP queue drops.
 func (p *Pipeline) runIngress(ctx context.Context, stream *phoneStream, epoch uint64) {
@@ -593,7 +620,7 @@ func (p *Pipeline) runIngress(ctx context.Context, stream *phoneStream, epoch ui
 	defer clear(packet)
 	for ctx.Err() == nil {
 		p.mu.Lock()
-		stopping, hidden, demandPaused, current, cfg := p.stopping, p.hidden, p.demandPaused, p.epoch, p.cfg
+		stopping, hidden, wanted, current, cfg := p.stopping, p.hidden, p.wantsIngressLocked(), p.epoch, p.cfg
 		p.mu.Unlock()
 		if stopping {
 			return
@@ -605,7 +632,7 @@ func (p *Pipeline) runIngress(ctx context.Context, stream *phoneStream, epoch ui
 			}
 			stream = nil
 		}
-		if hidden || (stream == nil && demandPaused) {
+		if hidden || (stream == nil && !wanted) {
 			select {
 			case <-p.wake:
 			case <-ctx.Done():
@@ -618,7 +645,7 @@ func (p *Pipeline) runIngress(ctx context.Context, stream *phoneStream, epoch ui
 			p.needInboundKey.Store(false)
 			openCtx, cancelOpen := context.WithCancel(ctx)
 			p.mu.Lock()
-			if p.stopping || p.hidden || p.demandPaused || p.epoch != epoch {
+			if p.stopping || p.hidden || !p.wantsIngressLocked() || p.epoch != epoch {
 				p.mu.Unlock()
 				cancelOpen()
 				continue
@@ -632,7 +659,7 @@ func (p *Pipeline) runIngress(ctx context.Context, stream *phoneStream, epoch ui
 			p.mu.Lock()
 			p.cancelOpen = nil
 			stopping := p.stopping
-			superseded := canceled || stopping || p.hidden || p.demandPaused || p.epoch != epoch
+			superseded := canceled || stopping || p.hidden || !p.wantsIngressLocked() || p.epoch != epoch
 			if err == nil && !superseded {
 				p.stream = stream
 			}
@@ -846,12 +873,15 @@ func (p *Pipeline) handleAccessUnit(item queuedAccessUnit) {
 		if p.picture.width != 0 {
 			p.generation++
 			p.width, p.height = 0, 0
-			p.clearLatestLocked()
 		}
 		p.forceKey = true
 	}
 	oldPic := p.picture
 	p.picture, p.pictureAt = picture, item.at
+	// Satisfy any still-pending refresh before waking readers. A reader
+	// with a later freshness boundary will request another picture.
+	p.needInboundKey.Store(false)
+	p.signalPictureLocked()
 	p.mu.Unlock()
 	oldPic.release()
 	if dimChanged {
@@ -1026,12 +1056,10 @@ func (p *Pipeline) acceptSockets(listener *net.UnixListener) {
 		p.socket = socket
 		p.forceKey = true
 		p.lastEncodedAt = time.Time{}
-		needKey := !p.picture.valid() && !p.hidden && !p.demandPaused
 		p.mu.Unlock()
 		p.closeEncoder()
-		if needKey {
-			p.needInboundKey.Store(true)
-		}
+		// Ingress already requests keyframes until the first one arrives.
+		// Attaching a viewer only requires a local IDR.
 		p.signalEncode()
 		go p.readACKs(socket)
 	}
@@ -1090,7 +1118,7 @@ func (p *Pipeline) ApplyDemand(maxLongSide, maxFPS *int, active *bool) {
 	}
 	pauseChanged := nextPaused != prevPaused
 
-	var closeEnc, needInbound, signalEnc bool
+	var closeEnc, signalEnc bool
 	if profileChanged {
 		if !pauseChanged && !nextPaused && longSide != p.cfg.MaxLongSide && p.width != 0 {
 			width, height := scaledDimensions(p.picture.width, p.picture.height, longSide, true)
@@ -1110,7 +1138,7 @@ func (p *Pipeline) ApplyDemand(maxLongSide, maxFPS *int, active *bool) {
 	if pauseChanged {
 		p.demandPaused = nextPaused
 		if nextPaused {
-			if p.cancelOpen != nil {
+			if !p.wantsIngressLocked() && p.cancelOpen != nil {
 				p.cancelOpen()
 				p.cancelOpen = nil
 			}
@@ -1130,7 +1158,6 @@ func (p *Pipeline) ApplyDemand(maxLongSide, maxFPS *int, active *bool) {
 			p.forceKey = true
 			p.lastEncodedAt = time.Time{}
 			p.nextEncode = time.Time{}
-			needInbound = !p.picture.valid()
 			if p.done != nil {
 				p.publishLocked("starting", "")
 			}
@@ -1144,9 +1171,6 @@ func (p *Pipeline) ApplyDemand(maxLongSide, maxFPS *int, active *bool) {
 	p.mu.Unlock()
 	if closeEnc {
 		p.closeEncoder()
-	}
-	if needInbound {
-		p.needInboundKey.Store(true)
 	}
 	if signalEnc {
 		p.signalEncode()
@@ -1183,75 +1207,112 @@ func (p *Pipeline) RequestKeyframe() {
 	p.forceKey = true
 	p.lastEncodedAt = time.Time{}
 	p.nextEncode = time.Time{}
-	needInbound := !p.picture.valid() && !p.hidden && !p.demandPaused
-	p.mu.Unlock()
-	if needInbound {
+	if !p.picture.valid() && !p.hidden && !p.demandPaused {
 		p.needInboundKey.Store(true)
 	}
+	p.mu.Unlock()
 	p.signalEncode()
 }
 
-// LatestFrame materializes RGBA and JPEG only on demand for agent observation,
-// keeping normal Live View streaming completely free of CPU pixel conversions.
-func (p *Pipeline) LatestFrame(maxAge time.Duration) (*VideoFrame, bool) {
+// WaitFrame returns a private copy of a recent decoded picture. A static
+// screen may have no recent deltas. Request an inbound keyframe in that case,
+// independent of viewer encoding and ACKs. Never cross a privacy reset.
+func (p *Pipeline) WaitFrame(ctx context.Context, since time.Time, maxAge time.Duration) (*VideoFrame, bool) {
 	p.mu.Lock()
-	if p.hidden || p.stopping {
+	epoch := p.epoch
+	// Give RTCP time to request both a picture and a full refresh. If an
+	// established stream stays silent, let its sole ingress loop replace it
+	// once. Never start a second producer beside the viewer.
+	var retry <-chan time.Time
+	canRestart := p.stream != nil
+	for {
+		if p.stopping || p.hidden || p.epoch != epoch || ctx.Err() != nil {
+			p.mu.Unlock()
+			return nil, false
+		}
+		if p.picture.valid() && !p.pictureAt.Before(since) && time.Since(p.pictureAt) <= maxAge {
+			break
+		}
+		if canRestart {
+			retry = time.After(3 * keyframeInterval)
+			canRestart = false
+		}
+		if p.pictureReady == nil {
+			p.pictureReady = make(chan struct{})
+			p.needInboundKey.Store(true)
+			if p.demandPaused && p.stream == nil {
+				select {
+				case p.wake <- struct{}{}:
+				default:
+				}
+			}
+		}
+		ready := p.pictureReady
 		p.mu.Unlock()
-		return nil, false
-	}
-	if p.latest != nil && time.Since(p.latest.CapturedAt) <= maxAge &&
-		!p.pictureAt.After(p.latest.CapturedAt.Add(100*time.Millisecond)) {
-		latest := *p.latest
-		latest.RGBA = bytes.Clone(latest.RGBA)
-		latest.JPEG = bytes.Clone(latest.JPEG)
-		p.mu.Unlock()
-		return &latest, true
-	}
-	if !p.picture.valid() || time.Since(p.pictureAt) > maxAge {
-		p.mu.Unlock()
-		return nil, false
+		select {
+		case <-ready:
+		case <-retry:
+			retry = nil
+			epoch = p.restartStalled(ctx, ready, epoch)
+		case <-ctx.Done():
+		}
+		p.mu.Lock()
+		if ctx.Err() != nil && p.pictureReady == ready {
+			p.signalPictureLocked()
+			if !p.wantsIngressLocked() && p.cancelOpen != nil {
+				p.cancelOpen()
+			}
+		}
 	}
 	pic := p.picture.retain()
+	capturedAt, displayID, rotation := p.pictureAt, p.cfg.DisplayID, p.cfg.Rotation
+	p.mu.Unlock()
 	if !pic.valid() {
-		p.mu.Unlock()
 		return nil, false
 	}
-	epoch := p.epoch
-	capturedAt := p.pictureAt
-	displayID := p.cfg.DisplayID
-	rotation := p.cfg.Rotation
-	p.mu.Unlock()
 	defer pic.release()
 
+	// OCR consumes RGBA directly. Encode the agent-sized JPEG once, in phone.
 	width, height := scaledDimensions(pic.width, pic.height, 1920, false)
 	rgba, err := pic.materializeRGBA(width, height)
-	if err != nil {
-		return nil, false
-	}
-	jpeg, err := snapshotJPEG(decodedPicture{rgba: rgba, width: width, height: height})
-	if err != nil {
-		clear(rgba)
-		return nil, false
-	}
-
 	p.mu.Lock()
-	if p.hidden || p.stopping || p.epoch != epoch {
-		p.mu.Unlock()
+	defer p.mu.Unlock()
+	if err != nil || ctx.Err() != nil || p.hidden || p.stopping || p.epoch != epoch {
 		clear(rgba)
-		clear(jpeg)
 		return nil, false
 	}
-	p.clearLatestLocked()
-	p.latest = &VideoFrame{
-		JPEG: jpeg, RGBA: rgba, Width: width, Height: height,
+	return &VideoFrame{
+		RGBA: rgba, Width: width, Height: height,
 		DisplayID: displayID, Rotation: rotation, CapturedAt: capturedAt,
+	}, true
+}
+
+// Take the codec lock first so we cannot drain or discard the replacement
+// stream's first keyframe while retiring the old decoder.
+func (p *Pipeline) restartStalled(ctx context.Context, ready chan struct{}, epoch uint64) uint64 {
+	p.codecMu.Lock()
+	defer p.codecMu.Unlock()
+	p.mu.Lock()
+	// A new frame or a privacy transition can win the timer race.
+	if p.pictureReady != ready || p.epoch != epoch || p.stream == nil ||
+		p.hidden || p.stopping || ctx.Err() != nil {
+		p.mu.Unlock()
+		return epoch
 	}
-	out := &VideoFrame{
-		JPEG: bytes.Clone(jpeg), RGBA: bytes.Clone(rgba), Width: width, Height: height,
-		DisplayID: displayID, Rotation: rotation, CapturedAt: capturedAt,
-	}
+	old := p.restartVisibleLocked()
+	epoch = p.epoch
 	p.mu.Unlock()
-	return out, true
+	old.release()
+	p.decoder.close()
+	p.encoder.close()
+	return epoch
+}
+
+func (p *Pipeline) signalPictureLocked() {
+	if p.pictureReady != nil {
+		close(p.pictureReady)
+		p.pictureReady = nil
+	}
 }
 
 func (p *Pipeline) SetPrivacyHidden(state, reason string) {
@@ -1289,6 +1350,13 @@ func (p *Pipeline) ResumeVisible(displayID uint64, rotation int) {
 		return
 	}
 	p.cfg.DisplayID, p.cfg.Rotation, p.hidden = displayID, rotation, false
+	oldPic := p.restartVisibleLocked()
+	p.mu.Unlock()
+	oldPic.release()
+	p.closeCodecs()
+}
+
+func (p *Pipeline) restartVisibleLocked() decodedPicture {
 	p.generation++
 	oldPic := p.resetStreamLocked()
 	if p.done != nil {
@@ -1298,13 +1366,11 @@ func (p *Pipeline) ResumeVisible(displayID uint64, rotation int) {
 			p.publishLocked("starting", "")
 		}
 	}
-	p.mu.Unlock()
-	oldPic.release()
-	p.closeCodecs()
+	return oldPic
 }
 
 func (p *Pipeline) resetStreamLocked() decodedPicture {
-	p.clearLatestLocked()
+	p.signalPictureLocked()
 	oldPic := p.picture
 	p.picture = decodedPicture{}
 	p.pictureAt, p.lastEncodedAt = time.Time{}, time.Time{}
@@ -1326,14 +1392,6 @@ func (p *Pipeline) resetStreamLocked() decodedPicture {
 	default:
 	}
 	return oldPic
-}
-
-func (p *Pipeline) clearLatestLocked() {
-	if p.latest != nil {
-		clear(p.latest.RGBA)
-		clear(p.latest.JPEG)
-		p.latest = nil
-	}
 }
 
 func (p *Pipeline) Stop(ctx context.Context) error {

@@ -1108,7 +1108,7 @@ export const computerAppIntegrations = [
           title: "Act",
           effect: "write",
           description:
-            "Act on the latest observation, then observe again. Use only advertised actions and navigation buttons. Launch an opaque appId returned by installed_apps. Locked and protected screens cannot be operated.",
+            'Act on the latest observation, then observe again. Use only advertised actions and navigation buttons. Launch an opaque appId returned by installed_apps. If the iPhone is locked and unlock is advertised, run {"type":"unlock","passcode":"..."} alone using only an owner-supplied passcode (never guess or retry after a rejection).',
           inputSchema: iphoneScreenActParamsJsonSchema,
           outputSchema: null,
         },

@@ -32,7 +32,7 @@ interface Pending {
   readonly method: string;
 }
 function mayHaveEffect(method: string): boolean {
-  return method === "phone.perform" || method === "session.close";
+  return method === "phone.perform" || method === "phone.unlock" || method === "session.close";
 }
 const responseSchema = z.strictObject({
   kind: z.literal("response"),
@@ -169,7 +169,7 @@ export class IphoneBridgeClient implements IphoneNativeTransport {
           }
           try {
             const failure = failedSchema.safeParse(value);
-            if (failure.success && method !== "phone.perform")
+            if (failure.success && method !== "phone.perform" && method !== "phone.unlock")
               reject(new IphoneServiceError(failure.data.error.code, failure.data.error.effect));
             else {
               const parsed = result.parse(value);

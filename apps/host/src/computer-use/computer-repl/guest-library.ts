@@ -107,6 +107,7 @@ export const computerGuestLibrary = String.raw`
     launch(appId) {return this.act([{type:"launch",appId}]);}
     scroll(value,direction,amount=1) {return this.act([{type:"scroll",target:target(value),direction,amount}]);}
     wake() {return this.act([{type:"wake"}]);}
+    unlock(passcode) {return this.act([{type:"unlock",passcode}]);}
     wait(ms) {return this.act([{type:"wait",ms}]);}
   }
   globalThis.phone = async query => {
@@ -143,7 +144,7 @@ export const computerGuestLibrary = String.raw`
       "Computer script globals: await target (the app or phone named in the tool call), print(...values), sleep(ms), help(). Legacy app(query, {computer}), apps(), phone(query) and phones() reach the same target.",
       "App: id, name, computer; await windows() to list windows, await window(windowId) to bind one, or await window() for the default.",
       "Window: tabId, windowId, title; observe({screenshot,emit}), click(target,{button,count}), type(text,{into}), key(keys), setValue(index,value), scroll(target,direction,amount), act(actions).",
-      "Phone: tabId, id, name, computerId, definitionId, platform, navigation, actions, access, blocked; observe(), act(actions), tap(target), longPress(target,durationMs), swipe(from,to,durationMs), drag(from,to,durationMs), type(text,{into}), clear(target), navigate(to), installedApps({query,limit,offset}), launch(appId), scroll(target,direction,amount), wake(), wait(ms), release().",
+      "Phone: tabId, id, name, computerId, definitionId, platform, navigation, actions, access, blocked; observe(), act(actions), tap(target), longPress(target,durationMs), swipe(from,to,durationMs), drag(from,to,durationMs), type(text,{into}), clear(target), navigate(to), installedApps({query,limit,offset}), launch(appId), scroll(target,direction,amount), wake(), unlock(passcode), wait(ms), release().",
       "Await actions. Observe before using indices or coordinates. Targets can be an index or [x,y]. Use only actions offered by that phone.",
       "A scroll's amount is how many steps it scrolls (three lines each in a Mac app, one swipe each on a phone), a whole number from 1 to 20.",
     ].join("\n"));

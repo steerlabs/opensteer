@@ -211,13 +211,12 @@ func (a mediaPipelineAdapter) RequestKeyframe() {
 	a.pipeline.RequestKeyframe()
 }
 
-func (a mediaPipelineAdapter) LatestFrame(maxAge time.Duration) (*phone.MediaFrame, bool) {
-	frame, ok := a.pipeline.LatestFrame(maxAge)
+func (a mediaPipelineAdapter) WaitFrame(ctx context.Context, since time.Time, maxAge time.Duration) (*phone.MediaFrame, bool) {
+	frame, ok := a.pipeline.WaitFrame(ctx, since, maxAge)
 	if !ok || frame == nil {
 		return nil, false
 	}
 	return &phone.MediaFrame{
-		JPEG:       frame.JPEG,
 		RGBA:       frame.RGBA,
 		Width:      frame.Width,
 		Height:     frame.Height,
@@ -241,12 +240,13 @@ func (a mediaPipelineAdapter) Stop(ctx context.Context) error {
 
 func newMediaPipeline(life context.Context, session *phone.Session, cfg phone.MediaPipelineConfig) (phone.MediaPipeline, error) {
 	mediaCfg := media.PipelineConfig{
-		StreamID:    cfg.StreamID,
-		DisplayID:   cfg.DisplayID,
-		Rotation:    cfg.Rotation,
-		MaxLongSide: cfg.MaxLongSide,
-		MaxFPS:      cfg.MaxFPS,
-		SocketPath:  cfg.SocketPath,
+		SnapshotOnly: cfg.SnapshotOnly,
+		StreamID:     cfg.StreamID,
+		DisplayID:    cfg.DisplayID,
+		Rotation:     cfg.Rotation,
+		MaxLongSide:  cfg.MaxLongSide,
+		MaxFPS:       cfg.MaxFPS,
+		SocketPath:   cfg.SocketPath,
 	}
 	if cfg.OnState != nil {
 		onState := cfg.OnState

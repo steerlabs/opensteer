@@ -20,9 +20,10 @@ const (
 	DisplayUnknown           Reason = "screen-state-unknown"
 	AppUnavailable           Reason = "app-not-launchable"
 	NativeLimit              Reason = "native-limit-exceeded"
+	PasscodeRejected         Reason = "passcode-rejected"
 )
 
-var screenReasons = []Reason{StaleObservation, OutcomeUnknown, DisplayUnsupported, GeometryUnavailable, AccessibilityUnavailable, UnsupportedText, UnsupportedClear, LockUnknown, WakeRequired, DisplayUnknown, AppUnavailable, NativeLimit}
+var screenReasons = []Reason{StaleObservation, OutcomeUnknown, DisplayUnsupported, GeometryUnavailable, AccessibilityUnavailable, UnsupportedText, UnsupportedClear, LockUnknown, WakeRequired, DisplayUnknown, AppUnavailable, NativeLimit, PasscodeRejected}
 
 type ScreenRef struct {
 	BindingToken string `json:"bindingToken"`
@@ -38,6 +39,10 @@ type PerformParams struct {
 	ObservationToken string   `json:"observationToken"`
 	GeometryRevision uint64   `json:"geometryRevision"`
 	Actions          []Action `json:"actions"`
+}
+type UnlockParams struct {
+	ScreenRef
+	Passcode string `json:"passcode"`
 }
 type AppsParams struct {
 	BindingToken string  `json:"bindingToken"`
@@ -194,6 +199,8 @@ func screenParams(method string) interface{} {
 		return &ObserveParams{}
 	case "phone.perform":
 		return &PerformParams{}
+	case "phone.unlock":
+		return &UnlockParams{}
 	case "phone.installedApps":
 		return &AppsParams{}
 	}
@@ -212,6 +219,10 @@ func validateScreenParams(v interface{}) error {
 		if !validScreenRef(p.ScreenRef) || !validID(p.ObservationToken) || p.GeometryRevision < 1 || p.GeometryRevision > 9007199254740991 || len(p.Actions) < 1 || len(p.Actions) > 32 {
 			return ErrProtocol
 		}
+	case *UnlockParams:
+		if !validScreenRef(p.ScreenRef) || !validPasscode(p.Passcode) {
+			return ErrProtocol
+		}
 	case *AppsParams:
 		if !validID(p.BindingToken) || p.NativeEpoch < 1 || p.NativeEpoch > 9007199254740991 || p.Limit < 1 || p.Limit > 100 || p.Offset < 0 || p.Offset > 10000 || (p.Filter != nil && len(*p.Filter) > 200) {
 			return ErrProtocol
@@ -222,4 +233,16 @@ func validateScreenParams(v interface{}) error {
 
 func ValidButton(s string) bool {
 	return oneOf(s, "home", "lock", "volumeUp", "volumeDown", "recents", "notifications", "quickSettings", "action", "siri")
+}
+
+func validPasscode(s string) bool {
+	if len(s) < 1 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }

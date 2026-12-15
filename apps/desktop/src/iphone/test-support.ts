@@ -188,6 +188,7 @@ export class FakeIphoneNative implements IphoneNativeTransport {
         };
         break;
       case "phone.perform":
+      case "phone.unlock":
         value = { effect: "submitted", completedSteps: 1, observationRequired: true };
         break;
     }
