@@ -994,7 +994,7 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
       await popup
         .getByText(
           usesNativeMessaging
-            ? "Open Opensteer on this Mac and sign in."
+            ? `Open Opensteer on ${process.platform === "darwin" ? "this Mac" : "this computer"} and sign in.`
             : "In Opensteer, open Settings → Chrome",
         )
         .waitFor();
