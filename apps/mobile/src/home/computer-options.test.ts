@@ -36,10 +36,9 @@ const computers = [
 describe("computerOptions", () => {
   it("names each computer on one line, Offline only when it is, and dims those that cannot take a task", () => {
     const options = computerOptions({
-      computers,
+      computers: { options: computers, selected: computers[0]! },
       disabledReason: null,
       onSelect: () => undefined,
-      selectedEnvironmentId: "env-home",
     });
     expect(options.map(({ disabled, label, selected }) => ({ disabled, label, selected }))).toEqual(
       [
@@ -54,14 +53,14 @@ describe("computerOptions", () => {
   it("keeps the chosen computer enabled even when it cannot take a task, and chooses only others", () => {
     const onSelect = vi.fn();
     const options = computerOptions({
-      computers,
+      computers: { options: computers, selected: computers[3]! },
       disabledReason: null,
       onSelect,
-      selectedEnvironmentId: "env-stopped",
     });
     const stopped = options.find(({ id }) => id === "env-stopped")!;
     expect(stopped).toMatchObject({ disabled: false, selected: true });
     stopped.onPress();
+    options.find(({ id }) => id === "env-temp-off")!.onPress();
     expect(onSelect).not.toHaveBeenCalled();
     options.find(({ id }) => id === "env-temp-on")!.onPress();
     expect(onSelect).toHaveBeenCalledWith("env-temp-on");
@@ -69,10 +68,9 @@ describe("computerOptions", () => {
 
   it("holds every other computer while another start holds the choice", () => {
     const options = computerOptions({
-      computers,
+      computers: { options: computers, selected: computers[0]! },
       disabledReason: "Wait for the current change to finish.",
       onSelect: () => undefined,
-      selectedEnvironmentId: "env-home",
     });
     expect(options.map(({ disabled }) => disabled)).toEqual([false, true, true, true]);
   });

@@ -14,29 +14,32 @@ import type {
 
 /** Ordinary picks still use the composer's usual selection history. A
  * deliberate switch also releases any previous workspace pin on this draft. */
-export function useDraftComputer(
+export function useDraftComputer<Choice extends { readonly environmentId: string }>(
   saved: WorkspaceDraftTarget | undefined,
   scope: string | null,
   environments: readonly EnvironmentSummary[],
 ) {
   const [choice, setChoice] = useState<{
-    environmentId: string;
+    pick: Choice;
     target: WorkspaceDraftTarget | undefined;
   } | null>(null);
   const target = choice ? choice.target : saved;
   const choose = useCallback(
-    (environmentId: string) => {
+    (pick: Choice) => {
+      const { environmentId } = pick;
       // Older Homes identify the workspace only while it is asleep. Newer
       // Homes also identify an online pick, before the user closes the draft.
-      const workspace = environments.some(
-        (env) =>
-          env.id === environmentId &&
-          env.runnerId &&
-          (env.managedWorkspace ||
-            (env.kind === "local" && !env.connected && env.can.wakeWorkspace)),
-      );
+      const workspace =
+        scope &&
+        environments.some(
+          (env) =>
+            env.id === environmentId &&
+            env.runnerId &&
+            (env.managedWorkspace ||
+              (env.kind === "local" && !env.connected && env.can.wakeWorkspace)),
+        );
       const target = workspace && scope ? { environmentId, scope } : undefined;
-      setChoice({ environmentId, target });
+      setChoice({ pick, target });
     },
     [environments, scope],
   );
@@ -45,11 +48,12 @@ export function useDraftComputer(
     [],
   );
   return {
+    pick: choice?.pick ?? null,
     chosenEnvironmentId: target
       ? target.scope === scope
         ? target.environmentId
         : null
-      : (choice?.environmentId ?? null),
+      : (choice?.pick.environmentId ?? null),
     target,
     choose,
     releaseWorkspace,
@@ -106,7 +110,7 @@ export function useWorkspaceWake(
 ): WakeNotice | null {
   const [attempt, setAttempt] = useState<WakeAttempt | null>(null);
   const request = useRef<WakeAttempt | null>(null);
-  const task = draft?.task;
+  const task = computer?.canWakeWorkspace || attempt?.sending ? draft?.task : undefined;
   const selected = task?.execution.selection ?? task?.execution.blocked;
   const account =
     selected &&

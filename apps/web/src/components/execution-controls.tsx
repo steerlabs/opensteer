@@ -12,13 +12,12 @@ import {
   routeOnAccount,
   selectionForModel,
   selectionForRoute,
-  type ExecutionComputer,
   type ExecutionRoute,
   type ExecutionSelection,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
 import { AccessModeControl, accessModeGlyph } from "./access-mode-control.js";
-import { ComputerLabel, ComputerPicker } from "./computer-picker.js";
+import { ComputerPicker, type ComputerPickerOptions } from "./computer-picker.js";
 import { Icon } from "./icon.js";
 import type { ExecutionAccess } from "./execution-settings.js";
 import { optionsSummary } from "@opensteer/client/host";
@@ -31,21 +30,6 @@ import {
   type ReviewedChoice,
 } from "./execution-review.js";
 
-export type ExecutionComputerControl =
-  | {
-      readonly computers: readonly ExecutionComputer[];
-      readonly kind: "picker";
-      readonly onSelect: (environmentId: string) => void;
-      readonly selectedEnvironmentId: string | null;
-    }
-  | {
-      readonly computer: Pick<
-        ExecutionComputer,
-        "agentsStopped" | "detail" | "environmentId" | "glyph" | "name" | "online"
-      >;
-      readonly kind: "label";
-    };
-
 interface ExecutionControlsProps {
   access?: ExecutionAccess | undefined;
   /**
@@ -54,7 +38,7 @@ interface ExecutionControlsProps {
    * so the picker keeps naming it and the composer stays blocked.
    */
   blocked?: ExecutionSelection | null;
-  computer?: ExecutionComputerControl | undefined;
+  computer?: ComputerPickerOptions;
   disabled?: boolean;
   /**
    * Applies a new selection (server call for an existing Thread, local state
@@ -264,21 +248,11 @@ export function ExecutionControls({
             : null
         }
       />
-      {computer?.kind === "picker" ? (
+      {computer ? (
         <ComputerPicker
-          computers={computer.computers}
+          {...computer}
           disabled={controlsDisabled}
-          onSelect={computer.onSelect}
-          selectedEnvironmentId={computer.selectedEnvironmentId}
           startingEnvironmentIds={startingEnvironmentIds}
-        />
-      ) : computer?.kind === "label" ? (
-        <ComputerLabel
-          computer={computer.computer}
-          starting={
-            computer.computer.environmentId !== undefined &&
-            startingEnvironmentIds?.has(computer.computer.environmentId) === true
-          }
         />
       ) : null}
       {access && accessWorthSeeing ? (

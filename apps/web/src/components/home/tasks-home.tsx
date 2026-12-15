@@ -6,8 +6,6 @@ import { useRef, useState, type ReactNode } from "react";
  * in the sidebar until Done.
  */
 export function TasksHome({
-  agentHome,
-  computer = null,
   composer,
   firstRun,
   header,
@@ -18,12 +16,7 @@ export function TasksHome({
   starters,
   startersHidden = false,
 }: {
-  /** Agent home's path on the Home computer; null until the Host says. */
-  readonly agentHome: string | null;
-  /** The selected execution computer, when chosen in the composer. */
-  readonly computer?: { readonly home: boolean; readonly name: string } | null;
   readonly composer: ReactNode;
-  /** No task yet: a line about where the agent works. */
   readonly firstRun: boolean;
   readonly header?: ReactNode;
   /** No AI account is connected yet. */
@@ -44,12 +37,6 @@ export function TasksHome({
   if (!holding && held !== null) setHeld(null);
   else if (holding && held === null) setHeld(starters);
   const shown = startersHidden ? [] : holding ? (held ?? starters) : starters;
-  const locationLine =
-    computer && !computer.home
-      ? `Tasks start on ${computer.name}.`
-      : agentHome === null
-        ? "Tasks start on your main computer."
-        : `Tasks start on your main computer, in ${agentHome}.`;
   return (
     <div className={firstRun ? "thread tasks-home tasks-home--first" : "thread tasks-home"}>
       {header}
@@ -66,18 +53,12 @@ export function TasksHome({
         >
           <div className="tasks-home__hero">
             <h1 className="hero__title">What do you want to get done?</h1>
-            {firstRun ? (
+            {firstRun && needsAccount ? (
               <p className="hero__subtitle">
-                {locationLine}
-                {needsAccount ? (
-                  <>
-                    {" "}
-                    <button className="tasks-home__link" onClick={onConnectAccount} type="button">
-                      Connect an AI account
-                    </button>{" "}
-                    to start.
-                  </>
-                ) : null}
+                <button className="tasks-home__link" onClick={onConnectAccount} type="button">
+                  Connect an AI account
+                </button>{" "}
+                to start.
               </p>
             ) : null}
           </div>

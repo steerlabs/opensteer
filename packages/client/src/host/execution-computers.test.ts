@@ -962,6 +962,8 @@ describe("executionComputers", () => {
       harnesses,
     });
     expect(fellBackToDefault.environmentId).toBe("env-home");
+    expect(fellBackToDefault.computers.selected?.environmentId).toBe("env-home");
+    expect(fellBackToDefault.computers.options).toEqual([fellBackToDefault.computers.selected]);
     expect(fellBackToDefault.blocked).toBeNull();
     expect(fellBackToDefault.selection).toMatchObject({
       environmentId: "env-home",
@@ -982,6 +984,18 @@ describe("executionComputers", () => {
       harnessInstanceId: homeClaudeId,
       modelSelection: { modelId: "sonnet", providerId: "anthropic" },
     });
+
+    // A stop can arrive before the computer's previously runnable catalog changes.
+    const stopped = resolveComposerExecution({
+      chosen: earlierHomeEntry,
+      environments: [{ ...homeEnv, agentsStoppedSince: "2026-10-01T09:45:00.000Z" }],
+      executionPreferences: { history: [] },
+      harnesses,
+    });
+    expect(stopped.computers.selected?.agentsStopped).toBe(true);
+    expect(stopped.runnable).toEqual([]);
+    expect(stopped.selection).toBeNull();
+    expect(stopped.blocked).toEqual(earlierHomeEntry);
 
     // A broken choice on the active computer itself still blocks rather than silently switching.
     const brokenOnActiveComputer = resolveComposerExecution({
@@ -1138,6 +1152,11 @@ describe("executionComputers", () => {
       machines,
     });
     expect(pinnedOffline.environmentId).toBe("env-asleep");
+    expect(pinnedOffline.computers.selected).toMatchObject({
+      environmentId: "env-asleep",
+      online: false,
+    });
+    expect(pinnedOffline.computers.options).toContain(pinnedOffline.computers.selected);
     expect(pinnedOffline.selection).toBeNull();
     expect(pinnedOffline.blocked).toEqual(selectionOn("env-asleep"));
     // Once removed completely, an explicit pick falls back cleanly to Home.

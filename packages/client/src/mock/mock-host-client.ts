@@ -15850,7 +15850,7 @@ function buildAssistantReply(prompt: string, steered: readonly string[] = []): s
   return [
     "## What I did",
     "",
-    `I worked through “${subject}” end to end on the main runner.`,
+    `I finished “${subject}”.`,
     "",
     "- Inspected the files before changing anything",
     "- Ran the checks in a sandboxed shell",

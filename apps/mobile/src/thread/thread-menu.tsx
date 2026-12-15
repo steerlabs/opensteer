@@ -24,6 +24,7 @@ interface ThreadMenuProps {
   readonly children: ReactNode;
   /** The children already set `ThreadMenuChevron` beside the title's first line. */
   readonly chevronInChildren?: boolean;
+  readonly computerName?: string | undefined;
   readonly connectionLabel?: string | null;
   readonly deploymentId: string;
   /** What the place drawing the title adds, after everything the conversation offers. */
@@ -157,7 +158,8 @@ function Menu(
       ]
     : [];
   const state = props.connectionLabel ?? task?.word ?? null;
-  const label = [title, state].filter(Boolean).join(", ");
+  const computer = props.computerName ? `Runs on ${props.computerName}` : null;
+  const label = [title, props.connectionLabel ? null : computer, state].filter(Boolean).join(", ");
   return (
     <>
       {props.stop?.sheet}
@@ -212,7 +214,7 @@ function Menu(
           voice ? [] : stopAction,
           props.extraActions ?? [],
         ]}
-        title={menuHeading(props)}
+        title={menuHeading(props, computer)}
         triggerRef={trigger}
         triggerStyle={[styles.trigger, { maxWidth: props.maxWidth }]}
       >
@@ -229,9 +231,9 @@ export function ThreadMenuChevron(): ReactNode {
 }
 
 /** Where the bar shortens things: the whole name or who asked, and any blocker. */
-function menuHeading(props: ThreadMenuProps): string {
+function menuHeading(props: ThreadMenuProps, computer: string | null): string {
   const { task, title } = props;
-  return [task === null ? title : `From ${task.requester} · ${task.word}`, task?.detail]
+  return [task === null ? title : `From ${task.requester} · ${task.word}`, task?.detail, computer]
     .filter(Boolean)
     .join("\n");
 }

@@ -1374,7 +1374,7 @@ describe("Mobile Linux workspace settings", () => {
     expect(linux("connect")).toMatchObject({ detail: "Your last connection request expired." });
     await update({ device: "online" });
     expect(linux("device")).toMatchObject({ label: "Connected to Opensteer", tone: "good" });
-    expect(linux("device")).toMatchObject({ detail: expect.stringContaining("tap +") });
+    expect(linux("device")).toMatchObject({ detail: expect.stringContaining("tap Run on") });
     expect(linux("device")).toMatchObject({
       detail: expect.stringContaining("Choose AI to sign in on Linux"),
     });

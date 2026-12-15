@@ -50,6 +50,7 @@ export interface ExecutionComputer {
   readonly canExecuteTasks: boolean;
   /** The owner can request wake. This alone never permits a task. */
   readonly canWakeWorkspace?: true;
+  readonly managedWorkspace?: true;
   readonly detail: string;
   readonly environmentId: string;
   readonly glyph: ComputerGlyph;
@@ -239,8 +240,8 @@ export function showTaskComputerLabel(input: {
  * Which computer a new-task composer is aimed at: an explicit pick this visit
  * (kept pinned while that computer still exists, even if it disconnects, so
  * Send blocks instead of silently switching to another computer's files and
- * accounts), else the remembered selection's computer when still connected and
- * taking tasks, else the Home (`kind === "main"`).
+ * accounts), else the remembered selection's computer when still connected,
+ * else the Home (`kind === "main"`).
  */
 export function resolveComposerEnvironmentId(input: {
   readonly chosen: ExecutionSelection | null;
@@ -253,23 +254,31 @@ export function resolveComposerEnvironmentId(input: {
     environmentId && input.environments.some((candidate) => candidate.id === environmentId)
       ? environmentId
       : null;
-  const runnable = (environmentId: string | null | undefined): string | null => {
-    const environment = environmentId
-      ? input.environments.find((candidate) => candidate.id === environmentId)
-      : undefined;
-    return environment && takesNewTasks(environment) ? environment.id : null;
-  };
   return (
     present(input.chosenEnvironmentId) ??
     present(input.chosen?.environmentId) ??
-    runnable(input.remembered?.environmentId) ??
+    input.environments.find(
+      (environment) => environment.id === input.remembered?.environmentId && environment.connected,
+    )?.id ??
     input.environments.find((environment) => environment.kind === "main")?.id ??
     input.environments.find((environment) => environment.can.executeTasks)?.id ??
     null
   );
 }
 
+/** The picker and the model list must describe the same destination, even when it goes offline. */
+export interface ComposerComputers {
+  readonly options: readonly ExecutionComputer[];
+  readonly selected: ExecutionComputer | null;
+}
+
+/** An unavailable destination stays visible so the person can switch away from it. */
+export function canStartTaskOnComputer(computer: ExecutionComputer): boolean {
+  return computer.online && computer.canExecuteTasks && !computer.agentsStopped;
+}
+
 export interface ComposerExecutionState {
+  readonly computers: ComposerComputers;
   readonly blocked: ExecutionSelection | null;
   readonly blockedPlacement: ThreadPlacementOption | null;
   readonly environmentId: string | null;
@@ -315,11 +324,14 @@ export function resolveComposerExecution(
     ...(input.machines ? { machines: input.machines } : {}),
     remembered,
   });
-  const activeEnvironment =
-    environmentId !== null
-      ? (input.environments.find((candidate) => candidate.id === environmentId) ?? null)
-      : null;
-  const environmentTakingTasks = activeEnvironment === null || takesNewTasks(activeEnvironment);
+  const options = executionComputers({
+    environments: input.environments,
+    localRunner,
+    machines: input.machines ?? [],
+    selectedEnvironmentId: environmentId,
+  });
+  const selected = options.find((computer) => computer.environmentId === environmentId) ?? null;
+  const environmentTakingTasks = selected === null || canStartTaskOnComputer(selected);
   const placements =
     environmentId === null
       ? allPlacements
@@ -367,21 +379,13 @@ export function resolveComposerExecution(
   return {
     blocked,
     blockedPlacement,
+    computers: { options, selected },
     environmentId,
     placements,
     runnable,
     selectedPlacement,
     selection,
   };
-}
-
-/**
- * Whether a new task may be aimed at this computer: it must be connected,
- * matching the Host (`thread.create` / `opensteer_task_delegate`) and
- * `threadPlacementOptions`, which refuse creating new tasks on offline computers.
- */
-function takesNewTasks(environment: EnvironmentSummary): boolean {
-  return environment.connected;
 }
 
 function configuredForTasks(
@@ -408,6 +412,7 @@ function toExecutionComputer(
   return {
     agentsStopped,
     canExecuteTasks: environment.can.executeTasks,
+    ...(environment.managedWorkspace ? { managedWorkspace: true } : {}),
     ...(environment.can.wakeWorkspace &&
     !environment.connected &&
     (environment.kind !== "main" || environment.managedWorkspace) &&

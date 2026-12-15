@@ -1,14 +1,13 @@
-import type { ExecutionComputer } from "@opensteer/client/host";
+import { canStartTaskOnComputer, type ComposerComputers } from "@opensteer/client/host";
 import { computerSymbols } from "../screens/settings-model.js";
 import type { NativeMenuOption } from "../thread/composer-menu.js";
 
 /** The computers a new task could start on, when there is more than one to choose. */
 export interface HomeComputerChoice {
-  readonly computers: readonly ExecutionComputer[];
+  readonly computers: ComposerComputers;
   /** Why no other can be chosen now, such as another start holding the choice; null when one can. */
   readonly disabledReason: string | null;
   readonly onSelect: (environmentId: string) => void;
-  readonly selectedEnvironmentId: string | null;
 }
 
 /**
@@ -16,17 +15,15 @@ export interface HomeComputerChoice {
  * one is checked, and one that cannot take a task, or any other while the choice is held, dimmed.
  */
 export function computerOptions(choice: HomeComputerChoice): NativeMenuOption[] {
-  const selected =
-    choice.computers.find((computer) => computer.environmentId === choice.selectedEnvironmentId) ??
-    choice.computers[0];
-  return choice.computers.map((computer) => {
+  const { options, selected } = choice.computers;
+  return options.map((computer) => {
     const checked = computer.environmentId === selected?.environmentId;
+    const disabled =
+      !checked &&
+      (choice.disabledReason !== null ||
+        (!computer.canWakeWorkspace && !canStartTaskOnComputer(computer)));
     return {
-      disabled:
-        (choice.disabledReason !== null ||
-          (!computer.canExecuteTasks && !computer.canWakeWorkspace) ||
-          computer.agentsStopped) &&
-        !checked,
+      disabled,
       icon: computerSymbols[computer.glyph],
       id: computer.environmentId,
       label: computer.canWakeWorkspace
@@ -35,7 +32,7 @@ export function computerOptions(choice: HomeComputerChoice): NativeMenuOption[] 
           ? computer.name
           : `${computer.name} · Offline`,
       onPress: () => {
-        if (!checked) choice.onSelect(computer.environmentId);
+        if (!checked && !disabled) choice.onSelect(computer.environmentId);
       },
       selected: checked,
     };

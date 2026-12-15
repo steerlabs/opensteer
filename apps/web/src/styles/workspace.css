@@ -2900,10 +2900,11 @@
 
 /* ---- The menu under a conversation's name ---- */
 
-.popover--conversation-menu {
+.popover.popover--conversation-menu {
   display: flex;
   flex-direction: column;
   width: min(340px, calc(100vw - 24px));
+  max-height: min(560px, 84dvh);
   padding: 0;
   overflow: hidden;
 }
@@ -2912,6 +2913,7 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow-y: auto;
 }
 
 /* Its groups part with a rule between them, never above the first. */
@@ -2919,13 +2921,20 @@
   border-top: 1px solid var(--line);
 }
 
-/* The person's tasks to switch between, first under a conversation's name. */
+.conversation-menu > .picker__info {
+  padding: var(--space-10) var(--space-16);
+}
+
+/* The list scrolls in the room left by the current task and its actions. */
 .task-switcher {
   display: flex;
-  flex: none;
   flex-direction: column;
-  min-height: 0;
   padding: var(--space-6);
+}
+
+/* Leave room for a task and New task even in a short, docked window. */
+.task-switcher:has(.task-switcher__row) {
+  min-height: 8rem;
 }
 
 .task-switcher__list {
@@ -2950,6 +2959,10 @@
   --ring-bg: var(--fill-glass);
   position: relative;
   display: inline-grid;
+  flex: none;
+}
+
+.task-switcher .task-switcher__new {
   flex: none;
 }
 
@@ -5273,15 +5286,18 @@ html[data-row-sorting] * {
   height: 14px;
 }
 
-/* A narrow bar keeps the name readable: the mark's badge alone says it needs
-   the reader, the reason waits in the transcript, and the tasks' glance shows
-   one running mark and its count, leaving automations to its panel. It comes
-   after the rules it overrides. */
+/* A narrow bar keeps the task's connection status. The badge says when the
+   reader is needed, and the transcript holds other reasons for waiting. */
 @container conv-header-bar (max-width: 479px) {
   .conv-header__state,
-  .conv-header__cause,
+  .conv-header__cause:not(:has(.thread__connection-label)),
+  .thread__connection-name,
   .task-family-button__automations--separated {
     display: none;
+  }
+
+  .conv-header__cause:has(.thread__connection-label) {
+    min-width: min(72px, 40%);
   }
 
   .task-family-button__marks .task-mark + .task-mark {

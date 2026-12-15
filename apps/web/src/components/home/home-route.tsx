@@ -1,26 +1,12 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import {
-  isAbsoluteThreadFolder,
-  normalizeThreadFolder,
-  type ThreadAccessMode,
-} from "@opensteer/core";
+import { isAbsoluteThreadFolder, normalizeThreadFolder } from "@opensteer/core";
 import {
   accessModeConflict,
   accountGettingReady,
-  executionComputers,
-  resolveComposerExecution,
-  selectionForExecutionComputer,
-  type ExecutionComputer,
-  type ExecutionSelection,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
-import {
-  useClientConnection,
-  useDraftComputer,
-  useHomeSuggestions,
-  useWorkspaceWake,
-} from "@opensteer/client/react";
+import { useClientConnection, useHomeSuggestions, useWorkspaceWake } from "@opensteer/client/react";
 import { clientScopeKey } from "@opensteer/client/connections";
 import { useShell } from "../app-shell.js";
 import {
@@ -32,6 +18,7 @@ import {
 import { Composer, type ComposerSubmission } from "../composer.js";
 import { personalReferenceCandidates } from "../composer-reference-picker.js";
 import { ExecutionControls } from "../execution-controls.js";
+import { useNewTaskExecution } from "../use-new-task-execution.js";
 import { UsageNotice } from "../usage-notice.js";
 import { SignInInvite } from "../sign-in-invite.js";
 import { hostMessageOutbox } from "@opensteer/client/host";
@@ -51,54 +38,62 @@ type ComposerSuggestion = { readonly key: number; readonly text: string; readonl
 
 /** Home: what should your agent do, and the composer that starts it. */
 export function HomeRoute() {
-  const { hostClient, snapshot } = useShell();
+  const { snapshot } = useShell();
   const [params, setParams] = useSearchParams();
-  const navigate = useNavigate();
   const draftId = params.get("draft") ?? homeDraftId;
   const draftKey = composerDraftKeyFor(snapshot.deploymentId, snapshot.user?.id ?? null, {
     kind: "task",
     draftId,
   });
-  const hasDraftContent = useSyncExternalStore(composerDrafts.subscribeContent, () => {
-    const draft = draftKey && composerDrafts.read(draftKey);
-    return Boolean(draft && holdsContent(draft));
-  });
-  const { starters, dismiss } = useHomeSuggestions(hostClient);
   const rawFolderParam = params.get("folder");
   const initialFolder = rawFolderParam ? normalizeThreadFolder(rawFolderParam) : null;
-  const [suggestion, setSuggestion] = useState<ComposerSuggestion | null>(null);
-  const [suggestionDraftKey, setSuggestionDraftKey] = useState<string | null>(null);
   const clearFolderParam = () => {
     const next = new URLSearchParams(params);
     next.delete("folder");
     setParams(next, { replace: true });
   };
-  const [selectedComputer, setSelectedComputer] = useState<Pick<
-    ExecutionComputer,
-    "home" | "name"
-  > | null>(null);
+  return (
+    <HomeDraft
+      draftKey={draftKey}
+      folder={initialFolder}
+      key={draftKey ?? draftId}
+      onClearFolder={clearFolderParam}
+    />
+  );
+}
+
+interface HomeDraftProps {
+  readonly draftKey: string | null;
+  readonly folder: string | null;
+  readonly onClearFolder: () => void;
+}
+
+function HomeDraft(props: HomeDraftProps) {
+  const { hostClient, snapshot } = useShell();
+  const navigate = useNavigate();
+  const { draftKey } = props;
+  const [suggestion, setSuggestion] = useState<ComposerSuggestion | null>(null);
+  const hasDraftContent = useSyncExternalStore(composerDrafts.subscribeContent, () => {
+    const draft = draftKey && composerDrafts.read(draftKey);
+    return Boolean(draft && holdsContent(draft));
+  });
+  const { starters, dismiss } = useHomeSuggestions(hostClient);
   const firstRun =
     snapshot.tasks !== null &&
     snapshot.tasks.entries.length === 0 &&
     snapshot.activeTasks.length === 0;
   return (
     <TasksHome
-      agentHome={snapshot.personalSettings?.agentHome.path ?? null}
-      computer={selectedComputer}
       composer={
         <>
           <HomeAsks />
           <MainComputerHeldNotice />
           <NewTaskComposer
-            draftId={draftId}
-            folder={initialFolder}
-            key={draftKey ?? draftId}
-            onClearFolder={clearFolderParam}
-            onComputerChange={setSelectedComputer}
+            {...props}
             onSuggestionApplied={(key) =>
               setSuggestion((current) => (current?.key === key ? null : current))
             }
-            suggestion={suggestionDraftKey === draftKey ? suggestion : null}
+            suggestion={suggestion}
           />
         </>
       }
@@ -109,7 +104,6 @@ export function HomeRoute() {
       onConnectAccount={() => void navigate("/settings/ai")}
       onDismiss={dismiss}
       onSuggestion={(starter) => {
-        setSuggestionDraftKey(draftKey);
         setSuggestion((current) => ({
           key: (current?.key ?? 0) + 1,
           text: starter.text,
@@ -137,39 +131,20 @@ function placeholderFor(
 }
 
 function NewTaskComposer({
-  draftId,
+  draftKey,
   folder,
   onClearFolder,
-  onComputerChange,
   onSuggestionApplied,
   suggestion,
-}: {
-  readonly draftId: string;
-  readonly folder: string | null;
-  readonly onClearFolder: () => void;
-  readonly onComputerChange?: (computer: Pick<ExecutionComputer, "home" | "name"> | null) => void;
+}: HomeDraftProps & {
   readonly onSuggestionApplied: (key: number) => void;
   readonly suggestion: ComposerSuggestion | null;
 }) {
   const { nav } = useWorkspace();
-  const {
-    createThreadAndSend,
-    executionPreferences,
-    executionResourcesLoaded = true,
-    executionResourcesUnreadable = false,
-    hostClient,
-    localRunner = null,
-    openHarnessAuthentication,
-    refreshHarnessCatalog,
-    placements,
-    reconnecting = false,
-    rememberExecution,
-    snapshot,
-    startingEnvironmentIds,
-  } = useShell();
+  const shell = useShell();
+  const { createThreadAndSend, hostClient, snapshot } = shell;
   const { deploymentId } = snapshot;
   const userId = snapshot.user?.id ?? null;
-  const draftKey = composerDraftKeyFor(deploymentId, userId, { kind: "task", draftId });
   const { scope } = useClientConnection(hostClient.connection);
   const scopeKey = clientScopeKey(scope);
   const generation = useSyncExternalStore(composerDrafts.subscribe, () => {
@@ -212,60 +187,28 @@ function NewTaskComposer({
   const context = useComposerContext({ auto: true, draftKey, hostClient });
   const placeContext = useMemo(() => ({ context, hostClient }), [context, hostClient]);
   const canCreate = snapshot.can?.createTasks === true;
-  const [accessMode, setAccessMode] = useState<ThreadAccessMode>(executionPreferences.accessMode);
-  const [chosen, setChosen] = useState<ExecutionSelection | null>(null);
-  const { chosenEnvironmentId, target, choose, releaseWorkspace } = useDraftComputer(
-    draft?.workspaceTarget,
-    scopeKey,
-    snapshot.environments,
-  );
-  const execution = useMemo(
-    () =>
-      resolveComposerExecution({
-        chosen,
-        chosenEnvironmentId,
-        environments: snapshot.environments,
-        executionPreferences,
-        harnesses: snapshot.harnesses,
-        localRunner,
-        machines: snapshot.machines,
-        placements,
-      }),
-    [
-      chosen,
-      chosenEnvironmentId,
-      executionPreferences,
-      localRunner,
-      placements,
-      snapshot.environments,
-      snapshot.harnesses,
-      snapshot.machines,
-    ],
-  );
+  const agentHome = snapshot.personalSettings?.agentHome ?? null;
   const {
-    blocked,
+    accessMode,
+    controls,
+    execution,
+    selectComputer,
+    chosenEnvironmentId,
+    target,
+    releaseWorkspace,
+  } = useNewTaskExecution(shell, folder ? null : agentHome, {
+    scope: scopeKey,
+    target: draft?.workspaceTarget,
+  });
+  const {
     blockedPlacement,
     environmentId: activeEnvironmentId,
     placements: environmentPlacements,
     selectedPlacement,
     selection,
   } = execution;
-  const computers = useMemo(
-    () =>
-      executionComputers({
-        environments: snapshot.environments,
-        localRunner,
-        machines: snapshot.machines,
-        selectedEnvironmentId: activeEnvironmentId,
-      }),
-    [activeEnvironmentId, localRunner, snapshot.environments, snapshot.machines],
-  );
-  const activeComputer = useMemo(
-    () => computers.find((computer) => computer.environmentId === activeEnvironmentId) ?? null,
-    [activeEnvironmentId, computers],
-  );
-  const rawAgentHomePath = snapshot.personalSettings?.agentHome.path ?? null;
-  const agentHomePath = rawAgentHomePath ? normalizeThreadFolder(rawAgentHomePath) : null;
+  const activeComputer = execution.computers.selected;
+  const agentHomePath = agentHome ? normalizeThreadFolder(agentHome.path) : null;
   const folderOutsideHome = Boolean(
     folder &&
     isAbsoluteThreadFolder(folder) &&
@@ -278,25 +221,6 @@ function NewTaskComposer({
   const folderConfirmKey = folder ? `${activeEnvironmentId ?? ""}\0${folder}` : null;
   const [confirmedOutsideFolder, setConfirmedOutsideFolder] = useState<string | null>(null);
   const needsOutsideConfirm = folderOutsideHome && confirmedOutsideFolder !== folderConfirmKey;
-  const activeComputerHome = activeComputer?.home ?? null;
-  const activeComputerName = activeComputer?.name ?? null;
-  useEffect(() => {
-    onComputerChange?.(
-      activeComputerHome !== null && activeComputerName !== null
-        ? { home: activeComputerHome, name: activeComputerName }
-        : null,
-    );
-  }, [activeComputerHome, activeComputerName, onComputerChange]);
-  const selectComputer = (environmentId: string) => {
-    const next = selectionForExecutionComputer({
-      environmentId,
-      history: executionPreferences.history,
-      placements,
-    });
-    choose(environmentId);
-    setChosen(next);
-    if (next) rememberExecution({ selection: next });
-  };
   const wake = useWorkspaceWake(
     hostClient,
     resume ? null : activeComputer,
@@ -305,7 +229,7 @@ function NewTaskComposer({
     !resume
       ? {
           target,
-          home: computers.find((item) => item.home),
+          home: execution.computers.options.find((item) => item.home),
           select: selectComputer,
           task:
             draftKey && canCreate && !needsOutsideConfirm && !previousLogin
@@ -333,7 +257,7 @@ function NewTaskComposer({
     onSuggestionApplied(suggestion.key);
     if (!applied) return;
     if (suggestion.home) {
-      const homeComputer = computers.find((computer) => computer.home === true);
+      const homeComputer = execution.computers.options.find((computer) => computer.home);
       if (homeComputer && activeEnvironmentId !== homeComputer.environmentId)
         selectComputer(homeComputer.environmentId);
     }
@@ -485,43 +409,7 @@ function NewTaskComposer({
             disabled={!canCreateThread}
             draftKey={draftKey}
             workspaceTarget={target}
-            footerExtras={
-              <ExecutionControls
-                access={{
-                  engine: selectedPlacement,
-                  mode: accessMode,
-                  onApply: (mode) => {
-                    setAccessMode(mode);
-                    rememberExecution({ accessMode: mode });
-                  },
-                }}
-                blocked={blocked}
-                computer={
-                  computers.length > 1
-                    ? {
-                        computers,
-                        kind: "picker",
-                        onSelect: selectComputer,
-                        selectedEnvironmentId: activeEnvironmentId,
-                      }
-                    : undefined
-                }
-                onApply={(next) => {
-                  if (!target) choose(next.environmentId);
-                  setChosen(next);
-                  rememberExecution({ selection: next });
-                }}
-                onAuthenticate={openHarnessAuthentication ?? undefined}
-                onRefresh={refreshHarnessCatalog}
-                placements={environmentPlacements}
-                preferences={executionPreferences}
-                reconnecting={reconnecting}
-                resourcesLoaded={executionResourcesLoaded}
-                resourcesUnreadable={executionResourcesUnreadable}
-                selection={selection}
-                startingEnvironmentIds={startingEnvironmentIds}
-              />
-            }
+            footerExtras={<ExecutionControls {...controls} />}
             inputRef={inputRef}
             key={editorVersion}
             onReloadDraft={() => {
@@ -539,7 +427,7 @@ function NewTaskComposer({
               resume
                 ? "Finish starting this task…"
                 : wake
-                  ? "Write a task for Linux…"
+                  ? "Write a task…"
                   : placeholderFor(selection !== null, blockedPlacement, canCreate)
             }
             references={(query) => personalReferenceCandidates(hostClient, query)}

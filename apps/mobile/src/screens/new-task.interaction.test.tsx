@@ -28,7 +28,6 @@ import {
   newTaskDraftKey,
   type ThreadDraftStore,
 } from "../client/thread-drafts.js";
-import type { HomeContextLine } from "../home/home-context-line.js";
 import { homeDraftId } from "../home/home-draft.js";
 import type { FirstMessageComposer } from "../thread/first-message.js";
 import type { HomeRoot } from "./new-task.js";
@@ -48,7 +47,6 @@ const harness = vi.hoisted(() => ({
   /** Each menu's way of telling the bar it is about to take over, by its trigger's label. */
   presents: new Map<string, () => void>(),
   composerProps: null as ComponentProps<typeof FirstMessageComposer> | null,
-  contextLineProps: null as ComponentProps<typeof HomeContextLine> | null,
   deploymentId: "",
   drafts: null as ThreadDraftStore | null,
   hostClient: null as MockHostClient | null,
@@ -90,6 +88,7 @@ vi.mock("react-native-reanimated", async () => {
 });
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardChatScrollView: () => null,
+  useKeyboardState: () => 0,
   useReanimatedKeyboardAnimation: () => ({ height: { value: 0 }, progress: { value: 0 } }),
 }));
 vi.mock("react-native-safe-area-context", () => ({
@@ -141,12 +140,13 @@ vi.mock("../thread/composer-bar.js", () => ({
     readonly accessory?: ReactNode;
     readonly field: ReactNode;
     readonly leading?: ReactNode;
+    readonly shape: "capsule" | "rounded";
   }) => (
-    <>
+    <div data-shape={props.shape}>
       {props.leading}
       {props.field}
       {props.accessory}
-    </>
+    </div>
   ),
   ComposerGlyph: () => null,
   composerLaneHeight: 48,
@@ -155,21 +155,10 @@ vi.mock("../thread/settings/engine-mark.js", () => ({ EngineMark: () => null }))
 vi.mock("../thread/usage-notice.js", () => ({ UsageNotice: () => null }));
 vi.mock("../thread/shelf/composer-shelf.js", () => ({ ComposerShelf: () => null }));
 vi.mock("../thread/shelf/place-sheet.js", () => ({ PlaceSheet: () => null }));
-vi.mock("../thread/shelf/place-menu.js", () => ({
-  placeMenuOptions: () => [],
-  placeReferenceSection: () => null,
-}));
+vi.mock("../thread/shelf/place-mark.js", () => ({ PlaceMark: () => null }));
 vi.mock("../thread/shelf/shelf-lane.js", () => ({
   askAbout: () => null,
   RestMark: () => null,
-}));
-vi.mock("../ui/composer-reference-picker.js", () => ({
-  activeReferenceQuery: () => null,
-  clearReference: (text: string) => text,
-  ComposerReferencePicker: () => null,
-  insertReference: (text: string) => text,
-  personalReferenceSections: () => [],
-  startReference: (text: string) => text,
 }));
 vi.mock("../platform/attachment-draft-files.js", () => ({
   copyFirstMessageDraftFileToThread: async () => undefined,
@@ -199,12 +188,6 @@ vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"
 vi.mock("../ui/action-line.js", () => ({
   ActionLine: (props: { readonly line: unknown }) => {
     harness.actionLines.push(props.line);
-    return null;
-  },
-}));
-vi.mock("../home/home-context-line.js", () => ({
-  HomeContextLine: (props: ComponentProps<typeof HomeContextLine>) => {
-    harness.contextLineProps = props;
     return null;
   },
 }));
@@ -246,7 +229,6 @@ vi.mock("../thread/first-message.js", async () => {
       harness.composerProps = props;
       return <actual.FirstMessageComposer {...props} />;
     },
-    FirstMessageInvitation: (props: { readonly context?: ReactNode }) => props.context ?? null,
   };
 });
 
@@ -267,7 +249,6 @@ afterEach(() => {
   harness.onEditorFocus.mockClear();
   harness.autoPage = null;
   harness.composerProps = null;
-  harness.contextLineProps = null;
   harness.menus.clear();
   harness.presents.clear();
   harness.drafts = null;
@@ -341,6 +322,12 @@ function plusMenu(): readonly MenuOption[] {
   );
 }
 
+function runOnMenu(): readonly MenuOption[] {
+  const trigger = document.querySelector('[data-menu^="Run on "]')?.getAttribute("data-menu");
+  if (!trigger) throw new Error("Expected a computer picker");
+  return harness.menus.get(trigger)!.flat();
+}
+
 describe("NewTaskPane computer selection", () => {
   it.each([
     { allowed: true, interactive: true, offer: true },
@@ -352,6 +339,7 @@ describe("NewTaskPane computer selection", () => {
       const { container, deploymentId, host, render, snapshot } = await loadHome();
       const linux = snapshot.environments.find((env) => env.name === "Alex's MacBook Pro")!;
       linux.name = "Linux workspace";
+      linux.managedWorkspace = true;
       linux.harnessAuthenticationAllowed = allowed;
       linux.harnessCatalogs = linux.harnessCatalogs.map((catalog): typeof catalog => ({
         connections: [],
@@ -368,7 +356,7 @@ describe("NewTaskPane computer selection", () => {
       await render();
       expect(harness.composerProps?.execution.runnable.length).toBeGreaterThan(0);
       await act(async () =>
-        plusMenu()
+        runOnMenu()
           .find((row) => row.id === linux.id)!
           .onPress(),
       );
@@ -395,43 +383,92 @@ describe("NewTaskPane computer selection", () => {
     },
   );
 
-  it("offers the computers in the composer's + menu, one line each, the chosen one checked", async () => {
-    const { container, render, snapshot } = await loadHome();
+  it("hides the picker when there is only one healthy computer", async () => {
+    const { container, host, render, snapshot } = await loadHome();
+    const main = snapshot.environments.find((env) => env.kind === "main")!;
+    vi.spyOn(host, "getSnapshot").mockReturnValue({
+      ...snapshot,
+      environments: [main],
+      harnesses: snapshot.harnesses.filter((harness) => harness.environmentId === main.id),
+    });
     await render();
-    const computers = plusMenu().filter((option) =>
-      snapshot.environments.some((environment) => environment.id === option.id),
-    );
-    expect(computers.length).toBeGreaterThan(1);
-    for (const option of computers) {
-      expect(option.label).not.toMatch(/\n|Home|Online/u);
-      expect(option.label).not.toBe("Copy folder path");
-    }
-    expect(computers.filter((option) => option.selected)).toHaveLength(1);
-    expect(plusMenu().some((option) => option.id === "copy-path")).toBe(false);
-    // On the main computer the bar names no computer, even while open.
-    const field = container.querySelector("textarea")!;
-    await act(async () => field.focus());
-    expect(harness.composerProps?.computers?.away).toBeNull();
-    expect(container.querySelector('[data-menu^="Runs on"]')).toBeNull();
+    await act(async () => container.querySelector("textarea")!.focus());
+    expect(plusMenu().some((item) => item.id === "add-reference")).toBe(true);
+    expect(plusMenu().some((item) => item.id === "run-on")).toBe(false);
+    expect(container.querySelector('[data-menu^="Run on "]')).toBeNull();
   });
 
-  it("names a computer that is not the main one beside the model while the bar is open", async () => {
-    const { container, render, snapshot } = await loadHome();
+  it("keeps a disconnected pick visible and lets the user switch away without losing the draft", async () => {
+    const { container, host, render, snapshot } = await loadHome();
+    const main = snapshot.environments.find((env) => env.kind === "main")!;
+    const laptop = snapshot.environments.find((env) => env.name === "Alex's MacBook Pro")!;
     await render();
-    const macBook = snapshot.environments.find((env) => env.name === "Alex's MacBook Pro")!;
+    await act(async () => {
+      harness.composerProps!.onChangeText("Review meeting notes");
+      runOnMenu()
+        .find((option) => option.id === laptop.id)!
+        .onPress();
+    });
+    await act(async () => host.setEnvironmentConnected(laptop.id, false));
+    expect(
+      container.querySelector('[data-menu="Run on Alex\'s MacBook Pro, Offline"]'),
+    ).not.toBeNull();
+    expect(runOnMenu().find((row) => row.selected)?.id).toBe(laptop.id);
+    expect(harness.composerProps?.execution.selection).toBeNull();
+    expect(harness.composerProps?.blocker?.choose).toBe(false);
     await act(async () =>
-      plusMenu()
-        .find((option) => option.id === macBook.id)!
+      runOnMenu()
+        .find((option) => option.id === main.id)!
         .onPress(),
     );
-    expect(harness.composerProps?.computers?.away).toBe("Alex's MacBook Pro");
-    // At rest the capsule stays one line; open, the pill says where the task will run.
-    expect(container.querySelector('[data-menu="Runs on Alex\'s MacBook Pro"]')).toBeNull();
+    expect(harness.composerProps?.execution.selection?.environmentId).toBe(main.id);
+    expect(container.querySelector("textarea")?.value).toBe("Review meeting notes");
+  });
+
+  it("offers the computer under the question, separate from message actions", async () => {
+    const { container, render, snapshot } = await loadHome();
+    await render();
+    const computers = runOnMenu();
+    expect(computers.length).toBeGreaterThan(1);
+    expect(plusMenu().some((item) => item.id === "run-on")).toBe(false);
+    for (const option of computers) {
+      expect(snapshot.environments.some((env) => env.id === option.id)).toBe(true);
+      expect(plusMenu().some((item) => item.id === option.id)).toBe(false);
+      expect(option.label).not.toMatch(/\n|Home|Online/u);
+    }
+    expect(computers.filter((option) => option.selected)).toHaveLength(1);
+    const invitation = container.querySelector('[data-testid="stage-invitation"]')!;
+    expect(invitation.textContent).toContain("What do you want to get done?");
+    expect(invitation.querySelector('[data-menu="Run on Mac mini"]')).not.toBeNull();
+    expect(plusMenu().some((option) => option.id === "copy-path")).toBe(false);
+  });
+
+  it("shows the selected computer before and during editing and switches back without replacing the field", async () => {
+    const { container, render, snapshot } = await loadHome();
+    await render();
+    const main = snapshot.environments.find((env) => env.kind === "main")!;
+    const other = snapshot.environments.find((env) => env.name === "Alex's MacBook Pro")!;
     const field = container.querySelector("textarea")!;
+    await act(async () =>
+      runOnMenu()
+        .find((option) => option.id === other.id)!
+        .onPress(),
+    );
+    expect(container.textContent).toContain("Run on Alex's MacBook Pro");
     await act(async () => field.focus());
-    expect(container.querySelector('[data-menu="Runs on Alex\'s MacBook Pro"]')).not.toBeNull();
+    expect(container.querySelectorAll('[data-menu^="Run on "]')).toHaveLength(1);
+    expect(container.querySelector('[data-shape="rounded"] [data-menu^="Run on "]')).toBeNull();
+    expect(runOnMenu().find((choice) => choice.selected)?.id).toBe(other.id);
+    await act(async () =>
+      runOnMenu()
+        .find((choice) => choice.id === main.id)!
+        .onPress(),
+    );
+    expect(container.querySelector("textarea")).toBe(field);
+    expect(container.textContent).toContain("Run on Mac mini");
+    expect(runOnMenu().find((choice) => choice.selected)?.id).toBe(main.id);
     await act(async () => field.blur());
-    expect(container.querySelector('[data-menu="Runs on Alex\'s MacBook Pro"]')).toBeNull();
+    expect(container.querySelectorAll('[data-menu^="Run on "]')).toHaveLength(1);
   });
 
   it("creates the task on the computer the composer shows even when Send runs before rememberExecution resolves", async () => {
@@ -466,9 +503,9 @@ describe("NewTaskPane computer selection", () => {
 
     await render();
 
-    expect(harness.composerProps?.computers?.choice.selectedEnvironmentId).toBe(homeEnv.id);
+    expect(harness.composerProps?.execution.computers.selected?.environmentId).toBe(homeEnv.id);
 
-    // Person types while Home is selected (rebuilding send with chosenEnvironmentId = null).
+    // The person types before choosing a different computer.
     await act(async () => {
       harness.composerProps!.onChangeText("Check disk space");
     });
@@ -481,11 +518,13 @@ describe("NewTaskPane computer selection", () => {
       expect(saved?.text).toBe("Check disk space");
     });
 
-    // Person switches to Alex's MacBook Pro from the composer's choice of computers.
+    // Person switches to Alex's MacBook Pro under the question.
     await act(async () => {
-      harness.composerProps!.computers!.choice.onSelect(macBookEnv.id);
+      runOnMenu()
+        .find((item) => item.id === macBookEnv.id)!
+        .onPress();
     });
-    expect(harness.composerProps?.computers?.choice.selectedEnvironmentId).toBe(macBookEnv.id);
+    expect(harness.composerProps?.execution.computers.selected?.environmentId).toBe(macBookEnv.id);
     expect(harness.composerProps?.execution.selection?.environmentId).toBe(macBookEnv.id);
     expect(host.connection.getSnapshot().phase).toBe("ready");
     expect(host.connection.getSnapshot().scope).not.toBeNull();
@@ -637,13 +676,17 @@ describe("NewTaskPane Home suggestions", () => {
     const createThread = vi.spyOn(host, "createThread");
     const rememberExecution = vi.spyOn(host, "rememberExecution");
     await render();
-    await act(async () => harness.composerProps!.computers!.choice.onSelect(other.id));
-    expect(harness.composerProps?.computers?.choice.selectedEnvironmentId).toBe(other.id);
+    await act(async () =>
+      runOnMenu()
+        .find((option) => option.id === other.id)!
+        .onPress(),
+    );
+    expect(harness.composerProps?.execution.computers.selected?.environmentId).toBe(other.id);
     const focus = vi.spyOn(harness.composerProps!.inputRef.current!, "focus");
 
     await tapStarter(container, setupLabel);
 
-    expect(harness.composerProps?.computers?.choice.selectedEnvironmentId).toBe(home.id);
+    expect(harness.composerProps?.execution.computers.selected?.environmentId).toBe(home.id);
     expect(rememberExecution).toHaveBeenLastCalledWith({
       selection: expect.objectContaining({ environmentId: home.id }),
     });
@@ -751,6 +794,7 @@ describe("NewTaskPane Home suggestions", () => {
     const { container, snapshot, render } = await loadHome({ setup: "offered" });
     await render(homeRoot(), snapshot.user!.id);
     expect(container.querySelector('[data-testid="starters"]')).toBeNull();
+    expect(plusMenu().some((option) => option.id === "add-reference")).toBe(false);
   });
 
   it("offers the auto-attached page's own starters without dismiss controls", async () => {
@@ -791,17 +835,34 @@ describe("NewTaskPane drawn as Home", () => {
     expect(container.querySelector('[aria-label="Scheduled"]')).toBeNull();
     expect(container.querySelector('[aria-label^="Done"]')).toBeNull();
     // Where the task would run is said under the question.
-    expect(harness.contextLineProps).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="stage-invitation"] [data-menu^="Run on "]'),
+    ).not.toBeNull();
     // The composer keeps room for the tab dock, and reads as an invitation rather than a list.
     expect(harness.composerProps).toMatchObject({ tabDock: true });
     expect(harness.composerProps?.list).toBeUndefined();
     expect(harness.composerProps?.refreshControl).toBeUndefined();
   });
 
+  it("starts a reference from + without a separate toolbar button", async () => {
+    const { container, render } = await loadHome();
+    await render(homeRoot());
+    const field = container.querySelector("textarea")!;
+    await act(async () => field.focus());
+    expect(container.querySelector('[aria-label="Add a reference"]')).toBeNull();
+    await act(async () =>
+      plusMenu()
+        .find((item) => item.id === "add-reference")!
+        .onPress(),
+    );
+    expect(field.value).toBe("@");
+    expect(container.querySelector('[aria-label="References"]')).not.toBeNull();
+  });
+
   it("lets go of a menu dismissed without a choice at the next touch, so the bar and dock are not left stuck", async () => {
     const { container, render } = await loadHome();
     await render(homeRoot());
-    const isOpen = () => container.querySelector('[aria-label="Add a reference"]') !== null;
+    const isOpen = () => container.querySelector('[data-shape="rounded"]') !== null;
     const field = container.querySelector("textarea")!;
     // Writing, `+` is pressed: the field loses its focus to the menu, and the bar holds open.
     const openMenu = async () => {
@@ -876,7 +937,7 @@ it("offers wake on the main Cloud Computer without a pick and respects a subsequ
   expect(create).not.toHaveBeenCalled();
 });
 
-it.each(["ready", "edited", "revoked", "left screen"])(
+it.each(["ready", "edited", "revoked", "left screen", "cancelled"])(
   "guards a mobile Wake and send while the Cloud Computer reconnects (%s)",
   async (outcome) => {
     const { host, container, render, snapshot, drafts, deploymentId, view } = await loadHome();
@@ -916,6 +977,12 @@ it.each(["ready", "edited", "revoked", "left screen"])(
       expect(wake).toHaveBeenCalledExactlyOnceWith({ environmentId: main.id }),
     );
     expect(create).not.toHaveBeenCalled();
+    if (outcome === "cancelled") {
+      const cancel = [...container.querySelectorAll<HTMLElement>('[role="button"]')].find(
+        (node) => node.textContent === "Cancel send",
+      );
+      await act(async () => cancel!.click());
+    }
     if (outcome === "left screen") await act(async () => view.render(null));
     if (outcome === "edited") {
       await act(async () => harness.composerProps!.onChangeText("Different words"));
@@ -969,7 +1036,7 @@ it("keeps an online workspace pick when Linux sleeps with the draft closed", asy
   const { container, host, snapshot, deploymentId, drafts, render, view, id, wake, create } =
     await workspacePicker("online");
   await act(async () =>
-    plusMenu()
+    runOnMenu()
       .find((option) => option.id === id)!
       .onPress(),
   );
@@ -1010,7 +1077,7 @@ it.each(["ready", "slept after pick", "unlinked", "switch"] as const)(
     const key = newTaskDraftKey(homeDraftId);
     const saved = () => drafts.readSavedDraft(deploymentId, snapshot.user!.id, key);
     const pick = () =>
-      plusMenu()
+      runOnMenu()
         .find((option) => option.id === id)!
         .onPress();
     const type = () => harness.composerProps!.onChangeText("Check this branch");
@@ -1069,7 +1136,7 @@ it.each(["ready", "slept after pick", "unlinked", "switch"] as const)(
         await act(async () => pressButton("Use Mac mini"));
       } else {
         await act(async () =>
-          plusMenu()
+          runOnMenu()
             .find((row) => row.id === main.id)!
             .onPress(),
         );
@@ -1105,7 +1172,7 @@ it("allows a timed-out wake to be retried without creating a task or reversing a
   });
   const late = Promise.withResolvers<Awaited<ReturnType<typeof wake>>>();
   wake.mockReturnValueOnce(late.promise);
-  const row = plusMenu().find((choice) => choice.id === id)!;
+  const row = runOnMenu().find((choice) => choice.id === id)!;
   expect(row.label).toContain("Wake if asleep");
   await act(async () => row.onPress());
   expect(wake).not.toHaveBeenCalled();

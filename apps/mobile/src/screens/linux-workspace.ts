@@ -99,7 +99,7 @@ export function linuxWorkspaceSection(
         label: device === "online" ? "Connected to Opensteer" : "Connecting to Opensteer…",
         detail:
           device === "online"
-            ? "For a new task, tap + and select Linux workspace. Tap the message field, then Choose AI to sign in on Linux if needed. Open Devices to check or restore access."
+            ? "In New task, tap Run on and select Linux workspace. Tap the message field, then Choose AI to sign in on Linux if needed. Open Devices to check or restore access."
             : "Linux will appear in Devices when it connects.",
       });
     } else if (
