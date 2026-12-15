@@ -8,10 +8,8 @@ name: Mobile iOS release
 #   The beta's exact update group is republished to the stable channel, after a store build for
 #   App Review when no stable binary has its fingerprint.
 # EAS Submit uploads only. Keep the App Store version on manual release when submitting
-# for App Review. After approval, publish the paired desktop, update released-api.ts,
-# rerun the candidate check at the approved SHA, then release the phone in App Store Connect.
-# A desktop and phone that no build can bridge are listed in releasingTogether
-# (released-api.ts) so each is checked with the other counted as live.
+# for App Review. After approval, rerun the candidate check from current main at
+# the approved SHA before releasing the phone in App Store Connect.
 # Fingerprints are computed on the macOS runner that builds, because a commit fingerprints
 # differently on another OS. Nothing runs until the MOBILE_EAS_PROJECT_ID variable is set.
 on:
@@ -129,7 +127,7 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version-file: package.json
-      - name: Check the candidate against live Homes and select its exact source
+      - name: Check compatibility with installed Homes and select the exact source
         env:
           SHA: ${{ needs.plan.outputs.sha }}
         run: |
@@ -234,7 +232,7 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version-file: package.json
-      - name: Check the candidate against live Homes and select its exact source
+      - name: Check compatibility with installed Homes and select the exact source
         env:
           SHA: ${{ needs.plan.outputs.sha }}
         run: |
@@ -304,7 +302,7 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version-file: package.json
-      - name: Check the candidate against live Homes and select its exact source
+      - name: Check compatibility with installed Homes and select the exact source
         env:
           SHA: ${{ needs.plan.outputs.sha }}
         run: |
@@ -372,7 +370,7 @@ jobs:
               continue
             fi
             # A dated tag says when it shipped. A rollback publishes an older version again, so
-            # ci-released-api.mjs reads what stable has now from the date, not the version.
+            # ci-released-api.mjs uses publication time to identify the active update.
             object="$(gh api "repos/$REPO/git/tags" -f tag="$tag" -f message="Published $tag" \
               -f object="$SHA" -f type=commit --jq .sha)"
             gh api "repos/$REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$object" >/dev/null

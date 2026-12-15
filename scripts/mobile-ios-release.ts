@@ -388,7 +388,7 @@ export function planRelease(
       // An SDK migration alone must reach the binary check, even with no app path changes.
       hasBinary(tags, "beta", last.fingerprint) &&
       git.isAncestor(lastSha, sha) &&
-      // Updating the live record must not itself trigger another release.
+      // A release policy edit alone does not change the app.
       git
         .changedPaths(lastSha, sha, git.inputPaths())
         .every((file) => file === "packages/deployment-authority/src/released-api.ts")
@@ -950,7 +950,7 @@ function stableBuild(): void {
   }
   buildAndSubmit(setup, fingerprint);
   summary(
-    `:package: Built ${setup.version} for the App Store and uploaded it to App Store Connect. Keep “Manually release this version” selected when submitting for App Review. After approval, publish the paired desktop, verify the API windows again, then release the phone.`,
+    `:package: Built ${setup.version} for the App Store and uploaded it to App Store Connect. Keep “Manually release this version” selected when submitting for App Review. After approval, run \`node .github/scripts/ci-released-api.mjs --candidate ios-app-store ${setup.sha}\` from current main before releasing in App Store Connect.`,
   );
 }
 

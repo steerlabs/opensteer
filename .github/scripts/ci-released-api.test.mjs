@@ -4,17 +4,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { releasedApiGaps } from "../../packages/deployment-authority/src/released-api.ts";
+import { updateTag as androidUpdateTag } from "../../scripts/mobile-android-release.ts";
 import { buildTag, updateTag } from "../../scripts/mobile-ios-release.ts";
 import { checkCandidate, checkReleasedApis } from "./ci-released-api.mjs";
-
-// The temporary repository models the API 67 to 80 transition, even after all live apps moved to 80.
-const historicalGaps = [
-  "desktop-beta -> desktop-stable",
-  "desktop-stable -> desktop-beta",
-  "ios-app-store -> desktop-beta",
-  "ios-testflight -> desktop-stable",
-];
 
 function fixture(t) {
   const root = mkdtempSync(path.join(tmpdir(), "released-api-"));
@@ -38,6 +30,11 @@ function fixture(t) {
     return git("rev-parse", "HEAD");
   };
   const tag = (name) => git("tag", "--no-sign", name);
+  const publish = (name, sha, date) =>
+    execFileSync("git", ["-C", root, "tag", "--no-sign", "-a", "-m", "Published", name, sha], {
+      stdio: "pipe",
+      env: { ...process.env, GIT_COMMITTER_DATE: date },
+    });
   const group = "1".repeat(8) + "-1111-4111-8111-111111111111";
   const fingerprint = "a".repeat(40);
   const ota = (track, version, hash = fingerprint) => updateTag(track, version, hash, group);
@@ -45,135 +42,174 @@ function fixture(t) {
   tag("desktop-v0.1.9");
   tag(ota("beta", "0.1.9"));
   tag("v0.1.9-insider");
-  const old = commit(67);
+  const old = commit(80);
   tag("desktop-v0.1.10");
   tag(buildTag("stable", "0.1.8", fingerprint));
-  const current = commit(80, 80);
+  const current = commit(81, 80);
   tag("v0.1.10-insider");
   tag(ota("beta", "0.1.10"));
   tag(buildTag("stable", "0.1.11", "b".repeat(40)));
   tag(ota("stable", "0.1.11", "b".repeat(40)));
-  const releases = [
-    { surface: "desktop-stable", minimum: 67, current: 67 },
-    { surface: "desktop-beta", minimum: 80, current: 80 },
-    { surface: "ios-app-store", minimum: 67, current: 67 },
-    { surface: "ios-testflight", minimum: 80, current: 80 },
-  ];
+  const live = (version) => async (url) =>
+    url.includes("itunes.apple.com")
+      ? Response.json({ results: [{ trackId: 6790934479, version }] })
+      : Response.json({ draft: false, prerelease: true, tag_name: url.split("/").at(-1) });
+  const reports = [];
   return {
     root,
     git,
     commit,
     tag,
+    publish,
     ota,
     old,
     current,
-    releases,
-    appStore: "0.1.8",
-    together: [],
-    allowedGaps: historicalGaps,
+    live,
+    request: live("0.1.8"),
+    reports,
+    report: (line) => reports.push(line),
   };
 }
 
-test("rejects any unrecorded gap even on historical releases", async (t) => {
+test("uses numeric tag order, historical exact APIs and only the listed App Store fingerprint", async (t) => {
   const f = fixture(t);
-  await assert.rejects(checkReleasedApis({ ...f, allowedGaps: [] }), /shrink-only/);
-  assert.throws(
-    () => checkCandidate("desktop-stable", f.old, f.root, f.releases, [], []),
-    /Incompatible/,
-  );
-});
-
-test("checks numeric tag order, historical exact APIs, and the live App Store fingerprint only", async (t) => {
-  const f = fixture(t);
-  f.commit(81, 80);
+  f.commit(81, 81);
+  f.tag(f.ota("stable", "0.1.12", "b".repeat(40)));
   await checkReleasedApis(f);
-  for (const entry of f.releases) {
-    const releases = f.releases.map((r) => (r === entry ? { ...r, current: r.current + 1 } : r));
-    await assert.rejects(checkReleasedApis({ ...f, releases }), new RegExp(entry.surface));
-    const missing = f.releases.filter((r) => r !== entry);
-    for (const incomplete of [missing, [...missing, missing[0]]])
-      await assert.rejects(checkReleasedApis({ ...f, releases: incomplete }), /exactly one/);
-  }
-  f.tag(f.ota("stable", "0.1.12"));
-  await assert.rejects(checkReleasedApis(f), /ios-app-store/);
+  await assert.rejects(
+    checkReleasedApis({ ...f, request: f.live("0.1.11") }),
+    /ios-app-store.*0.1.12/,
+  );
+  f.tag(f.ota("stable", "0.1.13"));
+  await assert.rejects(checkReleasedApis(f), /ios-app-store.*0.1.13/);
 });
 
-test("reads the App Store window from the last update published, including a rollback", async (t) => {
+test("checks the latest update for each unexpired TestFlight runtime across SDKs", async (t) => {
   const f = fixture(t);
-  const publish = (version, sha, group, date) =>
-    execFileSync(
-      "git",
-      [
-        "-C",
-        f.root,
-        "tag",
-        "--no-sign",
-        "-a",
-        "-m",
-        "Published",
-        updateTag(
-          "stable",
+  const older = "a".repeat(40);
+  const newer = "b".repeat(40);
+  f.tag(`mobile-ios-build/beta/0.1.10/${older}`);
+  f.tag(buildTag("beta", "0.1.20", newer));
+  f.tag(f.ota("beta", "0.1.20", newer));
+  f.commit(81, 81);
+  f.tag(f.ota("beta", "0.1.19", older));
+  await assert.rejects(checkReleasedApis(f), /ios-testflight.*0\.1\.19.*supported devices/);
+  await assert.rejects(checkReleasedApis({ ...f, request: undefined }), /ios-testflight.*0\.1\.19/);
+
+  // A later publication can roll just this runtime back to an older commit.
+  const rollback = f.ota("beta", "0.1.8", older);
+  f.publish(rollback, f.old, "2090-01-01T00:00:00Z");
+  f.git("tag", "--no-sign", buildTag("beta", "0.1.21", newer), f.current);
+  f.reports.length = 0;
+  await checkReleasedApis(f);
+  const updates = f.reports.filter((line) => line.startsWith("ios-testflight mobile-ios-update"));
+  assert.equal(updates.length, 2);
+  assert.ok(updates.some((line) => line.includes(rollback)));
+  assert.ok(updates.some((line) => line.includes("0.1.20")));
+});
+
+test("an update cannot extend the 90-day TestFlight lifetime of its binary", async (t) => {
+  const f = fixture(t);
+  const daysAgo = (days) => new Date(Date.now() - days * 86_400_000).toISOString();
+  const expired = "c".repeat(40);
+  const broken = f.commit(81, 81);
+  f.publish(buildTag("beta", "0.1.7", expired), broken, daysAgo(91));
+  f.tag(f.ota("beta", "0.1.30", expired));
+  await checkReleasedApis(f);
+  assert.ok(f.reports.includes("ios-testflight has no unexpired build"));
+  const active = buildTag("beta", "0.1.8", "a".repeat(40));
+  f.publish(active, f.current, daysAgo(89));
+  await checkReleasedApis(f);
+  assert.ok(f.reports.some((line) => line.includes(active)));
+});
+
+for (const [platform, makeUpdate] of [
+  ["ios", updateTag],
+  ["android", androidUpdateTag],
+]) {
+  for (const track of ["beta", "stable"]) {
+    test(`${platform} ${track} uses publication order when an update is rolled back`, async (t) => {
+      const f = fixture(t);
+      const bad = f.commit(81, 81);
+      const publish = (version, sha, day) => {
+        const tag = makeUpdate(
+          track,
           version,
           "a".repeat(40),
-          `${group.repeat(8)}-1111-4111-8111-111111111111`,
-        ),
-        sha,
-      ],
-      { stdio: "pipe", env: { ...process.env, GIT_COMMITTER_DATE: date } },
-    );
-  const bridge = f.commit(80, 67);
-  const bridged = f.releases.map((r) =>
-    r.surface === "ios-app-store" ? { ...r, current: 80 } : r,
-  );
-  publish("0.1.9", f.old, "2", "2090-01-01T00:00:00Z");
-  await checkReleasedApis(f);
-  publish("0.1.12", bridge, "3", "2090-01-02T00:00:00Z");
-  await assert.rejects(checkReleasedApis(f), /0.1.12.* serves API 67–80/);
-  // Stable rolls back: 0.1.9 is published again as a new update group.
-  publish("0.1.9", f.old, "4", "2090-01-03T00:00:00Z");
-  await checkReleasedApis(f);
-  await assert.rejects(checkReleasedApis({ ...f, releases: bridged }));
-});
+          `${day.repeat(8)}-1111-4111-8111-111111111111`,
+        );
+        f.publish(tag, sha, `2090-01-0${day}T00:00:00Z`);
+      };
+      publish("0.1.9", f.old, "2");
+      await checkReleasedApis(f);
+      publish("0.1.12", bad, "3");
+      await assert.rejects(checkReleasedApis(f), /0.1.12.*supported devices/);
+      publish("0.1.9", f.old, "4");
+      await checkReleasedApis(f);
+    });
+  }
+}
 
 test("reads the App Store window from a build made with any SDK", async (t) => {
   const f = fixture(t);
+  const bad = f.commit(81, 81);
   for (const [version, prefix] of [
     ["0.1.20", "mobile-ios-build"],
     ["0.1.21", "mobile-ios-build/sdk26"],
     ["0.1.22", "mobile-ios-build/sdk27"],
   ]) {
     const hash = version.at(-1).repeat(40);
-    const live = { ...f, appStore: version };
-    await assert.rejects(checkReleasedApis(live), /No published ios-app-store tag/);
+    const live = { ...f, request: f.live(version) };
+    await assert.rejects(checkReleasedApis(live), /No published ios-app-store/);
     f.git("tag", "--no-sign", `${prefix}/stable/${version}/${hash}`, f.old);
     await checkReleasedApis(live);
-    f.git("tag", "--no-sign", f.ota("stable", version, hash), f.current);
-    await assert.rejects(checkReleasedApis(live), /serves API 80–80/);
+    f.git("tag", "--no-sign", f.ota("stable", version, hash), bad);
+    await assert.rejects(checkReleasedApis(live), /API 81–81/);
   }
 });
 
-test("needs no record change for a release that keeps its window", async (t) => {
+test("an OTA cannot hide a broken first launch of the embedded phone app", async (t) => {
   const f = fixture(t);
-  f.git("commit", "--allow-empty", "-m", "same window");
-  f.tag("v0.1.11-insider");
-  f.tag(f.ota("beta", "0.1.11"));
+  const bad = f.commit(81, 81);
+  const hash = "c".repeat(40);
+  f.git("tag", "--no-sign", buildTag("stable", "0.1.12", hash), bad);
+  f.git("tag", "--no-sign", f.ota("stable", "0.1.12", hash), f.old);
+  // A pending App Store build stays out of the live audit until Apple lists it.
   await checkReleasedApis(f);
-  f.commit(81, 80);
-  f.tag("v0.1.12-insider");
   await assert.rejects(
-    checkReleasedApis(f),
-    /v0.1.12-insider serves API 80–81. Record {"surface":"desktop-beta","minimum":80,"current":81}/,
+    checkReleasedApis({ ...f, request: f.live("0.1.12") }),
+    /stable\/0.1.12.*supported devices/,
+  );
+  f.git("tag", "--no-sign", buildTag("beta", "0.1.13", hash), bad);
+  f.git("tag", "--no-sign", f.ota("beta", "0.1.13", hash), f.current);
+  await assert.rejects(checkReleasedApis(f), /beta\/0.1.13.*supported devices/);
+});
+
+test("offline lint accepts a wider API window and rejects losing the supported version", async (t) => {
+  const f = fixture(t);
+  f.commit(82, 80);
+  f.tag("v0.1.12-insider");
+  await checkReleasedApis({ ...f, request: undefined });
+  f.commit(82, 81);
+  f.tag("v0.1.13-insider");
+  await assert.rejects(
+    checkReleasedApis({ ...f, request: undefined }),
+    /v0.1.13-insider.*API 81–82/,
   );
 });
 
 test("checks published Beta releases, skips drafts and unassociated tags, and verifies Apple independently", async (t) => {
   const f = fixture(t);
+  f.commit(81, 81);
   f.tag("v0.1.12-insider");
   f.tag("v0.1.11-insider");
   let version = "0.1.8";
   const request = async (url) => {
-    if (url.includes("itunes.apple.com"))
+    if (url.includes("itunes.apple.com")) {
+      const lookup = new URL(url);
+      assert.equal(lookup.searchParams.get("country"), "us");
       return Response.json({ results: [{ trackId: 6790934479, version }] });
+    }
     const tag = url.split("/").at(-1);
     return tag === "v0.1.12-insider"
       ? new Response(null, { status: 404 })
@@ -181,7 +217,11 @@ test("checks published Beta releases, skips drafts and unassociated tags, and ve
   };
   await checkReleasedApis({ ...f, request });
   version = "0.1.11";
-  await assert.rejects(checkReleasedApis({ ...f, request }), /Apple lists 0.1.11/);
+  await checkReleasedApis({ ...f, request });
+  version = "0.1.99";
+  await assert.rejects(checkReleasedApis({ ...f, request }), /No published ios-app-store 0.1.99/);
+  version = undefined;
+  await assert.rejects(checkReleasedApis({ ...f, request }), /no Opensteer version/);
   await assert.rejects(
     checkReleasedApis({ ...f, request: async () => new Response(null, { status: 503 }) }),
     /503/,
@@ -197,51 +237,67 @@ test("fails closed on missing tags or an unreadable API", async (t) => {
   await assert.rejects(checkReleasedApis(f), /Cannot read/);
 });
 
-test("a candidate may close gaps but cannot swap one for a different app or Home", (t) => {
-  const { root, old, current, commit, releases } = fixture(t);
-  const bridge = commit(80, 67);
-  const check = (surface, sha) => checkCandidate(surface, sha, root, releases, [], historicalGaps);
-  for (const { surface } of releases) check(surface, bridge);
-  check("ios-testflight", current);
-  assert.throws(() => check("ios-app-store", current), /ios-app-store -> desktop-stable/);
-  assert.throws(() => check("ios-testflight", old), /ios-testflight -> desktop-beta/);
-  assert.throws(() => check("desktop-stable", current), /ios-app-store -> desktop-stable/);
-  assert.throws(() => check("desktop-beta", old), /ios-testflight -> desktop-beta/);
-  assert.throws(() => check("unknown", current), /Unknown release/);
-  assert.throws(() => check("ios-testflight", "main"), /exact release SHA/);
-  const closed = releases.map((r) => ({ ...r, minimum: 67, current: 80 }));
-  closed[0] = releases[0];
-  assert.deepEqual(releasedApiGaps(closed), []);
-  assert.throws(
-    () => checkCandidate("ios-testflight", current, root, closed, [], historicalGaps),
-    /ios-testflight -> desktop-stable/,
-  );
+test("a phone can miss all updates even after every live channel has learned API 81", async (t) => {
+  const f = fixture(t);
+  f.tag("desktop-v0.1.11");
+  f.tag(f.ota("stable", "0.1.12"));
+  await checkReleasedApis(f);
+  const incompatible = f.commit(81, 81);
+  const rollback = f.commit(67);
+  for (const surface of [
+    "desktop-stable",
+    "desktop-beta",
+    "ios-app-store",
+    "ios-testflight",
+    "android-stable",
+    "android-beta",
+  ]) {
+    checkCandidate(surface, f.old, f.root);
+    checkCandidate(surface, f.current, f.root);
+    for (const sha of [incompatible, rollback])
+      assert.throws(
+        () => checkCandidate(surface, sha, f.root),
+        /excludes supported devices on API 80/,
+      );
+  }
+  assert.throws(() => checkCandidate("unknown", f.current, f.root), /Unknown release/);
+  assert.throws(() => checkCandidate("ios-testflight", "main", f.root), /exact release SHA/);
 });
 
-test("checks releases recorded as going live together as one step", async (t) => {
+test("the publish command checks the exact source even when release metadata is unavailable", (t) => {
   const f = fixture(t);
-  const check = (surface, sha, together) =>
-    checkCandidate(surface, sha, f.root, f.releases, together, historicalGaps);
-  // No build bridges 67 and 80, so either release alone locks someone out.
-  assert.throws(() => check("desktop-stable", f.current, []), /ios-app-store -> desktop-stable/);
-  assert.throws(() => check("ios-app-store", f.current, []), /ios-app-store -> desktop-stable/);
-  const together = [
-    { surface: "desktop-stable", sha: f.current },
-    { surface: "ios-app-store", sha: f.current },
-  ];
-  check("desktop-stable", f.current, together);
-  check("ios-app-store", f.current, together);
-  // A paired release still cannot open a gap elsewhere.
-  assert.throws(
-    () => check("desktop-stable", f.old, [{ surface: "ios-app-store", sha: f.current }]),
-    /with ios-app-store \(API 80–80\).*ios-app-store -> desktop-stable/,
-  );
-  await checkReleasedApis({ ...f, together });
-  const live = f.releases.map((r) =>
-    r.surface === "desktop-stable" ? { ...r, minimum: 80, current: 80 } : r,
-  );
-  await assert.rejects(
-    checkReleasedApis({ ...f, releases: live, together }),
-    /desktop-stable is live at API 80–80. Remove it from releasingTogether/,
-  );
+  f.git("tag", "-d", ...f.git("tag").split("\n"));
+  const check = (sha) =>
+    execFileSync(
+      process.execPath,
+      [path.join(import.meta.dirname, "ci-released-api.mjs"), "--candidate", "desktop-stable", sha],
+      { cwd: f.root, stdio: "pipe", encoding: "utf8" },
+    );
+  const broken = f.commit(81, 81);
+  assert.match(check(f.current), /is compatible with supported devices/);
+  assert.throws(() => check(broken), /excludes supported devices/);
+});
+
+test("checks the newest Play submission by versionCode on each track", async (t) => {
+  const f = fixture(t);
+  await checkReleasedApis(f);
+  for (const track of ["beta", "stable"])
+    assert.ok(f.reports.includes(`android-${track} has no recorded build or update`));
+  const bad = f.commit(81, 81);
+  for (const track of ["stable", "beta"]) {
+    const tag = (version, code, sha) =>
+      f.git(
+        "tag",
+        "--no-sign",
+        `mobile-android-build/${track}/${version}/${code}/${"a".repeat(40)}`,
+        sha,
+      );
+    tag("0.1.25", 101, bad);
+    await assert.rejects(
+      checkReleasedApis(f),
+      new RegExp(`mobile-android-build/${track}.*supported devices`),
+    );
+    tag("0.1.24", 102, f.current);
+    await checkReleasedApis(f);
+  }
 });

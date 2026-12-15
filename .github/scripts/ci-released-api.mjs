@@ -1,22 +1,26 @@
 import { execFileSync } from "node:child_process";
+import { assertSupportsOldestApi } from "../../packages/deployment-authority/src/released-api.ts";
+import { compareVersions, parseReleaseTag } from "../../scripts/mobile-ios-release.ts";
 import {
-  appStoreVersion,
-  existingApiGaps,
-  releasedApiGaps,
-  releasedApis,
-  releasingTogether,
-} from "../../packages/deployment-authority/src/released-api.ts";
-import {
-  compareVersions,
-  parseReleaseTag,
-  trackRecords,
-} from "../../scripts/mobile-ios-release.ts";
+  ANDROID_TRACKS,
+  latestTrackBinary,
+  parseReleaseTag as parsePlayTag,
+} from "../../scripts/mobile-android-release.ts";
+
+const releaseSurfaces = [
+  "desktop-stable",
+  "desktop-beta",
+  "ios-app-store",
+  "ios-testflight",
+  ...ANDROID_TRACKS.map((track) => `android-${track}`),
+];
 
 const authority = "packages/deployment-authority/src/authority.ts";
 const stable = /^desktop-v(\d+\.\d+\.\d+)$/u;
 const beta = /^v(\d+\.\d+\.\d+)-insider$/u;
 // Any SDK's build: parseReleaseTag reads only the current SDK's, but phones keep older ones.
-const storeBuild = /^mobile-ios-build\/(?:sdk\d+\/)?stable\/(\d+\.\d+\.\d+)\/([0-9a-f]{40,64})$/u;
+const iosBuild =
+  /^mobile-ios-build\/(?:sdk\d+\/)?(beta|stable)\/(\d+\.\d+\.\d+)\/([0-9a-f]{40,64})$/u;
 
 function git(root, ...args) {
   return execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: "pipe" }).trim();
@@ -45,9 +49,15 @@ function lastPublished(root, prefix) {
     "for-each-ref",
     "--sort=-version:refname",
     "--sort=-creatordate",
-    "--format=%(refname:strip=2)",
+    "--format=%(creatordate:unix) %(refname:strip=2)",
     `refs/tags/${prefix}`,
-  ).split("\n");
+  )
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [seconds, tag] = line.split(" ");
+      return { tag, publishedAt: Number(seconds) * 1000 };
+    });
 }
 
 function desktopTags(tags, pattern) {
@@ -60,41 +70,27 @@ function desktopTags(tags, pattern) {
 }
 
 // Drafts in release-plan.mjs get no tag until publication. Offline PR lint uses
-// that convention. Releases and the scheduled audit also verify GitHub and Apple.
+// that convention. The scheduled audit also verifies GitHub and Apple.
 export async function checkReleasedApis({
   root = process.cwd(),
-  releases = releasedApis,
-  appStore = appStoreVersion,
-  together = releasingTogether,
-  allowedGaps = existingApiGaps,
   request,
+  report = console.log,
 } = {}) {
-  const gaps = releasedApiGaps(releases);
-  for (const { surface, sha } of together) {
-    if (!/^[0-9a-f]{40}$/u.test(sha)) throw Error("Expected an exact release SHA");
-    const { minimum, current } = apiAt(root, sha);
-    const live = releases.find((r) => r.surface === surface);
-    if (live?.minimum === minimum && live.current === current)
-      throw Error(
-        `${surface} is live at API ${minimum}–${current}. Remove it from releasingTogether.`,
-      );
-  }
-  if (JSON.stringify(gaps) !== JSON.stringify(allowedGaps))
-    throw Error(`Update the shrink-only list of live API gaps. Observed ${JSON.stringify(gaps)}`);
-  const tags = git(root, "tag", "--list", "desktop-v*", "v*-insider", "mobile-ios-*").split("\n");
-  const check = (surface, source) => {
-    if (!source)
-      throw Error(`No published ${surface} tag. Fetch tags before checking released APIs.`);
-    const { tag } = source;
-    const { minimum, current } = apiAt(root, `refs/tags/${tag}`);
-    // Only the window matters: a release that keeps its window needs no record change.
-    const entry = releases.find((r) => r.surface === surface);
-    if (entry.minimum !== minimum || entry.current !== current)
-      throw Error(
-        `${tag} serves API ${minimum}–${current}. Record ${JSON.stringify({ surface, minimum, current })} in released-api.ts (found ${JSON.stringify(entry)}).`,
-      );
+  const tags = git(
+    root,
+    "tag",
+    "--list",
+    "desktop-v*",
+    "v*-insider",
+    "mobile-android-build/*",
+  ).split("\n");
+  const check = (surface, tag) => {
+    if (!tag) throw Error(`No published ${surface} tag. Fetch tags before checking released APIs.`);
+    const window = apiAt(root, `refs/tags/${tag}`);
+    assertSupportsOldestApi(`${surface} ${tag}`, window);
+    report(`${surface} ${tag} serves API ${window.minimum}–${window.current}`);
   };
-  check("desktop-stable", desktopTags(tags, stable)[0]);
+  check("desktop-stable", desktopTags(tags, stable)[0]?.tag);
   const insiders = desktopTags(tags, beta);
   let insider = insiders[0];
   if (request) {
@@ -118,79 +114,98 @@ export async function checkReleasedApis({
       insider = undefined;
     }
   }
-  check("desktop-beta", insider);
-  check("ios-testflight", trackRecords(tags, "beta", "update")[0]);
+  check("desktop-beta", insider?.tag);
 
-  const version = appStore;
+  // A binary can launch before it downloads an update. Inspect both sources.
+  // Only Apple knows which submitted build has cleared manual release. Offline
+  // lint checks the most recent submission, including one awaiting review.
+  const builds = lastPublished(root, "mobile-ios-build").flatMap(({ tag, publishedAt }) => {
+    const match = iosBuild.exec(tag);
+    if (!match) return [];
+    const [, track, version, fingerprint] = match;
+    return [{ tag, publishedAt, track, version, fingerprint }];
+  });
+  let version;
   if (request) {
-    const response = await request("https://itunes.apple.com/lookup?id=6790934479");
+    const response = await request(
+      "https://itunes.apple.com/lookup?id=6790934479&country=us&entity=software&limit=1",
+    );
     if (!response.ok) throw Error(`Apple lookup failed (${response.status})`);
-    const live = (await response.json()).results.find((r) => r.trackId === 6790934479)?.version;
-    if (!live || live !== version)
-      throw Error(`Apple lists ${live}, released-api.ts records appStoreVersion ${version}`);
+    version = (await response.json()).results.find((r) => r.trackId === 6790934479)?.version;
+    if (!version) throw Error("Apple lookup returned no Opensteer version");
   }
-  // A pending build or its OTA is invisible to installed phones on another fingerprint.
-  // 0.1.803 predates the mobile release tags. Its source is the matching insider.
-  const build = lastPublished(root, "mobile-ios-build")
-    .map((tag) => storeBuild.exec(tag))
-    .find((match) => match?.[1] === version);
-  // Rolling back publishes an older version again, so the last one published is live.
-  const update =
-    build &&
-    lastPublished(root, "mobile-ios-update/stable")
-      .map(parseReleaseTag)
-      .find((record) => record?.fingerprint === build[2]);
-  const tag = update?.tag ?? build?.[0] ?? (version === "0.1.803" ? "v0.1.803-insider" : undefined);
-  check("ios-app-store", tag && { tag });
+  const store = builds.find(
+    (build) => build.track === "stable" && (!version || build.version === version),
+  );
+  check(version ? `ios-app-store ${version}` : "ios-app-store", store?.tag);
+  const updates = (track) =>
+    lastPublished(root, `mobile-ios-update/${track}`)
+      .map(({ tag }) => parseReleaseTag(tag))
+      .filter(Boolean);
+  const stableUpdate = updates("stable").find((update) => update.fingerprint === store.fingerprint);
+  if (stableUpdate) check("ios-app-store", stableUpdate.tag);
+
+  // TestFlight builds expire after 90 days. A new build doesn't replace earlier
+  // installations. Each fingerprint receives its own most recently published update.
+  // Legacy lightweight tags use the commit date as the best available upload date.
+  const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
+  const betaBuilds = builds.filter((build) => build.track === "beta");
+  const fingerprints = new Set();
+  for (const build of betaBuilds) {
+    if (build.publishedAt <= cutoff) continue;
+    check("ios-testflight", build.tag);
+    fingerprints.add(build.fingerprint);
+  }
+  const betaUpdates = updates("beta");
+  if (!betaBuilds.length) check("ios-testflight", betaUpdates[0]?.tag);
+  else if (!fingerprints.size) report("ios-testflight has no unexpired build");
+  for (const update of betaUpdates) {
+    if (fingerprints.delete(update.fingerprint)) check("ios-testflight", update.tag);
+  }
+
+  // A Play tag records a submission, not rollout status. Re-publishing an old
+  // update creates a new dated tag, just as it does on iOS.
+  for (const track of ANDROID_TRACKS) {
+    const surface = `android-${track}`;
+    const binary = latestTrackBinary(tags, track);
+    if (binary) check(surface, binary.tag);
+    const update = lastPublished(root, `mobile-android-update/${track}`)
+      .map(({ tag }) => parsePlayTag(tag))
+      .find((record) => record && (!binary || record.fingerprint === binary.fingerprint));
+    if (update) check(surface, update.tag);
+    if (!binary && !update) report(`${surface} has no recorded build or update`);
+  }
 }
 
-/**
- * A release may not add an app -> Home pair that cannot connect. Releases recorded as
- * going live together are counted as live, so a cutover no build can bridge is checked
- * as one step instead of two that each lock someone out.
- */
-export function checkCandidate(
-  surface,
-  sha,
-  root = process.cwd(),
-  releases = releasedApis,
-  together = releasingTogether,
-  allowedGaps = existingApiGaps,
-) {
-  const candidates = [{ surface, sha }, ...together.filter((r) => r.surface !== surface)].map(
-    (release) => {
-      if (!/^[0-9a-f]{40}$/u.test(release.sha)) throw Error("Expected an exact release SHA");
-      return { surface: release.surface, ...apiAt(root, release.sha) };
-    },
-  );
-  const [candidate] = candidates;
-  const before = releasedApiGaps(releases);
-  const added = releasedApiGaps(releases, candidates).filter(
-    (pair) => !allowedGaps.includes(pair) || !before.includes(pair),
-  );
-  const paired = candidates
-    .slice(1)
-    .map((r) => ` with ${r.surface} (API ${r.minimum}–${r.current})`)
-    .join("");
-  if (added.length)
-    throw Error(
-      `Refusing ${surface} at ${sha} (API ${candidate.minimum}–${candidate.current})${paired}. Incompatible app -> Home pairs: ${added.join(", ")}`,
-    );
+/** Each candidate must work alone, even during a coordinated rollout or rollback. */
+export function checkCandidate(surface, sha, root = process.cwd()) {
+  if (!releaseSurfaces.includes(surface)) throw Error("Unknown release surface");
+  if (!/^[0-9a-f]{40}$/u.test(sha)) throw Error("Expected an exact release SHA");
+  assertSupportsOldestApi(`${surface} at ${sha}`, apiAt(root, sha));
 }
 
 if (import.meta.main) {
   if (process.argv.includes("--help") || process.argv.includes("-h")) {
     console.log(
-      "Usage: node .github/scripts/ci-released-api.mjs [--live | --candidate SURFACE SHA]\nChecks released-api.ts against published tags; --live also asks GitHub and Apple, and --candidate refuses a release that would leave an app unable to reach a Home.",
+      "Usage: node .github/scripts/ci-released-api.mjs [--live | --candidate SURFACE SHA]\nAudits release tags against the oldest supported API. --live also checks GitHub and Apple. --candidate checks only the exact source to publish, offline.",
     );
     process.exit(0);
   }
   const [mode, surface, sha] = process.argv.slice(2);
   if (mode && mode !== "--live" && mode !== "--candidate")
     throw Error("Expected --live or --candidate SURFACE SHA");
-  await checkReleasedApis({
-    request: mode ? (url) => fetch(url, { signal: AbortSignal.timeout(15_000) }) : undefined,
-  });
-  if (mode === "--candidate") checkCandidate(surface, sha);
-  console.log("Verified live Host API windows and app/Home pairs.");
+  // Every release must retain the same protocol. A stale store listing or a
+  // failed audit must not prevent a compatible fix or rollback.
+  if (mode === "--candidate") {
+    checkCandidate(surface, sha);
+    console.log(`Verified ${surface} at ${sha} is compatible with supported devices.`);
+  } else {
+    await checkReleasedApis({
+      request:
+        mode === "--live"
+          ? (url) => fetch(url, { signal: AbortSignal.timeout(15_000) })
+          : undefined,
+    });
+    console.log("Verified release compatibility.");
+  }
 }

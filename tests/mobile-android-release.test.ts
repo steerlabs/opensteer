@@ -475,6 +475,16 @@ describe("release inputs", () => {
     expect(workflow.permissions.contents).toBe("read");
     expect(workflow.jobs.approve_stable.environment).toBe("mobile-stable");
     expect(workflow.jobs.release.needs).toContain("approve_stable");
+    const steps = workflow.jobs.release.steps;
+    expect(steps[0].with).toMatchObject({ ref: "main", "fetch-depth": 0 });
+    const select = steps.findIndex((step: { run?: string }) =>
+      step.run?.includes('git checkout --detach "$SHA"'),
+    );
+    expect(select).toBeGreaterThan(0);
+    expect(select).toBeLessThan(steps.findIndex((step: { id?: string }) => step.id === "ship"));
+    expect(steps[select].run).toMatch(
+      /if \[\[ "\$TRACK" != build-aab \]\]; then\s+node .*ci-released-api.mjs --candidate "android-\$TRACK" "\$SHA"\s+fi\s+git checkout/u,
+    );
     expect(workflow.jobs.release.if).toContain("needs.approve_stable.result == 'success'");
     expect(
       Object.entries(workflow.jobs as Record<string, { permissions?: { contents?: string } }>)
@@ -482,6 +492,10 @@ describe("release inputs", () => {
         .map(([name]) => name),
     ).toEqual(["record"]);
     expect(workflow.jobs.record.if).toContain("always()");
+    const recorder = workflow.jobs.record.steps.at(-1).run;
+    expect(recorder).toContain('gh api "repos/$REPO/git/tags"');
+    expect(recorder).toContain('-f object="$SHA" -f type=commit');
+    expect(recorder).toContain('-f ref="refs/tags/$tag" -f sha="$object"');
     expect(
       workflow.jobs.release.steps.find((step: { id?: string }) => step.id === "ship").env
         .ANDROID_UPLOAD_CERT_SHA256,
