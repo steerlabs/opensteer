@@ -35,7 +35,7 @@ import { ManualClock } from "@opensteer/shared/test-support/clock";
 import { sql } from "kysely";
 import pg from "pg";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComputerUseService } from "../computer-use/computer-use-service.js";
 import { signHostDiscovery } from "../identity/host-keys.js";
 import { createMachineAccessDatabase } from "../runtime/private-machine-host.test-support.js";
@@ -68,13 +68,15 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
   let database: ReturnType<typeof createDatabase>;
   beforeAll(async () => {
     isolated = await createMachineAccessDatabase(baseDatabaseUrl!);
+  }, 120_000);
+  beforeEach(async () => {
+    // A refused call can leave a parallel inventory read in flight. Drain this test's
+    // pool before the next test takes exclusive locks to reset the shared tables.
     database = createDatabase({
       applicationName: "host-computer-use-session-test",
       connectionString: isolated.url,
       maxConnections: 4,
     });
-  }, 120_000);
-  beforeEach(async () => {
     mcp.callHandler = undefined;
     mcp.listHandler = undefined;
     mcp.registrations = 0;
@@ -82,8 +84,10 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
       database,
     );
   });
-  afterAll(async () => {
+  afterEach(async () => {
     await database?.destroy();
+  });
+  afterAll(async () => {
     await isolated?.drop();
   });
 
