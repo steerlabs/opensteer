@@ -1,15 +1,18 @@
 import { useEffect, useId, useState, type CSSProperties } from "react";
+import { updateEverythingPlan, type UpdateEverythingRow } from "@opensteer/client/settings";
 import type { DesktopUpdateState, DesktopUpdatesBridge } from "@opensteer/protocol/desktop";
 import { notAppliedUpdate } from "../desktop/app-update-model.js";
 import { desktopBridge } from "../desktop/desktop-bridge.js";
+import { selectedDeploymentFrom } from "../desktop/desktop-deployment-selection.js";
 import {
   runDesktopUpdate,
   subscribeUpdateDownloaded,
   useDesktopUpdateActivity,
 } from "../desktop/update-store.js";
 import { useDesktopUpdatesBridge } from "./app-update.js";
+import { useOptionalShell } from "./app-shell.js";
 import { Dialog } from "./dialog.js";
-import { Icon } from "./icon.js";
+import { Icon, type IconName } from "./icon.js";
 import { useToast } from "./toast.js";
 
 /** What the place row offers for an update, or null while there is nothing to do. */
@@ -42,6 +45,7 @@ export function desktopUpdateButton(state: DesktopUpdateState): {
   }
   switch (state.status) {
     case "available":
+      if (state.follows) return null;
       return {
         label: `Download update${version}`,
         action: "stage",
@@ -90,23 +94,52 @@ export function DesktopUpdateFeedback({
 } = {}) {
   const toast = useToast();
   const resolved = bridge !== undefined ? bridge : (desktopBridge()?.updates ?? null);
+  // Followers install in the background. Only a manual update needs a restart prompt.
+  const follows = Boolean(useDesktopUpdateActivity(resolved).state?.follows);
   useEffect(
     () =>
-      resolved
+      resolved && !follows
         ? subscribeUpdateDownloaded(
             () => toast.success("Update downloaded. Restart to install it."),
             resolved,
           )
         : undefined,
-    [resolved, toast],
+    [resolved, follows, toast],
   );
   return null;
 }
 
-/**
- * The one question before an update restarts the app, as plain as the action:
- * restarting is the only step that interrupts anything.
- */
+const deviceIcons: Record<UpdateEverythingRow["kind"], IconName> = {
+  home: "desktop",
+  computer: "laptop",
+  phone: "phone",
+  "agent-phone": "phone",
+  server: "server",
+  unknown: "desktop",
+};
+
+export function UpdatePlanRows({ rows }: { readonly rows: readonly UpdateEverythingRow[] }) {
+  if (!rows.length) return null;
+  return (
+    <ul className="devices-list">
+      {rows.map((row) => (
+        <li key={row.id} className="card__row devices-row">
+          <span aria-hidden className="devices-row__glyph">
+            <Icon name={deviceIcons[row.kind]} />
+          </span>
+          <span className="card__row-body">
+            <span className="card__row-title">
+              <span className="devices-row__name">{row.name}</span>
+            </span>
+            <span className="card__row-detail card__row-detail--wrap">{row.outcome}</span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Only restarting the main computer changes what the others will install. */
 export function RestartToUpdateDialog({
   version,
   onCancel,
@@ -117,20 +150,32 @@ export function RestartToUpdateDialog({
   readonly onConfirm: () => void;
 }) {
   const titleId = useId();
+  const shell = useOptionalShell();
+  const deployment =
+    shell && selectedDeploymentFrom(shell.deploymentAccess, shell.desktopDeployment);
+  const others =
+    shell && deployment?.onThisComputer
+      ? updateEverythingPlan({
+          machines: shell.snapshot.machines,
+          mainComputerName: deployment.name,
+          targetVersion: version,
+          intent: "update",
+        }).rows.filter((row) => row.kind !== "home")
+      : [];
   return (
     <Dialog
       footer={
         <>
-          <button className="btn btn--ghost" onClick={onCancel} type="button">
+          <button autoFocus className="btn btn--ghost" onClick={onCancel} type="button">
             Cancel
           </button>
-          <button autoFocus className="btn btn--primary" onClick={onConfirm} type="button">
+          <button className="btn btn--primary" onClick={onConfirm} type="button">
             Restart
           </button>
         </>
       }
       labelledBy={titleId}
-      narrow
+      narrow={others.length === 0}
       onClose={onCancel}
       title={
         version
@@ -139,6 +184,7 @@ export function RestartToUpdateDialog({
       }
     >
       <p>Running tasks will pause and continue after the restart.</p>
+      <UpdatePlanRows rows={others} />
     </Dialog>
   );
 }

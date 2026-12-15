@@ -764,6 +764,7 @@ export interface DesktopDownloadsBridge {
  */
 export {
   DesktopUpdateChannelSchema,
+  DesktopUpdateFollowsSchema,
   DesktopUpdateModeSchema,
   DesktopUpdateStateSchema,
   DesktopUpdateUnavailableReasonSchema,
@@ -771,6 +772,7 @@ export {
 } from "./desktop-update-state.js";
 export type {
   DesktopUpdateChannel,
+  DesktopUpdateFollows,
   DesktopUpdateMode,
   DesktopUpdateState,
   DesktopUpdateUnavailableReason,
@@ -1071,6 +1073,16 @@ export const DesktopAccountAuthStateSchema = z.strictObject({
 });
 export type DesktopAccountAuthState = z.infer<typeof DesktopAccountAuthStateSchema>;
 
+/** Only verified, non-authorizing metadata crosses from main to a reconnecting renderer. */
+export const DesktopHomeVerificationSchema = z.union([
+  z.strictObject({
+    capabilities: z.array(HostCapabilitySchema).max(64),
+    currentApiVersion: z.int().positive(),
+  }),
+  z.enum(["client-too-old", "host-too-old", "identity-mismatch", "unreachable"]),
+]);
+export type DesktopHomeVerification = z.infer<typeof DesktopHomeVerificationSchema>;
+
 export const DesktopSelectDeploymentInputSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
 });
@@ -1168,7 +1180,8 @@ export type DeploymentConnectionAction = z.infer<typeof DeploymentConnectionActi
 export const DeploymentAccessDeploymentSchema = DesktopDeploymentSummarySchema.extend({
   availableActions: z.array(DeploymentConnectionActionSchema).max(3),
   /** Capabilities verified for this attachment; absent/null is still unknown. */
-  capabilities: z.array(HostCapabilitySchema).max(32).nullable().optional(),
+  capabilities: z.array(HostCapabilitySchema).max(64).nullable().optional(),
+  currentApiVersion: z.int().positive().optional(),
   attachmentKey: z.string().min(1).max(4096).nullable().optional(),
   failure: z.lazy(() => DeploymentAccessFailureSchema).nullable(),
   /** True when the Account listing says this routed Mac's liveness lapsed. */
@@ -2606,6 +2619,7 @@ export interface OpensteerDesktopBridge {
   closeHostWebSocket(input: DesktopCloseHostWebSocketInput): Promise<void>;
   connectPrivate(input: DesktopConnectPrivateDeploymentInput): Promise<void>;
   createPersonalDeployment(input?: DesktopCreatePersonalDeploymentInput): Promise<void>;
+  reverifyHome?(input: DesktopSelectDeploymentInput): Promise<DesktopHomeVerification>;
   getDeploymentAccessSnapshot(): Promise<DeploymentAccessSnapshot>;
   getLocalExecutionStatus(input: DesktopLocalExecutionInput): Promise<DesktopLocalExecutionStatus>;
   onDeploymentAccessSnapshotChanged(

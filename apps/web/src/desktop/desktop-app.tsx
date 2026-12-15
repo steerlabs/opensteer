@@ -44,6 +44,7 @@ import { StartupFailure } from "../components/onboarding-card.js";
 import { StartFreshScreen } from "../components/start-fresh-screen.js";
 import { useStartFresh } from "./start-fresh.js";
 import {
+  createDesktopHomeVersion,
   createDesktopHostFetch,
   createDesktopHostWebSocketFactory,
 } from "./desktop-host-transport.js";
@@ -267,6 +268,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     desktopHostTransportIdentity(selected),
     selectedConnection?.attachmentKey,
     selectedConnection?.capabilities,
+    selectedConnection?.currentApiVersion,
   ]);
   // Main attaches this computer's own Host once its supervisor says it can own
   // a session; a window connecting first races that attach and the Host's start.
@@ -280,6 +282,10 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     if (!selected || passkeyMode === null || admittedIdentity !== hostTransportIdentity)
       return null;
     const sameComputerOwner = selected.onThisComputer && selected.access === "owner";
+    const home = createDesktopHomeVersion(bridge, DeploymentIdSchema.parse(selected.id), {
+      capabilities: selectedConnection?.capabilities,
+      currentApiVersion: selectedConnection?.currentApiVersion,
+    });
     return createBrowserHostClient({
       desktopMedia: true,
       ...(selectedConnection?.authorityKey
@@ -305,7 +311,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       },
       ...(bridge.iphoneSetup ? { iphoneSetup: bridge.iphoneSetup } : {}),
       baseUrl: selected.canonicalOrigin,
-      capabilities: selectedConnection?.capabilities ?? null,
+      capabilities: home.capabilities,
+      currentApiVersion: home.currentApiVersion,
       fetch: createDesktopHostFetch(bridge, selected.canonicalOrigin, selected.id),
       pacedUploads: true,
       realtimeLiveness: {

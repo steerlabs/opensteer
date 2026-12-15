@@ -6,20 +6,15 @@ import {
 } from "@opensteer/client/feedback";
 import { useClientConnection } from "@opensteer/client/react";
 import { useCallback, useMemo, useSyncExternalStore, type ReactNode } from "react";
-import { Linking } from "react-native";
 import type { MobileClient } from "../client/mobile-client.js";
 import { navigationRef } from "../navigation-ref.js";
 import { runDeploymentRecovery } from "../screens/deployment-recovery.js";
 import { deploymentMark, type DeploymentMark } from "../threads/deployment-identity.js";
+import { updateNow, useAppUpdates, useUpdateAction } from "../updates/use-app-updates.js";
 import { ConnectionPillView, type ConnectionPillNotice } from "./connection-pill.js";
 import { saysInBar } from "./connection-status.js";
 import { useMobileClient, useMobileState } from "./mobile-client-context.js";
-import {
-  connectionIssueKey,
-  downloadPage,
-  retryConnection,
-  shellIssue,
-} from "./connection-live.js";
+import { connectionIssueKey, retryConnection, shellIssue } from "./connection-live.js";
 import { gated, saidInBar, subscribeBars, subscribeGates } from "./shell-gate.js";
 
 /**
@@ -76,7 +71,7 @@ export function shellAction(
   if (action === "retry") return { kind: "retry", run: () => retryConnection(session.connection) };
   if (action === "sign-in")
     return { kind: "sign-in", run: () => void session.signIn().catch(() => undefined) };
-  if (action === "update") return { kind: "update", run: () => void Linking.openURL(downloadPage) };
+  if (action === "update") return { kind: "update", run: () => void updateNow() };
   return null;
 }
 
@@ -90,11 +85,18 @@ const amberCodes = new Set<ClientIssue["code"]>([
 
 /** The pill for the open computer's session. */
 export function ConnectionPill(): ReactNode {
+  const updates = useAppUpdates("background");
   const sessions = useShellSessions();
   const session = sessions[0] ?? null;
   const isGated = useSyncExternalStore(subscribeGates, gated, gated);
-  if (session === null) return null;
-  return <SessionPill gated={isGated} key={session.key} session={session} />;
+  return (
+    <>
+      {updates}
+      {session === null ? null : (
+        <SessionPill gated={isGated} key={session.key} session={session} />
+      )}
+    </>
+  );
 }
 
 function SessionPill(props: { readonly session: ShellSession; readonly gated: boolean }) {
@@ -109,17 +111,18 @@ function SessionPill(props: { readonly session: ShellSession; readonly gated: bo
   const actionKind =
     issue === null || words?.action === null ? null : (shellAction(issue, session)?.kind ?? null);
   const amber = issue !== null && amberCodes.has(issue.code);
-  const trying = state.trying;
+  const update = useUpdateAction();
+  const trying = state.trying || (actionKind === "update" && update.busy);
   const notice = useMemo<ConnectionPillNotice | null>(() => {
     if (key === null || label === null) return null;
     return {
-      action: actionKind === null ? null : pillAction(actionKind, session),
+      action: actionKind === null ? null : pillAction(actionKind, session, update),
       key,
       label,
       tone: amber ? "amber" : "muted",
       trying,
     };
-  }, [actionKind, amber, key, label, session, trying]);
+  }, [actionKind, amber, key, label, session, trying, update]);
   return (
     <ConnectionPillView
       gated={props.gated}
@@ -133,6 +136,7 @@ function SessionPill(props: { readonly session: ShellSession; readonly gated: bo
 function pillAction(
   kind: "retry" | "sign-in" | "update",
   session: ShellSession,
+  update: ReturnType<typeof useUpdateAction>,
 ): ConnectionPillNotice["action"] {
   if (kind === "retry")
     return {
@@ -145,7 +149,7 @@ function pillAction(
       label: clientIssueActions.signIn,
       onPress: () => void session.signIn().catch(() => undefined),
     };
-  return { label: clientIssueActions.update, onPress: () => void Linking.openURL(downloadPage) };
+  return update;
 }
 
 /** The open computer's connection details, with what can be done about it. */

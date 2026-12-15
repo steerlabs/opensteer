@@ -1,7 +1,7 @@
 import { DeploymentCatalogSchema } from "@opensteer/client/connections";
 import { DeploymentConnectionSchema } from "@opensteer/client/connections";
-import { hostApiVersion, hostKeyFingerprint } from "@opensteer/deployment-authority";
-import { hostApi, hostApiVersionHeader } from "@opensteer/protocol";
+import { apiVersionHeaders, hostKeyFingerprint } from "@opensteer/deployment-authority";
+import { hostApi } from "@opensteer/protocol";
 import { DesktopAccessOriginSchema } from "@opensteer/protocol/desktop";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import {
@@ -141,7 +141,7 @@ async function run(): Promise<void> {
           const snapshot = await network.partitionFetch(
             deploymentId,
             `${origin}/v1/rpc/tabs.state?input=%7B%7D`,
-            { headers: { [hostApiVersionHeader]: String(hostApiVersion) } },
+            { headers: apiVersionHeaders() },
           );
           writeFileSync(
             path.join(root, `${trial}.before-window.json`),
@@ -255,7 +255,7 @@ async function run(): Promise<void> {
       {
         method: read ? "GET" : "POST",
         headers: {
-          [hostApiVersionHeader]: String(hostApiVersion),
+          ...apiVersionHeaders(),
           origin,
           "content-type": "application/json",
         },

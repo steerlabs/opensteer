@@ -158,6 +158,7 @@ import {
   type DesktopPointEvent,
   type DesktopPointSubscription,
   DeploymentAccessSnapshotSchema,
+  DesktopHomeVerificationSchema,
   DesktopPersonalOldDataStateSchema,
   DesktopCloudComputerActInputSchema,
   DesktopCloudComputerActResultSchema,
@@ -1055,6 +1056,13 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
     ),
   createPersonalDeployment: (input?: DesktopCreatePersonalDeploymentInput) =>
     invokeAccess(desktopBridgeChannels.createPersonalDeployment, input ?? {}),
+  reverifyHome: async (input: DesktopSelectDeploymentInput) =>
+    DesktopHomeVerificationSchema.parse(
+      await invoke<unknown>(
+        desktopBridgeChannels.reverifyHome,
+        DesktopSelectDeploymentInputSchema.parse(input),
+      ),
+    ),
   getDeploymentAccessSnapshot: async () =>
     DeploymentAccessSnapshotSchema.parse(
       await invoke<DeploymentAccessSnapshot>(desktopBridgeChannels.getDeploymentAccessSnapshot),

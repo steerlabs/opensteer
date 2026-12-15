@@ -111,10 +111,10 @@ export function ScheduleProblem(props: {
   readonly state: ScheduleState<unknown>;
 }): ReactNode {
   const { state } = props;
-  if (state.issue?.reason === "unknown-method") {
+  if (state.issue?.code === "unsupported" || state.issue?.reason === "unknown-method") {
     return (
       <Notice
-        detail="Update Opensteer on your computer to see them here."
+        detail="Your main computer doesn’t support automations."
         title="Automations aren’t available here"
         tone="neutral"
       />

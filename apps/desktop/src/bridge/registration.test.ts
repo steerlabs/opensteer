@@ -111,7 +111,7 @@ describe("desktop bridge", () => {
     const runner = runnerController();
     const access = {
       ...accessOperations,
-      snapshot: snapshot,
+      snapshot: vi.fn(snapshot),
       subscribe: vi.fn((listener: (value: DeploymentAccessSnapshot) => void) => {
         accessListeners.add(listener);
         return () => accessListeners.delete(listener);
@@ -127,7 +127,9 @@ describe("desktop bridge", () => {
       },
       () => {},
     );
+    const reverifyHome = vi.fn(async () => ({ currentApiVersion: 80, capabilities: [] }));
     const unregister = registerDesktopBridge({
+      reverifyHome,
       integrationAuthorizations,
       isWorkspaceContents: (sender) => sender === event.sender,
       updates: {
@@ -332,6 +334,13 @@ describe("desktop bridge", () => {
     ]);
 
     const deploymentId = createId("deployment");
+    const reverify = handlers.get(desktopBridgeChannels.reverifyHome)!;
+    const request = { ...envelope, input: { deploymentId } };
+    expect(await reverify(event, request)).toBe("unreachable");
+    expect(reverifyHome).not.toHaveBeenCalled();
+    access.snapshot.mockReturnValueOnce({ ...snapshot(), selectedDeploymentId: deploymentId });
+    expect(await reverify(event, request)).toEqual({ currentApiVersion: 80, capabilities: [] });
+    expect(reverifyHome).toHaveBeenCalledExactlyOnceWith(deploymentId);
     await handlers.get(desktopBridgeChannels.getLocalExecutionStatus)?.(event, {
       ...envelope,
       input: { deploymentId },
@@ -363,7 +372,7 @@ describe("desktop bridge", () => {
     );
     expect(
       Object.values(desktopBridgeChannels).filter((channel) => channel.includes(".access.")),
-    ).toHaveLength(16);
+    ).toHaveLength(17);
     const notificationChannels = new Set<string>([
       desktopBridgeChannels.integrationAuthorizationReturn,
       desktopBridgeChannels.mcpAuthorization,

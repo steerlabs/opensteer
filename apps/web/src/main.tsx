@@ -17,7 +17,7 @@ import { initializeDesktopWindowChrome } from "./desktop/window-controls-overlay
 import { installPageVisibilityAttribute, syncPageVisibilityBridge } from "./page-visibility.js";
 
 import { AuthSessionIdSchema } from "@opensteer/core";
-import { personalWebBuildId } from "@opensteer/protocol";
+import { hostApiVersions, personalWebBuildId } from "@opensteer/protocol";
 import {
   chromeConnectPagePath,
   realtimeIdleProbeDeadlineMs,
@@ -369,25 +369,43 @@ async function renderOpensteer(): Promise<void> {
             }
           },
         )
-      : import("./host/browser-host-client.js").then(({ createBrowserHostClient }) =>
-          createBrowserHostClient({
-            // The same quiet-socket probe as Desktop and the phone; a hidden tab pauses it.
+      : import("./host/browser-host-client.js").then(async ({ createBrowserHostClient }) => {
+          const { verifyAccessEndpoint, CapabilityVerificationError, HostVersionMismatchError } =
+            await import("@opensteer/client/connections");
+          const verify = async (previous?: Awaited<ReturnType<typeof verifyAccessEndpoint>>) => {
+            const next = await verifyAccessEndpoint({
+              // A remote page uses an access route while its Home retains its loopback origin.
+              kind: "direct",
+              origin: window.location.origin,
+              ...(previous ? { expectedDiscovery: previous.discovery } : {}),
+            }).catch((error: unknown) => {
+              if (error instanceof HostVersionMismatchError) throw error;
+              throw new CapabilityVerificationError("unreachable");
+            });
+            if (
+              previous &&
+              previous.discoveryEnvelope.publicKey.spki !== next.discoveryEnvelope.publicKey.spki
+            )
+              throw new CapabilityVerificationError("identity-mismatch");
+            return next;
+          };
+          // Only a build with a choice of attach versions needs discovery before the first socket.
+          let verified =
+            hostApiVersions.minimum < hostApiVersions.current
+              ? await verify().catch(() => undefined)
+              : undefined;
+          return createBrowserHostClient({
             realtimeLiveness: {
               idleMs: realtimeIdleProbeMs,
               deadlineMs: realtimeIdleProbeDeadlineMs,
             },
-            capabilities: async () => {
-              const { verifyAccessEndpoint } = await import("@opensteer/client/connections");
-              const verified = await verifyAccessEndpoint({
-                // A Personal remote page is served through an access route,
-                // while its signed Host identity retains the loopback origin.
-                kind: "direct",
-                origin: window.location.origin,
-              });
+            currentApiVersion: () => verified?.currentApiVersion,
+            capabilities: async (options) => {
+              if (!verified || options?.revalidate) verified = await verify(verified);
               return verified.capabilities;
             },
-          }),
-        ),
+          });
+        }),
   ]);
   window.addEventListener("pagehide", () => hostClient.dispose(), { once: true });
   reactRoot.render(

@@ -18,7 +18,7 @@ import {
 } from "../test-support/host-authority.js";
 import type { HostNetworkRequest } from "./host-transport.js";
 
-function fixture(epoch = hostApiVersion - 1, scoped = false) {
+function fixture(epoch = minimumHostApiVersion - 1, scoped = false) {
   const keys = testHostAuthorityKeys();
   const authority = signTestDiscoveryEnvelope(
     {
@@ -273,7 +273,7 @@ describe("OriginDesktopUpdates", () => {
 
 it("recovers the pinned desktop Deployment while another Deployment is selected", async () => {
   const { service, catalog, maintenance, status, recoverUnauthorized } = fixture(
-    hostApiVersion - 1,
+    minimumHostApiVersion - 1,
     true,
   );
   const other = fixture().connection;

@@ -114,10 +114,12 @@ const deploymentConnectionInputCommon = {
    */
   authority: HostDiscoveryEnvelopeSchema,
   bootstrapMethods: z.array(HostBootstrapMethodSchema).max(4),
+  /** The last verified Home version, used only to choose the single client.attach version. */
+  currentApiVersion: z.int().positive().optional(),
   /** Cached optional features can outlive the release that recognized them. */
   capabilities: z
     .array(z.string().min(1).max(64))
-    .max(32)
+    .max(64)
     .transform((names) => [...knownHostCapabilities(names)])
     .nullable()
     .optional(),
@@ -201,6 +203,7 @@ export const DeploymentConnectionSchema = z
 export type DeploymentConnection = z.infer<typeof DeploymentConnectionSchema>;
 
 export interface VerifiedHostEndpoint {
+  readonly currentApiVersion?: number | undefined;
   readonly bootstrapMethods: readonly HostBootstrapMethod[];
   /**
    * The optional features this Host advertised, narrowed to the names this
@@ -344,7 +347,10 @@ export async function verifyAccessEndpoint(
       throw new HostVersionMismatchError(compatibility);
     const descriptor =
       options.protocol === "maintenance-v1"
-        ? HostDescriptorSchema.omit({ apiVersion: true }).parse(decoded)
+        ? {
+            ...HostDescriptorSchema.omit({ apiVersion: true }).parse(decoded),
+            apiVersion: undefined,
+          }
         : HostDescriptorSchema.parse(decoded);
     const discoveryEnvelope = descriptor.authority;
     const discovery = verifyHostDiscoveryEnvelope(discoveryEnvelope);
@@ -370,6 +376,7 @@ export async function verifyAccessEndpoint(
     return {
       bootstrapMethods: descriptor.bootstrapMethods,
       capabilities: knownHostCapabilities(descriptor.capabilities),
+      currentApiVersion: descriptor.currentApiVersion ?? descriptor.apiVersion,
       ...(descriptor.appHostSuffix ? { appHostSuffix: descriptor.appHostSuffix } : {}),
       discovery,
       discoveryEnvelope,
@@ -525,6 +532,7 @@ export async function verifyPersonalAccessEndpoint(options: {
       accessRoute,
       bootstrapMethods: descriptor.bootstrapMethods,
       capabilities: descriptor.capabilities,
+      currentApiVersion: descriptor.currentApiVersion,
       discovery,
       discoveryEnvelope: descriptor.discoveryEnvelope,
       endpoint: VerifiedAccessEndpointSchema.parse({
@@ -575,6 +583,7 @@ export function deploymentConnectionFromVerifiedEndpoints(input: {
     authority: canonical.discoveryEnvelope,
     bootstrapMethods: canonical.bootstrapMethods,
     capabilities: canonical.capabilities,
+    currentApiVersion: canonical.currentApiVersion,
     ...(canonical.appHostSuffix ? { appHostSuffix: canonical.appHostSuffix } : {}),
     endpoints: input.endpoints.map(({ endpoint }) => endpoint),
     kind: input.kind,
@@ -611,6 +620,7 @@ export function deploymentConnectionFromVerifiedPersonalRoute(input: {
     authority: verified.authority,
     bootstrapMethods: verified.bootstrapMethods,
     capabilities: verified.capabilities,
+    currentApiVersion: input.verified.currentApiVersion,
     endpoints: [verified.endpoint],
     kind: "personal",
     ...(input.mainComputerSignedOut !== undefined
@@ -923,6 +933,7 @@ export class DeploymentCatalogStore {
         ...(input.verified.appHostSuffix ? { appHostSuffix: input.verified.appHostSuffix } : {}),
         bootstrapMethods: input.verified.bootstrapMethods,
         capabilities: input.verified.capabilities,
+        currentApiVersion: input.verified.currentApiVersion,
         endpoints,
         preferredEndpointOrigin: endpoint.origin,
         source: { kind: "manual" },
@@ -945,6 +956,7 @@ export class DeploymentCatalogStore {
         return {
           ...current,
           capabilities: [...verified.capabilities],
+          currentApiVersion: verified.currentApiVersion,
           ...(verified.appHostSuffix ? { appHostSuffix: verified.appHostSuffix } : {}),
           updatedAt: latestIsoDateTime(now, connection.lastUsedAt),
         };

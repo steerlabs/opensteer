@@ -2,6 +2,8 @@ import { personalResourceReadCeilingBytes } from "@opensteer/protocol/resources"
 import { classifyClientFailure } from "../connections/operation-error.js";
 import {
   HostApiErrorSchema,
+  hostFeatureCapabilities,
+  unsupportedHostFeature,
   expectedMutationSessionHeader,
   TranscriptFileContentSchema,
   transcriptFileContentMaxBytes,
@@ -14,7 +16,11 @@ import {
   type RpcInput,
   type RpcOutput,
 } from "@opensteer/protocol";
-import { apiVersionHeaders } from "@opensteer/deployment-authority";
+import {
+  apiVersionHeaders,
+  type HostCapability,
+  type ServedApiVersions,
+} from "@opensteer/deployment-authority";
 import { attachmentMaxBytes, opensteerMovedReason, presenceHeader } from "@opensteer/core";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { formatIssues } from "@opensteer/shared/validationIssues";
@@ -49,7 +55,9 @@ const responseEnvelopes = new Map(
 
 export interface HttpHostApiClientOptions {
   readonly baseUrl: URL;
-  readonly personalVersion?: number;
+  /** Whether the Home advertises a capability; null or absent while that is unknown. */
+  readonly supports?: (capability: HostCapability) => boolean | null;
+  readonly personalVersion?: ServedApiVersions | number;
   readonly fetch: Fetch;
   /**
    * The fetch queues uploads and bounds each one's wait for headers from when
@@ -98,6 +106,11 @@ function rpcError<Declaration extends RpcDeclaration>(
     error: HostApiErrorSchema.parse({ code, message, reason, retryable }),
     ok: false,
   } as RpcOutput<Declaration>;
+}
+
+function unsupported<Declaration extends RpcDeclaration>(): RpcOutput<Declaration> {
+  const { reason, message, retryable, code } = unsupportedHostFeature;
+  return rpcError(reason, message, retryable, code);
 }
 
 type Invoke = <Name extends keyof typeof hostApi>(
@@ -236,6 +249,13 @@ async function request<Name extends keyof typeof hostApi>(
   if (!parsedPayload.success)
     return rpcError("invalid-payload", `Invalid input for ${name}.`, false);
   const payload = parsedPayload.data;
+  const required =
+    name === "commands.dispatch" && "type" in payload
+      ? hostFeatureCapabilities[`command ${payload.type}`]
+      : hostFeatureCapabilities[`rpc ${name}`];
+  // Refuse here only what the Home is known to lack. Until its capabilities are read, the Home
+  // answers for itself: a guess would hide a feature an up-to-date Home has.
+  if (required && options.supports?.(required) === false) return unsupported();
   const serialized = JSON.stringify(payload);
   if (new TextEncoder().encode(serialized).byteLength > maximumRpcPayloadBytes)
     return rpcError("invalid-payload", `Input for ${name} exceeds the RPC byte limit.`, false);
@@ -355,6 +375,7 @@ async function request<Name extends keyof typeof hostApi>(
       parsed.success &&
       (!authenticationRequired || (!parsed.data.ok && parsed.data.error.code === "unauthorized"))
     ) {
+      if (!parsed.data.ok && parsed.data.error.reason === "unknown-method") return unsupported();
       if (
         name === "auth.signOut" &&
         parsed.data.ok &&
@@ -375,18 +396,8 @@ async function request<Name extends keyof typeof hostApi>(
       return rpcError("transport-unreachable", failure.message, failure.retryable);
     }
     // A Host from before this method answers its framework's plain 404.
-    const missing = response.status === 404;
-    return {
-      error: HostApiErrorSchema.parse({
-        code: missing ? "not_found" : "internal",
-        message: missing
-          ? "This Host doesn’t offer that yet."
-          : "The Host returned an incompatible response.",
-        reason: missing ? "unknown-method" : "invalid-response",
-        retryable: false,
-      }),
-      ok: false,
-    } as RpcOutput<(typeof hostApi)[Name]>;
+    if (response.status === 404) return unsupported();
+    return rpcError("invalid-response", "The Host returned an incompatible response.", false);
   } catch (caught) {
     const error = deadline.controller.signal.aborted ? deadline.controller.signal.reason : caught;
     // An abort is the caller's own decision, not a Host failure. The rejection

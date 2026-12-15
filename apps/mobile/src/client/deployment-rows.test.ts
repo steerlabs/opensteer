@@ -114,12 +114,12 @@ describe("deployment status wording", () => {
       deploymentStatusDetail(
         describeDeploymentRow(connection, { ...attached, verification: "host-too-old" }),
       ),
-    ).toBe(`${connection.name} needs an Opensteer update to work with this app.`);
+    ).toContain(`Update Opensteer on ${connection.name}.`);
     expect(
       deploymentStatusDetail(
         describeDeploymentRow(connection, { ...attached, verification: "client-too-old" }),
       ),
-    ).toMatch(/Update this app\.$/u);
+    ).toContain("Update Opensteer on this phone");
   });
 });
 

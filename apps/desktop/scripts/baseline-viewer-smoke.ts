@@ -13,7 +13,11 @@ import {
   handleMockPersonalRpc,
 } from "./test-support/mock-personal-host-server.js";
 import { BaselineViewerHost } from "./test-support/baseline-viewer-host.js";
-import { BrowserSessionIdSchema, hostApiVersionHeader } from "@opensteer/protocol";
+import {
+  BrowserSessionIdSchema,
+  hostApiCurrentHeader,
+  hostApiVersionHeader,
+} from "@opensteer/protocol";
 import {
   parseDesktopHostRoute,
   DesktopHostWebSocketEventSchema,
@@ -447,10 +451,12 @@ async function main() {
           method: request.method,
           ...(request.body ? { body: await request.arrayBuffer() } : {}),
           headers: Object.fromEntries(
-            ["accept", "content-type", hostApiVersionHeader].flatMap((name) => {
-              const value = request.headers.get(name);
-              return value === null ? [] : [[name, value]];
-            }),
+            ["accept", "content-type", hostApiVersionHeader, hostApiCurrentHeader].flatMap(
+              (name) => {
+                const value = request.headers.get(name);
+                return value === null ? [] : [[name, value]];
+              },
+            ),
           ),
         });
       const url = new URL(request.url);

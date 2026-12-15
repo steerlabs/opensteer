@@ -1,4 +1,9 @@
-import { resolveDesktopAppBranding } from "@opensteer/protocol/desktop";
+import {
+  resolveDesktopAppBranding,
+  type DesktopUpdateMode,
+  type DesktopUpdateState,
+} from "@opensteer/protocol/desktop";
+import { notAppliedUpdate } from "../../../desktop/app-update-model.js";
 import {
   desktopUpdateMessage,
   setDesktopUpdateChannel,
@@ -8,13 +13,32 @@ import { useDesktopUpdatesBridge } from "../../app-update.js";
 import { useDesktopUpdateCommand } from "../../desktop-update-button.js";
 import { SettingsRow } from "../primitives.js";
 
-export function DesktopUpdatesRow() {
+function localUpdateAction(
+  update: DesktopUpdateState,
+  error: string | null,
+): { label: string; mode: DesktopUpdateMode } | null {
+  if (update.status === "downloaded")
+    return { label: update.follows ? "Restart now" : "Restart to update", mode: "install" };
+  const downloadFailed = update.status === "error" && update.failed === "download";
+  if (update.follows) {
+    if (!update.follows.reachable) return { label: "Check again", mode: "check" };
+    if (downloadFailed || notAppliedUpdate(update)) return { label: "Try again", mode: "stage" };
+    if (update.status === "error" || error) return { label: "Check again", mode: "check" };
+    return null;
+  }
+  if (update.status === "available" || downloadFailed)
+    return { label: "Download update", mode: "stage" };
+  return { label: "Check for updates", mode: "check" };
+}
+
+export function DesktopUpdatesRow({ mainComputer = false }: { readonly mainComputer?: boolean }) {
   const updates = useDesktopUpdatesBridge();
   const activity = useDesktopUpdateActivity(updates);
   const command = useDesktopUpdateCommand(updates);
   const update = activity.state;
   if (!updates || !update) return command.dialog;
 
+  const follows = update.follows;
   const remoteReserved = update.reservedBy === "remote";
   const channelDisabled =
     remoteReserved || activity.pending !== null || update.status === "downloading";
@@ -22,58 +46,64 @@ export function DesktopUpdatesRow() {
     channelDisabled || update.status === "checking" || update.status === "unavailable";
 
   const changeChannel = (channel: "stable" | "beta") => {
-    if (channelDisabled) return;
+    if (follows || channelDisabled) return;
     void setDesktopUpdateChannel(channel, updates).catch(() => undefined);
   };
 
-  const runAction = (mode: "check" | "stage" | "install") => {
-    if (actionDisabled) return;
-    command.run(mode, update.availableVersion);
-  };
-
-  const primary =
-    update.status === "available" || (update.status === "error" && update.failed === "download")
-      ? { label: "Download update", mode: "stage" as const, primary: true }
-      : update.status === "downloaded"
-        ? { label: "Restart to update", mode: "install" as const, primary: true }
-        : { label: "Check for updates", mode: "check" as const, primary: false };
+  const action = localUpdateAction(update, activity.error);
+  const appName = follows
+    ? "Opensteer"
+    : resolveDesktopAppBranding(update.currentVersion).displayName;
+  const channelDetail = [
+    mainComputer ? "This choice applies to all your computers." : null,
+    update.channel === "stable" && update.status === "ahead"
+      ? `You'll move to Stable when a Stable version newer than ${update.currentVersion} comes out`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <>
       <SettingsRow
-        title={`${resolveDesktopAppBranding(update.currentVersion).displayName} ${update.currentVersion}`}
+        title={`${appName} ${update.currentVersion}`}
         detail={activity.error ?? desktopUpdateMessage(update)}
         action={
-          <button
-            type="button"
-            className={primary.primary ? "btn btn--primary" : "btn"}
-            disabled={actionDisabled}
-            onClick={() => runAction(primary.mode)}
-          >
-            {primary.label}
-          </button>
+          action ? (
+            <button
+              type="button"
+              className={action.mode === "check" ? "btn" : "btn btn--primary"}
+              disabled={actionDisabled}
+              onClick={() => command.run(action.mode, update.availableVersion)}
+            >
+              {action.label}
+            </button>
+          ) : null
         }
       />
       {command.dialog}
-      <SettingsRow
-        title="Get Beta updates"
-        detail={
-          update.channel === "stable" && update.status === "ahead"
-            ? `You'll move to Stable when a Stable version newer than ${update.currentVersion} comes out`
-            : null
-        }
-        action={
-          <input
-            type="checkbox"
-            className="switch"
-            role="switch"
-            aria-label="Get Beta updates"
-            checked={update.channel === "beta"}
-            disabled={channelDisabled}
-            onChange={(event) => changeChannel(event.currentTarget.checked ? "beta" : "stable")}
-          />
-        }
-      />
+      {follows ? (
+        <SettingsRow
+          title="Beta updates"
+          detail={`${update.channel === "beta" ? "On" : "Off"} · Set on ${follows.name} for all your computers.`}
+        />
+      ) : (
+        <SettingsRow
+          title="Get Beta updates"
+          detail={channelDetail}
+          action={
+            <input
+              type="checkbox"
+              className="switch"
+              role="switch"
+              aria-label="Get Beta updates"
+              checked={update.channel === "beta"}
+              disabled={channelDisabled}
+              onChange={(event) => changeChannel(event.currentTarget.checked ? "beta" : "stable")}
+            />
+          }
+        />
+      )}
     </>
   );
 }

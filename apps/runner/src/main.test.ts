@@ -15,7 +15,12 @@ import {
 } from "@opensteer/protocol";
 import { WebSocketServer, type WebSocket } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { consumeRunnerConfig, machineAccessRuntimeOptions, runRunnerDaemon } from "./main.js";
+import {
+  consumeRunnerConfig,
+  machineAccessRuntimeOptions,
+  runRunnerDaemon,
+  runnerRuntimeVersion,
+} from "./main.js";
 import { ReconnectingHostConnection } from "./host/host-connection.js";
 import { RunnerRuntime } from "./runtime/runtime.js";
 import { PluginSyncManager } from "./skills/plugin-sync.js";
@@ -536,3 +541,15 @@ function configEnvironment(): NodeJS.ProcessEnv {
     OPENSTEER_RUNNER_NAME: "Alex's Mac",
   };
 }
+
+describe("runnerRuntimeVersion", () => {
+  it("reports the Opensteer app version it ships in, and 0.0.0 on its own", () => {
+    expect(runnerRuntimeVersion({ OPENSTEER_APP_VERSION: "0.1.430-insider" })).toBe(
+      "0.1.430-insider",
+    );
+    expect(runnerRuntimeVersion({ OPENSTEER_APP_VERSION: " 0.1.430 " })).toBe("0.1.430");
+    expect(runnerRuntimeVersion({})).toBe("0.0.0");
+    expect(runnerRuntimeVersion({ OPENSTEER_APP_VERSION: "  " })).toBe("0.0.0");
+    expect(runnerRuntimeVersion({ OPENSTEER_APP_VERSION: "1".repeat(121) })).toBe("0.0.0");
+  });
+});

@@ -388,7 +388,10 @@ export function planRelease(
       // An SDK migration alone must reach the binary check, even with no app path changes.
       hasBinary(tags, "beta", last.fingerprint) &&
       git.isAncestor(lastSha, sha) &&
-      git.changedPaths(lastSha, sha, git.inputPaths()).length === 0
+      // Updating the live record must not itself trigger another release.
+      git
+        .changedPaths(lastSha, sha, git.inputPaths())
+        .every((file) => file === "packages/deployment-authority/src/released-api.ts")
     ) {
       return {
         kind: "skip",
@@ -947,7 +950,7 @@ function stableBuild(): void {
   }
   buildAndSubmit(setup, fingerprint);
   summary(
-    `:package: Built ${setup.version} for the App Store and uploaded it to App Store Connect. Submit it for App Review; its users receive this promotion and later ones with this fingerprint.`,
+    `:package: Built ${setup.version} for the App Store and uploaded it to App Store Connect. Keep “Manually release this version” selected when submitting for App Review. After approval, publish the paired desktop, verify the API windows again, then release the phone.`,
   );
 }
 

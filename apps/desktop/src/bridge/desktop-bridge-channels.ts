@@ -123,6 +123,7 @@ export const desktopBridgeChannels = {
   connectPrivate: "opensteer.desktop.access.connect-private",
   createPersonalDeployment: "opensteer.desktop.access.create-personal",
   deploymentAccessSnapshotChanged: "opensteer.desktop.access.snapshot-changed",
+  reverifyHome: "opensteer.desktop.access.reverify-home",
   getDeploymentAccessSnapshot: "opensteer.desktop.access.snapshot",
   checkFullDiskAccess: "opensteer.desktop.full-disk-access.check",
   chooseUsbDevice: "opensteer.desktop.usb.device-choice.answer",

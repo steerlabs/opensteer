@@ -61,7 +61,7 @@ export function preconnectRemotePageMedia(
 
   const scope = { deploymentId: snapshot.deploymentId, userId: snapshot.user.id };
   const endpointUrl = mediaWebSocketUrlForOrigin(binding.origin);
-  const apiVersion = String(hostApiVersion);
+  const apiVersion = String(binding.apiVersion?.() ?? hostApiVersion);
   const cached = binding.authorization.cached();
   if (cached) {
     preconnectNativeMediaLink(endpointUrl, cached, apiVersion);

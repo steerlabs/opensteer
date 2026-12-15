@@ -1,3 +1,5 @@
+import { hostApiVersion } from "@opensteer/deployment-authority";
+import { CapabilityVerificationError } from "../connections/operation-error.js";
 import { clientLoginId, createId } from "@opensteer/core";
 import { createClientAction } from "../actions/client-action.js";
 import { expectedMutationSessionHeader, unsupportedVersionCloseCode } from "@opensteer/protocol";
@@ -405,6 +407,120 @@ describe("personal connection admission", () => {
       client.dispose();
       host.dispose();
     }
+  });
+
+  it.each([true, false])(
+    "re-verifies a stale descriptor once on 4011 and retries with the negotiated version (accepted=%s)",
+    async (accepted) => {
+      const host = new MockPersonalHost();
+      let version = hostApiVersion - 1;
+      const reverify = vi.fn(async () => {
+        version = hostApiVersion + 3;
+        return ["task-marks-v1"] as const;
+      });
+      const sockets: MockPersonalSocket[] = [];
+      const client = new HttpHostClient({
+        baseUrl: "http://scoped-host",
+        fetch: host.fetch,
+        currentApiVersion: () => version,
+        capabilities: reverify,
+        webSocketFactory: () => {
+          const socket: MockPersonalSocket =
+            sockets.length && accepted
+              ? host.connect()
+              : new MockPersonalSocket(() =>
+                  socket.emit("close", { code: unsupportedVersionCloseCode }),
+                );
+          sockets.push(socket);
+          return socket;
+        },
+      });
+      try {
+        await client.load();
+        expect(reverify).toHaveBeenCalledExactlyOnceWith({ revalidate: true });
+        expect(sockets.map((socket) => JSON.parse(socket.sent[0]!).apiVersion)).toEqual([
+          hostApiVersion - 1,
+          hostApiVersion,
+        ]);
+        expect(client.connection.getSnapshot()).toMatchObject(
+          accepted ? { phase: "ready" } : { phase: "blocked", issue: { code: "update-app" } },
+        );
+      } finally {
+        client.dispose();
+        host.dispose();
+      }
+    },
+  );
+
+  it("identifies an older Home when HTTP refuses the upgrade before attach", async () => {
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      webSocketFactory: failingSocket,
+      fetch: async () => new Response(null, { status: 426 }),
+      capabilities: async () => {
+        throw new CapabilityVerificationError("host-too-old");
+      },
+    });
+    try {
+      await client.load();
+      await vi.waitFor(() =>
+        expect(client.connection.getSnapshot()).toMatchObject({
+          phase: "blocked",
+          issue: { code: "update-server" },
+        }),
+      );
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("identifies an older Home on re-verification without retrying a disjoint window", async () => {
+    const open = vi.fn(() => {
+      const socket = new MockPersonalSocket(() =>
+        socket.emit("close", { code: unsupportedVersionCloseCode }),
+      );
+      return socket;
+    });
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      webSocketFactory: open,
+      capabilities: async () => {
+        throw new CapabilityVerificationError("host-too-old");
+      },
+    });
+    try {
+      await client.load();
+      expect(open).toHaveBeenCalledOnce();
+      expect(client.connection.getSnapshot()).toMatchObject({
+        phase: "blocked",
+        issue: { code: "update-server" },
+      });
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("does not reopen a retired attachment when verification finishes late", async () => {
+    const pending = Promise.withResolvers<readonly []>();
+    const verify = vi.fn(() => pending.promise);
+    const open = vi.fn(() => {
+      const socket = new MockPersonalSocket(() =>
+        socket.emit("close", { code: unsupportedVersionCloseCode }),
+      );
+      return socket;
+    });
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      webSocketFactory: open,
+      capabilities: verify,
+    });
+    const loaded = client.load();
+    await vi.waitFor(() => expect(verify).toHaveBeenCalledOnce());
+    client.dispose();
+    pending.resolve([]);
+    await loaded;
+    await Promise.resolve();
+    expect(open).toHaveBeenCalledOnce();
   });
 
   it("reports an exact Personal version refusal immediately", async () => {
@@ -1443,4 +1559,19 @@ describe("mutation session fencing", () => {
     expect(modern.sent[0]).toHaveProperty("identityHash", identityHash);
     expect(modern.sent[1]).toHaveProperty("driverRunnerId", runnerId);
   });
+});
+
+it("asks the Home for an optional feature until its capabilities are known to lack it", async () => {
+  const called = async (capabilities: readonly "workspace-v1"[] | null) => {
+    const fetch = vi.fn(async () => Response.json({}, { status: 503 }));
+    const client = new HttpHostClient({ baseUrl: "http://scoped-host", capabilities, fetch });
+    try {
+      await client.rpc["automaticModels.get"]({});
+      return fetch.mock.calls.length > 0;
+    } finally {
+      client.dispose();
+    }
+  };
+  expect(await called(null)).toBe(true);
+  expect(await called(["workspace-v1"])).toBe(false);
 });

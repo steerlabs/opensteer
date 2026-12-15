@@ -33,7 +33,7 @@ function endpointForBinding(
   return {
     endpointUrl: mediaWebSocketUrlForOrigin(binding.origin),
     authHeader,
-    apiVersion: String(hostApiVersion),
+    apiVersion: String(binding.apiVersion?.() ?? hostApiVersion),
   };
 }
 

@@ -10,6 +10,7 @@ import {
 } from "@opensteer/protocol";
 import {
   computerGlyph,
+  computerVersionLine,
   deviceAsleepDetail,
   deviceRemovalProfiles,
   deviceTemporaryDetail,
@@ -313,6 +314,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const hereId = useHereId();
   const here = hereId !== null && machine.id === hereId;
   const home = hostsDeployment(machine);
+  const version = home && homeKind.kind === "server" ? null : computerVersionLine(machine);
   const phone = Boolean(machine.phoneDisplay);
   const screenMac = phoneScreenMac(machine);
   const attachedMacs = phoneScreenAttachedMacs(machine);
@@ -806,6 +808,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
                 />
                 {deviceStatusLine(machine)}
               </span>
+              {version ? <span className="computer-header__owner">{version}</span> : null}
               {here ? <HerePin /> : null}
               {temporaryDetail ? (
                 <span className="chip">{deviceWords("devices.temporary.badge")}</span>

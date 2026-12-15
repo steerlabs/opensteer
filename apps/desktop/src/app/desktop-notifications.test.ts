@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { hostApiVersion } from "@opensteer/deployment-authority";
 import { createId } from "@opensteer/core";
 import {
   DesktopCloseHostWebSocketInputSchema,
@@ -148,9 +149,14 @@ describe("DesktopNotificationService", () => {
     const shown: DesktopNotificationTarget[] = [];
     const notifiedHomes: string[] = [];
     const scheduled: Array<{ readonly run: () => void; readonly delayMs: number }> = [];
+    const reverifyHome = vi.fn(async () => ({
+      currentApiVersion: hostApiVersion + 1,
+      capabilities: [],
+    }));
     const service = new DesktopNotificationService({
+      reverifyHome,
       deployments: () => [
-        { deploymentId: homeA, signedOut: signedOutA },
+        { deploymentId: homeA, signedOut: signedOutA, currentApiVersion: hostApiVersion - 1 },
         { deploymentId: homeB, signedOut: false },
       ],
       selectedDeploymentId: () => selected,
@@ -182,6 +188,7 @@ describe("DesktopNotificationService", () => {
     expect(sockA.sent).toHaveLength(1);
     expect(JSON.parse(sockA.sent[0]!)).toMatchObject({
       type: "client.attach",
+      apiVersion: hostApiVersion - 1,
       interests: [],
       installed: {},
       notificationsOnly: true,
@@ -279,8 +286,14 @@ describe("DesktopNotificationService", () => {
     sockA3.onEvent({ connectionId: sockA3Id, type: "open" });
     expect(JSON.parse(sockA3.sent[0]!)).not.toHaveProperty("notificationsOnly");
 
-    // Unsupported version (4011) stops reconnecting rather than looping forever.
+    // A refused attach gets exactly one retry after fresh verification.
     sockA3.onEvent({ code: 4011, connectionId: sockA3Id, reason: "unsupported", type: "close" });
+    await vi.waitFor(() => expect(sockets.size).toBe(5));
+    const [retryId, retry] = [...sockets.entries()].at(-1)!;
+    retry.onEvent({ type: "open", connectionId: retryId });
+    expect(JSON.parse(retry.sent[0]!)).toMatchObject({ apiVersion: hostApiVersion });
+    retry.onEvent({ type: "close", connectionId: retryId, code: 4011, reason: "unsupported" });
+    expect(reverifyHome).toHaveBeenCalledExactlyOnceWith(homeA);
     expect(scheduled).toHaveLength(0);
 
     // Transient disconnect on Home B schedules bounded backoff reconnect.

@@ -51,12 +51,16 @@ import { DesktopIntegrationAuthorizations } from "./app/integration-authorizatio
 import { desktopBridgeChannels } from "./bridge/desktop-bridge-channels.js";
 import { McpAuthorizationLinks } from "./app/mcp-authorization-links.js";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
-import { loadDesktopUpdatePreference } from "./app/desktop-update-preference.js";
+import {
+  loadDesktopUpdateFollowRecord,
+  loadDesktopUpdatePreference,
+} from "./app/desktop-update-preference.js";
 import { existsSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { HostTelemetryPayloadSchema } from "@opensteer/control-plane-protocol/telemetry";
 import { DesktopUpdater, handOffDesktopUpdate } from "./app/desktop-updater.js";
+import { DesktopUpdateFollower } from "./app/desktop-update-follower.js";
 import { consumeCrashMarker, writeCrashMarkerSync } from "./telemetry/crash-marker.js";
 import { DesktopTelemetryService } from "./telemetry/desktop-telemetry.js";
 import {
@@ -583,7 +587,12 @@ async function runDesktop(
     },
   );
   let onUpdateFailure: ((failure: DesktopUpdateFailureReport) => void) | undefined;
+  const followRecord = await loadDesktopUpdateFollowRecord(
+    loaded.config.dataDirectory,
+    reportEvent,
+  );
   const updater = new DesktopUpdater({
+    following: followRecord.record,
     updates: loaded.config.updates,
     installRecordPath: path.join(loaded.config.dataDirectory, "update-install.json"),
     log: reportEvent,
@@ -1029,6 +1038,7 @@ async function runDesktop(
   // moves nothing on either (the move waits on it too), so it holds nothing.
   const moveRecords = new NativeMoveFiles({ dataDirectory: loaded.config.dataDirectory });
   const personal = new PersonalDeploymentSupervisor({
+    appVersion: app.getVersion(),
     releaseTrack: resolveDesktopAppBranding(app.getVersion()).track,
     ...(personalShelf
       ? {
@@ -1322,7 +1332,11 @@ async function runDesktop(
     fork: (module, args, options) =>
       electronUtilityProcessFork(utilityProcess.fork)(module, args, {
         ...options,
-        env: { ...options.env, [processSupervisorExecutableVariable]: processSupervisorExecutable },
+        env: {
+          ...options.env,
+          [processSupervisorExecutableVariable]: processSupervisorExecutable,
+          OPENSTEER_APP_VERSION: app.getVersion(),
+        },
       }),
     targets: new DesktopLocalRunnerTargetResolver({
       catalog: deploymentCatalog,
@@ -2230,9 +2244,11 @@ async function runDesktop(
   });
   let onMainNotification: (deploymentId: DeploymentId) => void = () => undefined;
   const desktopNotifications = new DesktopNotificationService({
+    reverifyHome: deploymentProbe.reverifyHome,
     deployments: () =>
       access.snapshot().deployments.map((deployment) => ({
         deploymentId: DeploymentIdSchema.parse(deployment.id),
+        currentApiVersion: deployment.currentApiVersion,
         // Only skip Homes known to be signed out, awaiting auth, lacking remote
         // access, or offline. `checking` / `starting` / `attention` / `ready`
         // Homes are signed in and should maintain notification streams.
@@ -2351,6 +2367,7 @@ async function runDesktop(
     { once: true },
   );
   const unregisterBridge = registerDesktopBridge({
+    reverifyHome: deploymentProbe.reverifyHome,
     pointSettings,
     pointSubscription: (sender, input) => point.subscribe(sender, input),
     updates: {
@@ -2771,12 +2788,25 @@ async function runDesktop(
     });
     return requestInstall();
   };
-  const runLocalUpdate = (mode: DesktopUpdateMode) => updater.update(mode, installWithTelemetry);
+  const updateFollower = new DesktopUpdateFollower({
+    updater,
+    access,
+    localRunner,
+    powerMonitor,
+    deploymentUpdatesFor,
+    onInstallChange: () => backgroundUpdate?.evaluate(),
+    record: { initial: followRecord.record, save: followRecord.save },
+    log: reportEvent,
+  });
+  const runLocalUpdate = async (mode: DesktopUpdateMode) => {
+    if (mode === "check") await updateFollower.refresh();
+    return updater.update(mode, installWithTelemetry);
+  };
   const restartFromMenu = () => {
     void runLocalUpdate("install").catch(() => reportEvent("desktop.update.restart-refused", {}));
   };
   const checkForUpdates = async () => {
-    const state = await updater.check();
+    const state = await runLocalUpdate("check");
     const name = app.getName();
     if (state.status === "available") {
       const version = state.availableVersion ? ` ${state.availableVersion}` : "";
@@ -2814,31 +2844,52 @@ async function runDesktop(
       if (response === 0) restartFromMenu();
       return;
     }
+    const follows = state.follows;
     const result =
-      state.status === "ahead"
-        ? {
-            message: `${state.channel === "stable" ? "Stable" : "Beta"} selected`,
-            detail: `You’re on ${state.currentVersion}; latest is ${state.latestVersion}. Updates resume after it passes your version.`,
-          }
-        : state.status === "up-to-date"
+      follows && state.status !== "error" && state.status !== "unavailable"
+        ? follows.version === null
           ? {
-              message: "You're up to date",
-              detail: `${name} ${state.currentVersion} is the newest version.`,
+              message: `Waiting for ${follows.name}`,
+              detail: `This computer updates to match ${follows.name}, your main computer, once it can reach it.`,
             }
-          : state.status === "error"
+          : state.status === "ahead"
             ? {
-                message: "Couldn't check for updates",
-                detail: "Check your internet connection, then try again.",
+                message: `Newer than ${follows.name}`,
+                detail: `${name} ${state.currentVersion} stays as it is until ${follows.name} catches up.`,
               }
-            : state.status === "unavailable"
+            : follows.relation === "matched"
               ? {
-                  message: "Updates unavailable",
-                  detail:
-                    state.unavailableReason === "outside-applications"
-                      ? `Move ${name} to your Applications folder to get updates.`
-                      : `Automatic updates aren’t available for this copy. Download the latest release at opensteer.com/download.`,
+                  message: "You're up to date",
+                  detail: `${name} ${state.currentVersion} matches ${follows.name}, your main computer.`,
                 }
-              : null;
+              : {
+                  message: `Updating to match ${follows.name}`,
+                  detail: `${name} ${follows.version} downloads in the background and installs when no one's using this computer.`,
+                }
+        : state.status === "ahead"
+          ? {
+              message: `${state.channel === "stable" ? "Stable" : "Beta"} selected`,
+              detail: `You’re on ${state.currentVersion}; latest is ${state.latestVersion}. Updates resume after it passes your version.`,
+            }
+          : state.status === "up-to-date"
+            ? {
+                message: "You're up to date",
+                detail: `${name} ${state.currentVersion} is the newest version.`,
+              }
+            : state.status === "error"
+              ? {
+                  message: "Couldn't check for updates",
+                  detail: "Check your internet connection, then try again.",
+                }
+              : state.status === "unavailable"
+                ? {
+                    message: "Updates unavailable",
+                    detail:
+                      state.unavailableReason === "outside-applications"
+                        ? `Move ${name} to your Applications folder to get updates.`
+                        : `Automatic updates aren’t available for this copy. Download the latest release at opensteer.com/download.`,
+                  }
+                : null;
     if (result)
       await dialog.showMessageBox({
         type: state.status === "error" ? "warning" : "info",
@@ -3205,6 +3256,7 @@ async function runDesktop(
     updateReady = state.status === "downloaded";
   });
   updater.start(shutdown.signal);
+  updateFollower.start(shutdown.signal);
   shutdown.signal.throwIfAborted();
   backgroundUpdate = new DesktopBackgroundUpdate({
     updater,
@@ -3230,7 +3282,17 @@ async function runDesktop(
         }
       }),
     windowVisible,
-    idle: async () => activityIdle(await activity.snapshot()),
+    urgent: () => updateFollower.urgent(),
+    personAway: () => powerMonitor.getSystemIdleTime() >= 60,
+    idle: async () => {
+      const { blockedDeploymentId } = updateFollower;
+      const snapshot = await activity.snapshot({ blockedDeploymentId });
+      return (
+        blockedDeploymentId === updateFollower.blockedDeploymentId &&
+        updateFollower.allowsBackgroundInstall(updater.state().availableVersion) &&
+        activityIdle(snapshot)
+      );
+    },
     stopping: () => shutdown.requested,
     log: reportEvent,
   });

@@ -63,7 +63,34 @@ export function desktopAppUpdateRemedy(activity: DesktopUpdateActivity): Desktop
     };
   }
 
-  if (pending === "channel") {
+  // A follower can only get the main computer's release. Once downloaded, it has the same restart
+  // action as any copy, and a copy that cannot update itself keeps its own remedy.
+  if (state.follows && state.status !== "downloaded" && state.status !== "unavailable") {
+    const name = state.follows.name;
+    if (state.status === "downloading" || pending !== null) {
+      return {
+        primary: { label: `Updating to match ${name}…`, command: null, busy: true },
+        fallback: null,
+        detail: null,
+      };
+    }
+    const missed = notAppliedUpdate(state);
+    if (missed || (state.status === "error" && state.failed === "download"))
+      return {
+        primary: { label: "Try again", command: "stage", busy: false },
+        fallback: downloadFallback,
+        detail: missed ? `Update ${missed} didn't install.` : "The download didn't finish.",
+      };
+    return {
+      primary: { label: "Check again", command: "check", busy: false },
+      fallback: null,
+      detail: state.follows.reachable
+        ? `Getting ${name}'s version…`
+        : `Can't reach ${name} right now. Updates resume when it's back.`,
+    };
+  }
+
+  if (pending === "channel" && !state.follows) {
     return {
       primary: { label: "Switching to Beta…", command: null, busy: true },
       fallback: null,
@@ -217,8 +244,19 @@ export function notAppliedUpdate(state: DesktopUpdateState): string | null {
 export function desktopUpdateSummary({ state, error, pending }: DesktopUpdateActivity) {
   if (!state) return null;
   if (state.reservedBy === "remote") return { label: "Updating remotely", attention: true };
+  const follows = state.follows;
+  if (follows && !follows.reachable) return { label: "Waiting to reconnect", attention: false };
   if (error || state.status === "error" || notAppliedUpdate(state))
     return { label: "Needs attention", attention: true };
+  if (follows) {
+    if (state.status === "downloaded") return { label: "Update ready", attention: true };
+    if (state.status === "ahead" || follows.relation === "ahead")
+      return { label: `Newer than ${follows.name}`, attention: true };
+    if (state.status === "available" || (state.status === "idle" && follows.relation === "behind"))
+      return { label: "Updating…", attention: false };
+    if (state.status === "idle" && follows.relation === "matched")
+      return { label: "Up to date", attention: false };
+  }
   switch (state.status) {
     case "available":
       return { label: "Update available", attention: true };
@@ -252,8 +290,25 @@ export function desktopUpdateMessage(state: DesktopUpdateState): string {
   if (state.reservedBy === "remote") {
     return "Another device is updating Opensteer on this computer.";
   }
+  const follows = state.follows;
+  if (follows && !follows.reachable)
+    return `Can't reach ${follows.name} right now. Updates resume when it's back.`;
   const missed = notAppliedUpdate(state);
   if (missed) return `Update ${missed} didn't install. Try again.`;
+  if (follows && state.status !== "error" && state.status !== "unavailable") {
+    const { name, version, relation } = follows;
+    const target = version ?? state.availableVersion ?? "the update";
+    if (state.status === "downloaded") return "Ready. Installs when you're not using Opensteer.";
+    if (state.status === "downloading") {
+      const progress = state.downloadPercent === null ? "" : ` ${state.downloadPercent}%`;
+      return `Downloading ${target} to match ${name}…${progress}`;
+    }
+    if (state.status === "ahead" || relation === "ahead")
+      return `Newer than ${name}${version ? ` (${version})` : ""}. Update ${name} to keep your computers in step.`;
+    if (state.status === "up-to-date" || relation === "matched") return `Up to date with ${name}.`;
+    if (!version && !state.availableVersion) return `Getting ${name}'s version…`;
+    return `Getting ${target} to match ${name}…`;
+  }
   switch (state.status) {
     case "ahead":
       return `${channel} selected — you're on ${state.currentVersion}; latest is ${state.latestVersion}. Updates resume after ${channel} passes it.`;

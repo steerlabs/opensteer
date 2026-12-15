@@ -150,6 +150,8 @@ const defaultMaximumRestartBackoffMs = 30_000;
 const defaultRestartResetAfterMs = 5 * 60_000;
 
 interface PersonalDeploymentSupervisorOptions {
+  /** This app's version, which this computer's own Runner reports to its Home. */
+  readonly appVersion?: string;
   readonly releaseTrack?: "beta" | "stable";
   /**
    * Whether this app runs with administrative rights, which PostgreSQL refuses to run with.
@@ -315,6 +317,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     "userDataDirectory" | "syncExtensionDirectory"
   >;
   readonly #accountIssuer: string | null;
+  readonly #appVersion: string | null;
   readonly #releaseTrack: "beta" | "stable";
   readonly #extraCertificateAuthorities: string | null;
   readonly #agentHome: string | null;
@@ -413,6 +416,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   constructor(options: PersonalDeploymentSupervisorOptions) {
     this.#extensionOptions = options;
     this.#dataReset = options.dataReset;
+    this.#appVersion = options.appVersion ?? null;
     this.#releaseTrack = options.releaseTrack ?? "stable";
     this.#accountIssuer = options.accountIssuer
       ? new URL(String(options.accountIssuer)).origin
@@ -1535,7 +1539,9 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         manifest,
         paths,
         bootstrap.runnerEnrollmentToken,
-        userEnvironment,
+        this.#appVersion
+          ? { ...userEnvironment, OPENSTEER_APP_VERSION: this.#appVersion }
+          : userEnvironment,
         {
           bridgeToken: browser.bridgeToken,
           runtimeId: browser.runtimeId,

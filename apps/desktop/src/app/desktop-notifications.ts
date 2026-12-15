@@ -1,10 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { DeploymentIdSchema, type DeploymentId } from "@opensteer/core";
-import { hostApiVersion } from "@opensteer/deployment-authority";
+import { apiVersionForHost } from "@opensteer/deployment-authority";
 import { HostToClientMessageSchema, unsupportedVersionCloseCode } from "@opensteer/protocol";
 import {
   DesktopNotificationTargetSchema,
   type DesktopHostWebSocketEvent,
+  type DesktopHomeVerification,
   type DesktopNotificationTarget,
 } from "@opensteer/protocol/desktop";
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
@@ -133,11 +134,13 @@ export interface DesktopNotificationTransport {
 }
 
 export interface DesktopNotificationDeployment {
+  readonly currentApiVersion?: number | undefined;
   readonly deploymentId: DeploymentId;
   readonly signedOut?: boolean;
 }
 
 export interface DesktopNotificationServiceOptions {
+  readonly reverifyHome?: (deploymentId: DeploymentId) => Promise<DesktopHomeVerification>;
   readonly deployments: () => readonly DesktopNotificationDeployment[];
   readonly selectedDeploymentId: () => DeploymentId | null;
   readonly isEnabled?: (deploymentId: DeploymentId) => boolean;
@@ -153,6 +156,7 @@ export interface DesktopNotificationServiceOptions {
 }
 
 interface HomeStreamState {
+  apiVersion: number;
   readonly deploymentId: DeploymentId;
   connectionId: string | null;
   connecting: boolean;
@@ -202,12 +206,12 @@ export class DesktopNotificationService {
   sync(): void {
     if (this.#disposed) return;
     const selected = this.#windowOpen ? this.#options.selectedDeploymentId() : null;
-    const desired = new Set<DeploymentId>();
+    const desired = new Map<DeploymentId, number>();
     for (const entry of this.#options.deployments()) {
       if (entry.signedOut) continue;
       if (selected && entry.deploymentId === selected) continue;
       if (this.#options.isEnabled && !this.#options.isEnabled(entry.deploymentId)) continue;
-      desired.add(entry.deploymentId);
+      desired.set(entry.deploymentId, apiVersionForHost(entry.currentApiVersion));
     }
 
     for (const [deploymentId, stream] of this.#streams) {
@@ -217,9 +221,10 @@ export class DesktopNotificationService {
       }
     }
 
-    for (const deploymentId of desired) {
+    for (const [deploymentId, apiVersion] of desired) {
       const existing = this.#streams.get(deploymentId);
       if (existing) {
+        existing.apiVersion = apiVersion;
         if (existing.authStopped) {
           existing.authStopped = false;
           existing.reconnectDelayMs = initialReconnectDelayMs;
@@ -228,6 +233,7 @@ export class DesktopNotificationService {
         continue;
       }
       const stream: HomeStreamState = {
+        apiVersion,
         deploymentId,
         connectionId: null,
         connecting: false,
@@ -269,7 +275,7 @@ export class DesktopNotificationService {
     }
   }
 
-  #connect(stream: HomeStreamState): void {
+  #connect(stream: HomeStreamState, verifiedRetry = false): void {
     if (this.#disposed || stream.connecting || stream.connectionId || stream.authStopped) return;
     stream.cancelReconnect?.();
     stream.cancelReconnect = null;
@@ -288,22 +294,14 @@ export class DesktopNotificationService {
       if (!connectionId) return;
       attached = true;
       stream.reconnectDelayMs = initialReconnectDelayMs;
-      const attachPayload = stream.legacyAttach
-        ? {
-            type: "client.attach",
-            apiVersion: hostApiVersion,
-            generation: 1,
-            interests: [],
-            installed: {},
-          }
-        : {
-            type: "client.attach",
-            apiVersion: hostApiVersion,
-            generation: 1,
-            interests: [],
-            installed: {},
-            notificationsOnly: true,
-          };
+      const attachPayload = {
+        type: "client.attach",
+        apiVersion: stream.apiVersion,
+        generation: 1,
+        interests: [],
+        installed: {},
+        ...(stream.legacyAttach ? {} : { notificationsOnly: true }),
+      };
       try {
         this.#options.transport.sendWebSocket(desktopNotificationSocketOwnerId, {
           connectionId,
@@ -344,7 +342,29 @@ export class DesktopNotificationService {
         // on the first attach before sending any frame; fall back once.
         if (event.code === 1_008 && attached && !receivedFrame && !stream.legacyAttach) {
           stream.legacyAttach = true;
-          this.#connect(stream);
+          this.#connect(stream, verifiedRetry);
+          return;
+        }
+        if (
+          event.code === unsupportedVersionCloseCode &&
+          !verifiedRetry &&
+          !receivedFrame &&
+          this.#options.reverifyHome
+        ) {
+          stream.connecting = true;
+          void this.#options
+            .reverifyHome(stream.deploymentId)
+            .catch(() => "unreachable" as const)
+            .then((result) => {
+              if (this.#disposed || stream.generation !== generation) return;
+              stream.connecting = false;
+              if (typeof result === "string") {
+                this.#scheduleOrStop(stream, generation, result !== "unreachable");
+                return;
+              }
+              stream.apiVersion = apiVersionForHost(result.currentApiVersion);
+              this.#connect(stream, true);
+            });
           return;
         }
         const terminal = isTerminalClose(event.code, event.reason);

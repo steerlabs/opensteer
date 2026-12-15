@@ -50,20 +50,12 @@ import { testPersonalHostRuntime } from "../supervisor/personal-host-runtime-tes
 import { DesktopLocalRunnerTargetResolver } from "../supervisor/local-runner-authority.js";
 
 describe("DesktopHostTransport", () => {
-  it.each([
-    ["web", 60],
-    ["web", 61],
-    ["web", 62],
-    ["web", 63],
-    ["web", 64],
-    ["web", scopedPersonalApiVersion],
-    ["desktop", 60],
-    ["desktop", 61],
-    ["desktop", 62],
-    ["desktop", 63],
-    ["desktop", 64],
-    ["desktop", scopedPersonalApiVersion],
-  ] as const)(
+  const versions = new Set([60, 61, 62, 63, 64, minimumHostApiVersion, scopedPersonalApiVersion]);
+  it.each(
+    (["web", "desktop"] as const).flatMap((surface) =>
+      [...versions].map((version) => [surface, version] as const),
+    ),
+  )(
     "%s checks the Personal API %i before admitting sends and task creation",
     async (surface, version) => {
       const row = deployment("Home", "https://home.connect.opensteer.test", "personal");
@@ -80,7 +72,8 @@ describe("DesktopHostTransport", () => {
       const answer = (headers: Headers, path: string, body: string | null) => {
         expect(path.endsWith("/commands.dispatch")).toBe(true);
         expect(headers.get(hostApiVersionHeader)).toBe(String(minimumHostApiVersion));
-        if (version < scopedPersonalApiVersion)
+        expect(headers.get(hostApiCurrentHeader)).toBe(String(scopedPersonalApiVersion));
+        if (version < minimumHostApiVersion)
           return Response.json(
             {
               ok: false,
@@ -294,7 +287,7 @@ describe("DesktopHostTransport", () => {
           },
           { expectedLogin: scope },
         );
-        if (version < scopedPersonalApiVersion) {
+        if (version < minimumHostApiVersion) {
           await Promise.all([
             expect(create).rejects.toMatchObject({ reason: "unsupported-version" }),
             expect(send).rejects.toMatchObject({ reason: "unsupported-version" }),
@@ -1203,7 +1196,7 @@ describe("DesktopHostTransport", () => {
     expect(observed).toHaveLength(4);
   });
 
-  it("forwards the scoped Personal version and ignores retired diagnostic fields", async () => {
+  it("forwards the app’s window and ignores retired diagnostic fields", async () => {
     const selected = deployment("Home", "https://home.connect.opensteer.test", "personal");
     const log = vi.fn();
     const request = vi.fn(async (_input: HostNetworkRequest) => new Response("{}"));
@@ -1240,7 +1233,7 @@ describe("DesktopHostTransport", () => {
     expect(request).toHaveBeenCalledTimes(4);
     for (const [input] of request.mock.calls) {
       expect(input.request.headers).toMatchObject({
-        apiVersion: String(scopedPersonalApiVersion),
+        apiVersion: String(minimumHostApiVersion),
         apiCurrent: String(scopedPersonalApiVersion),
       });
       expect(input.request.headers.additional).not.toHaveProperty(bootstrapDiagnosticHeader);

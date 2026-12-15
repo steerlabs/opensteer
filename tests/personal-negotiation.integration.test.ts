@@ -52,6 +52,16 @@ it("serves every Personal caller whose window overlaps, and refuses the rest bef
       origin: runtime.hostOrigin.origin,
     });
     expect(matched.discovery.deploymentId).toBe(runtime.host.deployment.id);
+    expect(matched.currentApiVersion).toBe(hostApiVersion);
+    // A Home at the bottom of this app's window is still reachable.
+    await expect(
+      verifyAccessEndpoint({
+        kind: "canonical",
+        origin: runtime.hostOrigin.origin,
+        fetch: async () =>
+          Response.json({ ...descriptor, currentApiVersion: minimumHostApiVersion }),
+      }),
+    ).resolves.toMatchObject({ currentApiVersion: minimumHostApiVersion });
     // A newer Host that still serves this tree's version.
     await expect(
       verifyAccessEndpoint({

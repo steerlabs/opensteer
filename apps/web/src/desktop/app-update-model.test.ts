@@ -39,6 +39,117 @@ function makeState(change: Partial<DesktopUpdateState> = {}): DesktopUpdateState
   };
 }
 
+describe("a computer following Studio Mac", () => {
+  const follows = {
+    name: "Studio Mac",
+    version: "0.1.825",
+    relation: "behind",
+    reachable: true,
+  } as const;
+  const message = (change: Partial<DesktopUpdateState>) =>
+    desktopUpdateMessage(makeState({ follows, ...change }));
+  const summary = (change: Partial<DesktopUpdateState>) =>
+    desktopUpdateSummary({ state: makeState({ follows, ...change }), pending: null, error: null });
+
+  it("describes the pinned release while it checks and downloads, then offers an idle install", () => {
+    for (const status of ["idle", "checking", "available"] as const)
+      expect(message({ status })).toBe("Getting 0.1.825 to match Studio Mac…");
+    expect(summary({ status: "available" })).toEqual({ label: "Updating…", attention: false });
+    expect(message({ status: "downloading" })).toBe("Downloading 0.1.825 to match Studio Mac…");
+    expect(message({ status: "downloading", downloadPercent: 37 })).toBe(
+      "Downloading 0.1.825 to match Studio Mac… 37%",
+    );
+    expect(message({ status: "downloaded" })).toBe(
+      "Ready. Installs when you're not using Opensteer.",
+    );
+    expect(summary({ status: "downloaded" })?.label).toBe("Update ready");
+  });
+
+  it("uses the current relation even between checks, without guessing a missing version", () => {
+    expect(message({ follows: { ...follows, relation: "matched" } })).toBe(
+      "Up to date with Studio Mac.",
+    );
+    expect(message({ status: "up-to-date" })).toBe("Up to date with Studio Mac.");
+    const ahead = { ...follows, version: "0.1.790", relation: "ahead" } as const;
+    expect(message({ follows: ahead })).toBe(
+      "Newer than Studio Mac (0.1.790). Update Studio Mac to keep your computers in step.",
+    );
+    expect(summary({ status: "ahead", follows: ahead })?.label).toBe("Newer than Studio Mac");
+    expect(message({ follows: { ...follows, version: null, relation: "unknown" } })).toBe(
+      "Getting Studio Mac's version…",
+    );
+  });
+
+  it("explains a lost connection even when the last check said up to date", () => {
+    const offline = { ...follows, reachable: false, relation: "matched" } as const;
+    expect(message({ status: "up-to-date", follows: offline })).toBe(
+      "Can't reach Studio Mac right now. Updates resume when it's back.",
+    );
+    expect(summary({ status: "error", follows: offline })?.label).toBe("Waiting to reconnect");
+  });
+
+  it("keeps a blocked computer on the main computer's release in every state and channel", () => {
+    for (const status of allStatuses) {
+      for (const channel of allChannels) {
+        const remedy = desktopAppUpdateRemedy({
+          state: makeState({ status, channel, follows }),
+          pending: null,
+          error: null,
+        });
+        expect(remedy.primary.command).not.toBe("switch-beta-install");
+        if (status === "unavailable") continue; // A copy that cannot update itself keeps its own remedy.
+        expect(remedy.fallback).toBeNull();
+        if (status === "downloaded") {
+          expect(remedy.primary).toEqual({
+            label: "Restart to update",
+            command: "install",
+            busy: false,
+          });
+        } else if (status === "downloading") {
+          expect(remedy.primary).toEqual({
+            label: "Updating to match Studio Mac…",
+            command: null,
+            busy: true,
+          });
+        } else {
+          expect(remedy.primary).toEqual({ label: "Check again", command: "check", busy: false });
+          expect(remedy.detail).toBe("Getting Studio Mac's version…");
+        }
+      }
+    }
+  });
+
+  it("retries the main computer's release after a failed download or install", () => {
+    const failedDownload = desktopAppUpdateRemedy({
+      state: makeState({ status: "error", failed: "download", follows }),
+      pending: null,
+      error: null,
+    });
+    expect(failedDownload.primary).toEqual({ label: "Try again", command: "stage", busy: false });
+    expect(failedDownload.detail).toBe("The download didn't finish.");
+    const unreachable = desktopAppUpdateRemedy({
+      state: makeState({ status: "idle", follows: { ...follows, reachable: false } }),
+      pending: null,
+      error: null,
+    });
+    expect(unreachable.detail).toBe(
+      "Can't reach Studio Mac right now. Updates resume when it's back.",
+    );
+  });
+
+  it("prevents duplicate requests while a check or restart is in flight", () => {
+    for (const pending of ["check", "install"] as const) {
+      const status = pending === "check" ? "checking" : "downloaded";
+      const result = desktopAppUpdateRemedy({
+        state: makeState({ status, follows }),
+        pending,
+        error: null,
+      });
+      expect(result.primary).toMatchObject({ busy: true, command: null });
+    }
+  });
+});
+
 describe("desktopUpdateSummary", () => {
   const summary = (change: Partial<DesktopUpdateState>) =>
     desktopUpdateSummary({ state: makeState(change), error: null, pending: null });

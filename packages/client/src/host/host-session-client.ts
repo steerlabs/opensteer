@@ -129,7 +129,7 @@ import {
   presenceHeader,
   presenceRequiredReason,
 } from "@opensteer/core";
-import { apiVersionQueryParameter } from "@opensteer/deployment-authority";
+import { hostApiVersions, setApiVersionQuery } from "@opensteer/deployment-authority";
 import {
   DisplayProducerSourceSchema,
   HostApiErrorSchema,
@@ -268,6 +268,8 @@ export interface HttpHostClientOptions {
   readonly origin?: Omit<MessageOrigin, "timeZone">;
   /** Verified by the connection owner for this client’s attachment. Null is unknown. */
   readonly capabilities?: readonly HostCapability[] | null | HostCapabilityReader;
+  /** The current version from this attachment's last verified Home descriptor. */
+  readonly currentApiVersion?: () => number | undefined;
   readonly browserPreferencesStorage?: BrowserPreferencesStorage;
   /** The Host said Opensteer moved to another computer: the app reads its account's list again. */
   readonly onMoved?: () => void;
@@ -335,6 +337,7 @@ export class HttpHostClient {
   readonly #baseUrl: URL;
   readonly #stream: ScopedPersonalStream;
   readonly #prepareSocket: HttpHostClientOptions["prepareSocket"];
+  readonly #currentApiVersion: HttpHostClientOptions["currentApiVersion"];
   #probe: { nonce: string; finish(): void; abort(): void } | undefined;
   #handshakeDiagnostic:
     { readonly controller: AbortController; readonly explicit: boolean } | undefined;
@@ -936,6 +939,7 @@ export class HttpHostClient {
     this.#origin = options.origin;
     this.#authorizationHeader = options.authorizationHeader;
     this.#prepareSocket = options.prepareSocket;
+    this.#currentApiVersion = options.currentApiVersion;
     this.#realtimeLiveness = options.realtimeLiveness;
     this.#reportRealtimeFrame = options.reportRealtimeFrame;
     this.#resources = new PersonalResourceReads({
@@ -1042,7 +1046,8 @@ export class HttpHostClient {
           throw error;
         }
       },
-      personalVersion: scopedPersonalApiVersion,
+      personalVersion: hostApiVersions,
+      supports: (capability) => this.#capabilities?.includes(capability) ?? null,
       ...(options.pacedUploads ? { pacedUploads: true } : {}),
       isResponseCurrent: (source) => isCurrentRpc(source),
       onSignedOut: () => this.#expireSession(),
@@ -2471,8 +2476,10 @@ export class HttpHostClient {
       this.#invalidatePersonalRemoteAccess();
       // First attach reuses the fresh verification evidence that just authorized this client;
       // subsequent reattachments revalidate in case the Host upgraded across the gap.
-      if (reattached) this.#reverifyCapabilities();
-      else void this.#refreshCapabilities().catch(() => undefined);
+      if (!this.#verifiedForAttach) {
+        if (reattached) this.#reverifyCapabilities();
+        else void this.#refreshCapabilities().catch(() => undefined);
+      }
       this.#resources.resume();
       if (reattached) this.#noticesMissed();
     } else if (forgot) this.#resources.resume();
@@ -3789,6 +3796,7 @@ export class HttpHostClient {
   readonly pluginAccountAccessAvailable = () =>
     this.#capabilities?.includes("plugin-account-access-v1") === true;
   readonly modelAccessAvailable = () => this.#capabilities?.includes("model-access-v1") === true;
+  #verifiedForAttach = false;
   readonly automaticModelsAvailable = () =>
     this.#capabilities?.includes("automatic-models-v1") === true;
   readonly browserTargetControlAvailable = (): Promise<boolean | null> =>
@@ -5423,6 +5431,24 @@ export class HttpHostClient {
     this.#handshakeDiagnostic = undefined;
   }
 
+  async #diagnoseVersionRefusal(): Promise<HostClientRequestError> {
+    // An HTTP refusal can precede client.attach. The descriptor names the side
+    // whose window is behind, even when the HTTP response has no body.
+    try {
+      await this.#refreshCapabilities({ revalidate: true });
+    } catch (error) {
+      if (classifyClientFailure(error).reason === "host-too-old")
+        return new HostClientRequestError({
+          code: "bad_request",
+          reason: "host-too-old",
+          status: 426,
+          retryable: false,
+          message: "Update Opensteer on your main computer.",
+        });
+    }
+    return updateRequired();
+  }
+
   async #diagnoseHandshake(signal?: AbortSignal): Promise<HostClientRequestError | undefined> {
     if (this.#handshakeDiagnostic || Date.now() < this.#handshakeDiagnosticAfter) return undefined;
     const cooldownMs =
@@ -5441,12 +5467,7 @@ export class HttpHostClient {
     try {
       // This probe only needs refusal headers or a version error envelope. Its verdict is
       // fenced by the connection before it may affect the session.
-      const { headers, url } = hostRpcGetRequest(
-        this.#baseUrl,
-        "personal.shell.get",
-        {},
-        scopedPersonalApiVersion,
-      );
+      const { headers, url } = hostRpcGetRequest(this.#baseUrl, "personal.shell.get", {});
       const response = await deadline.wait(
         this.#fetch(url, {
           credentials: "include",
@@ -5459,7 +5480,7 @@ export class HttpHostClient {
         return undefined;
       if (response.status === 401 || response.status === 403 || response.status === 426) {
         void response.body?.cancel().catch(() => undefined);
-        if (response.status === 426) return updateRequired();
+        if (response.status === 426) return await deadline.wait(this.#diagnoseVersionRefusal());
         return sessionRefusal(response.status);
       }
       if (response.ok) {
@@ -5481,11 +5502,9 @@ export class HttpHostClient {
       const error = HostApiErrorSchema.safeParse(body?.error);
       if (
         error.success &&
-        ["unsupported-version", "api-version-mismatch", "unknown-method"].includes(
-          error.data.reason ?? "",
-        )
+        ["unsupported-version", "api-version-mismatch"].includes(error.data.reason ?? "")
       )
-        return updateRequired();
+        return await deadline.wait(this.#diagnoseVersionRefusal());
     } catch (error) {
       // A replaced attachment should be diagnosed promptly on the next attempt;
       // an ordinary unreachable error on the same attachment keeps its cooldown.
@@ -5510,7 +5529,7 @@ export class HttpHostClient {
     this.#stream.setBackground(false);
   }
 
-  async #open(attempt: ConnectionAttempt) {
+  async #open(attempt: ConnectionAttempt, verifiedRetry = false) {
     attempt.signal.throwIfAborted();
     if (this.#visibility === "foreground") this.#resumeForeground();
     await this.#prepareSocket?.();
@@ -5615,7 +5634,11 @@ export class HttpHostClient {
         try {
           // Where agents work is told again on this socket as it attaches: nothing older is kept.
           this.#dropLiveWork();
-          this.#stream.attach((message) => socket.send(JSON.stringify(message)));
+          this.#verifiedForAttach = verifiedRetry;
+          this.#stream.attach(
+            (message) => socket.send(JSON.stringify(message)),
+            this.#currentApiVersion?.(),
+          );
           if (this.#workspace) this.#publishWorkspace();
         } catch {
           failed();
@@ -5695,8 +5718,27 @@ export class HttpHostClient {
           this.#bodies.clear();
           this.#clearAttachmentReads();
         }
-        if (event.code === unsupportedVersionCloseCode) this.#socketFailed(updateRequired());
-        else failed();
+        if (event.code !== unsupportedVersionCloseCode) {
+          failed();
+          return;
+        }
+        if (verifiedRetry || !this.#readCapabilities || this.#stream.ready) {
+          this.#socketFailed(updateRequired());
+          return;
+        }
+        // Retry within this connection attempt. A new attempt, sign-out or
+        // disposal must win over a descriptor that arrives late.
+        handshakeFailed = true;
+        this.#clearSocketDeadlines();
+        this.#socket = null;
+        this.#stream.disconnect();
+        const fail = this.#connectionFailed;
+        void this.#refreshCapabilities({ revalidate: true })
+          .then(() => {
+            if (attempt.signal.aborted || this.#disposed || this.#connectionFailed !== fail) return;
+            return this.#open(attempt, true);
+          })
+          .catch((error) => fail?.(error));
       }
     });
     socket.addEventListener("error", () => {
@@ -5955,8 +5997,7 @@ export class HttpHostClient {
   #webSocketUrl(path: string): string {
     const url = new URL(path, this.#baseUrl);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-    url.searchParams.set(apiVersionQueryParameter, String(scopedPersonalApiVersion));
-    return url.toString();
+    return setApiVersionQuery(url).toString();
   }
 
   /**

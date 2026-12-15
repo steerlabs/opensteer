@@ -1,7 +1,6 @@
-import { scopedPersonalApiVersion } from "@opensteer/protocol/personal-sync";
 import { createId } from "@opensteer/core";
 import { hostApi } from "@opensteer/protocol";
-import { hostKeyFingerprint, hostApiVersionHeader } from "@opensteer/deployment-authority";
+import { hostKeyFingerprint, apiVersionHeaders } from "@opensteer/deployment-authority";
 import {
   AccountLinkGenerationSchema,
   PersonalHostAccountLinkChallengeIdSchema,
@@ -67,7 +66,7 @@ describe("NativePersonalHostControl bootstrap", () => {
     expect(requests[0]?.credentials).toBe("omit");
     expect(requests.slice(1).every(({ credentials }) => credentials === "include")).toBe(true);
     for (const { request } of requests)
-      expect(request.headers.get(hostApiVersionHeader)).toBe(String(scopedPersonalApiVersion));
+      expect(Object.fromEntries(request.headers)).toMatchObject(apiVersionHeaders());
   });
 
   it("re-establishes the desktop's owner session on restart", async () => {
@@ -575,7 +574,7 @@ describe("NativePersonalRemoteHostControl Account-link failures", () => {
     for (const request of requests) {
       expect(request.headers.get("authorization")).toBe(capability);
       expect(request.credentials).toBe("omit");
-      expect(request.headers.get(hostApiVersionHeader)).toBe(String(scopedPersonalApiVersion));
+      expect(Object.fromEntries(request.headers)).toMatchObject(apiVersionHeaders());
     }
   });
 

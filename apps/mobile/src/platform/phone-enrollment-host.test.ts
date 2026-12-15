@@ -7,6 +7,7 @@ describe("native phone enrollment's Host authority", () => {
     const client = {} as unknown as HostClient;
     let credential: string | null = "Bearer disposable-session";
     registerPhoneEnrollmentHost(client, {
+      apiVersion: () => 80,
       deploymentId: "deployment",
       origin: "https://host.example.test",
       hostInstanceId: "hst_pinned",
@@ -17,6 +18,7 @@ describe("native phone enrollment's Host authority", () => {
     await expect(phoneEnrollmentHost(client, "deployment")).resolves.toEqual({
       origin: "https://host.example.test",
       hostInstanceId: "hst_pinned",
+      apiVersion: 80,
       authorization: credential,
     });
     credential = null;

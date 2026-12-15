@@ -2,7 +2,10 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { loadDesktopUpdatePreference } from "./desktop-update-preference.js";
+import {
+  loadDesktopUpdateFollowRecord,
+  loadDesktopUpdatePreference,
+} from "./desktop-update-preference.js";
 const directories: string[] = [];
 afterEach(async () => {
   await Promise.all(directories.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
@@ -35,4 +38,18 @@ it.each([
   const log = vi.fn();
   expect((await loadDesktopUpdatePreference(dir, log, "beta")).channel).toBe("beta");
   expect(log).toHaveBeenCalledWith("desktop.update.preference-defaulted", { reason });
+});
+
+it("keeps the last main computer saved, however the saves overlap", async () => {
+  const dir = await directory();
+  const studio = { deploymentId: "studio", name: "Studio", version: null, channel: null };
+  const read = { ...studio, version: "0.1.400", channel: "stable" as const };
+  const saved = async () => (await loadDesktopUpdateFollowRecord(dir, vi.fn())).record;
+  const { save } = await loadDesktopUpdateFollowRecord(dir, vi.fn());
+  await Promise.all([save(studio), save(read)]);
+  expect(await saved()).toEqual(read);
+  await Promise.all([save(studio), save(null)]);
+  expect(await saved()).toBeNull();
+  await Promise.all([save(null), save(read)]);
+  expect(await saved()).toEqual(read);
 });

@@ -130,6 +130,7 @@ describe("AccountDeploymentDirectoryService", () => {
           authority: signDiscovery(discovery),
           bootstrapMethods: ["password"],
           capabilities: [],
+          currentApiVersion: hostApiVersion,
           endpoints: [expect.objectContaining({ kind: "canonical", origin: canonicalOrigin })],
           kind: "personal",
           name: "Home",

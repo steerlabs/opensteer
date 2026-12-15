@@ -1,5 +1,4 @@
 import { homeKindWords } from "@opensteer/client/computers";
-import { placeStatus } from "@opensteer/protocol/deployment-status";
 import {
   describeConnectionAccess,
   isNetworkedHome,
@@ -28,6 +27,12 @@ export type DeploymentAttachment = "connected" | "connecting" | "offline" | "rec
  * verification: that is a connection state, not a verdict.
  */
 export type HostVerification = "client-too-old" | "host-too-old" | "identity-mismatch";
+
+export const phoneUpdateDetail =
+  "Update Opensteer on this phone from the App Store, TestFlight or Google Play. If no update is available yet, use Opensteer on your main computer for now.";
+export function homeUpdateDetail(name: string): string {
+  return `Update Opensteer on ${name}. On that computer, open the Opensteer menu and choose Check for Updates…`;
+}
 
 /**
  * What a row on the Deployments screen says.
@@ -248,9 +253,6 @@ export function deploymentStatusDetail(row: DeploymentRow): string | null {
     case "unverified":
       return "This computer answers as a different Opensteer.";
     case "update-required":
-      // The Home by name needs the update, in the Mac's words.
-      return row.verification === "host-too-old"
-        ? (placeStatus.unavailable("host-too-old", row.name).reason ?? null)
-        : "This Opensteer speaks a newer protocol than this app. Update this app.";
+      return row.verification === "host-too-old" ? homeUpdateDetail(row.name) : phoneUpdateDetail;
   }
 }

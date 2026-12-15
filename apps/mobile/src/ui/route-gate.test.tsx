@@ -171,6 +171,13 @@ it("respects presenter retry authority on the mobile route gate and connection s
       ),
     );
     expect([...host.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Try again"]);
+    expect(host.textContent).toContain("Check for Updates");
+    act(() =>
+      root.render(<ConnectionRouteGate connection={asleepConn} issue={{ code: "update-app" }} />),
+    );
+    expect(host.textContent).toContain("this phone from the App Store, TestFlight");
+    expect(host.textContent).toContain("If no update is available");
+    expect(host.querySelector("button")?.textContent).toBe("Update");
   } finally {
     act(() => root.unmount());
   }

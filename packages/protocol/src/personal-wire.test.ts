@@ -1,6 +1,10 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import {
   HostDescriptorSchema,
+  existingApiGaps,
+  releasedApiGaps,
+  releasedApis,
+  type ReleasedApi,
   hostApiVersion,
   minimumHostApiVersion,
 } from "@opensteer/deployment-authority";
@@ -10,7 +14,7 @@ import { HostToClientMessageSchema } from "./client.js";
 import { PersonalResourceDataSchema } from "./resources.js";
 import { TabCommandSchema, TabViewerSchema } from "./tabs.js";
 import { ScopedClientMessageSchema, ScopedHostMessageSchema } from "./personal-sync.js";
-import { hostApi } from "./host-api.js";
+import { hostApi, hostFeatureCapabilities } from "./host-api.js";
 import {
   AgentBrowserSessionSummarySchema,
   BrowserAttachTicketClaimsSchema,
@@ -142,11 +146,28 @@ function windowBreaks(baseline: PersonalWire, current: PersonalWire): string[] {
         );
     }
   }
+  for (const name of Object.keys(current.input)) {
+    if (
+      (name.startsWith("rpc ") || name.startsWith("command ")) &&
+      !(name in baseline.input) &&
+      !Object.hasOwn(hostFeatureCapabilities, name)
+    )
+      breaks.push(`input ${name} needs a Home capability in hostFeatureCapabilities`);
+  }
   for (const name of Object.keys(current.output))
     if (name.startsWith("host frame ") && !(name in baseline.output))
       if (!optInFrames.has(name.slice("host frame ".length)))
         breaks.push(`output ${name} was added, and apps inside the window cannot read it`);
   return [...new Set(breaks)];
+}
+
+function excludedByFloorMove(
+  baseline: number,
+  floor: number,
+  releases: readonly Pick<ReleasedApi, "surface" | "current">[],
+) {
+  if (floor <= baseline) return [];
+  return releases.filter(({ current }) => current < floor).map(({ surface }) => surface);
 }
 
 describe("personal wire compatibility", () => {
@@ -220,10 +241,54 @@ describe("personal wire compatibility", () => {
     ).toBe(false);
   });
 
+  it("pairs every live app with both Homes and retires gaps as they close", () => {
+    const original = [
+      "desktop-beta -> desktop-stable",
+      "desktop-stable -> desktop-beta",
+      "ios-app-store -> desktop-beta",
+      "ios-testflight -> desktop-stable",
+    ];
+    expect(existingApiGaps.filter((pair) => !original.includes(pair))).toEqual([]);
+    expect(releasedApiGaps(releasedApis)).toEqual(existingApiGaps);
+    // A regenerated baseline must not bypass the floor check. Only the original
+    // 67-only releases predate this tree's 80 floor.
+    for (const release of releasedApis) {
+      expect(release.minimum).toBeLessThanOrEqual(hostApiVersion);
+      if (
+        minimumHostApiVersion === 80 &&
+        release.current === 67 &&
+        (release.surface === "desktop-stable" || release.surface === "ios-app-store")
+      )
+        continue;
+      expect(release.current, release.surface).toBeGreaterThanOrEqual(minimumHostApiVersion);
+    }
+    expect(releasedApis.map((r) => r.surface).sort()).toEqual([
+      "desktop-beta",
+      "desktop-stable",
+      "ios-app-store",
+      "ios-testflight",
+    ]);
+  });
+
+  it("checks every live release on a floor increase, including existing gaps", () => {
+    const releases = [
+      { surface: "ios-app-store", current: 67 },
+      { surface: "desktop-stable", current: 80 },
+      { surface: "desktop-beta", current: 81 },
+    ] as const;
+    expect(excludedByFloorMove(80, 80, releases)).toEqual([]);
+    expect(excludedByFloorMove(80, 81, releases)).toEqual(["ios-app-store", "desktop-stable"]);
+    expect(excludedByFloorMove(80, 81, releases.slice(2))).toEqual([]);
+  });
+
   it("keeps serving every app inside the window", () => {
     expect(minimumHostApiVersion).toBeLessThanOrEqual(hostApiVersion);
     const current = personalWire();
     const baseline = JSON.parse(readFileSync(baselinePath, "utf8")) as PersonalWire;
+    expect(
+      excludedByFloorMove(baseline.minimumHostApiVersion, minimumHostApiVersion, releasedApis),
+      "This floor would lock out live releases. Move it only past releases recorded as no longer live in released-api.ts.",
+    ).toEqual([]);
     if (process.env[updateVariable] === "1") {
       expect(
         baseline.minimumHostApiVersion,
@@ -238,7 +303,7 @@ describe("personal wire compatibility", () => {
     ).toBe(minimumHostApiVersion);
     expect(
       windowBreaks(baseline, current),
-      "This breaks apps the Host still serves. Make it additive or send it only to callers that ask for it. If those apps must be left behind, move minimumHostApiVersion past them in packages/deployment-authority/src/authority.ts.",
+      "This breaks apps the Home still serves. Make the change additive with an optional field or capability, or ship it expand-then-contract over two releases. The floor can only move past releases recorded as no longer live in released-api.ts.",
     ).toEqual([]);
   });
 
@@ -256,6 +321,10 @@ describe("personal wire compatibility", () => {
     expect(windowBreaks(baseline, strip(baseline, "output", anyRpc))).toEqual([
       `output ${anyRpc} was removed`,
     ]);
+    expect(windowBreaks(strip(baseline, "input", "rpc personal.shell.get"), baseline)).toEqual([
+      "input rpc personal.shell.get needs a Home capability in hostFeatureCapabilities",
+    ]);
+    expect(windowBreaks(strip(baseline, "input", "command tab.reopen"), baseline)).toEqual([]);
     expect(same(windowBreaks(baseline, baseline), [])).toBe(true);
   });
 

@@ -266,6 +266,7 @@ export class DesktopHostTransport extends HostTransport {
       deployments: projection.deployments.map(
         ({
           capabilities: _capabilities,
+          currentApiVersion: _currentApiVersion,
           accountOwner: _accountOwner,
           accountLivenessExpiresAt: _accountLivenessExpiresAt,
           hasAccountConnectRoute: _hasAccountConnectRoute,

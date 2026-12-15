@@ -1,25 +1,17 @@
 import type { HostClient } from "@opensteer/client/host";
 import type { HostAuthorization } from "./host-network.js";
 
-const hosts = new WeakMap<
-  HostClient,
-  {
-    readonly deploymentId: string;
-    readonly origin: string;
-    readonly hostInstanceId: string;
-    readonly authorization: HostAuthorization;
-  }
->();
+interface PhoneEnrollmentHost {
+  readonly apiVersion: () => number;
+  readonly deploymentId: string;
+  readonly origin: string;
+  readonly hostInstanceId: string;
+  readonly authorization: HostAuthorization;
+}
 
-export function registerPhoneEnrollmentHost(
-  client: HostClient,
-  host: {
-    readonly deploymentId: string;
-    readonly origin: string;
-    readonly hostInstanceId: string;
-    readonly authorization: HostAuthorization;
-  },
-): void {
+const hosts = new WeakMap<HostClient, PhoneEnrollmentHost>();
+
+export function registerPhoneEnrollmentHost(client: HostClient, host: PhoneEnrollmentHost): void {
   hosts.set(client, host);
 }
 
@@ -29,5 +21,10 @@ export async function phoneEnrollmentHost(client: HostClient, deploymentId: stri
     throw new Error("Open the Opensteer this phone is being added to.");
   const authorization = await host.authorization.current();
   if (authorization === null) throw new Error("Sign in to add this phone.");
-  return { origin: host.origin, hostInstanceId: host.hostInstanceId, authorization };
+  return {
+    apiVersion: host.apiVersion(),
+    origin: host.origin,
+    hostInstanceId: host.hostInstanceId,
+    authorization,
+  };
 }

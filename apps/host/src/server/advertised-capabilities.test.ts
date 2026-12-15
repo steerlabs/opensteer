@@ -27,6 +27,8 @@ it("fits a fully enabled Personal Host in the shipped deployment parsers", () =>
     passkeys: true,
     personalRemoteAccess: { service: { accountSessionExchangeEnabled: () => true } as never },
   });
+  // Released apps (through 0.1.915) keep at most 32 in their catalogs; this tree keeps 64.
+  // Stay within 32 until no live release has the smaller limit.
   expect(capabilities.length).toBeLessThanOrEqual(32);
   expect(knownHostCapabilities([...capabilities, "task-attachments"])).toEqual(capabilities);
   const catalog = {
@@ -63,10 +65,22 @@ it("fits a fully enabled Personal Host in the shipped deployment parsers", () =>
     }).capabilities,
   ).toEqual(oversized);
   expect(knownHostCapabilities(oversized)).toEqual(capabilities);
+  // This tree's catalog keeps 64 and drops names it does not know; past 64 it refuses.
+  expect(
+    DeploymentCatalogSchema.parse({
+      ...catalog,
+      deployments: [{ ...catalog.deployments[0], capabilities: oversized }],
+    }).deployments[0]?.capabilities,
+  ).toEqual(capabilities);
   expect(
     DeploymentCatalogSchema.safeParse({
       ...catalog,
-      deployments: [{ ...catalog.deployments[0], capabilities: oversized }],
+      deployments: [
+        {
+          ...catalog.deployments[0],
+          capabilities: [...oversized, ...Array<string>(32).fill("unknown")],
+        },
+      ],
     }).success,
   ).toBe(false);
 

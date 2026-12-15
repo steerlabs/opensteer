@@ -1,7 +1,6 @@
 import type { DeploymentId } from "@opensteer/core";
 import { apiVersionHeaders } from "@opensteer/deployment-authority";
 import { desktopHostRequestIdHeader } from "@opensteer/protocol/desktop";
-import { scopedPersonalApiVersion } from "@opensteer/protocol/personal-sync";
 import { createForwardedHostApi, hostApiData } from "../connections/desktop-host-api.js";
 import {
   UiBuildManifestSchema,
@@ -57,7 +56,7 @@ export function forwardedHomeUiSource(
       new Request(`https://selected-home.invalid${path}`, {
         headers: {
           accept,
-          ...apiVersionHeaders(scopedPersonalApiVersion),
+          ...apiVersionHeaders(),
           [desktopHostRequestIdHeader]: crypto.randomUUID(),
         },
         method: "GET",

@@ -1118,7 +1118,7 @@ test("ignored paths exclude only documentation and CI, preserving all desktop/AP
     .split("\0")
     .filter(Boolean);
   const protectedFiles = [
-    ...sourceFiles,
+    ...sourceFiles.filter((file) => file !== "packages/deployment-authority/src/released-api.ts"),
     "THIRD_PARTY_NOTICES.md",
     "package.json",
     "pnpm-lock.yaml",
@@ -1135,6 +1135,7 @@ test("ignored paths exclude only documentation and CI, preserving all desktop/AP
   }
   for (const file of [
     "docs/releases.md",
+    "packages/deployment-authority/src/released-api.ts",
     "README.md",
     "AGENTS.md",
     "CHANGELOG.md",

@@ -11,8 +11,11 @@ const resultLifetimeMs = 24 * 60 * 60 * 1_000;
 
 export interface DesktopUpdateConfirm {
   readonly title: string;
+  /** Self-contained for an alert or any view without the list of devices. */
   readonly body: string;
   readonly confirmLabel: string;
+  /** The version and introduction shown above the per-device outcomes. */
+  readonly plan?: { readonly targetVersion: string | null; readonly description: string };
 }
 export type DesktopUpdateAction =
   | {
@@ -64,35 +67,37 @@ function channelName(channel: DesktopUpdateChannel): "Stable" | "Beta" {
   return channel === "stable" ? "Stable" : "Beta";
 }
 
-function restartCopy(name: string): string {
-  return `Opensteer on ${name} restarts. Agents running there are interrupted and can resume afterwards.`;
-}
-
 function updateAction(state: DesktopUpdateState, name: string): DesktopUpdateAction | null {
-  const intent = { action: "update" } as const;
-  if (state.status === "available" || state.status === "downloaded") {
-    const target = state.availableVersion;
-    return {
-      kind: "request",
-      label: target === null ? "Update" : `Update to ${target}`,
-      intent,
-      confirm: {
-        title: `Update Opensteer on ${name}?`,
-        body: restartCopy(name),
-        confirmLabel: "Update and restart",
-      },
-    };
-  }
-  if (state.status !== "idle" && state.status !== "up-to-date" && state.status !== "error")
+  const ready = state.status === "available" || state.status === "downloaded";
+  if (
+    !ready &&
+    state.status !== "idle" &&
+    state.status !== "up-to-date" &&
+    state.status !== "error"
+  )
     return null;
+  const targetVersion = ready ? state.availableVersion : null;
+  const description = targetVersion
+    ? `Opensteer ${targetVersion}`
+    : "Opensteer will install the latest update if one is available.";
+  const restart = targetVersion
+    ? `${name} updates to ${targetVersion} and restarts.`
+    : `${name} checks for updates and restarts if one is available.`;
   return {
     kind: "request",
-    label: state.status === "error" ? "Try again" : "Check for updates",
-    intent,
+    label: ready
+      ? targetVersion
+        ? `Update to ${targetVersion}`
+        : "Update"
+      : state.status === "error"
+        ? "Try again"
+        : "Check for updates",
+    intent: { action: "update" },
     confirm: {
-      title: `Check for updates on ${name}?`,
-      body: `If a newer version is ready, it installs right away. ${restartCopy(name)}`,
-      confirmLabel: "Check and update",
+      title: "Update all your devices?",
+      body: `${restart} Agents pause during the restart and pick up after. Your other computers follow when no one's using them. Phones update from their app store.`,
+      confirmLabel: "Update",
+      plan: { targetVersion, description },
     },
   };
 }
@@ -103,15 +108,15 @@ function switchAction(state: DesktopUpdateState, name: string): DesktopUpdateAct
   const label = `Switch to ${channelName(channel)}`;
   const behind =
     channel === "stable"
-      ? " If Stable is behind this version, nothing restarts: your choice is saved and updates resume when Stable catches up."
+      ? " If Stable is behind, your choice is saved and updates resume when Stable catches up."
       : "";
   return {
     kind: "request",
     label,
     intent: { action: "channel", channel },
     confirm: {
-      title: `Switch ${name} to ${channelName(channel)}?`,
-      body: `If a newer version is ready, it installs right away. ${restartCopy(name)}${behind}`,
+      title: `Switch all your computers to ${channelName(channel)}?`,
+      body: `${name} switches first and may restart to update. Agents pause during the restart and pick up after. Your other computers follow automatically.${behind}`,
       confirmLabel: label,
     },
   };
@@ -143,7 +148,9 @@ function settledCopy(
     case "available":
       return {
         headline: "Update available",
-        detail: `Version ${state.availableVersion ?? "update"} is ready to install.`,
+        detail: state.availableVersion
+          ? `Version ${state.availableVersion} is ready to install.`
+          : null,
         progress,
       };
     case "downloading":
@@ -158,7 +165,9 @@ function settledCopy(
     case "downloaded":
       return {
         headline: "Update ready",
-        detail: `Version ${state.availableVersion ?? "update"} needs a restart to finish.`,
+        detail: state.availableVersion
+          ? `Version ${state.availableVersion} needs a restart to finish.`
+          : "Restart to finish installing the update.",
         progress,
       };
     case "error":

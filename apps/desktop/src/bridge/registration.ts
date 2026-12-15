@@ -53,6 +53,7 @@ import {
   RealtimeFrameDiagnosticSchema,
   RendererFailureDiagnosticSchema,
   DeploymentAccessSnapshotSchema,
+  DesktopSelectDeploymentInputSchema,
   DesktopLocalExecutionStatusSchema,
   DesktopPasswordsStatusSchema,
 } from "@opensteer/protocol/desktop";
@@ -475,6 +476,13 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   register(desktopBridgeChannels.closeHostWebSocket, handleCloseHostWebSocket(context));
   register(desktopBridgeChannels.connectPrivate, handleConnectPrivate(context));
   register(desktopBridgeChannels.createPersonalDeployment, handleCreatePersonalDeployment(context));
+  register(desktopBridgeChannels.reverifyHome, (event, envelope) => {
+    const caller = assertAuthorizedRenderer(context, event, envelope);
+    const { deploymentId } = DesktopSelectDeploymentInputSchema.parse(envelope.input);
+    bindHomeDeployment(caller, deploymentId);
+    if (options.access.snapshot().selectedDeploymentId !== deploymentId) return "unreachable";
+    return options.reverifyHome?.(deploymentId) ?? "unreachable";
+  });
   register(
     desktopBridgeChannels.getDeploymentAccessSnapshot,
     handleGetDeploymentAccessSnapshot(context),

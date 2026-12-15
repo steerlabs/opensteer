@@ -10,6 +10,7 @@ import {
   hiddenRelaunchFreshMs,
   rememberHiddenRelaunch,
   takeHiddenRelaunch,
+  urgentUpdateRecheckMs,
 } from "./background-update.js";
 
 const directories: string[] = [];
@@ -40,10 +41,37 @@ describe("background update rule", () => {
     expect(backgroundUpdateDue({ state: state({ reservedBy: "remote" }), ...idle })).toBe(false);
     expect(backgroundUpdateDue({ state: state({ status: "available" }), ...idle })).toBe(false);
   });
+
+  it("waives only visibility when the main computer refuses this version", () => {
+    const urgent = {
+      ...idle,
+      state: state(),
+      windowVisible: true,
+      urgent: true,
+      personAway: true,
+    };
+    expect(backgroundUpdateDue(urgent)).toBe(true);
+    // Someone at the keyboard is never interrupted, refused or not.
+    expect(backgroundUpdateDue({ ...urgent, personAway: false })).toBe(false);
+    expect(backgroundUpdateDue({ ...urgent, urgent: false })).toBe(false);
+    expect(backgroundUpdateDue({ ...urgent, activeWork: true })).toBe(false);
+    expect(backgroundUpdateDue({ ...urgent, stopping: true })).toBe(false);
+    expect(backgroundUpdateDue({ ...urgent, state: state({ reservedBy: "remote" }) })).toBe(false);
+    expect(backgroundUpdateDue({ ...urgent, state: state({ status: "downloading" }) })).toBe(false);
+  });
+
+  it.each([true, false])("will not auto-retry a failed install (urgent %s)", (urgent) => {
+    const due = (notAppliedVersion: string) =>
+      backgroundUpdateDue({ ...idle, urgent, state: state({ notAppliedVersion }) });
+    expect(due("2.0.0")).toBe(false);
+    expect(due("1.5.0")).toBe(true);
+  });
 });
 
 function fixture(input: {
   visible?: boolean;
+  urgent?: () => boolean;
+  away?: () => boolean;
   idle?: (boolean | "unknown")[];
   status?: DesktopUpdateState["status"];
 }) {
@@ -69,6 +97,8 @@ function fixture(input: {
       installed();
     },
     windowVisible: () => input.visible ?? false,
+    ...(input.urgent ? { urgent: input.urgent } : {}),
+    personAway: input.away ?? (() => true),
     idle: async () => {
       const answer = answers.length > 1 ? answers.shift()! : answers[0]!;
       if (answer === "unknown") throw new Error("Home unreachable");
@@ -93,12 +123,60 @@ describe("background update", () => {
     await vi.waitFor(() => expect(installed).toHaveBeenCalledTimes(1));
   });
 
-  it("never restarts under an open window", async () => {
+  it("waits for the window to hide during an ordinary update", async () => {
     const { background, restart } = fixture({ visible: true });
     background.start(new AbortController().signal);
     background.evaluate();
     await Promise.resolve();
     expect(restart).not.toHaveBeenCalled();
+  });
+
+  it("rechecks activity at handoff even after an open window stops blocking the install", async () => {
+    vi.useFakeTimers();
+    let blocked = false;
+    const { background, installed, restart } = fixture({
+      visible: true,
+      urgent: () => blocked,
+      idle: [true, false, true],
+    });
+    background.start(new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(restart).not.toHaveBeenCalled();
+    blocked = true;
+    background.evaluate();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(restart).toHaveBeenCalledOnce();
+    expect(installed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(installed).toHaveBeenCalledOnce();
+  });
+
+  it("waits for the person to step away before an urgent install over an open window", async () => {
+    vi.useFakeTimers();
+    let away = false;
+    const { background, installed, restart } = fixture({
+      visible: true,
+      urgent: () => true,
+      away: () => away,
+    });
+    background.start(new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(urgentUpdateRecheckMs);
+    expect(restart).not.toHaveBeenCalled();
+    away = true;
+    await vi.advanceTimersByTimeAsync(urgentUpdateRecheckMs);
+    expect(installed).toHaveBeenCalledOnce();
+  });
+
+  it("defers when a failed install is reported during the idle check", async () => {
+    vi.useFakeTimers();
+    const { background, installed, publish } = fixture({ visible: true, urgent: () => true });
+    background.start(new AbortController().signal);
+    publish({ notAppliedVersion: "2.0.0" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(installed).not.toHaveBeenCalled();
+    publish({ availableVersion: "2.1.0" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(installed).toHaveBeenCalledOnce();
   });
 
   it("waits while it cannot tell what is using this Mac", async () => {

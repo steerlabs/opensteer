@@ -570,15 +570,26 @@ export class ReconnectingHostConnection {
 
   idleForUpdate(): boolean {
     const serving = this.#work;
-    if (!serving || serving.socket !== this.#socket || serving.socket.readyState !== WebSocket.OPEN)
-      return false;
-    const { work } = serving;
-    return (
-      work.idle() &&
+    const localIdle = () =>
       this.#moduleWork === 0 &&
       !this.#updateModules.some((module) => module.busy?.()) &&
-      Object.values(work.activity()).every((ids) => ids.length === 0) &&
-      (this.#agents?.runtime.idleForUpdate() ?? true)
+      (this.#agents?.runtime.idleForUpdate() ?? true);
+    const socket = this.#socket;
+    if (socket?.readyState !== WebSocket.OPEN && socket?.readyState !== WebSocket.CONNECTING) {
+      // Disconnected, as when its Home refuses this version: the Home hands it no work, and the
+      // update hold refuses any once it reconnects, so only work still running here matters.
+      // This is how a computer installs the update that lets it back in.
+      return (
+        (!serving ||
+          (serving.work.idle() &&
+            Object.values(serving.work.activity()).every((ids) => ids.length === 0))) &&
+        localIdle()
+      );
+    }
+    if (!serving || serving.socket !== socket || socket.readyState !== WebSocket.OPEN) return false;
+    const { work } = serving;
+    return (
+      work.idle() && Object.values(work.activity()).every((ids) => ids.length === 0) && localIdle()
     );
   }
 

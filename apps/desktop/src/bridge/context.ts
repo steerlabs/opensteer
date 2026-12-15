@@ -68,6 +68,9 @@ export interface DesktopBridgeOptions {
   readonly dictation?: import("../dictation/dictation-service.js").DictationService;
   readonly downloads: Pick<DesktopDownloads, "snapshot" | "subscribe" | "open" | "show" | "cancel">;
   /** Pinned to one Deployment, selected or not, and independent of attachment. */
+  readonly reverifyHome?: (
+    deploymentId: DeploymentId,
+  ) => Promise<import("@opensteer/protocol/desktop").DesktopHomeVerification>;
   readonly deploymentUpdates?: (deploymentId: DeploymentId) => DesktopUpdates;
   readonly updates?: Pick<DesktopUpdater, "state" | "subscribe" | "setChannel"> & {
     /** Drives the local updater to the requested stage (`check`, `stage`, or `install`). */

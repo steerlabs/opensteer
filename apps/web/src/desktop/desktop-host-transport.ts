@@ -1,5 +1,5 @@
 import type { DeploymentId } from "@opensteer/core";
-import { HostTransportError } from "@opensteer/client/connections";
+import { CapabilityVerificationError, HostTransportError } from "@opensteer/client/connections";
 import { fileTransferHeadersTimeoutMs } from "@opensteer/protocol";
 import { responseChunkReader } from "@opensteer/shared/boundedJson";
 import {
@@ -11,12 +11,53 @@ import {
   desktopHostTransportErrorHeader,
   isDesktopHostUploadPath,
   type DesktopCloseHostWebSocketInput,
+  type DesktopHomeVerification,
   type DesktopHostWebSocketEvent,
   type OpensteerDesktopBridge,
 } from "@opensteer/protocol/desktop";
 import type { WebSocketClient } from "@opensteer/client/host";
 
 const socketRegistries = new WeakMap<OpensteerDesktopBridge, DesktopHostSocketRegistry>();
+
+type HostCapability = Exclude<DesktopHomeVerification, string>["capabilities"][number];
+
+/**
+ * The Home's capabilities and API version for the bundled UI. When the Home refuses an
+ * attach, the client asks again: main verifies the Home once more, and its refusal comes
+ * back here as a typed failure the client classifies.
+ */
+export function createDesktopHomeVersion(
+  bridge: Pick<OpensteerDesktopBridge, "reverifyHome">,
+  deploymentId: DeploymentId,
+  initial: {
+    readonly capabilities?: readonly HostCapability[] | null | undefined;
+    readonly currentApiVersion?: number | undefined;
+  },
+): {
+  readonly capabilities:
+    | readonly HostCapability[]
+    | null
+    | ((options?: { readonly revalidate: boolean }) => Promise<readonly HostCapability[]>);
+  readonly currentApiVersion: () => number | undefined;
+} {
+  const reverify = bridge.reverifyHome;
+  let currentApiVersion = initial.currentApiVersion;
+  let capabilities = initial.capabilities ?? [];
+  return {
+    capabilities: reverify
+      ? async (options) => {
+          if (options?.revalidate) {
+            const result = await reverify({ deploymentId });
+            if (typeof result === "string") throw new CapabilityVerificationError(result);
+            currentApiVersion = result.currentApiVersion;
+            capabilities = result.capabilities;
+          }
+          return capabilities;
+        }
+      : (initial.capabilities ?? null),
+    currentApiVersion: () => currentApiVersion,
+  };
+}
 
 /**
  * Host HTTP for the bundled UI: the same request, sent to desktop main's Host

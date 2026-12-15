@@ -1,7 +1,7 @@
+import { apiVersionForHost } from "@opensteer/deployment-authority";
 import { utf8ByteLength, type AuthSessionId } from "@opensteer/core";
 import {
   readScopedHostMessage,
-  scopedPersonalApiVersion,
   ScopedHostMessageSchema,
   personalHostFrameMaxBytes,
   PersonalResumeCursorSchema,
@@ -306,7 +306,7 @@ export class ScopedPersonalStream {
     this.#send?.(message);
   }
 
-  attach(send: (message: ScopedClientMessage) => void) {
+  attach(send: (message: ScopedClientMessage) => void, currentApiVersion?: number) {
     this.disconnect();
     this.#send = send;
     this.#attachment++;
@@ -326,7 +326,7 @@ export class ScopedPersonalStream {
     const interests = this.#interests();
     send({
       type: "client.attach",
-      apiVersion: scopedPersonalApiVersion,
+      apiVersion: apiVersionForHost(currentApiVersion),
       ...(candidate
         ? { expectedSessionId: candidate.sessionId }
         : this.#sessionId
