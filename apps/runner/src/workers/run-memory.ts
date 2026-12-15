@@ -1,15 +1,20 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import type { RunId } from "@opensteer/core";
+import { signInRenewalsUnderWay } from "@opensteer/harness";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { GroupMemory } from "./group-memory.js";
 import { runMemoryAllowanceBytes } from "../runtime/warm-engine-pool.js";
 
 const MiB = 1024 ** 2;
+// A sign-in renewal runs outside any run's group (about 85 MiB with 2.1.294).
+const signInRenewalBytes = 128 * MiB;
 // Leave room for the Runner, browser and OS during a burst on the computer.
 const computerReserve = 768 * MiB;
 // The worker also brings in up to ~370 MB of cold engine files over NFS.
 const workerReserve = 1024 * MiB;
 
-type Live = Iterable<{ bytes: number; memory?: GroupMemory }>;
+type Reservation = { bytes: number; memory?: GroupMemory; runId?: RunId };
+type Live = Iterable<Reservation>;
 
 export function requiredMemory(live: Live, bytes: number, worker: boolean, total = Infinity) {
   let needed =
@@ -38,26 +43,75 @@ export function fits(
 // effect immediately. Each smaller completed run can lower it by one fifth.
 export class RunMemory {
   readonly #history = new Map<string, number>();
-  readonly #file: string | undefined;
+  readonly #local = new Set<Reservation>();
+  readonly #total: () => number;
 
-  constructor(file?: string) {
-    this.#file = file;
-    if (!file) return;
-    try {
-      for (const [engine, values] of Object.entries(JSON.parse(readFileSync(file, "utf8")))) {
-        if (typeof values === "number" && Number.isSafeInteger(values) && values > 0)
-          this.#history.set(engine, values);
-      }
-    } catch {
-      // Missing or corrupt history is a cold start.
-    }
+  constructor(total: () => number = () => 8192 * MiB) {
+    this.#total = total;
   }
 
-  estimate(engine: string, machineBytes = 8192 * MiB) {
-    const turn = engine.endsWith(":turn");
-    const initial = turn
-      ? 128 * MiB
-      : Math.min(runMemoryAllowanceBytes, Math.floor((machineBytes * 3) / 8));
+  get idle() {
+    return !this.#local.size;
+  }
+
+  // Renewing a sign-in briefly holds an engine of its own.
+  #onComputer() {
+    return [...this.#local, ...signInRenewalsUnderWay().map(() => ({ bytes: signInRenewalBytes }))];
+  }
+
+  required(engine: string) {
+    return requiredMemory(this.#onComputer(), this.estimate(engine), false, this.#total());
+  }
+
+  reserveLocal(runId: RunId, engine: string) {
+    const bytes = this.estimate(engine);
+    this.#local.add({ runId, bytes });
+    return bytes;
+  }
+
+  track(runId: RunId, memory: GroupMemory) {
+    for (const start of this.#local) if (start.runId === runId) start.memory = memory;
+  }
+
+  finished(
+    runId: RunId,
+    engine: string,
+    peak: number | undefined,
+    oom: boolean,
+    completed = true,
+    reservation?: number,
+  ) {
+    for (const start of this.#local) {
+      if (start.runId !== runId) continue;
+      this.#local.delete(start);
+      reservation = start.bytes;
+
+      // An overlapping server sample measures several runs together.
+      if (start.memory?.shared) return;
+    }
+    if (reservation) this.observe(engine, peak, { reservation, completed, oom });
+  }
+
+  reserveCheck(bytes: number, available: number | undefined) {
+    if (
+      available === undefined ||
+      !fits(available, this.#onComputer(), bytes, false, this.#total())
+    )
+      return undefined;
+    const check: Reservation = { bytes };
+    this.#local.add(check);
+    return {
+      track: (memory: GroupMemory) => {
+        check.memory = memory;
+      },
+      release: () => {
+        this.#local.delete(check);
+      },
+    };
+  }
+
+  estimate(engine: string, machineBytes = this.#total()) {
+    const initial = Math.min(runMemoryAllowanceBytes, Math.floor((machineBytes * 3) / 8));
     return Math.min(Math.floor(machineBytes / 2), this.#history.get(engine) ?? initial);
   }
 
@@ -79,19 +133,13 @@ export class RunMemory {
     // The first reservation already reflects the size of the machine.
     const previous = this.#history.get(engine) ?? reservation;
     const sample = peak ? Math.ceil(peak * 1.5) : reservation + 256 * MiB;
-    const floor = (engine.endsWith(":turn") ? 64 : 512) * MiB;
-    const next = Math.max(floor, sample, completed && !oom ? Math.ceil(previous * 0.8) : previous);
+    const next = Math.max(
+      512 * MiB,
+      sample,
+      completed && !oom ? Math.ceil(previous * 0.8) : previous,
+    );
     if (!Number.isSafeInteger(next) || next === previous) return;
     this.#history.set(engine, next);
-    if (!this.#file) return;
-    try {
-      mkdirSync(dirname(this.#file), { recursive: true, mode: 0o700 });
-      const temp = this.#file + "." + process.pid;
-      writeFileSync(temp, JSON.stringify(Object.fromEntries(this.#history)), { mode: 0o600 });
-      renameSync(temp, this.#file);
-    } catch {
-      // Learning is best effort. Keep using the in-memory observations.
-    }
   }
 }
 
@@ -152,7 +200,7 @@ export class LocalGroups {
     };
     this.#groups.set(directory, entry);
     entry.users++;
-    entry.finish.memory.concurrency = Math.max(entry.users, entry.finish.memory.concurrency);
+    if (entry.users > 1) entry.finish.memory.shared = true;
     return {
       memory: entry.finish.memory,
       finish: () => {

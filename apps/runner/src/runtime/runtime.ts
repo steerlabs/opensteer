@@ -1027,28 +1027,29 @@ export class RunnerRuntime {
     const memoryBytes = () => options.machineFacts?.totalMemoryBytes?.() ?? runnerMemoryBytes();
     this.#workers = WorkerPlacement.onComputer(
       options.runnerId ?? options.environmentId,
-      this.#dataDirectory,
       availableMemory,
       (message) => this.#logger?.error(message),
       (event, fields) => this.#logger?.info(event, fields),
       memoryBytes,
     );
+    const privateRoot = this.#workers && pccPrivateRoot();
     this.#engineChecks =
-      this.#workers &&
-      new EngineChecks({
-        directory: join(
-          pccPrivateRoot() ?? join(this.#dataDirectory, "private"),
-          "engine-checks",
-          options.runnerId ?? options.environmentId,
-        ),
-        containment: this.#containment,
-        workers: this.#workers,
-        probingInstallations: () =>
-          this.#driverInstallationInspections.size > 0 ||
-          this.#foregroundInstallationProbes.size > 0,
-        engines: () => this.#workerEngines(),
-        log: (event, fields) => this.#logger?.info(event, fields),
-      });
+      this.#workers && privateRoot
+        ? new EngineChecks({
+            directory: join(
+              privateRoot,
+              "engine-checks",
+              options.runnerId ?? options.environmentId,
+            ),
+            containment: this.#containment,
+            workers: this.#workers,
+            probingInstallations: () =>
+              this.#driverInstallationInspections.size > 0 ||
+              this.#foregroundInstallationProbes.size > 0,
+            engines: () => this.#workerEngines(),
+            log: (event, fields) => this.#logger?.info(event, fields),
+          })
+        : undefined;
     this.workerRecovery = this.#workers
       ?.sweep(({ runId, threadId, bindingGeneration }, proof) => {
         this.#unverifiedRunEnds.set(`${runId}:${bindingGeneration}`, {
@@ -4746,10 +4747,7 @@ export class RunnerRuntime {
       warmEngine = await this.#warm.take(context.threadId);
       // Low on memory, the other Threads' idle engines give it back before this Run uses it.
       await this.#warm.relieveMemoryPressure(
-        this.#workers?.required(
-          context.harness.driverKind,
-          sharedEngineProcess ? context.harnessInstanceId : undefined,
-        ),
+        this.#workers?.memory.required(context.harness.driverKind),
       );
       // An engine that failed or was recycled while it waited serves no Run.
       if (
@@ -4876,16 +4874,11 @@ export class RunnerRuntime {
       // A Run stopped before it waits for these must not leave a failed start unhandled.
       void Promise.allSettled([browserStart, proxyStart]);
       if (this.#workers && (context.maintenance?.reason === "idle" || !this.#workers.enabled())) {
-        this.#workers.reserveLocal(
-          context.runId,
-          context.harness.driverKind,
-          sharedEngineProcess ? context.harnessInstanceId : undefined,
-        );
+        this.#workers.memory.reserveLocal(context.runId, context.harness.driverKind);
       } else if (this.#workers) {
         measurements = new RunMeasurements(dispatched);
         worker = await this.#workers.place({
           engine: context.harness.driverKind,
-          shared: sharedEngineProcess ? context.harnessInstanceId : undefined,
           mark: measurements?.mark,
           progress: (state) => active.live.placement(state),
           relieve: (required) => this.#warm.relieveMemoryPressure(required),
@@ -5039,7 +5032,7 @@ export class RunnerRuntime {
         );
         if (group) {
           groupSample = this.#localGroups.acquire(group, sharedEngineProcess || !!warmEngine);
-          this.#workers.track(context.runId, groupSample.memory);
+          this.#workers.memory.track(context.runId, groupSample.memory);
         }
       }
       const runVariables = {
@@ -5498,7 +5491,7 @@ export class RunnerRuntime {
             : this.#engineKilled(this.#containment.scope(engineScope)) &&
               (groupKill ?? this.#memoryKills?.claimKill(memoryKillsSince)));
         if (!measurements)
-          this.#workers?.finished(
+          this.#workers?.memory.finished(
             context.runId,
             context.harness.driverKind,
             undefined,
@@ -5509,9 +5502,9 @@ export class RunnerRuntime {
           const sample = remote ? workerEnd : peak;
           const worked =
             terminal.type === "run.completed" && measurements.worked && !active.interrupted;
-          this.#workers?.finished(
+          this.#workers?.memory.finished(
             context.runId,
-            context.harness.driverKind + (sharedEngineProcess ? ":shared" : ""),
+            context.harness.driverKind,
             sample?.memory?.peak?.workingBytes,
             !!(groupKill || killedForMemory),
             worked,
@@ -5665,7 +5658,7 @@ export class RunnerRuntime {
     engine.browserCdpRelay.suspend();
     engine.authority.credentials = undefined;
     await this.#warm.put(engine, {
-      required: this.#workers?.required(active.command.context.harness.driverKind),
+      required: this.#workers?.memory.required(active.command.context.harness.driverKind),
       othersRunning: [...this.#runs.keys()].some((runId) => runId !== active.command.context.runId),
     });
     return true;

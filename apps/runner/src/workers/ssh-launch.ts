@@ -2,10 +2,17 @@ import type { GroupMemory } from "./group-memory.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  realpathSync,
+  mkdirSync,
+  mkdtempSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   spawnSupervised,
   type HarnessProcessLaunch,
@@ -16,6 +23,58 @@ import {
 import { workerControl } from "./worker-control.js";
 import { enterGroup } from "./worker-commands.js";
 import type { WorkerConnection, WorkerLayout } from "./pcc-client.js";
+
+function shared(layout: WorkerLayout, path: string, writable = false): boolean {
+  if (!isAbsolute(path) || path.split("/").includes("..")) return false;
+  const allowed = (name: string) => {
+    const under = (root: string) =>
+      name === root || name.startsWith(root === "/" ? "/" : root + "/");
+    return (
+      !layout.private.some(under) &&
+      (layout.readWrite.some(under) || (!writable && layout.readOnly.some(under)))
+    );
+  };
+  if (!allowed(resolve(path))) return false;
+  // The MCP file, instructions and store entries may be created later.
+  // Resolve their existing prefix too, including symlinks out of the share.
+  let parent = path;
+  while (!lstatSync(parent, { throwIfNoEntry: false })) parent = dirname(parent);
+  return allowed(resolve(realpathSync.native(parent), relative(parent, path)));
+}
+
+export function sharedLaunch(
+  layout: WorkerLayout,
+  input: Pick<WorkerStart, "checks" | "cwd">,
+  plan: HarnessWorkerLaunch,
+  executable: string,
+  inaccessible: () => void,
+) {
+  const { checks } = input;
+  if (checks?.executables.some((path) => !shared(layout, path))) {
+    inaccessible();
+    return false;
+  }
+  const read = [
+    input.cwd,
+    executable,
+    plan.script,
+    ...(plan.requiredDirectories ?? []),
+    ...(plan.requiredFiles ?? []),
+    ...(checks?.files ?? []),
+    ...(checks?.directories ?? []),
+  ];
+  const write = [
+    plan.store,
+    ...plan.links.map((name) => join(plan.store, name)),
+    plan.mcpConfig,
+    checks?.instructions,
+    ...(checks?.writable ?? []),
+  ];
+  return (
+    read.every((path) => path === undefined || shared(layout, path)) &&
+    write.every((path) => path === undefined || shared(layout, path, true))
+  );
+}
 
 // SSH's stdin is two length-prefixed JSON frames, then the engine's ordinary
 // protocol. Never read ahead into that protocol. No secret file, shell

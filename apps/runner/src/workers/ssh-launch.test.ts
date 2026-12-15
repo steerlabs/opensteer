@@ -153,7 +153,7 @@ async function fixture(t: TestContext) {
     join(root, "records"),
     { log },
   );
-  pool.reserveLocal(createId("run"), "other");
+  pool.memory.reserveLocal(createId("run"), "other");
   const active = new Set<PlacedRun>();
   t.onTestFinished(async () => {
     for (const run of active) await run.finish(false);
@@ -253,7 +253,7 @@ it("runs two supervised protocols on one worker and stops one without interrupti
   expect(dirB).toMatch(/\/sqlite$/u);
   stop.abort();
   await f.finish(first!);
-  expect(f.calls.map((c) => c.method)).toEqual(["list", "status", "create", "wait"]);
+  expect(f.calls.map((c) => c.method)).toEqual(["list", "status", "create", "status", "wait"]);
   expect(f.calls[0]!.body).toEqual({ labels: { app: "opensteer-runner", runner: "test" } });
   expect(f.calls[2]!.body).toMatchObject({
     labels: { app: "opensteer-runner", runner: "test" },
@@ -317,6 +317,7 @@ it("reports a lost worker once without replaying the engine", async (t) => {
     "list",
     "status",
     "create",
+    "status",
     "wait",
     "get",
     "release",
@@ -382,7 +383,7 @@ it("initializes the Codex stdio client through the already-open supervised worke
 
 it("keeps a sibling running when private file removal fails", async (t) => {
   const f = await fixture(t);
-  const [a, b] = await Promise.all([f.place(18000), f.place(19000)]);
+  const [a, b] = await Promise.all([f.place(18000), f.place(19000, { progress: () => {} })]);
   expect(a && b).toBeDefined();
   await writeFile(join(f.root, "files-busy"), "");
   const first = f.start(a, 'echo "$CODEX_HOME"');
@@ -615,7 +616,7 @@ process.exit(1);
 
 it("cleans up both running engines on shutdown before releasing their worker once", async (t) => {
   const f = await fixture(t);
-  const [a, b] = await Promise.all([f.place(26000), f.place(27000)]);
+  const [a, b] = await Promise.all([f.place(26000), f.place(27000, { progress: () => {} })]);
   const processes = [a, b].map((worker) => f.start(worker, "echo ready; read msg"));
   await Promise.all(processes.map((p) => once(p.child.stdout, "data", { signal: t.signal })));
   await Promise.all([f.pool.shutdown(), f.pool.shutdown()]);

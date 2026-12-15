@@ -78,7 +78,7 @@ it
         }),
         records,
       );
-      pool.reserveLocal(createId("run"), "other");
+      pool.memory.reserveLocal(createId("run"), "other");
       // Run the fixture app-server under normal local supervision in place of SSH.
       const place = pool.place.bind(pool);
       vi.spyOn(pool, "place").mockImplementation(async (input) => {

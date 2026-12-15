@@ -6,11 +6,8 @@ import { LocalGroups, RunMemory, trackMemory, requiredMemory } from "./run-memor
 
 const MiB = 1024 ** 2;
 
-it("raises immediately, decays gradually, and remembers one estimate across restarts", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "runner-memory-"));
-  t.onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  const file = join(root, "memory.json");
-  const memory = new RunMemory(file);
+it("raises immediately, decays gradually, and starts cold after a restart", () => {
+  const memory = new RunMemory();
   expect(memory.estimate("claude")).toBe(1536 * MiB);
   expect(memory.estimate("claude", 2048 * MiB)).toBe(768 * MiB);
   expect(requiredMemory([], 768 * MiB, false, 2048 * MiB)).toBe(1152 * MiB);
@@ -20,18 +17,16 @@ it("raises immediately, decays gradually, and remembers one estimate across rest
   expect(memory.estimate("claude")).toBe(3750 * MiB);
   expect(memory.estimate("claude", 2048 * MiB)).toBe(1024 * MiB);
   memory.observe("claude", 350 * MiB);
-  const restarted = new RunMemory(file);
-  expect(restarted.estimate("claude")).toBe(3000 * MiB);
-  expect(restarted.estimate("codex")).toBe(1536 * MiB);
-  restarted.observe("claude", 400 * MiB, { reservation: 3000 * MiB, oom: true });
-  expect(restarted.estimate("claude")).toBe(3000 * MiB);
+  expect(memory.estimate("claude")).toBe(3000 * MiB);
+  expect(memory.estimate("codex")).toBe(1536 * MiB);
+  memory.observe("claude", 400 * MiB, { reservation: 3000 * MiB, oom: true });
+  expect(memory.estimate("claude")).toBe(3000 * MiB);
   for (let i = 0; i < 8; i++)
-    restarted.observe("claude", undefined, { reservation: 3000 * MiB, oom: true });
-  expect(new RunMemory(file).estimate("claude")).toBe(3256 * MiB);
-  for (let i = 0; i < 10; i++) restarted.observe("claude", 10 * MiB);
-  expect(restarted.estimate("claude")).toBe(512 * MiB);
-  writeFileSync(file, "{");
-  expect(new RunMemory(file).estimate("claude")).toBe(1536 * MiB);
+    memory.observe("claude", undefined, { reservation: 3000 * MiB, oom: true });
+  expect(memory.estimate("claude")).toBe(3256 * MiB);
+  for (let i = 0; i < 10; i++) memory.observe("claude", 10 * MiB);
+  expect(memory.estimate("claude")).toBe(512 * MiB);
+  expect(new RunMemory().estimate("claude")).toBe(1536 * MiB);
 });
 
 it("decays from the actual first reservation on a small computer", () => {
@@ -74,7 +69,7 @@ it("charges anonymous memory and unreclaimable kernel memory and excludes the NF
   expect(peakBytes).toBe(820);
 });
 
-it("samples a shared group once, counts new child kills, and keeps its history separate", (t) => {
+it("samples a shared group once, counts new child kills, and marks its aggregate samples", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "shared-engine-"));
   t.onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const events = join(dir, "memory.events");
@@ -84,16 +79,12 @@ it("samples a shared group once, counts new child kills, and keeps its history s
   const b = groups.acquire(dir, true);
   expect(a.memory).toBe(b.memory);
   expect(a.finish().oom).toBe(false);
-  expect(b.memory.concurrency).toBe(2);
+  expect(b.memory.shared).toBe(true);
   writeFileSync(join(dir, "memory.stat"), "anon " + 1800 * MiB);
   writeFileSync(events, "oom_kill 3\n");
   const result = b.finish()!;
   expect(result.oom).toBe(true);
   expect(groups.acquire(dir, true).finish()?.oom).toBe(false);
-  const memory = new RunMemory();
-  for (let i = 0; i < 10; i++) memory.observe("codex:shared", result.memory.peak?.workingBytes);
-  expect(memory.estimate("codex:shared")).toBe(2700 * MiB);
-  expect(memory.estimate("codex")).toBe(1536 * MiB);
 });
 
 it("lets one heavy cancellation decay without lowering the estimate on small cancellations", () => {

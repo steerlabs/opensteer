@@ -89,10 +89,10 @@ function fixture(report?: (message: string) => void) {
   // Most cases exercise a second run on a busy computer. The existing run
   // has reached its reservation so available memory already accounts for it.
   const busy = createId("run");
-  pool.reserveLocal(busy, "other");
+  pool.memory.reserveLocal(busy, "other");
   const group = new GroupMemory();
   group.sample("anon " + allowance);
-  pool.track(busy, group);
+  pool.memory.track(busy, group);
   const plan: HarnessWorkerLaunch = {
     credentials: {},
     executable: "/usr/bin/engine",
@@ -171,7 +171,7 @@ it("reserves live runs until completion and credits only their current usage", a
   await c!.finish(false);
   const memory = new GroupMemory();
   memory.sample("anon " + allowance / 4);
-  f.pool.track(f.input.runId, memory);
+  f.pool.memory.track(f.input.runId, memory);
   const waiting = await f.place();
   expect(waiting).toBeDefined();
   await waiting!.finish(false);
@@ -197,9 +197,9 @@ it("fills held workers first, renews active workers and releases idle ones once"
   const f = fixture();
   const first = await f.place();
   const [second, third] = await Promise.all([f.place(), f.place()]);
-  expect(f.client.status).toHaveBeenCalledTimes(2);
+  expect(f.client.status).toHaveBeenCalledTimes(3);
   expect(f.client.create).toHaveBeenCalledTimes(2);
-  expect(f.memoryBytes).toHaveBeenCalledOnce();
+  expect(f.memoryBytes).toHaveBeenCalled();
   await third!.finish(false);
   expect(f.client.release).not.toHaveBeenCalled();
   await first!.finish(false);
@@ -402,7 +402,7 @@ it("releases a reservation when waiting for SSH times out", async () => {
   );
 });
 
-it("joins an in-flight create up to capacity and never spends a ready count twice", async () => {
+it("shares one newly attached worker and never spends a ready count twice", async () => {
   const f = fixture();
   f.status.ready = 1;
   const gate = Promise.withResolvers<void>();
@@ -418,19 +418,19 @@ it("joins an in-flight create up to capacity and never spends a ready count twic
   expect(a && b).toBeDefined();
   expect(c).toBeUndefined();
   expect(f.client.create).toHaveBeenCalledOnce();
-  expect(f.client.status).toHaveBeenCalledOnce();
+  expect(f.client.status).toHaveBeenCalledTimes(2);
   await Promise.all([a!.finish(false), b!.finish(false)]);
 });
 
 it.each(["age", "lease", "renewal"])(
-  "drains without interrupting existing runs near %s cutoff",
+  "drains without interrupting existing runs at %s cutoff",
   async (cause) => {
     vi.useFakeTimers();
     const f = fixture();
     vi.mocked(f.client.create).mockImplementation(async (id) => ({
       ...f.machine(id),
-      ...(cause === "age" ? { maxUntil: new Date(Date.now() + 3_601_000).toISOString() } : {}),
-      ...(cause === "lease" ? { leaseUntil: new Date(Date.now() + 21_000).toISOString() } : {}),
+      ...(cause === "age" ? { maxUntil: new Date(Date.now() + 1000).toISOString() } : {}),
+      ...(cause === "lease" ? { leaseUntil: new Date(Date.now() + 1000).toISOString() } : {}),
     }));
     const run = await f.place();
     f.status.ready = 0;
@@ -537,13 +537,26 @@ it("rejects private Runner releases and messaging workspaces before reserving a 
   await placed!.finish(false);
 });
 
-it.each(["age", "allowance"])("avoids creating a worker near the %s ceiling", async (limit) => {
+it("uses a one-hour permission including attachment time and reports its actual end", async () => {
+  vi.useFakeTimers();
   const f = fixture();
-  f.status.now = "2030-01-01T00:00:00Z";
-  if (limit === "age") f.status.limits.maxAgeSeconds = 3599;
-  else f.status.expiresAt = "2030-01-01T00:59:59Z";
-  expect(await f.pool.place({ ...f.input, progress: f.freeRoom })).toBeUndefined();
-  expect(f.client.create).not.toHaveBeenCalled();
+  const end = new Date(Date.now() + 3600000).toISOString();
+  f.status.expiresAt = end;
+  f.status.limits.maxAgeSeconds = 3600;
+  vi.mocked(f.client.create).mockImplementation(async (id) => ({
+    ...f.machine(id),
+    state: "starting",
+  }));
+  vi.mocked(f.client.wait).mockImplementation(async (id) => {
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    return { ...f.machine(id), maxUntil: end };
+  });
+  const placed = f.place();
+  await vi.advanceTimersByTimeAsync(3000);
+  const run = await placed;
+  expect(run?.maxUntil).toBe(end);
+  await run!.finish(false);
+  await f.pool.shutdown();
 });
 
 it("gives remote attach and SSH a fresh budget after sign-in", async () => {
@@ -629,7 +642,7 @@ it("credits a resident warm engine against its live reservation", async () => {
   await f.pool.place({ ...f.input, warm: true });
   const memory = new GroupMemory();
   memory.sample("anon " + allowance);
-  f.pool.track(f.input.runId, memory);
+  f.pool.memory.track(f.input.runId, memory);
   expect(await f.place()).toBeUndefined();
   expect(f.workerLaunch).not.toHaveBeenCalled();
 });
@@ -658,7 +671,7 @@ it.each(["read", "renewal"])(
   },
 );
 
-it("does not spend a worker reservation after waiting most of the placement budget", async () => {
+it("cancels a queued run before the worker being ordered arrives", async () => {
   vi.useFakeTimers();
   const f = fixture();
   f.status.worker.memoryMiB = 3072;
@@ -732,6 +745,7 @@ async function onLinux(
     vi.mocked(existsSync).mockImplementation((path) =>
       fs.existsSync(path === pccSocket ? socket : path),
     );
+    await mkdir(join(root, "computer"));
     vi.stubEnv("PCC_PRIVATE_DIR", join(root, "computer"));
     Object.defineProperty(process, "platform", { ...platform, value: "linux" });
     await test({
@@ -748,28 +762,21 @@ async function onLinux(
   }
 }
 
-it.each(["missing", "relative"])(
-  "requires the socket and warns when PCC_PRIVATE_DIR is %s",
+it.each(["missing", "relative", "file", "absent"])(
+  "turns placement off when PCC_PRIVATE_DIR is %s",
   async (mode) => {
-    await onLinux(async ({ home, socket, shared, local }) => {
-      vi.stubEnv("PCC_PRIVATE_DIR", mode === "relative" ? "." : undefined);
+    await onLinux(async ({ home, socket, shared }) => {
       const report = vi.fn();
-      expect(WorkerPlacement.onComputer("runner", home, undefined, report)).toBeUndefined();
+      vi.stubEnv("PCC_PRIVATE_DIR", undefined);
+      expect(WorkerPlacement.onComputer("runner", undefined, report)).toBeUndefined();
       expect(report).not.toHaveBeenCalled();
       await writeFile(socket, "");
-      for (const directory of [shared, local]) await mkdir(directory, { recursive: true });
-      const id = randomUUID();
-      await writeFile(join(shared, id), "");
-      await writeFile(join(local, randomUUID()), "");
-      const pool = WorkerPlacement.onComputer("runner", home, undefined, report)!;
-      vi.spyOn(PccClient.prototype, "list").mockResolvedValue([]);
-      const release = vi
-        .spyOn(PccClient.prototype, "release")
-        .mockResolvedValue({ state: "released", accessClosed: true });
-      await pool.sweep(vi.fn());
-      expect(release).toHaveBeenCalledExactlyOnceWith(id, expect.any(AbortSignal));
-      expect(await readdir(shared)).toEqual([]);
-      expect(await readdir(local)).toHaveLength(1);
+      vi.stubEnv(
+        "PCC_PRIVATE_DIR",
+        mode === "relative" ? "." : mode === "file" ? socket : mode === "absent" ? home : undefined,
+      );
+      expect(WorkerPlacement.onComputer("runner", undefined, report)).toBeUndefined();
+      expect(existsSync(shared)).toBe(false);
       expect(report).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("PCC_PRIVATE_DIR"));
     });
   },
@@ -778,7 +785,7 @@ it.each(["missing", "relative"])(
 it("sweeps and places when the PCC socket appears after a cold start with no records", async () => {
   vi.useFakeTimers();
   const f = fixture();
-  await onLinux(async ({ home, socket, shared, local }) => {
+  await onLinux(async ({ socket, shared, local }) => {
     const report = vi.fn();
     const id = randomUUID();
     const list = vi.spyOn(PccClient.prototype, "list").mockResolvedValue([{ id }]);
@@ -790,7 +797,7 @@ it("sweeps and places when the PCC socket appears after a cold start with no rec
       f.machine(workerId),
     );
     vi.spyOn(sshLaunch, "pinnedSsh").mockImplementation(f.ssh);
-    const pool = WorkerPlacement.onComputer("runner", home, f.available, report)!;
+    const pool = WorkerPlacement.onComputer("runner", f.available, report)!;
     expect(pool).toBeDefined();
     try {
       await pool.sweep(vi.fn());
@@ -814,21 +821,20 @@ it("sweeps and places when the PCC socket appears after a cold start with no rec
   });
 });
 
-it("recovers both old and private markers for one worker and removes them only after proof", async () => {
+it("recovers multiple private markers for one worker and removes them only after proof", async () => {
   vi.useFakeTimers();
-  await onLinux(async ({ home, socket, shared, local }) => {
+  await onLinux(async ({ socket, local }) => {
     const id = randomUUID();
-    const attempts = [shared, local].map(() => ({
+    const attempts = [1, 2].map(() => ({
       threadId: createId("thread"),
       runId: createId("run"),
       bindingGeneration: 2,
     }));
-    for (const [index, directory] of [shared, local].entries()) {
-      await mkdir(directory, { recursive: true });
-      const attempt = attempts[index]!;
-      await writeFile(join(directory, [id, attempt.runId, 2, attempt.threadId].join(".")), "");
+    await mkdir(local, { recursive: true });
+    for (const attempt of attempts) {
+      await writeFile(join(local, [id, attempt.runId, 2, attempt.threadId].join(".")), "");
     }
-    const pool = WorkerPlacement.onComputer("runner", home)!;
+    const pool = WorkerPlacement.onComputer("runner")!;
     vi.spyOn(PccClient.prototype, "list").mockResolvedValue([{ id }]);
     const release = vi
       .spyOn(PccClient.prototype, "release")
@@ -841,13 +847,13 @@ it("recovers both old and private markers for one worker and removes them only a
       await pool.sweep(hold);
       expect(hold.mock.calls.map(([attempt]) => attempt)).toEqual(expect.arrayContaining(attempts));
       expect(release).not.toHaveBeenCalled();
-      for (const directory of [shared, local]) expect(await readdir(directory)).toHaveLength(1);
+      expect(await readdir(local)).toHaveLength(2);
       await writeFile(socket, "");
       await vi.advanceTimersByTimeAsync(2000);
       await Promise.all(proofs);
       expect(release).toHaveBeenCalledTimes(1);
       expect(release.mock.calls[0]![0]).toBe(id);
-      for (const directory of [shared, local]) expect(await readdir(directory)).toEqual([]);
+      expect(await readdir(local)).toEqual([]);
     } finally {
       await pool.shutdown();
     }
@@ -950,12 +956,12 @@ it("keeps in-flight reservations at their launch size while new starts learn fro
   const first = createId("run");
   expect(await f.pool.place({ ...f.input, runId: first })).toBeUndefined();
   for (let i = 0; i < 10; i++)
-    f.pool.finished(createId("run"), "test", allowance / 4, false, undefined, allowance);
+    f.pool.memory.finished(createId("run"), "test", allowance / 4, false, undefined, allowance);
   const remote = await f.place();
   expect(remote).toBeDefined();
-  f.pool.finished(first, "test", allowance / 4, false);
+  f.pool.memory.finished(first, "test", allowance / 4, false);
   expect(await f.place()).toBeUndefined();
-  f.pool.finished(f.input.runId, "test", undefined, true);
+  f.pool.memory.finished(f.input.runId, "test", undefined, true);
   f.available.mockReturnValue(600 * MiB + computerReserve);
   const afterKill = await f.place();
   expect(afterKill).toBeDefined();
@@ -976,6 +982,11 @@ it("applies observed allowance changes even when a held worker has room", async 
   expect(await f.place()).toBeUndefined();
   f.status.limit = f.status.active = 1;
   f.status.expiresAt = new Date(Date.now() + 60000).toISOString();
+  await vi.advanceTimersByTimeAsync(15000);
+  const last = await f.place();
+  expect(last?.maxUntil).toBe(f.status.expiresAt);
+  await last!.finish(false);
+  await vi.advanceTimersByTimeAsync(45000);
   expect(await f.place()).toBeUndefined();
   f.status.expiresAt = null;
   await vi.advanceTimersByTimeAsync(15_000);
@@ -1006,13 +1017,15 @@ it("does not add a run if the idle release wins the race with the memory read", 
   await (await f.place())!.finish(false);
   f.status.ready = 0;
   f.status.poolStarting = 1;
+  await vi.advanceTimersByTimeAsync(89_500);
   const sample = Promise.withResolvers<number>();
   f.memoryBytes.mockReturnValueOnce(sample.promise);
   const next = f.place();
   await vi.advanceTimersByTimeAsync(1);
   expect(f.memoryBytes).toHaveBeenCalledOnce();
-  await vi.advanceTimersByTimeAsync(90_000);
+  await vi.advanceTimersByTimeAsync(500);
   sample.resolve(2 * allowance);
+  await vi.advanceTimersByTimeAsync(capacityWaitMs);
   expect(await next).toBeUndefined();
   expect(f.start).toHaveBeenCalledOnce();
   expect(f.client.release).toHaveBeenCalledOnce();
@@ -1064,7 +1077,7 @@ it("reports one decision per run with distinct local, refusal and fallback reaso
       ["run.placement", "fallback", "none-ready"],
       ["run.placement", "fallback", "worker-limit"],
       ["run.placement", "fallback", "unavailable"],
-      ["run.placement", "fallback", "private-path"],
+      ["run.placement", "fallback", "unavailable"],
     ],
   );
 });
@@ -1081,18 +1094,19 @@ it("only shows placement while checking, then names the actual destination", asy
   expect(progress.mock.calls.flat()).toEqual(["checking", "worker"]);
 });
 
-it("opens all ready workers in parallel and queues overflow until a slot opens", async () => {
+it("orders one worker at a time and queues overflow until a slot opens", async () => {
   const f = fixture();
   f.status.ready = 4;
   f.status.limit = 4;
   f.status.worker.memoryMiB = 8192;
+  f.memoryBytes.mockResolvedValue(7800 * MiB);
   const attach = Promise.withResolvers<void>();
   vi.mocked(f.client.create).mockImplementation(async (id) => {
     await attach.promise;
     return f.machine(id);
   });
   const starts = Array.from({ length: 17 }, () => f.place());
-  await vi.waitFor(() => expect(f.client.create).toHaveBeenCalledTimes(4));
+  await vi.waitFor(() => expect(f.client.create).toHaveBeenCalledOnce());
   const extra = vi.fn();
   void starts[16]!.then(extra);
   expect(extra).not.toHaveBeenCalled();
@@ -1205,23 +1219,21 @@ it("checks a fresh bootstrap's real headroom before dispatching opening reservat
   await f.pool.shutdown();
 });
 
-it("reserves the shared server once and keeps its aggregate out of dedicated estimates", async () => {
+it("reserves each overlapping run and never learns an aggregate as one engine", async () => {
   const f = fixture();
-  for (let i = 0; i < 10; i++)
-    f.pool.finished(createId("run"), "test:shared", 2048 * MiB, false, undefined, allowance);
-  f.available.mockReturnValue(3200 * MiB + computerReserve);
-  const local = { ...f.input, shared: "one" };
-  await f.pool.place({ ...local, runId: createId("run") });
-  await f.pool.place({ ...local, runId: createId("run") });
-  const remote = await f.pool.place({ ...local, runId: createId("run") });
-  expect(remote).toBeDefined();
-  expect(
-    f.log.mock.calls
-      .filter(([event]) => event === "run.placement")
-      .map(([, fields]) => fields.estimateBytes / MiB),
-  ).toEqual([3072, 128, 1536]);
-  await remote!.finish(false);
-  await f.pool.shutdown();
+  f.available.mockReturnValue(2 * allowance + computerReserve);
+  const group = new GroupMemory();
+  group.shared = true;
+  const ids = [createId("run"), createId("run")];
+  for (const runId of ids) {
+    expect(await f.pool.place({ ...f.input, runId })).toBeUndefined();
+    f.pool.memory.track(runId, group);
+  }
+  expect(f.pool.memory.required("test")).toBe(3 * allowance + computerReserve);
+  group.sample("anon " + 2000 * MiB);
+  expect(f.pool.memory.required("test")).toBe(3 * allowance + computerReserve - 2000 * MiB);
+  for (const id of ids) f.pool.memory.finished(id, "test", group.peak!.workingBytes, false);
+  expect(f.pool.memory.required("test")).toBe(allowance + computerReserve);
 });
 
 it("caps even a worker whose runs look very small", async () => {
@@ -1250,7 +1262,7 @@ it("syncs the marker during SSH startup and forgets it if the handshake then fai
   const f = fixture();
   const pool = new WorkerPlacement(f.client, f.available, f.ssh, records);
   vi.spyOn(pool, "canPlace", "get").mockReturnValue(true);
-  pool.reserveLocal(createId("run"), "other");
+  pool.memory.reserveLocal(createId("run"), "other");
   const ready = Promise.withResolvers<void>();
   f.start.mockReturnValueOnce({ ready: ready.promise, close: f.close, wrap: f.input.contain });
   const mark = vi.fn();
@@ -1283,7 +1295,7 @@ it("reuses a healthy worker without Account and cancels only the waiting caller"
   sample.resolve(4096 * MiB);
   const b = await other;
   expect(b).toBeDefined();
-  expect(f.client.status).toHaveBeenCalledOnce();
+  expect(f.client.status).toHaveBeenCalledTimes(2);
   await Promise.all([first!.finish(false), b!.finish(false)]);
   await f.pool.shutdown();
 });
@@ -1293,6 +1305,7 @@ it("bounds a half-open memory probe and tries that worker again on the next run"
   const f = fixture();
   const first = await f.place();
   f.status.ready = 0;
+  f.status.poolStarting = 1;
   f.memoryBytes.mockReturnValueOnce(new Promise(() => {}));
   const blocked = expectWaiting(f);
   await vi.advanceTimersByTimeAsync(1501);
@@ -1301,6 +1314,21 @@ it("bounds a half-open memory probe and tries that worker again on the next run"
   expect(b).toBeDefined();
   expect(f.client.create).toHaveBeenCalledOnce();
   await Promise.all([first!.finish(false), b!.finish(false)]);
+  await f.pool.shutdown();
+});
+
+it("uses a held worker when its memory probe recovers while the head waits", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.status.ready = f.status.limit = 1;
+  const a = await f.place();
+  f.memoryBytes.mockRejectedValueOnce(new Error("offline"));
+  const next = f.place();
+  await vi.advanceTimersByTimeAsync(250);
+  const b = await next;
+  expect(b).toBeDefined();
+  expect(f.client.create).toHaveBeenCalledOnce();
+  await Promise.all([a!.finish(false), b!.finish(false)]);
   await f.pool.shutdown();
 });
 
@@ -1345,8 +1373,9 @@ it("does not count a retiring idle worker against the next idle slot", async () 
   const release = Promise.withResolvers<{ state: "released"; accessClosed: true }>();
   vi.mocked(f.client.release).mockReturnValueOnce(release.promise);
   const a = await f.place();
-  f.memoryBytes.mockResolvedValueOnce(0);
+  f.memoryBytes.mockResolvedValue(workerReserve);
   const b = await f.place();
+  expect(f.client.create).toHaveBeenCalledTimes(2);
   await a!.finish(false);
   vi.mocked(f.client.extend).mockImplementationOnce(async (id) => ({
     ...f.machine(id),
@@ -1386,43 +1415,14 @@ it("shows no connection before reservation and no placed decision for cancellati
   expect(f.client.release).toHaveBeenCalledOnce();
 });
 
-it("learns a turn cost from thirty overlapping shared turns before the server goes idle", async () => {
-  const f = fixture();
-  f.available.mockReturnValue(100 * 1024 * MiB);
-  const group = new GroupMemory();
-  group.concurrency = 30;
-  const ids = Array.from({ length: 30 }, () => createId("run"));
-  for (const runId of ids) {
-    await f.pool.place({ ...f.input, runId, shared: "server" });
-    f.pool.track(runId, group);
-  }
-  group.sample("anon " + 3000 * MiB);
-  expect(f.pool.required("test", "server")).toBe(
-    computerReserve + 128 * MiB + allowance + 29 * 128 * MiB - 3000 * MiB,
-  );
-  for (const id of ids.slice(0, 10))
-    f.pool.finished(id, "test:shared", group.peak!.workingBytes, false);
-  await f.pool.place({ ...f.input, shared: "server" });
-  expect(f.log).toHaveBeenLastCalledWith(
-    "run.placement",
-    expect.objectContaining({ estimateBytes: 150 * MiB }),
-  );
-  expect(f.pool.required("test", "server")).toBe(
-    computerReserve + 150 * MiB + Math.max(0, allowance + 19 * 128 * MiB + 150 * MiB - 3000 * MiB),
-  );
-  // The live peak can no longer supply the estimate after the group is gone.
-  for (const id of ids.slice(10)) f.pool.finished(id, "test:shared", undefined, false, false);
-  expect(f.pool.required("test", "server")).toBe(computerReserve + allowance + 150 * MiB);
-});
-
 it("charges a live peak locally without raising estimates on other machines", async () => {
   const f = fixture();
   f.available.mockReturnValue(8192 * MiB);
   await f.place();
   const memory = new GroupMemory();
   memory.sample("anon " + 2048 * MiB);
-  f.pool.track(f.input.runId, memory);
-  const needed = f.pool.required("test");
+  f.pool.memory.track(f.input.runId, memory);
+  const needed = f.pool.memory.required("test");
   expect(needed).toBe(computerReserve + allowance);
   f.available.mockReturnValue(needed - 1);
   const run = await f.place();
@@ -1437,8 +1437,8 @@ it("never gates admission on a status reply, remembers a failure and counts unme
   const slow = Promise.withResolvers<typeof f.status>();
   vi.mocked(f.client.status).mockReturnValueOnce(slow.promise);
   expect(f.pool.enabled()).toBe(false);
-  f.pool.reserveLocal(f.input.runId, "test");
-  expect(f.pool.required("test")).toBe(2 * allowance + computerReserve);
+  f.pool.memory.reserveLocal(f.input.runId, "test");
+  expect(f.pool.memory.required("test")).toBe(2 * allowance + computerReserve);
   slow.reject(new Error("offline"));
   await vi.advanceTimersByTimeAsync(10000);
   expect(f.pool.enabled()).toBe(false);
@@ -1451,8 +1451,8 @@ it("never gates admission on a status reply, remembers a failure and counts unme
   const run = await f.place();
   expect(run).toBeDefined();
   await run!.finish(false);
-  f.pool.finished(f.input.runId, "test", undefined, false, false);
-  expect(f.pool.required("test")).toBe(allowance + computerReserve);
+  f.pool.memory.finished(f.input.runId, "test", undefined, false, false);
+  expect(f.pool.memory.required("test")).toBe(allowance + computerReserve);
   await f.pool.shutdown();
 });
 
@@ -1493,8 +1493,7 @@ it("uses all four booting workers as 16 staggered runs grow without oversubscrib
     burst.push(f.pool.place({ ...f.input, runId: createId("run") }));
     await vi.advanceTimersByTimeAsync(100);
   }
-  expect(f.client.create).toHaveBeenCalledTimes(4);
-  expect(vi.mocked(f.client.status).mock.calls.length).toBeGreaterThan(1);
+  expect(f.client.create).toHaveBeenCalledOnce();
   attached.resolve();
   const runs = await Promise.all(burst);
   expect(runs.filter(Boolean)).toHaveLength(16);
@@ -1582,7 +1581,7 @@ it("admits two local, eight on two workers and queues the remaining six in order
   await vi.advanceTimersByTimeAsync(500);
   expect(admitted.slice(10)).toEqual([10]);
   for (const i of [0, 1, 11, 12, 13]) {
-    f.pool.finished(ids[i]!, "test", undefined, false, false);
+    f.pool.memory.finished(ids[i]!, "test", undefined, false, false);
     await vi.advanceTimersByTimeAsync(500);
   }
   expect(admitted.slice(10)).toEqual([10, 11, 12, 13, 14, 15]);
@@ -1671,15 +1670,43 @@ it("starts locally at the capacity deadline and removes a cancelled waiter immed
   expect(await b).toBeUndefined();
   expect(progress.mock.calls.flat()).toEqual(["waiting", "local"]);
   expect(f.client.create).not.toHaveBeenCalled();
-  expect(f.pool.required("test")).toBe(2 * allowance + computerReserve);
+  expect(f.pool.memory.required("test")).toBe(2 * allowance + computerReserve);
 });
 
 it("starts on an otherwise idle computer even below the initial estimate", async () => {
   const f = fixture();
-  f.pool.finished(f.busy, "other", undefined, false);
+  f.status.ready = 0;
+  f.pool.enabled();
+  await Promise.resolve();
+  f.pool.memory.finished(f.busy, "other", undefined, false);
   expect(await f.place()).toBeUndefined();
   expect(f.workerLaunch).not.toHaveBeenCalled();
   expect(f.client.create).not.toHaveBeenCalled();
+});
+
+it("sends the first run to a ready or held worker when the computer is short of memory", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.pool.memory.finished(f.busy, "other", undefined, false);
+  f.status.ready = 1;
+  vi.mocked(f.client.create).mockImplementation(async (id) => {
+    f.status.ready = 0;
+    return { ...f.machine(id), state: "starting" };
+  });
+  vi.mocked(f.client.wait).mockImplementation(async (id) => {
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    return f.machine(id);
+  });
+  const firstStart = f.place();
+  await vi.advanceTimersByTimeAsync(3000);
+  const first = await firstStart;
+  expect(first).toBeDefined();
+  await first!.finish(false);
+  const second = await f.place();
+  expect(second).toBeDefined();
+  expect(f.client.create).toHaveBeenCalledOnce();
+  await second!.finish(false);
+  await f.pool.shutdown();
 });
 
 it("expires an unreachable agent's ready count and waits only for an actual local run", async () => {
@@ -1694,10 +1721,32 @@ it("expires an unreachable agent's ready count and waits only for an actual loca
   await vi.advanceTimersByTimeAsync(1000);
   expect(f.client.create).not.toHaveBeenCalled();
   expect(progress.mock.calls.flat()).toEqual(["waiting"]);
-  f.pool.finished(f.busy, "other", undefined, false);
+  f.pool.memory.finished(f.busy, "other", undefined, false);
   await vi.advanceTimersByTimeAsync(250);
   expect(await run).toBeUndefined();
   expect(progress.mock.calls.flat()).toEqual(["waiting", "local"]);
+});
+
+it("keeps local starts spaced if permission expires while a burst waits", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.status.active = f.status.limit;
+  f.status.expiresAt = new Date(Date.now() + 1000).toISOString();
+  f.pool.enabled();
+  await vi.advanceTimersByTimeAsync(0);
+  const began = Date.now();
+  const starts: number[] = [];
+  const burst = Array.from({ length: 3 }, () =>
+    f.pool
+      .place({ ...f.input, runId: createId("run") })
+      .then(() => starts.push(Date.now() - began)),
+  );
+  await vi.advanceTimersByTimeAsync(capacityWaitMs - 1);
+  expect(starts).toEqual([]);
+  await vi.advanceTimersByTimeAsync(6001);
+  await Promise.all(burst);
+  expect(starts).toEqual([capacityWaitMs, capacityWaitMs + 3000, capacityWaitMs + 6000]);
+  expect(f.client.create).not.toHaveBeenCalled();
 });
 
 it("paces ten expired requests three seconds apart, re-reading memory for each", async () => {
@@ -1725,7 +1774,7 @@ it("paces ten expired requests three seconds apart, re-reading memory for each",
   expect(f.client.create).not.toHaveBeenCalled();
 });
 
-it("admits a smaller local turn past a blocked one and relieves a newly idle warm engine", async () => {
+it("keeps a smaller local run behind a blocked one and relieves a newly idle warm engine", async () => {
   vi.useFakeTimers();
   const f = fixture();
   f.pool.enabled();
@@ -1738,17 +1787,24 @@ it("admits a smaller local turn past a blocked one and relieves a newly idle war
   expect(progress.mock.calls.flat()).toEqual(["waiting"]);
   expect(relieve).toHaveBeenCalledWith(computerReserve + allowance);
   for (let i = 0; i < 8; i++)
-    f.pool.finished(createId("run"), "small", 200 * MiB, false, true, allowance);
+    f.pool.memory.finished(createId("run"), "small", 200 * MiB, false, true, allowance);
   f.available.mockReturnValue(computerReserve + 512 * MiB);
-  expect(
-    await f.pool.place({ ...f.input, engine: "small", adapter: {}, runId: createId("run") }),
-  ).toBeUndefined();
+  const admitted = vi.fn();
+  const small = f.pool
+    .place({ ...f.input, engine: "small", adapter: {}, runId: createId("run") })
+    .then(admitted);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(admitted).not.toHaveBeenCalled();
   expect(progress.mock.calls.flat()).toEqual(["waiting"]);
   relieve.mockImplementation(async (required) => {
     f.available.mockReturnValue(required);
   });
   await vi.advanceTimersByTimeAsync(500);
   expect(await large).toBeUndefined();
+  f.pool.memory.finished(f.input.runId, "test", undefined, false);
+  await vi.advanceTimersByTimeAsync(250);
+  await small;
+  expect(admitted).toHaveBeenCalledOnce();
   expect(progress.mock.calls.flat()).toEqual(["waiting", "local"]);
   expect(f.client.create).not.toHaveBeenCalled();
 });
@@ -1796,7 +1852,7 @@ it("keeps the cold opener ahead of a later local-only run and a self-check, then
   expect(progress.mock.calls.flat()).toEqual(["waiting"]);
   stop.abort();
   await later;
-  f.pool.finished(f.input.runId, "test", undefined, false);
+  f.pool.memory.finished(f.input.runId, "test", undefined, false);
   boot.resolve();
   await vi.advanceTimersByTimeAsync(88000);
   expect(f.client.release).not.toHaveBeenCalled();
@@ -1872,20 +1928,14 @@ it("awaits the bounded release of a worker still booting at shutdown", async () 
   expect(f.start).not.toHaveBeenCalled();
 });
 
-it("samples growth before admitting a second cohort to the same worker", async () => {
+it("admits five reservations immediately when all five fit", async () => {
   vi.useFakeTimers();
   const f = fixture();
   f.status.worker.memoryMiB = 16384;
   f.status.limit = f.status.ready = 1;
   f.memoryBytes.mockResolvedValue(15 * 1024 * MiB);
   const runs = Array.from({ length: 5 }, () => f.place());
-  await vi.advanceTimersByTimeAsync(999);
-  expect(f.start).toHaveBeenCalledTimes(4);
-  f.memoryBytes.mockResolvedValue(workerReserve);
-  await vi.advanceTimersByTimeAsync(500);
-  expect(f.start).toHaveBeenCalledTimes(4);
-  f.memoryBytes.mockResolvedValue(15 * 1024 * MiB);
-  await vi.advanceTimersByTimeAsync(500);
+  await vi.advanceTimersByTimeAsync(1);
   expect(f.start).toHaveBeenCalledTimes(5);
   await Promise.all((await Promise.all(runs)).map((run) => run!.finish(false)));
   await f.pool.shutdown();

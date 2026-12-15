@@ -8883,7 +8883,7 @@ describe("harness process environment", () => {
     vi.spyOn(WorkerPlacement, "onComputer").mockReturnValue(pool);
     vi.spyOn(pool, "sweep").mockResolvedValue();
     vi.spyOn(pool, "enabled").mockReturnValue(true);
-    const finished = vi.spyOn(pool, "finished");
+    const finished = vi.spyOn(pool.memory, "finished");
     const info = vi.fn();
     const runtime = configuredRuntime({
       logger: { info, error: vi.fn() },
@@ -12174,6 +12174,7 @@ it("does no placement sampling or logging when PCC workers are switched off", as
 });
 
 it("gives a placed run dedicated launch, worker facts and no reusable engine", async () => {
+  vi.stubEnv("PCC_PRIVATE_DIR", tmpdir());
   const pool = new WorkerPlacement(new PccClient("test"));
   vi.spyOn(WorkerPlacement, "onComputer").mockReturnValue(pool);
   vi.spyOn(pool, "canPlace", "get").mockReturnValue(true);
@@ -12258,7 +12259,7 @@ it("gives a placed run dedicated launch, worker facts and no reusable engine", a
     expect(context.machineAccessNotice).toContain(
       "writing to the shared home until the worker is released",
     );
-    expect(context.machineAccessNotice).toContain("2026-12-30");
+    expect(context.machineAccessNotice).toContain("until at most 2026-12-30T00:00:00.000Z");
     expect(context.machineAccessNotice).toContain(
       "Programs you start here yourself that use the computer’s own sign-in files directly (for example, running another agent CLI) share the person’s sign-in with the computer.",
     );
@@ -12275,6 +12276,7 @@ it.skipIf(process.platform === "win32").each([true, false])(
   "checks an account's engine when the Runner learns of it and after an update, and ends a check when it closes (fast preparation: %s)",
   async (fast) => {
     const root = await mkdtemp(join(tmpdir(), "opensteer-engine-checks-"));
+    vi.stubEnv("PCC_PRIVATE_DIR", root);
     const executable = join(root, "test-engine");
     await writeFile(
       executable,
@@ -12377,6 +12379,7 @@ it.skipIf(process.platform === "win32").each([true, false])(
       await runtime.close();
       expect(signal!.aborted).toBe(true);
     } finally {
+      vi.unstubAllEnvs();
       await runtime.close();
       await rm(root, { force: true, recursive: true });
     }
@@ -12386,7 +12389,7 @@ it.skipIf(process.platform === "win32").each([true, false])(
 it
   .skipIf(process.platform === "win32")
   .each(["closed", "account offline", "unconfirmed", "shutdown", "sibling completed"])(
-  "shares a real placement, drains near maxUntil and proves worker retirement (%s)",
+  "shares a real placement, drains at maxUntil and proves worker retirement (%s)",
   async (scenario) => {
     const root = await mkdtemp(join(tmpdir(), "pcc-"));
     const socket = join(root, "api.sock");
@@ -12408,9 +12411,7 @@ it
           id,
           version: "v1",
           leaseUntil: new Date(Date.now() + 300_000).toISOString(),
-          maxUntil: new Date(
-            Date.now() + (creates.length === 1 ? 7_200_000 : 3_599_000),
-          ).toISOString(),
+          maxUntil: new Date(Date.now() + (creates.length === 1 ? 7_200_000 : -1)).toISOString(),
         };
         switch (req.url) {
           case "/v1/list":
@@ -12437,7 +12438,7 @@ it
             send({
               ...machine,
               maxUntil: new Date(
-                Date.now() + (creates.length === 1 ? 7_200_000 : 3_599_000),
+                Date.now() + (creates.length === 1 ? 7_200_000 : -1),
               ).toISOString(),
               state: "running",
               ssh: {
@@ -12490,7 +12491,7 @@ it
         }),
         records,
       );
-      pool.reserveLocal(createId("run"), "other");
+      pool.memory.reserveLocal(createId("run"), "other");
       return pool;
     });
     const environmentId = createId("environment");
@@ -12797,7 +12798,7 @@ it.each(["stop", "idle"])(
     vi.spyOn(WorkerPlacement, "onComputer").mockReturnValue(pool);
     vi.spyOn(pool, "enabled").mockReturnValue(true);
     vi.spyOn(pool, "sweep").mockResolvedValue();
-    const reserve = vi.spyOn(pool, "reserveLocal");
+    const reserve = vi.spyOn(pool.memory, "reserveLocal");
     const place = vi.spyOn(pool, "place").mockImplementation(async ({ signal }) => {
       if (!signal.aborted)
         await new Promise<void>((resolve) =>

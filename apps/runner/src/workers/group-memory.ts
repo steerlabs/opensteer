@@ -28,7 +28,7 @@ export function memoryStat(text: string) {
 }
 
 export class GroupMemory {
-  concurrency = 1;
+  shared = false;
   peak?: ReturnType<typeof memoryStat>;
   exit?: ReturnType<typeof memoryStat>;
   availableBefore?: number;
