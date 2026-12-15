@@ -1,10 +1,15 @@
 #!/usr/bin/env node
 import { appendFile } from "node:fs/promises";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
 const capture = process.env.FAKE_MUSE_CAPTURE;
 const scenario = process.env.FAKE_MUSE_SCENARIO ?? "happy";
+// The device flow runs in separate usage and login processes. Only the
+// login process can publish a successful sign-in, even while Home is down.
+const device = args.find((arg) => arg.startsWith("--test-device="))?.slice("--test-device=".length);
 
 async function record(value) {
   if (capture) await appendFile(capture, `${JSON.stringify(value)}\n`);
@@ -25,7 +30,7 @@ if (args.includes("--version")) {
 }
 
 if (args.includes("usage")) {
-  if (scenario === "logged-out") {
+  if (scenario === "logged-out" || (device && !existsSync(join(device, "connected")))) {
     process.stderr.write("muse usage: not logged in: run muse login first\n");
     process.exit(1);
   }
@@ -40,7 +45,21 @@ if (args.includes("usage")) {
   process.exit(0);
 }
 
-if (args.includes("login")) {
+if (args.includes("login") && device) {
+  let issued = false;
+  await appendFile(join(device, "attempts"), "login\n");
+  setInterval(() => {
+    if (!issued && existsSync(join(device, "issue"))) {
+      console.log("Open this page to sign in: https://example.test/verify?code=ABCD-EFGH");
+      console.log("confirm this code matches: ABCD-EFGH");
+      issued = true;
+    }
+    if (issued && existsSync(join(device, "approved"))) {
+      writeFileSync(join(device, "connected"), "");
+      process.exit(0);
+    }
+  }, 10);
+} else if (args.includes("login")) {
   process.stdout.write(
     "Open this page to sign in: https://auth.meta.com/oauth/device/?code=ABCD-EFGH\nconfirm this code matches: ABCD-EFGH\n",
   );

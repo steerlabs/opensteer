@@ -256,6 +256,30 @@ describe("HarnessAuthenticationCoordinator", () => {
     },
   );
 
+  it("checks a catalog invalidation against the live attempt before handling its refresh", async () => {
+    const fixture = coordinatorFixture({ connected: true });
+    const ready = vi.fn();
+    const { coordinator } = fixture;
+    coordinator.onAuthenticated(ready);
+    await coordinator.ensure(target, signal, selection);
+    const check = () => coordinator.checkAfterInvalidation([environmentId], harnessInstanceId);
+    expect(
+      await coordinator.checkAfterInvalidation([createId("environment")], harnessInstanceId),
+    ).toBe(false);
+    expect(
+      await coordinator.checkAfterInvalidation([environmentId], createId("harnessInstance")),
+    ).toBe(false);
+    expect(fixture.manageHarnessAuthentication).toHaveBeenCalledTimes(1);
+    expect(await check()).toBe(false);
+    expect(coordinator.activeMethod(environmentId, harnessInstanceId)).toMatchObject(selection);
+    expect(ready).not.toHaveBeenCalled();
+    fixture.setState({ status: "ready" });
+    expect(await check()).toBe(true);
+    expect(coordinator.activeMethod(environmentId, harnessInstanceId)).toBeNull();
+    expect(await check()).toBe(false);
+    expect(ready).toHaveBeenCalledTimes(1);
+  });
+
   it("does not count a replacement Runner's earlier result as proof of this attempt", async () => {
     const fixture = coordinatorFixture({ connected: true });
     const ready = vi.fn();
@@ -263,6 +287,9 @@ describe("HarnessAuthenticationCoordinator", () => {
     await fixture.coordinator.ensure(target, signal, selection);
     fixture.replaceRunner();
     fixture.setState({ status: "ready" });
+    expect(
+      await fixture.coordinator.checkAfterInvalidation([environmentId], harnessInstanceId),
+    ).toBe(false);
     await fixture.coordinator.read(target, signal);
     expect(ready).not.toHaveBeenCalled();
     expect(fixture.coordinator.hasPendingAttempt(environmentId)).toBe(true);

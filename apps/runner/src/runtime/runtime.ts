@@ -2158,11 +2158,13 @@ export class RunnerRuntime {
       ...(entry.methodId ? { methodId: entry.methodId } : {}),
       state,
     });
-    // The last client or the Home that began this attempt may have left.
-    // Reuse the existing reconnect-safe catalog invalidation channel.
+    // Nudge the current Home even if the last client has left. A new Home
+    // always inspects on registration and receives the sign-in age there.
+    // Replaying this nudge would invalidate that fresh observation.
     if (state.status === "ready") {
-      this.#pendingHarnessCatalogInvalidations.add(harnessInstanceId);
-      void this.#publishPendingHarnessCatalogInvalidations();
+      void this.#connection
+        ?.send({ harnessInstanceId, type: "runner.harness-catalog-invalidated" })
+        .catch(() => undefined);
     }
   }
 

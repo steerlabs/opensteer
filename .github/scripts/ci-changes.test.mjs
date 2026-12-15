@@ -479,9 +479,7 @@ test("extension changes run the Host browser source journey without selecting th
 });
 test("changes to the web app exercise personal actions against the Home", () => {
   const plan = real(["apps/web/src/components/account-sign-in-dialog.tsx"]);
-  assert.ok(
-    plan.files.integration.includes("apps/host/src/commands/personal-actions.integration.test.ts"),
-  );
+  assert.ok(plan.files.integration.includes("tests/personal-actions.integration.test.ts"));
 });
 test("real browser journeys run for their owners, their dependencies and their runner", () => {
   for (const file of [

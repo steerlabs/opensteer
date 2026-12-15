@@ -3514,7 +3514,7 @@ describe("RunnerRuntime", () => {
   });
 
   it.each(["immediate", "interactive"] as const)(
-    "reports %s sign-in on reconnect even with no client polling",
+    "retains %s sign-in evidence on reconnect without invalidating a fresh catalog",
     async (kind) => {
       const temporaryRoot = await mkdtemp(join(tmpdir(), "opensteer-sign-in-reconnect-"));
       const driverKind = HarnessIdSchema.parse("sign-in-reconnect-test");
@@ -3572,12 +3572,10 @@ describe("RunnerRuntime", () => {
           },
           { send: async (message) => void messages.push(message) },
         );
-        await waitUntil(() =>
-          messages.some((message) => message.type === "runner.harness-catalog-invalidated"),
-        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
         expect(
           messages.filter((message) => message.type === "runner.harness-catalog-invalidated"),
-        ).toEqual([{ type: "runner.harness-catalog-invalidated", harnessInstanceId: account.id }]);
+        ).toEqual([]);
         expect(runtime.signInAgeMs(account.id, driverKind)).toBeGreaterThanOrEqual(0);
         expect(runtime.signInAgeMs(createId("harnessInstance"), driverKind)).toBeUndefined();
         expect(runtime.signInAgeMs(account.id, HarnessIdSchema.parse("other"))).toBeUndefined();

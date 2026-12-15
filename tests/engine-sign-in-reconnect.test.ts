@@ -16,31 +16,17 @@ import {
   providerContinuationIdentityProjector,
 } from "../packages/runner-client/src/index.js";
 
-// The coordinator talks directly to the real Runner and driver. The CLI
-// exposes two barriers so neither a network nor a Meta account is needed.
-const offlineLogin = `
-  import { existsSync } from "node:fs";
-  if (process.argv.at(-1) === "logout") process.exit(0);
-  if (process.argv.at(-1) !== "login") process.exit(1);
-  let issued = false;
-  setInterval(() => {
-    if (!issued && existsSync(new URL("./issue", import.meta.url))) {
-      console.log("Open this page to sign in: https://auth.meta.com/oauth/device/?code=ABCD-EFGH");
-      console.log("confirm this code matches: ABCD-EFGH");
-      issued = true;
-    }
-    if (issued && existsSync(new URL("./approved", import.meta.url))) process.exit(0);
-  }, 10);
-`;
 const selection = { methodId: "muse-subscription", connectionSlot: "primary" };
 
 async function setup() {
   const root = await mkdtemp(join(tmpdir(), "opensteer-muse-reconnect-"));
-  const cli = join(root, "muse.mjs");
-  await writeFile(cli, offlineLogin);
+  const cli = resolve("packages/harness-muse/src/test-fixtures/fake-muse.mjs");
   const bootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
   const environmentId = createId("environment");
-  const driver = new MuseHarnessDriver({ executable: process.execPath, arguments: [cli] });
+  const driver = new MuseHarnessDriver({
+    executable: process.execPath,
+    arguments: [cli, `--test-device=${root}`],
+  });
   const registry = new HarnessRegistry();
   registry.registerDriver(driver);
   const harness = {

@@ -1,32 +1,37 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { RequestIdSchema } from "@opensteer/core";
+import { join, resolve } from "node:path";
+import { createId, RequestIdSchema } from "../packages/core/src/index.js";
+import { personalDeploymentOwner } from "../packages/database/src/index.js";
+import { cloneTestDatabase } from "../packages/database/src/test-database.test-support.js";
+import { HarnessRegistry } from "../packages/harness/src/index.js";
+import { MuseHarnessDriver } from "../packages/harness-muse/src/index.js";
+import { connectAgent } from "../apps/host/src/runtime/connected-agent.test-support.js";
+import { startPersonalRuntime } from "../apps/host/src/runtime/personal-startup.test-support.js";
 import {
   HarnessInstanceCatalogSchema,
   RunnerHarnessDriverSchema,
   UiStateSchema,
   type HarnessAuthenticationState,
-} from "@opensteer/protocol";
+} from "../packages/protocol/src/index.js";
 import { chromium, type Page } from "playwright-core";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { mcpResourcePath } from "../mcp/connections/connection-oauth.js";
-import {
-  connectCallerMachine,
-  type PrivateMachineHost,
-} from "../runtime/private-machine-host.test-support.js";
-import { createHostRuntime } from "../runtime/runtime.js";
-import { buildTestWeb } from "../runtime/web-distribution.test-support.js";
-import { testRpcData } from "../server/test-host-api-request.js";
-import { RunFileRelay } from "../agents/run-file-relay.js";
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
+import { buildTestWeb } from "../apps/host/src/runtime/web-distribution.test-support.js";
+import { testRpcData } from "../apps/host/src/server/test-host-api-request.js";
+import { RunFileRelay } from "../apps/host/src/agents/run-file-relay.js";
 import {
   createInProcessHomeFilesTransport,
   testNativeFsHelperBinary,
-} from "../threads/home-files.test-support.js";
-import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
-import { writeStamp, writePreview } from "../ui/ui-builds.test-support.js";
-import { commandHome, type CommandHomeOptions } from "./command-home.test-support.js";
+} from "../apps/host/src/threads/home-files.test-support.js";
+import type { HomeFilesTransport } from "../apps/host/src/threads/rooted-file-reader.js";
+import { writeStamp, writePreview } from "../apps/host/src/ui/ui-builds.test-support.js";
+import {
+  commandHome,
+  type CommandHomeOptions,
+} from "../apps/host/src/commands/command-home.test-support.js";
+
+type WebHome = { readonly origin: URL; readonly ownerHeaders: { readonly cookie?: string } };
 
 let directory: string;
 let distribution: Awaited<ReturnType<typeof buildTestWeb>>;
@@ -40,7 +45,7 @@ afterAll(async () => {
 });
 
 async function withRequestPage(
-  host: PrivateMachineHost,
+  host: WebHome,
   requestId: string,
   check: (page: Page) => Promise<void>,
 ) {
@@ -82,9 +87,10 @@ async function withRequestPage(
 /** Exercise the person's real Request and sign-in dialog. Only the external
  * provider and clipboard are simulated. Close every page while still pending. */
 async function openDeviceCode(
-  host: PrivateMachineHost,
+  host: WebHome,
   requestId: string,
   challenge: { userCode: string; verificationUrl: string },
+  accountName: string,
 ) {
   await withRequestPage(host, requestId, async (page) => {
     const context = page.context();
@@ -97,7 +103,7 @@ async function openDeviceCode(
         body: "<p>Verify Muse Code</p>",
       });
     });
-    await page.getByRole("button", { name: /Sign in to Muse/u }).click();
+    await page.getByRole("button", { name: `Sign in to ${accountName}` }).click();
     const open = page.getByText("Copy code and open browser", { exact: true });
     await open.waitFor();
     expect(await page.locator("body").innerText()).toContain(challenge.userCode);
@@ -199,11 +205,15 @@ it("keeps Standard active until the person confirms the requested interface buil
   }
 });
 
+function engineIn(result: Record<string, unknown> | undefined, id: string) {
+  const view = result?.view as { harnesses: { id: string; status: string }[] } | undefined;
+  return view?.harnesses.find((item) => item.id === id);
+}
+
 it.each([
   "the web app, closed before provider confirmation",
   "manual catalog refresh",
   "dismissed sign-out warning",
-  "reconnect with evidence of a sign-in completed offline",
 ] as const)("takes a Muse request from discovery to observed readiness via %s", async (route) => {
   const close: (() => Promise<unknown>)[] = [];
   const method = {
@@ -218,10 +228,8 @@ it.each([
     verificationUrl: "https://example.test/verify",
   } as const;
   let state: HarnessAuthenticationState = { status: "not-started" };
-  let signInAgeMs: number | undefined;
   const actions: string[] = [];
   try {
-    const offline = route === "reconnect with evidence of a sign-in completed offline";
     const engine: NonNullable<CommandHomeOptions["engine"]> = {
       driver: RunnerHarnessDriverSchema.parse({
         driverKind: "muse",
@@ -243,10 +251,11 @@ it.each([
           harnessInstanceId,
           detail: "Muse Code",
           setupMethods: [method],
-          ...(state.status === "ready" || (offline && state.status === "pending")
+          ...(state.status === "ready"
             ? {
                 status: "ready",
-                ...(signInAgeMs !== undefined ? { signInAgeMs } : {}),
+                // An old success must never clear a later refusal.
+                signInAgeMs: 60 * 60_000,
                 continuationIdentity: {
                   driverKind: "muse",
                   continuationKey: "runner:v1:gloDaTsWIkNBQ7kNDmrhYJ4LgXV9NgDqGfcuVjZ08-Y",
@@ -276,14 +285,13 @@ it.each([
       },
     };
     const dismissed = route === "dismissed sign-out warning";
-    const manual = route === "manual catalog refresh" || dismissed || offline;
-    const { host, runFor, call, machine, task, connect, mcp } = await commandHome(close, {
+    const manual = route === "manual catalog refresh" || dismissed;
+    const { host, runFor, call, machine, task } = await commandHome(close, {
       engine,
       ...(manual ? {} : { webDistribution: distribution }),
     });
-    let store = host.store;
-    const external = offline ? await connect({ scope: "everything" }) : null;
-    let client = external?.client ?? (await runFor("full-access", "ask-muse"));
+    const store = host.store;
+    const client = await runFor("full-access", "ask-muse");
     const { environmentId } = machine;
     const owner = { headers: host.ownerHeaders };
     const created = await testRpcData(
@@ -305,9 +313,7 @@ it.each([
     const engines = async () =>
       (await call(client, "opensteer_state", { area: "engines" })).structuredContent;
     const account = (result: Awaited<ReturnType<typeof engines>>) =>
-      (result?.view as { harnesses: { id: string; status: string }[] })?.harnesses.find(
-        (item) => item.id === harnessInstanceId,
-      );
+      engineIn(result, harnessInstanceId);
     await vi.waitFor(
       async () =>
         expect(account(await engines())).toMatchObject({
@@ -336,20 +342,6 @@ it.each([
         { environmentId, harnessInstanceId },
         owner,
       );
-    const start = async () => {
-      const started = await testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
-          ...command,
-          methodId: method.methodId,
-          connectionSlot: method.connectionSlot,
-          idempotencyKey: randomUUID(),
-        },
-        owner,
-      );
-      expect(started).toMatchObject({ authentication: { status: "pending", challenge } });
-    };
     // A provider can refuse a Run while local inspection still says ready.
     // Repeated refreshes must leave the failure visible until a real transition.
     if (manual) {
@@ -387,7 +379,6 @@ it.each([
           response: { kind: "external", value: { decision: "declined" } },
         });
       }
-      if (offline) signInAgeMs = 60 * 60_000;
       await refresh();
       expect(account(await engines())).toMatchObject({
         status: "authentication-required",
@@ -402,43 +393,16 @@ it.each([
           .structuredContent,
       ).toMatchObject({ status: "pending", requestId });
       expect((await store.requests.get(requestId))?.status).toBe("pending");
-      if (external) {
-        // Only the Runner sees success. Shut down the actual Home while the
-        // challenge is pending and reconnect the same machine and caller.
-        await start();
-        await client.close();
-        await machine.close();
-        await host.runtime.close();
-        state = { status: "ready" };
-        signInAgeMs = 0;
-        const runtime = await createHostRuntime(host.config, { logger: false });
-        close.unshift(() => runtime.close());
-        if (runtime.kind !== "personal") throw new Error("Expected a personal Home");
-        await runtime.listen();
-        store = runtime.store;
-        expect((await store.requests.get(requestId))?.status).toBe("pending");
-        const again = await connectCallerMachine(
-          { ...host, runtime, store },
-          {
-            name: "Commands computer",
-            previous: machine,
-            engine,
-          },
-        );
-        close.unshift(() => again.close());
-        client = await mcp(new URL(mcpResourcePath, host.origin), external.token);
-      } else {
-        state = { status: "not-started" };
-        await refresh();
-        expect((await store.requests.get(requestId))?.status).toBe("pending");
-        state = { status: "ready" };
-        await refresh();
-      }
+      state = { status: "not-started" };
+      await refresh();
+      expect((await store.requests.get(requestId))?.status).toBe("pending");
+      state = { status: "ready" };
+      await refresh();
       expect(await store.getHarnessCatalog(environmentId, harnessInstanceId)).not.toHaveProperty(
         "signInAgeMs",
       );
     } else {
-      await openDeviceCode(host, requestId, challenge);
+      await openDeviceCode(host, requestId, challenge, "Muse account");
       const snapshot = await engines();
       expect(account(snapshot)).toMatchObject({
         signIn: { methodId: method.methodId, connectionSlot: "primary" },
@@ -465,8 +429,7 @@ it.each([
       expect((await store.requests.get(refusal.request.id))?.status).toBe(
         dismissed ? "declined" : "fulfilled",
       );
-      if (external) expect(actions.filter((action) => action === "start")).toHaveLength(1);
-      else expect(actions).toEqual([]);
+      expect(actions).toEqual([]);
     } else {
       expect(actions.filter((action) => action === "start")).toHaveLength(1);
       expect(actions).toContain("read");
@@ -482,3 +445,151 @@ it.each([
     for (const dispose of close) await dispose();
   }
 });
+
+const museDeviceCode = {
+  verificationUrl: "https://example.test/verify?code=ABCD-EFGH",
+  userCode: "ABCD-EFGH",
+};
+it.each(["live", "approved offline", "approved after reconnect"] as const)(
+  "finishes a Muse sign-in through web, Home, Runner, driver and a local provider process (%s)",
+  async (mode) => {
+    const sandbox = await mkdtemp(join(tmpdir(), "opensteer-muse-provider-journey-"));
+    onTestFinished(() => rm(sandbox, { recursive: true, force: true }));
+    const database = await cloneTestDatabase("host");
+    const cli = resolve("packages/harness-muse/src/test-fixtures/fake-muse.mjs");
+    // The local CLI shares its connection state only with its other invocations.
+    // In the restart cases it already reports ready even though the provider
+    // refused a task. It must produce new evidence to clear that refusal.
+    await writeFile(join(sandbox, "issue"), "");
+    if (mode !== "live") await writeFile(join(sandbox, "connected"), "");
+    const harnesses = new HarnessRegistry();
+    harnesses.registerDriver(
+      new MuseHarnessDriver({
+        executable: process.execPath,
+        arguments: [cli, `--test-device=${sandbox}`],
+      }),
+    );
+    const runtime = await startPersonalRuntime({
+      databaseUrl: database.url,
+      agentHome: { computerId: createId("runner"), path: join(sandbox, "agent-home") },
+      webDistribution: distribution,
+      vertical: {
+        databaseUrl: database.url,
+        harnesses,
+        catalogTimeoutMs: 45_000,
+        runTimeoutMs: 60_000,
+        harnessInstance: {
+          config: {},
+          driverKind: "muse",
+          sourceId: "meta",
+          stateKind: "isolated",
+        },
+      },
+    });
+    onTestFinished(() => runtime.close());
+    const { harnessInstanceId, environmentId, hostOrigin: origin } = runtime;
+    const store = runtime.host.store;
+    const ownerId = await personalDeploymentOwner(store.database);
+    if (!ownerId) throw new Error("Expected owner");
+    const catalog = runtime.initialCatalog;
+    expect(catalog.status, catalog.detail).toBe(
+      mode === "live" ? "authentication-required" : "ready",
+    );
+    if (mode !== "live") {
+      const created = await runtime.api["commands.dispatch"]({
+        type: "thread.create",
+        environmentId,
+        harnessInstanceId,
+        idempotencyKey: randomUUID(),
+        title: "Waiting for Muse",
+        modelSelection: { modelId: "muse-test", options: {}, providerId: "meta" },
+      });
+      if (!created.ok) throw new Error(created.error.message);
+      if (created.data.type !== "thread.create") throw new Error("Unexpected result");
+      const warning = await store.requests.createHomeAuthRequest({
+        originatingThreadId: created.data.thread.id,
+        requestedBy: ownerId,
+        harnessId: "muse",
+        harnessLabel: "Account 1",
+        harnessInstanceId,
+        authReason: "signed-out",
+        callId: randomUUID(),
+      });
+      await store.requests.answerPersonQuestion({
+        requestId: warning.request.id,
+        expectedRevision: (await store.requests.revision(warning.request.id))!,
+        resolvedBy: ownerId,
+        response: { kind: "external", value: { decision: "declined" } },
+      });
+    }
+    const peer = await connectAgent({ origin, ownerId, store }, { scope: "everything" });
+    onTestFinished(() => peer.close());
+    const inspect = async () => {
+      const data = await peer.call("opensteer_state", { area: "engines" });
+      expect(data.isError, JSON.stringify(data.content)).not.toBe(true);
+      expect(JSON.stringify(data)).not.toContain(museDeviceCode.userCode);
+      return engineIn(data.structuredContent, harnessInstanceId);
+    };
+    expect(await inspect()).toMatchObject({
+      status: "authentication-required",
+      ...(mode !== "live" ? { reportedSignedOut: true, catalogStatus: "ready" } : {}),
+    });
+    const command = { type: "harness.authentication.begin", harnessInstanceId, environmentId };
+    const proposed = await peer.call("opensteer_command", { command });
+    expect(proposed.structuredContent, JSON.stringify(proposed.content)).toMatchObject({
+      status: "pending",
+      waitingFor: "person-action",
+    });
+    const requestId = RequestIdSchema.parse(proposed.structuredContent?.requestId);
+    const web = { origin, ownerHeaders: { cookie: runtime.sessionCookie } };
+    await openDeviceCode(web, requestId, museDeviceCode, "Account 1");
+    expect(await inspect()).toMatchObject({
+      signIn: { connectionSlot: "primary", methodId: "muse-subscription" },
+    });
+    const pending = await peer.call("opensteer_request_read", { requestId });
+    expect(pending.structuredContent).toMatchObject({
+      request: { status: "pending", waitingFor: "person-action" },
+    });
+    const record = await store.requests.get(requestId);
+    expect(JSON.stringify([pending, record, proposed])).not.toContain(museDeviceCode.userCode);
+    expect(await readFile(join(sandbox, "attempts"), "utf8")).toBe("login\n");
+    const runner = runtime.runner!;
+    const approve = async () => {
+      await writeFile(join(sandbox, "approved"), "");
+      await vi.waitFor(
+        () => expect(runner.signInAgeMs(harnessInstanceId, catalog.driverKind)).toBeDefined(),
+        { timeout: 15_000 },
+      );
+    };
+    if (mode === "approved offline") {
+      await runtime.restartHost({ whileDown: approve });
+    } else {
+      if (mode === "approved after reconnect") {
+        await runtime.restartHost();
+        expect(
+          (await peer.call("opensteer_request_read", { requestId })).structuredContent,
+        ).toMatchObject({
+          request: { status: "pending", waitingFor: "person-action" },
+        });
+        expect(await inspect()).toMatchObject({
+          status: "authentication-required",
+          reportedSignedOut: true,
+        });
+      }
+      await approve();
+    }
+    const result = await peer.call("opensteer_request_read", { requestId, waitMs: 25_000 });
+    expect(result.structuredContent, JSON.stringify(result.content)).toMatchObject({
+      request: { status: "done-by-person", id: requestId },
+    });
+    expect(await inspect()).toMatchObject({ status: "ready", signIn: null });
+    expect(await readFile(join(sandbox, "attempts"), "utf8")).toBe("login\n");
+    expect((await peer.call("opensteer_command", { command })).structuredContent).toMatchObject({
+      status: "done",
+    });
+    expect(
+      await runtime.host.store.getHarnessCatalog(environmentId, harnessInstanceId),
+    ).not.toHaveProperty("signInAgeMs");
+  },
+  160_000,
+);

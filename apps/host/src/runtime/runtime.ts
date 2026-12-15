@@ -3493,7 +3493,14 @@ export async function createHostRuntime(
         onRunDispatchAvailable: () => wakeExecutionCoordinator(),
         onHarnessInstallation: async () => runnerChanged(),
         onHarnessInstall: async () => runnerChanged(),
-        onHarnessCatalogInvalidated: (identity, invalidation) => {
+        onHarnessCatalogInvalidated: async (identity, invalidation) => {
+          if (
+            await harnessAuthenticationCoordinator?.checkAfterInvalidation(
+              identity.environmentIds,
+              invalidation.harnessInstanceId,
+            )
+          )
+            return;
           return recaptureInvalidatedHarnessCatalog({
             catalogs: harnessCatalogs,
             connectionGeneration: identity.connectionGeneration,

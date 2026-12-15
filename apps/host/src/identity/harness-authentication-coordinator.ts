@@ -280,6 +280,19 @@ export class HarnessAuthenticationCoordinator {
     return this.#liveAttempt(environmentId, harnessInstanceId) !== undefined;
   }
 
+  /** A catalog change is only a hint. Check the accepted attempt itself.
+   * When ready, its completion listener already refreshes the catalog in place. */
+  async checkAfterInvalidation(
+    environmentIds: readonly EnvironmentId[],
+    harnessInstanceId: HarnessInstanceId,
+  ): Promise<boolean> {
+    for (const environmentId of environmentIds) {
+      const attempt = this.#liveAttempt(environmentId, harnessInstanceId);
+      if (attempt) return this.#checkAttempt(attempt);
+    }
+    return false;
+  }
+
   /** A caller can plan around an attempt without possessing its challenge. */
   activeMethod(environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId) {
     const attempt = this.#liveAttempt(environmentId, harnessInstanceId);
@@ -386,47 +399,53 @@ export class HarnessAuthenticationCoordinator {
     attempt.timer.unref();
   }
 
-  async #checkAttempt(attempt: HarnessAuthenticationAttempt): Promise<void> {
+  async #checkAttempt(attempt: HarnessAuthenticationAttempt): Promise<boolean> {
     const { environmentId, harnessInstanceId, driverKind } = attempt;
-    if (this.#liveAttempt(environmentId, harnessInstanceId) !== attempt) return;
+    if (this.#liveAttempt(environmentId, harnessInstanceId) !== attempt) return false;
     try {
       const bootId = this.#runners.identityForEnvironment(environmentId)?.bootId;
-      if (!bootId || attempt.acceptedBy !== bootId) return;
+      if (!bootId || attempt.acceptedBy !== bootId) return false;
       const state = await this.#manage(
         environmentId,
         { action: "read", driverKind, harnessInstanceId },
         AbortSignal.any([attempt.stop.signal, AbortSignal.timeout(runnerNudgeTimeoutMs)]),
       );
-      if (state && attempt.acceptedBy === bootId) this.#deleteIfTerminal(attempt, state);
+      if (
+        !state ||
+        attempt.acceptedBy !== bootId ||
+        this.#runners.identityForEnvironment(environmentId)?.bootId !== bootId
+      )
+        return false;
+      return this.#deleteIfTerminal(attempt, state) && state.status === "ready";
     } catch {
       // A transport error says nothing about the sign-in. The next check is
       // bounded by the same hard deadline, even while the Runner is offline.
+      return false;
     } finally {
       this.#follow(attempt);
     }
   }
 
-  #deleteAttempt(attempt: HarnessAuthenticationAttempt): void {
+  #deleteAttempt(attempt: HarnessAuthenticationAttempt): boolean {
     const key = this.#key(attempt.environmentId, attempt.harnessInstanceId);
-    if (this.#attempts.get(key) !== attempt) return;
+    if (this.#attempts.get(key) !== attempt) return false;
     this.#attempts.delete(key);
     clearTimeout(attempt.timer);
     attempt.stop.abort();
     for (const listener of this.#ended) listener(attempt.environmentId, attempt.harnessInstanceId);
+    return true;
   }
 
   #deleteIfTerminal(
     attempt: HarnessAuthenticationAttempt,
     authentication: HarnessAuthenticationState,
-  ): void {
-    if (authentication.status === "ready" || authentication.status === "failed") {
-      const stillCurrent =
-        this.#attempts.get(this.#key(attempt.environmentId, attempt.harnessInstanceId)) === attempt;
-      this.#deleteAttempt(attempt);
-      if (stillCurrent && authentication.status === "ready") {
-        this.#notifyAuthenticated(attempt.environmentId, attempt.harnessInstanceId);
-      }
+  ): boolean {
+    if (authentication.status !== "ready" && authentication.status !== "failed") return false;
+    if (!this.#deleteAttempt(attempt)) return false;
+    if (authentication.status === "ready") {
+      this.#notifyAuthenticated(attempt.environmentId, attempt.harnessInstanceId);
     }
+    return true;
   }
 
   #ensureAttempt(
