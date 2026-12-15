@@ -142,8 +142,6 @@ jobs:
             apps/desktop/iphone-bridge/go.sum
             apps/desktop/iphone-bridge/third_party/go-ios/go.mod
             apps/desktop/chrome-native-host/go.mod
-            apps/desktop/native/passkeys-win/go.mod
-            apps/desktop/native/passkeys-win/go.sum
             apps/hosted-apps/proxy/go.mod
             apps/desktop/iphone-bridge/third_party/go-ios/go.sum
             apps/desktop/personal-runtime-launcher/go.mod
