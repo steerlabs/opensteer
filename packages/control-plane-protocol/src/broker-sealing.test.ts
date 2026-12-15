@@ -6,6 +6,30 @@ import {
 } from "./broker-sealing.js";
 
 describe("OAuth broker sealing", () => {
+  it("requires a canonical 12-byte nonce and 16-byte tag before decryption", () => {
+    const host = generateOAuthBrokerEphemeralKeyPair();
+    const context = { attemptId: "hoa_exact" };
+    const payload = { accessToken: "marker" };
+    const sealed = sealOAuthBrokerPayload(payload, host.publicKey, context);
+    const tag = Buffer.from(sealed.tag, "base64url");
+    expect(tag.byteLength).toBe(16);
+    expect(Buffer.from(sealed.nonce, "base64url").byteLength).toBe(12);
+    expect(openOAuthBrokerPayload(sealed, host.privateKey, context)).toEqual(payload);
+
+    for (const change of [
+      { tag: tag.subarray(0, 4).toString("base64url") },
+      { tag: tag.subarray(0, 12).toString("base64url") },
+      { nonce: Buffer.alloc(11).toString("base64url") },
+      { nonce: Buffer.alloc(13).toString("base64url") },
+      { nonce: sealed.nonce + "=" },
+      { tag: sealed.tag + "==" },
+    ]) {
+      expect(() =>
+        openOAuthBrokerPayload({ ...sealed, ...change }, host.privateKey, context),
+      ).toThrow("Invalid broker sealed-payload nonce or tag");
+    }
+  });
+
   it("binds ciphertext to every authenticated context field", () => {
     const host = generateOAuthBrokerEphemeralKeyPair();
     const context = {

@@ -1,8 +1,13 @@
 import { HostSignInOutcomeError } from "./host-sign-in-outcome.js";
-import { createId } from "@opensteer/core";
+import { createId, opensteerDesktopClient } from "@opensteer/core";
+import { ControlPlaneAccountIdSchema } from "@opensteer/control-plane-protocol";
 import { type SessionExchangeResponse } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
-import { establishedCookieSession, testDiscoveryEnvelope } from "../test-support/index.js";
+import {
+  establishedCookieSession,
+  testDiscoveryEnvelope,
+  MemoryProtectedAuthStore,
+} from "../test-support/index.js";
 import {
   DeploymentConnectionSchema,
   DeploymentCatalogSchema,
@@ -21,7 +26,7 @@ import {
   HostSession,
   type SelectedAttachment,
 } from "./host-session.js";
-import { type HostOAuthState, type NativeOAuthManager } from "./native-oauth.js";
+import { type HostOAuthState, NativeOAuthManager } from "./native-oauth.js";
 
 describe("HostSession", () => {
   it("offers explicit sign-in after passive browser-required entry", async () => {
@@ -380,6 +385,7 @@ describe("HostSession", () => {
         load: async () => catalogFor(connect, deployments),
         removeAccountDeployments,
       },
+      fetch: async () => Response.json({ ok: true, data: {} }),
       clearDeploymentSession,
     });
     const clearedEvents: Array<readonly string[]> = [];
@@ -433,6 +439,216 @@ describe("HostSession", () => {
       connection.authority.document.deploymentId,
       connection.authority.document.deploymentId,
     ]);
+  });
+});
+
+describe("Account-brokered Home sign-out", () => {
+  const source = {
+    kind: "account",
+    issuer: "https://accounts.opensteer.test",
+    subject: ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`),
+  } as const;
+  const other = {
+    ...source,
+    subject: ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`),
+  };
+
+  it.each([401, 403, 503, "offline", "timeout", "invalid receipt"] as const)(
+    "clears all local credentials and reports the result when a Home answers %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const first = { ...remotePersonalConnection("connect", 1), source };
+      const second = { ...remotePersonalConnection("connect", 2), source: other };
+      const catalog = {
+        load: async () => catalogFor(first, [first, second]),
+        removeAccountDeployments: vi.fn(async () => catalogFor(first, [])),
+        upsert: vi.fn(),
+        remove: vi.fn(),
+      };
+      const cleared = vi.fn(async () => undefined);
+      const request = vi.fn(async (id: string, _url: URL | RequestInfo, _init: RequestInit) => {
+        if (id === second.authority.document.deploymentId)
+          return Response.json({ ok: true, data: {} });
+        if (outcome === "offline") throw new Error("private network detail");
+        if (outcome === "timeout") return deferred<Response>().promise;
+        if (outcome === "invalid receipt") return Response.json({ ok: false });
+        return new Response(null, { status: outcome });
+      });
+      const brokered = new AccountBrokeredHostSessions({
+        catalog,
+        fetch: request,
+        clearDeploymentSession: cleared,
+      });
+      const manager = new NativeOAuthManager({
+        accountOrigin: source.issuer,
+        accountSessions: brokered,
+        beforeAccountIdentityChange: () =>
+          brokered.duringMembershipLeave(async () => {
+            await brokered.clearOrEndMembershipSession(first.authority.document.deploymentId);
+          }),
+        catalog,
+        store: new MemoryProtectedAuthStore(),
+        oauth: opensteerDesktopClient,
+        openExternal: async () => undefined,
+      });
+      try {
+        await manager.initialize();
+        const pending = manager.signOutAccount();
+        await vi.advanceTimersByTimeAsync(5_000);
+        const confirmed = outcome === 401;
+        expect((await pending).account).toMatchObject({
+          identity: null,
+          status: confirmed ? "signed-out" : "error",
+          detail: confirmed
+            ? null
+            : "Signed out on this device. Some computers couldn’t confirm it yet.",
+        });
+        expect(request).toHaveBeenCalledTimes(2);
+        expect(request.mock.calls[0]?.[2].signal?.aborted).toBe(true);
+        expect(cleared).toHaveBeenCalledTimes(2);
+        expect(cleared).toHaveBeenCalledWith(first.authority.document.deploymentId);
+        expect(cleared).toHaveBeenCalledWith(second.authority.document.deploymentId);
+        expect(catalog.removeAccountDeployments).toHaveBeenCalledWith(source);
+        expect(catalog.removeAccountDeployments).toHaveBeenCalledWith(other);
+      } finally {
+        manager.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("revokes only the previous Account's Connect session when switching, even on an asleep route", async () => {
+    const active = { ...remotePersonalConnection("connect", 1), source };
+    const old = { ...remotePersonalConnection("connect", 2, { asleep: true }), source: other };
+    const manual = remotePersonalConnection("connect", 3);
+    const removeAccountDeployments = vi.fn(async () => catalogFor(active));
+    const clearDeploymentSession = vi.fn(async () => undefined);
+    const request = vi.fn(async () => new Response(null, { status: 503 }));
+    const brokered = new AccountBrokeredHostSessions({
+      catalog: {
+        load: async () => catalogFor(active, [active, old, manual]),
+        removeAccountDeployments,
+      },
+      fetch: request,
+      clearDeploymentSession,
+    });
+    await brokered.removeOtherAccountIdentities(source);
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      old.authority.document.deploymentId,
+      "https://connect-2.personal.opensteer.test/v1/rpc/auth.signOut",
+      expect.objectContaining({ credentials: "include", method: "POST", redirect: "error" }),
+    );
+    expect(request).toHaveBeenCalledBefore(clearDeploymentSession);
+    expect(clearDeploymentSession).toHaveBeenCalledExactlyOnceWith(
+      old.authority.document.deploymentId,
+    );
+    expect(removeAccountDeployments).toHaveBeenCalledExactlyOnceWith(other);
+  });
+
+  it("preserves catalog entries for retry when local session cleanup fails", async () => {
+    const first = { ...remotePersonalConnection("connect", 1), source };
+    const second = { ...remotePersonalConnection("connect", 2), source: other };
+    let remaining = [first, second];
+    const catalog = {
+      load: vi.fn(async () => catalogFor(remaining[0]!, remaining)),
+      removeAccountDeployments: vi.fn(
+        async (removed: { readonly issuer: string; readonly subject: string }) => {
+          remaining = remaining.filter(
+            (entry) =>
+              entry.source.kind !== "account" ||
+              entry.source.issuer !== removed.issuer ||
+              entry.source.subject !== removed.subject,
+          );
+          return catalogFor(remaining[0] ?? first, remaining);
+        },
+      ),
+    };
+    let failFirst = true;
+    const cleared = vi.fn(async (id: string) => {
+      if (id === first.authority.document.deploymentId && failFirst) {
+        failFirst = false;
+        throw new Error("storage busy");
+      }
+    });
+    const listener = vi.fn();
+    const brokered = new AccountBrokeredHostSessions({
+      catalog,
+      fetch: vi.fn(async () => Response.json({ ok: true, data: {} })),
+      clearDeploymentSession: cleared,
+    });
+    brokered.subscribe(listener);
+
+    await expect(brokered.removeAllAccountIdentities()).rejects.toThrow("storage busy");
+    expect(catalog.removeAccountDeployments).toHaveBeenCalledExactlyOnceWith(other);
+    expect(listener).toHaveBeenCalledExactlyOnceWith([second.authority.document.deploymentId]);
+
+    await expect(brokered.removeAllAccountIdentities()).resolves.toBe(true);
+    expect(cleared).toHaveBeenCalledTimes(3);
+    expect(catalog.removeAccountDeployments).toHaveBeenCalledWith(source);
+    expect(listener).toHaveBeenLastCalledWith([first.authority.document.deploymentId]);
+  });
+
+  it("skips network sign-out for an empty partition and does not abort sign-out when catalog read fails during leave", async () => {
+    const first = { ...remotePersonalConnection("connect", 1), source };
+    const load = vi
+      .fn<() => Promise<ReturnType<typeof catalogFor>>>()
+      .mockRejectedValueOnce(new Error("corrupt catalog"))
+      .mockResolvedValue(catalogFor(first, [first]));
+    const removeAccountDeployments = vi.fn(async () => catalogFor(first, []));
+    const catalog = { load, removeAccountDeployments, upsert: vi.fn(), remove: vi.fn() };
+    const cleared = vi.fn(async () => undefined);
+    const request = vi.fn(async () => Response.json({ ok: true, data: {} }));
+    const hasSession = vi.fn(async () => false);
+    const brokered = new AccountBrokeredHostSessions({
+      catalog,
+      fetch: request,
+      hasSession,
+      clearDeploymentSession: cleared,
+    });
+    const store = new MemoryProtectedAuthStore();
+    await store.setAccount({
+      issuerOrigin: source.issuer,
+      subject: source.subject,
+      updatedAt: new Date().toISOString(),
+      accessToken: "test-account-access-token",
+      refreshToken: "test-account-refresh-token",
+      grantedScopes: ["openid", "offline_access"],
+      accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const manager = new NativeOAuthManager({
+      accountOrigin: source.issuer,
+      accountSessions: brokered,
+      beforeAccountIdentityChange: () =>
+        brokered.duringMembershipLeave(async () => {
+          await brokered.clearOrEndMembershipSession(first.authority.document.deploymentId);
+        }),
+      catalog,
+      store,
+      fetch: async () => new Response(null, { status: 200 }),
+      oauth: opensteerDesktopClient,
+      openExternal: async () => undefined,
+    });
+    try {
+      await manager.initialize();
+      const state = await manager.signOutAccount();
+      // Persisted Account credential is still cleared even when catalog failed during leave.
+      expect((await store.load()).account).toBeNull();
+      expect(manager.accountCredentialRetained).toBe(false);
+      // Partition was cleared exactly once and unconfirmed status is surfaced.
+      expect(cleared).toHaveBeenCalledExactlyOnceWith(first.authority.document.deploymentId);
+      expect(state.account.detail).toBe(
+        "Signed out on this device. Some computers couldn’t confirm it yet.",
+      );
+      // Now test an empty partition directly: skips network sign-out and confirms cleanly.
+      request.mockClear();
+      cleared.mockClear();
+      await expect(brokered.removeAllAccountIdentities()).resolves.toBe(true);
+      expect(hasSession).toHaveBeenCalledOnce();
+      expect(request).not.toHaveBeenCalled();
+      expect(cleared).toHaveBeenCalledExactlyOnceWith(first.authority.document.deploymentId);
+    } finally {
+      manager.dispose();
+    }
   });
 });
 
@@ -611,20 +827,23 @@ function localPersonalConnection(): DeploymentConnection {
 function remotePersonalConnection(
   routeKind: "connect" | "private",
   generation: number,
+  { asleep = false } = {},
 ): DeploymentConnection {
   const local = localPersonalConnection();
   const origin = `https://${routeKind}-${generation}.personal.opensteer.test`;
   return {
     ...local,
     accountLivenessExpiresAt: null,
-    bootstrapMethods: [routeKind === "connect" ? "connect-grant" : "pairing-code"],
-    endpoints: [{ kind: "direct", origin, verifiedAt: "2026-08-22T10:00:00.000Z" }],
+    bootstrapMethods: asleep ? [] : [routeKind === "connect" ? "connect-grant" : "pairing-code"],
+    endpoints: asleep
+      ? local.endpoints
+      : [{ kind: "direct", origin, verifiedAt: "2026-08-22T10:00:00.000Z" }],
     personalAccessRoute: {
       document: {
         route: { generation, kind: routeKind, origin },
       },
     } as never,
-    preferredEndpointOrigin: origin,
+    preferredEndpointOrigin: asleep ? null : origin,
     reachability: "routed",
   } as DeploymentConnection;
 }

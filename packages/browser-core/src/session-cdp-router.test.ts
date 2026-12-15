@@ -2341,6 +2341,27 @@ describe("SessionCdpRouter under a connection: the standard lists, profile cooki
     await own.router.close();
   });
 
+  it("limits Playwright's storage-state service worker setting to a whole-context client's page", async () => {
+    const method = "Network.setBypassServiceWorker";
+    const parameters = { bypass: true };
+    const whole = await standard(true, true);
+    const confined = await standard(true);
+    try {
+      await expect(whole.page(method, parameters)).resolves.toEqual({ method });
+      await expect(whole.client.send({ method, parameters })).rejects.toMatchObject({
+        code: "forbidden",
+      });
+      await expect(confined.page(method, parameters)).resolves.toMatchObject({ code: "forbidden" });
+      expect(whole.channel.commands.filter((command) => command.method === method)).toEqual([
+        { method, parameters },
+      ]);
+      expect(confined.channel.commands.some((command) => command.method === method)).toBe(false);
+    } finally {
+      await whole.router.close();
+      await confined.router.close();
+    }
+  });
+
   it("keeps a granted profile's cookies through the whole-context branch only", async () => {
     const whole = await standard(true, true);
     for (const scope of [{}, { sessionId: whole.sessionId }])

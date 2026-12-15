@@ -7,6 +7,7 @@ export interface EncryptionKey {
   readonly version: number;
 }
 
+/** Each lookup must return a fresh key buffer. The vault clears it after use. */
 export interface EncryptionKeyProvider {
   current(): Promise<EncryptionKey>;
   byVersion(version: number): Promise<EncryptionKey>;
@@ -94,16 +95,17 @@ export class AesGcmSecretVault {
     context: SecretEnvelopeContext,
     keyVersion?: number,
   ): Promise<string> {
+    const authenticatedData = genericAad(context);
     const encryptionKey =
       keyVersion === undefined
         ? await this.#keys.current()
         : await this.#keys.byVersion(keyVersion);
-    assertKey(encryptionKey.key);
-    const authenticatedData = genericAad(context);
-    const fingerprintKey = createHmac("sha256", encryptionKey.key)
-      .update("opensteer-secret-fingerprint-v1", "utf8")
-      .digest();
+    let fingerprintKey: Buffer | undefined;
     try {
+      assertKey(encryptionKey.key);
+      fingerprintKey = createHmac("sha256", encryptionKey.key)
+        .update("opensteer-secret-fingerprint-v1", "utf8")
+        .digest();
       const digest = createHmac("sha256", fingerprintKey)
         .update(authenticatedData)
         .update("\0", "utf8")
@@ -111,8 +113,9 @@ export class AesGcmSecretVault {
         .digest("base64url");
       return `hmac-sha256-v1:${encryptionKey.version}:${digest}`;
     } finally {
+      encryptionKey.key.fill(0);
       authenticatedData.fill(0);
-      fingerprintKey.fill(0);
+      fingerprintKey?.fill(0);
     }
   }
 }
@@ -173,12 +176,13 @@ async function sealPayload(
   payload: Readonly<Record<string, string>>,
   authenticatedData: Buffer,
 ): Promise<SealedSecret> {
-  const encryptionKey = await keys.current();
-  assertKey(encryptionKey.key);
   const iv = randomBytes(12);
-  const plaintext = Buffer.from(JSON.stringify(payload), "utf8");
+  const encryptionKey = await keys.current();
+  let plaintext: Buffer | undefined;
   try {
-    const cipher = createCipheriv("aes-256-gcm", encryptionKey.key, iv);
+    assertKey(encryptionKey.key);
+    plaintext = Buffer.from(JSON.stringify(payload), "utf8");
+    const cipher = createCipheriv("aes-256-gcm", encryptionKey.key, iv, { authTagLength: 16 });
     cipher.setAAD(authenticatedData);
     const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
     const envelope = Buffer.from(
@@ -195,8 +199,9 @@ async function sealPayload(
     ciphertext.fill(0);
     return { envelope, keyVersion: encryptionKey.version };
   } finally {
+    encryptionKey.key.fill(0);
     authenticatedData.fill(0);
-    plaintext.fill(0);
+    plaintext?.fill(0);
     iv.fill(0);
   }
 }
@@ -208,8 +213,23 @@ async function openPayload(
   label: string,
 ): Promise<Readonly<Record<string, string>>> {
   let parsed: z.infer<typeof EnvelopeSchema>;
+  let iv: Buffer;
+  let tag: Buffer;
+  let ciphertext: Buffer;
   try {
     parsed = EnvelopeSchema.parse(JSON.parse(sealed.toString("utf8")));
+    iv = Buffer.from(parsed.iv, "base64url");
+    tag = Buffer.from(parsed.tag, "base64url");
+    ciphertext = Buffer.from(parsed.ciphertext, "base64url");
+    if (
+      iv.byteLength !== 12 ||
+      tag.byteLength !== 16 ||
+      iv.toString("base64url") !== parsed.iv ||
+      tag.toString("base64url") !== parsed.tag ||
+      ciphertext.toString("base64url") !== parsed.ciphertext
+    ) {
+      throw new TypeError("Invalid AES-256-GCM envelope encoding");
+    }
   } catch (error) {
     throw new OpensteerError({
       cause: error,
@@ -219,13 +239,10 @@ async function openPayload(
     });
   }
   const encryptionKey = await keys.byVersion(parsed.keyVersion);
-  assertKey(encryptionKey.key);
-  const iv = Buffer.from(parsed.iv, "base64url");
-  const ciphertext = Buffer.from(parsed.ciphertext, "base64url");
-  const tag = Buffer.from(parsed.tag, "base64url");
   let plaintext: Buffer | undefined;
   try {
-    const decipher = createDecipheriv("aes-256-gcm", encryptionKey.key, iv);
+    assertKey(encryptionKey.key);
+    const decipher = createDecipheriv("aes-256-gcm", encryptionKey.key, iv, { authTagLength: 16 });
     decipher.setAAD(authenticatedData);
     decipher.setAuthTag(tag);
     plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
@@ -239,6 +256,7 @@ async function openPayload(
       message: `${label} could not be decrypted`,
     });
   } finally {
+    encryptionKey.key.fill(0);
     authenticatedData.fill(0);
     plaintext?.fill(0);
     iv.fill(0);

@@ -1078,8 +1078,9 @@ async function connectViaNativeHost(options?: { readonly force?: boolean }): Pro
     await connectLink(current);
     await waitForState(paired.sourceId, (value) => value !== "connecting", 10_000);
     nativeState = "idle";
-  } catch {
-    nativeState = "needs-desktop";
+  } catch (error) {
+    nativeState =
+      error instanceof ConnectProblem && error.code === "busy" ? "busy" : "needs-desktop";
   } finally {
     pairingInProgress = false;
     endPairing();

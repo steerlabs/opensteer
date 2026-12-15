@@ -51,7 +51,7 @@ export function sealOAuthBrokerPayload(
   const key = Buffer.from(hkdfSync("sha256", shared, Buffer.alloc(0), aad, 32));
   shared.fill(0);
   const nonce = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", key, nonce);
+  const cipher = createCipheriv("aes-256-gcm", key, nonce, { authTagLength: 16 });
   key.fill(0);
   cipher.setAAD(aad);
   const plaintext = Buffer.from(canonicalJson(value), "utf8");
@@ -72,6 +72,16 @@ export function openOAuthBrokerPayload(
   authenticatedContext: unknown,
 ): unknown {
   if (sealed.version !== 1) throw new Error("Unsupported broker sealed-payload version");
+  const nonce = Buffer.from(sealed.nonce, "base64url");
+  const tag = Buffer.from(sealed.tag, "base64url");
+  if (
+    nonce.byteLength !== 12 ||
+    tag.byteLength !== 16 ||
+    nonce.toString("base64url") !== sealed.nonce ||
+    tag.toString("base64url") !== sealed.tag
+  ) {
+    throw new TypeError("Invalid broker sealed-payload nonce or tag");
+  }
   const shared = diffieHellman({
     privateKey: createPrivateKey({
       format: "der",
@@ -83,10 +93,10 @@ export function openOAuthBrokerPayload(
   const aad = authenticatedContextBytes(authenticatedContext);
   const key = Buffer.from(hkdfSync("sha256", shared, Buffer.alloc(0), aad, 32));
   shared.fill(0);
-  const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(sealed.nonce, "base64url"));
+  const decipher = createDecipheriv("aes-256-gcm", key, nonce, { authTagLength: 16 });
   key.fill(0);
   decipher.setAAD(aad);
-  decipher.setAuthTag(Buffer.from(sealed.tag, "base64url"));
+  decipher.setAuthTag(tag);
   const plaintext = Buffer.concat([
     decipher.update(Buffer.from(sealed.ciphertext, "base64url")),
     decipher.final(),

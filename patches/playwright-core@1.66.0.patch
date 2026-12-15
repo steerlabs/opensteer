@@ -1,7 +1,7 @@
 diff --git a/lib/coreBundle.js b/lib/coreBundle.js
 --- a/lib/coreBundle.js
 +++ b/lib/coreBundle.js
-@@ -39481,8 +39481,9 @@
+@@ -42285,8 +42285,9 @@
              await browser._defaultContext.loadDefaultContext(progress2);
            return browser;
          } catch (error) {
@@ -13,7 +13,7 @@ diff --git a/lib/coreBundle.js b/lib/coreBundle.js
            throw error;
          }
        }
-@@ -39608,8 +39609,8 @@
+@@ -42412,8 +42413,8 @@
            }
            return { browserProcess, artifactsDir: prepared.artifactsDir, userDataDir: prepared.userDataDir, transport, wsEndpoint };
          } catch (error) {
@@ -24,13 +24,13 @@ diff --git a/lib/coreBundle.js b/lib/coreBundle.js
            throw error;
          }
        }
-@@ -56857,22 +56858,27 @@
+@@ -60023,22 +60024,27 @@
            rewriteErrorMessage(e, `${e.message} Failed to launch browser.${log2}`);
            throw e;
          }
--        const path66 = options.wsPath ? options.wsPath.startsWith("/") ? options.wsPath : `/${options.wsPath}` : `/${createGuid()}`;
--        const server = new PlaywrightServer({ mode: options._sharedBrowser ? "launchServerShared" : "launchServer", path: path66, maxConnections: Infinity, preLaunchedBrowser: browser });
--        const wsEndpoint = await server.listen(options.port, options.host);
+-        const path71 = options.wsPath ? options.wsPath.startsWith("/") ? options.wsPath : `/${options.wsPath}` : `/${createGuid()}`;
+-        const server = new PlaywrightServer({ mode: options._sharedBrowser ? "launchServerShared" : "launchServer", path: path71, maxConnections: Infinity, preLaunchedBrowser: browser });
+-        const wsEndpoint = await server.listen(options.port, options.host, options.allowedHosts);
 -        const browserServer = new import_events17.default();
 -        browserServer.process = () => browser.options.browserProcess.process;
 -        browserServer.wsEndpoint = () => wsEndpoint;
@@ -45,9 +45,9 @@ diff --git a/lib/coreBundle.js b/lib/coreBundle.js
 -        };
 -        return browserServer;
 +        try {
-+          const path66 = options.wsPath ? options.wsPath.startsWith("/") ? options.wsPath : `/${options.wsPath}` : `/${createGuid()}`;
-+          const server = new PlaywrightServer({ mode: options._sharedBrowser ? "launchServerShared" : "launchServer", path: path66, maxConnections: Infinity, preLaunchedBrowser: browser });
-+          const wsEndpoint = await server.listen(options.port, options.host);
++          const path71 = options.wsPath ? options.wsPath.startsWith("/") ? options.wsPath : `/${options.wsPath}` : `/${createGuid()}`;
++          const server = new PlaywrightServer({ mode: options._sharedBrowser ? "launchServerShared" : "launchServer", path: path71, maxConnections: Infinity, preLaunchedBrowser: browser });
++          const wsEndpoint = await server.listen(options.port, options.host, options.allowedHosts);
 +          const browserServer = new import_events17.default();
 +          browserServer.process = () => browser.options.browserProcess.process;
 +          browserServer.wsEndpoint = () => wsEndpoint;
@@ -68,15 +68,15 @@ diff --git a/lib/coreBundle.js b/lib/coreBundle.js
        }
      };
    }
-@@ -62911,6 +62917,11 @@
-           return context3;
-         });
-         await this._instrumentation.runAfterCreateBrowserContext(context2);
+@@ -66416,6 +66422,11 @@
+         const context = BrowserContext2.from(result2.context);
+         await context._initializeHarFromOptions(options.recordHar);
+         await this._instrumentation.runAfterCreateBrowserContext(context);
 +        // Native storage may be released only after its exact owned process exits.
 +        if (this._connection.toImpl) {
-+          const browserProcess = this._connection.toImpl(context2)._browser.options.browserProcess;
-+          Object.defineProperty(context2, "process", { value: () => browserProcess.process });
++          const browserProcess = this._connection.toImpl(context)._browser.options.browserProcess;
++          Object.defineProperty(context, "process", { value: () => browserProcess.process });
 +        }
-         return context2;
+         return context;
        }
        async connect(optionsOrEndpoint, options) {

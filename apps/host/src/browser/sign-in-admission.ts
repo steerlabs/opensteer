@@ -50,6 +50,8 @@ function ownSiteHost(origin: string): string | null {
   }
 }
 
+const maxAdmissionEntries = 10_000;
+
 /**
  * Sliding-window limits kept in memory, so a restart forgets them. A call is
  * admitted only when every key is under its limit, and then counts against all.
@@ -65,11 +67,15 @@ export function admitWithin(
       [key, max, (ledger.get(key) ?? []).filter((at) => now - at < windowMs)] as const,
   );
   if (recent.some(([, max, calls]) => calls.length >= max)) return false;
-  for (const [key, , calls] of recent) ledger.set(key, [...calls, now]);
-  if (ledger.size > 10_000) {
-    for (const [key, calls] of ledger) {
-      if (calls.every((at) => now - at >= windowMs)) ledger.delete(key);
+  for (const [key, , calls] of recent) {
+    // Keep the map ordered by last admission. With one window per ledger,
+    // expired entries always precede live ones, so eviction never needs a scan.
+    ledger.delete(key);
+    if (ledger.size >= maxAdmissionEntries) {
+      const oldest = ledger.keys().next();
+      if (!oldest.done) ledger.delete(oldest.value);
     }
+    ledger.set(key, [...calls, now]);
   }
   return true;
 }

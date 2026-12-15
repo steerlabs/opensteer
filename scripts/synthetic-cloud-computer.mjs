@@ -30,7 +30,7 @@
 //   OPENSTEER_SYNTHETIC_GONE_MINUTES      bound for steps 2 and 6 (default 20)
 //   OPENSTEER_SYNTHETIC_HEARTBEAT_URL     optional: a GET after a passing run
 //
-// It needs Node 22 or later and playwright-core 1.62.1 with its Chromium (the repository has
+// It needs Node 22 or later and playwright-core 1.66.0 with its Chromium (the repository has
 // both; deploy/monitoring/synthetic-cronjob.yaml runs it in Playwright's own image).
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";

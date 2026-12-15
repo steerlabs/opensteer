@@ -33,6 +33,16 @@ data class WalkedElement(
 /** The elements of the screen, in the order an agent should read them, and how many the limit left out. */
 data class Walk(val elements: List<WalkedElement>, val omitted: Int)
 
+/** Whether an element is non-password, unmasked-password (redacted only), or masked-password. */
+enum class PasswordMode {
+    NONE, UNMASKED, MASKED;
+
+    val sensitive: Boolean get() = this != NONE
+    val masked: Boolean get() = this == MASKED
+
+    companion object
+}
+
 /** An element as it is now, which an action targets. */
 data class LiveElement(
     val bounds: PixelRect,
@@ -47,7 +57,10 @@ data class LiveElement(
     val ref: ElementRef,
     /** Kept separately so password insertion and owner editing need no password value. */
     val textLength: Int = text.length,
-)
+    val passwordMode: PasswordMode = if (password) PasswordMode.MASKED else PasswordMode.NONE,
+) {
+    val maskedPassword: Boolean get() = password && passwordMode.masked
+}
 
 /** One activity a launcher shows, as Android lists it; a package can have several. */
 data class LauncherEntry(val packageName: String, val label: String)

@@ -75,6 +75,12 @@ export class ElectronHostNetwork implements HostNetwork {
     };
   }
 
+  /** Whether this Deployment's isolated partition currently holds any cookie for `origin`. */
+  async hasDeploymentCookies(deploymentId: string, origin: string): Promise<boolean> {
+    const cookies = await this.#session(deploymentId).cookies.get({ url: origin });
+    return cookies.length > 0;
+  }
+
   /** Remove every cookie/cache/auth artifact scoped to one Deployment after logout. */
   async clearDeploymentSession(deploymentId: string): Promise<void> {
     const deploymentSession = this.#session(deploymentId);

@@ -1,3 +1,4 @@
+import { createPrivateKey, X509Certificate } from "node:crypto";
 import { z } from "zod";
 
 export const HostedAppsRoleSchema = z.enum(["all", "edge", "publisher"]);
@@ -36,6 +37,11 @@ const EnvSchema = z.object({
   HOSTED_APPS_FLY_EDGE_NETWORK: z.string().trim().min(1).default("opensteer-edge"),
   HOSTED_APPS_REGISTRY_PREFIX: z.string().trim().min(1).default("registry.fly.io"),
   HOSTED_APPS_BUILDKIT_HOST: z.string().trim().min(1).optional(),
+  /** Inline PEMs for the publisher's private BuildKit connection. */
+  HOSTED_APPS_BUILDKIT_TLS_CA_CERT: z.string().trim().min(1).optional(),
+  HOSTED_APPS_BUILDKIT_TLS_CERT: z.string().trim().min(1).optional(),
+  HOSTED_APPS_BUILDKIT_TLS_KEY: z.string().trim().min(1).optional(),
+  HOSTED_APPS_BUILDKIT_TLS_SERVER_NAME: z.string().trim().min(1).optional(),
   /** Configurable lifecycle policies & concurrency. */
   HOSTED_APPS_MAX_CONCURRENT_BUILDS: z.coerce.number().int().min(1).max(32).default(4),
   HOSTED_APPS_UNSHARED_GRACE_DAYS: z.coerce.number().int().min(1).max(365).default(7),
@@ -46,12 +52,66 @@ const EnvSchema = z.object({
     .default(15 * 60 * 1_000),
 });
 
-export type HostedAppsConfig = z.infer<typeof EnvSchema>;
+export interface BuildkitTlsConfig {
+  readonly caCert: string;
+  readonly cert: string;
+  readonly key: string;
+  readonly serverName?: string;
+}
 
-export function parseHostedAppsConfig(
-  env: Readonly<Record<string, string | undefined>>,
-): HostedAppsConfig {
-  const cfg = EnvSchema.parse(env);
+export type HostedAppsConfig = ReturnType<typeof parseHostedAppsConfig>;
+
+export function parseHostedAppsConfig(env: Readonly<Record<string, string | undefined>>) {
+  const {
+    HOSTED_APPS_BUILDKIT_TLS_CA_CERT: caCert,
+    HOSTED_APPS_BUILDKIT_TLS_CERT: cert,
+    HOSTED_APPS_BUILDKIT_TLS_KEY: key,
+    HOSTED_APPS_BUILDKIT_TLS_SERVER_NAME: serverName,
+    ...cfg
+  } = EnvSchema.parse(env);
+  let buildkitTls: BuildkitTlsConfig | undefined;
+  if (caCert || cert || key || serverName) {
+    if (!caCert || !cert || !key) {
+      throw new Error(
+        "BuildKit TLS requires the CA certificate, client certificate and client key together",
+      );
+    }
+    let parsedHost: URL;
+    try {
+      parsedHost = new URL(cfg.HOSTED_APPS_BUILDKIT_HOST ?? "");
+    } catch {
+      throw new Error("BuildKit TLS requires a valid tcp:// BuildKit host URL");
+    }
+    const port = Number(parsedHost.port);
+    if (
+      parsedHost.protocol !== "tcp:" ||
+      !parsedHost.hostname ||
+      !parsedHost.port ||
+      !/^\d+$/u.test(parsedHost.port) ||
+      port < 1 ||
+      port > 65535 ||
+      parsedHost.username !== "" ||
+      parsedHost.password !== "" ||
+      parsedHost.pathname !== "" ||
+      parsedHost.search !== "" ||
+      parsedHost.hash !== ""
+    ) {
+      throw new Error("BuildKit TLS requires a tcp://host:port BuildKit host");
+    }
+    let clientCert: X509Certificate;
+    let clientKey: ReturnType<typeof createPrivateKey>;
+    try {
+      new X509Certificate(caCert);
+      clientCert = new X509Certificate(cert);
+      clientKey = createPrivateKey(key);
+    } catch {
+      throw new Error("BuildKit TLS credentials must be valid PEM certificates and private key");
+    }
+    if (!clientCert.checkPrivateKey(clientKey)) {
+      throw new Error("BuildKit TLS client certificate does not match client private key");
+    }
+    buildkitTls = { caCert, cert, key, ...(serverName ? { serverName } : {}) };
+  }
   if (
     cfg.NODE_ENV === "production" &&
     (cfg.HOSTED_APPS_ROLE === "all" || cfg.HOSTED_APPS_SCHEME !== "https")
@@ -82,5 +142,5 @@ export function parseHostedAppsConfig(
       throw new Error("Static files and source archives must use separate buckets");
     }
   }
-  return cfg;
+  return { ...cfg, buildkitTls };
 }

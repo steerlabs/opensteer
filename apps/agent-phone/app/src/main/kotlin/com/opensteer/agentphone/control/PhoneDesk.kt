@@ -155,6 +155,8 @@ class PhoneDesk(
         }
     }
 
+    private class SavedInput(val field: String, val prepare: () -> PreparedLoginText)
+
     fun act(session: ActiveSession, params: ActParams, budget: Budget, login: LoginDispatch? = null): ComputerUseOutcome {
         refusal(session)
             ?.let { return failure(it.code, it.message) }
@@ -175,7 +177,14 @@ class PhoneDesk(
             if (login == null) return failure(ComputerUseErrorCode.UNSUPPORTED, "Update Agent Phone and the Host to type saved logins.")
             try {
                 if (login.runId != session.runId || login.sessionId != session.id) throw LoginTextException()
-                login.preflight(params.actions)
+                // Preflight authenticates by opening and wiping every value. A single password
+                // can wait for its target check. Batches must authenticate before any earlier effect.
+                val single = (params.actions.singleOrNull() as? PhoneAction.Type)?.text as? PhoneText.Saved
+                if (single?.envelope?.binding?.field == "password") {
+                    mapOf(0 to SavedInput("password") { login.preflight(params.actions).getValue(0) })
+                } else {
+                    login.preflight(params.actions).mapValues { (_, text) -> SavedInput(text.field) { text } }
+                }
             } catch (error: LoginTextException) {
                 return failure(ComputerUseErrorCode.FAILED, error.message!!)
             }
@@ -484,7 +493,7 @@ class PhoneDesk(
 
     private fun refuse(code: ComputerUseErrorCode, message: String): Nothing = throw Refusal(ActError(code, message))
 
-    private fun perform(action: PhoneAction, snapshot: Snapshot, session: ActiveSession, budget: Budget, saved: PreparedLoginText?): Step = try {
+    private fun perform(action: PhoneAction, snapshot: Snapshot, session: ActiveSession, budget: Budget, saved: SavedInput?): Step = try {
         Step.Done(run(action, snapshot, session, budget, saved))
     } catch (refusal: Refusal) {
         Step.Refused(refusal.error)
@@ -499,7 +508,7 @@ class PhoneDesk(
         Step.Refused(ActError(ComputerUseErrorCode.OUTCOME_UNKNOWN, "The saved login may have been typed; observe to see."))
     }
 
-    private fun run(action: PhoneAction, snapshot: Snapshot, session: ActiveSession, budget: Budget, saved: PreparedLoginText?): String = when (action) {
+    private fun run(action: PhoneAction, snapshot: Snapshot, session: ActiveSession, budget: Budget, saved: SavedInput?): String = when (action) {
         is PhoneAction.Tap -> {
             val at = locate(action.target, snapshot)
             var admitted = false
@@ -610,19 +619,23 @@ class PhoneDesk(
      * second way of typing to fall back on. Focusing, setting the text,
      * placing the cursor and submitting are each admitted on their own.
      */
-    private fun type(action: PhoneAction.Type, snapshot: Snapshot, session: ActiveSession, budget: Budget, saved: PreparedLoginText?): String {
-        fun typingAdmission() {
-            admit(budget, session, 0, "typing", touch = true)
-            saved?.requireLive()
-        }
+    private fun type(action: PhoneAction.Type, snapshot: Snapshot, session: ActiveSession, budget: Budget, saved: SavedInput?): String {
         val field = when (val target = action.target) {
             null -> device.focusedInput()
                 ?: refuse(ComputerUseErrorCode.UNSUPPORTED, "No field has input focus; tap one first or name it as the target.")
             else -> editable(locate(target, snapshot), target, snapshot)
         }
-        // A password field's text is masked, so the phone cannot insert into what it cannot read.
+        if (saved?.field == "password" && !field.maskedPassword) {
+            refuse(ComputerUseErrorCode.UNSUPPORTED, "Saved passwords can only be typed into a masked password field.")
+        }
+        // Sensitive text is redacted, so the phone cannot insert into what it cannot read.
         if (field.password && field.textLength > 0) {
             refuse(ComputerUseErrorCode.UNSUPPORTED, "${describe(field)} already holds a password; clear it first.")
+        }
+        val prepared = saved?.prepare?.invoke()
+        fun typingAdmission() {
+            admit(budget, session, 0, "typing", touch = true)
+            prepared?.requireLive()
         }
         if (action.target != null && !device.focus(field) { typingAdmission() }) {
             refuse(ComputerUseErrorCode.UNSUPPORTED, if (saved != null) "The field cannot take input focus." else "${describe(field)} cannot take input focus.")
@@ -636,7 +649,7 @@ class PhoneDesk(
         }
         val cursor = when (val text = action.text) {
             is PhoneText.Literal -> insert(text.value)
-            is PhoneText.Saved -> requireNotNull(saved).useText { insert(it.concatToString()) }
+            is PhoneText.Saved -> requireNotNull(prepared).useText { insert(it.concatToString()) }
         }
         val typed = if (action.submit) "The text was typed but not submitted." else "The text was typed."
         // The text is in; where the cursor lands only shapes the next insertion.

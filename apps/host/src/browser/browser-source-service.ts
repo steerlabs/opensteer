@@ -81,8 +81,9 @@ const helloTimeoutMs = 10_000;
 const heartbeatMs = 15_000;
 const maxPendingOperations = 8;
 const maxPendingSourceConnections = 8;
-const pairChallengeWindowMs = 60_000;
-const maxPairChallengesPerAddress = 30;
+const maxTotalPendingSourceConnections = 128;
+const pairingWindowMs = 60_000;
+const maxPairingAttemptsPerStep = 30;
 const drainPageSize = 64;
 /** The first wire whose peers read frames tolerantly; wire-4 peers keep today's strict schemas. */
 const tolerantWire = 5;
@@ -208,7 +209,7 @@ export class BrowserSourceService {
   readonly #turns = new Map<string, Promise<unknown>>();
   /** Invocations whose `state.import` crossed the submit edge and lost their reply (rule 4). */
   readonly #uncertainInvocations = new Set<string>();
-  readonly #pairChallenges = new Map<string, number[]>();
+  readonly #pairingAttempts = new Map<string, number[]>();
   readonly #drains = new Map<UserId, Promise<void>>();
   readonly #calls = new Map<string, number[]>();
   readonly #heartbeat: ReturnType<typeof setInterval>;
@@ -289,6 +290,7 @@ export class BrowserSourceService {
   async pair(
     input: unknown,
     ingressOrigin: string,
+    address: string,
   ): Promise<{ readonly sourceId: BrowserSourceId; readonly token: string }> {
     const parsed = BrowserSourcePairInputSchema.parse(input);
     if (parsed.version < browserSourceWireFloor || parsed.version > browserSourceWireCurrent) {
@@ -298,6 +300,7 @@ export class BrowserSourceService {
         message: "Update the Opensteer extension and Opensteer so their versions match.",
       });
     }
+    this.#admitPairing("pair", address);
     await this.#admitDestination(parsed, ingressOrigin);
     const token = randomBytes(32).toString("base64url");
     const source = await this.#store.consumePairing({
@@ -333,12 +336,7 @@ export class BrowserSourceService {
     address: string,
   ): Promise<{ readonly signature: string }> {
     const challenge = BrowserSourcePairChallengeSchema.parse(input);
-    if (!this.#admitPairChallenge(address)) {
-      throw new OpensteerError({
-        code: "resource_exhausted",
-        message: "Too many Chrome connection attempts. Wait a minute and try again.",
-      });
-    }
+    this.#admitPairing("challenge", address);
     await this.#admitDestination(challenge, ingressOrigin);
     return { signature: this.#sign(browserSourcePairChallengeBytes(challenge)) };
   }
@@ -365,13 +363,17 @@ export class BrowserSourceService {
     }
     const wire = negotiateWire(stated.kind === "valid" ? stated.wire : null);
     const tolerant = wire.kind === "negotiated" && wire.wire >= tolerantWire;
-    if ((this.#pendingByAddress.get(address) ?? 0) >= maxPendingSourceConnections) {
+    const pending = this.#pendingByAddress.get(address) ?? 0;
+    if (
+      pending >= maxPendingSourceConnections ||
+      this.#pendingHandshakes.size >= maxTotalPendingSourceConnections
+    ) {
       socket.close(1013, "Source connection capacity reached");
       return;
     }
     this.#sockets.add(socket);
     this.#pendingHandshakes.add(socket);
-    this.#pendingByAddress.set(address, (this.#pendingByAddress.get(address) ?? 0) + 1);
+    this.#pendingByAddress.set(address, pending + 1);
     const clearPending = () => {
       if (!this.#pendingHandshakes.delete(socket)) return;
       const count = (this.#pendingByAddress.get(address) ?? 1) - 1;
@@ -1494,10 +1496,17 @@ export class BrowserSourceService {
     return admitSignIn(this.#calls, this.#now(), { runId, target: sessionId, site });
   }
 
-  #admitPairChallenge(address: string): boolean {
-    return admitWithin(this.#pairChallenges, this.#now(), pairChallengeWindowMs, [
-      [address, maxPairChallengesPerAddress],
+  #admitPairing(step: "challenge" | "pair", address: string): void {
+    // A challenge must leave room to redeem the invitation it just verified.
+    const admitted = admitWithin(this.#pairingAttempts, this.#now(), pairingWindowMs, [
+      [`${step}\0${address}`, maxPairingAttemptsPerStep],
     ]);
+    if (!admitted) {
+      throw new OpensteerError({
+        code: "resource_exhausted",
+        message: "Too many Chrome connection attempts. Wait a minute and try again.",
+      });
+    }
   }
 
   #bundledExtensionVersion(): string | null {

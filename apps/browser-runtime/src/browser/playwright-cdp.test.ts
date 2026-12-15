@@ -223,9 +223,20 @@ it("connects stock Playwright to the owned pages of a managed Chromium session",
   expect(responses).toContain(`${origin}/data`);
 
   await page.evaluate(() => localStorage.setItem("fixture", "saved"));
-  expect(await context.storageState()).toMatchObject({
-    origins: [{ origin, localStorage: [{ name: "fixture", value: "saved" }] }],
-  });
+  // Also populate a second origin and close its page so context.storageState()
+  // exercises Playwright 1.66's temporary-page storage collection path.
+  const secondaryOrigin = origin.replace("127.0.0.1", "localhost");
+  const secondaryPage = await context.newPage();
+  await secondaryPage.goto(`${secondaryOrigin}/app`);
+  await secondaryPage.evaluate(() => localStorage.setItem("secondary", "closed-page"));
+  await secondaryPage.close();
+  const state = await context.storageState();
+  expect(state.origins).toEqual(
+    expect.arrayContaining([
+      { origin, localStorage: [{ name: "fixture", value: "saved" }] },
+      { origin: secondaryOrigin, localStorage: [{ name: "secondary", value: "closed-page" }] },
+    ]),
+  );
 
   const largeInput = "input".repeat(260_000);
   expect(await page.evaluate((input) => input.length, largeInput)).toBe(largeInput.length);

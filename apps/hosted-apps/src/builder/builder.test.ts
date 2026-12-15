@@ -4,7 +4,7 @@ import {
   HostedAppKeySchema,
 } from "@opensteer/control-plane-protocol";
 import { createAppArchive } from "@opensteer/shared/appArchive";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -117,6 +117,7 @@ done
       expect(traceLines[0]).toContain("railpack prepare --start-cmd node server.js");
       const buildctlLines = traceLines.filter((line) => line.startsWith("buildctl "));
       expect(buildctlLines).toHaveLength(2);
+      for (const line of buildctlLines) expect(line).not.toContain("--tls");
       expect(buildctlLines[1]).toContain("--no-cache");
       expect(buildctlLines[1]).not.toContain("push=true");
       expect(traceLines).toContain("FROM " + result.imageRef);
@@ -132,6 +133,84 @@ done
       await rm(binDir, { recursive: true, force: true });
     }
   });
+
+  it.each(["success", "failure"])(
+    "keeps mTLS files private for the build and preview, then removes them on %s",
+    async (outcome) => {
+      const binDir = await mkdtemp(join(tmpdir(), "hosted-builder-tls-"));
+      const trace = join(binDir, "workdirs");
+      const buildctlBin = join(binDir, "buildctl.cjs");
+      const buildkitHost = "tcp://opensteer-apps-buildkit.flycast:1234";
+      const buildkitTls = {
+        caCert: "fixture-ca",
+        cert: "fixture-cert",
+        key: "fixture-key",
+        ...(outcome === "success" ? { serverName: "builder.test" } : {}),
+      };
+      try {
+        // Inspect the files while buildctl owns the connection, before finally cleans up.
+        await writeFile(
+          buildctlBin,
+          String.raw`#!/usr/bin/env node
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+const build = args.indexOf("build");
+const option = (flag) => {
+  const index = args.indexOf(flag);
+  assert.ok(index >= 0 && index < build, flag);
+  return args[index + 1];
+};
+assert.equal(option("--addr"), ${JSON.stringify(buildkitHost)});
+if (${Boolean(buildkitTls.serverName)}) assert.equal(option("--tlsservername"), "builder.test");
+else assert.ok(!args.includes("--tlsservername"));
+for (const [flag, value] of [["--tlscacert", "fixture-ca"], ["--tlscert", "fixture-cert"], ["--tlskey", "fixture-key"]]) {
+  const file = option(flag);
+  assert.equal(fs.realpathSync(path.dirname(file)), process.cwd());
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(fs.readFileSync(file, "utf8"), value);
+  assert.ok(!args.join(" ").includes(value));
+  assert.ok(!Object.values(process.env).includes(value));
+}
+fs.appendFileSync(${JSON.stringify(trace)}, process.cwd() + "\n");
+if (args.includes("--no-cache")) process.exit(${outcome === "failure" ? 1 : 0});
+fs.writeFileSync(args[args.indexOf("--metadata-file") + 1], JSON.stringify({
+  "containerimage.digest": "sha256:" + "a".repeat(64),
+}));
+`,
+          { mode: 0o755 },
+        );
+        const builder = new RailpackHostedAppBuilder({
+          registryPrefix: "registry.fly.io",
+          proxyPath: buildctlBin,
+          buildctlBin,
+          buildkitHost,
+          buildkitTls,
+        });
+        const archive = createAppArchive([
+          { path: "Dockerfile", content: new TextEncoder().encode("FROM alpine:3.20\n") },
+        ]);
+        const result = builder.build({
+          deployId: HostedAppDeployIdSchema.parse("hdp_11111111-1111-4111-8111-111111111111"),
+          hostedAppId: HostedAppIdSchema.parse("had_11111111-1111-4111-8111-111111111111"),
+          appKey: HostedAppKeySchema.parse("abcdefghijklmnop12345678"),
+          sourceSha256: archive.sha256,
+          archive: archive.archive,
+          startCommand: "sh",
+          previewCommand: "true",
+        });
+        if (outcome === "failure") await expect(result).rejects.toThrow(/Build step failed/);
+        else await expect(result).resolves.toMatchObject({ startCommand: "sh" });
+        const dirs = (await readFile(trace, "utf8")).trim().split("\n");
+        expect(dirs).toHaveLength(2);
+        expect(dirs[1]).toBe(dirs[0]);
+        await expect(stat(dirs[0]!)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        await rm(binDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("kills the buildctl process group immediately when cancelled via AbortSignal", async () => {
     const binDir = await mkdtemp(join(tmpdir(), "hosted-builder-cancel-"));

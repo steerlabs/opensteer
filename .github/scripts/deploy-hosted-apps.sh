@@ -7,10 +7,11 @@ for arg in "$@"; do
       printf '%s\n' \
         "Usage: bash .github/scripts/deploy-hosted-apps.sh SOURCE_SHA RELEASE_VERSION" \
         "       bash .github/scripts/deploy-hosted-apps.sh --preflight" \
-        "Preflight checks the apps domain locally using Account's domain policy." \
+        "Preflight checks the apps domain and BuildKit image digest locally." \
         "Builds and deploys the hosted-apps publisher and edge to Fly.io, then checks" \
         "each answers at its public address. Needs FLY_PUBLISHER_TOKEN and" \
-        "FLY_EDGE_TOKEN, one Fly deploy token per app."
+        "FLY_EDGE_TOKEN, one Fly deploy token per app. Set FLY_BUILDKIT_TOKEN" \
+        "to verify private-only BuildKit IP assignments before deployment."
       exit 0 ;;
   esac
 done
@@ -32,6 +33,10 @@ app_of() { sed -n 's/^app = "\(.*\)"$/\1/p' "$config/$1.toml"; }
 env_of() { sed -n "s/^ *$2 = \"\(.*\)\"$/\1/p" "$config/$1.toml"; }
 publisher_app=$(app_of publisher)
 edge_app=$(app_of edge)
+buildkit_app=$(app_of buildkit)
+buildkit_image=$(env_of buildkit image)
+[[ -n $buildkit_app && $buildkit_image =~ ^[^[:space:]@]+@sha256:[0-9a-f]{64}$ ]] ||
+  { echo "buildkit.toml must name an app and pin its image by SHA-256 digest" >&2; exit 1; }
 publish_host=$(env_of publisher HOSTED_APPS_PUBLISH_HOST)
 domain=$(env_of edge HOSTED_APPS_DOMAIN)
 [[ -n $publisher_app && -n $edge_app && -n $publish_host && -n $domain ]] ||
@@ -64,6 +69,16 @@ if [[ $source == --preflight ]]; then
   exit 0
 fi
 
+# The publisher and edge tokens are scoped to their own apps. Only a separate
+# BuildKit token can verify Flycast assignments. Fail closed on unknown types.
+if [[ -n ${FLY_BUILDKIT_TOKEN:-} ]]; then
+  if ! FLY_API_TOKEN=$FLY_BUILDKIT_TOKEN flyctl ips list --app "$buildkit_app" --json |
+    jq -se 'length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; (.Type // .type) == "private_v6"))' >/dev/null; then
+    echo "Cannot verify private-only Flycast IPs for $buildkit_app. Check for public IPs." >&2
+    exit 1
+  fi
+fi
+
 # A rerun of an older workflow must not roll app publishing back.
 # An app never deployed has no configuration to show yet.
 if ! current=$(FLY_API_TOKEN=$FLY_PUBLISHER_TOKEN flyctl config show --app "$publisher_app"); then
@@ -85,8 +100,10 @@ if [[ -n $live ]]; then
   ((status == 0)) || { echo "Cannot compare $source with live $live" >&2; exit 1; }
 fi
 
-[[ $(git rev-parse HEAD) == "$source" ]] && git -C "$root" diff --quiet HEAD -- ||
-  { echo "Check out the requested revision with a clean working tree" >&2; exit 1; }
+if [[ $(git rev-parse HEAD) != "$source" ]] || ! git -C "$root" diff --quiet HEAD --; then
+  echo "Check out the requested revision with a clean working tree" >&2
+  exit 1
+fi
 derived=$(cd "$root" && node scripts/release-version.cjs "$source")
 [[ $derived == "$version" ]] ||
   { echo "Requested version differs from derived source version $derived" >&2; exit 1; }

@@ -1,24 +1,35 @@
-diff --git a/dist/oauth-m0aNFIHP.d.mts b/dist/oauth-m0aNFIHP.d.mts
---- a/dist/oauth-m0aNFIHP.d.mts
-+++ b/dist/oauth-m0aNFIHP.d.mts
-@@ -1289,4 +1289,6 @@
-    */
-   refreshTokenReuseInterval?: number;
-+  /** Bind recovery to one operation on a JWT refresh grant. */
-+  refreshOperation?: (clientId: string, headers: Headers | undefined, scope: string | undefined) => { binding: string; seconds: number } | undefined;
-   /**
-    * The amount of time in seconds that the authorization code is valid for.
 diff --git a/dist/authorize-CtcUpVnZ.mjs b/dist/authorize-CtcUpVnZ.mjs
+index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..cbfd098a816742628434e6779fc8f059978c350f 100644
 --- a/dist/authorize-CtcUpVnZ.mjs
 +++ b/dist/authorize-CtcUpVnZ.mjs
-@@ -1720,5 +1720,5 @@
+@@ -403,7 +403,7 @@ function stripReservedClaims(claims) {
+ * always win.
+ */
+ async function resolveAccessTokenClaims(input) {
+-	const { ctx, opts, user, client, scopes, resources, referenceId, metadata, grantType, sessionId, perRequestClaims, resourcePolicyClaims } = input;
++	const { ctx, opts, user, client, scopes, resources, referenceId, metadata, grantType, sessionId, authorizationCodeId, perRequestClaims, resourcePolicyClaims } = input;
+ 	const extensionClaims = await collectExtensionAccessTokenClaims(opts, {
+ 		ctx,
+ 		opts,
+@@ -413,6 +413,7 @@ async function resolveAccessTokenClaims(input) {
+ 		grantType,
+ 		referenceId,
+ 		sessionId,
++		authorizationCodeId,
+ 		resources,
+ 		metadata
+ 	});
+@@ -1719,7 +1720,7 @@ async function revokeTokensIssuedForAuthorizationCode(ctx, authorizationCodeId)
+ 	await deleteIssuedTokens("oauthAccessToken");
  	await deleteIssuedTokens("oauthRefreshToken");
  }
 -async function createRefreshToken(ctx, opts, user, referenceId, authorizationCodeId, client, scopes, payload, originalRefresh, authTime, resources, confirmation, requestedUserInfoClaims) {
-+async function createRefreshToken(ctx, opts, user, referenceId, authorizationCodeId, client, scopes, payload, originalRefresh, authTime, resources, confirmation, requestedUserInfoClaims, operation) {
++async function createRefreshToken(ctx, opts, user, referenceId, authorizationCodeId, client, scopes, payload, originalRefresh, authTime, resources, confirmation, requestedUserInfoClaims, operation, deferCommit) {
  	const iat = payload.iat ?? Math.floor(Date.now() / 1e3);
  	const exp = payload?.exp ?? iat + (opts.refreshTokenExpiresIn ?? 2592e3);
-@@ -1752,27 +1752,49 @@
+ 	const token = opts.generateRefreshToken ? await opts.generateRefreshToken() : generateRandomString(32, "A-Z", "a-z");
+@@ -1751,29 +1752,58 @@ async function createRefreshToken(ctx, opts, user, referenceId, authorizationCod
+ 		revoked: rotatedAt,
  		rotatedAt
  	};
 -	const reuseInterval = opts.refreshTokenReuseInterval ?? 0;
@@ -47,9 +58,13 @@ diff --git a/dist/authorize-CtcUpVnZ.mjs b/dist/authorize-CtcUpVnZ.mjs
 -		error_description: "invalid refresh token",
 -		error: "invalid_grant"
 -	});
+-	return {
+-		id: (await ctx.context.adapter.create({
 +	const rotate = async (adapter) => {
 +		if (!await adapter.incrementOne({
-+			model: "oauthRefreshToken",
+ 			model: "oauthRefreshToken",
+-			data: newRow
+-		})).id,
 +			where: [{
 +				field: "id",
 +				value: originalRefresh.id
@@ -68,28 +83,33 @@ diff --git a/dist/authorize-CtcUpVnZ.mjs b/dist/authorize-CtcUpVnZ.mjs
 +		});
 +		return adapter.create({ model: "oauthRefreshToken", data: newRow });
 +	};
-+	if (operation) return {
++	if (operation || deferCommit) return {
 +		token: await encodeRefreshToken(opts, token, sessionId),
-+		// Sign and encrypt before borrowing a connection. A failed insert must
-+		// roll back consumption of the previous grant.
++		// Sign and encrypt before borrowing a connection. A failed insert or
++		// token-signing error must never consume the previous grant.
 +		commit: async (request, response) => {
-+			newRow.rotationReplayFor = originalRefresh.id;
-+			newRow.rotationReplayExpiresAt = rotationUpdate.rotationReplayExpiresAt;
-+			newRow.rotationReplayResponse = await encryptRefreshTokenRotationReplay(ctx, {
-+				request, response, binding: operation.binding
-+			});
++			if (operation) {
++				newRow.rotationReplayFor = originalRefresh.id;
++				newRow.rotationReplayExpiresAt = rotationUpdate.rotationReplayExpiresAt;
++				newRow.rotationReplayResponse = await encryptRefreshTokenRotationReplay(ctx, {
++					request, response, binding: operation.binding
++				});
++			}
 +			await runWithTransaction(ctx.context.adapter, async () => rotate(await getCurrentAdapter(ctx.context.adapter)));
++			if (!operation) try {
++				await storeRefreshTokenRotationReplay(ctx, opts, originalRefresh, request, response);
++			} catch (error) {
++				ctx.context.logger.error("failed to store refresh token rotation replay", error);
++			}
 +		}
 +	};
- 	return {
--		id: (await ctx.context.adapter.create({
--			model: "oauthRefreshToken",
--			data: newRow
--		})).id,
-+		id: (await rotate(ctx.context.adapter)).id,
++	return {
++		id: (await runWithTransaction(ctx.context.adapter, async () => rotate(await getCurrentAdapter(ctx.context.adapter)))).id,
  		token: await encodeRefreshToken(opts, token, sessionId)
  	};
-@@ -1885,5 +1907,6 @@
+ }
+@@ -1884,7 +1914,8 @@ function sameRefreshTokenRotationReplayRequest(left, right) {
+ async function encryptRefreshTokenRotationReplay(ctx, replay) {
  	return symmetricEncrypt({
  		key: ctx.context.secretConfig,
 -		data: JSON.stringify(replay)
@@ -97,13 +117,17 @@ diff --git a/dist/authorize-CtcUpVnZ.mjs b/dist/authorize-CtcUpVnZ.mjs
 +		data: JSON.stringify(replay.binding ? { bound: replay } : replay)
  	});
  }
-@@ -1894,4 +1917,5 @@
+ async function decryptRefreshTokenRotationReplay(ctx, value) {
+@@ -1893,6 +1924,7 @@ async function decryptRefreshTokenRotationReplay(ctx, value) {
+ 		data: value
  	});
  	const parsed = JSON.parse(decrypted);
 +	if (parsed?.bound?.binding && isRefreshTokenRotationReplay(parsed.bound)) return parsed.bound;
  	if (!isRefreshTokenRotationReplay(parsed)) return;
  	return parsed;
-@@ -1914,12 +1938,23 @@
+ }
+@@ -1913,14 +1945,25 @@ async function storeRefreshTokenRotationReplay(ctx, opts, refreshToken, request,
+ 		}) }
  	});
  }
 -async function getRefreshTokenRotationReplay(ctx, refreshToken, request) {
@@ -129,14 +153,26 @@ diff --git a/dist/authorize-CtcUpVnZ.mjs b/dist/authorize-CtcUpVnZ.mjs
 +		if (operation) return; // An unreadable receipt cannot be recovered. Database failures propagate above.
  		ctx.context.logger.error("refresh token rotation replay failed", error);
  		return;
-@@ -2043,5 +2078,5 @@
+ 	}
+@@ -2020,6 +2063,7 @@ async function createUserTokens(ctx, opts, params) {
+ 		scopes: effectiveScopes,
+ 		grantType,
+ 		sessionId,
++		authorizationCodeId: params.authorizationCodeId,
+ 		resources: params.resources,
+ 		referenceId,
+ 		metadata,
+@@ -2042,7 +2086,7 @@ async function createUserTokens(ctx, opts, params) {
+ 		iat,
  		exp: refreshTokenExp,
  		sid: sessionId
 -	}, existingRefreshToken, authTime, refreshResources, confirmation, requestedUserInfoClaims) : void 0]);
-+	}, existingRefreshToken, authTime, refreshResources, confirmation, requestedUserInfoClaims, params.operation) : void 0]);
++	}, existingRefreshToken, authTime, refreshResources, confirmation, requestedUserInfoClaims, params.operation, isJwtAccessToken && !!existingRefreshToken) : void 0]);
  	const idToken = isIdToken ? await createIdToken(ctx, opts, user, client, effectiveScopes, nonce, sessionId, authTime, accessToken, additionalIdTokenClaims) : void 0;
  	const responseBody = {
-@@ -2056,12 +2091,16 @@
+ 		...customFields,
+@@ -2055,14 +2099,18 @@ async function createUserTokens(ctx, opts, params) {
+ 		scope: effectiveScopes.join(" "),
  		id_token: idToken
  	};
 -	if (existingRefreshToken?.id && refreshToken?.id) try {
@@ -158,13 +194,23 @@ diff --git a/dist/authorize-CtcUpVnZ.mjs b/dist/authorize-CtcUpVnZ.mjs
 +		}
  	}
  	return ctx.json(responseBody);
-@@ -2332,4 +2371,5 @@
+ }
+@@ -2331,21 +2379,35 @@ async function handleRefreshTokenGrant(ctx, opts) {
+ 		});
  	}
  	validateClientScopes(client, requestedScopes ?? scopes);
 +	const operation = resources?.length ? opts.refreshOperation?.(client_id, ctx.headers, scope) : void 0;
  	if (refreshToken.revoked) {
++		// Explicit logout (revoked without rotation) is terminal and never triggers
++		// family-wide replay invalidation across independent logins.
++		if (!refreshToken.rotatedAt) throw new APIError("BAD_REQUEST", {
++			error_description: "invalid refresh token",
++			error: "invalid_grant"
++		});
  		if (isWithinRefreshTokenReuseInterval(refreshToken)) {
-@@ -2339,6 +2379,12 @@
+ 			const replay = await getRefreshTokenRotationReplay(ctx, refreshToken, await resolveRefreshTokenRotationReplayRequest(ctx, opts, {
+ 				client,
+ 				refreshToken,
  				scopes: requestedScopes ?? scopes,
  				resources: resources ?? refreshToken.resources
 -			}));
@@ -178,13 +224,112 @@ diff --git a/dist/authorize-CtcUpVnZ.mjs b/dist/authorize-CtcUpVnZ.mjs
 +			}
  			throw new APIError("BAD_REQUEST", {
  				error_description: "invalid refresh token",
-@@ -2359,4 +2405,5 @@
+ 				error: "invalid_grant"
+ 			});
+ 		}
+-		await invalidateRefreshFamily(ctx, client_id, refreshToken.userId);
++		if (refreshToken.authorizationCodeId) await revokeTokensIssuedForAuthorizationCode(ctx, refreshToken.authorizationCodeId);
++		else await invalidateRefreshFamily(ctx, client_id, refreshToken.userId);
+ 		throw new APIError("BAD_REQUEST", {
+ 			error_description: "invalid refresh token",
+ 			error: "invalid_grant"
+@@ -2358,6 +2420,7 @@ async function handleRefreshTokenGrant(ctx, opts) {
+ 	});
  	const authTime = refreshToken.authTime != null ? normalizeTimestampValue(refreshToken.authTime) : void 0;
  	return createUserTokens(ctx, opts, {
 +		operation,
  		client,
  		scopes: requestedScopes ?? scopes,
-@@ -6340,4 +6387,9 @@
+ 		user,
+@@ -6227,41 +6290,58 @@ async function revokeRefreshToken(ctx, opts, token, clientId) {
+ 		error_description: "token not found",
+ 		error: "invalid_request"
+ 	});
+-	if (refreshToken.revoked) {
+-		await invalidateRefreshFamily(ctx, clientId, refreshToken.userId);
+-		throw new APIError$1("BAD_REQUEST", {
+-			error_description: "refresh token revoked",
+-			error: "invalid_request"
+-		});
+-	}
+ 	if (!refreshToken.clientId || refreshToken.clientId !== clientId) return null;
+-	const iat = Math.floor(Date.now() / 1e3);
+-	if (!await ctx.context.adapter.incrementOne({
++	if (refreshToken.rotatedAt) throw new APIError$1("BAD_REQUEST", {
++		error_description: "refresh token revoked",
++		error: "invalid_request"
++	});
++	if (refreshToken.revoked) return null;
++	const revokedAt = /* @__PURE__ */ new Date();
++	const updated = await runWithTransaction(ctx.context.adapter, async () => {
++		const adapter = await getCurrentAdapter(ctx.context.adapter);
++		const didUpdate = await adapter.incrementOne({
++			model: "oauthRefreshToken",
++			where: [{
++				field: "id",
++				value: refreshToken.id
++			}, {
++				field: "clientId",
++				value: clientId
++			}, {
++				field: "revoked",
++				operator: "eq",
++				value: null
++			}, {
++				field: "rotatedAt",
++				operator: "eq",
++				value: null
++			}],
++			increment: {},
++			set: { revoked: revokedAt }
++		});
++		if (!didUpdate) return false;
++		await adapter.deleteMany({
++			model: "oauthAccessToken",
++			where: [{
++				field: "refreshId",
++				value: refreshToken.id
++			}]
++		});
++		return true;
++	});
++	if (updated) return;
++	const latest = await ctx.context.adapter.findOne({
+ 		model: "oauthRefreshToken",
+ 		where: [{
+ 			field: "id",
+ 			value: refreshToken.id
+-		}, {
+-			field: "revoked",
+-			operator: "eq",
+-			value: null
+-		}],
+-		increment: {},
+-		set: { revoked: /* @__PURE__ */ new Date(iat * 1e3) }
+-	})) {
+-		await invalidateRefreshFamily(ctx, clientId, refreshToken.userId);
+-		throw new APIError$1("BAD_REQUEST", {
+-			error_description: "refresh token revoked",
+-			error: "invalid_request"
+-		});
+-	}
+-	await ctx.context.adapter.deleteMany({
+-		model: "oauthAccessToken",
+-		where: [{
+-			field: "refreshId",
+-			value: refreshToken.id
+ 		}]
+ 	});
++	if (latest?.revoked && !latest.rotatedAt) return null;
++	throw new APIError$1("BAD_REQUEST", {
++		error_description: "refresh token revoked",
++		error: "invalid_request"
++	});
+ }
+ /**
+ * We don't know the access token format so we try to validate it
+@@ -6339,6 +6419,11 @@ async function revokeEndpoint(ctx, opts) {
+ }
  //#endregion
  //#region src/schema.ts
 +function refreshSchema(opts) {
@@ -194,10 +339,35 @@ diff --git a/dist/authorize-CtcUpVnZ.mjs b/dist/authorize-CtcUpVnZ.mjs
 +}
  const schema = {
  	oauthClient: {
-@@ -7972,5 +8024,5 @@
+ 		modelName: "oauthClient",
+@@ -7971,7 +8056,7 @@ const oauthProvider = (options) => {
+ 			adminLinkClientResource: adminLinkClientResource(opts),
  			adminUnlinkClientResource: adminUnlinkClientResource(opts)
  		},
 -		schema: mergeSchema(structuredClone(schema), opts?.schema),
 +		schema: mergeSchema(refreshSchema(opts), opts?.schema),
  		rateLimit: [
  			...opts.rateLimit?.token !== false ? [{
+ 				pathMatcher: (path) => path === "/oauth2/token",
+diff --git a/dist/oauth-m0aNFIHP.d.mts b/dist/oauth-m0aNFIHP.d.mts
+index dacd1eff94e7294391a77547207930793648cbf1..874c2d5c9d6104d1c5e6416b576069a5c9b11f99 100644
+--- a/dist/oauth-m0aNFIHP.d.mts
++++ b/dist/oauth-m0aNFIHP.d.mts
+@@ -976,6 +976,8 @@ interface OAuthClaimExtensionInput {
+    * was deleted or unlinked). Treat as possibly undefined.
+    */
+   sessionId?: string;
++  /** Stable grant identifier carried across refresh rotations for an authorization code grant. */
++  authorizationCodeId?: string | null;
+   resources?: string[];
+   /** Parsed client metadata, as returned by `parseClientMetadata`. */
+   metadata?: Record<string, unknown>;
+@@ -1288,6 +1290,8 @@ interface OAuthOptions<Scopes extends readonly Scope[] = InternallySupportedScop
+    * @default 0
+    */
+   refreshTokenReuseInterval?: number;
++  /** Bind recovery to one operation on a JWT refresh grant. */
++  refreshOperation?: (clientId: string, headers: Headers | undefined, scope: string | undefined) => { binding: string; seconds: number } | undefined;
+   /**
+    * The amount of time in seconds that the authorization code is valid for.
+    *

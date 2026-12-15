@@ -89,6 +89,15 @@ const revocationUnconfirmedDetail =
   "Signed out on this device. Opensteer couldn’t confirm the sign-in ended there too.";
 const hostAuthorizationTimedOutDetail = "Authorization timed out. Sign in again.";
 
+type BeforeAccountIdentityChange = (
+  next: AccountDeploymentConnectionSource | null,
+) => Promise<void>;
+
+interface AccountSessions {
+  removeAllAccountIdentities(): Promise<boolean | void>;
+  removeOtherAccountIdentities(source: AccountDeploymentConnectionSource): Promise<void>;
+}
+
 type NativeOAuthFlow =
   | {
       readonly callback: string;
@@ -182,19 +191,14 @@ const MobileRenewalSchema = OAuthTokenResponseSchema.extend({
 });
 
 export class NativeOAuthManager implements HostCredentialProvider {
-  readonly #beforeAccountIdentityChange: (
-    next: AccountDeploymentConnectionSource | null,
-  ) => Promise<void>;
+  readonly #beforeAccountIdentityChange: BeforeAccountIdentityChange;
   readonly #beforeAccountChange: () => Promise<void>;
   readonly #accountChangedHosts = new Set<string>();
   readonly #identityListeners = new Set<() => void>();
   readonly #onAccountIdentityChange: () => void;
   readonly #beforeHostChange: (connection: DeploymentConnection) => Promise<void>;
   readonly #accountOrigin: string | null;
-  readonly #accountSessions: {
-    removeAllAccountIdentities(): Promise<void>;
-    removeOtherAccountIdentities(source: AccountDeploymentConnectionSource): Promise<void>;
-  };
+  readonly #accountSessions: AccountSessions;
   readonly #catalog: Pick<DeploymentCatalogStore, "load" | "upsert" | "remove">;
   readonly #fetch: OAuthFetch;
   readonly #accountListeners = new Set<AccountAuthStateListener>();
@@ -235,17 +239,12 @@ export class NativeOAuthManager implements HostCredentialProvider {
   #storageError: ClientOperationError | null = null;
 
   constructor(options: {
-    readonly beforeAccountIdentityChange?: (
-      next: AccountDeploymentConnectionSource | null,
-    ) => Promise<void>;
+    readonly beforeAccountIdentityChange?: BeforeAccountIdentityChange;
     readonly beforeAccountChange?: () => Promise<void>;
     readonly onAccountIdentityChange?: () => void;
     readonly beforeHostChange?: (connection: DeploymentConnection) => Promise<void>;
     readonly accountOrigin: URL | string | null;
-    readonly accountSessions: {
-      removeAllAccountIdentities(): Promise<void>;
-      removeOtherAccountIdentities(source: AccountDeploymentConnectionSource): Promise<void>;
-    };
+    readonly accountSessions: AccountSessions;
     readonly catalog: Pick<DeploymentCatalogStore, "load" | "upsert" | "remove">;
     readonly fetch?: OAuthFetch;
     readonly now?: () => Date;
@@ -1241,24 +1240,24 @@ export class NativeOAuthManager implements HostCredentialProvider {
     } catch (error) {
       detail = publicError(error, "Signed out locally; the saved credential could not be removed.");
     }
-    try {
-      await this.#mutateCredentials(() => this.#accountSessions.removeAllAccountIdentities());
-    } catch (error) {
-      detail ??= publicError(
-        error,
-        "Signed out on this device. Some computers couldn’t confirm it yet.",
-      );
+    const unconfirmed = "Signed out on this device. Some computers couldn’t confirm it yet.";
+    const [homesResult, accountRevokeResult] = await Promise.allSettled([
+      this.#mutateCredentials(() => this.#accountSessions.removeAllAccountIdentities()),
+      credential
+        ? this.#revoke(
+            accountEndpoints(credential.issuerOrigin),
+            credential.refreshToken,
+            credential.issuerOrigin,
+          )
+        : Promise.resolve(),
+    ]);
+    if (homesResult.status === "rejected") {
+      detail ??= publicError(homesResult.reason, unconfirmed);
+    } else if (homesResult.value === false) {
+      detail ??= unconfirmed;
     }
-    if (credential) {
-      try {
-        await this.#revoke(
-          accountEndpoints(credential.issuerOrigin),
-          credential.refreshToken,
-          credential.issuerOrigin,
-        );
-      } catch {
-        detail ??= revocationUnconfirmedDetail;
-      }
+    if (accountRevokeResult.status === "rejected") {
+      detail ??= revocationUnconfirmedDetail;
     }
     // Only the sign-out that is still the current Account state may report on it.
     if (

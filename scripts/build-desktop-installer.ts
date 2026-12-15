@@ -18,7 +18,7 @@ const require = createRequire(import.meta.url);
 const { verifyAgentPhoneRelease, agentPhoneReceiptName } =
   require("./release-agent-phone.cjs") as typeof import("./release-agent-phone.cjs");
 
-const nodeVersion = "24.22.2";
+const nodeVersion = "24.24.0";
 const cloudflaredVersion = "2026.10.0";
 const postgresVersion = "18.7";
 
@@ -27,7 +27,7 @@ const upstream = {
   win32: {
     node: {
       url: `https://nodejs.org/dist/v${nodeVersion}/node-v${nodeVersion}-win-x64.zip`,
-      sha256: "ca1bff5d8ead13c9f2ea404a176db46bd430704d5b5113734049fa365e7799e2",
+      sha256: "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc",
       directory: `node-v${nodeVersion}-win-x64`,
     },
     cloudflared: {
@@ -39,7 +39,7 @@ const upstream = {
   linux: {
     node: {
       url: `https://nodejs.org/dist/v${nodeVersion}/node-v${nodeVersion}-linux-x64.tar.xz`,
-      sha256: "48cc0e21e048790e54c0cf5749c2725005313d652651c40b7a21feb9697aaf75",
+      sha256: "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17",
       directory: `node-v${nodeVersion}-linux-x64`,
     },
     cloudflared: {
