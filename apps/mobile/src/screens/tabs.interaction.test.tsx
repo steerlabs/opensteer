@@ -987,7 +987,14 @@ describe("unified omnibox", () => {
     )!;
     expect(harness.dispatch).toEqual([
       {
-        payload: { params: { editAddress: false, popup: false, tabId: created.tabId } },
+        payload: {
+          params: {
+            editAddress: false,
+            popup: false,
+            selectedFromTabs: true,
+            tabId: created.tabId,
+          },
+        },
         source: "page",
         type: "SET_PARAMS",
       },
@@ -1511,7 +1518,14 @@ describe("the tab sheet over a tab", () => {
     await press(row(container, "Pixel 7"));
     expect(harness.dispatch).toEqual([
       {
-        payload: { params: { editAddress: false, popup: false, tabId: idOf(host, "Pixel 7") } },
+        payload: {
+          params: {
+            editAddress: false,
+            popup: false,
+            selectedFromTabs: true,
+            tabId: idOf(host, "Pixel 7"),
+          },
+        },
         source: "page",
         type: "SET_PARAMS",
       },
@@ -1582,6 +1596,28 @@ describe("the tab sheet over a tab", () => {
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
     await press(scope(container, "This task"));
     expect(rowTitles(container).sort()).toEqual(used.map(({ title }) => title).sort());
+  });
+
+  it("marks the page chosen from a conversation's sheet without replacing the conversation", async () => {
+    harness.state = {
+      index: 2,
+      routes: [
+        { key: "thread", name: "Thread" },
+        { key: "page", name: "WorkspaceBrowser" },
+        { key: "sheet", name: "BrowserTabs" },
+      ],
+    };
+    const { container, host } = await mount("sheet", "thr_00000000-0000-4000-8000-000000000001");
+    await press(scope(container, "All tabs"));
+    await press(row(container, "Coffee shortlist"));
+    expect(harness.dispatch).toMatchObject([
+      {
+        type: "SET_PARAMS",
+        source: "page",
+        payload: { params: { selectedFromTabs: true, tabId: idOf(host, "Coffee shortlist") } },
+      },
+    ]);
+    expect(harness.goBack).toBe(1);
   });
 
   it("has no title or count of its own, and Done closes it", async () => {

@@ -76,6 +76,23 @@ function matches(saved: BrowserReturn | null | undefined, current: Scope): saved
   );
 }
 
+// Follow pages back to their grid. A choice made in a sheet replaces a page in
+// place, so it starts a browser session even when Back still leads to a task.
+function openedFromTabs(state: StackView, index: number, deploymentId: string | null): boolean {
+  for (let i = index; i >= 0; i--) {
+    const route = state.routes[i];
+    if (route?.name !== "WorkspaceBrowser") return isTabsGrid(route);
+    const params = route.params;
+    if (
+      isRecord(params) &&
+      params["deploymentId"] === deploymentId &&
+      params["selectedFromTabs"] === true
+    )
+      return true;
+  }
+  return false;
+}
+
 // Only an explicit visit to a grid starts browser navigation. A task's own grid and
 // the tab sheet count too, but a page opened directly from a conversation does not.
 function browserTarget(
@@ -93,11 +110,11 @@ function browserTarget(
   const presented = presentedFrom(state);
   if (state.routes[presented]?.name === "BrowserTabs") return "grid";
   const index = presented < 0 ? state.index : presented - 1;
-  let origin = index;
-  while (state.routes[origin]?.name === "WorkspaceBrowser") origin--;
-  if (!isTabsGrid(state.routes[origin])) return isTabsGrid(home) ? "grid" : "task";
-  // Keep only the front page, never the chain underneath it or a popup.
   const route = state.routes[index];
+  // New tab opens only from a grid or its sheet. Never replay the picker.
+  if (route?.name === "OpenApp") return "grid";
+  if (!openedFromTabs(state, index, deploymentId)) return isTabsGrid(home) ? "grid" : "task";
+  // Keep only the front page, never the chain underneath it or a popup.
   const params = route?.params;
   if (
     route?.name !== "WorkspaceBrowser" ||

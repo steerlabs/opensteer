@@ -9,6 +9,7 @@ import { createId, TabIdSchema, type Tab } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import { testDeploymentConnection } from "../test-support/deployment-fixtures.js";
 import { browserLoginId, BrowserResume } from "./browser-resume.js";
+import { selectedTabParams } from "./browser/surface-route.js";
 import { describeDeploymentRow } from "./client/deployment-rows.js";
 import type { MobileSelection } from "./client/mobile-client.js";
 import { showing, type StackRoute } from "./navigation-places.js";
@@ -251,6 +252,10 @@ describe("browser launch preference", () => {
     const { resume, selection, coldStart } = fixture(listed);
     await resume.record(stack(grid, page), selection, login);
     expect((await coldStart()).initialState(selection, login)).toEqual(gridRoot);
+    const thread = { key: "task", name: "Thread" };
+    const selected = { ...page, params: { deploymentId, ...selectedTabParams(tab.tabId) } };
+    await resume.record(stack(task, thread, selected), selection, login);
+    expect((await coldStart()).initialState(selection, login)).toEqual(gridRoot);
   });
 
   it("never replays new-tab, popup or sheet actions, and keeps task navigation separate", async () => {
@@ -277,6 +282,62 @@ describe("browser launch preference", () => {
     ]);
     await resume.record(stack(task, thread, page), selection, login);
     expect(resume.initialState(selection, login)).toEqual(deploymentRoot(deploymentId));
+  });
+
+  it("remembers a page chosen in a conversation's tab sheet until Back returns to the task", async () => {
+    const { resume, selection, coldStart } = fixture();
+    const thread = { key: "task", name: "Thread", params: { deploymentId, threadId: "t" } };
+    const direct = {
+      ...page,
+      params: { ...thread.params, tabId: "direct" },
+    };
+    const sheet = { key: "sheet", name: "BrowserTabs" };
+    const launch = async () => (await coldStart()).initialState(selection, login);
+    await resume.record(stack(task, thread, direct, sheet), selection, login);
+    expect(await launch()).toEqual(gridRoot);
+    // Dismissing the sheet without a new choice leaves the direct task link alone.
+    await resume.record(stack(task, thread, direct), selection, login);
+    expect(await launch()).toEqual(deploymentRoot(deploymentId));
+
+    await resume.record(stack(task, thread, direct, sheet), selection, login);
+    const selected = {
+      ...direct,
+      params: { ...direct.params, ...selectedTabParams(tab.tabId) },
+    };
+    await resume.record(stack(task, thread, selected), selection, login);
+    expect(await launch()).toEqual({
+      index: 1,
+      routes: [
+        ...gridRoot.routes,
+        {
+          name: "WorkspaceBrowser",
+          params: { deploymentId, tabId: tab.tabId, resume: { userId, profileId } },
+        },
+      ],
+    });
+    await resume.record(stack(task, thread), selection, login);
+    expect(await launch()).toEqual(deploymentRoot(deploymentId));
+  });
+
+  it("keeps the tab sheet's browser context through New tab and subsequent pages", async () => {
+    const { resume, selection, coldStart } = fixture();
+    const thread = { key: "task", name: "Thread" };
+    const direct = { ...page, key: "opener", params: { deploymentId, tabId: "direct" } };
+    await resume.record(
+      stack(task, thread, direct, { key: "new", name: "OpenApp" }),
+      selection,
+      login,
+    );
+    expect((await coldStart()).initialState(selection, login)).toEqual(gridRoot);
+    const selected = {
+      ...direct,
+      params: { ...direct.params, ...selectedTabParams(TabIdSchema.parse("chosen")) },
+    };
+    await resume.record(stack(task, thread, selected, page), selection, login);
+    expect((await coldStart()).initialState(selection, login).routes).toMatchObject([
+      ...gridRoot.routes,
+      { name: "WorkspaceBrowser", params: { tabId: tab.tabId } },
+    ]);
   });
 
   it("lets an explicit launch link win over a saved page", async () => {
