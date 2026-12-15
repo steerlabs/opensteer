@@ -51,7 +51,10 @@ export const appStoreVersion = "0.1.803";
 export const releasingTogether: readonly {
   readonly surface: ReleaseSurface;
   readonly sha: string;
-}[] = [];
+}[] = [
+  { surface: "desktop-stable", sha: "7b75f132d30782e2bff10e607680c3dd91a1b6eb" },
+  { surface: "ios-app-store", sha: "b565b57cfe55f26954389b363bb98bd0a0b0fe2d" },
+];
 
 // App -> Home. Remove each pair as soon as it overlaps. Never add one.
 export const existingApiGaps: readonly string[] = [
