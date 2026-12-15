@@ -106,6 +106,23 @@ test("reads the App Store window from the last update published, including a rol
   await assert.rejects(checkReleasedApis({ ...f, releases: bridged }));
 });
 
+test("reads the App Store window from a build made with any SDK", async (t) => {
+  const f = fixture(t);
+  for (const [version, prefix] of [
+    ["0.1.20", "mobile-ios-build"],
+    ["0.1.21", "mobile-ios-build/sdk26"],
+    ["0.1.22", "mobile-ios-build/sdk27"],
+  ]) {
+    const hash = version.at(-1).repeat(40);
+    const live = { ...f, appStore: version };
+    await assert.rejects(checkReleasedApis(live), /No published ios-app-store tag/);
+    f.git("tag", "--no-sign", `${prefix}/stable/${version}/${hash}`, f.old);
+    await checkReleasedApis(live);
+    f.git("tag", "--no-sign", f.ota("stable", version, hash), f.current);
+    await assert.rejects(checkReleasedApis(live), /serves API 80–80/);
+  }
+});
+
 test("needs no record change for a release that keeps its window", async (t) => {
   const f = fixture(t);
   f.git("commit", "--allow-empty", "-m", "same window");

@@ -15,6 +15,8 @@ import {
 const authority = "packages/deployment-authority/src/authority.ts";
 const stable = /^desktop-v(\d+\.\d+\.\d+)$/u;
 const beta = /^v(\d+\.\d+\.\d+)-insider$/u;
+// Any SDK's build: parseReleaseTag reads only the current SDK's, but phones keep older ones.
+const storeBuild = /^mobile-ios-build\/(?:sdk\d+\/)?stable\/(\d+\.\d+\.\d+)\/([0-9a-f]{40,64})$/u;
 
 function git(root, ...args) {
   return execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: "pipe" }).trim();
@@ -34,6 +36,18 @@ function apiAt(root, ref) {
     : current;
   if (minimum > current) throw Error(`Invalid API window at ${ref}`);
   return { minimum, current };
+}
+
+/** Tags under a prefix, the last one published first. */
+function lastPublished(root, prefix) {
+  return git(
+    root,
+    "for-each-ref",
+    "--sort=-version:refname",
+    "--sort=-creatordate",
+    "--format=%(refname:strip=2)",
+    `refs/tags/${prefix}`,
+  ).split("\n");
 }
 
 function desktopTags(tags, pattern) {
@@ -116,22 +130,16 @@ export async function checkReleasedApis({
   }
   // A pending build or its OTA is invisible to installed phones on another fingerprint.
   // 0.1.803 predates the mobile release tags. Its source is the matching insider.
-  const build = trackRecords(tags, "stable", "build").find((record) => record.version === version);
+  const build = lastPublished(root, "mobile-ios-build")
+    .map((tag) => storeBuild.exec(tag))
+    .find((match) => match?.[1] === version);
   // Rolling back publishes an older version again, so the last one published is live.
   const update =
     build &&
-    git(
-      root,
-      "for-each-ref",
-      "--sort=-version:refname",
-      "--sort=-creatordate",
-      "--format=%(refname:strip=2)",
-      "refs/tags/mobile-ios-update/stable",
-    )
-      .split("\n")
+    lastPublished(root, "mobile-ios-update/stable")
       .map(parseReleaseTag)
-      .find((record) => record?.fingerprint === build.fingerprint);
-  const tag = update?.tag ?? build?.tag ?? (version === "0.1.803" ? "v0.1.803-insider" : undefined);
+      .find((record) => record?.fingerprint === build[2]);
+  const tag = update?.tag ?? build?.[0] ?? (version === "0.1.803" ? "v0.1.803-insider" : undefined);
   check("ios-app-store", tag && { tag });
 }
 

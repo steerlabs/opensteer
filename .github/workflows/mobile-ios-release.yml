@@ -105,16 +105,17 @@ jobs:
           fi
           node scripts/mobile-ios-release.ts plan
 
+  # Use the image default Xcode. Check the release checkout itself so an old
+  # promotion cannot build with a script that predates the IPA checks.
   beta:
     needs: plan
     if: needs.plan.outputs.track == 'beta'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 120
     outputs:
       build_tag: ${{ steps.release.outputs.build_tag }}
       update_tag: ${{ steps.release.outputs.update_tag }}
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
       OPENSTEER_MOBILE_EAS_PROJECT_ID: ${{ vars.MOBILE_EAS_PROJECT_ID }}
       NODE_OPTIONS: --max-old-space-size=8192
@@ -142,7 +143,7 @@ jobs:
       - name: Install the toolchain and dependencies
         run: |
           test "$(uname -m)" = arm64
-          xcodebuild -version
+          node scripts/mobile-ios-release.ts check-toolchain
           test -n "$EXPO_TOKEN" || { echo "::error::Set the EXPO_TOKEN secret."; exit 1; }
           npm install --global "eas-cli@$EAS_CLI_VERSION"
           command -v pod >/dev/null || brew install cocoapods
@@ -215,12 +216,11 @@ jobs:
   stable_build:
     needs: [plan, approve_stable]
     if: needs.plan.outputs.needs_binary == 'true'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 120
     outputs:
       build_tag: ${{ steps.release.outputs.build_tag }}
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
       OPENSTEER_MOBILE_EAS_PROJECT_ID: ${{ vars.MOBILE_EAS_PROJECT_ID }}
       NODE_OPTIONS: --max-old-space-size=8192
@@ -248,7 +248,7 @@ jobs:
       - name: Install the toolchain and dependencies
         run: |
           test "$(uname -m)" = arm64
-          xcodebuild -version
+          node scripts/mobile-ios-release.ts check-toolchain
           test -n "$EXPO_TOKEN" || { echo "::error::Set the EXPO_TOKEN secret."; exit 1; }
           npm install --global "eas-cli@$EAS_CLI_VERSION"
           command -v pod >/dev/null || brew install cocoapods
@@ -360,7 +360,8 @@ jobs:
             ${{ needs.beta.outputs.build_tag }} ${{ needs.beta.outputs.update_tag }}
             ${{ needs.stable_build.outputs.build_tag }} ${{ needs.stable_publish.outputs.update_tag }}
         run: |
-          pattern='^mobile-ios-(build|update)/(beta|stable)/[0-9]+\.[0-9]+\.[0-9]+/[0-9a-f]{40,64}(/[0-9a-f-]{36})?$'
+          release='(beta|stable)/[0-9]+\.[0-9]+\.[0-9]+/[0-9a-f]{40,64}'
+          pattern="^mobile-ios-(build/sdk[0-9]+/$release|update/$release/[0-9a-f-]{36})$"
           for tag in $TAGS; do
             if ! [[ "$tag" =~ $pattern ]]; then
               echo "::error::Refusing to record $tag"
