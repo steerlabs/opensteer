@@ -5081,6 +5081,7 @@ export class RunnerRuntime {
                       // with their exact code so session recovery and UI classification fire.
                       cause instanceof OpensteerError &&
                         (cause.code === "forbidden" ||
+                          cause.code === "unauthorized" ||
                           cause.code === harnessSessionBrokenFailureCode ||
                           cause.code === harnessUsageLimitFailureCode)
                       ? cause.code

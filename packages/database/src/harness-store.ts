@@ -43,6 +43,8 @@ import {
 import { isDeepStrictEqual } from "node:util";
 
 export interface HarnessInstanceRecord {
+  /** Account lists include unresolved provider refusals, independently of the local catalog. */
+  readonly reportedSignedOut?: boolean;
   readonly config: unknown;
   readonly driverKind: HarnessId;
   readonly enabled: boolean;
@@ -104,6 +106,11 @@ const harnessInstanceColumns = [
   "runtimeRevision",
   "sourceId",
   "stateKind",
+] as const;
+
+const harnessListColumns = [
+  ...harnessInstanceColumns,
+  sql<boolean>`auth_refused_at is not null`.as("reportedSignedOut"),
 ] as const;
 
 function harnessCreateCommandPayload(payload: unknown): {
@@ -317,7 +324,7 @@ export async function listHarnessInstances(
   if (options.environmentIds?.length === 0) return [];
   let query = database
     .selectFrom("harnessInstances")
-    .select(harnessInstanceColumns)
+    .select(harnessListColumns)
     .orderBy("createdAt", "asc")
     .limit(boundedLimit(options.limit ?? 1_000, 1_000));
   if (!options.includeRemoved) query = query.where("removedAt", "is", null);
@@ -338,11 +345,10 @@ export async function listAgentHarnessInstancesForUser(
     readonly id?: HarnessInstanceId;
     readonly limit?: number;
   } = {},
-): Promise<readonly (HarnessInstanceRecord & { readonly reportedSignedOut?: boolean })[]> {
+): Promise<readonly HarnessInstanceRecord[]> {
   let query = database
     .selectFrom("harnessInstances")
-    .select(harnessInstanceColumns)
-    .select(sql<boolean>`auth_refused_at is not null`.as("reportedSignedOut"))
+    .select(harnessListColumns)
     .where("harnessInstances.removedAt", "is", null)
     .where(executionEnvironmentAdmitted(sql.ref("harnessInstances.environmentId"), userId))
     .orderBy("harnessInstances.id", "asc")

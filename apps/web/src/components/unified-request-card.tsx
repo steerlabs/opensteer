@@ -20,6 +20,7 @@ import {
   removedDeviceLabel,
   requestDecision,
   requestedSignIn,
+  signedOutTaskHelp,
 } from "@opensteer/client/host";
 import { turnOnDeviceAccess } from "@opensteer/client/computers";
 import { deviceAccess, isDevicePolicyCapability, type MachineSummary } from "@opensteer/protocol";
@@ -235,7 +236,7 @@ export function UnifiedRequestAction({
         <ActionNote>
           {settlement.authReason === "usage-limit"
             ? "Your task paused because this AI account reached its usage limit. Sign in with another account or switch engines to keep going."
-            : "Your task paused because this AI account needs sign-in. Once signed back in, the task resumes automatically."}
+            : signedOutTaskHelp}
         </ActionNote>
         <div className="unified-ask__actions">
           <button

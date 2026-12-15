@@ -327,6 +327,9 @@ function methodsForSlot(methods: readonly HarnessSetupMethod[], slot?: string) {
   return new Set(methods.map((method) => method.connectionSlot)).size === 1 ? methods : [];
 }
 
+export const signedOutTaskHelp =
+  "Sign back in to continue. If you sign in outside Opensteer and this task stays paused, run a task with this account.";
+
 /** Resolve the exact account using the client's live catalog. Never use the default account. */
 export function requestedSignIn(
   placements: readonly ThreadPlacementOption[],
@@ -733,7 +736,17 @@ export function startAccountSignIn({
     } else if (
       target.kind === "create" &&
       current.status === "ready" &&
-      current.setupMethods.length === 0
+      // An engine can offer reauthentication even when already connected.
+      // Adding it should not restart sign-in unless a method was requested.
+      (current.setupMethods.length === 0 ||
+        (!selectMethod &&
+          current.setupMethods.every((method) =>
+            current.connections.some(
+              (connection) =>
+                connection.status === "connected" &&
+                connection.connectionSlot === method.connectionSlot,
+            ),
+          )))
     ) {
       finish();
     } else if (!environment?.harnessAuthenticationAllowed || current.setupMethods.length === 0) {

@@ -131,7 +131,7 @@ export async function delegationPlacement(
       harness,
     })),
   );
-  const eligible = inspected.flatMap(({ catalog, harness }) => {
+  const matching = inspected.flatMap(({ catalog, harness }) => {
     const match =
       catalog?.status === "ready"
         ? matchModelSelection(catalog.models, wanted.selection, wanted.unlisted)
@@ -140,10 +140,17 @@ export async function delegationPlacement(
   });
   if (request.harnessInstanceId) {
     const named = inspected[0]!;
-    const admitted = eligible[0];
+    const admitted = matching[0];
     if (!admitted) throw placementFailure(environment, wanted, named.harness.name, named.catalog);
     return placement(wanted, admitted);
   }
+  // A person can explicitly retry a refused account. An automatic choice
+  // must not treat its still-ready local catalog as proof of sign-in.
+  const eligible = matching.filter(({ harness }) => !harness.reportedSignedOut);
+  if (!eligible.length && matching.length)
+    throw badRequest(
+      `Sign in to an account that offers ${modelName(wanted)} on ${environment.name}, or name the account with aiAccountId to retry.`,
+    );
   // This source names an arbitrary endpoint, so another account with the same
   // source/model does not establish the same destination or data boundary.
   if (
@@ -186,8 +193,14 @@ export async function delegationPlacement(
  */
 type DelegationEngine = Pick<
   HarnessInstanceRecord,
-  "driverKind" | "enabled" | "environmentId" | "id" | "name" | "runtimeRevision"
-> & { readonly reportedSignedOut?: boolean };
+  | "driverKind"
+  | "enabled"
+  | "environmentId"
+  | "id"
+  | "name"
+  | "runtimeRevision"
+  | "reportedSignedOut"
+>;
 type EngineCatalogStore = Pick<OpensteerStore, "listHarnessCatalogs">;
 interface EngineDiscovery {
   readonly input: Pick<AiAccountListInput, "query" | "aiAccountId" | "cursor">;

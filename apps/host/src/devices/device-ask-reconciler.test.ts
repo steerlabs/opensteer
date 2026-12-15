@@ -655,7 +655,25 @@ describe("classifyHomeAuthFailure", () => {
     ).toBe("signed-out");
   });
 
+  it("recognizes the two ACP sign-in messages from Runners that lost the refusal code", () => {
+    expect(classifyHomeAuthFailure("harness_error", "Sign in to this agent in AI settings.")).toBe(
+      "signed-out",
+    );
+    expect(
+      classifyHomeAuthFailure(
+        "runner_execution_error",
+        "Enter an API key in AI settings before starting this agent.",
+      ),
+    ).toBe("signed-out");
+  });
+
   it("does not misclassify plugin, website, or ordinary network failures as AI engine sign-out", () => {
+    expect(
+      classifyHomeAuthFailure("harness_error", "Sign in to this agent on the plugin website."),
+    ).toBeNull();
+    expect(
+      classifyHomeAuthFailure("harness_error", "Enter an API key in the plugin's settings."),
+    ).toBeNull();
     expect(classifyHomeAuthFailure("harness_error", "Gmail OAuth token expired")).toBeNull();
     expect(
       classifyHomeAuthFailure("harness_error", "Stripe checkout session expired for user"),

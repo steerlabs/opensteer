@@ -347,7 +347,13 @@ export function classifyHomeAuthFailure(
 ): "usage-limit" | "signed-out" | null {
   if (code === harnessUsageLimitFailureCode) return "usage-limit";
   const normalizedCode = code.trim().toLowerCase().replaceAll("-", "_");
-  if (signedOutFailureCodes.has(normalizedCode) || signedOutMessagePattern.test(message)) {
+  // Older ACP Runners replaced the refusal code at both session start and prompt time.
+  if (
+    signedOutFailureCodes.has(normalizedCode) ||
+    signedOutMessagePattern.test(message) ||
+    message.endsWith("Sign in to this agent in AI settings.") ||
+    message.endsWith("Enter an API key in AI settings before starting this agent.")
+  ) {
     return "signed-out";
   }
   return null;

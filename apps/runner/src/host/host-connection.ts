@@ -1013,7 +1013,11 @@ export class ReconnectingHostConnection {
         sink,
         iterator,
         welcome,
-        { supportsHarnessCatalogReconciled, supportsUsageWindowProviderIds, supportsCatalogSignInAge },
+        {
+          supportsHarnessCatalogReconciled,
+          supportsUsageWindowProviderIds,
+          supportsCatalogSignInAge,
+        },
         handlers,
         AbortSignal.any([signal, connectionLifetime.signal]),
       );

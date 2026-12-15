@@ -543,10 +543,7 @@ export class HarnessCatalogReconciliationOwner {
   readonly #dirty = new Map<EnvironmentId, PendingReconciliationRequest>();
   readonly #lifetime = new AbortController();
   readonly #onCommitted:
-    | ((
-        environmentId: EnvironmentId,
-        catalogs: readonly HarnessInstanceCatalog[],
-      ) => void)
+    | ((environmentId: EnvironmentId, catalogs: readonly HarnessInstanceCatalog[]) => void)
     | undefined;
   readonly #onError: (environmentId: EnvironmentId, error: unknown) => void;
   readonly #operations = new Map<EnvironmentId, Promise<void>>();

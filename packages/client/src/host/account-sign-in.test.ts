@@ -72,7 +72,11 @@ function fixture(
   let accounts = options.existing ? [harness] : [];
   if (options.duplicate)
     accounts = [{ ...harness, id: duplicateId, enabled: !options.disabledDuplicate }, ...accounts];
-  const connection = { status: "connected", accountLabel: "person@example.com" };
+  const connection = {
+    status: "connected",
+    connectionSlot: "primary",
+    accountLabel: "person@example.com",
+  };
   const makeCatalog = (status = options.catalogStatus ?? "authentication-required") => ({
     capturedAt: new Date().toISOString(),
     harnessInstanceId: harness.id,
@@ -667,15 +671,29 @@ describe("account completion", () => {
     },
   );
 
-  it("finishes a freshly created account that is already ready without starting sign-in", async () => {
-    const test = fixture({ catalogStatus: "ready", setupMethods: [] });
-    await flush();
-    expect(test.flow.getState()).toMatchObject({
-      kind: "done",
-      accountLabel: "person@example.com",
+  it.each([{ setupMethods: [] }, { setupMethods: methods.slice(0, 1) }])(
+    "accepts a freshly connected account without repeating sign-in ($setupMethods)",
+    async ({ setupMethods }) => {
+      const test = fixture({ catalogStatus: "ready", setupMethods });
+      await flush();
+      expect(test.flow.getState()).toMatchObject({
+        kind: "done",
+        accountLabel: "person@example.com",
+      });
+      expect([...test.attempts]).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("honors a specific method even if a new account reports that slot connected", async () => {
+    const test = fixture({
+      catalogStatus: "ready",
+      setupMethods: methods.slice(0, 1),
+      selectMethod: () => "device",
     });
-    expect([...test.attempts]).toEqual([]);
-    expect(vi.getTimerCount()).toBe(0);
+    await flush();
+    expect([...test.attempts]).toEqual(["device"]);
+    await test.flow.cancel();
   });
 
   it("waits on preparing catalogs and automatically imports a local credential", async () => {

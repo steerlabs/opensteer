@@ -76,7 +76,7 @@ export function agentHooks(
       const text = isRecord(error) && typeof error.message === "string" ? error.message : "";
       if (needsLogin(error, !(id === "kiro" && context.operation === "prompt")))
         return new OpensteerError({
-          code: "harness_error",
+          code: "unauthorized",
           message: "Sign in to this agent in AI settings.",
         });
       const lost =

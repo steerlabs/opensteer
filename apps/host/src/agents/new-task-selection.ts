@@ -24,10 +24,18 @@ type SelectionStore = Pick<
  * out of automatic choices.
  */
 export function automaticallyEligible(
-  harness: { readonly id: HarnessInstanceId; readonly sourceId: string },
+  harness: {
+    readonly id: HarnessInstanceId;
+    readonly sourceId: string;
+    readonly reportedSignedOut?: boolean;
+  },
   excluded: readonly HarnessInstanceId[],
 ): boolean {
-  return harness.sourceId !== "openai-compatible" && !excluded.includes(harness.id);
+  return (
+    !harness.reportedSignedOut &&
+    harness.sourceId !== "openai-compatible" &&
+    !excluded.includes(harness.id)
+  );
 }
 
 /** The account and model the catalogue picks for a new task on a computer, with none named. */
@@ -50,6 +58,7 @@ export async function automaticTaskDefault(
       isDefault: harness.isDefault,
       sourceId: harness.sourceId,
       enabled: harness.enabled,
+      reportedSignedOut: harness.reportedSignedOut === true,
       removed: harness.removedAt !== null,
       // A new task waits for its computer like any other.
       available: true,
