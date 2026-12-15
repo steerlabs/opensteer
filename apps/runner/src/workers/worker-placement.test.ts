@@ -1094,7 +1094,7 @@ it("only shows placement while checking, then names the actual destination", asy
   expect(progress.mock.calls.flat()).toEqual(["checking", "worker"]);
 });
 
-it("orders one worker at a time and queues overflow until a slot opens", async () => {
+it("orders enough ready workers for the line and queues overflow until a slot opens", async () => {
   const f = fixture();
   f.status.ready = 4;
   f.status.limit = 4;
@@ -1106,7 +1106,7 @@ it("orders one worker at a time and queues overflow until a slot opens", async (
     return f.machine(id);
   });
   const starts = Array.from({ length: 17 }, () => f.place());
-  await vi.waitFor(() => expect(f.client.create).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(f.client.create).toHaveBeenCalledTimes(4));
   const extra = vi.fn();
   void starts[16]!.then(extra);
   expect(extra).not.toHaveBeenCalled();
@@ -1197,6 +1197,97 @@ it("starts no check of an engine while a run waits for room, and gives that run 
   expect(progress.mock.calls.flat()).toEqual(["waiting", "local"]);
   await f.pool.shutdown();
 });
+
+it("boots siblings concurrently, frees a cancelled reservation and shuts down during SSH", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.status.ready = f.status.limit = 1;
+  const stop = new AbortController();
+  f.start.mockImplementation(() => ({
+    ready: new Promise(() => {}),
+    close: f.close,
+    wrap: f.input.contain,
+  }));
+  const first = f.pool.place({ ...f.input, signal: stop.signal });
+  const rest = [f.place(), f.place()];
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.start).toHaveBeenCalledTimes(2);
+  stop.abort();
+  expect(await first).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(250);
+  expect(f.start).toHaveBeenCalledTimes(3);
+  expect(f.close).toHaveBeenCalledOnce();
+  await f.pool.shutdown();
+  expect(await Promise.all(rest)).toEqual([undefined, undefined]);
+  expect(f.close).toHaveBeenCalledTimes(3);
+  expect(f.client.release).toHaveBeenCalledOnce();
+});
+
+it("requeues one short bootstrap, then waits locally only to the original deadline", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const progress = vi.fn();
+  f.start.mockImplementation((input) => {
+    input.memory!.sample("", workerReserve);
+    return {
+      ready: new Promise<void>((resolve) => setTimeout(resolve, 1200)),
+      close: f.close,
+      wrap: f.input.contain,
+    };
+  });
+  const run = f.pool.place({ ...f.input, progress });
+  await vi.advanceTimersByTimeAsync(capacityWaitMs - 1);
+  expect(f.start).toHaveBeenCalledTimes(2);
+  expect(f.close).toHaveBeenCalledTimes(2);
+  expect(f.client.release).toHaveBeenCalledTimes(2);
+  expect(progress).toHaveBeenLastCalledWith("waiting");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await run).toBeUndefined();
+  expect(progress).toHaveBeenLastCalledWith("local");
+  expect(f.pool.memory.required("test")).toBe(computerReserve + 2 * allowance);
+});
+
+it("uses a successful attachment when its sibling fails in the same tick", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.status.limit = 2;
+  vi.mocked(f.client.create).mockRejectedValueOnce(new Error("unavailable"));
+  const pending = [f.place(), f.place(), f.place()];
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.start).toHaveBeenCalledTimes(3);
+  expect(f.client.release).toHaveBeenCalledOnce();
+  const runs = await Promise.all(pending);
+  await Promise.all(runs.map((run) => run!.finish(false)));
+  await f.pool.shutdown();
+});
+
+it.each([
+  { ready: 2, runs: 10, memoryMiB: 4096 },
+  { ready: 4, runs: 5, memoryMiB: 16384 },
+])(
+  "limits orders to ready supply and queued demand, then closes them on shutdown ($runs runs)",
+  async ({ ready, runs, memoryMiB }) => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.status.ready = ready;
+    f.status.limit = 4;
+    f.status.worker = { memoryMiB, vcpus: 1 };
+    const gate = Promise.withResolvers<void>();
+    vi.mocked(f.client.create).mockImplementation(async (id) => {
+      await gate.promise;
+      return f.machine(id);
+    });
+    const pending = Array.from({ length: runs }, () => f.place());
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(f.client.create).toHaveBeenCalledTimes(2);
+    await f.pool.shutdown();
+    gate.resolve();
+    await Promise.all(pending);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.start).not.toHaveBeenCalled();
+    expect(f.client.release).toHaveBeenCalledTimes(2);
+  },
+);
 
 it("checks a fresh bootstrap's real headroom before dispatching opening reservations", async () => {
   vi.useFakeTimers();
@@ -1493,7 +1584,7 @@ it("uses all four booting workers as 16 staggered runs grow without oversubscrib
     burst.push(f.pool.place({ ...f.input, runId: createId("run") }));
     await vi.advanceTimersByTimeAsync(100);
   }
-  expect(f.client.create).toHaveBeenCalledOnce();
+  expect(f.client.create).toHaveBeenCalledTimes(4);
   attached.resolve();
   const runs = await Promise.all(burst);
   expect(runs.filter(Boolean)).toHaveLength(16);

@@ -154,8 +154,10 @@ export class WorkerPlacement {
   readonly #reported = new Set<string>();
   readonly #held = new Map<string, Held>();
 
-  readonly #waiting = new Set<() => void>();
-  #opening: { id: string; result: Promise<void>; cold: boolean } | undefined;
+  readonly #waiting = new Map<() => void, string | undefined>();
+  readonly #opening = new Map<string, { result: Promise<void>; cold: boolean }>();
+  #creating = 0;
+  #unreported = 0;
   #status?: Status;
   #checking = false;
   #nextOverflow = 0;
@@ -248,10 +250,13 @@ export class WorkerPlacement {
       Date.now() - this.#failedAt < allowanceCheckMs
     )
       return;
+    // A status includes only creates acknowledged before we asked for it.
+    const confirmed = this.#unreported;
     this.#checking = true;
     try {
       const signal = AbortSignal.any([this.#shutdown.signal, AbortSignal.timeout(3000)]);
       const status = await this.#client.status(signal);
+      this.#unreported -= confirmed;
       this.#status = status;
       this.#checkedAt = Date.now();
       if (status.reason) this.#refusal("status", new PccRefusal(status.reason, false));
@@ -277,9 +282,9 @@ export class WorkerPlacement {
     this.#shutdown.abort();
     return (this.#closing ??= Promise.all([
       ...[...this.#held.values()].map((worker) => this.#retire(worker)),
-      this.#opening &&
-        !this.#held.has(this.#opening.id) &&
-        this.#recovery.release(this.#opening.id),
+      ...[...this.#opening.keys()]
+        .filter((id) => !this.#held.has(id))
+        .map((id) => this.#recovery.release(id)),
     ]).then(() => undefined));
   }
 
@@ -299,7 +304,7 @@ export class WorkerPlacement {
   }
 
   sweep(hold: Hold) {
-    return this.#recovery.sweep(hold, (id) => this.#held.has(id) || this.#opening?.id === id);
+    return this.#recovery.sweep(hold, (id) => this.#held.has(id) || this.#opening.has(id));
   }
 
   async place(input: Request): Promise<PlacedRun | undefined> {
@@ -347,21 +352,32 @@ export class WorkerPlacement {
 
     // Only the head can spend capacity. Cancelling any other request simply
     // removes it. Every deadline starts on arrival, including time in line.
-    const turn = Promise.withResolvers<void>();
-    const wake = () => turn.resolve();
-    this.#waiting.add(wake);
+    let wake: (() => void) | undefined;
+    const leave = () => {
+      if (!wake) return;
+      stopped.removeEventListener("abort", wake);
+      this.#waiting.delete(wake);
+      this.#waiting.keys().next().value?.();
+      wake = undefined;
+    };
     let stage = input.warm ? "warm" : "unsupported-engine";
     let remote = !input.warm && !!input.adapter.workerLaunch;
     let prepared: Prepared | undefined;
-    // Only a contradictory bootstrap excludes a worker for this request.
-    const short = new Set<Held>();
+    let short: Held | undefined;
+    let orderFailed = false;
     try {
-      if (this.#waiting.size > 1) {
-        stopped.addEventListener("abort", wake, { once: true });
-        show("waiting");
-        if (!stopped.aborted) await turn.promise;
-      }
       while (!stopped.aborted) {
+        if (!wake) {
+          const turn = Promise.withResolvers<void>();
+          wake = () => turn.resolve();
+          this.#waiting.set(wake, remote ? input.engine : undefined);
+          if (this.#waiting.size > 1) {
+            stopped.addEventListener("abort", wake, { once: true });
+            show("waiting");
+            if (!stopped.aborted) await turn.promise;
+            continue;
+          }
+        }
         try {
           available = this.#available();
         } catch {
@@ -374,9 +390,9 @@ export class WorkerPlacement {
         const status =
           Date.now() - this.#checkedAt < 2 * allowanceCheckMs ? this.#status : undefined;
         // A ready worker leaves the pool count as soon as we claim it.
-        const ready = this.#opening
-          ? !this.#opening.cold
-          : status && status.ready > 0 && status.active < status.limit && !this.#drain;
+        const ready =
+          [...this.#opening.values()].some((w) => !w.cold) ||
+          (status && status.ready > 0 && status.active < status.limit && !this.#drain);
         if (this.memory.idle && !this.#held.size && !ready && (!remote || this.#status))
           return local("idle", "local");
         if (remaining <= 0 && Date.now() >= this.#nextOverflow) {
@@ -411,22 +427,16 @@ export class WorkerPlacement {
               prepared = { plan, resolvedExecutable, urls };
               continue;
             }
-            const opening = this.#opening;
+            const opening = this.#opening.size;
             const found = await this.#room(input.engine, short, stopped, until);
             stopped.throwIfAborted();
             if (
               Date.now() >= until ||
-              opening !== this.#opening ||
+              opening !== this.#opening.size ||
               (status && status !== this.#status)
             )
               continue;
-            const order =
-              !found &&
-              status &&
-              !this.#drain &&
-              !this.#opening &&
-              Math.max(this.#held.size, status.active) < status.limit &&
-              (ready || !status.poolStarting);
+            const order = !found && !orderFailed && status && !this.#drain && this.#orders(status);
             const layout = found?.worker.layout ?? (order ? status.layout : undefined);
             stage = "private-path";
             if (
@@ -447,6 +457,8 @@ export class WorkerPlacement {
               clearTimeout(worker.idle);
               delete worker.idle;
               worker.starts.add(start);
+              // The reservation covers the engine until its memory shows up.
+              leave();
               input.mark?.("reserveEnd");
               show("checking");
               const result = await this.#launch(
@@ -461,8 +473,9 @@ export class WorkerPlacement {
               );
               if (typeof result !== "string") return result;
               stage = result;
-              remote = stage === "worker-memory" && source !== "new";
-              if (remote) short.add(worker);
+              // Rejoin at the tail with the original deadline. Try one other worker.
+              remote = stage === "worker-memory" && !short;
+              short = worker;
               continue;
             }
             if (order) {
@@ -470,28 +483,31 @@ export class WorkerPlacement {
               stage = "worker-too-small";
               if (!fits(bytes, [], this.memory.estimate(input.engine, bytes), true))
                 throw new Error(stage);
-              const id = randomUUID();
               const deadline = AbortSignal.any([
                 this.#shutdown.signal,
                 AbortSignal.timeout(remaining),
               ]);
-              const result = this.#open(id, deadline, status, !ready, () =>
-                show("checking"),
-              ).finally(() => {
-                this.#opening = undefined;
-              });
-              this.#opening = { id, result, cold: !ready };
+              const cold = !status.ready;
+              for (let i = 0; i < order; i++) {
+                const id = randomUUID();
+                const result = this.#open(id, deadline, status, cold, () =>
+                  show("checking"),
+                ).finally(() => {
+                  this.#opening.delete(id);
+                });
+                this.#opening.set(id, { result, cold });
+              }
             }
             if (!status) stage = "status";
             else if (!status.available) stage = "unavailable";
             else if (!status.limit) stage = "workers-off";
-            else if (short.size) stage = "worker-memory";
+            else if (short) stage = "worker-memory";
             else
               stage =
                 Math.max(status.active, this.#held.size) >= status.limit
                   ? "worker-limit"
                   : "none-ready";
-            if (!this.#opening) void this.#refresh(1000);
+            if (!this.#opening.size || this.#unreported) void this.#refresh(1000);
           } catch (error) {
             if (error instanceof PccRefusal) stage = error.reason;
             remote = false;
@@ -500,8 +516,8 @@ export class WorkerPlacement {
         }
         // A permission expiring while requests wait cannot free local RAM.
         if (!this.#status) return local(stage);
-        const opening = remote && this.#opening;
-        if (!opening || opening.cold) {
+        const opening = remote ? [...this.#opening.values()] : [];
+        if (opening.every((w) => w.cold)) {
           show("waiting");
           if (input.relieve && !this.#relieving)
             this.#relieving = input
@@ -514,28 +530,52 @@ export class WorkerPlacement {
         const tick = delay(remaining > 0 ? Math.min(250, remaining) : 250, stopped).catch(
           () => undefined,
         );
-        if (!opening) await tick;
-        else {
-          workerId = opening.id;
-          try {
-            await Promise.race([tick, opening.result]);
-          } catch (error) {
-            stage = error instanceof PccRefusal ? error.reason : "attach";
-            remote = false;
-          }
+        try {
+          await Promise.race([tick, ...opening.map((w) => w.result)]);
+        } catch (error) {
+          stage = error instanceof PccRefusal ? error.reason : "attach";
+          // A sibling order may have attached in the same tick. Use it
+          // without repeatedly ordering a replacement for the failed one.
+          orderFailed = true;
+          remote = opening.length > 1;
         }
       }
       return local("cancelled");
     } finally {
-      stopped.removeEventListener("abort", wake);
-      this.#waiting.delete(wake);
-      this.#waiting.values().next().value?.();
+      leave();
     }
   }
 
-  async #room(engine: string, short: Set<Held>, signal: AbortSignal, until: number) {
+  #orders(status: Status) {
+    const bytes = status.worker.memoryMiB * 1024 ** 2;
+    const limit = workerRunLimit(status.worker.vcpus);
+    let needed = 0;
+    let free = 0;
+    let slots = 0;
+    for (const engine of this.#waiting.values()) {
+      if (!engine) continue;
+      const cost = this.memory.estimate(engine, bytes);
+      if (!slots || !fits(free, [], cost, true)) {
+        needed++;
+        free = bytes;
+        slots = limit;
+      }
+      free -= cost;
+      slots--;
+    }
+    const pending = this.#creating + this.#unreported;
+    const active = Math.max(status.active + pending, this.#held.size + this.#opening.size);
+    // With an empty pool, confirm each cold order before spending again.
+    const supply = status.ready || (status.poolStarting ? 0 : 1);
+    return Math.max(
+      0,
+      Math.min(needed - this.#opening.size, status.limit - active, supply - pending),
+    );
+  }
+
+  async #room(engine: string, short: Held | undefined, signal: AbortSignal, until: number) {
     for (const worker of this.#held.values()) {
-      if (this.#drain || short.has(worker) || worker.starts.size >= worker.limit) continue;
+      if (this.#drain || worker === short || worker.starts.size >= worker.limit) continue;
       if (worker.checkingIdle) await bounded(worker.checkingIdle, signal, until);
       if (!accepting(worker)) continue;
       const bytes = this.memory.estimate(engine, worker.bytes);
@@ -658,7 +698,11 @@ export class WorkerPlacement {
 
       // MemAvailable can fall between reservation and the launch frame.
       const free = start.memory.availableBefore;
-      if (free !== undefined && !fits(free, worker.starts, 0, true)) {
+      // Earlier reservations and any sibling already admitted take priority.
+      const starts = [...worker.starts];
+      const index = starts.indexOf(start);
+      const prior = starts.filter((other, i) => i < index || !!other.slot);
+      if (free !== undefined && !fits(free, prior, start.bytes, true)) {
         stage = "worker-memory";
         throw new Error(stage);
       }
@@ -720,8 +764,11 @@ export class WorkerPlacement {
     try {
       const attach = cold ? signal : AbortSignal.any([signal, AbortSignal.timeout(attachMs)]);
 
-      let machine = await this.#client.create(id, seconds, attach);
-      void this.#refresh(0);
+      this.#creating++;
+      let machine = await this.#client.create(id, seconds, attach).finally(() => {
+        this.#unreported++;
+        if (--this.#creating === 0) void this.#refresh(0);
+      });
       if (!cold) connecting();
       while (machine.state === "starting" || machine.state === "unavailable") {
         machine = await this.#client.wait(
@@ -754,7 +801,8 @@ export class WorkerPlacement {
       }, allowanceCheckMs).unref();
       this.#renew(worker, seconds);
 
-      if (!this.#waiting.size && !cold) void this.#retire(worker);
+      if (!this.#waiting.size && (!cold || [...this.#held.values()].some((other) => other.idle)))
+        void this.#retire(worker);
       else worker.idle = setTimeout(() => void this.#retire(worker), idleMs).unref();
     } catch (error) {
       this.#refusal(id, error);
