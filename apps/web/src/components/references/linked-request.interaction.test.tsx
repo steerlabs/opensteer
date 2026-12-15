@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, RouterProvider, useLocation } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
-import type { Request } from "@opensteer/core";
+import { createId, RequestSchema, type Request } from "@opensteer/core";
 import type { HostClient } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import { useLinkedRequest } from "./linked-request.js";
@@ -99,4 +99,65 @@ it("hands a pending Request to be answered where it is", async () => {
   const { onPending } = await openLink(pending);
   expect(onPending).toHaveBeenCalledWith(requestId);
   expect(document.body.querySelector(".ref-request")).toBeNull();
+});
+
+it("opens a linked question in full with its answer files available", async () => {
+  const user = createId("user");
+  const at = "2026-12-15T18:21:00.000Z";
+  const request = RequestSchema.parse({
+    id: requestId,
+    callId: "ask",
+    cancellationReason: null,
+    createdAt: at,
+    originatingOccurrenceId: null,
+    originatingRunId: createId("run"),
+    originatingThreadId: threadId,
+    requestedBy: user,
+    requiredActor: "requester",
+    resolvedAt: at,
+    resolvedBy: user,
+    status: "fulfilled",
+    kind: "person.question",
+    mode: "durable",
+    payload: { kind: "person.question" },
+    presentation: {
+      kind: "form",
+      title: "Inspection",
+      detail: "Review the visit",
+      detailFormat: "plain",
+      fields: [
+        {
+          id: "report",
+          prompt: "Which file?",
+          attachments: true,
+          custom: true,
+          secret: false,
+          multiSelect: false,
+        },
+      ],
+    },
+    response: {
+      kind: "form",
+      answers: { report: ["Yesterday’s"] },
+      attachments: {
+        report: [
+          {
+            type: "artifact",
+            artifactId: "report",
+            name: "report.pdf",
+            mediaType: "application/pdf",
+          },
+        ],
+      },
+    },
+  });
+  await openLink(request);
+  const receipt = document.body.querySelector(".answered-question")!;
+  const title = receipt.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  expect(title.getAttribute("aria-expanded")).toBe("true");
+  expect(receipt.textContent).toContain("Which file?");
+  expect(receipt.querySelector("button.message-attachment")?.textContent).toContain("report.pdf");
+  act(() => title.click());
+  expect(receipt.textContent).not.toContain("Review the visit");
+  expect(receipt.textContent).toContain("Yesterday’s");
 });

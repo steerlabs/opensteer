@@ -912,7 +912,8 @@ function RequestPanel({
       )}
       <div className="action-panel__content" data-scroll-edges="" ref={contentRef}>
         {detail && !ownHead && (request.kind !== "plugin.input" || surface.denied) ? (
-          <RequestPanelDetail
+          <RequestDetail
+            fold
             key={request.id}
             markdown={
               request.kind === "person.question" &&
@@ -1067,12 +1068,6 @@ function requestIcon(request: Request): IconName | null {
     return "puzzle";
   }
   return "shield";
-}
-
-/** The open Request's detail, folded again for each Request the panel shows. */
-function RequestPanelDetail(props: { markdown: boolean; mono: boolean; text: string }) {
-  const [open, setOpen] = useState(false);
-  return <RequestDetail {...props} onOpenChange={setOpen} open={open} />;
 }
 
 /* ---- Forms: the request's own fields are the input ---- */

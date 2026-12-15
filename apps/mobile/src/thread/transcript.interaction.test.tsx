@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   groupTranscriptEntries,
   placeList,
+  type AnsweredQuestionEntry,
   type DelegationEntry,
   type HostClient,
   type TranscriptFixtureSnapshot,
@@ -440,6 +441,61 @@ describe("a step the Home refused because its Device is asleep", () => {
     render([run, refused("computer_asleep"), command, again]);
     const lines = (text: string) => text.split("Couldn’t reach a device: asleep").length - 1;
     expect(lines(container.textContent ?? "")).toBe(2);
+  });
+});
+
+describe("answered questions", () => {
+  const title = "Schedule a visit";
+  const entry: AnsweredQuestionEntry = {
+    createdAt: "2026-11-19T22:30:00.000Z",
+    id: "request:visit",
+    kind: "request",
+    outcome: "Fulfilled · Answered",
+    question: {
+      outcome: "answered",
+      detail: "Send maintenance a time.",
+      answers: [{ prompt: "Which day?", answer: ["Friday"] }],
+    },
+    requestId: createId("request"),
+    requestKind: "person.question",
+    runId: null,
+    title,
+  };
+
+  it.each([false, true])(
+    "keeps the answer visible while toggling context (conversation=%s)",
+    (conversation) => {
+      const { container, render } = setup(conversation);
+      render([entry]);
+      const toggle = () => container.querySelector("button[aria-expanded]");
+      expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
+      expect(container.textContent).not.toContain("Which day?");
+      expect(container.textContent).not.toContain("Send maintenance");
+      expect(container.textContent).toContain("Friday");
+      expect(
+        container.querySelector('[data-symbol="checkmark.circle"]')?.getAttribute("data-tint"),
+      ).toBe(color.green);
+      press(container, title);
+      render([entry]);
+      expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+      expect(container.textContent).toMatch(/Send maintenance.*Which day.*You answered.*Friday/u);
+      press(container, title);
+      expect(container.textContent).not.toContain("Which day?");
+      expect(container.textContent).toContain("Friday");
+    },
+  );
+
+  it("shows a neutral dismissal with no redundant title or inactive toggle", () => {
+    const { container, render } = setup();
+    render([
+      { ...entry, question: { outcome: "dismissed", answers: [{ prompt: title, answer: [] }] } },
+    ]);
+    expect(container.textContent?.split(title)).toHaveLength(2);
+    expect(container.textContent).toContain("Dismissed");
+    expect(container.querySelector("button")).toBeNull();
+    expect(container.querySelector('[data-symbol="stop.circle"]')?.getAttribute("data-tint")).toBe(
+      color.muted,
+    );
   });
 });
 

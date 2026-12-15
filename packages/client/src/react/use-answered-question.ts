@@ -1,51 +1,58 @@
 import { answeredQuestion, type AnsweredQuestion } from "@opensteer/core";
 import { useCallback, useState } from "react";
 import type { HostClient } from "../host/client.js";
+import { answeredQuestionContent } from "../host/conversation-presentation.js";
 import { useHostRead } from "./use-host-read.js";
 
-/**
- * Where an answered question's whole record stands: the thread's copy alone,
- * being read, read whole, gone from the Host, or not read.
- */
-export type AnsweredQuestionRead = "preview" | "loading" | "whole" | "unavailable" | "failed";
-
-/**
- * An answered question as its thread row shows it: the record the thread
- * carries, read whole from its Request once the reader opens one cut to fit.
- */
-export function useAnsweredQuestion(input: {
-  readonly client: HostClient | null;
-  readonly threadId: string | null;
-  readonly requestId: string;
+/** A thread can carry an excerpt. A linked Request already has the whole record. */
+export interface AnsweredQuestionViewProps {
+  readonly answeredAt: string;
+  readonly title: string;
   readonly question: AnsweredQuestion;
   readonly open: boolean;
-}): {
-  readonly question: AnsweredQuestion;
-  readonly read: AnsweredQuestionRead;
-  readonly reload: () => void;
-} {
-  const { client, threadId, requestId, question, open } = input;
-  // Once opened, the whole record stays read, so folding it again costs no new read.
-  const [asked, setAsked] = useState(false);
-  if (open && !asked) setAsked(true);
-  const reads = asked && question.truncated === true && client !== null && threadId !== null;
+  readonly onToggle: () => void;
+  readonly source?: {
+    readonly client: HostClient | null;
+    readonly threadId: string | null;
+    readonly requestId: string;
+  };
+}
+
+/** Read a cut record on first expansion. Keep the read across folds, but
+ * always return to the thread's compact preview when the reader closes it. */
+export function useAnsweredQuestion({ question, title, open, source }: AnsweredQuestionViewProps) {
+  const { client, threadId, requestId } = source ?? {};
+  const cut = question.truncated === true;
+  const [openedId, setOpenedId] = useState(open ? requestId : undefined);
+  if (cut && open && openedId !== requestId) setOpenedId(requestId);
   const load = useCallback(async () => {
-    const request = await client!.readRequest(threadId!, requestId);
+    if (!client || !threadId || !requestId) return null;
+    const request = await client.readRequest(threadId, requestId);
     return request ? answeredQuestion(request) : null;
   }, [client, threadId, requestId]);
-  const whole = useHostRead(reads ? load : null, JSON.stringify([threadId, requestId]), client);
-  const read: AnsweredQuestionRead = !reads
-    ? "preview"
-    : whole.status === "ready"
-      ? whole.data
-        ? "whole"
-        : "unavailable"
+  const enabled = cut && !!client && !!threadId && !!requestId && openedId === requestId;
+  const whole = useHostRead(
+    enabled ? load : null,
+    JSON.stringify([threadId, requestId]),
+    client ?? null,
+  );
+  const full = open && whole.status === "ready" ? whole.data : null;
+  const shown = full ?? question;
+  const content = answeredQuestionContent(shown, title, open);
+  const missing = open && cut && !full;
+  const issue = !missing
+    ? null
+    : !enabled || whole.status === "ready"
+      ? "The whole question is no longer available."
       : whole.status === "failed"
-        ? "failed"
-        : "loading";
+        ? "Couldn’t load the whole question."
+        : "Loading the whole question…";
   return {
-    question: open && read === "whole" ? whole.data! : question,
-    read,
-    reload: whole.reload,
+    ...content,
+    expandable: cut || content.expandable,
+    plain: shown.detailFormat === "plain",
+    excerpt: shown.truncated === true,
+    issue,
+    retry: missing && whole.status === "failed" ? whole.reload : null,
   };
 }
