@@ -171,7 +171,7 @@ test("fails closed on missing tags or an unreadable API", async (t) => {
 test("a candidate may close gaps but cannot swap one for a different app or Home", (t) => {
   const { root, old, current, commit, releases } = fixture(t);
   const bridge = commit(80, 67);
-  const check = (surface, sha) => checkCandidate(surface, sha, root, releases);
+  const check = (surface, sha) => checkCandidate(surface, sha, root, releases, []);
   for (const { surface } of releases) check(surface, bridge);
   check("ios-testflight", current);
   assert.throws(() => check("ios-app-store", current), /ios-app-store -> desktop-stable/);
@@ -184,7 +184,7 @@ test("a candidate may close gaps but cannot swap one for a different app or Home
   closed[0] = releases[0];
   assert.deepEqual(releasedApiGaps(closed), []);
   assert.throws(
-    () => checkCandidate("ios-testflight", current, root, closed),
+    () => checkCandidate("ios-testflight", current, root, closed, []),
     /ios-testflight -> desktop-stable/,
   );
 });
