@@ -37,7 +37,8 @@
   "submit": {
     "beta": {
       "ios": {
-        "ascAppId": "6790934479"
+        "ascAppId": "6790934479",
+        "groups": ["Internal Testers"]
       },
       "android": {
         "track": "internal",

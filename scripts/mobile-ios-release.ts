@@ -38,7 +38,7 @@ import { deriveReleaseVersion } from "./release-version.cjs";
  * bundle beta ran.
  *
  * Git tags record what shipped, because `eas build --local` builds are not listed by EAS:
- *   mobile-ios-build/<track>/<version>/<fingerprint>           a binary uploaded to App Store Connect
+ *   mobile-ios-build/sdk<major>/<track>/<version>/<fingerprint>           a binary uploaded to App Store Connect
  *   mobile-ios-update/<track>/<version>/<fingerprint>/<group>  an update group published to <track>
  * Each points at the commit it came from; <version> is that commit's (`scripts/release-version.cjs`).
  */
@@ -73,8 +73,13 @@ export function compareVersions(a: string, b: string): number {
 
 // ---- What shipped: release tags ----
 
+// A new SDK floor requires fresh binaries on both tracks, even for identical JS runtimes.
+// Unqualified legacy tags cannot attest to the SDK. Keep OTA fingerprints and update tags intact.
+const IOS_SDK_MAJOR = 27;
+const BUILD_PREFIX = `mobile-ios-build/sdk${IOS_SDK_MAJOR}`;
+
 export function buildTag(track: IosTrack, version: string, fingerprint: string): string {
-  return `mobile-ios-build/${track}/${version}/${fingerprint}`;
+  return `${BUILD_PREFIX}/${track}/${version}/${fingerprint}`;
 }
 
 export function updateTag(
@@ -106,7 +111,7 @@ export type ReleaseRecord =
 const VERSION_SEGMENT = "(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)";
 const FINGERPRINT_SEGMENT = "[0-9a-f]{40,64}";
 const BUILD_TAG = new RegExp(
-  `^mobile-ios-build/(beta|stable)/(${VERSION_SEGMENT})/(${FINGERPRINT_SEGMENT})$`,
+  `^${BUILD_PREFIX}/(beta|stable)/(${VERSION_SEGMENT})/(${FINGERPRINT_SEGMENT})$`,
   "u",
 );
 const UPDATE_TAG = new RegExp(
@@ -380,6 +385,8 @@ export function planRelease(
       return { kind: "skip", reason: `Beta ${last.version} already includes ${sha.slice(0, 9)}` };
     }
     if (
+      // An SDK migration alone must reach the binary check, even with no app path changes.
+      hasBinary(tags, "beta", last.fingerprint) &&
       git.isAncestor(lastSha, sha) &&
       git.changedPaths(lastSha, sha, git.inputPaths()).length === 0
     ) {
@@ -427,7 +434,9 @@ interface EasBuildProfile {
 
 export interface EasJson {
   readonly build?: Readonly<Record<string, EasBuildProfile>>;
-  readonly submit?: Readonly<Record<string, { readonly ios?: { readonly ascAppId?: unknown } }>>;
+  readonly submit?: Readonly<
+    Record<string, { readonly ios?: { readonly ascAppId?: unknown; readonly groups?: unknown } }>
+  >;
 }
 
 /** A build profile as EAS resolves it: `extends` chains, with `env` merged, the child winning. */
@@ -515,11 +524,14 @@ export function releaseEnv(input: {
 
 /** `eas submit` cannot ask which App Store Connect app to upload to on a runner. */
 export function assertSubmitProfileReady(easJson: EasJson, profile: string): void {
-  const ascAppId = easJson.submit?.[profile]?.ios?.ascAppId;
+  const { ascAppId, groups } = easJson.submit?.[profile]?.ios ?? {};
   if (typeof ascAppId !== "string" || !/^[0-9]+$/u.test(ascAppId)) {
     throw new Error(
       `apps/mobile/eas.json submit.${profile}.ios.ascAppId must be the App Store Connect app's numeric Apple ID (App Store Connect → App Information)`,
     );
+  }
+  if (profile === "beta" && (!Array.isArray(groups) || !groups.includes("Internal Testers"))) {
+    throw new Error("apps/mobile/eas.json submit.beta.ios.groups must include Internal Testers");
   }
 }
 
@@ -545,6 +557,27 @@ export interface BuiltIosApp {
   readonly infoPlist: Readonly<Record<string, unknown>>;
 }
 
+function sdkMajor(version: unknown): number {
+  const match = typeof version === "string" && /^([1-9][0-9]*)(?:\.[0-9]+){0,2}$/u.exec(version);
+  return match ? Number(match[1]) : 0;
+}
+
+function checkToolchain(): void {
+  const xcode = execFileSync("xcodebuild", ["-version"], { encoding: "utf8" }).trim();
+  const sdk = execFileSync("xcrun", ["--sdk", "iphoneos", "--show-sdk-version"], {
+    encoding: "utf8",
+  }).trim();
+  console.log(`${xcode}\niPhoneOS SDK ${sdk}`);
+  verifyToolchain(xcode, sdk);
+}
+
+export function verifyToolchain(xcode: string, sdk: string): void {
+  const version = /^Xcode (\S+)/u.exec(xcode)?.[1];
+  if (sdkMajor(version) !== IOS_SDK_MAJOR || sdkMajor(sdk) !== IOS_SDK_MAJOR) {
+    throw new Error(`Expected Xcode ${IOS_SDK_MAJOR} and iOS SDK ${IOS_SDK_MAJOR}`);
+  }
+}
+
 export function verifyBuiltIosApp(
   app: BuiltIosApp,
   expected: {
@@ -562,6 +595,22 @@ export function verifyBuiltIosApp(
     );
   }
   verifyExpoUpdatesPlist(app.expoPlist, expected);
+  const { DTPlatformVersion, DTSDKName, UIDeviceFamily } = app.infoPlist;
+  if (
+    sdkMajor(DTPlatformVersion) < IOS_SDK_MAJOR ||
+    DTSDKName !== `iphoneos${String(DTPlatformVersion)}`
+  ) {
+    throw new Error(
+      `Expected iPhoneOS SDK ${IOS_SDK_MAJOR} or newer, got DTPlatformVersion=${String(DTPlatformVersion)}, DTSDKName=${String(DTSDKName)}`,
+    );
+  }
+  if (
+    !Array.isArray(UIDeviceFamily) ||
+    !UIDeviceFamily.includes(1) ||
+    !UIDeviceFamily.includes(2)
+  ) {
+    throw new Error("UIDeviceFamily must include iPhone (1) and iPad (2) for unfolded iPhone Duo");
+  }
   if (app.infoPlist["CFBundleIdentifier"] !== IOS_BUNDLE_IDENTIFIER) {
     throw new Error(
       `The built app's bundle ID was ${String(app.infoPlist["CFBundleIdentifier"])}, expected ${IOS_BUNDLE_IDENTIFIER}`,
@@ -797,7 +846,17 @@ function buildAndSubmit(setup: TrackSetup, fingerprint: string): void {
       certificatePem: setup.signing.certificatePem,
     });
     eas(
-      ["submit", "--platform", "ios", "--profile", setup.track, "--path", ipa, "--non-interactive"],
+      [
+        "submit",
+        "--platform",
+        "ios",
+        "--profile",
+        setup.track,
+        "--path",
+        ipa,
+        "--wait",
+        "--non-interactive",
+      ],
       setup.env,
     );
   } finally {
@@ -871,7 +930,7 @@ function beta(): void {
   output({ update_tag: updateTag("beta", setup.version, fingerprint, published.group) });
   summary(
     built
-      ? `:package: Built ${setup.version} for TestFlight (fingerprint \`${fingerprint}\`) and published its update group \`${published.group}\`. Testers get it once App Store Connect finishes processing the build.`
+      ? `:package: Built ${setup.version} for TestFlight (fingerprint \`${fingerprint}\`) and published its update group \`${published.group}\`. Requested TestFlight distribution to Internal Testers through EAS Submit.`
       : `:white_check_mark: Published ${setup.version} to beta as update group \`${published.group}\` (fingerprint \`${fingerprint}\`).`,
   );
 }
@@ -952,6 +1011,7 @@ function fingerprint(): void {
 
 const commands: Record<string, () => void> = {
   plan,
+  "check-toolchain": checkToolchain,
   beta,
   "stable-build": stableBuild,
   "stable-publish": stablePublish,
@@ -962,6 +1022,7 @@ const usage = [
   "Usage: node scripts/mobile-ios-release.ts <command>",
   "",
   "  plan            MODE=auto|build-beta|promote-stable [SOURCE_SHA] [BETA_VERSION] [STORE_BUILD]",
+  "  check-toolchain verify Xcode and the device SDK                (macOS)",
   "  beta            SHA VERSION [FORCE_BUILD=true]                  (macOS)",
   "  stable-build    SHA VERSION FINGERPRINT                         (macOS)",
   "  stable-publish  SHA VERSION FINGERPRINT GROUP",

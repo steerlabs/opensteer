@@ -23,6 +23,7 @@ import {
   trackRecords,
   updateTag,
   verifyBuiltIosApp,
+  verifyToolchain,
   workspaceGlobs,
   type EasJson,
   type ReleaseGit,
@@ -69,7 +70,7 @@ function history(options: {
 describe("release tags", () => {
   it("round-trips builds and updates, and ignores anything else", () => {
     const build = buildTag("beta", "0.1.7", fpA);
-    expect(build).toBe(`mobile-ios-build/beta/0.1.7/${fpA}`);
+    expect(build).toBe(`mobile-ios-build/sdk27/beta/0.1.7/${fpA}`);
     expect(parseReleaseTag(build)).toStrictEqual({
       kind: "build",
       tag: build,
@@ -82,9 +83,9 @@ describe("release tags", () => {
     expect(parseReleaseTag(update)).toMatchObject({ kind: "update", group: groupA });
     for (const other of [
       "v0.1.7",
-      `mobile-ios-build/production/0.1.7/${fpA}`,
-      `mobile-ios-build/beta/0.1/${fpA}`,
-      `mobile-ios-build/beta/0.1.7/xyz`,
+      `mobile-ios-build/sdk27/production/0.1.7/${fpA}`,
+      `mobile-ios-build/sdk27/beta/0.1/${fpA}`,
+      `mobile-ios-build/sdk27/beta/0.1.7/xyz`,
       `mobile-ios-update/beta/0.1.7/${fpA}`,
       `mobile-ios-update/beta/0.1.7/${fpA}/not-a-group`,
     ]) {
@@ -129,7 +130,7 @@ describe("planning a release", () => {
   });
 
   it("ships beta when the app changed since the last beta, and skips when nothing it is made of did", () => {
-    const tags = [updateTag("beta", "0.1.5", fpA, groupA)];
+    const tags = [buildTag("beta", "0.1.4", fpA), updateTag("beta", "0.1.5", fpA, groupA)];
     expect(
       planRelease({ mode: "auto", sourceSha: sha(8) }, history({ head: 8, tags })),
     ).toMatchObject({
@@ -146,6 +147,28 @@ describe("planning a release", () => {
     ).toStrictEqual({
       kind: "skip",
       reason: "Nothing the iPhone app is built from changed since beta 0.1.5",
+    });
+  });
+
+  it("rebuilds each track once for a new SDK even with unchanged inputs and OTA runtime", () => {
+    const tags = [
+      `mobile-ios-build/beta/0.1.4/${fpA}`,
+      `mobile-ios-build/sdk26/stable/0.1.4/${fpA}`,
+      updateTag("beta", "0.1.5", fpA, groupA),
+    ];
+    const git = history({ head: 8, tags, changed: () => [] });
+    expect(hasBinary(tags, "beta", fpA)).toBe(false);
+    expect(planRelease({ mode: "auto", sourceSha: sha(8) }, git)).toMatchObject({ kind: "beta" });
+    tags.push(buildTag("beta", "0.1.8", fpA), updateTag("beta", "0.1.8", fpA, groupB));
+    expect(planRelease({ mode: "auto", sourceSha: sha(9) }, git)).toMatchObject({ kind: "skip" });
+    expect(planRelease({ mode: "promote-stable" }, git)).toMatchObject({
+      needsBinary: true,
+      group: groupB,
+    });
+    tags.push(buildTag("stable", "0.1.8", fpA));
+    expect(planRelease({ mode: "promote-stable" }, git)).toMatchObject({
+      needsBinary: false,
+      group: groupB,
     });
   });
 
@@ -337,10 +360,18 @@ describe("eas.json", () => {
     expect(() => assertSubmitProfileReady({ submit: { beta: { ios: {} } } }, "beta")).toThrow(
       "submit.beta.ios.ascAppId",
     );
-    expect(() =>
-      assertSubmitProfileReady({ submit: { beta: { ios: { ascAppId: "6741234567" } } } }, "beta"),
-    ).not.toThrow();
-    for (const track of IOS_TRACKS) expect(easJson.submit?.[track]).toBeDefined();
+    for (const track of IOS_TRACKS) assertSubmitProfileReady(easJson, track);
+    expect(easJson.submit?.["beta"]?.ios?.groups).toEqual(["Internal Testers"]);
+    expect(easJson.submit?.["stable"]?.ios?.groups).toBeUndefined();
+  });
+
+  it("refuses beta submission without the internal TestFlight group", () => {
+    for (const groups of [undefined, [], "Internal Testers", ["Other"]]) {
+      const ios = { ascAppId: "6741234567", groups };
+      expect(() => assertSubmitProfileReady({ submit: { beta: { ios } } }, "beta")).toThrow(
+        "Internal Testers",
+      );
+    }
   });
 });
 
@@ -437,6 +468,7 @@ describe("a release's environment", () => {
 
   it("is what the app config builds: the commit's version, fingerprinted, with no channel", () => {
     const exp = config({});
+    expect(exp).toMatchObject({ ios: { supportsTablet: true } });
     expect(exp.owner).toBe("opensteer");
     expect(exp.version).toBe("0.1.7");
     expect(exp.runtimeVersion).toStrictEqual({ policy: "fingerprint" });
@@ -534,6 +566,14 @@ describe("what the iPhone app is built from", () => {
   });
 });
 
+describe("the iOS toolchain", () => {
+  it("checks both Xcode and the selected device SDK before building", () => {
+    expect(() => verifyToolchain("Xcode 27.1\nBuild version 27A9275", "27.1")).not.toThrow();
+    expect(() => verifyToolchain("Xcode 26.6", "27.1")).toThrow("Expected Xcode 27");
+    expect(() => verifyToolchain("Xcode 27.1", "26.6")).toThrow("iOS SDK 27");
+  });
+});
+
 describe("a built app", () => {
   const expected = { fingerprint: fpA, version: "0.1.7", projectId, channel: "beta" };
   const app = {
@@ -546,8 +586,36 @@ describe("a built app", () => {
       EXUpdatesLaunchWaitMs: 0,
       EXUpdatesRuntimeVersion: "file:fingerprint",
     },
-    infoPlist: { CFBundleIdentifier: IOS_BUNDLE_IDENTIFIER, CFBundleShortVersionString: "0.1.7" },
+    infoPlist: {
+      DTPlatformVersion: "27.2",
+      DTSDKName: "iphoneos27.2",
+      UIDeviceFamily: [1, 2],
+      CFBundleIdentifier: IOS_BUNDLE_IDENTIFIER,
+      CFBundleShortVersionString: "0.1.7",
+    },
   };
+
+  it.each([
+    { DTPlatformVersion: "26.6", DTSDKName: "iphoneos26.6" },
+    { DTPlatformVersion: "26.6" },
+    { DTSDKName: "iphoneos26.6" },
+    { DTSDKName: "iphonesimulator27.2" },
+    { DTPlatformVersion: "27beta", DTSDKName: "iphoneos27beta" },
+    { DTPlatformVersion: undefined },
+    { DTSDKName: undefined },
+  ])("rejects old or invalid SDK metadata %j", (fields) => {
+    expect(() =>
+      verifyBuiltIosApp({ ...app, infoPlist: { ...app.infoPlist, ...fields } }, expected),
+    ).toThrow("iPhoneOS SDK 27");
+  });
+
+  it("requires both device families as numbers", () => {
+    for (const UIDeviceFamily of [undefined, [1], [2], ["1", "2"], "1,2"]) {
+      expect(() =>
+        verifyBuiltIosApp({ ...app, infoPlist: { ...app.infoPlist, UIDeviceFamily } }, expected),
+      ).toThrow("UIDeviceFamily");
+    }
+  });
 
   it("ships only when it is exactly what the release computed", () => {
     expect(() => verifyBuiltIosApp(app, expected)).not.toThrow();
@@ -650,6 +718,8 @@ describe("the workflow", () => {
     jobs: Record<
       string,
       {
+        "runs-on": string;
+        env?: Record<string, string>;
         environment?: string;
         permissions?: Record<string, string>;
         steps: { run?: string }[];
@@ -658,12 +728,26 @@ describe("the workflow", () => {
   };
   const script = readFileSync(path.join(root, "scripts/mobile-ios-release.ts"), "utf8");
 
+  it.each(["beta", "stable_build"])(
+    "uses the Xcode 27 image default and checks it in %s",
+    (job) => {
+      const build = workflow.jobs[job]!;
+      expect(build["runs-on"]).toBe("xcode-27");
+      expect(build.env).not.toHaveProperty("DEVELOPER_DIR");
+      expect(build.steps.map((step) => step.run).join("\n")).toContain(
+        "node scripts/mobile-ios-release.ts check-toolchain",
+      );
+    },
+  );
+
   it("runs only commands the release script has", () => {
     const commands = Object.values(workflow.jobs)
       .flatMap((job) => job.steps)
       .flatMap((step) => [...(step.run ?? "").matchAll(/mobile-ios-release\.ts ([a-z-]+)/gu)])
       .map((match) => match[1]!);
-    expect(new Set(commands)).toEqual(new Set(["plan", "beta", "stable-build", "stable-publish"]));
+    expect(new Set(commands)).toEqual(
+      new Set(["plan", "check-toolchain", "beta", "stable-build", "stable-publish"]),
+    );
     // Each is a command the script's usage lists.
     for (const command of commands) expect(script).toContain(`"  ${command} `);
   });

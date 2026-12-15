@@ -18,17 +18,19 @@ The iPhone app ships on two tracks of one App Store listing, run by
 
 - **Beta (TestFlight, EAS channel `beta`).** Every main push whose CI succeeds and that changes what
   the app is built from (the app, the workspace packages it depends on, the lockfile and patches).
-  If no TestFlight build has the commit's fingerprint, the release builds one and uploads it first.
+  If no TestFlight build on the required SDK has the commit's fingerprint, the release builds one
+  and submits it to the internal TestFlight group before publishing.
   It then publishes the update to `beta`. Merges that land while a beta release runs ship together
   in the next one, from main's newest commit whose CI passed. To force a TestFlight build, run the
   workflow with `build-beta`.
 - **Stable (App Store, EAS channel `stable`).** Only when you run the workflow with
   `promote-stable` (the newest beta, or the `beta_version` you name), and only after a reviewer of
   the `mobile-stable` environment approves. Stable then gets the beta's exact update group,
-  republished unchanged: what testers ran is what stable users run. If no App Store build has that
-  fingerprint, the release first builds one and uploads it, and you submit it for App Review.
+  republished unchanged: what testers ran is what stable users run. If no App Store build on the
+  required SDK has that fingerprint, the release first builds one and uploads it, and you submit it for App Review.
   `store_build` forces that build, for example after App Review rejects one. Promoting an older
-  beta rolls stable back; every approved promotion republishes, even a beta stable had before.
+  beta rolls stable back. If it needs a new binary, its checkout must support the current
+  toolchain and IPA checks. For older checkouts, see Rolling back below.
 
 Who gets an update and which binaries can run it are kept apart. The channel decides who gets it:
 EAS writes the profile's channel into each build. The fingerprint decides which binaries can run it,
@@ -41,9 +43,14 @@ Versions come from the commit (`0.1.N`, `scripts/release-version.cjs`); EAS coun
 `eas build --local` builds are not listed by EAS, so git tags record what shipped. Each tag points
 at its commit:
 
-- `mobile-ios-build/<track>/<version>/<fingerprint>`: a binary uploaded to App Store Connect.
+- `mobile-ios-build/sdk27/<track>/<version>/<fingerprint>`: a binary uploaded to App Store Connect.
 - `mobile-ios-update/<track>/<version>/<fingerprint>/<group>`: an update group published to the
   track.
+
+Both tracks use the default Xcode on GitHub's `xcode-27` runner. Before submission the release
+checks the IPA for iOS SDK 27 or newer and both iPhone and iPad device families so iPhone Duo
+can run unfolded. The SDK requirement is part of the build tag. Older or unqualified build tags
+cannot suppress a new binary, even when no app files changed. Existing OTA runtimes stay valid.
 
 Fingerprints are computed on the macOS runner that builds, because another OS fingerprints a commit
 differently. Each built `.ipa` is checked before upload: its fingerprint, channel, update URL,
@@ -67,7 +74,10 @@ The workflow does nothing until the `MOBILE_EAS_PROJECT_ID` variable is set.
 4. Create an Expo robot access token and save it as the repository secret `EXPO_TOKEN`. Create the
    GitHub environment `mobile-stable` and give it required reviewers.
 5. In App Store Connect, turn off Apple silicon Mac availability, because the desktop app shares the
-   bundle ID. Create a TestFlight group for testers.
+   bundle ID. Keep the internal TestFlight group named `Internal Testers` and add testers to it.
+   EAS Submit uses `submit.beta.ios.groups` to request distribution explicitly. Automatic
+   distribution is optional. After the first submission, confirm the build lists that group in
+   TestFlight. The workflow waits for EAS Submit and does not read group membership back from Apple.
 6. Answer export compliance once in the app config (`ios.config.usesNonExemptEncryption`). Otherwise
    each TestFlight build waits for the question in App Store Connect.
 7. Optional end-to-end update signing, decided before the first store build, because turning it on
