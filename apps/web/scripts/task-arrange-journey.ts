@@ -187,7 +187,10 @@ function expectSteady(observed: Awaited<ReturnType<typeof rowsAfter>>, what: str
 
 /**
  * Counts React commits, rows added, removed or reordered in the list, and
- * frame intervals and long tasks while a row is lifted during `run`.
+ * frame intervals and long tasks while a row is lifted during `run`. Frame
+ * timing is evidence only, as in the tab-drag journey: a shared runner's frames
+ * say little about the code. What keeps a drag smooth is asserted instead: no
+ * render and no row moved in the DOM while a row is lifted.
  */
 async function observe(page: Page, run: () => Promise<void>) {
   await page.evaluate((selector) => {
@@ -340,7 +343,6 @@ try {
         "rows were added, removed or reordered mid-drag",
       );
       expectThat(motion, motion.renders <= 2, "React rendered while the row was lifted");
-      expectThat(motion, motion.p95 <= 20, "frames were slow while the row was lifted");
       expectSteady(steady, "the drop");
       await shot(page, "drag-down-after.png");
       return { before: before.slice(0, 4), after: after.slice(0, 4), motion, steady };
@@ -522,7 +524,6 @@ try {
         landed.y + landed.height <= view.y + view.height + 1,
       "the drop scrolled the list away from where the task landed",
     );
-    expectThat(motion, motion.p95 <= 20, "frames were slow while the list scrolled under the drag");
     await shot(stress.page, "pushed-down.png");
     return { scrolled, at: after.indexOf(first), motion };
   });
