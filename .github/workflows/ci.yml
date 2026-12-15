@@ -547,6 +547,8 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
           key: gradle-${{ needs.changes.outputs.mobile-android }}-${{ runner.os }}-${{ runner.arch }}-temurin-21.0.10+7.0.LTS-${{ hashFiles('apps/agent-phone/**/*.gradle*', 'apps/agent-phone/**/gradle-wrapper.properties', 'apps/agent-phone/**/gradle.properties', 'apps/agent-phone/**/*.versions.toml', 'apps/agent-phone/**/gradle.lockfile', 'apps/agent-phone/**/verification-metadata.xml', 'pnpm-lock.yaml', 'apps/mobile/modules/**/android/*.gradle') }}
+          # Unrelated workspace lockfile edits can reuse downloaded plugins for this toolchain.
+          restore-keys: gradle-${{ needs.changes.outputs.mobile-android }}-${{ runner.os }}-${{ runner.arch }}-temurin-21.0.10+7.0.LTS-
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
         with:
           cmdline-tools-version: "13114758"
