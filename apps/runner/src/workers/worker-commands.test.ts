@@ -153,6 +153,8 @@ it
         '#!/bin/sh\nif [ "$*" = "-n docker ps -q" ]; then exec docker ps -q; fi\nexec /usr/bin/sudo "$@"\n',
         { mode: 0o700 },
       );
+      // Socket-activated hosts create this only when their own sshd starts.
+      execFileSync("sudo", ["-n", "mkdir", "-p", "/run/sshd"]);
       execFileSync("sudo", ["-n", "/usr/sbin/sshd", "-f", join(root, "sshd_config")]);
       await vi.waitFor(() => expect(existsSync(pid)).toBe(true));
       const known = join(root, "known");
