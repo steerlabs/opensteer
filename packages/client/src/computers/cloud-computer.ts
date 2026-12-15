@@ -2,6 +2,7 @@ import {
   cloudComputerDeleteConfirmation,
   type CloudComputerListResponse,
   type CloudComputerPreparationStep,
+  type CloudComputerReasonCode,
   type CloudComputerView,
 } from "@opensteer/control-plane-protocol";
 import type {
@@ -58,6 +59,8 @@ export interface CloudComputerBrowserIpView {
 export interface CloudComputerDetail {
   readonly id: CloudComputerView["id"];
   readonly status: CloudComputerStatusView;
+  /** The Account's code for `status.reason`, so a screen can word a reason its own way. */
+  readonly reasonCode: CloudComputerReasonCode | null;
   /** Its https address, once it is ready. */
   readonly address: string | null;
   /** The address without its scheme, for a row. */
@@ -71,6 +74,8 @@ export interface CloudComputerDetail {
   readonly renews: string | null;
   /** When its billing lapsed: the day it is deleted, with all on it, unless billing recovers. */
   readonly lapse: string | null;
+  /** That day alone, for a screen that says it without the billing. */
+  readonly lapseDeletesOn: string | null;
   /** The Account's setup steps while preparing; null when it reports none. */
   readonly steps: readonly CloudComputerStepView[] | null;
   readonly canSuspend: boolean;
@@ -113,10 +118,8 @@ function hostOf(address: string): string {
 }
 
 export function cloudComputerDetail(view: CloudComputerView, locale?: string): CloudComputerDetail {
-  const reason =
-    view.status === "suspended" || view.status === "needs_attention"
-      ? (cloudComputerReasonSentence(view.reasonCode) ?? view.reason)
-      : null;
+  const explained = view.status === "suspended" || view.status === "needs_attention";
+  const reason = explained ? (cloudComputerReasonSentence(view.reasonCode) ?? view.reason) : null;
   const status: CloudComputerStatusView =
     view.status === "ready"
       ? { label: cloudWords("cloud.status.running"), tone: "good", reason: null }
@@ -153,6 +156,7 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
   return {
     id: view.id,
     status,
+    reasonCode: explained ? (view.reasonCode ?? null) : null,
     address,
     host: address === null ? null : hostOf(address),
     browserIp,
@@ -163,6 +167,7 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
     lapse: view.lapseDeletesAt
       ? cloudWords("cloud.lapse.deletes", { date: day(view.lapseDeletesAt, locale) })
       : null,
+    lapseDeletesOn: view.lapseDeletesAt ? day(view.lapseDeletesAt, locale) : null,
     steps:
       view.status === "preparing" && view.steps && view.steps.length > 0
         ? view.steps.map((step) => ({

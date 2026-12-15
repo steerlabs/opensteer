@@ -19,6 +19,7 @@ import {
   migrateToLatest,
   migrationProvider,
   pluginFinalCutoverMigrationName,
+  taskArrangementMigrationName,
 } from "./migrations.js";
 import type {
   AppKvTable,
@@ -185,6 +186,12 @@ export function pluginPartsTestMigrationProvider(): MigrationProvider {
   };
 }
 
+/** Later migrations whose schema today's fixtures write, so a history database applies them early. */
+const fixtureSchemaMigrations = new Set<string>([
+  directMessagesMigrationName,
+  taskArrangementMigrationName,
+]);
+
 export async function initializePluginHistory(
   database: Kysely<DatabaseSchema>,
   before = pluginFinalCutoverMigrationName as string,
@@ -194,7 +201,7 @@ export async function initializePluginHistory(
     async getMigrations() {
       return Object.fromEntries(
         Object.entries(await migrationProvider().getMigrations()).filter(
-          ([name]) => name < before || name === directMessagesMigrationName,
+          ([name]) => name < before || fixtureSchemaMigrations.has(name),
         ),
       );
     },

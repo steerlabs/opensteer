@@ -35,9 +35,10 @@ import {
   browserSourceReconnectMigrationName,
   uiRestoreMigrationName,
   hostedPreviewMigrationName,
+  pluginAccountAccessMigrationName,
   guestTabTombstonesMigrationName,
+  taskArrangementMigrationName,
 } from "./migrations.js";
-import { PluginAgentStore } from "./plugin-agent-store.js";
 import { PluginStore } from "./plugin-store.js";
 import { PluginServerStore } from "./plugin-server-store.js";
 import { publishTestPlugin } from "./plugin-publication.test-support.js";
@@ -1516,6 +1517,8 @@ it("cuts over a staged Home, carrying tab membership, transcript references and 
     { migrationName: uiRestoreMigrationName, direction: "Up", status: "Success" },
     { migrationName: guestTabTombstonesMigrationName, direction: "Up", status: "Success" },
     { migrationName: hostedPreviewMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginAccountAccessMigrationName, direction: "Up", status: "Success" },
+    { migrationName: taskArrangementMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await database.selectFrom("personalTabs").select(["kind", "pluginId"]).execute()).toEqual([
     { kind: "plugin", pluginId: id },
@@ -1948,7 +1951,10 @@ it("carries active Runner grants to plugin access, keeps Off, and turns Read-onl
       (${createIntegrationId("grant")}, ${home.userId}, ${installationId}, 'read-write', 'Old write', false, 'revoked', ${home.userId}, now())`.execute(
     database,
   );
-  await new PluginAgentStore(database).setAccess(home.userId, id, "off");
+  // Seed the pre-cutover schema directly. Today's store also writes account_access.
+  await sql`insert into plugin_agent_settings (owner_user_id, plugin_id, access, author, version_authors)
+    values (${home.userId}, ${id}, 'off', 'agent', '{}')
+    on conflict (owner_user_id, plugin_id) do update set access = 'off'`.execute(database);
   await migrateToLatest(database);
   expect(
     await database.selectFrom("pluginAgentSettings").select(["pluginId", "access"]).execute(),
@@ -1997,6 +2003,8 @@ it("turns a plugin the person set to Read-only into All, and holds Off or All af
     { migrationName: uiRestoreMigrationName, direction: "Up", status: "Success" },
     { migrationName: guestTabTombstonesMigrationName, direction: "Up", status: "Success" },
     { migrationName: hostedPreviewMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginAccountAccessMigrationName, direction: "Up", status: "Success" },
+    { migrationName: taskArrangementMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database

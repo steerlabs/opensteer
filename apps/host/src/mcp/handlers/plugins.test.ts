@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import { grantAsHeld } from "@opensteer/database";
+import { opensteer_plugin_list } from "@opensteer/agent-tools/tools";
+import { PluginStore, grantAsHeld } from "@opensteer/database";
 import { agentToolFailureResult } from "@opensteer/agent-tools";
 import { agentToolFailure } from "../agent-tool-failure.js";
 import type { AgentCaller } from "../agent-caller.js";
@@ -23,7 +24,10 @@ it("pages an agent's plugin list once over every entry while names change betwee
   const handlers = new PluginToolHandlers({
     service: { list: async () => [], installed: async () => [] },
     localProviders: { providers: async () => providers() },
-    authority: { admit: () => ({ caller: "agent:test", mode: "automatic" }) },
+    authority: {
+      admit: () => ({ caller: "agent:test", mode: "automatic" }),
+      listingGrant: async () => undefined,
+    },
     settings: { settings: async () => [] },
     // Device data apps are not registry plugins: the registry's inventory holds none of them.
     owner: () => ({ agentInventory: async () => [] }),
@@ -42,6 +46,92 @@ it("pages an agent's plugin list once over every entry while names change betwee
 });
 
 const caller = { kind: "run", userId: "user_1" } as unknown as AgentCaller;
+
+it("reads exactly the editable account selection and limits each visible link to the caller", async () => {
+  const versions = vi.spyOn(PluginStore.prototype, "versionSummaries").mockResolvedValue([]);
+  const pluginId = "mail";
+  const limits = [
+    { accountId: "acc_work", access: "read-write" },
+    { accountId: "acc_personal", access: "read" },
+  ];
+  const grant = {
+    scope: "selected",
+    tasks: false,
+    resources: [
+      {
+        kind: "plugin",
+        target: { kind: "installed", pluginId },
+        access: "read-write",
+        accounts: [{ accountId: "acc_work", access: "read" }],
+      },
+    ],
+  };
+  const list = async (selected: boolean, accounts?: typeof limits, discoverId?: string) => {
+    const handlers = new PluginToolHandlers({
+      store: { database: {} },
+      owner: () => ({
+        agentInventory: async () => [
+          { id: pluginId, name: "Mail", namespace: "mail", sandbox: true },
+        ],
+      }),
+      settings: { settings: async () => [{ pluginId, access: "all", accountAccess: accounts }] },
+      authority: { admit: () => ({}), listingGrant: async () => (selected ? grant : undefined) },
+      service: {
+        installedIfReady: async () => [
+          {
+            plugin: {
+              id: pluginId,
+              name: "Mail",
+              slug: "mail",
+              activeVersion: 1,
+              requirements: { accounts: { mail: { scope: "user", provider: "mail" } } },
+            },
+            readiness: { mail: { state: "usable" } },
+            links: limits.map(({ accountId }) => ({
+              account: accountId,
+              scope: "user",
+              requirement: "mail",
+              current: true,
+            })),
+          },
+        ],
+      },
+    } as unknown as PluginToolHandlers["options"]);
+    const page = await handlers.list({
+      caller,
+      input: discoverId ? {} : { pluginId },
+      ...(discoverId ? { discoveryInput: { id: discoverId } } : {}),
+      operationKey: "list",
+    });
+    return opensteer_plugin_list.output.parse(page).plugins[0]!;
+  };
+  try {
+    expect(await list(false)).toMatchObject({ accountAccess: null });
+    expect(await list(false, [])).toMatchObject({ accountAccess: [], links: [] });
+    for (const access of ["read", "read-write"]) {
+      const selection = [
+        { accountId: "acc_work", access: "read" },
+        { accountId: "acc_personal", access },
+      ];
+      expect(await list(false, selection)).toMatchObject({
+        accountAccess: [...selection].reverse(),
+        links: [
+          { account: "acc_work", access: "read" },
+          { account: "acc_personal", access },
+        ],
+      });
+    }
+    expect(await list(false, limits, "tools.mail")).toHaveProperty("accountAccess");
+    expect(await list(false, limits, "tools.other")).not.toHaveProperty("accountAccess");
+    expect(await list(true, limits, "tools.mail")).not.toHaveProperty("accountAccess");
+    const limited = await list(true, limits);
+    expect(limited).not.toHaveProperty("accountAccess");
+    expect(limited).toMatchObject({ links: [{ account: "acc_work", access: "read" }] });
+    expect(JSON.stringify(limited)).not.toContain("acc_personal");
+  } finally {
+    versions.mockRestore();
+  }
+});
 
 function catalogTool(
   page: { items: unknown[]; cursor: string | null; feed: { status: string } },

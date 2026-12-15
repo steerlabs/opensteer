@@ -2253,9 +2253,10 @@ export class DeviceService {
         definitionId,
         platform: "ios",
         navigation: status?.navigationButtons.map(({ id }) => id) ?? [],
-        actions: (status?.actions ?? []).filter(
-          (action) => action !== "wake" || status?.wake === true,
-        ),
+        actions: [
+          ...(status?.actions ?? []).filter((action) => action !== "wake" || status?.wake === true),
+          ...(status?.unlock === true ? (["unlock"] as const) : []),
+        ],
       };
     }
     return {

@@ -18,6 +18,52 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 const day = 24 * 60 * 60_000;
 
 describeStore("connected agent authentication lifecycle", (it) => {
+  it("preserves hidden account choices on legacy edits and confirms an explicit reset", async ({
+    storeFixture,
+  }) => {
+    const { userId } = await storeFixture.createRunFixture("connection-accounts");
+    const connections = new AgentConnectionStore(storeFixture.database);
+    const plugin = {
+      kind: "plugin",
+      target: { kind: "installed", pluginId: "calendar" },
+      access: "read-write",
+    } as const;
+    const accounts = [{ accountId: "acc_private", access: "read-write" as const }];
+    const prior = { scope: "selected" as const, tasks: true, resources: [{ ...plugin, accounts }] };
+    const created = await connections.create({
+      userId,
+      label: "Calendar",
+      clientName: "Calendar",
+      accessMode: "full-access",
+      resource: "http://localhost/mcp",
+      expiresAt: new Date(Date.now() + 60_000),
+      grant: prior,
+    });
+    await connections.connect(created.id, { accessHash: `hash-${created.id}` });
+    let confirmed = 0;
+    const update = (expectedRevision: number, grant: AgentGrant, resetPluginAccounts?: string[]) =>
+      connections.update(userId, {
+        connectionId: created.id,
+        expectedRevision,
+        grant,
+        ...(resetPluginAccounts ? { resetPluginAccounts } : {}),
+        widens: async () => {
+          confirmed++;
+        },
+      });
+    const legacy = { ...prior, tasks: false, resources: [plugin] };
+    const edited = await update(1, legacy);
+    expect(edited.connection.grant).toEqual({ ...prior, tasks: false });
+    const read = { ...legacy, resources: [{ ...plugin, access: "read" as const }] };
+    const lowered = await update(edited.connection.grantRevision!, read, ["mail"]);
+    expect(lowered.connection.grant).toMatchObject({
+      resources: [{ accounts: [{ accountId: "acc_private", access: "read" }] }],
+    });
+    expect(confirmed).toBe(0);
+    const reset = await update(lowered.connection.grantRevision!, read, ["calendar"]);
+    expect(reset.connection.grant).toEqual(read);
+    expect(confirmed).toBe(1);
+  });
   it("cancels a blocked last-used update and returns its database checkout", async ({
     storeFixture,
   }) => {

@@ -342,7 +342,7 @@ export class DeviceToolHandlers {
         target: named.target,
         targetGeneration: named.generation,
         effect: readOnly ? "read" : "write",
-        calls: code,
+        calls: redactPhonePasscodes(code),
         execute: async (context) => {
           await context.recheck();
           const result = await this.#devices.runAgentComputerCode(
@@ -863,4 +863,34 @@ function requestGuidance(
     case "cancelled":
       return "This request was cancelled. Check current access if the task still needs it.";
   }
+}
+
+/**
+ * Scrubs phone passcodes from connected-agent scripts before they are
+ * persisted in durable operation logs or approval prompts.
+ *
+ * Simple `p.unlock("...")` and `{ type: "unlock", passcode: "..." }` literals
+ * are replaced in-place for readable audit logs; any other JS form that
+ * references `unlock` or `passcode` (bracket access like `p["unlock"]`,
+ * inline comments, variables, or expressions) collapses the entire saved script
+ * to a static placeholder so passcodes cannot leak into durable records.
+ */
+export function redactPhonePasscodes(code: string): string {
+  const scrubbed = code
+    .replace(
+      /(\bunlock\s*\(\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)/gu,
+      '$1"[REDACTED]"',
+    )
+    .replace(
+      /((?:["']?passcode["']?)\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)/gu,
+      '$1"[REDACTED]"',
+    );
+  const residual = scrubbed
+    .replace(/(?:\.|\?\.)\s*unlock\s*\(\s*"\[REDACTED\]"\s*\)/gu, "")
+    .replace(/(?:["']?type["']?)\s*:\s*["']unlock["']/gu, "")
+    .replace(/(?:["']?passcode["']?)\s*:\s*"\[REDACTED\]"/gu, "");
+  if (/unlock|passcode/iu.test(residual)) {
+    return "[redacted phone unlock script]";
+  }
+  return scrubbed;
 }

@@ -1,5 +1,7 @@
-import { projectMachines } from "../../runtime/machines.js";
+import { DefaultsReadOutputSchema } from "@opensteer/agent-tools/outputs";
+import { projectDeviceDrivers, projectMachines } from "../../runtime/machines.js";
 import {
+  readPersonalSettings,
   deviceAccessStates,
   deviceSwitchAdmits,
   grantedDeviceApprovals,
@@ -8,6 +10,7 @@ import {
 import { lentNow, lentPhoneDisplay } from "../lent-now.js";
 import type { z } from "zod";
 import {
+  defaultIdleCompactionPolicy,
   OpensteerError,
   agentGrantAllows,
   type DeviceId,
@@ -42,11 +45,16 @@ export class AdministrationToolHandlers {
   async settingsView(caller: AgentCaller) {
     const store = this.service.dependencies.store;
     await this.service.actor(caller);
-    const [preferences, owner] = await Promise.all([
-      store.getExecutionPreferences(caller.userId),
+    const [{ executionPreferences, settings, quietTaskDays }, owner] = await Promise.all([
+      readPersonalSettings(store.database, caller.userId),
       store.ownerProfile.read(),
     ]);
-    return { ...defaultsView(preferences), ownerName: owner?.name ?? null };
+    return DefaultsReadOutputSchema.parse({
+      ...defaultsView(executionPreferences),
+      ownerName: owner?.name ?? null,
+      quietTaskDays,
+      idleCompactionPolicy: settings?.idleCompactionPolicy ?? defaultIdleCompactionPolicy,
+    });
   }
   /**
    * Whether a new task can start on each of the person's computers for this caller, by its id:
@@ -177,67 +185,16 @@ export class AdministrationToolHandlers {
       })),
       devices: scoped.devices.map((device) => {
         const deviceBindings = drivers.filter((binding) => binding.deviceId === device.id);
-        const selfBinding = deviceBindings.find((binding) => binding.role === "self");
-        const screenBindings = deviceBindings.filter((binding) => binding.role === "screen");
-        const activeScreenId =
-          typeof hub.activeScreenRunnerId === "function"
-            ? hub.activeScreenRunnerId(device.id)
-            : null;
-        const primaryScreen =
-          screenBindings.find(
-            (binding) => binding.runnerId === activeScreenId && binding.detachedAt === null,
-          ) ??
-          screenBindings.find((binding) => binding.detachedAt === null) ??
-          [...screenBindings].sort((a, b) => b.generation - a.generation)[0];
-        const primaryDrivers = [
-          ...(selfBinding ? [selfBinding] : []),
-          ...(primaryScreen ? [primaryScreen] : []),
-        ];
-        const attachedScreenBindings = screenBindings.filter(
-          (binding) => binding.detachedAt === null,
+        const { screenDriver, view } = projectDeviceDrivers(
+          device.id,
+          deviceBindings,
+          hub,
+          (id) => byRunner.get(id)?.name,
         );
-        const visibleScreenBindings = (
-          attachedScreenBindings.length > 0
-            ? attachedScreenBindings
-            : primaryScreen
-              ? [primaryScreen]
-              : []
-        )
-          .sort(
-            (a, b) =>
-              Number(b.runnerId === activeScreenId) - Number(a.runnerId === activeScreenId) ||
-              a.generation - b.generation,
-          )
-          .slice(0, 16);
-        const screenDrivers =
-          typeof hub.screenDriverLiveState === "function"
-            ? visibleScreenBindings.map((binding) => {
-                const live = hub.screenDriverLiveState(device.id, binding.runnerId);
-                return {
-                  runnerId: binding.runnerId,
-                  runnerName: byRunner.get(binding.runnerId)?.name ?? "Computer",
-                  generation: binding.generation,
-                  attached: binding.detachedAt === null,
-                  active: binding.detachedAt === null && live.active,
-                  online: live.online,
-                  transport: live.transport,
-                  ...(live.availability ? { availability: live.availability } : {}),
-                };
-              })
-            : [];
-        const screenDriver = primaryScreen?.detachedAt === null ? primaryScreen : undefined;
         const screenRunner = screenDriver && byRunner.get(screenDriver.runnerId);
         return {
           device,
-          selfRunnerId: selfBinding?.detachedAt === null ? selfBinding.runnerId : null,
-          drivers: primaryDrivers.map((binding) => ({
-            role: binding.role,
-            runnerId: binding.runnerId,
-            generation: binding.generation,
-            attached: binding.detachedAt === null,
-            runnerName: byRunner.get(binding.runnerId)?.name ?? "Computer",
-          })),
-          ...(screenDrivers.length ? { screenDrivers } : {}),
+          ...view,
           screenAsleep:
             !!screenRunner &&
             !screenRunner.revokedAt &&
@@ -416,6 +373,7 @@ export class AdministrationToolHandlers {
 function defaultsView(preferences: z.output<typeof ExecutionPreferencesViewSchema>) {
   const latest = preferences.history[0];
   return {
+    ...(preferences.allowedModels ? { allowedModels: preferences.allowedModels } : {}),
     accessMode: preferences.accessMode,
     selection: latest
       ? {

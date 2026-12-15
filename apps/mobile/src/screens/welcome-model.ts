@@ -31,7 +31,8 @@ export interface WelcomeProps {
 
 export const welcomeCopy = {
   cloudComputer: "Get a Cloud Computer",
-  emptyDetail: "It needs a Mac or a Cloud Computer.",
+  emptyDetail: "It needs a Mac.",
+  emptyDetailWithCloud: "It needs a Mac or a Cloud Computer.",
   emptyTitle: "Opensteer isn't set up yet.",
   mac: "Get Opensteer for Mac",
   opening: "Opening…",
@@ -95,7 +96,8 @@ export function welcomePresentation(props: WelcomeProps): WelcomePresentation {
     const mismatch = provider !== null && hint !== null && hint !== provider;
     return {
       account: null,
-      detail: welcomeCopy.emptyDetail,
+      // A Cloud Computer is named only where the phone offers one (`phoneOffersCloudComputer`).
+      detail: props.onCloudComputer ? welcomeCopy.emptyDetailWithCloud : welcomeCopy.emptyDetail,
       failure: props.failure,
       footer: welcomeCopy.waiting,
       macLink: props.portalOrigin ? `${props.portalOrigin}/mac` : null,

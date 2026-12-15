@@ -386,11 +386,21 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
         payload: new URLSearchParams({ ...appReview, ...fields }).toString(),
       });
     try {
-      // The ordinary sign-in page offers Apple and Google only; the reviewer's
-      // form is at its own address, carrying the same request.
-      const page = await server.inject({ method: "GET", url: "/sign-in?client_id=c&state=s" });
-      expect(page.body).not.toContain("app-review");
-      expect(page.body).not.toContain('type="password"');
+      // The sign-in page folds the reviewer's form under "Sign in with email", carrying the same
+      // request, both to sign in and to confirm it's them (Delete Account asks prompt=login).
+      for (const prompt of ["", "&prompt=login"]) {
+        const page = await server.inject({
+          method: "GET",
+          url: `/sign-in?client_id=c&state=s${prompt}`,
+        });
+        expect(page.statusCode).toBe(200);
+        expect(page.body).toContain(prompt ? "Confirm it’s you" : "Sign in to Opensteer");
+        expect(page.body).toContain('<summary class="fine">Sign in with email</summary>');
+        expect(page.body).toContain(
+          `<form class="form" method="post" action="/sign-in/app-review"><input type="hidden" name="oauth_query" value="client_id=c&amp;state=s${prompt ? "&amp;prompt=login" : ""}">`,
+        );
+      }
+      // The same form at its own address.
       const reviewer = await server.inject({
         method: "GET",
         url: "/sign-in/app-review?client_id=c&state=s",
@@ -519,8 +529,15 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
       store,
     });
     try {
-      const page = await off.inject({ method: "GET", url: "/sign-in" });
-      expect(page.body).not.toContain("Sign in with email");
+      for (const url of ["/sign-in", "/sign-in?client_id=c&state=s&prompt=login"]) {
+        const page = await off.inject({ method: "GET", url });
+        expect(page.statusCode).toBe(200);
+        expect(page.body).not.toContain("Sign in with email");
+        expect(page.body).not.toContain("app-review");
+      }
+      expect((await off.inject({ method: "GET", url: "/sign-in/app-review" })).statusCode).toBe(
+        404,
+      );
       for (const url of ["/sign-in/app-review", "/api/auth/sign-in/app-review"]) {
         const refused = await off.inject({
           method: "POST",

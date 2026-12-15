@@ -116,8 +116,8 @@ export function pointImageName(label: string, format: "jpg" | "png"): string {
 
 /** Pixels in a message are visible to its recipients. Keep connected agents
  * and their task trees out of the personal destination picker. */
-export function pointTasks(list: Pick<TaskList, "working" | "ready">): TaskRow[] {
-  return [...list.working, ...list.ready].filter(
+export function pointTasks(list: Pick<TaskList, "pinned" | "open">): TaskRow[] {
+  return [...list.pinned, ...list.open].filter(
     (row) => row.canBeDone && !row.done && !row.originConnectionId,
   );
 }

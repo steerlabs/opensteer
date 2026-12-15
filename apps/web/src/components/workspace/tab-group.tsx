@@ -16,7 +16,7 @@ import { SurfaceMenuRow } from "../surface-menu.js";
 import { useToast } from "../toast.js";
 import { OccupantMarks } from "./occupant-marks.js";
 import type { TaskDirectory } from "./task-directory.js";
-import type { TabSortHandle } from "./use-tab-sort.js";
+import type { RowSortHandle } from "./use-row-sort.js";
 
 /** The Host's group name limit. */
 const groupNameMaxLength = 80;
@@ -46,7 +46,7 @@ export const TabGroupHeader = memo(function TabGroupHeader({
   /** Its members this device lists, in order. */
   readonly tabIds: readonly TabId[];
   /** Drag-and-drop and ⌘↑/⌘↓ for the whole group. */
-  readonly sort: TabSortHandle;
+  readonly sort: RowSortHandle;
 }) {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const toast = useToast();

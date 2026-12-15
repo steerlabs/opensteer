@@ -1,6 +1,6 @@
 import { textOf } from "../layout/layout-navigation.js";
 import { useWorkspaceRow } from "../voice/workspace-items.js";
-import { MenuView, type MenuComponentRef } from "@expo/ui/community/menu";
+import { MenuView, type MenuComponentRef } from "../ui/platform-menu.js";
 import { formatRelativeTime } from "@opensteer/client/host";
 import {
   isPhoneColorToken,

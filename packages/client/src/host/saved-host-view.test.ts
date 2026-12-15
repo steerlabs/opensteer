@@ -34,7 +34,7 @@ it("saves task subjects without conversation content or authority", () => {
     client.dispose();
   }
 });
-it("bounds Unicode subjects and retains the newest fifty across working, ready and done", () => {
+it("bounds Unicode subjects and keeps the first fifty as the list draws them: pinned, open, then done", () => {
   const client = new MockHostClient({ latencyMs: 0 });
   try {
     const snapshot = client.getSnapshot(),
@@ -55,7 +55,8 @@ it("bounds Unicode subjects and retains the newest fifty across working, ready a
             title: "🌺".repeat(1000),
             listed: true,
             pendingRequests: 0,
-            status: index % 3 === 0 ? "running" : "idle",
+            status: index % 3 === 1 ? "running" : "idle",
+            pinned: index % 3 === 0,
             doneAt: index % 3 === 2 ? new Date().toISOString() : null,
             askedAt: new Date(index * 1000).toISOString(),
           },
@@ -63,7 +64,11 @@ it("bounds Unicode subjects and retains the newest fifty across working, ready a
       },
     });
     expect(tasks).toHaveLength(50);
-    expect(new Set(tasks.map(({ group }) => group)).size).toBe(3);
+    expect(tasks.map(({ group }) => group)).toEqual([
+      ...Array<string>(20).fill("pinned"),
+      ...Array<string>(20).fill("open"),
+      ...Array<string>(10).fill("done"),
+    ]);
     expect(
       tasks.every(
         ({ title }) => new TextEncoder().encode(title).byteLength <= 512 && !title.includes("�"),
@@ -75,7 +80,7 @@ it("bounds Unicode subjects and retains the newest fifty across working, ready a
 });
 it("binds saved rows to the expected Host, epoch and login", () => {
   const scope = {
-    schema: 2 as const,
+    schema: 3 as const,
     epoch: 6,
     hostIdentity: {
       deploymentId: createId("deployment"),

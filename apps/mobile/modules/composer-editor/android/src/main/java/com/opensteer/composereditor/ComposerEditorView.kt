@@ -222,14 +222,16 @@ class ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(co
 
   fun focusEditor() {
     editor.requestFocus()
+    if (!editor.isAttachedToWindow || editor.windowToken == null) return
     val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
     imm?.showSoftInput(editor, 0)
   }
 
   fun blurEditor() {
     editor.clearFocus()
+    val token = editor.windowToken ?: return
     val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-    imm?.hideSoftInputFromWindow(editor.windowToken, 0)
+    imm?.hideSoftInputFromWindow(token, 0)
   }
 
   fun setSelection(start: Int, end: Int) {

@@ -17,7 +17,7 @@ export function phoneDeviceUnavailableDetail(phone: {
   const named = subject[0]!.toUpperCase() + subject.slice(1);
   switch (reason) {
     case "locked":
-      return `Ask the person to unlock ${phone.name} physically, then observe again. Do not enter a passcode.`;
+      return `Use unlock(passcode) on ${phone.name} if the person supplied its passcode, or ask the person to unlock it physically and observe again.`;
     case "not-connected":
       return `${phone.name} is not connected. Set up its screen connection${location}.`;
     case "driver-offline":

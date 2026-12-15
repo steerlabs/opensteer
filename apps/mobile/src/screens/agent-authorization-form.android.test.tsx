@@ -49,6 +49,10 @@ vi.mock("./settings-page-layout.android.js", () => ({
 }));
 vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 24 }) }));
+vi.mock("react-native-worklets", () => ({
+  scheduleOnRN: (fn: (...args: unknown[]) => void, ...args: unknown[]) => fn(...args),
+  scheduleOnUI: (fn: () => void) => fn(),
+}));
 vi.mock("../ui/stacked-layout.js", () => ({ useStackedLayout: () => false }));
 vi.mock("../ui/integration-icon.js", () => ({ RowMarkIcon: () => null }));
 vi.mock("react-native", () => ({
@@ -112,7 +116,8 @@ it("asks for the code on the digits keyboard, warns about two sign-ins, and allo
       );
       field.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(props.code.onChange).toHaveBeenCalledWith("482 913");
+    // Kept as its six digits at the field, before the caller sees it.
+    expect(props.code.onChange).toHaveBeenCalledWith("482913");
     expect(element.textContent).toContain(
       "2 sign-ins for “Grok” are waiting. Enter the code shown where you started.",
     );

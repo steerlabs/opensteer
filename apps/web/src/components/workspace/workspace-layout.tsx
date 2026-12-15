@@ -143,7 +143,7 @@ export function WorkspaceLayout({
   const [yielding, setYielding] = useState(false);
   if (yielding && !docked) setYielding(false);
   // A desktop page stands above the app: the app comes forward for the veil to cover it.
-  const lifted = useNativeBrowserOverlay(yielding && docked);
+  const lifted = useNativeBrowserOverlay(yielding && docked, undefined, "computer-veil");
   const placeSeam = useMemo<SeamBeside>(
     () => ({
       hint: "Release to hide computer",

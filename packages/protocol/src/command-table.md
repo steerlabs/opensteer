@@ -5,7 +5,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 (an Auto answer that differs is shown beside it), (c) a connected agent with `everything`,
 (d) a connected agent with a selected grant. `nf`: not found.
 
-## Tasks, inputs, Requests (25)
+## Tasks, inputs, Requests (26)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -23,6 +23,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `thread.input.lease.release` | same | person-view | nf | nf | nf | nf |  |
 | `thread.input.edit` | waiting input ← `messageId` | identity | ask | ask | ask | nf | refused today: "Only the owner can edit waiting inputs." (`tsvc:344-347`); needs a lease-less edit |
 | `thread.visit` | the person's read marker ← `threadId` | person-view | nf | nf | nf | nf | an agent marking a task read would hide it from the person |
+| `thread.place` | the person's task list ← `threadId`,`after` | person-view | nf | nf | nf | nf | the person arranges their own list; an agent moving tasks would move them out from under the person |
 | `thread.done.set` | task ← `threadId`; `done:true` narrow / `done:false` widen-self | narrow / widen-self | now | now | now | now | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.execution.update` | task's engine account, model ← `threadId`,`harnessInstanceId` | preference | now | now | now | now | `tsvc:263`; X11: the task's later Runs use it, in the task's lineage, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.access.update` | task's mode ← `threadId`,`accessMode` vs stored; lower narrow / higher approve | narrow / approve | now/ask | now/ask | now/ask | now/ask | `server.ts:1906` owner-only |
@@ -39,11 +40,11 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `execution.preferences.remember` | new-task defaults ← `selection`,`accessMode` (mode above the caller's own is approve) | preference / approve | now/ask | ask | now/ask | nf | `admin-svc:369`; review G2: raising the mode new tasks start in lifts a gate (`packages/database/src/harness-store.ts:1098-1131`); D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
+| `execution.preferences.remember` | execution defaults and model access ← `selection`,`accessMode`,`allowedModels` | preference / approve | now/ask | ask | now/ask | nf | `admin-svc:369`; review G2: raising the mode new tasks start in lifts a gate (`packages/database/src/harness-store.ts:1098-1131`); D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `viewer.timeZone.update` | the person's time zone | preference | now | ask | now | nf | echoes only, stores nothing (`admin-svc:366-367`) |
 | `viewer.quietTasks.update` | quiet-task days | preference | now | ask | now | nf | `admin-svc:342` |
 | `viewer.name.update` | the owner's display name | identity | ask | ask | ask | nf | refused today (`admin-svc:135-137`) |
-| `settings.idleCompaction.set` | Claude idle compaction policy | preference | now | ask | now | nf | refused today (`admin-svc:130-134`) and its store write takes no identity (`admin-svc:334-340`) |
+| `settings.idleCompaction.set` | Claude idle compaction policy | preference | now | ask | now | nf | the shared settings read returns the policy after the write |
 | `notification.preview.register` | this client's notification key ← `installationId`,`keyId` + session | person-view | nf | nf | nf | nf | device key of the person's own client |
 
 ## Engines (13)
@@ -74,7 +75,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `machine.access.session.stop` | a device shell session ← `sessionId` | narrow | now | ask | now | nf | `admin-svc:577`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `machine.session.bind` | binds this client's session to its device ← signed `proof` | person-view | nf | nf | nf | nf | device-bound proof (`server.ts:2329`) |
 | `machine.notice.dismiss` | dismisses a connected-device notice ← `machineId` | person-view | nf | nf | nf | nf | person-only notice dismissal (`server.ts`) |
-| `iphone.screen.attach` | an iPhone screen driver ← `machineId` | identity | ask | ask | ask | nf | the person's identity: every agent asks; approved, it pairs as the owner, as a detach does |
+| `iphone.screen.attach` | an existing iPhone screen and Mac ← `target.deviceId`, `driverRunnerId` | identity | ask | ask | ask | nf | the person completes Add this Mac in Desktop; the agent proposes only an existing screen and Mac |
 | `iphone.screen.detach` | same | narrow | now | ask | now | nf | ends what the screen driver could do; needs no session |
 | `computer.view.close` | the person's live view | person-view | nf | nf | nf | nf |  |
 | `computer.view.renew` | same | person-view | nf | nf | nf | nf |  |
@@ -129,7 +130,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `connection.remove` | a revoked or expired entry in the list, a chat included | preference | now | ask | nf | nf |  |
 | `connection.uncertain.acknowledge` | "Check its last action" | person-view | nf | nf | nf | nf | the person's acknowledgement of evidence; an agent must not clear it |
 
-## Plugins (35)
+## Plugins (36)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -150,8 +151,9 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `plugins.install` | a plugin ← `source` | widen-self | now | ask | now | ask | An install creates a plugin in the installer's lineage, like a new publication. A selected grant asks because the new plugin is outside the grant. |
 | `plugins.version.activate` | a plugin version ← `pluginId`,`version` | widen-self | now | ask | now | now | Changes the active version of an existing plugin. A selected grant must cover the plugin. A connection asks when the plugin belongs to another lineage (X11). |
 | `plugins.remove` | a plugin ← `pluginId` | destroy | now | ask | now | ask | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
-| `plugins.access.set` | agents' access to a plugin ← `pluginId`,`access`; lower narrow / higher approve | narrow / approve | now/ask | ask | now/ask | now/ask |  |
+| `plugins.access.set` | agents' access to a plugin ← `pluginId`,`access`; only Home-wide callers can replace the reviewed account selection | narrow / approve | now/ask | ask | now/ask | now/ask |  |
 | `plugins.account.create` | an API-key account ← `pluginId`, fields | secret | ask | ask | ask | ask | today's `access_request` (kind `plugin-account`) |
+| `plugins.account.update` | a saved plugin account ← `accountId` | preference | now | ask | now | nf | The name and description apply across plugins. Only Home-wide access covers these edits. Links and permissions stay the same. |
 | `plugins.account.remove` | a plugin account | narrow | now | ask | now | now |  |
 | `plugins.account.link` | link an account to a plugin | approve | ask | ask | ask | ask | today's `access_request` (kind `plugin-account`) |
 | `plugins.account.unlink` | same | narrow | now | ask | now | now |  |

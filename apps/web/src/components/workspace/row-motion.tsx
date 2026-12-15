@@ -1,5 +1,5 @@
 import { Component, type ReactNode, type RefObject } from "react";
-import { snapTop } from "./scroll-edges.js";
+import { placeInView, snapTop } from "./scroll-edges.js";
 
 /** Where each keyed row of a list stands on screen, from the list's top edge. */
 export type RowPositions = ReadonlyMap<string, number>;
@@ -48,17 +48,46 @@ export class RowMotion extends Component<{
   readonly children: ReactNode;
 }> {
   #held: Held | null = null;
+  #expiry = 0;
 
   /**
    * Takes the next slide's starting points now (a drop clears its own
    * transforms before React renders), and the row it must land in view.
+   *
+   * A move (`keep`) slides when its new order renders, which a store may
+   * publish a few microtasks after the drop's own render. Until then the old
+   * order draws without a slide; a move whose order has not come by the next
+   * frame (refused, or not sent) slides back from where it was dropped.
    */
   hold(positions: RowPositions, keep: string | null): void {
-    this.#held = { positions, keep };
+    const held = { positions, keep };
+    this.#held = held;
+    cancelAnimationFrame(this.#expiry);
+    if (keep === null) return;
+    this.#expiry = requestAnimationFrame(() => {
+      const list = this.props.list.current;
+      if (this.#held !== held || !list) return;
+      this.#held = null;
+      list.setAttribute("data-moving", "");
+      slideRows(
+        list,
+        { ...held, height: list.getBoundingClientRect().height },
+        () => this.props.lifted,
+        this.props.snap !== false,
+        this.props.nested,
+      );
+    });
+  }
+
+  override componentWillUnmount(): void {
+    cancelAnimationFrame(this.#expiry);
   }
 
   override getSnapshotBeforeUpdate(previous: { readonly signature: string }): Before | null {
     const held = this.#held;
+    // A move's slide waits for its new order.
+    if (held !== null && held.keep !== null && previous.signature === this.props.signature)
+      return null;
     this.#held = null;
     const list = this.props.list.current;
     if (!list) return null;
@@ -123,10 +152,14 @@ function slideRows(
   for (const element of [...rows, list])
     for (const animation of element.getAnimations())
       if (animation.id === "row-motion") animation.cancel();
-  // A reorder lands on a row top at once, `keep` in view; while a row is lifted, its drag owns the scroll.
-  if (snap && !lifted()) {
-    const top = snapTop(list, rows.find((row) => row.dataset.motionKey === keep) ?? null);
-    if (Math.abs(list.scrollTop - top) > 0.5) list.scrollTop = top;
+  // A reorder lands with `keep` in view at once (in a snapping list, on a row top); while a row
+  // is lifted, its drag owns the scroll.
+  if (!lifted()) {
+    const kept = rows.find((row) => row.dataset.motionKey === keep) ?? null;
+    if (snap) {
+      const top = snapTop(list, kept);
+      if (Math.abs(list.scrollTop - top) > 0.5) list.scrollTop = top;
+    } else if (kept) placeInView(list, kept);
   }
   const still = () => {
     slides.delete(list);

@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockHostClient, mockAgentWorkAgents, mockConnectedAgents } from "@opensteer/client/mock";
 import { createId } from "@opensteer/core";
+import { taskList } from "@opensteer/client/host";
 
 /*
  * What the sidebar holds besides its tasks. What can go wrong:
@@ -62,8 +63,12 @@ const harness = vi.hoisted(() => ({
   signIns: [] as unknown[],
 }));
 
+vi.mock("expo-haptics", () => ({ selectionAsync: async () => undefined }));
 vi.mock("react-native", () => ({
-  AccessibilityInfo: { sendAccessibilityEvent: () => undefined },
+  AccessibilityInfo: {
+    announceForAccessibility: () => undefined,
+    sendAccessibilityEvent: () => undefined,
+  },
   ActivityIndicator: () => <span>Loading</span>,
   I18nManager: { isRTL: false },
   Platform: { OS: "ios", select: () => ({}) },
@@ -164,19 +169,30 @@ vi.mock("../threads/task-row.js", () => ({
   plainTaskTextInset: 20,
   setTaskDone: () => undefined,
   TaskRowView: (props: {
+    menu?: readonly { title: string; onPress: () => void }[];
     onOpen: (threadId: string) => void;
     plain?: boolean;
     row: { threadId: string; title: string };
   }) => (
-    <button
-      aria-label={props.row.title}
-      data-plain={props.plain === true}
-      data-task
-      data-thread={props.row.threadId}
-      onClick={() => props.onOpen(props.row.threadId)}
-    >
-      {props.row.title}
-    </button>
+    <>
+      <button
+        aria-label={props.row.title}
+        data-menu={props.menu?.map((item) => item.title).join(",")}
+        data-plain={props.plain === true}
+        data-task
+        data-thread={props.row.threadId}
+        onClick={() => props.onOpen(props.row.threadId)}
+      >
+        {props.row.title}
+      </button>
+      {props.menu?.map((item) => (
+        <button
+          aria-label={`${props.row.title}: ${item.title}`}
+          key={item.title}
+          onClick={item.onPress}
+        />
+      ))}
+    </>
   ),
 }));
 vi.mock("../ui/mobile-client-context.js", () => {
@@ -238,6 +254,7 @@ function hostWaiting(
   ownerName: string | null = "Tim Jang",
   agentWork = false,
   history: boolean | "multiple" = false,
+  pinned = false,
 ): MockHostClient {
   const client = new MockHostClient({
     latencyMs: 0,
@@ -247,7 +264,31 @@ function hostWaiting(
     client.mockAgentWork();
     client.mockStartedTask(mockAgentWorkAgents.working, "Summarize my notes");
   }
-  const base = client.getSnapshot();
+  const held = client.getSnapshot();
+  // With `pinned`, the list's first open task is in the person's Pinned.
+  const first = pinned ? taskList(held).open.find((row) => !row.done)?.threadId : undefined;
+  const base =
+    first === undefined || held.tasks === null
+      ? held
+      : {
+          ...held,
+          threads: held.threads.map((thread) =>
+            thread.id === first ? { ...thread, pinned: true } : thread,
+          ),
+          activeTasks: held.activeTasks.map((entry) =>
+            entry.thread.id === first
+              ? { ...entry, thread: { ...entry.thread, pinned: true } }
+              : entry,
+          ),
+          tasks: {
+            ...held.tasks,
+            entries: held.tasks.entries.map((entry) =>
+              entry.thread.id === first
+                ? { ...entry, thread: { ...entry.thread, pinned: true } }
+                : entry,
+            ),
+          },
+        };
   const voiceThreadId = history ? createId("thread") : null;
   vi.spyOn(client, "getSnapshot").mockReturnValue({
     ...base,
@@ -293,6 +334,7 @@ function actions(): Actions {
     onOpenScheduled: vi.fn(),
     onAgents: vi.fn(),
     onOpenQuietlyMoved: vi.fn(),
+    onArrangeTasks: vi.fn(),
     onOpenTask: vi.fn(),
     onOpenLayoutPage: vi.fn(),
     onSearch: vi.fn(),
@@ -310,6 +352,7 @@ async function panel(
     readonly docked?: boolean;
     readonly needsYou?: number;
     readonly ownerName?: string | null;
+    readonly pinned?: boolean;
     readonly status?: string;
     readonly visible?: boolean;
     readonly width?: number;
@@ -329,6 +372,7 @@ async function panel(
     options.ownerName,
     options.agentWork,
     options.history,
+    options.pinned,
   );
   const chosen = actions();
   const container = document.createElement("div");
@@ -676,6 +720,41 @@ describe("the drawer's head and recent tasks", () => {
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.every((row) => row.dataset["plain"] === "true")).toBe(true);
     expect(container.textContent).toContain("Recent");
+  });
+
+  it("lists the person's Pinned first, under its own heading, then Recent", async () => {
+    const { container } = await panel({ pinned: true });
+    const list = taskList((harness.host as MockHostClient).getSnapshot());
+    expect(list.pinned).toHaveLength(1);
+    const ids = [...container.querySelectorAll<HTMLElement>("[data-task]")].map(
+      (row) => row.dataset["thread"],
+    );
+    expect(ids).toEqual([...list.pinned, ...list.open].map(({ threadId }) => threadId));
+    const text = container.textContent ?? "";
+    expect(text.indexOf("Pinned")).toBeLessThan(text.indexOf(list.pinned[0]!.title));
+    expect(text.indexOf(list.pinned[0]!.title)).toBeLessThan(text.indexOf("Recent"));
+    // Without a pinned task there is no Pinned heading at all.
+    const plain = await panel();
+    expect(plain.container.textContent).not.toContain("Pinned");
+  });
+
+  it("offers Pin or Unpin and Arrange Tasks on each open task, which pin it and open the sheet", async () => {
+    const { actions: chosen, container } = await panel({ pinned: true });
+    const host = harness.host as MockHostClient;
+    const list = taskList(host.getSnapshot());
+    const pinnedRow = list.pinned[0]!;
+    const openRow = list.open.find((row) => !row.done)!;
+    const menuOf = (threadId: string) =>
+      container.querySelector<HTMLElement>(`[data-thread="${threadId}"]`)!.dataset["menu"];
+    expect(menuOf(pinnedRow.threadId)).toBe("Unpin,Arrange Tasks…");
+    expect(menuOf(openRow.threadId)).toBe("Pin,Arrange Tasks…");
+    const place = vi.spyOn(host, "placeTask").mockResolvedValue();
+    await act(async () => control(container, new RegExp(`^${openRow.title}: Pin$`, "u")).click());
+    await vi.waitFor(() =>
+      expect(place).toHaveBeenCalledWith(openRow.threadId, { pinned: true, after: null }),
+    );
+    act(() => control(container, new RegExp(`^${openRow.title}: Arrange Tasks…$`, "u")).click());
+    expect(chosen.onArrangeTasks).toHaveBeenCalledWith("dep_1");
   });
 
   it("lists no connected agent among its tasks, while a task an agent started is one", async () => {

@@ -21,6 +21,8 @@ import {
   AgentConnectionStore,
   automationLineageStands,
   commandSubject,
+  iphoneScreenMacForSetup,
+  listDeviceDrivers,
   proposalSubject,
   standingSubject,
   stillReaches,
@@ -36,6 +38,8 @@ import {
   commandAgentOutput,
   commandResourceKey,
   commandRow,
+  commandTable,
+  type CommandType,
   type CommandResource,
   type CommandRow,
 } from "@opensteer/protocol/command-table";
@@ -168,11 +172,19 @@ export const commandRefusedWords = "Opensteer refused it, so nothing changed.";
 
 const digest = (value: unknown) => createHash("sha256").update(canonicalJson(value)).digest("hex");
 
-/** The command as an agent may store it: no key, no value only the person types. */
+function completedOnDevice(part: CommandRequestPart) {
+  return commandTable[part.type as CommandType]?.personProposal !== undefined;
+}
+
+function localInputs(row: CommandRow) {
+  return [...(row.secretFields ?? []), ...(row.personProposal?.localFields ?? [])];
+}
+
+/** The stable goal, without the execution key or inputs supplied on the person’s device. */
 export function proposedCommand(row: CommandRow, command: HostApiCommand): Record<string, unknown> {
   const copy = structuredClone(command) as Record<string, unknown>;
   delete copy.idempotencyKey;
-  for (const path of row.secretFields ?? []) {
+  for (const path of localInputs(row)) {
     const keys = path.split(".");
     let at: unknown = copy;
     for (const key of keys.slice(0, -1))
@@ -291,7 +303,12 @@ export class CommandRequestService {
     const governs = (row.governs as (c: HostApiCommand) => CommandResource)(command);
     const stored = proposedCommand(row, command);
     const callId = `command:${input.proposer.key}:${input.callKey}`.slice(0, 512);
-    const askKey = digest([input.proposer.key, command.type, commandResourceKey(governs)]);
+    const askKey = digest([
+      input.proposer.key,
+      command.type,
+      commandResourceKey(governs),
+      ...(row.personProposal ? [stored] : []),
+    ]);
     const argumentsDigest = digest(stored);
     // The same call, the same ask, a remembered no and the proposer's waiting asks answer it
     // before the Home looks anything up for it.
@@ -326,9 +343,7 @@ export class CommandRequestService {
     // A remove-only `trigger.secrets.set` (`destroy`) carries no secret values; all other
     // faces of a command with `secretFields` carry secret paths and are never approved on the card.
     const secretPaths =
-      command.type === "trigger.secrets.set" && faceClass === "destroy"
-        ? []
-        : [...(row.secretFields ?? [])];
+      command.type === "trigger.secrets.set" && faceClass === "destroy" ? [] : localInputs(row);
     const part: CommandRequestPart = {
       type: command.type,
       family: row.family,
@@ -440,7 +455,9 @@ export class CommandRequestService {
     // nothing typed reaches the agent (an agent's reason may ask for a secret in the box).
     const pending = await this.#requests.get(input.requestId);
     const doneMyself =
-      (pending?.command?.secretPaths.length ?? 0) > 0 &&
+      pending?.command !== undefined &&
+      !completedOnDevice(pending.command) &&
+      pending.command.secretPaths.length > 0 &&
       input.response.kind === "form" &&
       input.response.answers[commandRequestAnswers.field]?.[0] === commandRequestAnswers.doneMyself;
     return this.#store.decline({
@@ -486,7 +503,13 @@ export class CommandRequestService {
     let pending = await this.#requests.get(input.requestId);
     if (!pending?.command || pending.requestedBy !== actor.userId)
       throw new OpensteerError({ code: "not_found", message: "Request not found" });
-    // A value only the person types is never approved here, whatever is sent.
+    // Check the current row too. An older card may still offer plain approval.
+    if (completedOnDevice(pending.command))
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "command-needs-person-screen",
+        message: "Complete this on the requested device in Opensteer.",
+      });
     if (pending.command.secretPaths.length > 0)
       throw new OpensteerError({
         code: "conflict",
@@ -695,16 +718,40 @@ export class CommandRequestService {
   }
 
   /**
-   * The person's own command succeeded (the door calls this, after the handler, for a type
-   * whose row declares values only the person types): every pending proposal of that owner with
+   * The person's own command succeeded. Every pending proposal of that owner with
    * the same type and arguments digest (which leaves out the key and those values) is settled as
    * done by the person. Any proposer; no other matching.
    */
-  async settleDoneByPerson(owner: UserId, command: HostApiCommand): Promise<void> {
+  async settleDoneByPerson(
+    owner: UserId,
+    command: HostApiCommand,
+    output?: HostApiCommandOutput,
+  ): Promise<void> {
     const row = commandRow(command.type) as CommandRow;
-    if (!row.secretFields?.length) return;
+    if (!row.secretFields?.length && !row.personProposal) return;
+    let stillCurrent: ((tx: Kysely<DatabaseSchema>) => Promise<boolean>) | undefined;
+    if (command.type === "iphone.screen.attach") {
+      if (
+        command.target.kind !== "existing" ||
+        !command.identityHash ||
+        output?.type !== command.type
+      )
+        return;
+      // A retry may return the original success after this Mac was detached.
+      // A folded screen can also have a new device ID in the result.
+      stillCurrent = async (tx) => {
+        const drivers = await listDeviceDrivers(tx, {
+          deviceId: output.deviceId,
+          runnerId: command.driverRunnerId,
+        });
+        return drivers.some(
+          (driver) => driver.role === "screen" && driver.generation === output.generation,
+        );
+      };
+    }
     await this.#store.settleDoneByPerson({
       ownerUserId: owner,
+      ...(stillCurrent ? { stillCurrent } : {}),
       type: command.type,
       argumentsDigest: digest(proposedCommand(row, command)),
     });
@@ -729,7 +776,29 @@ export class CommandRequestService {
     const row = commandRow(command.type) as CommandRow;
     const governs = (row.governs as (c: HostApiCommand) => CommandResource)(command);
     const names = await this.name(governs, owner, database);
-    const sentence = commandSentence(command, () => names).slice(0, requestTitleMaxLength);
+    const notes = await this.#notes(command, proposedCommand(row, command), owner, database);
+    let sentence = commandSentence(command, () => names);
+    if (command.type === "iphone.screen.attach") {
+      const name =
+        command.target.kind === "existing"
+          ? await iphoneScreenMacForSetup(
+              database,
+              owner,
+              command.target.deviceId,
+              command.driverRunnerId,
+            )
+          : null;
+      if (!name)
+        throw new OpensteerError({
+          code: "conflict",
+          message:
+            "Cannot add this Mac to that iPhone screen. Check Devices for an existing pairing or an eligible Mac.",
+        });
+      const mac = quotedName(name)!;
+      notes.push({ path: "/driverRunnerId", name: mac });
+      sentence = `Add ${mac} to ${names ?? "this iPhone screen"}`;
+    }
+    sentence = sentence.slice(0, requestTitleMaxLength);
     const asker = askedBy(proposer);
     return {
       sentence,
@@ -750,7 +819,7 @@ export class CommandRequestService {
           database,
         ),
       ),
-      notes: await this.#notes(command, proposedCommand(row, command), owner, database),
+      notes,
     };
   }
 
@@ -1116,7 +1185,7 @@ export function commandPresentation(
     fields: [
       {
         id: commandDecisionFieldId,
-        ...(part.secretPaths.length > 0
+        ...(part.secretPaths.length > 0 && !completedOnDevice(part)
           ? {
               prompt:
                 "It needs something only you type, so it is not approved here. Do it yourself on its own screen, then say so here, or decline.",
@@ -1126,7 +1195,9 @@ export function commandPresentation(
               ],
             }
           : {
-              prompt: "Approve runs it as you, exactly as shown. Decline tells the agent no.",
+              prompt: completedOnDevice(part)
+                ? "Continue on the requested device in Opensteer, or decline."
+                : "Approve runs it as you, exactly as shown. Decline tells the agent no.",
               choices: [{ label: "Decline", value: commandRequestAnswers.decline }],
             }),
         // Fixed answers only: nothing typed here could reach the agent.

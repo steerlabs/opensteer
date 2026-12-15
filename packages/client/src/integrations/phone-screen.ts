@@ -155,7 +155,7 @@ export function phoneScreenStatus(machine: MachineSummary): PhoneScreenStatus | 
     case "locked":
       return {
         label: "Locked",
-        fix: "Unlock the iPhone. Opensteer never enters your passcode.",
+        fix: "Unlock the iPhone, or provide its passcode when you want an agent to unlock it.",
         tone: "waiting",
         needsSetup: false,
       };

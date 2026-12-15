@@ -17,7 +17,7 @@ import { browserPromptTextMaxLength, type BrowserDialog } from "@opensteer/proto
  */
 export function BrowserPageDialog(props: BrowserPageDialogProps) {
   return (
-    <NativeBrowserOverlay>
+    <NativeBrowserOverlay source="page-dialog">
       <PageDialogSheet {...props} />
     </NativeBrowserOverlay>
   );

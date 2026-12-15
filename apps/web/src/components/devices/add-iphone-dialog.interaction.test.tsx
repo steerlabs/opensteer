@@ -271,6 +271,33 @@ it("offers Update Xcode and Check again when the iPhone runs a newer iOS than Xc
   });
 });
 
+it("starts over for the requested iPhone after a different phone was rejected", async () => {
+  const existing = {
+    kind: "existing",
+    deviceId: mockIphoneScreenDeviceId,
+    expectedGeneration: 1,
+  } as const;
+  const dispatch = vi.fn().mockRejectedValueOnce(
+    new HostClientRequestError({
+      code: "conflict",
+      reason: "different-phone",
+      message: "Unexpected phone.",
+      status: 409,
+    }),
+  );
+  const port = setupPort("name", dispatch);
+  await render(port, { existing, addingMac: true });
+  const first = port.current!.setupId;
+  await click("Add this Mac");
+  expect(text()).toContain("A different iPhone is plugged in");
+  expect(button("Try again")).toBeUndefined();
+  await click("Start over");
+  expect(port.cancel).toHaveBeenCalledWith({ setupId: first });
+  expect(port.begin).toHaveBeenLastCalledWith({ deploymentId, target: existing });
+  expect(port.current!.setupId).not.toBe(first);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+});
+
 it("retries a failed Host attach with the original command and finishes", async () => {
   const unanswered = new HostClientRequestError({
     code: "internal",

@@ -18,11 +18,13 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.text.Editable
 import android.util.Base64
+import android.util.Log
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.WindowManager
 import android.widget.PopupMenu
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
@@ -140,15 +142,27 @@ class RemoteInputEditText(context: Context) : EditText(context) {
   }
   /** The edit menu's one use here: Paste, through the same path as Ctrl+V. */
   private fun offerPaste() {
-    if (!isEditable()) return
+    if (!isEditable() || !isAttachedToWindow || windowToken == null) return
     val menu = PopupMenu(context, this)
     menu.menu.add(0, android.R.id.paste, 0, android.R.string.paste)
     menu.setOnMenuItemClickListener { onTextContextMenuItem(it.itemId) }
-    menu.show()
+    try {
+      menu.show()
+    } catch (error: WindowManager.BadTokenException) {
+      Log.w(TAG, "Skipped paste menu: window token unavailable", error)
+    } catch (error: IllegalStateException) {
+      Log.w(TAG, "Skipped paste menu: invalid window state", error)
+    } catch (error: IllegalArgumentException) {
+      Log.w(TAG, "Skipped paste menu: view not attached to window manager", error)
+    } catch (error: RuntimeException) {
+      Log.w(TAG, "Unexpected runtime failure showing paste menu", error)
+      throw error
+    }
   }
   private fun isEditable() = editableField && isEnabled
   /** CZ4: an outside change still settling when the view goes gives its place in the gate back. */
   override fun onDetachedFromWindow() {
+    removeCallbacks(longPress)
     outside.abandon()
     super.onDetachedFromWindow()
   }
@@ -474,6 +488,7 @@ class RemoteInputEditText(context: Context) : EditText(context) {
     }
   }
   private companion object {
+    const val TAG = "RemoteInputEditText"
     val refusedAccessibilityActions = setOf(
       AccessibilityNodeInfo.ACTION_SET_SELECTION,
       AccessibilityNodeInfo.ACTION_NEXT_AT_MOVEMENT_GRANULARITY,

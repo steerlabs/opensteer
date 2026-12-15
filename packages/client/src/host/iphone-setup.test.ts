@@ -115,6 +115,40 @@ it("reports dispatch failures and allows an idempotent retry", async () => {
   ]);
   expect(f.platform.complete).toHaveBeenCalledOnce();
 });
+it("only restarts for a confirmed refusal, including a legacy Home's conflict", async () => {
+  const f = fixture();
+  const dispatch = vi
+    .fn()
+    .mockRejectedValueOnce(
+      new HostClientRequestError({
+        code: "conflict",
+        reason: "different-phone",
+        message: "Wrong phone.",
+        status: 409,
+      }),
+    )
+    .mockRejectedValueOnce(
+      new HostClientRequestError({
+        code: "conflict",
+        message: "A different iPhone is connected. Plug in Duo.",
+        status: 409,
+      }),
+    )
+    .mockRejectedValueOnce(
+      new HostClientRequestError({
+        code: "internal",
+        reason: "different-phone",
+        message: "A different iPhone is connected.",
+        status: 503,
+      }),
+    );
+  const port = createIphoneSetupPort(f.platform, dispatch);
+  const input = { setupId: f.status.setupId };
+  expect((await port.attach(input)).reason).toBe("different-phone");
+  expect((await port.attach(input)).reason).toBe("different-phone");
+  expect((await port.attach(input)).reason).toBe("attach-failed");
+});
+
 it("calls a dispatch that failed for another reason a failed add, not an offline Host", async () => {
   const f = fixture();
   const port = createIphoneSetupPort(f.platform, vi.fn().mockRejectedValueOnce(new TypeError("x")));

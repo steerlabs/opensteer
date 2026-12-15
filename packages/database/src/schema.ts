@@ -1,5 +1,6 @@
 import type {
   AgentGrant,
+  PluginAccountAccess,
   AgentOperationDecision,
   AgentOperationId,
   AgentOperationEnding,
@@ -800,6 +801,10 @@ export interface ThreadTable {
   icon: IconName | null;
   iconSource: ThreadIconSource;
   color: MarkColor;
+  /** In its person's Pinned list. Cleared when it is marked Done. */
+  pinned: Generated<boolean>;
+  /** Where it stands in its list (`TaskOrderKeySchema`, `collate "C"`); the top when written. */
+  orderKey: Generated<string>;
   folder: Generated<string | null>;
   environmentId: EnvironmentId;
   harnessInstanceId: HarnessInstanceId;
@@ -2242,6 +2247,7 @@ export interface DatabaseSchema {
     encryptedPayload: Buffer;
   };
   pluginAgentSettings: {
+    accountAccess: Generated<PluginAccountAccess | null>;
     ownerUserId: UserId;
     pluginId: string;
     access: "all" | "off";

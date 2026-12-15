@@ -18,6 +18,7 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.records.Field
 import expo.modules.kotlin.records.Record
+import expo.modules.kotlin.types.OptimizedRecord
 import expo.modules.kotlin.views.ExpoView
 import expo.modules.kotlin.viewevent.EventDispatcher
 import java.util.UUID
@@ -33,6 +34,12 @@ class PhoneBrowserPoolHost(context: Context, appContext: AppContext) : ExpoView(
   val onReady by EventDispatcher()
   val onPageScroll by EventDispatcher()
   var hostId = UUID.randomUUID().toString()
+    set(value) {
+      if (field != value) {
+        field = value
+        notified = false
+      }
+    }
   private var notified = false
   override val shouldUseAndroidLayout = true
   internal val frame = PageFrame(context, this)
@@ -281,4 +288,5 @@ internal class PageFrame(context: Context, private val host: PhoneBrowserPoolHos
     super.getChildDrawingOrder(childCount, i).takeIf { it in 0 until childCount } ?: i
 }
 
+@OptimizedRecord
 class BarInsetsRecord : Record { @Field var top = 0.0; @Field var bottom = 0.0 }

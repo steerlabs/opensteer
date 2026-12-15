@@ -1,5 +1,5 @@
 import { runTerminationUnprovenCode } from "@opensteer/core";
-import { MenuView, type MenuComponentRef } from "@expo/ui/community/menu";
+import { MenuView, type MenuComponentRef } from "../ui/platform-menu.js";
 import {
   heldThread,
   phoneSentence,

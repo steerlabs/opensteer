@@ -14,7 +14,7 @@ afterEach(() => {
   for (const close of cleanup.splice(0)) close();
 });
 const view = (): SavedHostView => ({
-  schema: 2,
+  schema: 3,
   epoch: hostApiVersion,
   hostIdentity: {
     deploymentId: createId("deployment"),

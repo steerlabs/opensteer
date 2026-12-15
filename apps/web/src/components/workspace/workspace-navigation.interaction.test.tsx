@@ -662,7 +662,7 @@ describe("a task asking something", () => {
     await mount((source) => `/${tabSearch(pageTab(source))}`);
     const place = pageTab();
     const snapshot = client.getSnapshot();
-    const asking = taskList(snapshot).working.find((row) => row.tone === "needs-you");
+    const asking = taskList(snapshot).open.find((row) => row.tone === "needs-you");
     const ask = taskAttention(snapshot).find(({ threadId }) => threadId === asking?.threadId);
     if (!asking || !ask) throw new Error("The mock lists no task asking something");
     const tasks = element(".side-section--tasks");
@@ -686,7 +686,10 @@ describe("sidebar Tasks until Done", () => {
   const openTasks = () => taskList(client.getSnapshot());
   const doneRows = () => doneTaskList(client.getSnapshot())?.rows ?? [];
   async function readTask() {
-    const task = openTasks().ready.find((item) => item.canBeDone)!;
+    const snapshot = client.getSnapshot();
+    const task = openTasks().open.find(
+      (item) => item.canBeDone && !item.done && !taskUnderWay(heldThread(snapshot, item.threadId)!),
+    )!;
     expect(task).toBeDefined();
     const completedAt = client
       .getSnapshot()
@@ -800,7 +803,7 @@ describe("sidebar Tasks until Done", () => {
   it("moves on to the next task when the open one is marked Done, and stays for any other", async () => {
     const doable = (snapshot: TranscriptFixtureSnapshot) => {
       const list = taskList(snapshot);
-      return [...list.working, ...list.ready].filter(
+      return [...list.pinned, ...list.open].filter(
         (item) => item.canBeDone && !taskUnderWay(heldThread(snapshot, item.threadId)!),
       );
     };
@@ -838,7 +841,7 @@ describe("sidebar Tasks until Done", () => {
     expect(element(".quiet-moved__title").textContent).toBe("Moved to Done for you");
     expect(element(".quiet-moved__name").textContent).toBe(task.title);
     await click(element(`[aria-label="Move back: ${task.title}"]`));
-    expect(openTasks().ready.some((item) => item.threadId === task.threadId)).toBe(true);
+    expect(openTasks().open.some((item) => item.threadId === task.threadId)).toBe(true);
     expect(document.querySelector(".quiet-moved")).toBeNull();
     expect(document.querySelector(".side-done__moved")).toBeNull();
 

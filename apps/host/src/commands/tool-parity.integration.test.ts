@@ -199,7 +199,8 @@ const withoutTool: Readonly<Record<string, string>> = {
   "plugins.server.place": "only the canonical command moves a server",
   "plugins.server.stop":
     "opensteer_plugin_stop sends this command through the door itself: there is no other tool path to compare",
-  "viewer.quietTasks.update": "no tool sets quiet-task days; only the person's settings screen",
+  "viewer.quietTasks.update":
+    "only opensteer_command sends it, with readback through opensteer_state settings",
   "viewer.timeZone.update": "no tool sets the time zone; only the person's apps send it",
   "integration.grant.revoke":
     "no tool revokes a device grant: computer_apps lists, access_request asks for more",
@@ -264,6 +265,7 @@ const withoutTool: Readonly<Record<string, string>> = {
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "plugins.access.set":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "plugins.account.update": "Agent account metadata edits use opensteer_command.",
   "plugins.account.remove":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "plugins.account.unlink":

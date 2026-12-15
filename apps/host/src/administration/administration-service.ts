@@ -256,6 +256,7 @@ export class AdministrationService {
           fields = {
             timeZone: result,
           };
+        if (command.type === "settings.idleCompaction.set") fields = { policy: result };
         if (command.type === "viewer.quietTasks.update")
           fields = {
             quietTaskDays: result,
@@ -399,6 +400,9 @@ export class AdministrationService {
         const preferences = await dependencies.store.rememberExecutionChoice(
           userId,
           {
+            ...(command.allowedModels === undefined
+              ? {}
+              : { allowedModels: command.allowedModels }),
             ...(command.accessMode === undefined
               ? {}
               : {

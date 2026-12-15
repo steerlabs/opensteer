@@ -162,7 +162,7 @@ export function ViewerPoint({
     if (!open) closeFrame();
   }, [open, closeFrame]);
   // Over a native browser view, the selection draws only once the view steps back.
-  const ready = useNativeBrowserOverlay(Boolean(open && frame));
+  const ready = useNativeBrowserOverlay(Boolean(open && frame), undefined, "viewer-point");
   if (!open) return null;
   const pick = () => {
     try {

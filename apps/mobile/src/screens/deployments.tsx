@@ -328,10 +328,11 @@ function shownAttention(snapshot: HostSnapshot): ComputerAttention {
     homeName === shownHeld.value.homeName
   )
     return shownHeld.value;
+  const list = taskList(snapshot);
   const value = {
     homeName,
     needsYou,
-    unread: taskList(snapshot).ready.some((row) => row.unread),
+    unread: list.pinned.some((row) => row.unread) || list.open.some((row) => row.unread),
   };
   shownHeld = { source: snapshot, value };
   return value;
@@ -416,7 +417,8 @@ export function deploymentsOptions({
  * openable entry from before one Account had one Opensteer:
  * - Signed out: Welcome to Opensteer with one Sign in button.
  * - Signed in, 1 openable entry (or directory loading): short "Opening…" state, then tasks.
- * - Signed in, 0 entries: "Opensteer isn't set up yet. It needs a Mac or a Cloud Computer."
+ * - Signed in, 0 entries: "Opensteer isn't set up yet. It needs a Mac." (or a Cloud Computer,
+ *   where the phone offers one).
  * - Signed in, unreachable directory / computer: unreachable state, never offering to add/create.
  * - More than one openable entry: plain list named by computer.
  */

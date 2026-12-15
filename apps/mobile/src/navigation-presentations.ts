@@ -15,6 +15,7 @@ export const screenPresentations = {
   Agents: "formSheet",
   MessageHistory: "formSheet",
   QuietlyMoved: "formSheet",
+  ArrangeTasks: "formSheet",
   ConnectionDetails: "formSheet",
   NotificationsIntro: "formSheet",
   SetupAi: "modal",

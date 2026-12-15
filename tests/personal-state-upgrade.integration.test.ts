@@ -12,6 +12,8 @@ import {
   assignmentCancellationMigrationName,
   commandRequestsMigrationName,
   hostedPreviewMigrationName,
+  pluginAccountAccessMigrationName,
+  taskArrangementMigrationName,
 } from "../packages/database/src/migrations.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
 import {
@@ -365,6 +367,8 @@ test("carries a person's work from a database the released Home last migrated th
       uiRestoreMigrationName,
       guestTabTombstonesMigrationName,
       hostedPreviewMigrationName,
+      pluginAccountAccessMigrationName,
+      taskArrangementMigrationName,
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

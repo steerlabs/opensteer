@@ -30,7 +30,11 @@ import {
 } from "@opensteer/protocol";
 import { ComputerUseBridgeDeadlineError } from "./computer-use-bridge-client.js";
 import { ComputerUseHandler } from "./computer-use-handler.js";
-import { MacWindowVideoRelay, type MacVideoEvent } from "./mac-window-video-relay.js";
+import {
+  MacWindowVideoRelay,
+  mergeQueuedOwnerInput,
+  type MacVideoEvent,
+} from "./mac-window-video-relay.js";
 
 const fence = RunnerAuxiliaryFrameFenceSchema.parse({
   runnerId: createId("runner"),
@@ -665,3 +669,204 @@ it.each([
     }
   },
 );
+
+it("coalesces queued Mac moves and same-anchor scrolls while refusing cross-anchor or stale-interval merges and fanning out receipts", async () => {
+  const makeScroll = (
+    seq: number,
+    x: number,
+    y: number,
+    dx: number,
+    dy: number,
+    arrivedAt: number,
+    deadline = arrivedAt + 10_000,
+  ) => ({
+    source: "owner:a",
+    bytes: 64,
+    value: {
+      ...HostIntegrationsMacOwnerInputSchema.parse({
+        ...fence,
+        type: "host.integrations.mac-owner.input",
+        streamId,
+        source,
+        geometry: 1,
+        sequence: seq,
+        events: [{ kind: "scroll", x, y, dx, dy }],
+      }),
+      arrivedAt,
+      inputDeadline: deadline,
+    },
+  });
+
+  // Same-anchor scroll within gesture interval merges and keeps initial anchor + charges overhead.
+  const merged = mergeQueuedOwnerInput(
+    makeScroll(1, 0.25, 0.5, 0, 0.1, 1_000, 11_000),
+    makeScroll(2, 0.252, 0.501, 0, 0.15, 1_016, 11_016),
+  );
+  expect(merged).not.toBeNull();
+  expect(merged!.logicalCount).toBe(2);
+  expect(merged!.value.events[0]).toEqual({ kind: "scroll", x: 0.25, y: 0.5, dx: 0, dy: 0.25 });
+  expect(merged!.value.mergedSequences).toEqual([1]);
+  expect(merged!.value.sequence).toBe(2);
+  expect(merged!.value.arrivedAt).toBe(1_000);
+  expect(merged!.value.inputDeadline).toBe(11_000);
+
+  // Different-anchor scroll (another pane/popup) MUST NOT merge.
+  expect(
+    mergeQueuedOwnerInput(
+      makeScroll(1, 0.25, 0.5, 0, 0.1, 1_000),
+      makeScroll(2, 0.75, 0.5, 0, 0.1, 1_016),
+    ),
+  ).toBeNull();
+
+  // Scroll outside the bounded 250 ms arrival interval MUST NOT merge even when deadlines match
+  // (e.g. arriving 500 ms apart with remaining timeouts of 9,000 and 8,500 ms).
+  expect(
+    mergeQueuedOwnerInput(
+      makeScroll(1, 0.25, 0.5, 0, 0.1, 1_000, 10_000),
+      makeScroll(2, 0.25, 0.5, 0, 0.1, 1_500, 10_000),
+    ),
+  ).toBeNull();
+
+  // Perpendicular horizontal -> vertical scroll MUST NOT merge into diagonal.
+  expect(
+    mergeQueuedOwnerInput(
+      makeScroll(1, 0.25, 0.5, 0.1, 0, 1_000),
+      makeScroll(2, 0.25, 0.5, 0, 0.1, 1_016),
+    ),
+  ).toBeNull();
+
+  // End-to-end relay check: queued moves coalesce into one helper RPC and fan out individual receipts.
+  const desktop = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  const host = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  let handler: ComputerUseHandler | undefined;
+  let relay: MacWindowVideoRelay | undefined;
+  let uplink: MediaUplink | undefined;
+  const dispatchedInputs: Array<{ sequence: number; events: unknown[] }> = [];
+  const waiting: Array<() => void> = [];
+  const events: MacVideoEvent[] = [];
+  let startCount = 0;
+  try {
+    await Promise.all([once(desktop, "listening"), once(host, "listening")]);
+    const desktopAddress = desktop.address();
+    const hostAddress = host.address();
+    if (
+      !desktopAddress ||
+      typeof desktopAddress === "string" ||
+      !hostAddress ||
+      typeof hostAddress === "string"
+    )
+      throw Error("Missing test ports");
+    desktop.on("connection", (socket, request) => {
+      if (request.url?.startsWith("/computer-use/display/")) return;
+      socket.on("message", (raw) => {
+        const req = ComputerUseBridgeRequestSchema.parse(JSON.parse(String(raw)));
+        const answer = (result: unknown) =>
+          socket.send(JSON.stringify({ kind: "response", id: req.id, result }));
+        if (req.method === "permissions.get") {
+          answer({
+            videoProfile: 1,
+            computerUseVersion: 2,
+            ownerViewVersion: 3,
+            ownerInputVersion: 2,
+            permissions: { accessibility: "granted", screenRecording: "granted" },
+          });
+        } else if (req.method === "display.start") {
+          startCount += 1;
+          answer({ attachmentToken });
+        } else if (req.method === "display.input") {
+          const params = macWindowVideoParams["display.input"].parse(req.params);
+          dispatchedInputs.push({ sequence: params.sequence, events: params.events });
+          waiting.push(() => answer({ sequence: params.sequence, outcome: "dispatched" }));
+        } else if (req.method === "display.stop") {
+          answer({ stopped: true });
+        }
+      });
+    });
+    handler = new ComputerUseHandler({
+      bridge: {
+        token: "test-token",
+        url: new URL(`http://127.0.0.1:${desktopAddress.port}/computer-use`),
+      },
+    });
+    uplink = new MediaUplink({
+      transport: {
+        hostOrigin: new URL(`http://127.0.0.1:${hostAddress.port}`),
+        mode: "development",
+      },
+      requestTicket: async () => undefined,
+    });
+    uplink.activate();
+    await uplink.connectWithTicket("fixture.ticket.value");
+    await expect.poll(() => uplink!.connected).toBe(true);
+    relay = new MacWindowVideoRelay(handler, uplink, async (event) => {
+      events.push(event);
+    });
+    relay.handle(
+      HostIntegrationsMediaStartSchema.parse({
+        ...fence,
+        type: "host.integrations.media.start",
+        streamId,
+        stream: 7,
+        target: { kind: "mac-window", bindingId },
+        sources: [source],
+        maxLongSide: 1280,
+        maxFps: 60,
+        maxBitrate: 4_000_000,
+        timeoutMs: 5_000,
+      }),
+    );
+    await expect.poll(() => startCount).toBe(1);
+
+    // Send 4 rapid pointer moves while #1 is in flight -> #2, #3, #4 coalesce into one RPC (#4)
+    // and fan out receipts for sequences 1, 2, 3, and 4.
+    for (const [seq, x] of [
+      [1, 0.1],
+      [2, 0.2],
+      [3, 0.3],
+      [4, 0.4],
+    ] as const) {
+      relay.handle(
+        HostIntegrationsMacOwnerInputSchema.parse({
+          ...fence,
+          type: "host.integrations.mac-owner.input",
+          streamId,
+          source,
+          geometry: 1,
+          sequence: seq,
+          events: [{ kind: "mouse", phase: "move", x, y: 0.5, button: "none", modifiers: [] }],
+        }),
+      );
+    }
+    await vi.waitFor(() => expect(waiting.length).toBe(1));
+    waiting.shift()!();
+    await vi.waitFor(() => expect(waiting.length).toBe(1));
+    waiting.shift()!();
+
+    const receipts = () =>
+      events
+        .filter((e) => e.type === "runner.integrations.mac-owner.event")
+        .map((e) => (e.message.type === "display.input.result" ? e.message : null))
+        .filter((m): m is NonNullable<typeof m> => m !== null);
+
+    await vi.waitFor(() => expect(receipts()).toHaveLength(4));
+    expect(dispatchedInputs).toHaveLength(2);
+    expect(dispatchedInputs[0]!.sequence).toBe(1);
+    expect(dispatchedInputs[1]!.sequence).toBe(4);
+    expect(receipts().map((r) => [r.sequence, r.outcome])).toEqual([
+      [1, "dispatched"],
+      [2, "dispatched"],
+      [3, "dispatched"],
+      [4, "dispatched"],
+    ]);
+  } finally {
+    void relay?.close();
+    uplink?.deactivate();
+    handler?.close();
+    for (const server of [desktop, host]) {
+      for (const socket of server.clients) socket.terminate();
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+  }
+});

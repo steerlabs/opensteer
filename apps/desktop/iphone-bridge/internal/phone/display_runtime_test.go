@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"image"
-	"image/jpeg"
 	"net"
 	"os"
 	"path/filepath"
@@ -289,11 +287,13 @@ func (f *fixtureMedia) ApplyDemand(maxLongSide, maxFPS *int, active *bool) {
 		f.demandActive = append(f.demandActive, *active)
 	}
 }
-func (f *fixtureMedia) RequestKeyframe()                              { f.refreshes++ }
-func (f *fixtureMedia) LatestFrame(time.Duration) (*MediaFrame, bool) { return f.frame, f.frame != nil }
-func (f *fixtureMedia) SetPrivacyHidden(_ string, reason string)      { f.hidden = append(f.hidden, reason) }
-func (f *fixtureMedia) ResumeVisible(uint64, int)                     { f.resumes++ }
-func (f *fixtureMedia) Stop(context.Context) error                    { f.stopped = true; return f.socket.Close() }
+func (f *fixtureMedia) RequestKeyframe() { f.refreshes++ }
+func (f *fixtureMedia) WaitFrame(context.Context, time.Time, time.Duration) (*MediaFrame, bool) {
+	return f.frame, f.frame != nil
+}
+func (f *fixtureMedia) SetPrivacyHidden(_ string, reason string) { f.hidden = append(f.hidden, reason) }
+func (f *fixtureMedia) ResumeVisible(uint64, int)                { f.resumes++ }
+func (f *fixtureMedia) Stop(context.Context) error               { f.stopped = true; return f.socket.Close() }
 
 func TestDisplayLifecycleAndOwnerInput(t *testing.T) {
 	ctx := context.Background()
@@ -388,14 +388,11 @@ func TestMediaObservationAndOCRFuseQualifiedTargets(t *testing.T) {
 	s, b, p := screenFixture(t)
 	b.state.viewport = AXFrame{Width: 100, Height: 200}
 	b.ax = AXSnapshot{viewportFrames: true, Nodes: []AXNode{{NodeID: "n1", Label: "fixture", Source: "ax", nativeFrame: &AXFrame{X: 10, Y: 20, Width: 30, Height: 15}}}}
-	var encoded bytes.Buffer
-	if err := jpeg.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 100, 200)), nil); err != nil {
-		t.Fatal(err)
-	}
-	live := &fixtureMedia{frame: &MediaFrame{JPEG: encoded.Bytes(), Width: 100, Height: 200, DisplayID: b.state.DisplayID, CapturedAt: time.Now()}}
+	pixels := bytes.Repeat([]byte{0, 127, 255, 255}, 100*200)
+	live := &fixtureMedia{frame: &MediaFrame{RGBA: bytes.Clone(pixels), Width: 100, Height: 200, DisplayID: b.state.DisplayID, CapturedAt: time.Now()}}
 	s.display = &displaySession{ref: wire.DisplayRef{NativeEpoch: p.NativeEpoch}, pipeline: live, displayID: b.state.DisplayID}
 	s.visionOCR = func(_ context.Context, frame MediaFrame) ([]OCRBox, error) {
-		if !bytes.Equal(frame.JPEG, encoded.Bytes()) {
+		if !bytes.Equal(frame.RGBA, pixels) {
 			t.Fatal("capture was not the media frame")
 		}
 		return []OCRBox{{Text: "fixture", X: 11, Y: 21, Width: 26, Height: 12, Confidence: 1}, {Text: "visible", X: 55, Y: 65, Width: 20, Height: 20, Confidence: 1}}, nil
@@ -449,12 +446,11 @@ func TestDisplayStartsProtectedWithScreenOff(t *testing.T) {
 		t.Fatal("unknown foreground app lifted the privacy shield")
 	}
 	// Even during observe, a failed foreground read keeps the stream protected.
-	backend.foregroundReads = []*Foreground{nil, nil, nil}
+	backend.foregroundReads = []*Foreground{nil}
 	include := false
-	if _, err := screen.observe(context.Background(), &wire.ObserveParams{ScreenRef: wire.ScreenRef{NativeEpoch: 1}, IncludeScreenshot: &include}, okay); err != nil {
-		t.Fatal(err)
-	}
-	if screen.display.hidden != "protected" || media.resumes != resumesBefore {
+	_, err = screen.observe(context.Background(), &wire.ObserveParams{ScreenRef: wire.ScreenRef{NativeEpoch: 1}, IncludeScreenshot: &include}, okay)
+	failure(t, err, wire.StaleObservation, "not-started")
+	if backend.captures != 0 || screen.observation != nil || screen.display.hidden != "protected" || media.resumes != resumesBefore {
 		t.Fatal("observe with failed foreground lookup lifted the privacy shield")
 	}
 	// Once a foreground check succeeds and confirms a non-Opensteer app, the stream resumes.

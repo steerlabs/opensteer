@@ -342,6 +342,7 @@ import {
 } from "./devices/device-routes.js";
 import type { LocalBootstrapService } from "./runtime/local-bootstrap.js";
 import {
+  projectDeviceDrivers,
   projectMachines,
   type MachineAccessView,
   type MachineProjectionInput,
@@ -1666,9 +1667,13 @@ export async function createHostServer(
     const inputs = await Promise.all(
       devices.devices.map(async (device) => {
         const bindings = drivers.filter((binding) => binding.deviceId === device.id);
-        const selfRunnerId =
-          bindings.find((binding) => binding.role === "self" && !binding.detachedAt)?.runnerId ??
-          null;
+        const { screenDriver, view } = projectDeviceDrivers(
+          device.id,
+          bindings,
+          dependencies.computerApps,
+          (id) => runnerNames.get(id),
+        );
+        const { selfRunnerId } = view;
         if (!access.has(device.id))
           access.set(device.id, {
             activeSessions: [],
@@ -1697,61 +1702,10 @@ export async function createHostServer(
             !entry.computer.blockedAt &&
             isPhoneDisplayDefinitionId(entry.definitionId),
         );
-        const selfBinding = bindings.find((binding) => binding.role === "self");
-        const screenBindings = bindings.filter((binding) => binding.role === "screen");
-        const activeScreenId = dependencies.computerApps.activeScreenRunnerId(device.id);
-        const primaryScreen =
-          screenBindings.find(
-            (binding) => binding.runnerId === activeScreenId && binding.detachedAt === null,
-          ) ??
-          screenBindings.find((binding) => binding.detachedAt === null) ??
-          [...screenBindings].sort((a, b) => b.generation - a.generation)[0];
-        const primaryDrivers = [
-          ...(selfBinding ? [selfBinding] : []),
-          ...(primaryScreen ? [primaryScreen] : []),
-        ];
-        const attachedScreenBindings = screenBindings.filter(
-          (binding) => binding.detachedAt === null,
-        );
-        const visibleScreenBindings = (
-          attachedScreenBindings.length > 0
-            ? attachedScreenBindings
-            : primaryScreen
-              ? [primaryScreen]
-              : []
-        )
-          .sort(
-            (a, b) =>
-              Number(b.runnerId === activeScreenId) - Number(a.runnerId === activeScreenId) ||
-              a.generation - b.generation,
-          )
-          .slice(0, 16);
-        const screenDrivers = visibleScreenBindings.map((binding) => {
-          const live = dependencies.computerApps.screenDriverLiveState(device.id, binding.runnerId);
-          return {
-            runnerId: binding.runnerId,
-            runnerName: runnerNames.get(binding.runnerId) ?? "Computer",
-            generation: binding.generation,
-            attached: binding.detachedAt === null,
-            active: binding.detachedAt === null && live.active,
-            online: live.online,
-            transport: live.transport,
-            ...(live.availability ? { availability: live.availability } : {}),
-          };
-        });
-        const screenDriver = primaryScreen?.detachedAt === null ? primaryScreen : undefined;
         const screenGeneration = screenDriver && activeDrivers.get(screenDriver.runnerId);
         return {
           device,
-          selfRunnerId,
-          drivers: primaryDrivers.map((binding) => ({
-            role: binding.role,
-            runnerId: binding.runnerId,
-            generation: binding.generation,
-            attached: binding.detachedAt === null,
-            runnerName: runnerNames.get(binding.runnerId) ?? "Computer",
-          })),
-          ...(screenDrivers.length ? { screenDrivers } : {}),
+          ...view,
           screenAsleep:
             !!screenDriver &&
             screenGeneration !== undefined &&
@@ -2663,6 +2617,21 @@ export async function createHostServer(
           userId,
         });
         return { type: command.type, ...visit };
+      }
+      case "thread.place": {
+        const result = await dependencies.commands.placeThread({
+          threadId: command.threadId,
+          pinned: command.pinned,
+          after: command.after,
+          requestedBy: userId,
+          idempotencyKey: command.idempotencyKey,
+        });
+        return {
+          type: command.type,
+          thread: result.thread,
+          asOfSequence: result.asOfSequence,
+          wasDuplicate: result.wasDuplicate,
+        };
       }
       case "thread.done.set": {
         const result = await dependencies.commands.setThreadDone({
@@ -3902,10 +3871,10 @@ export function advertisedCapabilities(
 ): readonly HostCapability[] {
   return [
     "devices-v1",
-    ...(dependencies.deviceDrivers
-      ? ["device-drivers-v1" as const, "multi-mac-screen-drivers-v1" as const]
-      : []),
+    ...(dependencies.deviceDrivers ? ["multi-mac-screen-drivers-v1" as const] : []),
     "automatic-models-v1",
+    "plugin-account-access-v1",
+    "model-access-v1",
     ...(dependencies.notificationPreviews ? ["notification-preview-v1" as const] : []),
     "voice-run-v1",
     "thread-titles-v1",
@@ -3914,10 +3883,10 @@ export function advertisedCapabilities(
     "task-family-v1",
     "transcript-deferred-work-v1",
     "programmable-apps-v1",
-    "tool-output-detail-v1",
     "person-show-v1",
     "workspace-v1",
     "quiet-tasks-v1",
+    "task-arrangement-v1",
     "harness-update-v1",
     "iphone-apps-v1",
     "ownerViewWindows",

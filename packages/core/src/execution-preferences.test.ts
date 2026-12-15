@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   emptyExecutionPreferences,
+  modelAccessCovers,
+  AllowedModelsSchema,
+  ExecutionPreferencesViewSchema,
+  ExecutionPreferencesSchema,
   executionHistoryLimit,
   rememberExecutionChoice,
   type ExecutionSelection,
@@ -94,4 +98,22 @@ describe("rememberExecutionChoice", () => {
       rememberExecutionChoice(withMode, { selection: selection("gpt-5.6-sol") }).accessMode,
     ).toBe("approval-required");
   });
+});
+
+it("keeps limits across normal history updates and detects provider-wide expansion", () => {
+  const models = AllowedModelsSchema.parse([{ providerId: "openai", modelId: "first" }]);
+  const provider = AllowedModelsSchema.parse([{ providerId: "openai" }]);
+  const saved = rememberExecutionChoice(emptyExecutionPreferences, { allowedModels: models });
+  const future = { ...saved, allowedModels: [{ ...models[0], hint: "new" }] };
+  expect(ExecutionPreferencesViewSchema.parse(future)).toEqual(saved);
+  expect(ExecutionPreferencesSchema.safeParse(future).success).toBe(false);
+  expect(rememberExecutionChoice(saved, { selection: selection("second") }).allowedModels).toEqual(
+    models,
+  );
+  expect(modelAccessCovers(models, provider)).toBe(false);
+  expect(modelAccessCovers(provider, models)).toBe(true);
+  expect(modelAccessCovers(models, null)).toBe(false);
+  expect(rememberExecutionChoice(saved, { allowedModels: null })).toEqual(
+    emptyExecutionPreferences,
+  );
 });

@@ -104,6 +104,7 @@ export interface InterfaceSetting {
 }
 
 export interface SettingsFormProps extends SettingsFormActionHandlers {
+  readonly modelAccess?: import("@opensteer/client/react").ModelAccessSettingsView;
   readonly idleCompaction?: import("@opensteer/client/react").IdleCompactionSettings;
   readonly page?: SettingsPage;
   readonly deployment: DeploymentSettingsModel;

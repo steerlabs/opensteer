@@ -75,6 +75,7 @@ import {
   DesktopBrowserPresentationUpdateResultSchema,
   DesktopBrowserPresentationTargetSchema,
   DesktopBrowserOverlayInputSchema,
+  DesktopBrowserOverlaySourceSchema,
   DesktopBrowserFindInputSchema,
   DesktopBrowserGlassInputSchema,
   DesktopBrowserAutofillInputSchema,
@@ -337,6 +338,12 @@ const browserPresentation: DesktopBrowserPresentationBridge =
       await invokePresentation(
         desktopBridgeChannels.browserReleaseOverlay,
         DesktopBrowserOverlayInputSchema.parse(input),
+      );
+    },
+    describeOverlay: async (input) => {
+      await invokePresentation(
+        desktopBridgeChannels.browserDescribeOverlay,
+        DesktopBrowserOverlaySourceSchema.parse(input),
       );
     },
     find: async (input) => {

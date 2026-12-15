@@ -3,7 +3,7 @@ import {
   idleCompactionChoices,
   idleCompactionHelp,
 } from "@opensteer/client/host";
-import { RadioButton, Text, TextButton } from "@expo/ui/jetpack-compose";
+import { Text, TextButton } from "@expo/ui/jetpack-compose";
 import {
   backgroundModelRows,
   backgroundModelsFileError,
@@ -22,6 +22,7 @@ import {
   MenuRow,
   PlaceholderRow,
   Section,
+  SelectRow,
 } from "./settings-form-primitives.android.js";
 import type {
   AiAccountRow,
@@ -34,6 +35,7 @@ export function AiSettingsForm(
   props: Pick<
     SettingsFormProps,
     | "idleCompaction"
+    | "modelAccess"
     | "aiAccounts"
     | "page"
     | "engineUpdates"
@@ -58,6 +60,7 @@ export function AiSettingsForm(
           notUsedForBackground={props.backgroundModels?.view?.excludedAccounts ?? []}
         />
       ) : null}
+      {props.modelAccess ? <ModelAccess state={props.modelAccess} /> : null}
       {props.backgroundModels ? <BackgroundModels form={props.backgroundModels} /> : null}
       {engineUpdates.length === 0 ? null : (
         <Section title="AI">
@@ -82,24 +85,16 @@ export function AiSettingsForm(
       )}
       {props.idleCompaction ? (
         <Section title={idleCompactionTitle} footer={idleCompactionHelp}>
+          {/* One radio option per row: TalkBack hears a single selectable node, its state and
+              its description, rather than a row and a radio button inside it. */}
           {idleCompactionChoices.map((choice) => (
-            <LinkRow
+            <SelectRow
               key={choice.value}
-              title={choice.label}
-              disabled={props.idleCompaction?.pending}
-              trailing={
-                <RadioButton
-                  selected={props.idleCompaction?.policy.mode === choice.value}
-                  enabled={!props.idleCompaction?.pending}
-                  onClick={() => props.idleCompaction?.save({ mode: choice.value })}
-                />
-              }
               detail={choice.description}
-              onPress={
-                props.idleCompaction!.pending
-                  ? undefined
-                  : () => props.idleCompaction?.save({ mode: choice.value })
-              }
+              disabled={props.idleCompaction?.pending}
+              onPress={() => props.idleCompaction?.save({ mode: choice.value })}
+              selected={props.idleCompaction?.policy.mode === choice.value}
+              title={choice.label}
             />
           ))}
           <ErrorText detail={props.idleCompaction.error} />
@@ -234,6 +229,51 @@ function BackgroundModels({ form }: { readonly form: BackgroundModelsForm }): Re
         <PlaceholderRow label="Not loaded yet" />
       )}
       <ErrorText detail={fileError} />
+    </Section>
+  );
+}
+
+function ModelAccess({ state }: { state: NonNullable<SettingsFormProps["modelAccess"]> }) {
+  return (
+    <Section title="Model access" footer={state.note}>
+      {state.editing ? (
+        <MenuRow
+          title="Add provider or model"
+          actions={state.choices.map((c) => ({
+            label: c.label,
+            onPress: () => state.add(c.value),
+          }))}
+          disabled={state.saving || !state.choices.length}
+        />
+      ) : (
+        <LinkRow title={state.title} detail={state.editLabel} onPress={state.edit} />
+      )}
+      {state.entries.map((entry) =>
+        state.editing ? (
+          <ActionRow
+            key={entry.label}
+            label={`Remove ${entry.label}`}
+            disabled={state.saving}
+            onPress={entry.remove}
+          />
+        ) : (
+          <LinkRow key={entry.label} title={entry.label} />
+        ),
+      )}
+      {state.editing ? (
+        <>
+          <ActionRow
+            label="Save"
+            disabled={state.saving || !state.entries.length}
+            onPress={state.save}
+          />
+          <ActionRow label="Cancel" disabled={state.saving} onPress={state.cancel} />
+          {state.reset ? (
+            <ActionRow label="Allow all" disabled={state.saving} onPress={state.reset} />
+          ) : null}
+        </>
+      ) : null}
+      <ErrorText detail={state.error} />
     </Section>
   );
 }

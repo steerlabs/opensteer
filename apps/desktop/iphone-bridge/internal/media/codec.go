@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"image"
-	"image/jpeg"
 	"time"
 
 	"golang.org/x/image/draw"
@@ -18,7 +17,6 @@ var (
 )
 
 type VideoFrame struct {
-	JPEG       []byte
 	RGBA       []byte
 	Width      int
 	Height     int
@@ -140,13 +138,4 @@ func scalePicture(input decodedPicture, width, height int) decodedPicture {
 	dst := image.NewRGBA(image.Rect(0, 0, width, height))
 	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
 	return decodedPicture{rgba: dst.Pix, width: width, height: height}
-}
-
-func snapshotJPEG(picture decodedPicture) ([]byte, error) {
-	img := &image.RGBA{Pix: picture.rgba, Stride: picture.width * 4, Rect: image.Rect(0, 0, picture.width, picture.height)}
-	var out bytes.Buffer
-	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: 82}); err != nil {
-		return nil, err
-	}
-	return out.Bytes(), nil
 }

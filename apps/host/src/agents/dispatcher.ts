@@ -16,6 +16,7 @@ import { agentToolsPlanForRun } from "./agent-tools-plan.js";
 import { toolExposureForDriver } from "../mcp/tool-exposure.js";
 import {
   AttachmentIdSchema,
+  modelAccessReason,
   ModelSelectionSchema,
   CommandIdSchema,
   OpensteerError,
@@ -400,6 +401,12 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
         );
       }
     };
+    // Both cached and live Runner catalogs are independent of the Home's current limits.
+    const refusal = modelAccessReason(
+      await this.#store.getAllowedModels(),
+      context.run.modelSelection,
+    );
+    if (refusal) throw new CommandDispatchError(refusal, "failed");
     const cachedCatalog = this.#runners.cachedHarnessCatalog?.(environmentId, inspection);
     let catalog: HarnessInstanceCatalog | undefined =
       cachedCatalog?.status === "ready" ? cachedCatalog : await inspectCatalog();

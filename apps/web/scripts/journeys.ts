@@ -34,6 +34,7 @@ export const webJourneys: readonly WebJourney[] = [
   { name: "tab-groups", seconds: 4 },
   { name: "tab-profile-filter", seconds: 9 },
   { name: "tab-reopen", seconds: 2 },
+  { name: "task-arrange", seconds: 20 },
   { name: "task-done", seconds: 5 },
   { name: "task-marks", seconds: 6 },
   { name: "task-stop", seconds: 8 },

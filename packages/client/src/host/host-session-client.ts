@@ -164,6 +164,7 @@ import type {
   HostClient as OwnerViewHostClient,
   TaskEntry,
   TaskListState,
+  TaskPlacement,
   ThreadSummary,
   WaitingMessageEditor,
 } from "./client.js";
@@ -887,6 +888,26 @@ export class HttpHostClient {
   readonly #threadState = new ThreadStateProjection();
   readonly #threadRenames = new Map<string, { readonly title: string; readonly token: symbol }>();
   readonly #threadIcons = new Map<string, { readonly icon: IconName; readonly token: symbol }>();
+  /**
+   * Where the person just put tasks, in the order they did (`placeTask`). Each is shown until the
+   * shell carries the Home's answer to it (`answeredAt`), since a respace moves its neighbours'
+   * keys too; a refused one goes at once.
+   */
+  readonly #taskPlacements = new Map<
+    string,
+    {
+      readonly placement: TaskPlacement;
+      readonly token: symbol;
+      readonly answeredAt: bigint | null;
+    }
+  >();
+  /** `#taskPlacements` as the snapshot shows them; a new map whenever they change. */
+  #taskPlacementView: ReadonlyMap<string, TaskPlacement> | undefined;
+  /**
+   * `thread.place` goes out one at a time, in the order the person moved: each is placed beside
+   * the list the one before it made, so a later move must not reach the Home first.
+   */
+  #placing: Promise<unknown> = Promise.resolve();
 
   #activeThreadId: string | null = null;
   readonly #random: () => number;
@@ -2026,6 +2047,8 @@ export class HttpHostClient {
     this.#threadState.clear();
     this.#threadRenames.clear();
     this.#threadIcons.clear();
+    this.#taskPlacements.clear();
+    this.#taskPlacementView = undefined;
     this.#environmentCatalogs.clear();
     this.#bodies.clear();
     this.#clearAttachmentReads();
@@ -2329,6 +2352,8 @@ export class HttpHostClient {
               ...(row.icon === undefined ? {} : { icon: row.icon }),
               ...(row.color === undefined ? {} : { color: row.color }),
               ...(row.folder === undefined ? {} : { folder: row.folder }),
+              ...(row.pinned === undefined ? {} : { pinned: row.pinned }),
+              ...(row.orderKey === undefined ? {} : { orderKey: row.orderKey }),
               status: row.status,
               work: row.work ?? idleTaskWork,
               doneAt: row.doneAt,
@@ -2401,6 +2426,8 @@ export class HttpHostClient {
           : undefined;
       if (state.synchronized && !this.#savedViewReadiness.tasksReady)
         this.#savedViewReadiness = { tasksReady: true };
+      // The rows carrying the Home's answer and the placement they settle publish together.
+      if (taskLists) this.#settleTaskPlacements(state.through);
       this.#update(
         {
           ...this.#snapshot,
@@ -3759,6 +3786,9 @@ export class HttpHostClient {
   #flags: ReturnType<typeof capabilityFlags>;
   readonly #readCapabilities: HostCapabilityReader | null;
   #capabilityReadGeneration = 0;
+  readonly pluginAccountAccessAvailable = () =>
+    this.#capabilities?.includes("plugin-account-access-v1") === true;
+  readonly modelAccessAvailable = () => this.#capabilities?.includes("model-access-v1") === true;
   readonly automaticModelsAvailable = () =>
     this.#capabilities?.includes("automatic-models-v1") === true;
   readonly browserTargetControlAvailable = (): Promise<boolean | null> =>
@@ -3881,6 +3911,7 @@ export class HttpHostClient {
         });
       }
       const command = clientCommandSchema.parse({
+        ...(choice.allowedModels === undefined ? {} : { allowedModels: choice.allowedModels }),
         ...(choice.accessMode ? { accessMode: choice.accessMode } : {}),
         idempotencyKey: mutationIdempotencyKey("execution-preferences"),
         ...(choice.selection ? { selection: choice.selection } : {}),
@@ -5068,6 +5099,71 @@ export class HttpHostClient {
     if (this.#snapshot.doneTasks[mainDoneTasks]) await this.loadDoneTasks();
   }
 
+  async placeTask(threadId: string, placement: TaskPlacement): Promise<void> {
+    if (!this.#snapshot.taskArrangementAvailable)
+      throw new Error("This Home does not support arranging tasks.");
+    const generation = this.#viewerGeneration;
+    const token = Symbol(threadId);
+    // Shown where the person put it at once, and kept there until the Home's keys arrive.
+    this.#taskPlacements.delete(threadId);
+    this.#taskPlacements.set(threadId, { placement, token, answeredAt: null });
+    this.#viewTaskPlacements();
+    this.#update(this.#snapshot);
+    const sent = this.#placing.then(() => {
+      if (this.#disposed || generation !== this.#viewerGeneration)
+        throw new ClientOperationError("This move belongs to another sign-in.", "blocked", {
+          kind: "session",
+          reason: "session-changed",
+          retryable: false,
+        });
+      return this.dispatch({
+        type: "thread.place",
+        threadId: ThreadIdSchema.parse(threadId),
+        pinned: placement.pinned,
+        after: placement.after === null ? null : ThreadIdSchema.parse(placement.after),
+        idempotencyKey: mutationIdempotencyKey(`place:${threadId}`),
+      });
+    });
+    this.#placing = sent.catch(() => undefined);
+    let answeredAt: bigint | null = null;
+    try {
+      const result = await sent;
+      if (result.type !== "thread.place") throw new Error("Place command mismatch.");
+      answeredAt = BigInt(result.asOfSequence);
+    } finally {
+      const pending = this.#taskPlacements.get(threadId);
+      if (generation === this.#viewerGeneration && pending?.token === token) {
+        if (answeredAt === null) this.#taskPlacements.delete(threadId);
+        else this.#taskPlacements.set(threadId, { ...pending, answeredAt });
+        this.#settleTaskPlacements(this.#stream.shell.getSnapshot().through);
+        if (!this.#taskPlacements.has(threadId)) {
+          this.#viewTaskPlacements();
+          this.#update(this.#snapshot);
+        }
+      }
+    }
+  }
+
+  /** Drops each placement whose answer the shell now carries, through `through`. */
+  #settleTaskPlacements(through: string | null): void {
+    if (through === null || this.#taskPlacements.size === 0) return;
+    const reached = BigInt(through);
+    let settled = false;
+    for (const [threadId, { answeredAt }] of this.#taskPlacements)
+      if (answeredAt !== null && answeredAt <= reached) {
+        this.#taskPlacements.delete(threadId);
+        settled = true;
+      }
+    if (settled) this.#viewTaskPlacements();
+  }
+
+  #viewTaskPlacements(): void {
+    this.#taskPlacementView =
+      this.#taskPlacements.size === 0
+        ? undefined
+        : new Map([...this.#taskPlacements].map(([id, { placement }]) => [id, placement]));
+  }
+
   #reverifyCapabilities(): void {
     void this.#refreshCapabilities({ revalidate: true }).catch(() => undefined);
   }
@@ -6054,6 +6150,7 @@ export class HttpHostClient {
     this.#snapshot = {
       ...snapshot,
       savedViewReadiness: this.#savedViewReadiness,
+      taskPlacements: this.#taskPlacementView,
       ...this.#flags.snapshot,
       network: this.#network,
       revision: this.#snapshot.revision + 1,
@@ -6086,6 +6183,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       integrationAppReturnPortAvailable: available.has("integration-app-return-port-v1"),
 
       quietTasksAvailable: available.has("quiet-tasks-v1"),
+      taskArrangementAvailable: available.has("task-arrangement-v1"),
       harnessUpdateAvailable: available.has("harness-update-v1"),
       agentImagesAvailable: available.has("agent-images-v1"),
       tabReopenAvailable: available.has("tab-reopen-v1"),
@@ -6161,6 +6259,7 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     taskMarksAvailable: false,
 
     quietTasksAvailable: false,
+    taskArrangementAvailable: false,
     harnessUpdateAvailable: false,
     agentImagesAvailable: false,
     iphoneAppsAvailable: false,
@@ -6293,6 +6392,8 @@ function compactThread(
     parentThreadId: null,
     icon: row.icon ?? null,
     color: row.color ?? null,
+    ...(row.pinned === undefined ? {} : { pinned: row.pinned }),
+    ...(row.orderKey === undefined ? {} : { orderKey: row.orderKey }),
     ...(row.folder ? { folder: row.folder } : {}),
   };
 }
@@ -6342,6 +6443,8 @@ function toThreadSummary(
     title: thread.title,
     icon: thread.icon ?? null,
     color: thread.color ?? null,
+    ...(thread.pinned === undefined ? {} : { pinned: thread.pinned }),
+    ...(thread.orderKey === undefined ? {} : { orderKey: thread.orderKey }),
     ...(thread.folder ? { folder: thread.folder } : {}),
     unread: false,
     updatedAt: thread.updatedAt,

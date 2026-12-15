@@ -200,6 +200,7 @@ import { drainRunFinish } from "./run-finalization.js";
 import { lockCommandIdempotency, threadPathLinks, type ChannelLinks } from "./store-primitives.js";
 import * as taskStop from "./task-stop.js";
 import * as taskDone from "./task-done.js";
+import * as taskPlacement from "./task-placement.js";
 import * as quietTasks from "./quiet-tasks.js";
 import { readThreadHistory, type ThreadHistoryQuery } from "./thread-history.js";
 import { latestRunStoppedByPerson, type AssignmentReturnDrain } from "./thread-inbox.js";
@@ -1392,6 +1393,9 @@ export class OpensteerStore {
   async getAgentHomeInstructions(userId: UserId, computerId: RunnerId) {
     return readAgentHomeInstructions(this.#database, userId, computerId);
   }
+  getAllowedModels() {
+    return harnessStore.getAllowedModels(this.#database);
+  }
   async getExecutionPreferences(userId: UserId): Promise<ExecutionPreferences> {
     return harnessStore.getExecutionPreferences(this.#database, userId);
   }
@@ -1723,6 +1727,9 @@ export class OpensteerStore {
     return this.#announceRevokedGrants(
       await taskDone.setThreadDone(this.#database, this.#links, input),
     );
+  }
+  placeThread(input: taskPlacement.PlaceThreadInput): Promise<taskPlacement.PlaceThreadResult> {
+    return taskPlacement.placeThread(this.#database, input);
   }
   renameThread(input: Parameters<typeof threadStore.renameThread>[1]): Promise<ThreadUpdateResult> {
     return threadStore.renameThread(this.#database, input);

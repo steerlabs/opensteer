@@ -37,10 +37,18 @@ const powerMonitorMock = vi.hoisted(() => {
     },
   };
 });
+const screenMock = vi.hoisted(() => ({
+  getCursorScreenPoint: vi.fn(() => ({ x: 0, y: 0 })),
+}));
+const baseWindowMock = vi.hoisted(() => ({
+  getFocusedWindow: vi.fn<() => unknown>(() => null),
+}));
 vi.mock("electron", () => ({
+  BaseWindow: baseWindowMock,
   clipboard: {},
   Menu: { getApplicationMenu: () => null, buildFromTemplate: vi.fn(() => ({ popup: vi.fn() })) },
   powerMonitor: powerMonitorMock,
+  screen: screenMock,
 }));
 vi.mock("./electron-browser-launcher.js", () => ({
   electronPagePresentation: (page: { native: unknown }) => page.native,
@@ -107,6 +115,7 @@ function fixture(
   onError: (error: unknown) => void = (error: unknown) => {
     throw error;
   },
+  log?: (event: string, fields: Readonly<Record<string, string | number | boolean>>) => void,
 ) {
   let observe = (_event: DesktopBrowserSocketObservation) => {};
   let observeControl = (_event: {
@@ -141,6 +150,7 @@ function fixture(
     autofillPreload: "unused",
     glassPreload: "unused",
     onError,
+    ...(log ? { log } : {}),
     quit: vi.fn(),
   });
   managers.push(manager);
@@ -170,6 +180,7 @@ function fixture(
   });
   manager.attachWindow(window as unknown as ElectronAppWindow);
   const pageContents = Object.assign(new EventEmitter(), {
+    id: 2,
     isCrashed: () => false,
     isDestroyed: () => false,
     getURL: () => "https://origin.test/page",
@@ -1951,4 +1962,245 @@ it("skips history reads on loadingChanged progress ticks, omits unchanged histor
   expect(offClose).toHaveBeenCalled();
   expect(powerMonitorMock.listenerCount("lock-screen")).toBe(baselineLock);
   expect(powerMonitorMock.listenerCount("unlock-screen")).toBe(baselineUnlock);
+});
+
+describe("pointer diagnostics", () => {
+  type Fields = Readonly<Record<string, string | number | boolean>>;
+  const overlayId = "00000000-0000-4000-8000-0000000000d1";
+  /** The window's content at (100, 50) on screen; the page at (200, 40) in it, 800×600. */
+  function placeOnScreen(f: ReturnType<typeof fixture>) {
+    Object.assign(f.window, {
+      getContentBounds: () => ({ x: 100, y: 50, width: 1200, height: 800 }),
+    });
+    Object.assign(f.native.view, {
+      getBounds: () => ({ x: 200, y: 40, width: 800, height: 600 }),
+    });
+    baseWindowMock.getFocusedWindow.mockReturnValue(f.window);
+    onTestFinished(() => {
+      baseWindowMock.getFocusedWindow.mockReturnValue(null);
+      screenMock.getCursorScreenPoint.mockReturnValue({ x: 0, y: 0 });
+    });
+  }
+  const leave = (f: ReturnType<typeof fixture>) =>
+    f.native.view.webContents.emit(
+      "before-mouse-event",
+      { preventDefault: vi.fn() },
+      { type: "mouseLeave", x: 0, y: 0 },
+    );
+  const logged = (log: { mock: { calls: [string, Fields][] } }, event: string) =>
+    log.mock.calls.filter(([name]) => name === event).map(([, fields]) => fields);
+
+  const moveIn = (f: ReturnType<typeof fixture>) =>
+    f.native.view.webContents.emit(
+      "before-mouse-event",
+      { preventDefault: vi.fn() },
+      { type: "mouseMove", x: 50, y: 60 },
+    );
+
+  it("logs a page told the pointer left while the cursor stays over it, with what covers it", async () => {
+    const log = vi.fn<(event: string, fields: Fields) => void>();
+    const f = fixture(undefined, log);
+    f.socket("admitted");
+    await f.manager.present(f.sender, f.request);
+    await Promise.resolve();
+    placeOnScreen(f);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    f.manager.acquireOverlay(f.sender, { overlayId });
+    f.manager.describeOverlay(f.sender, { overlayId, source: "popover" });
+    screenMock.getCursorScreenPoint.mockReturnValue({ x: 350, y: 150 });
+
+    leave(f);
+    vi.advanceTimersByTime(999);
+    expect(logged(log, "desktop.browser.pointer-lost")).toEqual([]);
+    vi.advanceTimersByTime(1);
+    // A second loss inside the interval is counted, not written.
+    leave(f);
+    vi.advanceTimersByTime(1_000);
+
+    const lost = logged(log, "desktop.browser.pointer-lost");
+    expect(lost).toHaveLength(1);
+    expect(lost[0]).toMatchObject({
+      windowId: 1,
+      pageId: 2,
+      windowFocused: true,
+      focusedWindow: "self",
+      pageInWindow: true,
+      appLayerAbovePage: true,
+      overlays: 1,
+      switchingMs: 0,
+      handoffPending: false,
+      recovering: false,
+      suppressed: 0,
+    });
+    expect(lost[0]!.overlaySources).toMatch(/^popover:\d+ms$/);
+    // Where the person's cursor is stays out of the log.
+    expect(lost[0]).not.toHaveProperty("x");
+    expect(lost[0]).not.toHaveProperty("y");
+  });
+
+  it("logs nothing when input reaches the page again soon after a leave", async () => {
+    const log = vi.fn<(event: string, fields: Fields) => void>();
+    const f = fixture(undefined, log);
+    f.socket("admitted");
+    await f.manager.present(f.sender, f.request);
+    await Promise.resolve();
+    placeOnScreen(f);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    screenMock.getCursorScreenPoint.mockReturnValue({ x: 350, y: 150 });
+
+    leave(f);
+    vi.advanceTimersByTime(500);
+    moveIn(f);
+    vi.advanceTimersByTime(5_000);
+
+    expect(logged(log, "desktop.browser.pointer-lost")).toEqual([]);
+  });
+
+  it("logs nothing for an ordinary leave: the cursor is already off the page", async () => {
+    const log = vi.fn<(event: string, fields: Fields) => void>();
+    const f = fixture(undefined, log);
+    f.socket("admitted");
+    await f.manager.present(f.sender, f.request);
+    await Promise.resolve();
+    placeOnScreen(f);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    screenMock.getCursorScreenPoint.mockReturnValue({ x: 250, y: 150 });
+
+    leave(f);
+    vi.advanceTimersByTime(5_000);
+
+    expect(logged(log, "desktop.browser.pointer-lost")).toEqual([]);
+  });
+
+  it("logs mouse input withheld from a page for longer than a switch takes", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const log = vi.fn<(event: string, fields: Fields) => void>();
+    const f = fixture(undefined, log);
+    f.socket("admitted");
+    const target = await f.manager.present(f.sender, f.request);
+    await Promise.resolve();
+    placeOnScreen(f);
+    const nextId = BrowserSurfaceIdSchema.parse("bsf_00000000-0000-4000-8000-0000000000d2");
+    const next = {
+      ...f.native,
+      view: {
+        webContents: Object.assign(new EventEmitter(), {
+          isCrashed: () => false,
+          isDestroyed: () => false,
+          isFocused: () => false,
+          stopFindInPage: vi.fn(),
+        }),
+      },
+      // The incoming page never places, so the switch never completes.
+      mount: vi.fn(),
+      unmount: vi.fn(),
+      waitForPaint: () => new Promise<void>(() => {}),
+    };
+    f.source.presentSurface.mockImplementation(
+      () =>
+        ({
+          ...f.surface,
+          surfaceId: nextId,
+          page: { ...f.surface.page, native: next },
+          release: vi.fn(),
+        }) as unknown as PresentedSurface,
+    );
+    await f.manager.update(f.sender, { presentationId: target.presentationId, surfaceId: nextId });
+    const start = Date.now();
+    const moveAt = (offset: number) => {
+      vi.setSystemTime(start + offset);
+      const event = { preventDefault: vi.fn() };
+      f.native.view.webContents.emit("before-mouse-event", event, {
+        type: "mouseMove",
+        x: 10,
+        y: 10,
+      });
+      return event;
+    };
+
+    expect(moveAt(0).preventDefault).toHaveBeenCalledOnce();
+    moveAt(1_000);
+    // A switch's moment of withheld input is not news.
+    expect(logged(log, "desktop.browser.input-withheld")).toEqual([]);
+    moveAt(2_500);
+    moveAt(3_000);
+
+    const withheld = logged(log, "desktop.browser.input-withheld");
+    expect(withheld).toHaveLength(1);
+    expect(withheld[0]).toMatchObject({
+      input: "mouseMove",
+      withheldMs: 2_500,
+      pageInWindow: true,
+      suppressed: 0,
+    });
+    expect(withheld[0]!.switchingMs).toBeGreaterThanOrEqual(2_500);
+  });
+
+  it("logs the app layer held above a page for 30 seconds, and then its release", async () => {
+    const log = vi.fn<(event: string, fields: Fields) => void>();
+    const f = fixture(undefined, log);
+    f.socket("admitted");
+    await f.manager.present(f.sender, f.request);
+    await Promise.resolve();
+    placeOnScreen(f);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    f.manager.acquireOverlay(f.sender, { overlayId });
+    f.manager.describeOverlay(f.sender, { overlayId, source: "dialog" });
+    vi.advanceTimersByTime(29_999);
+    expect(logged(log, "desktop.browser.app-layer-held")).toEqual([]);
+    vi.advanceTimersByTime(1);
+
+    expect(logged(log, "desktop.browser.app-layer-held")).toEqual([
+      expect.objectContaining({
+        windowId: 1,
+        pageId: 2,
+        reason: "overlay",
+        appLayerAbovePage: true,
+        overlays: 1,
+        overlaySources: "dialog:30000ms",
+        heldMs: 30_000,
+      }),
+    ]);
+    vi.advanceTimersByTime(5_000);
+    f.manager.releaseOverlay(f.sender, { overlayId });
+    expect(log).toHaveBeenLastCalledWith("desktop.browser.app-layer-released", {
+      windowId: 1,
+      heldMs: 35_000,
+    });
+  });
+
+  it("logs nothing when the app layer is lowered again within 30 seconds", async () => {
+    const log = vi.fn<(event: string, fields: Fields) => void>();
+    const f = fixture(undefined, log);
+    f.socket("admitted");
+    await f.manager.present(f.sender, f.request);
+    await Promise.resolve();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    f.manager.acquireOverlay(f.sender, { overlayId });
+    vi.advanceTimersByTime(10_000);
+    f.manager.releaseOverlay(f.sender, { overlayId });
+    vi.advanceTimersByTime(60_000);
+
+    expect(log).not.toHaveBeenCalled();
+  });
 });

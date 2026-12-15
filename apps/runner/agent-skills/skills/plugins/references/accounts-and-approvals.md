@@ -4,7 +4,9 @@ Never ask for service secrets in chat, put them in tool arguments/source, or sea
 
 The account card names the plugin and its author, the declared credential destinations and whether code receives a real value or a sealed handle. Linking trusts plugin code: setup runs with the account before tool approval. A changed declaration requires a fresh consent snapshot. Decline means continue without it; don't ask again unless the person asks.
 
-The owner can set each plugin to all, read-only or off. Read-only exposes tools labeled queries; an unlabeled tool counts as a write. The label is the plugin author's claim, not a guarantee about external effects.
+The owner can turn a plugin on or off and limit each user account to read or read and write. A connection can further restrict access. Read `opensteer_plugin_list` with the plugin ID before changing account access. Where available, `accountAccess` is the complete selection, with null allowing all current and future accounts. The `plugins.access.set` command replaces the selection when supplied. Copy the selection to `expectedAccountAccess` and preserve unrelated entries in `accountAccess`. Ask the person to choose hidden accounts in Plugins. Omitting the field leaves it unchanged.
+
+Read-only access exposes tools labeled queries; an unlabeled tool counts as a write. The label is the plugin author's claim, not a guarantee about external effects.
 
 Auto and full-access Runs accept tool approval rules automatically. Approval-required and auto-accept-edits Runs ask when a tool declares an approval rule; a write with no rule can run without asking. Tool input always goes to the person. Never fill a plugin.input form or approve a plugin.approval Request yourself.
 

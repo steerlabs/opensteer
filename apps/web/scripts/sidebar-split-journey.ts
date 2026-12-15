@@ -667,16 +667,25 @@ try {
       const before = await read();
       const box = (await list.boundingBox())!;
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-      const ended = list.evaluate(
-        (node) =>
-          new Promise<boolean>((resolve) => {
-            node.addEventListener("scrollend", () => resolve(true), { once: true });
-            setTimeout(() => resolve(false), 2000);
-          }),
-      );
+      // Listening before the wheel turns: a scroll that ended before the listener was on would
+      // never be heard, and how soon a scroll ends is the build's and the machine's, not the app's.
+      await list.evaluate((node) => {
+        const heard = node as HTMLElement & { scrollEnded?: boolean };
+        heard.scrollEnded = false;
+        node.addEventListener("scrollend", () => (heard.scrollEnded = true), { once: true });
+      });
       // Part of a row's pitch, so the scroll stops between rows.
       await page.mouse.wheel(0, 50);
-      expectThat({ step: "scroll" }, await ended, "Tasks' scroll never ended");
+      const ended = await list.evaluate(
+        (node) =>
+          new Promise<boolean>((resolve) => {
+            const heard = node as HTMLElement & { scrollEnded?: boolean };
+            if (heard.scrollEnded) return resolve(true);
+            node.addEventListener("scrollend", () => resolve(true), { once: true });
+            setTimeout(() => resolve(heard.scrollEnded === true), 2000);
+          }),
+      );
+      expectThat({ step: "scroll" }, ended, "Tasks' scroll never ended");
       const stopped = await read();
       // Well past any settling a script could do once the scroll is still.
       await page.waitForTimeout(500);

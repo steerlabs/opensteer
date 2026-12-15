@@ -140,7 +140,16 @@ function fixture(
     versionCount: 1,
     requirements: {},
     access: "read-only",
-    links: [],
+    accountAccess: [{ accountId: "acc_work", access: "read" }],
+    links: [
+      {
+        account: "acc_work",
+        requirement: "calendar",
+        scope: "user",
+        label: "Work",
+        access: "read",
+      },
+    ],
     status: "active",
   };
   const pluginTool = {
@@ -334,6 +343,12 @@ describe("discover before registration", () => {
   it("routes tool signatures, documents and references by their returned IDs", async () => {
     const { read } = fixture();
     const result = await read({ id: "tools.calendar" });
+    expect(result.item).toMatchObject({
+      pluginId: "plg-test",
+      accountAccess: [{ accountId: "acc_work", access: "read" }],
+      accounts: [{ accountId: "acc_work", label: "Work", access: "read" }],
+    });
+    expect(JSON.stringify(await read())).not.toContain("acc_work");
     const [tool, doc] = result.items!;
     expect(tool).toMatchObject({
       id: "tools.calendar.read",

@@ -5,7 +5,13 @@ import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
 import type { PresenceWidensCheck } from "../commands/presence.js";
 import { ownerManagementResults, EngineWorkflowRunSchema } from "./engine-feature-schemas.js";
-import { OpensteerError, type UserId } from "@opensteer/core";
+import {
+  OpensteerError,
+  type AgentGrant,
+  type PluginAccountAccess,
+  type UserId,
+} from "@opensteer/core";
+import { pluginAccountLimits } from "./plugin-authority.js";
 import {
   pluginDetailPageMax,
   pluginReads,
@@ -91,6 +97,7 @@ type Service = Pick<
   | "remove"
   | "accounts"
   | "createApiKeyAccount"
+  | "updateAccount"
   | "removeAccount"
   | "reviewAccountLink"
   | "linkAccount"
@@ -148,7 +155,7 @@ export interface PluginOwnerApiOptions {
     subject: CommandAuthority["subject"],
     pluginId: string,
     key: string,
-  ) => Promise<void>;
+  ) => Promise<AgentGrant | undefined>;
 }
 
 export function pluginEngineStateView(state: PluginServiceState): PluginEngineStateView {
@@ -515,10 +522,21 @@ export class PluginOwnerApi {
     const changed = () => this.#options.changed(userId);
     const resourceChanged = (pluginId: string, ...categories: PluginResourceCategory[]) =>
       this.#options.changed(userId, { pluginIds: [pluginId], categories });
-    const manage = async (operation: keyof typeof ownerManagementResults, input: object) =>
+    const manage = async (
+      operation: keyof typeof ownerManagementResults,
+      input: object,
+      accountAccess?: PluginAccountAccess,
+    ) =>
       ownerManagementResults[operation].parse(
         await this.#call(
-          service.manage({ operation, input: input as Record<string, PluginJson> }, owner),
+          service.manage(
+            {
+              operation,
+              input: input as Record<string, PluginJson>,
+              ...(accountAccess ? { accountAccess } : {}),
+            },
+            owner,
+          ),
         ),
       );
     switch (command.type) {
@@ -646,11 +664,26 @@ export class PluginOwnerApi {
             )?.summary.id
           : command.pluginId;
         if (!pluginId) throw notFound();
-        await settings.setAccess(userId, pluginId, command.access, widens);
-        if (command.access === "off") await this.#options.cancelPlugin?.(userId, pluginId);
-        // Off takes the page away, and On brings it back.
-        this.#options.changed(userId, pageChange(pluginId));
-        return { type: command.type, access: command.access };
+        const { narrowed, accessChanged } = await settings.setAccess(
+          userId,
+          pluginId,
+          command.access,
+          widens,
+          command.accountAccess,
+          command.expectedAccountAccess,
+        );
+        if (command.access === "off" || narrowed)
+          await this.#options.cancelPlugin?.(userId, pluginId);
+        // Only changing plugin access takes the page away or brings it back.
+        this.#options.changed(
+          userId,
+          accessChanged ? pageChange(pluginId) : { pluginIds: [pluginId] },
+        );
+        return {
+          type: command.type,
+          access: command.access,
+          ...(command.accountAccess !== undefined ? { accountAccess: command.accountAccess } : {}),
+        };
       }
       case "plugins.account.create": {
         const account = await this.#call(
@@ -680,6 +713,20 @@ export class PluginOwnerApi {
             label: account.label.slice(0, 240),
           },
         };
+      }
+      case "plugins.account.update": {
+        await this.#call(
+          service.updateAccount(
+            {
+              account: command.accountId,
+              label: command.label,
+              ...(command.description === undefined ? {} : { description: command.description }),
+            },
+            owner,
+          ),
+        );
+        changed();
+        return { type: command.type };
       }
       case "plugins.account.remove": {
         const { affectedPlugins } = await this.#call(
@@ -737,19 +784,29 @@ export class PluginOwnerApi {
         return { type: command.type };
       case "plugins.workflow.start": {
         const key = workflowStartKey(userId, command, subject);
-        await this.#options.recordWorkflowStart?.(
+        const grant = await this.#options.recordWorkflowStart?.(
           userId,
           subject ?? { kind: "person" },
           command.pluginId,
           key,
         );
+        const accounts =
+          subject && subject.kind !== "person"
+            ? pluginAccountLimits(await settings.settings(userId), grant).accountAccess?.[
+                command.pluginId
+              ]
+            : undefined;
         const run = EngineWorkflowRunSchema.parse(
-          await manage("workflowRuns.start", {
-            app: command.pluginId,
-            workflow: command.workflow,
-            input: command.input,
-            key,
-          }),
+          await manage(
+            "workflowRuns.start",
+            {
+              app: command.pluginId,
+              workflow: command.workflow,
+              input: command.input,
+              key,
+            },
+            accounts,
+          ),
         );
         resourceChanged(command.pluginId, "workflowRuns");
         return { type: command.type, runId: run.id };

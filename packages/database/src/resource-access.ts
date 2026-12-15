@@ -27,6 +27,9 @@ import {
   phoneDisplayDefinitionIds,
   requestOptionDeclines,
   intersectResourceAccess,
+  pluginGrantResource,
+  intersectAccountAccess,
+  scopedPluginGrant,
   isAllowedConnectionPageUrl,
   isExtensionUrl,
   minThreadAccessMode,
@@ -314,7 +317,16 @@ export function intersectHeldGrants(ceiling: HeldGrant, parent: HeldGrant): Held
         agentGrantAccess(ceiling, target),
         agentGrantAccess(parent, target),
       );
-      if (access) resources.set(agentGrantResourceKey(resource), { ...resource, access });
+      const accounts = intersectAccountAccess(
+        pluginGrantResource(ceiling, resource.target)?.accounts,
+        pluginGrantResource(parent, resource.target)?.accounts,
+      );
+      if (access && (!accounts || accounts.length)) {
+        resources.set(
+          agentGrantResourceKey(resource),
+          scopedPluginGrant(resource.target, access, accounts),
+        );
+      }
     } else if (agentGrantHolds(ceiling, resource) && agentGrantHolds(parent, resource)) {
       resources.set(agentGrantResourceKey(resource), resource);
     }
@@ -2969,6 +2981,14 @@ async function commandReach(
   const connection = execution.agentConnection;
   const scope = effectiveGrantScope(execution);
   const selected = scope === "selected";
+  // Recheck the field restriction when a proposal is reviewed or a write commits
+  // after the originating connection was narrowed.
+  if (
+    selected &&
+    row.agentSchemas &&
+    !row.agentSchemas(selected).some((schema) => schema.safeParse(command).success)
+  )
+    return outOfReach;
   const owner = execution.ownerUserId;
   /**
    * Who this caller works for: the task it works in, or the agent working directly in its open

@@ -1,3 +1,4 @@
+import { applyModelAccess, AllowedModelsSchema } from "./execution-preferences.js";
 import { describe, expect, it } from "vitest";
 import {
   AgentHomeSettingsSchema,
@@ -88,6 +89,30 @@ function own(account: AuthorizedModelAccountSnapshot): OriginalModelSelection {
   return { ...account, modelSelection: selection() };
 }
 describe("automatic model resolver", () => {
+  it("skips restricted explicit, light and original models and chooses an allowed fallback", () => {
+    const denied = account();
+    const allowed = account("claude");
+    const rules = AllowedModelsSchema.parse([{ providerId: "anthropic" }]);
+    const first = {
+      ...denied,
+      catalog: applyModelAccess({ ...denied.catalog!, lightModel: selection() }, rules),
+    };
+    const fallback = { ...allowed, catalog: applyModelAccess(allowed.catalog!, rules) };
+    const result = resolve([first, fallback], {
+      wants: [
+        want(),
+        BackgroundModelChoiceSchema.parse({ engine: "codex" }),
+        want("claude", "claude-haiku-5-5"),
+      ],
+      original: own(denied),
+    });
+    expect(result.candidates.map((row) => row.harnessInstanceId)).toEqual([
+      allowed.harnessInstanceId,
+    ]);
+    expect(result.skipped.filter((row) => row.reason === "model-unavailable")).toHaveLength(3);
+    expect(denied.catalog?.models[0]?.unavailableReason).toBeUndefined();
+  });
+
   it("lets a person keep an engine's own small model in their list", () => {
     const small = BackgroundModelChoiceSchema.parse({ engine: "codex" });
     expect(BackgroundModelChoiceSchema.safeParse({ engine: "codex", options: {} }).success).toBe(

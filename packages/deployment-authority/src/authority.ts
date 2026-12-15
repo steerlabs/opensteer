@@ -173,6 +173,7 @@ export function statesApiVersion(headers: Headers): boolean {
 export const HostCapabilitySchema = z.enum([
   /** Device setup and switches, plus explicit opt-in to device-access Request reads. */
   "devices-v1",
+  /** No longer advertised: no app a Home still serves reads it. Older Homes and saved lists carry it. */
   "device-drivers-v1",
   /**
    * One iPhone Device can be paired with multiple Mac screen drivers:
@@ -181,6 +182,8 @@ export const HostCapabilitySchema = z.enum([
    */
   "multi-mac-screen-drivers-v1",
   "automatic-models-v1",
+  "plugin-account-access-v1",
+  "model-access-v1",
   "notification-preview-v1",
   "tab-reopen-v1",
   "iphone-apps-v1",
@@ -233,6 +236,7 @@ export const HostCapabilitySchema = z.enum([
    */
   "transcript-deferred-work-v1",
   "node-detail-v1",
+  /** No longer advertised: no app a Home still serves reads it. Older Homes and saved lists carry it. */
   "tool-output-detail-v1",
   "place-events-v1",
   "person-show-v1",
@@ -253,6 +257,11 @@ export const HostCapabilitySchema = z.enum([
   "browser-profile-manage-v1",
   /** Clients can hold a voice call with its own agent through `voice.*`. */
   "voice-run-v1",
+  /**
+   * A person arranges their own task list: each open task carries `pinned` and `orderKey`, the
+   * Home pages the list in that order, and `thread.place` moves or pins a task.
+   */
+  "task-arrangement-v1",
 ]);
 export type HostCapability = z.infer<typeof HostCapabilitySchema>;
 

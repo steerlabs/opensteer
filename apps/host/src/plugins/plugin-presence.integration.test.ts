@@ -13,7 +13,7 @@ import {
   type ThreadAccessMode,
   type ThreadId,
 } from "@opensteer/core";
-import { PluginStore } from "@opensteer/database";
+import { PluginAgentStore, PluginStore } from "@opensteer/database";
 import { createPresenceSignature } from "@opensteer/runner-auth";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -36,6 +36,16 @@ import {
   type FixtureOwner,
 } from "./parts/server-runner.test-support.js";
 
+const calendar = {
+  kind: "plugin",
+  target: { kind: "installed", pluginId: "calendar" },
+  access: "read",
+} as const;
+const legacyCalendar = { scope: "selected" as const, tasks: true, resources: [calendar] };
+const limitedCalendar = {
+  ...legacyCalendar,
+  resources: [{ ...calendar, accounts: [{ accountId: "acc_work", access: "read" as const }] }],
+};
 const everything: AgentGrant = { scope: "everything" };
 const tasksOnly: AgentGrant = { scope: "selected", tasks: true, resources: [] };
 
@@ -176,6 +186,73 @@ beforeEach(async () => {
   await home.makeStale();
 });
 
+it("applies a reviewed account change only while the other plugin accounts are unchanged", async (test) => {
+  const published = await home.dispatch({
+    type: "plugins.publish",
+    name: "Account settings",
+    idempotencyKey: randomUUID(),
+    parts: { pages: { path: "site" } },
+  });
+  if (!published.ok) throw new Error(published.error.message);
+  const pluginId = published.data.pluginId as string;
+  const { host } = home;
+  const settings = new PluginAgentStore(host.store.database);
+  const agent = await connectAgent(host, everything, "full-access");
+  test.onTestFinished(() => agent.close());
+  const personal = { accountId: "acc_personal", access: "read-write" as const };
+  const work = { accountId: "acc_work", access: "read-write" as const };
+  const initial = [personal, work];
+  const changed = [personal, { ...work, access: "read" as const }];
+  const set = { type: "plugins.access.set", pluginId, access: "all" };
+  const propose = async (command: typeof set & Readonly<Record<string, unknown>>) => {
+    const proposed = await agent.call("opensteer_command", { command });
+    const { requestId } = z
+      .object({ status: z.literal("pending"), requestId: z.string() })
+      .parse(proposed.structuredContent);
+    const revision = (await host.store.requests.revision(requestId as never))!;
+    return () =>
+      home.dispatch(
+        {
+          type: "request.command.approve",
+          requestId,
+          expectedRevision: revision,
+          idempotencyKey: randomUUID(),
+        },
+        { proofFor: command },
+      );
+  };
+  await settings.setAccess(host.ownerId, pluginId, "all", undefined, initial);
+  const valid = await propose({ ...set, accountAccess: changed, expectedAccountAccess: initial });
+  expect(await valid()).toMatchObject({ ok: true, data: { outcome: { status: "done" } } });
+  expect(await settings.settings(host.ownerId)).toContainEqual(
+    expect.objectContaining({ pluginId, accountAccess: changed }),
+  );
+  // An older Settings screen changes Personal after the agent changed Work.
+  const olderEdit = {
+    ...set,
+    accountAccess: [{ ...personal, access: "read" }, work],
+    expectedAccountAccess: initial,
+  };
+  expect(
+    await home.dispatch({ ...olderEdit, idempotencyKey: randomUUID() }, { proofFor: olderEdit }),
+  ).toMatchObject({
+    ok: false,
+    error: { code: "conflict" },
+  });
+  expect(await settings.settings(host.ownerId)).toContainEqual(
+    expect.objectContaining({ pluginId, accountAccess: changed }),
+  );
+  const stale = await propose({ ...set, accountAccess: initial, expectedAccountAccess: changed });
+  await settings.setAccess(host.ownerId, pluginId, "all", undefined, []);
+  expect(await stale()).toMatchObject({
+    ok: true,
+    data: { outcome: { status: "failed", code: "conflict" } },
+  });
+  expect(await settings.settings(host.ownerId)).toContainEqual(
+    expect.objectContaining({ pluginId, accountAccess: [] }),
+  );
+});
+
 it("asks the person present when creating or widening a plugin's connection via plugins.connection.set, and never when narrowing, rebinding unchanged, or removing", async () => {
   const published = await home.dispatch({
     type: "plugins.publish",
@@ -188,7 +265,11 @@ it("asks the person present when creating or widening a plugin's connection via 
   const pluginId = published.data.pluginId as string;
 
   const set = (
-    connection: { grant: AgentGrant; accessMode: ThreadAccessMode } | null,
+    connection: {
+      grant: AgentGrant;
+      accessMode: ThreadAccessMode;
+      resetPluginAccounts?: string[];
+    } | null,
     present = false,
   ) => {
     const command = {
@@ -243,6 +324,16 @@ it("asks the person present when creating or widening a plugin's connection via 
     grant: everything,
     accessMode: "full-access",
   });
+
+  // An older client restating a plugin must not accidentally restore all accounts.
+  const edit = { grant: legacyCalendar, accessMode: "full-access" as const };
+  expect(await set({ ...edit, grant: limitedCalendar })).toMatchObject({ ok: true });
+  expect(await set(edit)).toMatchObject({ ok: true });
+  expect((await home.liveBinding(pluginId))?.grant).toEqual(limitedCalendar);
+  const reset = { ...edit, resetPluginAccounts: ["calendar"] };
+  expect(await set(reset)).toMatchObject({ ok: false, error: { reason: presenceRequiredReason } });
+  expect(await set(reset, true)).toMatchObject({ ok: true });
+  expect((await home.liveBinding(pluginId))?.grant).toEqual(legacyCalendar);
 
   // Narrowing grant, lowering mode, and removing never ask.
   expect(await set({ grant: tasksOnly, accessMode: "full-access" })).toMatchObject({ ok: true });
@@ -357,9 +448,17 @@ it.for(["pages", "sandbox"] as const)(
       accessMode: "auto",
       pluginVersion: 6,
     });
+    // Both the build preflight and the commit must retain an omitted selection.
+    expect(
+      await publish({ pluginId, connection: { grant: limitedCalendar, accessMode: "auto" } }, true),
+    ).toMatchObject({ ok: true });
+    expect(
+      await publish({ pluginId, connection: { grant: legacyCalendar, accessMode: "auto" } }),
+    ).toMatchObject({ ok: true });
+    expect((await home.liveBinding(pluginId))?.grant).toEqual(limitedCalendar);
     expect(await publish({ pluginId, connection: null })).toMatchObject({
       ok: true,
-      data: { pluginId, version: 7 },
+      data: { pluginId, version: 9 },
     });
     expect(await home.liveBinding(pluginId)).toBeUndefined();
   },

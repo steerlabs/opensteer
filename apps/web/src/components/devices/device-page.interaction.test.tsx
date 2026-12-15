@@ -9,6 +9,7 @@ import {
   mockIphoneScreenDriverId,
 } from "@opensteer/client/mock";
 import { client, goTo, mount } from "../workspace/workspace.interaction.test-support.js";
+import * as here from "../computers/here.js";
 import { deviceRoute, devicesRoute } from "./device-routes.js";
 
 const button = (name: string) =>
@@ -216,6 +217,69 @@ it("sets a disconnected iPhone up again from its page in Opensteer on a Mac", as
   );
   expect(port!.detach).not.toHaveBeenCalled();
   expect(client.getSnapshot().machines.find(({ id }) => id === phoneId)?.name).toBe("Work iPhone");
+});
+
+it("opens Add this Mac once from a request on the target Mac using the current screen generation", async () => {
+  const phoneId = mockIphoneScreenDeviceId;
+  const local = vi.spyOn(here, "useHereId");
+  let port: ReturnType<typeof createMockIphoneSetupPort> | undefined;
+  try {
+    await mount(
+      (source) => {
+        const snapshot = source.getSnapshot();
+        const mac = snapshot.machines.find(
+          (m) =>
+            (m.selfRunnerId ?? m.id) !== mockIphoneScreenDriverId &&
+            m.device?.platform === "macos" &&
+            m.allowedModules.includes("integrations") &&
+            (m.ownership === "mine" || m.kind === "home"),
+        )!;
+        const driverRunnerId = mac.selfRunnerId ?? mac.id;
+        local.mockReturnValue(driverRunnerId);
+        port = createMockIphoneSetupPort({
+          start: "wifi",
+          driverRunnerId: driverRunnerId as typeof mockIphoneScreenDriverId,
+          dispatch: (command) => source.dispatch(command),
+        });
+        vi.spyOn(port, "begin");
+        return {
+          pathname: deviceRoute(phoneId),
+          state: {
+            addIphoneMac: {
+              deviceId: phoneId,
+              driverRunnerId,
+              deploymentId: snapshot.deploymentId,
+            },
+          },
+        };
+      },
+      {
+        shell: {
+          desktopBridge: {
+            setBadgeCount: vi.fn(async () => undefined),
+          } as unknown as OpensteerDesktopBridge,
+        },
+        hostClient: (source) =>
+          new Proxy(source, {
+            get(held, name) {
+              if (name === "iphoneSetup") return port;
+              const value: unknown = Reflect.get(held, name, held);
+              return typeof value === "function" ? value.bind(held) : value;
+            },
+          }) as HostClient,
+      },
+    );
+    await vi.waitFor(() =>
+      expect(port?.begin).toHaveBeenCalledWith({
+        deploymentId: client.getSnapshot().deploymentId,
+        target: { kind: "existing", deviceId: phoneId, expectedGeneration: 1 },
+      }),
+    );
+    expect(port?.begin).toHaveBeenCalledTimes(1);
+    expect(button("Only when plugged in")).toBeDefined();
+  } finally {
+    local.mockRestore();
+  }
 });
 
 it("lists paired Macs and disconnects one Mac while keeping the remaining Mac active", async () => {

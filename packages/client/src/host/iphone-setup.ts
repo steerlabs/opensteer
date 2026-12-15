@@ -1,3 +1,4 @@
+import { isHostRefusal } from "./client.js";
 import {
   classifyClientFailure,
   clientEndpointUnavailable,
@@ -33,11 +34,16 @@ export function createIphoneSetupPort(
         result = IphoneScreenAttachResultSchema.parse(await dispatch(status.attachCommand));
       } catch (error) {
         const classified = classifyClientFailure(error);
-        const differentPhone =
-          error instanceof Error && error.message.match(/different iPhone/iu) !== null;
+        // Only a definite rejection may discard the pending attach. Older
+        // Homes identify this particular conflict by its message.
+        const mismatch =
+          classified.reason === "different-phone" ||
+          (error instanceof Error && error.message.startsWith("A different iPhone is connected."));
         const reason = DesktopIphoneSetupReasonSchema.safeParse(
-          differentPhone
-            ? "different-phone"
+          mismatch
+            ? isHostRefusal(error) && classified.code === "conflict"
+              ? "different-phone"
+              : "attach-failed"
             : classified.reason === "unsupported-version"
               ? "host-version-unsupported"
               : classified.reason,

@@ -26,6 +26,7 @@ import {
 import { ChannelConnectionInspectionViewSchema } from "@opensteer/channel-core";
 import {
   AgentGrantSchema,
+  ResetPluginAccountsSchema,
   AgentCommandActivitySchema,
   AgentConnectionIdSchema,
   AgentOperationViewSchema,
@@ -114,6 +115,7 @@ import {
   EnvironmentIdSchema,
   ExecutionNodeIdSchema,
   ExecutionNodeViewSchema,
+  AllowedModelsSchema,
   ExecutionPreferencesViewSchema,
   ExecutionSelectionSchema,
   HarnessIdSchema,
@@ -420,10 +422,19 @@ export const ComputerAppSetupListResponseSchema = z.object({
     .max(1_000),
 });
 
-export const IphoneScreenAttachCommandSchema = z.strictObject({
+// The goal the agent may ask for. The Mac observes identity and reads the current
+// assignment generation when the person completes the full command below.
+export const IphoneScreenAttachProposalSchema = z.strictObject({
   type: z.literal("iphone.screen.attach"),
   idempotencyKey: idempotencyKeySchema,
-  driverRunnerId: RunnerIdSchema,
+  driverRunnerId: RunnerIdSchema.describe("The Mac’s selfRunnerId from opensteer_state devices."),
+  target: z.strictObject({
+    kind: z.literal("existing"),
+    deviceId: DeviceIdSchema.describe("The existing iPhone screen’s machine ID."),
+  }),
+});
+export const IphoneScreenAttachCommandSchema = z.strictObject({
+  ...IphoneScreenAttachProposalSchema.shape,
   identityHash: z
     .string()
     .regex(/^[0-9a-f]{64}$/u)
@@ -432,9 +443,7 @@ export const IphoneScreenAttachCommandSchema = z.strictObject({
     z.strictObject({ kind: z.literal("new"), name: z.string().trim().min(1).max(120) }),
     /** This iPhone's own device (the app signed in on it): the screen becomes one of its slots. */
     z.strictObject({ kind: z.literal("phone"), deviceId: DeviceIdSchema }),
-    z.strictObject({
-      kind: z.literal("existing"),
-      deviceId: DeviceIdSchema,
+    IphoneScreenAttachProposalSchema.shape.target.extend({
       expectedGeneration: DeviceDriverGenerationSchema,
     }),
   ]),
@@ -664,6 +673,18 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     threadId: ThreadIdSchema,
     visitedAt: IsoDateTimeSchema,
   }),
+  /**
+   * A person puts one of their open tasks in their list: into Pinned or out of it, directly below
+   * `after` in that section, or at its top when `after` is null. Nothing else ever moves a task;
+   * a Done task leaves the list. Sent only to a Home advertising `task-arrangement-v1`.
+   */
+  z.strictObject({
+    type: z.literal("thread.place"),
+    idempotencyKey: idempotencyKeySchema,
+    threadId: ThreadIdSchema,
+    pinned: z.boolean(),
+    after: ThreadIdSchema.nullable(),
+  }),
   // The epoch-48 personal-placement command is accepted only to return a typed
   // update-required refusal. It must never reach shared Done or receipt lookup.
   z.strictObject({
@@ -766,12 +787,16 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     .strictObject({
       accessMode: ThreadAccessModeSchema.optional(),
       idempotencyKey: idempotencyKeySchema,
+      allowedModels: AllowedModelsSchema.nullable().optional(),
       selection: ExecutionSelectionSchema.optional(),
       type: z.literal("execution.preferences.remember"),
     })
     .refine(
-      (value) => value.accessMode !== undefined || value.selection !== undefined,
-      "A remembered choice names an access mode, a selection, or both",
+      (value) =>
+        value.allowedModels !== undefined ||
+        value.accessMode !== undefined ||
+        value.selection !== undefined,
+      "Choose an access mode, model limits or an execution selection",
     ),
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
@@ -1039,6 +1064,9 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     label: z.string().trim().min(1).max(120).optional(),
     accessMode: ThreadAccessModeSchema.optional(),
     grant: AgentGrantSchema.optional(),
+    // Older clients drop unknown per-account selections when editing another grant.
+    // Only an explicit reset for a retained plugin restores all current and future accounts.
+    resetPluginAccounts: ResetPluginAccountsSchema.optional(),
     type: z.literal("connection.update"),
   }),
   /** The person checked what the agent's last uncertain action did. */
@@ -1485,6 +1513,12 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     type: z.literal("thread.execution.update"),
   }),
   z.object({ type: z.literal("thread.visit"), ...ThreadVisitSchema.shape }),
+  z.object({
+    type: z.literal("thread.place"),
+    thread: ThreadViewSchema,
+    asOfSequence: SequenceSchema,
+    wasDuplicate: z.boolean(),
+  }),
   z.object({
     type: z.literal("thread.done.set"),
     thread: ThreadViewSchema,

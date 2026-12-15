@@ -175,6 +175,88 @@ it("finishes a manual webhook setup that asks for nothing with Done", async () =
   expect(await webhookStep("plg_stripe", "whk_stripe_payments")).toBe("done");
 });
 
+it("disables every account access control until a pending edit is saved", async () => {
+  const client = await host();
+  const plugin = client.enginePlugins.find("plg_linear")!;
+  plugin.requirements = plugin.requirements.map((r) => ({
+    ...r,
+    scope: "user",
+    cardinality: "many",
+  }));
+  plugin.links.push({ requirement: "linear", account: "acc_linear_home" });
+  plugin.accountAccess = [{ accountId: "acc_linear_work", access: "read" }];
+  await render(detail("plg_linear"));
+  const access = () => page().sections.find((s) => s.key === "access")!.rows;
+  await until(
+    () => has(undefined, "Allow all current and future accounts"),
+    "loaded account selection",
+  );
+  const work = access().find((r) => r.key === "access-acc_linear_work");
+  if (work?.kind !== "chips") throw new Error("Account picker missing");
+  const gate = Promise.withResolvers<void>();
+  const dispatch = client.dispatch.bind(client);
+  vi.spyOn(client, "dispatch").mockImplementationOnce(async (...args) => {
+    await gate.promise;
+    return dispatch(...args);
+  });
+  try {
+    await act(async () => work.onChange("read-write"));
+    expect(client.dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "plugins.access.set",
+        expectedAccountAccess: [{ accountId: "acc_linear_work", access: "read" }],
+      }),
+    );
+    expect(access().map((r) => r.key)).toEqual(
+      expect.arrayContaining([
+        "access",
+        "access-acc_linear_work",
+        "access-acc_linear_home",
+        "all-accounts",
+      ]),
+    );
+    for (const control of access()) expect(control).toMatchObject({ disabled: true });
+  } finally {
+    gate.resolve();
+  }
+  await until(
+    () => access().every((r) => !("disabled" in r && r.disabled)),
+    "account controls enabled",
+  );
+  expect(plugin.accountAccess).toEqual([{ accountId: "acc_linear_work", access: "read-write" }]);
+});
+
+it("keeps the legacy account actions on an older Home", async () => {
+  const client = await host();
+  vi.spyOn(client, "pluginAccountAccessAvailable").mockReturnValue(false);
+  await render(
+    <PluginAccountsScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />,
+  );
+  await until(() => has(undefined, "Live account"), "accounts loaded");
+  const account = row(page(), (candidate) => candidate.label === "Live account");
+  if (account?.kind !== "button") throw new Error("Account missing");
+  expect(account.actions?.map((action) => action.label)).toEqual(["Remove"]);
+});
+
+it("edits the name and description of a linked account on mobile", async () => {
+  const client = await host();
+  await render(
+    <PluginAccountsScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />,
+  );
+  await until(() => has(undefined, "Live account"), "accounts loaded");
+  await press(undefined, "Live account");
+  await enter("Edit account", "Name", "Sales");
+  await enter("Edit account", "Description (optional)", "Customer payments");
+  await press("Edit account", "Save");
+  await until(() => has(undefined, "Sales"), "the saved name appeared");
+  const result = await client.rpc["plugins.accounts.list"]({});
+  expect(result.ok && result.data.accounts.find((a) => a.id === "acc_stripe_live")).toMatchObject({
+    label: "Sales",
+    description: "Customer payments",
+    links: [expect.objectContaining({ pluginId: "plg_stripe" })],
+  });
+});
+
 it("removes a saved account after every plugin is gone, from Plugins", async () => {
   const client = await host();
   // As on the Host, live runs and webhooks are cleaned up before a plugin can go.
@@ -192,7 +274,10 @@ it("removes a saved account after every plugin is gone, from Plugins", async () 
   expect(row(page(), (candidate) => candidate.label === "Live account")).toMatchObject({
     detail: "Stripe · Not used by any plugin",
   });
-  await press(undefined, "Live account");
+  const account = row(page(), (candidate) => candidate.label === "Live account");
+  if (account?.kind !== "button") throw new Error("Account control missing");
+  expect(account.actions?.map((action) => action.label)).toEqual(["Edit", "Remove"]);
+  await act(async () => account.actions!.find((action) => action.label === "Remove")!.onPress());
   await until(() => !has(undefined, "Live account"), "the account left the list");
   const accounts = await client.rpc["plugins.accounts.list"]({});
   if (!accounts.ok) throw new Error("accounts read failed");

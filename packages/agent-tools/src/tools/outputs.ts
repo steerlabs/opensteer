@@ -17,6 +17,9 @@ import {
   HarnessIdSchema,
   HarnessInstanceIdSchema,
   MessageIdSchema,
+  AllowedModelsSchema,
+  QuietTaskDaysSchema,
+  IdleCompactionPolicyViewSchema,
   ModelIdSchema,
   ModelProviderIdSchema,
   ModelSelectionSchema,
@@ -130,12 +133,15 @@ export const AiAccountListOutputSchema = z.object({
 });
 export type AiAccountListOutput = z.infer<typeof AiAccountListOutputSchema>;
 export const DefaultsOutputSchema = z.object({
+  allowedModels: AllowedModelsSchema.optional(),
   accessMode: ThreadAccessModeSchema,
   selection: z
     .object({ aiAccountId: HarnessInstanceIdSchema, model: AiAccountModelChoiceSchema })
     .nullable(),
 });
 export const DefaultsReadOutputSchema = DefaultsOutputSchema.extend({
+  quietTaskDays: QuietTaskDaysSchema,
+  idleCompactionPolicy: IdleCompactionPolicyViewSchema,
   /** Null until the person sets one in Settings → Account. */
   ownerName: PersonNameSchema.nullable(),
 });

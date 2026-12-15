@@ -389,3 +389,22 @@ test("lifecycle transitions bypass blocked remote events for instant foreground 
     unsubscribe();
   }
 });
+
+test("Android forwards capturePreview requests and resolves thumbnail snapshots cleanly", async () => {
+  const snapshot = { base64: "dGVzdA==", width: 512, height: 1138 };
+  const capturePreview = vi.fn().mockResolvedValueOnce(snapshot).mockResolvedValueOnce(null);
+  const views = Object.assign(new FakePhoneBrowserNative("android"), { capturePreview });
+  const port = composeAndroidBrowserPort(views, new FakePhoneBrowserNative("android"));
+  const input = {
+    epoch: 7,
+    surfaceId: "bsf_tab_1",
+    maxWidth: 512,
+    quality: 60,
+    expectedGeneration: 2,
+    expectedDocumentId: "doc-123",
+  };
+  await expect(port.capturePreview?.(input)).resolves.toEqual(snapshot);
+  await expect(port.capturePreview?.(input)).resolves.toBeNull();
+  expect(capturePreview).toHaveBeenNthCalledWith(1, input);
+  expect(capturePreview).toHaveBeenNthCalledWith(2, input);
+});

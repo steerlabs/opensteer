@@ -107,7 +107,7 @@ export function Popover(props: PopoverProps) {
   const host = useContext(PopoverSheetHost);
   // A sheet is part of a surface that already holds its own place above any
   // native view; only a floating panel needs one of its own.
-  const ready = useNativeBrowserOverlay(host === null);
+  const ready = useNativeBrowserOverlay(host === null, undefined, "popover");
   if (host) return <PopoverSheet host={host} {...props} />;
   return ready ? <PopoverContent {...props} /> : null;
 }

@@ -1255,6 +1255,7 @@ async function runDesktop(
     autofillPreload: path.join(import.meta.dirname, "autofill-preload.cjs"),
     glassPreload: path.join(import.meta.dirname, "glass-preload.cjs"),
     onError: (error) => reportNonFatal("desktop.browser.presentation-failed", error),
+    log: (event, fields) => reportEvent(event, fields),
     quit: () => quitRouting.actions.hide(),
   });
   const passkeys = new DesktopPasskeyRequests({

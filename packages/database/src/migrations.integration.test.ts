@@ -20,6 +20,7 @@ import {
   runBackgroundMaxMs,
   TabIdSchema,
   tabReferenceHref,
+  taskOrderKeyAt,
 } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import { Migrator } from "kysely/migration";
@@ -45,6 +46,7 @@ import {
   uiBuildConnectionsMigrationName,
   uiUpdatesMigrationName,
   phoneLayoutsMigrationName,
+  taskArrangementMigrationName,
   waitingInputEditsMigrationName,
 } from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -2769,7 +2771,7 @@ it("moves a listed task inside another to the top and drops `listed` for the par
   expect(indexes.map(({ name }) => name)).toEqual([
     "threads_current_active",
     "threads_current_done",
-    "threads_current_recent",
+    "threads_current_open",
   ]);
   for (const { definition } of indexes) {
     expect(definition).toContain("(purpose = 'task'::text)");
@@ -3521,4 +3523,98 @@ it("lists the iPhone app's own device as a phone (0162)", async () => {
     dev_linux: "unknown",
     dev_agent_phone: "agent-phone",
   });
+});
+
+it("lists every task where it showed, newest asked first, and orders the open list by place (0209)", async () => {
+  await startBefore(taskArrangementMigrationName);
+  const person = await seedPersonalFixture(database, "/tmp/opensteer-task-arrangement");
+  const principal = await database
+    .selectFrom("principals")
+    .select("id")
+    .where("userId", "=", person.userId)
+    .executeTakeFirstOrThrow();
+  await sql`insert into harness_instances(id,environment_id,driver_kind,name,config,runtime_revision,state_kind,enabled,is_default,source_id)
+    values('harness',${person.environmentId},'codex','Codex','{}',1,'isolated',true,true,'codex')`.execute(
+    database,
+  );
+  // Rows as the last release wrote them, each asked for work at its own time; one is Done.
+  const asked = {
+    thr_old: ["2025-12-31T23:59:59.999Z", null],
+    thr_mid: ["2026-03-04T05:06:07.890123Z", null],
+    thr_new: ["2026-06-01T00:00:00Z", null],
+    thr_done: ["2026-02-01T00:00:00Z", "2026-02-02T00:00:00Z"],
+  } as const;
+  for (const [id, [askedAt, doneAt]] of Object.entries(asked))
+    await sql`insert into threads(id,lineage_root_thread_id,purpose,title,icon_source,color,environment_id,harness_instance_id,model_selection,created_by,created_by_principal_id,asked_at,done_at)
+      values(${id},${id},'task',${id},'provisional','blue',${person.environmentId},'harness','{}',${person.userId},${principal.id},${askedAt}::timestamptz,${doneAt}::timestamptz)`.execute(
+      database,
+    );
+  const epoch = async () =>
+    (await sql<{ epoch: string }>`select epoch::text from client_sync_state`.execute(database))
+      .rows;
+  const before = await epoch();
+  expect(before.length).toBeGreaterThan(0);
+
+  await migrateToLatest(database);
+
+  const rows = await database
+    .selectFrom("threads")
+    .select(["id", "pinned", "orderKey"])
+    .where("id", "like", "thr_%" as never)
+    .orderBy("pinned", "desc")
+    .orderBy("orderKey")
+    .orderBy("id")
+    .execute();
+  // Microseconds drop, as a client's clock has none.
+  const at = (iso: string) =>
+    taskOrderKeyAt(Math.floor(Date.parse(iso.replace(/(\.\d{3})\d+/u, "$1"))));
+  expect(rows).toEqual([
+    { id: "thr_new", pinned: false, orderKey: at(asked.thr_new[0]) },
+    { id: "thr_mid", pinned: false, orderKey: at(asked.thr_mid[0]) },
+    { id: "thr_done", pinned: false, orderKey: at(asked.thr_done[0]) },
+    { id: "thr_old", pinned: false, orderKey: at(asked.thr_old[0]) },
+  ]);
+  // A row an older release writes takes the top's key as of its write, by the database's clock.
+  const written = await sql<{
+    key: string;
+    ms: string;
+  }>`insert into threads(id,lineage_root_thread_id,purpose,title,icon_source,color,environment_id,harness_instance_id,model_selection,created_by,created_by_principal_id)
+    values('thr_older_release','thr_older_release','task','Older release','provisional','blue',${person.environmentId},'harness','{}',${person.userId},${principal.id})
+    returning order_key as key, floor(extract(epoch from now()) * 1000)::bigint::text as ms`.execute(
+    database,
+  );
+  expect(written.rows[0]?.key).toBe(taskOrderKeyAt(Number(written.rows[0]?.ms)));
+  // The Home stores keys only in the form clients compare.
+  for (const bad of ["", "80", "A8", "8g", `${"1".repeat(65)}`])
+    await expect(
+      sql`update threads set order_key = ${bad} where id = 'thr_old'`.execute(database),
+    ).rejects.toThrow(/threads_order_key_check/u);
+  await sql`update threads set order_key = ${"1".repeat(64)} where id = 'thr_old'`.execute(
+    database,
+  );
+  // The open list's index orders tasks as clients draw them, in place of the newest-asked one.
+  const indexes = (
+    await sql<{ name: string; definition: string }>`select indexname as name, indexdef as definition
+      from pg_indexes where tablename = 'threads' and indexname like 'threads_current_%'
+      order by indexname`.execute(database)
+  ).rows;
+  expect(indexes.map(({ name }) => name)).toEqual([
+    "threads_current_active",
+    "threads_current_done",
+    "threads_current_open",
+  ]);
+  const open = indexes.find(({ name }) => name === "threads_current_open")!.definition;
+  expect(open).toContain("(created_by, pinned DESC, order_key, id)");
+  for (const clause of [
+    "(purpose = 'task'::text)",
+    "(parent_thread_id IS NULL)",
+    "(removed_at IS NULL)",
+    "(done_at IS NULL)",
+    "(status <> 'archived'::text)",
+  ])
+    expect(open).toContain(clause);
+  // Clients that cached task rows without a place read again.
+  const after = await epoch();
+  expect(after).toHaveLength(before.length);
+  for (const [index, row] of after.entries()) expect(row.epoch).not.toBe(before[index]?.epoch);
 });

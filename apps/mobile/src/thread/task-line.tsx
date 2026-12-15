@@ -26,7 +26,7 @@ import {
   useThreadTranscript,
   useWorkerTranscripts,
 } from "@opensteer/client/react";
-import { MenuView } from "@expo/ui/community/menu";
+import { MenuView, type MenuComponentRef } from "../ui/platform-menu.js";
 import {
   createContext,
   useCallback,
@@ -36,7 +36,7 @@ import {
   useRef,
   type ReactNode,
 } from "react";
-import { AccessibilityInfo, Pressable, StyleSheet, View } from "react-native";
+import { AccessibilityInfo, Platform, Pressable, StyleSheet, View } from "react-native";
 import { color, radius, space, touchTarget } from "../theme.js";
 import { ActionReviewSheet } from "../ui/action-review.js";
 import { AgentOrb } from "../ui/agent-orb.js";
@@ -312,6 +312,7 @@ function TaskCardRow(props: {
     title: card.title,
   });
   const canStop = presentation.open && presentation.stopBlocked === null;
+  const menu = useRef<MenuComponentRef>(null);
   const onAccessibilityAction = useCallback(
     (name: string) => {
       if (name === "stop") stop.ask();
@@ -343,6 +344,7 @@ function TaskCardRow(props: {
         }}
         shouldOpenOnLongPress
         style={styles.menu}
+        {...(Platform.OS === "android" ? { ref: menu } : {})}
       >
         <AgentStep
           accessibilityActions={canStop ? stopAction : noActions}
@@ -351,6 +353,10 @@ function TaskCardRow(props: {
           line={stopLine}
           noun={props.noun === true}
           onAccessibilityAction={onAccessibilityAction}
+          // The row's Pressable takes the touch on Android, so its hold opens this menu, which
+          // owns the row's long press over the subagent Stop menu inside it. iOS lifts the row
+          // into the menu from the hold itself.
+          {...(Platform.OS === "android" ? { onLongPress: () => menu.current?.show() } : {})}
           owner={taskOwner(assignment)}
         />
       </MenuView>

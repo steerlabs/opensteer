@@ -76,6 +76,7 @@ import { TriggerStore } from "./trigger-store.js";
 import { testRunnerDescriptor } from "./store.integration.test-support.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
 import { jsonValue, threadPathLinks } from "./store-primitives.js";
+import { setThreadDone } from "./task-done.js";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -952,4 +953,71 @@ it("republishes the shell row when a starting Run returns to the queue", async (
   await commitPersonalMutation(f.database, (tx) => returnRunToQueue(tx, { run }));
   // The task status stays running; only the row's queued bit moved, and viewers get it.
   expect(await latest()).toMatchObject({ runQueued: true, status: "running" });
+});
+
+it("never moves a task its person asks something or that works, and brings a Done one back at the top", async () => {
+  const f = await fixture();
+  const titles = ["First", "Second", "Third"];
+  type Made = Awaited<ReturnType<typeof f.task>>;
+  const tasks: Made[] = [];
+  for (const title of titles) {
+    // Each in a later millisecond than the last, so each new task lands above the one before.
+    const last = tasks.at(-1);
+    if (last) await vi.waitUntil(() => Date.now() > Date.parse(last.createdAt), { interval: 1 });
+    tasks.push(await f.task(title));
+  }
+  const [first, , third] = tasks as [Made, Made, Made];
+  const place = async (threadId: ThreadId) =>
+    await f.database
+      .selectFrom("threads")
+      .select(["orderKey", "pinned", "doneAt"])
+      .where("id", "=", threadId)
+      .executeTakeFirstOrThrow();
+  const list = async () =>
+    (
+      await f.database
+        .selectFrom("threads")
+        .select("title")
+        .where("createdBy", "=", f.userId)
+        .where("purpose", "=", "task")
+        .where("parentThreadId", "is", null)
+        .where("doneAt", "is", null)
+        .orderBy("pinned", "desc")
+        .orderBy("orderKey")
+        .orderBy("id")
+        .execute()
+    ).map(({ title }) => title);
+  expect(await list()).toEqual(["Third", "Second", "First"]);
+  const placed = await place(first.id);
+  const ask = (text: string, idempotencyKey: string) =>
+    enqueueThreadInput(f.database, {
+      threadId: first.id,
+      requestedBy: f.userId,
+      source: { kind: "human" },
+      policy: "queue",
+      content: [{ type: "text", text }],
+      idempotencyKey,
+    });
+
+  const asked = await ask("Keep going", "ask-open");
+  expect(await place(first.id)).toEqual(placed);
+  const { bindingGeneration } = await f.start(asked.run!.id);
+  await f.emit(asked.run!.id, bindingGeneration, "Working on it");
+  expect(await place(first.id)).toEqual(placed);
+  await f.finish(asked.run!.id, bindingGeneration);
+  expect(await place(first.id)).toEqual(placed);
+  expect(await list()).toEqual(["Third", "Second", "First"]);
+
+  await setThreadDone(f.database, threadPathLinks, {
+    threadId: first.id,
+    requestedBy: f.userId,
+    idempotencyKey: "first-done",
+    done: true,
+  });
+  expect(await list()).toEqual(["Third", "Second"]);
+  await ask("One more thing", "ask-done");
+  const reopened = await place(first.id);
+  expect(reopened.doneAt).toBeNull();
+  expect(reopened.orderKey < (await place(third.id)).orderKey).toBe(true);
+  expect(await list()).toEqual(["First", "Third", "Second"]);
 });

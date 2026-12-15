@@ -15,6 +15,7 @@ import {
   RunIdSchema,
   RunRetryViewSchema,
   RunStartHoldReasonSchema,
+  TaskOrderKeySchema,
   TaskPurposeSchema,
   TaskWorkSchema,
   ThreadFolderSchema,
@@ -221,6 +222,13 @@ export const PersonalShellTaskSchema = z.object({
   color: MarkColorSchema.nullable().optional().catch(undefined),
   /** Optional working folder for this task. Absent from older Hosts. */
   folder: ThreadFolderSchema.nullable().optional().catch(null),
+  /** In its person's Pinned list. Absent from older Homes, whose lists have no Pinned. */
+  pinned: z.boolean().optional().catch(undefined),
+  /**
+   * Where it stands in its list (`compareTaskPlace`). Absent from older Homes, whose lists stand
+   * newest asked first (`taskOrderKeyAt(askedAt)`).
+   */
+  orderKey: TaskOrderKeySchema.optional().catch(undefined),
   revision: PersonalRevisionSchema,
   status: ThreadStatusSchema,
   inputQueuePaused: z.boolean().optional(),

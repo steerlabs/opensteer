@@ -16,7 +16,7 @@ internal data class ProfileEntry(val handle: String, val name: String, val bindi
 internal class ProfileManifest(read: () -> String?, private val write: (String) -> Unit) {
   private val maximumBytes = 1048576
   val storageInstanceId: String
-  private var entries: List<ProfileEntry>
+  @Volatile private var entries: List<ProfileEntry>
 
   init {
     val text = read()
@@ -63,7 +63,8 @@ internal class ProfileManifest(read: () -> String?, private val write: (String) 
       throw com.opensteer.phoneconnection.core.Refused("erasure-pending")
   }
   fun inventory(deploymentId: String, runnerId: String) = entries.filter { it.binding.deploymentId == deploymentId && it.binding.runnerId == runnerId && !it.guest }
-  fun byHandle(handle: String) = entries.find { it.handle == handle } ?: throw BrowserFailure("profile-missing")
+  fun findByHandle(handle: String): ProfileEntry? = entries.find { it.handle == handle }
+  fun byHandle(handle: String) = findByHandle(handle) ?: throw BrowserFailure("profile-missing")
   fun find(binding: ProfileBinding): ProfileEntry? {
     val entry = entries.find { it.binding.bindingId == binding.bindingId } ?: return null
     if (entry.binding != binding) throw BrowserFailure("forbidden")
@@ -113,4 +114,57 @@ internal class GuestSessionProfiles {
     return pending
   }
   @Synchronized fun remove(handle: String) { values.entries.removeAll { it.value.isDone && !it.value.isCompletedExceptionally && it.value.getNow(null)?.handle == handle } }
+}
+
+/**
+ * In-memory registry of non-guest profiles that have passed full WebView ProfileStore and
+ * cookie-marker validation in the current process, paired with a monotonic revocation/erasure
+ * generation. Lets hot main-thread preview checks enforce guest/erasure invariants with zero
+ * disk or CookieManager IPC I/O.
+ */
+internal class ValidatedProfileRegistry {
+  private val lock = Any()
+  private val validated = mutableSetOf<String>()
+  private var generation = 0L
+
+  fun recordValidated(entry: ProfileEntry) {
+    synchronized(lock) {
+      if (entry.guest || entry.deleted || !entry.initialized || entry.deletionId != null) {
+        validated.remove(entry.handle)
+        return
+      }
+      validated.add(entry.handle)
+    }
+  }
+
+  fun revoke(handle: String): Long = synchronized(lock) {
+    validated.remove(handle)
+    ++generation
+  }
+
+  fun revokeAll(): Long = synchronized(lock) {
+    validated.clear()
+    ++generation
+  }
+
+  /**
+   * Returns an authorization token (current revocation generation) if and only if [handle] was
+   * validated in this process and [entry] is a live, initialized, non-guest, non-denied,
+   * non-erasing profile.
+   */
+  fun previewToken(handle: String, entry: ProfileEntry?, denied: Boolean): Long? = synchronized(lock) {
+    if (handle.isEmpty() || denied || entry == null) return null
+    if (entry.guest || entry.deleted || !entry.initialized || entry.deletionId != null) {
+      validated.remove(handle)
+      return null
+    }
+    if (!validated.contains(handle)) return null
+    generation
+  }
+
+  /** Verifies that [handle] remains preview-authorized and no revocation happened since [expectedToken]. */
+  fun isTokenStillValid(handle: String, entry: ProfileEntry?, denied: Boolean, expectedToken: Long): Boolean = synchronized(lock) {
+    if (generation != expectedToken) return false
+    previewToken(handle, entry, denied) == expectedToken
+  }
 }

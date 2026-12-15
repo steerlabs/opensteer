@@ -526,12 +526,87 @@ export function encodeDisplayMediaFrame(
 ): Uint8Array {
   return encodeEnvelope(DisplayMediaFrameHeaderSchema.parse(header), payload);
 }
+const displayStreamIdPattern = new RegExp(`^dsp_${uuid}$`, "i");
+const avcCodecPattern = /^avc1\.[0-9A-Fa-f]{6}$/;
+
+function isSafeNonNegativeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isSafePositiveInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+}
+
+/**
+ * Fast strict validator equivalent to `DisplayMediaFrameHeaderSchema.parse(raw)` without
+ * per-frame Zod allocation overhead on the 60 fps Mac video attachment hot path.
+ */
+function parseDisplayMediaFrameHeaderFast(raw: unknown): DisplayMediaFrameHeader {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return DisplayMediaFrameHeaderSchema.parse(raw);
+  }
+  const obj = raw as Record<string, unknown>;
+  const keys = Object.keys(obj);
+  const key = obj.key;
+  if (typeof key !== "boolean") return DisplayMediaFrameHeaderSchema.parse(raw);
+  const expectedKeyCount = key ? 8 : 7;
+  if (keys.length !== expectedKeyCount) {
+    // Allow optional undefined codec key if present; defer edge cases to Zod for exact error shape.
+    return DisplayMediaFrameHeaderSchema.parse(raw);
+  }
+  const streamId = obj.streamId;
+  const generation = obj.generation;
+  const sequence = obj.sequence;
+  const ptsUs = obj.ptsUs;
+  const width = obj.width;
+  const height = obj.height;
+  const codecVal = obj.codec;
+  if (
+    typeof streamId !== "string" ||
+    !displayStreamIdPattern.test(streamId) ||
+    !isSafePositiveInt(generation) ||
+    !isSafeNonNegativeInt(sequence) ||
+    !isSafeNonNegativeInt(ptsUs) ||
+    !isSafePositiveInt(width) ||
+    !isSafePositiveInt(height)
+  ) {
+    return DisplayMediaFrameHeaderSchema.parse(raw);
+  }
+  if (key) {
+    if (typeof codecVal !== "string" || !avcCodecPattern.test(codecVal)) {
+      return DisplayMediaFrameHeaderSchema.parse(raw);
+    }
+    return {
+      streamId: streamId as DisplayStreamId,
+      generation,
+      sequence,
+      ptsUs,
+      key: true,
+      codec: codecVal,
+      width,
+      height,
+    };
+  }
+  if (codecVal !== undefined) {
+    return DisplayMediaFrameHeaderSchema.parse(raw);
+  }
+  return {
+    streamId: streamId as DisplayStreamId,
+    generation,
+    sequence,
+    ptsUs,
+    key: false,
+    width,
+    height,
+  };
+}
+
 export function decodeDisplayMediaFrame(value: Uint8Array): {
   readonly header: DisplayMediaFrameHeader;
   readonly payload: Uint8Array;
 } {
   const { header, payload } = decodeEnvelope(value);
-  return { header: DisplayMediaFrameHeaderSchema.parse(header), payload };
+  return { header: parseDisplayMediaFrameHeaderFast(header), payload };
 }
 export function encodeDisplayViewerFrame(
   header: DisplayViewerFrameHeader,
@@ -596,7 +671,7 @@ export function decodeMacVideoAttachmentRecord(value: Uint8Array): MacVideoAttac
     validatePosterPayload(payload);
     return { kind: "poster", header: MacVideoPosterHeaderSchema.parse(header), payload };
   }
-  return { kind: "frame", header: DisplayMediaFrameHeaderSchema.parse(header), payload };
+  return { kind: "frame", header: parseDisplayMediaFrameHeaderFast(header), payload };
 }
 function validatePayload(payload: Uint8Array): void {
   if (payload.byteLength < 1 || payload.byteLength > displayMaxFramePayloadBytes)

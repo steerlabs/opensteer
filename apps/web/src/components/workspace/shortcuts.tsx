@@ -3,7 +3,7 @@ import type { DesktopForwardedKey, DesktopPersonalTabCommand } from "@opensteer/
 import { useLocation, useNavigate } from "react-router";
 import { tabAtShortcut, tabBeside, taskList, type HostClient } from "@opensteer/client/host";
 import { desktopBridge } from "../../desktop/desktop-bridge.js";
-import { fromLivePage } from "../../ui-utils.js";
+import { fromLivePage, typingTarget } from "../../ui-utils.js";
 import { Dialog } from "../dialog.js";
 import { useToast } from "../toast.js";
 import { act, toastFailure } from "../use-action.js";
@@ -362,10 +362,7 @@ export function useWorkspaceShortcuts({
           break;
         case "task": {
           const list = taskList(hostClient.getSnapshot());
-          const order = [
-            ...list.working.map((row) => row.threadId),
-            ...list.ready.map((row) => row.threadId),
-          ];
+          const order = [...list.pinned, ...list.open].map((row) => row.threadId);
           const open = taskAt(pathname);
           const at = open ? order.indexOf(open) : -1;
           const next = order[at + (key.key.toLowerCase() === "arrowup" ? -1 : 1)];
@@ -380,7 +377,7 @@ export function useWorkspaceShortcuts({
           } else nav.hideComputer();
           break;
         case "help":
-          if (editable(target)) return false;
+          if (typingTarget(target)) return false;
           onShowShortcuts();
           break;
       }
@@ -409,13 +406,6 @@ export function useWorkspaceShortcuts({
       window.removeEventListener("keydown", handle, true);
     };
   }, [desktop, hostClient, toast]);
-}
-
-function editable(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLElement &&
-    (target.isContentEditable || target.closest("input, textarea, select, [role=textbox]") !== null)
-  );
 }
 
 function hasSelectedText(): boolean {

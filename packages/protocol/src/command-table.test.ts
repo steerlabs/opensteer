@@ -83,7 +83,7 @@ describe("the command table", () => {
     const types = [...unionMembers().keys()].sort();
     expect(Object.keys(commandTable).sort()).toEqual(types);
     expect(rows.map((row) => row.type).sort()).toEqual(types);
-    expect(types).toHaveLength(163);
+    expect(types).toHaveLength(165);
   });
 
   it("says what the data file says, row by row and face by face", () => {
@@ -177,6 +177,10 @@ describe("the command table", () => {
     expect(classOf(password, { decision: { kind: "decline" } })).toBe("narrow");
     const defaults = "execution.preferences.remember";
     expect(classOf(defaults, {})).toBe("preference");
+    expect(classOf(defaults, { allowedModels: null })).toBe("the store decides");
+    expect(classOf("plugins.access.set", { access: "off", accountAccess: null })).toBe(
+      "the store decides",
+    );
     expect(classOf(defaults, { accessMode: "approval-required" })).toBe("preference");
     expect(classOf(defaults, { accessMode: "full-access" })).toBe("the store decides");
     const schedule = "plugins.schedule.configure";
@@ -675,6 +679,7 @@ describe("the command table", () => {
           },
         };
       },
+      "plugins.account.update": (c) => ({ ...c, accountId: "acc_fixture", label: "Personal" }),
       "plugin.authorization.begin": (c) => ({
         ...c,
         input: { ...(c.input as Record<string, unknown>), returnPath: "/settings/plugins" },

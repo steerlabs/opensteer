@@ -1,6 +1,10 @@
 import { z } from "zod";
 import {
   AgentGrantSchema,
+  PluginAccountAccessSchema,
+  PluginAccountAccessViewSchema,
+  ResetPluginAccountsSchema,
+  PluginAccountIdSchema,
   PluginIdSchema,
   AppAccessIdSchema,
   AppAccessViewSchema,
@@ -162,10 +166,14 @@ export const PluginSummaryViewSchema = z.object({
   activeVersion: name.nullable(),
   status: PluginStatusSchema,
   accountReadiness: PluginAccountReadinessSchema.optional(),
+  accountAccess: PluginAccountAccessViewSchema.optional(),
   /** Account requirements, and how many of them have at least one linked account. */
   accounts: z.object({
     required: z.number().int().nonnegative(),
     linked: z.number().int().nonnegative(),
+    users: z
+      .array(z.object({ id: name, label: text(240), identity: text(240).optional() }))
+      .optional(),
   }),
   /** The active version, as `plugins.version.activate` names it; null while none is active. */
   version: z.number().int().positive().nullable(),
@@ -215,6 +223,8 @@ export type PluginLocalToolView = z.infer<typeof PluginLocalToolViewSchema>;
 const pageCursor = z.string().min(1).max(2_048);
 /** Which installed plugins a list shows: those with a page (the Apps page), by name, or one by ID. */
 export const PluginsInstalledFilterSchema = z.strictObject({
+  /** Fetch user links for explicit account selection, even if the engine is idle. */
+  includeAccounts: z.boolean().optional(),
   hasPage: z.boolean().optional(),
   query: z.string().trim().min(1).max(200).optional(),
   pluginId: PluginIdSchema.optional(),
@@ -249,6 +259,9 @@ const PluginConsentInputSchema = z.strictObject({
 });
 
 export const ConnectedAccountViewSchema = z.object({
+  description: text(500).optional(),
+  /** Last identity reported by this account's provider checks, separate from its editable label. */
+  identity: text(240).optional(),
   id: name,
   provider: name,
   label: text(240),
@@ -362,6 +375,8 @@ export type PluginServerSecretView = z.infer<typeof PluginServerSecretViewSchema
 
 export const InstalledPluginViewSchema = z.object({
   plugin: PluginSummaryViewSchema,
+  /** This Home accepts expectedAccountAccess when replacing the selection shown here. */
+  checksAccountAccess: z.boolean().optional(),
   requirements: z.array(PluginRequirementViewSchema).max(50),
   importWarnings: z.array(text(1_000)).optional(),
   /**
@@ -757,6 +772,31 @@ const pluginPublishParts = z
     message: "Choose at least one part to publish.",
   });
 
+const pluginConnection = z.strictObject({
+  grant: AgentGrantSchema,
+  accessMode: ThreadAccessModeSchema,
+  resetPluginAccounts: ResetPluginAccountsSchema.optional(),
+});
+
+// Turning a plugin on or off leaves its accounts alone. Replacing the selection
+// from an agent requires the complete selection it saw on the plugin detail.
+export const PluginAccessSwitchSchema = z.strictObject({
+  type: z.literal("plugins.access.set"),
+  idempotencyKey,
+  pluginId: PluginIdSchema,
+  access: PluginAccessSchema,
+});
+export const PluginAccountEditSchema = PluginAccessSwitchSchema.extend({
+  pluginId: PluginIdSchema.refine(
+    (id) => !id.startsWith("app_server_") && !id.startsWith("app_device_"),
+    "Use the plugin ID from its details.",
+  ),
+  accountAccess: PluginAccountAccessSchema.nullable(),
+  expectedAccountAccess: PluginAccountAccessSchema.nullable().describe(
+    "Copy accountAccess from plugin details (discover for a connected agent), including null for all. Preserve other entries in the replacement.",
+  ),
+});
+
 export const PluginCommandSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("plugins.publish"),
@@ -765,18 +805,13 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
     name: AppNameSchema,
     parts: pluginPublishParts,
     pageSource: z.enum(["sandbox", "pages", "server"]).optional(),
-    connection: z
-      .strictObject({ grant: AgentGrantSchema, accessMode: ThreadAccessModeSchema })
-      .nullable()
-      .optional(),
+    connection: pluginConnection.nullable().optional(),
   }),
   z.strictObject({
     type: z.literal("plugins.connection.set"),
     idempotencyKey,
     pluginId: PluginIdSchema,
-    connection: z
-      .strictObject({ grant: AgentGrantSchema, accessMode: ThreadAccessModeSchema })
-      .nullable(),
+    connection: pluginConnection.nullable(),
   }),
   z.strictObject({
     type: z.literal("plugins.install"),
@@ -927,11 +962,10 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
     idempotencyKey,
     pluginId: PluginIdSchema,
   }),
-  z.strictObject({
-    type: z.literal("plugins.access.set"),
-    idempotencyKey,
-    pluginId: PluginIdSchema,
-    access: PluginAccessSchema,
+  // Older personal clients don't send a precondition.
+  PluginAccessSwitchSchema.extend({
+    accountAccess: PluginAccountEditSchema.shape.accountAccess.optional(),
+    expectedAccountAccess: PluginAccountEditSchema.shape.expectedAccountAccess.optional(),
   }),
   /** Saves an API key as a connected account and, with `link`, links it as reviewed. */
   z.strictObject({
@@ -943,6 +977,18 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
     label: z.string().trim().min(1).max(120).optional(),
     link: PluginTargetInputSchema.extend({ consent: PluginConsentInputSchema }).optional(),
   }),
+  z
+    .strictObject({
+      type: z.literal("plugins.account.update"),
+      idempotencyKey,
+      accountId: PluginAccountIdSchema,
+      label: z.string().trim().min(1).max(120).optional(),
+      description: z.string().trim().max(500).nullable().optional(),
+    })
+    .refine(
+      (c) => c.label !== undefined || c.description !== undefined,
+      "Enter a name or description.",
+    ),
   z.strictObject({ type: z.literal("plugins.account.remove"), idempotencyKey, accountId: name }),
   z.strictObject({
     type: z.literal("plugins.account.link"),
@@ -1093,8 +1139,13 @@ export const PluginCommandResultSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("plugins.hosted.cancel") }),
   z.object({ type: z.literal("plugins.hosted.remove") }),
-  z.object({ type: z.literal("plugins.access.set"), access: PluginAccessSchema }),
+  z.object({
+    type: z.literal("plugins.access.set"),
+    access: PluginAccessSchema,
+    accountAccess: PluginAccountAccessViewSchema.nullable().optional(),
+  }),
   z.object({ type: z.literal("plugins.account.create"), account: ConnectedAccountViewSchema }),
+  z.object({ type: z.literal("plugins.account.update") }),
   z.object({ type: z.literal("plugins.account.remove") }),
   z.object({ type: z.literal("plugins.account.link") }),
   z.object({ type: z.literal("plugins.account.unlink") }),

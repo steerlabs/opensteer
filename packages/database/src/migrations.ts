@@ -100,6 +100,10 @@ import {
 } from "./plugin-server-admission-migration.js";
 import { applyDefaultPlugins, defaultPluginsMigrationName } from "./default-plugins-migration.js";
 import { applyUiUpdates, uiUpdatesMigrationName } from "./ui-updates-migration.js";
+import {
+  applyTaskArrangement,
+  taskArrangementMigrationName,
+} from "./task-arrangement-migration.js";
 export { uiUpdatesMigrationName } from "./ui-updates-migration.js";
 import { applyPhoneLayouts, phoneLayoutsMigrationName } from "./phone-layouts-migration.js";
 export { phoneLayoutsMigrationName } from "./phone-layouts-migration.js";
@@ -128,6 +132,8 @@ import {
   applyGuestTabTombstones,
 } from "./guest-tab-tombstones-migration.js";
 export const hostedPreviewMigrationName = "0207_hosted_preview";
+export const pluginAccountAccessMigrationName = "0208_plugin_account_access";
+export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
 import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
@@ -1596,6 +1602,14 @@ export function migrationProvider(options?: {
                   );
                 },
               },
+              [pluginAccountAccessMigrationName]: {
+                async up(database) {
+                  await sql`alter table plugin_agent_settings add column account_access jsonb`.execute(
+                    database,
+                  );
+                },
+              },
+              [taskArrangementMigrationName]: { up: applyTaskArrangement },
             }
           : {}),
       };

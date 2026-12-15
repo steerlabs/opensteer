@@ -111,6 +111,8 @@ describe("Welcome and root states", () => {
         };
     readonly failure?: string | null;
     readonly mode: WelcomeScreenMode;
+    /** Whether the phone offers a Cloud Computer, which `deployments.tsx` decides. */
+    readonly offersCloudComputer?: boolean;
     readonly portalOrigin: string | null;
     readonly signInHint?: "apple" | "google" | null;
     readonly signedInAs?: string | null;
@@ -122,7 +124,7 @@ describe("Welcome and root states", () => {
       failure={props.failure ?? null}
       mode={props.mode}
       onAccount={signIn}
-      onCloudComputer={cloudComputer}
+      {...(props.offersCloudComputer === false ? {} : { onCloudComputer: cloudComputer })}
       onRefresh={refresh}
       onSignOut={signOut}
       onSwitchSignIn={switchSignIn}
@@ -254,6 +256,31 @@ describe("Welcome and root states", () => {
       expect(refreshCallbacks.onRefresh).not.toBeNull();
       await act(async () => refreshCallbacks.onRefresh!());
       expect(refresh).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("names only a Mac on the empty state while the phone offers no Cloud Computer", async () => {
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          render({
+            mode: "empty",
+            offersCloudComputer: false,
+            portalOrigin: "https://portal.example.com",
+            signedInAs: "alex@example.com",
+          }),
+        ),
+      );
+      expect(container.textContent).toContain("Opensteer isn't set up yet.");
+      expect(container.textContent).toContain("It needs a Mac.");
+      expect(container.textContent).not.toContain("Cloud Computer");
+      expect(buttons().map((item) => item.textContent)).toEqual([
+        "Get Opensteer for Mac",
+        "Sign out",
+      ]);
     } finally {
       await act(async () => root.unmount());
     }

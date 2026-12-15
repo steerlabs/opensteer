@@ -14,6 +14,7 @@ import {
   ListItem,
   OutlinedTextField,
   RadioButton,
+  RNHostView,
   Row,
   Switch,
   Text,
@@ -25,6 +26,7 @@ import {
   background,
   clickable,
   clip,
+  defaultMinSize,
   fillMaxSize,
   fillMaxWidth,
   imePadding,
@@ -37,11 +39,14 @@ import {
   toggleable,
   weight,
 } from "@expo/ui/jetpack-compose/modifiers";
-import { useEffect, useState, type ReactNode } from "react";
+import { SymbolView, type AndroidSymbol } from "expo-symbols";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 import { color } from "../theme.js";
 import { addressWords, isAddress } from "../ui/address-words.js";
+import { opensteerMaterialColors } from "../ui/material-colors.js";
 import { plainSentence, type SentencePart } from "../ui/sentence-parts.js";
 import type { NativeSettingsStep, NativeSettingsTone } from "./native-settings-page.types.js";
 import type { SettingsActionModel } from "./settings-model.js";
@@ -61,36 +66,36 @@ const toneColor: Record<NativeSettingsTone, string> = {
 const transparent = "#00000000";
 const rowColors = { containerColor: transparent };
 const gutter = 16;
+/** Material's smallest touch target: a row or button any shorter is missed by a thumb. */
+const touchTarget = 48;
+
+/**
+ * A Material Symbol inside a Compose row, in place of a Unicode character a device font may draw
+ * as a box and TalkBack reads by its character name ("down-pointing small triangle"). The glyph
+ * is decoration: the row or control around it says what it means.
+ */
+function Glyph(props: {
+  readonly name: AndroidSymbol;
+  readonly size: number;
+  readonly tint: string;
+}): ReactNode {
+  return (
+    <RNHostView matchContents>
+      <SymbolView
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        name={{ android: props.name }}
+        size={props.size}
+        tintColor={props.tint}
+      />
+    </RNHostView>
+  );
+}
 
 /** One Material theme for every Settings surface: the app's dark ground and ember accent. */
 export function SettingsHost(props: { readonly children: ReactNode }): ReactNode {
   return (
-    <Host
-      colorScheme="dark"
-      colorOverrides={{
-        primary: color.ember,
-        onPrimary: color.inkOnEmber,
-        // Material takes #RRGGBBAA only: the theme's ember wash, ember line and control lines.
-        primaryContainer: "#E6BEB01C",
-        onPrimaryContainer: color.emberBright,
-        secondaryContainer: "#E6BEB038",
-        onSecondaryContainer: color.text,
-        background: color.background,
-        onBackground: color.text,
-        surface: color.background,
-        onSurface: color.text,
-        surfaceVariant: color.surfaceRaised,
-        onSurfaceVariant: color.muted,
-        surfaceContainer: color.surfaceElevated,
-        surfaceContainerLow: color.surface,
-        surfaceContainerHigh: color.surfaceRaised,
-        surfaceContainerHighest: color.surfacePressed,
-        error: color.red,
-        outline: "#FFFFFF57",
-        outlineVariant: "#FFFFFF1F",
-      }}
-      style={{ flex: 1 }}
-    >
+    <Host colorScheme="dark" colorOverrides={opensteerMaterialColors} style={{ flex: 1 }}>
       {props.children}
     </Host>
   );
@@ -150,15 +155,21 @@ export function SectionHeader(props: {
   return (
     <Row
       verticalAlignment="center"
+      horizontalArrangement={{ spacedBy: 4 }}
       modifiers={[
         fillMaxWidth(),
-        ...(props.onPress ? [clickable(props.onPress)] : []),
+        // A header that folds its section is a control: a whole row a thumb can find.
+        ...(props.onPress
+          ? [defaultMinSize({ minHeight: touchTarget }), clickable(props.onPress)]
+          : []),
         padding(gutter, 20, gutter, 6),
+        // TalkBack says the section and whether it is open, in Android's own words, not the
+        // chevron's character name.
         semantics({
           contentDescription:
             props.expanded === undefined
               ? props.title
-              : `${props.title}, ${props.expanded ? "shown" : "hidden"}`,
+              : `${props.title}, ${props.expanded ? "expanded" : "collapsed"}`,
         }),
       ]}
     >
@@ -166,9 +177,7 @@ export function SectionHeader(props: {
         {props.title}
       </Text>
       {props.expanded === undefined ? null : (
-        <Text color={color.muted} style={{ typography: "titleSmall" }}>
-          {props.expanded ? "  ▴" : "  ▾"}
-        </Text>
+        <Glyph name={props.expanded ? "expand_less" : "expand_more"} size={20} tint={color.muted} />
       )}
     </Row>
   );
@@ -418,6 +427,7 @@ export function ToggleRow(props: {
  * line if needed. More open as a menu from the row naming the current choice.
  */
 export function ChoiceRow(props: {
+  readonly disabled?: boolean | undefined;
   readonly choices: readonly { readonly value: string; readonly label: string }[];
   /** Always a menu from the row naming the choice. */
   readonly menu?: boolean | undefined;
@@ -439,12 +449,13 @@ export function ChoiceRow(props: {
           {props.choices.map((choice) => (
             <FilterChip
               key={choice.value}
+              enabled={props.disabled !== true}
               selected={choice.value === props.value}
               onClick={() => props.onChange(choice.value)}
             >
               {choice.value === props.value ? (
                 <FilterChip.LeadingIcon>
-                  <Text style={{ typography: "labelMedium" }}>✓</Text>
+                  <Glyph name="check" size={18} tint={color.emberBright} />
                 </FilterChip.LeadingIcon>
               ) : null}
               <FilterChip.Label>
@@ -457,9 +468,18 @@ export function ChoiceRow(props: {
     );
   const current = props.choices.find((choice) => choice.value === props.value)?.label ?? "";
   return (
-    <DropdownMenu expanded={open} onDismissRequest={() => setOpen(false)}>
+    <DropdownMenu
+      expanded={open && props.disabled !== true}
+      onDismissRequest={() => setOpen(false)}
+    >
       <DropdownMenu.Trigger>
-        <LinkRow detail={current} onPress={() => setOpen(true)} title={props.title} trailing="▾" />
+        <LinkRow
+          disabled={props.disabled}
+          detail={current}
+          onPress={() => setOpen(true)}
+          title={props.title}
+          trailing={<Glyph name="arrow_drop_down" size={24} tint={color.muted} />}
+        />
       </DropdownMenu.Trigger>
       <DropdownMenu.Items>
         {props.choices.map((choice) => (
@@ -573,9 +593,7 @@ export function MenuRow(props: {
                 }),
               ]}
             >
-              <Text color={color.textSoft} style={{ typography: "titleLarge" }}>
-                ⋮
-              </Text>
+              <Glyph name="more_vert" size={24} tint={color.textSoft} />
             </IconButton>
           </DropdownMenu.Trigger>
           <DropdownMenu.Items>
@@ -738,7 +756,7 @@ export function StatusRow(props: {
                   );
                 })()}
             {props.steps?.map((step) => (
-              <Step key={step.label} step={step} />
+              <Step key={step.label} speaks={props.addressIn === undefined} step={step} />
             ))}
           </Column>
         </ListItem.SupportingContent>
@@ -755,7 +773,23 @@ const stepWord: Record<NativeSettingsStep["state"], string> = {
   pending: "not yet",
 };
 
-function Step({ step }: { readonly step: NativeSettingsStep }): ReactNode {
+const stepSymbol: Record<Exclude<NativeSettingsStep["state"], "current">, AndroidSymbol> = {
+  done: "check",
+  failed: "close",
+  pending: "radio_button_unchecked",
+};
+
+/**
+ * One step under a status. Where the row is one merged node that says itself whole (`addressIn`),
+ * the step says nothing of its own: a description inside would be all that is heard.
+ */
+function Step({
+  speaks,
+  step,
+}: {
+  readonly speaks: boolean;
+  readonly step: NativeSettingsStep;
+}): ReactNode {
   return (
     <Row verticalAlignment="center" horizontalArrangement={{ spacedBy: 10 }}>
       <Box contentAlignment="center" modifiers={[size(18, 18)]}>
@@ -766,22 +800,27 @@ function Step({ step }: { readonly step: NativeSettingsStep }): ReactNode {
             modifiers={[size(14, 14)]}
           />
         ) : (
-          <Text
-            color={
+          <Glyph
+            name={stepSymbol[step.state]}
+            size={16}
+            tint={
               step.state === "done"
                 ? color.green
                 : step.state === "failed"
                   ? color.red
                   : color.mutedDim
             }
-            style={{ fontSize: 14, fontWeight: "700" }}
-          >
-            {step.state === "done" ? "✓" : step.state === "failed" ? "✕" : "○"}
-          </Text>
+          />
         )}
       </Box>
+      {/* The mark is a glyph; the step says its state aloud with its name. */}
       <Text
         color={step.state === "pending" ? color.muted : color.text}
+        modifiers={
+          speaks
+            ? [semantics({ contentDescription: `${step.label}, ${stepWord[step.state]}` })]
+            : []
+        }
         style={{ typography: "bodyMedium" }}
       >
         {step.label}
@@ -803,14 +842,75 @@ export function InputRow(props: {
   readonly value: string;
 }): ReactNode {
   const text = useNativeState(props.value);
-  useEffect(() => {
-    if (text.value !== props.value) text.set(props.value);
-  }, [text, props.value]);
+  // Monotonic edit revision owned by the Android UI thread (main Looper):
+  // - `handleValueChange` runs as a UI worklet synchronously inside Compose's `onValueChange`,
+  //   bumping `revision` atomically before notifying JS via `scheduleOnRN`.
+  // - Every JS write runs via `scheduleOnUI` on that same main Looper, where `ObservableState.set`
+  //   is synchronous (`ExpoUIModule.kt`) and only reconciles when `revision` still matches the edit
+  //   being reconciled. Because typing and reconciliation are serialized on one thread, a delayed
+  //   or queued rejection can never overwrite a newer native edit or paste.
+  const revision = useNativeState(0);
+  const onChangeRef = useRef(props.onChange);
+  onChangeRef.current = props.onChange;
+  const latestEdit = useRef<{ readonly rev: number; readonly text: string } | null>(null);
+  const given = useRef(props.value);
+  // One commit per native edit: a caller that keeps its value (e.g. a seventh digit refused)
+  // triggers no state change of its own, so the field still commits and reconciles it back.
+  const [, answered] = useState(0);
+
+  const reportEdit = useCallback((value: string, rev: number) => {
+    latestEdit.current = { rev, text: value };
+    onChangeRef.current(value);
+    answered((count) => count + 1);
+  }, []);
+
+  const handleValueChange = useCallback(
+    (value: string) => {
+      "worklet";
+      const nextRev = revision.get() + 1;
+      revision.set(nextRev);
+      scheduleOnRN(reportEdit, value, nextRev);
+    },
+    [reportEdit, revision],
+  );
+
+  useLayoutEffect(() => {
+    const value = props.value;
+    const edit = latestEdit.current;
+    latestEdit.current = null;
+    if (edit !== null) {
+      given.current = value;
+      const expectedRev = edit.rev;
+      scheduleOnUI(() => {
+        "worklet";
+        try {
+          if (revision.get() === expectedRev && text.get() !== value) {
+            text.set(value);
+          }
+        } catch {
+          // SharedObject may already be released if the row unmounted before this task ran.
+        }
+      });
+      return;
+    }
+    // Between keys, any change of the caller's value is its own (a reset, a choice elsewhere),
+    // even one the field showed before.
+    if (given.current === value) return;
+    given.current = value;
+    scheduleOnUI(() => {
+      "worklet";
+      try {
+        if (text.get() !== value) text.set(value);
+      } catch {
+        // SharedObject may already be released if the row unmounted before this task ran.
+      }
+    });
+  });
   return (
     <Box modifiers={[fillMaxWidth(), padding(gutter, 4, gutter, 8)]}>
       <OutlinedTextField
         value={text}
-        onValueChange={props.onChange}
+        onValueChange={handleValueChange}
         enabled={props.disabled !== true}
         singleLine={props.multiline !== true}
         {...(props.multiline === true ? { minLines: 4, maxLines: 8 } : {})}

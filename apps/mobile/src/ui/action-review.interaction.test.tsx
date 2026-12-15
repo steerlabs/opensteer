@@ -152,7 +152,9 @@ it("a retained Stop cannot interrupt a newer run and a cancelled review cannot r
 
 it("a stale Mark Done is a no-op after the task starts work again", async () => {
   await setup();
-  const row = taskList(snapshot).ready[0]!;
+  const row = taskList(snapshot).open.find(
+    (item) => item.tone !== "working" && item.canBeDone && !item.done,
+  )!;
   expect(row).toBeDefined();
   const done = vi.spyOn(client, "setTaskDone");
   await mount({ kind: "task-done", threadId: row.threadId, done: true });

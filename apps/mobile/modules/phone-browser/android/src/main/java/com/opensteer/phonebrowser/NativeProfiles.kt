@@ -26,6 +26,7 @@ internal class NativeProfiles(context: Context) {
   private val guestOwners = mutableMapOf<String, String>()
   private val guestSessions = GuestSessionProfiles()
   private val denied = mutableSetOf<String>()
+  private val previewRegistry = ValidatedProfileRegistry()
   val startupDeleted = mutableListOf<String>()
 
   init {
@@ -67,7 +68,11 @@ internal class NativeProfiles(context: Context) {
     try {
       val profile = loaded.getOrPut(entry.handle) { ProfileStore.getInstance().getOrCreateProfile(entry.name) }
       if (entry.initialized) {
-        if (!hasMarker(profile, entry)) throw BrowserFailure("profile-missing")
+        if (!hasMarker(profile, entry)) {
+          previewRegistry.revoke(entry.handle)
+          throw BrowserFailure("profile-missing")
+        }
+        previewRegistry.recordValidated(entry)
         return CompletableFuture.completedFuture(entry)
       }
       val result = CompletableFuture<ProfileEntry>()
@@ -78,7 +83,7 @@ internal class NativeProfiles(context: Context) {
             if (denied.contains(entry.handle) || manifest.byHandle(entry.handle).deleted) throw BrowserFailure("profile-erasing")
             if (!accepted) throw BrowserFailure("profile-unavailable")
             profile.cookieManager.flush()
-            manifest.initialized(entry.handle)
+            manifest.initialized(entry.handle).also(previewRegistry::recordValidated)
           }
           result.complete(if (gate != null) gate.execute(epoch, finish) else finish())
         } catch (error: Throwable) { result.completeExceptionally(error) }
@@ -89,12 +94,29 @@ internal class NativeProfiles(context: Context) {
 
   fun serving(handle: String): ProfileEntry {
     val entry = manifest.byHandle(handle)
-    if (entry.deleted || denied.contains(handle) || entry.deletionId != null && !(entry.guest && activeGuests.contains(handle))) throw BrowserFailure("profile-erasing")
-    if (!entry.initialized || !ProfileStore.getInstance().allProfileNames.contains(entry.name)) throw BrowserFailure("profile-missing")
+    if (entry.deleted || denied.contains(handle) || entry.deletionId != null && !(entry.guest && activeGuests.contains(handle))) {
+      previewRegistry.revoke(handle)
+      throw BrowserFailure("profile-erasing")
+    }
+    if (!entry.initialized || !ProfileStore.getInstance().allProfileNames.contains(entry.name)) {
+      previewRegistry.revoke(handle)
+      throw BrowserFailure("profile-missing")
+    }
     val profile = loaded.getOrPut(entry.handle) { ProfileStore.getInstance().getOrCreateProfile(entry.name) }
-    if (!hasMarker(profile, entry)) throw BrowserFailure("profile-missing")
+    if (!hasMarker(profile, entry)) {
+      previewRegistry.revoke(handle)
+      throw BrowserFailure("profile-missing")
+    }
+    previewRegistry.recordValidated(entry)
     return entry
   }
+
+  /** Cheap in-memory check for preview snapshots; avoids synchronous ProfileStore/CookieManager I/O on the UI thread. */
+  fun previewToken(handle: String): Long? =
+    previewRegistry.previewToken(handle, manifest.findByHandle(handle), denied.contains(handle))
+
+  fun isPreviewTokenValid(handle: String, expectedToken: Long): Boolean =
+    previewRegistry.isTokenStillValid(handle, manifest.findByHandle(handle), denied.contains(handle), expectedToken)
 
   fun guestOwner(handle: String): String? = guestOwners[handle]
   fun guest(deploymentId: String, runnerId: String, session: String, gate: EpochGate, epoch: Int, canCommit: () -> Unit): CompletableFuture<ProfileEntry> =
@@ -115,6 +137,7 @@ internal class NativeProfiles(context: Context) {
   fun erase(binding: ProfileBinding, deletionId: String, close: (String) -> Unit): CompletableFuture<Map<String, String>> {
     val entry = manifest.find(binding) ?: throw BrowserFailure("profile-missing")
     denied.add(entry.handle)
+    previewRegistry.revoke(entry.handle)
     try { manifest.tombstone(entry.handle, deletionId) }
     finally { activeGuests.remove(entry.handle); guestOwners.remove(entry.handle); guestSessions.remove(entry.handle); close(entry.name) }
     if (entry.deleted) return CompletableFuture.completedFuture(mapOf("state" to "deleted", "deletionId" to deletionId))

@@ -2186,12 +2186,26 @@ describe("multi-Mac iPhone screen roaming", () => {
         streamA,
         deviceStatusFrame(streamA, 1, { state: "ready", reason: null }, "wifi"),
       );
-      expect(hub.screenDriverLiveState(phoneId, macA)).toMatchObject({
+      expect(hub.screenDriverLiveState(phoneId, macA, 1)).toMatchObject({
         active: true,
         online: true,
         transport: "wifi",
       });
 
+      expect(hub.screenDriverLiveState(phoneId, macA, 2).availability).toBeUndefined();
+      expect(hub.screenDriverLiveState(phoneId, macB, 2).standbyPresent).toBeUndefined();
+      await hub.handleMessage(peerB, streamB, {
+        ...streamB.fence,
+        module: "integrations",
+        type: "runner.integrations.device-presence",
+        definitionId: "iphone-screen",
+        deviceId: phoneId,
+        driverGeneration: 2,
+        present: false,
+        transport: null,
+      });
+      expect(hub.screenDriverLiveState(phoneId, macB, 2).standbyPresent).toBe(false);
+      expect(hub.screenDriverLiveState(phoneId, macB, 3).standbyPresent).toBeUndefined();
       // While busy, Mac B reporting passive USB presence must NOT preempt Mac A.
       busy = true;
       await hub.handleMessage(peerB, streamB, {
@@ -2206,6 +2220,7 @@ describe("multi-Mac iPhone screen roaming", () => {
       });
       expect(hub.activeScreenRunnerId(phoneId)).toBe(macA);
 
+      expect(hub.screenDriverLiveState(phoneId, macB, 2).standbyPresent).toBe(true);
       // Once idle, a fresh USB presence triggers promotion of Mac B over Wi-Fi Mac A.
       busy = false;
       await hub.handleMessage(peerB, streamB, {

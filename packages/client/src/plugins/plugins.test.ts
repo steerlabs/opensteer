@@ -12,7 +12,9 @@ import {
   readPluginWebhookSetup,
   removePluginWebhook,
   confirmPluginWebhookRemoval,
+  accountAccessRows,
   setPluginAccess,
+  setPluginAccountAccess,
   pluginAccountComplete,
   createPluginAccountAttempt,
   pluginAccountValues,
@@ -432,6 +434,24 @@ describe("mock Host plugin Requests", () => {
 });
 
 describe("plugin page and webhook clients", () => {
+  it("sends only fields supported by the Home that supplied the plugin detail", async () => {
+    const mock = new MockPlugins({ changed: () => {}, accountLinked: () => {} });
+    const dispatch = vi
+      .fn<PluginsHost["dispatch"]>()
+      .mockResolvedValue({ type: "plugins.access.set", access: "all" });
+    const host: PluginsHost = { rpc: mock.reads() as PluginsHost["rpc"], dispatch };
+    const detail = mock.detail(mock.find("plg_linear")!);
+    await setPluginAccountAccess(host, detail, []);
+    expect(dispatch.mock.calls[0]?.[0]).toMatchObject({
+      accountAccess: [],
+      expectedAccountAccess: null,
+    });
+    const { checksAccountAccess: _checks, ...legacy } = detail;
+    await setPluginAccountAccess(host, legacy, []);
+    expect(dispatch.mock.calls[1]?.[0]).toMatchObject({ accountAccess: [] });
+    expect(dispatch.mock.calls[1]?.[0]).not.toHaveProperty("expectedAccountAccess");
+  });
+
   it("obtains a viewing reference, respects unavailable pages, and completes webhook cleanup once", async () => {
     const mock = new MockPlugins({ changed: () => {}, accountLinked: () => {} });
     const host: PluginsHost = {
@@ -894,4 +914,17 @@ it("groups the installed list in the client: what needs the person first, each g
     { id: "installed", title: "Installed", plugins: [listed[0], listed[2]] },
   ]);
   expect(pluginInstalledGroups([])).toEqual([]);
+});
+
+it("pins current saved account IDs when one changes and excludes future accounts", () => {
+  const users = [
+    { id: "work", label: "Work", identity: "w@example.test" },
+    { id: "private", label: "Personal" },
+  ];
+  const rows = accountAccessRows(users, undefined);
+  expect(rows[0]?.label).toContain("w@example.test");
+  const limited = rows[0]!.change("read");
+  const updated = accountAccessRows([...users, { id: "new", label: "Work" }], limited);
+  expect(updated.map((row) => row.value)).toEqual(["read", "read-write", "off"]);
+  expect(updated[1]!.change("off")).toEqual([{ accountId: "work", access: "read" }]);
 });

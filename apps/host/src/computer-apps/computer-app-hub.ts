@@ -772,17 +772,20 @@ export class ComputerAppHub {
   screenDriverLiveState(
     deviceId: DeviceId,
     runnerId: RunnerId,
+    generation: number,
   ): {
     readonly active: boolean;
     readonly online: boolean;
     readonly transport: "usb" | "wifi" | null;
+    readonly standbyPresent?: boolean;
     readonly availability: RunnerIntegrationsDeviceStatus["availability"] | undefined;
   } {
     const active = this.#options.drivers?.activeScreenRunner(deviceId) === runnerId;
     const entry = this.#screenEntry(runnerId);
     const online = entry !== undefined;
     if (active) {
-      const status = entry?.deviceStatuses.get(deviceId);
+      const reported = entry?.deviceStatuses.get(deviceId);
+      const status = reported?.driverGeneration === generation ? reported : undefined;
       return {
         active: true,
         online,
@@ -790,9 +793,11 @@ export class ComputerAppHub {
         availability: status?.availability,
       };
     }
-    const presence = entry?.standbyPresences.get(deviceId);
+    const reported = entry?.standbyPresences.get(deviceId);
+    const presence = reported?.driverGeneration === generation ? reported : undefined;
     return {
       active: false,
+      ...(presence ? { standbyPresent: presence.present } : {}),
       online,
       transport: presence?.present ? presence.transport : null,
       availability: undefined,

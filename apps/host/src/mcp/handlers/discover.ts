@@ -454,6 +454,27 @@ export function discoverHandler(
             id: pluginId,
             kind: "plugin",
             name: plugin.name,
+            // Reuse the plugin detail's scoped read. No more account data or
+            // plugin lookups on the top-level discovery page.
+            ...(target?.kind === "plugin" &&
+            target.id === pluginId &&
+            grant.scope === "everything" &&
+            "accountAccess" in plugin &&
+            plugin.accountAccess !== undefined
+              ? {
+                  pluginId: plugin.id,
+                  accountAccess: plugin.accountAccess,
+                  ...("links" in plugin
+                    ? {
+                        accounts: plugin.links.flatMap((link) =>
+                          link.scope === "user" && link.access
+                            ? [{ accountId: link.account, label: link.label, access: link.access }]
+                            : [],
+                        ),
+                      }
+                    : {}),
+                }
+              : {}),
             access: plugin.access === "all" ? "read-write" : "read-only",
             ...(readiness ? { reachable: readiness.status === "active" } : {}),
             // What keeps it, as a call to it says it.

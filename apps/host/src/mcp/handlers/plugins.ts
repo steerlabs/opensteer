@@ -1,4 +1,8 @@
-import { grantHolds, pluginGrantTarget } from "../../plugins/plugin-authority.js";
+import {
+  grantHolds,
+  pluginGrantTarget,
+  pluginAccountLimits,
+} from "../../plugins/plugin-authority.js";
 import { parseToolPath } from "@opensteer/plugin-engine-mcp";
 import { pluginTargetBlocked } from "../../plugins/target-blocked.js";
 import { requestResult } from "../request-result.js";
@@ -102,10 +106,10 @@ export class PluginToolHandlers {
     const caller = c.caller;
     const context = this.options.authority.admit(caller);
     const settings = await this.options.settings.settings(caller.userId);
-    const grant = callerLineage(caller)?.grant;
+    const grant = await this.options.authority.listingGrant(caller);
+    const { accountAccess } = pluginAccountLimits(settings, grant);
     const listsInstalled =
       !grant ||
-      grant.scope === "everything" ||
       grant.resources.some(
         (resource) => resource.kind === "plugin" && resource.target.kind === "installed",
       );
@@ -116,10 +120,11 @@ export class PluginToolHandlers {
       this.options.service.state().status === "unavailable";
     const access = (id: string) => {
       const configured = settings.find((s) => s.pluginId === id)?.access ?? "all";
-      if (caller.kind !== "connection" || configured === "off") return configured;
-      return grantHolds(caller.grant, id, true)
+      if (configured === "off") return configured;
+      if (!grant) return configured;
+      return grantHolds(grant, id, true)
         ? configured
-        : grantHolds(caller.grant, id, false)
+        : grantHolds(grant, id, false)
           ? "read-only"
           : "off";
     };
@@ -215,8 +220,17 @@ export class PluginToolHandlers {
       const row = rows.get(id)!;
       const provider = row.provider ? local.find((entry) => entry.id === row.provider) : undefined;
       const versions = versionsOf(id);
+      const allowed = accountAccess?.[id];
+      const detailRequested =
+        c.input.pluginId === id ||
+        (!!row.namespace && c.discoveryInput?.id === localToolPath(row.namespace));
       const base = {
         id,
+        // Only a Home-wide, single-plugin read can return the complete replacement list.
+        // A selected grant sees effective permissions on visible links only.
+        ...(detailRequested && !grant && access(id) !== "off"
+          ? { accountAccess: allowed ?? null }
+          : {}),
         name: row.name,
         slug: row.namespace ?? provider?.slug ?? null,
         ...registryView(id),
@@ -238,24 +252,46 @@ export class PluginToolHandlers {
         };
       }
       const { plugin } = detail;
+      const levels = allowed && new Map(allowed.map((item) => [item.accountId, item.access]));
+      const visibleLinks = detail.links.filter((link) => {
+        if (link.scope === "app") return true;
+        const requirement = plugin.requirements.accounts[link.requirement];
+        if (requirement?.scope !== "user" || !link.current) return false;
+        return !levels || levels.has(link.account);
+      });
       const needsAccount = Object.values(detail.readiness).some(({ state }) => state !== "usable");
+      const restricted =
+        allowed &&
+        Object.entries(plugin.requirements.accounts).some(
+          ([name, req]) =>
+            req.scope === "user" &&
+            req.cardinality === "one" &&
+            detail.readiness[name]?.state === "usable" &&
+            !visibleLinks.some((link) => link.scope === "user" && link.requirement === name),
+        );
       const blocked = !plugin.activeVersion
         ? {
             code: "unavailable",
             message: `${plugin.name} has no active version.`,
             next: "The person can choose an active version in Plugins; continue without it until then.",
           }
-        : needsAccount
-          ? pluginTargetBlocked({
-              id: plugin.id,
-              name: plugin.name,
-              reason: `${plugin.name} needs account setup.`,
-              requirements: plugin.requirements.accounts,
-              readiness: detail.readiness,
-              canRequestAccount: c.caller.kind === "run" || c.caller.kind === "program",
-              connection: c.caller.kind === "connection",
-            })
-          : undefined;
+        : restricted
+          ? {
+              code: "access_denied" as const,
+              message: "No linked account is shared for this plugin.",
+              next: "Ask the person to change account access in Plugins.",
+            }
+          : needsAccount
+            ? pluginTargetBlocked({
+                id: plugin.id,
+                name: plugin.name,
+                reason: `${plugin.name} needs account setup.`,
+                requirements: plugin.requirements.accounts,
+                readiness: detail.readiness,
+                canRequestAccount: c.caller.kind === "run" || c.caller.kind === "program",
+                connection: c.caller.kind === "connection",
+              })
+            : undefined;
       return {
         ...(blocked ? { blocked } : {}),
         ...base,
@@ -267,9 +303,24 @@ export class PluginToolHandlers {
             { scope: r.scope, provider: r.provider },
           ]),
         ),
-        links: detail.links
+        links: visibleLinks
           .slice(0, 100)
-          .map(({ requirement, scope, account }) => ({ requirement, scope, account })),
+          .map(({ requirement, scope, account, label, identity, description }) => ({
+            requirement,
+            scope,
+            account,
+            ...(scope === "user"
+              ? {
+                  label,
+                  identity,
+                  description,
+                  access:
+                    base.access === "read-only" || levels?.get(account) === "read"
+                      ? ("read" as const)
+                      : ("read-write" as const),
+                }
+              : {}),
+          })),
         status: blocked ? ("unavailable" as const) : ("active" as const),
       };
     });

@@ -17,6 +17,14 @@ export function fromLivePage(event: {
   );
 }
 
+/** Whether a key goes to a field the person types in, where keys edit text and move its caret. */
+export function typingTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable || target.closest("input, textarea, select, [role=textbox]") !== null)
+  );
+}
+
 /**
  * Whether this window is in front of the person: visible *and* holding focus.
  * A visible window behind another app or another window shows messages nobody

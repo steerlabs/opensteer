@@ -33,19 +33,20 @@ type OCRBox struct {
 type VisionOCRFunc func(context.Context, MediaFrame) ([]OCRBox, error)
 type DisplayStateEvent = wire.DisplayStateEvent
 type MediaPipelineConfig struct {
-	StreamID    string
-	DisplayID   uint64
-	Rotation    int
-	MaxLongSide int
-	MaxFPS      int
-	SocketPath  string
-	OnState     func(DisplayStateEvent)
+	SnapshotOnly bool
+	StreamID     string
+	DisplayID    uint64
+	Rotation     int
+	MaxLongSide  int
+	MaxFPS       int
+	SocketPath   string
+	OnState      func(DisplayStateEvent)
 }
 type MediaPipeline interface {
 	Start(context.Context) (string, error)
 	ApplyDemand(maxLongSide, maxFPS *int, active *bool)
 	RequestKeyframe()
-	LatestFrame(maxAge time.Duration) (*MediaFrame, bool)
+	WaitFrame(ctx context.Context, since time.Time, maxAge time.Duration) (*MediaFrame, bool)
 	SetPrivacyHidden(state, reason string)
 	ResumeVisible(displayID uint64, rotation int)
 	Stop(context.Context) error
@@ -122,6 +123,9 @@ func (s *screenSession) startDisplay(ctx context.Context, p *wire.DisplayStartPa
 	s.displayMu.Unlock()
 	if busy {
 		return wire.DisplayStartResult{}, wire.Fail(wire.PhoneInUse)
+	}
+	if err := s.waitDisplayClose(ctx); err != nil {
+		return wire.DisplayStartResult{}, err
 	}
 	state, err := s.backend.State(ctx)
 	if err != nil {
@@ -244,10 +248,28 @@ func (s *screenSession) stopDisplay(ctx context.Context, ref *wire.DisplayRef) e
 	d := s.display
 	if d == nil || (ref != nil && d.ref != *ref) {
 		s.displayMu.Unlock()
+		if ref == nil {
+			return s.waitDisplayClose(ctx)
+		}
 		return nil
 	}
+	// Detach the viewer and cancel its input atomically. A normal detach
+	// does not revoke a frame the agent already copied. Actual privacy and
+	// route changes remain latched on d and independently checked by observe.
 	s.display = nil
+	s.privacyRevision++
+	if s.ownerBatchCancel != nil {
+		s.ownerBatchCancel()
+	}
+	closing := make(chan struct{})
+	s.displayClosing = closing
 	s.displayMu.Unlock()
+	defer func() {
+		s.displayMu.Lock()
+		close(closing)
+		s.displayClosing = nil
+		s.displayMu.Unlock()
+	}()
 	if d.monitorDone != nil {
 		// Stop the monitor without canceling the transport needed by the final Stream Stop.
 		d.cancelMonitor()
@@ -399,25 +421,20 @@ func displayPrivacy(state DeviceState, foreground *Foreground, foregroundKnown b
 	return "", ""
 }
 
-func (s *screenSession) displayFrame(epoch uint64, state DeviceState) (*MediaFrame, bool) {
+// New producers run in the per-phone lane. Stop may run outside it, so
+// wait for its scoped CoreDevice cleanup without holding the display mutex.
+func (s *screenSession) waitDisplayClose(ctx context.Context) error {
 	s.displayMu.Lock()
-	defer s.displayMu.Unlock()
-	d := s.display
-	if d == nil || d.ref.NativeEpoch != epoch || d.hidden != "" || state.Rotation == nil {
-		return nil, false
+	done := s.displayClosing
+	s.displayMu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return Classify(ctx.Err(), wire.Cancelled)
+		}
 	}
-	frame, ok := d.pipeline.LatestFrame(250 * time.Millisecond)
-	return frame, ok && frame != nil && frame.DisplayID == state.DisplayID && frame.Rotation == *state.Rotation &&
-		!frame.CapturedAt.Before(d.visibleAfter) && time.Since(frame.CapturedAt) <= 250*time.Millisecond &&
-		frame.Width >= 2 && frame.Height >= 2 && frame.Width <= 4096 && frame.Height <= 4096
-}
-
-func (s *screenSession) mediaFrameStillVisible(epoch uint64, frame *MediaFrame) bool {
-	s.displayMu.Lock()
-	defer s.displayMu.Unlock()
-	d := s.display
-	return d != nil && d.ref.NativeEpoch == epoch && d.hidden == "" &&
-		d.displayID == frame.DisplayID && d.rotation == frame.Rotation && !frame.CapturedAt.Before(d.visibleAfter)
+	return nil
 }
 
 func (s *screenSession) setPower(ctx context.Context, state DeviceState, action string, guard func() error, wait pause) error {
@@ -469,7 +486,7 @@ func (s *screenSession) setPower(ctx context.Context, state DeviceState, action 
 		d.powerPendingUntil = time.Time{}
 	}
 	s.displayMu.Unlock()
-	for i := 0; i < 5; i++ {
+	for i := 0; i < 12; i++ {
 		sample := s.privacySample()
 		state, err := s.backend.State(ctx)
 		if err == nil && state.Display == "on" {
@@ -477,7 +494,7 @@ func (s *screenSession) setPower(ctx context.Context, state DeviceState, action 
 			s.applyPrivacySample(state, f, fgKnown, &sample)
 			return nil
 		}
-		if err := wait(ctx, 100*time.Millisecond); err != nil {
+		if err := wait(ctx, 125*time.Millisecond); err != nil {
 			return submittedError(err)
 		}
 	}

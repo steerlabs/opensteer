@@ -10,6 +10,7 @@ import {
 } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import {
+  projectDeviceDrivers,
   projectMachines,
   type MachinePendingRunnerInput,
   type MachineRunnerInput,
@@ -1512,6 +1513,49 @@ it("keeps iPhone Live View openable on demand after a failed link probe while pr
     state: "unavailable",
     reason: { kind: "not-connected" },
   });
+});
+
+it("keeps each paired Mac’s own presence separate from the active screen", () => {
+  const deviceId = createId("device");
+  const active = createId("runner");
+  const second = createId("runner");
+  const binding = { deviceId, role: "screen" as const, detachedAt: null };
+  const { view } = projectDeviceDrivers(
+    deviceId,
+    [
+      { ...binding, runnerId: second, generation: 1 },
+      { ...binding, runnerId: active, generation: 2 },
+      { ...binding, runnerId: createId("runner"), generation: 3, detachedAt: new Date() },
+    ],
+    {
+      activeScreenRunnerId: () => active,
+      screenDriverLiveState: (id, runner, generation) => {
+        expect(id).toEqual(deviceId);
+        expect(generation).toBe(runner === active ? 2 : 1);
+        return runner === active
+          ? {
+              active: true,
+              online: true,
+              transport: "usb",
+              availability: { state: "ready", reason: null },
+            }
+          : {
+              active: false,
+              online: true,
+              transport: null,
+              availability: undefined,
+              standbyPresent: false,
+            };
+      },
+    },
+    (id) => (id === active ? "Studio" : "Laptop"),
+  );
+  expect(view.drivers).toMatchObject([{ runnerId: active }]);
+  expect(view.screenDrivers).toMatchObject([
+    { runnerId: active, attached: true, active: true, availability: { state: "ready" } },
+    { runnerId: second, attached: true, active: false, standbyPresent: false },
+  ]);
+  expect(view.screenDrivers?.[1]).not.toHaveProperty("availability");
 });
 
 it("lists one iPhone: the app's own row, under Phones, with its Screen through the Mac", () => {

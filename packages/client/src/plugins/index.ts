@@ -2,7 +2,7 @@ import { homeFailureText } from "../host/failure-text.js";
 import { requestDecision } from "../host/client.js";
 import cronstrue from "cronstrue";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
-import type { Request, RequestResponse } from "@opensteer/core";
+import type { Request, RequestResponse, PluginAccountAccess } from "@opensteer/core";
 import { LocalMcpSecretValueSchema } from "@opensteer/integration-core/local-mcp";
 import type {
   InstalledPluginView,
@@ -246,6 +246,20 @@ export const removePlugin = (client: PluginsHost, pluginId: string) =>
   command(client, "plugins.remove", { pluginId });
 export const setPluginAccess = (client: PluginsHost, pluginId: string, access: PluginAccess) =>
   command(client, "plugins.access.set", { pluginId, access });
+/** Account edits replace the selection. Compare the same snapshot the person saw. */
+export const setPluginAccountAccess = (
+  client: PluginsHost,
+  detail: InstalledPluginView,
+  accountAccess: PluginAccountAccess | null,
+) =>
+  command(client, "plugins.access.set", {
+    pluginId: detail.plugin.id,
+    access: "all",
+    accountAccess,
+    ...(detail.checksAccountAccess
+      ? { expectedAccountAccess: detail.plugin.accountAccess ?? null }
+      : {}),
+  });
 export const createPluginAccount = (
   client: PluginsHost,
   input: CommandInput<"plugins.account.create">,
@@ -278,6 +292,10 @@ export function createPluginAccountAttempt(client: PluginsHost & Pick<HostClient
     }
   };
 }
+export const updatePluginAccount = (
+  client: PluginsHost,
+  input: CommandInput<"plugins.account.update">,
+) => command(client, "plugins.account.update", input);
 export const removePluginAccount = (client: PluginsHost, accountId: string) =>
   command(client, "plugins.account.remove", { accountId });
 export const linkPluginAccount = (

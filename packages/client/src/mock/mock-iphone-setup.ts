@@ -365,6 +365,16 @@ export function createMockIphoneSetupPort(
     },
     failed: async ({ setupId, reason }) => {
       owned(setupId);
+      if (reason === "different-phone") {
+        wifiEnabled = false;
+        return push({
+          state: "blocked",
+          reason,
+          action: "start-over",
+          attachCommand: null,
+          wifiEnabled,
+        });
+      }
       return push({ state: "blocked", reason, action: "retry" });
     },
     wifiStatus: async () => ({ enabled: wifiEnabled, transport: "usb", reason: null }),

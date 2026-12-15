@@ -43,6 +43,7 @@ import { useListContentInsets } from "../ui/screen.js";
 import { useTaskOrigins } from "./use-task-origins.js";
 import { Symbol } from "../ui/symbol.js";
 import { setTaskDone, TaskRowView, taskTextInset, type TaskShelf } from "./task-row.js";
+import { useTaskPlaceMenus } from "./task-place.js";
 
 /**
  * The reader's tasks as a full screen: every one on the Deployment, for
@@ -177,13 +178,14 @@ export function TasksPane(props: {
   }[] = doneOnly
     ? byDay((day) => day)
     : [
+        // In the person's own order, Pinned first: nothing here sorts by state.
         {
-          rows: list.working.filter(shown),
+          rows: list.pinned.filter(shown),
           shelf: "open" as const,
           time: taskTime,
-          title: "Working",
+          title: "Pinned",
         },
-        { rows: list.ready.filter(shown), shelf: "open" as const, time: taskTime, title: "Ready" },
+        { rows: list.open.filter(shown), shelf: "open" as const, time: taskTime, title: "Recent" },
         ...(keepsDone
           ? byDay((day) => `Done ${day.toLocaleLowerCase()}`)
           : [
@@ -259,6 +261,7 @@ export function TasksPane(props: {
     hostClient,
     groups.some((group) => group.rows.some((row) => row.originConnectionId !== undefined)),
   );
+  const menuFor = useTaskPlaceMenus(hostClient, snapshot.taskArrangementAvailable === true, null);
   const { onOpenTask } = props;
   const renderItem = useCallback(
     ({ item }: ListRenderItemInfo<TasksRow>): ReactElement => {
@@ -298,6 +301,7 @@ export function TasksPane(props: {
             <TaskRowView
               hostClient={hostClient}
               live={live}
+              menu={item.shelf === "open" ? menuFor(item.row) : undefined}
               onOpen={onOpenTask}
               onPressIn={warmTask}
               origin={origins.get(item.row.originConnectionId ?? "")}
@@ -311,7 +315,7 @@ export function TasksPane(props: {
           );
       }
     },
-    [hostClient, live, moveTask, onOpenTask, origins, rowWidth, warmTask],
+    [hostClient, live, menuFor, moveTask, onOpenTask, origins, rowWidth, warmTask],
   );
 
   return (

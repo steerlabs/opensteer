@@ -249,6 +249,80 @@ it("finishes a manual webhook setup that asks for nothing with Done", async () =
   expect(await webhookStep(client, "plg_stripe", "whk_stripe_payments")).toBe("done");
 });
 
+it("limits one user account and can restore access for future accounts", async () => {
+  const client = await host();
+  const plugin = client.enginePlugins.find("plg_linear")!;
+  plugin.requirements = plugin.requirements.map((r) => ({
+    ...r,
+    scope: "user",
+    cardinality: "many",
+  }));
+  plugin.links.push({ requirement: "linear", account: "acc_linear_home" });
+  await mount("/settings/plugins/installed/plg_linear", client);
+  const dispatch = vi.spyOn(client, "dispatch");
+  const select = () =>
+    document.querySelector<HTMLSelectElement>(
+      'select[aria-label="Agent access to Work workspace"]',
+    );
+  await until(() => !!select(), "the user account choices loaded");
+  await act(async () => {
+    const input = select()!;
+    input.value = "read";
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await until(() => select()?.value === "read", "the selection persisted");
+  expect(plugin.accountAccess).toEqual(
+    expect.arrayContaining([
+      { accountId: "acc_linear_work", access: "read" },
+      { accountId: "acc_linear_home", access: "read-write" },
+    ]),
+  );
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({ type: "plugins.access.set", expectedAccountAccess: null }),
+  );
+  const selected = plugin.accountAccess;
+  await press("Allow all current and future accounts");
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "plugins.access.set",
+      accountAccess: null,
+      expectedAccountAccess: selected,
+    }),
+  );
+  await until(() => select()?.value === "read-write", "the selection was cleared");
+  expect(plugin.accountAccess).toBeUndefined();
+});
+
+it("keeps account removal usable without offering edits on an older Home", async () => {
+  const client = await host();
+  vi.spyOn(client, "pluginAccountAccessAvailable").mockReturnValue(false);
+  await mount("/settings/plugins/accounts", client);
+  await until(() => text().includes("Live account"), "accounts loaded");
+  expect(document.querySelector('[aria-label="Edit Live account"]')).toBeNull();
+  expect(button("Remove Live account").disabled).toBe(false);
+});
+
+it("renames a saved account and keeps its existing links", async () => {
+  const { client } = await mount("/settings/plugins/accounts");
+  await until(() => text().includes("Live account"), "accounts loaded");
+  const before = await client.rpc["plugins.accounts.list"]({});
+  if (!before.ok) throw new Error("No accounts");
+  await press("Edit Live account");
+  await type(field("Name"), "   ");
+  expect(button("Save").disabled).toBe(true);
+  await type(field("Name"), "Work");
+  await type(field("Description"), "Team calendar");
+  await press("Save");
+  await until(() => text().includes("Team calendar"), "new description appeared");
+  const after = await client.rpc["plugins.accounts.list"]({});
+  if (!after.ok) throw new Error("No accounts");
+  expect(after.data.accounts.find((a) => a.id === "acc_stripe_live")).toEqual({
+    ...before.data.accounts.find((a) => a.id === "acc_stripe_live"),
+    label: "Work",
+    description: "Team calendar",
+  });
+});
+
 it("removes a saved account after every plugin is gone, from the Plugins area", async () => {
   const client = await host();
   // As on the Host, live runs and webhooks are cleaned up before a plugin can go.

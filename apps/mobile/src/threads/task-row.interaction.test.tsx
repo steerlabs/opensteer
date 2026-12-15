@@ -231,7 +231,7 @@ function row(): TaskRow {
   const client = new MockHostClient({ latencyMs: 0 });
   clients.push(client);
   return {
-    ...taskList(client.getSnapshot()).working[0]!,
+    ...taskList(client.getSnapshot()).open.find((item) => item.tone === "working")!,
     title: "Tokyo flights",
     icon: "plane",
     color: "teal",
@@ -482,7 +482,7 @@ it("draws a plain row: the title at reading size with one mark of state and no o
 it("shows delegated work and its count in the task row", () => {
   const client = new MockHostClient({ latencyMs: 0, taskWork: "seeded" });
   clients.push(client);
-  const work = taskList(client.getSnapshot()).working.find(
+  const work = taskList(client.getSnapshot()).open.find(
     ({ title }) => title === "Plan the launch",
   )!;
   const view = render(
@@ -564,7 +564,7 @@ it("hears the task after the one marked Done once the Host agrees, and nothing o
   await client.load();
   const list = taskList(client.getSnapshot());
   const doneAt = (threadId: string) => heldThread(client.getSnapshot(), threadId)?.doneAt;
-  const row = [...list.working, ...list.ready].find(
+  const row = [...list.pinned, ...list.open].find(
     (item) => item.canBeDone && !taskUnderWay(heldThread(client.getSnapshot(), item.threadId)!),
   )!;
   const advance = vi.fn();

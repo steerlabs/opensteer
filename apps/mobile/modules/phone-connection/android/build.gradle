@@ -7,7 +7,11 @@ version = '1.0.0'
 android {
   namespace 'com.opensteer.phoneconnection'
   compileOptions { coreLibraryDesugaringEnabled true }
-  defaultConfig { versionCode 1; versionName '1.0.0' }
+  defaultConfig {
+    versionCode 1
+    versionName '1.0.0'
+    consumerProguardFiles 'consumer-proguard-rules.pro'
+  }
   testOptions {
     unitTests.all {
       systemProperty 'phone.vectors', file('../../../../../packages/browser-core/test-vectors').canonicalPath

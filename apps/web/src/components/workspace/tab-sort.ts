@@ -1,6 +1,7 @@
 import type { TabGroupColor, TabId, TabLayout } from "@opensteer/core";
 import type { TabOrganizeInput } from "@opensteer/protocol";
 import type { TabStrip, TabStripEntry } from "@opensteer/client/host";
+import { sortRest, type SortGeometry, type SortSlot as RowSlot } from "./row-sort.js";
 
 type BrowserTabGroupColor = TabGroupColor;
 /** A drop: one tab or a whole group, into a group or the top level, before a row or at the end. */
@@ -37,21 +38,12 @@ export interface SortGroup {
 
 /**
  * Where a lifted row can land: in the gap before row `gap` of the rows left
- * behind, or onto a collapsed group's header (`onto`, that row's key). `y` is
- * where the lifted row's centre stands when it sits there.
+ * behind, in a group or at the top level, or onto a collapsed group's header
+ * (`onto`, that row's key).
  */
-export interface SortSlot {
-  readonly gap: number | null;
+export interface SortSlot extends RowSlot {
   readonly group: SortGroup | null;
   readonly before: { readonly tabId: string } | { readonly groupId: string } | null;
-  readonly onto: string | null;
-  readonly y: number;
-}
-
-/** A row's place in the list at rest: its offset top and height, and the gap below it. */
-export interface SortGeometry {
-  readonly boxes: readonly { readonly top: number; readonly height: number }[];
-  readonly rowGap: number;
 }
 
 /**
@@ -69,24 +61,7 @@ export function sortSlots(
   const lifted = rows[from]!;
   const rest = rows.filter((_, index) => index !== from);
   // Where each other row stands once the lifted row's own space closes up.
-  const step = geometry ? geometry.boxes[from]!.height + geometry.rowGap : 0;
-  const half = geometry ? geometry.boxes[from]!.height / 2 : 0;
-  const tops = geometry
-    ? rows.flatMap((_, index) =>
-        index === from ? [] : [geometry.boxes[index]!.top - (index > from ? step : 0)],
-      )
-    : rest.map(() => 0);
-  const heights = geometry
-    ? rows.flatMap((_, index) => (index === from ? [] : [geometry.boxes[index]!.height]))
-    : rest.map(() => 0);
-  const at = (gap: number) =>
-    !geometry
-      ? 0
-      : gap < rest.length
-        ? tops[gap]! + half
-        : rest.length
-          ? tops[rest.length - 1]! + heights[rest.length - 1]! + geometry.rowGap + half
-          : geometry.boxes[from]!.top + half;
+  const { step, heights, at } = sortRest(geometry, from, rows.length);
   const collapsed = (row: SortRow | undefined) => row?.kind === "group" && row.collapsed;
   // Rows below the lifted one, in the rest's numbering, sit one place further on in `rows`.
   const below = (index: number) => index >= from;
@@ -163,26 +138,6 @@ export function homeSlot(rows: readonly SortRow[], from: number, slots: readonly
   const lifted = rows[from]!;
   const group = lifted.kind === "tab" ? (lifted.group?.id ?? null) : null;
   return slots.findIndex((slot) => slot.gap === from && (slot.group?.id ?? null) === group);
-}
-
-/**
- * The slot nearest the lifted row's centre `y`. Changing slots needs a margin
- * of a sixth of a row, and joining or leaving a group at its foot two fifths,
- * so a slot never flickers on its edge and a tab never slips into a group.
- */
-export function nearestSlot(
-  slots: readonly SortSlot[],
-  current: number,
-  y: number,
-  rowStep: number,
-): number {
-  let best = current;
-  for (const [index, slot] of slots.entries())
-    if (Math.abs(y - slot.y) < Math.abs(y - slots[best]!.y)) best = index;
-  if (best === current) return current;
-  const sameGap = slots[best]!.gap !== null && slots[best]!.gap === slots[current]!.gap;
-  const margin = rowStep * (sameGap ? 0.4 : 1 / 6);
-  return Math.abs(y - slots[best]!.y) + margin < Math.abs(y - slots[current]!.y) ? best : current;
 }
 
 /** The move a drop on `slot` makes, or null when everything would stay where it is. */
@@ -312,17 +267,6 @@ function withMembers(
   tabIds: readonly TabId[],
 ): TabStripEntry {
   return { ...entry, tabIds };
-}
-
-/** One keyboard step to the neighbouring gap; collapsed groups are stepped over, as Chrome's are. */
-export function stepSlot(
-  rows: readonly SortRow[],
-  from: number,
-  direction: -1 | 1,
-): { readonly slots: readonly SortSlot[]; readonly slot: number } | null {
-  const slots = sortSlots(rows, from, null).filter((slot) => slot.onto === null);
-  const target = homeSlot(rows, from, slots) + direction;
-  return target >= 0 && target < slots.length ? { slots, slot: target } : null;
 }
 
 /** Where a slot is, in words, for the live region. */

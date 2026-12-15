@@ -1,5 +1,14 @@
+import { isDeepStrictEqual } from "node:util";
 import { commitPersonalMutation } from "./personal-mutation.js";
-import { OpensteerError, pluginAgentAccessWidened, type UserId } from "@opensteer/core";
+import {
+  OpensteerError,
+  raisedBeforeEffect,
+  accountAccessCovers,
+  PluginAccountAccessSchema,
+  type PluginAccountAccess,
+  pluginAgentAccessWidened,
+  type UserId,
+} from "@opensteer/core";
 import { sql, type Kysely, type Selectable, type Insertable, type Transaction } from "kysely";
 import type { DatabaseSchema, RequestRow } from "./schema.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
@@ -8,6 +17,11 @@ import { lockRequestThreads, refreshRequestState } from "./request-persistence.j
 import { jsonValue } from "./store-primitives.js";
 
 /** The person's switch on a plugin for agents: Off, or All (the grant and the mode decide). */
+/** A damaged selection cannot make its plugin unrestricted or block unrelated plugins. */
+function savedAccountAccess(value: unknown) {
+  return value == null ? undefined : (PluginAccountAccessSchema.safeParse(value).data ?? []);
+}
+
 export type PluginAgentAccess = "all" | "off";
 export type PluginExecutionRecord = Selectable<DatabaseSchema["pluginExecutions"]>;
 export const pluginAccountDisconnected =
@@ -75,11 +89,15 @@ export class PluginAgentStore {
   /** Every plugin's access, read on each authorization; per-version provenance stays out of it. */
   async settings(owner: UserId) {
     await requirePersonalOwner(this.database, owner);
-    return this.database
+    const rows = await this.database
       .selectFrom("pluginAgentSettings")
-      .select(["pluginId", "access", "author"])
+      .select(["pluginId", "access", "author", "accountAccess"])
       .where("ownerUserId", "=", owner)
       .execute();
+    return rows.map(({ accountAccess, ...row }) => ({
+      ...row,
+      ...(accountAccess === null ? {} : { accountAccess: savedAccountAccess(accountAccess) }),
+    }));
   }
   /**
    * Who wrote each named version, keyed `plugin\u0000version` by the name the reader gave; unnamed
@@ -117,39 +135,74 @@ export class PluginAgentStore {
     plugin: string,
     access: PluginAgentAccess,
     widens?: (tx: Kysely<DatabaseSchema>) => Promise<void>,
+    accountAccess?: PluginAccountAccess | null,
+    expectedAccountAccess?: PluginAccountAccess | null,
   ) {
     if (!["all", "off"].includes(access))
       throw new OpensteerError({ code: "bad_request", message: "Choose all or off." });
-    await commitPersonalMutation(this.database, async (tx, mutation) => {
+    return commitPersonalMutation(this.database, async (tx, mutation) => {
       await requirePersonalOwner(tx, owner);
-      if (widens) {
-        const stored = await tx
-          .selectFrom("pluginAgentSettings")
-          .select("access")
-          .where("ownerUserId", "=", owner)
-          .where("pluginId", "=", plugin)
-          .forNoKeyUpdate()
-          .executeTakeFirst();
-        if (pluginAgentAccessWidened(stored?.access ?? "all", access)) await widens(tx);
-      }
+      const stored = await tx
+        .selectFrom("pluginAgentSettings")
+        .select(["access", "accountAccess"])
+        .where("ownerUserId", "=", owner)
+        .where("pluginId", "=", plugin)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      const previous = stored?.access ?? "all";
+      const current = savedAccountAccess(stored?.accountAccess);
+      // Both lists have already been validated and sorted by account ID.
+      if (
+        expectedAccountAccess !== undefined &&
+        (previous !== "all" || !isDeepStrictEqual(current ?? null, expectedAccountAccess))
+      )
+        throw raisedBeforeEffect(
+          new OpensteerError({
+            code: "conflict",
+            message: "Plugin access changed. Read the plugin again before updating its accounts.",
+          }),
+        );
+      const next = accountAccess === undefined ? current : (accountAccess ?? undefined);
+      if (
+        widens &&
+        (pluginAgentAccessWidened(previous, access) || !accountAccessCovers(current, next))
+      )
+        await widens(tx);
+      const patch =
+        accountAccess === undefined
+          ? {}
+          : {
+              accountAccess:
+                accountAccess === null
+                  ? null
+                  : sql<PluginAccountAccess>`${JSON.stringify(accountAccess)}::jsonb`,
+            };
       const changed = await tx
         .insertInto("pluginAgentSettings")
         .values({
           ownerUserId: owner,
           pluginId: plugin,
           access,
+          ...patch,
           author: "agent",
           versionAuthors: {},
         })
         .onConflict((c) =>
           c
             .columns(["ownerUserId", "pluginId"])
-            .doUpdateSet({ access })
-            .where("pluginAgentSettings.access", "!=", access),
+            .doUpdateSet({ access, ...patch })
+            .where(
+              sql<boolean>`plugin_agent_settings.access <> excluded.access
+                or (${accountAccess !== undefined} and plugin_agent_settings.account_access is distinct from excluded.account_access)`,
+            ),
         )
         .returning("pluginId")
         .executeTakeFirst();
       if (changed) mutation.bumpResource("plugin");
+      return {
+        accessChanged: previous !== access,
+        narrowed: pluginAgentAccessWidened(access, previous) || !accountAccessCovers(next, current),
+      };
     });
   }
   unfinishedRequest(requestId: import("@opensteer/core").RequestId) {

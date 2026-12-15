@@ -41,24 +41,10 @@ func matchingAspect(w, h, otherW, otherH float64) bool {
 }
 func encodeMediaScreenshot(frame *MediaFrame) ([]byte, Geometry, error) {
 	w, h := frame.Width, frame.Height
-	var source image.Image
-	if len(frame.JPEG) > 0 {
-		c, err := jpeg.DecodeConfig(bytes.NewReader(frame.JPEG))
-		if err != nil || c.Width != w || c.Height != h {
-			return nil, Geometry{}, wire.Fail(wire.NativeLimit)
-		}
-		if max(w, h) <= 1440 && w*h <= 1150000 && (len(frame.JPEG)+2)/3*4 <= 600000 {
-			return frame.JPEG, Geometry{Width: w, Height: h, CaptureWidth: w, CaptureHeight: h}, nil
-		}
-		source, err = jpeg.Decode(bytes.NewReader(frame.JPEG))
-		if err != nil {
-			return nil, Geometry{}, wire.Fail(wire.NativeServiceFailed)
-		}
-	} else if len(frame.RGBA) == w*h*4 {
-		source = &image.RGBA{Pix: frame.RGBA, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
-	} else {
+	if len(frame.RGBA) != w*h*4 {
 		return nil, Geometry{}, wire.Fail(wire.NativeServiceFailed)
 	}
+	source := &image.RGBA{Pix: frame.RGBA, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
 	return encodeScreenImage(source, w, h)
 }
 func encodeScreenImage(source image.Image, captureWidth, captureHeight int) ([]byte, Geometry, error) {

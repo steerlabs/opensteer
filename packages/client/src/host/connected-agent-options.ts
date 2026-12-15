@@ -168,6 +168,7 @@ export function agentAppOptions(
 
 /** A plugin, local server or device data account, with the access its owner setting allows. */
 export interface PluginOption {
+  readonly accounts?: readonly import("../plugins/accounts.js").AccountOption[];
   readonly key: string;
   readonly name: string;
   readonly detail: string | null;
@@ -200,6 +201,7 @@ export function agentPluginOptions(view: PluginsInstalledView): PluginOptions {
       : [
           {
             key: `installed:${plugin.id}`,
+            ...(plugin.accounts?.users?.length ? { accounts: plugin.accounts.users } : {}),
             name: plugin.name,
             detail: null,
             target: { kind: "installed", pluginId: plugin.id },
@@ -259,11 +261,14 @@ export async function readAgentAppOptions(
 
 /** Installed plugins and local tools, read only when the person opens that list. */
 export async function readAgentPluginOptions(
-  client: Pick<HostClient, "rpc">,
+  client: Pick<HostClient, "rpc" | "pluginAccountAccessAvailable">,
   signal?: AbortSignal,
 ): Promise<PluginOptions> {
   const view = unwrapRpcResult(
-    await client.rpc["plugins.installed.list"]({}, signal ? { signal } : undefined),
+    await client.rpc["plugins.installed.list"](
+      client.pluginAccountAccessAvailable?.() ? { includeAccounts: true } : {},
+      signal ? { signal } : undefined,
+    ),
   );
   return agentPluginOptions(view);
 }

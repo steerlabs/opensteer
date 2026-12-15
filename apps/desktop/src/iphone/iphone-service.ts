@@ -556,14 +556,15 @@ export class IphoneService {
   async finishSetup(record: IphoneMapping): Promise<void> {
     await this.#release(record, true);
   }
-  async cancelSetup(record: IphoneMapping): Promise<void> {
+  async cancelSetup(record: IphoneMapping, refusal?: "different-phone"): Promise<void> {
     if (record.phase !== "reserved" && record.phase !== "pending-attach") return;
     await this.#wifiWork.get(record.udid);
     await (
       await this.#connect()
     ).request("setup.withdrawWifi", this.#privateBindingRef(record), empty);
     await this.#release(record, true);
-    if (record.phase === "reserved") await this.store.remove(record);
+    if (record.phase === "reserved" || refusal === "different-phone")
+      await this.store.remove(record);
     else await this.store.save({ ...record, wifiEnabledByOpensteer: false });
     this.#records = await this.store.records();
   }
@@ -800,7 +801,9 @@ export class IphoneService {
             if (!alive && method !== "iphone.session.close" && method !== "iphone.cancel")
               throw new IphoneServiceError(
                 "no-session",
-                method === "iphone.perform" ? "unknown" : "not-started",
+                method === "iphone.perform" || method === "iphone.unlock"
+                  ? "unknown"
+                  : "not-started",
               );
             return iphoneRunnerResults[method].parse(result) as IphoneRunnerResult<M>;
           },
@@ -1054,6 +1057,25 @@ export class IphoneService {
       const receipt = await native.request(
         "phone.perform",
         { ...nativeParams, bindingToken: binding.token },
+        iphoneRunnerResults[method],
+        { timeoutMs: remaining, signal },
+      );
+      if (!authorized() || this.#sessions.get(record.udid) !== session || signal.aborted)
+        throw new IphoneServiceError("no-session", "unknown");
+      return receipt;
+    }
+    if (method === "iphone.unlock") {
+      const p = iphoneRunnerParams[method].parse(params);
+      if (session.access !== "control" || p.nativeEpoch !== binding.epoch)
+        throw new IphoneServiceError("stale-native-epoch");
+      const receipt = await native.request(
+        "phone.unlock",
+        {
+          bindingToken: binding.token,
+          sessionId: p.sessionId,
+          nativeEpoch: p.nativeEpoch,
+          passcode: p.passcode,
+        },
         iphoneRunnerResults[method],
         { timeoutMs: remaining, signal },
       );

@@ -6,7 +6,13 @@ import {
   activatePluginVersion,
   pluginEmptyToolsText,
   configurePluginSchedule,
+  pluginAccountDetail,
   pluginAccessChoices,
+  accountAccessRows,
+  linkedUserAccounts,
+  selectedAccountsNote,
+  allAccountsNote,
+  type AccountChoice,
   pluginAuthorText,
   pluginBackgroundNotice,
   pluginEngineRefusal,
@@ -31,6 +37,7 @@ import {
   completePluginWebhookSetup,
   confirmPluginWebhookRemoval,
   setPluginAccess,
+  setPluginAccountAccess,
   startPluginWorkflow,
   stopPluginWorkflow,
   unlinkPluginAccount,
@@ -65,6 +72,7 @@ import { PluginSharing } from "./plugin-sharing.js";
 import { PluginServer } from "./plugin-server.js";
 import { RenamePlugin } from "./rename-plugin.js";
 import { PluginFormFields } from "./plugin-form-fields.js";
+import { AccountEditButton } from "./plugin-accounts.js";
 import { EngineNotice, pluginAccountsPath, pluginsPath, usePluginEngine } from "./plugins-area.js";
 
 /** Runs a person's action once at a time, with its failure shown where they acted. */
@@ -265,6 +273,10 @@ function AccessSection({ data }: { readonly data: InstalledPluginView }) {
   const [chosen, setChosen] = useState(data.plugin.access);
   const current = action.pending ? chosen : data.plugin.access;
   const choice = pluginAccessChoices.find(({ value }) => value === current)!;
+  const selected = data.plugin.accountAccess;
+  const accounts = accountAccessRows(linkedUserAccounts(data), selected);
+  const saveAccounts = (next: NonNullable<typeof selected> | null) =>
+    action.run("accounts", () => setPluginAccountAccess(hostClient, data, next));
   return (
     <section className="settings-group">
       <h2 className="settings-group__title">Agent access</h2>
@@ -280,6 +292,51 @@ function AccessSection({ data }: { readonly data: InstalledPluginView }) {
           value={current}
         />
         <p className="settings-footnote">{choice.detail}</p>
+        {current === "all" &&
+        hostClient.pluginAccountAccessAvailable?.() &&
+        (accounts.length > 0 || selected) ? (
+          <>
+            <p className="settings-footnote">{selected ? selectedAccountsNote : allAccountsNote}</p>
+            {accounts.map((row) => (
+              <SettingsRow
+                key={row.id}
+                title={row.label}
+                action={
+                  <select
+                    className="agent-grant__level"
+                    aria-label={`Agent access to ${row.label}`}
+                    value={row.value}
+                    disabled={action.pending !== null}
+                    onChange={(e) =>
+                      saveAccounts(row.change(e.currentTarget.value as AccountChoice))
+                    }
+                  >
+                    {row.choices.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                }
+              />
+            ))}
+            {selected ? (
+              <button
+                type="button"
+                className="btn btn--small"
+                disabled={action.pending !== null}
+                onClick={() => saveAccounts(null)}
+              >
+                Allow all current and future accounts
+              </button>
+            ) : null}
+          </>
+        ) : null}
+        {current === "all" && data.requirements.some((r) => r.scope === "app") ? (
+          <p className="settings-footnote">
+            Accounts used by the plugin itself are shared with anyone who can run it.
+          </p>
+        ) : null}
         <SettingsError message={action.error} />
       </div>
     </section>
@@ -343,22 +400,31 @@ function AccountsSection({
                   key={link.account.id}
                   title={link.account.label}
                   detail={
-                    link.current ? "Linked" : "Needs review: the plugin changed what it asks for"
+                    link.current
+                      ? pluginAccountDetail(link.account) || "Linked"
+                      : "Needs review: the plugin changed what it asks for"
                   }
                   action={
-                    <button
-                      aria-label={`Unlink ${link.account.label}`}
-                      className="btn btn--small btn--ghost"
-                      disabled={action.pending !== null}
-                      onClick={() =>
-                        action.run(`unlink:${link.account.id}`, () =>
-                          unlinkPluginAccount(hostClient, target, link.account.id),
-                        )
-                      }
-                      type="button"
-                    >
-                      {action.pending === `unlink:${link.account.id}` ? "Unlinking…" : "Unlink"}
-                    </button>
+                    <span className="card__row-actions">
+                      <AccountEditButton
+                        account={link.account}
+                        onSaved={reload}
+                        disabled={action.pending !== null}
+                      />
+                      <button
+                        aria-label={`Unlink ${link.account.label}`}
+                        className="btn btn--small btn--ghost"
+                        disabled={action.pending !== null}
+                        onClick={() =>
+                          action.run(`unlink:${link.account.id}`, () =>
+                            unlinkPluginAccount(hostClient, target, link.account.id),
+                          )
+                        }
+                        type="button"
+                      >
+                        {action.pending === `unlink:${link.account.id}` ? "Unlinking…" : "Unlink"}
+                      </button>
+                    </span>
                   }
                 />
               ))}

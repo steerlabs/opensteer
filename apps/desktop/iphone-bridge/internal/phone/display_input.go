@@ -326,21 +326,6 @@ func editingCommand(command string) (string, []string) {
 	return "", nil
 }
 
-func (s *screenSession) abortOwnerBatch(ref wire.DisplayRef, stop bool) {
-	s.displayMu.Lock()
-	defer s.displayMu.Unlock()
-	if d := s.display; d != nil && d.ref == ref {
-		if stop {
-			d.ending = true
-			d.hidden, d.reason = "protected", "session-ended"
-			s.privacyRevision++
-		}
-		if s.ownerBatchCancel != nil {
-			s.ownerBatchCancel()
-		}
-	}
-}
-
 func (s *screenSession) displayInput(ctx context.Context, d *displaySession, geometry *uint64, events []wire.DisplayInputEvent, guard func() error, wait pause) (err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	s.displayMu.Lock()
@@ -398,6 +383,7 @@ func (s *screenSession) displayInput(ctx context.Context, d *displaySession, geo
 	// Pointer coordinates are normalized in the viewer's visible rotation.
 	g := Geometry{Width: 2, Height: 2, Rotation: state.Rotation, DisplayID: state.DisplayID}
 	s.invalidateObservation()
+	defer s.markInputComplete()
 	for _, event := range events {
 		if err := check(); err != nil {
 			return err

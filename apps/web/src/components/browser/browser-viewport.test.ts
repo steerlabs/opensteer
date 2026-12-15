@@ -3,6 +3,7 @@ import type { BrowserFrameView } from "@opensteer/client/host";
 import { browserFrameContentRect } from "@opensteer/shared/browserPresentation";
 import {
   browserViewportSize,
+  canMergeQueuedWheel,
   normalizedBrowserFramePoint,
   mappedBrowserBox,
   mappedBrowserCaret,
@@ -234,5 +235,39 @@ describe("remote caret through the presented frame", () => {
         height: 0.05,
       }),
     ).toEqual({ left: 300, top: 150, width: 200, height: 15 });
+  });
+});
+
+describe("canMergeQueuedWheel", () => {
+  const make = (
+    deltaX: number,
+    deltaY: number,
+    modifiers: ("alt" | "control" | "meta" | "shift")[] = [],
+    captureRevision = 1,
+  ) => ({
+    deltaMode: 0,
+    modifiersKey: modifiers.join(","),
+    command: {
+      type: "input.wheel" as const,
+      surfaceId:
+        "srf_00000000-0000-4000-8000-000000000001" as BrowserFrameView["header"]["surfaceId"],
+      geometryRevision: 1,
+      captureRevision,
+      viewportWidth: 1440,
+      viewportHeight: 900,
+      x: 0.5,
+      y: 0.5,
+      deltaX,
+      deltaY,
+      modifiers,
+    },
+  });
+
+  it("merges trackpad vertical wobble while rejecting ctrl-wheel, perpendicular axes, reversals, and captureRevision changes", () => {
+    expect(canMergeQueuedWheel(make(1, 18), make(-1, 18))).toBe(true);
+    expect(canMergeQueuedWheel(make(0, 18, ["control"]), make(0, 18, ["control"]))).toBe(false);
+    expect(canMergeQueuedWheel(make(18, 0), make(0, 18))).toBe(false);
+    expect(canMergeQueuedWheel(make(0, 18), make(0, -18))).toBe(false);
+    expect(canMergeQueuedWheel(make(0, 18, [], 1), make(0, 18, [], 2))).toBe(false);
   });
 });

@@ -106,6 +106,7 @@ import {
   type TaskShelf,
 } from "../threads/task-row.js";
 import { tabsGlanceLabel, useTabsGlance } from "../tabs/use-tabs-at-work.js";
+import { useTaskPlaceMenus } from "../threads/task-place.js";
 import { useContentInsets, usePaneClearance, useTopBand } from "../ui/pane.js";
 import { physicalPadding, physicalSide } from "../ui/physical-edges.js";
 import { useRetainedScroll, type ScrollMemory } from "../ui/retained-scroll.js";
@@ -142,6 +143,8 @@ export interface SidebarActions {
   readonly onOpenScheduled: () => void;
   /** The sheet naming the tasks just moved to Done for the reader. */
   readonly onOpenQuietlyMoved: (deploymentId: string) => void;
+  /** The sheet putting every open task in the person's own order. */
+  readonly onArrangeTasks: (deploymentId: string) => void;
   /** A task, at the request named when one is. */
   readonly onOpenTask: (deploymentId: string, threadId: string, requestId?: string) => void;
   /** A page at a path, as a control of the Home's phone interface opens it. */
@@ -165,6 +168,8 @@ interface SidebarModel {
   readonly list: TaskList;
   /** The Host has sent its first page of tasks. */
   readonly loaded: boolean;
+  /** The Home keeps the person's own order, so a row can be pinned and arranged. */
+  readonly arranges: boolean;
   readonly quietScope: string | null;
   readonly selectedRowId: string | null;
 }
@@ -175,7 +180,7 @@ interface SidebarModel {
  * opened from one must keep its place in whichever shows next.
  */
 export interface ShelfMemory {
-  list: Pick<TaskList, "ready"> | null;
+  list: Pick<TaskList, "open"> | null;
 }
 
 /**
@@ -208,7 +213,8 @@ function useSidebarModel(
       current !== null &&
       current.openThreadId === openThreadId &&
       sameTaskListSource(current.snapshot, snapshot) &&
-      current.snapshot.user === snapshot.user
+      current.snapshot.user === snapshot.user &&
+      current.snapshot.taskArrangementAvailable === snapshot.taskArrangementAvailable
     ) {
       return current.model;
     }
@@ -218,6 +224,7 @@ function useSidebarModel(
       previous: shelves.list,
     });
     const model = {
+      arranges: snapshot.taskArrangementAvailable === true,
       done: doneTaskList(snapshot),
       list,
       loaded: snapshot.tasks !== null,
@@ -536,7 +543,11 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   // The Thread in front has its draft in front of the reader already.
   const active = visible || docked;
   const list = model?.list ?? null;
-  const shown = useMemo(() => (list === null ? [] : [...list.working, ...list.ready]), [list]);
+  const shown = useMemo(() => (list === null ? [] : [...list.pinned, ...list.open]), [list]);
+  const arrange = useCallback(() => {
+    if (deploymentId !== null) actions.onArrangeTasks(deploymentId);
+  }, [actions, deploymentId]);
+  const menuFor = useTaskPlaceMenus(hostClient, model?.arranges === true, arrange);
   const origins = useTaskOrigins(
     hostClient,
     shown.some((row) => row.originConnectionId !== undefined),
@@ -569,7 +580,14 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   const headRight = band.inBand ? Math.max(sideRight, band.right) : sideRight;
   const closeEnd = (rtl ? headLeft : headRight) + controlGutter;
   const footEnd = (rtl ? sideLeft : sideRight) + controlGutter;
-  const headStartExtra = Math.max(0, (rtl ? headRight : headLeft) - (rtl ? sideRight : sideLeft));
+  // The head keeps the column's leading edge unless the band reaches the row's content: UIKit's
+  // clearance for the display's rounded corner (~18pt) falls inside the row's own inset, while a
+  // status cluster on that side does not, and then the row steps clear of it.
+  const headStart = rtl ? headRight : headLeft;
+  const headStartExtra =
+    headStart > (rtl ? listRight : listLeft) + plainTaskTextInset
+      ? headStart - (rtl ? sideRight : sideLeft)
+      : 0;
   const headEndExtra = Math.max(0, (rtl ? headLeft : headRight) - (rtl ? sideLeft : sideRight));
   const closeClearance = headEndExtra + controlGutter - listGutter + touchTarget + space[8];
   const fadeTint = docked ? color.background : drawerFadeTint;
@@ -709,12 +727,38 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         ),
       // A task that asks something rises to the top of Recent with its amber dot instead.
       needsYou: null,
-      // Recent, or what stands in for it while the Host's tasks are saved or still on their way.
+      // Pinned, then Recent, in the person's own order; or what stands in for them while the
+      // Host's tasks are saved or still on their way.
       tasks: (exclude, nested) => {
         const saved = savedTasks.source === "saved";
         if (loaded === null && !saved && !waitingModel) return null;
-        const rows =
-          exclude === undefined ? shown : shown.filter((task) => !exclude.includes(task.threadId));
+        const kept = (rows: readonly TaskRow[]) =>
+          exclude === undefined ? rows : rows.filter((task) => !exclude.includes(task.threadId));
+        const pinned = kept(loaded?.list.pinned ?? []);
+        const rows = kept(loaded?.list.open ?? []);
+        const heading = (title: string) => (
+          <Arrive order={3} progress={progress}>
+            <View accessibilityRole="header" style={styles.recentHead}>
+              <AppText
+                maxFontSizeMultiplier={controlFontScaleLimit}
+                role="secondaryMedium"
+                tone="muted"
+              >
+                {title}
+              </AppText>
+            </View>
+          </Arrive>
+        );
+        const listed = (tasks: readonly TaskRow[], from: number) =>
+          tasks.map((task, index) => (
+            <Animated.View
+              key={task.threadId}
+              layout={move}
+              style={rowArrives[Math.min(from + index, rowArrives.length - 1)]}
+            >
+              {taskRow(task, "open", nested, menuFor(task))}
+            </Animated.View>
+          ));
         return (
           <View>
             {saved ? (
@@ -729,18 +773,16 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             ) : null}
             {loaded === null ? null : (
               <>
-                <Arrive order={3} progress={progress}>
-                  <View accessibilityRole="header" style={styles.recentHead}>
-                    <AppText
-                      maxFontSizeMultiplier={controlFontScaleLimit}
-                      role="secondaryMedium"
-                      tone="muted"
-                    >
-                      Recent
-                    </AppText>
-                  </View>
-                </Arrive>
-                {rows.length === 0 ? (
+                {pinned.length === 0 ? null : (
+                  <>
+                    {heading("Pinned")}
+                    {listed(pinned, 0)}
+                  </>
+                )}
+                {heading("Recent")}
+                {rows.length > 0 ? (
+                  listed(rows, pinned.length)
+                ) : pinned.length > 0 ? null : (
                   <Arrive order={4} progress={progress}>
                     <AppText role="secondary" style={styles.empty} tone="muted">
                       {doneCount === 0 && !loaded.list.hasMore
@@ -748,16 +790,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                         : "You’re all caught up."}
                     </AppText>
                   </Arrive>
-                ) : (
-                  rows.map((task, index) => (
-                    <Animated.View
-                      key={task.threadId}
-                      layout={move}
-                      style={rowArrives[Math.min(index, rowArrives.length - 1)]}
-                    >
-                      {taskRow(task, "open", nested)}
-                    </Animated.View>
-                  ))
                 )}
                 {!loaded.list.hasMore ? null : (
                   <Pressable
@@ -840,6 +872,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       loadEarlier,
       loaded,
       loadingEarlier,
+      menuFor,
       movedCount,
       progress,
       rowArrives,
@@ -871,7 +904,13 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         ref={retained.ref}
         refreshControl={
           sidebar === null ? undefined : (
-            <RefreshControl onRefresh={pull} refreshing={pulling} tintColor={color.muted} />
+            <RefreshControl
+              colors={[color.ember]}
+              onRefresh={pull}
+              progressBackgroundColor={color.surfaceRaised}
+              refreshing={pulling}
+              tintColor={color.muted}
+            />
           )
         }
         showsVerticalScrollIndicator={false}

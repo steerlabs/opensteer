@@ -30,6 +30,8 @@ export type ThreadView = Pick<ThreadSummary, "title" | "icon" | "work"> &
       | "lastVisitedAt"
       | "status"
       | "inputQueuePaused"
+      | "pinned"
+      | "orderKey"
     >
   >;
 
@@ -53,6 +55,8 @@ type ThreadState = OptionalThreadContext &
     readonly title?: string | undefined;
     readonly icon?: ThreadSummary["icon"] | undefined;
     readonly color?: ThreadSummary["color"] | undefined;
+    readonly pinned?: boolean | undefined;
+    readonly orderKey?: string | undefined;
     readonly latestRunCompletedAt?: string | null | undefined;
     readonly latestDirectMessageAt?: string | null | undefined;
     readonly stateSequence: Sequence;
@@ -65,6 +69,8 @@ const stateFields = [
   "title",
   "icon",
   "color",
+  "pinned",
+  "orderKey",
   "latestRunCompletedAt",
   "latestDirectMessageAt",
   ...contextFields,
@@ -89,6 +95,17 @@ function threadContext(
 type AcceptedThreadState = ThreadState & {
   readonly supplied: ReadonlySet<(typeof stateFields)[number]>;
 };
+
+/** A task's place where a Home said it; an older Home's task says none. */
+function placeOf(state: {
+  readonly pinned?: boolean | undefined;
+  readonly orderKey?: string | undefined;
+}): Pick<ThreadSummary, "pinned" | "orderKey"> {
+  return {
+    ...(state.pinned === undefined ? {} : { pinned: state.pinned }),
+    ...(state.orderKey === undefined ? {} : { orderKey: state.orderKey }),
+  };
+}
 
 export class ThreadStateProjection {
   readonly #loaded = new Map<string, AcceptedThreadState>();
@@ -127,6 +144,8 @@ export class ThreadStateProjection {
       title: accepted.title ?? summary.title,
       icon: accepted.icon === undefined ? summary.icon : accepted.icon,
       color: accepted.color === undefined ? summary.color : accepted.color,
+      pinned: accepted.pinned ?? summary.pinned,
+      orderKey: accepted.orderKey ?? summary.orderKey,
     };
     const updatedAt = [state.updatedAt, current?.updatedAt ?? ""].reduce(
       (latest, timestamp) => (timestamp > latest ? timestamp : latest),
@@ -142,6 +161,7 @@ export class ThreadStateProjection {
       title: state.title,
       icon: state.icon,
       color: state.color,
+      ...placeOf(state),
       latestRunCompletedAt:
         state.latestRunCompletedAt === undefined
           ? summary.latestRunCompletedAt
@@ -184,6 +204,10 @@ export class ThreadStateProjection {
       work: state?.work?.value ?? thread.work,
       icon: state?.icon === undefined ? thread.icon : state.icon,
       color: state?.color === undefined ? thread.color : state.color,
+      ...placeOf({
+        pinned: state?.pinned ?? thread.pinned,
+        orderKey: state?.orderKey ?? thread.orderKey,
+      }),
       // A page counts only the Requests its reader may see, so the count stays the page's.
       ...(state && {
         status: state.status,
@@ -238,6 +262,8 @@ export class ThreadStateProjection {
       title: incoming.title ?? previous?.title,
       icon: incoming.icon === undefined ? previous?.icon : incoming.icon,
       color: incoming.color === undefined ? previous?.color : incoming.color,
+      pinned: incoming.pinned ?? previous?.pinned,
+      orderKey: incoming.orderKey ?? previous?.orderKey,
       latestRunCompletedAt:
         incoming.latestRunCompletedAt === undefined
           ? previous?.latestRunCompletedAt

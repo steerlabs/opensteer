@@ -102,6 +102,8 @@ export interface ResourceLifecycle {
   readonly userLinks: (input: {
     readonly app: AppId;
     readonly subject: string;
+    /** When resolving a schedule, the product can narrow links to its enabler's selection. */
+    readonly schedule?: string;
   }) => Effect.Effect<ReadonlyArray<AccountLinkRecord>, StorageError>;
   /**
    * The app links of an app, oldest link first per requirement, for background work: each run

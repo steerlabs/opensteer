@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.util.Log
+import android.view.WindowManager
 import androidx.core.content.FileProvider
 import androidx.webkit.ProfileStore
 import java.io.File
@@ -100,13 +102,26 @@ internal class BrowserDownloads(private val context: Context, private val pool: 
         entry.complete = true
         event("complete")
         pool.main.post {
-          if (pool.gate.epoch == entry.epoch && tab.hostId != null && pool.tabs[tab.id] === tab) activity()?.let { owner ->
-            AlertDialog.Builder(owner).setTitle("Download complete").setMessage(name).setNegativeButton("Keep", null).setPositiveButton("Share") { _, _ ->
-              if (pool.gate.epoch == entry.epoch && entry.file.isFile) {
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.phonebrowser.downloads", entry.file)
-                owner.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime ?: "application/octet-stream").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
+          if (pool.gate.epoch == entry.epoch && tab.hostId != null && pool.tabs[tab.id] === tab) {
+            activity()?.takeIf { !it.isFinishing && !it.isDestroyed && it.window?.decorView?.windowToken != null }?.let { owner ->
+              try {
+                AlertDialog.Builder(owner).setTitle("Download complete").setMessage(name).setNegativeButton("Keep", null).setPositiveButton("Share") { _, _ ->
+                  if (pool.gate.epoch == entry.epoch && entry.file.isFile) {
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.phonebrowser.downloads", entry.file)
+                    owner.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime ?: "application/octet-stream").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
+                  }
+                }.show()
+              } catch (error: WindowManager.BadTokenException) {
+                Log.w(TAG, "Skipped download completion dialog: window token unavailable", error)
+              } catch (error: IllegalStateException) {
+                Log.w(TAG, "Skipped download completion dialog: invalid activity/window state", error)
+              } catch (error: IllegalArgumentException) {
+                Log.w(TAG, "Skipped download completion dialog: invalid window argument", error)
+              } catch (error: RuntimeException) {
+                Log.w(TAG, "Unexpected runtime failure showing download completion dialog", error)
+                throw error
               }
-            }.show()
+            }
           }
         }
       } catch (_: Exception) { entry.file.delete(); event("failed") }
@@ -144,6 +159,10 @@ internal class BrowserDownloads(private val context: Context, private val pool: 
   fun foreground(value: Boolean) { active = value; if (!value) stop() }
   fun stop() { active = false; entries.values.filter { !it.stopped.get() }.forEach { it.stopped.set(true); it.connection?.disconnect() } }
   fun close() { stop(); worker.shutdownNow() }
+
+  private companion object {
+    const val TAG = "BrowserDownloads"
+  }
 }
 
 internal fun validateBrowserUrl(url: String): String = BrowserUrlPolicy.validateHttpUrl(url)

@@ -681,6 +681,11 @@ beforeAll(async () => {
   });
 });
 beforeEach(async () => {
+  // A failed assertion in the lost-refresh case must not keep the provider offline
+  // or issue expired credentials to the remaining fixtures.
+  loseRefresh = false;
+  revokeFails = false;
+  expiresIn = 3600;
   await link();
   await control.deleteFrom("hostedOAuthBrokerAttempts").execute();
 });
@@ -959,6 +964,17 @@ test("one-click completion commits a reviewed managed link, fulfils its Request 
     JSON.stringify({ first, providerRefreshes, refreshIds, apiTokens }),
   ).toMatchObject({ ok: false });
   expect(providerRefreshes, JSON.stringify(first)).toBe(1);
+  // Editing an existing OAuth account must not initiate a second sign-in or change
+  // the saved link while the provider rotates its credential.
+  await service.updateAccount(
+    {
+      account: connected.account!,
+      label: "Work calendar",
+      description: "Team events",
+    },
+    ownerContext,
+  );
+  expect(providerRefreshes).toBe(1);
   const record = await database
     .selectFrom("integrationAuthAttempts")
     .selectAll()
@@ -995,6 +1011,13 @@ test("one-click completion commits a reviewed managed link, fulfils its Request 
   expect(new Set(refreshIds).size).toBe(1);
   const detail = await service.detail({ plugin: target.plugin }, ownerContext);
   expect(detail.links).toMatchObject([{ account: connected.account, current: true }]);
+  expect(await service.accounts({}, ownerContext)).toContainEqual(
+    expect.objectContaining({
+      id: connected.account,
+      label: "Work calendar",
+      description: "Team events",
+    }),
+  );
   expect(Object.values(detail.readiness)).toEqual([
     { state: "usable", consent: started.prepared.consent },
   ]);

@@ -2,6 +2,7 @@ import { personTaskReader } from "./task-reader.js";
 import type { OpensteerStore } from "./store.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  AllowedModelsSchema,
   emptyExecutionPreferences,
   executionHistoryLimit,
   HarnessIdSchema,
@@ -58,6 +59,45 @@ describeStore("PostgreSQL store", (it) => {
     expect(preferences.history[0]).toEqual(selectionFor(executionHistoryLimit));
     expect(preferences.history.at(-1)).toEqual(selectionFor(1));
     await expect(store.getExecutionPreferences(userId)).resolves.toEqual(preferences);
+  });
+  it("applies model access on every catalog read without changing the Runner catalog", async ({
+    storeFixture,
+  }) => {
+    const { store, createRunFixture } = storeFixture;
+    const f = await createRunFixture("catalog-access");
+    const catalog = HarnessInstanceCatalogSchema.parse({
+      continuationIdentity: testContinuationIdentity,
+      driverKind: f.harnessInstance.driverKind,
+      harnessInstanceId: f.harnessInstance.id,
+      status: "ready",
+      models: ["one", "two"].map((modelId) => ({
+        displayName: modelId,
+        isDefault: modelId === "one",
+        modelId,
+        options: [],
+        providerId: "openai",
+      })),
+    });
+    await store.recordHarnessCatalogs({
+      catalogs: [catalog],
+      environmentId: f.environmentId,
+      expectedRevisions: new Map([[f.harnessInstance.id, f.harnessInstance.runtimeRevision]]),
+    });
+    const allowedModels = AllowedModelsSchema.parse([{ providerId: "openai", modelId: "two" }]);
+    await store.rememberExecutionChoice(f.userId, { allowedModels });
+    expect(await store.getAllowedModels()).toEqual(allowedModels);
+    const get = () => store.getHarnessCatalog(f.environmentId, f.harnessInstance.id);
+    const limited = await get();
+    expect(limited?.models[0]?.unavailableReason).toContain("disabled");
+    expect(limited?.models[1]?.unavailableReason).toBeUndefined();
+    expect(
+      (await store.listHarnessCatalogs([f.environmentId])).find(
+        (c) => c.harnessInstanceId === f.harnessInstance.id,
+      )?.catalog,
+    ).toEqual(limited);
+    await store.rememberExecutionChoice(f.userId, { allowedModels: null });
+    expect(await store.getAllowedModels()).toBeUndefined();
+    expect(await get()).toEqual(catalog);
   });
   it("lets no superseded Runner connection erase or overwrite a newer catalog", async ({
     storeFixture,

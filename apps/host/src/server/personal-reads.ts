@@ -8,7 +8,9 @@ import {
   type ThreadId,
 } from "@opensteer/core";
 import {
+  decodeTaskCursor,
   decorateQueueEntries,
+  encodeTaskCursor,
   personalShellSessionState,
   isEligibleBrowserRunner,
   readPersonalDetailSnapshot,
@@ -16,6 +18,8 @@ import {
   readPersonalTaskPage,
   readQueueLeaseHolders,
   readTaskPageThreads,
+  taskBoundaryAt,
+  type TaskBoundary,
   readTranscriptItem,
   readTranscriptOverlays,
   readTranscriptPage,
@@ -35,7 +39,6 @@ import {
   type PersonalScope,
   type ScopedHostMessage,
 } from "@opensteer/protocol/personal-sync";
-import { z } from "zod";
 import { requireSession } from "./rpc-context.js";
 import type { AuthenticatedHostSession } from "../identity/auth.js";
 import type { HostServerDependencies } from "../server.js";
@@ -68,23 +71,6 @@ function changed(): never {
     message: "The selected content changed.",
     retryable: true,
   });
-}
-
-function taskBoundary(before: string | undefined, window: "recent" | "active" | "done") {
-  if (!before) return {};
-  try {
-    const cursor = z
-      .strictObject({
-        at: z.iso.datetime(),
-        id: ThreadIdSchema,
-        window: z.enum(["recent", "active", "done"]),
-      })
-      .parse(JSON.parse(Buffer.from(before, "base64url").toString("utf8")));
-    if (cursor.window !== window) throw new Error("Wrong task window");
-    return { before: cursor };
-  } catch {
-    throw new OpensteerError({ code: "bad_request", message: "Invalid task page cursor." });
-  }
 }
 
 export function createPersonalReads(
@@ -489,7 +475,7 @@ export function createPersonalReads(
           viewerId,
           window,
           ...(input.limit ? { limit: input.limit } : {}),
-          ...taskBoundary(input.before, window),
+          ...(input.before ? { before: decodeTaskCursor(input.before, window) } : {}),
         });
         const threads = await readTaskPageThreads(
           tx,
@@ -497,7 +483,7 @@ export function createPersonalReads(
           page.tasks.map(({ id }) => id),
         );
         const tasks = [];
-        let last: { at: string; id: ThreadId; window: typeof window } | null = null;
+        let last: TaskBoundary | null = null;
         let byteCount = 2;
         for (const task of page.tasks) {
           const thread = threads.get(task.id);
@@ -520,7 +506,7 @@ export function createPersonalReads(
           }
           byteCount += bytes;
           tasks.push(entry);
-          last = { at: task.cursorAt, id: task.id, window };
+          last = taskBoundaryAt(window, task);
         }
         const hasMore = page.hasMore || tasks.length < page.tasks.length;
         return {
@@ -531,8 +517,7 @@ export function createPersonalReads(
             itemCount: tasks.length,
             ...(page.totalItems === undefined ? {} : { totalItems: page.totalItems }),
             byteCount,
-            nextBefore:
-              hasMore && last ? Buffer.from(JSON.stringify(last)).toString("base64url") : null,
+            nextBefore: hasMore && last ? encodeTaskCursor(last) : null,
           },
         };
       });

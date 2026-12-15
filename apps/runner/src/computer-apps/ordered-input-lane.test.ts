@@ -210,4 +210,39 @@ describe("ordered input lane", () => {
     expect(h.answers).toEqual(["not-sent 2", "dispatched 1", "dispatched 3"]);
     expect(h.mostInFlight()).toBe(1);
   });
+
+  it("coalesces adjacent queued batches from the same source when merge is configured", async () => {
+    const sent: number[][] = [];
+    const pending: (() => void)[] = [];
+    const lane = new OrderedInputLane<number[]>({
+      maxBatches: 4,
+      maxBytes: 1_000,
+      maxReleaseBatches: 2,
+      maxReleaseBytes: 100,
+      maxAgeMs: 8_000,
+      merge: (prev, next) => ({
+        source: next.source,
+        bytes: prev.bytes,
+        value: [...prev.value, ...next.value],
+      }),
+      send: async (value) => {
+        sent.push(value);
+        await new Promise<void>((resolve) => pending.push(resolve));
+      },
+      reset: async () => undefined,
+      notSent: () => undefined,
+    });
+    expect(lane.input({ source: "owner:a", bytes: 10, value: [1] })).toBe(true); // in flight
+    expect(lane.input({ source: "owner:a", bytes: 10, value: [2] })).toBe(true); // queued (logical 1)
+    expect(lane.input({ source: "owner:a", bytes: 10, value: [3] })).toBe(true); // merged (logical 2)
+    expect(lane.input({ source: "owner:a", bytes: 10, value: [4] })).toBe(true); // merged (logical 3)
+    expect(lane.input({ source: "owner:a", bytes: 10, value: [5] })).toBe(true); // merged (logical 4 = maxBatches)
+    // Coalescing must still enforce maxBatches across logical inputs instead of admitting unbounded bursts.
+    expect(lane.input({ source: "owner:a", bytes: 10, value: [6] })).toBe(false);
+    await vi.waitFor(() => {
+      pending.shift()?.();
+      if (pending.length || lane.busy) throw new Error("draining");
+    });
+    expect(sent).toEqual([[1], [2, 3, 4, 5]]);
+  });
 });

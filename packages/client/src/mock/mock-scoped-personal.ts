@@ -70,6 +70,8 @@ export function mockScopedTask(
     title: thread.title,
     icon: thread.icon ?? null,
     color: thread.color ?? null,
+    ...(thread.pinned === undefined ? {} : { pinned: thread.pinned }),
+    ...(thread.orderKey === undefined ? {} : { orderKey: thread.orderKey }),
     id: thread.id,
     revision,
     status: thread.status,

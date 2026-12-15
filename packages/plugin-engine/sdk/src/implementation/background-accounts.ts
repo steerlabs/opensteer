@@ -62,6 +62,7 @@ export const backgroundAccounts = (
     readonly version?: VersionId | undefined;
     /** The subject a user-scope run is checked against; undefined for app-scope work. */
     readonly actor: string | undefined;
+    readonly schedule?: string;
     readonly source?: AccountId | undefined;
   },
 ) =>
@@ -110,7 +111,11 @@ export const backgroundAccounts = (
     const links =
       lifecycle === undefined
         ? []
-        : yield* lifecycle.userLinks({ app: app.id, subject: input.actor });
+        : yield* lifecycle.userLinks({
+            app: app.id,
+            subject: input.actor,
+            ...(input.schedule === undefined ? {} : { schedule: input.schedule }),
+          });
     // A source serving an app requirement is the app's own link, not the actor's.
     const appSource =
       input.source !== undefined &&

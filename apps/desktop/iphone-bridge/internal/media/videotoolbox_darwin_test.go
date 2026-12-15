@@ -11,8 +11,10 @@ import (
 	"image/color"
 	"image/draw"
 	"image/jpeg"
+	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/goregular"
@@ -139,5 +141,71 @@ func TestVisionHonorsCancellation(t *testing.T) {
 	cancel()
 	if _, err := RecognizeTextRGBA(ctx, []byte{0, 0, 0, 255}, 1, 1); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want canceled", err)
+	}
+}
+
+func snapshotJPEG(picture decodedPicture) ([]byte, error) {
+	img := &image.RGBA{Pix: picture.rgba, Stride: picture.width * 4, Rect: image.Rect(0, 0, picture.width, picture.height)}
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: 82}); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// Exercise the no-viewer path with real H.264, loopback RTP and Apple's
+// decoder. Only service negotiation is simulated. No phone is contacted.
+func TestVideoToolboxSnapshotWithoutViewer(t *testing.T) {
+	transport := loopbackTransport{}
+	sender, err := transport.ListenUDP(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	svc := &stubDisplayService{
+		port:    uint16(sender.LocalAddr().(*net.UDPAddr).Port),
+		started: make(chan negotiatedSession, 1), stopped: make(chan []uint32, 1),
+	}
+	p, err := NewPipeline(PipelineConfig{SnapshotOnly: true, DisplayID: 2, Rotation: 90}, transport, svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if path, err := p.Start(ctx); err != nil || path != "" {
+		t.Fatalf("private capture startup: %q, %v", path, err)
+	}
+	t.Cleanup(func() { _ = p.Stop(context.Background()) })
+	started := receiveTestValue(t, svc.started)
+	if started.request.DisplayID != 2 || p.listener != nil || p.socket != nil {
+		t.Fatal("wrong display or unexpected viewer")
+	}
+	enc := &vtEncoder{}
+	defer enc.close()
+	const width, height = 320, 180
+	dest := &net.UDPAddr{IP: transport.LocalIP(), Port: started.request.ReceiverPort}
+	for seq, luma := range []byte{0, 255} {
+		since := time.Now()
+		rgba := bytes.Repeat([]byte{luma, luma, luma, 255}, width*height)
+		pic, err := enc.encode(decodedPicture{rgba: rgba, width: width, height: height}, width, height, 30, uint64(seq)*33333, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		packet := aggregation([]byte{0x78}, annexNALs(pic.annexB)...)
+		if _, err := sender.WriteTo(testRTP(uint16(seq), uint32(seq)*3000, 42, 123, true, packet), dest); err != nil {
+			t.Fatal(err)
+		}
+		frame, ok := p.WaitFrame(ctx, since, time.Second)
+		if !ok || frame.DisplayID != 2 || frame.Rotation != 90 || frame.Width != width || frame.Height != height ||
+			len(frame.RGBA) != len(rgba) || (frame.RGBA[0] > 127) != (luma > 127) {
+			t.Fatalf("missing, stale or incorrect decoded picture %d", seq)
+		}
+	}
+	if err := p.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stopped := receiveTestValue(t, svc.stopped)
+	if len(stopped) != 1 || stopped[0] != started.id || !svc.closed.Load() {
+		t.Fatal("snapshot did not release its own stream")
 	}
 }

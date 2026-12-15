@@ -230,6 +230,7 @@ export const RunnerIntegrationsDeviceStatusSchema = z
     navigationButtons: PhoneDisplayNavigationButtonsSchema,
     actions: z.array(PhoneDisplayActionTypeSchema).max(11),
     wake: z.boolean(),
+    unlock: z.boolean().optional(),
     lock: z.boolean().nullable(),
     transport: z.enum(["usb", "wifi"]).nullable().optional(),
     identityHash: z

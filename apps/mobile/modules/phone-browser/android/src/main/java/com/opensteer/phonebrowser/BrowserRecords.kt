@@ -2,30 +2,74 @@ package com.opensteer.phonebrowser
 
 import expo.modules.kotlin.records.Field
 import expo.modules.kotlin.records.Record
+import expo.modules.kotlin.types.OptimizedRecord
 
 // Expo's Int converter truncates doubles, so authority counters arrive as doubles and are checked first.
-open class EpochRecord : Record {
-  @Field(key = "epoch") var encodedEpoch = -1.0
-  var epoch: Int get() = NativeIntegers.parse(encodedEpoch, Int.MAX_VALUE.toLong()).toInt()
+// Base contracts are interfaces rather than open classes so every concrete `@OptimizedRecord`
+// declares its `@Field` properties directly; Pika filters inherited fake overrides out of
+// `PIntrospectionData.properties`, which `RecordTypeConverter` iterates without walking `baseClass`.
+interface EpochRecord : Record {
+  var encodedEpoch: Double
+  var epoch: Int
+    get() = NativeIntegers.parse(encodedEpoch, Int.MAX_VALUE.toLong()).toInt()
     set(value) { encodedEpoch = value.toDouble() }
 }
-open class TabRef : EpochRecord() {
-  @Field var sessionId: String = ""
-  @Field var tabId: String = ""
-  @Field(key = "generation") var encodedGeneration = -1.0
-  var generation: Int get() = NativeIntegers.parse(encodedGeneration, Int.MAX_VALUE.toLong()).toInt()
+
+interface TabRefRecord : EpochRecord {
+  var sessionId: String
+  var tabId: String
+  var encodedGeneration: Double
+  var generation: Int
+    get() = NativeIntegers.parse(encodedGeneration, Int.MAX_VALUE.toLong()).toInt()
     set(value) { encodedGeneration = value.toDouble() }
 }
-open class DocumentRef : TabRef() {
-  @Field var documentId: String = ""
-  @Field(key = "geometryRevision") var encodedGeometryRevision = -1.0
-  var geometryRevision: Long get() = NativeIntegers.parse(encodedGeometryRevision)
+
+interface DocumentRef : TabRefRecord {
+  var documentId: String
+  var encodedGeometryRevision: Double
+  var geometryRevision: Long
+    get() = NativeIntegers.parse(encodedGeometryRevision)
     set(value) { encodedGeometryRevision = value.toDouble() }
 }
-class InitializeRecord : EpochRecord() { @Field var deploymentId = ""; @Field var runnerId = "" }
-class ForegroundRecord : EpochRecord() { @Field var active = false }
-class AgentRecord : EpochRecord() { @Field var channelId = ""; @Field var sessionId = ""; @Field var attachmentId = ""; @Field var actorToken = ""; @Field var backend = "" }
-class DetachAgentRecord : EpochRecord() { @Field var attachmentId = "" }
+
+@OptimizedRecord
+class TabRef : TabRefRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field override var sessionId: String = ""
+  @Field override var tabId: String = ""
+  @Field(key = "generation") override var encodedGeneration = -1.0
+}
+
+@OptimizedRecord
+class InitializeRecord : EpochRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field var deploymentId = ""
+  @Field var runnerId = ""
+}
+
+@OptimizedRecord
+class ForegroundRecord : EpochRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field var active = false
+}
+
+@OptimizedRecord
+class AgentRecord : EpochRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field var channelId = ""
+  @Field var sessionId = ""
+  @Field var attachmentId = ""
+  @Field var actorToken = ""
+  @Field var backend = ""
+}
+
+@OptimizedRecord
+class DetachAgentRecord : EpochRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field var attachmentId = ""
+}
+
+@OptimizedRecord
 class BindingRecord : Record {
   @Field var version = 0
   @Field var deploymentId = ""
@@ -39,20 +83,38 @@ class BindingRecord : Record {
     return ProfileBinding(deploymentId, runnerId, storageInstanceId, profileId, bindingId)
   }
 }
-class ProfileRecord : EpochRecord() {
+
+@OptimizedRecord
+class ProfileRecord : EpochRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
   @Field var binding = BindingRecord()
   @Field var initialized = false
   @Field var allocationPermit = ""
   @Field var deletionId = ""
 }
-class DeploymentRecord : EpochRecord() { @Field var deploymentId = "" }
-class ViewportRecord : Record { @Field var width = 0; @Field var height = 0 }
+
+@OptimizedRecord
+class DeploymentRecord : EpochRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field var deploymentId = ""
+}
+
+@OptimizedRecord
+class ViewportRecord : Record {
+  @Field var width = 0
+  @Field var height = 0
+}
+
+@OptimizedRecord
 class RestoreRecord : Record {
   @Field var sessionId = ""
   @Field(key = "generation") var encodedGeneration = -1.0
   val generation: Int get() = NativeIntegers.parse(encodedGeneration, Int.MAX_VALUE.toLong()).toInt()
 }
-class CreateTabRecord : EpochRecord() {
+
+@OptimizedRecord
+class CreateTabRecord : EpochRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
   @Field var binding: BindingRecord? = null
   @Field var deploymentId = ""
   @Field var runnerId = ""
@@ -67,15 +129,56 @@ class CreateTabRecord : EpochRecord() {
   @Field var restoreFrom: RestoreRecord? = null
   @Field var adoptLive = false
 }
-class SuspendRecord : TabRef() { @Field var state = "retained" }
-class MountRecord : TabRef() {
+
+@OptimizedRecord
+class SuspendRecord : TabRefRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field override var sessionId: String = ""
+  @Field override var tabId: String = ""
+  @Field(key = "generation") override var encodedGeneration = -1.0
+  @Field var state = "retained"
+}
+
+@OptimizedRecord
+class MountRecord : TabRefRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field override var sessionId: String = ""
+  @Field override var tabId: String = ""
+  @Field(key = "generation") override var encodedGeneration = -1.0
   @Field var hostId = ""
   @Field var presentationGeneration = -1
   @Field var interactive = true
 }
-class UnmountRecord : TabRef() { @Field var presentationGeneration = -1 }
-class ResizeRecord : DocumentRef() { @Field var width = 0; @Field var height = 0 }
-class NavigateRecord : DocumentRef() {
+
+@OptimizedRecord
+class UnmountRecord : TabRefRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field override var sessionId: String = ""
+  @Field override var tabId: String = ""
+  @Field(key = "generation") override var encodedGeneration = -1.0
+  @Field var presentationGeneration = -1
+}
+
+@OptimizedRecord
+class ResizeRecord : DocumentRef {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field override var sessionId: String = ""
+  @Field override var tabId: String = ""
+  @Field(key = "generation") override var encodedGeneration = -1.0
+  @Field override var documentId: String = ""
+  @Field(key = "geometryRevision") override var encodedGeometryRevision = -1.0
+  @Field var width = 0
+  @Field var height = 0
+}
+
+@OptimizedRecord
+class NavigateRecord : DocumentRef {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field override var sessionId: String = ""
+  @Field override var tabId: String = ""
+  @Field(key = "generation") override var encodedGeneration = -1.0
+  @Field override var documentId: String = ""
+  @Field(key = "geometryRevision") override var encodedGeometryRevision = -1.0
   @Field(key = "historyIndex") var encodedHistoryIndex: Double? = null
   val historyIndex: Int get() = NativeIntegers.parse(encodedHistoryIndex ?: -1.0, Int.MAX_VALUE.toLong()).toInt()
   @Field var kind = ""
@@ -84,11 +187,52 @@ class NavigateRecord : DocumentRef() {
   @Field var navigationId: String? = null
   @Field var channelId: String? = null
 }
-class DialogRecord : DocumentRef() { @Field var dialogId = ""; @Field var accept = false; @Field var promptText: String? = null; @Field var channelId: String? = null }
-class UploadRecord : DocumentRef() { @Field var chooserId = ""; @Field var stagedFileIds: List<String> = emptyList() }
-class ViewerRecord : DocumentRef() { @Field var channelId = ""; @Field var message: Map<String, Any?> = emptyMap() }
+
+@OptimizedRecord
+class DialogRecord : DocumentRef {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field override var sessionId: String = ""
+  @Field override var tabId: String = ""
+  @Field(key = "generation") override var encodedGeneration = -1.0
+  @Field override var documentId: String = ""
+  @Field(key = "geometryRevision") override var encodedGeometryRevision = -1.0
+  @Field var dialogId = ""
+  @Field var accept = false
+  @Field var promptText: String? = null
+  @Field var channelId: String? = null
+}
+
+@OptimizedRecord
+class UploadRecord : DocumentRef {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field override var sessionId: String = ""
+  @Field override var tabId: String = ""
+  @Field(key = "generation") override var encodedGeneration = -1.0
+  @Field override var documentId: String = ""
+  @Field(key = "geometryRevision") override var encodedGeometryRevision = -1.0
+  @Field var chooserId = ""
+  @Field var stagedFileIds: List<String> = emptyList()
+}
+
+@OptimizedRecord
+class ViewerRecord : DocumentRef {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field override var sessionId: String = ""
+  @Field override var tabId: String = ""
+  @Field(key = "generation") override var encodedGeneration = -1.0
+  @Field override var documentId: String = ""
+  @Field(key = "geometryRevision") override var encodedGeometryRevision = -1.0
+  @Field var channelId = ""
+  @Field var message: Map<String, Any?> = emptyMap()
+}
+
 /** The Host's `media.start` for a live tab: its stream handle, picture budget and least generation. */
-class MediaStartRecord : TabRef() {
+@OptimizedRecord
+class MediaStartRecord : TabRefRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field override var sessionId: String = ""
+  @Field override var tabId: String = ""
+  @Field(key = "generation") override var encodedGeneration = -1.0
   @Field var channelId = ""
   @Field(key = "stream") var encodedStream = -1.0
   @Field var maxLongSide = 0
@@ -96,12 +240,30 @@ class MediaStartRecord : TabRef() {
   @Field var minGeneration: Int? = null
   val stream: Long get() = NativeIntegers.parse(encodedStream, 0xffff_ffffL)
 }
-class MediaStopRecord : EpochRecord() {
+
+@OptimizedRecord
+class MediaStopRecord : EpochRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
   @Field(key = "stream") var encodedStream = -1.0
   val stream: Long get() = NativeIntegers.parse(encodedStream, 0xffff_ffffL)
 }
-class ClipRecord : Record { @Field var x = 0.0; @Field var y = 0.0; @Field var width = 0.0; @Field var height = 0.0 }
-class CaptureRecord : DocumentRef() {
+
+@OptimizedRecord
+class ClipRecord : Record {
+  @Field var x = 0.0
+  @Field var y = 0.0
+  @Field var width = 0.0
+  @Field var height = 0.0
+}
+
+@OptimizedRecord
+class CaptureRecord : DocumentRef {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field override var sessionId: String = ""
+  @Field override var tabId: String = ""
+  @Field(key = "generation") override var encodedGeneration = -1.0
+  @Field override var documentId: String = ""
+  @Field(key = "geometryRevision") override var encodedGeometryRevision = -1.0
   @Field var channelId = ""
   @Field var requestId = ""
   @Field var attachmentId = ""
@@ -109,17 +271,65 @@ class CaptureRecord : DocumentRef() {
   @Field var quality: Double? = null
   @Field var clip: ClipRecord? = null
 }
-class AuthorizeRecord : EpochRecord() { @Field var channelId = ""; @Field var actorToken = ""; @Field var attachmentId = "" }
-class OpenPipeRecord : DocumentRef() { @Field var attachmentId = "" }
-class SendCdpRecord : DocumentRef() {
+
+@OptimizedRecord
+class PreviewRecord : EpochRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field var surfaceId = ""
+  @Field var maxWidth = PreviewCapturePolicy.DEFAULT_WIDTH.toDouble()
+  @Field var quality = PreviewCapturePolicy.DEFAULT_QUALITY.toDouble()
+  @Field(key = "expectedGeneration") var encodedExpectedGeneration: Double? = null
+  @Field var expectedDocumentId: String? = null
+}
+
+@OptimizedRecord
+class AuthorizeRecord : EpochRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field var channelId = ""
+  @Field var actorToken = ""
+  @Field var attachmentId = ""
+}
+
+@OptimizedRecord
+class OpenPipeRecord : DocumentRef {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field override var sessionId: String = ""
+  @Field override var tabId: String = ""
+  @Field(key = "generation") override var encodedGeneration = -1.0
+  @Field override var documentId: String = ""
+  @Field(key = "geometryRevision") override var encodedGeometryRevision = -1.0
+  @Field var attachmentId = ""
+}
+
+@OptimizedRecord
+class SendCdpRecord : DocumentRef {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field override var sessionId: String = ""
+  @Field override var tabId: String = ""
+  @Field(key = "generation") override var encodedGeneration = -1.0
+  @Field override var documentId: String = ""
+  @Field(key = "geometryRevision") override var encodedGeometryRevision = -1.0
   @Field var pipeHandle = ""
   @Field var id = 0
   @Field var method = ""
   @Field var params: Map<String, Any?> = emptyMap()
 }
-class ClosePipeRecord : EpochRecord() { @Field var pipeHandle = "" }
-class ReleaseCdpRecord : EpochRecord() { @Field var attachmentId = "" }
-class StageRecord : EpochRecord() {
+
+@OptimizedRecord
+class ClosePipeRecord : EpochRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field var pipeHandle = ""
+}
+
+@OptimizedRecord
+class ReleaseCdpRecord : EpochRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field var attachmentId = ""
+}
+
+@OptimizedRecord
+class StageRecord : EpochRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
   @Field var attachmentId = ""
   @Field var sessionId = ""
   @Field var fileId = ""
@@ -128,5 +338,16 @@ class StageRecord : EpochRecord() {
   @Field var data = ""
   @Field var size: Long? = null
 }
-class SessionFilesRecord : EpochRecord() { @Field var sessionId = "" }
-class CancelDownloadRecord : EpochRecord() { @Field var sessionId = ""; @Field var downloadId = "" }
+
+@OptimizedRecord
+class SessionFilesRecord : EpochRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field var sessionId = ""
+}
+
+@OptimizedRecord
+class CancelDownloadRecord : EpochRecord {
+  @Field(key = "epoch") override var encodedEpoch = -1.0
+  @Field var sessionId = ""
+  @Field var downloadId = ""
+}

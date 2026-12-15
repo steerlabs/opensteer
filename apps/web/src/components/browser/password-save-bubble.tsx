@@ -36,7 +36,7 @@ export function PasswordSaveBubble({ target }: { readonly target: BrowserEditing
     target.clearPasswordSave();
   }, [result, target, toast]);
   const open = !!save && !result;
-  const ready = useNativeBrowserOverlay(open);
+  const ready = useNativeBrowserOverlay(open, undefined, "password-bubble");
   const titleId = useId();
   const answer = (keep: boolean) => target?.answerPasswordSave(keep);
   useEffect(() => {

@@ -381,6 +381,48 @@ it("persists Wi-Fi only after pairing and keeps a failed choice optional", async
   });
 });
 
+it("starts fresh with the right phone after a rejected identity, preserving the target", async () => {
+  const f = await harness();
+  const target = { kind: "existing" as const, deviceId: f.deviceId, expectedGeneration: 1 };
+  const first = await f.setup.begin(ownerA, target);
+  await stage(f, first.setupId, "wifi");
+  await f.setup.wifi(first.setupId, "wifi");
+  const wrong = await f.setup.add(first.setupId);
+  expect(await f.setup.failed(first.setupId, "different-phone")).toMatchObject({
+    action: "start-over",
+    attachCommand: null,
+    wifiEnabled: false,
+  });
+  expect(await f.store.records()).toEqual([]);
+  expect(f.native.calls.some(({ method }) => method === "setup.withdrawWifi")).toBe(true);
+  await f.setup.cancel(first.setupId);
+
+  f.native.identities.set("duo", "correct-phone");
+  f.native.roster.candidates[0]!.localPhoneId = "duo";
+  f.native.roster.revision++;
+  f.native.publish();
+  const next = await f.setup.begin(ownerA, target);
+  expect(next.setupId).not.toBe(first.setupId);
+  await stage(f, next.setupId, "wifi");
+  await f.setup.wifi(next.setupId, "usb-only");
+  const right = await f.setup.add(next.setupId);
+  expect(right.attachCommand?.target).toEqual(target);
+  expect(right.attachCommand?.identityHash).not.toBe(wrong.attachCommand?.identityHash);
+  await assign(f, 2);
+  expect(await f.setup.complete(next.setupId, result(f.deviceId, 2))).toMatchObject({
+    stage: "done",
+  });
+});
+
+it("drops an untargeted reservation after a crash before starting a targeted setup", async () => {
+  const f = await harness();
+  const reservation = await f.service.reserve(ownerA, "candidate", crypto.randomUUID());
+  const target = { kind: "existing" as const, deviceId: f.deviceId, expectedGeneration: 1 };
+  const next = await f.setup.begin(ownerA, target);
+  expect(next.setupId).not.toBe(reservation.setupId);
+  expect(await stage(f, next.setupId, "wifi")).toMatchObject({ target });
+});
+
 it("retains a dispatched attach across cancellation and restart with the same command", async () => {
   const f = await harness();
   const ready = await wifiReady(f);
@@ -390,6 +432,13 @@ it("retains a dispatched attach across cancellation and restart with the same co
   expect(await f.store.records()).toMatchObject([
     { phase: "pending-attach", wifiEnabledByOpensteer: false },
   ]);
+  await expect(
+    f.setup.begin(ownerA, {
+      kind: "existing",
+      deviceId: createId("device"),
+      expectedGeneration: 1,
+    }),
+  ).rejects.toMatchObject({ code: "another-setup-pending" });
   const restarted = await f.setup.begin(ownerA);
   const resumed = await stage(f, restarted.setupId, "add");
   expect(resumed.attachCommand).toEqual(pending.attachCommand);
@@ -444,6 +493,10 @@ it("sets up an attached Device that needs setup without detaching or renaming it
   await f.setup.wifi(initial.setupId, "usb-only");
   expect((await f.setup.add(initial.setupId, "Ignored")).attachCommand?.target).toEqual(target);
   expect((await f.store.records())[0]?.userLabel).toBe("Test phone");
+  await f.setup.cancel(initial.setupId);
+  const retry = await f.setup.begin(ownerA, { ...target, expectedGeneration: 2 });
+  expect(retry.setupId).toBe(initial.setupId);
+  expect(retry.target).toEqual(target);
 });
 
 it("refuses a phone assigned to another Device or still ready for this Device", async () => {
@@ -500,7 +553,19 @@ it("resumes a reserved phone after a crash and a completed attach awaiting assig
   await f.setup.add(initial.setupId);
   await f.setup.complete(initial.setupId, result(f.deviceId));
   await f.setup.cancel(initial.setupId);
-  const resumed = await f.setup.begin(ownerA);
+  await expect(
+    f.setup.begin(ownerA, {
+      kind: "existing",
+      deviceId: createId("device"),
+      expectedGeneration: 1,
+    }),
+  ).rejects.toMatchObject({ code: "another-setup-pending" });
+  const resumed = await f.setup.begin(ownerA, {
+    kind: "existing",
+    deviceId: f.deviceId,
+    expectedGeneration: 1,
+  });
+  expect(resumed.setupId).toBe(initial.setupId);
   expect(await stage(f, resumed.setupId, "add")).toMatchObject({
     reason: "assignment-pending",
     attachCommand: null,

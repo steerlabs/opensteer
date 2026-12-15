@@ -19,6 +19,11 @@ func TestPrivateStructuredLogScrubsNativeData(t *testing.T) {
 		t.Fatal(err)
 	}
 	Remember("SENTINEL_DEVICE", "SERIAL_SENTINEL")
+	logger.Debug("bridge.capture", "source", "display", "frame", "SENTINEL_IMAGE")
+	logger.Debug("bridge.capture", "source", "SENTINEL_SOURCE")
+	logger.Debug("bridge.service", "service", "display-audio", "nativeCode", int64(9021))
+	logger.Debug("bridge.service", "nativeCode", "SENTINEL_CODE")
+	logger.Debug("bridge.service", "nativeCode", int64(1234567))
 	logger.Debug("bridge.request", "method", "phone.observe", "requestId", 7, "params", map[string]string{"udid": "SENTINEL_DEVICE"})
 	logger.Debug("bridge.native-error", "err", errors.New("connect SENTINEL_DEVICE failed: EOF"), "reason", "native-service-failed")
 	logger.Debug("bridge.native-error", "err", errors.New("dial tcp [fd2b:1c4e:9a::1]:61423: connection refused"), "reason", "native-service-failed")
@@ -47,7 +52,7 @@ func TestPrivateStructuredLogScrubsNativeData(t *testing.T) {
 			t.Fatal("invalid structured log")
 		}
 	}
-	if !strings.Contains(string(data), "phone.observe") || !strings.Contains(string(data), "failed: EOF") {
+	if !strings.Contains(string(data), `"nativeCode":9021`) || !strings.Contains(string(data), `"source":"display"`) || !strings.Contains(string(data), "phone.observe") || !strings.Contains(string(data), "failed: EOF") {
 		t.Fatal("useful diagnostics lost")
 	}
 }

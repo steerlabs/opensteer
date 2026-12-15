@@ -158,6 +158,7 @@ export class ViewerStreamPacer {
     if (congested || !this.#hasCredit(frame.bytes, nowMs, frame.key, bandwidth)) {
       const oldest = this.#outstanding.values().next().value;
       if (oldest) this.#link.stalled(nowMs, oldest.sentAtMs);
+      this.#link.noteCreditExhausted(nowMs, congested);
       this.#waitingForKey = true;
       this.#stuckSinceMs ??= nowMs;
       return false;

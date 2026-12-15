@@ -20,3 +20,4 @@ include(":app", ":fixture")
 
 include(":notification-preview-tests")
 include(":phone-connection-tests", ":phone-browser-tests", ":remote-text-input-tests")
+include(":composer-editor-tests", ":phone-display-tests")

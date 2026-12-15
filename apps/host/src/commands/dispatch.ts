@@ -105,10 +105,13 @@ export interface CommandDoor {
    */
   readonly presence?: PresenceCheck;
   /**
-   * After a person's own command succeeded, for a type whose row declares values only the person
-   * types: what pending proposals it did (`CommandRequestService.settleDoneByPerson`).
+   * Which pending proposals a successful change on the person's own screen satisfied.
    */
-  readonly afterPerson?: (actor: PersonActor, command: HostApiCommand) => Promise<void>;
+  readonly afterPerson?: (
+    actor: PersonActor,
+    command: HostApiCommand,
+    output: HostApiCommandOutput,
+  ) => Promise<void>;
   /**
    * The one rule for the person's changes while this Home is sealed for a move
    * (`SealedHome.run`): refused, or, when it only takes authority away, applied after the
@@ -296,13 +299,13 @@ export async function dispatchCommand(
         ? handler.run(actor, command as never, context)
         : handler.run(actor, command as never, { context, authority: null });
     const output = await (door.sealedHome ? door.sealedHome(command, apply) : apply());
-    // Only after the handler, and only for a type whose row declares values only the person
-    // types: the person did what proposals of the same command asked (D3). Nothing before it.
+    // Only a successful personal write can satisfy a proposal completed on its own screen.
     // It is a receipt of what already happened: if it cannot be written, the person's command
     // still answers what it did (so they never do it twice), and the asks stay pending, to be
     // answered still (rule 4).
-    if (door.afterPerson && (commandRow(command.type) as CommandRow).secretFields?.length)
-      await door.afterPerson(actor, command).catch((error: unknown) => {
+    const row = commandRow(command.type) as CommandRow;
+    if (door.afterPerson && (row.secretFields?.length || row.personProposal))
+      await door.afterPerson(actor, command, output).catch((error: unknown) => {
         console.warn("The person's command ran; settling the asks it answers failed", {
           type: command.type,
           error: error instanceof Error ? error.message : String(error),
@@ -338,7 +341,7 @@ export async function dispatchCommand(
   if (holder === "gone" || !commandHolds(command.type as CommandType, holder)) throw notFound();
   // A type it holds is read with its schema; what is wrong with it may be said. A value only the
   // person types is left out by the agent, so a schema that requires it reads the rest without it.
-  const parsed = parseHeld(row, command);
+  const parsed = parseHeld(holder, command);
   if (!parsed.success) {
     const customReason = parsed.error.issues.find(
       (issue) =>
@@ -390,7 +393,7 @@ async function dispatchAdmittedAgentCommand(
   if (runsNow) {
     // Every type the rule can run has the agents' handler (`listing-truth.test.ts` holds it).
     const handler = door.registry[command.type] as CommandHandler<HostApiCommand["type"]>;
-    if (handler.accepts !== "any")
+    if (row.personProposal || handler.accepts !== "any")
       throw new OpensteerError({
         code: "internal",
         message: `No agent handler for ${command.type}`,
@@ -599,9 +602,9 @@ export function isCommandAuthority(value: unknown): value is CommandAuthority {
  * Reads a command with its own schema, leaving out each secret field it does not carry: the one
  * rule, shared with the Home's reading of a stored proposal (`parseCommandArguments`).
  */
-function parseHeld(_row: CommandRow, command: HostApiCommand) {
+function parseHeld(holder: CommandHolder, command: HostApiCommand) {
   return parseCommandArguments(command as never, {
-    variants: commandSchemaVariants(command.type),
+    variants: commandSchemaVariants(command.type, holder.scope === "selected"),
   });
 }
 

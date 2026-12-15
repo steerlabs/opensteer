@@ -48,6 +48,7 @@ import {
   type HostSnapshot,
   type PlaceItem,
   type SentencePart,
+  type TaskPlacement,
   type TaskRow,
 } from "@opensteer/client/host";
 import {
@@ -133,7 +134,15 @@ import {
 } from "./workspace/task-views.js";
 import { useAutomations } from "./automations/use-automations.js";
 import { organizeInput, type SortRow } from "./workspace/tab-sort.js";
-import { useTabSort, type TabSortHandle } from "./workspace/use-tab-sort.js";
+import {
+  pinnedEndKey,
+  pinnedHeadingKey,
+  taskSortPlan,
+  taskSortRows,
+  type TaskMove,
+} from "./workspace/task-sort.js";
+import { useRowSort, type RowSortHandle } from "./workspace/use-row-sort.js";
+import { useTabSort } from "./workspace/use-tab-sort.js";
 import { useTaskSnapshot } from "./task-rows.js";
 import { useOptionalShell } from "./app-shell.js";
 import { useDesktopPlaces } from "../desktop/places-context.js";
@@ -266,8 +275,6 @@ export function Sidebar({
     },
     title: (row) => rowTitle(hostClient, liveStrip, row),
   });
-  // A lifted row must draw and take the pointer above a native page.
-  useNativeBrowserOverlay(sort.lift !== null);
   // Until the drop the list stands as it was when the row lifted; from the drop, as it was moved.
   const strip = sort.lift?.strip ?? sort.strip;
   const tabIndices = useMemo(
@@ -367,8 +374,45 @@ export function Sidebar({
     opening.current.placed = true;
   }, [collapsed, doneActive, openInDone, openListed, openRowThreadId]);
 
+  const canArrangeTasks = directory.snapshot.taskArrangementAvailable === true;
+  const taskMotion = useRef<RowMotion | null>(null);
+  const announce = useCallback((words: string) => {
+    if (announcer.current) announcer.current.textContent = words;
+  }, []);
+  const placeTask = useCallback(
+    (threadId: string, placement: TaskPlacement) =>
+      void runAction(hostClient, {
+        label: "move this task",
+        done: "moved",
+        happened: "this task moved",
+        execute: () => hostClient.placeTask(threadId, placement),
+      }).then(toastOutcome(toast)),
+    [hostClient, toast],
+  );
+  // The client shows a placement at once, so the drop's render already draws the new order.
+  const tasksMovable = canArrangeTasks && view === "active";
+  const taskSort = useRowSort({
+    model: list,
+    plan: taskSortPlan,
+    movable: tasksMovable,
+    grip: ".side-task__main",
+    snap: false,
+    list: tasksList,
+    motion: taskMotion,
+    send: (move: TaskMove) => placeTask(move.threadId, move.placement),
+    announce,
+  });
+  // A lifted row must draw and take the pointer above a native page.
+  useNativeBrowserOverlay(
+    sort.lift !== null || taskSort.lift !== null,
+    undefined,
+    taskSort.lift !== null ? "task-drag" : "tab-drag",
+  );
+  // Until the drop the list stands as it was when the row lifted; from the drop, as it was moved.
+  const shownTasks = taskSort.lift?.model ?? list;
+
   // Search keeps the full directory.
-  const allTasks = useMemo(() => [...list.working, ...list.ready, ...list.done], [list]);
+  const allTasks = useMemo(() => [...list.pinned, ...list.open, ...list.done], [list]);
   const wantsOrigins =
     allTasks.some(({ originConnectionId }) => originConnectionId !== undefined) ||
     doneRows.some(({ originConnectionId }) => originConnectionId !== undefined);
@@ -511,7 +555,7 @@ export function Sidebar({
       .catch(() => undefined)
       .finally(() => setLoadingEarlier(false));
   };
-  const rows = useMemo(() => [...list.working, ...list.ready], [list]);
+  const activeCount = list.pinned.length + list.open.length;
   const pinnedTabKeys = useMemo(
     () => [shownPlaceKey ?? "", editingGroup ?? "", "filter-empty", "syncing"],
     [editingGroup, shownPlaceKey],
@@ -640,7 +684,7 @@ export function Sidebar({
             ...(doneMore ? ["show-more"] : []),
           ]
         : [
-            ...rows.map((row) => row.threadId),
+            ...taskSortRows(shownTasks).map((row) => row.key),
             ...(list.hasMore ? ["show-more"] : []),
             ...(doneLine ? ["done-shelf"] : []),
           ];
@@ -656,7 +700,9 @@ export function Sidebar({
       </button>
     </li>
   );
-  const taskRow = (row: TaskRow) => {
+  const taskRow = (listed: TaskRow, pinned = false) => {
+    // A lift holds the order, never what a row says: each row draws as it is now.
+    const row = directory.rows.get(listed.threadId) ?? listed;
     const isOpen = row.threadId === openRowThreadId;
     return (
       <TaskRowItem
@@ -674,10 +720,13 @@ export function Sidebar({
         onDiscardDraft={discardDraft}
         onNavigate={onCloseMobile}
         onOpenConversation={nav.openConversation}
+        onPlace={canArrangeTasks ? placeTask : null}
         onSetDone={onSetTaskDone}
         openTone={isOpen ? (workspace.work ? "open" : "filled") : null}
         origin={origins.get(row.originConnectionId ?? "")}
+        pinned={pinned}
         row={row}
+        sort={tasksMovable ? taskSort.handle : null}
         unsent={drafts.replies.has(row.threadId)}
       />
     );
@@ -784,7 +833,7 @@ export function Sidebar({
             </h2>
             <TaskViewSwitch
               counts={{
-                active: rows.length,
+                active: activeCount,
                 done: doneCount,
                 ...(scheduled ? { scheduled: scheduled.length } : {}),
               }}
@@ -809,7 +858,13 @@ export function Sidebar({
             labelledBy={view === "active" ? "sidebar-tasks" : undefined}
             listRef={tasksList}
           >
-            <RowMotion snap={false} list={tasksList} signature={rowKeys.join(",")} lifted={false}>
+            <RowMotion
+              lifted={taskSort.lift !== null}
+              list={tasksList}
+              ref={taskMotion}
+              signature={rowKeys.join(",")}
+              snap={false}
+            >
               {/* One keyed run, so a row that moves keeps its element and focus,
                     and slides to its new place. */}
               {view === "scheduled" ? (
@@ -848,7 +903,23 @@ export function Sidebar({
                 ]
               ) : (
                 [
-                  ...rows.map((row) => taskRow(row)),
+                  ...(shownTasks.pinned.length
+                    ? [
+                        <li
+                          className="side-day side-pinned"
+                          data-motion-key={pinnedHeadingKey}
+                          key={pinnedHeadingKey}
+                        >
+                          <h3 className="side-day__title">Pinned</h3>
+                        </li>,
+                        ...shownTasks.pinned.map((row) => taskRow(row, true)),
+                        // Where Pinned ends and the rest of the list begins.
+                        <li className="side-rule" data-motion-key={pinnedEndKey} key={pinnedEndKey}>
+                          <h3 className="visually-hidden">Recent</h3>
+                        </li>,
+                      ]
+                    : []),
+                  ...shownTasks.open.map((row) => taskRow(row)),
                   ...(list.hasMore ? [showMore] : []),
                   ...(doneLine
                     ? [
@@ -1125,11 +1196,17 @@ interface TaskRowItemProps {
   readonly onDiscardDraft: (target: ComposerDraftTarget) => void;
   readonly onNavigate: () => void;
   readonly onOpenConversation: WorkspaceNavigation["openConversation"];
+  /** Puts the task in the person's list; null where this Home keeps no order of theirs. */
+  readonly onPlace: ((threadId: string, placement: TaskPlacement) => void) | null;
   readonly onSetDone: (threadId: string, done: boolean) => void;
   /** How an open row is lit (`open` beside a place, `filled` alone); null when not open. */
   readonly openTone: "open" | "filled" | null;
   readonly origin: readonly SentencePart[] | undefined;
+  /** Listed under Pinned. */
+  readonly pinned: boolean;
   readonly row: TaskRow;
+  /** Drag-and-drop and ⌘↑/⌘↓ in the list; null where the list does not move. */
+  readonly sort: RowSortHandle | null;
   /** A reply is waiting here, unsent. */
   readonly unsent: boolean;
 }
@@ -1145,10 +1222,13 @@ const TaskRowItem = memo(function TaskRowItem({
   onDiscardDraft,
   onNavigate,
   onOpenConversation,
+  onPlace,
   onSetDone,
   openTone,
   origin,
+  pinned,
   row,
+  sort,
   unsent,
 }: TaskRowItemProps) {
   const open = openTone !== null;
@@ -1183,7 +1263,9 @@ const TaskRowItem = memo(function TaskRowItem({
   ]
     .filter(Boolean)
     .join(" — ");
-  const hasMenu = canRename || canChangeIcon || row.canBeDone || unsent;
+  // Only an open task has a place in the list to pin or move.
+  const placeable = onPlace !== null && !row.done;
+  const hasMenu = canRename || canChangeIcon || placeable || row.canBeDone || unsent;
   const path = taskPath(threadId);
   return (
     <li
@@ -1196,6 +1278,8 @@ const TaskRowItem = memo(function TaskRowItem({
         event.preventDefault();
         setMenuAt({ x: event.clientX, y: event.clientY });
       }}
+      onKeyDown={sort ? (event) => sort.keyMove(event, threadId) : undefined}
+      onPointerDown={sort ? (event) => sort.press(event, threadId) : undefined}
       onPointerEnter={() => highlight.set({ placeKey: null, threadId, threadIds: [] })}
       onPointerLeave={() => highlight.set(null)}
     >
@@ -1214,6 +1298,8 @@ const TaskRowItem = memo(function TaskRowItem({
           aria-current={open ? "page" : undefined}
           aria-label={label}
           className="side-task__main"
+          // A press and a pull moves the row in the list, never drags the link out of it.
+          draggable={sort ? false : undefined}
           onBlur={() => highlight.set(null)}
           onClick={(event) => {
             onNavigate();
@@ -1299,6 +1385,21 @@ const TaskRowItem = memo(function TaskRowItem({
               }}
             >
               Change icon…
+            </button>
+          ) : null}
+          {placeable ? (
+            <button
+              className="picker__row"
+              role="menuitem"
+              data-action={pinned ? "unpin" : "pin"}
+              type="button"
+              onClick={() => {
+                setMenuAt(null);
+                // Pinned goes to the top of Pinned; unpinned, to the top of the rest.
+                onPlace?.(threadId, { pinned: !pinned, after: null });
+              }}
+            >
+              {pinned ? "Unpin" : "Pin"}
             </button>
           ) : null}
           {row.canBeDone ? (
@@ -1410,7 +1511,7 @@ const TabRow = memo(function TabRow({
   presentation,
 }: {
   /** Drag-and-drop and ⌘↑/⌘↓, for a saved web tab. */
-  readonly sort: TabSortHandle | null;
+  readonly sort: RowSortHandle | null;
   readonly groupColor?: TabGroupColor | undefined;
   readonly onEditGroup: (id: string | null) => void;
   /** The place in the middle: it wears the place card's material. */

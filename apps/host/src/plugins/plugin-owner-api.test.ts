@@ -244,6 +244,7 @@ function setup(
       { id: "acc9", provider: "old_crm", label: "Orphan" },
     ]),
     createApiKeyAccount: vi.fn(async () => ({ id: "acc2", provider: "linear", label: "New" })),
+    updateAccount: vi.fn(async () => ({ id: "acc2", provider: "linear", label: "Work" })),
     removeAccount: vi.fn(async () => null),
     reviewAccountLink: vi.fn(async () => consent),
     linkAccount: vi.fn(async () => consent),
@@ -279,9 +280,11 @@ function setup(
           ...settings.get(pluginId),
           access,
         });
+        return { narrowed: access === "off", accessChanged: true };
       },
     ),
   };
+  const cancelPlugin = vi.fn();
   const accountLinked = vi.fn(async () => {});
   const changed = vi.fn();
   const localTools = vi.fn(async () =>
@@ -432,6 +435,7 @@ function setup(
     },
     localTools,
     changed,
+    cancelPlugin,
   });
   return {
     api,
@@ -440,6 +444,7 @@ function setup(
     settings,
     accountLinked,
     changed,
+    cancelPlugin,
     localTools,
     inventory,
     plugins,
@@ -685,6 +690,12 @@ describe("the person's plugin API", () => {
     expect(changed).not.toHaveBeenCalled();
   });
 
+  it("reads account choices from an idle engine when the grant editor asks for them", async () => {
+    const { api, service } = setup({ idle: true });
+    await api.reads()["plugins.installed.list"]({ includeAccounts: true }, context(ownerId));
+    expect(service.installed).toHaveBeenCalledOnce();
+  });
+
   it("keeps plugins and local tools listed while the engine is down", async () => {
     const { api } = setup({ engineDown: true });
     const result = await api.reads()["plugins.installed.list"]({}, context(ownerId));
@@ -701,6 +712,7 @@ describe("the person's plugin API", () => {
     const result = await reads["plugins.get"]({ pluginId: "p0" }, context(ownerId));
     if (!result.ok) throw new Error("refused");
     const view = hostApi["plugins.get"].success.parse(result.data);
+    expect(view.checksAccountAccess).toBe(true);
     expect(view.tools?.map(({ name }) => name)).toEqual(
       Array.from({ length: 600 }, (_, index) => `tool_${index}`)
         .sort()
@@ -1105,6 +1117,25 @@ describe("the person's plugin API", () => {
     expect(accountLinked).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps running calls and the open page when more accounts are allowed", async () => {
+    const { api, store, changed, cancelPlugin } = setup();
+    const command = { type: "plugins.access.set", pluginId: "p0", access: "all" } as const;
+    store.setAccess.mockResolvedValueOnce({ narrowed: false, accessChanged: false });
+    await run(api, { ...command, accountAccess: null });
+    expect(cancelPlugin).not.toHaveBeenCalled();
+    expect(changed).toHaveBeenCalledWith(ownerId, { pluginIds: ["p0"] });
+    store.setAccess.mockResolvedValueOnce({ narrowed: true, accessChanged: false });
+    await run(api, { ...command, accountAccess: [] }, "narrow");
+    expect(cancelPlugin).toHaveBeenCalledWith(ownerId, "p0");
+  });
+
+  it("finishes stopping work when an Off switch is retried after the setting committed", async () => {
+    const { api, store, cancelPlugin } = setup();
+    store.setAccess.mockResolvedValueOnce({ narrowed: false, accessChanged: false });
+    await run(api, { type: "plugins.access.set", pluginId: "p0", access: "off" });
+    expect(cancelPlugin).toHaveBeenCalledWith(ownerId, "p0");
+  });
+
   it("keeps agent access in Host settings and drives engine controls as the owner", async () => {
     const { api, service, store } = setup();
     const result = await run(api, {
@@ -1113,7 +1144,14 @@ describe("the person's plugin API", () => {
       access: "off",
     });
     expect(result).toEqual({ type: "plugins.access.set", access: "off" });
-    expect(store.setAccess).toHaveBeenCalledWith(ownerId, "p0", "off", undefined);
+    expect(store.setAccess).toHaveBeenCalledWith(
+      ownerId,
+      "p0",
+      "off",
+      undefined,
+      undefined,
+      undefined,
+    );
     await run(
       api,
       { type: "plugins.workflow.start", pluginId: "p0", workflow: "w", input: { a: 1 } },

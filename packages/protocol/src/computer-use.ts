@@ -1571,6 +1571,7 @@ export function computerUseRequestMayHaveEffect(
     method === "session.act" ||
     method === "session.close" ||
     method === "iphone.perform" ||
+    method === "iphone.unlock" ||
     method === "iphone.session.open" ||
     method === "iphone.session.close" ||
     method === "iphone.cancel" ||

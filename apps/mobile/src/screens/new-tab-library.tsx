@@ -1,4 +1,4 @@
-import { MenuView, type MenuAction, type MenuComponentRef } from "@expo/ui/community/menu";
+import { MenuView, type MenuAction, type MenuComponentRef } from "../ui/platform-menu.js";
 import { faviconInk, type HostClient, type StartPageItem } from "@opensteer/client/host";
 import { memo, useRef, useState, type ReactNode } from "react";
 import {

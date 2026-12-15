@@ -113,14 +113,20 @@ async function probeDefaultCodec(): Promise<CachedCodecConfig | undefined> {
         latencyMode: "realtime",
       };
       try {
-        const cbr = await VideoEncoder.isConfigSupported({ ...base, bitrateMode: "constant" });
-        if (cbr.supported) return { codec, hardwareAcceleration, bitrateMode: "constant" };
+        const vbr = await VideoEncoder.isConfigSupported({ ...base, bitrateMode: "variable" });
+        if (vbr.supported) return { codec, hardwareAcceleration, bitrateMode: "variable" };
       } catch {
-        // Fall through to default bitrateMode when constant mode is unsupported or rejected.
+        // Fall through to default bitrateMode when variable mode is unsupported or rejected.
       }
       try {
         const fallback = await VideoEncoder.isConfigSupported(base);
         if (fallback.supported) return { codec, hardwareAcceleration };
+      } catch {
+        // Fall through to constant bitrateMode as a last resort.
+      }
+      try {
+        const cbr = await VideoEncoder.isConfigSupported({ ...base, bitrateMode: "constant" });
+        if (cbr.supported) return { codec, hardwareAcceleration, bitrateMode: "constant" };
       } catch {
         // Try next candidate.
       }

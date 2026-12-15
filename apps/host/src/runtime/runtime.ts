@@ -3702,7 +3702,10 @@ export async function createHostRuntime(
       for (const candidate of allHarnesses) {
         if (!candidate.enabled || candidate.id === run.harnessInstanceId) continue;
         const catalog = await store.getHarnessCatalog(run.environmentId, candidate.id);
-        if (catalog?.status === "ready") {
+        if (
+          catalog?.status === "ready" &&
+          catalog.models.some((model) => !model.unavailableReason)
+        ) {
           fallbackHarnesses.push({
             harnessId: candidate.driverKind,
             harnessInstanceId: candidate.id,
