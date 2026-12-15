@@ -18,33 +18,13 @@ const minute = 60_000;
 const checkMs = 30_000;
 /** An engine told to stop gets this long before its processes are ended. */
 export const engineCheckStopMs = 5_000;
-/** One that could not be finished is tried again after these pauses, the last repeating. */
-const retryMs = [2 * minute, 10 * minute, 30 * minute] as const;
-/** Without the memory for a check, it waits this long for some. */
-const memoryWaitMs = 2 * minute;
-/** An engine that was refused is looked at again, should something around it have changed. */
+const retryMs = 2 * minute;
 const accountPauseMs = 30 * minute;
-const refusedMs = 24 * 60 * minute;
-/** Engines update themselves, and workers come and go, without telling the Runner. */
-const lookAgainMs = 15 * minute;
-/** Whether workers can be used is known soon after the Runner starts, or may never be. */
-const unavailableMs = 5_000;
 /** Both engines stay under 200 MiB; placement estimates no run below this either. */
 const checkBytes = 512 * 1024 ** 2;
 
 const verdictsFile = "verdicts.json";
 const directoryPrefix = "check-";
-
-/** What is known of one engine. Only `passed` places its subscription runs. */
-interface Verdict {
-  /** The exact copy of the engine this is about, and the check it was made with. */
-  readonly identity: string;
-  readonly outcome: "passed" | "refused" | "unfinished";
-  /** When it is checked again; never, for a copy that passed. */
-  readonly again?: number;
-  /** Failed attempts in a row, for `unfinished`. */
-  readonly attempts?: number;
-}
 
 export interface EngineChecksOptions {
   /** Where verdicts are kept and checks run: the Runner's private folder, one Runner's alone. */
@@ -66,9 +46,10 @@ export interface EngineChecksOptions {
  */
 export class EngineChecks {
   readonly #options: EngineChecksOptions;
-  /** By the engine's name and the file it starts from. */
-  readonly #verdicts = new Map<string, Verdict>();
-  readonly #unfinished = new Map<string, Verdict>();
+  readonly #passed = new Map<string, string>();
+  readonly #refused = new Map<string, string>();
+  readonly #paused = new Map<string, number>();
+  readonly #unfinished = new Set<string>();
   /** Which copy each engine handed to a run was. */
   readonly #copies = new WeakMap<WorkerEngine, Copy>();
   readonly #checking = new Map<string, Promise<void>>();
@@ -77,7 +58,6 @@ export class EngineChecks {
   #last: Promise<void> = Promise.resolve();
   #looking: Promise<void> | undefined;
   #lookAgain = false;
-  #unavailable = 0;
   #timer: NodeJS.Timeout | undefined;
 
   constructor(options: EngineChecksOptions) {
@@ -92,7 +72,7 @@ export class EngineChecks {
           );
       const saved: unknown = JSON.parse(readFileSync(join(directory, verdictsFile), "utf8"));
       for (const [key, verdict] of Object.entries(isRecord(saved) ? saved : {}))
-        if (isVerdict(verdict)) this.#verdicts.set(key, verdict);
+        if (typeof verdict === "string") this.#passed.set(key, verdict);
     } catch {
       // Nothing is known yet, or it cannot be read: every engine is checked anew.
     }
@@ -101,18 +81,17 @@ export class EngineChecks {
   /** Never waits for a check: until one passed, the run stays on this computer. */
   async placeable(engine: WorkerEngine, account?: string): Promise<boolean> {
     const copy = await this.#copy(engine);
-    if (!copy) return false;
-    const known = this.#known(copy);
-    if (!known) {
-      if (this.#options.probingInstallations?.()) void this.lookAhead();
+    if (!copy || this.#shutdown.signal.aborted) return false;
+    if (this.#passed.get(copy.key) !== copy.identity) {
+      if (this.#options.probingInstallations?.()) this.#retry();
       else void this.#check(engine, copy);
+      return false;
     }
-    if (known?.outcome !== "passed") return false;
-    return !account || !this.#known({ ...copy, key: this.#accountKey(account, copy) });
+    return !account || !this.#blocked(account, copy);
   }
 
-  #accountKey(account: string, copy: Copy) {
-    return `account:${account}:${copy.key}`;
+  #blocked(account: string, copy: Copy) {
+    return (this.#paused.get(account + ":" + copy.key + ":" + copy.identity) ?? 0) > Date.now();
   }
 
   // An account's sign-in can fail on an engine that passed its self-check.
@@ -122,52 +101,55 @@ export class EngineChecks {
       placeable: (engine) => this.placeable(engine, account),
       distrust: (engine, pauseMs = accountPauseMs) => {
         const copy = this.#copies.get(engine);
-        if (!copy || this.#known(copy)?.outcome !== "passed") return;
-        const block = { ...copy, key: this.#accountKey(account, copy) };
-        if (this.#known(block)) return;
-        this.#record(block, { outcome: "refused", again: Date.now() + pauseMs });
-        // No engine response, assistant text or credential can enter the log.
-        this.#log(engine, block, { outcome: "distrusted", reason: "Worker sign-in refused" });
+        if (!copy || this.#passed.get(copy.key) !== copy.identity || this.#blocked(account, copy))
+          return;
+        const key = account + ":" + copy.key + ":" + copy.identity;
+        this.#paused.set(key, Date.now() + pauseMs);
+        this.#log(
+          engine,
+          { ...copy, key },
+          { outcome: "distrusted", reason: "Worker sign-in refused" },
+        );
       },
     };
   }
 
   signedIn(account: string) {
-    let changed = false;
-    for (const key of this.#verdicts.keys())
-      if (key.startsWith("account:" + account + ":")) {
-        this.#verdicts.delete(key);
-        this.#logged.delete(key);
-        changed = true;
-      }
-    if (changed) this.#save();
+    for (const key of this.#paused.keys())
+      if (key.startsWith(account + ":")) this.#paused.delete(key);
     void this.lookAhead();
   }
 
-  /** Checks every engine that needs it, and looks again when the next one is due. */
+  // Installation, account changes and an unknown copy at placement trigger
+  // checks. Only deferred or unfinished work needs a timer.
   lookAhead(): Promise<void> {
     this.#lookAgain = true;
     return (this.#looking ??= (async () => {
-      let available = false;
       while (this.#lookAgain && !this.#shutdown.signal.aborted) {
         this.#lookAgain = false;
-        const engines = await (this.#options.probingInstallations?.()
-          ? undefined
-          : this.#options.engines().catch(() => undefined));
-        available = engines !== undefined;
+        if (this.#options.probingInstallations?.()) {
+          this.#retry();
+          break;
+        }
+        const engines = await this.#options.engines().catch(() => undefined);
         for (const engine of engines ?? []) {
           const copy = await this.#copy(engine);
-          if (copy && !this.#known(copy)) await this.#check(engine, copy);
+          if (copy) await this.#check(engine, copy);
         }
       }
+    })().finally(() => {
       this.#looking = undefined;
-      this.#unavailable = available ? 0 : this.#unavailable + 1;
-      this.#schedule(
-        available
-          ? lookAgainMs
-          : Math.min(minute, unavailableMs * 2 ** Math.min(this.#unavailable - 1, 4)),
-      );
-    })());
+    }));
+  }
+
+  #retry(copy?: Copy) {
+    if (this.#shutdown.signal.aborted) return;
+    if (copy) this.#unfinished.add(copy.key + "\0" + copy.identity);
+    this.#timer ??= setTimeout(() => {
+      this.#timer = undefined;
+      this.#unfinished.clear();
+      void this.lookAhead();
+    }, retryMs).unref();
   }
 
   /** Ends a running check and everything it started. */
@@ -176,17 +158,6 @@ export class EngineChecks {
     this.#shutdown.abort(new Error("the Runner stopped"));
     await this.#looking;
     await this.#last;
-  }
-
-  #schedule(atMost = lookAgainMs): void {
-    clearTimeout(this.#timer);
-    if (this.#shutdown.signal.aborted) return;
-    const now = Date.now();
-    // One already past belongs to an engine no account uses any more.
-    const waits = [...this.#verdicts.values(), ...this.#unfinished.values()].flatMap(
-      ({ again = 0 }) => (again > now ? again - now : []),
-    );
-    this.#timer = setTimeout(() => void this.lookAhead(), Math.min(atMost, ...waits)).unref();
   }
 
   // Each driver supplies the version for its installed copy.
@@ -211,20 +182,15 @@ export class EngineChecks {
     }
   }
 
-  /** Undefined when this copy is to be checked now. */
-  #known({ key, identity }: Copy): Verdict | undefined {
-    const latest = this.#unfinished.get(key);
-    const verdict = latest?.identity === identity ? latest : this.#verdicts.get(key);
-    if (verdict?.identity !== identity) return undefined;
-    if (verdict.again === undefined) return verdict;
-    const wait = verdict.again - Date.now();
-    // Further off than any pause means the clock was set back.
-    return wait > 0 && wait <= refusedMs ? verdict : undefined;
-  }
-
   #check(engine: WorkerEngine, copy: Copy): Promise<void> {
     // An update can arrive while the old copy is still being examined.
     const key = copy.key + "\0" + copy.identity;
+    if (
+      this.#passed.get(copy.key) === copy.identity ||
+      this.#refused.get(copy.key) === copy.identity ||
+      this.#unfinished.has(key)
+    )
+      return Promise.resolve();
     const running = this.#checking.get(key);
     if (running) return running;
     const check = this.#last
@@ -232,7 +198,6 @@ export class EngineChecks {
       .catch(() => undefined)
       .finally(() => {
         this.#checking.delete(key);
-        this.#schedule();
       });
     this.#checking.set(key, check);
     this.#last = check;
@@ -243,11 +208,9 @@ export class EngineChecks {
     const { containment, directory: root, workers } = this.#options;
     const { signal: shutdown } = this.#shutdown;
     if (shutdown.aborted) return;
-    const before = this.#unfinished.get(copy.key);
-    const attempts = before?.identity === copy.identity ? (before.attempts ?? 0) : 0;
     const memory = workers.reserveCheck(checkBytes);
     if (!memory) {
-      this.#record(copy, { outcome: "unfinished", attempts, again: Date.now() + memoryWaitMs });
+      this.#retry(copy);
       return this.#log(engine, copy, {
         outcome: "waiting",
         reason: "this computer has too little free memory for the check",
@@ -263,7 +226,7 @@ export class EngineChecks {
       checkMs,
     ).unref();
     const began = performance.now();
-    let finding: { outcome: Verdict["outcome"]; reason?: string };
+    let finding: { outcome: "passed" | "refused" | "unfinished"; reason?: string };
     let finish: (() => unknown) | undefined;
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -301,33 +264,20 @@ export class EngineChecks {
     // Says nothing about the engine; the next start of the Runner checks it.
     if (shutdown.aborted && finding.outcome === "unfinished") return;
     const { outcome, reason } = finding;
-    const retry = retryMs[Math.min(attempts, retryMs.length - 1)]!;
-    const again =
-      outcome === "passed" ? undefined : Date.now() + (outcome === "refused" ? refusedMs : retry);
-    this.#record(copy, {
-      outcome,
-      ...(again === undefined ? {} : { again }),
-      ...(outcome === "unfinished" ? { attempts: attempts + 1 } : {}),
-    });
+    if (outcome === "passed") {
+      this.#passed.set(copy.key, copy.identity);
+      this.#save();
+    } else if (outcome === "refused") this.#refused.set(copy.key, copy.identity);
+    else this.#retry(copy);
     this.#log(engine, copy, {
       outcome,
       ...(reason ? { reason } : {}),
       ...(outcome === "passed" ? {} : { stage: notes.stage }),
-      ...(outcome === "unfinished" ? { retryInMinutes: retry / minute } : {}),
+      ...(outcome === "unfinished" ? { retryInMinutes: retryMs / minute } : {}),
       ...(notes.version ? { version: notes.version } : {}),
       ...(notes.otherHosts.size ? { otherHosts: [...notes.otherHosts].slice(0, 10) } : {}),
       elapsedMs: Math.round(performance.now() - began),
     });
-  }
-
-  #record({ key, identity }: Copy, verdict: Omit<Verdict, "identity">): void {
-    if (verdict.outcome === "unfinished") {
-      this.#unfinished.set(key, { identity, ...verdict });
-      return;
-    }
-    this.#unfinished.delete(key);
-    this.#verdicts.set(key, { identity, ...verdict });
-    this.#save();
   }
 
   #save() {
@@ -335,7 +285,7 @@ export class EngineChecks {
     try {
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
       const temporary = `${file}.${process.pid}`;
-      writeFileSync(temporary, JSON.stringify(Object.fromEntries(this.#verdicts)), { mode: 0o600 });
+      writeFileSync(temporary, JSON.stringify(Object.fromEntries(this.#passed)), { mode: 0o600 });
       renameSync(temporary, file);
     } catch {
       // It is remembered for as long as this Runner lives.
@@ -364,13 +314,4 @@ interface Copy {
   readonly key: string;
   readonly identity: string;
   readonly version?: string | undefined;
-}
-
-function isVerdict(value: unknown): value is Verdict {
-  return (
-    isRecord(value) &&
-    typeof value.identity === "string" &&
-    ((value.outcome === "passed" && value.again === undefined) ||
-      (value.outcome === "refused" && typeof value.again === "number"))
-  );
 }

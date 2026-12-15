@@ -141,7 +141,7 @@ it("leaves room for startup probes and checks a new copy after the old one finis
     return finish.promise;
   });
   // The previously deferred check must wake up without another catalog request.
-  await vi.advanceTimersByTimeAsync(minute);
+  await vi.advanceTimersByTimeAsync(2 * minute);
   await started.promise;
   try {
     await appendFile(engine.executable, "update");
@@ -188,7 +188,7 @@ it("checks again after the file, what it starts or the check itself changed", as
   });
 });
 
-it("tries a check that could not be finished again after 2, 10 and 30 minutes, saying why once", async () => {
+it("tries a check that could not be finished again every two minutes, saying why once", async () => {
   const engine = await installed();
   engine.examine.mockImplementation(async ({ notes }) => {
     notes.stage = "making its model request";
@@ -198,7 +198,7 @@ it("tries a check that could not be finished again after 2, 10 and 30 minutes, s
   const { checks, logged, directory } = runner([engine]);
   await checks.lookAhead();
   let tries = 1;
-  for (const wait of [2, 10, 30, 30]) {
+  for (const wait of [2, 2, 2]) {
     await pass(checks, wait * minute - 1_000);
     expect(await checks.placeable(engine)).toBe(false);
     expect(engine.examine).toHaveBeenCalledTimes(tries);
@@ -243,38 +243,19 @@ it("counts its folder not being writable as unfinished", async () => {
   ]);
 });
 
-it("keeps a refused engine on the computer across restarts and looks at it again a day later", async () => {
+it("keeps a refused copy local until replacement or a fresh check on restart", async () => {
   const engine = await installed();
-  engine.examine.mockImplementation(async ({ notes }) => {
-    notes.otherHosts.add("api.example");
-    return { outcome: "refused", reason: "it did not keep to the relay it was given" };
-  });
+  engine.examine.mockResolvedValueOnce({ outcome: "refused", reason: "unsupported" });
   const first = runner([engine]);
   await first.checks.lookAhead();
-  expect(first.logged()).toMatchObject([
-    {
-      outcome: "refused",
-      reason: "it did not keep to the relay it was given",
-      otherHosts: ["api.example"],
-    },
-  ]);
-  const { checks } = runner([engine]);
-  await pass(checks, 23 * 60 * minute);
-  expect(await checks.placeable(engine)).toBe(false);
+  await pass(first.checks, 60 * minute);
+  expect(await first.checks.placeable(engine)).toBe(false);
   expect(engine.examine).toHaveBeenCalledOnce();
-  engine.examine.mockResolvedValue(passed);
-  await pass(checks, 60 * minute);
-  expect(await checks.placeable(engine)).toBe(true);
-});
-
-it("is not held up by a clock that was set back", async () => {
-  const engine = await installed();
-  engine.examine.mockResolvedValueOnce({ outcome: "refused", reason: "no" });
-  const { checks } = runner([engine]);
-  await checks.lookAhead();
-  vi.setSystemTime(Date.now() - 365 * 24 * 60 * minute);
-  await checks.lookAhead();
-  expect(await checks.placeable(engine)).toBe(true);
+  expect(first.logged()).toMatchObject([{ outcome: "refused", reason: "unsupported" }]);
+  const second = runner([engine]);
+  await second.checks.lookAhead();
+  expect(await second.checks.placeable(engine)).toBe(true);
+  expect(engine.examine).toHaveBeenCalledTimes(2);
 });
 
 it("starts no check without the memory for it, and counts the engine's like a run's", async () => {
@@ -393,17 +374,16 @@ it("isolates a sign-in refusal by account and copy until reauthentication or thi
   expect(logged().slice(1)).toMatchObject([
     { outcome: "distrusted", reason: "Worker sign-in refused" },
   ]);
-  await checks.shutdown();
+  checks.signedIn("two");
+  expect(await a.placeable(engine)).toBe(false);
+  checks.signedIn("one");
+  expect(await a.placeable(engine)).toBe(true);
+  a.distrust(engine);
+  await pass(checks, 30 * minute - 1);
+  expect(await a.placeable(engine)).toBe(false);
+  await pass(checks, 1);
+  expect(await a.placeable(engine)).toBe(true);
   const later = runner([engine]).checks;
-  expect(await later.forAccount("one").placeable(engine)).toBe(false);
-  later.signedIn("two");
-  expect(await later.forAccount("one").placeable(engine)).toBe(false);
-  later.signedIn("one");
-  expect(await later.forAccount("one").placeable(engine)).toBe(true);
-  later.forAccount("one").distrust(engine);
-  await pass(later, 30 * minute - 1);
-  expect(await later.forAccount("one").placeable(engine)).toBe(false);
-  await pass(later, 1);
   expect(await later.forAccount("one").placeable(engine)).toBe(true);
   // A renewal that was only slow keeps the account away for as long as it says.
   later.forAccount("one").distrust(engine, minute);
@@ -427,22 +407,18 @@ it("does not hold a failed run of the old copy against an updated one", async ()
   expect(await checks.forAccount("one").placeable(updated)).toBe(true);
 });
 
-it("checks nothing while nothing can be placed, and looks again soon, then every minute", async () => {
+it("does not poll a disabled computer or repeat discovery after a pass", async () => {
   const engine = await installed();
   const { checks, usable } = runner([engine]);
-  usable.mockResolvedValue(undefined);
+  usable.mockResolvedValueOnce(undefined);
   await checks.lookAhead();
-  for (const wait of [5, 10, 20, 40, 60, 60]) {
-    usable.mockClear();
-    await vi.advanceTimersByTimeAsync(wait * 1_000 - 1);
-    expect(usable).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(usable).toHaveBeenCalledOnce();
-  }
+  await vi.advanceTimersByTimeAsync(60 * minute);
+  expect(usable).toHaveBeenCalledOnce();
   expect(engine.examine).not.toHaveBeenCalled();
-  usable.mockResolvedValue([engine]);
-  await vi.advanceTimersByTimeAsync(minute);
-  await vi.waitFor(() => expect(engine.examine).toHaveBeenCalledOnce());
+  await checks.lookAhead();
+  await vi.advanceTimersByTimeAsync(60 * minute);
+  expect(usable).toHaveBeenCalledTimes(2);
+  expect(engine.examine).toHaveBeenCalledOnce();
 });
 
 it("keeps the last pass on disk and in memory through missing versions and unfinished updates", async () => {
