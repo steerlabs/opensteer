@@ -7,23 +7,36 @@ import {
   type HarnessInstanceId,
   type MessageId,
   type RunId,
+  type RunnerId,
   type Thread,
 } from "@opensteer/core";
 import {
   AgentConnectionStore,
   ChannelStore,
+  completeDeploymentAdoption,
+  createDatabase,
   createMemoryPass,
   needsYouPage,
+  recordLeaseRenewed,
+  recordTransferCompleted,
+  settleSealedHomeWork,
   threadContextLineage,
+  threadPathLinks,
   TriggerStore,
   type MemoryPassExecution,
 } from "@opensteer/database";
-import { writeAgentHomeSettings } from "@opensteer/database/test-support/personal";
+import {
+  seedPersonalFixture,
+  writeAgentHomeSettings,
+} from "@opensteer/database/test-support/personal";
 import { startPersonalQueuedRunFixture } from "@opensteer/database/test-support/personal-run";
 import { HarnessIdSchema, ModelSelectionSchema } from "@opensteer/core";
 import {
   describeStore,
+  enrollTestRunner,
+  pendingEvent,
   testContinuationIdentity,
+  testModelSelection,
   testReadyHarnessCatalog,
   type StoreFixture,
   testMessagingRunnerId,
@@ -38,10 +51,18 @@ import {
 import { expect, vi } from "vitest";
 import { MemoryPassService, memoryPassWaitingReason } from "./memory-pass-service.js";
 import { memoryPassScript } from "./memory-pass-script.js";
+import { initializePersonalState } from "../runtime/personal-state.js";
 import { agentInstructionsUnusable } from "../threads/agent-home-files.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import { lastService, serveMcp } from "../mcp/connection-caller.test-support.js";
 const computerZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+async function enableSchedules(f: StoreFixture, runnerId: RunnerId) {
+  await f.database
+    .updateTable("runners")
+    .set({ capabilities: sql`'["automation-script-v1"]'::jsonb` })
+    .where("id", "=", runnerId)
+    .execute();
+}
 async function fixture(
   f: StoreFixture,
   suffix: string,
@@ -58,13 +79,7 @@ async function fixture(
       modelSelection: base.thread.modelSelection,
     },
   });
-  await f.database
-    .updateTable("runners")
-    .set({
-      capabilities: sql`'["automation-script-v1"]'::jsonb`,
-    })
-    .where("id", "=", base.runnerId)
-    .execute();
+  await enableSchedules(f, base.runnerId);
   const catalog = HarnessInstanceCatalogSchema.parse({
     ...testReadyHarnessCatalog(base.harnessInstance.id),
     ...(options.light === false
@@ -102,6 +117,7 @@ function service(
   f: StoreFixture,
   options: {
     off?: boolean;
+    offline?: Thread["environmentId"];
     clock?: import("@opensteer/shared/clock").Clock;
   } = {},
 ) {
@@ -110,7 +126,7 @@ function service(
   );
   const onError = vi.fn();
   const runners = {
-    isAvailable: vi.fn(() => true),
+    isAvailable: vi.fn((id: Thread["environmentId"]) => id !== options.offline),
     canRunHarness: vi.fn(() => true),
     harnessAccessModes: vi.fn(() => ThreadAccessModeSchema.options),
   };
@@ -147,7 +163,7 @@ async function role(
 let nextTickAt = Date.parse("2000-01-01T00:00:00.000Z");
 async function completeRunningTicks(
   f: StoreFixture,
-  base: Awaited<ReturnType<typeof fixture>>,
+  base: { runnerId: RunnerId },
   trigger: Trigger,
 ) {
   const running = await f.database
@@ -174,7 +190,7 @@ async function completeRunningTicks(
     });
   }
 }
-async function tick(f: StoreFixture, base: Awaited<ReturnType<typeof fixture>>, trigger: Trigger) {
+async function tick(f: StoreFixture, base: { runnerId: RunnerId }, trigger: Trigger) {
   // Y11: A schedule skips while an earlier occurrence is still running, so finish prior test ticks first.
   await completeRunningTicks(f, base, trigger);
   const now = new Date(nextTickAt++);
@@ -455,7 +471,479 @@ async function runCaller(
 function wakeText(admitted: Awaited<ReturnType<typeof wake>>) {
   return admitted.message.content.flatMap((part) => (part.type === "text" ? [part.text] : []));
 }
+
+/** Adopt the fixture's database as a restored archive, then register the new Home's Runner. */
+async function moveHome(f: StoreFixture) {
+  const target = { environmentId: createId("environment"), runnerId: createId("runner") };
+  const archiveId = `arc_${crypto.randomUUID()}`;
+  const transferId = `dtr_${crypto.randomUUID()}`;
+  const source = await f.database
+    .selectFrom("deployments")
+    .select(["id", "activeHostInstanceId", "epoch"])
+    .executeTakeFirstOrThrow();
+  // Adoption runs on its own connection before the Host installs Personal mutation hooks.
+  const database = createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 });
+  try {
+    await sql`create table deployment_adoption_in_progress (archive_id text not null)`.execute(
+      database,
+    );
+    await sql`insert into deployment_adoption_in_progress values (${archiveId})`.execute(database);
+    await completeDeploymentAdoption(database, {
+      deploymentId: source.id,
+      archiveCreatedAt: new Date(),
+      source: {
+        hostInstanceId: source.activeHostInstanceId,
+        epoch: source.epoch,
+        verificationKeys: [{ algorithm: "Ed25519", spki: "AAAA" }],
+      },
+      target: {
+        hostInstanceId: createId("hostInstance"),
+        canonicalOrigin: "https://new-home.example.invalid",
+        deploymentShape: { kind: "personal" },
+        environmentId: target.environmentId,
+      },
+      completion: { transferId, completionToken: "test-completion", fromEpoch: source.epoch },
+      links: threadPathLinks,
+    });
+  } finally {
+    await database.destroy();
+  }
+  await enrollTestRunner(f.store, {
+    ...target,
+    createdBy: null,
+    name: "New Home",
+    tokenSuffix: "memory-move",
+  });
+  await enableSchedules(f, target.runnerId);
+  const agentHome = "/new-agent-home";
+  expect(
+    await initializePersonalState(f.database, {
+      environmentId: target.environmentId,
+      agentHome,
+      reportedAgentHome: { computerId: target.runnerId, path: agentHome },
+    }),
+  ).not.toBeNull();
+  expect(
+    await recordTransferCompleted(f.database, { transferId, deploymentCredential: "test" }),
+  ).toBe(true);
+  await recordLeaseRenewed(f.database, {
+    renewedAt: new Date(),
+    leaseUntil: new Date(Date.now() + 60_000),
+  });
+  return target;
+}
+
+async function moveAndChoose(f: StoreFixture, ownerId: Trigger["createdBy"]) {
+  const home = await moveHome(f);
+  const account = await f.store.createHarnessInstance({
+    config: {},
+    driverKind: HarnessIdSchema.parse("native"),
+    environmentId: home.environmentId,
+    name: "Home model",
+    stateKind: "isolated",
+  });
+  await f.recordReadyHarnessCatalog(home.environmentId, account);
+  await f.store.rememberExecutionChoice(ownerId, {
+    selection: {
+      environmentId: home.environmentId,
+      harnessInstanceId: account.id,
+      modelSelection: testModelSelection,
+    },
+  });
+  return { home, account };
+}
+
 describeStore("managed memory passes", (it) => {
+  it("moves only memory after a choice on the new Home and preserves pauses", async ({
+    storeFixture: f,
+  }) => {
+    const old = await fixture(f, "move-memory");
+    await service(f).instance.ensureForPersonal();
+    const light = await role(f, old.userId);
+    const nightly = await role(f, old.userId, "memory-nightly");
+    await f.triggers.setStatus({
+      actorThreadId: null,
+      ownerId: old.userId,
+      triggerId: light.trigger.id,
+      status: "paused",
+    });
+    await f.store.setThreadDone({
+      done: true,
+      idempotencyKey: "done-before-move",
+      requestedBy: old.userId,
+      threadId: light.trigger.anchorThreadId,
+    });
+    const home = await moveHome(f);
+    const account = await f.store.createHarnessInstance({
+      config: {},
+      driverKind: HarnessIdSchema.parse("native"),
+      environmentId: home.environmentId,
+      name: "New Home account",
+      stateKind: "isolated",
+    });
+    await f.recordReadyHarnessCatalog(home.environmentId, account);
+    const { instance, onError } = service(f, { offline: old.environmentId });
+    // Being signed in on the destination computer does not select that account.
+    expect(await instance.reconcileMissing()).toBe("waiting");
+    expect(instance.settled).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    const waiting = await role(f, old.userId, "memory-nightly");
+    expect(waiting.trigger.waitingReason ?? waiting.trigger.pauseReason).toBeTruthy();
+    expect(await f.database.selectFrom("runs").select("id").execute()).toEqual([]);
+
+    const choice = {
+      environmentId: home.environmentId,
+      harnessInstanceId: account.id,
+      modelSelection: testModelSelection,
+    };
+    await f.store.rememberExecutionChoice(old.userId, { selection: choice });
+    expect(await instance.reconcileMissing()).toBe("settled");
+    expect(onError).not.toHaveBeenCalled();
+    const paused = await role(f, old.userId);
+    expect(paused.anchorThread?.doneAt).not.toBeNull();
+    expect(paused.anchorThread?.environmentId).toBe(home.environmentId);
+    expect(paused.trigger).toMatchObject({
+      id: light.trigger.id,
+      anchorThreadId: light.trigger.anchorThreadId,
+      status: "paused",
+    });
+    const current = await role(f, old.userId, "memory-nightly");
+    expect(current.trigger).toMatchObject({
+      id: nightly.trigger.id,
+      anchorThreadId: nightly.trigger.anchorThreadId,
+      status: "active",
+    });
+    expect(current.trigger.waitingReason).toBeNull();
+    expect(current.trigger.nextFireAt).toEqual(nightly.trigger.nextFireAt);
+    expect(current.revision.source).toEqual(nightly.revision.source);
+    expect(current.anchorThread).toMatchObject(choice);
+    expect(
+      await f.database
+        .selectFrom("threads")
+        .select(["environmentId", "harnessInstanceId"])
+        .where("id", "=", old.thread.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ environmentId: old.environmentId, harnessInstanceId: old.harnessInstance.id });
+
+    // A real scheduled occurrence now dispatches on Home even with the former computer offline.
+    const due = await tick(f, home, current.trigger);
+    const execution = await instance.admissionSelection(due.occurrence.id, current.anchorThread!);
+    expect(execution?.harnessInstanceId).toBe(account.id);
+    const admitted = await wake(f, current.trigger, due.occurrence.id, "after-move", execution);
+    expect(admitted.command).toMatchObject({ environmentId: home.environmentId });
+    expect(admitted.run).toMatchObject({
+      environmentId: home.environmentId,
+      harnessInstanceId: account.id,
+      threadId: nightly.trigger.anchorThreadId,
+    });
+  });
+
+  it("skips an unsent memory script on adoption and holds both scheduled and manual starts on the old computer", async ({
+    storeFixture: f,
+  }) => {
+    const old = await fixture(f, "move-script");
+    await service(f).instance.ensureForPersonal();
+    const { trigger } = await role(f, old.userId, "memory-nightly");
+    const manual = { actorThreadId: null, ownerId: old.userId, triggerId: trigger.id };
+    const unsent = await f.triggers.enqueueManual(manual);
+    const claimed = await f.triggers.enqueueManual({
+      ...manual,
+      triggerId: (await role(f, old.userId)).trigger.id,
+    });
+    await f.store.claimCommand(claimed.commandId, "script-in-transit");
+    await moveHome(f);
+    expect(
+      await f.database
+        .selectFrom("triggerOccurrences")
+        .select("status")
+        .where("id", "=", unsent.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ status: "canceled" });
+    expect(
+      await f.database
+        .selectFrom("commands")
+        .select("status")
+        .where("id", "=", unsent.commandId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ status: "failed" });
+    expect(
+      await f.database
+        .selectFrom("triggerOccurrences")
+        .select("status")
+        .where("id", "=", claimed.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ status: "unknown" });
+    // The deadline loop can run before the first reconciliation.
+    const now = new Date(nextTickAt++);
+    await f.database
+      .updateTable("triggers")
+      .set({ nextFireAt: now })
+      .where("id", "=", trigger.id)
+      .execute();
+    expect(await f.triggers.nextScheduleAt()).toBeNull();
+    expect(await f.triggers.claimDueSchedules(now)).toMatchObject({
+      occurrences: [],
+      failures: [],
+      changed: false,
+    });
+    await expect(f.triggers.enqueueManual(manual)).rejects.toThrow("waiting to move");
+    await expect(f.triggers.loadDispatchContext(unsent.commandId)).rejects.toThrow(
+      "waiting to move",
+    );
+    expect((await role(f, old.userId, "memory-nightly")).trigger.nextFireAt).toBe(
+      now.toISOString(),
+    );
+
+    // An older adoption can leave a pending script for the live Host to
+    // retire. This is the same skip, never an owner's cancellation.
+    const readScript = () =>
+      f.database
+        .selectFrom("triggerOccurrences")
+        .innerJoin("commands", "commands.id", "triggerOccurrences.commandId")
+        .select([
+          "triggerOccurrences.status",
+          "triggerOccurrences.error",
+          "commands.status as commandStatus",
+          "commands.lastError",
+        ])
+        .where("triggerOccurrences.id", "=", unsent.id)
+        .executeTakeFirstOrThrow();
+    const skipped = await readScript();
+    expect(skipped).toMatchObject({
+      status: "canceled",
+      error: { code: "home_moved" },
+      commandStatus: "failed",
+      lastError: { code: "home_moved" },
+    });
+    await f.database
+      .updateTable("triggerOccurrences")
+      .set({ status: "pending", completedAt: null, error: null })
+      .where("id", "=", unsent.id)
+      .execute();
+    await f.database
+      .updateTable("commands")
+      .set({ status: "pending", lastError: null })
+      .where("id", "=", unsent.commandId)
+      .execute();
+    const s = service(f, { offline: old.environmentId });
+    expect(await s.instance.reconcileMissing()).toBe("waiting");
+    expect(s.onError).not.toHaveBeenCalled();
+    expect(await readScript()).toEqual(skipped);
+  });
+
+  it("retires a queued memory turn without replaying it or moving its provider session", async ({
+    storeFixture: f,
+  }) => {
+    const old = await fixture(f, "move-turn");
+    await service(f).instance.ensureForPersonal();
+    const { trigger } = await role(f, old.userId, "memory-nightly");
+    const started = await tick(f, old, trigger);
+    const admitted = await wake(f, trigger, started.occurrence.id, "before-move");
+    if (!admitted.run || !admitted.command) throw new Error("Expected a queued memory turn");
+    await completeRunningTicks(f, old, trigger);
+    const { home, account } = await moveAndChoose(f, old.userId);
+    const s = service(f, { offline: old.environmentId });
+    expect(
+      await f.database
+        .selectFrom("runs")
+        .select(["status", "environmentId"])
+        .where("id", "=", admitted.run.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ status: "interrupted", environmentId: old.environmentId });
+    expect(await s.instance.reconcileMissing()).toBe("settled");
+    expect(s.onError).not.toHaveBeenCalled();
+    const current = await role(f, old.userId, "memory-nightly");
+    expect(current.anchorThread?.environmentId).toBe(home.environmentId);
+    expect(
+      await f.database
+        .selectFrom("providerSessions")
+        .select(["active", "harnessInstanceId"])
+        .where("threadId", "=", trigger.anchorThreadId)
+        .where("active", "=", true)
+        .execute(),
+    ).toEqual([{ active: true, harnessInstanceId: account.id }]);
+    expect(
+      await f.database
+        .selectFrom("commands")
+        .select("id")
+        .where("id", "=", admitted.command.id)
+        .where("status", "in", ["pending", "dispatched"])
+        .execute(),
+    ).toEqual([]);
+  });
+
+  for (const stage of ["seal", "adoption"]) {
+    it(`retires an unbound memory claim at ${stage} without waiting for impossible Stop proof`, async ({
+      storeFixture: f,
+    }) => {
+      const old = await fixture(f, "move-claimed");
+      await service(f).instance.ensureForPersonal();
+      const { trigger } = await role(f, old.userId, "memory-nightly");
+      const started = await tick(f, old, trigger);
+      const admitted = await wake(f, trigger, started.occurrence.id, "before-move");
+      if (!admitted.run || !admitted.command) throw new Error("Expected a queued memory turn");
+      await completeRunningTicks(f, old, trigger);
+      expect(
+        await f.store.claimCommand(admitted.command.id, "claim-before-binding"),
+      ).not.toBeNull();
+      if (stage === "seal") {
+        await settleSealedHomeWork(f.database, {
+          links: threadPathLinks,
+          liveOperationIds: new Set(),
+        });
+      }
+      const { home } = await moveAndChoose(f, old.userId);
+      expect(await f.store.readThreadUnconfirmedStop(trigger.anchorThreadId)).toBeNull();
+      expect(
+        await f.database
+          .selectFrom("runs")
+          .select(["status", "environmentId", "bindingGeneration"])
+          .where("id", "=", admitted.run.id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({
+        status: "interrupted",
+        environmentId: old.environmentId,
+        bindingGeneration: null,
+      });
+      const s = service(f, { offline: old.environmentId });
+      expect(await s.instance.reconcileMissing()).toBe("settled");
+      expect(s.onError).not.toHaveBeenCalled();
+      expect((await role(f, old.userId, "memory-nightly")).anchorThread?.environmentId).toBe(
+        home.environmentId,
+      );
+    });
+  }
+
+  it("moves a paused memory worker on late Stop proof without another registration or Run", async ({
+    storeFixture: f,
+  }) => {
+    const old = await fixture(f, "move-busy");
+    await service(f).instance.ensureForPersonal();
+    const { trigger } = await role(f, old.userId, "memory-nightly");
+    const started = await tick(f, old, trigger);
+    const admitted = await wake(f, trigger, started.occurrence.id, "before-move");
+    if (!admitted.run || !admitted.command) throw new Error("Expected a queued memory turn");
+    await completeRunningTicks(f, old, trigger);
+    const attempt = await startPersonalQueuedRunFixture(f.store, admitted.run.id);
+    await f.triggers.setStatus({
+      actorThreadId: null,
+      ownerId: old.userId,
+      triggerId: trigger.id,
+      status: "paused",
+    });
+    const { home, account } = await moveAndChoose(f, old.userId);
+    const s = service(f, { offline: old.environmentId });
+    const unsubscribe = f.observePersonalReactions({
+      notice: () => {},
+      reaction: (reaction) => s.instance.observe(reaction),
+    });
+    try {
+      s.instance.wake();
+      await s.instance.idle();
+      expect(s.instance.settled).toBe(false);
+      expect((await role(f, old.userId, "memory-nightly")).anchorThread?.environmentId).toBe(
+        old.environmentId,
+      );
+      expect((await role(f, old.userId)).anchorThread?.environmentId).toBe(home.environmentId);
+      expect(await f.store.readThreadUnconfirmedStop(trigger.anchorThreadId)).toMatchObject({
+        runId: admitted.run.id,
+        runnerId: old.runnerId,
+        runnerBootId: attempt.runnerBootId,
+      });
+
+      // Registration completed first. The original Runner then proves the
+      // Stop on this same boot. Its old Run has already emitted runFinished.
+      await f.store.commitRunnerEvent({
+        environmentId: old.environmentId,
+        runnerId: old.runnerId,
+        runnerBootId: attempt.runnerBootId,
+        verifiedContainment: true,
+        event: pendingEvent({
+          type: "run.interrupted",
+          bindingGeneration: attempt.bindingGeneration,
+          ordinal: 1,
+          data: { status: "interrupted" },
+          environmentId: old.environmentId,
+          runId: admitted.run.id,
+          threadId: trigger.anchorThreadId,
+        }),
+      });
+      await s.instance.idle();
+      expect(s.onError).not.toHaveBeenCalled();
+      expect(await f.store.readThreadUnconfirmedStop(trigger.anchorThreadId)).toBeNull();
+      expect(s.instance.settled).toBe(true);
+      const current = await role(f, old.userId, "memory-nightly");
+      expect(current.trigger).toMatchObject({
+        id: trigger.id,
+        anchorThreadId: trigger.anchorThreadId,
+        status: "paused",
+        waitingReason: null,
+      });
+      expect(current.anchorThread).toMatchObject({
+        environmentId: home.environmentId,
+        harnessInstanceId: account.id,
+      });
+      expect(
+        await f.database
+          .selectFrom("runs")
+          .select(["id", "status", "environmentId"])
+          .where("threadId", "=", trigger.anchorThreadId)
+          .execute(),
+      ).toEqual([{ id: admitted.run.id, status: "interrupted", environmentId: old.environmentId }]);
+    } finally {
+      unsubscribe();
+      await s.instance.close();
+    }
+  });
+
+  it("waits for a Home choice after a Linux-first task and remembers it across later Linux tasks", async ({
+    storeFixture: f,
+  }) => {
+    const home = await seedPersonalFixture(f.database, "/agent-home");
+    await enableSchedules(f, home.runnerId);
+    async function choiceOn(environmentId: Thread["environmentId"]) {
+      const account = await f.store.createHarnessInstance({
+        config: {},
+        driverKind: HarnessIdSchema.parse("native"),
+        environmentId,
+        name: "Personal",
+        stateKind: "isolated",
+      });
+      await f.store.recordHarnessCatalogs({
+        environmentId,
+        catalogs: [testReadyHarnessCatalog(account.id)],
+        expectedRevisions: new Map([[account.id, account.runtimeRevision]]),
+      });
+      return { environmentId, harnessInstanceId: account.id, modelSelection: testModelSelection };
+    }
+    const local = await choiceOn(home.environmentId);
+    const linux = await choiceOn(
+      await f.store.createEnvironment({ kind: "local", name: "Linux workspace" }),
+    );
+    const { instance, onError } = service(f);
+    await f.store.rememberExecutionChoice(home.userId, { selection: linux });
+    // A ready account on the Home alone is not a choice to use it.
+    expect(await instance.reconcileMissing()).toBe("waiting");
+    expect(onError).not.toHaveBeenCalled();
+    expect(await f.database.selectFrom("triggers").select("id").execute()).toEqual([]);
+
+    await f.store.rememberExecutionChoice(home.userId, { selection: local });
+    await f.store.rememberExecutionChoice(home.userId, { selection: linux });
+    expect(await instance.reconcileMissing()).toBe("settled");
+    expect((await role(f, home.userId)).anchorThread).toMatchObject(local);
+    const nightly = await role(f, home.userId, "memory-nightly");
+    expect(nightly.anchorThread).toMatchObject(local);
+    const run = await tick(f, home, nightly.trigger);
+    expect(
+      await instance.admissionSelection(run.occurrence.id, nightly.anchorThread!),
+    ).toMatchObject({
+      harnessInstanceId: local.harnessInstanceId,
+      modelSelection: local.modelSelection,
+    });
+    expect((await f.store.getExecutionPreferences(home.userId)).history[0]).toEqual(linux);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it("regenerates changed system programs through a new revision on start", async ({
     storeFixture: f,
   }) => {
@@ -2383,6 +2871,189 @@ describeStore("managed memory passes", (it) => {
       status: "paused",
       pauseReason: "Memory is off at your request.",
     });
+  });
+
+  it.for([
+    ["missing account", 0, "personal", true],
+    ["missing account on self-host", 0, "local", false],
+    ["missing account on a legacy Home", 0, "legacy", false],
+    ["transient model error", 1, "personal", false],
+    ["repeated model error", 2, "personal", true],
+  ] as const)(
+    "delays only quiet managed retries after %s",
+    async ([, failures, target, defer], { storeFixture: f }) => {
+      const base = await fixture(f, "managed-retries");
+      const s = service(f);
+      await s.instance.ensureForPersonal();
+      const { trigger: light, anchorThread } = await role(f, base.userId);
+      if (failures === 0) {
+        const { occurrence } = await tick(f, base, light);
+        await writeAgentHomeSettings(f.database, {
+          backgroundModels: { excludedAccounts: [base.harnessInstance.id] },
+        });
+        await expect(s.instance.admissionSelection(occurrence.id, anchorThread!)).rejects.toThrow(
+          MANAGED_MEMORY_WAKE_SKIPPED,
+        );
+      } else {
+        for (let attempt = 0; attempt < failures; attempt++) {
+          const { occurrence } = await tick(f, base, light);
+          const accepted = await wake(f, light, occurrence.id, "failed-" + attempt);
+          await finish(f, accepted.run!, "failed");
+        }
+      }
+      await completeRunningTicks(f, base, light);
+      const managed =
+        target === "local"
+          ? f.triggers
+          : new TriggerStore(f.database, {
+              skipQuietLightSchedules: true,
+              deferQuietMemoryRetries: target === "personal",
+            });
+      const claim = async (at: Date) => {
+        await f.database
+          .updateTable("triggers")
+          .set({ nextFireAt: at })
+          .where("id", "=", light.id)
+          .execute();
+        const result = await managed.claimDueSchedules(at);
+        expect(result.failures).toEqual([]);
+        return result.occurrences.filter((o) => o.triggerId === light.id);
+      };
+      const now = new Date();
+      expect(await claim(now)).toHaveLength(defer ? 0 : 1);
+      if (!defer) return;
+      if (failures === 0) {
+        // The Home retries at a bounded interval even if personal tasks are quiet.
+        expect(await claim(new Date(now.getTime() + 2 * 60 * 60 * 1000))).toHaveLength(1);
+      } else {
+        const task = await f.startRunFixture("new-after-failure");
+        await finish(f, task.run, "completed");
+        expect(await claim(new Date())).toHaveLength(1);
+      }
+    },
+  );
+
+  it("keeps all unread work through a quiet retry delay and releases it on new activity", async ({
+    storeFixture: f,
+  }) => {
+    const base = await fixture(f, "managed-retry-history");
+    await service(f).instance.ensureForPersonal();
+    const { trigger: light } = await role(f, base.userId);
+    const managed = new TriggerStore(f.database, {
+      skipQuietLightSchedules: true,
+      deferQuietMemoryRetries: true,
+    });
+    const baseline = await wake(
+      f,
+      light,
+      (await tick(f, base, light)).occurrence.id,
+      "before-errors",
+    );
+    await finish(f, baseline.run!, "completed");
+    await delivered(f, base, base.thread.id, "before-retry");
+    for (const key of ["failure", "retry"]) {
+      const attempt = await wake(f, light, (await tick(f, base, light)).occurrence.id, key);
+      await finish(f, attempt.run!, "failed");
+    }
+    await completeRunningTicks(f, base, light);
+    const due = async () => {
+      const now = new Date();
+      await f.database
+        .updateTable("triggers")
+        .set({ nextFireAt: now })
+        .where("id", "=", light.id)
+        .execute();
+      const result = await managed.claimDueSchedules(now);
+      expect(result.failures).toEqual([]);
+      return result.occurrences.filter((o) => o.triggerId === light.id);
+    };
+    expect(await due()).toEqual([]);
+    await delivered(f, base, base.thread.id, "after-retry");
+    const claims = await due();
+    expect(claims).toHaveLength(1);
+    const occurrence = claims[0]!;
+    await f.store.claimCommand(occurrence.commandId, "retry-dispatch");
+    await managed.startExecution({
+      commandId: occurrence.commandId,
+      runnerBootId: "retry-boot",
+      runnerId: base.runnerId,
+    });
+    const resumed = await wake(f, light, occurrence.id, "after-errors");
+    const text = wakeText(resumed).join("\n");
+    expect(text).toContain(`Run ${baseline.run!.id}`);
+    expect(text).toContain(`taskId ${base.thread.id}, 2 new messages`);
+  });
+
+  it("advances a quiet managed timer without starting a Runner and keeps source checks and nightly work", async ({
+    storeFixture: f,
+  }) => {
+    const base = await fixture(f, "managed-quiet");
+    const s = service(f);
+    await s.instance.ensureForPersonal();
+    const light = (await role(f, base.userId, "memory-light")).trigger;
+    const nightly = (await role(f, base.userId, "memory-nightly")).trigger;
+    const first = await tick(f, base, light);
+    const firstWake = await wake(f, light, first.occurrence.id, "initial-wake");
+    await finish(f, firstWake.run!, "completed");
+    await completeRunningTicks(f, base, light);
+    const managed = new TriggerStore(f.database, { skipQuietLightSchedules: true });
+    const due = (trigger: Trigger, now: Date) =>
+      f.database
+        .updateTable("triggers")
+        .set({ nextFireAt: now })
+        .where("id", "=", trigger.id)
+        .execute();
+    const now = new Date();
+    await due(light, now);
+    const claims = await Promise.all([
+      managed.claimDueSchedules(now),
+      managed.claimDueSchedules(now),
+    ]);
+    expect(claims.flatMap((claim) => claim.failures)).toEqual([]);
+    expect(claims.flatMap((claim) => claim.occurrences)).toEqual([]);
+    expect(claims.filter((claim) => claim.changed)).toHaveLength(1);
+    expect(
+      (
+        await f.database
+          .selectFrom("triggers")
+          .select("nextFireAt")
+          .where("id", "=", light.id)
+          .executeTakeFirstOrThrow()
+      ).nextFireAt!.getTime(),
+    ).toBeGreaterThan(now.getTime());
+    const later = new Date(now.getTime() + 2 * 60 * 60 * 1000);
+    await due(light, later);
+    await due(nightly, later);
+    const check = await managed.claimDueSchedules(later);
+    expect(check.failures).toEqual([]);
+    expect(check.occurrences.map((occurrence) => occurrence.triggerId).sort()).toEqual(
+      [light.id, nightly.id].sort(),
+    );
+  });
+
+  it("dispatches a managed light pass as soon as a private task changes", async ({
+    storeFixture: f,
+  }) => {
+    const base = await fixture(f, "managed-active");
+    await service(f).instance.ensureForPersonal();
+    const light = (await role(f, base.userId, "memory-light")).trigger;
+    const first = await tick(f, base, light);
+    const firstWake = await wake(f, light, first.occurrence.id, "first-activity");
+    await finish(f, firstWake.run!, "completed");
+    await completeRunningTicks(f, base, light);
+    const changed = await f.startRunFixture("managed-new");
+    await finish(f, changed.run, "completed");
+    const now = new Date();
+    await f.database
+      .updateTable("triggers")
+      .set({ nextFireAt: now })
+      .where("id", "=", light.id)
+      .execute();
+    const claim = await new TriggerStore(f.database, {
+      skipQuietLightSchedules: true,
+    }).claimDueSchedules(now);
+    expect(claim.failures).toEqual([]);
+    expect(claim.occurrences.map((o) => o.triggerId)).toContain(light.id);
   });
 
   it("bypasses the 2-hour quiet skip on manual run_now and returns skipped on quiet scheduled wakes (T13)", async ({

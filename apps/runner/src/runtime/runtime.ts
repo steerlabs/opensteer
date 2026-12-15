@@ -31,6 +31,15 @@ import {
 import { selectEnvironment } from "@opensteer/shared/userEnvironment";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { randomUUID } from "node:crypto";
+import { RunMeasurements } from "../workers/run-measurements.js";
+import { LocalGroups } from "../workers/run-memory.js";
+import {
+  WorkerPlacement,
+  pccPrivateRoot,
+  type PlacedRun,
+  type WorkerEnd,
+} from "../workers/worker-placement.js";
+import { EngineChecks } from "../workers/engine-checks.js";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -96,6 +105,9 @@ import {
   type HarnessSharedEngineLaunch,
   type HarnessSession,
   type ResolvedAttachment,
+  signInRenewalsUnderWay,
+  type WorkerEngine,
+  workerRunEnvironment,
 } from "@opensteer/harness";
 import {
   backgroundTextAttemptsPerRunner,
@@ -264,6 +276,7 @@ export interface RunnerRuntimeOptions {
   /** Proves each execution's processes gone; built from the boot and data directory when omitted. */
   readonly containment?: ExecutionContainment;
   /** Whether this Runner's startup reap verified that all earlier boots' processes are gone. */
+  readonly runnerId?: string;
   readonly earlierBootsContained?: boolean;
   /** The Runner's whole data directory: the root model-executed tools must never read. */
   readonly dataDirectory: string;
@@ -540,10 +553,11 @@ type ExecutionEndReport = Extract<
 >;
 
 interface UnverifiedRunEnd {
-  /** A shared engine's stop that had not settled when the Run ended. */
+  /** An engine stop or worker release that has not settled yet. */
   readonly engineStopped?: { readonly done: boolean };
   readonly journalUndeliverable?: true;
-  readonly scope: string;
+  /** An earlier boot has no live local execution scope. */
+  readonly scope?: string;
   readonly report: Extract<ExecutionEndReport, { type: "runner.event" }>;
 }
 
@@ -571,6 +585,15 @@ const liveMaxInFlightBytes = 256 * 1_024;
 /** Wrapper bytes for `{"event":<json>,"type":"runner.event"}` minus the NDJSON newline. */
 const runnerEventEnvelopeOverheadBytes = 30;
 const runtimeTaskStopWaitMs = 30_000;
+/**
+ * How long from being asked to stop the Runner lets a renewal of a sign-in
+ * finish. Most take well under a second; with a slow sign-in service Claude may
+ * take 40. What stops the Runner must allow for more: systemd's unit on a PCC
+ * computer, the Home's compose file, and the desktop app, which allows this
+ * much longer once the Runner says that it is finishing one.
+ */
+const signInRenewalStopWaitMs = 45_000;
+export const runnerFinishingSignInMs = signInRenewalStopWaitMs + 5_000;
 /** How long a stopped Run's engine gets to wind down before the Runner ends its processes. */
 const executionStopGraceMs = 3_000;
 /**
@@ -610,6 +633,7 @@ export class RunnerRuntime {
   readonly #attachmentCache: AttachmentCache | undefined;
   readonly #agentSkills: AgentSkillBundle;
   readonly #browserHarnessExecutable: string;
+  readonly #nodeExecutable: string;
   readonly #dataDirectory: string;
   readonly #imageStore: ReturnType<typeof createToolImageStore>;
   #messagingWorkRoot: Promise<string> | undefined;
@@ -656,6 +680,14 @@ export class RunnerRuntime {
   readonly #unprovenLastResortMs: number;
   readonly #machineAccess: RunnerRuntimeOptions["machineAccess"];
   readonly #privateStateDirectory: string;
+  readonly #workers: WorkerPlacement | undefined;
+  readonly #engineChecks: EngineChecks | undefined;
+  readonly #localGroups = new LocalGroups();
+  readonly workerRecovery: Promise<void> | undefined;
+
+  get pendingEarlierStops() {
+    return [...this.#unverifiedRunEnds.values()].filter((end) => !end.scope);
+  }
   readonly #voice: VoiceCalls;
   readonly #modelServerHome: string | undefined;
   readonly #projectContinuationIdentity: ProviderContinuationIdentityProjector;
@@ -718,6 +750,10 @@ export class RunnerRuntime {
   /** Records whether the connected Host confirmed `run.retry` support on `host.welcome`. */
   setHostRunRetryEvents(supported: boolean): void {
     this.#hostSupportsRunRetry = supported;
+  }
+  #hostSupportsRunPlacement = false;
+  setHostRunPlacement(supported: boolean) {
+    this.#hostSupportsRunPlacement = supported;
   }
   #hostSupportsRunWorking = true;
   /** Records whether the connected Host confirmed `runner.run-working` support on `host.welcome`. */
@@ -871,6 +907,8 @@ export class RunnerRuntime {
   > &
     Partial<Pick<WatchSupervisor, "stopAttempt">>;
   #draining = false;
+  /** Until when, by `performance.now()`, a Runner that is stopping lets a renewal finish. */
+  #renewalsEndBy: number | undefined;
   readonly #activityListeners = new Set<() => void>();
 
   constructor(options: RunnerRuntimeOptions) {
@@ -887,6 +925,7 @@ export class RunnerRuntime {
     this.#attachmentCache = options.attachmentCache;
     this.#agentSkills = options.agentSkills;
     this.#browserHarnessExecutable = resolve(options.browserHarnessExecutable);
+    this.#nodeExecutable = options.nodeExecutable ?? process.execPath;
     this.#dataDirectory = resolve(options.dataDirectory);
     this.#nativeFsHelperBinary = options.nativeFsHelperBinary;
     this.#imageStore = createToolImageStore(this.#dataDirectory);
@@ -976,9 +1015,40 @@ export class RunnerRuntime {
       (options.machineFacts?.availableMemoryBytes
         ? () => options.machineFacts!.availableMemoryBytes!()
         : undefined);
+    const memoryBytes = () => options.machineFacts?.totalMemoryBytes?.() ?? runnerMemoryBytes();
+    this.#workers = WorkerPlacement.onComputer(
+      options.runnerId ?? options.environmentId,
+      this.#dataDirectory,
+      availableMemory,
+      (message) => this.#logger?.error(message),
+      (event, fields) => this.#logger?.info(event, fields),
+      memoryBytes,
+    );
+    this.#engineChecks =
+      this.#workers &&
+      new EngineChecks({
+        directory: join(
+          pccPrivateRoot() ?? join(this.#dataDirectory, "private"),
+          "engine-checks",
+          options.runnerId ?? options.environmentId,
+        ),
+        containment: this.#containment,
+        workers: this.#workers,
+        engines: () => this.#workerEngines(),
+        log: (event, fields) => this.#logger?.info(event, fields),
+      });
+    this.workerRecovery = this.#workers
+      ?.sweep(({ runId, threadId, bindingGeneration }, proof) => {
+        this.#unverifiedRunEnds.set(`${runId}:${bindingGeneration}`, {
+          engineStopped: settledFlag(proof),
+          report: this.#stopReceipt({ runId, threadId, bindingGeneration }, 0),
+        });
+        this.#holdUncontainedThread(threadId, runId, undefined, proof);
+      })
+      .catch(() => this.#logger?.error("PCC worker recovery failed"));
     this.#warm = new WarmEnginePool({
       ...(availableMemory ? { availableMemory } : {}),
-      maxIdle: warmEngineIdleCap(runnerMemoryBytes()),
+      maxIdle: warmEngineIdleCap(memoryBytes()),
       retire: async (engine) => {
         await this.#retireWarmEngine(engine);
       },
@@ -996,7 +1066,9 @@ export class RunnerRuntime {
       this.#triggerPrograms.size === 0 &&
       this.#backgroundText.size === 0 &&
       this.#harnessAuthenticationStartups.size === 0 &&
-      this.#installationTasks.size === 0
+      this.#installationTasks.size === 0 &&
+      // Stopped, or put to sleep, during one, this computer could lose the sign-in.
+      signInRenewalsUnderWay().length === 0
     );
   }
 
@@ -1669,6 +1741,28 @@ export class RunnerRuntime {
       );
     });
     await this.#harnesses.reconcileInstances(definitions);
+    void this.#engineChecks?.lookAhead();
+  }
+
+  /** The engines of this computer's accounts whose subscription Runs a worker could take now. */
+  async #workerEngines(): Promise<readonly WorkerEngine[] | undefined> {
+    if (!this.#workers?.enabled()) return undefined;
+    const engines = await Promise.all(
+      this.#harnesses.listInstances().map(async ({ definition }) => {
+        // An installer replacing the engine has it looked at again once it is done.
+        if (this.#driverMaintenance.has(definition.driverKind)) return undefined;
+        try {
+          const options = await this.#providerStateOptions(definition.driverKind);
+          const { providerState } = await prepareHarnessProviderState(definition, options);
+          const adapter = await this.#harnesses.adapter(definition.id);
+          return await adapter.workerEngine?.({ environment: options.environment, providerState });
+        } catch {
+          // Its own inspection says what is wrong with the account.
+          return undefined;
+        }
+      }),
+    );
+    return engines.filter((engine) => engine !== undefined);
   }
 
   /** Whether this process has admitted work on one profile. */
@@ -1954,6 +2048,7 @@ export class RunnerRuntime {
             methodId: request.methodId,
             state: { status: "ready" },
           });
+          this.#engineChecks?.signedIn(harness.id);
           return;
         }
         const entry: HarnessAuthenticationEntry = {
@@ -2026,6 +2121,7 @@ export class RunnerRuntime {
       ...(entry.methodId ? { methodId: entry.methodId } : {}),
       state,
     });
+    if (state.status === "ready") this.#engineChecks?.signedIn(harnessInstanceId);
   }
 
   #failAuthentication(
@@ -2231,8 +2327,16 @@ export class RunnerRuntime {
     >,
     sink: RunnerMessageSink,
   ): Promise<CommandDecision> {
-    if (command.stop?.bootId !== this.#bootId)
+    if (command.stop?.bootId !== this.#bootId) {
+      if (command.type === "run.interrupt") {
+        const pending = this.#unverifiedRunEnds.get(
+          `${command.runId}:${command.bindingGeneration}`,
+        );
+        if (pending && !pending.scope && pending.report.event.threadId === command.threadId)
+          return { status: "accepted", stopState: "still-ending" };
+      }
       return { status: "accepted", stopState: "never-seen" };
+    }
     if (command.type === "watch.reconcile") {
       const stop = command.stop!;
       return {
@@ -2486,6 +2590,7 @@ export class RunnerRuntime {
         this.#publishPendingHarnessCatalogInvalidations(sink),
       ]);
       this.#driverMaintenance.delete(driverKind);
+      void this.#engineChecks?.lookAhead();
     }
   }
 
@@ -2663,6 +2768,7 @@ export class RunnerRuntime {
         this.#publishPendingHarnessCatalogInvalidations(sink),
       ]);
       this.#driverMaintenance.delete(driverKind);
+      void this.#engineChecks?.lookAhead();
       if (notifyEnginesChanged) {
         for (const listener of this.#enginesChangedListeners) {
           try {
@@ -2758,7 +2864,7 @@ export class RunnerRuntime {
   #holdUncontainedThread(
     threadId: ThreadId,
     runId: RunId | null,
-    executionId: string,
+    executionId: string | undefined,
     engineStopping?: Promise<void>,
     lastResort?: () => Promise<void>,
   ): void {
@@ -2773,7 +2879,7 @@ export class RunnerRuntime {
     );
     const existing = this.#uncontainedThreads.get(threadId);
     const scopes = existing ? new Set(existing.scopes) : new Set<string>();
-    scopes.add(executionId);
+    if (executionId) scopes.add(executionId);
     const engineStops = existing
       ? new Set(existing.engineStops)
       : new Set<{
@@ -2934,7 +3040,9 @@ export class RunnerRuntime {
     for (const [key, pending] of this.#unverifiedRunEnds.entries()) {
       if (pending.report.event.threadId !== threadId) continue;
       matchedUnverified = true;
-      const proof = await this.#containment.terminate(pending.scope).catch(() => "unknown");
+      const proof = pending.scope
+        ? await this.#containment.terminate(pending.scope).catch(() => "unknown")
+        : "proven";
       if (proof !== "proven" || pending.engineStopped?.done === false) {
         stillUnproven = true;
         continue;
@@ -2945,6 +3053,29 @@ export class RunnerRuntime {
     // A Runner whose in-memory maps hold no record of the attempt has no evidence
     // about it unless this Runner's own startup reap verified earlier boots are gone.
     return { proven: this.#earlierBootsContained };
+  }
+
+  #stopReceipt(
+    {
+      runId,
+      threadId,
+      bindingGeneration,
+    }: { runId: RunId; threadId: ThreadId; bindingGeneration: number },
+    ordinal: number,
+  ): UnverifiedRunEnd["report"] {
+    return {
+      type: "runner.event",
+      event: PendingAgentEventV2Schema.parse({
+        type: "run.interrupted",
+        data: { status: "interrupted" },
+        runId,
+        threadId,
+        bindingGeneration,
+        environmentId: this.#environmentId,
+        ordinal,
+        emittedAt: new Date().toISOString(),
+      }),
+    };
   }
 
   #flushUnverifiedRunEnds(threadId: ThreadId): void {
@@ -3149,7 +3280,7 @@ export class RunnerRuntime {
     { readonly type: "runner.executions.attach" }
   >["executions"] {
     this.#attachRequestedAt = this.#executionNow();
-    return [...this.#runs.values(), ...this.#settledRuns.values()]
+    const executions = [...this.#runs.values(), ...this.#settledRuns.values()]
       .filter(({ journal }) => !journal.discarded)
       .map(({ command: { context }, journal }) => ({
         bindingGeneration: context.bindingGeneration,
@@ -3159,6 +3290,22 @@ export class RunnerRuntime {
         terminal: journal.terminal !== null,
         threadId: context.threadId,
       }));
+    // Recovered stops have no journal in this boot. Include their attempt
+    // identity so an interrupted update cannot redispatch a still-live Run.
+    for (const {
+      report: { event },
+    } of this.pendingEarlierStops) {
+      const { runId, threadId, bindingGeneration, environmentId } = event;
+      executions.push({
+        runId,
+        threadId,
+        bindingGeneration,
+        environmentId,
+        terminal: true,
+        nextOrdinal: 0,
+      });
+    }
+    return executions;
   }
 
   /**
@@ -3524,7 +3671,12 @@ export class RunnerRuntime {
       beforeOrdinal: journal.events.nextOrdinal,
       done: done.resolve,
       send: async () => {
-        for (const items of batches) {
+        for (const batch of batches) {
+          // A new connection may be to an older Home with a strict live schema.
+          const items = this.#hostSupportsRunPlacement
+            ? batch
+            : batch.filter((item) => item.stream !== "placement");
+          if (!items.length) continue;
           if (journal.delivery !== delivery || this.#connection !== delivery.connection) return;
           const report: RunnerOperationalReport = {
             bindingGeneration: context.bindingGeneration,
@@ -3824,6 +3976,9 @@ export class RunnerRuntime {
 
   #stopWorkForShutdown(): void {
     this.#draining = true;
+    this.#renewalsEndBy ??= performance.now() + signInRenewalStopWaitMs;
+    void this.#workers?.shutdown();
+    void this.#engineChecks?.shutdown();
     for (const active of this.#runs.values()) {
       if (active.shutdown) continue;
       active.shutdown = true;
@@ -3832,6 +3987,20 @@ export class RunnerRuntime {
     }
     for (const active of this.#triggerPrograms.values()) {
       active.abort.abort(new Error("Runner is shutting down"));
+    }
+  }
+
+  /**
+   * An engine that is renewing a sign-in ends with this Runner, and what its
+   * provider had just issued would be lost with it. It has been finishing
+   * beside the rest of the shutdown, and its time counts from the start of that.
+   */
+  async #renewalsFinished(): Promise<void> {
+    for (;;) {
+      const underWay = signInRenewalsUnderWay();
+      const leftMs = (this.#renewalsEndBy ?? 0) - performance.now();
+      if (underWay.length === 0 || leftMs <= 0) return;
+      await settlesWithin(underWay, leftMs);
     }
   }
 
@@ -3847,6 +4016,8 @@ export class RunnerRuntime {
     this.#installationLifetime.abort(new Error("Runner is shutting down"));
     const runs = [...this.#runs.values(), ...this.#settledRuns.values()];
     await Promise.allSettled([
+      this.workerRecovery,
+      this.#workers?.shutdown(),
       voiceClosed,
       appsClosed,
       ...[...this.#runs.values(), ...this.#triggerPrograms.values()].flatMap((active) =>
@@ -3862,8 +4033,11 @@ export class RunnerRuntime {
     await this.#watchSupervisor.close();
     await settlesWithin([...this.#harnessAuthenticationStartups], runtimeTaskStopWaitMs);
     await settlesWithin([...this.#installationTasks], runtimeTaskStopWaitMs);
+    if (this.#engineChecks)
+      await settlesWithin([this.#engineChecks.shutdown()], runtimeTaskStopWaitMs);
     await settlesWithin([...this.#driverInstallationInspections.values()], runtimeTaskStopWaitMs);
     await settlesWithin([this.#warm.close()], runtimeTaskStopWaitMs);
+    await this.#renewalsFinished();
     await this.#sessions.stopAll();
     await this.#harnesses.close();
     for (const hold of this.#uncontainedThreads.values()) hold.cancel();
@@ -3872,6 +4046,8 @@ export class RunnerRuntime {
       await rm(await this.#messagingWorkRoot, { recursive: true, force: true });
     if (!proveTermination) return undefined;
     const proof = await this.#containment.shutdownProof();
+    if (this.#workers && this.#unverifiedRunEnds.size > 0)
+      return { ...proof, termination: "unknown" };
     if (proof.termination === "proven")
       await Promise.all(
         [...this.#pluginPackageLeases.keys()].map((scope) =>
@@ -3932,6 +4108,7 @@ export class RunnerRuntime {
     const replaced = this.#settledRuns.get(command.context.runId);
     const held =
       this.#runs.size +
+      this.pendingEarlierStops.length +
       this.#settledRuns.size -
       (replaced && replaced.command.context.bindingGeneration < command.context.bindingGeneration
         ? 1
@@ -4223,6 +4400,12 @@ export class RunnerRuntime {
     const memoryKillsSince = this.#memoryKills?.mark();
     let consumptionError: unknown;
     let internalBinding: ReturnType<LiveSessionDirectory["acquire"]> | undefined;
+    let worker: PlacedRun | undefined;
+    let groupSample: ReturnType<LocalGroups["acquire"]> | undefined;
+    const dispatched = Date.now();
+    this.#workers?.enabled();
+    let measurements: RunMeasurements | undefined;
+    let retiredBySibling = false;
     // An engine this Run took from the warm pool, or one it may leave there.
     let warmEngine: WarmEngine | undefined;
     let releaseRunPlugins: (() => Promise<void>) | undefined;
@@ -4426,7 +4609,12 @@ export class RunnerRuntime {
       // Once taken, the idle engine remains this Run’s to reuse or retire.
       warmEngine = await this.#warm.take(context.threadId);
       // Low on memory, the other Threads' idle engines give it back before this Run uses it.
-      await this.#warm.relieveMemoryPressure();
+      await this.#warm.relieveMemoryPressure(
+        this.#workers?.required(
+          context.harness.driverKind,
+          sharedEngineProcess ? context.harnessInstanceId : undefined,
+        ),
+      );
       // An engine that failed or was recycled while it waited serves no Run.
       if (
         warmEngine &&
@@ -4492,7 +4680,7 @@ export class RunnerRuntime {
           workspacePath,
           writableRoots,
         });
-      const warmKey =
+      let warmKey =
         !context.voiceCall && adapter.capabilities.warmReuse === true
           ? warmKeyFor(
               context.providerSessionReference ?? null,
@@ -4527,6 +4715,85 @@ export class RunnerRuntime {
         if (!authority.credentials) throw new Error("No Run holds this engine");
         return authority.credentials;
       };
+      const browserStart = warmEngine
+        ? Promise.resolve(warmEngine.browserCdpUrl)
+        : step("Starting browser relay", () => {
+            const relay = new BrowserCdpRelay({
+              hostTransport: this.#hostTransport,
+              mode: "run",
+              token: () => current().run,
+            });
+            browserCdpRelay = relay;
+            return relay.start();
+          });
+      // The proxy holds the Host token and gives the engine a loopback-only secret.
+      const proxyStart = warmEngine
+        ? Promise.resolve(warmEngine.proxied)
+        : step("Starting local proxy", () => {
+            const proxy = new CredentialProxy({
+              hostTransport: this.#hostTransport,
+              routes: { "agent-tools": { token: () => current().run } },
+            });
+            credentialProxy = proxy;
+            return proxy.start();
+          });
+      if (this.#workers && (context.maintenance?.reason === "idle" || !this.#workers.enabled())) {
+        this.#workers.reserveLocal(
+          context.runId,
+          context.harness.driverKind,
+          sharedEngineProcess ? context.harnessInstanceId : undefined,
+        );
+      } else if (this.#workers) {
+        measurements = new RunMeasurements(dispatched);
+        worker = await this.#workers.place({
+          engine: context.harness.driverKind,
+          shared: sharedEngineProcess ? context.harnessInstanceId : undefined,
+          mark: measurements?.mark,
+          progress: (state) => active.live.placement(state),
+          relieve: (required) => this.#warm.relieveMemoryPressure(required),
+          threadId: context.threadId,
+          runId: context.runId,
+          bindingGeneration: context.bindingGeneration,
+          onRetired: () => {
+            retiredBySibling = true;
+            active.abort.abort(new Error("Worker retired"));
+          },
+          checks: {
+            executables: [this.#browserHarnessExecutable, this.#nodeExecutable],
+            writable: [...writableRoots, threadStateDirectory],
+            directories: [
+              ...(attachmentDirectory ? [attachmentDirectory] : []),
+              ...(skills?.skills ?? []).map((skill) => skill.path),
+            ],
+            files: (skills?.skills ?? []).map((skill) => join(skill.path, "SKILL.md")),
+            instructions: join(this.#dataDirectory, runInstructionsDirectoryName),
+          },
+          adapter,
+          context: {
+            environment: baseEnvironment,
+            providerState,
+            skills,
+            threadStateDirectory,
+            personalContext: context.personalContext,
+            engineVerdicts: this.#engineChecks?.forAccount(context.harnessInstanceId),
+          },
+          cwd: workingDirectory,
+          signal,
+          warm: !!warmEngine,
+          voice: !!context.voiceCall,
+          urls: Promise.all([browserStart, proxyStart]).then(
+            ([browser, proxy]) => [browser, proxy.urls["agent-tools"]],
+            () => [],
+          ),
+          contain: (input) =>
+            this.#containment.wrap(active.containmentScope, (launch) => launch)(input),
+        });
+        if (worker) {
+          warmKey = undefined;
+          sharedEngineProcess = false;
+        }
+      }
+      signal.throwIfAborted();
       const warmLifetime = warmKey && !warmEngine ? new AbortController() : undefined;
       // The engine hears of a stop only from here, and only once its
       // processes are noted, so what it orphans as it exits is still found
@@ -4552,37 +4819,18 @@ export class RunnerRuntime {
       }
       const warmScope = warmEngine?.scope ?? (warmKey ? `warm-${randomUUID()}` : undefined);
       if (warmScope) active.containmentScope = warmScope;
-      let machineAccessUnavailable: MachineAccessUnavailableReason | undefined =
-        machineAccessPlan && !isMachineAccessRoutes(machineAccessPlan)
+      let machineAccessUnavailable: MachineAccessUnavailableReason | undefined = worker
+        ? "worker"
+        : machineAccessPlan && !isMachineAccessRoutes(machineAccessPlan)
           ? machineAccessPlan.reason
           : undefined;
       const [browserCdpResult, proxiedResult, machineAccessResult, sharedEngineResult] =
         await Promise.allSettled([
-          warmEngine
-            ? Promise.resolve(warmEngine.browserCdpUrl)
-            : step("Starting browser relay", () => {
-                const relay = new BrowserCdpRelay({
-                  hostTransport: this.#hostTransport,
-                  mode: "run",
-                  token: () => current().run,
-                });
-                browserCdpRelay = relay;
-                return relay.start();
-              }),
-          // The proxy holds the Host token and gives the engine a loopback-only secret.
-          warmEngine
-            ? Promise.resolve(warmEngine.proxied)
-            : step("Starting local proxy", () => {
-                const proxy = new CredentialProxy({
-                  hostTransport: this.#hostTransport,
-                  routes: { "agent-tools": { token: () => current().run } },
-                });
-                credentialProxy = proxy;
-                return proxy.start();
-              }),
+          browserStart,
+          proxyStart,
           // A warm engine keeps the launch directory it started with; its key
           // says this Run's routes are the same. A new engine gets its own.
-          !warmEngine && machineAccess && machineAccessRoutes
+          !worker && !warmEngine && machineAccess && machineAccessRoutes
             ? (async () => {
                 const wrapModelCommand = await step("Preparing machine access command", () =>
                   this.#harnesses.modelCommandLaunch(context.harness.driverKind, {
@@ -4618,9 +4866,11 @@ export class RunnerRuntime {
                 return outcome;
               })()
             : Promise.resolve(undefined),
-          step("Preparing shared engine", () =>
-            this.#sharedEngineLaunch(context.harnessInstanceId, baseEnvironment),
-          ),
+          worker
+            ? undefined
+            : step("Preparing shared engine", () =>
+                this.#sharedEngineLaunch(context.harnessInstanceId, baseEnvironment),
+              ),
         ]);
       if (browserCdpResult.status === "rejected") throw browserCdpResult.reason;
       if (proxiedResult.status === "rejected") throw proxiedResult.reason;
@@ -4639,19 +4889,34 @@ export class RunnerRuntime {
       if (launch) active.machineAccessRelay = launch.relay;
       // The harness starts through the exact seam the probe went through, and
       // every process it starts carries this Run's scope.
-      const wrapProcessLaunch = this.#containment.wrap(
-        active.containmentScope,
-        launch?.wrapProcessLaunch ?? ((input) => input),
-      );
+      const wrapProcessLaunch =
+        worker?.wrap ??
+        this.#containment.wrap(
+          active.containmentScope,
+          launch?.wrapProcessLaunch ?? ((input) => input),
+        );
+      if (measurements && this.#workers && !worker) {
+        const group = this.#containment.groupDirectory(
+          sharedEngineProcess ? "engine-" + context.harnessInstanceId : active.containmentScope,
+        );
+        if (group) {
+          groupSample = this.#localGroups.acquire(group, sharedEngineProcess || !!warmEngine);
+          this.#workers.track(context.runId, groupSample.memory);
+        }
+      }
       const runVariables = {
         OPENSTEER_AGENT_WORKSPACE: workingDirectory,
         OPENSTEER_BROWSER_CDP_WS: browserCdpUrl,
         OPENSTEER_BROWSER_HARNESS: this.#browserHarnessExecutable,
       };
-      const environment = Object.freeze({
+      const runEnvironment = {
         ...(launch?.environment ?? baseEnvironment),
+        ...worker?.command.credentials,
         ...runVariables,
-      });
+      };
+      const environment = Object.freeze(
+        worker ? workerRunEnvironment(runEnvironment) : runEnvironment,
+      );
       // The containment wrapper adds the scope to `environment` at launch; an
       // engine that serves several Runs from one process sets it per command.
       const commandEnvironment = Object.freeze({
@@ -4669,6 +4934,7 @@ export class RunnerRuntime {
       active.environment = environment;
       active.proxiedSecret = proxied.secret;
       const sessionContext = {
+        ...(measurements ? { onStartupStep: measurements.mark } : {}),
         ...(active.voiceCall ? { voiceCall: active.voiceCall } : {}),
         ...attachmentContext,
         accessMode: context.accessMode,
@@ -4708,6 +4974,14 @@ export class RunnerRuntime {
                 },
                 machineAccessUnavailable,
               ),
+          worker &&
+            [
+              `If $PCC_PRIVATE_DIR is set, this run shares a temporary worker borrowed by ${machineAccessContext.callerMachineName}${worker.maxUntil ? " until at most " + worker.maxUntil : ""}, with live access to the computer’s home, read-only /usr and /opt, and private storage, /tmp and localhost.`,
+              "Files and local Git commits in the shared home stay on the computer after release without a push. Files in $PCC_PRIVATE_DIR and /tmp are lost on release.",
+              "Dependency installs are much slower in the shared home, so for a disposable build or test you can copy the source and lockfile to a new folder under $PCC_PRIVATE_DIR, install and run there, and copy needed output back before the run ends.",
+              "This run’s process group stops when the run ends. Other processes, including containers and system services, can keep running and writing to the shared home until the worker is released and may be gone next time.",
+              "Programs you start here yourself that use the computer’s own sign-in files directly (for example, running another agent CLI) share the person’s sign-in with the computer.",
+            ].join("\n"),
           pluginNotice,
         ]
           .filter(Boolean)
@@ -4727,7 +5001,7 @@ export class RunnerRuntime {
           .join("\n\n"),
         providerState,
         runInstructionsDirectory: join(this.#dataDirectory, runInstructionsDirectoryName),
-        sharedEngine,
+        ...(sharedEngine ? { sharedEngine } : { worker: worker!.command }),
         signal: engineLifetime.signal,
         skills,
         threadId: context.threadId,
@@ -4827,7 +5101,7 @@ export class RunnerRuntime {
       };
       void this.#pumpJournal(active);
 
-      const consume = this.#consumeHarnessEvents(active, active.session)
+      const consume = this.#consumeHarnessEvents(active, active.session, measurements)
         .then((value) => {
           // A stream that ends while the Runner is already failing the Run
           // says nothing of how it ended, and must not erase why.
@@ -4870,7 +5144,10 @@ export class RunnerRuntime {
           requestedBy: context.requestedBy,
           runId: context.runId,
           signal: executionStop.signal,
-          onWorking: () => this.#markRunWorking(active),
+          onWorking: () => {
+            measurements?.mark("promptDispatched");
+            this.#markRunWorking(active);
+          },
         });
         await Promise.race([execution, halted]);
       } catch (error) {
@@ -4928,67 +5205,125 @@ export class RunnerRuntime {
                   cause instanceof OpensteerError ? cause.retryable : false,
                 );
     } finally {
-      active.abort.signal.removeEventListener("abort", abortPreparation);
-      prepAbort.abort();
-      // A Run without personal context had no Agent home: nothing of it is scanned after.
-      if (workspace && this.#skillObserver && active.folders?.agentHome) {
-        await this.#scanAgentHomeSkills(workspace.path, context.bindingGeneration).catch(
-          () => undefined,
-        );
-      }
-      if (active.folders?.agentHome) {
-        this.#readAgentHomeSettingsInBackground(active.folders.agentHome);
-      }
-      // Naming owns another process in this containment scope. It must exit
-      // before stop, the single-tree warm check, or credential teardown.
-      active.settling = true;
-      unlinkEngineLifetime?.();
-      // SSH ends with the Run, before anything below waits on the engine: no
-      // Run's authority may stay lent while its engine's reuse is weighed.
-      const machineAccessRelay = active.machineAccessRelay;
-      delete active.machineAccessRelay;
-      if (machineAccessRelay) {
-        await settleBy(
-          machineAccessRelay.suspend().catch(() => undefined),
-          Date.now() + executionStopGraceMs,
-        );
-      }
-      active.fileAbort.abort();
-      await settleBy(Promise.allSettled(active.fileTasks), Date.now() + executionStopGraceMs);
-      await settleBy(Promise.allSettled(active.steerTasks), Date.now() + executionStopGraceMs);
-      // A refresh still on its way changes nothing once the execution is over.
-      active.credentialLifetime.abort();
-      // A warm engine the Run released waits for the Thread's next Run, on
-      // proof that nothing of this Run lives on in it.
-      const kept = warmEngine ? await this.#keepWarmEngine(active, warmEngine, terminal) : false;
       let termination: TerminationProof = "proven";
       let engineStopping: Promise<void> | undefined;
       let engineLastResort: (() => Promise<void>) | undefined;
-      if (warmEngine && !kept) {
-        // Everything the engine held ends with it; an unproven end holds the Thread once below.
-        const ended = await this.#retireWarmEngine(warmEngine, { holdThread: false });
-        termination = ended.termination;
-        engineStopping = ended.proven ? undefined : ended.engineStopping;
-        engineLastResort = ended.proven ? undefined : ended.lastResort;
-      } else if (!kept) {
-        // Whatever the engine left running ends with its Run, including what
-        // it orphans as it stops. The Thread takes no new execution until all
-        // of it is proven gone.
-        const ended = await this.#endEngineSession({
-          opening,
-          scope: active.containmentScope,
-          session: active.session,
-          sharedEngineProcess,
-        });
-        termination = ended.termination;
-        engineStopping = ended.proven ? undefined : ended.engineStopping;
-        engineLastResort = ended.proven ? undefined : ended.lastResort;
-        await browserCdpRelay?.close().catch(() => undefined);
-        await credentialProxy?.close().catch(() => undefined);
-        await machineAccessSetup?.close().catch(() => undefined);
-        if (!ended.proven && releaseRunPlugins) {
+      const peak = groupSample?.finish();
+      let workerEnd: WorkerEnd | undefined;
+      try {
+        active.abort.signal.removeEventListener("abort", abortPreparation);
+        prepAbort.abort();
+        // A Run without personal context had no Agent home: nothing of it is scanned after.
+        if (workspace && this.#skillObserver && active.folders?.agentHome) {
+          await this.#scanAgentHomeSkills(workspace.path, context.bindingGeneration).catch(
+            () => undefined,
+          );
+        }
+        if (active.folders?.agentHome) {
+          this.#readAgentHomeSettingsInBackground(active.folders.agentHome);
+        }
+        // Naming owns another process in this containment scope. It must exit
+        // before stop, the single-tree warm check, or credential teardown.
+        active.settling = true;
+        unlinkEngineLifetime?.();
+        // SSH ends with the Run, before anything below waits on the engine: no
+        // Run's authority may stay lent while its engine's reuse is weighed.
+        const machineAccessRelay = active.machineAccessRelay;
+        delete active.machineAccessRelay;
+        if (machineAccessRelay) {
+          await settleBy(
+            machineAccessRelay.suspend().catch(() => undefined),
+            Date.now() + executionStopGraceMs,
+          );
+        }
+        active.fileAbort.abort();
+        await settleBy(Promise.allSettled(active.fileTasks), Date.now() + executionStopGraceMs);
+        await settleBy(Promise.allSettled(active.steerTasks), Date.now() + executionStopGraceMs);
+        // A refresh still on its way changes nothing once the execution is over.
+        active.credentialLifetime.abort();
+        // A warm engine the Run released waits for the Thread's next Run, on
+        // proof that nothing of this Run lives on in it.
+        const kept = warmEngine ? await this.#keepWarmEngine(active, warmEngine, terminal) : false;
+        if (warmEngine && !kept) {
+          // Everything the engine held ends with it; an unproven end holds the Thread once below.
+          const ended = await this.#retireWarmEngine(warmEngine, { holdThread: false });
+          termination = ended.termination;
+          engineStopping = ended.proven ? undefined : ended.engineStopping;
+          engineLastResort = ended.proven ? undefined : ended.lastResort;
+        } else if (!kept) {
+          // Whatever the engine left running ends with its Run, including what
+          // it orphans as it stops. The Thread takes no new execution until all
+          // of it is proven gone.
+          const ended = await this.#endEngineSession({
+            opening,
+            scope: active.containmentScope,
+            session: active.session,
+            sharedEngineProcess,
+          });
+          termination = ended.termination;
+          engineStopping = ended.proven ? undefined : ended.engineStopping;
+          engineLastResort = ended.proven ? undefined : ended.lastResort;
+          await browserCdpRelay?.close().catch(() => undefined);
+          await credentialProxy?.close().catch(() => undefined);
+          await machineAccessSetup?.close().catch(() => undefined);
+          if (!ended.proven && releaseRunPlugins) {
+            this.#pluginPackageLeases.set(active.containmentScope, releaseRunPlugins);
+            releaseRunPlugins = undefined;
+          }
+        }
+      } catch (error) {
+        termination = "unknown";
+        terminal = failureEvent(this.#safeRunError(active, error), "runner_internal_error");
+      } finally {
+        // Even a failed local teardown must return the slot and stop renewal.
+        workerEnd = await worker?.finish(terminal?.type === "run.failed");
+      }
+      if (workerEnd?.unproven) {
+        termination = "unknown";
+        engineStopping = Promise.allSettled([engineStopping, workerEnd.unproven]).then(
+          () => undefined,
+        );
+        // A successful local last resort cannot prove the worker lost access.
+        engineLastResort = undefined;
+        if (releaseRunPlugins) {
           this.#pluginPackageLeases.set(active.containmentScope, releaseRunPlugins);
           releaseRunPlugins = undefined;
+        }
+      }
+      if (retiredBySibling && terminal?.type === "run.interrupted") {
+        terminal = failureEvent(
+          "The worker was retired because another run’s processes could not be confirmed stopped.",
+          "runner_execution_error",
+        );
+      } else if (
+        workerEnd?.reason === "computer-stopped" &&
+        !workerEnd.oom &&
+        terminal?.type === "run.failed"
+      ) {
+        // SSH can close before the Runner sees shutdown. Home recovers a lost execution.
+        terminal = {
+          type: "run.interrupted",
+          data: { status: "interrupted", cause: "lease-lost" },
+        };
+      } else {
+        const reason = workerEnd?.reason;
+        if (reason && terminal?.type === "run.failed") {
+          const detail = "Worker ended (" + reason + "). ";
+          terminal = {
+            ...terminal,
+            data: {
+              ...terminal.data,
+              message: fittedText(detail + terminal.data.message, runFailureMessageMaxLength),
+              ...(terminal.data.ownerMessage
+                ? {
+                    ownerMessage: fittedText(
+                      detail + terminal.data.ownerMessage,
+                      runFailureMessageMaxLength,
+                    ),
+                  }
+                : {}),
+            },
+          };
         }
       }
       if (releaseRunPlugins) await this.#releasePluginPackages(releaseRunPlugins);
@@ -5007,31 +5342,78 @@ export class RunnerRuntime {
         await this.#settleLiveStreams(active).catch(() => undefined);
         if (active.interrupted)
           terminal = { data: { status: "interrupted" }, type: "run.interrupted" };
-        // A Run whose engine the kernel killed for lack of memory says so, whatever
-        // its engine's driver made of the loss. What it did until then stands. The
-        // count is the whole Runner's: only a Run whose own engine a SIGKILL its
-        // supervisor did not send ended may claim one of the kills counted since it started.
-        // Known limit: an engine SIGKILLed by anything else (nothing else kills one so) in a Run in
-        // which some other process was killed for memory is told it ran out of memory too; the
-        // exact evidence, a cgroup per engine, is far more machinery than these words are worth.
-        // A warm engine's reused scope is the same limit.
-        if (
+        // A group kill includes tools and builds. Without a private group
+        // attribute a failure only with evidence that this engine died.
+        const remote = worker && !workerEnd?.local;
+        const engineScope = sharedEngineProcess
+          ? "engine-" + context.harnessInstanceId
+          : (warmEngine?.scope ?? active.containmentScope);
+        const groupKill = remote ? workerEnd?.oom : peak?.oom;
+        const killedForMemory =
           terminal.type === "run.failed" &&
-          this.#memoryKills &&
-          this.#engineKilled(
-            this.#containment.scope(warmEngine?.scope ?? active.containmentScope),
-          ) &&
-          this.#memoryKills.claimKill(memoryKillsSince)
-        ) {
+          terminal.data.code !== harnessUsageLimitFailureCode &&
+          terminal.data.code !== harnessSessionBrokenFailureCode &&
+          terminal.data.code !== "forbidden" &&
+          terminal.data.code !== "unauthorized" &&
+          (remote
+            ? groupKill && workerEnd?.engineLost
+            : this.#engineKilled(this.#containment.scope(engineScope)) &&
+              (groupKill ?? this.#memoryKills?.claimKill(memoryKillsSince)));
+        if (!measurements)
+          this.#workers?.finished(
+            context.runId,
+            context.harness.driverKind,
+            undefined,
+            false,
+            false,
+          );
+        if (measurements) {
+          const sample = remote ? workerEnd : peak;
+          const worked =
+            terminal.type === "run.completed" && measurements.worked && !active.interrupted;
+          this.#workers?.finished(
+            context.runId,
+            context.harness.driverKind + (sharedEngineProcess ? ":shared" : ""),
+            sample?.memory?.peak?.workingBytes,
+            !!(groupKill || killedForMemory),
+            worked,
+            remote ? workerEnd?.reservation : undefined,
+          );
+          this.#logger?.info("run.measurements", {
+            runId: context.runId,
+            driverKind: context.harness.driverKind,
+            location: remote ? "worker" : sharedEngineProcess ? "shared" : "computer",
+            oom: !!(groupKill || killedForMemory),
+            ...measurements.finish(remote ? workerEnd : peak),
+          });
+        }
+        if (killedForMemory) {
           terminal = failureEvent(
-            "The Run's engine was stopped by the kernel for lack of memory",
+            workerEnd?.oom
+              ? "The worker kernel stopped a process in this Run for lack of memory"
+              : groupKill
+                ? "The computer kernel stopped a process in this Run for lack of memory"
+                : "The Run's engine was stopped by the kernel for lack of memory",
             runOutOfMemoryCode,
             "This Run ran out of memory and was stopped. What it did before then stays as it is.",
           );
+        } else if (groupKill && !sharedEngineProcess && terminal.type === "run.failed") {
+          terminal = {
+            ...terminal,
+            data: {
+              ...terminal.data,
+              message:
+                terminal.data.message +
+                " A process in this Run was also killed for lack of memory.",
+            },
+          };
         }
         if (termination !== "proven") {
           terminal = failureEvent(
-            "Stopping could not be confirmed. Something from this Run may still be running on that device.",
+            (retiredBySibling
+              ? "The worker was retired because another run’s processes could not be confirmed stopped. "
+              : "") +
+              "Stopping could not be confirmed. Something from this Run may still be running on that device.",
             runTerminationUnprovenCode,
           );
           const key = `${context.runId}:${context.bindingGeneration}`;
@@ -5041,19 +5423,7 @@ export class RunnerRuntime {
               ? { journalUndeliverable: true }
               : {}),
             scope: warmEngine?.scope ?? active.containmentScope,
-            report: {
-              type: "runner.event",
-              event: PendingAgentEventV2Schema.parse({
-                type: "run.interrupted",
-                data: { status: "interrupted" },
-                runId: context.runId,
-                threadId: context.threadId,
-                environmentId: context.environmentId,
-                bindingGeneration: context.bindingGeneration,
-                ordinal: active.journal.events.nextOrdinal + 1,
-                emittedAt: new Date().toISOString(),
-              }),
-            },
+            report: this.#stopReceipt(context, active.journal.events.nextOrdinal + 1),
           });
           // Hold the thread BEFORE emitting the unproven terminal event so no
           // follow-up Run, firing, or Watch can slip into the gap, and cover
@@ -5157,6 +5527,7 @@ export class RunnerRuntime {
     engine.browserCdpRelay.suspend();
     engine.authority.credentials = undefined;
     await this.#warm.put(engine, {
+      required: this.#workers?.required(active.command.context.harness.driverKind),
       othersRunning: [...this.#runs.keys()].some((runId) => runId !== active.command.context.runId),
     });
     return true;
@@ -5202,10 +5573,21 @@ export class RunnerRuntime {
   async #consumeHarnessEvents(
     active: ActiveRun,
     session: HarnessSession,
+    measurements?: RunMeasurements,
   ): Promise<HarnessDurableEvent | undefined> {
     for await (const event of withGeneratedImageReplies(
       withStoredImages(session.events, this.#imageStore),
     )) {
+      if (measurements) {
+        measurements.mark("firstEvent");
+        if (
+          event.type === "assistant.delta" ||
+          event.type === "assistant.message" ||
+          event.type === "tool.started" ||
+          event.type === "node.started"
+        )
+          measurements.mark("firstVisible");
+      }
       if (isHarnessLiveEvent(event)) {
         if (
           active.inBackground &&
@@ -5519,7 +5901,9 @@ export class RunnerRuntime {
       if (pending) {
         if (pending.report.event.threadId !== threadId)
           return reject("forbidden", "Interrupt targets a different thread", false);
-        const proof = await this.#containment.terminate(pending.scope).catch(() => "unknown");
+        const proof = pending.scope
+          ? await this.#containment.terminate(pending.scope).catch(() => "unknown")
+          : "proven";
         if (proof !== "proven" || pending.engineStopped?.done === false)
           return reject("conflict", "Run containment could not be verified", true);
         this.#confirmRunEnd(key, pending, sink);

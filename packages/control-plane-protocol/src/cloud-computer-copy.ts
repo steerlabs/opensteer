@@ -1,4 +1,17 @@
-import type { CloudComputerPreparationStep, CloudComputerReasonCode } from "./cloud-computers.js";
+import type {
+  CloudComputerPreparationStep,
+  CloudComputerReasonCode,
+  LinuxWorkspace,
+} from "./cloud-computers.js";
+
+// A suspended computer can still have a Linux disk, even though only a ready
+// computer reports its workspace. Keep the warning conditional on every path.
+const linuxErasure =
+  "If you have a Linux workspace, its files, installed software and workers are deleted too.";
+const linuxDeletionWarning = `${linuxErasure} Save any work you need to another computer first.`;
+const deletionBilling =
+  "The Cloud Computer’s subscription is cancelled, normally within a minute, and won’t renew. The rest of the period already paid isn’t refunded. If Stripe can’t be reached, Opensteer keeps cancelling until Stripe confirms, and if a renewal is charged in that time, Opensteer refunds it.";
+const deletionDetails = `${deletionBilling} Opensteer destroys the computer and disk, including its browser profiles and tasks, makes its backups unreadable and removes the stored backup data, and deletes the payment details kept with Stripe for its subscription. Stripe keeps its own records of past payments. This can’t be undone.`;
 
 /**
  * Every word the Opensteer Cloud Computer screens show, by stable id. Web, desktop, phone
@@ -10,9 +23,84 @@ import type { CloudComputerPreparationStep, CloudComputerReasonCode } from "./cl
 export const cloudComputerCopy = {
   "cloud.title": "Opensteer Cloud Computer",
   "cloud.shortTitle": "Cloud Computer",
+  "cloud.personal.lead": "Your own Ubuntu computer for tasks, projects and apps.",
+  "cloud.personal.install": "Install your own software",
+  "cloud.personal.installDetail":
+    "Your projects, apps and AI sign-ins stay on this computer when it sleeps.",
+  "cloud.personal.changes":
+    "If your Mac runs Opensteer, keep it awake after checkout. Opensteer moves when work finishes. Your Mac stays connected, and tasks assigned to it still run there. Sign in to your AI accounts once on your Cloud Computer.",
+  "cloud.personal.changes.app":
+    "If your Mac runs Opensteer, keep it awake during setup. Opensteer moves when work finishes. Your Mac stays connected, and tasks assigned to it still run there. Sign in to your AI accounts once on your Cloud Computer.",
+  "cloud.personal.consent":
+    "Set up and start my Ubuntu computer after checkout. Allow my Opensteer agents to run tasks and commands and read and change files there.",
+  "cloud.personal.access":
+    "You can install software as an administrator. SSH and workers are off by default. Scheduled work can wake this computer. Running time can incur charges.",
+  "cloud.personal.clock": "New memory schedules use {zone}.",
+  "cloud.personal.ai": "Set up AI",
+  "cloud.personal.open": "Open Opensteer",
+  "cloud.personal.devices": "Manage devices",
+  "cloud.personal.devicesDetail": "Connect another computer or change what agents can use on it.",
+  "cloud.personal.retry": "Retry setup",
+  "cloud.personal.retryDetail": "Give Opensteer access to your Ubuntu computer to finish setup.",
+  "cloud.personal.retryConfirm":
+    "Allow your agents to run tasks and commands and read and change files on this computer. The Linux account can install software as an administrator.",
+  "cloud.personal.ready":
+    "Choose AI in a new task or open Settings → AI to sign in on this computer.",
+  "cloud.personal.power": "Power and access",
+  "cloud.personal.wake": "Wake computer",
+  "cloud.personal.start": "Start computer",
+  "cloud.personal.stop": "Shut down",
+  "cloud.personal.stopQuestion": "Shut down your Cloud Computer?",
+  "cloud.personal.stopDetail":
+    "Save your work first. Shutting down closes apps and SSH sessions. Unsaved work will be lost. Your files and installed apps stay on disk. Tasks on this computer will wait until you start it again.",
+  "cloud.personal.sleepStopDetail":
+    "Shutting down discards any work still in memory. To save it first, cancel and wake your computer. Files and installed apps stay on disk. Automatic wake stays off until you start the computer again.",
+  "cloud.personal.noWake":
+    "Shut down to prevent automatic wake until you start the computer again.",
+  "cloud.personal.keepRunning": "Keep computer running",
+  "cloud.linux.stopWorkers":
+    "Shutting down stops and erases all running workers. Unsaved work will be lost.",
+  "cloud.personal.canSleep":
+    "You can still use Opensteer and your other devices when this computer sleeps.",
+  "cloud.personal.stayStopped":
+    "Tasks on this computer wait until you start it again. You can still use Opensteer and your other devices.",
+  "cloud.personal.suspend":
+    "Suspend Opensteer and stop all work on this Cloud Computer. To keep your other devices connected, choose Shut down instead.",
+  "cloud.personal.suspendConfirm":
+    "This stops running work, closes sessions and erases all workers. Saved files and installed apps stay on disk. You can lose unsaved work. External agents lose access until you resume.",
+  "cloud.personal.delete":
+    "Your Ubuntu computer, its installed apps, files and workers will be deleted. Save any work you need to another computer first.",
+  "cloud.plan.restart": "Restart subscription",
+  "cloud.plan.restartDetail":
+    "Restart billing for your existing Cloud Computer. Your computer and saved files stay in place.",
+  "cloud.personal.awake.ssh":
+    "An SSH connection is keeping your computer awake. Close any SSH sessions you’re done using.",
+  "cloud.personal.awake.program":
+    "A program is keeping your computer awake. Check for background apps or services that are still running.",
+  "cloud.personal.awake.container":
+    "A Docker container is keeping your computer awake. Stop it when you’re done to let your computer sleep.",
+  "cloud.personal.awake.keep-running":
+    "Automatic sleep is disabled on your computer. You can still shut it down manually.",
+  "cloud.personal.awake.opensteer":
+    "Opensteer hasn’t confirmed the computer is idle. Check for running tasks and watches.",
+  "cloud.personal.awake.unconfirmed":
+    "Your computer couldn’t check for activity. It will stay awake to protect your work.",
+  "cloud.linux.awake.ssh":
+    "An SSH connection is keeping Linux awake. Close any SSH sessions you’re done using.",
+  "cloud.linux.awake.program":
+    "A program is keeping Linux awake. Check for background apps or services that are still running.",
+  "cloud.linux.awake.container":
+    "A Docker container is keeping Linux awake. Stop it when you’re done to let Linux sleep.",
+  "cloud.linux.awake.keep-running":
+    "A setting on Linux prevents automatic sleep. You can still stop Linux manually.",
+  "cloud.linux.awake.opensteer":
+    "Opensteer hasn’t confirmed it’s idle. Check for tasks and watches running on Linux.",
+  "cloud.linux.awake.unconfirmed":
+    "Linux couldn’t check for activity. It will stay awake to protect your work.",
   "cloud.lead": "Your Opensteer, always on in the cloud.",
   "cloud.point.awake.title": "Works while your Mac sleeps",
-  "cloud.point.awake.detail": "Agents reach your browser, plugins and tasks any time.",
+  "cloud.point.awake.detail":
+    "Cloud tasks keep running. Tasks and automations assigned to your Mac still need it awake.",
   "cloud.point.ip.title": "A browser with a steady address",
   "cloud.point.ip.detail": "Sites see the same IP address every day.",
   "cloud.point.backup.title": "A snapshot every day",
@@ -26,7 +114,9 @@ export const cloudComputerCopy = {
   "cloud.notForSaleDetail": "Opensteer isn’t setting up new Cloud Computers right now.",
   "cloud.changes.title": "What changes",
   "cloud.changes.detail":
-    "If Opensteer runs on your Mac, it moves to the Cloud Computer and your Mac stays one of your devices. You sign in to your sites again in its browser.",
+    "If your Mac runs Opensteer, keep it awake after checkout. Opensteer moves automatically when work finishes, and your Mac stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
+  "cloud.changes.detail.app":
+    "If your Mac runs Opensteer, keep it awake during setup. Opensteer moves automatically when work finishes, and your Mac stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
   "cloud.checkout": "Continue to checkout",
   "cloud.checkoutWeb": "Set up on the web",
   "cloud.checkoutWebDetail":
@@ -57,6 +147,8 @@ export const cloudComputerCopy = {
     "Another computer took over Opensteer, so this Cloud Computer isn’t holding it. Delete this Cloud Computer, or contact support.",
   "cloud.setup.opensteerCancelled":
     "Moving Opensteer to this Cloud Computer was cancelled, so it isn’t holding Opensteer. Delete this Cloud Computer, or contact support.",
+  "cloud.move.waiting":
+    "Keep the Mac running Opensteer awake. The move starts automatically when work finishes. To move now, open Devices on that Mac, choose Change… next to Main computer, then choose Cloud Computer and Move Opensteer. Moving now can stop running tasks.",
   "cloud.ready.title": "Cloud Computer is ready",
   "cloud.ready.open": "Open it",
   "cloud.ready.start": "Start",
@@ -87,25 +179,27 @@ export const cloudComputerCopy = {
   "cloud.plan.manageWeb": "Manage billing on the Opensteer website.",
   "cloud.suspend": "Suspend",
   "cloud.suspending": "Suspending…",
-  "cloud.suspend.detail": "Agents can’t use it while it’s suspended. Everything on it is kept.",
+  "cloud.suspend.detail": "Agents can’t use it while it’s suspended. Save your work first.",
   "cloud.suspend.title": "Suspend Cloud Computer?",
-  "cloud.suspend.body": "Running work stops. External agents get “not available” until you resume.",
+  "cloud.suspend.body":
+    "Running work stops. External agents get “not available” until you resume. If you have a Linux workspace, your saved files and installed software stay on disk. Linux sessions end and workers are erased. You can lose unsaved work.",
   "cloud.resume": "Resume",
   "cloud.resuming": "Resuming…",
   "cloud.delete": "Delete Cloud Computer",
   "cloud.deleting": "Deleting…",
   "cloud.delete.title": "Delete Cloud Computer?",
-  "cloud.delete.body":
-    "Its subscription is cancelled, normally within a minute, and won’t renew; the rest of the period already paid isn’t refunded. If Stripe can’t be reached, Opensteer keeps cancelling until Stripe confirms, and if a renewal is charged in that time, Opensteer refunds it. Opensteer destroys the computer and disk, including its browser profiles and tasks, makes its backups unreadable and removes the stored backup data, and deletes the payment details kept with Stripe for its subscription. Stripe keeps its own records of past payments. This can’t be undone.",
+  "cloud.delete.body": `${linuxDeletionWarning} ${deletionDetails}`,
+  "cloud.delete.linux": linuxDeletionWarning,
+  "cloud.delete.details": deletionDetails,
+  "cloud.delete.billing": deletionBilling,
   // The phone's, while it offers no Cloud Computer: what is destroyed, with nothing about payment.
   "cloud.delete.app":
     "Opensteer destroys the computer and its disk, including its browser profiles and tasks, and deletes its backups. This can’t be undone.",
-  "cloud.delete.billing":
-    "Its subscription is cancelled, normally within a minute, and won’t renew; the rest of the period already paid isn’t refunded. If Stripe can’t be reached, Opensteer keeps cancelling until Stripe confirms, and if a renewal is charged in that time, Opensteer refunds it.",
   "cloud.delete.typeToConfirm": "Type delete to confirm",
   "cloud.delete.word": "delete",
   "cloud.delete.confirm": "Delete",
   "cloud.deleted": "Your Cloud Computer was deleted.",
+  "cloud.deleted.linux": "This includes any Linux workspace, its files and its workers.",
   "cloud.account.signedOut": "Sign in to your Opensteer account to set up a Cloud Computer.",
   "cloud.account.signIn": "Sign in",
   "cloud.account.unreachable": "We couldn’t reach Opensteer. Try again in a moment.",
@@ -154,11 +248,9 @@ export const cloudComputerCopy = {
   "cloud.region": "Region",
   "cloud.ip.address": "Browser IP",
   "cloud.renews": "Renews {date}",
-  "cloud.lapse.deletes":
-    "Unless the payment is fixed, it’s deleted on {date} with its disk and snapshots, and nothing on it can be brought back.",
+  "cloud.lapse.deletes": `Unless the payment is fixed, it’s deleted on {date} with its disk and snapshots, and nothing on it can be brought back. ${linuxErasure}`,
   // The phone's, while it offers no Cloud Computer: the day and what is lost, with no payment.
-  "cloud.lapse.deletes.app":
-    "It’s deleted on {date} with its disk and snapshots, and nothing on it can be brought back.",
+  "cloud.lapse.deletes.app": `It’s deleted on {date} with its disk and snapshots, and nothing on it can be brought back. ${linuxErasure}`,
   "cloud.deleting.app": "Your Cloud Computer is being deleted.",
   "cloud.reason.already-exists": "You already have a Cloud Computer.",
   "cloud.reason.account-opensteer-exists": "Opensteer already runs on another computer.",
@@ -185,11 +277,117 @@ export const cloudComputerCopy = {
   "cloud.next.checkout-in-progress":
     "Finish the checkout you already started. If you closed it, it expires within a day and you can start again.",
   "cloud.next.checkout-unavailable": "Try again later.",
-  "cloud.next.billing-problem":
-    "Fix the payment in Manage billing. After 30 days unpaid, it’s deleted with its disk and snapshots, and nothing on it can be brought back.",
+  "cloud.next.billing-problem": `Fix the payment in Manage billing. After 30 days unpaid, it’s deleted with its disk and snapshots, and nothing on it can be brought back. ${linuxErasure}`,
 } as const;
 
 export type CloudComputerCopyId = keyof typeof cloudComputerCopy;
+
+/** Account can be reachable before the owner's Ubuntu computer is running.
+ * A missing report is never evidence that it is ready, stopped or safe to start. */
+export function personalLinuxStatus(workspace?: LinuxWorkspace): {
+  readonly label: string;
+  readonly reason: string;
+  readonly tone: "good" | "neutral" | "attention";
+  readonly pending?: true;
+} {
+  if (!workspace)
+    return {
+      label: "Waiting for computer status",
+      reason: "Check again in a moment. Opensteer can stay open while you wait.",
+      tone: "neutral",
+    };
+  switch (workspace.state) {
+    case "available":
+    case "starting":
+      return {
+        label:
+          workspace.state === "available" ? "Setting up Ubuntu" : "Starting your Cloud Computer",
+        reason: "Opensteer will connect automatically. You don’t need an SSH key.",
+        tone: "neutral",
+        pending: true,
+      };
+    case "stopping":
+      return {
+        label: "Stopping",
+        reason: "Wait for shutdown to finish.",
+        tone: "neutral",
+        pending: true,
+      };
+    case "stopped":
+      return workspace.autoWake
+        ? {
+            label: "Sleeping",
+            reason: workspace.sshWake?.grants.length
+              ? "Tasks, automations and approved SSH shortcuts can wake this computer and incur charges."
+              : "Tasks and automations can wake this computer and incur charges.",
+            tone: "neutral",
+          }
+        : { label: "Stopped", reason: cloudWords("cloud.personal.stayStopped"), tone: "neutral" };
+    case "failed":
+      return {
+        label: "Needs attention",
+        reason: "We couldn’t confirm the state of this computer. It may still be running.",
+        tone: "attention",
+      };
+    case "running":
+      if (workspace.device === "online" && !workspace.connectionPendingUpdate)
+        return { label: "Running", reason: cloudWords("cloud.personal.ready"), tone: "good" };
+      if (workspace.device === "available" || workspace.device === "expired")
+        return {
+          label: "Finish connecting",
+          reason:
+            "Ubuntu is running. Review the connection in Cloud Computer settings to run tasks here.",
+          tone: "attention",
+        };
+      if (workspace.device === "offline")
+        return {
+          label: "Reconnecting",
+          reason: "Ubuntu is running. Tasks wait until it reconnects to Opensteer.",
+          tone: "neutral",
+        };
+      return {
+        label: "Connecting",
+        reason: "Ubuntu is running. Opensteer is waiting for the computer to connect.",
+        tone: "neutral",
+        pending: true,
+      };
+  }
+}
+
+/** Account and both app settings surfaces operate on the same primary machine. */
+export function personalComputerPower(workspace: LinuxWorkspace) {
+  const status = personalLinuxStatus(workspace);
+  const sleeping = workspace.state === "stopped" && workspace.autoWake;
+  return {
+    ...status,
+    detail: status.tone === "good" ? cloudWords("cloud.personal.canSleep") : status.reason,
+    start: cloudWords(sleeping ? "cloud.personal.wake" : "cloud.personal.start"),
+    stop: cloudWords("cloud.personal.stop"),
+    question: cloudWords("cloud.personal.stopQuestion"),
+    warning: cloudWords(sleeping ? "cloud.personal.sleepStopDetail" : "cloud.personal.stopDetail"),
+    keepRunning: cloudWords("cloud.personal.keepRunning"),
+  };
+}
+
+/** Hide an old observation when another setting or newer state takes priority. */
+export function linuxIdleBlockerDetail(
+  workspace: LinuxWorkspace,
+  personal = false,
+): string | undefined {
+  const { state, alwaysOn, device, idleBlocker, activeWorkers, idleCheckAt } = workspace;
+  if (
+    state !== "running" ||
+    alwaysOn ||
+    !idleBlocker ||
+    activeWorkers ||
+    idleCheckAt ||
+    device === "connecting" ||
+    device === "offline" ||
+    device === "expired"
+  )
+    return undefined;
+  return cloudWords(`cloud.${personal ? "personal" : "linux"}.awake.${idleBlocker}`);
+}
 
 export function cloudWords(
   id: CloudComputerCopyId,

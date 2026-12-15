@@ -10,6 +10,8 @@ export type EnginePackageManager = "bun" | "homebrew" | "npm" | "pnpm" | "volta"
 
 export interface InstalledEngineUpdateFacts {
   readonly executableName: string;
+  /** The factory copy is immutable. PCC discovers user updates in ~/.local/bin. */
+  readonly pccCommand?: "claude" | "codex";
   readonly minimumVersion: string;
   readonly packageName?: string;
   readonly version: {
@@ -212,6 +214,33 @@ export class EngineInstallationResolver {
     executable: string,
     facts: InstalledEngineUpdateFacts,
   ): Promise<ResolvedOwnership> {
+    const command = facts.pccCommand;
+    const home = this.#environment.HOME;
+    if (command && facts.packageName && home && this.#platform === "linux") {
+      const prefix = join(home, ".local");
+      const factory =
+        executable === join("/opt/opensteer-runner/bin", command) ||
+        (/^\/opt\/opensteer-pcc-runners\/[0-9a-f]{64}\/bin$/u.test(dirname(executable)) &&
+          basename(executable) === command);
+      const updated = executable.startsWith(
+        join(prefix, "lib/node_modules", facts.packageName) + sep,
+      );
+      // Never modify the image or Runner archive. The registry chooses the newest
+      // supported copy and passes its absolute path to workers on the same home.
+      if (factory || updated) {
+        const npm = this.#onPath("npm");
+        if (npm) {
+          const { plan } = packageManagerPlan(
+            { kind: "npm", executable: npm },
+            facts,
+            this.#environment,
+            this.#platform,
+          );
+          if (plan)
+            return { kind: "npm", plan: { ...plan, args: [...plan.args, "--prefix", prefix] } };
+        }
+      }
+    }
     const normalized = slash(executable).toLowerCase();
     if (normalized.includes("/mise/installs/") || normalized.includes("/mise/shims/")) {
       return { detail: "Update this engine with mise." };

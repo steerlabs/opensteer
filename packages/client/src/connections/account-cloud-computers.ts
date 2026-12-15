@@ -2,11 +2,13 @@ import {
   CloudComputerListResponseSchema,
   CloudComputerReasonCodeSchema,
   CloudComputerViewSchema,
+  LinuxWorkspaceChangeRequestSchema,
   accountCloudComputerPath,
   cloudComputerReasonNext,
   cloudComputerReasonSentence,
   accountCloudComputerResumePath,
   accountCloudComputerSuspendPath,
+  accountCloudComputerWorkspacePath,
   accountCloudComputersPath,
 } from "@opensteer/control-plane-protocol";
 import type {
@@ -79,6 +81,13 @@ export class AccountCloudComputerClient implements CloudComputerAccount {
     const transport = this.#transport;
     if (!transport) return { ok: false, failure: { kind: "unavailable", message: unavailable } };
     try {
+      if (input.action === "workspace") {
+        const data = await transport.accountRequest(accountCloudComputerWorkspacePath(input.id), {
+          method: "POST",
+          body: JSON.stringify(LinuxWorkspaceChangeRequestSchema.parse(input.request)),
+        });
+        return { ok: true, data: CloudComputerViewSchema.parse(data) };
+      }
       const body = await transport.accountRequest(
         input.action === "suspend"
           ? accountCloudComputerSuspendPath(input.id)

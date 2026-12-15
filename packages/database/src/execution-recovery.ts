@@ -54,6 +54,7 @@ export interface RecoveredRunTarget {
 
 /** A Run a Runner says it holds when it opens a connection. */
 export interface AnnouncedExecution {
+  readonly terminal?: boolean;
   readonly bindingGeneration: number;
   readonly environmentId: EnvironmentId;
   readonly nextOrdinal: number;
@@ -642,15 +643,6 @@ export async function attachRunnerExecutions(
         .where("id", "=", run.providerSessionId)
         .forNoKeyUpdate()
         .executeTakeFirst();
-      if (
-        !session?.active ||
-        session.runnerId !== input.runnerId ||
-        session.runnerBootId !== input.runnerBootId ||
-        session.bindingGeneration !== execution.bindingGeneration ||
-        !boundSessionStatuses.includes(session.status as (typeof boundSessionStatuses)[number])
-      ) {
-        return revoked("Another execution binding holds this Run");
-      }
       const fail = (code: string, message: string) =>
         finalizeRunTransaction(transaction, {
           requestCancellationReason: "process-lost",
@@ -667,6 +659,32 @@ export async function attachRunnerExecutions(
           runId: execution.runId,
           status: "failed",
         });
+      // A new boot can have evidence of an unfinished stop without a
+      // replayable journal. Never dispatch a replacement for that attempt.
+      if (
+        execution.terminal &&
+        execution.nextOrdinal === 0 &&
+        session?.active &&
+        session.runnerId === input.runnerId &&
+        session.runnerBootId !== input.runnerBootId &&
+        session.bindingGeneration === execution.bindingGeneration &&
+        boundSessionStatuses.includes(session.status as (typeof boundSessionStatuses)[number])
+      ) {
+        await fail(
+          runTerminationUnprovenCode,
+          "Stopping could not be confirmed. Something from this Run may still be running on that device.",
+        );
+        return revoked("The previous stop is unconfirmed");
+      }
+      if (
+        !session?.active ||
+        session.runnerId !== input.runnerId ||
+        session.runnerBootId !== input.runnerBootId ||
+        session.bindingGeneration !== execution.bindingGeneration ||
+        !boundSessionStatuses.includes(session.status as (typeof boundSessionStatuses)[number])
+      ) {
+        return revoked("Another execution binding holds this Run");
+      }
       if (!session.leaseExpiresAt || session.leaseExpiresAt < now) {
         const recovered = await recoverLostRunTransaction(transaction, {
           failure: {

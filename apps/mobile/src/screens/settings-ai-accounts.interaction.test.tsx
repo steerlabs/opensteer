@@ -88,6 +88,21 @@ beforeEach(async () => {
   root = createRoot(document.body.appendChild(document.createElement("div")));
   await act(async () => root!.render(<Page host={client} />));
 });
+it("keeps sign-in on personal Linux even when a connected laptop sorts first, until a deliberate switch", async () => {
+  const { environments } = client.getSnapshot();
+  const main = environments.find(({ kind }) => kind === "main")!;
+  const laptop = environments.find(({ kind }) => kind === "local")!;
+  main.managedWorkspace = true;
+  environments.splice(0, environments.length, laptop, main);
+  await act(async () => client.setEnvironmentConnected(main.id, false));
+  expect(form.locationId).toBe(main.id);
+  expect(form.line?.text).toContain("Cloud Computer is offline");
+  await act(async () => form.onChooseLocation(laptop.id));
+  await act(async () => client.setEnvironmentConnected(main.id, true));
+  expect(form.locationId).toBe(laptop.id);
+  expect(form.line?.text).toBeUndefined();
+});
+
 afterEach(async () => {
   await act(async () => root?.unmount());
   client.dispose();

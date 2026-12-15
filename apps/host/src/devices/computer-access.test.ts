@@ -1,5 +1,6 @@
 import { DeviceIdSchema, createId, type UserId } from "@opensteer/core";
-import { expect, it } from "vitest";
+import { setImmediate } from "node:timers/promises";
+import { expect, it, vi } from "vitest";
 import { DeviceAccessRefusal } from "../administration/device-access.js";
 import { gatherComputerAccess } from "./computer-access.js";
 import type { DeviceService } from "./device-service.js";
@@ -56,6 +57,55 @@ function platform(reason: DeviceAccessRefusal["reason"], connection: boolean) {
     } as unknown as DeviceService,
   };
 }
+
+it.each(["tools", "holders"] as const)(
+  "drains sibling reads and preserves the first %s refusal",
+  async (source) => {
+    const { platform: devices } = platform("device-stopped", true);
+    const ownerUserId = createId("user") as UserId;
+    const refusal = new Error("Stopped by the person");
+    const release = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const late = async (): Promise<never> => {
+      await release.promise;
+      order.push("read finished");
+      throw new Error("A later device read failed");
+    };
+    if (source === "tools") {
+      vi.spyOn(devices.computerAppApprovals, "computerUseInventory").mockImplementation(late);
+      vi.spyOn(devices, "listCallableTools").mockRejectedValue(refusal);
+    } else {
+      const approvals = devices.computerAppApprovals;
+      const inventory = await approvals.computerUseInventory(ownerUserId);
+      const second = {
+        ...inventory.machines[0]!,
+        deviceId: DeviceIdSchema.parse(createId("runner")),
+      };
+      vi.spyOn(approvals, "computerUseInventory").mockResolvedValue({
+        ...inventory,
+        machines: [...inventory.machines, second],
+      });
+      vi.spyOn(approvals, "computerAppHolders")
+        .mockRejectedValueOnce(refusal)
+        .mockImplementationOnce(late);
+      vi.spyOn(devices, "computerUseVersion").mockRejectedValue(new Error("Version unavailable"));
+    }
+    const result = gatherComputerAccess(devices, {
+      ownerUserId,
+      connectionId: "agc_test",
+      direct: true,
+    }).catch((error: unknown) => {
+      order.push("refusal returned");
+      return error;
+    });
+    // Let the rejection propagate through every microtask while the other
+    // read is deliberately held. No database timing or sleeps are involved.
+    await setImmediate();
+    release.resolve();
+    expect(await result).toBe(refusal);
+    expect(order).toEqual(["read finished", "refusal returned"]);
+  },
+);
 
 it.each([
   ["device-access-off", true],

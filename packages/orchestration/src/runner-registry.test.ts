@@ -17,6 +17,7 @@ import {
   runnerPowerStateCapability,
   pluginSyncCapability,
   runWorkingCapability,
+  runPlacementCapability,
   type HarnessSourceDescriptor,
   type HostToRunnerMessage,
   type RunnerAuxiliaryTicketClaims,
@@ -2888,12 +2889,16 @@ describe("Runner connection registry", () => {
           registry,
           {
             ...hello(runnerId, environmentId, "boot-1"),
-            capabilities: [runWorkingCapability],
+            capabilities: [runWorkingCapability, runPlacementCapability],
           },
           peer,
         );
         const welcome = peer.messages.find((message) => message.type === "host.welcome");
-        expect(welcome).toMatchObject({ acceptsRunWorking: true, type: "host.welcome" });
+        expect(welcome).toMatchObject({
+          acceptsRunWorking: true,
+          acceptsRunPlacement: true,
+          type: "host.welcome",
+        });
         const runId = createId("run");
         const threadId = createId("thread");
         await registry.handle(peer, {

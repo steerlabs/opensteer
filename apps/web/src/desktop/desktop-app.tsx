@@ -62,12 +62,15 @@ import { DesktopUpdateFeedback } from "../components/desktop-update-button.js";
 import { ConnectionGateView } from "../components/connection-shell.js";
 import { clientDisplayName, isClientTooOldReason } from "@opensteer/client/feedback";
 import {
-  cloudComputerStore,
+  CloudComputerSessionProvider,
   useClientConnectionEverReady,
-  useCloudComputer,
+  useCloudComputerDirectory,
+  useCloudComputerSession,
+  useCloudComputerSnapshot,
 } from "@opensteer/client/react";
-import { currentCloudComputer } from "@opensteer/client/computers";
 import { DeploymentIdSchema } from "@opensteer/core";
+import { currentCloudComputer } from "@opensteer/client/computers";
+import { CloudHomeSelectionProvider, useCloudHomeSelection } from "./cloud-home-selection.js";
 import { cloudComputerAccountFor } from "../components/settings/sections/cloud-computer.js";
 import { browserClientLifecycle } from "../host/browser-lifecycle.js";
 import { desktopConnectFailure } from "./desktop-connect-failure.js";
@@ -398,47 +401,32 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   );
   // Checkout followed from this app (the Cloud Computer client's one fact): once the account
   // lists the Cloud Computer it set up, and nothing is open, that Home opens.
-  const cloud = useCloudComputer(
-    snapshot?.account.status === "signed-in" ? cloudComputerAccountFor(placesBridge) : null,
+  const owner = snapshot?.account;
+  const session = useCloudComputerSession(
+    cloudComputerAccountFor(placesBridge),
+    owner?.status === "signed-in" ? owner : owner?.status === "signed-out" ? null : undefined,
   );
-  const cloudHomeId = cloud.views
-    ? (currentCloudComputer(cloud.views.computers)?.deploymentId ?? null)
-    : null;
-  const awaitedId =
-    cloud.checkoutFollowed &&
-    cloudHomeId !== null &&
-    snapshot?.selectedDeploymentId === null &&
-    snapshot.deployments.some(({ id }) => id === cloudHomeId)
+  const cloud = useCloudComputerSnapshot(owner?.status === "signed-in" ? session : null);
+  const computer = cloud.views ? currentCloudComputer(cloud.views.computers) : null;
+  const cloudHomeId = computer?.status === "ready" ? (computer.deploymentId ?? null) : null;
+  const selection = useCloudHomeSelection(placesBridge, snapshot, cloudHomeId);
+  const following = cloud.checkoutFollowed && snapshot?.selectedDeploymentId === null;
+  // The empty welcome screen already asks for a missing row. The chooser may
+  // instead have other places, including this same Home still pointing at a Mac.
+  useCloudComputerDirectory(
+    placesBridge,
+    owner?.status === "signed-in" ? owner : null,
+    following && !selection.id && (snapshot.deployments.length || snapshot.unavailable.length)
       ? cloudHomeId
-      : null;
+      : null,
+    Boolean(snapshot?.directoryFailure),
+  );
   const stopFollowingCheckout = cloud.stopFollowingCheckout;
   useEffect(() => {
-    if (awaitedId === null) return;
+    if (!following || !selection.id) return;
     stopFollowingCheckout?.();
-    void bridge
-      .select({ deploymentId: DeploymentIdSchema.parse(awaitedId) })
-      .catch(() => undefined);
-  }, [awaitedId, bridge, stopFollowingCheckout]);
-
-  // Checkout is followed for the account that opened it. When that account signs out, or
-  // another signs in, by any path, following ends here, where the account is observed: the
-  // next account never lands on someone else's checkout, and nothing keeps reading for it.
-  const signedInAs =
-    snapshot?.account.status === "signed-in"
-      ? `${snapshot.account.issuer ?? ""}\u0000${snapshot.account.subject ?? ""}`
-      : snapshot?.account.status === "signed-out"
-        ? null
-        : undefined;
-  const followedFor = useRef<string | null>(null);
-  useEffect(() => {
-    // Signing in, or an error, says nothing yet about who; wait for the settled state.
-    if (signedInAs === undefined) return;
-    const previous = followedFor.current;
-    followedFor.current = signedInAs;
-    const account = cloudComputerAccountFor(placesBridge);
-    if (account && previous !== null && previous !== signedInAs)
-      cloudComputerStore(account).stopFollowingCheckout();
-  }, [placesBridge, signedInAs]);
+    void selection.open(null);
+  }, [following, selection, stopFollowingCheckout]);
 
   const places = useMemo<DesktopPlaces | null>(
     () =>
@@ -507,10 +495,14 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   if (!snapshot || !places) return <DesktopLoadingScreen />;
   const shown = surface(snapshot, places);
   return (
-    <DesktopPlacesProvider value={places}>
-      {shown}
-      <MainComputerNotice places={places} />
-    </DesktopPlacesProvider>
+    <CloudComputerSessionProvider value={session}>
+      <DesktopPlacesProvider value={places}>
+        <CloudHomeSelectionProvider value={selection}>
+          {shown}
+          <MainComputerNotice places={places} />
+        </CloudHomeSelectionProvider>
+      </DesktopPlacesProvider>
+    </CloudComputerSessionProvider>
   );
 
   function surface(snapshot: DeploymentAccessSnapshot, places: DesktopPlaces) {
@@ -776,6 +768,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         setup?.deploymentId === null && setup.state === "stopped" && setup.canStart;
       const setUpHere = canSetUpHere
         ? (name: string | undefined, _from: StartedFrom) => {
+            // This Mac wins even if a previous browser handoff finishes later.
+            stopFollowingCheckout?.();
             setScreen(null);
             setSettingUpHere(true);
             // Signed in, desktop main makes it the account's Opensteer and lets the person's
@@ -802,7 +796,10 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         <DesktopChooser
           // A notice already says why the place it names could not open; its
           // attempt's own failure would only say it again.
-          error={notice ? formError : (operationError ?? directoryError ?? personalLoadFailure)}
+          error={
+            (!selected ? selection.error : null) ??
+            (notice ? formError : (operationError ?? directoryError ?? personalLoadFailure))
+          }
           notice={notice}
           places={places}
         />

@@ -4,6 +4,7 @@ import {
   meetsMinimumVersion,
   type HarnessLog,
   type HarnessProcessLaunchWrapper,
+  type HarnessWorkerSignInFailure,
 } from "@opensteer/harness";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -15,6 +16,7 @@ import {
   type CodexFeatureBoundaryMode,
 } from "./features.js";
 import { CodexStdioClient, type CodexTransport } from "./process.js";
+import { CodexHostSignInError, codexHostSignInFailures } from "./worker-sign-in.js";
 import {
   optionalString,
   protocolError,
@@ -66,6 +68,7 @@ export interface CodexThreadOwner {
 }
 
 export interface CodexAppServerOptions {
+  readonly onStartupStep?: (step: string) => void;
   readonly appServerArgs: readonly string[];
   readonly transport: CodexTransport;
   readonly cwd: string;
@@ -76,6 +79,12 @@ export interface CodexAppServerOptions {
   readonly log?: HarnessLog;
   /** Called once, when the process can serve nothing more. */
   readonly onEnded?: (server: CodexAppServer) => void;
+  /**
+   * Answers a server request about the account rather than a conversation,
+   * or returns undefined to refuse it. Its failure is reported to Codex
+   * without its text.
+   */
+  readonly onAccountRequest?: (method: string, params: unknown) => Promise<unknown> | undefined;
   /** Present when the process serves only one session and ends with it. */
   readonly dedicated?: true;
   /** Ends a dedicated process, starting or not, with its session's lifetime. */
@@ -122,6 +131,7 @@ export class CodexAppServer {
   readonly #lifetime: AbortController;
   readonly #log: HarnessLog | undefined;
   readonly #onEnded: CodexAppServerOptions["onEnded"];
+  readonly #onAccountRequest: CodexAppServerOptions["onAccountRequest"];
   readonly #owners = new Map<string, CodexThreadOwner>();
   #closePromise: Promise<void> | undefined;
   #dispatching = false;
@@ -130,6 +140,8 @@ export class CodexAppServer {
   #heldBytes = 0;
   #idleTimer: NodeJS.Timeout | undefined;
   #recycled = false;
+  #accountFailure: HarnessWorkerSignInFailure | undefined;
+  #version: string | undefined;
 
   private constructor(
     client: CodexStdioClient,
@@ -142,6 +154,7 @@ export class CodexAppServer {
     this.#lifetime = lifetime;
     this.#log = options.log;
     this.#onEnded = options.onEnded;
+    this.#onAccountRequest = options.onAccountRequest;
   }
 
   static async start(options: CodexAppServerOptions): Promise<CodexAppServer> {
@@ -152,6 +165,7 @@ export class CodexAppServer {
     let server: CodexAppServer | undefined;
     // Frames route only once the server exists; none arrive before initialize.
     const client = await CodexStdioClient.start({
+      onStartupStep: options.onStartupStep,
       appServerArgs: options.appServerArgs,
       transport: options.transport,
       cwd: options.cwd,
@@ -197,7 +211,7 @@ export class CodexAppServer {
         }),
         "initialize result",
       );
-      assertSupportedCodexVersion(
+      server.#version = assertSupportedCodexVersion(
         requireString(initialize.userAgent, "initialize result.userAgent"),
       );
       await client.notify("initialized", {});
@@ -216,6 +230,11 @@ export class CodexAppServer {
     }
   }
 
+  /** As the running process itself reports it. */
+  get version(): string | undefined {
+    return this.#version;
+  }
+
   /** Whether a new session may attach. */
   get usable(): boolean {
     return !this.#ended && !this.#recycled && !this.#failure && !this.client.failed;
@@ -223,6 +242,11 @@ export class CodexAppServer {
 
   get failure(): OpensteerError | undefined {
     return this.#failure;
+  }
+
+  /** Why the latest sign-in request from this process could not be answered, until one is. */
+  get accountFailure(): HarnessWorkerSignInFailure | undefined {
+    return this.#accountFailure;
   }
 
   /** Whether the process is ending or gone; `close()` settles once it has exited. */
@@ -488,6 +512,27 @@ export class CodexAppServer {
     if (!threadId) {
       // Account-wide news has no conversation to go to, and no session asked.
       if (message.id !== undefined) {
+        const id = message.id;
+        const answer = this.#onAccountRequest?.(message.method, message.params);
+        if (answer) {
+          void answer
+            .then(
+              (result) => {
+                this.#accountFailure = undefined;
+                return this.client.respond(id, result);
+              },
+              (error: unknown) => {
+                // Only Opensteer's own words, which never hold a credential.
+                this.#accountFailure =
+                  error instanceof CodexHostSignInError
+                    ? error.failure
+                    : codexHostSignInFailures.notRenewed;
+                return this.client.respondError(id, -32_000, this.#accountFailure.message);
+              },
+            )
+            .catch(() => undefined);
+          return;
+        }
         void this.client
           .respondError(message.id, -32_601, "Opensteer serves no request outside a conversation")
           .catch(() => undefined);
@@ -632,7 +677,7 @@ function parentThreadId(thread: Readonly<Record<string, unknown>> | undefined): 
   return spawn ? optionalString(spawn.parent_thread_id) : undefined;
 }
 
-export function assertSupportedCodexVersion(userAgent: string): void {
+export function assertSupportedCodexVersion(userAgent: string): string {
   // app-server intentionally brands its user agent for the invoking client in
   // some launch environments (for example `opensteer/0.154.0`) and as Codex
   // Desktop in others. The app-server version remains the first semver token.
@@ -643,4 +688,5 @@ export function assertSupportedCodexVersion(userAgent: string): void {
       { details: { minimumVersion: MINIMUM_CODEX_CLI_VERSION, userAgent, version } },
     );
   }
+  return version;
 }

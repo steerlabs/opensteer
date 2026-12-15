@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { cloudComputerWebsite, cloudWords, homesChooserTitle } from "@opensteer/client/computers";
-import { useCloudComputer } from "@opensteer/client/react";
+import { useCloudComputer, useCloudComputerDirectory } from "@opensteer/client/react";
 import { DeploymentIdSchema } from "@opensteer/core";
 import {
   DesktopConnectPrivateDeploymentInputSchema,
@@ -220,6 +220,7 @@ export function DesktopWelcome({
   if (account.status === "signed-in") {
     return (
       <DesktopWhere
+        key={JSON.stringify([account.issuer, account.subject])}
         error={actionError ?? error}
         places={places}
         run={run}
@@ -314,10 +315,8 @@ export function DesktopWelcome({
 /**
  * Signed in, and the account has no Opensteer yet: which computer runs it, its main computer?
  * This Mac (free, while it is awake), the default, or an Opensteer Cloud Computer at the price
- * checkout sells now (always on; this Mac becomes one of its devices). Changing the main
- * computer later isn't built, so this is the one moment the choice exists, and it says so. A
- * list that couldn't be read may hold one, so the way on is to read it again, never to start a
- * second one beside it.
+ * checkout sells now. Once the account has a Cloud Computer, help the owner reach that
+ * computer even when this Mac has no directory entry for it yet.
  */
 function DesktopWhere({
   error,
@@ -347,11 +346,27 @@ function DesktopWhere({
   }, [refresh]);
   const screen = cloud.screen;
   const readyId =
-    screen.kind === "computer" || screen.kind === "preparing" ? screen.computer.deploymentId : null;
-  // Once the account has set the Cloud Computer up for this person, the list has it.
+    screen.kind === "computer" && screen.computer.address ? screen.computer.deploymentId : null;
+  const directory = useCloudComputerDirectory(
+    bridge,
+    account.status === "signed-in" ? account : null,
+    readyId && !snapshot.deployments.some(({ id }) => id === readyId) ? readyId : null,
+    Boolean(snapshot.directoryFailure),
+  );
   useEffect(() => {
-    if (readyId) void bridge.checkDeployments().catch(() => undefined);
+    if (readyId && typeof bridge.refreshDirectory !== "function")
+      void bridge.checkDeployments().catch(() => undefined);
   }, [bridge, readyId]);
+
+  const openWebsite = (page: "checkout" | "home" | "billing") => {
+    if (!portalOrigin) return;
+    setOpenFailure(null);
+    const open = () => bridge.openExternalUrl({ url: cloudComputerWebsite(portalOrigin, page) });
+    const opened = page === "checkout" ? cloud.openCheckout?.(open) : open();
+    void opened?.catch(() =>
+      setOpenFailure("Your browser couldn’t open the Opensteer website. Try again."),
+    );
+  };
   const footer = (
     <>
       <div className="place-panel">
@@ -405,25 +420,74 @@ function DesktopWhere({
   }
 
   if (screen.kind === "preparing" || screen.kind === "computer") {
+    const { computer } = screen;
+    const preparing = screen.kind === "preparing";
+    const ready = computer.address !== null;
+    const busy = cloud.pending !== null;
+    const description = preparing
+      ? cloudWords("cloud.preparing.footer")
+      : ready
+        ? (directory?.detail ?? cloudWords("cloud.ready.notListed"))
+        : [computer.status.reason, computer.lapse].filter(Boolean).join(" ");
     return (
       <OnboardingCard
         bare
-        description={
-          screen.kind === "preparing"
-            ? cloudWords("cloud.preparing.footer")
-            : cloudWords("cloud.ready.notListed")
-        }
+        description={description}
         {...(eyebrow ? { eyebrow } : {})}
         live
         title={
-          screen.kind === "preparing"
+          preparing
             ? cloudWords("cloud.preparing.title")
-            : cloudWords("cloud.ready.title")
+            : ready
+              ? cloudWords("cloud.ready.title")
+              : computer.status.label
         }
       >
-        {screen.kind === "preparing" && screen.computer.steps ? (
-          <SetupSteps steps={screen.computer.steps} />
+        {preparing && computer.steps ? <SetupSteps steps={computer.steps} /> : null}
+        <ErrorNotice message={cloud.actionFailure ?? openFailure ?? error} />
+        {computer.canResume && !computer.lapse ? (
+          <button
+            className="btn btn--primary onboarding__primary"
+            disabled={busy}
+            onClick={() => void cloud.act?.({ action: "resume", id: computer.id })}
+            type="button"
+          >
+            {cloudWords(cloud.pending === "resume" ? "cloud.resuming" : "cloud.resume")}
+          </button>
         ) : null}
+        {portalOrigin && (computer.lapse || computer.status.tone === "attention") ? (
+          <button
+            className="btn btn--primary onboarding__primary"
+            onClick={() => openWebsite(computer.lapse ? "billing" : "home")}
+            type="button"
+          >
+            {cloudWords(computer.lapse ? "cloud.plan.manage" : "cloud.account.openWebsite")}
+          </button>
+        ) : null}
+        {directory ? (
+          <button
+            className="btn btn--secondary"
+            disabled={directory.pending}
+            onClick={directory.retry}
+            type="button"
+          >
+            {directory.label}
+          </button>
+        ) : (
+          <button
+            className="btn btn--secondary"
+            disabled={busy}
+            onClick={() => {
+              cloud.dismissFailure?.();
+              setOpenFailure(null);
+              void refresh?.();
+              if (readyId) run(() => bridge.checkDeployments());
+            }}
+            type="button"
+          >
+            Check status
+          </button>
+        )}
         {footer}
       </OnboardingCard>
     );
@@ -431,15 +495,7 @@ function DesktopWhere({
 
   const offer = screen.kind === "offer" ? screen : null;
   const waiting = offer?.waiting ?? false;
-  // Checkout counts as opened only once the system browser took the address.
-  const openCheckout = () => {
-    if (!portalOrigin) return;
-    setOpenFailure(null);
-    void bridge.openExternalUrl({ url: cloudComputerWebsite(portalOrigin, "checkout") }).then(
-      () => cloud.checkoutOpened?.(),
-      () => setOpenFailure("Your browser couldn’t open the Opensteer website. Try again."),
-    );
-  };
+  const openCheckout = () => openWebsite("checkout");
   const cloudDetail =
     screen.kind === "loading"
       ? "Checking…"
@@ -465,7 +521,10 @@ function DesktopWhere({
           {/* A person can always turn back: the watch stops and both choices return. */}
           <button
             className="btn btn--small btn--ghost"
-            onClick={() => cloud.stopFollowingCheckout?.()}
+            onClick={() => {
+              setOpenFailure(null);
+              cloud.stopFollowingCheckout?.();
+            }}
             type="button"
           >
             Choose something else

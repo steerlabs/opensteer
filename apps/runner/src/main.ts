@@ -49,6 +49,8 @@ import {
 } from "./runtime/runtime.js";
 import {
   discoverDelegatedCgroupRoot,
+  enableExecutionMemory,
+  serviceMemory,
   executionCgroupMemoryMaxVariable,
   LinuxExecutionCgroups,
   parsePositiveMemoryLimitBytes,
@@ -65,6 +67,7 @@ import {
 } from "./computer-apps/prepare.js";
 import { prepareMessagingModule, type PreparedMessagingModule } from "./messaging/prepare.js";
 import { shutdownSignals } from "@opensteer/shared/processControl";
+import { signInRenewalsUnderWay } from "@opensteer/harness";
 
 import type { PhoneScreenDriver } from "./computer-apps/phone-screen-driver.js";
 import { cgroupMemoryKills } from "./runtime/memory-kills.js";
@@ -149,6 +152,11 @@ export async function runRunnerDaemon(
      */
     readonly onStarted?: (ready: DesktopRunnerReady) => void | Promise<void>;
     readonly onShutdown?: (proof: RunnerShutdownProof) => void | Promise<void>;
+    /**
+     * Told to stop while the computer's own engine renews a sign-in, which must
+     * not be cut short: stopping may take `runnerFinishingSignInMs` longer.
+     */
+    readonly onFinishingSignIn?: () => void;
     readonly onActivity?: (runs: readonly RunnerLocalActivity[]) => void;
     readonly onConnected?: (identity: {
       readonly environmentId: EnvironmentId | null;
@@ -202,6 +210,7 @@ export async function runRunnerDaemon(
   let started: StartedRunner | undefined;
   let connection: ReconnectingHostConnection | undefined;
   const externalAbort = () => {
+    if (signInRenewalsUnderWay().length > 0) options.onFinishingSignIn?.();
     const stop = () => shutdown.abort(signal?.reason ?? new Error("Runner stopping"));
     if (!connection || shutdown.signal.aborted) {
       stop();
@@ -235,10 +244,15 @@ export async function runRunnerDaemon(
   let desktopControl: Awaited<ReturnType<typeof startDesktopRunnerControl>> | undefined;
   let stopActivity: (() => void) | undefined;
   let shuttingDown = false;
+  // Capture the service-wide fallback before moving into the Runner leaf.
+  const memoryKills = cgroupMemoryKills();
+  let memory: ReturnType<typeof serviceMemory> | undefined;
   let cgroups: LinuxExecutionCgroups | null = null;
   if (process.platform === "linux") {
     const candidateRoot = discoverDelegatedCgroupRoot({ env: environment });
     if (candidateRoot && verifyDelegatedCgroupRoot(candidateRoot)) {
+      memory = serviceMemory(candidateRoot);
+      const memoryAccounting = enableExecutionMemory(candidateRoot);
       const memoryMaxBytes = parsePositiveMemoryLimitBytes(
         environment[executionCgroupMemoryMaxVariable],
       );
@@ -251,6 +265,7 @@ export async function runRunnerDaemon(
         root: candidateRoot,
       });
       logger.info("Linux execution cgroup v2 containment active", {
+        memoryAccounting,
         memoryMaxBytes: memoryMaxBytes ?? 0,
       });
     } else {
@@ -286,9 +301,10 @@ export async function runRunnerDaemon(
         : "proven";
     if (earlierBoots === "unknown")
       logger.error("An earlier Runner left processes that could not be ended");
-    const machineFacts = new MachineFactsSampler({ platform: process.platform });
+    const machineFacts = new MachineFactsSampler({ platform: process.platform, memory });
     started = config.modules.includes("agents")
       ? await startAgentsRunner({
+          memoryKills,
           applicationConfig,
           bootId,
           config,
@@ -376,9 +392,16 @@ export async function runRunnerDaemon(
       onActivity(watched.localActivity());
     }
     if (options.onStarted) {
+      const workspace = isLinuxWorkspace(config, applicationConfig);
       desktopControl = await startDesktopRunnerControl(
-        () => earlierBoots === "proven" && running.idleForUpdate(),
+        () =>
+          earlierBoots === "proven" &&
+          running.idleForUpdate() &&
+          (!workspace ||
+            (runtime?.activeWatchActivationIds().length === 0 &&
+              runtime.executionLeaseRunIds().length === 0)),
         earlierBoots === "proven",
+        workspace,
       );
       await options.onStarted(desktopControl.ready);
     }
@@ -418,6 +441,14 @@ export async function runRunnerDaemon(
   if (failures.length > 1) throw new AggregateError(failures, "Runner encountered multiple errors");
 }
 
+function isLinuxWorkspace(config: RunnerConfig, application: RunnerApplicationConfig) {
+  return (
+    application.workspaceMode === "pcc" &&
+    (config.runnerKind === "local" || config.managedMain === true) &&
+    process.platform === "linux"
+  );
+}
+
 /**
  * A computer that runs agents: Agent home, harnesses
  * and skills, plus the shell it offers.
@@ -426,6 +457,7 @@ export async function runRunnerDaemon(
  * still runs threads is worth having even when nobody can `ssh` to it.
  */
 async function startAgentsRunner(input: {
+  memoryKills: ReturnType<typeof cgroupMemoryKills>;
   readonly applicationConfig: RunnerApplicationConfig;
   readonly phoneScreens?: PhoneScreenDriver;
   readonly bootId: RunnerDescriptor["bootId"];
@@ -488,7 +520,12 @@ async function startAgentsRunner(input: {
   if (!environmentId) {
     throw new Error("This Runner's saved identity has no work location");
   }
-  const agentHome = new AgentHomeManager(identity.runnerId, config.dataDirectory);
+  // A device reconnect can issue a new identity and a new private data
+  // directory. The user's files stay at the same path on the Linux disk.
+  const workspaceParent = isLinuxWorkspace(config, applicationConfig)
+    ? join(homedir(), "projects")
+    : config.dataDirectory;
+  const agentHome = new AgentHomeManager(identity.runnerId, workspaceParent);
   const execution = parseAgentExecutionConfig(environment);
   const attachmentBase = join(homedir(), ".cache", "opensteer", "runner-attachments");
   await ensurePrivateDirectory(attachmentBase);
@@ -531,9 +568,8 @@ async function startAgentsRunner(input: {
     24 * 60 * 60 * 1000,
   );
   pluginPruner.unref();
-  // A Linux Runner's memory cgroup counts its processes killed for memory; elsewhere none.
-  const memoryKills = cgroupMemoryKills();
   const runtime = new RunnerRuntime({
+    runnerId: identity.runnerId,
     agentSkills,
     attachmentCache,
     browserHarnessExecutable: execution.browserHarnessExecutable,
@@ -550,12 +586,13 @@ async function startAgentsRunner(input: {
         runtimeCacheDirectory: resolve(config.dataDirectory, "runtime-cache"),
       },
       logger,
+      isLinuxWorkspace(config, applicationConfig),
     ),
     hostTransport,
     pluginSync,
     logger,
     machineFacts,
-    ...(memoryKills ? { memoryKills } : {}),
+    ...(input.memoryKills ? { memoryKills: input.memoryKills } : {}),
     maxConcurrentTriggerPrograms: config.maxConcurrentTriggerPrograms,
     machineAccess: machineAccessRuntimeOptions(applicationConfig.nativeFsHelperBinary),
     mode: config.mode,
@@ -672,10 +709,60 @@ export function machineAccessRuntimeOptions(
   };
 }
 
+/** What the receipt says from a stop during a renewal of a sign-in until the proof replaces it. */
+export const runnerFinishingSignInReceipt = "finishing-sign-in";
+
+/**
+ * The supervisor can retire a Linux device only after the Home has revoked
+ * this identity and the Runner has accounted for work from every boot. The
+ * ordinary control and shutdown receipts keep their existing wire shapes.
+ */
+export function runnerReceiptHandlers(receipt: string, removalReceipt?: string) {
+  let revoked = false;
+  let earlierBootsContained = false;
+  let finishingSignIn: Promise<unknown> | undefined;
+  return {
+    onFinishingSignIn() {
+      finishingSignIn = replacePrivateFileAtomically(receipt, runnerFinishingSignInReceipt).catch(
+        () => undefined,
+      );
+    },
+    onStarted(ready: DesktopRunnerReady) {
+      earlierBootsContained = ready.earlierBootsContained;
+      return replacePrivateFileAtomically(receipt, JSON.stringify(ready));
+    },
+    onRevoked() {
+      revoked = true;
+    },
+    async onShutdown(proof: RunnerShutdownProof) {
+      // The proof is what has to be left there in the end.
+      await finishingSignIn;
+      await replacePrivateFileAtomically(receipt, JSON.stringify(proof));
+      if (
+        removalReceipt &&
+        revoked &&
+        earlierBootsContained &&
+        proof.termination === "proven" &&
+        !proof.unconfirmedScopes.length
+      )
+        await replacePrivateFileAtomically(removalReceipt, proof.bootId);
+    },
+  };
+}
+
 async function main(): Promise<void> {
   const shutdown = new AbortController();
   const receipt = process.env.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT;
+  const removalReceipt =
+    process.platform === "linux" &&
+    process.env.OPENSTEER_RUNNER_WORKSPACE_MODE === "pcc" &&
+    (process.env.OPENSTEER_RUNNER_KIND === "local" ||
+      (process.env.OPENSTEER_RUNNER_KIND === "main" &&
+        process.env.OPENSTEER_RUNNER_MANAGED_MAIN === "true"))
+      ? process.env.OPENSTEER_RUNNER_REMOVAL_RECEIPT
+      : undefined;
   delete process.env.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT;
+  delete process.env.OPENSTEER_RUNNER_REMOVAL_RECEIPT;
   let receivedSignal = false;
   const stop = (name: string): void => {
     if (receivedSignal) {
@@ -699,12 +786,7 @@ async function main(): Promise<void> {
     await runRunnerDaemon(
       process.env,
       shutdown.signal,
-      receipt
-        ? {
-            onStarted: (ready) => replacePrivateFileAtomically(receipt, JSON.stringify(ready)),
-            onShutdown: (proof) => replacePrivateFileAtomically(receipt, JSON.stringify(proof)),
-          }
-        : {},
+      receipt ? runnerReceiptHandlers(receipt, removalReceipt) : {},
     );
   } finally {
     for (const [name, handler] of handlers) process.off(name, handler);

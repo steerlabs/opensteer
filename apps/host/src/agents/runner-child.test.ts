@@ -26,8 +26,12 @@ it.for(["before-ready", "ignores-close", "orphan", "detached"])(
         gracefulCloseMs: 20,
         termGraceMs: 20,
         environment: { [executionScopeVariable]: containment.scope("preparation") },
-        afterStop: async () => {
+        afterStop: async (result) => {
           expect(await containment.reapBoot()).toBe("proven");
+          if (scenario === "ignores-close") {
+            expect(result).toMatchObject({ timedOut: true, exitCode: null, signal: "SIGKILL" });
+            expect(result.elapsedMs).toBeGreaterThan(0);
+          }
         },
       },
       (close) => owned.push(close),

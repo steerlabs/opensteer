@@ -1076,6 +1076,7 @@ async function runDesktop(
     releaseDirectory: loaded.config.personal.releaseDirectory,
     userEnvironment: personalUserEnvironment,
     log: reportEvent,
+    onFinishingSignIn: (ms) => shutdown.allowLonger(ms),
   });
   shutdown.add({
     component: "personal",
@@ -1293,6 +1294,7 @@ async function runDesktop(
   ) => void = () => undefined;
   let handleDeviceAsksCleared: (deploymentId: DeploymentId) => void = () => undefined;
   const localRunner = new LocalRunnerService(loaded.config, {
+    onFinishingSignIn: (ms) => shutdown.allowLonger(ms),
     agentsStoppedSince: () => localStop.agentsStoppedSince,
     onUncontainedBoot: (mode: string) => localStop.noteUncontainedBoot(mode),
     onDeviceAsk: (deploymentId, ask) => handleDeviceAsk(deploymentId, ask),

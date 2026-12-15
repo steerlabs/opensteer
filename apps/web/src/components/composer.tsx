@@ -2,8 +2,16 @@ import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import { ActionNotDone, failureWords } from "./use-action.js";
 
 const isNotDone = (error: unknown) => error instanceof ActionNotDone;
-import { changedTaskDraft } from "@opensteer/client/host";
-import type { ClientConnection, ClientScope } from "@opensteer/client/connections";
+import {
+  changedTaskDraft,
+  sameWorkspaceTarget,
+  type WorkspaceDraftTarget,
+} from "@opensteer/client/host";
+import {
+  clientScopeKey,
+  type ClientConnection,
+  type ClientScope,
+} from "@opensteer/client/connections";
 import {
   dictationLabels,
   dictationView,
@@ -136,6 +144,7 @@ interface ComposerProps {
    * shows another draft mounts another composer, and its place context with it.
    */
   draftKey?: string | null | undefined;
+  workspaceTarget?: WorkspaceDraftTarget | undefined;
   /**
    * Whether anything is in this composer: words, files, a quote, or a send
    * still in flight. A surface that another route may replace asks for this
@@ -220,6 +229,7 @@ export function Composer({
   voice,
   inputRef,
   draftKey = null,
+  workspaceTarget,
   onHoldingChange,
   onEscape,
   onSend,
@@ -243,6 +253,7 @@ export function Composer({
     text: saved?.text ?? "",
     quote: saved?.quote ?? null,
     places: saved?.places,
+    workspaceTarget: saved?.workspaceTarget,
     refusal: saved?.refusal !== undefined,
   });
   const [draft, setDraft] = useState(saved?.text ?? "");
@@ -498,7 +509,9 @@ export function Composer({
     // A reopened editor may still show the old values when a late write
     // arrives from another view. Save only fields this editor changed.
     const before = editorFields.current;
+    const target = keepDraft ? workspaceTarget : undefined;
     const change = {
+      ...(!sameWorkspaceTarget(before.workspaceTarget, target) ? { workspaceTarget: target } : {}),
       ...(shown.text !== before.text ? { text: shown.text } : {}),
       ...(JSON.stringify(shown.quote) !== JSON.stringify(before.quote)
         ? { quote: shown.quote }
@@ -507,7 +520,7 @@ export function Composer({
         ? { places: shown.places }
         : {}),
     };
-    editorFields.current = { ...before, ...shown, refusal: false };
+    editorFields.current = { ...before, ...shown, workspaceTarget: target, refusal: false };
     if (!before.refusal && Object.keys(change).length === 0) return;
     draftSave.current = draftSave.current.then(async () => {
       const kept = await composerDrafts
@@ -519,7 +532,7 @@ export function Composer({
         .catch(() => false);
       if (mounted.current) setDraftUnsaved((unsaved) => (unsaved === !kept ? unsaved : !kept));
     });
-  }, [chips, context, draft, draftKey, followingPlace, keepDraft, quote]);
+  }, [chips, context, draft, draftKey, followingPlace, keepDraft, quote, workspaceTarget]);
 
   const submit = async (scope: ClientScope | null, text: string) => {
     const body = text.trim();
@@ -555,6 +568,8 @@ export function Composer({
           draftKey &&
           (!source?.revision ||
             (editorEditId.current && editorEditId.current !== source.editId) ||
+            !sameWorkspaceTarget(source.workspaceTarget, workspaceTarget) ||
+            (workspaceTarget && workspaceTarget.scope !== clientScopeKey(scope)) ||
             source.text.trim() !== body ||
             source.quote?.messageId !== carriedQuote?.messageId ||
             (source.places?.length

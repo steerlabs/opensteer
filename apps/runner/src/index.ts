@@ -37,6 +37,7 @@ export {
   confirmRunnerShutdown,
   ExecutionContainment,
   executionScopeVariable,
+  runnerShutdownProofTimeoutMs,
   RunnerShutdownProofSchema,
   type RunnerShutdownProof,
 } from "./runtime/execution-containment.js";

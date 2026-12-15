@@ -28,6 +28,7 @@ export function createHarnessRegistry(
   executables: AgentExecutionConfig["harnessExecutables"],
   runtime: HarnessDriverRuntime,
   logger?: RunnerLogger,
+  pcc = false,
 ): HarnessRegistry {
   const registry = new HarnessRegistry(
     logger
@@ -69,6 +70,7 @@ export function createHarnessRegistry(
       const update = {
         ...installedEngineUpdateFacts[kind],
         minimumVersion,
+        ...(pcc && (kind === "claude" || kind === "codex") ? ({ pccCommand: kind } as const) : {}),
       };
       return {
         install: () => resolveInstalledEngineInstall(kind),

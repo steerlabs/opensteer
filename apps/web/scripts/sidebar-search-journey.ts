@@ -696,16 +696,18 @@ try {
         await toTop();
         const tasksBox = (await tasks.boundingBox())!;
         await page.mouse.move(tasksBox.x + tasksBox.width / 2, tasksBox.y + tasksBox.height / 2);
-        const ended = tasks.evaluate(
-          (node) =>
-            new Promise<boolean>((resolve) => {
-              node.addEventListener("scrollend", () => resolve(true), { once: true });
-              setTimeout(() => resolve(false), 2000);
-            }),
-        );
+        // Wait for the listener to be installed before sending the wheel input.
+        // A locator can still be resolving when Chromium finishes the scroll.
+        const ended = await tasks.evaluateHandle((node) => ({
+          result: new Promise<boolean>((resolve) => {
+            node.addEventListener("scrollend", () => resolve(true), { once: true });
+            setTimeout(() => resolve(false), 2000);
+          }),
+        }));
         // Part of a row's pitch, so the scroll stops between rows.
         await page.mouse.wheel(0, 50);
-        const scrollEnded = await ended;
+        const scrollEnded = await ended.evaluate(({ result }) => result);
+        await ended.dispose();
         const stopped = await tasks.evaluate((node) => node.scrollTop);
         // Well past any settling a script could do once the scroll is still.
         await page.waitForTimeout(500);

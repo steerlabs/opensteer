@@ -15,7 +15,12 @@ import {
   type ExecutionSelection,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
-import { useClientConnection, useHomeSuggestions } from "@opensteer/client/react";
+import {
+  useClientConnection,
+  useDraftComputer,
+  useHomeSuggestions,
+  useWorkspaceWake,
+} from "@opensteer/client/react";
 import { clientScopeKey } from "@opensteer/client/connections";
 import { useShell } from "../app-shell.js";
 import {
@@ -87,7 +92,7 @@ export function HomeRoute() {
           <NewTaskComposer
             draftId={draftId}
             folder={initialFolder}
-            key={draftId}
+            key={draftKey ?? draftId}
             onClearFolder={clearFolderParam}
             onComputerChange={setSelectedComputer}
             onSuggestionApplied={(key) =>
@@ -205,7 +210,11 @@ function NewTaskComposer({
   const canCreate = snapshot.can?.createTasks === true;
   const [accessMode, setAccessMode] = useState<ThreadAccessMode>(executionPreferences.accessMode);
   const [chosen, setChosen] = useState<ExecutionSelection | null>(null);
-  const [chosenEnvironmentId, setChosenEnvironmentId] = useState<string | null>(null);
+  const { chosenEnvironmentId, target, choose, releaseWorkspace } = useDraftComputer(
+    draft?.workspaceTarget,
+    scopeKey,
+    snapshot.environments,
+  );
   const execution = useMemo(
     () =>
       resolveComposerExecution({
@@ -280,11 +289,29 @@ function NewTaskComposer({
       history: executionPreferences.history,
       placements,
     });
-    setChosenEnvironmentId(environmentId);
+    choose(environmentId);
     setChosen(next);
     if (next) rememberExecution({ selection: next });
   };
-  const canCreateThread = resume || (canCreate && selection !== null);
+  const wake = useWorkspaceWake(
+    hostClient,
+    resume ? null : activeComputer,
+    chosenEnvironmentId,
+    scopeKey,
+    !resume
+      ? {
+          target,
+          home: computers.find((item) => item.home),
+          select: selectComputer,
+          task:
+            draftKey && canCreate && !needsOutsideConfirm && !previousLogin
+              ? { key: draftKey, folder: folder ?? null, mode: accessMode, execution }
+              : undefined,
+        }
+      : undefined,
+  );
+  const startingSelection = wake ? (wake.send?.selection ?? null) : selection;
+  const canCreateThread = resume || (canCreate && startingSelection !== null);
   const inputRef = useRef<HTMLElement | null>(null);
   const accessConflict = selectedPlacement
     ? accessModeConflict(accessMode, selectedPlacement)
@@ -346,7 +373,18 @@ function NewTaskComposer({
       "attachments" | "places" | "idempotencyKey" | "quotedMessageId" | "draftRevision" | "scope"
     >,
   ) => {
-    if (!canCreateThread || previousLogin)
+    if (
+      !canCreateThread ||
+      previousLogin ||
+      (!resume &&
+        target &&
+        (target.scope !== clientScopeKey(submittingScope) ||
+          target.environmentId !== startingSelection?.environmentId))
+    )
+      throw new ActionNotDone({ kind: "not-sent", issue: null });
+    // Keep the submission and its original edit revision in this call. The
+    // same outbox claim below rejects edits made during wake.
+    if (!resume && wake?.send && !(await wake.send.beforeSend()))
       throw new ActionNotDone({ kind: "not-sent", issue: null });
     const message = {
       attachments,
@@ -362,7 +400,7 @@ function NewTaskComposer({
         hostClient,
         { label: "start this task", done: "started", happened: "this task started" },
         () =>
-          createThreadAndSend(message, canCreate ? selection : null, accessMode, {
+          createThreadAndSend(message, canCreate ? startingSelection : null, accessMode, {
             draftKey,
             confirmLegacy: legacyStart,
             draftRevision,
@@ -395,6 +433,16 @@ function NewTaskComposer({
         <p role="status">This draft belongs to your previous sign-in.</p>
       ) : (
         <>
+          {!resume && wake ? (
+            <div className="task-folder-bar" role="status">
+              <span>{wake.message}</span>
+              {wake.action ? (
+                <button type="button" className="btn btn--small" onClick={wake.action.run}>
+                  {wake.action.label}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           {folder ? (
             <div className="task-folder-bar" role="region" aria-label="Task folder">
               <span className="task-folder-pill" title={folder}>
@@ -432,6 +480,7 @@ function NewTaskComposer({
             dictationScope={`${deploymentId}/${userId}/new-task`}
             disabled={!canCreateThread}
             draftKey={draftKey}
+            workspaceTarget={target}
             footerExtras={
               <ExecutionControls
                 access={{
@@ -454,7 +503,7 @@ function NewTaskComposer({
                     : undefined
                 }
                 onApply={(next) => {
-                  setChosenEnvironmentId(next.environmentId);
+                  if (!target) choose(next.environmentId);
                   setChosen(next);
                   rememberExecution({ selection: next });
                 }}
@@ -468,6 +517,7 @@ function NewTaskComposer({
             inputRef={inputRef}
             key={editorVersion}
             onReloadDraft={() => {
+              releaseWorkspace();
               if (draftKey) setAsideStagedFiles(draftKey).forget();
               context.reset();
               const saved = draftKey ? composerDrafts.read(draftKey)?.places : undefined;
@@ -480,11 +530,13 @@ function NewTaskComposer({
             placeholder={
               resume
                 ? "Finish starting this task…"
-                : placeholderFor(selection !== null, blockedPlacement, canCreate)
+                : wake
+                  ? "Write a task for Linux…"
+                  : placeholderFor(selection !== null, blockedPlacement, canCreate)
             }
             references={(query) => personalReferenceCandidates(hostClient, query)}
             sendBlocked={sendBlocked}
-            sendLabel={resume ? "Resume task" : "Start task"}
+            sendLabel={resume ? "Resume task" : wake?.send ? "Wake and send" : "Start task"}
           />
         </>
       )}
@@ -502,6 +554,7 @@ function NewTaskComposer({
                 return;
               }
               setDiscardError(null);
+              releaseWorkspace();
               setAsideStagedFiles(draftKey).forget();
               context.reset();
               setEditorVersion((version) => version + 1);

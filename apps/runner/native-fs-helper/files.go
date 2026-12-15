@@ -90,57 +90,92 @@ func executeFilesList(root *filesystemRoot, input request) (filesListResult, err
 	if before.kind != "directory" {
 		return filesListResult{}, userError("not-directory", "Files key must name a directory")
 	}
-	revision := nodeRevision(before)
-	if input.ExpectedDirectoryRevision != "" && input.ExpectedDirectoryRevision != revision {
-		return filesListResult{}, userError("concurrent-modification", "Directory changed between pages")
-	}
 	file, err := duplicateNodeFile(directory, "root-files-directory")
 	if err != nil {
 		return filesListResult{}, err
 	}
 	defer file.Close()
 
+	metadata := nodeRevision(before)
+	recent := time.Since(time.Unix(0, before.changedUnixNano)) < 2*time.Second
+	names, revision, more, err := filesDirectoryPage(file, metadata, recent, input)
+	if err != nil {
+		return filesListResult{}, err
+	}
+	if input.ExpectedDirectoryRevision != "" && input.ExpectedDirectoryRevision != revision {
+		return filesListResult{}, userError("concurrent-modification", "Directory changed between pages")
+	}
 	result := filesListResult{
 		DirectoryRevision: revision,
-		Entries:           make([]filesEntry, 0, input.Limit),
-		NextOffset:        input.Offset,
+		Entries:           make([]filesEntry, 0, len(names)),
+		HasMore:           more,
+		NextOffset:        input.Offset + int64(len(names)),
 	}
-	var visited int64
-	for {
-		batch, readErr := file.ReadDir(filesReadBatchEntries)
-		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			return filesListResult{}, readErr
+	for _, name := range names {
+		stat, statErr := root.statNodeAt(directory, name)
+		if statErr != nil {
+			return filesListResult{}, userError("concurrent-modification", "Directory changed while it was being listed")
 		}
-		for _, candidate := range batch {
-			if visited < input.Offset {
-				visited++
-				continue
-			}
-			if len(result.Entries) >= input.Limit {
-				result.HasMore = true
-				break
-			}
-			name := candidate.Name()
-			stat, statErr := root.statNodeAt(directory, name)
-			if statErr != nil {
-				return filesListResult{}, userError("concurrent-modification", "Directory changed while it was being listed")
-			}
-			result.Entries = append(result.Entries, filesEntryFromStat(name, stat))
-			visited++
-			result.NextOffset = visited
-		}
-		if result.HasMore || errors.Is(readErr, io.EOF) {
-			break
-		}
+		result.Entries = append(result.Entries, filesEntryFromStat(name, stat))
 	}
 	after, err := statNodeHandle(directory)
 	if err != nil {
 		return filesListResult{}, err
 	}
-	if nodeRevision(after) != revision {
+	if nodeRevision(after) != metadata {
 		return filesListResult{}, userError("concurrent-modification", "Directory changed while it was being listed")
 	}
 	return result, nil
+}
+
+// A burst of edits can share one filesystem clock tick. On a recently
+// changed directory, include the raw names in enumeration order, even beyond
+// this page. Continue the same kind of revision for the entire traversal.
+// Stable directories retain the cheap metadata check and page-sized read.
+func filesDirectoryPage(file *os.File, metadata string, recent bool, input request) ([]string, string, bool, error) {
+	offset, limit := input.Offset, input.Limit
+	withNames := recent
+	if input.ExpectedDirectoryRevision != "" {
+		withNames = input.ExpectedDirectoryRevision != metadata
+	}
+	digest := sha256.New()
+	var buf []byte
+	names := make([]string, 0, limit)
+	// Stay within the addressable range plus a single lookahead.
+	end := offset + int64(limit) + 1
+	if withNames {
+		digest.Write([]byte(metadata))
+		end = maxFilesDirectoryOffset + maxFilesPageEntries + 1
+	}
+	var visited int64
+	for visited < end {
+		batch, err := file.Readdirnames(min(filesReadBatchEntries, int(end-visited)))
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, "", false, err
+		}
+		buf = buf[:0]
+		for _, name := range batch {
+			if withNames {
+				buf = append(buf, name...)
+				buf = append(buf, 0)
+			}
+			if visited >= offset && len(names) < limit {
+				names = append(names, name)
+			}
+			visited++
+		}
+		if withNames {
+			digest.Write(buf)
+		}
+		if errors.Is(err, io.EOF) || len(batch) == 0 {
+			break
+		}
+	}
+	revision := metadata
+	if withNames {
+		revision = base64.RawURLEncoding.EncodeToString(digest.Sum(nil))
+	}
+	return names, revision, visited > offset+int64(limit), nil
 }
 
 func executeFilesReadRange(root *filesystemRoot, input request) (filesReadRangeResult, error) {

@@ -21,7 +21,141 @@ import {
   CloudComputerReportSchema,
   cloudComputerStatusPath,
   cloudComputersDesiredPath,
+  LinuxWorkspaceChangeRequestSchema,
+  LinuxWorkspaceSchema,
 } from "./cloud-computers.js";
+
+describe("Owner worker allowance", () => {
+  const approve = { kind: "allow-workers", accessRevision: 4, limit: 2, durationHours: 8 };
+  const accepts = (change: unknown) =>
+    LinuxWorkspaceChangeRequestSchema.safeParse({ revision: 2, change }).success;
+  it("requires an explicit lifetime and fences worker control independently of Linux power", () => {
+    for (const durationHours of [1, 8, 24, null])
+      expect(accepts({ ...approve, durationHours })).toBe(true);
+    const stop = { kind: "stop-workers", accessRevision: 4 };
+    expect(accepts(stop)).toBe(true);
+    for (const invalid of [
+      { durationHours: undefined },
+      { durationHours: 2 },
+      { durationHours: "always" },
+      { limit: 0 },
+      { limit: 65 },
+      { limit: 1.5 },
+      { limit: "2" },
+      { accessRevision: -1 },
+      { accessRevision: undefined },
+      { expiresAt: "2028-01-01T00:00:00.000Z" },
+    ])
+      expect(accepts({ ...approve, ...invalid })).toBe(false);
+    expect(accepts({ kind: "stop-workers" })).toBe(false);
+    expect(accepts({ ...stop, limit: 1 })).toBe(false);
+  });
+
+  it("targets one worker by its entire ID and the current grant without accepting a machine ID", () => {
+    const id = "19191a97-8059-43e1-a5e0-cba58faee949";
+    const stop = { kind: "stop-worker", accessRevision: 3, workerId: id };
+    expect(accepts(stop)).toBe(true);
+    for (const invalid of [
+      { accessRevision: undefined },
+      { accessRevision: -1 },
+      { workerId: undefined },
+      { workerId: id.slice(0, 8) },
+      { workerId: [id] },
+      { machineId: id },
+      { kind: "stop-workers" },
+    ])
+      expect(accepts({ ...stop, ...invalid })).toBe(false);
+    const worker = { id, startedAt: "2029-02-04T08:21:00.000Z", state: "running" };
+    const workspace = {
+      state: "running",
+      alwaysOn: false,
+      revision: 2,
+      keys: [],
+      activeWorkers: 1,
+      workerLimit: 4,
+      workerAccess: { revision: 3, limit: 2 },
+    };
+    expect(
+      LinuxWorkspaceSchema.parse({
+        ...workspace,
+        workers: [{ ...worker, command: "private", resource: "instance" }],
+      }).workers,
+    ).toEqual([worker]);
+    for (const workers of [
+      [worker, worker],
+      Array.from({ length: 65 }, () => ({ ...worker, id: crypto.randomUUID() })),
+      [{ ...worker, id: "unknown" }],
+      [{ ...worker, startedAt: "yesterday" }],
+      [{ ...worker, state: "ended" }],
+    ]) {
+      expect(LinuxWorkspaceSchema.safeParse({ ...workspace, workers }).success).toBe(false);
+    }
+  });
+
+  it("accepts an optional UTC idle estimate and strips private activity details", () => {
+    const workspace = {
+      state: "running",
+      alwaysOn: false,
+      keys: [],
+      revision: 1,
+      activeWorkers: 0,
+      workerLimit: 0,
+      idleMinutes: 30,
+    };
+    expect(
+      LinuxWorkspaceSchema.parse({
+        ...workspace,
+        idleBlocker: "program",
+        command: "private",
+        process: "private",
+      }),
+    ).toEqual({ ...workspace, idleBlocker: "program" });
+    expect(
+      LinuxWorkspaceSchema.safeParse({ ...workspace, idleBlocker: "private process name" }).success,
+    ).toBe(false);
+    const idleCheckAt = "2029-02-04T08:21:00.000Z";
+    expect(LinuxWorkspaceSchema.parse({ ...workspace, idleCheckAt, process: "private" })).toEqual({
+      ...workspace,
+      idleCheckAt,
+    });
+    expect(LinuxWorkspaceSchema.safeParse({ ...workspace, idleCheckAt: "tomorrow" }).success).toBe(
+      false,
+    );
+    expect(LinuxWorkspaceSchema.parse(workspace)).toEqual(workspace);
+  });
+
+  it("keeps the owner’s allowance independent of the provider limit", () => {
+    const workspace = {
+      state: "running",
+      alwaysOn: false,
+      keys: [],
+      revision: 1,
+      activeWorkers: 1,
+      workerLimit: 0,
+    };
+    expect(LinuxWorkspaceSchema.parse(workspace)).toEqual(workspace);
+    for (const patch of [
+      { activeWorkers: undefined },
+      { activeWorkers: -1 },
+      { workerLimit: undefined },
+      { workerLimit: 0.5 },
+      { workerAccess: { revision: 1, limit: 65 } },
+      { workerAccess: { revision: 1, limit: -1 } },
+    ]) {
+      expect(LinuxWorkspaceSchema.safeParse({ ...workspace, ...patch }).success).toBe(false);
+    }
+    const workerAccess = { revision: 12, limit: 2, expiresAt: "2028-01-01T00:00:00.000Z" };
+    expect(LinuxWorkspaceSchema.parse({ ...workspace, workerAccess }).workerAccess).toEqual(
+      workerAccess,
+    );
+    expect(
+      LinuxWorkspaceSchema.safeParse({
+        ...workspace,
+        workerAccess: { ...workerAccess, expiresAt: "yesterday" },
+      }).success,
+    ).toBe(false);
+  });
+});
 
 const desired = {
   id: "cc_00000000-0000-4000-8000-000000000001",

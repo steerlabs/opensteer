@@ -126,6 +126,7 @@ import type { MachineFullDiskAccessService } from "../../shell/machine-full-disk
 import { delegationPlacement } from "../../agents/delegation-placement.js";
 import { automaticTaskDefault } from "../../agents/new-task-selection.js";
 import { aiAccountDiscovery } from "../ai-accounts.js";
+import { prepareManagedTask, type ManagedTaskComputer } from "../managed-task.js";
 
 import type { RunToolScope } from "../../agents/run-tool-tokens.js";
 import type { MemoryPassService } from "../../agents/memory-pass-service.js";
@@ -313,6 +314,7 @@ export class ProductToolHandlers {
   readonly #requestResponseVault: RequestResponseVault | undefined;
   readonly #questionNotices: Pick<TaskQuestionNotices, "wait"> | undefined;
   readonly #execution: AgentExecution;
+  readonly #managedTaskComputer: ManagedTaskComputer | undefined;
   readonly #isEnvironmentConnected: (environmentId: EnvironmentId) => boolean;
   /** Every task it reads, it reads as its caller (`readTask`), never as the person. */
   readonly #store: AgentToolStore;
@@ -351,6 +353,7 @@ export class ProductToolHandlers {
     readonly requestResponseVault?: RequestResponseVault;
     readonly questionNotices?: Pick<TaskQuestionNotices, "wait">;
     readonly execution: AgentExecution;
+    readonly managedTaskComputer?: ManagedTaskComputer;
     readonly isEnvironmentConnected: (environmentId: EnvironmentId) => boolean;
     readonly memoryPasses?: Pick<MemoryPassService, "admissionSelection">;
     readonly store: OpensteerStore;
@@ -375,6 +378,7 @@ export class ProductToolHandlers {
     this.#requestResponseVault = options.requestResponseVault;
     this.#questionNotices = options.questionNotices;
     this.#execution = options.execution;
+    this.#managedTaskComputer = options.managedTaskComputer;
     this.#isEnvironmentConnected = options.isEnvironmentConnected;
     this.#store = options.store;
     this.#placeContext = options.placeContext;
@@ -1600,16 +1604,26 @@ export class ProductToolHandlers {
       ...(typeof expectedHarnessRevision === "number" ? { expectedHarnessRevision } : {}),
     };
   }
+  #managedMain(caller: AgentCaller, input: DelegationCall["input"], environmentId: EnvironmentId) {
+    if (
+      caller.kind === "connection" &&
+      input.create &&
+      !caller.chat &&
+      (caller.agentConnection?.principalKind ?? "mcp") === "mcp" &&
+      this.#managedTaskComputer?.main.environmentId === environmentId
+    )
+      return this.#managedTaskComputer;
+    return undefined;
+  }
   async #createConnectionTask(
     caller: Extract<AgentCaller, { kind: "connection" }>,
     input: DelegationCall["input"],
     requestId: string,
+    call: Pick<DelegationCall, "operationKey" | "signal">,
   ): Promise<StandaloneTask> {
-    const { existing, environmentId, harnessInstanceId, harnessRevision, modelSelection } =
+    const { existing, environmentId, harnessInstanceId, modelSelection } =
       await this.#prepareConnectionDelegation(caller, input);
     if (existing) return { thread: existing };
-    const expected =
-      harnessRevision === undefined ? {} : { expectedHarnessRevision: harnessRevision };
     const normalizedFolder =
       input.folder !== undefined ? normalizeThreadFolder(input.folder) : null;
     if (input.folder !== undefined && !normalizedFolder) {
@@ -1636,10 +1650,27 @@ export class ProductToolHandlers {
       ...(!input.title ? { generateTitle: true as const } : {}),
       idempotencyKey: idempotencyKey(caller, requestId, "create"),
     };
-    const { thread } = await this.#through(caller, create, (door) =>
-      this.#threads.create(caller, create, expected, door),
-    );
-    return { thread, ...expected };
+    return this.#through(caller, create, async (door) => {
+      let revision: number | undefined;
+      const computer = this.#managedMain(caller, input, environmentId);
+      if (computer) {
+        // Another call may have finished while this command was being admitted.
+        const prior = await this.#priorStandaloneTask(caller, input, call.operationKey);
+        if (prior) return prior;
+        revision = await prepareManagedTask(
+          computer,
+          this.#store,
+          caller,
+          create,
+          () => this.#prepareConnectionDelegation(caller, input),
+          call.signal,
+        );
+        call.signal?.throwIfAborted();
+      }
+      const expected = revision === undefined ? {} : { expectedHarnessRevision: revision };
+      const { thread } = await this.#threads.create(caller, create, expected, door);
+      return { thread, ...expected };
+    });
   }
   /** A Run or program's standalone task, placed as its own delegation would be. */
   async #createRunStandaloneTask(call: DelegationCall, requestId: string): Promise<StandaloneTask> {
@@ -1713,37 +1744,43 @@ export class ProductToolHandlers {
       const { thread: created, expectedHarnessRevision } =
         (await this.#priorStandaloneTask(caller, input, operationKey)) ??
         (caller.kind === "connection"
-          ? await this.#createConnectionTask(caller, input, requestId)
+          ? await this.#createConnectionTask(caller, input, requestId, call)
           : await this.#createRunStandaloneTask(call, requestId));
       const seedKey = idempotencyKey(caller, requestId, "message");
-      const delivered = await this.#through(
-        caller,
-        {
-          type: "thread.sendMessage",
-          threadId: created.id,
-          content: [{ type: "text", text: input.message }],
-          delivery: "queue",
-          idempotencyKey: seedKey,
-        },
-        (door) =>
-          this.#threads.sendInput(
-            caller,
-            {
-              ...(expectedHarnessRevision === undefined ? {} : { expectedHarnessRevision }),
-              threadId: created.id,
-              requestedBy: caller.userId,
-              content: [{ type: "text", text: input.message }],
-              policy: "queue",
-              requireUnassigned: true,
-              source: messageSource(caller, requestId),
-              idempotencyKey: seedKey,
-            },
-            caller.kind === "connection"
-              ? undefined
-              : mutationAdmission(caller, "opensteer_task_send", input, requestId, [created.id]),
-            door,
-          ),
-      );
+      const send = () =>
+        this.#through(
+          caller,
+          {
+            type: "thread.sendMessage",
+            threadId: created.id,
+            content: [{ type: "text", text: input.message }],
+            delivery: "queue",
+            idempotencyKey: seedKey,
+          },
+          (door) =>
+            this.#threads.sendInput(
+              caller,
+              {
+                ...(expectedHarnessRevision === undefined ? {} : { expectedHarnessRevision }),
+                threadId: created.id,
+                requestedBy: caller.userId,
+                content: [{ type: "text", text: input.message }],
+                policy: "queue",
+                requireUnassigned: true,
+                source: messageSource(caller, requestId),
+                idempotencyKey: seedKey,
+              },
+              caller.kind === "connection"
+                ? undefined
+                : mutationAdmission(caller, "opensteer_task_send", input, requestId, [created.id]),
+              door,
+            ),
+        );
+      // A shared wake can release several retries at once. Admit the opening
+      // message once, then let followers validate the committed receipt.
+      const delivered = this.#managedMain(caller, input, created.environmentId)
+        ? await this.#commands.withInputAdmission(caller.userId, seedKey, send)
+        : await send();
       const connectionAuthority = connectionAuthorityForLineage(caller);
       const thread = (await this.#store.readTask(
         callerReader(caller),
@@ -2187,7 +2224,6 @@ export class ProductToolHandlers {
       existing,
       environmentId,
       harnessInstanceId,
-      harnessRevision: undefined,
       modelSelection,
     };
   }

@@ -33,6 +33,12 @@ type WatchStore = Pick<
 export interface WatchServiceOptions {
   readonly browser: Pick<BrowserService, "hasBrowserProfiles">;
   readonly controlTokens: Pick<WatchControlTokenService, "issue">;
+  /** If durable watch work needs this computer, request a wake. Return
+   * the time until a fresh check in milliseconds on transient failure. */
+  readonly wakeDisconnected?: (
+    environmentId: EnvironmentId,
+    signal: AbortSignal,
+  ) => Promise<number | undefined>;
   readonly onChanged: () => void;
   readonly onError: (error: unknown, environmentId: EnvironmentId) => void;
   readonly runners: Pick<RunnerRegistry, "identityForEnvironment" | "reconcileWatches">;
@@ -44,6 +50,8 @@ export class WatchService {
   readonly #browser: WatchServiceOptions["browser"];
   readonly #controlTokens: WatchServiceOptions["controlTokens"];
   readonly #onChanged: WatchServiceOptions["onChanged"];
+  readonly #wakeDisconnected: WatchServiceOptions["wakeDisconnected"];
+  readonly #wakes = new Map<EnvironmentId, AbortController>();
   readonly #onError: WatchServiceOptions["onError"];
   readonly #runners: WatchServiceOptions["runners"];
   readonly #store: WatchStore;
@@ -62,6 +70,7 @@ export class WatchService {
     this.#browser = options.browser;
     this.#controlTokens = options.controlTokens;
     this.#onChanged = options.onChanged;
+    this.#wakeDisconnected = options.wakeDisconnected;
     this.#onError = options.onError;
     this.#runners = options.runners;
     this.#store = options.store;
@@ -90,6 +99,8 @@ export class WatchService {
   #schedule(environmentId: EnvironmentId, resetRetryBackoff: boolean): Promise<void> {
     if (this.#closed) return Promise.resolve();
     this.#knownEnvironments.add(environmentId);
+    // Never hold a reconnect or a pause behind a network request.
+    this.#wakes.get(environmentId)?.abort();
     this.#clearStartRetry(environmentId);
     if (resetRetryBackoff) {
       this.#clearReconcileRetry(environmentId);
@@ -167,7 +178,19 @@ export class WatchService {
   }
   async reconcile(environmentId: EnvironmentId): Promise<void> {
     const identity = this.#runners.identityForEnvironment(environmentId);
-    if (!identity) return;
+    if (!identity) {
+      if (!this.#wakeDisconnected || this.#closed) return;
+      const wake = new AbortController();
+      this.#wakes.set(environmentId, wake);
+      const signal = AbortSignal.any([this.#lifetime.signal, wake.signal]);
+      try {
+        const delay = await this.#wakeDisconnected(environmentId, signal);
+        if (!signal.aborted) this.#scheduleStartRetry(environmentId, delay);
+      } finally {
+        this.#wakes.delete(environmentId);
+      }
+      return;
+    }
     const leaseExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1_000);
     const unavailableReason =
       runnerAgentToolsFailure(identity.capabilities) ??
@@ -237,15 +260,18 @@ export class WatchService {
         },
       },
     );
-    this.#scheduleStartRetry(environmentId, snapshot.unavailable === true);
+    this.#scheduleStartRetry(
+      environmentId,
+      snapshot.unavailable ? WATCH_START_RETRY_MS : undefined,
+    );
   }
-  #scheduleStartRetry(environmentId: EnvironmentId, waiting: boolean): void {
+  #scheduleStartRetry(environmentId: EnvironmentId, delay: number | undefined): void {
     this.#clearStartRetry(environmentId);
-    if (!waiting || this.#closed) return;
+    if (delay === undefined || this.#closed) return;
     const timer = setTimeout(() => {
       this.#startRetryTimers.delete(environmentId);
       this.changed(environmentId);
-    }, WATCH_START_RETRY_MS);
+    }, delay);
     timer.unref();
     this.#startRetryTimers.set(environmentId, timer);
   }

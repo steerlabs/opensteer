@@ -71,42 +71,11 @@ import {
   adoptDeployment,
   exportDeployment,
 } from "./deployment-transfer.js";
+import { postgresTools } from "./postgres-tools.test-support.js";
 import { deploymentTransferMain } from "./deployment-transfer-main.js";
 
 /** pg_dump, pg_restore and the migrations of a whole Home take longer than one ordinary test. */
 const wholeLoopMs = 180_000;
-
-const postgresImage =
-  "postgres:18-alpine@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15";
-
-/**
- * pg_dump and pg_restore of the test server's own major version. A test run names them with
- * OPENSTEER_TEST_POSTGRES_BIN_DIR; otherwise they run from the server's image, streaming over
- * standard input and output.
- */
-async function postgresTools(directory: string): Promise<string> {
-  const configured = process.env.OPENSTEER_TEST_POSTGRES_BIN_DIR;
-  if (configured) return configured;
-  const bin = join(directory, "postgres-bin");
-  await mkdir(bin);
-  // On Linux the container shares the host's network; elsewhere it reaches the host by name.
-  const [network, rewrite] =
-    process.platform === "linux"
-      ? ["--network host", ""]
-      : [
-          "",
-          'for a; do shift; case "$a" in --host=127.0.0.1|--host=localhost) a=--host=host.docker.internal;; esac; set -- "$@" "$a"; done\n',
-        ];
-  for (const tool of ["pg_dump", "pg_restore"]) {
-    const path = join(bin, tool);
-    await writeFile(
-      path,
-      `#!/bin/sh\n${rewrite}exec docker run --rm -i -e PGPASSWORD -e PGCONNECT_TIMEOUT ${network} ${postgresImage} ${tool} "$@"\n`,
-    );
-    await chmod(path, 0o700);
-  }
-  return bin;
-}
 
 /** An empty database on the test server: a fresh clone with nothing left in it. */
 async function emptyDatabase(): Promise<{ url: string; database: Kysely<DatabaseSchema> }> {
@@ -929,8 +898,11 @@ it(
       const readonlyDir = join(sourceAgentHome, "readonly");
       const nestedDir = join(readonlyDir, "nested");
       await mkdir(nestedDir, { recursive: true });
-      await writeFile(join(readonlyDir, "top.txt"), "top\n", { mode: 0o444 });
-      await writeFile(join(nestedDir, "deep.txt"), "deep\n", { mode: 0o444 });
+      // A private service umask can narrow writeFile's mode to 0400.
+      await writeFile(join(readonlyDir, "top.txt"), "top\n");
+      await writeFile(join(nestedDir, "deep.txt"), "deep\n");
+      await chmod(join(readonlyDir, "top.txt"), 0o444);
+      await chmod(join(nestedDir, "deep.txt"), 0o444);
       await chmod(nestedDir, 0o555);
       await chmod(readonlyDir, 0o555);
       await chmod(sourceAgentHome, 0o555);
@@ -1327,7 +1299,9 @@ it(
 
       const tokenSecret = "tok_never_log_me_12345";
       const looseTokenFile = join(scratch, "loose.token");
-      await writeFile(looseTokenFile, `${tokenSecret}\n`, { mode: 0o644 });
+      await writeFile(looseTokenFile, `${tokenSecret}\n`, { mode: 0o600 });
+      // Even under umask 0077 this fixture must be too broad to accept.
+      await chmod(looseTokenFile, 0o644);
       const privateTokenFile = join(scratch, "private.token");
       await writeFile(privateTokenFile, `${tokenSecret}\n`, { mode: 0o600 });
 

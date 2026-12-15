@@ -8,6 +8,7 @@ import {
   type AgentHomeSettings,
   type AuthorizedModelAccountSnapshot,
   type EnvironmentId,
+  type ExecutionPreferences,
   type ModelRunEligibility,
   type ModelUsageFact,
   type ModelWant,
@@ -247,16 +248,27 @@ export async function resolveAutomaticModels(
   return resolveWithin(settings, snapshot, request);
 }
 
+/** Task preferences span all computers. Memory can only reuse a choice on its own computer. */
+export function rememberedMemorySelection(
+  preferences: ExecutionPreferences,
+  environmentId: EnvironmentId,
+) {
+  return preferences.history.find((choice) => choice.environmentId === environmentId);
+}
+
 export function memoryPassModelRequest(input: {
   readonly role: "light" | "deep";
   readonly environmentId: EnvironmentId;
   readonly accessMode?: ThreadAccessMode;
-  readonly original?: OriginalModelSelection | undefined;
+  readonly preferences?: ExecutionPreferences | undefined;
   readonly runners: Pick<Runners, "canRunHarness" | "harnessAccessModes">;
 }): Omit<AutomaticModelRequest, "userId"> {
   return {
     wants: (settings) => backgroundModelWants(settings, input.role),
-    ...(input.role === "deep" && input.original ? { original: input.original } : {}),
+    original:
+      input.role === "deep" && input.preferences
+        ? rememberedMemorySelection(input.preferences, input.environmentId)
+        : undefined,
     canRun: personalExecution(input.runners, {
       environmentId: input.environmentId,
       accessMode: input.accessMode ?? DEFAULT_THREAD_ACCESS_MODE,
@@ -268,7 +280,7 @@ export function memoryPassModelRequest(input: {
  * What runs each background job now, as Settings shows it. Naming needs
  * background text on the Home's computer, with its accounts; memory runs on each managed
  * worker's computer and access mode (or the hosting computer in full access
- * before provisioning), and nightly memory falls back to Chat's model.
+ * before provisioning), and nightly memory falls back to Chat's model on that computer.
  */
 export async function readAutomaticModelPreview(
   dependencies: AutomaticModelDependencies & {
@@ -350,7 +362,7 @@ export async function readAutomaticModelPreview(
       memoryPassModelRequest({
         role: "deep",
         ...memoryBoundary("memory-nightly"),
-        original: preferences.history[0],
+        preferences,
         runners,
       }),
     ),

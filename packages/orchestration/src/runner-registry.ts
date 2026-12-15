@@ -53,6 +53,7 @@ import {
   CorrelationIdSchema,
   runRetryCapability,
   runWorkingCapability,
+  runPlacementCapability,
   RunnerCommandSchema,
   sameRunnerConnectionFence,
   type HostToRunnerMessage,
@@ -302,6 +303,8 @@ export interface RunnerRegistryHooks {
   agentHome?(identity: RunnerIdentity): Promise<{
     agentHome: import("@opensteer/core").ComputerFolder;
     agentHomeIsProvisional?: true;
+    /** The Host's copy of Agent home after a move, to be placed before Agent home is reported. */
+    agentHomeHandover?: import("@opensteer/protocol").AgentHomeHandoverOffer;
   } | null>;
   /**
    * Fires once the connection is live and reachable, which `authorize` cannot
@@ -929,6 +932,9 @@ export class RunnerRegistry {
         ...(identity.capabilities.includes(runRetryCapability)
           ? { runRetryEvents: true as const }
           : {}),
+        ...(identity.capabilities.includes(runPlacementCapability)
+          ? { acceptsRunPlacement: true as const }
+          : {}),
         ...(identity.capabilities.includes(runWorkingCapability)
           ? { acceptsRunWorking: true as const }
           : {}),
@@ -983,6 +989,10 @@ export class RunnerRegistry {
   }
   identityForRunner(runnerId: RunnerId): RunnerIdentity | undefined {
     return this.#byRunner.get(runnerId)?.identity;
+  }
+  isAgentHomeReady(runnerId: RunnerId): boolean {
+    const connection = this.#byRunner.get(runnerId);
+    return connection?.agentHomeReady === true && connection.leaseExpiresAt > this.#now();
   }
   pluginSyncIdentity(runnerId: RunnerId): RunnerIdentity | undefined {
     const connection = this.#byRunner.get(runnerId);

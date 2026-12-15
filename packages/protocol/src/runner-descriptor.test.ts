@@ -185,7 +185,11 @@ describe("the owning Runner descriptor reader", () => {
 
   it("strips nested extensions once and keeps understood alternatives and environment identity", () => {
     const wire = descriptor();
-    const parsed = RunnerDescriptorSchema.parse(wire);
+    const parsed = RunnerDescriptorSchema.parse({
+      ...wire,
+      capabilities: [...wire.capabilities, "agent-home-files-v1"],
+    });
+    expect(parsed.capabilities).toEqual(["agent-home-files-v1"]);
     expect(JSON.stringify(parsed)).not.toContain("future");
     expect(parsed.name).toBe("Runner");
     expect(parsed.modules.agents?.environmentIds).toEqual(wire.modules.agents.environmentIds);

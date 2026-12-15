@@ -135,6 +135,7 @@ import {
   admitPluginSchedule,
   recordWorkflowStart,
   findPersonalSettings,
+  personalAgentHomeRebindPending,
   scheduleRequestsDecided,
   settlePluginSchedule,
   personalDeploymentOwner,
@@ -238,6 +239,7 @@ import {
 } from "@opensteer/orchestration";
 import {
   agentHomeFilesCapability,
+  agentHomeTransferCapability,
   personalWebBuildId,
   type HarnessInstanceCatalog,
   type RunnerAuxiliaryModule,
@@ -250,6 +252,10 @@ import { resolve } from "node:path";
 import { HostAuthorityPublisher } from "../access/host-authority-publisher.js";
 import { HostedOAuthBrokerClient } from "../access/hosted-oauth-broker-client.js";
 import { RemotePersonalAccountGrantVerifier } from "../access/personal-account-grant-verifier.js";
+import {
+  managedWorkspaceComputer,
+  managedWorkspaceEnrollment,
+} from "../identity/managed-workspace.js";
 import { ManagedHomeClaimService } from "../identity/managed-home-claim.js";
 import { PersonalRemoteAccessService } from "../access/personal-remote-access-service.js";
 import { ManagedConnector } from "../access/managed-connector.js";
@@ -342,6 +348,11 @@ import {
   writeTransferArchive,
 } from "../main-computer/transfer-archive.js";
 import { exportDeployment } from "../transfer/deployment-transfer.js";
+import {
+  AgentHomeHandover,
+  prepareAgentHomeCopy,
+  pullAgentHomeTree,
+} from "../transfer/agent-home-handover.js";
 import { CommandRequestService } from "../commands/requests.js";
 import { agentCommandRegistry } from "../commands/agent-door.js";
 import { deriveCommandSecretDigestKey } from "../commands/secret-digest.js";
@@ -672,7 +683,7 @@ export async function createHostRuntime(
   let finishLoop: DeadlineDrain | undefined;
   let connectionMaintenance: DeadlineDrain | undefined;
   let assignmentReturns: DeadlineDrain | undefined;
-  let reconcileMemoryPasses: (() => void) | undefined;
+  let memoryProvisioning: MemoryPassService | undefined;
   /** Starts an interface update's task, once tasks can be created. */
   let startUiUpdateTask: StartUiUpdateTask | undefined;
   let wakeTriggerSchedules: (() => void) | undefined;
@@ -726,8 +737,21 @@ export async function createHostRuntime(
           readonly signal: AbortSignal;
         }
       | undefined;
+    // Agent home on the Home's own personal Linux computer: a moved-in Agent home waits here
+    // until that computer takes it over, and is bound to it only then.
+    const agentHomeHandover = config.managedHome?.personalLinux
+      ? new AgentHomeHandover({ database, dataDirectory })
+      : undefined;
+    // A copy left after Agent home was bound to that computer is stale: it goes, and is never read.
+    await agentHomeHandover?.discard().catch(() => undefined);
     const initializePersonal = async () => {
       if (initializedPersonal) return initializedPersonal;
+      if (
+        agentHomeHandover &&
+        !reportedAgentHome &&
+        (await agentHomeHandover.state()).kind !== "none"
+      )
+        return null;
       initializingPersonal ??= initializePersonalState(database, {
         ...personalConfig,
         temporaryComputers: (computers) => temporaryComputers.start(computers),
@@ -985,7 +1009,10 @@ export async function createHostRuntime(
       onFirstUse: (userId) => realtime.publishConnectionsChanged(userId),
       ...(directory ? { directory } : {}),
     });
-    const triggerStore = new TriggerStore(database);
+    const triggerStore = new TriggerStore(database, {
+      skipQuietLightSchedules: config.managedHome !== undefined,
+      deferQuietMemoryRetries: config.managedHome?.personalLinux === true,
+    });
     const exposurePolicy = hostExposurePolicy(config.exposure, config.managedHome !== undefined);
     // The desktop's own claim on a loopback Host; an operator's setup link on a networked Home.
     const localSetupToken = config.identity.localOwnerClaimToken;
@@ -1172,6 +1199,7 @@ export async function createHostRuntime(
             onClaimed: () => {
               managedBrowserPool?.targets.suspect();
               void leaseKeeper?.renewNow();
+              homeProblems.afterManagedClaim();
             },
           })
         : undefined;
@@ -2450,6 +2478,7 @@ export async function createHostRuntime(
     });
     browserTabsChanged = (tabIds) => browser.shadowTabsChanged(tabIds);
     react = (reaction) => {
+      memoryProvisioning?.observe(reaction);
       const runs = shadowRunsTouched(reaction);
       if (runs !== undefined) browser.shadowRunsChanged(runs);
       switch (reaction.type) {
@@ -2526,7 +2555,6 @@ export async function createHostRuntime(
           break;
         case "runChanged":
           pluginExecutions?.observe(reaction);
-          if (reaction.transition === "started") reconcileMemoryPasses?.();
           if (reaction.transition === "restarted") wakeExecutionCoordinator();
           if (reaction.transition === "background") notifyIntegrationContinuations();
           if (
@@ -2570,7 +2598,6 @@ export async function createHostRuntime(
               reaction.outcome,
             ).catch(() => undefined);
           }
-          reconcileMemoryPasses?.();
           notificationDispatcher?.dispatch(reaction);
           void toolActivity
             .finalize(reaction.runId)
@@ -3234,10 +3261,24 @@ export async function createHostRuntime(
           if (!hosting || signal.aborted) return false;
           const settings = await findPersonalSettings(database);
           if (signal.aborted) return false;
+          // After a move, Agent home is bound to this computer only once it holds the copy.
+          const handover = agentHomeHandover
+            ? await agentHomeHandover.acknowledge(report.seedId)
+            : "none";
+          if (signal.aborted) return false;
+          if (handover === "refused") {
+            app.log.error(
+              { runnerId: identity.runnerId },
+              "The main computer has not taken over the Agent home Opensteer moved here",
+            );
+            return false;
+          }
           if (
+            handover === "none" &&
             settings &&
             (settings.agentHome.computerId !== identity.runnerId ||
-              settings.agentHome.path !== report.path)
+              settings.agentHome.path !== report.path) &&
+            (agentHomeHandover || !(await personalAgentHomeRebindPending(database)))
           ) {
             app.log.warn("The Home computer reported a different Agent home path");
             return false;
@@ -3246,6 +3287,10 @@ export async function createHostRuntime(
           try {
             await initializingPersonal;
             await initializePersonal();
+            if (handover === "acknowledged" && initializedPersonal)
+              void agentHomeHandover?.discard().catch((error: unknown) => {
+                app.log.warn({ err: error }, "Removing the handed-over Agent home failed");
+              });
             return !signal.aborted;
           } catch (error) {
             if (reportedAgentHome?.signal === signal) reportedAgentHome = undefined;
@@ -3300,6 +3345,49 @@ export async function createHostRuntime(
           const supportsFiles = identity.capabilities.includes(agentHomeFilesCapability);
           if (!supportsSettings && !supportsFiles) return null;
           const settings = await findPersonalSettings(database);
+          if (agentHomeHandover && identity.runnerKind === "main") {
+            const state = await agentHomeHandover.state();
+            if (state.kind === "missing") {
+              app.log.error(
+                "Opensteer moved here without keeping its Agent home for the main computer",
+              );
+              return null;
+            }
+            if (state.kind === "pending") {
+              // Only the deployment's own main Runner that can take it over is offered it.
+              const hosting = await database
+                .selectFrom("runners")
+                .select("id")
+                .where("id", "=", identity.runnerId)
+                .where("kind", "=", "main")
+                .where("ownerKind", "=", "deployment")
+                .where("revokedAt", "is", null)
+                .executeTakeFirst();
+              if (
+                !hosting ||
+                !supportsFiles ||
+                !identity.capabilities.includes(agentHomeTransferCapability)
+              )
+                return null;
+              const offer = await agentHomeHandover.offer(identity.runnerId);
+              if (!offer) return null;
+              return {
+                agentHome: { computerId: identity.runnerId, path: personalConfig.agentHome },
+                agentHomeIsProvisional: true as const,
+                agentHomeHandover: offer,
+              };
+            }
+          }
+          if (settings && !agentHomeHandover && (await personalAgentHomeRebindPending(database))) {
+            // A local adoption unpacked the tree at the destination path. The archived
+            // binding still names the previous main, which may reconnect as a device.
+            // Only the new main can report and commit the destination's canonical path.
+            if (identity.runnerKind !== "main" || !supportsFiles) return null;
+            return {
+              agentHome: { computerId: identity.runnerId, path: personalConfig.agentHome },
+              agentHomeIsProvisional: true as const,
+            };
+          }
           if (settings) {
             return settings.agentHome.computerId === identity.runnerId
               ? { agentHome: settings.agentHome }
@@ -3332,6 +3420,14 @@ export async function createHostRuntime(
           );
           catalogResetCompleted.delete(identity.connectionId);
           if (scope.reason !== "superseded" && scope.reason !== "shutdown") {
+            // A command may have arrived as an idle Runner stopped admitting work.
+            if (
+              managedHomeClaim &&
+              (identity.runnerKind === "local" ||
+                (config.managedHome?.personalLinux && identity.runnerKind === "main")) &&
+              scope.reason !== "revoked"
+            )
+              wakeExecutionCoordinator();
             await store.markConnectionAttemptsContactLost({
               runnerId: identity.runnerId,
               runnerBootId: identity.bootId,
@@ -3563,7 +3659,7 @@ export async function createHostRuntime(
             } finally {
               watchService?.runnerRegistered(identity);
               catalogConvergence?.wake();
-              reconcileMemoryPasses?.();
+              memoryProvisioning?.wake();
               defaultPluginsSeeder?.wake();
             }
           },
@@ -3910,7 +4006,33 @@ export async function createHostRuntime(
         mcp,
       };
     };
+    const managedWorkspace =
+      managedHomeClaim && config.managedHome
+        ? managedWorkspaceComputer({
+            ...config.managedHome,
+            ...(config.managedHome.personalLinux
+              ? { mainEnvironment: personalConfig.environmentId }
+              : {}),
+            authority: {
+              canonicalOrigin: config.canonicalOrigin.origin,
+              deploymentId: deployment.id,
+              hostKeyFingerprint,
+            },
+            ...(options.accountControlFetch ? { fetch: options.accountControlFetch } : {}),
+            database,
+            runners,
+            reread: () => wakeExecutionCoordinator(),
+          })
+        : undefined;
     watchService = new WatchService({
+      ...(managedWorkspace
+        ? {
+            wakeDisconnected: (environmentId, signal) =>
+              managedWorkspace.wakeWatch(environmentId, signal, (id) =>
+                triggerStore.watchOwnerForWake(id),
+              ),
+          }
+        : {}),
       runnerStore: store,
       browser,
       controlTokens: watchControlTokens,
@@ -3945,6 +4067,8 @@ export async function createHostRuntime(
         const identity = runners.identityForEnvironment(environmentId);
         return identity !== undefined && registeringRunners.has(identity.connectionId);
       },
+      onRunBound: (runId, bindingGeneration) =>
+        trackLiveRun(runId, bindingGeneration).catch(reportMutationFailure),
       onRunAdmitted: (threadId) => {
         void naming?.request(threadId);
       },
@@ -3974,6 +4098,7 @@ export async function createHostRuntime(
     let reportDispatchError: (error: unknown, commandId: string) => void = (error, commandId) =>
       console.error("Runner command dispatch failed", commandId, error);
     const coordinator = new ExecutionCoordinator({
+      ...(managedWorkspace ? { onPending: managedWorkspace.onPending } : {}),
       dispatcher,
       dispatcherId: `host:${process.pid}`,
       maxConcurrentDispatches: config.maxConcurrentDispatches,
@@ -4205,6 +4330,9 @@ export async function createHostRuntime(
     const productHandlers = new ProductToolHandlers({
       deploymentId: deployment.id,
       execution,
+      ...(managedWorkspace?.taskMain
+        ? { managedTaskComputer: { main: managedWorkspace.taskMain, runners } }
+        : {}),
       requestResponseVault: integrationVault,
       questionNotices: (taskQuestions = new TaskQuestionNotices({
         database,
@@ -4257,7 +4385,7 @@ export async function createHostRuntime(
     const appOriginSigningKey = createHmac("sha256", config.authSecret)
       .update("opensteer-app-cookie-v1")
       .digest();
-    // Following cloud deploys starts before the Host's logger exists; it takes over once it does.
+    // The Hosted Apps client is created before the Host's logger is available.
     let logHostedApps = (message: string, details: Record<string, unknown>) =>
       console.warn(message, details);
     const hostedAppsClient = new HostedAppsClient({
@@ -4289,9 +4417,6 @@ export async function createHostRuntime(
       changed: (owner, pluginId) => pluginsChanged(owner, { pluginIds: [pluginId] }),
       hostedApps: hostedAppsClient,
     });
-    // Deploys run on in the cloud while the Host is away; follow the ones it left.
-    await hosting.resume().catch(() => undefined);
-    followSharedApps = () => hosting.followShared();
     const currentPluginVersions = async () => {
       const owner = await personalDeploymentOwner(database);
       return owner ? pluginVersions(owner) : [];
@@ -4380,6 +4505,9 @@ export async function createHostRuntime(
       readsMachineStatus: config.machineStatus === "root-maintenance",
       version: process.env.OPENSTEER_RELEASE_VERSION ?? "0.0.0",
       destination: problemReportDestination(config),
+      ...(config.managedHome && options.accountControlFetch
+        ? { fetch: options.accountControlFetch }
+        : {}),
     });
     const administration = new AdministrationToolHandlers(
       new AdministrationService(
@@ -4455,20 +4583,8 @@ export async function createHostRuntime(
       changed: pluginsChanged,
       onError: (error) => app.log.warn({ err: error }, "Plugin follow-up failed"),
     });
-    // Drafts and removals a dead Host left behind, and the page files nothing names any more.
-    // It finishes before the Home takes a command, so it never meets a publish in flight; it
-    // asks only who owns the Home, never for its hosting computer, and no failure stops the boot.
-    await personalDeploymentOwner(database)
-      .then((owner) => publisher.collectGarbage(owner))
-      .catch((error: unknown) => app.log.warn({ err: error }, "Plugin cleanup failed"));
     const listDefaults = (owner: UserId, search?: string) =>
       defaultCatalog(options.defaultPlugins ?? [], pluginStore, owner, search);
-    defaultPluginsSeeder = new DefaultPluginSeeder({
-      defaultPlugins: options.defaultPlugins ?? [],
-      plugins: pluginStore,
-      publisher,
-      onError: (error) => app.log.error({ err: error }, "Default plugin provisioning failed"),
-    });
     const pluginTools = new PluginToolHandlers({
       service: pluginService,
       localProviders: providerNames,
@@ -4528,8 +4644,6 @@ export async function createHostRuntime(
         : {}),
       accountLinked: (input) => pluginTools.accountLinked(input),
     });
-    void pluginService.start().catch(() => undefined);
-    defaultPluginsSeeder.wake();
     // An external agent's direct work: its open work, operations and the person's answers to them.
     let reportAgentWorkError: (error: unknown) => void = () => {};
     // The browser for connected agents: scripts kept to the reviewed profile, and raw CDP.
@@ -4616,6 +4730,7 @@ export async function createHostRuntime(
       counted: countedForSeal,
     });
     const agentTools = (bridgeToolService = new OpensteerMcpService({
+      wakesManagedMain: !!managedWorkspace?.taskMain,
       savedLogins,
       pluginExecutions,
       requestHold,
@@ -4850,6 +4965,29 @@ export async function createHostRuntime(
     await commandRequestStore.recoverRunning();
     // A command that was acting outside the database when the Home stopped may have happened.
     await recoverCommandAttempts(store.database);
+    // A copy of Agent home on the Home's own Linux computer is read there, never from this disk.
+    const agentHomeTree = agentHomeHandover
+      ? async (agentHome: { readonly computerId: RunnerId }, signal: AbortSignal) => {
+          const registry = requiredService(runnerRegistry, "Runner registry");
+          await prepareAgentHomeCopy(registry, agentHome.computerId, signal, async (wakeSignal) => {
+            const owner = (await personalSettings(database)).ownerId;
+            await requiredService(managedWorkspace, "Personal computer").request(
+              owner,
+              personalConfig.environmentId,
+              wakeSignal,
+            );
+          });
+          return pullAgentHomeTree(
+            {
+              relay: runFileRelay,
+              request: (runnerId, request, requestSignal, bindTransfer) =>
+                registry.requestHomeFile(runnerId, request, requestSignal, bindTransfer),
+            },
+            agentHome.computerId,
+            signal,
+          );
+        }
+      : undefined;
     const app = await createHostServer(
       {
         superseded: () => leaseKeeper?.superseded === true,
@@ -4858,7 +4996,15 @@ export async function createHostRuntime(
           exportDeployment(config, output, {
             quiesced: false,
             credentialKey: readExportCredentialKey,
+            ...(agentHomeTree ? { agentHomeTree } : {}),
           }),
+        ...(agentHomeHandover
+          ? {
+              agentHomeHandover: {
+                open: (seedId: string, token: string) => agentHomeHandover.open(seedId, token),
+              },
+            }
+          : {}),
         transferArchive: async (transferId) =>
           servedTransferArchive(await readMainComputer(database), dataDirectory, transferId),
         ...(config.mainComputer
@@ -4972,7 +5118,36 @@ export async function createHostRuntime(
           : {}),
         ...(personalTelemetry ? { personalTelemetry } : {}),
         ...(personalAccount ? { personalAccountLink: { service: personalAccount } } : {}),
-        ...(managedHomeClaim ? { managedHomeClaim } : {}),
+        ...(managedWorkspace ? { managedWorkspace } : {}),
+        ...(managedHomeClaim && config.managedHome
+          ? {
+              managedHomeClaim,
+              enrollManagedWorkspace: managedWorkspaceEnrollment({
+                ...config.managedHome,
+                ...(config.managedHome.personalLinux
+                  ? { mainEnvironment: personalConfig.environmentId }
+                  : {}),
+                authority: {
+                  canonicalOrigin: config.canonicalOrigin.origin,
+                  deploymentId: deployment.id,
+                  hostKeyFingerprint,
+                },
+                runners: runnerAuthenticator,
+                owner: async (subject) => {
+                  const link = await database
+                    .selectFrom("personalRemoteAccountLink")
+                    .select("subject")
+                    .where("singletonKey", "=", "opensteer-account")
+                    .where("state", "=", "active")
+                    .where("issuer", "=", config.managedHome!.accountOrigin.origin)
+                    .where("subject", "=", subject)
+                    .executeTakeFirst();
+                  return link ? personalDeploymentOwner(database) : null;
+                },
+                ...(options.accountControlFetch ? { fetch: options.accountControlFetch } : {}),
+              }),
+            }
+          : {}),
         ...(managedBrowserPool
           ? {
               browserPoolStatus: () => managedBrowserPool!.status(),
@@ -5001,6 +5176,13 @@ export async function createHostRuntime(
       },
       options,
     );
+    // Drafts and removals a dead Host left behind, and the page files nothing names any more.
+    // It finishes before the Home takes a command, so it never meets a publish in flight; it
+    // asks only who owns the Home, never for its hosting computer, and no failure stops the boot.
+    await personalDeploymentOwner(database)
+      .then((owner) => publisher.collectGarbage(owner))
+      .catch((error: unknown) => app.log.warn({ err: error }, "Plugin cleanup failed"));
+    void pluginService.start().catch(() => undefined);
     const attachmentGcTimer = setInterval(
       () => {
         void browser.pruneHistory();
@@ -5132,11 +5314,9 @@ export async function createHostRuntime(
           publish: publishHostAuthority,
         })
       : undefined;
+    memoryProvisioning = memoryPasses;
     memoryPasses.wake();
     await memoryPasses.idle();
-    reconcileMemoryPasses = () => {
-      if (!memoryPasses.settled) memoryPasses.wake();
-    };
     void naming.reconcile().catch(reportThreadNamingError);
     await taskQuestions.reconcile();
     // The main computer's lease: renewed before any loop below starts work. A Home on its own
@@ -5170,6 +5350,8 @@ export async function createHostRuntime(
     // Work that waited for the lease or a seal goes on by itself.
     const wakeMainComputerWork = () => {
       coordinator.wake();
+      followSharedApps();
+      defaultPluginsSeeder?.wake();
       wakeTriggerSchedules?.();
       channels.wake();
       void watchService?.deploymentChanged().catch((error: unknown) => {
@@ -5233,6 +5415,7 @@ export async function createHostRuntime(
                   exportDeployment(config, output, {
                     ...exportOptions,
                     credentialKey: readExportCredentialKey,
+                    ...(agentHomeTree ? { agentHomeTree } : {}),
                   }),
               }),
             remove: (transferId) => removeTransferArchive(dataDirectory, transferId),
@@ -5304,6 +5487,20 @@ export async function createHostRuntime(
         })
       : undefined;
     await leaseKeeper?.start();
+    // Resuming can start a new publish for a shared app. Discard any lease
+    // restored from disk before letting the Host follow active versions.
+    followSharedApps = () => hosting.followShared();
+    await hosting.resume().catch(() => undefined);
+    // Publishing a shipped plugin starts work. A restored Home must first
+    // end the old lease and ask Account for its own. A later lease grant
+    // or a new hosting Runner wakes a deferred publish.
+    defaultPluginsSeeder = new DefaultPluginSeeder({
+      defaultPlugins: options.defaultPlugins ?? [],
+      plugins: pluginStore,
+      publisher,
+      onError: (error) => app.log.error({ err: error }, "Default plugin provisioning failed"),
+    });
+    if (!leaseKeeper?.superseded) defaultPluginsSeeder.wake();
     // A Cloud Computer is reached at its Opensteer's stable address the way a Mac is: through
     // the Connect route, whose connector runs here beside the Host instead of in the Mac app.
     managedConnector =

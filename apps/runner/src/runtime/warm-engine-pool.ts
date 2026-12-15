@@ -57,9 +57,12 @@ export const runMemoryAllowanceBytes = 1536 * mebibyte;
  * memory, the computer's otherwise. A Cloud Computer's Runner is limited well below its VM.
  */
 export function runnerMemoryBytes(
-  constrained: number | undefined = process.constrainedMemory(),
-  total: number = totalmem(),
+  ...sample: [] | [constrained: number | undefined, total: number]
 ): number {
+  // An explicit sample belongs to one machine. A missing limit in it
+  // must not trigger a fresh read from the current process.
+  const [constrained, total] =
+    sample.length === 0 ? [process.constrainedMemory(), totalmem()] : sample;
   return constrained !== undefined && constrained > 0 && constrained < total ? constrained : total;
 }
 
@@ -143,7 +146,10 @@ export class WarmEnginePool {
    * right after: an idle engine kept beside a Run that is about to peak gives its memory back
    * before the kernel ends that Run for it.
    */
-  async put(engine: WarmEngine, options?: { readonly othersRunning?: boolean }): Promise<void> {
+  async put(
+    engine: WarmEngine,
+    options?: { readonly othersRunning?: boolean; readonly required?: number | undefined },
+  ): Promise<void> {
     if (this.#closed) {
       await this.#retireTracked(engine);
       return;
@@ -167,19 +173,18 @@ export class WarmEnginePool {
       clearTimeout(oldest.timer);
       await this.#retireTracked(oldest.engine);
     }
-    if (options?.othersRunning === true) await this.relieveMemoryPressure();
+    if (options?.othersRunning === true) await this.relieveMemoryPressure(options.required);
   }
 
   /**
-   * Called as a Run starts, and as a Run's engine is kept while others run: while the machine has less than one Run's allowance available
-   * (`runMemoryAllowanceBytes`, 1,536 MiB: an engine's measured peak and half again), retires
+   * Called as a Run starts, and as a Run's engine is kept while others run: while below the admission threshold, retires
    * idle engines oldest first, reading the memory again after each. An idle engine is the
    * cheapest memory to give back; the Run starts either way.
    */
-  async relieveMemoryPressure(): Promise<void> {
+  async relieveMemoryPressure(required = runMemoryAllowanceBytes): Promise<void> {
     while (this.#idle.size > 0) {
       const available = this.#availableMemory();
-      if (available === undefined || available >= runMemoryAllowanceBytes) return;
+      if (available === undefined || available >= required) return;
       const [, oldest] = this.#oldest();
       await this.evict((engine) => engine === oldest.engine);
     }

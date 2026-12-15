@@ -27,6 +27,7 @@ import {
   conversationActivityTurn,
   conversationTurn,
   conversationRows,
+  runRestartLabel,
   silentRunLabel,
   conversationTurnRevealing,
   activityStepHead,
@@ -3396,4 +3397,14 @@ describe("ACP engine steps", () => {
     expect(present("acp", "execute", { command: "pwd" })).toMatchObject({ kind: "command" });
     expect(present("acp", "edit", { path: "/a/b.ts" })).toMatchObject({ kind: "edit" });
   });
+});
+
+it("describes a recovered attempt without assuming the person sent another message", () => {
+  expect(runRestartLabel(null)).toBeNull();
+  expect(runRestartLabel({ status: "running" })).toBeNull();
+  expect(runRestartLabel({ status: "completed", attempt: 1 })).toBeNull();
+  expect(runRestartLabel({ status: "queued", attempt: 2 })).toBe("Restarting");
+  expect(runRestartLabel({ status: "starting", attempt: 2 })).toBe("Restarting");
+  expect(runRestartLabel({ status: "running", attempt: 2 })).toBe("Restarted");
+  expect(runRestartLabel({ status: "completed", attempt: 3 })).toBe("Restarted");
 });

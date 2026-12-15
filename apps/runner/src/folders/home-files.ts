@@ -35,6 +35,7 @@ import {
   agentInstructionsErrorMessage,
   readAgentHomeInstructions,
 } from "./agent-home.js";
+import { AgentHomeHandoverError, AgentHomePacker } from "./agent-home-handover.js";
 
 const outputImageFilenamePattern = /^[a-f0-9]{64}\.(png|jpg|jpeg|gif|webp|avif|svg)$/u;
 
@@ -225,6 +226,7 @@ export class HomeFilesHandler {
   readonly #dataDirectory: string;
   readonly #homeDirectory: string | undefined;
   readonly #transfers: HomeFilesTransferClient | undefined;
+  readonly #packer: AgentHomePacker;
   #agentHomePath: string | undefined;
 
   constructor(options: {
@@ -248,6 +250,12 @@ export class HomeFilesHandler {
       rootPolicy: "managed-local",
       timeoutMilliseconds: 60_000,
     });
+    this.#packer = new AgentHomePacker({ dataDirectory: options.dataDirectory });
+  }
+
+  /** Ends a copy of Agent home still being read, with the connection that asked for it. */
+  close(): Promise<void> {
+    return this.#packer.close();
   }
 
   async initializeAgentHome(
@@ -281,9 +289,13 @@ export class HomeFilesHandler {
           return await this.#write(request, signal);
         case "host.home-files.instructions":
           return await this.#instructions(signal);
+        case "host.home-files.pack":
+          return await this.#pack(request, signal);
       }
     } catch (error) {
       signal.throwIfAborted();
+      if (error instanceof AgentHomeHandoverError)
+        throw new HomeFilesError(error.code, error.message);
       throw mapHelperError(error);
     }
   }
@@ -513,6 +525,19 @@ export class HomeFilesHandler {
       name: basename(candidate),
       rootScope,
     };
+  }
+
+  /** The next part of one copy of the whole Agent home, for a move or a backup. */
+  async #pack(
+    request: Extract<HomeFileOperationRequest, { readonly type: "host.home-files.pack" }>,
+    signal: AbortSignal,
+  ): Promise<Extract<RunnerHomeFileData, { readonly kind: "pack" }>> {
+    if (!this.#transfers) {
+      throw new HomeFilesError("unavailable", "File transfer transport is unavailable");
+    }
+    const home = this.#agentHomePath;
+    if (!home) throw new HomeFilesError("unavailable", "Agent home is not ready on this computer");
+    return this.#packer.pack(home, request, this.#transfers, signal);
   }
 
   async #download(

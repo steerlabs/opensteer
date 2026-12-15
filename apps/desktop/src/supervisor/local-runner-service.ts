@@ -114,6 +114,8 @@ import {
   confirmRunnerShutdown,
   DesktopRunnerReadySchema,
   holdDesktopRunnerIdle,
+  runnerFinishingSignInMs,
+  runnerShutdownProofTimeoutMs,
   type DesktopRunnerReady,
   RunnerShutdownProofSchema,
   type RunnerShutdownProof,
@@ -172,6 +174,8 @@ const WorkerMessageSchema = z.discriminatedUnion("type", [
    * restored from a backup). The Runner keeps trying; this app binds a session with its key.
    */
   z.strictObject({ type: z.literal("runner.worker.sign-in-required") }),
+  /** Told to stop during a renewal of a sign-in, the Runner lets that finish first. */
+  z.strictObject({ type: z.literal("runner.worker.finishing-sign-in") }),
   z.strictObject({
     type: z.literal("runner.worker.stopped"),
     proof: RunnerShutdownProofSchema.optional(),
@@ -268,8 +272,11 @@ export interface LocalRunnerServiceDependencies {
     readonly workerCleanupMs?: number;
     readonly forcedMs?: number;
     readonly gracefulMs?: number;
+    readonly finishingSignInMs?: number;
     readonly removalMs?: number;
   };
+  /** A worker being stopped is given this much longer. */
+  readonly onFinishingSignIn?: (ms: number) => void;
   readonly targets: DesktopLocalRunnerTargetAuthority;
   readonly userEnvironment?: PersonalUserEnvironmentPort;
   /** The menu bar's Stop: closed, no Runner launches here, whoever asks. */
@@ -291,6 +298,8 @@ interface RunnerSlot {
   shutdownProof: RunnerShutdownProof | undefined;
   control: DesktopRunnerReady | undefined;
   shutdownConfirmed: boolean;
+  /** The worker being stopped said that it is finishing a renewal of a sign-in. */
+  finishingSignIn: boolean;
   /** The Runs the running worker's Runner last said it is doing work for. */
   activity: readonly RunnerWorkerRun[];
   confirmationOnly: boolean;
@@ -403,7 +412,9 @@ export class LocalRunnerService {
   readonly #restartTimers = new Map<DeploymentId, ReturnType<typeof setTimeout>>();
   readonly #runners = new Map<DeploymentId, RunnerSlot>();
   readonly #runtimeRelease: NonNullable<LocalRunnerServiceDependencies["runtimeRelease"]>;
-  readonly #stopTimeouts: Required<NonNullable<LocalRunnerServiceDependencies["stopTimeouts"]>>;
+  readonly #stopTimeouts: Required<NonNullable<LocalRunnerServiceDependencies["stopTimeouts"]>> & {
+    readonly agentModeMs: number;
+  };
   readonly #targets: DesktopLocalRunnerTargetAuthority;
   readonly #unsubscribeTargets: () => void;
   readonly #userEnvironment: PersonalUserEnvironmentPort;
@@ -412,6 +423,7 @@ export class LocalRunnerService {
   readonly #agentsStoppedSince: (() => string | null) | undefined;
   readonly #confirmShutdown: typeof confirmRunnerShutdown;
   readonly #onUncontainedBoot: LocalRunnerServiceDependencies["onUncontainedBoot"];
+  readonly #onFinishingSignIn: LocalRunnerServiceDependencies["onFinishingSignIn"];
   readonly #onDeviceAsk: LocalRunnerServiceDependencies["onDeviceAsk"];
   readonly #onDeviceAskClear: LocalRunnerServiceDependencies["onDeviceAskClear"];
   readonly #onDeviceAsksCleared: LocalRunnerServiceDependencies["onDeviceAsksCleared"];
@@ -459,9 +471,11 @@ export class LocalRunnerService {
     this.#restartDelayMs = dependencies.restartDelayMs;
     this.#bindRetryDelaysMs = dependencies.bindRetryDelaysMs ?? defaultBindRetryDelaysMs;
     this.#stopTimeouts = {
+      agentModeMs: dependencies.stopTimeouts?.gracefulMs ?? runnerShutdownProofTimeoutMs,
       workerCleanupMs: dependencies.stopTimeouts?.workerCleanupMs ?? workerCleanupTimeoutMs,
       forcedMs: dependencies.stopTimeouts?.forcedMs ?? forcedStopTimeoutMs,
       gracefulMs: dependencies.stopTimeouts?.gracefulMs ?? gracefulStopTimeoutMs,
+      finishingSignInMs: dependencies.stopTimeouts?.finishingSignInMs ?? runnerFinishingSignInMs,
       removalMs: dependencies.stopTimeouts?.removalMs ?? removalExitTimeoutMs,
     };
     this.#targets = dependencies.targets;
@@ -469,6 +483,7 @@ export class LocalRunnerService {
     this.#agentsStoppedSince = dependencies.agentsStoppedSince;
     this.#confirmShutdown = dependencies.confirmShutdown ?? confirmRunnerShutdown;
     this.#onUncontainedBoot = dependencies.onUncontainedBoot;
+    this.#onFinishingSignIn = dependencies.onFinishingSignIn;
     this.#onDeviceAsk = dependencies.onDeviceAsk;
     this.#onDeviceAskClear = dependencies.onDeviceAskClear;
     this.#onDeviceAsksCleared = dependencies.onDeviceAsksCleared;
@@ -1235,9 +1250,17 @@ export class LocalRunnerService {
     deploymentId: DeploymentId,
     options: { readonly submit: boolean },
   ): Promise<DesktopDeviceSessionBinding | "unbound"> {
-    const membership = (await readMemberships(this.#preferencePath)).runners[deploymentId];
     const slot = this.#slot(deploymentId);
     const generation = slot.intentGeneration;
+    const assertCurrent = () => {
+      if (
+        this.#shuttingDown ||
+        this.#fenced.has(deploymentId) ||
+        slot.intentGeneration !== generation
+      )
+        throw new Error("This Mac left before session binding completed.");
+    };
+    const membership = (await readMemberships(this.#preferencePath)).runners[deploymentId];
     if (this.#fenced.has(deploymentId) || membership?.state !== "active" || !membership.runnerId)
       throw new Error("This Mac isn’t one of this Opensteer’s devices right now.");
     const runnerId = membership.runnerId;
@@ -1245,6 +1268,7 @@ export class LocalRunnerService {
     const target = await this.#targets.resolve(deploymentId);
     if (!hostFollows(membership, target))
       throw new Error("This Opensteer changed. Add this Mac again.");
+    assertCurrent();
     const host = this.#hostApi(deploymentId, target.hostUrl);
     const session = hostApiData(await host["sessions.list"]({})).sessions.find(
       (candidate) => candidate.current,
@@ -1252,10 +1276,6 @@ export class LocalRunnerService {
     if (!session) throw new Error("This Mac is not signed in to this Opensteer.");
     if (session.deviceId && session.deviceId !== runnerId)
       throw new Error("This sign-in already belongs to another device.");
-    const assertCurrent = () => {
-      if (this.#fenced.has(deploymentId) || slot.intentGeneration !== generation)
-        throw new Error("This Mac left before session binding completed.");
-    };
     assertCurrent();
     if (session.deviceId !== runnerId && !options.submit) return "unbound";
     const outcome = session.deviceId === runnerId ? "already-bound" : "bound";
@@ -1282,6 +1302,7 @@ export class LocalRunnerService {
       );
       if (result.type !== "machine.session.bind")
         throw new Error("The Host answered session binding with another command.");
+      assertCurrent();
     }
     let recorded = false;
     await this.#mutatePreference((preference) => {
@@ -1290,6 +1311,7 @@ export class LocalRunnerService {
         current?.state !== "active" ||
         current.runnerId !== runnerId ||
         current.generation !== membership.generation ||
+        this.#shuttingDown ||
         this.#fenced.has(deploymentId) ||
         slot.intentGeneration !== generation
       )
@@ -1644,8 +1666,16 @@ export class LocalRunnerService {
   }
 
   async #signInAgainNow(deploymentId: DeploymentId): Promise<void> {
+    const slot = this.#slot(deploymentId);
+    const generation = slot.intentGeneration;
+    // Quitting or removing this Runner can interrupt any of these steps. A stale
+    // reply is not evidence that the next session needs a fresh sign-in.
+    const currentIntent = () =>
+      !this.#shuttingDown &&
+      !this.#fenced.has(deploymentId) &&
+      this.#intentIsCurrent(slot, generation);
     const row = (await readMemberships(this.#preferencePath)).runners[deploymentId];
-    if (row?.state !== "active" || !row.runnerId || this.#fenced.has(deploymentId)) return;
+    if (row?.state !== "active" || !row.runnerId || !currentIntent()) return;
     // Already waiting for the person: their sign-in (`setUpDevice`) clears it, and the next
     // refusal binds the session it made.
     if (row.needsSignIn && !row.confirmingSession) return;
@@ -1653,7 +1683,12 @@ export class LocalRunnerService {
       // Confirmed by the Host itself; whether a session can be had is found out below.
       await this.#mutatePreference((preference) => {
         const current = preference.runners[deploymentId];
-        if (current?.state !== "active" || current.generation !== row.generation) return preference;
+        if (
+          current?.state !== "active" ||
+          current.generation !== row.generation ||
+          !currentIntent()
+        )
+          return preference;
         return {
           ...preference,
           runners: {
@@ -1663,15 +1698,18 @@ export class LocalRunnerService {
         };
       });
     }
+    if (!currentIntent()) return;
     await this.#clearSession(deploymentId);
+    if (!currentIntent()) return;
     await this.#allowDeployment(deploymentId);
+    if (!currentIntent()) return;
     try {
       await this.bindDeviceSession(deploymentId);
     } catch {
-      await this.#requireSignIn(deploymentId, row.generation);
+      if (currentIntent()) await this.#requireSignIn(deploymentId, row.generation);
       return;
     }
-    const slot = this.#slot(deploymentId);
+    if (!currentIntent()) return;
     if (slot.child) this.#postWake(slot.child);
     // A Runner started only to confirm comes back with everything once the session is bound.
     void this.reconcile();
@@ -1791,7 +1829,13 @@ export class LocalRunnerService {
       const unconfirmed = slots.filter((slot) => !slot.shutdownConfirmed).length;
       if (unconfirmed) throw new Error(connectionStopProblem(unconfirmed));
       await exitedWithin(
-        Promise.allSettled([...this.#obligations.values(), ...this.#sessionCleanups.values()]),
+        Promise.allSettled([
+          ...this.#obligations.values(),
+          ...this.#sessionCleanups.values(),
+          // Finish a local membership write already in progress. A remote
+          // bind still awaiting its answer cannot hold up shutdown.
+          this.#preferenceMutations.run(async () => undefined),
+        ]),
         this.#stopTimeouts.removalMs,
       );
     } finally {
@@ -2352,6 +2396,12 @@ export class LocalRunnerService {
                 this.#emit();
                 return;
               }
+              if (parsed.data.type === "runner.worker.finishing-sign-in") {
+                if (slot.state !== "stopping") return;
+                slot.finishingSignIn = true;
+                this.#onFinishingSignIn?.(this.#stopTimeouts.finishingSignInMs);
+                return;
+              }
               if (parsed.data.type === "runner.worker.stopped" && slot.state === "stopping") {
                 slot.shutdownProof = parsed.data.proof;
                 child.kill();
@@ -2613,9 +2663,18 @@ export class LocalRunnerService {
       if (keep) slot.browser?.prepareRunnerRestart?.();
       else await stopSlotBrowser(slot, this.#log);
       let gone = false;
+      slot.finishingSignIn = false;
       try {
         child.postMessage({ type: "runner.worker.stop", restart: keep });
-        gone = await exitedWithin(exited, this.#stopTimeouts.gracefulMs);
+        // Stop and Resume wait for the worker to finish its containment sweep
+        // and return proof. Other shutdowns keep their usual grace period.
+        gone = await exitedWithin(
+          exited,
+          keep ? this.#stopTimeouts.agentModeMs : this.#stopTimeouts.gracefulMs,
+        );
+        // Killed during a renewal, the engine could leave the person signed out.
+        if (!gone && slot.finishingSignIn)
+          gone = await exitedWithin(exited, this.#stopTimeouts.finishingSignInMs);
       } catch {
         // The port closed while the worker was leaving. Its exit still has to be observed.
       }
@@ -2872,6 +2931,7 @@ export class LocalRunnerService {
       shutdownProof: undefined,
       control: undefined,
       shutdownConfirmed: true,
+      finishingSignIn: false,
       activity: [],
       confirmationOnly: false,
       activeTarget: undefined,

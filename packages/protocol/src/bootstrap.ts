@@ -7,6 +7,7 @@ import {
   AuthenticatedUserSchema,
   DeploymentIdSchema,
   ExecutionEnvironmentKindSchema,
+  EnvironmentIdSchema,
   ExecutionPreferencesViewSchema,
   HarnessInstanceStateKindSchema,
   HarnessRuntimeRevisionSchema,
@@ -36,7 +37,13 @@ export const HostBootstrapEnvironmentSchema = z.object({
   name: z.string().min(1),
   runnerId: z.string().min(1).nullable(),
   status: HostEnvironmentStatusSchema,
-  can: z.object({ executeTasks: z.boolean() }),
+  /** Owner-approved workspace identity for drafts. Never permission to wake or run it. */
+  managedWorkspace: z.literal(true).optional(),
+  can: z.object({
+    executeTasks: z.boolean(),
+    /** The owner can ask this Home to wake this computer if it went idle. */
+    wakeWorkspace: z.literal(true).optional(),
+  }),
   /** When the person stopped agents on this environment's computer, while that holds. */
   agentsStoppedSince: z.string().nullable().optional(),
 });
@@ -92,7 +99,14 @@ export const PersonalSettingsViewSchema = z
     idleCompactionPolicy: IdleCompactionPolicyViewSchema.optional(),
     /** Conversation history survives permanent removal of its computer. */
     voiceHistories: z
-      .array(z.object({ id: ThreadIdSchema, createdAt: z.iso.datetime(), removed: z.boolean() }))
+      .array(
+        z.object({
+          id: ThreadIdSchema,
+          createdAt: z.iso.datetime(),
+          removed: z.boolean(),
+          environmentId: EnvironmentIdSchema.optional(),
+        }),
+      )
       .optional(),
   })
   .nullable();

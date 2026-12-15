@@ -1434,6 +1434,33 @@ it("flushes a release to disk before anything names it", () => {
   );
 });
 
+it("finishes reading the service list before selecting the Runner policy", () => {
+  // Force a write after the first match even with a large pipe buffer.
+  // A grep -q pipeline under pipefail would silently skip the Runner.
+  const install = (list: string) =>
+    spawnSync(
+      "bash",
+      [
+        "-c",
+        `source "$1"
+         running_services() { ${list}; }
+         compose() { echo '{"services":{"runner":{"image":"runner"}}}'; }
+         docker() { echo '{}'; }
+         install_sandbox_policies "$2"`,
+        "policies",
+        join(source, "common.sh"),
+        work,
+      ],
+      { encoding: "utf8", env: { ...process.env, OPENSTEER_HOME_DIR: home } },
+    );
+  const incomplete = install("echo runner; return 1");
+  expect(incomplete.status).not.toBe(0);
+  expect(existsSync(join(work, "runner-oci.json"))).toBe(false);
+  const complete = install("echo runner; printf '%1048576s\\n' another-service");
+  expect(complete.status, complete.stderr).toBe(0);
+  expect(readFileSync(join(work, "runner-oci.json"), "utf8")).toBe("{}\n");
+});
+
 it("checks every sandbox policy it publishes", () => {
   const b = join(work, "release-b");
   mkdirSync(b);

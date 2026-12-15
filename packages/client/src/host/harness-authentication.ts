@@ -688,10 +688,12 @@ export function startAccountSignIn({
           : current.setupMethods.find((item) => item.kind === "device-code")) ??
         current.setupMethods[0]!;
       const methodId = selectMethod ? selectMethod(current.setupMethods) : defaultMethod().methodId;
-      if (methodId === undefined) {
+      // A method this account does not offer fails at once rather than leaving the sheet preparing.
+      const selected = current.setupMethods.find((method) => method.methodId === methodId);
+      if (!selected) {
         fail(new Error(current.detail ?? "This account does not offer that sign-in here."));
       } else {
-        begin(current.setupMethods, methodId);
+        begin(current.setupMethods, selected.methodId);
       }
     }
   };

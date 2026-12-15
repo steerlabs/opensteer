@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { OpensteerError } from "@opensteer/core";
-import { PluginStore } from "@opensteer/database";
+import { HomeWorkWaiting, PluginStore } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { PluginCallResultSchema } from "@opensteer/protocol";
 import { expect, it, vi, type TestContext } from "vitest";
@@ -14,7 +14,7 @@ import { DefaultPluginSeeder, shippedPlugin, type DefaultPlugin } from "./defaul
 import { suggestionsDefaultPlugin } from "./default-plugins/suggestions.js";
 import { invalidPublication } from "./parts/sandbox-part.js";
 import { pluginFixture } from "./parts/server-runner.test-support.js";
-import type { PluginPublisher } from "./plugin-publisher.js";
+import { PluginPublisher } from "./plugin-publisher.js";
 import { PagePlugins, sandboxHome } from "./plugin-publish.test-support.js";
 
 async function startHome(test: TestContext, defaultPlugins: readonly DefaultPlugin[] = []) {
@@ -108,6 +108,26 @@ function suggestionsCall(host: PrivateMachineHost, pluginId: string) {
     return call.value;
   };
 }
+
+it("boots through a cleanup failure and retries interrupted default provisioning", async (test) => {
+  // Both can fail before the first owner or Runner arrives. Logging those
+  // failures must never read the server before it exists.
+  const cleanup = vi
+    .spyOn(PluginPublisher.prototype, "collectGarbage")
+    .mockRejectedValueOnce(new Error("temporary cleanup failure"));
+  const settings = vi
+    .spyOn(PluginStore.prototype, "defaultPluginSettings")
+    .mockRejectedValueOnce(new Error("temporary settings failure"));
+  test.onTestFinished(() => {
+    cleanup.mockRestore();
+    settings.mockRestore();
+  });
+  const { ledger } = await startHome(test, [suggestionsDefaultPlugin]);
+  expect(cleanup).toHaveBeenCalled();
+  expect(settings).toHaveBeenCalled();
+  await waitForLedger(ledger);
+  expect(settings.mock.calls.length).toBeGreaterThan(1);
+});
 
 it("seeds Suggestions once, keeps a removal through a newer source, and installs it again from the catalog", async (test) => {
   const { host, plugins, ledger } = await startHome(test, [suggestionsDefaultPlugin]);
@@ -354,6 +374,7 @@ it("waits on an engine refusal or a build failure, leaving no draft, and backs o
         message: "Plugin engine is unavailable",
       }),
     )
+    .mockRejectedValueOnce(new HomeWorkWaiting("waiting-to-confirm"))
     .mockRejectedValueOnce(invalidPublication("Invalid source"))
     .mockRejectedValueOnce(failure);
   const onError = vi.fn();
@@ -362,7 +383,7 @@ it("waits on an engine refusal or a build failure, leaving no draft, and backs o
     publisher: { publish },
     onError,
   });
-  for (const outcome of ["waiting", "waiting", "retry"]) {
+  for (const outcome of ["waiting", "waiting", "waiting", "retry"]) {
     expect(await seeding.reconcile()).toBe(outcome);
     expect(await ledger()).toEqual({});
   }

@@ -219,6 +219,10 @@ describeStore("a task runs on its own environment's computer", (it) => {
       }),
     ).rejects.toMatchObject(refused);
     expect(await voiceHistories(database, ownerId)).toEqual([history]);
+    expect(await voiceHistories(database, ownerId, true)).toEqual([
+      { ...history, environmentId: computer.environmentId },
+    ]);
+    expect(await voiceHistories(database, createId("user"), true)).toEqual([]);
     expect(await voiceHistories(database, createId("user"))).toEqual([]);
     await expect(store.openVoiceThread(replace)).rejects.toMatchObject(refused);
     const beforeRemoval = await settingsRevision();
@@ -474,6 +478,12 @@ describeStore("a task runs on its own environment's computer", (it) => {
     // A selected grant with Tasks starts tasks on the Home's computer only.
     expect(await answer(commandSubject(`connection:${tasksOnly.id}`), onHome)).toBe("now");
     expect(await answer(commandSubject(`connection:${tasksOnly.id}`), onLaptop)).toBe("not_found");
+    expect(
+      await answer(
+        commandSubject(`connection:${tasksOnly.id}`),
+        create(createId("environment"), computer.harness.id) as never,
+      ),
+    ).toBe("not_found");
     // Holding that computer whole, or everything, starts tasks there too; so does the person.
     expect(await answer(commandSubject(`connection:${laptopShell.id}`), onLaptop)).toBe("now");
     expect(await answer(commandSubject(`connection:${everything.id}`), onLaptop)).toBe("now");

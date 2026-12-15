@@ -835,7 +835,7 @@ describe("a turn's subagents", () => {
   };
 
   /** A pane's row over a Host whose transcript is the entries drawn. */
-  async function pane() {
+  async function pane(placement?: { text: string }) {
     const loaded = new MockHostClient({ latencyMs: 0, subagents: "absent" });
     await loaded.load();
     let current: TranscriptFixtureSnapshot = { ...loaded.getSnapshot(), connection: "connected" };
@@ -849,7 +849,13 @@ describe("a turn's subagents", () => {
     const hostClient = {
       ...scopedTranscriptFixture(() => current, subscribe),
       getSnapshot: () => current,
-      getThreadItemText: () => undefined,
+      getThreadItemText: () =>
+        placement
+          ? {
+              get: (id: string) => (id === run.id ? placement : undefined),
+              subscribe: () => () => {},
+            }
+          : undefined,
       subscribe,
     } as unknown as HostClient;
     const onOpenSubagent = vi.fn();
@@ -892,6 +898,21 @@ describe("a turn's subagents", () => {
       },
     };
   }
+
+  it("shows worker placement on the live status and leaves stops intact", async () => {
+    const placement = { text: "checking" };
+    const { container, draw } = await pane(placement);
+    draw([{ ...run, status: "starting" }]);
+    expect(container.textContent).toContain("Connecting to a worker");
+    placement.text = "waiting";
+    draw([{ ...run, status: "starting" }]);
+    expect(container.textContent).toContain("Waiting for capacity");
+    placement.text = "worker";
+    draw([run]);
+    expect(container.textContent).toContain("Working on a worker for");
+    draw([{ ...run, stopping: true }]);
+    expect(container.textContent).toContain("Stopping");
+  });
 
   const cards = (container: HTMLElement) =>
     [...container.querySelectorAll("button[aria-label]")]

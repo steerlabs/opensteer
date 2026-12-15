@@ -4,7 +4,7 @@
 
 An Opensteer account has one main computer, a Mac or a Cloud Computer. Other devices
 connect through the same account. Each task runs on the computer chosen when it was
-created. Its local files and [engine sign-ins](ai-engines.md) stay on that computer.
+created.
 
 **Change main computer** transfers your Home. Keep both computers online until it
 finishes. Agents pause, running tasks stop and earlier tasks remain as history.
@@ -14,8 +14,14 @@ it and ends its subscription.
 **Start new on this Mac** creates an empty Home. Your previous tasks, automations
 and files do not transfer, and the account loses access to the previous Home.
 
-[Cloud Computer recovery](cloud-computer-operations.md#restoring-a-homes-disk-from-a-snapshot)
-returns the disk to the time of the snapshot. [Self-hosted Linux Homes](../deploy/home/README.md)
+If your Account offers a [Linux workspace](linux-workspace.md), its programs and
+files live on a separate disk. Save changes before moving off a Cloud Computer.
+Deleting it also deletes Linux.
+
+[Workers](linux-workspace.md#workers) use your computer’s files and sign-ins
+directly. Stopping a worker does not undo changes it made to those files.
+
+Restoring a disk returns it to the time of its snapshot. [Self-hosted Linux Homes](../deploy/home/README.md)
 use their own backup and restore process.
 
 ## Devices and sign-ins

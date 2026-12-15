@@ -319,11 +319,13 @@ export function formatWhen(value: string): string {
 export function SettingsSwitch({
   label,
   checked,
+  describedBy,
   disabled,
   onChange,
 }: {
   readonly label: string;
   readonly checked: boolean;
+  readonly describedBy?: string;
   readonly disabled?: boolean;
   readonly onChange: (checked: boolean) => void;
 }) {
@@ -334,6 +336,7 @@ export function SettingsSwitch({
         type="checkbox"
         role="switch"
         aria-label={label}
+        aria-describedby={describedBy}
         checked={checked}
         disabled={disabled}
         onChange={(event) => onChange(event.currentTarget.checked)}

@@ -179,6 +179,11 @@ export class MockCloudComputerAccount implements CloudComputerAccount {
   }
 
   async act(input: DesktopCloudComputerActInput): Promise<DesktopCloudComputerActResult> {
+    if (input.action === "workspace")
+      return {
+        ok: false,
+        failure: { kind: "unavailable", message: "Linux workspaces are unavailable in this demo." },
+      };
     const current = this.#computers.find((computer) => computer.id === input.id);
     if (!current || current.status === "deleted")
       return {

@@ -141,6 +141,7 @@ describe("AgentsWorkSession", () => {
         observeAgentHomeSettings: async () => undefined,
         setHostRunRetryEvents: () => undefined,
         setHostRunWorking: () => undefined,
+        setHostRunPlacement: () => undefined,
         subscribeHarnessPreparation: () => () => undefined,
         appServers: { observe: () => () => undefined },
         handleCommand: async (command: RunnerCommand) => {
@@ -2606,6 +2607,80 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     },
   );
 
+  it("abandons a capability probe on socket close and negotiates again on reconnect", async () => {
+    const host = await fakeAgentsHost();
+    const runner = engineRecheckRunner(host.url, () => true);
+    const stalled = Promise.withResolvers<void>();
+    vi.spyOn(runner.runtime, "harnessDrivers").mockImplementationOnce(async () => {
+      host.cutHandshake();
+      await stalled.promise;
+      return [];
+    });
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      await host.until(() => host.attaches.length === 1, "attachment after the interrupted probe");
+      expect(host.hellos).toHaveLength(1);
+      expect(await host.firstAttach).toContain("run-events-v2");
+    } finally {
+      stalled.resolve();
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+    }
+  });
+
+  it("releases a prepared account while another catalog is still pending", async () => {
+    const host = await fakeAgentsHost();
+    const runner = engineRecheckRunner(host.url, () => true);
+    const first = createId("harnessInstance");
+    const other = createId("harnessInstance");
+    const slow = Promise.withResolvers<void>();
+    const notify = vi.spyOn(runner.runtime, "subscribeHarnessPreparation");
+    const inspect = vi
+      .spyOn(runner.runtime, "inspectHarnesses")
+      .mockImplementation(async ([definition]) => {
+        if (definition?.id === other) await slow.promise;
+        return [];
+      });
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      await host.firstAttach;
+      host.send(1, {
+        harnesses: [
+          {
+            config: {},
+            driverKind: "claude",
+            id: other,
+            name: "Slow",
+            runtimeRevision: 1,
+            sourceId: "claude",
+            stateKind: "isolated",
+          },
+        ],
+        requestId: "pending",
+        type: "host.inspect-harnesses",
+      });
+      await vi.waitFor(() => expect(inspect).toHaveBeenCalled());
+      const ready = notify.mock.calls[0]![0];
+      ready(other);
+      ready(first);
+      await host.until(() => host.invalidations.length > 0, "first account readiness");
+      expect(host.invalidations).toEqual([first]);
+      slow.resolve();
+      await host.until(() => host.invalidations.length === 2, "second account readiness");
+      expect(host.invalidations).toEqual([first, other]);
+    } finally {
+      slow.resolve();
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+    }
+  });
+
   it("reports both Agent home settings", async () => {
     const homeDir = await realpath(await mkdtemp(join(tmpdir(), "opensteer-settings-")));
     await writeFile(
@@ -2857,6 +2932,60 @@ describe("ReconnectingHostConnection engine rechecks", () => {
       ]);
       // A heartbeat without facts is a heartbeat: the connection never went anywhere.
       expect(host.hellos).toHaveLength(1);
+      expect(runner.errors).toEqual([]);
+    } finally {
+      abort.abort(new Error("test complete"));
+      await running;
+      await runner.runtime.close();
+      await host.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("readvertises earlier-boot containment once after proof and active trigger work settle", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const host = await fakeAgentsHost();
+    const runner = engineRecheckRunner(
+      host.url,
+      () => false,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    const report = terminalEvent({
+      environmentId: runner.environmentId,
+      runId: createId("run"),
+      threadId: createId("thread"),
+    });
+    if (report.type !== "runner.event") throw new Error("Expected a terminal run event");
+    const pending = vi
+      .spyOn(runner.runtime, "pendingEarlierStops", "get")
+      .mockReturnValue([{ report }]);
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      await host.until(() => host.attaches.length === 1, "the first attach");
+      expect(host.capabilities[0]).not.toContain("earlier-boots-contained-v1");
+      await vi.advanceTimersByTimeAsync(4000);
+      await host.until(() => host.heartbeats(1) >= 4, "heartbeats while awaiting proof");
+      expect(host.hellos).toHaveLength(1);
+
+      const trigger = vi
+        .spyOn(runner.runtime, "activeTriggerOccurrenceIds")
+        .mockReturnValue([createId("triggerOccurrence")]);
+      pending.mockReturnValue([]);
+      await vi.advanceTimersByTimeAsync(4000);
+      await host.until(() => host.heartbeats(1) >= 8, "heartbeats while a trigger is active");
+      expect(host.hellos).toHaveLength(1);
+
+      trigger.mockReturnValue([]);
+      await vi.advanceTimersByTimeAsync(2000);
+      await host.until(() => host.attaches.length === 2, "the automatic containment reconnect");
+      expect(host.capabilities[1]).toContain("earlier-boots-contained-v1");
+      await vi.advanceTimersByTimeAsync(6000);
+      await host.until(() => host.heartbeats(2) >= 6, "heartbeats on the second connection");
+      expect(host.hellos).toHaveLength(2);
       expect(runner.errors).toEqual([]);
     } finally {
       abort.abort(new Error("test complete"));
@@ -3183,6 +3312,7 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     home?: string,
     wakeProbeTimeoutMs?: number,
     machineFacts?: MachineFactsSource,
+    earlierBootsContained = false,
   ) {
     const registry = new HarnessRegistry();
     const driver: HarnessDriver = {
@@ -3262,6 +3392,7 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     const attempts: number[] = [];
     const connection = new ReconnectingHostConnection({
       agents: {
+        earlierBootsContained,
         runtime,
       },
       bootId,
@@ -3335,8 +3466,10 @@ async function fakeAgentsHost(
   await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
   const address = server.address() as AddressInfo;
   const hellos: unknown[] = [];
+  const advertisedCapabilities: (readonly string[])[] = [];
   const agentsModules: unknown[] = [];
   const catalogs: Extract<RunnerToHostMessage, { type: "runner.harness-catalog" }>[] = [];
+  const invalidations: string[] = [];
   const settingsReports: Extract<RunnerToHostMessage, { type: "runner.settings.report" }>[] = [];
   const instructionsReports: Extract<
     RunnerToHostMessage,
@@ -3393,6 +3526,7 @@ async function fakeAgentsHost(
       }
       if (message.type === "runner.enroll" || message.type === "runner.authenticate") {
         capabilities = message.descriptor.capabilities;
+        advertisedCapabilities.push(capabilities);
         hellos.push(message.descriptor.modules.agents?.harnessDrivers);
         agentsModules.push(message.descriptor.modules.agents);
         const fence = {
@@ -3423,6 +3557,8 @@ async function fakeAgentsHost(
         machines.push(message.machine);
       } else if (message.type === "runner.harness-catalog") {
         catalogs.push(message);
+      } else if (message.type === "runner.harness-catalog-invalidated") {
+        invalidations.push(message.harnessInstanceId);
       } else if (message.type === "runner.settings.report") {
         settingsReports.push(message);
       } else if (message.type === "runner.agent-instructions.report") {
@@ -3435,6 +3571,7 @@ async function fakeAgentsHost(
     firstAttach: firstAttach.promise,
     rejected: rejected.promise,
     agentsModules,
+    invalidations,
     catalogs,
     settingsReports,
     instructionsReports,
@@ -3443,11 +3580,15 @@ async function fakeAgentsHost(
     /** The machine facts each heartbeat carried, in order. */
     machines,
     hellos,
+    capabilities: advertisedCapabilities,
     /** Sends a fenced Host message on one connection. */
     send: (generation: number, message: Record<string, unknown>) => {
       const connection = connections.get(generation);
       if (!connection) throw new Error(`No connection ${generation}`);
       connection.socket.send(JSON.stringify({ ...connection.fence, ...message }));
+    },
+    cutHandshake: () => {
+      for (const client of webSockets.clients) client.terminate();
     },
     /** Closes one connection as the Host would. */
     disconnect: (generation: number, code: number, reason: string) => {

@@ -14,7 +14,11 @@ import path from "node:path";
 import { createId } from "@opensteer/core";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { createDatabase } from "../../../packages/database/src/connection.js";
-import { migrateToLatest } from "../../../packages/database/src/migrations.js";
+import {
+  assignmentCancellationMigrationName,
+  migrateToLatest,
+  migrationProvider,
+} from "../../../packages/database/src/migrations.js";
 import type { VerifiedPersonalRuntimeRelease } from "../src/releases/personal-runtime-release.js";
 import {
   NativePersonalDeploymentFilesystem,
@@ -49,7 +53,7 @@ counts, and snapshot/OAuth-fence invariants.
 
 Environment variables:
   OPENSTEER_PERSONAL_RUNTIME_POSTGRES_SOURCE            Required. PostgreSQL 18 binary directory
-  OPENSTEER_PERSONAL_RUNTIME_LEGACY_POSTGRES_17_SOURCE  Required. PostgreSQL 17 binary directory
+  OPENSTEER_PERSONAL_RUNTIME_LEGACY_POSTGRES_17_SOURCE  Required. Full PostgreSQL 17 including initdb and pg_isready
   OPENSTEER_PROCESS_SUPERVISOR_BINARY_SOURCE            Optional. Process supervisor binary
   OPENSTEER_PERSONAL_UPGRADE_EVIDENCE_DIR               Optional evidence output dir
 `;
@@ -267,7 +271,17 @@ try {
   );
   const url = `postgresql://opensteer:${encodeURIComponent(databasePassword)}@127.0.0.1:${postgresPort}/postgres?sslmode=disable`;
   let database = createDatabase({ connectionString: url, maxConnections: 2 });
-  await migrateToLatest(database);
+  // The last desktop shipping PostgreSQL 17 ended at 0152. Later Host
+  // migrations can require 18 (including RETURNING OLD in 0201). Follow
+  // PersonalDeploymentSupervisor and update the server before running them.
+  const migrations = await migrationProvider().getMigrations();
+  const current = Object.keys(migrations).sort();
+  const lastLegacy = current.indexOf(assignmentCancellationMigrationName);
+  assert.ok(lastLegacy >= 0 && lastLegacy < current.length - 1);
+  const legacy = current.slice(0, lastLegacy + 1);
+  await migrateToLatest(database, {
+    getMigrations: async () => Object.fromEntries(legacy.map((name) => [name, migrations[name]!])),
+  });
   const sentinel = database.withTables<{ upgrade_sentinel: { id: string; note: string } }>();
   await sentinel.schema
     .createTable("upgrade_sentinel")
@@ -283,6 +297,7 @@ try {
     ])
     .execute();
   const migrationsBefore = await appliedMigrations(database);
+  assert.deepEqual(migrationsBefore, legacy);
   await database.destroy();
 
   // Create a second non-template database to confirm multi-database dump/restore.
@@ -379,6 +394,9 @@ try {
   assert.ok(versionNum18 >= 180000 && versionNum18 < 190000, `Expected PG 18, got ${version18}`);
 
   database = createDatabase({ connectionString: url, maxConnections: 2 });
+  const restored = await appliedMigrations(database);
+  assert.deepEqual(restored, migrationsBefore);
+  await migrateToLatest(database);
   const migrationsAfter = await appliedMigrations(database);
   const rowsAfter = await database
     .withTables<{ upgrade_sentinel: { id: string; note: string } }>()
@@ -387,7 +405,7 @@ try {
     .orderBy("id")
     .execute();
   await database.destroy();
-  assert.deepEqual(migrationsAfter, migrationsBefore);
+  assert.deepEqual(migrationsAfter, current);
   assert.deepEqual(rowsAfter, [
     { id: "row-1", note: "created on PostgreSQL 17" },
     { id: "row-2", note: "unicode café 🚀" },
@@ -408,6 +426,7 @@ try {
   activePostgres = undefined;
   step("pg18-verified", {
     extraAppRows: extraCount,
+    restoredMigrations: restored.length,
     migrations: migrationsAfter.length,
     sentinelRows: rowsAfter.length,
     serverVersion: version18,
@@ -435,6 +454,7 @@ try {
 
 async function captureVersion(executable: string, args: readonly string[], timeoutMs: number) {
   const result = spawnSync(executable, [...args], { encoding: "utf8", timeout: timeoutMs });
+  if (result.error) throw result.error;
   if (result.status !== 0) {
     throw new Error(`${executable} failed: ${result.stderr || result.stdout}`);
   }
@@ -446,6 +466,7 @@ function runSync(executable: string, args: readonly string[], env?: NodeJS.Proce
     encoding: "utf8",
     env: { ...process.env, ...env },
   });
+  if (result.error) throw result.error;
   if (result.status !== 0) {
     throw new Error(`${executable} failed: ${result.stderr || result.stdout}`);
   }

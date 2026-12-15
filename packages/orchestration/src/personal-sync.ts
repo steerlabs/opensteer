@@ -461,6 +461,7 @@ export class PersonalSyncSocket {
       immediate: options?.immediate ?? false,
       replace:
         update.itemId.startsWith("node:") ||
+        update.itemId.startsWith("run:") ||
         options?.replace === true ||
         previous?.replace === true,
       identify: identify || previous?.identify === true,

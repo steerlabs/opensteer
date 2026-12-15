@@ -11,7 +11,6 @@ const repository = path.resolve(import.meta.dirname, "..");
 const roots = [
   "apps/control-plane/src",
   "apps/desktop/src",
-  "apps/home-provisioner/src",
   "apps/host/src",
   "apps/mobile/src",
   "apps/runner/src",

@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { OpensteerError } from "@opensteer/core";
 import type { HarnessProviderState } from "./types.js";
 
-/** One secret a driver keeps inside an isolated profile's own provider home. */
+/** One secret a driver keeps in Runner-owned storage. */
 export interface ProviderSecretFile {
   readonly path: string;
   /** The stored secret, or undefined when nothing is stored. */
@@ -41,6 +41,25 @@ export function providerSecretFile(
   if (!home) {
     throw new Error(`Storing ${options.description} requires an isolated profile provider home`);
   }
+  return privateSecretFile(home, fileName, options);
+}
+
+/** The profile directory is Runner-owned even for an ambient CLI sign-in. */
+export function profileSecretFile(
+  providerState: HarnessProviderState,
+  fileName: string,
+  options: ProviderSecretFileOptions,
+): ProviderSecretFile {
+  if (!providerState.profileDirectory)
+    throw new Error("This account has no private profile directory");
+  return privateSecretFile(providerState.profileDirectory, fileName, options);
+}
+
+function privateSecretFile(
+  home: string,
+  fileName: string,
+  options: ProviderSecretFileOptions,
+): ProviderSecretFile {
   const path = join(resolve(home), fileName);
   return {
     path,

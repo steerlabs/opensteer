@@ -131,6 +131,9 @@ void delivered
       onShutdown: (result) => {
         proof = result;
       },
+      onFinishingSignIn: () => {
+        parent.postMessage({ type: "runner.worker.finishing-sign-in" });
+      },
       onActivity: (runs) => {
         parent.postMessage({
           runs: runs.map(({ runId, threadId, startedAt, purpose, engine }) => ({

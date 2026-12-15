@@ -1,5 +1,6 @@
 import { agentDirectoryMigration } from "../agent-directory/migration.js";
 import { problemReportsMigration } from "../cloud-computers/health-migration.js";
+import { snapshotMigration } from "../cloud-computers/snapshot-migration.js";
 import { cloudComputerViewMigration } from "../cloud-computers/view-migration.js";
 import { onePersonAccountMigrations } from "./one-person-account-migration.js";
 import { platformVerificationRemovalMigration } from "../agent-directory/platform-verification-removal-migration.js";
@@ -618,6 +619,63 @@ const migrationProvider = {
             create index if not exists oauth_refresh_rotation_cleanup
               on public.oauth_refresh_token (rotation_replay_expires_at) where rotation_replay_for is not null
           `.execute(database);
+        },
+      },
+      "0066_cloud_computer_disk_snapshots": snapshotMigration,
+      // Erasure must still wait for an attached workspace after a deployment
+      // rollback or while its provider cannot be contacted.
+      "0067_cloud_computer_workspaces": {
+        async up(db) {
+          await sql`alter table public.cloud_computers add column workspace_allocated boolean not null default false`.execute(
+            db,
+          );
+        },
+      },
+      "0068_cloud_computer_workspace_capability": {
+        async up(db) {
+          await sql`alter table public.cloud_computer_health add column workspace_generation integer`.execute(
+            db,
+          );
+        },
+      },
+      "0069_cloud_computer_personal_linux": {
+        async up(db) {
+          await sql`alter table public.cloud_computer_checkouts
+            add column personal_linux boolean not null default false,
+            add constraint personal_linux_storage check (not personal_linux or disk_snapshots)`.execute(
+            db,
+          );
+          await sql`alter table public.cloud_computers
+            add column personal_linux boolean not null default false,
+            add column shared_volume_id uuid,
+            add constraint shared_volume_owner check (shared_volume_id is null or personal_linux),
+            add constraint personal_linux_host check (not personal_linux or
+              (disk_snapshots and provider_server_id is null and provider_server_ref is null and boot_disk_ref is null))`.execute(
+            db,
+          );
+          await sql`create unique index cloud_computers_shared_volume on public.cloud_computers(shared_volume_id)
+            where shared_volume_id is not null`.execute(db);
+        },
+      },
+      "0070_shared_home_availability": {
+        async up(db) {
+          await sql`alter table public.cloud_computer_provisioner_lease
+            add column shared_ready_until timestamptz,
+            add column shared_profile jsonb`.execute(db);
+        },
+      },
+      "0071_cloud_computer_clock": {
+        async up(db) {
+          await sql`alter table public.cloud_computer_checkouts
+            add column time_zone varchar(64),
+            add constraint checkout_clock_owner check (time_zone is null or personal_linux)`.execute(
+            db,
+          );
+          await sql`alter table public.cloud_computers
+            add column time_zone varchar(64),
+            add constraint computer_clock_owner check (time_zone is null or personal_linux)`.execute(
+            db,
+          );
         },
       },
     };

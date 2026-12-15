@@ -316,6 +316,71 @@ describe("WatchService", () => {
     }
   });
 
+  it("rechecks disconnected watches after a failed wake and cancels retries on pause", async () => {
+    vi.useFakeTimers();
+    const fixture = watchFixture();
+    const { triggerId, environmentId } = fixture.context.activation;
+    const wakeDisconnected = vi
+      .fn<NonNullable<WatchServiceOptions["wakeDisconnected"]>>()
+      .mockResolvedValueOnce(30_000)
+      .mockResolvedValueOnce(60_000)
+      .mockResolvedValue(undefined);
+    const service = new WatchService({
+      ...options(fixture, { identityForEnvironment: () => undefined }),
+      wakeDisconnected,
+    });
+    try {
+      await service.triggerChanged(triggerId);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(wakeDisconnected).toHaveBeenCalledWith(environmentId, expect.any(AbortSignal));
+      expect(wakeDisconnected).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(wakeDisconnected).toHaveBeenCalledTimes(2);
+      // The pause causes a fresh check that finds no eligible activation.
+      await service.triggerChanged(triggerId);
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(wakeDisconnected).toHaveBeenCalledTimes(3);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      await service.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not make a reconnect wait for a pending watch wake", async () => {
+    vi.useFakeTimers();
+    const fixture = watchFixture();
+    let online = false;
+    let waiting: AbortSignal | undefined;
+    const reconcileWatches = vi.fn<WatchServiceOptions["runners"]["reconcileWatches"]>(
+      async () => undefined,
+    );
+    const service = new WatchService({
+      ...options(fixture, {
+        identityForEnvironment: () => (online ? fixture.identity : undefined),
+        reconcileWatches,
+      }),
+      wakeDisconnected: (_id, signal) =>
+        new Promise((resolve) => {
+          waiting = signal;
+          signal.addEventListener("abort", () => resolve(30_000), { once: true });
+        }),
+    });
+    try {
+      await service.deploymentChanged();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waiting?.aborted).toBe(false);
+      online = true;
+      service.runnerRegistered(fixture.identity);
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(waiting?.aborted).toBe(true);
+      expect(reconcileWatches).toHaveBeenCalledOnce();
+    } finally {
+      await service.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("recovers a watch wake-up when watchEnvironmentForTrigger transiently fails", async () => {
     vi.useFakeTimers();
     const fixture = watchFixture();

@@ -1,7 +1,7 @@
 import {
   deviceAsleepDetail,
   deviceCapabilitiesView,
-  deviceRemovalProfiles,
+  deviceRemovalImpact,
   deviceTemporaryDetail,
   deviceWords,
   homeKeptWords,
@@ -82,7 +82,8 @@ export function deviceRemoval(
   options: {
     readonly thisDevice: boolean;
     readonly noun: string;
-    readonly profiles: Parameters<typeof deviceRemovalProfiles>[1];
+    readonly profiles: Parameters<typeof deviceRemovalImpact>[1];
+    readonly environments?: Parameters<typeof deviceRemovalImpact>[2];
   },
 ): { readonly label: string; readonly title: string; readonly message: string } | null {
   if (machine.kind === "home" || !machine.revocable) return null;
@@ -98,8 +99,7 @@ export function deviceRemoval(
     message: [
       "It is signed out and agents can't use it.",
       machine.status === "online" ? null : "It finishes the next time it connects.",
-      deviceRemovalProfiles(machine, options.profiles) ??
-        "Browser profiles kept on it are deleted.",
+      deviceRemovalImpact(machine, options.profiles, options.environments),
     ]
       .filter((part): part is string => part !== null)
       .join(" "),

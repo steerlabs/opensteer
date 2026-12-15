@@ -1,4 +1,3 @@
-import { watch } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -16,10 +15,6 @@ it("reaps a persistent Chromium child that never returns its protocol handshake"
     `#!${process.execPath}\nimport {writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(pidFile)},String(process.pid));setInterval(()=>{},1000);`,
   );
   await chmod(executable, 0o700);
-  const started = Promise.withResolvers<void>();
-  const watcher = watch(root, (_event, name) => {
-    if (name === "owned-pid") started.resolve();
-  });
   let pid: number | undefined;
   try {
     const launcher = new PlaywrightChromiumLauncher({
@@ -39,12 +34,8 @@ it("reaps a persistent Chromium child that never returns its protocol handshake"
       },
       (error) => error,
     );
-    void refused.then((error) => {
-      if (!pid) started.reject(error);
-    });
-    await withTimeout(started.promise, 1000, {
-      timeoutError: () => new Error("Owned launch child never started"),
-    });
+    // The pid file survives the child's exit. A delayed filesystem event can arrive
+    // after the expected timeout, even when the process launched and was reaped.
     // An empty read is no pid: Number("") is 0, and kill(0, 0) signals this test's own group.
     pid = await vi.waitFor(
       async () => {
@@ -60,7 +51,6 @@ it("reaps a persistent Chromium child that never returns its protocol handshake"
     expect(error.message).toMatch(/Timeout.*exceeded/);
     expect(() => process.kill(pid!, 0)).toThrow(/ESRCH/);
   } finally {
-    watcher.close();
     if (pid) {
       try {
         process.kill(pid, "SIGKILL");

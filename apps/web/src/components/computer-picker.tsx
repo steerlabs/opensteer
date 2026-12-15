@@ -66,7 +66,10 @@ export function ComputerPicker({
             <span className="picker__heading">Computer</span>
             {computers.map((computer) => {
               const checked = computer.environmentId === selected.environmentId;
-              const disabledRow = (!computer.canExecuteTasks || computer.agentsStopped) && !checked;
+              const disabledRow =
+                ((!computer.canExecuteTasks && !computer.canWakeWorkspace) ||
+                  computer.agentsStopped) &&
+                !checked;
               return (
                 <button
                   aria-checked={checked}
@@ -87,7 +90,9 @@ export function ComputerPicker({
                   </span>
                   <span className="picker__label-stack">
                     <span className="picker__label">{computer.name}</span>
-                    <span className="picker__detail">{computer.detail}</span>
+                    <span className="picker__detail">
+                      {computer.canWakeWorkspace ? "Offline · Wake if asleep" : computer.detail}
+                    </span>
                   </span>
                 </button>
               );

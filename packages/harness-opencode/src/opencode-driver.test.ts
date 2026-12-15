@@ -626,11 +626,23 @@ describe("OpenCode v2 adapter", () => {
       models: [{ nativeModelId: "local-chat:1", contextWindow: 8192 }],
     });
     const reset = await inspect({});
+    expect(reset).toMatchObject({ workerEligibility: { allowed: false } });
+    const signIn = await driver.authenticate({
+      config: { baseUrl: "http://127.0.0.1:1/v1" },
+      sourceId: "openai-compatible",
+      workingDirectory: fx.directory,
+      signal: fx.context.signal,
+      environment: fx.context.environment,
+      providerState: fx.context.providerState,
+    });
+    if (signIn.status !== "pending") throw new Error("Expected a key challenge");
+    await signIn.submit?.("fake-server-key");
+    expect(await inspect({})).toMatchObject({ workerEligibility: { allowed: true } });
     expect(reset).toMatchObject({
       status: "ready",
       models: [{ nativeModelId: "local-chat:1", needsContextWindow: true }],
     });
-    expect(fetchModels).toHaveBeenCalledTimes(2);
+    expect(fetchModels).toHaveBeenCalledTimes(3);
   });
 
   it("migrates the private key once and remembers a logout across the legacy import", async () => {

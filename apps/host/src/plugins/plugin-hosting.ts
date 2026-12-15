@@ -34,6 +34,7 @@ import {
   admitExecution,
   admitPluginHomeSource,
   admitPluginServerCommand,
+  assertHomeMayStartWork,
   commandNotFoundMessage,
   hostedAttempt,
   hostedSource,
@@ -272,7 +273,7 @@ export class PluginHosting {
   }
 
   /**
-   * Publishes one exact version to Opensteer's cloud (`apps/hosted-apps`). The version's source is
+   * Publishes one exact version to Opensteer's cloud. The version's source is
    * pinned once, and its attempt is recorded, under the agent connection's lock when an agent
    * asks, before `register()` or any upload leaves the Home. A static version is live before this
    * answers; a server version is built and started in the cloud while this Host follows the
@@ -1593,6 +1594,8 @@ export class PluginHosting {
   async #followOnce(): Promise<void> {
     const behind = await this.#hosting.listSharedBehind();
     if (!behind.length) return;
+    // The lease keeper or the end of a move wakes this pass again.
+    await assertHomeMayStartWork(this.#database);
     // A Home that cannot publish now (signed out, cloud away) looks again in a while.
     if (await this.#options.hostedApps.blocker()) return this.#followLater();
     for (const { ownerId, pluginId } of behind) {

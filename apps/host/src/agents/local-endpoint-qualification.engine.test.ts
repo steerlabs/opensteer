@@ -689,14 +689,14 @@ async function writeWireArtifact(name: string, evidence: Record<string, unknown>
   process.stdout.write(`Local endpoint wire-only artifact: ${path}\n`);
 }
 async function stagedPiModelsText(stack: VerticalStack): Promise<string> {
-  const files = await readdir(stack.runnerDataDirectory, {
+  const files = await readdir(stack.harnessStateDirectory, {
     recursive: true,
   });
   // Pi's own file sits at its profile's home; other engines keep caches of
   // the same name deeper in theirs, and the listing order is not stable.
   const modelsFile = files.find((file) => file.endsWith("/provider-home/models.json"));
   if (!modelsFile) throw new Error("Pi must stage its native model file");
-  return readFile(join(stack.runnerDataDirectory, modelsFile), "utf8");
+  return readFile(join(stack.harnessStateDirectory, modelsFile), "utf8");
 }
 
 /** The account's catalog as the next bootstrap reports it. */
@@ -1157,7 +1157,7 @@ qualification("local endpoint qualification", () => {
         }
       }, 600_000);
     if (engine.driverKind === "pi")
-      it("wire-only pi: a person's Chat follow-ups reach the reply under way, once", async () => {
+      it("wire-only pi: a steer during a tool and a queued follow-up each reach Pi once", async () => {
         const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
         if (!databaseUrl) throw new Error("Run through pnpm test:engines");
         const fixture = await startVisionWireFixture();
@@ -1215,7 +1215,7 @@ qualification("local endpoint qualification", () => {
           const toolRun = await active.sendMessage({
             onQueued: async (runId) => {
               await active.waitForToolStart(runId);
-              const followUp = await active.queueMessage({
+              const followUp = await active.steerMessage({
                 text: "While the tool runs",
                 threadId,
               });
@@ -1235,8 +1235,8 @@ qualification("local endpoint qualification", () => {
             reply: toolRun.assistantText,
           };
 
-          // Sent as Pi answers at once: answered in this Run or, refused before
-          // Pi took it, by the next one. Never accepted and left unanswered.
+          // A queued follow-up can reach the next run instead. It must still
+          // get a reply, including when the previous answer finishes at once.
           let late = "";
           const quick = await active.sendMessage({
             onQueued: async (runId) => {

@@ -3,7 +3,11 @@ import type { Command } from "@opensteer/protocol/command-table";
 import type { Kysely, Selectable } from "kysely";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { admitPluginServerCommand } from "./plugin-server-attempts.js";
-import type { AuthoritySubject } from "./resource-access.js";
+import {
+  assertHomeMayStartWork,
+  assertHomeTakesChanges,
+  type AuthoritySubject,
+} from "./resource-access.js";
 import type { DatabaseSchema } from "./schema.js";
 
 /**
@@ -85,6 +89,13 @@ export async function recordHostedAttempt(
   },
 ): Promise<{ readonly attempt: HostedAttempt; readonly replayed: boolean }> {
   return commitPersonalMutation(database, async (tx) => {
+    // A shared app follows the active version on the owner's behalf, outside
+    // command dispatch. Hold the main computer row through this claim so a
+    // move cannot seal the Home between admission and recording the attempt.
+    if (actor.kind === "person") {
+      await assertHomeTakesChanges(tx);
+      await assertHomeMayStartWork(tx);
+    }
     const execution =
       actor.kind === "command"
         ? await admitPluginServerCommand(tx, actor.ownerId, actor.subject, actor.command)

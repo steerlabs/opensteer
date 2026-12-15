@@ -1,4 +1,4 @@
-import { backgroundTextResult } from "@opensteer/harness";
+import { workerEligibility, backgroundTextResult } from "@opensteer/harness";
 import {
   HarnessIdSchema,
   ModelIdSchema,
@@ -835,6 +835,7 @@ export class AntigravityHarnessDriver implements HarnessDriver {
         ],
         models,
         setupMethods: setupMethods(context.sourceId),
+        workerEligibility: workerEligibility(source.authKind),
         status: "ready",
       };
     } catch (error) {

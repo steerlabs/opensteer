@@ -1093,6 +1093,13 @@ type DoorRoute =
 const doorRoutes = new Map<string, DoorRoute>([
   ["POST /v1/rpc/commands.dispatch", { kind: "door" }],
   [
+    "POST /v1/rpc/machines.wakeWorkspace",
+    {
+      kind: "not a Home command",
+      why: "asks Account to wake the owner's linked Linux device without changing Home state or submitting work",
+    },
+  ],
+  [
     "POST /v1/rpc/:method",
     {
       kind: "not a Home command",

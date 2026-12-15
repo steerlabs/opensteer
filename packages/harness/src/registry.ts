@@ -985,12 +985,8 @@ export class HarnessRegistry {
     entry.promise = Promise.resolve()
       .then(() =>
         prepare.call(driver, {
-          config,
-          environment,
-          providerState,
+          ...preparationContext,
           signal: controller.signal,
-          sourceId: definition.sourceId,
-          workingDirectory,
         }),
       )
       .then(

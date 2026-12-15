@@ -403,9 +403,10 @@ it("offers an explicit fresh start on the named account and keeps previous calls
   expect(open).toHaveBeenCalledOnce();
 });
 
-it.each([false, true])(
-  "keeps an offline account distinct from a removed one when no computer can take calls (removed %s)",
-  async (removed) => {
+it.each(["offline", "removed", "linux"])(
+  "explains the current Voice computer without substituting another one (%s)",
+  async (state) => {
+    const removed = state === "removed";
     await mount((host) => {
       const snapshot = host.getSnapshot();
       const thread = snapshot.threads.find((thread) => thread.purpose === "task")!;
@@ -417,6 +418,9 @@ it.each([false, true])(
           ...env,
           connected: false,
           status: "disconnected",
+          ...(state === "linux" && env.id === thread.environmentId
+            ? { kind: "local" as const, managedWorkspace: true as const }
+            : {}),
         })),
         personalSettings: {
           ...snapshot.personalSettings!,
@@ -427,6 +431,7 @@ it.each([false, true])(
       return "/voice";
     });
     expect(document.querySelector(".voice-recovery button, [data-composer-input]")).toBeNull();
+    expect(element(".voice-slot").textContent?.includes("Start Linux")).toBe(state === "linux");
     if (removed) {
       expect(element(".voice-recovery").textContent).toContain("Connect a computer");
       expect(document.querySelector(".voice-start .exec-pill")).toBeNull();

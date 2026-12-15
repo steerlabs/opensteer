@@ -1,24 +1,28 @@
 import {
-  ExecutionPreferencesSchema,
   ModelSelectionSchema,
   OpensteerError,
   TimeZoneSchema,
   type Thread,
   type TriggerOccurrenceId,
-  type UserId,
 } from "@opensteer/core";
 import {
   TriggerStore,
   createMemoryPass,
+  moveMemoryPassToHome,
   personalSettings,
   recordMemoryPassWake,
   withDatabaseOperationSignal,
   type MemoryPassExecution,
   type OpensteerStore,
 } from "@opensteer/database";
+import type { PersonalCommitReaction } from "@opensteer/database/personal-mutation";
 import type { RunnerRegistry } from "@opensteer/orchestration";
 import { MANAGED_MEMORY_WAKE_SKIPPED, type TriggerSystemRole } from "@opensteer/triggers";
-import { memoryPassModelRequest, resolveAutomaticModels } from "./automatic-models.js";
+import {
+  memoryPassModelRequest,
+  rememberedMemorySelection,
+  resolveAutomaticModels,
+} from "./automatic-models.js";
 import { isDeepStrictEqual } from "node:util";
 import type { Clock } from "@opensteer/shared/clock";
 import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
@@ -42,6 +46,7 @@ type ProvisioningOutcome = "settled" | "waiting" | "retry";
 export class MemoryPassService {
   readonly options: MemoryPassServiceOptions;
   #settled = false;
+  #moving = false;
   readonly #drain: DeadlineDrain;
   constructor(options: MemoryPassServiceOptions) {
     this.options = options;
@@ -55,9 +60,20 @@ export class MemoryPassService {
     });
   }
 
+  /** A late Stop proof releases schedules without finishing the same Run twice.
+   * Only workers waiting to move need another provisioning pass on that signal. */
+  observe(reaction: PersonalCommitReaction): void {
+    if (
+      (this.#moving && reaction.type === "triggerSchedulesChanged") ||
+      (reaction.type === "runChanged" && reaction.transition === "started") ||
+      (reaction.type === "runFinished" && !reaction.attemptOnly)
+    )
+      this.wake();
+  }
+
   /** Runs a provisioning pass now, and again on backoff while one fails. */
   wake(): void {
-    this.#drain.wake();
+    if (!this.#settled) this.#drain.wake();
   }
 
   /** Resolves once no pass is running. */
@@ -70,8 +86,8 @@ export class MemoryPassService {
   }
 
   /**
-   * Both memory passes exist. Until then their prerequisites (settings, the
-   * hosting computer, a first task's model) arrive with Runner registration
+   * Both memory passes exist on this Home. Until then their prerequisites (settings, the
+   * hosting computer, a model chosen there) arrive with Runner registration
    * and finished Runs, which ask again; afterwards nothing does.
    */
   get settled(): boolean {
@@ -99,14 +115,19 @@ export class MemoryPassService {
     const { store } = this.options;
     const initialized = await store.database
       .selectFrom("personalSettings")
-      .select("ownerId")
+      .select(["ownerId", "agentHomeRebind"])
       .executeTakeFirst();
-    if (!initialized) return "waiting";
+    if (!initialized || initialized.agentHomeRebind) return "waiting";
     const settings = await personalSettings(store.database);
     const systemPrograms = await store.database
       .selectFrom("triggers")
       .innerJoin("triggerRevisions", "triggerRevisions.id", "triggers.currentRevisionId")
+      .innerJoin("threads", "threads.id", "triggers.anchorThreadId")
+      .innerJoin("executionEnvironments", "executionEnvironments.id", "threads.environmentId")
       .select([
+        "threads.id as workerId",
+        "threads.environmentId",
+        "executionEnvironments.runnerId",
         "triggers.id",
         "triggers.currentRevisionId",
         "triggers.systemRole",
@@ -130,15 +151,12 @@ export class MemoryPassService {
     // Memory passes run on this computer, so they keep its clock.
     const zone = TimeZoneSchema.safeParse(Intl.DateTimeFormat().resolvedOptions().timeZone);
     if (!zone.success) return "waiting";
-    const present = await store.database
-      .selectFrom("triggers")
-      .select("systemRole")
-      .where("systemRole", "is not", null)
-      .execute();
     const missing = (["memory-light", "memory-nightly"] as const).filter(
-      (role) => !present.some((row) => row.systemRole === role),
+      (role) => !systemPrograms.some((row) => row.systemRole === role),
     );
-    if (!missing.length) {
+    const moved = systemPrograms.filter((row) => row.runnerId !== settings.agentHome.computerId);
+    this.#moving = moved.length > 0;
+    if (!missing.length && !moved.length) {
       this.#settled = true;
       return "settled";
     }
@@ -167,7 +185,10 @@ export class MemoryPassService {
     }
     const off =
       instructions !== null && /^Memory: off at the person's request/mu.test(instructions);
-    const remembered = await this.remembered(settings.ownerId);
+    const remembered = rememberedMemorySelection(
+      await store.getExecutionPreferences(settings.ownerId),
+      environment.id,
+    );
     const prior = await store.database
       .selectFrom("threads")
       .select(["harnessInstanceId", "modelSelection"])
@@ -184,6 +205,39 @@ export class MemoryPassService {
             modelSelection: ModelSelectionSchema.parse(prior.modelSelection),
           }
         : undefined);
+    let ready = true;
+    for (const worker of moved) {
+      // A scheduled script already in the queue belongs to the previous Home.
+      // Cancel just its unsent occurrences, never a new firing on the destination.
+      const pending = await store.database
+        .selectFrom("triggerOccurrences")
+        .select("id")
+        .where("triggerId", "=", worker.id)
+        .where("environmentId", "=", worker.environmentId)
+        .where("status", "=", "pending")
+        .execute();
+      for (const occurrence of pending) {
+        const result = await new TriggerStore(store.database).cancelPendingOccurrences(
+          settings.ownerId,
+          {
+            actorThreadId: null,
+            triggerId: worker.id,
+            occurrenceId: occurrence.id,
+          },
+          { memoryMovedFrom: worker.environmentId },
+        );
+        if (result.canceledOccurrenceIds.length) this.options.onChanged();
+      }
+      const result = await moveMemoryPassToHome(store.database, {
+        ownerId: settings.ownerId,
+        triggerId: worker.id,
+        workerId: worker.workerId,
+        environmentId: environment.id,
+        ...(seed ? { choice: seed } : {}),
+      });
+      if (result.changed) this.options.onChanged();
+      if (!result.ready) ready = false;
+    }
     if (!seed) return "waiting";
 
     for (const systemRole of missing) {
@@ -203,8 +257,8 @@ export class MemoryPassService {
         this.options.onChanged();
       }
     }
-    this.#settled = true;
-    return "settled";
+    this.#settled = ready;
+    return ready ? "settled" : "waiting";
   }
 
   async admissionSelection(
@@ -239,7 +293,8 @@ export class MemoryPassService {
           role,
           environmentId: worker.environmentId,
           accessMode: worker.accessMode,
-          original: role === "deep" ? await this.remembered(settings.ownerId) : undefined,
+          preferences:
+            role === "deep" ? await store.getExecutionPreferences(settings.ownerId) : undefined,
           runners,
         }),
       },
@@ -260,15 +315,6 @@ export class MemoryPassService {
       harnessRevision: chosen.harnessRevision,
       modelSelection: chosen.storedModelSelection,
     };
-  }
-
-  private async remembered(ownerId: UserId) {
-    const row = await this.options.store.database
-      .selectFrom("personalSettings")
-      .select("executionPreferences")
-      .where("ownerId", "=", ownerId)
-      .executeTakeFirstOrThrow();
-    return ExecutionPreferencesSchema.parse(row.executionPreferences).history[0];
   }
 }
 function memoryPassSource(role: TriggerSystemRole, timezone: string) {

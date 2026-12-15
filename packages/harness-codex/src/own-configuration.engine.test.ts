@@ -1,4 +1,15 @@
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { CodexStdioClient } from "./process.js";
+import {
+  symlink,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -637,3 +648,81 @@ it("keeps an isolated Codex profile isolated from the person's configuration on 
   ])
     expect(sent).not.toContain(marker);
 }, 180_000);
+
+// Each turn starts a new copy of the shipped app-server. Only the two
+// rollout directories connect it to another home. In particular the local
+// database is already populated before a worker creates a new conversation.
+it.skipIf(process.platform === "win32")(
+  "continues worker and computer conversations across private databases",
+  async ({ signal }) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "codex-moves-")));
+    cleanups.push(() => rm(root, { recursive: true, force: true, maxRetries: 10 }));
+    const api = await startStubApi("");
+    const local = join(root, "computer");
+    for (const name of ["sessions", "archived_sessions"])
+      await mkdir(join(local, name), { recursive: true });
+    async function turn(machine: string, prompt: string, prior?: string) {
+      const home = join(root, machine);
+      if (home !== local) {
+        await mkdir(home);
+        for (const name of ["sessions", "archived_sessions"])
+          await symlink(join(local, name), join(home, name));
+      }
+      const done = Promise.withResolvers<unknown>();
+      const client = await CodexStdioClient.start({
+        cwd: root,
+        environment: {
+          HOME: root,
+          CODEX_HOME: home,
+          CODEX_SQLITE_HOME: join(home, "sqlite"),
+          PATH: process.env.PATH ?? "/bin",
+          STUB_API_KEY: "local-stub",
+        },
+        launch: {
+          executable: packagedCodexExecutable(),
+          arguments: [
+            "-c",
+            'model_provider="stub"',
+            "-c",
+            'model_providers.stub={name="stub",base_url="' +
+              api.url +
+              '",wire_api="responses",env_key="STUB_API_KEY"}',
+            "-c",
+            'cli_auth_credentials_store="ephemeral"',
+            "-c",
+            "check_for_update_on_startup=false",
+          ],
+        },
+        signal,
+        onFailure: done.reject,
+        onMethodMessage: ({ method, params }) => {
+          if (method === "turn/completed") done.resolve(params);
+        },
+      });
+      try {
+        await client.request("initialize", { clientInfo: { name: "opensteer", version: "0.0.0" } });
+        const result = (await client.request(prior ? "thread/resume" : "thread/start", {
+          cwd: root,
+          model: "gpt-5.4",
+          ...(prior ? { threadId: prior } : {}),
+        })) as { thread: { id: string } };
+        const threadId = result.thread.id;
+        if (prior) expect(threadId).toBe(prior);
+        await client.request("turn/start", { threadId, input: [{ type: "text", text: prompt }] });
+        expect(await done.promise).toMatchObject({ turn: { status: "completed" } });
+        return threadId;
+      } finally {
+        await client.close(0);
+      }
+    }
+    const fromLocal = await turn("computer", "computer-marker");
+    expect(await exists(join(local, "sqlite", "state_5.sqlite"))).toBe(true);
+    const fromWorker = await turn("first", "worker-marker");
+    await turn("second", "second-marker", fromWorker);
+    expect(api.requests.at(-1)).toContain("worker-marker");
+    await turn("computer", "continue on computer", fromWorker);
+    expect(api.requests.at(-1)).toContain("second-marker");
+    await turn("third", "continue on worker", fromLocal);
+    expect(api.requests.at(-1)).toContain("computer-marker");
+  },
+);

@@ -677,6 +677,11 @@ it("waits out the reconnect step's backoff when the channel it brought back drop
     await home.recover();
     await f.openSession(home);
     const attempts: number[] = [];
+    // The scan can see a disconnected session just as its channel reports the loss.
+    // That notification must wake an idle loop without cancelling this retry's delay.
+    f.onScan(async () => {
+      if (!f.sinks.has(f.sessionId)) home.channelLost(f.sessionId);
+    });
     f.onReattached(async (sessions) => {
       attempts.push(Date.now());
       const id = sessions[0]!;

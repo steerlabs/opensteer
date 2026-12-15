@@ -10,6 +10,7 @@ export * from "./device-setup.js";
 export * from "./menu-bar.js";
 export * from "./on-this-mac.js";
 export * from "./cloud-computer.js";
+export * from "./linux-workers.js";
 export * from "./cloud-computer-copy.js";
 export * from "./menu-bar-copy.js";
 export {

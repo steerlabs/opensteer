@@ -122,7 +122,10 @@ export class ItemTextStore {
     if (
       matches &&
       update.totalLength < prior.totalLength &&
-      !(frame.itemId.startsWith("node:") && update.operation === "replace")
+      !(
+        (frame.itemId.startsWith("node:") || frame.itemId.startsWith("run:")) &&
+        update.operation === "replace"
+      )
     )
       return "ignored";
     const minimum = this.#gaps.get(key);

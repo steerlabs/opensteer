@@ -7,6 +7,8 @@ import { windowsSystem32Path } from "@opensteer/shared/windowsSystem";
 import {
   confirmRunnerShutdown,
   runnerAgentsRunningSentinel,
+  runnerFinishingSignInMs,
+  runnerFinishingSignInReceipt,
   RunnerShutdownProofSchema,
   DesktopRunnerReadySchema,
   holdDesktopRunnerIdle,
@@ -212,6 +214,8 @@ interface PersonalDeploymentSupervisorOptions {
   readonly restartBackoffMs?: number;
   readonly restartResetAfterMs?: number;
   readonly shutdownTimeoutMs?: number;
+  /** The Runner being stopped is given this much longer. */
+  readonly onFinishingSignIn?: (ms: number) => void;
   readonly startupTimeoutMs?: number;
   readonly upgradePostgres?: typeof upgradePersonalPostgres;
   readonly userEnvironment?: PersonalUserEnvironmentPort;
@@ -352,6 +356,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   readonly #restartPolicy: RestartPolicy;
   readonly #messagingRestartPolicy: RestartPolicy;
   readonly #shutdownTimeoutMs: number;
+  readonly #onFinishingSignIn: PersonalDeploymentSupervisorOptions["onFinishingSignIn"];
   readonly #startupTimeoutMs: number;
   readonly #stopProofPollMs: number;
   readonly #stopProofMaxPollMs: number;
@@ -464,6 +469,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       options.shutdownTimeoutMs ?? defaultShutdownTimeoutMs,
       "Personal shutdown timeout",
     );
+    this.#onFinishingSignIn = options.onFinishingSignIn;
     this.#stopProofPollMs = boundedDuration(
       options.stopProofPollMs ?? 250,
       "Stop proof poll interval",
@@ -3014,17 +3020,35 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       this.#setStatus({
         components: componentState(this.#status.components, component, "stopping"),
       });
+      let finishingSignIn = false;
       try {
-        await runShutdownStep(
-          this.#log,
-          component,
-          "graceful",
-          this.#shutdownTimeoutMs,
-          async () => {
-            await running.child.terminate("graceful");
-            await waitForExit(running, this.#shutdownTimeoutMs);
-          },
-        );
+        try {
+          await runShutdownStep(
+            this.#log,
+            component,
+            "graceful",
+            this.#shutdownTimeoutMs,
+            async () => {
+              const asked = running.child.terminate("graceful");
+              void saidFinishingSignIn(running, this.#shutdownTimeoutMs).then((said) => {
+                finishingSignIn = said;
+                if (said) this.#onFinishingSignIn?.(runnerFinishingSignInMs);
+              });
+              await asked;
+              await waitForExit(running, this.#shutdownTimeoutMs);
+            },
+          );
+        } catch (error) {
+          // Killed during a renewal, the engine could leave the person signed out.
+          if (!finishingSignIn) throw error;
+          await runShutdownStep(
+            this.#log,
+            component,
+            "finish-sign-in",
+            runnerFinishingSignInMs,
+            async () => waitForExit(running, runnerFinishingSignInMs),
+          );
+        }
         stopped = true;
       } catch (error) {
         forced = true;
@@ -4035,6 +4059,20 @@ function sanitizedErrorDetail(error: unknown): string {
     .replace(/(?:password|token|secret)=([^\s&]+)/giu, "credential=[redacted]")
     .replace(/(postgres(?:ql)?:\/\/[^:\s/]+:)[^@\s/]+@/giu, "$1[redacted]@")
     .replace(/os_secret_[A-Za-z0-9_-]+/gu, "os_secret_[redacted]");
+}
+
+/** Whether the Runner being stopped says in time that it is finishing a renewal of a sign-in. */
+async function saidFinishingSignIn(running: RunningChild, withinMs: number): Promise<boolean> {
+  const file = running.runnerReceipt?.file;
+  if (!file) return false;
+  let exited = false;
+  void running.exit.then(() => (exited = true));
+  for (const began = performance.now(); !exited && performance.now() - began < withinMs;) {
+    if ((await readFile(file, "utf8").catch(() => "")) === runnerFinishingSignInReceipt)
+      return true;
+    await delay(Math.min(100, withinMs));
+  }
+  return false;
 }
 
 async function waitForExit(running: RunningChild, timeoutMs: number): Promise<void> {

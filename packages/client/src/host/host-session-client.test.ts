@@ -10,6 +10,25 @@ import { describe, expect, it, vi } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { HttpHostClient, type WebSocketClient } from "./host-session-client.js";
 
+it("does not reopen conversation readers for a late screen event after switching Homes", () => {
+  const client = new HttpHostClient({ baseUrl: "http://scoped-host" });
+  const first = createId("thread");
+  const second = createId("thread");
+  client.activateThread(first);
+  expect(client.getThreadTranscript(first)).toBeDefined();
+  const release = client.observeThread(first);
+  client.dispose();
+  expect(client.getThreadTranscript(first)).toBeUndefined();
+  // Navigation can release, refocus or preload the old pane before it unmounts.
+  release();
+  client.deactivateThread(first);
+  client.activateThread(first);
+  const stop = client.observeThread(second);
+  expect(client.getThreadTranscript(first)).toBeUndefined();
+  expect(client.getThreadTranscript(second)).toBeUndefined();
+  stop();
+});
+
 describe("attachment reads", () => {
   const boundedRead = (client: HttpHostClient, id: string, signal?: AbortSignal) =>
     withTimeout(client.readAttachment(id, signal), 1_000, {

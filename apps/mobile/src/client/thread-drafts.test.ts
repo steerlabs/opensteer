@@ -663,6 +663,58 @@ describe("new-task drafts", () => {
   const summary = (store: ReturnType<typeof open>["drafts"]) =>
     store.readDraftSummary(deploymentId, userId);
 
+  it("keeps the Linux target through a relaunch and a refused send, but never another draft", async () => {
+    const { drafts, privateFiles } = open();
+    await drafts.load();
+    const scope = {
+      authorityKey: "host",
+      deploymentId,
+      viewerId: userId,
+      loginId: clientLoginId("login"),
+    };
+    const key = newTaskDraftKey("home");
+    const target = { environmentId: start.environmentId, scope: clientScopeKey(scope)! };
+    await drafts.writeDraft(deploymentId, userId, key, referenced);
+    const before = threadDraftRevision(drafts.readDraft(deploymentId, userId, key));
+    await drafts.writeWorkspaceTarget(deploymentId, userId, key, target);
+    expect(threadDraftRevision(drafts.readDraft(deploymentId, userId, key))).not.toBe(before);
+    await drafts.writeDraftPlaces(deploymentId, userId, key, [page]);
+    const reopened = open(privateFiles).drafts;
+    await reopened.load();
+    expect(reopened.readDraft(deploymentId, userId, key)?.workspaceTarget).toEqual(target);
+    expect(reopened.readDraft(deploymentId, otherUserId, key)).toBeNull();
+    expect(reopened.readDraft("other", userId, key)).toBeNull();
+    const command = {
+      start,
+      ownerScope: target.scope,
+      idempotencyKey: "task:new",
+      text: referenced,
+      threadId: key,
+      places: [page],
+    };
+    for (const other of [
+      { ...command, ownerScope: "different login" },
+      { ...command, start: { ...start, environmentId: "home" } },
+    ]) {
+      await expect(reopened.claimTaskStart(deploymentId, userId, key, other)).rejects.toThrow(
+        "The saved draft changed",
+      );
+    }
+    await reopened.claimTaskStart(deploymentId, userId, key, command);
+    expect(reopened.readDraft(deploymentId, userId, key)).toBeNull();
+    expect(
+      await reopened.restoreRefusedTaskStart(scope, key, command.idempotencyKey, () => true),
+    ).toBe(true);
+    expect(reopened.readDraft(deploymentId, userId, key)).toMatchObject({
+      workspaceTarget: target,
+      text: referenced,
+      places: [page],
+    });
+    await reopened.discardDraft(deploymentId, userId, key);
+    await reopened.writeDraft(deploymentId, userId, key, "Fresh task");
+    expect(reopened.readDraft(deploymentId, userId, key)?.workspaceTarget).toBeUndefined();
+  });
+
   it("restores Home and drops unreachable new-task drafts and pending files", async () => {
     const { drafts, privateFiles } = open();
     await drafts.load();

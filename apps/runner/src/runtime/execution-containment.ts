@@ -1,3 +1,4 @@
+import { terminationGraceMs, killSettleMs } from "./termination.js";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
@@ -44,10 +45,6 @@ export function startFirstToGoUnderMemoryPressure(
   };
 }
 
-/** How long an execution's processes get to exit after SIGTERM before SIGKILL. */
-const terminationGraceMs = 2_000;
-/** How long SIGKILLed processes get to disappear before termination is unknown. */
-const killSettleMs = 3_000;
 const pollMs = 100;
 
 /**
@@ -63,6 +60,13 @@ export const RunnerShutdownProofSchema = z.strictObject({
   unconfirmedScopes: z.array(z.string()).default([]),
 });
 export type RunnerShutdownProof = z.infer<typeof RunnerShutdownProofSchema>;
+
+/**
+ * Stop must let the worker drain its modules and prove containment before
+ * forcing it to exit. The shell helper alone allows seven seconds, followed
+ * by the five-second process sweep and time to send the receipt.
+ */
+export const runnerShutdownProofTimeoutMs = 15_000;
 
 export async function confirmRunnerShutdown(
   dataDirectory: string,
@@ -321,6 +325,10 @@ export class ExecutionContainment {
     const oomShell = options.oomShell ?? "/bin/sh";
     // Only where the kernel picks its victim by score, and only through a shell that is there.
     this.#oomShell = platform === "linux" && existsSync(oomShell) ? oomShell : undefined;
+  }
+
+  groupDirectory(executionId: string) {
+    return this.#cgroups?.directoryPath(this.#bootId, executionId);
   }
 
   scope(executionId: string): string {

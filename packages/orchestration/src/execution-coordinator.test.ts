@@ -138,6 +138,40 @@ describe("ExecutionCoordinator", () => {
     await waitFor(() => dispatch.mock.calls.length === 1);
     await coordinator.stop();
   });
+  it("reports fresh durable demand and cancels observations without claiming offline commands", async () => {
+    const command = pendingCommand();
+    const store = fakeStore(command).value;
+    const onPending = vi.fn();
+    const listPendingCommands = vi
+      .fn<ExecutionCoordinatorStore["listPendingCommands"]>()
+      .mockResolvedValueOnce([command])
+      .mockResolvedValue([]);
+    const claimCommand = vi.fn<ExecutionCoordinatorStore["claimCommand"]>();
+    const coordinator = new ExecutionCoordinator({
+      dispatcher: { dispatch: vi.fn(), isAvailable: () => false },
+      dispatcherId: "test",
+      maxConcurrentDispatches: 1,
+      maxConcurrentTriggerPrograms: 1,
+      maxQueuedBytes: 10_000,
+      maxQueuedCommands: 10,
+      store: { ...store, listPendingCommands, claimCommand },
+      onPending,
+    });
+    coordinator.start();
+    try {
+      await waitFor(() => onPending.mock.calls.length === 1);
+      const signal = onPending.mock.calls[0]![1] as AbortSignal;
+      expect(onPending).toHaveBeenCalledWith([command], signal);
+      expect(signal.aborted).toBe(false);
+      coordinator.wake();
+      await waitFor(() => onPending.mock.calls.length === 2);
+      expect(onPending).toHaveBeenLastCalledWith([], signal);
+      expect(claimCommand).not.toHaveBeenCalled();
+    } finally {
+      await coordinator.stop();
+    }
+    expect(onPending.mock.calls[0]![1].aborted).toBe(true);
+  });
   it("starts again after stopping, and stops again", async () => {
     const listPendingCommands = vi
       .fn<ExecutionCoordinatorStore["listPendingCommands"]>()

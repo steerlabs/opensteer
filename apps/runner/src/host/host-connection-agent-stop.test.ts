@@ -209,6 +209,7 @@ it("makes an explicit stopped-mode decision for every primary work message", () 
     "host.home-files.download",
     "host.home-files.instructions",
     "host.home-files.list",
+    "host.home-files.pack",
     "host.home-files.read",
     "host.home-files.resolve",
     "host.inspect-harnesses",

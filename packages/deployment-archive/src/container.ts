@@ -44,11 +44,20 @@ export interface ArchiveTreeSource {
   readonly directory: string;
 }
 
+/**
+ * A tree another computer read, as the stream `packTree` writes: for a tree that is not on this
+ * computer, such as an Agent home on its own machine. Its entries are checked as they pass through.
+ */
+export interface ArchiveTreeStream {
+  readonly root: ArchiveTreeRoot;
+  readonly tree: AsyncIterable<Uint8Array>;
+}
+
 export interface ArchiveWriteInput {
   readonly manifest: ArchiveManifest;
   /** A finished `pg_dump --format=custom` file. */
   readonly databaseDumpPath: string;
-  readonly trees: readonly ArchiveTreeSource[];
+  readonly trees: readonly (ArchiveTreeSource | ArchiveTreeStream)[];
   readonly credentialKey: Buffer;
   /** An empty directory the writer may copy large files into, so each is read at one moment. */
   readonly spoolDirectory: string;
@@ -91,13 +100,157 @@ export async function packArchive(
       await dump.close();
     }
     for (const tree of input.trees)
-      yield* treeEntries(tree.root, tree.directory, input.spoolDirectory, report);
+      yield* "tree" in tree
+        ? relayTree(tree.root, tree.tree, report)
+        : treeEntries(tree.root, tree.directory, input.spoolDirectory, report);
     yield* bufferEntry(archiveCredentialKeyEntry, input.credentialKey, 0o600);
     yield zeroBlock;
     yield zeroBlock;
   };
   await pipeline(entries, createGzip(), output);
   return report;
+}
+
+/**
+ * One tree alone, uncompressed, in the archive's format: its entries under `root/`, then the end
+ * marker. Read as `packArchive` reads a tree, so each file is one version of it.
+ */
+export async function* packTree(
+  root: ArchiveTreeRoot,
+  directory: string,
+  spoolDirectory: string,
+  report: ArchiveWriteReport = { skipped: [], files: 0, bytes: 0 },
+): AsyncGenerator<Buffer> {
+  yield* treeEntries(root, directory, spoolDirectory, report);
+  yield zeroBlock;
+  yield zeroBlock;
+}
+
+async function* buffers(source: AsyncIterable<Uint8Array>): AsyncGenerator<Buffer> {
+  for await (const chunk of source)
+    yield Buffer.isBuffer(chunk)
+      ? chunk
+      : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.length);
+}
+
+/** An entry's place inside `root`, or a refusal: nothing outside it, nothing but plain names. */
+function treeSegments(path: string, root: ArchiveTreeRoot): readonly string[] {
+  if (path !== root && !path.startsWith(`${root}/`))
+    throw new ArchiveFormatError(`${path} is outside the ${root} tree`);
+  const relative = path.slice(root.length + 1);
+  const segments = relative === "" ? [] : relative.split("/");
+  for (const segment of segments)
+    if (segment === "" || segment === "." || segment === ".." || segment.includes("\\"))
+      throw new ArchiveFormatError(`${path} is not a plain relative path`);
+  return segments;
+}
+
+/** Re-emits a `packTree` stream's entries into an archive, checking each as it passes. */
+async function* relayTree(
+  root: ArchiveTreeRoot,
+  source: AsyncIterable<Uint8Array>,
+  report: ArchiveWriteReport,
+): AsyncGenerator<Buffer> {
+  const reader = new BlockReader(buffers(source));
+  let started = false;
+  for (;;) {
+    const next = await readEntry(reader);
+    if (next === null) break;
+    const segments = treeSegments(next.path, root);
+    if (!started) {
+      if (segments.length !== 0 || next.type !== "Directory")
+        throw new ArchiveFormatError(`The ${root} tree does not start with its root`);
+      started = true;
+    } else if (segments.length === 0) throw new ArchiveFormatError(`${next.path} repeats its root`);
+    const mtime = next.mtime ? { mtime: next.mtime } : {};
+    if (next.type === "Directory") {
+      yield header({
+        path: `${next.path}/`,
+        type: "Directory",
+        mode: next.mode,
+        size: 0,
+        ...mtime,
+      });
+      continue;
+    }
+    yield header({ path: next.path, type: "File", mode: next.mode, size: next.size, ...mtime });
+    const body = reader.body(next.size);
+    yield* body.chunks;
+    if (!body.finished()) throw new ArchiveFormatError(`${next.path} ended early`);
+    await reader.skip(padding(next.size).byteLength);
+    yield padding(next.size);
+    report.files += 1;
+    report.bytes += next.size;
+  }
+  if (!started) throw new ArchiveFormatError(`The ${root} tree is empty`);
+  if ((await reader.readOrEnd(1)) !== null)
+    throw new ArchiveFormatError(`The ${root} tree continues past its end marker`);
+}
+
+export interface UnpackedTree {
+  readonly files: number;
+  readonly bytes: number;
+  /** Archived directory modes, deepest-first, applied only when asked. */
+  readonly directoryModes: readonly ArchiveDirectoryMode[];
+  readonly applyDirectoryModes: () => Promise<void>;
+}
+
+/**
+ * Reads one `packTree` stream strictly into `stagingDirectory`, which must not exist yet and whose
+ * parent must: exactly the checks `unpackArchive` makes of a tree. Directory modes are kept
+ * owner-writable until `applyDirectoryModes`, so the caller can still move entries out.
+ */
+export async function unpackTree(
+  source: AsyncIterable<Uint8Array>,
+  root: ArchiveTreeRoot,
+  stagingDirectory: string,
+): Promise<UnpackedTree> {
+  const reader = new BlockReader(buffers(source));
+  const created = new Set<string>();
+  const directoryModes = new Map<string, ArchiveDirectoryMode>();
+  let files = 0;
+  let bytes = 0;
+  let started = false;
+  for (;;) {
+    const next = await readEntry(reader);
+    if (next === null) break;
+    const placed = { name: root, root: stagingDirectory, segments: treeSegments(next.path, root) };
+    if (!started) {
+      if (placed.segments.length !== 0 || next.type !== "Directory")
+        throw new ArchiveFormatError(`The ${root} tree does not start with its root`);
+      started = true;
+    } else if (placed.segments.length === 0)
+      throw new ArchiveFormatError(`${next.path} repeats its root`);
+    if (next.type === "Directory") {
+      await createDirectory(placed, next.mode, created, directoryModes);
+      continue;
+    }
+    await ensureParents(placed.root, placed.segments, created);
+    await writeExclusive(
+      join(placed.root, ...placed.segments),
+      next.mode,
+      reader.body(next.size).chunks,
+    );
+    await reader.skip(padding(next.size).byteLength);
+    files += 1;
+    bytes += next.size;
+  }
+  if (!started) throw new ArchiveFormatError(`The ${root} tree is empty`);
+  if ((await reader.readOrEnd(1)) !== null)
+    throw new ArchiveFormatError(`The ${root} tree continues past its end marker`);
+  for (const directory of created) await syncDirectory(directory);
+  await syncDirectory(dirname(stagingDirectory));
+  const ordered = [...directoryModes.entries()].sort(
+    ([, a], [, b]) => b.segments.length - a.segments.length,
+  );
+  return {
+    files,
+    bytes,
+    directoryModes: ordered.map(([, entry]) => entry),
+    applyDirectoryModes: async () => {
+      for (const [directory, { mode }] of ordered) await setPrivateDirectoryMode(directory, mode);
+    },
+  };
 }
 
 function header(input: {
@@ -856,6 +1009,7 @@ interface TarEntry {
   readonly type: string;
   readonly mode: number;
   readonly size: number;
+  readonly mtime?: Date;
 }
 
 /** The next real entry, with PAX extended headers applied; null at the end of the archive. */
@@ -901,6 +1055,7 @@ async function readEntry(reader: BlockReader): Promise<TarEntry | null> {
       type: type === "OldFile" ? "File" : type,
       mode: decoded.mode ?? 0o600,
       size: type === "Directory" ? 0 : size,
+      ...(decoded.mtime ? { mtime: decoded.mtime } : {}),
     };
   }
 }

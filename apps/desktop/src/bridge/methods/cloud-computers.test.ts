@@ -46,6 +46,31 @@ describe("Cloud Computers over the desktop bridge", () => {
     ).rejects.toThrow();
   });
 
+  it("validates the owner’s worker settings before forwarding a workspace change", async () => {
+    const { context, event, act } = setup({ workspace: true, account: true });
+    const submit = (change: unknown) =>
+      handleCloudComputerAct(context)(event, {
+        bridgeToken: "capability",
+        input: { action: "workspace", id: mockCloudComputerId, request: { revision: 3, change } },
+      });
+    const allow = { kind: "allow-workers", accessRevision: 1, limit: 2, durationHours: 8 };
+    await expect(submit({ ...allow, limit: 0 })).rejects.toThrow();
+    await expect(submit({ kind: "stop-worker", accessRevision: 1 })).rejects.toThrow();
+    expect(act).not.toHaveBeenCalled();
+    for (const change of [
+      allow,
+      { kind: "stop-worker", accessRevision: 2, workerId: crypto.randomUUID() },
+      { kind: "stop-workers", accessRevision: 2 },
+    ]) {
+      await submit(change);
+      expect(act).toHaveBeenLastCalledWith({
+        action: "workspace",
+        id: mockCloudComputerId,
+        request: { revision: 3, change },
+      });
+    }
+  });
+
   it("refuses any other window", async () => {
     const { context, event, read } = setup({ workspace: false, account: true });
     await expect(

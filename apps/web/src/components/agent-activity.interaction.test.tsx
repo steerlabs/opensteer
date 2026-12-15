@@ -170,6 +170,42 @@ function status(container: HTMLElement): HTMLElement {
 }
 
 describe("AgentTranscript work", () => {
+  it("uses the run card for placement and leaves the live clock and stop state intact", () => {
+    const container = mount([run]);
+    const root = roots.at(-1)!;
+    let state = { text: "checking" };
+    const client = new MockHostClient();
+    const text = {
+      get: (id: string) => (id === run.id ? state : undefined),
+      subscribe: () => () => {},
+    };
+    vi.spyOn(client, "getThreadItemText").mockReturnValue(
+      text as unknown as ReturnType<HostClient["getThreadItemText"]>,
+    );
+    const draw = (entry: RunEntry) =>
+      act(() =>
+        root.render(
+          <MemoryRouter>
+            <AgentTranscript attachmentReader={client} threadId="thread-1" entries={[entry]} />
+          </MemoryRouter>,
+        ),
+      );
+    draw({ ...run, status: "starting" });
+    expect(status(container).textContent).toContain("Connecting to a worker");
+    state = { text: "waiting" };
+    draw({ ...run, status: "starting" });
+    expect(status(container).textContent).toContain("Waiting for capacity");
+    state = { text: "worker" };
+    draw({ ...run, status: "running" });
+    expect(status(container).textContent).toContain("Working on a worker for");
+    draw({ ...run, status: "running", stopping: true });
+    expect(status(container).textContent).toContain("Stopping");
+    state = { text: "local" };
+    draw({ ...run, status: "starting" });
+    expect(status(container).textContent).toContain("Starting");
+    client.dispose();
+  });
+
   it.each(mcpPresentationScenarios)(
     "presents %s while running and after completion",
     (name, args, active, done) => {

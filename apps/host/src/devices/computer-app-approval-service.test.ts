@@ -1,5 +1,6 @@
 import { computerAppApprovalChangedReason } from "@opensteer/integration-core/computer-app-setup";
 import { describe, expect, it, vi } from "vitest";
+import { setImmediate } from "node:timers/promises";
 import type { IntegrationPlatformStore } from "@opensteer/database";
 import { DeviceIdSchema, createId, type RunnerId, type UserId } from "@opensteer/core";
 import { deviceDefinitions as integrationDefinitions } from "@opensteer/integration-catalog/devices";
@@ -117,6 +118,44 @@ const answer = {
 };
 
 describe("owner-session computer app approvals", () => {
+  it("finishes all policy transactions before returning a device inventory failure", async () => {
+    const { service, store, computerUse } = fixture();
+    const mac = {
+      definitionId: "macos-app",
+      name: "Studio Mac",
+      state: "ready",
+      ready: true,
+    } as const;
+    computerUse.eligibleInventory.mockResolvedValue({
+      machines: [
+        { ...mac, deviceId },
+        { ...mac, deviceId: DeviceIdSchema.parse(createId("device")) },
+      ],
+      phones: [],
+    });
+    const refusal = new Error("Computer removed");
+    const pending = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const facts = vi
+      .fn()
+      .mockRejectedValueOnce(refusal)
+      .mockImplementationOnce(async () => {
+        await pending.promise;
+        order.push("policy settled");
+        return { appApproval: "ask", revision: 1, accessPolicy: {} };
+      });
+    Object.assign(store, { deviceComputerUseFacts: facts });
+    const inventory = service.computerUseInventory(ownerUserId).catch((error: unknown) => {
+      order.push("inventory returned");
+      return error;
+    });
+    await setImmediate();
+    pending.resolve();
+    expect(await inventory).toBe(refusal);
+    expect(facts).toHaveBeenCalledTimes(2);
+    expect(order).toEqual(["policy settled", "inventory returned"]);
+  });
+
   it("asks a switched-off Mac nothing about an app a task names", async () => {
     const { service, computerUse, computerApps } = fixture();
     computerApps.requireAgentAccess.mockRejectedValue(

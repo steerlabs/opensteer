@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -176,10 +176,14 @@ describe("spawnSupervised", () => {
         process.kill(supervisorPid, "SIGSTOP");
         try {
           process.kill(targetPid, "SIGKILL");
-          await vi.waitFor(() =>
-            expect(
-              execFileSync("ps", ["-o", "stat=", "-p", String(targetPid)], { encoding: "utf8" }),
-            ).toMatch(/^Z/u),
+          // Forking ps and polling every 50 ms can outlast the window on a
+          // busy VM. Read the leader's state directly before checking its peers.
+          await vi.waitFor(
+            () =>
+              expect(readFileSync(`/proc/${String(targetPid)}/status`, "utf8")).toMatch(
+                /^State:\s+Z/mu,
+              ),
+            { interval: 1 },
           );
           stillDying = threads().length > 0;
           runningSupervisedProcesses()

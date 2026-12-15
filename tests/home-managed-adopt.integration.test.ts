@@ -138,11 +138,10 @@ it("adopts a real sealed deployment archive end to end through managed-adopt.py 
   );
   await ensureArchivedHostTrees(source.config.dataDirectory);
   await mkdir(source.config.personal!.agentHome, { recursive: true });
-  await writeFile(
-    join(source.config.personal!.agentHome, "MEMORY.md"),
-    "cloud-computer-adopted-memory\n",
-    { mode: 0o640 },
-  );
+  const sourceMemory = join(source.config.personal!.agentHome, "MEMORY.md");
+  await writeFile(sourceMemory, "cloud-computer-adopted-memory\n", { mode: 0o640 });
+  // The transfer must preserve the actual mode even under a service umask of 0077.
+  await chmod(sourceMemory, 0o640);
   const credentialKey = await loadOrCreateCredentialKey({
     dataDirectory: source.config.dataDirectory,
   });

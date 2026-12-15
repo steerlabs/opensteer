@@ -1,0 +1,552 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { createReadStream, existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { buffer } from "node:stream/consumers";
+import { sql } from "kysely";
+import { expect, it, vi } from "vitest";
+import { parseHostConfig, parseRunnerConfig, type HostConfig } from "@opensteer/config";
+import {
+  managedWorkspaceCheckPath,
+  managedWorkspaceEnrollmentPath,
+  managedWorkspaceWakePath,
+  WorkspacePermitCheckSchema,
+  CloudComputerIdSchema,
+} from "@opensteer/control-plane-protocol";
+import {
+  hostLeasePath,
+  HostLeaseRequestSchema,
+} from "@opensteer/control-plane-protocol/main-computer";
+import { createId } from "@opensteer/core";
+import { createDatabase, findPersonalSettings } from "@opensteer/database";
+import {
+  cloneTestDatabase,
+  ownTestDatabaseProducer,
+} from "@opensteer/database/test-support/database";
+import { unpackArchive, type ArchiveTreeRoot } from "@opensteer/deployment-archive";
+import {
+  HostTransferCompleteRequestSchema,
+  hostTransferCompletePath,
+} from "@opensteer/control-plane-protocol/main-computer-completion";
+import { HarnessRegistry } from "@opensteer/harness";
+import { RunnerBootIdSchema } from "@opensteer/protocol";
+import { createHostTransport } from "@opensteer/runner-client";
+import {
+  AgentHomeManager,
+  AttachmentCache,
+  ExecutionContainment,
+  FileRunnerIdentityStore,
+  loadAgentSkillBundle,
+  providerContinuationIdentityProjector,
+  ReconnectingHostConnection,
+  RunnerRuntime,
+} from "@opensteer/runner";
+import { freePort } from "@opensteer/shared/test-support/loopbackPort";
+import { withTimeout } from "@opensteer/shared/withTimeout";
+import { loadOrCreateHostKeys } from "../identity/host-keys.js";
+import type { MainComputerChangePorts } from "../main-computer/main-computer-change.js";
+import {
+  newTransferArchiveSecrets,
+  transferArchiveFile,
+} from "../main-computer/transfer-archive.js";
+import {
+  claimPrivateMachineOwner,
+  privateMachineHostConfig,
+} from "../runtime/private-machine-host.test-support.js";
+import { createHostRuntime, type PersonalHostRuntime } from "../runtime/runtime.js";
+import type { HostServerDependencies } from "../server.js";
+import { agentHomeHandoverDirectory } from "./agent-home-handover.js";
+import { postgresTools } from "./postgres-tools.test-support.js";
+import { adoptDeployment } from "./deployment-transfer.js";
+
+const captured = vi.hoisted(() => ({
+  servers: [] as unknown[],
+  change: undefined as MainComputerChangePorts | undefined,
+}));
+vi.mock("../main-computer/main-computer-change.js", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../main-computer/main-computer-change.js")>();
+  return {
+    ...original,
+    MainComputerChange: class extends original.MainComputerChange {
+      constructor(ports: MainComputerChangePorts) {
+        super(ports);
+        captured.change = ports;
+      }
+    },
+  };
+});
+vi.mock("../server.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../server.js")>();
+  return {
+    ...original,
+    createHostServer: (async (...args: Parameters<typeof original.createHostServer>) => {
+      captured.servers.push(args[0]);
+      return original.createHostServer(...args);
+    }) as typeof original.createHostServer,
+  };
+});
+
+const home = "https://cc-home.example.test";
+const accountOrigin = "https://accounts.example.test";
+const cloudComputerId = "cc_0192f4a1-1111-4000-8000-000000000001";
+const subject = "acct_0192f4a1-2222-4000-8000-000000000002";
+const generation = 3;
+const setupCode = randomBytes(32).toString("base64url");
+const hostCredential = `osc_${randomBytes(32).toString("base64url")}`;
+const linkGeneration = randomBytes(32).toString("base64url");
+function managedLinuxConfig(
+  databaseUrl: string,
+  directory: string,
+  port: number,
+  environmentId: string,
+  bin: string,
+): HostConfig {
+  return parseHostConfig({
+    OPENSTEER_MODE: "development",
+    OPENSTEER_DEPLOYMENT_KIND: "personal",
+    OPENSTEER_DATABASE_URL: databaseUrl,
+    OPENSTEER_AUTH_SECRET: "agent-home-handover-auth-secret".padEnd(48, "s"),
+    OPENSTEER_HOST_DATA_DIR: join(directory, "host"),
+    OPENSTEER_PORT: String(port),
+    OPENSTEER_BIND_ADDRESS: "127.0.0.1",
+    OPENSTEER_CANONICAL_ORIGIN: home,
+    OPENSTEER_HOSTING_ENVIRONMENT_ID: environmentId,
+    // The path the Linux computer keeps Agent home at; never a folder of the Host's own.
+    OPENSTEER_AGENT_HOME: join(directory, "linux", "workspace"),
+    OPENSTEER_NATIVE_FS_HELPER: resolve("apps/runner/native-fs-helper/opensteer-native-fs"),
+    OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN: setupCode,
+    OPENSTEER_LOCAL_PASSWORD_ENABLED: "false",
+    OPENSTEER_MANAGED_HOME_PERSONAL_LINUX: "true",
+    OPENSTEER_MANAGED_HOME_BROWSER_POOL: "true",
+    OPENSTEER_SIGNUP_POLICY: "closed",
+    OPENSTEER_MANAGED_HOME_ID: cloudComputerId,
+    OPENSTEER_MANAGED_HOME_GENERATION: String(generation),
+    OPENSTEER_MANAGED_HOME_ACCOUNT_ORIGIN: accountOrigin,
+    OPENSTEER_MANAGED_HOME_OIDC_CLIENT_ID: "occ_0192f4a1-1111-4000-8000-000000000001",
+    OPENSTEER_MANAGED_HOME_OIDC_CLIENT_SECRET: `ocs_${randomBytes(32).toString("base64url")}`,
+    OPENSTEER_POSTGRES_BIN_DIR: bin,
+  });
+}
+
+async function emptyDatabase(url: string) {
+  const empty = createDatabase({
+    connectionString: url,
+    applicationName: "opensteer-agent-home-destination",
+    maxConnections: 1,
+  });
+  try {
+    await sql`drop schema public cascade; create schema public`.execute(empty);
+  } finally {
+    await empty.destroy();
+  }
+}
+
+it("moves Agent home from a Mac to personal Linux and back through two sealed archives", async () => {
+  const original = await cloneTestDatabase("host");
+  const database = await cloneTestDatabase("host");
+  let destination: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
+  const root = await realpath(await mkdtemp(join(tmpdir(), "agent-home-handover-")));
+  const port = await freePort();
+  const environmentId = createId("environment");
+  const bin = await postgresTools(root);
+  const config = managedLinuxConfig(database.url, root, port, environmentId, bin);
+  const linuxHome = config.personal!.agentHome;
+  const runnerDataDir = join(root, "linux", "runner-data");
+  const runnerId = createId("runner");
+  const permit = { requestId: crypto.randomUUID(), proof: randomBytes(32).toString("base64url") };
+  const id = CloudComputerIdSchema.parse(cloudComputerId);
+  const wake = vi.fn(async () => new Response(null, { status: 409 }));
+  const moves = new Map<
+    string,
+    { fromEpoch: number; completionToken: string; credential: string }
+  >();
+  const completed: string[] = [];
+  const account: typeof globalThis.fetch = async (url, init) => {
+    for (const [transferId, move] of moves) {
+      if (String(url) !== accountOrigin + hostTransferCompletePath(transferId)) continue;
+      const claim = HostTransferCompleteRequestSchema.parse(JSON.parse(String(init?.body)));
+      if (
+        claim.completionToken !== move.completionToken ||
+        claim.proof.document.fromEpoch !== move.fromEpoch ||
+        claim.proof.document.transferId !== transferId
+      )
+        return new Response(null, { status: 403 });
+      completed.push(claim.mainComputer.kind);
+      return Response.json({ deploymentCredential: move.credential, epoch: move.fromEpoch + 1 });
+    }
+    if (String(url) === accountOrigin + hostLeasePath && init?.method === "POST") {
+      const lease = HostLeaseRequestSchema.parse(JSON.parse(String(init.body)));
+      return Response.json({
+        status: "current",
+        epoch: lease.epoch,
+        leaseGeneration: lease.leaseGeneration ?? 1,
+        leaseSeconds: 3600,
+        transfer: null,
+      });
+    }
+    if (String(url) === accountOrigin + managedWorkspaceCheckPath(id)) {
+      const check = WorkspacePermitCheckSchema.parse(JSON.parse(String(init?.body)));
+      if (check.permit.requestId !== permit.requestId || check.permit.proof !== permit.proof)
+        return new Response(null, { status: 403 });
+      return Response.json({ subject, requestId: permit.requestId, personalLinux: true });
+    }
+    if (String(url) === accountOrigin + managedWorkspaceWakePath(id)) return wake();
+    return new Response(null, { status: 404 });
+  };
+  const hosts: { runtime: PersonalHostRuntime; close: () => Promise<void> }[] = [];
+  const startHost = async (settings = config) => {
+    captured.servers.length = 0;
+    const owned = await ownTestDatabaseProducer(settings.databaseUrl, async () => {
+      const runtime = await createHostRuntime(settings, {
+        personalAccountGrantFetch: account,
+        accountControlFetch: account,
+        accountDirectoryFetch: account,
+      });
+      if (runtime.kind !== "personal") throw new Error("Expected a Personal Home");
+      let closing: Promise<void> | undefined;
+      return { runtime, close: () => (closing ??= runtime.close()) };
+    });
+    hosts.push(owned);
+    await owned.runtime.app.listen({ host: "127.0.0.1", port });
+    return { host: owned.runtime, close: owned.close };
+  };
+
+  // The Linux computer's Runner, as a real Runner process would run it.
+  const runners: { stop: () => Promise<void> }[] = [];
+  const startRunner = async (
+    enrollmentToken?: string,
+    computer?: { config: HostConfig; data: string; id: typeof runnerId },
+  ) => {
+    const machine = computer?.config ?? config;
+    const mainId = computer?.id ?? runnerId;
+    const data = computer?.data ?? runnerDataDir;
+    const mainEnvironment = machine.personal!.environmentId;
+    const runnerConfig = parseRunnerConfig({
+      OPENSTEER_MODE: "development",
+      OPENSTEER_DEPLOYMENT_KIND: "personal",
+      OPENSTEER_HOST_URL: `http://127.0.0.1:${port}`,
+      OPENSTEER_ENVIRONMENT_ID: mainEnvironment,
+      OPENSTEER_RUNNER_ID: mainId,
+      OPENSTEER_RUNNER_DATA_DIR: data,
+      OPENSTEER_RUNNER_MODULES: "agents",
+      ...(enrollmentToken ? { OPENSTEER_RUNNER_ENROLLMENT_TOKEN: enrollmentToken } : {}),
+    });
+    const bootId = RunnerBootIdSchema.parse(`rbt_${randomUUID()}`);
+    const keys = await loadOrCreateHostKeys({ dataDirectory: machine.dataDirectory });
+    const containment = new ExecutionContainment({ bootId, dataDirectory: data });
+    const earlierBoots = await containment.reapEarlierBoots();
+    const helperBinary = resolve("apps/runner/native-fs-helper/opensteer-native-fs-test");
+    const hostTransport = createHostTransport({
+      hostOrigin: new URL(`http://127.0.0.1:${port}`),
+      mode: "development",
+    });
+    const runtime = new RunnerRuntime({
+      agentHome: new AgentHomeManager(mainId, data),
+      agentSkills: await loadAgentSkillBundle(resolve("apps/runner/agent-skills")),
+      attachmentCache: new AttachmentCache({
+        root: join(data, "attachments"),
+        hostTransport,
+      }),
+      bootId,
+      browserHarnessExecutable: resolve("apps/runner/browser-harness/browser-harness.mjs"),
+      containment,
+      dataDirectory: data,
+      deploymentShape: { kind: "personal" },
+      environmentId: mainEnvironment,
+      harnesses: new HarnessRegistry(),
+      hostTransport,
+      maxConcurrentTriggerPrograms: 1,
+      mode: "development",
+      nativeFsHelperBinary: helperBinary,
+      nodeExecutable: process.execPath,
+      privateStateDirectory: join(data, "private", "harness-state"),
+      projectContinuationIdentity: providerContinuationIdentityProjector(keys.privateKey),
+    });
+    const identityStore = new FileRunnerIdentityStore({
+      dataDirectory: data,
+      environmentId: mainEnvironment,
+      runnerId: mainId,
+    });
+    const connection = new ReconnectingHostConnection({
+      agents: {
+        earlierBootsContained: earlierBoots === "proven",
+        runFileOptions: { dataDirectory: data, helperBinary },
+        runtime,
+      },
+      bootId,
+      config: runnerConfig,
+      hostTransport,
+      identity: await identityStore.loadOrCreate(),
+      identityStore,
+      logger: { error: () => undefined, info: () => undefined },
+      runtimeVersion: "integration-agent-home-handover",
+    });
+    const stop = new AbortController();
+    const task = connection.run(stop.signal);
+    const handle = {
+      stop: async () => {
+        stop.abort(new Error("stopped"));
+        await withTimeout(task, 10_000, {
+          timeoutError: () => new Error("Runner did not stop in time"),
+        }).catch(() => undefined);
+        await runtime.close().catch(() => undefined);
+      },
+    };
+    runners.push(handle);
+    return handle;
+  };
+
+  const localToken = async (host: PersonalHostRuntime, local: HostConfig) => {
+    const boot = await host.app.inject({
+      method: "GET",
+      url: "/v1/local-bootstrap",
+      headers: { authorization: `Bearer ${local.identity.localOwnerClaimToken}` },
+    });
+    expect(boot.statusCode).toBe(200);
+    const token = boot.json<{ runnerEnrollmentToken: string }>().runnerEnrollmentToken;
+    expect(token).toBeTruthy();
+    return token;
+  };
+  const seal = async (source: HostConfig, fromEpoch: number) => {
+    const transferId = `dtr_${randomUUID()}`;
+    const completionToken = `otc_${randomBytes(32).toString("base64url")}`;
+    const { dataKey, archiveId } = newTransferArchiveSecrets();
+    const key = Buffer.from(dataKey, "base64");
+    const change = captured.change!;
+    await change.seal.seal(transferId);
+    await change.archive.write({ transferId, archiveId, dataKey: key });
+    moves.set(transferId, {
+      fromEpoch,
+      completionToken,
+      credential: `osc_${randomBytes(32).toString("base64url")}`,
+    });
+    return async (target: HostConfig) => {
+      await emptyDatabase(target.databaseUrl);
+      return adoptDeployment(
+        target,
+        {
+          sealed: createReadStream(transferArchiveFile(source.dataDirectory, transferId)),
+          dataKey: key,
+        },
+        { completion: { transferId, completionToken, fromEpoch } },
+      );
+    };
+  };
+  try {
+    // Start with a Mac signed in to the test Account. Each move rotates its credential.
+    const source: HostConfig = {
+      ...privateMachineHostConfig(port, join(root, "original"), original.url),
+      postgresBinDirectory: bin,
+      mainComputer: "mac",
+    };
+    const first = await startHost(source);
+    await claimPrivateMachineOwner(first.host, source);
+    const now = new Date();
+    await first.host.store.database
+      .insertInto("personalRemoteAccountLink")
+      .values({
+        singletonKey: "opensteer-account",
+        challengeId: "chl_mac",
+        grantId: "grt_mac",
+        issuer: accountOrigin,
+        hostCredential,
+        linkGeneration,
+        state: "active",
+        subject,
+        linkedAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    await first.close();
+    const initial = await startHost(source);
+    const originalId = createId("runner");
+    const sourceRunner = await startRunner(await localToken(initial.host, source), {
+      config: source,
+      id: originalId,
+      data: join(root, "original-runner"),
+    });
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await findPersonalSettings(initial.host.store.database))?.agentHome.computerId,
+        ).toBe(originalId),
+      { timeout: 20_000, interval: 50 },
+    );
+    const macHome = source.personal!.agentHome;
+    await mkdir(join(macHome, "memory"), { recursive: true });
+    await writeFile(join(macHome, "AGENTS.md"), "from the Mac\n", { mode: 0o640 });
+    await writeFile(join(macHome, "memory", "MEMORY.md"), "remember the Mac\n");
+    const toCloud = await seal(source, 1);
+    await sourceRunner.stop();
+    await initial.close();
+    await writeFile(join(macHome, "AGENTS.md"), "stale on the Mac\n");
+    const adopted = await toCloud(config);
+    expect(adopted.adoption.formerMainRunnerIds).toEqual([originalId]);
+    const handover = agentHomeHandoverDirectory(config.dataDirectory);
+    expect(await readFile(join(handover, "AGENTS.md"), "utf8")).toBe("from the Mac\n");
+    expect(existsSync(linuxHome)).toBe(false);
+    const { host, close } = await startHost();
+    await vi.waitFor(() => expect(completed).toEqual(["cloud-computer"]), { timeout: 10_000 });
+    const enrollment = await host.app.inject({
+      method: "POST",
+      url: managedWorkspaceEnrollmentPath,
+      headers: { host: "cc-home.example.test", "x-forwarded-proto": "https" },
+      payload: permit,
+    });
+    expect(enrollment.statusCode).toBe(200);
+    let runner = await startRunner(enrollment.json<{ token: string }>().token);
+    await vi.waitFor(
+      async () => {
+        const row = await host.store.database
+          .selectFrom("personalSettings")
+          .select(["agentHomeRebind", "agentHomeComputerId"])
+          .executeTakeFirstOrThrow();
+        expect(row).toEqual({ agentHomeRebind: false, agentHomeComputerId: runnerId });
+        expect(existsSync(handover)).toBe(false);
+      },
+      { timeout: 20_000, interval: 50 },
+    );
+    expect(await readFile(join(linuxHome, "AGENTS.md"), "utf8")).toBe("from the Mac\n");
+    expect(await readFile(join(linuxHome, "memory", "MEMORY.md"), "utf8")).toBe(
+      "remember the Mac\n",
+    );
+    expect((await readdir(linuxHome)).sort()).toEqual(["AGENTS.md", "memory"]);
+    // The Linux computer remembers it placed this handover, so a retry never places it again.
+    expect(await readdir(join(runnerDataDir, "agent-home-handovers"))).toEqual([
+      expect.stringMatching(/^ahs_[A-Za-z0-9_-]+\.placed$/),
+    ]);
+    // Agent home is served from the Linux computer.
+    const page = await host.files.list({ parentKey: "", limit: 50 });
+    expect(page.entries.map((entry) => entry.name).sort()).toEqual(["AGENTS.md", "memory"]);
+
+    // The Host offers nothing more: a reconnect binds as any established Agent home does.
+    await runner.stop();
+    runner = await startRunner();
+    await vi.waitFor(
+      async () =>
+        expect((await host.files.list({ parentKey: "", limit: 5 })).entries).toHaveLength(2),
+      {
+        timeout: 20_000,
+        interval: 50,
+      },
+    );
+
+    // A copy for a move or a backup is read on the Linux computer, as it is now.
+    await writeFile(join(linuxHome, "AGENTS.md"), "edited on Linux\n");
+    const exported = async () => {
+      const latest = captured.servers.at(-1) as HostServerDependencies;
+      const output = new PassThrough();
+      const archived = buffer(output);
+      await latest.exportArchive!(output);
+      return archived;
+    };
+    {
+      const archive = await exported();
+      const out = join(root, "unpacked");
+      await unpackArchive({ unauthenticatedPlain: Readable.from([archive]) }, async () => {
+        await mkdir(out);
+        return {
+          databaseDumpPath: join(out, "database.dump"),
+          trees: Object.fromEntries(
+            (
+              [
+                "host/plugins",
+                "host/attachments",
+                "host/apps",
+                "host/media-blobs",
+                "host/output-images",
+                "agent-home",
+              ] as const
+            ).map((tree) => [tree, join(out, tree.replace("/", "-"))]),
+          ) as Record<ArchiveTreeRoot, string>,
+        };
+      });
+      expect(await readFile(join(out, "agent-home", "AGENTS.md"), "utf8")).toBe(
+        "edited on Linux\n",
+      );
+      expect(await readFile(join(out, "agent-home", "memory", "MEMORY.md"), "utf8")).toBe(
+        "remember the Mac\n",
+      );
+    }
+
+    // A connected copy never needs a wake. With the computer asleep, an export requests one
+    // wake and waits for this Runner to finish reconnecting before taking the snapshot.
+    expect(wake).not.toHaveBeenCalled();
+    await runner.stop();
+    await writeFile(join(linuxHome, "AGENTS.md"), "survived sleep\n");
+    wake.mockImplementationOnce(async () => {
+      runner = await startRunner();
+      return new Response(null, { status: 204 });
+    });
+    expect((await exported()).byteLength).toBeGreaterThan(0);
+    expect(wake).toHaveBeenCalledTimes(1);
+
+    // A manual stop is definitive. No local files can stand in for the computer's Agent home.
+    await runner.stop();
+    await expect(exported()).rejects.toMatchObject({
+      code: "folder_unavailable",
+      message: expect.stringMatching(/stopped manually/),
+    });
+    expect(wake).toHaveBeenCalledTimes(2);
+
+    // Move the actual sealed archive into a fresh database, directory, origin and Runner.
+    // A stale path on the previous machine must never substitute for the restored files.
+    runner = await startRunner();
+    await vi.waitFor(
+      async () => {
+        expect((await host.files.list({ parentKey: "", limit: 5 })).entries).toHaveLength(2);
+      },
+      { timeout: 20_000, interval: 50 },
+    );
+    const toMac = await seal(config, 2);
+    await runner.stop();
+    await close();
+    await writeFile(join(linuxHome, "AGENTS.md"), "stale after the move\n");
+
+    destination = await cloneTestDatabase("host");
+    const local: HostConfig = {
+      ...privateMachineHostConfig(port, join(root, "mac"), destination.url),
+      postgresBinDirectory: bin,
+      mainComputer: "mac",
+    };
+    const localHome = local.personal!.agentHome;
+    const moved = await toMac(local);
+    expect(moved.adoption.formerMainRunnerIds).toEqual([runnerId]);
+    const back = await startHost(local);
+    await vi.waitFor(() => expect(completed).toEqual(["cloud-computer", "mac"]), {
+      timeout: 10_000,
+    });
+    const token = await localToken(back.host, local);
+    const mac = createId("runner");
+    await startRunner(token, { config: local, data: join(root, "mac-runner"), id: mac });
+    await vi.waitFor(
+      async () => {
+        const settings = await back.host.store.database
+          .selectFrom("personalSettings")
+          .select(["agentHomeRebind", "agentHomePath"])
+          .executeTakeFirstOrThrow();
+        expect(settings).toEqual({ agentHomeRebind: false, agentHomePath: localHome });
+        expect((await findPersonalSettings(back.host.store.database))?.agentHome.computerId).toBe(
+          mac,
+        );
+        expect((await back.host.files.list({ parentKey: "", limit: 5 })).entries).toHaveLength(2);
+      },
+      { timeout: 15_000, interval: 100 },
+    );
+    expect(await readFile(join(localHome, "AGENTS.md"), "utf8")).toBe("survived sleep\n");
+    expect(await readFile(join(localHome, "memory", "MEMORY.md"), "utf8")).toBe(
+      "remember the Mac\n",
+    );
+    expect(wake).toHaveBeenCalledTimes(2);
+  } finally {
+    for (const runner of runners) await runner.stop().catch(() => undefined);
+    for (const owned of hosts) await owned.close().catch(() => undefined);
+    await original.drop();
+    await destination?.drop();
+    await database.drop();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 180_000);

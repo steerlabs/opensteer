@@ -1,4 +1,17 @@
+import { isRecord } from "@opensteer/shared/isRecord";
 import { HostClientRequestError, isHostRefusal } from "./client.js";
+
+/** Preserve the classification when an app supplies its own words for a failed request. */
+export function hostRequestFailureFields(error: unknown) {
+  if (!(error instanceof HostClientRequestError)) return null;
+  return {
+    code: error.code,
+    provenance: error.provenance,
+    reason: error.reason,
+    retryable: error.retryable,
+    status: error.status,
+  };
+}
 
 /**
  * The codes under which a Home writes its refusal as a sentence for the person: what was
@@ -39,16 +52,10 @@ export function homeFailureText(error: unknown, fallback: string): string {
  * `HostClientRequestError` (the desktop's supervisor reading its Personal Home): its sentence
  * only under a refusal code, never for `invalid-request`, and never for an answer of 500 or more.
  */
-export function homeRefusalText(
-  refusal: {
-    readonly code: string;
-    readonly message: string;
-    readonly reason?: string | undefined;
-    readonly status?: number | undefined;
-  },
-  fallback: string,
-): string {
-  if (refusal.status !== undefined && refusal.status >= 500) return fallback;
+export function homeRefusalText(refusal: unknown, fallback: string): string {
+  if (!isRecord(refusal) || typeof refusal.code !== "string" || typeof refusal.message !== "string")
+    return fallback;
+  if (typeof refusal.status === "number" && refusal.status >= 500) return fallback;
   if (refusal.reason === "invalid-request" || !refusalCodes.has(refusal.code)) return fallback;
   const text = refusal.message.trim();
   return text === "" ? fallback : text;

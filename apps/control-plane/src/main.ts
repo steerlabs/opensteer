@@ -1,8 +1,13 @@
 import { loadControlPlaneConfig } from "./config.js";
 import { startControlPlane } from "./server/runtime.js";
+import { workspaceDependencies, WorkspaceExtensionError } from "./server/workspace-extension.js";
 
 async function main(): Promise<void> {
-  const runtime = await startControlPlane(loadControlPlaneConfig());
+  const config = loadControlPlaneConfig();
+  const runtime = await startControlPlane(
+    config,
+    workspaceDependencies(config, process.env.OPENSTEER_ACCOUNT_WORKSPACE_API),
+  );
   let closing = false;
   const close = () => {
     if (closing) return;
@@ -20,6 +25,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error(error);
+  console.error(error instanceof WorkspaceExtensionError ? error.message : error);
   process.exitCode = 1;
 });

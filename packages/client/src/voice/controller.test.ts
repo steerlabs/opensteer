@@ -427,6 +427,158 @@ describe("VoiceController", () => {
     f.dispose();
   });
 
+  it("keeps Voice on offline Linux until the person retries after reconnecting", async () => {
+    const authorize = vi.fn(async () => true);
+    const f = setup({ input: { authorize } });
+    const snapshot = f.host.getSnapshot();
+    const home = voiceAccount(snapshot)!;
+    const computer = snapshot.environments.find(({ id }) => id === home.environmentId)!;
+    const harness = snapshot.harnesses.find(({ id }) => id === home.harnessInstanceId)!;
+    const linux = {
+      environmentId: createId("environment"),
+      harnessInstanceId: createId("harnessInstance"),
+    };
+    const thread = { ...snapshot.threads[0]!, ...linux };
+    const workspace = {
+      ...computer,
+      id: linux.environmentId,
+      runnerId: createId("runner"),
+      kind: "local" as const,
+      managedWorkspace: true as const,
+      harnessCatalogs: computer.harnessCatalogs.map((row) => ({ ...row, ...linux })),
+    };
+    const open = vi.fn(async () => ({ ok: true, data: { threadId: thread.id, ...linux } }));
+    const wake = vi.fn();
+    Object.defineProperty(f.host, "rpc", {
+      value: { "voice.open": open, "machines.wakeWorkspace": wake },
+    });
+    f.publish({
+      voiceThreadId: thread.id,
+      threads: [thread],
+      harnesses: [
+        ...snapshot.harnesses,
+        { ...harness, id: linux.harnessInstanceId, environmentId: linux.environmentId },
+      ],
+      environments: [
+        ...snapshot.environments,
+        {
+          ...workspace,
+          connected: false,
+          status: "disconnected",
+          can: { executeTasks: false },
+          harnessCatalogs: [],
+          harnessDrivers: [],
+        },
+      ],
+    });
+    const hint = f.controller.getSnapshot().workspaceHint;
+    expect(hint).toContain("Start Linux");
+    // A thread-only update reuses the account lookup and must keep its offline hint.
+    f.publish({ threads: [{ ...thread, title: "Renamed" }] });
+    expect(f.controller.getSnapshot().workspaceHint).toBe(hint);
+    expect(f.controller.getSnapshot().available).toBe(false);
+    await f.controller.start();
+    expect(f.controller.getSnapshot().notice).toMatchObject({
+      kind: "workspace-offline",
+      message: hint,
+    });
+    expect(await f.controller.openThread()).toBe(thread.id);
+    f.publish({ environments: [...snapshot.environments, workspace] });
+    expect(f.controller.getSnapshot()).toMatchObject({
+      available: true,
+      workspaceHint: null,
+      notice: null,
+    });
+    expect(wake).not.toHaveBeenCalled();
+    expect(authorize).not.toHaveBeenCalled();
+    expect(f.onStart).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    expect(f.provider.open).not.toHaveBeenCalled();
+    await f.controller.start();
+    expect(authorize).toHaveBeenCalledExactlyOnceWith(linux);
+    expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(linux));
+    expect(f.controller.getSnapshot().phase).toBe("listening");
+    f.dispose();
+  });
+
+  it.each(["local", "main"] as const)(
+    "uses the computer from a hidden Voice history before asking to start on a different account (%s)",
+    async (kind) => {
+      const authorize = vi.fn(async () => true);
+      const f = setup({ input: { authorize } });
+      const snapshot = f.host.getSnapshot();
+      const id = ThreadIdSchema.parse(snapshot.voiceThreadId);
+      const linux = {
+        ...snapshot.environments[0]!,
+        id: createId("environment"),
+        kind,
+        connected: false,
+        status: "disconnected" as const,
+        managedWorkspace: true as const,
+        can: { executeTasks: false, wakeWorkspace: true as const },
+      };
+      const history = {
+        id,
+        createdAt: "2026-12-12T00:00:00.000Z",
+        removed: false,
+        environmentId: linux.id,
+      };
+      const open = vi.fn();
+      Object.defineProperty(f.host, "rpc", { value: { "voice.open": open } });
+      f.publish({
+        environments: kind === "main" ? [linux] : [...snapshot.environments, linux],
+        threads: [],
+        personalSettings: {
+          ...snapshot.personalSettings!,
+          voiceThreadId: id,
+          voiceHistories: [history],
+        },
+      });
+      await f.controller.start();
+      expect(f.controller.getSnapshot().notice?.kind).toBe("workspace-offline");
+      expect(f.controller.getSnapshot().workspaceHint).toContain(
+        kind === "main" ? "Wake computer" : "Start Linux",
+      );
+      expect(f.controller.getSnapshot().notice?.message).toBe(
+        f.controller.getSnapshot().workspaceHint,
+      );
+      expect(open).not.toHaveBeenCalled();
+      expect(authorize).not.toHaveBeenCalled();
+      expect(f.provider.open).not.toHaveBeenCalled();
+      f.dispose();
+    },
+  );
+
+  it("checks a hidden conversation before attributing a refusal to offline Linux", async () => {
+    const f = setup();
+    const snapshot = f.host.getSnapshot();
+    const id = ThreadIdSchema.parse(snapshot.voiceThreadId);
+    const linux = {
+      ...snapshot.environments[0]!,
+      id: createId("environment"),
+      kind: "local" as const,
+      connected: false,
+      status: "disconnected" as const,
+      can: { executeTasks: false, wakeWorkspace: true as const },
+    };
+    const open = vi.fn(async () => ({ ok: false, error: { reason: "voice-account-unavailable" } }));
+    Object.defineProperty(f.host, "rpc", { value: { "voice.open": open } });
+    f.publish({ environments: [...snapshot.environments, linux] });
+    await f.controller.start();
+    expect(open).toHaveBeenCalledOnce();
+    expect(f.controller.getSnapshot().notice?.kind).toBe("check-history");
+    const thread = { ...snapshot.threads[0]!, id };
+    f.publish({ threads: [{ ...thread, environmentId: linux.id }] });
+    expect(f.controller.getSnapshot().notice).toBeNull();
+    expect(f.controller.getSnapshot().workspaceHint).toContain("Start Linux");
+    f.publish({ threads: [thread] });
+    await f.controller.start();
+    expect(f.controller.getSnapshot().notice?.kind).toBe("no-account");
+    expect(f.controller.getSnapshot().workspaceHint).toBeNull();
+    expect(f.provider.open).not.toHaveBeenCalled();
+    f.dispose();
+  });
+
   it("never repoints an offline conversation or substitutes an unapproved computer", async () => {
     const authorize = vi.fn(async () => false);
     const f = setup({ input: { authorize } });

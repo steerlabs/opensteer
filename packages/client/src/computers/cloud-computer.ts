@@ -4,17 +4,24 @@ import {
   type CloudComputerPreparationStep,
   type CloudComputerReasonCode,
   type CloudComputerView,
+  type LinuxWorkspace,
 } from "@opensteer/control-plane-protocol";
 import type {
   DesktopCloudComputerActInput,
+  DesktopCloudComputerActResult,
   DesktopCloudComputerFailure,
+  DesktopCloudComputerReadResult,
 } from "@opensteer/protocol/desktop";
-import type { CloudComputerAccount } from "../connections/account-cloud-computers.js";
+import {
+  cloudComputerFailure,
+  type CloudComputerAccount,
+} from "../connections/account-cloud-computers.js";
 import {
   cloudComputerPriceLine,
   cloudComputerReasonSentence,
   cloudComputerStepLabel,
   cloudWords,
+  personalLinuxStatus,
 } from "./cloud-computer-copy.js";
 
 export type CloudComputerPlan = CloudComputerListResponse["plan"];
@@ -22,6 +29,7 @@ export type CloudComputerTone = "neutral" | "good" | "attention" | "bad";
 
 /** The plan as a person reads it: its price in its own currency, with its interval. */
 export interface CloudComputerPlanView {
+  readonly personalLinux?: true;
   readonly name: string;
   readonly price: string;
   /** "$20.00 a month", or the price alone when the plan has no interval. */
@@ -32,7 +40,11 @@ export function cloudComputerPlanView(
   plan: CloudComputerPlan,
   locale?: string,
 ): CloudComputerPlanView {
-  return { name: plan.name, ...cloudComputerPriceLine(plan, locale) };
+  return {
+    name: plan.name,
+    ...cloudComputerPriceLine(plan, locale),
+    ...(plan.personalLinux ? { personalLinux: true } : {}),
+  };
 }
 
 /** One preparation step the Account reports, in its words and state. */
@@ -45,7 +57,7 @@ export interface CloudComputerStepView {
 export interface CloudComputerStatusView {
   readonly label: string;
   readonly tone: CloudComputerTone;
-  /** The Account's own sentence, when it gave one. */
+  /** Why the computer needs attention, or what the owner must do next. */
   readonly reason: string | null;
 }
 
@@ -57,6 +69,9 @@ export interface CloudComputerBrowserIpView {
 
 /** One Cloud Computer as its status page shows it. */
 export interface CloudComputerDetail {
+  readonly personalLinux?: true;
+  readonly canResubscribe?: true;
+  readonly workspace?: LinuxWorkspace;
   readonly id: CloudComputerView["id"];
   readonly status: CloudComputerStatusView;
   /** The Account's code for `status.reason`, so a screen can word a reason its own way. */
@@ -68,6 +83,8 @@ export interface CloudComputerDetail {
   readonly browserIp: CloudComputerBrowserIpView;
   /** The Home this computer is, once the Account has pinned its identity; how it is opened. */
   readonly deploymentId: string | null;
+  /** Existing Home where the owner must approve the move. */
+  readonly transferFrom?: string;
   /** Where it runs, the browser's public address and when it renews: each only when known. */
   readonly region: string | null;
   readonly browserAddress: string | null;
@@ -122,9 +139,15 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
   const reason = explained ? (cloudComputerReasonSentence(view.reasonCode) ?? view.reason) : null;
   const status: CloudComputerStatusView =
     view.status === "ready"
-      ? { label: cloudWords("cloud.status.running"), tone: "good", reason: null }
+      ? view.personalLinux
+        ? personalLinuxStatus(view.workspace)
+        : { label: cloudWords("cloud.status.running"), tone: "good", reason: null }
       : view.status === "waiting-for-opensteer"
-        ? { label: "Waiting for Opensteer", tone: "neutral", reason: null }
+        ? {
+            label: "Waiting for Opensteer",
+            tone: "neutral",
+            reason: cloudWords("cloud.move.waiting"),
+          }
         : view.status === "preparing"
           ? { label: cloudWords("cloud.status.preparing"), tone: "neutral", reason: null }
           : view.status === "suspended"
@@ -155,12 +178,16 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
   const address = view.status === "ready" ? view.address : null;
   return {
     id: view.id,
+    ...(view.personalLinux ? { personalLinux: true } : {}),
+    ...(view.canResubscribe ? { canResubscribe: true } : {}),
+    ...(view.status === "ready" && view.workspace ? { workspace: view.workspace } : {}),
     status,
     reasonCode: explained ? (view.reasonCode ?? null) : null,
     address,
     host: address === null ? null : hostOf(address),
     browserIp,
     deploymentId: view.deploymentId ?? null,
+    ...(view.status === "waiting-for-opensteer" ? { transferFrom: view.adoptsDeploymentId } : {}),
     region: view.region?.label ?? null,
     browserAddress: view.egressAddress ?? null,
     renews: view.renewsAt ? cloudWords("cloud.renews", { date: day(view.renewsAt, locale) }) : null,
@@ -177,7 +204,7 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
           }))
         : null,
     canSuspend: !deletionPending && (view.status === "ready" || view.status === "needs_attention"),
-    canResume: view.status === "suspended",
+    canResume: view.status === "suspended" && !view.canResubscribe,
     canDelete: !deletionPending,
   };
 }
@@ -333,27 +360,35 @@ export const cloudCheckoutWatchMs = 30 * 60_000;
 
 export class CloudComputerClient {
   readonly #account: CloudComputerAccount;
+  readonly #current: () => boolean;
   readonly #schedule: CloudComputerSchedule;
   readonly #now: () => number;
   readonly #locale: string | undefined;
   readonly #listeners = new Set<() => void>();
   #read: CloudComputerReadState = { kind: "loading" };
   #checkoutOpenedAt: number | null = null;
+  #checkoutAttempt = 0;
+  #transferWatch: { id: string; until: number } | null = null;
   #deleted = false;
   #pending: CloudComputerSnapshot["pending"] = null;
   #actionFailure: string | null = null;
   #snapshot: CloudComputerSnapshot;
   #cancelPoll: (() => void) | null = null;
   #generation = 0;
+  #reading: number | null = null;
+  #checkedAt: number | null = null;
   #starts = 0;
 
   constructor(options: {
     readonly account: CloudComputerAccount;
+    /** A native confirmation or browser handoff may outlive the signed-in person. */
+    readonly current?: () => boolean;
     readonly schedule?: CloudComputerSchedule;
     readonly now?: () => number;
     readonly locale?: string;
   }) {
     this.#account = options.account;
+    this.#current = options.current ?? (() => true);
     this.#schedule = options.schedule ?? defaultSchedule;
     this.#now = options.now ?? Date.now;
     this.#locale = options.locale;
@@ -383,25 +418,57 @@ export class CloudComputerClient {
     };
   }
 
+  /** A settings page can join an existing observer long after it read the Account.
+   * Never supersede a slower read or a mutation from a periodic status check. */
+  checkSettings = (): void => {
+    if (this.#reading === this.#generation || this.#pending !== null) return;
+    const age = this.#checkedAt === null ? Infinity : this.#now() - this.#checkedAt;
+    if (age < 0 || age >= cloudComputerPollMs) void this.refresh();
+  };
+
   /** Reads the Account again: on return to the app, after checkout, or on Try again. */
   refresh = async (): Promise<void> => {
+    if (!this.#current()) return;
     const generation = ++this.#generation;
     this.#cancelPoll?.();
     this.#cancelPoll = null;
-    const result = await this.#account.read();
-    if (generation !== this.#generation) return;
+    this.#reading = generation;
+    this.#checkedAt = this.#now();
+    let result: DesktopCloudComputerReadResult;
+    try {
+      result = await this.#account.read();
+    } catch (error) {
+      // A native bridge can close before returning its usual typed result.
+      result = { ok: false, failure: cloudComputerFailure(error) };
+    }
+    if (generation !== this.#generation || !this.#current()) return;
+    this.#reading = null;
     this.#read = result.ok
       ? { kind: "ready", data: result.data }
       : { kind: "failed", failure: result.failure };
     // The watch is over: checkout is no longer followed, and nothing waits on it.
     if (this.#checkoutOpenedAt !== null && !this.#following()) this.#checkoutOpenedAt = null;
     this.#changed();
-    if (this.#starts > 0 && this.#watching())
-      this.#cancelPoll = this.#schedule(() => void this.refresh(), cloudComputerPollMs);
+    const delay = this.#starts > 0 ? this.#pollDelay() : null;
+    if (delay !== null) this.#cancelPoll = this.#schedule(() => void this.refresh(), delay);
+  };
+
+  /** A browser handoff can finish after the person chose a different computer. */
+  openCheckout = async (open: () => Promise<unknown>): Promise<void> => {
+    if (!this.#current()) return;
+    const attempt = ++this.#checkoutAttempt;
+    try {
+      await open();
+    } catch (error) {
+      if (attempt === this.#checkoutAttempt && this.#current()) throw error;
+      return;
+    }
+    if (attempt === this.#checkoutAttempt) this.checkoutOpened();
   };
 
   /** Checkout opened in the browser: watch for the computer it creates. */
   checkoutOpened = (): void => {
+    if (!this.#current()) return;
     this.#checkoutOpenedAt = this.#now();
     this.#deleted = false;
     this.#changed();
@@ -410,6 +477,7 @@ export class CloudComputerClient {
 
   /** The person turned back from checkout: stop following it and stop reading for it. */
   stopFollowingCheckout = (): void => {
+    this.#checkoutAttempt++;
     if (this.#checkoutOpenedAt === null) return;
     this.#checkoutOpenedAt = null;
     this.#generation++;
@@ -419,11 +487,17 @@ export class CloudComputerClient {
   };
 
   act = async (input: DesktopCloudComputerActInput): Promise<boolean> => {
-    if (this.#pending !== null) return false;
+    if (this.#pending !== null || !this.#current()) return false;
     this.#pending = input.action;
     this.#actionFailure = null;
     this.#changed();
-    const result = await this.#account.act(input);
+    let result: DesktopCloudComputerActResult;
+    try {
+      result = await this.#account.act(input);
+    } catch (error) {
+      result = { ok: false, failure: cloudComputerFailure(error) };
+    }
+    if (!this.#current()) return false;
     this.#pending = null;
     if (!result.ok) {
       this.#actionFailure = result.failure.message;
@@ -447,11 +521,22 @@ export class CloudComputerClient {
     this.#changed();
   };
 
-  #watching(): boolean {
-    if (this.#read.kind !== "ready") return false;
+  #pollDelay(): number | null {
+    if (this.#read.kind !== "ready") return null;
     const current = currentCloudComputer(this.#read.data.computers);
-    if (current?.status === "preparing") return true;
-    return current === null && this.#following();
+    // The owner may start the move from another device, or leave it waiting indefinitely.
+    // A manual check after the watch ends must not start a fresh watch for the same move.
+    if (current?.status === "waiting-for-opensteer") {
+      const now = this.#now();
+      if (this.#transferWatch?.id !== current.id)
+        this.#transferWatch = { id: current.id, until: now + 5 * 60_000 };
+      return now < this.#transferWatch.until ? 30_000 : null;
+    }
+    this.#transferWatch = null;
+    if (current?.status === "preparing") return cloudComputerPollMs;
+    // Only a visible settings page follows Linux. A desktop window may
+    // observe this store for days just to tell a Cloud Home from a Mac.
+    return current === null && this.#following() ? cloudComputerPollMs : null;
   }
 
   #following(): boolean {

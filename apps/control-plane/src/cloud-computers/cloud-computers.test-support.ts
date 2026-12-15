@@ -1,0 +1,719 @@
+import { resetManagedCloudTables } from "./reset.test-support.js";
+import { testBackupVault } from "./backup-erasure.test-support.js";
+import {
+  createHash,
+  createHmac,
+  generateKeyPairSync,
+  randomUUID,
+  sign,
+  type KeyObject,
+} from "node:crypto";
+import {
+  accountCloudComputerCheckoutPath,
+  CloudComputerBootResponseSchema,
+  CloudComputerDesiredResponseSchema,
+  type CloudComputerId,
+  CloudComputerIdentitySchema,
+  cloudComputerBootPath,
+  cloudComputerBootCompletePath,
+  cloudComputerLeasePath,
+  cloudComputerLeaseHeader,
+  cloudComputerStatusPath,
+  cloudComputerStripeWebhookPath,
+  cloudComputersDesiredPath,
+  ControlPlaneAccountIdSchema,
+  ManagedHomeClaimClaimsSchema,
+  ManagedHomeClaimReceiptDocumentSchema,
+  ManagedHomeClaimReceiptSchema,
+  ManagedHomeClaimRequestSchema,
+  managedHomeClaimPath,
+  managedHomeClaimReceiptSigningBytes,
+  type CloudComputerNegotiatedBoot,
+  type CloudComputerDesired,
+  type CloudComputerReport,
+  type ControlPlaneAccountId,
+  type ManagedHomeClaimReceipt,
+} from "@opensteer/control-plane-protocol";
+import {
+  HostDiscoveryDocumentSchema,
+  hostApiVersion,
+  hostDiscoverySigningBytes,
+  hostKeyFingerprint,
+  minimumHostApiVersion,
+} from "@opensteer/deployment-authority";
+import { digestSecret } from "@opensteer/shared/secretDigest";
+import { createLocalJWKSet, exportJWK, jwtVerify, SignJWT } from "jose";
+import { afterAll, beforeAll, beforeEach, describe, expect, vi } from "vitest";
+import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
+import { MemoryConnectProvider } from "../account/memory-connect-provider.test-support.js";
+import { DeploymentIdSchema } from "@opensteer/core";
+import { ControlPlaneAuthenticator, createControlPlaneAuth } from "../auth/auth.js";
+import { createControlPlaneDatabase } from "../database/database.js";
+import { migrateControlPlaneToLatest } from "../database/migrations.js";
+import { ControlPlaneStore } from "../database/store.js";
+import { googleServiceAccountVerifier } from "./provisioner-verifier.js";
+import { CloudComputerSecretCipher } from "./secret-cipher.js";
+import { createControlPlaneServer } from "../server/server.js";
+import { CloudComputerClaimer, HttpManagedHomeClient } from "./claim.js";
+import { loadCloudComputerConfig } from "./config.js";
+import { browserPoolRelease } from "./pool-release.test-support.js";
+import { CloudComputerStore } from "./store.js";
+import { cloudComputerTransfers } from "../main-computer/cloud-computer-transfers.js";
+import { MainComputerLeaseStore } from "../main-computer/lease.js";
+import { DeploymentTransferService, leaseTransfer } from "../main-computer/transfers.js";
+import type { StripeBilling, StripeSubscription } from "./stripe.js";
+
+const url = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
+export function integration(name: string, suite: () => void): void {
+  // Only the integration launcher supplies the disposable PostgreSQL Account database.
+  (url ? describe : describe.skip)(name, suite);
+}
+const publicOrigin = new URL("https://account.cloud-computers.example.test");
+const portalOrigin = new URL("https://portal.cloud-computers.example.test");
+const authSecret = "test-auth-secret-for-cloud-computers-32";
+const provisionerEmail = "home@example.iam.gserviceaccount.com";
+const webhookSecret = "whsec_abcdefghijklmno";
+const checkoutUrl = "https://checkout.stripe.example.test/pay";
+const portalUrl = "https://billing.stripe.example.test/session";
+const digest = "a".repeat(64);
+const releaseManifestUrl = "https://releases.example.test/managed/stable.json";
+const services = [
+  "host",
+  "runner",
+  "browser-runtime",
+  "browser-egress",
+  "channel-runtime",
+  "gateway",
+];
+const defaultConfig = loadCloudComputerConfig({
+  OPENSTEER_CLOUD_COMPUTER_PROVISIONER_EMAIL: provisionerEmail,
+  OPENSTEER_CLOUD_COMPUTER_DOMAIN: "home.example.test",
+  OPENSTEER_CLOUD_COMPUTER_REGION: "us-central1-a",
+  OPENSTEER_CLOUD_COMPUTER_SERVER_TYPE: "e2-standard-4",
+  OPENSTEER_CLOUD_COMPUTER_RELEASE_JSON: JSON.stringify({
+    version: "1.2.3",
+    installerUrl: "https://releases.example.test/install.sh",
+    installerSha256: digest,
+    images: Object.fromEntries(
+      services.map((service) => [service, `example.test/${service}@sha256:${digest}`]),
+    ),
+  }),
+  OPENSTEER_CLOUD_COMPUTER_RELEASE_MANIFEST_URL: releaseManifestUrl,
+  OPENSTEER_CLOUD_COMPUTER_STRIPE_SECRET_KEY: "sk_test_abcdefghijklmno",
+  OPENSTEER_CLOUD_COMPUTER_STRIPE_WEBHOOK_SECRET: webhookSecret,
+  OPENSTEER_CLOUD_COMPUTER_STRIPE_PRICE_ID: "price_1",
+  OPENSTEER_CLOUD_COMPUTER_STRIPE_PORTAL_CONFIGURATION_ID: "bpc_cloud",
+  OPENSTEER_CLOUD_COMPUTER_PLAN_NAME: "Cloud Computer",
+  OPENSTEER_CLOUD_COMPUTER_CURRENCY: "usd",
+  OPENSTEER_CLOUD_COMPUTER_PRICE_MINOR: "2900",
+  OPENSTEER_CLOUD_COMPUTER_POOL_SLOTS_PER_HOST: "10",
+  OPENSTEER_CLOUD_COMPUTER_POOL_RELEASE_JSON: JSON.stringify(browserPoolRelease(digest)),
+})!;
+// The Home's own signing key: the fingerprint Account pins is the one its discovery proves.
+const homeKeys = generateKeyPairSync("ed25519");
+const homeSpki = homeKeys.publicKey.export({ format: "der", type: "spki" }).toString("base64url");
+const identity = CloudComputerIdentitySchema.parse({
+  deploymentId: "dep_00000000-0000-4000-8000-000000000010",
+  hostKeyFingerprint: hostKeyFingerprint(homeSpki),
+});
+
+export function cloudComputerFixture(
+  options: {
+    snapshotCapacity?: number;
+    personalLinux?: true;
+    workspaces?: import("./workspace-provider.js").WorkspaceProvider;
+  } = {},
+) {
+  const config = { ...defaultConfig, ...options };
+  const database = createControlPlaneDatabase({ connectionString: url!, maxConnections: 4 });
+  const other = createControlPlaneDatabase({ connectionString: url!, maxConnections: 1 });
+  const subscriptions = new Map<string, StripeSubscription>();
+  const byRequest = new Map<string, string>();
+  const checkout = vi.fn<StripeBilling["checkout"]>(async (input) => {
+    const id = byRequest.get(input.requestId);
+    if (!id) throw new Error("Unexpected Checkout request");
+    return { id, url: checkoutUrl };
+  });
+  const stripe = {
+    checkout,
+    portal: vi.fn<StripeBilling["portal"]>(async () => ({ url: portalUrl })),
+    subscription: vi.fn(async (id: string) => subscriptions.get(id)!),
+    validateOffer: vi.fn<StripeBilling["validateOffer"]>(async () => {}),
+    validatePortal: vi.fn<StripeBilling["validatePortal"]>(async () => {}),
+    expireCheckout: vi.fn<StripeBilling["expireCheckout"]>(async (id) => ({
+      id,
+      status: "expired",
+      url: null,
+      payment: undefined,
+    })),
+    refundCheckout: vi.fn<StripeBilling["refundCheckout"]>(async () => true),
+    deleteIdleCustomer: vi.fn<StripeBilling["deleteIdleCustomer"]>(async () => {}),
+    findCheckout: vi.fn<StripeBilling["findCheckout"]>(async () => undefined),
+    cancel: vi.fn<StripeBilling["cancel"]>(async (id) => {
+      subscriptions.set(id, { ...subscriptions.get(id)!, status: "canceled" });
+    }),
+  } satisfies StripeBilling;
+  const logs: string[] = [];
+  const billingAttention = vi.fn<(message: string) => void>();
+  let now = new Date();
+  let app: Awaited<ReturnType<typeof createControlPlaneServer>>;
+  const auth = createControlPlaneAuth(database, {
+    publicOrigin,
+    authSecret,
+    googleClientId: "test-client",
+    googleClientSecret: "test-secret",
+  });
+  const cipher = new CloudComputerSecretCipher(Buffer.alloc(32, 5).toString("base64url"));
+  const vault = testBackupVault();
+  const eraseKey = vi.fn(vault.destroy);
+  const purge = vi.fn<import("./backup-purge.js").BackupPurgeStep>(async () => true);
+  const cloudOptions: ConstructorParameters<typeof CloudComputerStore>[1] = {
+    ...(options.snapshotCapacity === undefined
+      ? { backupKeyVault: { ...vault, destroy: eraseKey } }
+      : {}),
+    purgeBackupStep: purge,
+    onBillingAttention: billingAttention,
+    config,
+    accountOrigin: publicOrigin,
+    ...(options.workspaces ? { workspaces: options.workspaces } : {}),
+    portalOrigin,
+    cipher,
+    stripe,
+    now: () => now,
+    connectDomain: "connect.test.invalid",
+  };
+  const cloud = new CloudComputerStore(database, cloudOptions);
+  const connectProvider = new MemoryConnectProvider();
+  const connectLifecycle = new ConnectLifecycleService(database, connectProvider, {
+    managedConnectDomain: "connect.test.invalid",
+  });
+  const kickBootstrap = vi.fn<() => void>();
+  const kickBilling = vi.fn<() => void>();
+  const claimErrors: unknown[] = [];
+  const directory = new ControlPlaneStore(database, publicOrigin, { portalOrigin });
+  const claimer = (
+    fetch: typeof globalThis.fetch,
+    store: ConstructorParameters<typeof CloudComputerClaimer>[0]["store"] = cloud,
+  ) =>
+    new CloudComputerClaimer({
+      store,
+      home: new HttpManagedHomeClient({ fetch }),
+      issuer: publicOrigin,
+      sign: async (claims) => (await auth.api.signJWT({ body: { payload: claims } })).token,
+      onError: (error) => claimErrors.push(error),
+      now: () => now.getTime(),
+    });
+
+  /**
+   * A Home behind exactly the two routes Account calls, making the same checks
+   * the real Host makes (pinned in apps/host managed-home.integration.test.ts):
+   * the Account's EdDSA assertion against its live JWKS, every binding, the
+   * setup code against the digest it booted with, one owner, replay.
+   */
+  function fakeHome(input: {
+    readonly hostname: string;
+    readonly boot: CloudComputerNegotiatedBoot;
+    readonly deploymentId?: string;
+    readonly hostInstanceId?: string;
+    readonly privateKey?: KeyObject;
+    readonly spki?: string;
+  }) {
+    const spki = input.spki ?? homeSpki;
+    const privateKey = input.privateKey ?? homeKeys.privateKey;
+    const origin = `https://${input.hostname}`;
+    const document = HostDiscoveryDocumentSchema.parse({
+      canonicalOrigin: origin,
+      deploymentId: input.deploymentId ?? identity.deploymentId,
+      hostInstanceId: input.hostInstanceId ?? "hst_00000000-0000-4000-8000-000000000020",
+      hostKey: { algorithm: "Ed25519" },
+      deploymentShape: { kind: "personal" },
+    });
+    const authority = {
+      document,
+      publicKey: { algorithm: "Ed25519", spki },
+      signature: sign(null, hostDiscoverySigningBytes(document), privateKey).toString("base64url"),
+    };
+    const state: {
+      claims: number;
+      receipt?: ManagedHomeClaimReceipt;
+      owner?: string;
+      hostCredential?: string;
+    } = {
+      claims: 0,
+    };
+    const answer = (status: number) => Response.json({ error: { status } }, { status });
+    const fetch: typeof globalThis.fetch = async (target, init) => {
+      const url = new URL(String(target));
+      expect(url.origin).toBe(origin);
+      if (url.pathname === "/.well-known/opensteer")
+        return Response.json({
+          kind: "personal",
+          apiVersion: minimumHostApiVersion,
+          currentApiVersion: hostApiVersion,
+          authority,
+          bootstrapMethods: ["oidc"],
+          capabilities: [],
+        });
+      if (url.pathname !== managedHomeClaimPath) return answer(404);
+      state.claims += 1;
+      const request = ManagedHomeClaimRequestSchema.parse(JSON.parse(String(init?.body)));
+      const jwks = await http({ method: "GET", url: "/api/auth/jwks" });
+      let claims;
+      try {
+        const verified = await jwtVerify(request.assertion, createLocalJWKSet(jwks.json()), {
+          algorithms: ["EdDSA"],
+          audience: origin,
+          issuer: publicOrigin.origin,
+          maxTokenAge: "5m",
+        });
+        claims = ManagedHomeClaimClaimsSchema.parse(verified.payload);
+      } catch {
+        return answer(403);
+      }
+      if (
+        claims.authority.deploymentId !== document.deploymentId ||
+        claims.authority.hostKeyFingerprint !== hostKeyFingerprint(spki) ||
+        claims.authority.canonicalOrigin !== origin ||
+        claims.link.hostCredentialSha256 !==
+          createHash("sha256").update(request.hostCredential).digest("base64url") ||
+        digestSecret(request.setupCode) !== input.boot.setupCodeDigest
+      )
+        return answer(403);
+      if (
+        claims.claim.cloudComputerId !== input.boot.managedHome?.cloudComputerId ||
+        claims.claim.generation !== input.boot.managedHome.generation
+      )
+        return answer(409);
+      if (state.receipt)
+        return state.owner === claims.sub ? Response.json(state.receipt) : answer(409);
+      const receiptDocument = ManagedHomeClaimReceiptDocumentSchema.parse({
+        purpose: "opensteer-managed-home-claim-receipt",
+        documentVersion: 1,
+        account: { issuer: publicOrigin.origin, subject: claims.sub },
+        authority: {
+          canonicalOrigin: origin,
+          deploymentId: document.deploymentId,
+          hostInstanceId: document.hostInstanceId,
+          hostKeyFingerprint: hostKeyFingerprint(spki),
+        },
+        claim: claims.claim,
+        linkGeneration: claims.link.generation,
+        hostCredentialSha256: claims.link.hostCredentialSha256,
+        claimedAt: new Date().toISOString(),
+      });
+      state.receipt = ManagedHomeClaimReceiptSchema.parse({
+        document: receiptDocument,
+        publicKey: { algorithm: "Ed25519", spki },
+        signature: sign(
+          null,
+          managedHomeClaimReceiptSigningBytes(receiptDocument),
+          privateKey,
+        ).toString("base64url"),
+      });
+      state.owner = claims.sub;
+      state.hostCredential = request.hostCredential;
+      return Response.json(state.receipt);
+    };
+    return { fetch, state };
+  }
+  const google = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  let provisionerToken: string;
+  let listener: URL;
+  const lease = randomUUID();
+  const leaseHeaders = () => ({
+    authorization: `Bearer ${provisionerToken}`,
+    [cloudComputerLeaseHeader]: lease,
+  });
+
+  async function http(input: {
+    method: string;
+    url: string;
+    headers?: Record<string, string>;
+    payload?: unknown;
+    redirect?: RequestInit["redirect"];
+  }) {
+    const headers = new Headers(input.headers);
+    if (input.payload !== undefined && !headers.has("content-type"))
+      headers.set("content-type", "application/json");
+    const response = await fetch(new URL(input.url, listener), {
+      method: input.method,
+      redirect: input.redirect ?? "follow",
+      headers,
+      ...(input.payload === undefined
+        ? {}
+        : {
+            body: typeof input.payload === "string" ? input.payload : JSON.stringify(input.payload),
+          }),
+    });
+    const body = await response.text();
+    return {
+      statusCode: response.status,
+      body,
+      headers: Object.fromEntries(response.headers),
+      json: () => JSON.parse(body),
+    };
+  }
+
+  beforeAll(async () => {
+    await migrateControlPlaneToLatest(database);
+    const keys = createLocalJWKSet({
+      keys: [{ ...(await exportJWK(google.publicKey)), kid: "gke", alg: "RS256" }],
+    });
+    const deploymentTransfers = new DeploymentTransferService(database, {
+      operationKey: Buffer.alloc(32, 9).toString("base64url"),
+      issuer: publicOrigin,
+      now: () => now,
+      cloudComputers: cloudComputerTransfers(() => kickBilling(), cipher),
+      settleConnectHandoff: (deploymentId) => connectLifecycle.settleHandoff(deploymentId),
+      freshBoot: async (computerId) => {
+        await cloud.mutate(computerId as CloudComputerId, "reissue");
+      },
+    });
+    app = await createControlPlaneServer(
+      {
+        auth,
+        authenticator: new ControlPlaneAuthenticator(auth, database, publicOrigin),
+        connectLifecycle,
+        mainComputer: {
+          lease: new MainComputerLeaseStore(database, {
+            now: () => now,
+            openTransfer: leaseTransfer,
+          }),
+          transfers: deploymentTransfers,
+        },
+        cloudComputers: {
+          store: cloud,
+          kickBootstrap,
+          kickBilling,
+          stripeWebhookSecret: webhookSecret,
+          verifyProvisioner: googleServiceAccountVerifier({
+            audience: publicOrigin.origin,
+            email: provisionerEmail,
+            keys,
+          }),
+        },
+        portalOrigin,
+        publicOrigin,
+        store: new ControlPlaneStore(database, publicOrigin, { portalOrigin }),
+      },
+      { logger: { level: "error", stream: { write: (line: string) => logs.push(line) } } },
+    );
+    provisionerToken = await workloadToken(provisionerEmail);
+    listener = new URL(await app.listen({ host: "127.0.0.1", port: 0 }));
+  });
+
+  beforeEach(async () => {
+    await resetManagedCloudTables(database);
+    await database
+      .deleteFrom("deployments")
+      .where("id", "=", DeploymentIdSchema.parse(identity.deploymentId))
+      .execute();
+    claimErrors.length = 0;
+    checkout.mockClear();
+    eraseKey.mockReset().mockImplementation(vault.destroy);
+    purge.mockReset().mockResolvedValue(true);
+    stripe.subscription.mockClear();
+    stripe.portal.mockClear();
+    stripe.cancel.mockClear();
+    stripe.validatePortal.mockReset().mockResolvedValue(undefined);
+    stripe.expireCheckout.mockClear();
+    stripe.refundCheckout.mockReset().mockResolvedValue(true);
+    stripe.deleteIdleCustomer.mockReset().mockResolvedValue(undefined);
+    billingAttention.mockClear();
+    stripe.findCheckout.mockReset().mockResolvedValue(undefined);
+    stripe.validateOffer.mockReset().mockResolvedValue(undefined);
+    kickBootstrap.mockClear();
+    kickBilling.mockClear();
+    logs.length = 0;
+    now = new Date();
+    await cloud.checkOffer();
+    if (options.snapshotCapacity === undefined) {
+      await cloud.addBackupTarget({
+        endpoint: "https://s3.example.test",
+        bucket: "test-backups",
+        prefix: "first",
+        accessKeyId: "access-a",
+        secretAccessKey: "secret-a",
+      });
+      await cloud.addBackupTarget({
+        endpoint: "https://s3.example.test",
+        bucket: "test-backups",
+        prefix: "second",
+        accessKeyId: "access-b",
+        secretAccessKey: "secret-b",
+      });
+    }
+    expect(
+      (
+        await http({
+          method: "POST",
+          url: cloudComputerLeasePath,
+          headers: leaseHeaders(),
+          payload: { holder: lease, poolNetwork: "10.40.0.0/20" },
+        })
+      ).statusCode,
+    ).toBe(200);
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    await Promise.all([database.destroy(), other.destroy()]);
+  });
+
+  async function workloadToken(email: string) {
+    return new SignJWT({ email, email_verified: true })
+      .setProtectedHeader({ alg: "RS256", kid: "gke" })
+      .setIssuer("https://accounts.google.com")
+      .setAudience(publicOrigin.origin)
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(google.privateKey);
+  }
+
+  async function createAccount() {
+    const id = ControlPlaneAccountIdSchema.parse(`acct_${randomUUID()}`);
+    await database
+      .insertInto("users")
+      .values({
+        id,
+        displayName: "Cloud tester",
+        email: `${id}@example.test`,
+        emailVerified: true,
+        image: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .executeTakeFirst();
+    const context = await auth.$context;
+    const session = await context.internalAdapter.createSession(id);
+    const signature = createHmac("sha256", authSecret).update(session.token).digest("base64");
+    const headers = {
+      cookie: `${context.authCookies.sessionToken.name}=${encodeURIComponent(`${session.token}.${signature}`)}`,
+      origin: publicOrigin.origin,
+      host: publicOrigin.host,
+    };
+    return { id, headers };
+  }
+
+  async function webhook(
+    type: string,
+    object: unknown,
+    id = `evt_${randomUUID().replaceAll("-", "")}`,
+  ) {
+    const body = JSON.stringify({ id, type, data: { object } });
+    const timestamp = Math.floor(Date.now() / 1000);
+    const signature = createHmac("sha256", webhookSecret)
+      .update(`${timestamp}.${body}`)
+      .digest("hex");
+    return http({
+      method: "POST",
+      url: cloudComputerStripeWebhookPath,
+      payload: body,
+      headers: {
+        "content-type": "application/json",
+        "stripe-signature": `t=${timestamp},v1=${signature}`,
+      },
+    });
+  }
+
+  function purchase(accountId: ControlPlaneAccountId) {
+    const requestId = randomUUID();
+    const key = requestId.replaceAll("-", "");
+    const checkoutId = `cs_test_${key}`;
+    const customer = `cus_${key}`;
+    const subscription = `sub_${key}`;
+    const metadata = { account_id: accountId, request_id: requestId };
+    const details = {
+      id: subscription,
+      customer,
+      status: "active",
+      latest_invoice: { status: "paid", attempt_count: 1 },
+      metadata,
+      items: {
+        has_more: false,
+        data: [{ quantity: 1, price: { id: "price_1", currency: "usd" } }],
+      },
+    } satisfies StripeSubscription;
+    byRequest.set(requestId, checkoutId);
+    subscriptions.set(subscription, details);
+    return {
+      requestId,
+      details,
+      subscription,
+      customer,
+      session: {
+        id: checkoutId,
+        mode: "subscription",
+        client_reference_id: accountId,
+        metadata,
+        subscription,
+        customer,
+        payment_status: "paid",
+        currency: "usd",
+      },
+    };
+  }
+
+  async function buy(existing?: Awaited<ReturnType<typeof createAccount>>) {
+    const account = existing ?? (await createAccount());
+    const order = purchase(account.id);
+    const response = await http({
+      method: "POST",
+      url: accountCloudComputerCheckoutPath,
+      headers: account.headers,
+      payload: {
+        requestId: order.requestId,
+        ...(options.personalLinux ? { personalLinux: true } : {}),
+      },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toEqual({ url: checkoutUrl });
+    expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+    const id = (
+      await database
+        .selectFrom("cloudComputers")
+        .select("id")
+        .where("accountId", "=", account.id)
+        .where("tombstonedAt", "is", null)
+        .executeTakeFirstOrThrow()
+    ).id;
+    return { account, order, id };
+  }
+
+  async function getDesired(id: CloudComputerDesired["id"], provider?: "google" | "shared-v1") {
+    const response = await http({
+      method: "GET",
+      url: provider
+        ? `${cloudComputersDesiredPath}?provider=${provider}`
+        : cloudComputersDesiredPath,
+      headers: leaseHeaders(),
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    return CloudComputerDesiredResponseSchema.parse(response.json()).computers.find(
+      (computer) => computer.id === id,
+    );
+  }
+
+  function report(computer: CloudComputerDesired, patch: Partial<CloudComputerReport> = {}) {
+    return http({
+      method: "POST",
+      url: cloudComputerStatusPath(computer.id),
+      headers: leaseHeaders(),
+      payload: {
+        id: computer.id,
+        generation: computer.generation,
+        revision: computer.revision,
+        phase: "ready",
+        providerServerId: 7,
+        ipv4: "192.0.2.7",
+        ipv6: null,
+        observedIdentity: identity,
+        lastError: null,
+        ...patch,
+      },
+    });
+  }
+
+  function boot(computer: CloudComputerDesired, token = computer.bootstrapToken, id = computer.id) {
+    return http({
+      method: "POST",
+      url: cloudComputerBootPath(id),
+      headers: { "opensteer-home-storage": "disk-snapshots" },
+      payload: { hostname: computer.hostname, bootstrapToken: token },
+    });
+  }
+
+  function complete(computer: CloudComputerDesired, observed = identity) {
+    return http({
+      method: "POST",
+      url: cloudComputerBootCompletePath(computer.id),
+      payload: {
+        hostname: computer.hostname,
+        bootstrapToken: computer.bootstrapToken,
+        identity: observed,
+      },
+    });
+  }
+  async function bootable(computer: CloudComputerDesired) {
+    expect(
+      (await report(computer, { phase: "provisioning", observedIdentity: null })).json(),
+    ).toEqual({ recorded: true });
+    return CloudComputerBootResponseSchema.parse((await boot(computer)).json());
+  }
+
+  function requestAs(
+    account: Awaited<ReturnType<typeof createAccount>>,
+    method: string,
+    url: string,
+    payload?: unknown,
+  ) {
+    return http({
+      method,
+      url,
+      headers: account.headers,
+      ...(payload !== undefined ? { payload } : {}),
+    });
+  }
+
+  return {
+    publicOrigin,
+    portalOrigin,
+    checkoutUrl,
+    portalUrl,
+    digest,
+    releaseManifestUrl,
+    config,
+    identity,
+    database,
+    other,
+    subscriptions,
+    checkout,
+    stripe,
+    logs,
+    billingAttention,
+    get now() {
+      return now;
+    },
+    set now(value: typeof now) {
+      now = value;
+    },
+    get app() {
+      return app;
+    },
+    auth,
+    cipher,
+    vault,
+    eraseKey,
+    purge,
+    createBillingStore: () => new CloudComputerStore(other, cloudOptions),
+    cloud,
+    connectProvider,
+    connectLifecycle,
+    kickBootstrap,
+    kickBilling,
+    claimErrors,
+    directory,
+    claimer,
+    fakeHome,
+    get provisionerToken() {
+      return provisionerToken;
+    },
+    get listener() {
+      return listener;
+    },
+    lease,
+    leaseHeaders,
+    http,
+    workloadToken,
+    createAccount,
+    webhook,
+    purchase,
+    buy,
+    getDesired,
+    report,
+    boot,
+    complete,
+    bootable,
+    requestAs,
+  };
+}

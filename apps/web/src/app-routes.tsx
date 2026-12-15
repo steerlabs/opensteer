@@ -1,4 +1,5 @@
 import { useContext, useMemo, type ComponentProps } from "react";
+import { useCloudHomeDestination } from "./desktop/cloud-home-selection.js";
 import { Navigate, Route, Routes } from "react-router";
 import { settingsRedirects } from "@opensteer/client/settings";
 import { AppShell } from "./components/app-shell.js";
@@ -39,6 +40,7 @@ export function AppRoutes({
   notificationTarget = null,
   onNotificationTargetOpened,
 }: ShellProps) {
+  useCloudHomeDestination(desktopDeployment?.id);
   const { background, layer, settings } = useSettingsAddresses();
   // Held while only Settings moves, so moving between its sections never redraws the workspace.
   const workspace = useMemo(

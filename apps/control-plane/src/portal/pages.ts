@@ -263,7 +263,8 @@ export function deleteAccountBody(input: {
     ? `<p class="lead">Your main computer is still current. If you want to keep a copy of your data, export from it before deleting your account; deleting your account also removes its Opensteer backups.</p>`
     : "";
   const cloud = input.cloudComputer
-    ? `<p class="lead">Your Cloud Computer is deleted with it. ${escapeHtml(cloudWords("cloud.delete.billing"))} Opensteer destroys the computer and its disk, including its browser profiles and tasks, deletes its backups, and deletes the payment details kept with Stripe for its subscription; Stripe keeps its own records of past payments. Your account itself is deleted at once.</p>`
+    ? `<p class="lead">Your Cloud Computer is deleted with it. ${escapeHtml(cloudWords("cloud.delete.linux"))}</p>
+       <p class="lead">${escapeHtml(cloudWords("cloud.delete.billing"))} Opensteer destroys the computer and its disk, including its browser profiles and tasks, deletes its backups, and deletes the payment details kept with Stripe for its subscription. Stripe keeps its own records of past payments. Your account itself is deleted at once.</p>`
     : "";
   const computers = input.computers.length
     ? `<p class="lead">These computers leave your account and can no longer be used from your other devices. Opensteer keeps running on them, with their files and conversations. Apps connected through Opensteer’s sign-in will need reconnecting.</p>${list(input.computers)}`
@@ -289,7 +290,7 @@ export function accountDeletedBody(
 ): string {
   return statusPageBody({
     detail: input.cloudComputer
-      ? `Opensteer is finishing your Cloud Computer’s deletion. ${cloudWords("cloud.delete.billing")} The computer, its disk, its backups and the payment details kept with Stripe for its subscription are deleted. You can close this window.`
+      ? `Opensteer is finishing your Cloud Computer’s deletion. ${cloudWords("cloud.deleted.linux")} ${cloudWords("cloud.delete.billing")} The computer, its disk, its backups and the payment details kept with Stripe for its subscription are deleted. You can close this window.`
       : "You can close this window.",
     mark: "check",
     title: "Your Opensteer account is deleted",

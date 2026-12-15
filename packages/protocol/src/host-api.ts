@@ -2580,6 +2580,12 @@ const workspaceHostApi = defineRpc({
     emptyInputSchema,
     z.object({ machines: z.array(MachineListSummarySchema).max(400) }),
   ),
+  /** Only when the environment offers can.wakeWorkspace. The Runner reports readiness separately. */
+  "machines.wakeWorkspace": declaration(
+    "POST",
+    z.strictObject({ environmentId: EnvironmentIdSchema }),
+    emptyOutputSchema,
+  ),
   "computer.app.windows": declaration(
     "POST",
     z.strictObject({ machineId: RunnerIdSchema, app: ComputerAppIdentitySchema }),
@@ -2620,6 +2626,9 @@ export const hostFeatureCapabilities: Readonly<
   >
 > = {
   "rpc automaticModels.get": "automatic-models-v1",
+  // A device operation offered only by an environment with can.wakeWorkspace. Homes
+  // without this method never set that flag, including those already serving devices-v1.
+  "rpc machines.wakeWorkspace": "devices-v1",
   "rpc browser.searchSuggestions.get": "browser-search-suggestions-v1",
   "rpc voice.open": "voice-run-v1",
   "rpc voice.start": "voice-run-v1",

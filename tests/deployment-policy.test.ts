@@ -45,10 +45,6 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     counts: { "metadata.kind": 1 },
     reason: "A verified server preview already has its image and skips the upload.",
   },
-  "apps/hosted-apps/src/control/routes.ts": {
-    counts: { "row.kind": 1 },
-    reason: "Only a published server has Machine logs and a runtime health check.",
-  },
   "packages/control-plane-protocol/src/hosted-apps.ts": {
     counts: { "metadata.kind": 1 },
     reason: "Private build checks are available for server releases.",
@@ -60,10 +56,6 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
   "apps/web/src/components/plugins/plugin-sharing.tsx": {
     counts: { "hosted.kind": 1 },
     reason: "Only a server release can restart.",
-  },
-  "apps/hosted-apps/src/database/store.ts": {
-    counts: { "app.kind": 2, "metadata.kind": 2, "row.kind": 2 },
-    reason: "The published content type selects static files or a server runtime and its recovery.",
   },
   "apps/host/src/plugins/plugin-hosting.ts": {
     counts: { "pinned.source.kind": 1, "record.pageSource": 1, kind: 1 },

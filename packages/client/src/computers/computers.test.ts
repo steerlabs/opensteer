@@ -14,6 +14,7 @@ import {
   deviceBrowserDetail,
   deviceElsewhere,
   deviceLendsApps,
+  deviceRemovalImpact,
   isServiceMachine,
   orderDevices,
   phoneNoun,
@@ -55,6 +56,46 @@ function machine(overrides: Partial<MachineSummary> = {}): MachineSummary {
     ? row
     : mockDeviceMachine(row);
 }
+
+it("limits Linux removal advice to the exact managed Runner, even after a rename", () => {
+  const computer = machine({ name: "Build box" });
+  const environment = {
+    kind: "local",
+    connected: true,
+    runnerId: macId,
+    managedWorkspace: true,
+    can: { executeTasks: true },
+  } as const;
+  const profiles = [{ homeRunnerId: macId, name: "Work" }];
+  const online = deviceRemovalImpact(computer, profiles, [environment]);
+  expect(online).toContain("browser profile Work");
+  expect(online).toContain("doesn’t stop Linux");
+  expect(online).toContain("incur charges");
+  expect(online).toContain("Settings → Account → Opensteer Cloud Computer");
+
+  // Turning off Agents blocks wake and execution but leaves the machine running.
+  const disabled = { ...environment, connected: false, can: { executeTasks: false } };
+  expect(deviceRemovalImpact(computer, [], [disabled])).toContain("incur charges");
+
+  // Older Homes only identify a managed workspace when it can wake.
+  const sleeping = {
+    kind: "local",
+    connected: false,
+    runnerId: macId,
+    can: { executeTasks: false, wakeWorkspace: true },
+  } as const;
+  expect(deviceRemovalImpact(computer, [], [sleeping])).toContain("incur charges");
+  const ordinary = machine({ name: "Linux workspace" });
+  const unchanged = "Browser profiles kept on it are deleted.";
+  expect(deviceRemovalImpact(ordinary, [], [])).toBe(unchanged);
+  expect(deviceRemovalImpact(ordinary, [], [{ ...environment, runnerId: "another" }])).toBe(
+    unchanged,
+  );
+  expect(deviceRemovalImpact(ordinary, [], [{ ...sleeping, connected: true }])).toBe(unchanged);
+  expect(deviceRemovalImpact(ordinary, [], [{ ...environment, kind: "main" }])).toBe(unchanged);
+  const missing = { ...ordinary, selfRunnerId: null };
+  expect(deviceRemovalImpact(missing, [], [environment])).toBe(unchanged);
+});
 
 /** One folder open to the owner's agents. */
 function reachable(commands = false): NonNullable<MachineSummary["access"]> {

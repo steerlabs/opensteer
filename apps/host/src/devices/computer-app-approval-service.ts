@@ -1,3 +1,4 @@
+import { readTogether } from "./device-reads.js";
 import type { ComputerInventoryAuthority } from "../computer-use/computer-use-service.js";
 import type { PresenceWidensCheck } from "../commands/presence.js";
 import type { RemovedComputerApp as RemovedDeviceComputerApp } from "@opensteer/database";
@@ -779,12 +780,12 @@ export class ComputerAppApprovalService {
 
   /** A request reads inventory and policy once, then projects each platform's distinct approval model. */
   async computerUseInventory(ownerUserId: UserId) {
-    const [inventory, connections] = await Promise.all([
+    const [inventory, connections] = await readTogether([
       this.#computerUse?.eligibleInventory(ownerUserId) ?? { machines: [], phones: [] },
       this.#listConnections(ownerUserId),
     ]);
     const policies = new Map(
-      await Promise.all(
+      await readTogether(
         inventory.machines.map(
           async (machine) =>
             [

@@ -4,6 +4,7 @@ import type {
   CloudComputerId,
   CloudComputerProviderWrite,
   CloudComputerReport,
+  GoogleComputeDiskRef,
   GoogleComputeServerRef,
   ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
@@ -14,6 +15,11 @@ export type BillingStatus =
   "active" | "payment_failed" | "past_due" | "unpaid" | "canceled" | "inactive";
 
 export interface CloudComputerTable {
+  personalLinux: Generated<boolean>;
+  timeZone: Generated<string | null>;
+  sharedVolumeId: Generated<string | null>;
+  workspaceAllocated: Generated<boolean>;
+  diskSnapshots: Generated<boolean>;
   id: CloudComputerId;
   accountId: ControlPlaneAccountId | null;
   generation: number;
@@ -41,6 +47,7 @@ export interface CloudComputerTable {
   phase: CloudComputerReport["phase"];
   providerServerId: string | null;
   providerServerRef: Generated<GoogleComputeServerRef | null>;
+  bootDiskRef: Generated<GoogleComputeDiskRef | null>;
   ipv4: string | null;
   ipv6: string | null;
   deploymentId: string | null;
@@ -103,11 +110,15 @@ export interface CloudComputerTable {
 /** The latest health report a Cloud Computer sent; see health-migration.ts. */
 export interface CloudComputerHealthTable {
   computerId: CloudComputerId;
+  workspaceGeneration: Generated<number | null>;
   receivedAt: Timestamp;
   report: ColumnType<import("@opensteer/protocol/problems").HomeHealthReport, string, string>;
 }
 
 export interface CloudComputerCheckoutTable {
+  personalLinux: Generated<boolean>;
+  timeZone: Generated<string | null>;
+  diskSnapshots: Generated<boolean>;
   accountId: ControlPlaneAccountId;
   requestId: string;
   expiresAt: Timestamp;

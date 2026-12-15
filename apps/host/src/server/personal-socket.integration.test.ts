@@ -42,6 +42,8 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import {
   claimPrivateMachineOwner,
   connectCallerMachine,
+  createCallerThread,
+  waitForExecute,
   dispatchCallerRun,
   stopRun,
   startPrivateMachineHost,
@@ -963,6 +965,90 @@ it("reads fifty tasks with their continuation and return details within a fixed 
     ]);
     expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(64 * 1024);
   } finally {
+    await host?.close();
+    await database.drop();
+  }
+}, 60_000);
+
+it("shows placement while the Runner waits for capacity before run.started", async () => {
+  const database = await cloneTestDatabase("host");
+  let host: PrivateMachineHost | undefined;
+  let runner: Awaited<ReturnType<typeof connectCallerMachine>> | undefined;
+  let viewer: WebSocket | undefined;
+  try {
+    host = await startPrivateMachineHost(database.url, { logger: false });
+    runner = await connectCallerMachine(host, {
+      name: "Placement fixture",
+      token: host.hostingRunnerEnrollmentToken,
+    });
+    const threadId = await createCallerThread(host, runner, {
+      key: "placement",
+      title: "Placement",
+    });
+    const peer = await connect(host.origin, host.ownerHeaders.cookie!);
+    viewer = peer.socket;
+    peer.send({
+      type: "client.attach",
+      apiVersion: hostApiVersion,
+      generation: 1,
+      interests: [],
+      installed: {},
+      selected: { subscriptionId: "detail:0", generation: 1, scope: { kind: "thread", threadId } },
+    });
+    await peer.read(
+      (frame) => frame.type === "host.synchronized" && frame.scope.kind === "thread",
+      "Task did not synchronize",
+    );
+    const { socket, fence } = runner.primary;
+    const executed = waitForExecute(socket, undefined, threadId);
+    const sent = await host.api["commands.dispatch"]({
+      type: "thread.sendMessage",
+      content: [{ text: "Run", type: "text" }],
+      delivery: "queue",
+      idempotencyKey: "placement-turn",
+      threadId,
+    });
+    expect(sent.ok).toBe(true);
+    const { command } = await executed;
+    const { runId, bindingGeneration } = command.context;
+    socket.send(
+      JSON.stringify({
+        ...fence,
+        commandId: command.commandId,
+        correlationId: command.correlationId,
+        type: "runner.command-accepted",
+      }),
+    );
+    let handle: number | undefined;
+    for (const text of ["waiting", "checking", "worker"]) {
+      socket.send(
+        JSON.stringify({
+          ...fence,
+          type: "runner.live",
+          environmentId: runner.environmentId,
+          bindingGeneration,
+          progress: {
+            runId,
+            threadId,
+            items: [{ stream: "placement", op: "replace", length: text.length, text }],
+          },
+        }),
+      );
+      const update = await peer.read(
+        (frame) =>
+          frame.type === "host.text"
+            ? frame.h === handle && frame.t === text
+            : frame.type === "host.live" &&
+              frame.itemId === "run:" + runId &&
+              frame.update.operation === "replace" &&
+              frame.update.text === text,
+        "Missing placement before engine start: " + text,
+      );
+      if (update.type === "host.live") handle = update.handle;
+    }
+  } finally {
+    viewer?.terminate();
+    await runner?.close();
     await host?.close();
     await database.drop();
   }

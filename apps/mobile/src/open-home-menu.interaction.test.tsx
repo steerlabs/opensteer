@@ -52,7 +52,14 @@ const harness = vi.hoisted(() => {
     status: "signed-in",
     verification: null,
   } as const;
-  let rows: readonly (typeof row | typeof secondRow)[] = [row, secondRow];
+  const cloudRow = {
+    ...row,
+    accountManaged: true,
+    kindLabel: "Server",
+    origin: "https://cloud.opensteer.example",
+  } as const;
+  type Row = typeof row | typeof secondRow | typeof cloudRow;
+  let rows: readonly Row[] = [row, secondRow];
   let selectionId: string | null = null;
   let subject: string | null = null;
   let attention = 12;
@@ -131,13 +138,16 @@ const harness = vi.hoisted(() => {
       client.readAttention.mockClear();
     },
     row,
+    setCloudRows: () => {
+      rows = [cloudRow, secondRow];
+    },
     setCloudScreen: (next: unknown) => {
       cloudScreen = next;
     },
     setPreventRemove: (next: boolean) => {
       preventRemove = next;
     },
-    setRows: (next: readonly (typeof row | typeof secondRow)[]) => {
+    setRows: (next: readonly Row[]) => {
       rows = next;
     },
     setSelectionId: (next: string | null) => {
@@ -160,7 +170,8 @@ vi.mock("@react-navigation/native", async () => {
 });
 vi.mock("@opensteer/client/react", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@opensteer/client/react")>()),
-  useCloudComputer: () => ({
+  useCloudComputerDirectory: () => null,
+  useCloudComputerSettings: () => ({
     act: vi.fn(),
     actionFailure: null,
     pending: null,
@@ -237,6 +248,7 @@ vi.mock("./screens/native-settings-page.js", () => ({
       readonly rows: readonly {
         readonly key: string;
         readonly label: string;
+        readonly disabled?: boolean;
         readonly onPress?: () => void;
       }[];
     }[];
@@ -245,7 +257,13 @@ vi.mock("./screens/native-settings-page.js", () => ({
       {sections.flatMap((section) =>
         section.rows.map((row) =>
           row.onPress ? (
-            <button aria-label={row.label} key={row.key} onClick={row.onPress} type="button">
+            <button
+              aria-label={row.label}
+              key={row.key}
+              disabled={row.disabled}
+              onClick={row.onPress}
+              type="button"
+            >
               {row.label}
             </button>
           ) : (
@@ -488,6 +506,7 @@ async function mountApp(options?: {
               name="Settings"
               options={{ presentation: "modal", title: "Settings" }}
             />
+            <Stack.Screen component={SettingsStub} name="SettingsExternalAgents" />
             <Stack.Screen
               component={CloudComputerScreen}
               name="CloudComputer"
@@ -701,9 +720,12 @@ describe("opening a Home from Your Opensteers", () => {
     expect(latestOptionsByRoute.get(taskKey!)?.headerLeft?.({ canGoBack: false })).toBeNull();
   });
 
-  it("resets the root once when opening a Cloud Computer from Settings › Cloud Computer and keeps Menu on Tasks' first render", async () => {
+  function readyCloudComputer() {
+    // Settings can open the new Home once the Account has replaced the Mac.
+    harness.setSubject("account-a");
+    harness.setCloudRows();
     harness.setCloudScreen({
-      kind: "ready",
+      kind: "computer",
       computer: {
         address: "https://cloud.opensteer.example",
         browserAddress: null,
@@ -719,6 +741,104 @@ describe("opening a Home from Your Opensteers", () => {
       },
       plan: { line: "Opensteer Cloud Computer", name: "Opensteer Cloud Computer" },
     });
+  }
+
+  async function connectAgents(alreadyHome = false) {
+    readyCloudComputer();
+    if (alreadyHome) harness.setSelectionId(mockDeploymentId);
+    const { container } = await mountApp({
+      initialState: {
+        index: 2,
+        routes: [
+          alreadyHome
+            ? { name: "Home", params: { deploymentId: mockDeploymentId } }
+            : { name: "Deployments" },
+          { name: "Settings" },
+          { name: "CloudComputer" },
+        ],
+      },
+    });
+    const opening = Promise.withResolvers<void>();
+    harness.client.openDeployment.mockImplementationOnce(async (id) => {
+      // MobileClient commits its local choice before live discovery finishes.
+      harness.setSelectionId(id);
+      harness.notify();
+      await opening.promise;
+    });
+    const agents = container.querySelector<HTMLButtonElement>(
+      `button[aria-label="${cloudWords("cloud.ready.reconnect")}"]`,
+    )!;
+    await act(async () => agents.click());
+    expect(harness.client.openDeployment).toHaveBeenCalledExactlyOnceWith(mockDeploymentId);
+    return { agents, opening };
+  }
+
+  it("keeps the Connected agents destination when a new Home is selected before Open settles", async () => {
+    const { agents, opening } = await connectAgents();
+    expect(navigationRef.getCurrentRoute()?.name).toBe("CloudComputer");
+    expect(agents.disabled).toBe(true);
+    await act(async () => opening.resolve());
+    expect(navigationRef.getRootState()?.routes).toMatchObject([
+      { name: "Home", params: { deploymentId: mockDeploymentId } },
+      { name: "SettingsExternalAgents", params: { deploymentId: mockDeploymentId } },
+    ]);
+  });
+
+  it("preserves the Settings stack when Connected agents belongs to the current Home", async () => {
+    const { opening } = await connectAgents(true);
+    await act(async () => opening.resolve());
+    expect(navigationRef.getRootState()?.routes.map(({ name }) => name)).toEqual([
+      "Home",
+      "Settings",
+      "CloudComputer",
+      "SettingsExternalAgents",
+    ]);
+    await act(async () => navigationRef.goBack());
+    expect(navigationRef.getCurrentRoute()?.name).toBe("CloudComputer");
+  });
+
+  it("doesn't reopen Connected agents after leaving Settings and coming back", async () => {
+    const { opening } = await connectAgents(true);
+    await act(async () => navigationRef.navigate("Settings"));
+    await act(async () => navigationRef.goBack());
+    expect(navigationRef.getCurrentRoute()?.name).toBe("CloudComputer");
+    await act(async () => opening.resolve());
+    expect(navigationRef.getCurrentRoute()?.name).toBe("CloudComputer");
+  });
+
+  it("keeps Connect available to retry when Open fails after local selection", async () => {
+    const { agents, opening } = await connectAgents();
+    await act(async () => opening.reject(new Error("session unavailable")));
+    expect(navigationRef.getCurrentRoute()?.name).toBe("CloudComputer");
+    expect(agents.disabled).toBe(false);
+    await act(async () => agents.click());
+    expect(navigationRef.getCurrentRoute()?.name).toBe("SettingsExternalAgents");
+  });
+
+  it.each(["owner", "Home"] as const)(
+    "drops a pending Connect when the %s changes",
+    async (change) => {
+      const { opening } = await connectAgents();
+      const selected =
+        change === "Home" ? "dep_00000000-0000-4000-8000-000000000002" : mockDeploymentId;
+      await act(async () => {
+        if (change === "owner") harness.setSubject("account-b");
+        harness.setSelectionId(selected);
+        harness.notify();
+      });
+      expect(navigationRef.getCurrentRoute()).toMatchObject({
+        name: "Home",
+        params: { deploymentId: selected },
+      });
+      await act(async () => opening.resolve());
+      expect(navigationRef.getRootState()?.routes).toMatchObject([
+        { name: "Home", params: { deploymentId: selected } },
+      ]);
+    },
+  );
+
+  it("resets the root once when opening a Cloud Computer from Settings › Cloud Computer and keeps Menu on Tasks' first render", async () => {
+    readyCloudComputer();
     const { container, initialLeadingByRoute, resetRootSpy } = await mountApp({
       initialState: {
         index: 2,
@@ -731,6 +851,7 @@ describe("opening a Home from Your Opensteers", () => {
       `button[aria-label="${cloudWords("cloud.ready.open")}"]`,
     );
     expect(openButton, "Open button must be on Settings › Cloud Computer").not.toBeNull();
+    expect(openButton!.disabled).toBe(false);
 
     await act(async () => {
       openButton!.click();

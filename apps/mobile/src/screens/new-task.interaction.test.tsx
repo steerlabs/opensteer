@@ -52,6 +52,7 @@ const harness = vi.hoisted(() => ({
   deploymentId: "",
   drafts: null as ThreadDraftStore | null,
   hostClient: null as MockHostClient | null,
+  navigate: vi.fn(),
 }));
 
 vi.mock(
@@ -150,7 +151,7 @@ vi.mock("../thread/composer-bar.js", () => ({
   ComposerGlyph: () => null,
   composerLaneHeight: 48,
 }));
-vi.mock("../thread/composer-pills.js", () => ({ ComposerPills: () => null }));
+vi.mock("../thread/settings/engine-mark.js", () => ({ EngineMark: () => null }));
 vi.mock("../thread/usage-notice.js", () => ({ UsageNotice: () => null }));
 vi.mock("../thread/shelf/composer-shelf.js", () => ({ ComposerShelf: () => null }));
 vi.mock("../thread/shelf/place-sheet.js", () => ({ PlaceSheet: () => null }));
@@ -183,7 +184,7 @@ vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => true,
   useNavigation: () => ({
     addListener: () => () => undefined,
-    navigate: vi.fn(),
+    navigate: harness.navigate,
   }),
 }));
 vi.mock("expo-haptics", () => ({
@@ -271,6 +272,7 @@ afterEach(() => {
   harness.presents.clear();
   harness.drafts = null;
   harness.hostClient = null;
+  harness.navigate.mockReset();
   document.body.replaceChildren();
   vi.restoreAllMocks();
 });
@@ -312,7 +314,24 @@ async function loadHome(suggestions?: MockHostClientOptions["suggestions"]) {
       );
     });
 
-  return { container, deploymentId, drafts, host, render, snapshot };
+  return { container, deploymentId, drafts, host, render, snapshot, view };
+}
+
+function attachOutbox(host: MockHostClient, drafts: ThreadDraftStore) {
+  const outboxRecords = new Map<string, string>();
+  initializeMessageOutbox(host, {
+    storage: createMessageOutboxStorage({
+      read: async (key) => outboxRecords.get(key) ?? null,
+      write: async (key, value) => {
+        outboxRecords.set(key, value);
+      },
+      remove: async (key) => {
+        outboxRecords.delete(key);
+      },
+    }),
+    drafts: { restore: (scope, entry) => drafts.restoreMessage(scope, entry) },
+    legacy: drafts.legacyMessages,
+  });
 }
 
 /** The `+` menu's choices, one row each, as the bar hands them to the system menu. */
@@ -323,6 +342,59 @@ function plusMenu(): readonly MenuOption[] {
 }
 
 describe("NewTaskPane computer selection", () => {
+  it.each([
+    { allowed: true, interactive: true, offer: true },
+    { allowed: false, interactive: true, offer: false },
+    { allowed: true, interactive: false, offer: false },
+  ])(
+    "guides sign-in on the chosen Linux workspace (allowed $allowed, interactive $interactive)",
+    async ({ allowed, interactive, offer }) => {
+      const { container, deploymentId, host, render, snapshot } = await loadHome();
+      const linux = snapshot.environments.find((env) => env.name === "Alex's MacBook Pro")!;
+      linux.name = "Linux workspace";
+      linux.harnessAuthenticationAllowed = allowed;
+      linux.harnessCatalogs = linux.harnessCatalogs.map((catalog): typeof catalog => ({
+        connections: [],
+        detail: "Sign in required",
+        driverKind: catalog.driverKind,
+        harnessInstanceId: catalog.harnessInstanceId,
+        models: [],
+        setupMethods: interactive
+          ? [{ kind: "device-code", label: "Sign in", methodId: "device-code" }]
+          : [],
+        status: "authentication-required",
+      }));
+      const create = vi.spyOn(host, "createThread");
+      await render();
+      expect(harness.composerProps?.execution.runnable.length).toBeGreaterThan(0);
+      await act(async () =>
+        plusMenu()
+          .find((row) => row.id === linux.id)!
+          .onPress(),
+      );
+      expect(harness.composerProps?.blocker?.choose).toBe(false);
+      expect(harness.composerProps?.selectionLabel).toBe("Choose AI");
+      if (offer) {
+        expect(container.textContent).toContain("Choose AI to sign in on Linux workspace");
+        expect(container.textContent).not.toContain("computer or the web");
+        await act(async () => container.querySelector("textarea")!.focus());
+        await act(async () =>
+          container
+            .querySelector<HTMLElement>('[aria-label^="AI:"][aria-label*="Choose AI"]')!
+            .click(),
+        );
+        expect(harness.navigate).toHaveBeenCalledWith("NewThread", {
+          deploymentId,
+          environmentId: linux.id,
+        });
+      } else {
+        expect(container.textContent).not.toContain("Choose AI to sign in");
+        expect(container.textContent).toContain("computer or the web");
+      }
+      expect(create).not.toHaveBeenCalled();
+    },
+  );
+
   it("offers the computers in the composer's + menu, one line each, the chosen one checked", async () => {
     const { container, render, snapshot } = await loadHome();
     await render();
@@ -385,20 +457,7 @@ describe("NewTaskPane computer selection", () => {
       }),
     });
 
-    const outboxRecords = new Map<string, string>();
-    initializeMessageOutbox(host, {
-      storage: createMessageOutboxStorage({
-        read: async (key) => outboxRecords.get(key) ?? null,
-        write: async (key, value) => {
-          outboxRecords.set(key, value);
-        },
-        remove: async (key) => {
-          outboxRecords.delete(key);
-        },
-      }),
-      drafts: { restore: (scope, entry) => drafts.restoreMessage(scope, entry) },
-      legacy: drafts.legacyMessages,
-    });
+    attachOutbox(host, drafts);
     const createThreadSpy = vi.spyOn(host, "createThread");
     // Hold rememberExecution so the live snapshot still remembers Home when Send runs.
     vi.spyOn(host, "rememberExecution").mockImplementation(
@@ -782,4 +841,302 @@ describe("NewTaskPane drawn as Home", () => {
     expect(harness.composerProps?.tabDock).toBe(false);
     expect(harness.composerProps?.list).toBeUndefined();
   });
+});
+
+it("offers wake on the main Cloud Computer without a pick and respects a subsequent revocation", async () => {
+  const { host, container, render, snapshot, view } = await loadHome();
+  const main = snapshot.environments.find((e) => e.kind === "main")!;
+  snapshot.environments.splice(0, snapshot.environments.length, main);
+  main.managedWorkspace = true;
+  main.can = { executeTasks: false, wakeWorkspace: true };
+  host.setEnvironmentConnected(main.id, false);
+  const wake = vi
+    .fn<(typeof host.rpc)["machines.wakeWorkspace"]>()
+    .mockResolvedValue({ ok: true, data: {} });
+  Object.defineProperty(host.rpc, "machines.wakeWorkspace", { configurable: true, value: wake });
+  const create = vi.spyOn(host, "createThread");
+  await render();
+  await act(async () => harness.composerProps!.onChangeText("Read the project"));
+  expect(wake).not.toHaveBeenCalled();
+  expect(container.textContent).toContain("can incur charges");
+  const button = [...container.querySelectorAll<HTMLElement>('[role="button"]')].find(
+    (node) => node.textContent === "Wake computer",
+  );
+  await act(async () => button!.click());
+  expect(wake).toHaveBeenCalledExactlyOnceWith({ environmentId: main.id });
+  expect(container.textContent).toContain("Waking your computer");
+  await act(async () => view.render(null));
+  host.getSnapshot().environments[0]!.can = { executeTasks: false };
+  await render();
+  expect(harness.composerProps?.text).toBe("Read the project");
+  expect(container.textContent).toContain("no longer available");
+  expect(container.textContent).not.toContain("Use Mac mini");
+  expect(container.textContent).not.toContain("Wake computer");
+  expect(wake).toHaveBeenCalledTimes(1);
+  expect(create).not.toHaveBeenCalled();
+});
+
+it.each(["ready", "edited", "revoked", "left screen"])(
+  "guards a mobile Wake and send while the Cloud Computer reconnects (%s)",
+  async (outcome) => {
+    const { host, container, render, snapshot, drafts, deploymentId, view } = await loadHome();
+    const main = snapshot.environments.find((e) => e.kind === "main")!;
+    const account = snapshot.harnesses.find((candidate) => candidate.environmentId === main.id)!;
+    const model = main.harnessCatalogs.find(
+      (row) => row.harnessInstanceId === account.id && row.status === "ready",
+    )!.models[0]!;
+    await host.rememberExecution({
+      selection: ExecutionSelectionSchema.parse({
+        environmentId: main.id,
+        harnessInstanceId: account.id,
+        modelSelection: { modelId: model.modelId, providerId: model.providerId, options: {} },
+      }),
+    });
+    const environment = host.getSnapshot().environments.find((e) => e.id === main.id)!;
+    environment.managedWorkspace = true;
+    environment.can = { executeTasks: false, wakeWorkspace: true };
+    host.setEnvironmentConnected(main.id, false);
+    const wake = vi
+      .fn<(typeof host.rpc)["machines.wakeWorkspace"]>()
+      .mockResolvedValue({ ok: true, data: {} });
+    Object.defineProperty(host.rpc, "machines.wakeWorkspace", { configurable: true, value: wake });
+    const create = vi.spyOn(host, "createThread");
+    attachOutbox(host, drafts);
+    await render();
+    const saved = () =>
+      drafts.readSavedDraft(deploymentId, snapshot.user!.id, newTaskDraftKey(homeDraftId));
+    await act(async () => harness.composerProps!.onChangeText("Run the tests"));
+    await vi.waitFor(async () => expect((await saved())?.text).toBe("Run the tests"));
+    expect(wake).not.toHaveBeenCalled();
+    expect(container.textContent).toContain(model.modelId);
+    expect(harness.composerProps?.sendLabel).toBe("Wake and send");
+    expect(harness.composerProps?.blocker).toBeNull();
+    await act(async () => harness.composerProps!.onSend(null, "Run the tests"));
+    await vi.waitFor(() =>
+      expect(wake).toHaveBeenCalledExactlyOnceWith({ environmentId: main.id }),
+    );
+    expect(create).not.toHaveBeenCalled();
+    if (outcome === "left screen") await act(async () => view.render(null));
+    if (outcome === "edited") {
+      await act(async () => harness.composerProps!.onChangeText("Different words"));
+      await vi.waitFor(async () => expect((await saved())?.text).toBe("Different words"));
+    }
+    await act(async () => {
+      host.getSnapshot().environments.find((e) => e.id === main.id)!.can = {
+        executeTasks: outcome !== "revoked",
+      };
+      host.setEnvironmentConnected(main.id, true);
+    });
+    if (outcome === "ready") {
+      await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+      expect(create).toHaveBeenCalledWith(
+        expect.objectContaining({ environmentId: main.id, harnessInstanceId: account.id }),
+        expect.anything(),
+      );
+    } else {
+      if (outcome === "left screen") await render();
+      await vi.waitFor(() => expect(harness.composerProps?.sending).toBe(false));
+      expect((await saved())?.text).toBe(
+        outcome === "edited" ? "Different words" : "Run the tests",
+      );
+      expect(create).not.toHaveBeenCalled();
+    }
+    expect(wake).toHaveBeenCalledTimes(1);
+  },
+);
+
+async function workspacePicker(state: "sleeping" | "online" = "sleeping") {
+  const home = await loadHome();
+  const { host, snapshot } = home;
+  const environment = snapshot.environments.find((e) => e.name === "Alex's MacBook Pro")!;
+  const { id } = environment;
+  if (state === "online") environment.managedWorkspace = true;
+  else {
+    // An older Home has only the wake capability, and only while disconnected.
+    environment.can = { executeTasks: false, wakeWorkspace: true };
+    host.setEnvironmentConnected(id, false);
+  }
+  const wake = vi
+    .fn<(typeof host.rpc)["machines.wakeWorkspace"]>()
+    .mockResolvedValue({ ok: true, data: {} });
+  Object.defineProperty(host.rpc, "machines.wakeWorkspace", { configurable: true, value: wake });
+  const create = vi.spyOn(host, "createThread");
+  await home.render();
+  return { ...home, create, id, wake };
+}
+
+it("keeps an online workspace pick when Linux sleeps with the draft closed", async () => {
+  const { container, host, snapshot, deploymentId, drafts, render, view, id, wake, create } =
+    await workspacePicker("online");
+  await act(async () =>
+    plusMenu()
+      .find((option) => option.id === id)!
+      .onPress(),
+  );
+  await act(async () => harness.composerProps!.onChangeText("Check the Linux checkout"));
+  expect(harness.composerProps?.execution.selection?.environmentId).toBe(id);
+  expect(container.textContent).not.toContain("Wake Linux");
+  const draft = await drafts.readSavedDraft(
+    deploymentId,
+    snapshot.user!.id,
+    newTaskDraftKey(homeDraftId),
+  );
+  expect(draft?.workspaceTarget?.environmentId).toBe(id);
+  await act(async () => view.render(null));
+  host.getSnapshot().environments.find((item) => item.id === id)!.can = {
+    executeTasks: false,
+    wakeWorkspace: true,
+  };
+  host.setEnvironmentConnected(id, false);
+  // Before Home answers, the saved view knows the draft but cannot judge its target.
+  await render(undefined, snapshot.user!.id);
+  expect(harness.composerProps?.text).toBe("Check the Linux checkout");
+  expect(container.textContent).not.toContain("different sign-in");
+  expect(container.textContent).not.toContain("Wake Linux");
+  await render();
+  expect(harness.composerProps?.execution.environmentId).toBe(id);
+  expect(harness.composerProps?.blocker?.choose).toBe(false);
+  expect(container.textContent).toContain("Wake Linux");
+  expect(harness.composerProps?.text).toBe("Check the Linux checkout");
+  expect(wake).not.toHaveBeenCalled();
+  expect(create).not.toHaveBeenCalled();
+});
+
+it.each(["ready", "slept after pick", "unlinked", "switch"] as const)(
+  "keeps an unsent Linux draft targeted over a remount (%s)",
+  async (outcome) => {
+    const { container, host, snapshot, deploymentId, drafts, render, view, id, wake, create } =
+      await workspacePicker();
+    const key = newTaskDraftKey(homeDraftId);
+    const saved = () => drafts.readSavedDraft(deploymentId, snapshot.user!.id, key);
+    const pick = () =>
+      plusMenu()
+        .find((option) => option.id === id)!
+        .onPress();
+    const type = () => harness.composerProps!.onChangeText("Check this branch");
+    if (outcome === "slept after pick") {
+      await act(async () => {
+        host.getSnapshot().environments.find((env) => env.id === id)!.can = { executeTasks: true };
+        host.setEnvironmentConnected(id, true);
+      });
+      await act(async () => pick());
+      await act(async () => type());
+      expect((await saved())?.workspaceTarget).toBeUndefined();
+      await act(async () => {
+        host.getSnapshot().environments.find((env) => env.id === id)!.can = {
+          executeTasks: false,
+          wakeWorkspace: true,
+        };
+        host.setEnvironmentConnected(id, false);
+      });
+    } else if (outcome === "ready") {
+      await act(async () => pick());
+      await act(async () => type());
+    } else {
+      await act(async () => type());
+      await act(async () => pick());
+    }
+    if (outcome !== "slept after pick")
+      await act(async () => {
+        expect((await saved())?.workspaceTarget?.environmentId).toBe(id);
+      });
+    const pressButton = (label: string) =>
+      [...container.querySelectorAll<HTMLElement>('[role="button"]')]
+        .find((button) => button.textContent === label)!
+        .click();
+    await act(async () => pressButton("Wake Linux"));
+    expect(wake).toHaveBeenCalledExactlyOnceWith({ environmentId: id });
+    expect((await saved())?.workspaceTarget?.environmentId).toBe(id);
+    await act(async () => view.render(null));
+    if (outcome === "unlinked")
+      host.getSnapshot().environments.find((env) => env.id === id)!.can = { executeTasks: false };
+    await render();
+    expect(harness.composerProps?.blocker?.choose).toBe(false);
+    expect(harness.composerProps?.execution.environmentId).toBe(id);
+    expect((await saved())?.text).toBe("Check this branch");
+    const reconnects = outcome === "ready" || outcome === "slept after pick";
+    if (reconnects) {
+      await act(async () => {
+        host.getSnapshot().environments.find((env) => env.id === id)!.can = { executeTasks: true };
+        host.setEnvironmentConnected(id, true);
+      });
+      expect(harness.composerProps?.execution.selection?.environmentId).toBe(id);
+      expect(harness.composerProps?.blocker).toBeNull();
+    } else {
+      const main = snapshot.environments.find((env) => env.kind === "main")!;
+      if (outcome === "unlinked") {
+        expect(container.textContent).toContain("Linux workspace is no longer available");
+        await act(async () => pressButton("Use Mac mini"));
+      } else {
+        await act(async () =>
+          plusMenu()
+            .find((row) => row.id === main.id)!
+            .onPress(),
+        );
+      }
+      expect(harness.composerProps?.execution.environmentId).toBe(main.id);
+      expect((await saved())?.workspaceTarget).toBeUndefined();
+      expect((await saved())?.text).toBe("Check this branch");
+    }
+    expect(wake).toHaveBeenCalledTimes(1);
+    expect(create).not.toHaveBeenCalled();
+    if (reconnects) {
+      attachOutbox(host, drafts);
+      await act(async () => {
+        harness.composerProps!.onSend(null, "Check this branch");
+      });
+      await vi.waitFor(() =>
+        expect(create).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ environmentId: id }),
+          expect.anything(),
+        ),
+      );
+      expect((await saved())?.workspaceTarget).toBeUndefined();
+      expect(wake).toHaveBeenCalledTimes(1);
+    }
+  },
+);
+
+it("allows a timed-out wake to be retried without creating a task or reversing a manual stop", async () => {
+  const { container, id, wake, create } = await workspacePicker();
+  wake.mockResolvedValue({
+    ok: false,
+    error: { code: "conflict", reason: "workspace-stopped", retryable: false, message: "Stopped." },
+  });
+  const late = Promise.withResolvers<Awaited<ReturnType<typeof wake>>>();
+  wake.mockReturnValueOnce(late.promise);
+  const row = plusMenu().find((choice) => choice.id === id)!;
+  expect(row.label).toContain("Wake if asleep");
+  await act(async () => row.onPress());
+  expect(wake).not.toHaveBeenCalled();
+  expect(container.textContent).toContain("can incur charges");
+  const button = [...container.querySelectorAll<HTMLElement>("*")].find(
+    (node) => node.textContent === "Wake Linux",
+  );
+  expect(button).toBeDefined();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await act(async () => button!.click());
+    expect(wake).toHaveBeenCalledExactlyOnceWith({ environmentId: id });
+    await act(async () => {
+      vi.advanceTimersByTime(180_000);
+    });
+    expect(container.textContent).toContain("Linux hasn't connected");
+    expect(container.textContent).toContain("Opensteer Cloud Computer");
+    expect(wake).toHaveBeenCalledTimes(1);
+    const retry = [...container.querySelectorAll<HTMLElement>("*")].find(
+      (node) => node.textContent === "Try again",
+    );
+    await act(async () => retry!.click());
+    expect(wake).toHaveBeenCalledTimes(2);
+    expect(wake).toHaveBeenLastCalledWith({ environmentId: id });
+    expect(container.textContent).toContain("Linux was stopped manually");
+    await act(async () => late.resolve({ ok: true, data: {} }));
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(container.textContent).toContain("Linux was stopped manually");
+  expect(container.textContent).toContain("Start Linux");
+  expect(create).not.toHaveBeenCalled();
+  expect(harness.composerProps?.blocker?.choose).toBe(false);
 });

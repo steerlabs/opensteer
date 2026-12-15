@@ -1,3 +1,10 @@
+import type { WorkspaceProvider } from "./workspace-provider.js";
+import type {
+  LinuxSshWakeRequest,
+  LinuxWorkspaceChangeRequest,
+  WorkspacePermitCheck,
+  WorkspaceWake,
+} from "@opensteer/control-plane-protocol";
 import { keepsLease } from "../main-computer/lease.js";
 import { cancelAndRefundCheckout } from "./checkout-compensation.js";
 import {
@@ -5,7 +12,7 @@ import {
   CloudComputerDeletionUnsettled,
   type CloudComputerDeletionStep,
 } from "./billing-error.js";
-import { freeBackupTargets } from "./backup-capacity.js";
+import { freeBackupTargets, freeComputerSlots, lockSnapshotCapacity } from "./backup-capacity.js";
 import { cloudComputerSetupFailure } from "../server/events.js";
 import {
   problemTable,
@@ -27,10 +34,13 @@ import {
   type CloudComputerTransferNotHoldingRequest,
   type ManagedHomeClaimReceipt,
   CloudComputerBootReleaseSchema,
+  type CloudComputerSharedReadiness,
   CloudComputerBrowserPoolNetworkSchema,
   cloudComputerReadinessDeadline,
   CloudComputerBootResponseSchema,
   CloudComputerDesiredSchema,
+  CloudComputerTimeZoneSchema,
+  LinuxWorkspaceSchema,
   CloudComputerManagedHomeSchema,
   CloudComputerEgressAddressSchema,
   type CloudComputerPreparationStep,
@@ -48,7 +58,7 @@ import {
   type CloudComputerBootCompleteRequest,
   type CloudComputerCheck,
   type CloudComputerBootRequest,
-  type CloudComputerBootResponse,
+  type CloudComputerNegotiatedBoot,
   type CloudComputerDesired,
   type CloudComputerId,
   accountOpensteerCapacity,
@@ -148,7 +158,7 @@ export type CloudComputerFinding =
     }
   | {
       readonly event: "account.pool.low";
-      readonly pool: "backup" | "egress";
+      readonly pool: "backup" | "egress" | "computer";
       readonly free: number;
     };
 
@@ -170,6 +180,7 @@ export interface CloudComputerClaimJob {
 export class CloudComputerClaimSupersededError extends Error {}
 
 interface StoreOptions {
+  readonly workspaces?: WorkspaceProvider;
   readonly config: CloudComputerConfig;
   readonly accountOrigin: URL;
   /** The account's portal, which every Home it boots links to; sent only when it is HTTPS. */
@@ -196,6 +207,8 @@ export class CloudComputerStore {
   readonly #now: () => Date;
   readonly #pool: BrowserPoolStore;
   #offerValid = false;
+  #newPlacements = false;
+  #nextWorkspaceWarningAt = 0;
 
   constructor(database: Database, options: StoreOptions) {
     this.#db = database;
@@ -217,12 +230,13 @@ export class CloudComputerStore {
   }
 
   get plan() {
-    return { ...this.#options.config.plan, interval: this.#options.config.interval };
+    const { plan, interval, personalLinux } = this.#options.config;
+    return { ...plan, interval, ...(personalLinux ? { personalLinux } : {}) };
   }
 
   /** The plan a checkout would sell now, or null while Stripe hasn't confirmed the offer. */
   get offer() {
-    return this.#offerValid ? this.plan : null;
+    return this.#offerValid && this.#newPlacements ? this.plan : null;
   }
 
   #vault(project = this.#options.config.backupKeyProject): BackupKeyVault {
@@ -235,12 +249,47 @@ export class CloudComputerStore {
     return new SecretManagerBackupKeyVault(project);
   }
 
+  async #servingSharedHome() {
+    const { domain, appsDomain, release } = this.#options.config;
+    const profile: CloudComputerSharedReadiness = {
+      domain,
+      appsDomain: appsDomain ?? null,
+      release: { version: release.version, images: release.images },
+    };
+    const now = this.#now();
+    const observed = await sql`select 1 from cloud_computer_provisioner_lease
+      where singleton and expires_at > ${now} and pool_network is not null
+        and shared_ready_until > ${now} and shared_profile = ${JSON.stringify(profile)}::jsonb`.execute(
+      this.#db,
+    );
+    return observed.rows.length === 1;
+  }
+
+  async #canPlacePersonalComputer() {
+    const { snapshotCapacity, personalLinux } = this.#options.config;
+    if (!personalLinux) return true;
+    const provider = this.#options.workspaces;
+    if (
+      !snapshotCapacity ||
+      !provider?.setupPersonalLinux ||
+      !provider.verifyPermit ||
+      !provider.wake ||
+      !(await provider.checkPersonalLinuxCapacity?.(snapshotCapacity)) ||
+      !(await this.#servingSharedHome())
+    ) {
+      return false;
+    }
+    return true;
+  }
+
   async checkOffer(): Promise<void> {
-    this.#vault();
     try {
+      // Snapshot-backed Homes never issue a repository encryption key.
+      if (this.#options.config.snapshotCapacity === undefined) this.#vault();
       await this.#options.stripe.validateOffer(this.#options.config.stripePriceId, this.plan);
       await this.#options.stripe.validatePortal(this.#options.config.stripePortalConfigurationId);
       this.#offerValid = true;
+      this.#newPlacements = await this.#canPlacePersonalComputer().catch(() => false);
     } catch (error) {
       this.#offerValid = false;
       throw error;
@@ -258,13 +307,19 @@ export class CloudComputerStore {
     return Boolean(completed);
   }
 
-  async checkout(accountId: ControlPlaneAccountId, requestId: string) {
+  async checkout(
+    accountId: ControlPlaneAccountId,
+    requestId: string,
+    personalLinux = false,
+    timeZone?: string,
+  ) {
     if (!this.#offerValid)
       throw new ControlPlaneError(
         "unavailable",
         "Cloud Computer checkout is not available right now",
         { reason: "cloud-computer-sales-not-open" },
       );
+    const canPlace = await this.#canPlacePersonalComputer().catch(() => false);
     const previous = await this.#db
       .selectFrom("cloudComputerCheckouts")
       .selectAll()
@@ -276,8 +331,11 @@ export class CloudComputerStore {
     }
     const outcome = await this.#db.transaction().execute(async (tx) => {
       const now = this.#now();
-      // The Account's one Opensteer slot is reserved here, before payment, never after.
+      // Acquire both advisory locks before any account row. Hold them through
+      // the reservation only, then release them before contacting Stripe.
+      const capacity = this.#options.config.snapshotCapacity;
       await lockAccountDeploymentCapacity(tx, accountId);
+      if (capacity !== undefined) await lockSnapshotCapacity(tx);
       if (!(await lockOwner(tx, accountId, now))) throw missing();
       const attempts = tx
         .selectFrom("cloudComputerCheckouts")
@@ -294,6 +352,18 @@ export class CloudComputerStore {
         .where("accountId", "=", accountId)
         .where("tombstonedAt", "is", null)
         .executeTakeFirst();
+      // Record the product the buyer accepted, including on a payment that
+      // finishes after a rollout. A renewal keeps its original architecture.
+      const purchaseMode =
+        replay?.personalLinux ?? existing?.personalLinux ?? Boolean(this.plan.personalLinux);
+      if (purchaseMode !== personalLinux)
+        throw new ControlPlaneError(
+          "conflict",
+          "The Cloud Computer offer changed. Refresh to review it before checkout.",
+          {
+            reason: "cloud-computer-checkout-unavailable",
+          },
+        );
       if (replay?.status === "completed" && replay.url && !existing?.deletionRequestedAt)
         return { url: replay.url };
       if (replay?.status === "completed" || replay?.status === "refunded" || replay?.paidAt)
@@ -311,6 +381,7 @@ export class CloudComputerStore {
           reason: "cloud-computer-already-exists",
         });
       if (!replay) {
+        if (!existing && !canPlace) throw noComputerCapacity();
         const open = await attempts.where("status", "=", "open").executeTakeFirst();
         if (open)
           throw new ControlPlaneError("conflict", "You already have a checkout in progress.", {
@@ -323,23 +394,16 @@ export class CloudComputerStore {
           existing,
           now,
         );
-        if (!existing) {
-          const target = await tx
-            .selectFrom("cloudComputerBackupTargets")
+        if (!existing && capacity !== undefined) {
+          if ((await freeComputerSlots(tx, capacity)) === 0) throw noComputerCapacity();
+        } else if (!existing) {
+          const target = await freeBackupTargets(tx)
             .select("id")
-            .where("computerId", "is", null)
-            .where("checkoutKey", "is", null)
-            .where("needsRotation", "=", false)
             .orderBy("id")
             .forNoKeyUpdate()
             .skipLocked()
             .executeTakeFirst();
-          if (!target)
-            throw new ControlPlaneError(
-              "unavailable",
-              "Cloud Computer checkout is not available right now",
-              { reason: "cloud-computer-no-capacity" },
-            );
+          if (!target) throw noComputerCapacity();
           await tx
             .updateTable("cloudComputerBackupTargets")
             .set({ checkoutKey: checkoutKey(accountId, requestId) })
@@ -359,6 +423,14 @@ export class CloudComputerStore {
             createdAt: now,
             lastStripeAttemptAt: now,
             targetComputerId: existing?.id ?? null,
+            personalLinux: purchaseMode,
+            // Record a clock only on the original order. Retrying from a different
+            // device, renewing or resuming must never change the computer's defaults.
+            timeZone:
+              purchaseMode && !existing && timeZone
+                ? CloudComputerTimeZoneSchema.parse(timeZone)
+                : null,
+            diskSnapshots: existing?.diskSnapshots ?? capacity !== undefined,
             adoptDeploymentId: adopts ?? null,
             expiresAt,
             returnUrl: this.#options.returnUrl?.toString() ?? null,
@@ -507,7 +579,7 @@ export class CloudComputerStore {
       }
       if (session.status === "expired" || (session.status === "complete" && !row.paidAt)) {
         await write
-          .set({ status: "expired", stripeSessionId: session.id, url: null })
+          .set({ status: "expired", timeZone: null, stripeSessionId: session.id, url: null })
           .executeTakeFirst();
         await releaseCheckoutTarget(tx, accountId, requestId);
       } else {
@@ -631,7 +703,7 @@ export class CloudComputerStore {
       if (event.operation === "expired") {
         if (attempt.paidAt) return;
         await writeAttempt
-          .set({ status: "expired", stripeSessionId: checkout.id, url: null })
+          .set({ status: "expired", timeZone: null, stripeSessionId: checkout.id, url: null })
           .executeTakeFirst();
         await releaseCheckoutTarget(tx, accountId, requestId);
         return;
@@ -641,7 +713,9 @@ export class CloudComputerStore {
       await writeAttempt.set({ paidAt, stripeSessionId: checkout.id }).executeTakeFirst();
       const refund = async () => {
         if (await this.#cancelAndRefund(payment, defer)) {
-          await writeAttempt.set({ status: "refunded", url: null }).executeTakeFirst();
+          await writeAttempt
+            .set({ status: "refunded", timeZone: null, url: null })
+            .executeTakeFirst();
           await releaseCheckoutTarget(tx, accountId, requestId);
         }
       };
@@ -735,7 +809,7 @@ export class CloudComputerStore {
           })
           .executeTakeFirst();
         await writeAttempt
-          .set({ status: "completed", stripeSessionId: checkout.id })
+          .set({ status: "completed", timeZone: null, stripeSessionId: checkout.id })
           .executeTakeFirst();
         await releaseCheckoutTarget(tx, accountId, requestId);
         return;
@@ -748,29 +822,32 @@ export class CloudComputerStore {
       }
       const id = CloudComputerIdSchema.parse(`cc_${randomUUID()}`);
       const billing = billingStatus(subscription);
-      const reserved = await tx
-        .selectFrom("cloudComputerBackupTargets")
-        .select("id")
-        .where("checkoutKey", "=", checkoutKey(accountId, requestId))
-        .executeTakeFirst();
-      // An ambiguously created session can complete after its original reservation was released.
-      const target =
-        reserved ??
-        (await tx
-          .selectFrom("cloudComputerBackupTargets")
-          .select("id")
-          .where("computerId", "is", null)
-          .where("checkoutKey", "is", null)
-          .where("needsRotation", "=", false)
-          .orderBy("id")
-          .executeTakeFirst());
-      if (!target) {
-        if (expired) await refund();
-        else await defer();
-        return;
+      let target: { id: string } | undefined;
+      if (!attempt.diskSnapshots) {
+        // A legacy session can complete after its original reservation was released.
+        target =
+          (await tx
+            .selectFrom("cloudComputerBackupTargets")
+            .select("id")
+            .where("checkoutKey", "=", checkoutKey(accountId, requestId))
+            .executeTakeFirst()) ??
+          (await freeBackupTargets(tx)
+            .select("id")
+            .orderBy("id")
+            .forNoKeyUpdate()
+            .skipLocked()
+            .executeTakeFirst());
+        if (!target) {
+          if (expired) await refund();
+          else await defer();
+          return;
+        }
       }
       await this.#createComputer(tx, {
         id,
+        personalLinux: attempt.personalLinux,
+        timeZone: attempt.timeZone,
+        diskSnapshots: attempt.diskSnapshots,
         accountId,
         adoptDeploymentId: owned?.id ?? null,
         billing,
@@ -781,23 +858,25 @@ export class CloudComputerStore {
         stripePriceId: attempt.stripePriceId,
         billingCurrency: attempt.currency,
       });
-      const assigned = await tx
-        .updateTable("cloudComputerBackupTargets")
-        .where("id", "=", target.id)
-        .where("computerId", "is", null)
-        .where("needsRotation", "=", false)
-        .where((eb) =>
-          eb.or([
-            eb("checkoutKey", "is", null),
-            eb("checkoutKey", "=", checkoutKey(accountId, requestId)),
-          ]),
-        )
-        .set({ computerId: id, checkoutKey: null })
-        .executeTakeFirst();
-      if (assigned.numUpdatedRows !== 1n)
-        throw new ControlPlaneError("unavailable", "The backup target was reserved concurrently");
+      if (target) {
+        const assigned = await tx
+          .updateTable("cloudComputerBackupTargets")
+          .where("id", "=", target.id)
+          .where("computerId", "is", null)
+          .where("needsRotation", "=", false)
+          .where((eb) =>
+            eb.or([
+              eb("checkoutKey", "is", null),
+              eb("checkoutKey", "=", checkoutKey(accountId, requestId)),
+            ]),
+          )
+          .set({ computerId: id, checkoutKey: null })
+          .executeTakeFirst();
+        if (assigned.numUpdatedRows !== 1n)
+          throw new ControlPlaneError("unavailable", "The backup target was reserved concurrently");
+      }
       await writeAttempt
-        .set({ status: "completed", stripeSessionId: checkout.id })
+        .set({ status: "completed", timeZone: null, stripeSessionId: checkout.id })
         .executeTakeFirst();
     });
   }
@@ -822,6 +901,9 @@ export class CloudComputerStore {
     tx: TransactionDb,
     paid: {
       id: CloudComputerId;
+      personalLinux: boolean;
+      timeZone: string | null;
+      diskSnapshots: boolean;
       accountId: ControlPlaneAccountId;
       adoptDeploymentId?: string | null;
       billing: BillingStatus;
@@ -847,12 +929,15 @@ export class CloudComputerStore {
         stripeSubscriptionId: paid.stripeSubscriptionId,
         stripePriceId: paid.stripePriceId,
         billingCurrency: paid.billingCurrency,
-        backupKeyProject: config.backupKeyProject ?? null,
+        personalLinux: paid.personalLinux,
+        timeZone: paid.timeZone,
+        diskSnapshots: paid.diskSnapshots,
+        backupKeyProject: paid.diskSnapshots ? null : (config.backupKeyProject ?? null),
         generation: 1,
         state: paid.billing === "active" ? "active" : "suspended",
         hostname: `${paid.id.replace("_", "-")}.${config.domain}`,
         region: config.region,
-        serverType: config.serverType,
+        serverType: paid.personalLinux ? "shared-host-v1" : config.serverType,
         release: JSON.stringify(config.release),
         setupCodeDigest: digestSecret(setupCode),
         sealedSetupCode: cipher.seal(paid.id, 1, setupCode),
@@ -933,6 +1018,7 @@ export class CloudComputerStore {
           billingStatus: "canceled",
           renewsAt: null,
           deletedAt: now,
+          timeZone: null,
           sealedSetupCode: null,
           setupCodeDigest: null,
           updatedAt: now,
@@ -1123,9 +1209,13 @@ export class CloudComputerStore {
           minutes: minutesSince(reported),
         });
     }
-    const backup = await freeBackupTargets(db)
-      .select((eb) => eb.fn.countAll<string>().as("free"))
-      .executeTakeFirstOrThrow();
+    const capacity = this.#options.config.snapshotCapacity;
+    const backup =
+      capacity === undefined
+        ? await freeBackupTargets(db)
+            .select((eb) => eb.fn.countAll<string>().as("free"))
+            .executeTakeFirstOrThrow()
+        : { free: await freeComputerSlots(db, capacity) };
     const egress = await db
       .selectFrom("cloudComputerEgressEndpoints")
       .select((eb) => eb.fn.countAll<string>().as("free"))
@@ -1134,7 +1224,7 @@ export class CloudComputerStore {
       .where("retired", "=", false)
       .executeTakeFirstOrThrow();
     for (const [pool, { free }] of [
-      ["backup", backup],
+      [capacity === undefined ? "backup" : "computer", backup],
       ["egress", egress],
     ] as const)
       if (Number(free) < lowPoolEntries)
@@ -1422,15 +1512,34 @@ export class CloudComputerStore {
     return result.rows.length === 1;
   }
 
-  async lease(holder: string, acquire: boolean, poolNetwork?: string): Promise<boolean> {
+  async lease(
+    holder: string,
+    acquire: boolean,
+    poolNetwork?: string,
+    sharedReady?: CloudComputerSharedReadiness,
+  ): Promise<boolean> {
     const now = this.#now();
     const expires = new Date(now.getTime() + 10 * 60_000);
     const network = poolNetwork ?? null;
+    // A successful shared reconciliation is deliberately much shorter-lived
+    // than the controller lease. A failed rollout must not keep selling.
+    const readyUntil = sharedReady ? new Date(now.getTime() + 120_000) : null;
+    const profile = sharedReady ? JSON.stringify(sharedReady) : null;
     const result = acquire
       ? await sql`
-          insert into cloud_computer_provisioner_lease (singleton, holder, expires_at, pool_network)
-          values (true, ${holder}::uuid, ${expires}, ${network}::cidr)
+          insert into cloud_computer_provisioner_lease
+            (singleton, holder, expires_at, pool_network, shared_ready_until, shared_profile)
+          values (true, ${holder}::uuid, ${expires}, ${network}::cidr, ${readyUntil}::timestamptz, ${profile}::jsonb)
           on conflict (singleton) do update set
+            shared_ready_until = case
+              when excluded.shared_ready_until is not null then excluded.shared_ready_until
+              when cloud_computer_provisioner_lease.holder = excluded.holder
+                and cloud_computer_provisioner_lease.expires_at > ${now}
+                and (excluded.pool_network is null or excluded.pool_network = cloud_computer_provisioner_lease.pool_network)
+              then cloud_computer_provisioner_lease.shared_ready_until end,
+            shared_profile = case
+              when excluded.shared_profile is not null then excluded.shared_profile
+              when cloud_computer_provisioner_lease.holder = excluded.holder then cloud_computer_provisioner_lease.shared_profile end,
             holder = excluded.holder,
             expires_at = excluded.expires_at,
             pool_network = case
@@ -1458,6 +1567,17 @@ export class CloudComputerStore {
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (check.operation === "orphan") return !row || row.tombstonedAt !== null;
+      if (row?.personalLinux || check.operation === "shared") {
+        return Boolean(
+          check.operation === "shared" &&
+          row?.personalLinux &&
+          row.revision === check.revision &&
+          row.generation === check.generation &&
+          row.sharedVolumeId === check.volumeId &&
+          !row.tombstonedAt &&
+          !(row.deletionRequestedAt && row.state === "active"),
+        );
+      }
       if (check.operation === "finish-provider-write") {
         if (!row || row.tombstonedAt) return false;
         await tx
@@ -1530,7 +1650,16 @@ export class CloudComputerStore {
           row.state !== "active" ||
           write.generation !== row.generation ||
           row.pendingProviderWrites.some(({ kind }) => kind === write.kind) ||
-          (write.kind === "create" && (!needsVm(row) || !row.bootstrapDigest)) ||
+          // A rebuild is bound to the last observed VM and a verified disk.
+          // It must never mint a fresh bootstrap or rescue an unclaimed generation.
+          (write.kind === "create" &&
+            (write.serverRef
+              ? write.serverRef !== row.providerServerRef ||
+                !row.bootDiskRef ||
+                !row.bootCompletedAt ||
+                !row.deploymentId ||
+                row.dnsQuarantined
+              : !needsVm(row) || !row.bootstrapDigest)) ||
           (write.kind === "power-on" &&
             (write.serverRef
               ? write.serverRef !== row.providerServerRef
@@ -1602,7 +1731,7 @@ export class CloudComputerStore {
     });
   }
 
-  async desired(after?: CloudComputerId, limit = 100, provider?: "google") {
+  async desired(after?: CloudComputerId, limit = 100, provider?: "google" | "shared-v1") {
     let query = this.#db
       .selectFrom("cloudComputers")
       .selectAll()
@@ -1612,6 +1741,13 @@ export class CloudComputerStore {
     if (after) query = query.where("id", ">", after);
     const rows = await query.execute();
     const page = rows.slice(0, limit);
+    // Older reconcilers strip unknown fields and would try to start a
+    // dedicated VM. Never return an ambiguous or incomplete inventory.
+    if (provider !== "shared-v1" && page.some((row) => row.personalLinux))
+      throw new ControlPlaneError(
+        "conflict",
+        "This deployment requires a shared Home provisioner.",
+      );
     const computers = await Promise.all(
       page.map(async (snapshot) => {
         let row = snapshot;
@@ -1650,27 +1786,37 @@ export class CloudComputerStore {
           previousProviderServerId: row.previousProviderServerId
             ? Number(row.previousProviderServerId)
             : undefined,
-          ...(provider === "google"
+          ...(row.personalLinux
             ? {
-                providerServerRef: row.providerServerRef ?? undefined,
-                previousProviderServerRef: row.previousProviderServerRef ?? undefined,
+                ...(row.timeZone ? { timeZone: row.timeZone } : {}),
+                shared: {
+                  volumeId: row.sharedVolumeId,
+                  release: { version: row.release.version, images: row.release.images },
+                  ...(row.adoptDeploymentId ? { adoptsDeploymentId: row.adoptDeploymentId } : {}),
+                },
                 bootstrapReceiptRecorded: row.bootstrapReceiptAt !== null,
               }
-            : {}),
+            : provider
+              ? {
+                  providerServerRef: row.providerServerRef ?? undefined,
+                  previousProviderServerRef: row.previousProviderServerRef ?? undefined,
+                  bootstrapReceiptRecorded: row.bootstrapReceiptAt !== null,
+                  ...(row.diskSnapshots ? { bootDiskRef: row.bootDiskRef } : {}),
+                }
+              : {}),
           ipv6Enabled: row.ipv6Enabled,
           bootCompleted: row.bootCompletedAt !== null,
           ...(waitingToAdopt(row) ? { waitingToAdopt: true } : {}),
           ...(row.dnsQuarantined ? { dnsQuarantined: true } : {}),
           ...(row.pendingProviderWrites.length
             ? {
-                pendingProviderWrites:
-                  provider === "google"
-                    ? row.pendingProviderWrites
-                    : row.pendingProviderWrites.map((write) => {
-                        const legacy = { ...write };
-                        delete legacy.serverRef;
-                        return legacy;
-                      }),
+                pendingProviderWrites: provider
+                  ? row.pendingProviderWrites
+                  : row.pendingProviderWrites.map((write) => {
+                      const legacy = { ...write };
+                      delete legacy.serverRef;
+                      return legacy;
+                    }),
               }
             : {}),
           state: row.state,
@@ -1679,7 +1825,7 @@ export class CloudComputerStore {
             ? { appHostSuffix: this.#appHostSuffix(row)! }
             : {}),
           region: row.region,
-          serverType: provider === "google" && row.serverType === "default" ? null : row.serverType,
+          serverType: provider && row.serverType === "default" ? null : row.serverType,
           release: row.release,
           readinessStartedAt: row.readinessStartedAt.toISOString(),
           ...(row.deploymentId
@@ -1714,9 +1860,32 @@ export class CloudComputerStore {
         row.generation !== report.generation ||
         row.tombstonedAt !== null ||
         !phaseMatchesState(row.state, report.phase) ||
+        row.personalLinux !== Boolean(report.shared) ||
+        (row.personalLinux &&
+          (report.providerServerId !== null ||
+            report.providerServerRef ||
+            report.bootDiskRef ||
+            (report.phase !== "deleted" &&
+              report.shared?.volumeId !== row.sharedVolumeId &&
+              (row.sharedVolumeId ||
+                report.phase !== "booting" ||
+                !row.bootstrapDigest ||
+                row.deletionRequestedAt ||
+                row.bootCompletedAt)) ||
+            (report.phase === "ready" && (!row.sharedVolumeId || row.dnsQuarantined)))) ||
         ((report.phase === "deleted" || report.phase === "suspended") &&
           row.pendingProviderWrites.length !== 0) ||
-        (report.phase === "ready" && (!row.bootCompletedAt || !report.observedIdentity))
+        (report.phase === "ready" &&
+          (!row.bootCompletedAt ||
+            !report.observedIdentity ||
+            (row.diskSnapshots && !row.personalLinux && !report.bootDiskRef))) ||
+        (report.bootDiskRef !== undefined &&
+          (!row.diskSnapshots ||
+            // Readiness may establish the first pin. Replacing it requires
+            // an explicit, revision-fenced recovery while the Home is stopped.
+            (row.bootDiskRef !== null && report.bootDiskRef !== row.bootDiskRef) ||
+            !report.providerServerRef ||
+            report.providerServerRef !== row.providerServerRef))
       ) {
         return { recorded: false, kick: false, newlyFailed: false };
       }
@@ -1768,6 +1937,8 @@ export class CloudComputerStore {
             ? null
             : (report.providerServerId?.toString() ?? row.providerServerId),
           providerServerRef: deleted ? null : (report.providerServerRef ?? row.providerServerRef),
+          bootDiskRef: deleted ? null : (report.bootDiskRef ?? row.bootDiskRef),
+          sharedVolumeId: deleted ? null : (report.shared?.volumeId ?? row.sharedVolumeId),
           lastError,
           reportedAt: now,
           updatedAt: now,
@@ -1782,7 +1953,7 @@ export class CloudComputerStore {
           ...(deleted ? clearBootToken : {}),
           ...(row.bootstrapDigest &&
           !row.bootstrapExpiresAt &&
-          (report.providerServerId || report.providerServerRef)
+          (report.providerServerId || report.providerServerRef || report.shared?.volumeId)
             ? {
                 bootstrapExpiresAt: new Date(now.getTime() + bootstrapLifetimeMs),
                 readinessStartedAt: now,
@@ -1819,10 +1990,13 @@ export class CloudComputerStore {
       return {
         recorded: true,
         kick: ready && row.bootstrapReceiptAt === null,
+        setup:
+          ready && row.personalLinux && !row.workspaceAllocated && row.bootstrapReceiptAt !== null,
         // Said once, as the setup turns failed; the watch keeps saying it while it stays so.
         newlyFailed: phase === "failed" && row.phase !== "failed",
       };
     });
+    if (result.setup) await this.#ensurePrimaryComputer(report.id);
     if (result.recorded && report.phase === "deleted") {
       await this.#eraseBackupKey(report.id).catch(() =>
         this.#billingAttention("Cloud Computer backup key destruction is pending."),
@@ -1835,12 +2009,21 @@ export class CloudComputerStore {
     await this.#db.transaction().execute(async (tx) => {
       const row = await tx
         .selectFrom("cloudComputers")
-        .select(["vmDestroyedAt", "backupsUnreadableAt", "backupKeyProject", "browserSlotErasedAt"])
+        .select([
+          "vmDestroyedAt",
+          "backupsUnreadableAt",
+          "backupKeyProject",
+          "browserSlotErasedAt",
+          "workspaceAllocated",
+          "diskSnapshots",
+        ])
         .where("id", "=", id)
         .forNoKeyUpdate()
         .executeTakeFirst();
-      if (!row?.vmDestroyedAt || row.backupsUnreadableAt) return;
-      await this.#vault(row.backupKeyProject ?? undefined).destroy(id);
+      if (!row?.vmDestroyedAt || row.backupsUnreadableAt || row.workspaceAllocated) return;
+      // A snapshot Home reaches vmDestroyedAt only after the provider has removed
+      // every instance, disk and snapshot. It never had a repository or vault key.
+      if (!row.diskSnapshots) await this.#vault(row.backupKeyProject ?? undefined).destroy(id);
       const now = this.#now();
       const settled = row.browserSlotErasedAt !== null;
       await tx
@@ -1849,6 +2032,7 @@ export class CloudComputerStore {
         .set({
           backupKeyVersion: null,
           backupsUnreadableAt: now,
+          ...(row.diskSnapshots ? { backupObjectsRemovedAt: now } : {}),
           updatedAt: now,
           ...(settled ? { phase: "deleted", tombstonedAt: now } : {}),
         })
@@ -1942,7 +2126,8 @@ export class CloudComputerStore {
   async boot(
     id: CloudComputerId,
     input: CloudComputerBootRequest,
-  ): Promise<CloudComputerBootResponse> {
+    acceptsSnapshots = false,
+  ): Promise<CloudComputerNegotiatedBoot> {
     return this.#db.transaction().execute(async (tx) => {
       await sql`select pg_advisory_xact_lock(hashtextextended(${`cloud-computer-boot:${id}`},0))`.execute(
         tx,
@@ -1975,6 +2160,11 @@ export class CloudComputerStore {
         .executeTakeFirst();
       if (!validBoot(snapshot, id, input, this.#now()) || !snapshot.setupCodeDigest)
         throw invalidBoot();
+      if (snapshot.diskSnapshots && !acceptsSnapshots)
+        throw new ControlPlaneError(
+          "conflict",
+          "Update the Home installer before booting this disk",
+        );
       const owner = snapshot.accountId;
       if (!owner || owner !== locked?.accountId) throw invalidBoot();
       // Review C1: without it this Home would have no path to its browser, for good. The
@@ -2008,37 +2198,6 @@ export class CloudComputerStore {
           .set(credentials)
           .executeTakeFirstOrThrow();
       }
-      const { cipher } = this.#options;
-      const backup = await tx
-        .selectFrom("cloudComputerBackupTargets")
-        .selectAll()
-        .where("computerId", "=", id)
-        .executeTakeFirst();
-      if (!backup)
-        throw new ControlPlaneError("unavailable", "A backup target has not been assigned");
-      const accessKeyId = cipher.open(
-        `backup-access:${backup.id}`,
-        1,
-        backup.sealedCredentials.split(":")[0]!,
-      );
-      const secretAccessKey = cipher.open(
-        `backup-secret:${backup.id}`,
-        1,
-        backup.sealedCredentials.split(":")[1]!,
-      );
-      const vault = this.#vault(row.backupKeyProject ?? undefined);
-      const password = row.backupKeyVersion
-        ? await vault.read(id, row.backupKeyVersion)
-        : newSecret();
-      if (!row.backupKeyVersion) {
-        const backupKeyVersion = await vault.issue(id, password);
-        await tx
-          .updateTable("cloudComputers")
-          .where("id", "=", id)
-          .set({ backupKeyVersion })
-          .executeTakeFirstOrThrow();
-      }
-      const { endpoint: backupEndpoint, bucket, prefix } = backup;
       return {
         managedHome,
         ...(row.adoptDeploymentId
@@ -2056,20 +2215,58 @@ export class CloudComputerStore {
         }),
         releaseManifestUrl: this.#options.config.releaseManifestUrl,
         // Its browser runs on a pool host, which alone holds its egress password (T9).
-        browserPool: true,
+        browserPool: true as const,
         // The pool network its firewall may reach, and nothing else private.
         browserPoolNetwork: poolNetwork,
-        backup: {
-          endpoint: backupEndpoint,
-          bucket,
-          prefix,
-          accessKeyId,
-          secretAccessKey,
-          repository: `s3:${backupEndpoint}/${bucket}/${prefix}`,
-          password,
-        },
+        ...(row.diskSnapshots
+          ? { storage: "disk-snapshots" as const }
+          : { backup: await this.#repositoryCredentials(tx, row) }),
       };
     });
+  }
+
+  async #repositoryCredentials(tx: TransactionDb, row: Computer) {
+    const { id } = row;
+    const { cipher } = this.#options;
+    const backup = await tx
+      .selectFrom("cloudComputerBackupTargets")
+      .selectAll()
+      .where("computerId", "=", id)
+      .executeTakeFirst();
+    if (!backup)
+      throw new ControlPlaneError("unavailable", "A backup target has not been assigned");
+    const accessKeyId = cipher.open(
+      `backup-access:${backup.id}`,
+      1,
+      backup.sealedCredentials.split(":")[0]!,
+    );
+    const secretAccessKey = cipher.open(
+      `backup-secret:${backup.id}`,
+      1,
+      backup.sealedCredentials.split(":")[1]!,
+    );
+    const vault = this.#vault(row.backupKeyProject ?? undefined);
+    const password = row.backupKeyVersion
+      ? await vault.read(id, row.backupKeyVersion)
+      : newSecret();
+    if (!row.backupKeyVersion) {
+      const backupKeyVersion = await vault.issue(id, password);
+      await tx
+        .updateTable("cloudComputers")
+        .where("id", "=", id)
+        .set({ backupKeyVersion })
+        .executeTakeFirstOrThrow();
+    }
+    const { endpoint: backupEndpoint, bucket, prefix } = backup;
+    return {
+      endpoint: backupEndpoint,
+      bucket,
+      prefix,
+      accessKeyId,
+      secretAccessKey,
+      repository: `s3:${backupEndpoint}/${bucket}/${prefix}`,
+      password,
+    };
   }
 
   /**
@@ -2478,18 +2675,29 @@ export class CloudComputerStore {
     id: CloudComputerId,
     authorization: string | undefined,
     report: HomeHealthReport,
+    supportsWorkspace = false,
   ): Promise<ProblemCode[]> {
-    await this.#db.transaction().execute(async (tx) => {
-      await this.#requireBootedHome(tx, id, authorization, "share");
+    const setup = await this.#db.transaction().execute(async (tx) => {
+      const home = await this.#requireBootedHome(tx, id, authorization, "share");
+      const workspaceGeneration = supportsWorkspace ? home.generation : null;
       const receivedAt = this.#now();
       await tx
         .insertInto("cloudComputerHealth")
-        .values({ computerId: id, receivedAt, report: JSON.stringify(report) })
+        .values({ computerId: id, receivedAt, workspaceGeneration, report: JSON.stringify(report) })
         .onConflict((conflict) =>
-          conflict.column("computerId").doUpdateSet({ receivedAt, report: JSON.stringify(report) }),
+          conflict
+            .column("computerId")
+            .doUpdateSet({ receivedAt, workspaceGeneration, report: JSON.stringify(report) }),
         )
         .execute();
+      return (
+        supportsWorkspace &&
+        home.personalLinux &&
+        !home.workspaceAllocated &&
+        home.bootstrapReceiptAt
+      );
     });
+    if (setup) await this.#ensurePrimaryComputer(id);
     return [
       ...new Set(
         report.problems
@@ -2702,7 +2910,7 @@ export class CloudComputerStore {
     receipt: ManagedHomeClaimReceipt,
     authorityEnvelope: HostDiscoveryEnvelope,
   ): Promise<void> {
-    await this.#db.transaction().execute(async (tx) => {
+    const setup = await this.#db.transaction().execute(async (tx) => {
       await lockAccountDeploymentCapacity(tx, job.accountId);
       await tx
         .selectFrom("users")
@@ -2889,6 +3097,8 @@ export class CloudComputerStore {
             previousProviderServerRef: pinned.providerServerRef ?? pinned.previousProviderServerRef,
             providerServerId: null,
             providerServerRef: null,
+            bootDiskRef: null,
+            sharedVolumeId: null,
             ipv4: null,
             ipv6: null,
             bootCompletedAt: null,
@@ -2933,7 +3143,53 @@ export class CloudComputerStore {
         })
         .where("id", "=", row.id)
         .executeTakeFirstOrThrow();
+      return pinned.personalLinux && !pinned.workspaceAllocated;
     });
+    if (setup) await this.#ensurePrimaryComputer(job.id);
+  }
+
+  // Health, the signed claim, and readiness may arrive in any order. Each
+  // notification can finish enrollment. Use a fresh transaction so waiting
+  // on compute cannot roll back the claim, or upgrade a shared row lock.
+  async #ensurePrimaryComputer(id: CloudComputerId) {
+    const provider = this.#options.workspaces;
+    if (!provider?.setupPersonalLinux || !provider.verifyPermit || !provider.wake) return;
+    try {
+      await this.#db.transaction().execute(async (tx) => {
+        const row = await lockedComputer(tx, id);
+        if (
+          !row.personalLinux ||
+          row.workspaceAllocated ||
+          !row.accountId ||
+          !row.bootCompletedAt ||
+          !row.bootstrapReceiptAt ||
+          !row.sharedVolumeId ||
+          row.state !== "active" ||
+          row.phase !== "ready" ||
+          row.tombstonedAt ||
+          row.deletionRequestedAt ||
+          row.dnsQuarantined ||
+          row.adoptDeploymentId
+        )
+          return;
+        const supported = await tx
+          .selectFrom("cloudComputerHealth")
+          .select("computerId")
+          .where("computerId", "=", id)
+          .where("workspaceGeneration", "=", row.generation)
+          .executeTakeFirst();
+        if (!supported || !(await provider.setupPersonalLinux!(tx, id))) return;
+        await tx
+          .updateTable("cloudComputers")
+          .where("id", "=", id)
+          .set({ workspaceAllocated: true })
+          .executeTakeFirstOrThrow();
+      });
+    } catch {
+      // Future health and readiness notifications retry a failed reservation.
+      // Never include database or provider data in the public diagnostic.
+      console.warn("account.cloud_computer.personal_setup_pending");
+    }
   }
 
   async listForAccount(accountId: ControlPlaneAccountId): Promise<CloudComputerView[]> {
@@ -2943,15 +3199,23 @@ export class CloudComputerStore {
       .where("accountId", "=", accountId)
       .orderBy("createdAt", "desc")
       .execute();
-    return this.#views(rows);
+    return this.#views(rows, "read");
   }
 
   async show(id: CloudComputerId, accountId?: ControlPlaneAccountId): Promise<CloudComputerView> {
+    return this.#show(id, accountId, "read");
+  }
+
+  async #show(
+    id: CloudComputerId,
+    accountId: ControlPlaneAccountId | undefined,
+    purpose: "read" | "mutation",
+  ): Promise<CloudComputerView> {
     let query = this.#db.selectFrom("cloudComputers").selectAll().where("id", "=", id);
     if (accountId) query = query.where("accountId", "=", accountId);
     const row = await query.executeTakeFirst();
     if (!row) throw missing();
-    return (await this.#views([row]))[0]!;
+    return (await this.#views([row], purpose))[0]!;
   }
 
   async operatorList() {
@@ -2984,6 +3248,8 @@ export class CloudComputerStore {
       hostname: row.hostname,
       providerServerId: row.providerServerId,
       previousProviderServerId: row.previousProviderServerId,
+      ...(row.personalLinux ? { sharedVolumeId: row.sharedVolumeId } : {}),
+      ...(row.diskSnapshots && !row.personalLinux ? { bootDiskRef: row.bootDiskRef } : {}),
       ...(row.providerServerRef ? { providerServerRef: row.providerServerRef } : {}),
       ...(row.previousProviderServerRef
         ? { previousProviderServerRef: row.previousProviderServerRef }
@@ -3054,7 +3320,7 @@ export class CloudComputerStore {
     });
   }
 
-  async #views(rows: readonly Computer[]) {
+  async #views(rows: readonly Computer[], purpose: "read" | "mutation") {
     if (rows.length === 0) return [];
     const endpoints = await this.#db
       .selectFrom("cloudComputerEgressEndpoints")
@@ -3067,7 +3333,251 @@ export class CloudComputerStore {
       .execute();
     const assigned = new Map(endpoints.map((endpoint) => [endpoint.computerId, endpoint]));
     const now = this.#now();
-    return rows.map((row) => view(row, assigned.get(row.id), this.#options, now));
+    const views = rows.map((row) => view(row, assigned.get(row.id), this.#options, now));
+    const provider = this.#options.workspaces;
+    if (!provider) return views;
+    const eligible = views.filter((v) => v.status === "ready").map((v) => v.id);
+    if (!eligible.length) return views;
+    // Only the optional display data can fail open. An owner must still see
+    // their Home, but a failed read after a change cannot confirm its result.
+    try {
+      return await this.#workspaceViews(provider, views, eligible);
+    } catch {
+      // Provider exceptions and validation errors can contain private values.
+      const at = this.#now().getTime();
+      if (at >= this.#nextWorkspaceWarningAt) {
+        this.#nextWorkspaceWarningAt = at + 60_000;
+        console.warn("account.cloud_computer.workspace_view_unavailable");
+      }
+      if (purpose === "mutation")
+        throw new ControlPlaneError(
+          "unavailable",
+          "Couldn't confirm the result of your change. Refresh your Cloud Computer to check.",
+        );
+      return views;
+    }
+  }
+
+  async #workspaceViews(
+    provider: WorkspaceProvider,
+    views: readonly CloudComputerView[],
+    eligible: readonly CloudComputerId[],
+  ) {
+    const [workspaces, supported] = await Promise.all([
+      provider.views(eligible),
+      this.#db
+        .selectFrom("cloudComputerHealth")
+        .innerJoin("cloudComputers", "cloudComputers.id", "cloudComputerHealth.computerId")
+        .select("cloudComputerHealth.computerId")
+        .where("cloudComputerHealth.computerId", "in", eligible)
+        .whereRef("cloudComputerHealth.workspaceGeneration", "=", "cloudComputers.generation")
+        .execute(),
+    ]);
+    const connected = new Set(supported.map((x) => x.computerId));
+    return views.map((v): CloudComputerView => {
+      if (v.status !== "ready" || !workspaces.has(v.id)) return v;
+      const workspace = LinuxWorkspaceSchema.parse(workspaces.get(v.id));
+      const { device, autoWake, connectionPendingUpdate: _pending, ...sshOnly } = workspace;
+      if (!provider.sshWake || !provider.wake || !provider.verifyPermit) delete sshOnly.sshWake;
+      if (!provider.verifyPermit) return { ...v, workspace: sshOnly };
+      if (!connected.has(v.id))
+        return { ...v, workspace: { ...sshOnly, connectionPendingUpdate: true } };
+      return {
+        ...v,
+        workspace: {
+          ...sshOnly,
+          ...(device ? { device } : {}),
+          ...(autoWake && provider.wake ? { autoWake } : {}),
+        },
+      };
+    });
+  }
+
+  get workspaces() {
+    return this.#options.workspaces;
+  }
+
+  async #workspaceHome(
+    tx: TransactionDb,
+    id: CloudComputerId,
+    authorization: string | undefined,
+    input: WorkspaceWake | WorkspacePermitCheck,
+  ) {
+    const row = await this.#requireBootedHome(tx, id, authorization, "share");
+    const denied = () =>
+      new ControlPlaneError("forbidden", "This workspace connection is no longer available.");
+    if (
+      !row.accountId ||
+      !row.bootstrapReceiptAt ||
+      !row.workspaceAllocated ||
+      row.dnsQuarantined ||
+      row.tombstonedAt ||
+      row.generation !== input.generation ||
+      row.deploymentId !== input.authority.deploymentId ||
+      row.hostKeyFingerprint !== input.authority.hostKeyFingerprint ||
+      input.authority.canonicalOrigin !== "https://" + row.hostname
+    )
+      throw denied();
+    if (row.phase !== "ready") {
+      // A recovering Home can renew its lease before the next readiness report.
+      // Let it recheck queued work and active watches. Never retry a permit here.
+      if (
+        "requestId" in input &&
+        row.generationReady &&
+        (row.phase === "booting" ||
+          row.phase === "provisioning" ||
+          (row.phase === "failed" && row.lastError === cloudComputerReadinessDeadline))
+      )
+        throw new ControlPlaneError("unavailable", "This Home is starting. Try again shortly.");
+      throw denied();
+    }
+    return { subject: row.accountId, generation: row.generation, personalLinux: row.personalLinux };
+  }
+
+  async wakeWorkspace(
+    id: CloudComputerId,
+    authorization: string | undefined,
+    input: WorkspaceWake,
+  ) {
+    return this.#db.transaction().execute(async (tx) => {
+      await this.#workspaceHome(tx, id, authorization, input);
+      await this.#options.workspaces?.wake?.(tx, id, input.requestId);
+    });
+  }
+
+  async sshWake(id: CloudComputerId, input: LinuxSshWakeRequest) {
+    const provider = this.#options.workspaces;
+    if (!provider?.sshWake || !provider.wake || !provider.verifyPermit) throw missing();
+    return this.#db.transaction().execute(async (tx) => {
+      const row = await tx
+        .selectFrom("cloudComputers")
+        .select([
+          "accountId",
+          "state",
+          "phase",
+          "workspaceAllocated",
+          "generation",
+          "deletionRequestedAt",
+          "tombstonedAt",
+          "dnsQuarantined",
+          "bootCompletedAt",
+          "bootstrapReceiptAt",
+        ])
+        .where("id", "=", id)
+        .forShare()
+        .executeTakeFirst();
+      if (
+        !row?.accountId ||
+        row.state !== "active" ||
+        row.phase !== "ready" ||
+        !row.workspaceAllocated ||
+        !row.bootCompletedAt ||
+        !row.bootstrapReceiptAt ||
+        row.deletionRequestedAt ||
+        row.tombstonedAt ||
+        row.dnsQuarantined ||
+        !(await tx
+          .selectFrom("cloudComputerHealth")
+          .select("computerId")
+          .where("computerId", "=", id)
+          .where("workspaceGeneration", "=", row.generation)
+          .executeTakeFirst())
+      )
+        throw missing();
+      return provider.sshWake!(tx, id, input);
+    });
+  }
+
+  async verifyWorkspacePermit(
+    id: CloudComputerId,
+    authorization: string | undefined,
+    input: WorkspacePermitCheck,
+  ) {
+    return this.#db.transaction().execute(async (tx) => {
+      const row = await this.#workspaceHome(tx, id, authorization, input);
+      const verified = await this.#options.workspaces?.verifyPermit?.(
+        tx,
+        id,
+        row.generation,
+        input.permit,
+      );
+      if (verified !== true) {
+        throw new ControlPlaneError(
+          "forbidden",
+          "This workspace connection is no longer available.",
+        );
+      }
+      return {
+        requestId: input.permit.requestId,
+        subject: row.subject,
+        ...(row.personalLinux ? { personalLinux: true as const } : {}),
+      };
+    });
+  }
+
+  async changeWorkspace(
+    id: CloudComputerId,
+    accountId: ControlPlaneAccountId,
+    request: LinuxWorkspaceChangeRequest,
+  ) {
+    const provider = this.#options.workspaces;
+    if (!provider) throw missing();
+    await this.#db.transaction().execute(async (tx) => {
+      const row = await tx
+        .selectFrom("cloudComputers")
+        .selectAll()
+        .where("id", "=", id)
+        .where("accountId", "=", accountId)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (!row) throw missing();
+      if (
+        row.state !== "active" ||
+        row.phase !== "ready" ||
+        row.deletionRequestedAt ||
+        row.tombstonedAt ||
+        row.dnsQuarantined ||
+        !row.bootCompletedAt ||
+        !row.bootstrapReceiptAt
+      )
+        throw new ControlPlaneError("conflict", "Wait until your Cloud Computer is ready.");
+      if (row.personalLinux && !row.workspaceAllocated)
+        throw new ControlPlaneError("conflict", "Your Cloud Computer is still being set up.");
+      if (
+        request.change.kind === "ssh-wake" &&
+        (!provider.sshWake || !provider.wake || !provider.verifyPermit || !row.workspaceAllocated)
+      )
+        throw new ControlPlaneError(
+          "conflict",
+          "Wake over SSH is unavailable. Refresh and try again.",
+        );
+      if (
+        request.change.kind === "connect" ||
+        (request.change.kind === "ssh-wake" && request.change.enabled)
+      ) {
+        const supported =
+          provider.verifyPermit &&
+          (await tx
+            .selectFrom("cloudComputerHealth")
+            .select("computerId")
+            .where("computerId", "=", row.id)
+            .where("workspaceGeneration", "=", row.generation)
+            .executeTakeFirst());
+        if (!supported)
+          throw new ControlPlaneError(
+            "conflict",
+            "Wait for your Cloud Computer to update and confirm Linux support.",
+          );
+      }
+      await provider.change(tx, id, request);
+      if (!row.workspaceAllocated)
+        await tx
+          .updateTable("cloudComputers")
+          .set({ workspaceAllocated: true })
+          .where("id", "=", id)
+          .executeTakeFirstOrThrow();
+    });
+    return this.#show(id, accountId, "mutation");
   }
 
   async mutate(
@@ -3170,6 +3680,7 @@ export class CloudComputerStore {
         action === "reissue" &&
         !row.providerServerId &&
         !row.providerServerRef &&
+        !row.sharedVolumeId &&
         !row.createAttempted &&
         !row.bootCompletedAt &&
         !row.sealedHostCredential
@@ -3209,6 +3720,8 @@ export class CloudComputerStore {
           sealedSetupCode: this.#options.cipher.seal(id, generation, setupCode),
           providerServerId: null,
           providerServerRef: null,
+          bootDiskRef: null,
+          sharedVolumeId: null,
           ipv4: null,
           ipv6: null,
           deploymentId: null,
@@ -3235,6 +3748,8 @@ export class CloudComputerStore {
             .where("computerId", "=", id)
             .set({ computerId: null, needsRotation: true })
             .executeTakeFirst();
+        }
+        if (credentialsIssued && !row.diskSnapshots) {
           const candidate = await freeBackupTargets(tx)
             .select("id")
             .orderBy("id")
@@ -3341,7 +3856,7 @@ export class CloudComputerStore {
         // Keep the durable request for the next billing pass.
       }
     }
-    return this.show(id, accountId);
+    return this.#show(id, accountId, "mutation");
   }
 
   async addEgressEndpoint(endpoint: {
@@ -4157,7 +4672,10 @@ function outageBegin(
 
 function preparationSteps(row: Computer): CloudComputerPreparationStep[] {
   const machineSeen =
-    row.providerServerId !== null || row.providerServerRef !== null || row.phase === "ready";
+    row.sharedVolumeId != null ||
+    row.providerServerId !== null ||
+    row.providerServerRef !== null ||
+    row.phase === "ready";
   const opensteerReady = row.phase === "ready";
   return [
     { id: "payment", state: "done" },
@@ -4182,6 +4700,13 @@ function view(
   const deletion = deletionView(row);
   const base = {
     id: row.id,
+    ...(row.personalLinux ? { personalLinux: true as const } : {}),
+    ...(row.billingStatus === "canceled" &&
+    !row.deletionRequestedAt &&
+    !row.tombstonedAt &&
+    row.state !== "deleted"
+      ? { canResubscribe: true as const }
+      : {}),
     ...(deletion ? { deletion } : {}),
     egress,
     ...(row.deploymentId && row.hostKeyFingerprint
@@ -4322,4 +4847,14 @@ function claimFence(
     eb("deletionRequestedAt", "is", null),
     eb("tombstonedAt", "is", null),
   ]);
+}
+
+function noComputerCapacity() {
+  return new ControlPlaneError(
+    "unavailable",
+    "Cloud Computer checkout is not available right now",
+    {
+      reason: "cloud-computer-no-capacity",
+    },
+  );
 }

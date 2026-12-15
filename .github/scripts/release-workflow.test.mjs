@@ -287,7 +287,14 @@ test("read-only preflight, secret-free discovery and only stable publication app
       if (step.uses) assert.match(step.uses, /^[\w-]+\/[\w-]+@[a-f0-9]{40}$/);
       if (step.uses?.startsWith("actions/checkout@"))
         assert.equal(step.with["persist-credentials"], false);
-      if (JSON.stringify(step).includes("secrets.")) assert.equal(name, "build");
+      if (JSON.stringify(step).includes("secrets.") && name !== "build") {
+        assert.equal(name, "account");
+        assert.deepEqual(step, {
+          name: "Release the Account image",
+          env: { ACCOUNT_EXTENSION_CONFIG: "${{ secrets.ACCOUNT_EXTENSION_CONFIG }}" },
+          run: 'bash .github/scripts/deploy-account.sh --release "$SHA"',
+        });
+      }
       assert.doesNotMatch(step.run ?? "", /\$\{\{\s*(inputs\.|github\.ref)/);
     }
   }
@@ -295,6 +302,12 @@ test("read-only preflight, secret-free discovery and only stable publication app
   // A Beta must never reach people before the Account service it may depend on.
   assert.ok(workflow.jobs["publish-insider"].needs.includes("account"));
   assert.match(workflow.jobs.account.if, /channel == 'beta'/);
+  const account = workflow.jobs.account;
+  assert.equal(account.env.SHA, "${{ needs.preflight.outputs.sha }}");
+  assert.equal(account.env.VERSION, "${{ needs.preflight.outputs.version }}");
+  const stamp = account.steps.findIndex((step) => step.run?.includes("stampReleaseVersion"));
+  const deploy = account.steps.findIndex((step) => step.env?.ACCOUNT_EXTENSION_CONFIG);
+  assert.ok(stamp >= 0 && stamp < deploy);
   assert.ok(workflow.jobs.build.needs.includes("discover"));
   assert.match(
     workflow.jobs.build.steps.find((step) => step.run?.includes("stampReleaseVersion")).run,
@@ -305,9 +318,11 @@ test("read-only preflight, secret-free discovery and only stable publication app
   );
   assert.equal(checkout.with["fetch-depth"], 0);
   const names = [...text.matchAll(/secrets\.([A-Z0-9_]+)/g)].map((match) => match[1]);
+  assert.equal(names.filter((name) => name === "ACCOUNT_EXTENSION_CONFIG").length, 1);
   assert.deepEqual(
     [...new Set(names)].sort(),
     [
+      "ACCOUNT_EXTENSION_CONFIG",
       "APPLE_API_ISSUER",
       "APPLE_API_KEY_ID",
       "APPLE_API_KEY_P8",

@@ -26,6 +26,52 @@ afterEach(async () => {
 });
 
 describe("EngineInstallationResolver", () => {
+  it.each(["claude", "codex"] as const)(
+    "updates PCC %s in the owner home, including subsequent updates",
+    async (command) => {
+      const { root, PATH } = await installedCodex("unrelated/tool", ["npm"]);
+      const packageName = command === "claude" ? "@anthropic-ai/claude-code" : "@openai/codex";
+      const facts = { ...codex, pccCommand: command, packageName };
+      const resolver = new EngineInstallationResolver({
+        environment: { PATH, HOME: root },
+        platform: "linux",
+        run: async (_cmd, args) =>
+          result(
+            args[0] === "--version" ? "codex-cli 0.162.0" : args[0] === "view" ? '"0.177.4"' : "",
+          ),
+      });
+      const prefix = join(root, ".local");
+      for (const file of [
+        "/opt/opensteer-runner/bin/" + command,
+        "/opt/opensteer-pcc-runners/" + "a".repeat(64) + "/bin/" + command,
+        join(prefix, "lib/node_modules", packageName, "bin", command),
+      ]) {
+        const installed = await resolver.resolve(file, facts, "ambient");
+        expect(installed.plan?.args).toEqual([
+          "install",
+          "--global",
+          packageName + "@latest",
+          "--prefix",
+          prefix,
+        ]);
+        expect(installed.descriptor.update).toBe("available");
+      }
+      expect(
+        (await resolver.resolve("/opt/unrelated/bin/" + command, facts, "ambient")).plan,
+      ).toBeUndefined();
+      resolver.invalidate();
+      expect(
+        (
+          await resolver.resolve(
+            "/opt/opensteer-runner/bin/" + command,
+            { ...codex, packageName },
+            "ambient",
+          )
+        ).plan,
+      ).toBeUndefined();
+    },
+  );
+
   it.each([
     {
       name: "native self-updater",
