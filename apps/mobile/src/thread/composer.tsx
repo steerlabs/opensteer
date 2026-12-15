@@ -19,7 +19,7 @@ import {
   ComposerReferencePicker,
   insertReference,
   personalReferenceSections,
-  startReference,
+  referenceMenuOption,
 } from "../ui/composer-reference-picker.js";
 import { useCompactionOffer } from "@opensteer/client/react";
 import {
@@ -37,7 +37,6 @@ import {
   deriveSurface,
   mutationIdempotencyKey,
   runStopRequested,
-  type ExecutionComputer,
   type HostClient,
   type HostSnapshot,
   type UsageLimitNotice,
@@ -72,7 +71,6 @@ import { ComposerBar, ComposerGlyph, composerLaneHeight } from "./composer-bar.j
 import { NativeMenu, type NativeMenuOption, type NativeMenuSection } from "./composer-menu.js";
 import { composerView } from "./composer-model.js";
 import { ComposerPills } from "./composer-pills.js";
-import { ComputerBadge } from "./computer-badge.js";
 import {
   attachmentKey,
   draftAttachmentPart,
@@ -110,10 +108,6 @@ export const Composer = memo(function Composer(props: {
   readonly variant?: "conversation" | "work";
   /** What this Thread may do without asking, named in AI settings. */
   readonly accessMode: ThreadAccessMode;
-  readonly computer?:
-    | Pick<ExecutionComputer, "agentsStopped" | "detail" | "glyph" | "name" | "online">
-    | null
-    | undefined;
   /** The modes this Thread's engine can enforce, or null while it has not said. */
   readonly accessModes: readonly ThreadAccessMode[] | null;
   /**
@@ -132,7 +126,6 @@ export const Composer = memo(function Composer(props: {
   readonly driverKind?: string | undefined;
   readonly executionBlockedReason?: string | null;
   readonly executionPending?: boolean | undefined;
-  readonly computerPending?: boolean | undefined;
   readonly highlightRequestId: string | null;
   readonly hostClient: HostClient;
   /** What the next message will run on, in the words the settings sheet uses. */
@@ -611,6 +604,7 @@ export const Composer = memo(function Composer(props: {
         label: "Choose File…",
         onPress: () => void staged.pick("file"),
       },
+      ...(view.showField ? [referenceMenuOption(input, disabled || dictating)] : []),
     ],
     placeMenuOptions(places, () => setSheetOpen(true), disabled || textHidden),
     [
@@ -861,32 +855,19 @@ export const Composer = memo(function Composer(props: {
                 ? {}
                 : {
                     leading: (
-                      <View style={styles.leading}>
-                        <NativeMenu
-                          accessibilityHint="Attach photos, files, tabs or apps, change the model, and what else can be done here"
-                          accessibilityLabel={
-                            hiddenCount === 0
-                              ? "Thread actions"
-                              : `Thread actions, ${hiddenCount} added`
-                          }
-                          onPresent={hold}
-                          onSettle={settle}
-                          options={menuSections}
-                        >
-                          <ComposerGlyph icon="plus" count={hiddenCount} />
-                        </NativeMenu>
-                        {view.shape === "rounded" && view.showField && !textHidden ? (
-                          <Pressable
-                            accessibilityHint="Puts a link to a task, automation or computer in your message"
-                            accessibilityLabel="Add a reference"
-                            accessibilityRole="button"
-                            disabled={disabled}
-                            onPress={() => startReference(input.current)}
-                          >
-                            <ComposerGlyph icon="at" muted={disabled} />
-                          </Pressable>
-                        ) : null}
-                      </View>
+                      <NativeMenu
+                        accessibilityHint="Add attachments or references, change the model, or see more actions"
+                        accessibilityLabel={
+                          hiddenCount === 0
+                            ? "Thread actions"
+                            : `Thread actions, ${hiddenCount} added`
+                        }
+                        onPresent={hold}
+                        onSettle={settle}
+                        options={menuSections}
+                      >
+                        <ComposerGlyph icon="plus" count={hiddenCount} />
+                      </NativeMenu>
                     ),
                   })}
               field={
@@ -1001,19 +982,7 @@ export const Composer = memo(function Composer(props: {
                     ),
                   }
                 : view.showPills
-                  ? {
-                      accessory: props.computer ? (
-                        <View style={styles.pillsRow}>
-                          <View style={styles.pillsPrimary}>{pills}</View>
-                          <ComputerBadge
-                            computer={props.computer}
-                            pending={props.computerPending}
-                          />
-                        </View>
-                      ) : (
-                        <View>{pills}</View>
-                      ),
-                    }
+                  ? { accessory: pills }
                   : {})}
             />
           )}
@@ -1035,8 +1004,6 @@ const styles = StyleSheet.create({
   },
   compactionText: { flex: 1, minWidth: 0 },
   compactionKeep: { justifyContent: "center", minHeight: touchTarget, paddingHorizontal: space[8] },
-  pillsPrimary: { flexShrink: 1, minWidth: 0 },
-  pillsRow: { alignItems: "center", flexDirection: "row", gap: space[6], minWidth: 0 },
   reopen: { minHeight: touchTarget, justifyContent: "center", paddingHorizontal: space[8] },
   archived: {
     flex: 1,
@@ -1044,8 +1011,6 @@ const styles = StyleSheet.create({
     minHeight: composerLaneHeight,
     paddingHorizontal: space[6],
   },
-  disabled: { opacity: 0.45 },
-  leading: { flexDirection: "row" },
   dock: { gap: space[8] },
   failure: { paddingHorizontal: space[12] },
   spacer: { flex: 1, minHeight: composerLaneHeight },

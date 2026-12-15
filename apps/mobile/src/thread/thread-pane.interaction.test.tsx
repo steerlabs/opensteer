@@ -182,6 +182,7 @@ vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"
 vi.mock("react-native-webview", () => ({ WebView: () => null }));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardChatScrollView: () => null,
+  useKeyboardState: () => 0,
   useReanimatedKeyboardAnimation: () => ({ height: { value: 0 }, progress: { value: 0 } }),
 }));
 vi.mock("../dictation/context.js", () => ({ useDictation: () => dictation }));
@@ -784,6 +785,7 @@ vi.mock("./composer-menu.js", () => ({
   }) => (
     <div
       aria-label="Thread actions"
+      data-menu-title={props.title}
       onTouchStart={props.onPresent}
       onKeyDown={(event) => {
         if (event.key === "Escape") props.onSettle?.();
@@ -1565,6 +1567,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
     refresh: vi.fn(async () => undefined),
     resumeThreadInputQueue,
     rpc: {
+      "integration.computer.apps.installed": async () => ({ ok: true, data: { apps: [] } }),
       "thread.message.revisions.list": revisions,
     },
     steerThreadInput: vi.fn(async () => undefined),
@@ -6344,6 +6347,51 @@ async function mountDockedReply() {
   const editor = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
   return { container, editor, release, shape, yieldRow };
 }
+
+it("keeps the task's computer in the title menu and its offline status in the header", async () => {
+  const initial = snapshotFor({ entries: [], run: null, threadId: workId });
+  const host = fakeHost(initial);
+  const { container, headers } = await mount(host, workId, { header: true });
+  const id = initial.threads.find((thread) => thread.id === workId)!.environmentId;
+  const environment = initial.environments.find((env) => env.id === id)!;
+  const name =
+    initial.machines.find((machine) => machine.id === environment.runnerId)?.name ??
+    environment.name;
+  const menu = () =>
+    container.querySelector("header [data-menu-title]")?.getAttribute("data-menu-title");
+  expect(menu()).toContain(`Runs on ${name}`);
+  expect(headers.at(-1)?.connectionLabel).toBeNull();
+  await focus(container);
+  const bar = container.querySelector('[aria-label="Composer"]')!;
+  expect(bar.querySelector('[aria-label^="Runs on "]')).toBeNull();
+  expect(bar.textContent).not.toContain(name);
+  host.move({
+    ...initial,
+    loadedResources: ["environment", "harness", "harness-catalog"],
+    environments: initial.environments.map((env) =>
+      env.id === id ? { ...env, status: "disconnected", connected: false } : env,
+    ),
+  });
+  await settle();
+  expect(container.querySelector("header")?.textContent).toContain(`${name} offline`);
+  expect(menu()).toContain(`Runs on ${name}`);
+});
+
+it("starts a reply reference at the caret from + and keeps typed @ working", async () => {
+  const { container, editor } = await mountDockedReply();
+  await focus(container);
+  expect(container.querySelector('[aria-label="Add a reference"]')).toBeNull();
+  await type(container, "Message", "Check this");
+  await act(async () => composerEditorFake.select!({ start: 5, end: 5 }));
+  await press(container, "Add a reference…");
+  expect(editor.value).toBe("Check @ this");
+  expect(container.querySelector('[aria-label="References"]')).not.toBeNull();
+  await type(container, "Message", "Check ");
+  expect(container.querySelector('[aria-label="References"]')).toBeNull();
+  await type(container, "Message", "@");
+  await act(async () => composerEditorFake.select!({ start: 1, end: 1 }));
+  expect(container.querySelector('[aria-label="References"]')).not.toBeNull();
+});
 
 it("holds the reply at its current width while Thread actions takes focus", async () => {
   const { container, editor, release, shape, yieldRow } = await mountDockedReply();

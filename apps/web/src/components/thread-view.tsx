@@ -14,6 +14,7 @@ import type { PasswordsSetupOffer } from "@opensteer/client/host";
 import { readTail, type TailReading } from "@opensteer/shared/tailFollow";
 import {
   memo,
+  type ReactNode,
   useCallback,
   useContext,
   useId,
@@ -198,34 +199,23 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
         ? { resource: "this task", onRetry: () => hostClient.activateThread(threadId) }
         : null,
   });
+  const { environments, harnesses, machines } = snapshot;
   const environmentId = thread?.environmentId ?? null;
   const environmentStatus =
-    snapshot.environments.find((item) => item.id === environmentId)?.status ?? "disconnected";
-  const computerRemoved = taskComputerRemoved({
-    environmentId,
-    environments: snapshot.environments,
-  });
-  const taskComputer = useMemo(
-    () =>
-      thread &&
-      showTaskComputerLabel({
-        environmentId: thread.environmentId,
-        environments: snapshot.environments,
-        machines: snapshot.machines,
-      })
-        ? executionComputerForEnvironment({
-            environmentId: thread.environmentId,
-            environments: snapshot.environments,
-            fallbackName: thread.runnerLabel,
-            localRunner,
-            machines: snapshot.machines,
-            removedDevices: snapshot.removedDevices,
-          })
-        : null,
-    [localRunner, snapshot.environments, snapshot.machines, snapshot.removedDevices, thread],
-  );
+    environments.find((item) => item.id === environmentId)?.status ?? "disconnected";
+  const computerRemoved = taskComputerRemoved({ environmentId, environments });
+  const taskComputer = useMemo(() => {
+    const computer = executionComputerForEnvironment({
+      environmentId,
+      environments,
+      localRunner,
+      machines,
+    });
+    // A disconnected or stopped computer needs a name even on a single-computer setup.
+    if (!computer?.online || computer.agentsStopped) return computer;
+    return showTaskComputerLabel({ environmentId, environments, machines }) ? computer : null;
+  }, [environmentId, environments, localRunner, machines]);
   // Offer the same accounts that can actually carry a call here.
-  const { environments, harnesses } = snapshot;
   const executionPlacements = useMemo(
     () =>
       placements.filter(
@@ -1258,18 +1248,25 @@ const ThreadView = memo(function ThreadView({
       [computerRemoved, thread.environmentId],
     ),
   );
-  const taskLabel =
-    thread.status === "archived"
-      ? "Archived"
-      : computerRemoved
-        ? removedDevice
-          ? removedDeviceLabel(removedDevice.name)
-          : thread.runnerLabel.endsWith(" (removed)")
-            ? thread.runnerLabel
-            : `${thread.runnerLabel} was removed`
-        : environmentStatus === "disconnected"
-          ? `${thread.runnerLabel} offline`
-          : null;
+  let taskLabel: ReactNode = null;
+  if (thread.status === "archived") {
+    taskLabel = "Archived";
+  } else if (computerRemoved) {
+    taskLabel = removedDevice
+      ? removedDeviceLabel(removedDevice.name)
+      : thread.runnerLabel.endsWith(" (removed)")
+        ? thread.runnerLabel
+        : `${thread.runnerLabel} was removed`;
+  } else if (taskComputer?.agentsStopped) {
+    taskLabel = taskComputer.detail;
+  } else if (environmentStatus === "disconnected") {
+    const name = taskComputer?.name ?? thread.runnerLabel;
+    taskLabel = (
+      <>
+        Offline<span className="thread__connection-name">{` · ${name}`}</span>
+      </>
+    );
+  }
   const taskStatus =
     taskLabel !== null ? (
       <span className="thread__connection" role="status">
@@ -1541,6 +1538,7 @@ const ThreadView = memo(function ThreadView({
               <ConversationHeader
                 key={thread.id}
                 cause={cause}
+                computer={voiceThread ? null : taskComputer}
                 hostClient={hostClient}
                 onFind={() => setFinding(true)}
                 onPictureYield={setPictureYielded}
@@ -1864,41 +1862,35 @@ const ThreadView = memo(function ThreadView({
                     stopping={activity === "stopping"}
                     threadId={thread.id}
                     footerExtras={
-                      <>
-                        {/* The picker opens while a response runs. What it cannot do is
-                  apply — and it says why, instead of being a dead control. */}
-                        <ExecutionControls
-                          access={{
-                            engine: threadPlacement,
-                            mode: thread.accessMode,
-                            onApply: async (accessMode) => {
-                              try {
-                                await hostClient.updateThreadAccess(thread.id, accessMode);
-                              } catch (error) {
-                                reportActionError(error);
-                              }
-                            },
-                            startedByOther: thread.startedByOther,
-                          }}
-                          computer={
-                            taskComputer ? { computer: taskComputer, kind: "label" } : undefined
-                          }
-                          disabled={!canRespond || thread.status === "archived"}
-                          onAuthenticate={openHarnessAuthentication ?? undefined}
-                          onRefresh={refreshHarnessCatalog}
-                          onApply={applyExecution}
-                          placements={executionPlacements}
-                          preferences={executionPreferences}
-                          reconnecting={reconnecting}
-                          resourcesLoaded={executionResourcesLoaded}
-                          resourcesUnreadable={executionResourcesUnreadable}
-                          returnFocusRef={composerInputRef}
-                          review={reviewSelection}
-                          reviewFresh={reviewFresh}
-                          selection={threadSelection}
-                          startingEnvironmentIds={startingEnvironmentIds}
-                        />
-                      </>
+                      // The model picker can explain a blocked change while a reply runs.
+                      <ExecutionControls
+                        access={{
+                          engine: threadPlacement,
+                          mode: thread.accessMode,
+                          onApply: async (accessMode) => {
+                            try {
+                              await hostClient.updateThreadAccess(thread.id, accessMode);
+                            } catch (error) {
+                              reportActionError(error);
+                            }
+                          },
+                          startedByOther: thread.startedByOther,
+                        }}
+                        disabled={!canRespond || thread.status === "archived"}
+                        onAuthenticate={openHarnessAuthentication ?? undefined}
+                        onRefresh={refreshHarnessCatalog}
+                        onApply={applyExecution}
+                        placements={executionPlacements}
+                        preferences={executionPreferences}
+                        reconnecting={reconnecting}
+                        resourcesLoaded={executionResourcesLoaded}
+                        resourcesUnreadable={executionResourcesUnreadable}
+                        returnFocusRef={composerInputRef}
+                        review={reviewSelection}
+                        reviewFresh={reviewFresh}
+                        selection={threadSelection}
+                        startingEnvironmentIds={startingEnvironmentIds}
+                      />
                     }
                   />
                 )}

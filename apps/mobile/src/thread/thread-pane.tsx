@@ -256,6 +256,8 @@ function sameThreadStructure(
  * bar at all.
  */
 export interface ThreadHeaderState {
+  /** A task stays on its original computer. Its name belongs in the title menu. */
+  readonly computerName?: string | undefined;
   readonly connectionLabel: string | null;
   /**
    * The label ends in a host (a connected agent's): one line that gives up its start, keeping the
@@ -276,6 +278,7 @@ export function sameThreadHeader(
 ): boolean {
   return (
     left !== null &&
+    left.computerName === right.computerName &&
     left.connectionLabel === right.connectionLabel &&
     left.connectionKeepsEnd === right.connectionKeepsEnd &&
     left.title === right.title &&
@@ -653,6 +656,32 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     computerRemoved && thread
       ? removedDeviceForEnvironment(thread.environmentId, snapshot.removedDevices)
       : null;
+  const taskComputer = useMemo(
+    () =>
+      environment && snapshot.voiceHistory === null
+        ? executionComputerForEnvironment({
+            environmentId: environment.id,
+            environments: snapshot.environments,
+            machines: snapshot.machines,
+          })
+        : null,
+    [environment, snapshot.environments, snapshot.machines, snapshot.voiceHistory],
+  );
+  const computerName = useMemo(
+    () =>
+      taskComputer &&
+      showTaskComputerLabel({
+        environmentId: taskComputer.environmentId,
+        environments: snapshot.environments,
+        machines: snapshot.machines,
+      })
+        ? taskComputer.name
+        : undefined,
+    [snapshot.environments, snapshot.machines, taskComputer],
+  );
+  // Keep problems visible even with the title menu closed. Loading is not an outage.
+  const computerPending =
+    !snapshot.executionResourcesLoaded && !snapshot.executionResourcesUnreadable;
   const connectionLabel =
     canRespond && computerRemoved && thread
       ? removedDevice
@@ -660,9 +689,11 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         : thread.runnerLabel.endsWith(" (removed)")
           ? thread.runnerLabel
           : `${thread.runnerLabel} was removed`
-      : canRespond && environment?.status === "disconnected"
-        ? `${environment.name} offline`
-        : null;
+      : canRespond && taskComputer?.agentsStopped
+        ? taskComputer.detail
+        : canRespond && environment?.status === "disconnected" && !computerPending
+          ? `${taskComputer?.name ?? environment.name} offline`
+          : null;
 
   const entries = threadDetail.entries;
   // A voice conversation reads as messages, each reply's steps in its
@@ -1004,6 +1035,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   );
   useEffect(() => {
     onHeader?.({
+      computerName,
       connectionLabel,
       task,
       title: headerTitle ?? "Thread",
@@ -1011,7 +1043,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       color: markColor,
       isVoice: voiceThread,
     });
-  }, [connectionLabel, headerTitle, onHeader, task, icon, markColor, voiceThread]);
+  }, [computerName, connectionLabel, headerTitle, onHeader, task, icon, markColor, voiceThread]);
 
   // The reader's choices survive rows leaving the list's mounted window, and
   // subscribing per row means toggling one redraws only that row.
@@ -1643,24 +1675,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   );
   const placement =
     placements.find((option) => option.harnessInstanceId === thread?.harnessInstanceId) ?? null;
-  const taskComputer = useMemo(
-    () =>
-      thread &&
-      showTaskComputerLabel({
-        environmentId: thread.environmentId,
-        environments: snapshot.environments,
-        machines: snapshot.machines,
-      })
-        ? executionComputerForEnvironment({
-            environmentId: thread.environmentId,
-            environments: snapshot.environments,
-            fallbackName: thread.runnerLabel,
-            machines: snapshot.machines,
-            removedDevices: snapshot.removedDevices,
-          })
-        : null,
-    [snapshot.environments, snapshot.machines, snapshot.removedDevices, thread],
-  );
   const usageNotice = useMemo(
     () =>
       thread === null || viewerUserId === null
@@ -1963,7 +1977,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   accessMode={thread.accessMode}
                   accessModes={placement?.accessModes ?? null}
                   canRespond={canRespond}
-                  computer={taskComputer}
                   deploymentId={props.deploymentId}
                   // Identity, not decoration: the composer's draft and its pending
                   // command belong to one Thread on one Deployment, so a navigation to
@@ -1982,9 +1995,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                       selectionEnvironmentId: thread.environmentId,
                     });
                     return {
-                      computerPending:
-                        !snapshot.executionResourcesLoaded &&
-                        !snapshot.executionResourcesUnreadable,
                       executionBlockedReason: pending
                         ? null
                         : placement === null

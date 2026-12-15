@@ -268,6 +268,7 @@ export function ThreadTitlePill(
   const menu = (children: ReactNode, maxWidth: number) => (
     <ThreadMenu
       chevronInChildren
+      computerName={props.computerName}
       connectionLabel={connectionLabel}
       deploymentId={deploymentId}
       extraActions={props.extraActions ?? []}
