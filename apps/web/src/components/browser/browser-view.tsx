@@ -1046,6 +1046,9 @@ export function PlaceBrowserView({
     : "Fit page to view";
   const nativeFitAvailable =
     geometry && (geometry.fitAvailable || geometry.sized || tab?.sizedByAgent === true);
+  // A native page can be used while the Host is still binding its viewer.
+  const syncFailed =
+    local && connected && !viewerLive && (activationError || viewer.error || retentionError);
   const notice =
     (navigationFailed && !navigationError
       ? "This page could not be loaded. Reload to try again."
@@ -1072,10 +1075,7 @@ export function PlaceBrowserView({
           progressStore={localNavigation ? nativePresentation.progressStore : undefined}
           security={security}
           zoom={zoom}
-          syncing={
-            local &&
-            (!connected || !viewerLive || !!activationError || !!viewer.error || !!retentionError)
-          }
+          syncing={local && !connected}
           omnibox={omnibox}
           chip={
             presentation ? (
@@ -1120,6 +1120,15 @@ export function PlaceBrowserView({
                 >
                   <Icon name="close" />
                 </button>
+              </>
+            ) : syncFailed ? (
+              <>
+                <span>This tab couldn’t sync.</span>
+                {activationError ? (
+                  <button className="btn btn--small" type="button" onClick={onRetry}>
+                    Try again
+                  </button>
+                ) : null}
               </>
             ) : null
           }

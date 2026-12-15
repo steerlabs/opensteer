@@ -38,6 +38,13 @@ export function workspaceTabCommand(input: ShortcutInput): DesktopPersonalTabCom
   return Number.isInteger(index) && index >= 1 && index <= 9 ? { type: "select-tab", index } : null;
 }
 
+export function sendWorkspaceTabCommand(contents: WebContents, command: DesktopPersonalTabCommand) {
+  if (contents.isDestroyed()) return;
+  // Leave the website before the next keystroke, even while the start page is mounting.
+  if (command.type === "new-tab") contents.focus();
+  contents.send(desktopBridgeChannels.workspaceTabCommand, command);
+}
+
 /** Chords a natively shown page never receives, as in a browser. */
 export function desktopBrowserAppShortcut(input: Input): boolean {
   const command = process.platform === "darwin" ? input.meta : input.control;
@@ -219,8 +226,7 @@ export function createDesktopApplicationMenu(options: {
     accelerator,
     click: (_item, window) => {
       const contents = window && !window.isDestroyed() ? options.workspaceContents(window) : null;
-      if (contents && !contents.isDestroyed())
-        contents.send(desktopBridgeChannels.workspaceTabCommand, value);
+      if (contents) sendWorkspaceTabCommand(contents, value);
     },
   });
   const browserKey = options.browserKey;

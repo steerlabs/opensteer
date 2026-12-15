@@ -15,7 +15,6 @@ import {
 } from "react";
 import { useNavigate } from "react-router";
 import { z } from "zod";
-import { useOptionalShell } from "../app-shell.js";
 import { DeviceIdSchema } from "@opensteer/core";
 import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { observeResize } from "@opensteer/shared/resizeObserver";
@@ -173,46 +172,14 @@ export function openWorkspaceWebLink(
 
 /* ---- New tab ---- */
 
-/**
- * On this desktop, start a blank local page in the chosen identity and focus
- * its address. Other placements keep the start page and its device picker.
- */
+/** New Tab opens the launcher. Only a choice there starts a browser page. */
 export function useNewTab() {
   const { nav, selection, startPage } = useWorkspace();
-  const client = useOptionalShell()?.hostClient;
-  const here = useHereId();
   return useCallback(() => {
-    if (client && here && desktopBridge()?.browserPresentation?.update) {
-      const snapshot = client.getSnapshot();
-      const choice = startPageChoice({
-        sourcePlace:
-          selection.kind === "place"
-            ? (placeList(snapshot).find((place) => place.key === selection.destination.tabId) ??
-              null)
-            : null,
-        lastChoice: lastBrowsingChoice({
-          deploymentId: snapshot.deploymentId,
-          userId: snapshot.user?.id ?? null,
-        }),
-      });
-      const machine = snapshot.machines.find((candidate) => candidate.id === here);
-      const runnerId = machine && machineSelfRunnerId(machine);
-      if (runnerId) {
-        const page = pageOpenTarget(
-          choice.kind === "guest"
-            ? { identity: choice, placement: { kind: "runner", runnerId } }
-            : { identity: choice },
-          "about:blank",
-          snapshot.machines,
-        );
-        const tabId = beginLocalPage(client, page, here);
-        if (tabId) return nav.showPlace({ kind: "tab", tabId });
-      }
-    }
-    // The middle may show the app a task's agent is using in the launcher's place: then a new one.
+    // An agent's app can occupy the launcher slot without a mounted start page.
     if (selection.kind === "launcher" && startPage.focus()) return;
     nav.showLauncher();
-  }, [client, here, nav, selection, startPage]);
+  }, [nav, selection, startPage]);
 }
 
 /* ---- The start page ---- */
@@ -754,7 +721,8 @@ export const StartPage = memo(function StartPage({
     setPickerOpen(false);
     void navigate(`/settings/sign-ins/browsers${adding ? "?new" : ""}`);
   };
-  const browsing = snapshot.browserAvailable && snapshot.browserPlacements.length > 0;
+  const browsing =
+    !!localRunner || (snapshot.browserAvailable && snapshot.browserPlacements.length > 0);
 
   const tile = (item: StartPageItem, detail: string | null) => (
     <StartTile

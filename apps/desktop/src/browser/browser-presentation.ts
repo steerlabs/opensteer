@@ -46,6 +46,7 @@ import { desktopQuitShortcut, type ElectronAppWindow } from "../app/electron-win
 import {
   desktopBrowserAppFocusShortcut,
   desktopBrowserAppShortcut,
+  sendWorkspaceTabCommand,
   workspaceTabCommand,
 } from "../app/application-menu.js";
 import type {
@@ -1435,8 +1436,7 @@ export class DesktopBrowserPresentationManager {
           surfaceId: page.surface.surfaceId,
         });
       } else if (tabCommand) {
-        if (!presentation.owner.contents.isDestroyed())
-          presentation.owner.contents.send(desktopBridgeChannels.workspaceTabCommand, tabCommand);
+        sendWorkspaceTabCommand(presentation.owner.contents, tabCommand);
       } else {
         if (desktopBrowserAppFocusShortcut(forwardedKey(input)))
           presentation.owner.contents.focus();

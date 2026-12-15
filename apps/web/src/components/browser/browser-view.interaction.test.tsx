@@ -316,6 +316,8 @@ it("keeps a usable native page without a viewer and honors a cancelled close", a
     await mountNativePage({ disconnected: true });
   await place();
   await navigation({});
+  expect(document.querySelector(".browser-sync")).toBeNull();
+  await act(async () => client.goOffline());
   expect(element(".browser-sync").textContent).toContain("Reconnecting");
   expect(element(".browser-page-hole")).toBeTruthy();
   expect(document.querySelector(".browser-stage .place-state")).toBeNull();

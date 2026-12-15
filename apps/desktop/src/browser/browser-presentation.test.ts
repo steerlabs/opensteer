@@ -89,12 +89,6 @@ vi.mock("./page-glass.js", () => ({
   },
 }));
 vi.mock("../app/electron-window.js", () => ({ desktopQuitShortcut: () => false }));
-const appMenuMock = vi.hoisted(() => ({
-  desktopBrowserAppFocusShortcut: vi.fn((_input: unknown) => false),
-  desktopBrowserAppShortcut: vi.fn((_input: unknown) => false),
-  workspaceTabCommand: vi.fn((_input: unknown) => null),
-}));
-vi.mock("../app/application-menu.js", () => appMenuMock);
 
 const sessionId = BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000001");
 const surfaceId = BrowserSurfaceIdSchema.parse("bsf_00000000-0000-4000-8000-000000000001");
@@ -1465,6 +1459,34 @@ it("forwards page keys once while the chooser is shown and restores page keys on
   expect(f.contents.send).not.toHaveBeenCalled();
 });
 
+it("moves typing out of the native page before dispatching New Tab", async () => {
+  const f = fixture();
+  f.socket("admitted");
+  await f.manager.present(f.sender, f.request);
+  f.contents.focus.mockClear();
+  f.contents.send.mockClear();
+  const preventDefault = vi.fn();
+  f.native.view.webContents.emit(
+    "before-input-event",
+    { preventDefault },
+    {
+      type: "keyDown",
+      key: "t",
+      code: "KeyT",
+      meta: process.platform === "darwin",
+      control: process.platform !== "darwin",
+      alt: false,
+      shift: false,
+    },
+  );
+  expect(preventDefault).toHaveBeenCalledOnce();
+  expect(f.contents.focus).toHaveBeenCalledBefore(f.contents.send);
+  expect(f.contents.send).toHaveBeenCalledExactlyOnceWith(
+    desktopBridgeChannels.workspaceTabCommand,
+    { type: "new-tab" },
+  );
+});
+
 it("marks autofill observations of non-app shortcuts as autofillOnly so menu accelerators do not double-run", async () => {
   onPlatform("darwin");
   const f = await autofillFixture();
@@ -1494,7 +1516,6 @@ it("marks autofill observations of non-app shortcuts as autofillOnly so menu acc
   );
 
   f.contents.send.mockClear();
-  appMenuMock.desktopBrowserAppShortcut.mockReturnValueOnce(true);
   f.native.view.webContents.emit(
     "before-input-event",
     { preventDefault },
