@@ -6,6 +6,7 @@ import {
 import {
   driverAppIdentity,
   driverRequiresInputSeat,
+  driverStreamsOwnerViews,
   driverStreamsWindowVideo,
   legacyPermissionsFromRemedies,
   physicalInputSeatMaxLeaseMs,
@@ -125,8 +126,10 @@ export class PortableComputerUseDriver {
   readonly #options: PortableComputerUseDriverOptions;
   readonly #now: () => number;
   #description: ComputerUseBridgeDriver | undefined;
-  /** Whether the connected driver's media pipe streams window video this app can relay. */
+  /** Whether the connected driver's media pipe streams task-window video this app can relay. */
   #video = false;
+  /** Whether the connected driver's media pipe streams owner-selected views (e.g., Wayland portal). */
+  #ownerViewVideo = false;
   #videoProfile: 1 | undefined;
   #reconnectTimer: NodeJS.Timeout | undefined;
   #reconnectAttempt = 0;
@@ -153,6 +156,7 @@ export class PortableComputerUseDriver {
       const described = this.#description !== undefined;
       this.#description = undefined;
       this.#video = false;
+      this.#ownerViewVideo = false;
       this.#videoProfile = undefined;
       this.#sessionRuns.clear();
       this.#attachments.clear();
@@ -206,6 +210,7 @@ export class PortableComputerUseDriver {
     this.#clearReconnectTimer();
     this.#unavailable = undefined;
     this.#video = driverStreamsWindowVideo(hello);
+    this.#ownerViewVideo = driverStreamsOwnerViews(hello);
     this.#videoProfile = this.#video && hello.videoProfile === 1 ? 1 : undefined;
     this.#describe({
       capabilities: hello.capabilities,
@@ -216,9 +221,14 @@ export class PortableComputerUseDriver {
     return hello;
   }
 
-  /** Whether the driver can stream window video, and so whether it is offered at all. */
+  /** Whether the driver can stream task-window video, and so whether it is offered at all. */
   get streamsWindowVideo(): boolean {
     return this.#video && this.#client.connected;
+  }
+
+  /** Whether the driver can stream owner-selected views (such as a Wayland portal stream). */
+  get streamsOwnerViews(): boolean {
+    return this.#ownerViewVideo && this.#client.connected;
   }
 
   /** The bitrate-capped video profile, when the driver streams video and agreed to it. */
@@ -249,7 +259,7 @@ export class PortableComputerUseDriver {
     const streamId = this.#attachments.get(token);
     // A token is used once, whether or not the attachment then works.
     this.#attachments.delete(token);
-    if (streamId === undefined || !this.streamsWindowVideo)
+    if (streamId === undefined || !(this.streamsWindowVideo || this.streamsOwnerViews))
       throw new ComputerUseHelperFailure("no-session", "That window video is no longer available.");
     options.admitted?.();
     return await attachDriverMedia({
@@ -503,13 +513,24 @@ export class PortableComputerUseDriver {
       case "view.windows":
         return await this.#client.request("view.windows", tagApp(params), options);
       case "display.start": {
-        if (!this.streamsWindowVideo)
+        const { streamId, sources } = params as {
+          readonly streamId: DisplayStreamId;
+          readonly sources?: readonly { readonly kind: string }[] | undefined;
+        };
+        const ownerViewOnly =
+          Array.isArray(sources) &&
+          sources.length > 0 &&
+          sources.every((source) => source.kind === "owner-view");
+        if (
+          !(ownerViewOnly
+            ? this.streamsOwnerViews || this.streamsWindowVideo
+            : this.streamsWindowVideo)
+        )
           throw new ComputerUseHelperFailure(
             "unsupported",
             "This computer's driver does not stream window video.",
           );
         const result = await this.#client.request("display.start", params, options);
-        const { streamId } = params as { readonly streamId: DisplayStreamId };
         this.#attachments.set(result.attachmentToken, streamId);
         return result;
       }

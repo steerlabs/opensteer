@@ -12,38 +12,74 @@ pub enum Op {
     Scroll(i32, i32),
     Reset,
 }
-#[derive(Default)]
-pub struct Keymap(pub HashMap<u32, (u32, bool)>);
-impl Keymap {
-    pub fn insert(&mut self, sym: u32, code: u32, shift: bool) {
-        if sym != 0 && self.0.get(&sym).is_none_or(|v| v.1 && !shift) {
-            self.0.insert(sym, (code, shift));
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyBinding {
+    pub code: u32,
+    pub mods: Vec<u32>,
+}
+
+/// Resolve an 8-bit X11/XKB real modifier mask (Shift=0, Lock=1, Control=2, Mod1=3..Mod5=7)
+/// into the physical modifier keycodes needed to produce it. Refuses Lock/Control masks so
+/// character typing never toggles CapsLock or triggers Ctrl shortcuts.
+pub fn resolve_mod_mask(mask: u32, mod_codes: &[Option<u32>; 8]) -> Option<Vec<u32>> {
+    if mask & !0xff != 0 {
+        return None;
+    }
+    // Never synthesize CapsLock (bit 1) or Control (bit 2) for character levels.
+    if mask & ((1 << 1) | (1 << 2)) != 0 {
+        return None;
+    }
+    let mut mods = Vec::new();
+    for (bit, slot) in mod_codes.iter().enumerate() {
+        if mask & (1 << bit) != 0 {
+            let code = (*slot)?;
+            if !mods.contains(&code) {
+                mods.push(code);
+            }
         }
+    }
+    Some(mods)
+}
+
+#[derive(Default)]
+pub struct Keymap(pub HashMap<u32, KeyBinding>);
+impl Keymap {
+    pub fn insert(&mut self, sym: u32, code: u32, mods: Vec<u32>) {
+        if sym != 0 && self.0.get(&sym).is_none_or(|v| mods.len() < v.mods.len()) {
+            self.0.insert(sym, KeyBinding { code, mods });
+        }
+    }
+    pub fn contains(&self, sym: u32) -> bool {
+        self.0.contains_key(&sym)
     }
     pub fn translate(&self, ops: &[Op]) -> DriverResult<Vec<Op>> {
         let mut out = Vec::new();
-        let mut shifted = false;
+        let mut held_mods = HashMap::<u32, usize>::new();
         for &op in ops {
             if let Op::Key(sym, down) = op {
-                let &(code, needs_shift) = self.0.get(&sym).ok_or_else(DriverError::unsupported)?;
-                if matches!(sym, key::Shift_L | key::Shift_R) {
-                    shifted = down;
-                }
-                if needs_shift && !shifted {
-                    let shift = self
-                        .0
-                        .get(&key::Shift_L)
-                        .ok_or_else(DriverError::unsupported)?
-                        .0;
-                    if down {
-                        out.push(Op::Key(shift, true));
+                let binding = self.0.get(&sym).ok_or_else(DriverError::unsupported)?;
+                if down {
+                    for &m in &binding.mods {
+                        if m != binding.code && held_mods.get(&m).copied().unwrap_or(0) == 0 {
+                            out.push(Op::Key(m, true));
+                        }
                     }
-                    out.push(Op::Key(code, down));
-                    if !down {
-                        out.push(Op::Key(shift, false));
+                    out.push(Op::Key(binding.code, true));
+                    if binding.mods.is_empty() {
+                        *held_mods.entry(binding.code).or_default() += 1;
                     }
                 } else {
-                    out.push(Op::Key(code, down));
+                    if binding.mods.is_empty()
+                        && let Some(count) = held_mods.get_mut(&binding.code)
+                    {
+                        *count = count.saturating_sub(1);
+                    }
+                    out.push(Op::Key(binding.code, false));
+                    for &m in binding.mods.iter().rev() {
+                        if m != binding.code && held_mods.get(&m).copied().unwrap_or(0) == 0 {
+                            out.push(Op::Key(m, false));
+                        }
+                    }
                 }
             } else {
                 out.push(op);
@@ -378,5 +414,56 @@ mod tests {
             ]
         );
         assert_eq!(held.releases().count(), 0);
+    }
+
+    #[test]
+    fn keymap_translates_altgr_and_multi_modifier_levels() {
+        // Simulate German layout: Q (24) has 'q' (level 0), 'Q' (Shift 50), '@' (AltGr 108),
+        // and 'Ω' (Shift 50 + AltGr 108).
+        let mut map = Keymap::default();
+        map.insert(key::Shift_L, 50, vec![]);
+        map.insert(key::ISO_Level3_Shift, 108, vec![]);
+        map.insert(key::q, 24, vec![]);
+        map.insert(key::Q, 24, vec![50]);
+        map.insert(key::at, 24, vec![108]);
+        map.insert(Keysym::from_char('Ω').raw(), 24, vec![50, 108]);
+        // Inserting the same keysym with more modifiers never displaces a simpler binding.
+        map.insert(key::at, 99, vec![50, 108]);
+
+        let mut ops = Vec::new();
+        text(&mut ops, "q@Ω").unwrap();
+        assert_eq!(
+            map.translate(&ops).unwrap(),
+            vec![
+                Op::Key(24, true),
+                Op::Key(24, false),
+                Op::Key(108, true),
+                Op::Key(24, true),
+                Op::Key(24, false),
+                Op::Key(108, false),
+                Op::Key(50, true),
+                Op::Key(108, true),
+                Op::Key(24, true),
+                Op::Key(24, false),
+                Op::Key(108, false),
+                Op::Key(50, false),
+            ]
+        );
+        // Split-batch Down / Up for AltGr key balances AltGr across RPC boundaries.
+        assert_eq!(
+            map.translate(&[Op::Key(key::at, true)]).unwrap(),
+            vec![Op::Key(108, true), Op::Key(24, true)]
+        );
+        assert_eq!(
+            map.translate(&[Op::Key(key::at, false)]).unwrap(),
+            vec![Op::Key(24, false), Op::Key(108, false)]
+        );
+        // Resolve mod mask skips CapsLock/Control and maps Shift + Mod5 cleanly.
+        let mut mod_codes = [None; 8];
+        mod_codes[0] = Some(50);
+        mod_codes[1] = Some(66);
+        mod_codes[7] = Some(108);
+        assert_eq!(resolve_mod_mask(0x81, &mod_codes), Some(vec![50, 108]));
+        assert_eq!(resolve_mod_mask(0x02, &mod_codes), None);
     }
 }

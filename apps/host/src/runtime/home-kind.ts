@@ -33,6 +33,17 @@ export function homeHealthKind(
   return kind === "windows" || kind === "linux" || kind === undefined ? "other" : kind;
 }
 
+const homeKindOptions: Record<
+  HostRuntimeHomeKind,
+  { readonly homeKind?: HostHomeKind; readonly homePlatform?: HostHomePlatform }
+> = {
+  "cloud-computer": { homeKind: "cloud-computer" },
+  server: { homeKind: "server" },
+  mac: { homeKind: "mac" },
+  windows: { homePlatform: "windows" },
+  linux: { homePlatform: "linux" },
+};
+
 /**
  * The identity options for this Home's kind: `homeKind` keeps its existing wire enum for older
  * strict clients, while Windows and Linux loopback Homes advertise additively via `homePlatform`.
@@ -41,18 +52,6 @@ export function personalHomeKindOption(
   config: Pick<HostConfig, "exposure" | "managedHome">,
   platform?: NodeJS.Platform,
 ): { readonly homeKind?: HostHomeKind; readonly homePlatform?: HostHomePlatform } {
-  const kind = personalHomeKind(config, platform);
-  switch (kind) {
-    case "cloud-computer":
-    case "server":
-      return { homeKind: kind };
-    case "mac":
-      return { homeKind: "mac" };
-    case "windows":
-      return { homePlatform: "windows" };
-    case "linux":
-      return { homePlatform: "linux" };
-    default:
-      return {};
-  }
+  const runtimeHome = personalHomeKind(config, platform);
+  return runtimeHome ? homeKindOptions[runtimeHome] : {};
 }

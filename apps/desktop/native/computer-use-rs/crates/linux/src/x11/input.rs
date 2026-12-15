@@ -1,6 +1,7 @@
 use super::*;
-use crate::input::{Held, Keymap, Op, unknown};
+use crate::input::{Held, Keymap, Op, resolve_mod_mask, unknown};
 use std::time::{Duration, Instant};
+use x11rb::protocol::xkb::{self, ConnectionExt as _};
 
 #[derive(Default)]
 pub struct Seat {
@@ -117,7 +118,153 @@ fn hit(x: &X, id: u32) -> bool {
     }
     false
 }
-fn keymap(x: &X) -> DriverResult<Keymap> {
+struct TempKeymapGuard<'a> {
+    x: &'a X,
+    bound: Vec<u8>,
+}
+impl Drop for TempKeymapGuard<'_> {
+    fn drop(&mut self) {
+        if self.bound.is_empty() {
+            return;
+        }
+        for &kc in &self.bound {
+            let _ = self.x.c.change_keyboard_mapping(1, kc, 1, &[0]);
+        }
+        let _ = self.x.c.get_input_focus().ok().and_then(|c| c.reply().ok());
+    }
+}
+
+fn modifier_map(x: &X) -> [Option<u32>; 8] {
+    let mut mods = [None; 8];
+    let Some(reply) = x.c.get_modifier_mapping().ok().and_then(|c| c.reply().ok()) else {
+        return mods;
+    };
+    let per = usize::from(reply.keycodes_per_modifier());
+    if per == 0 {
+        return mods;
+    }
+    for (bit, slot) in mods.iter_mut().enumerate() {
+        let start = bit * per;
+        let end = (start + per).min(reply.keycodes.len());
+        if let Some(&kc) = reply.keycodes[start..end].iter().find(|&&kc| kc != 0) {
+            *slot = Some(u32::from(kc));
+        }
+    }
+    mods
+}
+
+fn fill_xkb_keymap(x: &X, mod_codes: &[Option<u32>; 8], map: &mut Keymap) -> bool {
+    let Some(ext) =
+        x.c.xkb_use_extension(1, 0)
+            .ok()
+            .and_then(|c| c.reply().ok())
+    else {
+        return false;
+    };
+    if !ext.supported {
+        return false;
+    }
+    let Some(state) =
+        x.c.xkb_get_state(xkb::ID::USE_CORE_KBD.into())
+            .ok()
+            .and_then(|c| c.reply().ok())
+    else {
+        return false;
+    };
+    let active_group = usize::from(u8::from(state.locked_group));
+    let Some(reply) =
+        x.c.xkb_get_map(
+            xkb::ID::USE_CORE_KBD.into(),
+            xkb::MapPart::KEY_TYPES | xkb::MapPart::KEY_SYMS,
+            xkb::MapPart::default(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            xkb::VMod::default(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        )
+        .ok()
+        .and_then(|c| c.reply().ok())
+    else {
+        return false;
+    };
+    let (Some(types_rtrn), Some(syms_rtrn)) = (reply.map.types_rtrn, reply.map.syms_rtrn) else {
+        return false;
+    };
+    let type_mods: Vec<Vec<Option<Vec<u32>>>> = types_rtrn
+        .iter()
+        .map(|kt| {
+            let mut levels: Vec<Option<Vec<u32>>> = vec![None; usize::from(kt.num_levels).max(1)];
+            levels[0] = Some(Vec::new());
+            for entry in &kt.map {
+                if !entry.active {
+                    continue;
+                }
+                let lvl = usize::from(entry.level);
+                if lvl >= levels.len() {
+                    continue;
+                }
+                let mask = u32::from(u16::from(entry.mods_mask));
+                let Some(resolved) = resolve_mod_mask(mask, mod_codes) else {
+                    continue;
+                };
+                if levels[lvl]
+                    .as_ref()
+                    .is_none_or(|existing| resolved.len() < existing.len())
+                {
+                    levels[lvl] = Some(resolved);
+                }
+            }
+            levels
+        })
+        .collect();
+    let mut inserted = false;
+    for (offset, sym_map) in syms_rtrn.iter().enumerate() {
+        let keycode = u32::from(reply.first_key_sym) + offset as u32;
+        let n_groups = usize::from(sym_map.group_info & 0x0f);
+        let width = usize::from(sym_map.width);
+        if n_groups == 0 || width == 0 {
+            continue;
+        }
+        let group = if active_group < n_groups {
+            active_group
+        } else {
+            match (sym_map.group_info >> 6) & 0x03 {
+                1 => n_groups - 1,
+                2 => usize::from((sym_map.group_info >> 4) & 0x03).min(n_groups - 1),
+                _ => active_group % n_groups,
+            }
+        };
+        let type_idx = usize::from(sym_map.kt_index[group.min(3)]);
+        let Some(levels) = type_mods.get(type_idx) else {
+            continue;
+        };
+        let start = group * width;
+        let end = (start + width).min(sym_map.syms.len());
+        for (level, &sym) in sym_map.syms[start..end].iter().enumerate() {
+            if sym == 0 {
+                continue;
+            }
+            if let Some(Some(mods)) = levels.get(level) {
+                map.insert(sym, keycode, mods.clone());
+                inserted = true;
+            }
+        }
+    }
+    inserted
+}
+
+pub(super) fn keymap(x: &X) -> DriverResult<(Keymap, Vec<u8>)> {
     let setup = x.c.setup();
     let first = setup.min_keycode;
     let reply =
@@ -125,17 +272,99 @@ fn keymap(x: &X) -> DriverResult<Keymap> {
             .map_err(DriverError::failed)?
             .reply()
             .map_err(DriverError::failed)?;
+    let per = reply.keysyms_per_keycode.max(1) as usize;
+    let mod_codes = modifier_map(x);
     let mut map = Keymap::default();
-    for (i, level) in reply
-        .keysyms
-        .chunks(reply.keysyms_per_keycode.max(1) as usize)
-        .enumerate()
-    {
-        for (j, sym) in level.iter().take(2).enumerate() {
-            map.insert(*sym, u32::from(first) + i as u32, j == 1);
+    let xkb_ok = fill_xkb_keymap(x, &mod_codes, &mut map);
+
+    let mut unused = Vec::new();
+    let mut mode_switch = None;
+    let mut level3_shift = None;
+    for (i, level) in reply.keysyms.chunks(per).enumerate() {
+        let kc = first.saturating_add(i as u8);
+        if level.iter().all(|&s| s == 0) {
+            if kc >= 8 {
+                unused.push(kc);
+            }
+            continue;
+        }
+        if mode_switch.is_none() && level.contains(&xkeysym::key::Mode_switch) {
+            mode_switch = Some(u32::from(kc));
+        }
+        if level3_shift.is_none() && level.contains(&xkeysym::key::ISO_Level3_Shift) {
+            level3_shift = Some(u32::from(kc));
         }
     }
-    Ok(map)
+    unused.reverse();
+
+    if !xkb_ok {
+        let shift = mod_codes[0];
+        for (i, level) in reply.keysyms.chunks(per).enumerate() {
+            let code = u32::from(first) + i as u32;
+            for (j, &sym) in level.iter().enumerate() {
+                if sym == 0 {
+                    continue;
+                }
+                let mods = match j {
+                    0 => Some(Vec::new()),
+                    1 => shift.map(|s| vec![s]),
+                    2 => mode_switch.map(|m| vec![m]),
+                    3 => shift.zip(mode_switch).map(|(s, m)| vec![s, m]),
+                    4 => level3_shift.map(|l| vec![l]),
+                    5 => shift.zip(level3_shift).map(|(s, l)| vec![s, l]),
+                    _ => None,
+                };
+                if let Some(mods) = mods {
+                    map.insert(sym, code, mods);
+                }
+            }
+        }
+    }
+    Ok((map, unused))
+}
+
+fn bind_unmapped<'a>(
+    x: &'a X,
+    ops: &[Op],
+    map: &mut Keymap,
+    unused: &[u8],
+) -> DriverResult<TempKeymapGuard<'a>> {
+    let mut missing = Vec::new();
+    for &op in ops {
+        if let Op::Key(sym, _) = op
+            && sym != 0
+            && !map.contains(sym)
+            && !missing.contains(&sym)
+        {
+            missing.push(sym);
+        }
+    }
+    if missing.is_empty() {
+        return Ok(TempKeymapGuard {
+            x,
+            bound: Vec::new(),
+        });
+    }
+    if missing.len() > unused.len() {
+        return Err(DriverError::unsupported());
+    }
+    let mut guard = TempKeymapGuard {
+        x,
+        bound: Vec::with_capacity(missing.len()),
+    };
+    for (sym, &kc) in missing.into_iter().zip(unused.iter()) {
+        x.c.change_keyboard_mapping(1, kc, 1, &[sym])
+            .map_err(DriverError::failed)?
+            .check()
+            .map_err(DriverError::failed)?;
+        guard.bound.push(kc);
+        map.insert(sym, u32::from(kc), Vec::new());
+    }
+    x.c.get_input_focus()
+        .map_err(DriverError::failed)?
+        .reply()
+        .map_err(DriverError::failed)?;
+    Ok(guard)
 }
 
 impl Desktop {
@@ -162,7 +391,9 @@ impl Desktop {
         let x = X::connect()?;
         let mut seat = self.input.lock();
         check()?;
-        let ops = keymap(&x)?.translate(&ops)?;
+        let (mut map, unused) = keymap(&x)?;
+        let _temp_keymap = bind_unmapped(&x, &ops, &mut map, &unused)?;
+        let ops = map.translate(&ops)?;
         let handle = match target {
             CaptureTarget::Display { display_id, .. } => {
                 if x.monitor(display_id)? != rect {

@@ -236,7 +236,10 @@ function reviewed(file: string, tool: string, span: string, source: string): boo
   // Other-platform packagers cannot invoke Apple's signer or notarizer.
   if (
     (file === "apps/desktop/scripts/package-linux.ts" && span.includes('"--linux"')) ||
-    (file === "apps/desktop/scripts/package-windows.ts" && span.includes('"--win"'))
+    (file === "apps/desktop/scripts/package-windows.ts" && span.includes('"--win"')) ||
+    (file === "apps/desktop/scripts/package-desktop-installer.ts" &&
+      span.includes('operatingSystem === "win32" ? "--win" : "--linux"') &&
+      !span.includes('"--mac"'))
   )
     return tool === "electron-builder";
   if (file === "scripts/command-runner.ts" && tool === "notarytool" && span.includes('"stapler"'))

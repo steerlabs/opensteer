@@ -68,6 +68,9 @@ export const DesktopCapabilitySummarySchema = z.strictObject({
 });
 export type DesktopCapabilitySummary = z.infer<typeof DesktopCapabilitySummarySchema>;
 
+/** Forward-tolerant Host response view of desktop capabilities. */
+export const DesktopCapabilitySummaryViewSchema = z.object(DesktopCapabilitySummarySchema.shape);
+
 /** Which part of the work a remedy blocks; viewing survives a missing input grant. */
 export const PermissionRemedyBlockSchema = z.enum(["capture", "input", "tree", "apps"]);
 export type PermissionRemedyBlock = z.infer<typeof PermissionRemedyBlockSchema>;
@@ -172,3 +175,17 @@ export const PhysicalInputSeatLeaseSchema = z
       });
   });
 export type PhysicalInputSeatLease = z.infer<typeof PhysicalInputSeatLeaseSchema>;
+
+/** Forward-tolerant Host response view of a Physical Input Seat lease. */
+export const PhysicalInputSeatConsentViewSchema = z.object(PhysicalInputSeatConsentSchema.shape);
+
+export const PhysicalInputSeatHolderViewSchema = z.object({
+  sessionId: ComputerUseSessionIdSchema,
+  runId: RunIdSchema.nullable(),
+});
+
+export const PhysicalInputSeatLeaseViewSchema = z.object({
+  ...PhysicalInputSeatLeaseSchema.shape,
+  holder: PhysicalInputSeatHolderViewSchema.nullable(),
+  consent: PhysicalInputSeatConsentViewSchema.nullable(),
+});

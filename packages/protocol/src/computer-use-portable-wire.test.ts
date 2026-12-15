@@ -17,6 +17,7 @@ import {
   DriverRequestSchema,
   driverErrorCode,
   driverParams,
+  driverStreamsOwnerViews,
   driverStreamsWindowVideo,
 } from "./computer-use-driver.js";
 import {
@@ -246,6 +247,11 @@ describe("driver protocol 12 additions shared with the Rust driver", () => {
       },
     };
     expect(driverStreamsWindowVideo(waylandHello)).toBe(false);
+    expect(driverStreamsOwnerViews(waylandHello)).toBe(true);
+    expect(
+      driverStreamsOwnerViews({ ...waylandHello, media: { wireVersion: 1, codecs: ["jpeg"] } }),
+    ).toBe(false);
     expect(driverStreamsWindowVideo(x11Hello)).toBe(true);
+    expect(driverStreamsOwnerViews(x11Hello)).toBe(true);
   });
 });

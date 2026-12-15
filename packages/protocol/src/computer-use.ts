@@ -46,7 +46,7 @@ import { ComputerUseSessionIdSchema, type ComputerUseSessionId } from "./compute
 import {
   DesktopSessionStateSchema,
   PermissionRemedyCodeSchema,
-  PhysicalInputSeatLeaseSchema,
+  PhysicalInputSeatLeaseViewSchema,
 } from "./computer-use-desktop.js";
 export { ComputerUseSessionIdSchema, type ComputerUseSessionId } from "./computer-use-id.js";
 
@@ -720,7 +720,7 @@ export const MachineComputerUseSchema = z.object({
       remedyCodes: z.array(PermissionRemedyCodeSchema).max(16),
       session: DesktopSessionStateSchema.optional(),
       /** Acting takes the person's one pointer and keyboard; the seat says who holds them. */
-      inputSeat: PhysicalInputSeatLeaseSchema.optional(),
+      inputSeat: PhysicalInputSeatLeaseViewSchema.optional(),
       sharedDesktopInput: z.boolean(),
       /**
        * What agents get there, as the Host serves it: tree access, task screenshots, task

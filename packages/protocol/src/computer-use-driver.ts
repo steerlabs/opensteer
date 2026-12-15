@@ -686,6 +686,19 @@ export function driverStreamsWindowVideo(
   return hello.capabilities.capture.video && hello.capabilities.capture.scopes.includes("window");
 }
 
+/**
+ * Whether a driver's media pipe streams owner-selected views (such as a Wayland
+ * portal ScreenCast stream) even when per-task window capture is unavailable.
+ */
+export function driverStreamsOwnerViews(
+  hello: Pick<DriverHelloResult, "media"> & {
+    readonly capabilities?: Pick<DriverCapabilities, "ownerViews"> | undefined;
+  },
+): boolean {
+  if (hello.media?.codecs.includes("h264") !== true) return false;
+  return hello.capabilities?.ownerViews === true;
+}
+
 export const DriverPermissionsResultSchema = z.strictObject({
   capabilities: DriverCapabilitiesSchema,
   remedies: z.array(PermissionRemedySchema).max(16),

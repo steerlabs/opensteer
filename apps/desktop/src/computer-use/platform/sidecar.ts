@@ -278,10 +278,10 @@ export class PortableComputerUseSidecar {
     let resolution: PortableComputerUseHelperResolution;
     try {
       resolution = await this.#options.resolve();
-    } catch (error) {
+    } catch {
       resolution = {
         kind: "unavailable",
-        reason: error instanceof Error ? error.message : portableComputerUseHelperNotShipped,
+        reason: portableComputerUseHelperNotShipped,
       };
     }
     if (this.#stopped)

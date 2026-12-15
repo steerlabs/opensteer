@@ -43,7 +43,17 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { appendFile, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { createServer as createNetServer } from "node:net";
@@ -118,7 +128,23 @@ await cp(builtExtension, extensionDirectory, { recursive: true });
 const nativeHostSourceDir = fileURLToPath(
   new URL("../../desktop/chrome-native-host", import.meta.url),
 );
-const nativeHostBinary = path.join(profile, "opensteer-chrome-native-host");
+const nativeHostTarget = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch === "x64" ? "amd64" : process.arch}`;
+const nativeHostDirectory = path.join(profile, "generated-native", nativeHostTarget);
+await mkdir(nativeHostDirectory, { recursive: true });
+const nativeHostBinary = path.join(
+  nativeHostDirectory,
+  process.platform === "win32"
+    ? "opensteer-chrome-native-host.exe"
+    : "opensteer-chrome-native-host",
+);
+if (process.platform !== "darwin") {
+  const fakeElectronDirectory = path.join(profile, "node_modules", "electron", "dist");
+  await mkdir(fakeElectronDirectory, { recursive: true });
+  await symlink(
+    process.execPath,
+    path.join(fakeElectronDirectory, process.platform === "win32" ? "electron.exe" : "electron"),
+  );
+}
 execFileSync("go", ["build", "-o", nativeHostBinary, "."], {
   cwd: nativeHostSourceDir,
   stdio: "pipe",

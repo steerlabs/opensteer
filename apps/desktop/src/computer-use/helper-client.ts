@@ -152,7 +152,7 @@ export function macHelperRefusal(method: string, params: unknown): ComputerUseHe
   if (method.startsWith("seat."))
     return new ComputerUseHelperFailure(
       "unsupported",
-      "A Mac acts in the background and has no input seat to lease.",
+      "A Mac acts in the background and does not need shared input control.",
     );
   const foreign = findForeignDesktopValue(method, params);
   if (!foreign) return null;

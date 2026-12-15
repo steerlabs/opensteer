@@ -261,4 +261,171 @@ async fn isolated_x_server() {
             .unwrap()
             .is_empty()
     );
+    tx.send_modify(|s| {
+        s.session = DesktopSessionState::Interactive;
+    });
+    assert_altgr_and_unmapped_unicode(&desktop, &x, status);
+}
+
+fn assert_altgr_and_unmapped_unicode(
+    desktop: &Desktop,
+    x: &X,
+    status: watch::Receiver<DesktopSessionStatus>,
+) {
+    let c = &x.c;
+    let id = c.generate_id().unwrap();
+    c.create_window(
+        0,
+        id,
+        x.root,
+        20,
+        20,
+        200,
+        100,
+        0,
+        x::WindowClass::INPUT_OUTPUT,
+        0,
+        &x::CreateWindowAux::new()
+            .background_pixel(0x202020)
+            .event_mask(x::EventMask::KEY_PRESS | x::EventMask::KEY_RELEASE),
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    c.change_property32(
+        x::PropMode::REPLACE,
+        id,
+        x.atoms._NET_WM_PID,
+        x::AtomEnum::CARDINAL,
+        &[std::process::id()],
+    )
+    .unwrap();
+    c.map_window(id).unwrap().check().unwrap();
+    c.set_input_focus(x::InputFocus::PARENT, id, 0u32)
+        .unwrap()
+        .check()
+        .unwrap();
+
+    let w = desktop
+        .list(None, &WindowOptions::default())
+        .unwrap()
+        .into_iter()
+        .find(|w| w.info.focused)
+        .unwrap();
+    let target = CaptureTarget::Window(Box::new(w.clone()));
+    let key = w.identity.key();
+    let mut registry = SessionRegistry::new(status);
+    registry
+        .open(
+            1,
+            Open {
+                session_id: "altgr".into(),
+                run_id: None,
+                thread_title: None,
+            },
+        )
+        .unwrap();
+    let lease = registry
+        .acquire(
+            1,
+            SeatAcquire {
+                session_id: "altgr".into(),
+                run_id: None,
+                ttl_ms: 10000,
+                consent: ConsentRequest {
+                    scope: SeatScope::Window,
+                    app_key: Some(key.clone()),
+                    window_id: Some(w.info.window_id.clone()),
+                },
+            },
+        )
+        .unwrap();
+    let permit = registry
+        .permit(1, "altgr", lease.lease_id, &key, &w.info.window_id)
+        .unwrap();
+
+    let geom = Geometry {
+        coordinate_space: CoordinateSpace::Pixels,
+        origin: Point {
+            x: w.info.frame.x,
+            y: w.info.frame.y,
+        },
+        scale: 1.,
+        screenshot: Size {
+            width: w.info.frame.width as u32,
+            height: w.info.frame.height as u32,
+        },
+        display_id: None,
+        os_scale: None,
+    };
+    let type_ops = |s: &str| {
+        crate::input::action(
+            &Action::Type {
+                text: Text::Plain(s.into()),
+                target: None,
+            },
+            &geom,
+            w.info.frame,
+            None,
+        )
+        .unwrap()
+    };
+
+    // If setxkbmap is available, switch to German (de) where '@' lives on AltGr+Q
+    // and verify the active XKB map resolves '@' with a non-empty AltGr modifier list.
+    let switched_de = std::process::Command::new("setxkbmap")
+        .arg("de")
+        .status()
+        .is_ok_and(|s| s.success());
+    if switched_de {
+        let (map, _) = input::keymap(x).unwrap();
+        let at_binding = map.0.get(&xkeysym::key::at).expect("German '@' binding");
+        assert!(
+            !at_binding.mods.is_empty(),
+            "German '@' must require AltGr modifier"
+        );
+        desktop
+            .deliver(
+                &target,
+                w.info.frame,
+                type_ops("user@example.com"),
+                &permit,
+                None,
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        let _ = c.get_input_focus().unwrap().reply();
+        let mut saw_at_with_mod = false;
+        while let Ok(Some(ev)) = c.poll_for_event() {
+            if let x11rb::protocol::Event::KeyPress(kp) = ev
+                && u32::from(kp.detail) == at_binding.code
+                && u16::from(kp.state) != 0
+            {
+                saw_at_with_mod = true;
+            }
+        }
+        assert!(
+            saw_at_with_mod,
+            "German '@' keypress must arrive with AltGr modifier state"
+        );
+        let _ = std::process::Command::new("setxkbmap").arg("us").status();
+    }
+
+    // Characters absent from the active layout ('é', '€') must succeed via the temporary
+    // keycode fallback and leave no borrowed keycodes mapped afterward.
+    let (_, unused_before) = input::keymap(x).unwrap();
+    assert!(!unused_before.is_empty());
+    desktop
+        .deliver(
+            &target,
+            w.info.frame,
+            type_ops("café€"),
+            &permit,
+            None,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    let (_, unused_after) = input::keymap(x).unwrap();
+    assert_eq!(unused_after, unused_before);
+    c.destroy_window(id).unwrap().check().unwrap();
 }

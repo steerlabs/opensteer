@@ -124,11 +124,45 @@ fn keymap(device: &Device) -> Option<Keymap> {
         xkb::KEYMAP_FORMAT_TEXT_V1,
         0,
     )?;
+    let min_kc = xkb.min_keycode().raw().max(8);
+    let max_kc = xkb.max_keycode().raw().min(1024);
+    let mut mod_codes = [None::<u32>; 8];
+    for code in min_kc..=max_kc {
+        let kc = xkb::Keycode::new(code);
+        let syms = xkb.key_get_syms_by_level(kc, 0, 0);
+        if syms.is_empty() {
+            continue;
+        }
+        let mut state = xkb::State::new(&xkb);
+        state.update_key(kc, xkb::KeyDirection::Down);
+        let effective = state.serialize_mods(xkb::STATE_MODS_EFFECTIVE);
+        if effective != 0 && effective.is_power_of_two() {
+            let bit = effective.trailing_zeros() as usize;
+            if bit < mod_codes.len() && mod_codes[bit].is_none() {
+                mod_codes[bit] = Some(code - 8);
+            }
+        }
+    }
     let mut map = Keymap::default();
-    for code in xkb.min_keycode().raw().max(8)..=xkb.max_keycode().raw().min(1024) {
-        for level in 0..=1 {
-            for sym in xkb.key_get_syms_by_level(xkb::Keycode::new(code), 0, level) {
-                map.insert(sym.raw(), code - 8, level == 1);
+    let mut masks = [0u32; 8];
+    for code in min_kc..=max_kc {
+        let kc = xkb::Keycode::new(code);
+        let levels = xkb.num_levels_for_key(kc, 0);
+        for level in 0..levels {
+            let syms = xkb.key_get_syms_by_level(kc, 0, level);
+            if syms.is_empty() {
+                continue;
+            }
+            let n = xkb.key_get_mods_for_level(kc, 0, level, &mut masks);
+            let Some(mods) = masks[..n]
+                .iter()
+                .filter_map(|&mask| crate::input::resolve_mod_mask(mask, &mod_codes))
+                .min_by_key(|v| v.len())
+            else {
+                continue;
+            };
+            for sym in syms {
+                map.insert(sym.raw(), code - 8, mods.clone());
             }
         }
     }

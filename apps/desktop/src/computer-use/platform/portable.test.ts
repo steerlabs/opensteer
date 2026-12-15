@@ -791,6 +791,61 @@ describe("window video from a Windows or Linux driver", () => {
     }
   });
 
+  it("allows owner-selected portal streams on Wayland while keeping task-window streams refused", async () => {
+    const waylandPortalHello = {
+      ...videoHello,
+      capabilities: {
+        ...videoHello.capabilities,
+        backend: "linux-wayland" as const,
+        capture: {
+          scopes: ["display" as const],
+          occludedWindows: false,
+          video: false,
+          consent: "per-session" as const,
+        },
+        ownerViews: true,
+      },
+    };
+    const ownerViewSource = {
+      kind: "owner-view" as const,
+      viewId: "cvw_00000000-0000-4000-8000-000000000009",
+      generation: 1,
+    };
+    const ownerViewStart = { ...start, sources: [ownerViewSource] };
+    const { driver, fake, strategy } = await fakeDriver(waylandPortalHello);
+    const media = await fakeMediaPipe(strategy.mediaEndpoint);
+    await driver.request("permissions.get", {});
+    expect(driver.streamsWindowVideo).toBe(false);
+    expect(driver.streamsOwnerViews).toBe(true);
+    // Task-session and mixed sources stay refused when task-window capture is off.
+    await expect(driver.request("display.start", start)).rejects.toMatchObject({
+      code: "unsupported",
+    });
+    await expect(
+      driver.request("display.start", { ...start, sources: [ownerViewSource, ...start.sources] }),
+    ).rejects.toMatchObject({ code: "unsupported" });
+    expect(fake.received.some(({ method }) => method === "display.start")).toBe(false);
+
+    // Owner-selected portal view starts and attaches over the media pipe.
+    const { attachmentToken } = (await driver.request("display.start", ownerViewStart)) as {
+      attachmentToken: string;
+    };
+    expect(fake.received.at(-1)).toEqual({ method: "display.start", params: ownerViewStart });
+    const frames: Buffer[] = [];
+    const attachment = await driver.attachDisplay(
+      attachmentToken,
+      (frame) => frames.push(frame),
+      () => undefined,
+    );
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    attachment.close();
+    expect(media.received[0]).toEqual({
+      type: MediaRecordType.OPEN,
+      stream: 0,
+      body: { requestId: attachmentToken },
+    });
+  });
+
   it("starts a stream, then attaches it once by the token the driver answered", async () => {
     const { driver, fake, strategy } = await fakeDriver(videoHello);
     const media = await fakeMediaPipe(strategy.mediaEndpoint);
