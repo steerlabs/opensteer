@@ -16,10 +16,18 @@ use std::{
 };
 use tokio::sync::watch;
 
+#[derive(Clone, Copy)]
+enum TreeProbe {
+    Live,
+    #[cfg(test)]
+    Fixed(bool),
+}
+
 pub struct LinuxBackend {
     backend: DriverBackend,
     features: Features,
     tree: AtomicBool,
+    tree_probe: TreeProbe,
     login: watch::Receiver<DesktopSessionStatus>,
     input_status: watch::Sender<DesktopSessionStatus>,
     x: Option<Arc<x11::Desktop>>,
@@ -97,6 +105,7 @@ impl LinuxBackend {
             backend,
             features,
             tree,
+            tree_probe: TreeProbe::Live,
             login,
             input_status,
             x,
@@ -117,7 +126,11 @@ impl LinuxBackend {
             && self.x.as_ref().is_some_and(|x| x.input_available())
     }
     async fn refresh_tree(&self) -> bool {
-        let available = atspi::probe().await;
+        let available = match self.tree_probe {
+            TreeProbe::Live => atspi::probe().await,
+            #[cfg(test)]
+            TreeProbe::Fixed(value) => value,
+        };
         self.tree.store(available, Ordering::Release);
         available
     }
@@ -582,6 +595,7 @@ mod tests {
                 ..Features::default()
             },
             tree: AtomicBool::new(false),
+            tree_probe: TreeProbe::Fixed(false),
             login,
             input_status,
             x: None,
@@ -615,7 +629,8 @@ mod tests {
             assert_eq!(error.remedy.as_deref(), Some(remedy));
         }
         // Dynamic AT-SPI recovery updates capabilities and remedies without restarting the helper.
-        backend.tree.store(true, Ordering::Release);
+        backend.tree_probe = TreeProbe::Fixed(true);
+        backend.refresh_permissions().await;
         assert!(backend.capabilities().accessibility_tree);
         assert!(
             backend

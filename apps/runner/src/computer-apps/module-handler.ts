@@ -1256,7 +1256,7 @@ export class ComputerAppModuleHandler {
 
   #scheduleGrantRetry(stream: RunnerModuleStream): void {
     if (this.#grantRetryTimer) return;
-    const delays = [250, 500, 1_000, 2_000, 5_000] as const;
+    const delays = [250, 1_000, 2_000, 5_000, 10_000, 30_000] as const;
     const delayMs =
       delays[Math.min(this.#grantFailureBackoffStep - 1, delays.length - 1)] ?? delays[0];
     this.#grantRetryTimer = setTimeout(() => {
@@ -1341,9 +1341,9 @@ export class ComputerAppModuleHandler {
     const portableUnready =
       this.#computerUse !== undefined &&
       stream.computerUseDriver === 12 &&
-      this.#computerUse.driver() === undefined;
+      (this.#computerUse.driver() === undefined || this.#computerUse.readinessProbeFailed());
     if (portableUnready) {
-      this.#grantFailureBackoffStep = Math.min(this.#grantFailureBackoffStep + 1, 5);
+      this.#grantFailureBackoffStep = Math.min(this.#grantFailureBackoffStep + 1, 6);
     } else {
       this.#grantFailureBackoffStep = 0;
       if (this.#grantRetryTimer) {

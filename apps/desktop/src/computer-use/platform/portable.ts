@@ -200,7 +200,10 @@ export class PortableComputerUseDriver {
     // Only a new connection's hello describes the driver; after that, its events and
     // answers do, so a later request never resets a seat or a remedy it already reported.
     if (!fresh) return hello;
-    this.#cancelReconnect();
+    // Clear any pending reconnect timer without resetting the backoff counter: backoff resets
+    // only once a real permissions read succeeds so a driver that answers hello and drops on
+    // permissions.get still backs off exponentially.
+    this.#clearReconnectTimer();
     this.#unavailable = undefined;
     this.#video = driverStreamsWindowVideo(hello);
     this.#videoProfile = this.#video && hello.videoProfile === 1 ? 1 : undefined;
@@ -327,7 +330,6 @@ export class PortableComputerUseDriver {
       if (this.#closed || this.#client.connected) return;
       void this.handshake(this.#now() + defaultHandshakeMs).then(
         () => {
-          this.#reconnectAttempt = 0;
           this.#options.log?.("desktop.computer-use.driver-reconnected");
         },
         () => this.#scheduleReconnect(),
@@ -336,9 +338,13 @@ export class PortableComputerUseDriver {
     this.#reconnectTimer.unref?.();
   }
 
-  #cancelReconnect(): void {
+  #clearReconnectTimer(): void {
     if (this.#reconnectTimer) clearTimeout(this.#reconnectTimer);
     this.#reconnectTimer = undefined;
+  }
+
+  #cancelReconnect(): void {
+    this.#clearReconnectTimer();
     this.#reconnectAttempt = 0;
   }
 
@@ -400,6 +406,7 @@ export class PortableComputerUseDriver {
           method === "permissions.get"
             ? await this.#client.request("permissions.get", {}, options)
             : await this.#requestRemedy(params, options, prep);
+        this.#reconnectAttempt = 0;
         this.#describe({ ...result, seat: this.#description?.seat ?? null });
         return {
           computerUseVersion: 2,

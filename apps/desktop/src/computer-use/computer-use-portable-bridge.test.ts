@@ -99,8 +99,9 @@ type Computer = (typeof computers)[number];
  */
 async function v12Driver(
   computer: Computer,
-  mode: "healthy" | "incompatible" | "drop-permissions" = "healthy",
+  initialMode: "healthy" | "incompatible" | "drop-permissions" = "healthy",
 ) {
+  let mode = initialMode;
   const root = await mkdtemp(path.join(process.platform === "darwin" ? "/tmp" : tmpdir(), "osbr-"));
   cleanups.push(async () => rm(root, { recursive: true, force: true }));
   const base = computer.strategy(root);
@@ -125,6 +126,7 @@ async function v12Driver(
     media: { wireVersion: 1, codecs: ["h264"] },
   };
   const received: string[] = [];
+  const readTimes: number[] = [];
   const sockets = new Set<Socket>();
   const server: Server = createServer((socket) => {
     sockets.add(socket);
@@ -133,6 +135,7 @@ async function v12Driver(
     socket.on("data", (chunk: Buffer) => {
       for (const frame of reader.push(chunk) as { id: number; method: string }[]) {
         received.push(frame.method);
+        if (frame.method === "permissions.get") readTimes.push(Date.now());
         if (mode === "incompatible" && frame.method === "hello") {
           socket.write(
             encodeDriverFrame({
@@ -165,7 +168,14 @@ async function v12Driver(
     strategy,
     /** Every method the driver was asked, in order. */
     received,
+    readTimes,
     reads: () => received.filter((method) => method === "permissions.get").length,
+    dropAllSockets: () => {
+      for (const socket of sockets) socket.destroy();
+    },
+    setMode: (next: "healthy" | "incompatible" | "drop-permissions") => {
+      mode = next;
+    },
     listen: () =>
       (listening ??= new Promise<void>((resolve) => server.listen(strategy.endpoint, resolve))),
   };
@@ -185,6 +195,7 @@ async function computerHarness(
   options: {
     readonly driverUp: boolean;
     readonly mode?: "healthy" | "incompatible" | "drop-permissions";
+    readonly reconnectDelaysMs?: readonly number[];
   },
 ) {
   const driver = await v12Driver(computer, options.mode);
@@ -192,6 +203,7 @@ async function computerHarness(
   const portable = new PortableComputerUseDriver({
     strategy: driver.strategy,
     clientVersion: "0.1.219",
+    ...(options.reconnectDelaysMs ? { reconnectDelaysMs: options.reconnectDelaysMs } : {}),
   });
   // Each announcement is one `grants.changed` to every connected Runner.
   let announced = 0;
@@ -403,6 +415,56 @@ describe.each(computers)(
       await quiet(harness);
       expect(harness.driver.received.length).toBeLessThan(15);
       expect(harness.grantsChanged()).toBeLessThanOrEqual(2);
+    });
+
+    it("backs off sustained permissions.get failures after healthy startup and recovers when healthy again", async () => {
+      const harness = await computerHarness(computer, {
+        driverUp: true,
+        reconnectDelaysMs: [40, 200, 500, 1_000],
+      });
+      harness.attach();
+      await vi.waitFor(
+        () =>
+          expect(operationStates(harness.hostStream)).toEqual({
+            observe: { state: "ready", detail: null },
+            act: { state: "ready", detail: null },
+          }),
+        waitLong,
+      );
+      // Now drop the previously healthy connection and fail every permissions.get response.
+      const readsBefore = harness.driver.reads();
+      const grantsBefore = harness.grantsChanged();
+      harness.driver.setMode("drop-permissions");
+      harness.driver.dropAllSockets();
+      // Wait for three failed reads; backoff must grow instead of retrying flat-rate.
+      await vi.waitFor(
+        () => expect(harness.driver.reads() - readsBefore).toBeGreaterThanOrEqual(3),
+        waitLong,
+      );
+      await vi.waitFor(
+        () => expect(harness.prepared.computerUse?.readinessProbeFailed()).toBe(true),
+        waitLong,
+      );
+      const failureTimes = harness.driver.readTimes.slice(readsBefore);
+      const spanMs = failureTimes.at(-1)! - failureTimes[0]!;
+      expect(spanMs).toBeGreaterThanOrEqual(200);
+      expect(harness.driver.reads() - readsBefore).toBeLessThan(8);
+      expect(harness.grantsChanged() - grantsBefore).toBeLessThan(8);
+
+      // Once the driver answers permissions.get again, readiness recovers cleanly and probe failure clears.
+      harness.driver.setMode("healthy");
+      await vi.waitFor(
+        () => expect(harness.prepared.computerUse?.readinessProbeFailed()).toBe(false),
+        waitLong,
+      );
+      await vi.waitFor(
+        () =>
+          expect(operationStates(harness.hostStream)).toEqual({
+            observe: { state: "ready", detail: null },
+            act: { state: "ready", detail: null },
+          }),
+        waitLong,
+      );
     });
   },
 );

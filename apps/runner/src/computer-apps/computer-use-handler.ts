@@ -154,6 +154,8 @@ export class ComputerUseHandler {
   /** Bumped with the epoch when the bridge's readiness is dropped outright, never on a hint. */
   #readinessResets = 0;
   #readiness: (ComputerUseReadiness & { readonly at: number }) | undefined;
+  /** Whether the most recent `permissions.get` probe failed, even if prior readiness is cached. */
+  #lastProbeFailed = false;
   readonly #stopped = new Set<ComputerUseSessionId>();
 
   constructor(options: {
@@ -290,6 +292,11 @@ export class ComputerUseHandler {
     return driver ? withWaylandWindowDiscovery(driver) : undefined;
   }
 
+  /** Whether the most recent readiness probe failed (even when an older driver description is retained). */
+  readinessProbeFailed(): boolean {
+    return this.#lastProbeFailed;
+  }
+
   /**
    * Whether a Windows or Linux desktop's driver streams live window video right now; a Mac's
    * window video is said by its owner view version instead.
@@ -326,14 +333,21 @@ export class ComputerUseHandler {
     // Which came first is read as the answer arrives: a `grants.changed` the desktop sent after
     // this answer can be read in the same turn and run before this continuation does.
     let answeredEpoch: number | undefined;
-    const result = await this.#request(
-      "permissions.get",
-      {},
-      {
-        ...options,
-        onAnswered: () => (answeredEpoch = this.#readinessEpoch),
-      },
-    );
+    let result: ComputerUseReadiness;
+    try {
+      result = await this.#request(
+        "permissions.get",
+        {},
+        {
+          ...options,
+          onAnswered: () => (answeredEpoch = this.#readinessEpoch),
+        },
+      );
+    } catch (error) {
+      this.#lastProbeFailed = true;
+      throw error;
+    }
+    this.#lastProbeFailed = false;
     // An answer read after a `grants.changed` may predate that change, so it is not adopted. One
     // read before it is adopted but already stale, exactly as if this continuation had run
     // before the event: the next look asks again.
