@@ -263,6 +263,8 @@ export type ComputerUseHolding =
 export const computerUseInputSeatHolderKey = "input-seat";
 
 interface InputSeat {
+  /** Logical identifier of the Host take that created this seat; survives driver-lease adoption. */
+  readonly acquisitionId: string;
   /** The driver's own lease id once it reports one; until then the id this Host took it under. */
   readonly leaseId: string;
   readonly session: Session;
@@ -1957,6 +1959,7 @@ export class ComputerUseService {
       )
         return seat;
       const adopted: InputSeat = {
+        acquisitionId: seat.acquisitionId,
         leaseId: reported.leaseId,
         session: seat.session,
         since: Number.isFinite(reportedSince) ? reportedSince : seat.since,
@@ -1966,9 +1969,13 @@ export class ComputerUseService {
       this.#inputSeats.set(deviceId, adopted);
       return adopted;
     }
-    // Only a report newer than this Host's take speaks for it: an older one predates the act
-    // that took the seat and says nothing about whether the driver still holds it.
-    if (Number.isFinite(reportedSince) && reportedSince > seat.since) {
+    // Once the driver's held lease has been adopted (`seat.reported`), a release reported in the
+    // same millisecond (`reportedSince >= seat.since`) frees it; before adoption, only a strictly
+    // newer report (`reportedSince > seat.since`) can supersede the provisional take.
+    if (
+      Number.isFinite(reportedSince) &&
+      (seat.reported ? reportedSince >= seat.since : reportedSince > seat.since)
+    ) {
       this.#inputSeats.delete(deviceId);
       return undefined;
     }
@@ -1998,8 +2005,10 @@ export class ComputerUseService {
         true,
       );
     if (seat?.consent.appKey === appKey) return undefined;
+    const takeId = randomUUID();
     const taken: InputSeat = {
-      leaseId: randomUUID(),
+      acquisitionId: takeId,
+      leaseId: takeId,
       session,
       since: now,
       consent: {
@@ -2013,8 +2022,9 @@ export class ComputerUseService {
     this.#inputSeats.set(session.deviceId, taken);
     this.#onSessionsChanged();
     return () => {
-      // Only this take is undone: a later act's take, or a release, is left as it is.
-      if (this.#inputSeats.get(session.deviceId) !== taken) return;
+      // Only this take is undone (including after driver-lease adoption): a later act's take,
+      // or a release, is left as it is.
+      if (this.#inputSeats.get(session.deviceId)?.acquisitionId !== takeId) return;
       if (seat) this.#inputSeats.set(session.deviceId, seat);
       else this.#inputSeats.delete(session.deviceId);
       this.#onSessionsChanged();

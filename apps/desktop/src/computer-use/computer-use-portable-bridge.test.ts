@@ -97,7 +97,10 @@ type Computer = (typeof computers)[number];
  * A healthy driver: hello and every permissions read describe the same desktop, which streams
  * H.264 window video on its media pipe. It listens only once `listen` is called.
  */
-async function v12Driver(computer: Computer) {
+async function v12Driver(
+  computer: Computer,
+  mode: "healthy" | "incompatible" | "drop-permissions" = "healthy",
+) {
   const root = await mkdtemp(path.join(process.platform === "darwin" ? "/tmp" : tmpdir(), "osbr-"));
   cleanups.push(async () => rm(root, { recursive: true, force: true }));
   const base = computer.strategy(root);
@@ -130,6 +133,19 @@ async function v12Driver(computer: Computer) {
     socket.on("data", (chunk: Buffer) => {
       for (const frame of reader.push(chunk) as { id: number; method: string }[]) {
         received.push(frame.method);
+        if (mode === "incompatible" && frame.method === "hello") {
+          socket.write(
+            encodeDriverFrame({
+              id: frame.id,
+              result: { ...hello, protocolVersion: 99, minProtocolVersion: 99 },
+            }),
+          );
+          continue;
+        }
+        if (mode === "drop-permissions" && frame.method === "permissions.get") {
+          socket.destroy();
+          return;
+        }
         const result =
           frame.method === "hello"
             ? hello
@@ -164,8 +180,14 @@ function windowsEndpoints() {
 }
 
 /** Desktop main and one Runner on the computer, joined by the slot's real bridge. */
-async function computerHarness(computer: Computer, options: { readonly driverUp: boolean }) {
-  const driver = await v12Driver(computer);
+async function computerHarness(
+  computer: Computer,
+  options: {
+    readonly driverUp: boolean;
+    readonly mode?: "healthy" | "incompatible" | "drop-permissions";
+  },
+) {
+  const driver = await v12Driver(computer, options.mode);
   if (options.driverUp) await driver.listen();
   const portable = new PortableComputerUseDriver({
     strategy: driver.strategy,
@@ -355,6 +377,32 @@ describe.each(computers)(
       });
       expect(harness.announced()).toBe(1);
       expect(harness.driver.reads()).toBeLessThan(3);
+    });
+
+    it("does not storm hellos or grants.changed when a driver speaks an incompatible protocol", async () => {
+      const harness = await computerHarness(computer, {
+        driverUp: true,
+        mode: "incompatible",
+      });
+      harness.attach();
+      await vi.waitFor(() => expect(harness.hostStream.length).toBeGreaterThanOrEqual(1), waitLong);
+      await quiet(harness);
+      const hellos = harness.driver.received.filter((method) => method === "hello").length;
+      expect(hellos).toBeLessThanOrEqual(3);
+      expect(harness.announced()).toBe(0);
+      expect(harness.grantsChanged()).toBeLessThanOrEqual(1);
+    });
+
+    it("does not storm frames or grants.changed when a driver disconnects during permissions.get", async () => {
+      const harness = await computerHarness(computer, {
+        driverUp: true,
+        mode: "drop-permissions",
+      });
+      harness.attach();
+      await vi.waitFor(() => expect(harness.hostStream.length).toBeGreaterThanOrEqual(1), waitLong);
+      await quiet(harness);
+      expect(harness.driver.received.length).toBeLessThan(15);
+      expect(harness.grantsChanged()).toBeLessThanOrEqual(2);
     });
   },
 );

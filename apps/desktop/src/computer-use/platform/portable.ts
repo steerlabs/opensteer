@@ -135,6 +135,7 @@ export class PortableComputerUseDriver {
   /** Permissions reads in flight, whose description changes wait for their answers. */
   #holdingChanges = 0;
   #changeHeld = false;
+  #heldBefore: string | undefined;
 
   constructor(options: PortableComputerUseDriverOptions) {
     this.#options = options;
@@ -155,8 +156,11 @@ export class PortableComputerUseDriver {
       this.#videoProfile = undefined;
       this.#sessionRuns.clear();
       this.#attachments.clear();
-      for (const listener of this.#changes) listener();
-      if (described) this.#scheduleReconnect();
+      if (described) {
+        if (this.#holdingChanges > 0) this.#changeHeld = true;
+        else this.#announceChange();
+        this.#scheduleReconnect();
+      }
     });
     options.sidecar?.onStateChanged((state) => this.#sidecarChanged(state));
   }
@@ -358,15 +362,24 @@ export class PortableComputerUseDriver {
     // A permissions read answers with the description itself — a first connection's hello
     // included. What it changes is announced only once that answer has gone out: told first, the
     // Runner that asked would set the answer aside as older than the change, and ask again.
+    if (this.#holdingChanges === 0) {
+      this.#heldBefore = this.#description ? stableJson(this.#description) : undefined;
+    }
     this.#holdingChanges += 1;
     try {
       return await this.#request(method, params, options);
     } finally {
       this.#holdingChanges -= 1;
-      if (this.#holdingChanges === 0 && this.#changeHeld) {
+      if (this.#holdingChanges === 0) {
+        const announce = this.#changeHeld;
         this.#changeHeld = false;
-        // The bridge sends the answer in this same turn; the change follows it.
-        setImmediate(() => this.#announceChange());
+        const before = this.#heldBefore;
+        this.#heldBefore = undefined;
+        const after = this.#description ? stableJson(this.#description) : undefined;
+        if (announce && after !== before) {
+          // The bridge sends the answer in this same turn; the change follows it.
+          setImmediate(() => this.#announceChange());
+        }
       }
     }
   }
@@ -524,9 +537,11 @@ export class PortableComputerUseDriver {
     const blocks: readonly PermissionRemedy["blocks"][number][] =
       pane === "screen-recording" ? ["capture"] : pane === "accessibility" ? ["input", "tree"] : [];
     const requestable =
-      current.remedies.find(
-        (remedy) => remedy.requestable && remedy.blocks.some((part) => blocks.includes(part)),
-      ) ?? current.remedies.find((remedy) => remedy.requestable);
+      blocks.length > 0
+        ? current.remedies.find(
+            (remedy) => remedy.requestable && remedy.blocks.some((part) => blocks.includes(part)),
+          )
+        : current.remedies.find((remedy) => remedy.requestable);
     if (!requestable) {
       // The read is the answer: its frame settled the request on the wire.
       options.onWireSettled?.();

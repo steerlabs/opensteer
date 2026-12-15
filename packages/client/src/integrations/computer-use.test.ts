@@ -14,7 +14,11 @@ import {
   ownerViewComputerReadiness,
 } from "./computer-reasons.js";
 import { computerAppRows } from "./computer-apps.js";
-import { DeviceMachineSummarySchema, MachineSummarySchema } from "@opensteer/protocol";
+import {
+  DeviceMachineSummarySchema,
+  MachineSummarySchema,
+  computerUseSessionAppKey,
+} from "@opensteer/protocol";
 import { mockDeviceMachine } from "../mock/mock-device-machine.js";
 import {
   canWatchComputer,
@@ -398,6 +402,64 @@ describe("a live Computer use line", () => {
     expect(now([step("phone"), step("app", { id: "app-now" })], [desktop, device])).toMatchObject({
       kind: "app",
       machine: desktop,
+    });
+  });
+
+  it("shows secondary Windows/Linux portable apps in the live transcript, including long executable paths", () => {
+    const longPaint = {
+      platform: "windows" as const,
+      kind: "desktop" as const,
+      appUserModelId: null,
+      packageFamily: null,
+      executableIdentity: `c:\\program files\\${"verylongvendordirectory\\".repeat(12)}mspaint.exe`,
+      publisherIdentity: null,
+      displayName: "Paint",
+    };
+    const notepad = {
+      platform: "windows" as const,
+      kind: "packaged" as const,
+      appUserModelId: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+      packageFamily: null,
+      executableIdentity: "notepad.exe",
+      publisherIdentity: null,
+      displayName: "Notepad",
+    };
+    const winPc = machine({
+      name: "Work PC",
+      computerUse: report("ready", {
+        permissions: null,
+        sessions: [
+          {
+            ...session([]),
+            apps: [],
+            desktopApps: [longPaint, notepad],
+            display: false,
+          } as unknown as ComputerUseSessionSummary,
+        ],
+      }),
+    });
+    const paintStep = step("app");
+    if (!paintStep.integration?.computerApp) throw new Error("Expected app subject");
+    const boundedPaintKey = computerUseSessionAppKey(longPaint);
+    expect(boundedPaintKey.length).toBeLessThanOrEqual(255);
+    const portableStep: ToolEntry = {
+      ...paintStep,
+      integration: {
+        ...paintStep.integration,
+        computerApp: {
+          ...paintStep.integration.computerApp,
+          app: "Paint",
+          bundleId: boundedPaintKey,
+          computer: "Work PC",
+        },
+      },
+    };
+    const current = now([portableStep], [winPc]);
+    expect(current).toMatchObject({
+      app: "Paint",
+      kind: "app",
+      machine: winPc,
+      place: "On Work PC · also using Notepad",
     });
   });
 });

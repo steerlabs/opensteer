@@ -6997,4 +6997,110 @@ describe("how Claude Code reaches the network", () => {
       await fixture.adapter.close();
     }
   });
+
+  it("preserves trailing spaces in POSIX HOME when locating Claude workflow transcripts", async () => {
+    if (process.platform === "win32") return;
+    const homeBase = await mkdtemp(join(tmpdir(), "claude-home-space-"));
+    const homeWithSpace = join(homeBase, "home-trailing-space ");
+    await mkdir(homeWithSpace, { recursive: true });
+    let cwd: string | undefined;
+    const sdk = new FakeSdk((parameters) => {
+      const id = providerSessionId(parameters.options);
+      return generatedQuery(async function* () {
+        yield initMessage(id, { tools: ["Workflow"] });
+        const root = workflowSessionRoot(join(homeWithSpace, ".claude"), await realpath(cwd!), id);
+        const transcriptDir = join(root, "workflows", "wf");
+        await mkdir(transcriptDir, { recursive: true });
+        await writeFile(
+          join(transcriptDir, "agent-a1.jsonl"),
+          `${JSON.stringify({
+            type: "assistant",
+            uuid: "reply",
+            message: { id: "answer", content: [{ type: "text", text: "Trailing space home ok" }] },
+          })}\n`,
+        );
+        yield assistantMessage(id, [
+          { type: "tool_use", id: "workflow-call", name: "Workflow", input: { script: "a.js" } },
+        ]);
+        yield message({
+          type: "system",
+          subtype: "task_started",
+          task_id: "workflow-task",
+          tool_use_id: "workflow-call",
+          task_type: "local_workflow",
+          workflow_name: "Space workflow",
+          description: "Run Space",
+          session_id: id,
+        });
+        yield message({
+          ...userMessage(id, [
+            {
+              type: "tool_result",
+              tool_use_id: "workflow-call",
+              content: `Transcript dir: ${transcriptDir}`,
+            },
+          ]),
+          tool_use_result: { taskType: "local_workflow", runId: "wf", transcriptDir },
+        });
+        yield message({
+          type: "system",
+          subtype: "task_progress",
+          task_id: "workflow-task",
+          tool_use_id: "workflow-call",
+          description: "Space",
+          workflow_progress: [
+            {
+              type: "workflow_agent",
+              index: 1,
+              label: "Worker",
+              agentId: "a1",
+              state: "done",
+              resultPreview: "Done",
+            },
+          ],
+          usage: {},
+          session_id: id,
+        });
+        yield successMessage(id, "Done");
+      });
+    });
+    const directory = await temporaryDirectory();
+    const driver = new ClaudeHarnessDriver({ executable: fakeClaudeExecutable, sdk });
+    const harnessInstanceId = createId("harnessInstance");
+    const adapter = await driver.create({
+      config: {},
+      instanceId: harnessInstanceId,
+      sourceId: "anthropic",
+    });
+    const baseContext = await context(directory, {}, [], harnessInstanceId, "ambient");
+    const { CLAUDE_CONFIG_DIR: _removed, ...ambientEnv } = baseContext.environment;
+    const sessionContext: HarnessSessionContext = {
+      ...baseContext,
+      environment: { ...ambientEnv, HOME: homeWithSpace },
+      imageStore: createToolImageStore(directory),
+    };
+    const session = await adapter.startSession(sessionContext);
+    cwd = sessionContext.workspacePath;
+    const observer = observe(session.events);
+    try {
+      await session.execute({
+        environment: sessionContext.environment,
+        inputs: [humanInput("Run workflow")],
+        context: noThreadContext,
+        reports: { messages: [], omittedCount: 0, throughSequence: null },
+        requestedBy: createId("user"),
+        runId: createId("run"),
+        signal: new AbortController().signal,
+      });
+      const memberMessages = observer.events
+        .filter((event) => event.type === "node.message")
+        .map((event) => event.data.text);
+      expect(memberMessages).toEqual(["Trailing space home ok"]);
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+      await rm(homeBase, { force: true, recursive: true });
+    }
+  });
 });

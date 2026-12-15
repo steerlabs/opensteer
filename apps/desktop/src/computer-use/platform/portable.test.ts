@@ -538,6 +538,24 @@ describe("a Windows or Linux driver behind the bridge", () => {
         .filter(({ method }) => method === "permissions.request")
         .map(({ params }) => params),
     ).toEqual([{ remedy: "linux-portal-screencast" }, { remedy: "linux-portal-remote-desktop" }]);
+
+    // If the specifically requested pane's remedy disappeared, do not prompt for an unrelated one.
+    fake.answer = (method) =>
+      method === "permissions.get"
+        ? { ...v12WireResults["permissions.get"], remedies: [remoteDesktop] }
+        : (v12WireResults as Record<string, unknown>)[method];
+    const settled = vi.fn();
+    await driver.request(
+      "permissions.request",
+      { pane: "screen-recording" },
+      { onWireSettled: settled },
+    );
+    expect(settled).toHaveBeenCalledOnce();
+    expect(
+      fake.received
+        .filter(({ method }) => method === "permissions.request")
+        .map(({ params }) => params),
+    ).toEqual([{ remedy: "linux-portal-screencast" }, { remedy: "linux-portal-remote-desktop" }]);
   });
 
   describe("a seat taken for an act the driver refused", () => {

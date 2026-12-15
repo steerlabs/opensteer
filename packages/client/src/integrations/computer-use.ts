@@ -1166,12 +1166,19 @@ export function computerUseNow(
       session,
     };
   }
-  const current = computerAppIdentityKey({
-    bundleId: at.bundleId,
-    displayName: at.app,
-    teamId: null,
-  });
-  const others = session.apps.filter((app) => computerAppIdentityKey(app) !== current);
+  const currentKeys = new Set([
+    at.bundleId,
+    computerAppIdentityKey({
+      bundleId: at.bundleId,
+      displayName: at.app,
+      teamId: null,
+    }),
+  ]);
+  const others = computerUseSessionApps(session).filter(
+    (app) =>
+      !currentKeys.has(computerUseSessionAppKey(app)) &&
+      !currentKeys.has(computerAppIdentityKey(app)),
+  );
   return {
     action: at.action,
     app: at.app,

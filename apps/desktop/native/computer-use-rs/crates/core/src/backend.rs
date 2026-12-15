@@ -123,6 +123,9 @@ pub trait PlatformBackend: Send + Sync + 'static {
         self.status_changes().borrow().clone()
     }
     fn status_changes(&self) -> watch::Receiver<DesktopSessionStatus>;
+    /// Refreshes dynamically probeable prerequisites (such as AT-SPI) before reading
+    /// capabilities and remedies so recovery takes effect without restarting the helper.
+    async fn refresh_permissions(&self) {}
     fn permissions_get(&self) -> Vec<PermissionRemedy>;
     async fn permissions_request(
         &self,

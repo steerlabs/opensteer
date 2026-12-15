@@ -234,6 +234,9 @@ export class ComputerAppModuleHandler {
   #statusTimer: ReturnType<typeof setInterval> | undefined;
   /** While this Mac's helper has not answered, the next look comes this soon. */
   #pendingTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Backoff pacing for repeated failed portable readiness probes triggered by `grants.changed`. */
+  #grantFailureBackoffStep = 0;
+  #grantRetryTimer: ReturnType<typeof setTimeout> | undefined;
   #stream: RunnerModuleStream | undefined;
 
   constructor(options: ComputerAppModuleHandlerOptions) {
@@ -318,7 +321,11 @@ export class ComputerAppModuleHandler {
     }
     this.#detachGrantEvents = this.#computerUse?.onGrantsChanged(() => {
       this.#invalidatePasswordStatus(stream);
-      this.#queueInspection(stream);
+      if (this.#grantFailureBackoffStep === 0) {
+        this.#queueInspection(stream);
+        return;
+      }
+      this.#scheduleGrantRetry(stream);
     });
     this.#detachPasswordEvents = this.#computerUse?.onPasswordEvent((event) => {
       if (stream.passwordSignIn === 2)
@@ -1247,6 +1254,18 @@ export class ComputerAppModuleHandler {
     this.#pendingTimer.unref();
   }
 
+  #scheduleGrantRetry(stream: RunnerModuleStream): void {
+    if (this.#grantRetryTimer) return;
+    const delays = [250, 500, 1_000, 2_000, 5_000] as const;
+    const delayMs =
+      delays[Math.min(this.#grantFailureBackoffStep - 1, delays.length - 1)] ?? delays[0];
+    this.#grantRetryTimer = setTimeout(() => {
+      this.#grantRetryTimer = undefined;
+      if (this.#stream === stream) this.#queueInspection(stream);
+    }, delayMs);
+    this.#grantRetryTimer.unref();
+  }
+
   #invalidatePasswordStatus(stream: RunnerModuleStream): void {
     const current = this.#publishedStatus;
     if (!current || (!current.loginText && !current.passwordSignIn)) return;
@@ -1319,6 +1338,19 @@ export class ComputerAppModuleHandler {
     const ownerViewPending = this.#computerUse ? !this.#computerUse.ownerViewKnown() : false;
     const ownerViewVersion = ownerViewPending ? undefined : this.#computerUse?.ownerViewVersion();
     if (this.#stream !== stream) return;
+    const portableUnready =
+      this.#computerUse !== undefined &&
+      stream.computerUseDriver === 12 &&
+      this.#computerUse.driver() === undefined;
+    if (portableUnready) {
+      this.#grantFailureBackoffStep = Math.min(this.#grantFailureBackoffStep + 1, 5);
+    } else {
+      this.#grantFailureBackoffStep = 0;
+      if (this.#grantRetryTimer) {
+        clearTimeout(this.#grantRetryTimer);
+        this.#grantRetryTimer = undefined;
+      }
+    }
     if (ownerViewPending) this.#lookAgainSoon(stream);
     await this.#publishStatus(stream, {
       apps,
@@ -1517,6 +1549,9 @@ export class ComputerAppModuleHandler {
     this.#statusTimer = undefined;
     if (this.#pendingTimer) clearTimeout(this.#pendingTimer);
     this.#pendingTimer = undefined;
+    if (this.#grantRetryTimer) clearTimeout(this.#grantRetryTimer);
+    this.#grantRetryTimer = undefined;
+    this.#grantFailureBackoffStep = 0;
     this.#stream = undefined;
     this.#lastStatus = undefined;
     this.#publishedStatus = undefined;

@@ -25,8 +25,15 @@ impl Features {
         self.window && backend == DriverBackend::LinuxX11
     }
 
+    // Wayland portals do not expose physical mouse/keyboard takeover events, so shared
+    // desktop input stays unavailable on Wayland rather than breaking the yield guarantee.
+    pub fn shared_input(self, backend: DriverBackend) -> bool {
+        self.input && backend == DriverBackend::LinuxX11
+    }
+
     pub fn capabilities(self, backend: DriverBackend) -> DriverCapabilities {
         let task_windows = self.task_windows(backend);
+        let shared_input = self.shared_input(backend);
         let owner_views = self.window || self.display;
         let mut scopes = Vec::new();
         if task_windows {
@@ -48,13 +55,13 @@ impl Features {
                 },
             },
             input: InputCapabilities {
-                scope: if self.input {
+                scope: if shared_input {
                     InputScope::SharedDesktop
                 } else {
                     InputScope::None
                 },
                 background_control: false,
-                shared_desktop_input: self.input,
+                shared_desktop_input: shared_input,
                 elevated_targets: false,
             },
             accessibility_tree: self.tree,
@@ -62,7 +69,7 @@ impl Features {
                 installed: self.apps,
                 launch: self.apps,
             },
-            owner_input: owner_views && self.input,
+            owner_input: owner_views && shared_input,
             owner_views,
             apple: AppleCapabilities::default(),
         }
@@ -162,8 +169,14 @@ mod tests {
                         c.capture.video,
                         window && backend == DriverBackend::LinuxX11
                     );
-                    assert_eq!(c.input.shared_desktop_input, input);
-                    assert_eq!(c.owner_input, input && window);
+                    assert_eq!(
+                        c.input.shared_desktop_input,
+                        input && backend == DriverBackend::LinuxX11
+                    );
+                    assert_eq!(
+                        c.owner_input,
+                        input && window && backend == DriverBackend::LinuxX11
+                    );
                     assert!(!c.input.background_control);
                     assert_eq!(
                         c.capture.occluded_windows,
@@ -191,6 +204,9 @@ mod tests {
                     assert!(!c.capture.scopes.contains(&CaptureScope::Window));
                     assert!(!c.capture.video);
                     assert!(!c.capture.occluded_windows);
+                    assert!(!c.input.shared_desktop_input);
+                    assert_eq!(c.input.scope, InputScope::None);
+                    assert!(!c.owner_input);
                 }
             }
         }

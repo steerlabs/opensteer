@@ -2102,13 +2102,13 @@ class ClaudeHarnessSession implements HarnessSession {
         this.#context.providerState,
       );
       const homeDirectory =
-        environment.HOME?.trim() ||
-        (process.platform === "win32"
-          ? environment.USERPROFILE?.trim() ||
+        process.platform === "win32"
+          ? environment.HOME?.trim() ||
+            environment.USERPROFILE?.trim() ||
             (environment.HOMEDRIVE && environment.HOMEPATH
               ? `${environment.HOMEDRIVE}${environment.HOMEPATH}`.trim()
               : undefined)
-          : undefined);
+          : environment.HOME;
       const profile =
         environment.CLAUDE_CONFIG_DIR ??
         (homeDirectory ? join(homeDirectory, ".claude") : undefined);

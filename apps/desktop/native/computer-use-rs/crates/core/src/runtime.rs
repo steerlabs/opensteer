@@ -251,6 +251,7 @@ impl SessionRuntime {
                         "This driver requires protocol 12.",
                     ));
                 }
+                self.backend.refresh_permissions().await;
                 let s = self.backend.session_status();
                 let capabilities = self.backend.capabilities();
                 value(crate::Hello {
@@ -272,7 +273,10 @@ impl SessionRuntime {
                 })
             }
             HelperExit(_) => value(Exiting { exiting: true }),
-            PermissionsGet(_) => value(self.permissions()),
+            PermissionsGet(_) => {
+                self.backend.refresh_permissions().await;
+                value(self.permissions())
+            }
             PermissionsRequest(p) => {
                 let remedies = self.backend.permissions_request(p.remedy).await?;
                 let _ = self.registry.lock().events.send(Event::PermissionsChanged(

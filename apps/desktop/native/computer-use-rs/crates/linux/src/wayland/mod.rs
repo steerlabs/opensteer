@@ -23,13 +23,9 @@ pub fn remedy(code: PermissionRemedyCode, requestable: bool) -> PermissionRemedy
             vec![Block::Capture],
             "Choose a window or monitor in the desktop screen sharing dialog.",
         ),
-        LinuxPortalRemoteDesktop if requestable => (
-            vec![Block::Input],
-            "Allow keyboard and pointer control in the desktop remote control dialog.",
-        ),
         LinuxPortalRemoteDesktop => (
             vec![Block::Input],
-            "This session is view-only. Remote control needs a RemoteDesktop v2 portal with keyboard, pointer and EIS support.",
+            "This Wayland session is view-only because Wayland portals cannot detect when you take back your physical mouse or keyboard. Sign in to an X11 session to let agents operate apps.",
         ),
         _ => (
             vec![Block::Capture, Block::Input],
@@ -85,10 +81,10 @@ impl Desktop {
             PortalState::Unavailable => vec![remedy(LinuxPortalUnavailable, false)],
             PortalState::Picker => vec![
                 remedy(LinuxPortalScreencast, true),
-                remedy(LinuxPortalRemoteDesktop, f.input),
+                remedy(LinuxPortalRemoteDesktop, false),
             ],
-            PortalState::View => vec![remedy(LinuxPortalRemoteDesktop, f.input)],
-            PortalState::Control => vec![],
+            PortalState::View => vec![remedy(LinuxPortalRemoteDesktop, false)],
+            PortalState::Control => vec![remedy(LinuxPortalRemoteDesktop, false)],
         };
         if !f.tree {
             out.push(remedy(LinuxAtspiDisabled, false));
@@ -147,6 +143,7 @@ impl Desktop {
         }
         Ok(Box::new(pipewire::Reader(g.frames.clone(), g.stop.clone())))
     }
+    #[allow(dead_code)]
     pub fn check_window(&self, w: &NativeWindow) -> DriverResult<()> {
         let g = self.current().ok_or_else(|| {
             DriverError::permission(remedy(PermissionRemedyCode::LinuxPortalRemoteDesktop, true))
@@ -172,6 +169,7 @@ impl Desktop {
         }
         Ok(())
     }
+    #[allow(dead_code)]
     pub async fn deliver(
         &self,
         target: &CaptureTarget,

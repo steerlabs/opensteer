@@ -608,12 +608,11 @@ func lockDirectory(handle nodeHandle) error {
 	// lockfile outside the workspace so locking never changes a listing or a
 	// directory revision. Never unlink it under a waiter or allow replacement.
 	// Desktop and Runner can inherit different LOCALAPPDATA and TEMP values.
+	// Query the OS-level per-user LocalAppData known folder and fail closed rather
+	// than falling back to process-specific environment paths that could split locks.
 	base, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_CREATE)
 	if err != nil {
-		base, err = os.UserCacheDir()
-		if err != nil {
-			base = os.TempDir()
-		}
+		return err
 	}
 	dir := filepath.Join(base, "Opensteer", "native-fs-locks")
 	if err := os.MkdirAll(dir, 0o700); err != nil {

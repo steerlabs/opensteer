@@ -3093,6 +3093,68 @@ describe("Physical Input Seat", () => {
     ).rejects.toMatchObject({ code: "busy" });
   });
 
+  it("releases a refused act's seat even after concurrent driver adoption and same-millisecond free", async () => {
+    let reported: PhysicalInputSeatLease | null = null;
+    let releaseAct!: () => void;
+    const actInFlight = new Promise<void>((resolve) => {
+      releaseAct = resolve;
+    });
+    const test = harness({
+      hub: {
+        inputSeatRequired: () => true,
+        reportedInputSeat: () => reported,
+      },
+    });
+    test.pending.push(actInFlight);
+    test.outcomes.push({
+      kind: "ok",
+      value: {
+        error: {
+          code: "stale-observation",
+          message: "The window changed since it was observed.",
+        },
+        performed: [],
+      },
+    });
+    const pendingAct = act(test.service, windowsApp(paint), keyBatch, context);
+    await vi.waitFor(() =>
+      expect(test.sent.some((message) => message.operation === "act")).toBe(true),
+    );
+    const sessionId = test.sent.find((message) => message.operation === "act")!.sessionId;
+    const sameMs = new Date(test.now).toISOString();
+    // Concurrent status report adopts the driver's held lease before the act settles.
+    reported = {
+      leaseId: "00000000-0000-4000-8000-0000000000d9",
+      graphicalSessionId: "windows:1",
+      state: "held",
+      holder: { sessionId, runId: context.runId },
+      consent: {
+        scope: "app",
+        appKey: computerAppIdentityKey(paint),
+        grantedAt: sameMs,
+        expiresAt: new Date(test.now + 60_000).toISOString(),
+      },
+      since: sameMs,
+    };
+    expect(test.service.inputSeat(runnerId)?.leaseId).toBe("00000000-0000-4000-8000-0000000000d9");
+    // Now the act refuses with stale-observation (nothing performed) and driver reports free in same ms.
+    reported = {
+      leaseId: null,
+      graphicalSessionId: "windows:1",
+      state: "free",
+      holder: null,
+      consent: null,
+      since: sameMs,
+      reason: "released",
+    };
+    releaseAct();
+    await expect(pendingAct).rejects.toMatchObject({ code: "stale-observation" });
+    expect(test.service.inputSeat(runnerId)).toBeNull();
+    // A second task immediately acquires the seat instead of receiving busy.
+    await act(test.service, windowsApp(notepad), keyBatch, otherRun());
+    expect(test.service.inputSeat(runnerId)?.consent?.appKey).toBe(computerAppIdentityKey(notepad));
+  });
+
   it("never takes a seat on a Mac, where apps are operated in the background", async () => {
     const test = harness();
     await act(test.service, callable, keyBatch, context);

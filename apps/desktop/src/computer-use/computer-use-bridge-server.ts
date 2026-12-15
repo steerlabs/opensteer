@@ -1479,7 +1479,9 @@ export class ComputerUseBridgeServer {
     };
     const detachCapabilities = this.#helper.onCapabilitiesChanged?.(changed);
     const detachDisconnect = this.#helper.onDisconnect(() => {
-      changed();
+      // A portable v12 driver already announces genuine readiness loss through
+      // `onCapabilitiesChanged` and suppresses noise on failed handshakes.
+      if (!this.#helper.driver) changed();
       this.#releaseViews(owner, false);
       for (const { sessionId, generation } of this.#ownership.releaseAll(owner)) {
         void connectionCleanup.close(sessionId, generation, "unconfirmed");

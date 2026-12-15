@@ -6,12 +6,20 @@ use crate::{
 };
 use driver_core::{media::MediaSink, *};
 use parking_lot::Mutex;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use tokio::sync::watch;
 
 pub struct LinuxBackend {
     backend: DriverBackend,
     features: Features,
+    tree: AtomicBool,
     login: watch::Receiver<DesktopSessionStatus>,
     input_status: watch::Sender<DesktopSessionStatus>,
     x: Option<Arc<x11::Desktop>>,
@@ -84,9 +92,11 @@ impl LinuxBackend {
         let (x, features) = receive
             .recv_timeout(Duration::from_secs(4))
             .unwrap_or_default();
+        let tree = AtomicBool::new(features.tree);
         Ok(Self {
             backend,
             features,
+            tree,
             login,
             input_status,
             x,
@@ -95,10 +105,21 @@ impl LinuxBackend {
             streams: Mutex::default(),
         })
     }
+    fn current_features(&self) -> Features {
+        Features {
+            input: self.input_available(),
+            tree: self.tree.load(Ordering::Acquire),
+            ..self.features
+        }
+    }
     fn input_available(&self) -> bool {
-        self.x
-            .as_ref()
-            .map_or(self.features.input, |x| x.input_available())
+        self.backend == DriverBackend::LinuxX11
+            && self.x.as_ref().is_some_and(|x| x.input_available())
+    }
+    async fn refresh_tree(&self) -> bool {
+        let available = atspi::probe().await;
+        self.tree.store(available, Ordering::Release);
+        available
     }
     fn active(&self) -> DriverResult<()> {
         if self.login.borrow().session == DesktopSessionState::Interactive {
@@ -140,10 +161,10 @@ impl LinuxBackend {
     ) -> DriverResult<()> {
         permit.check()?;
         if self.backend == DriverBackend::LinuxWayland {
-            return self
-                .portal
-                .deliver(&target, rect, ops, permit, stream)
-                .await;
+            return Err(DriverError::permission(wayland::remedy(
+                PermissionRemedyCode::LinuxPortalRemoteDesktop,
+                false,
+            )));
         }
         let x = self.x()?;
         let permit = permit.clone();
@@ -156,11 +177,7 @@ impl LinuxBackend {
 #[async_trait::async_trait]
 impl PlatformBackend for LinuxBackend {
     fn capabilities(&self) -> DriverCapabilities {
-        Features {
-            input: self.input_available(),
-            ..self.features
-        }
-        .capabilities(self.backend)
+        self.current_features().capabilities(self.backend)
     }
     fn media(&self) -> Option<DriverMedia> {
         // Owner-selected portal streams still use the media pipe.
@@ -170,8 +187,12 @@ impl PlatformBackend for LinuxBackend {
     fn status_changes(&self) -> watch::Receiver<DesktopSessionStatus> {
         self.input_status.subscribe()
     }
+    async fn refresh_permissions(&self) {
+        let _ = self.refresh_tree().await;
+    }
     fn permissions_get(&self) -> Vec<PermissionRemedy> {
         use PermissionRemedyCode::*;
+        let features = self.current_features();
         let mut out = vec![];
         let remedy = |code, blocks, detail: &str| PermissionRemedy {
             code,
@@ -188,17 +209,17 @@ impl PlatformBackend for LinuxBackend {
             ));
         }
         if self.backend == DriverBackend::LinuxWayland {
-            out.extend(self.portal.remedies(self.features));
+            out.extend(self.portal.remedies(features));
             return out;
         }
-        if !self.input_available() {
+        if !features.input {
             out.push(remedy(
                 LinuxX11XtestUnavailable,
                 vec![Block::Input],
                 "Connect to an X server with XTEST and XInput 2.1 enabled for input and physical takeover detection.",
             ));
         }
-        if !self.features.tree {
+        if !features.tree {
             out.push(remedy(
                 LinuxAtspiDisabled,
                 vec![Block::Tree],
@@ -212,13 +233,12 @@ impl PlatformBackend for LinuxBackend {
         remedy: PermissionRemedyCode,
     ) -> DriverResult<Vec<PermissionRemedy>> {
         use PermissionRemedyCode::*;
-        if self.backend == DriverBackend::LinuxWayland
-            && matches!(remedy, LinuxPortalRemoteDesktop | LinuxPortalScreencast)
-        {
+        let _ = self.refresh_tree().await;
+        if self.backend == DriverBackend::LinuxWayland && remedy == LinuxPortalScreencast {
             self.portal
                 .request(
-                    self.features,
-                    remedy == LinuxPortalRemoteDesktop,
+                    self.current_features(),
+                    false,
                     self.login.clone(),
                     self.input_status.clone(),
                 )
@@ -272,7 +292,7 @@ impl PlatformBackend for LinuxBackend {
     ) -> DriverResult<Vec<NativeWindow>> {
         self.active()?;
         if self.backend == DriverBackend::LinuxWayland {
-            if !self.features.tree {
+            if !self.tree.load(Ordering::Acquire) && !self.refresh_tree().await {
                 return Err(DriverError::permission(wayland::remedy(
                     PermissionRemedyCode::LinuxAtspiDisabled,
                     false,
@@ -335,7 +355,7 @@ impl PlatformBackend for LinuxBackend {
             os_scale: None,
             display_id: None,
         };
-        let tree = if self.features.tree {
+        let tree = if self.tree.load(Ordering::Acquire) || self.refresh_tree().await {
             let pid = if let Some(x) = &self.x {
                 let x = x.clone();
                 let w = w.clone();
@@ -389,7 +409,10 @@ impl PlatformBackend for LinuxBackend {
     ) -> DriverResult<()> {
         permit.check()?;
         if self.backend == DriverBackend::LinuxWayland {
-            self.portal.check_window(w)?;
+            return Err(DriverError::permission(wayland::remedy(
+                PermissionRemedyCode::LinuxPortalRemoteDesktop,
+                false,
+            )));
         }
         let point =
             tokio::time::timeout(Duration::from_secs(2), self.access.perform(w, e, a, permit))
@@ -554,7 +577,11 @@ mod tests {
         });
         let mut backend = LinuxBackend {
             backend: DriverBackend::LinuxWayland,
-            features: Features::default(),
+            features: Features {
+                input: true,
+                ..Features::default()
+            },
+            tree: AtomicBool::new(false),
             login,
             input_status,
             x: None,
@@ -562,6 +589,8 @@ mod tests {
             access: atspi::Access::default(),
             streams: Mutex::default(),
         };
+        assert!(!backend.capabilities().input.shared_desktop_input);
+        assert_eq!(backend.capabilities().input.scope, InputScope::None);
         for display in [false, true] {
             backend.features.display = display;
             let remedies = backend.permissions_get();
@@ -571,6 +600,13 @@ mod tests {
                 .unwrap();
             assert_eq!(remedy.blocks, [Block::Tree]);
             assert!(remedy.detail.contains("AT-SPI") && remedy.detail.contains("list app windows"));
+            if display {
+                let remote = remedies
+                    .iter()
+                    .find(|r| r.code == PermissionRemedyCode::LinuxPortalRemoteDesktop)
+                    .unwrap();
+                assert!(!remote.requestable);
+            }
             let error = backend
                 .list_windows(None, WindowOptions::default())
                 .await
@@ -578,5 +614,14 @@ mod tests {
             assert_eq!(error.code, ErrorCode::PermissionRequired);
             assert_eq!(error.remedy.as_deref(), Some(remedy));
         }
+        // Dynamic AT-SPI recovery updates capabilities and remedies without restarting the helper.
+        backend.tree.store(true, Ordering::Release);
+        assert!(backend.capabilities().accessibility_tree);
+        assert!(
+            backend
+                .permissions_get()
+                .iter()
+                .all(|r| r.code != PermissionRemedyCode::LinuxAtspiDisabled)
+        );
     }
 }

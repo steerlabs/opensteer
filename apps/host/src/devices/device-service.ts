@@ -18,6 +18,7 @@ import {
   AndroidPhoneNavigationSchema,
   PhoneDisplayActionTypeSchema,
   PhoneDisplayInstalledAppsParamsSchema,
+  computerUseSessionAppKey,
   iphoneScreenDefinitionId,
   type PhoneDisplayDefinitionId,
 } from "@opensteer/protocol";
@@ -2689,15 +2690,12 @@ function computerConnectionAppKey(
 
 /**
  * The key a call's activity record groups an app by: a Mac app's bundle id exactly as before, and
- * a Windows or Linux app's stored key, folded to a digest when it would not fit the record.
+ * a Windows or Linux app's bounded session app key (`<= 255` chars), matching live session wire keys.
  */
 function computerAppActivityKey(app: CanonicalDesktopAppIdentity): string {
   const mac = macAppIdentityOf(app);
   if (mac) return mac.bundleId;
-  const key = computerAppIdentityKey(app);
-  if (key.length <= 255) return key;
-  const platform = key.slice(0, key.indexOf(":"));
-  return `${platform}:sha256:${createHash("sha256").update(key).digest("base64url")}`;
+  return computerUseSessionAppKey(app);
 }
 
 /** A tool caller's exact execution, by the binding it was admitted under; never its task. */
