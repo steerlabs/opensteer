@@ -1,127 +1,128 @@
 import { formatClockTime } from "@opensteer/client/host";
-import type { AnsweredQuestionRead } from "@opensteer/client/react";
-import type { AnsweredQuestion } from "@opensteer/core";
+import { useAnsweredQuestion, type AnsweredQuestionViewProps } from "@opensteer/client/react";
 import type { ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { Markdown } from "../markdown/markdown.js";
-import { color, radius, space, touchTarget } from "../theme.js";
+import { color, space, touchTarget } from "../theme.js";
 import { AppText } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { MessageAttachments } from "./attachment-views.js";
-import { MessageFold } from "./message-fold.js";
+import { trace, traceHitSlop, traceIndent, traceRow } from "./trace-styles.js";
 
-/** Body lines of what was asked before Show more: a short draft whole. */
-const detailLines = 8;
-
-/**
- * What was asked, then the answer: the draft folded as in the card, each
- * question's answer in its own words. A `cut` record has one disclosure for
- * the whole of it, on the draft's fold or, without a draft, its own.
- */
-export function AnsweredQuestionView(props: {
-  readonly answeredAt: string;
-  readonly cut?: boolean;
-  readonly onRetry?: () => void;
-  readonly onToggle: () => void;
-  readonly open: boolean;
-  readonly question: AnsweredQuestion;
-  readonly read?: AnsweredQuestionRead;
-  readonly title: string;
-}): ReactNode {
-  const { question, open, title } = props;
-  const read = props.read ?? "whole";
-  const dismissed = question.outcome === "dismissed";
-  const several = question.answers.length > 1;
-  const excerpt = question.truncated === true;
-  return (
-    <View accessibilityLabel={`Question: ${title}`} style={styles.answered}>
-      <View style={styles.head}>
-        <Symbol
-          name={dismissed ? "stop.circle" : "checkmark.circle"}
-          size={13}
-          tint={color.green}
-        />
-        <AppText role="caption" tone="muted">
-          {dismissed ? "Dismissed" : "You answered"} · {formatClockTime(props.answeredAt)}
-        </AppText>
+/** The trace's glyphs and indent, with a wrapping title and its chevron beside the words. */
+export function AnsweredQuestionView(props: AnsweredQuestionViewProps): ReactNode {
+  const { answeredAt, open, onToggle, title } = props;
+  const content = useAnsweredQuestion(props);
+  const heading = (
+    <>
+      <View style={trace.slot}>
+        <Symbol name="questionmark.circle" size={traceRow.glyph} tint={color.mutedDim} />
       </View>
-      <AppText role="secondaryMedium">{title}</AppText>
-      {question.detail ? (
-        <MessageFold
-          lines={detailLines}
-          more={props.cut === true}
-          onToggle={props.onToggle}
-          open={open}
+      <AppText role="secondary" style={[trace.label, styles.title, open && trace.labelLifted]}>
+        {title}
+      </AppText>
+      {content.expandable ? (
+        <Symbol name={open ? "chevron.down" : "chevron.right"} size={11} tint={color.mutedDim} />
+      ) : null}
+    </>
+  );
+  return (
+    <View style={styles.root}>
+      {content.expandable ? (
+        <Pressable
+          accessibilityLabel={`Question: ${title}`}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: open }}
+          hitSlop={traceHitSlop}
+          onPress={onToggle}
+          style={({ pressed }) => [trace.row, pressed && trace.pressed]}
         >
-          {question.detailFormat === "plain" ? (
-            <AppText role="caption" tone="soft">
-              {question.detail}
+          {heading}
+        </Pressable>
+      ) : (
+        <View style={trace.row}>{heading}</View>
+      )}
+      <View style={styles.context}>
+        {content.detail ? (
+          content.plain ? (
+            <AppText role="secondary" style={[trace.label, trace.labelLifted]} selectable>
+              {content.detail}
             </AppText>
           ) : (
-            <Markdown excerpt={excerpt} text={question.detail} />
-          )}
-        </MessageFold>
-      ) : null}
-      {question.answers.map(({ prompt, answer, attachments }, index) => (
-        <View key={index} style={styles.answer}>
-          {several || prompt.trim() !== title.trim() ? (
+            <Markdown look="trace" excerpt={content.excerpt} text={content.detail} />
+          )
+        ) : null}
+        {content.prompts.map((prompt, index) => (
+          <AppText key={index} role="secondary" selectable>
+            {prompt}
+          </AppText>
+        ))}
+        {content.issue ? (
+          <AppText role="caption" tone="muted">
+            {content.issue}
+          </AppText>
+        ) : null}
+        {content.retry ? (
+          <Pressable accessibilityRole="button" onPress={content.retry} style={styles.retry}>
+            <AppText role="secondaryMedium" tone="ember">
+              Retry
+            </AppText>
+          </Pressable>
+        ) : null}
+      </View>
+      <View style={styles.status}>
+        <View style={trace.slot}>
+          <Symbol
+            name={content.dismissed ? "stop.circle" : "checkmark.circle"}
+            size={traceRow.glyph}
+            tint={content.dismissed ? color.muted : color.green}
+          />
+        </View>
+        <AppText role="caption" style={[trace.figures, styles.title]} tone="muted">
+          {content.status} · {formatClockTime(answeredAt)}
+        </AppText>
+      </View>
+      {content.answers.map(({ prompt, text, attachments }, index) => (
+        <View key={index} style={[styles.answer, index > 0 && styles.next]}>
+          {prompt ? (
             <AppText role="caption" tone="muted">
               {prompt}
             </AppText>
           ) : null}
-          {answer.length ? (
-            <View style={styles.words}>
-              <AppText role="secondary">{answer.join(", ")}</AppText>
-            </View>
+          {text ? (
+            <AppText role="secondaryMedium" selectable>
+              {text}
+            </AppText>
           ) : null}
-          {attachments?.length ? <MessageAttachments attachments={attachments} /> : null}
+          {attachments.length > 0 ? (
+            <MessageAttachments align="start" attachments={attachments} />
+          ) : null}
         </View>
       ))}
-      {props.cut === true && !question.detail ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded: open }}
-          onPress={props.onToggle}
-          style={styles.toggle}
-        >
-          <AppText role="secondaryMedium" tone="ember">
-            {open ? "Show less" : "Show more"}
-          </AppText>
-        </Pressable>
-      ) : null}
-      {open && read === "loading" ? (
-        <AppText role="caption" tone="muted">
-          Loading the whole question…
-        </AppText>
-      ) : open && read === "unavailable" ? (
-        <AppText role="caption" tone="muted">
-          The whole question is no longer available.
-        </AppText>
-      ) : open && read === "failed" ? (
-        <Pressable accessibilityRole="button" onPress={props.onRetry}>
-          <AppText role="caption" tone="muted">
-            Couldn’t load the whole question. Tap to retry.
-          </AppText>
-        </Pressable>
-      ) : null}
     </View>
   );
 }
 
+const guideStart = traceRow.inset + traceRow.slot / 2;
 const styles = StyleSheet.create({
-  answer: { alignItems: "flex-start", gap: space[4] },
-  answered: {
-    borderLeftColor: color.line,
-    borderLeftWidth: 2,
+  title: { flexShrink: 1 },
+  root: { paddingTop: traceHitSlop.top },
+  context: {
+    borderStartColor: color.lineStrong,
+    borderStartWidth: 1,
     gap: space[8],
-    paddingLeft: space[12],
+    marginStart: guideStart,
+    marginBottom: space[4],
+    paddingStart: traceIndent - guideStart - 1,
+    paddingVertical: space[8],
   },
-  head: { alignItems: "center", flexDirection: "row", gap: space[6] },
-  toggle: { alignSelf: "flex-start", justifyContent: "center", minHeight: touchTarget },
-  words: {
-    backgroundColor: color.greenWash,
-    borderRadius: radius.md,
-    paddingHorizontal: space[12],
-    paddingVertical: space[4],
+  status: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: traceRow.gap,
+    paddingStart: traceRow.inset,
   },
+  answer: { gap: space[4], marginStart: traceIndent, marginTop: space[4] },
+  next: { marginTop: space[12] },
+  retry: { alignSelf: "flex-start", justifyContent: "center", minHeight: touchTarget },
 });

@@ -25,12 +25,13 @@ export const TranscriptHostClientContext = createContext<HostClient | null>(null
  * previews what it can and saves the rest.
  */
 export function MessageAttachments(props: {
+  readonly align?: "start" | "end";
   readonly attachments: readonly ArtifactContentPart[];
 }): ReactNode {
   const client = useContext(TranscriptHostClientContext);
   if (props.attachments.length === 0) return null;
   return (
-    <View style={styles.sent}>
+    <View style={[styles.sent, props.align === "start" && styles.start]}>
       {props.attachments.map((part) => (
         <SentChip client={client} key={part.artifactId} part={part} />
       ))}
@@ -122,6 +123,7 @@ const styles = StyleSheet.create({
   chipText: { flex: 1, minWidth: 0 },
   pressed: { ...material.platePressed },
   sent: { alignItems: "flex-end", gap: space[6] },
+  start: { alignItems: "flex-start" },
   sentChip: {
     ...material.plate,
     alignItems: "center",

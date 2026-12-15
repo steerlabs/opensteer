@@ -1004,8 +1004,12 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   // The reader's choices survive rows leaving the list's mounted window, and
   // subscribing per row means toggling one redraws only that row.
   const [openRows] = useState(() => new OpenRowsStore());
+  const questionResize = useRef<"opening" | "closing" | null>(null);
   const toggleRow = useCallback(
-    (rowKey: string, open: boolean) => openRows.toggle(rowKey, open),
+    (rowKey: string, open: boolean, kind?: "question") => {
+      questionResize.current = kind === "question" ? (open ? "closing" : "opening") : null;
+      openRows.toggle(rowKey, open);
+    },
     [openRows],
   );
   const openStep = useCallback(
@@ -1491,10 +1495,20 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   }, [dragging, scrollToLatest]);
   const onContentSizeChange = useCallback(
     (_width: number, height: number) => {
+      const { content, inset, viewport } = extent.current;
       extent.current.content = height;
+      // A taller question should grow below its heading. Following the
+      // new bottom here could push the very words being read offscreen.
+      const resize = questionResize.current;
+      questionResize.current = null;
+      if (resize && viewport > 0) {
+        const atFoot = height + inset - viewport <= tail.current.offset + 1;
+        if (resize === "opening" && height > content && !atFoot) follow(false);
+        if (resize === "closing" && height < content && atFoot) follow(true);
+      }
       keepPinned();
     },
-    [keepPinned],
+    [follow, keepPinned],
   );
   const onListLayout = useCallback(
     (event: LayoutChangeEvent) => {
@@ -2088,7 +2102,7 @@ const TranscriptRowItem = memo(function TranscriptRowItem(props: {
   readonly onOpenSource: (sourceThreadId: string) => void;
   readonly onOpenStep: (entryId: string) => void;
   readonly onReply: ((message: MessageEntry) => void) | undefined;
-  readonly onToggleOpen: (rowKey: string, open: boolean) => void;
+  readonly onToggleOpen: (rowKey: string, open: boolean, kind?: "question") => void;
   readonly openRows: OpenRowsStore;
   readonly outcome: TaskOutcome | null;
   readonly reveal: string | null;
@@ -2230,8 +2244,7 @@ interface LinkedPlace {
   /** In a conversation, the turn whose Activity holds it; null for what the conversation shows itself. */
   readonly activityKey: string | null;
   /**
-   * The row the link opens, once: a message whose words may be folded, or in a
-   * task the answered turn whose folded steps hold it.
+   * A link opens its message, answered question or the turn that holds it.
    */
   readonly openKey: string | null;
   /** Its drawn row, or -1 when it has none. */
@@ -2270,6 +2283,7 @@ function linkedPlace(
   const group = drawn[index]?.group;
   const openKey =
     group?.kind === "message" ||
+    group?.kind === "question" ||
     (!view.conversational &&
       group?.kind === "turn" &&
       turnFolds(group.turn) &&

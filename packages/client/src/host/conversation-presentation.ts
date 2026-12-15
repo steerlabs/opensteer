@@ -1,5 +1,5 @@
 import { uiUpdateCause, uiUpdateDetails } from "@opensteer/protocol";
-import { type MessageAuthor } from "@opensteer/core";
+import type { AnsweredQuestion, MessageAuthor } from "@opensteer/core";
 import type { TranscriptGroup } from "./agent-activity-model.js";
 import type { MessageEntry } from "./client.js";
 import { formatClockTime } from "./thread-list-model.js";
@@ -51,12 +51,14 @@ export function incomingMessagePreview(message: MessageEntry): {
     const details = message.body.lastIndexOf("\n\n" + uiUpdateDetails + "\n");
     if (details > 0) return { text: message.body.slice(0, details), truncated: true };
   }
-  const limit = 720;
-  const lineLimit = 8;
+  return boundedPreview(message.body.trimEnd(), 720, 8);
+}
+
+function boundedPreview(words: string, limit: number, lineLimit: number) {
   let text = "";
   let characters = 0;
   let lines = 1;
-  for (const character of message.body.trimEnd()) {
+  for (const character of words) {
     if (characters === limit || (character === "\n" && lines === lineLimit)) {
       return { text: `${text.trimEnd()}…`, truncated: true };
     }
@@ -65,6 +67,42 @@ export function incomingMessagePreview(message: MessageEntry): {
     if (character === "\n") lines += 1;
   }
   return { text, truncated: false };
+}
+
+/**
+ * A single reply can stand on its own. Keep the prompt with each reply in a
+ * set, where the same words (e.g. "Yes") may mean very different things.
+ * The title is the only disclosure, including for long replies held locally.
+ */
+export function answeredQuestionContent(question: AnsweredQuestion, title: string, open: boolean) {
+  const dismissed = question.outcome === "dismissed";
+  const paired = !dismissed && question.answers.length > 1;
+  const prompts = paired
+    ? []
+    : question.answers
+        .map(({ prompt }) => prompt)
+        .filter((prompt) => prompt.trim() !== title.trim());
+  let expandable = question.truncated === true || !!question.detail || prompts.length > 0;
+  const answers = dismissed
+    ? []
+    : question.answers.map(({ prompt, answer, attachments }) => {
+        const words = answer.join(", ");
+        const preview = boundedPreview(words, 240, 4);
+        if (preview.truncated) expandable = true;
+        return {
+          prompt: paired ? prompt : null,
+          text: open ? words : preview.text,
+          attachments: attachments ?? [],
+        };
+      });
+  return {
+    dismissed,
+    status: dismissed ? "Dismissed" : "You answered",
+    expandable,
+    detail: open ? question.detail : undefined,
+    prompts: open ? prompts : [],
+    answers,
+  };
 }
 
 /**

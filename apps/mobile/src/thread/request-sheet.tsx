@@ -1,5 +1,5 @@
 import { agentAskAnswers } from "@opensteer/client/host";
-import { useThreadTranscript } from "@opensteer/client/react";
+import { TranscriptImageContext, useThreadTranscript } from "@opensteer/client/react";
 import { setPhoneDisplayAccess } from "@opensteer/client/integrations";
 import { classifyClientFailure, isMissingClientResource } from "@opensteer/client/connections";
 import type { ClientReadState } from "@opensteer/client/reads";
@@ -103,6 +103,7 @@ import { readLine, useScreenRead } from "../ui/client-feedback.js";
 import { SheetBar } from "../ui/sheet-bar.js";
 import { Symbol } from "../ui/symbol.js";
 import { AnswerPill, AnswerRow } from "./answer-pill.js";
+import { TranscriptHostClientContext } from "./attachment-views.js";
 import { AnsweredQuestionView } from "./answered-question.js";
 import { requestTitle, requestTitleLine } from "./docked-requests.js";
 import { answerDeviceAccessRequest, turnOnDeviceAccess } from "@opensteer/client/computers";
@@ -367,6 +368,7 @@ function ReferencedRequest(props: {
   if (request !== null)
     return (
       <SettledRequest
+        hostClient={hostClient}
         onClose={() => navigation.goBack()}
         open={{
           label: "Open task",
@@ -412,6 +414,7 @@ function ReferencedAsk(props: {
     const origin = requestOrigin(request);
     return (
       <SettledRequest
+        hostClient={hostClient}
         onClose={() => navigation.goBack()}
         open={
           origin.kind === "agent"
@@ -478,25 +481,32 @@ const settledWords: Record<Request["status"], string> = {
  * was asked (its task, or its agent's view), if any.
  */
 function SettledRequest(props: {
+  readonly hostClient: HostClient;
   readonly onClose: () => void;
   readonly open: { readonly label: string; readonly onPress: () => void } | null;
   readonly request: Request;
 }): ReactNode {
   const { request } = props;
   const question = answeredQuestion(request);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(true);
   return (
     <ScrollView stickyHeaderIndices={[0]} style={styles.referenced}>
       <SheetBar onClose={props.onClose} title={requestSheetTitle} />
       <View style={styles.settled}>
         {question && request.resolvedAt ? (
-          <AnsweredQuestionView
-            answeredAt={request.resolvedAt}
-            onToggle={() => setOpen(!open)}
-            open={open}
-            question={question}
-            title={requestTitleLine(request)}
-          />
+          <TranscriptHostClientContext value={props.hostClient}>
+            <TranscriptImageContext
+              value={{ client: props.hostClient, threadId: request.originatingThreadId }}
+            >
+              <AnsweredQuestionView
+                answeredAt={request.resolvedAt}
+                onToggle={() => setOpen(!open)}
+                open={open}
+                question={question}
+                title={requestTitleLine(request)}
+              />
+            </TranscriptImageContext>
+          </TranscriptHostClientContext>
         ) : (
           <>
             <View style={styles.settledHead}>

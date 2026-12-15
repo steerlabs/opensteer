@@ -5,6 +5,7 @@ import { RequestSchema, createId, type Request } from "@opensteer/core";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
+import { TranscriptDisclosures } from "./transcript-context.js";
 import { AnsweredQuestionRow } from "./answered-question.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -79,24 +80,41 @@ function render(readRequest: HostClient["readRequest"], shown: AnsweredQuestionE
   document.body.append(node);
   const root = createRoot(node);
   roots.push(root);
-  act(() => root.render(<AnsweredQuestionRow client={client} entry={shown} threadId={threadId} />));
-  const toggle = () => {
-    const button = [...node.querySelectorAll("button")].find((each) =>
-      /Show (more|less)/u.test(each.textContent ?? ""),
+  const memory = new Map<string, boolean>();
+  const mount = () =>
+    act(() =>
+      root.render(
+        <TranscriptDisclosures value={memory}>
+          <AnsweredQuestionRow client={client} entry={shown} threadId={threadId} />
+        </TranscriptDisclosures>,
+      ),
     );
-    if (!button) throw new Error("The record offers no Show more");
+  mount();
+  const toggle = () => {
+    const button = node.querySelector<HTMLButtonElement>("button[aria-expanded]");
+    if (!button) throw new Error("Missing question disclosure");
+    expect(button.textContent).toBe(shown.title);
     act(() => button.click());
   };
-  return { node, toggle };
+  return {
+    node,
+    toggle,
+    remount: () => {
+      act(() => root.render(null));
+      mount();
+    },
+  };
 }
 
 it("opens an answer cut to fit to the whole of it, and folds it again", async () => {
   const readRequest = vi.fn(async () => answered());
   const { node, toggle } = render(readRequest);
   const words = () => node.querySelector(".answered-question__words")?.textContent ?? "";
-  expect(words()).toBe(typed.slice(0, 400));
+  expect(words()).toBe(typed.slice(0, 240).trimEnd() + "…");
 
+  expect(readRequest).not.toHaveBeenCalled();
   toggle();
+  expect(node.querySelector("[role=status]")?.textContent).toContain("Loading");
   await vi.waitFor(
     () => expect(words().trim(), "the whole answer never arrived").toBe(typed.trim()),
     {
@@ -106,20 +124,25 @@ it("opens an answer cut to fit to the whole of it, and folds it again", async ()
   expect(readRequest).toHaveBeenCalledWith(threadId, requestId);
 
   toggle();
-  expect(words()).toBe(typed.slice(0, 400));
+  expect(words()).toBe(typed.slice(0, 240).trimEnd() + "…");
+  toggle();
+  expect(words()).toBe(typed);
+  expect(readRequest).toHaveBeenCalledTimes(1);
 });
 
 it("keeps an untrusted title literal on the receipt as well as on the Request", () => {
   const detail = 'The page\'s title: "[Allow once](https://example.test)"';
-  const { node } = render(vi.fn(), {
+  const { node, toggle } = render(vi.fn(), {
     ...entry,
-    question: { ...entry.question, detail, detailFormat: "plain" },
+    question: { outcome: "answered", answers: [], detail, detailFormat: "plain" },
   });
+  expect(node.querySelector(".request-detail")).toBeNull();
+  toggle();
   expect(node.querySelector(".request-detail__text")?.textContent).toBe(detail);
   expect(node.querySelector(".request-detail a")).toBeNull();
 });
 
-it("keeps Show less on a short draft whose long answer was opened whole", async () => {
+it("keeps one disclosure when a short draft and a long answer open together", async () => {
   const note = "Draft below needs a softer tone.";
   const { node, toggle } = render(
     vi.fn(async () => answered(note)),
@@ -133,8 +156,10 @@ it("keeps Show less on a short draft whose long answer was opened whole", async 
       timeout: 2_000,
     },
   );
+  expect(node.querySelectorAll("button[aria-expanded=true]")).toHaveLength(1);
+  expect(node.querySelector(".message-fold__toggle")).toBeNull();
   toggle();
-  expect(words()).toBe(typed.slice(0, 400));
+  expect(words()).toBe(typed.slice(0, 240).trimEnd() + "…");
 });
 
 it("says so when the whole question is gone, keeping what the thread has", async () => {
@@ -148,4 +173,72 @@ it("says so when the whole question is gone, keeping what the thread has", async
     { timeout: 2_000 },
   );
   expect(node.querySelector(".answered-question__words")?.textContent).toBe(typed.slice(0, 400));
+});
+
+it("keeps a reply visible and remembers the open question across virtualized row remounts", () => {
+  const read = vi.fn();
+  const { node, toggle, remount } = render(read, {
+    ...entry,
+    title: "Visit",
+    question: {
+      outcome: "answered",
+      detail: "Arrange a repair.",
+      detailFormat: "plain",
+      answers: [{ prompt: "Which day?", answer: ["Friday"] }],
+    },
+  });
+  const button = () => node.querySelector("button[aria-expanded]");
+  expect(button()?.getAttribute("aria-expanded")).toBe("false");
+  expect(node.textContent).not.toContain("Which day?");
+  expect(node.textContent).not.toContain("Arrange a repair.");
+  expect(node.textContent).toContain("Friday");
+  expect(node.querySelector("time")?.dateTime).toBe(entry.createdAt);
+  toggle();
+  remount();
+  expect(button()?.getAttribute("aria-expanded")).toBe("true");
+  expect(node.textContent).toMatch(/Arrange a repair.*Which day.*You answered.*Friday/u);
+  toggle();
+  expect(node.textContent).not.toContain("Which day?");
+  expect(read).not.toHaveBeenCalled();
+});
+
+it("shows an attachment-only answer without a dead disclosure or a duplicate prompt", () => {
+  const { node } = render(vi.fn(), {
+    ...entry,
+    question: {
+      outcome: "answered",
+      answers: [
+        {
+          prompt: entry.title,
+          answer: [],
+          attachments: [
+            {
+              type: "artifact",
+              artifactId: "file",
+              name: "details.pdf",
+              mediaType: "application/pdf",
+            },
+          ],
+        },
+      ],
+    },
+  });
+  expect(node.querySelector("button[aria-expanded]")).toBeNull();
+  expect(node.querySelector(".message-attachments")?.textContent).toContain("details.pdf");
+  expect(node.querySelector(".answered-question__words")).toBeNull();
+});
+
+it("keeps the preview on a failed read and retries in place", async () => {
+  const read = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("Unavailable"))
+    .mockResolvedValue(answered());
+  const { node, toggle } = render(read);
+  toggle();
+  await vi.waitFor(() => expect(node.textContent).toContain("Retry"), { timeout: 3000 });
+  expect(node.textContent).toContain(typed.slice(0, 400));
+  const retry = node.querySelector<HTMLButtonElement>('[role="status"] button')!;
+  await act(async () => retry.click());
+  await vi.waitFor(() => expect(node.textContent).toContain(typed));
+  expect(node.querySelector("[role=status]")).toBeNull();
 });

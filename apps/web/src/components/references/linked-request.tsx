@@ -3,6 +3,8 @@ import { useSearchParams } from "react-router";
 import { RequestIdSchema, type AnsweredQuestion, type Request } from "@opensteer/core";
 import { pluginReceiptOutcome, requestReceipt, type HostClient } from "@opensteer/client/host";
 import { classifyClientFailure, isMissingClientResource } from "@opensteer/client/connections";
+import { TranscriptImageContext } from "@opensteer/client/react";
+import { TranscriptHostClientContext } from "../attachments/message-attachments.js";
 import { AnsweredQuestionView } from "../answered-question.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
@@ -72,11 +74,15 @@ export function useLinkedRequest(
     };
   }, [hostClient, target, threadId]);
   return shown ? (
-    <LinkedRequest
-      onClose={() => setShown(null)}
-      onRetry={(id) => setTarget({ id, threadId })}
-      request={shown}
-    />
+    <TranscriptHostClientContext value={hostClient}>
+      <TranscriptImageContext value={{ client: hostClient, threadId }}>
+        <LinkedRequest
+          onClose={() => setShown(null)}
+          onRetry={(id) => setTarget({ id, threadId })}
+          request={shown}
+        />
+      </TranscriptImageContext>
+    </TranscriptHostClientContext>
   ) : null;
 }
 
@@ -140,6 +146,6 @@ function AnsweredQuestionDialogBody(props: {
   question: AnsweredQuestion;
   title: string;
 }) {
-  const [open, setOpen] = useState(false);
-  return <AnsweredQuestionView {...props} onOpenChange={setOpen} open={open} />;
+  const [open, setOpen] = useState(true);
+  return <AnsweredQuestionView {...props} onToggle={() => setOpen(!open)} open={open} />;
 }
