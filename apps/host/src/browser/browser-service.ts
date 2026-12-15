@@ -5698,9 +5698,8 @@ export class BrowserService {
               tabGeneration: row.generation,
               previousPageBinding: binding ?? null,
               dormantSurfaceIds: dormant,
-              ...(this.#pools.has(rowRunnerId) && row.url === "about:blank"
-                ? {}
-                : { initialUrl: row.url! }),
+              // As on open, a blank tab starts without an initial navigation on every runner.
+              ...(row.url === "about:blank" ? {} : { initialUrl: row.url! }),
               placement: { kind: "runner", runnerId: rowRunnerId },
               ...(row.profileId ? { profileId: row.profileId } : { fresh: true }),
               origin: agent ? "agent" : "person",

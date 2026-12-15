@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { clientTimeoutError } from "@opensteer/client/connections";
 import { MockHostClient } from "@opensteer/client/mock";
 import { usePlace, usePlaceAgents } from "@opensteer/client/react";
 import { expect, it, vi } from "vitest";
@@ -18,13 +19,19 @@ import {
 } from "@opensteer/protocol/desktop";
 import { TabSyncLocalInputSchema } from "@opensteer/protocol/tabs";
 import { beginLocalPage, localOpening, reconcileClose } from "./navigation.js";
+import { rememberBrowsingChoice } from "./start-page.js";
 import {
+  click,
   client,
   element,
   goTo,
+  history,
+  hostedDeploymentAccess,
   mount,
   pageTab,
+  pressEnter,
   tabSearch,
+  typeInto,
   until,
 } from "./workspace.interaction.test-support.js";
 
@@ -51,7 +58,7 @@ function nativeBridge() {
     releaseOverlay: vi.fn(async () => undefined),
     focusPage: vi.fn(async () => undefined),
   };
-  return { sessionId, listeners, bridge };
+  return { sessionId, presentationId, listeners, bridge };
 }
 
 it.each(["profile", "guest"])(
@@ -250,14 +257,14 @@ it.each(["guest", "profile"])(
   },
 );
 
-it("opens a blank Guest on the connected computer and honors Stay and Leave on Cmd+W", async () => {
-  const { bridge, sessionId } = nativeBridge();
+async function mountDesktop(hosting = false) {
+  const native = nativeBridge();
   const deploymentId = "dep_00000000-0000-4000-8000-000000000001";
   const runnerId = "rnr_88888888-8888-4888-8888-888888888888";
   type Shell = NonNullable<NonNullable<Parameters<typeof mount>[1]>["shell"]>;
   let command: ((event: DesktopPersonalTabCommand) => void) | undefined;
   const desktopBridge = {
-    browserPresentation: bridge,
+    browserPresentation: native.bridge,
     setBadgeCount: async () => undefined,
     getLocalVisibility: async () => true,
     onLocalVisibilityChanged: () => () => {},
@@ -292,47 +299,275 @@ it("opens a blank Guest on the connected computer and honors Stay and Leave on C
     kind: "personal",
     lastUsedAt: null,
     name: "Mac mini",
-    onThisComputer: false,
+    onThisComputer: hosting,
     routes: [],
   } as unknown as NonNullable<Shell["desktopDeployment"]>;
-  await mount("/", { shell: { desktopBridge, desktopDeployment } });
+  await mount("/", {
+    shell: {
+      desktopBridge,
+      desktopDeployment,
+      ...(hosting ? { deploymentAccess: hostedDeploymentAccess(deploymentId) } : {}),
+    },
+  });
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
     new DOMRect(0, 0, 800, 600),
   );
   await until("Missing native tab shortcuts", () => expect(command).toBeDefined());
+  const send = (event: DesktopPersonalTabCommand) => act(async () => command!(event));
+  const openGuest = async (url: string) => {
+    await send({ type: "new-tab" });
+    const field = element<HTMLInputElement>(".start-page__input");
+    await typeInto(field, url);
+    await pressEnter(field);
+    await until("Missing native page", () => expect(native.bridge.present).toHaveBeenCalledOnce());
+    return native.bridge.present.mock.calls[0]![0].surfaceId;
+  };
+  return { ...native, deploymentId, runnerId, send, openGuest };
+}
+
+function holdRegistration() {
+  const reply = Promise.withResolvers<void>();
+  const register = client.registerLocalTab;
+  const registration = vi
+    .spyOn(client, "registerLocalTab")
+    .mockImplementationOnce(async (request) => {
+      await reply.promise;
+      return register(request);
+    });
+  return { registration, release: () => act(async () => reply.resolve()) };
+}
+
+it.each([
+  ["main", "Personal", "example.org", "https://example.org/"],
+  ["connected", "Design", "local search", "https://www.google.com/search?q=local%20search"],
+] as const)(
+  "starts the chosen profile on the %s desktop before Host registration answers",
+  async (device, name, input, url) => {
+    const { bridge, send } = await mountDesktop(device === "main");
+    const snapshot = client.getSnapshot();
+    const profile = snapshot.browserProfiles.find((entry) => entry.name === name)!;
+    rememberBrowsingChoice(
+      { deploymentId: snapshot.deploymentId, userId: snapshot.user!.id },
+      { kind: "profile", profileId: profile.id },
+    );
+    const { registration, release } = holdRegistration();
+    const open = vi.spyOn(client, "openTab");
+    const activate = vi.spyOn(client, "activateTab");
+    const before = snapshot.tabs.strip.ordered;
+    await send({ type: "new-tab" });
+    const field = element<HTMLInputElement>(".start-page__input");
+    expect(document.activeElement).toBe(field);
+    expect(element(".start-page__pill").textContent).toContain(name);
+    expect(snapshot.tabs.strip.ordered).toEqual(before);
+    expect(document.querySelector(".browser-sync")).toBeNull();
+    expect(bridge.update).not.toHaveBeenCalled();
+    expect(registration).not.toHaveBeenCalled();
+    await typeInto(field, input);
+    await pressEnter(field);
+    await until("Local page blocked by Host registration", () =>
+      expect(bridge.present).toHaveBeenCalledOnce(),
+    );
+    const tabId = bridge.present.mock.calls[0]![0].surfaceId;
+    const target = { tabId, url, profileId: profile.id, runnerId: profile.homeRunnerId };
+    expect(bridge.update).toHaveBeenCalledWith({
+      localPage: { type: "open", deploymentId: snapshot.deploymentId, ...target },
+    });
+    expect(registration).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(target));
+    expect(open).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
+    expect(document.querySelector(".browser-sync")).toBeNull();
+    await release();
+    expect(activate).toHaveBeenCalledWith(tabId, expect.anything());
+    expect(bridge.present).toHaveBeenCalledOnce();
+  },
+);
+
+it("keeps the failed address and reloads locally before the Host has registered the page", async () => {
+  const { openGuest, bridge, listeners, sessionId, presentationId } = await mountDesktop();
+  const { release } = holdRegistration();
+  const failedUrl = "https://missing.invalid/path";
+  const surfaceId = await openGuest(failedUrl);
+  await act(async () => {
+    for (const receive of listeners)
+      receive({
+        type: "navigation",
+        sessionId,
+        surfaceId,
+        presentationId,
+        revision: 0,
+        url: "chrome-error://chromewebdata/",
+        loading: false,
+        progress: null,
+        pendingUrl: null,
+        canGoBack: false,
+        canGoForward: false,
+        zoomFactor: 1,
+        navigationError: { kind: "dns", code: "net::ERR_NAME_NOT_RESOLVED", failedUrl },
+      });
+  });
+  expect(element(".browser-error").textContent).toContain("missing.invalid");
+  const address = element<HTMLInputElement>('input[aria-label="Search or enter address"]');
+  expect(address.value).toBe(failedUrl);
+  expect(address.disabled).toBe(false);
+  expect(document.querySelector(".browser-sync")).toBeNull();
+  await click(element('.browser-toolbar [aria-label="Reload page"]'));
+  expect(bridge.update.mock.lastCall?.[0]).toMatchObject({
+    local: { surfaceId, command: { type: "navigation.reload" } },
+  });
+  await release();
+});
+
+it.each(["timeout", "refusal"])(
+  "recovers from a Host %s without opening the local page twice",
+  async (failure) => {
+    localStorage.setItem("opensteer.sidebar-collapsed", "true");
+    const { bridge, openGuest, sessionId } = await mountDesktop();
+    const register = vi.spyOn(client, "registerLocalTab");
+    const first = Promise.withResolvers<never>();
+    const activate = vi
+      .spyOn(client, "activateTab")
+      .mockReturnValueOnce(first.promise)
+      .mockImplementation(async (surfaceId) => ({ kind: "page", sessionId, surfaceId }));
+    const tabId = await openGuest("https://local.test");
+    expect(document.querySelector(".browser-sync")).toBeNull();
+    if (failure === "refusal") {
+      await act(async () => first.reject(new Error("Denied")));
+      expect(element(".browser-notice").textContent).toContain("couldn’t sync");
+      await click(element(".browser-notice button"));
+    } else {
+      vi.useFakeTimers();
+      try {
+        await act(async () => first.reject(clientTimeoutError("Timed out")));
+        expect(document.querySelector(".browser-notice")).toBeNull();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(500);
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+    expect(activate.mock.calls.map(([id]) => id)).toEqual([tabId, tabId]);
+    expect(document.querySelector(".browser-notice")).toBeNull();
+    expect(register).toHaveBeenCalledOnce();
+    expect(bridge.present).toHaveBeenCalledOnce();
+    expect(bridge.release).not.toHaveBeenCalled();
+    const before = client.getSnapshot().tabs.strip.ordered;
+    await click(element(".tab-strip__new"));
+    expect(document.activeElement).toBe(element(".start-page__input"));
+    expect(client.getSnapshot().tabs.strip.ordered).toEqual(before);
+    expect(
+      bridge.update.mock.calls.filter(
+        ([request]) => "localPage" in request && request.localPage.type === "open",
+      ),
+    ).toHaveLength(1);
+  },
+);
+
+it.each([false, true])(
+  "bounds retries and stops them when leaving the tab (leave %s)",
+  async (leave) => {
+    const { send, openGuest } = await mountDesktop();
+    const pending = Promise.withResolvers<never>();
+    const timeout = clientTimeoutError("Timed out");
+    const activate = vi
+      .spyOn(client, "activateTab")
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValue(timeout);
+    await openGuest("https://local.test");
+    expect(activate).toHaveBeenCalledOnce();
+    vi.useFakeTimers();
+    try {
+      await act(async () => pending.reject(timeout));
+      if (leave) await send({ type: "new-tab" });
+      for (const delay of [500, 1000, 60000])
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(delay);
+        });
+      expect(activate).toHaveBeenCalledTimes(leave ? 1 : 3);
+      if (!leave) expect(element(".browser-notice button").textContent).toBe("Try again");
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("opens a profile on its own computer from a connected desktop", async () => {
+  const { bridge } = await mountDesktop();
+  const snapshot = client.getSnapshot();
+  const profile = snapshot.browserProfiles.find((entry) => entry.name === "Personal")!;
+  rememberBrowsingChoice(
+    { deploymentId: snapshot.deploymentId, userId: snapshot.user!.id },
+    { kind: "profile", profileId: profile.id },
+  );
+  const open = vi.spyOn(client, "openTab");
+  await click(element(".side-new__main"));
+  const field = element<HTMLInputElement>(".start-page__input");
+  expect(open).not.toHaveBeenCalled();
+  await typeInto(field, "https://remote.test");
+  await pressEnter(field);
+  expect(open).toHaveBeenCalledExactlyOnceWith(
+    { kind: "page", profileId: profile.id, url: "https://remote.test/" },
+    { typed: true },
+  );
+  expect(
+    bridge.update.mock.calls.some(
+      ([request]) => "localPage" in request && request.localPage.type === "open",
+    ),
+  ).toBe(false);
+});
+
+it("focuses New Tab on a connected desktop offline, then opens Guest locally and honors Stay and Leave on Cmd+W", async () => {
+  const { bridge, sessionId, deploymentId, runnerId, send } = await mountDesktop();
   const snapshot = client.getSnapshot();
   const register = vi.spyOn(client, "registerLocalTab");
   const open = vi.spyOn(client, "openTab");
+  const activate = vi.spyOn(client, "activateTab");
   const sync = vi.spyOn(client, "syncLocalTabs");
-  const get = vi
-    .spyOn(client, "getSnapshot")
-    .mockReturnValue({ ...snapshot, connection: "offline" });
-  await act(async () => command!({ type: "new-tab" }));
-  await until("No local blank tab", () =>
+  const get = vi.spyOn(client, "getSnapshot").mockReturnValue({
+    ...snapshot,
+    connection: "offline",
+    browserAvailable: false,
+    browserPlacements: [],
+  });
+  await send({ type: "new-tab" });
+  const field = element<HTMLInputElement>(".start-page__input");
+  expect(document.activeElement).toBe(field);
+  expect(document.body.textContent).not.toContain("No computer can browse right now");
+  const length = history.length;
+  await typeInto(field, "https://offline.test");
+  await click(element(".side-new__main"));
+  expect(history).toHaveLength(length);
+  expect(document.activeElement).toBe(field);
+  expect(field.value).toBe("https://offline.test");
+  expect(bridge.update).not.toHaveBeenCalled();
+  expect(bridge.present).not.toHaveBeenCalled();
+  expect(activate).not.toHaveBeenCalled();
+  await pressEnter(field);
+  await until("No local Guest page", () =>
     expect(bridge.update).toHaveBeenCalledWith({
       localPage: {
         type: "open",
         tabId: expect.any(String),
-        url: "about:blank",
+        url: "https://offline.test/",
         deploymentId,
         runnerId,
         profileId: null,
       },
     }),
   );
-  await until("No blank page presentation", () => expect(bridge.present).toHaveBeenCalledOnce());
+  await until("No local page presentation", () => expect(bridge.present).toHaveBeenCalledOnce());
   const tabId = bridge.present.mock.calls[0]![0].surfaceId;
   expect(snapshot.tabs.get(tabId)).toBeDefined();
   expect(open).not.toHaveBeenCalled();
   expect(register).not.toHaveBeenCalled();
   bridge.update.mockResolvedValueOnce({ revision: 0, closed: false });
-  await act(async () => command!({ type: "close-tab" }));
+  await send({ type: "close-tab" });
   expect(bridge.update).toHaveBeenLastCalledWith({
     localPage: { type: "requestClose", tabId, sessionId },
   });
   expect(snapshot.tabs.get(tabId)).toBeDefined();
   bridge.update.mockResolvedValueOnce({ revision: 0, closed: true });
-  await act(async () => command!({ type: "close-tab" }));
+  await send({ type: "close-tab" });
   expect(snapshot.tabs.get(tabId)).toBeUndefined();
   expect(sync).not.toHaveBeenCalled();
   get.mockRestore();

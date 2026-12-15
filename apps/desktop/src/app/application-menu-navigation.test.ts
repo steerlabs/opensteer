@@ -79,10 +79,11 @@ describe("browser navigation menu", () => {
 
   it("workspace commands ignore auxiliary, destroyed and absent windows", () => {
     const send = vi.fn();
+    const focus = vi.fn();
     const workspace = { isDestroyed: () => false } as unknown as BaseWindow;
     const auxiliary = { isDestroyed: () => false } as unknown as BaseWindow;
     const destroyed = { isDestroyed: () => true } as unknown as BaseWindow;
-    const contents = { isDestroyed: () => false, send } as unknown as WebContents;
+    const contents = { isDestroyed: () => false, send, focus } as unknown as WebContents;
     createDesktopApplicationMenu({
       workspaceContents: (window) => (window === workspace ? contents : null),
     });
@@ -94,8 +95,11 @@ describe("browser navigation menu", () => {
       for (const window of [undefined, auxiliary, destroyed])
         click({} as MenuItem, window, {} as KeyboardEvent);
       expect(send).not.toHaveBeenCalled();
+      expect(focus).not.toHaveBeenCalled();
       click({} as MenuItem, workspace, {} as KeyboardEvent);
       expect(send).toHaveBeenCalledOnce();
+      if (label === "New Tab") expect(focus).toHaveBeenCalledBefore(send);
+      else expect(focus).not.toHaveBeenCalled();
       send.mockClear();
     }
   });

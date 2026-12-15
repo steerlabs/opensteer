@@ -5839,6 +5839,7 @@ it("serializes an agent attachment with Browser-off and fences it before the off
 });
 
 function freshService(options: {
+  readonly runnerId?: RunnerId;
   readonly requireAgentAccess?: (runnerId: RunnerId) => Promise<void>;
   readonly surfaceState?: boolean | undefined;
   readonly tabRestoreVersion?: boolean;
@@ -5892,6 +5893,7 @@ function freshService(options: {
     }),
     targetResolver: runnerTarget({
       url: options.runtime.url,
+      ...(options.runnerId ? { runnerId: options.runnerId } : {}),
       surfaceState: options.surfaceState,
       tabRestoreVersion: options.tabRestoreVersion ?? false,
       navigationAttributionVersion: options.navigationAttribution ?? options.history !== undefined,
@@ -9325,6 +9327,56 @@ it("publishes a passkey offer as a pin until the ceremony is cancelled", async (
     expect(last()).toMatchObject({ personUsed: [], viewed: ["page-1"], pinned: [] }),
   );
   viewer.close();
+});
+
+it.each([
+  ["profile", "about:blank"],
+  ["guest", "about:blank"],
+  ["profile", "https://example.test/"],
+  ["guest", "https://example.test/"],
+] as const)("activates a locally registered %s tab at %s", async (identity, url) => {
+  const keys = generateKeyPairSync("ed25519");
+  const runtime = await startFakeRuntime(keys.publicKey, "host-primary");
+  const ownerId = createId("user");
+  const repository = new MemoryBrowserRepository(ownerId);
+  const memory = memoryTabs();
+  const runnerId = createId("runner");
+  const service = freshService({
+    runnerId,
+    keys,
+    runtime,
+    repository,
+    tabs: memory.store,
+    tabRestoreVersion: true,
+    personal: true,
+  });
+  const profile =
+    identity === "profile"
+      ? await repository.createBrowserProfile({ ownerId, name: "Saved" })
+      : null;
+  // Desktop registers the local page before activation gives it a Host session.
+  const row = await memory.add({
+    id: BrowserSurfaceIdSchema.parse("page-1"),
+    kind: "page",
+    ownerId,
+    computerId: await repository.requireSelfDeviceId(runnerId),
+    openedBy: "person",
+    title: "New tab",
+    url,
+    profileId: profile?.id ?? null,
+    profileName: profile?.name ?? null,
+  });
+  expect(row.pageBinding).toBeNull();
+  const viewer = await service.pageTabs.activate(ownerId, row, "activate");
+  expect(viewer).toEqual({
+    kind: "page",
+    surfaceId: row.id,
+    sessionId: row.pageBinding!.sessionId,
+  });
+  expect(runtime.connectionCount()).toBe(1);
+  const initial = runtime.lastClaims()!.initialNavigation!;
+  if (url === "about:blank") expect(initial).not.toHaveProperty("url");
+  else expect(initial.url).toBe(url);
 });
 
 it("person activation resumes the exact suspended workspace tab in its existing session", async () => {

@@ -1,4 +1,4 @@
-import { clientScopeKey } from "@opensteer/client/connections";
+import { classifyClientFailure, clientScopeKey } from "@opensteer/client/connections";
 import {
   actingOccupants,
   tabAskStep,
@@ -245,8 +245,8 @@ function SelectedPlace({
   const [retry, setRetry] = useState(0);
   // The person's Open of this tab: spent by its first activation, renewed by Try again or Reopen.
   // Only it may wake a phone; reactivating an expired view never does.
-  const open = useRef<{ tabId: string | null; wake: boolean }>({ tabId: placeKey, wake: true });
-  if (open.current.tabId !== placeKey) open.current = { tabId: placeKey, wake: true };
+  const open = useRef({ tabId: placeKey, wake: true, retries: 0 });
+  if (open.current.tabId !== placeKey) open.current = { tabId: placeKey, wake: true, retries: 0 };
   const tabState = live?.tab.state;
   const kind = live?.kind;
   const reconnect = useOwnerViewReconnect(
@@ -298,6 +298,7 @@ function SelectedPlace({
   useLayoutEffect(() => {
     if (!needsActivation || placeKey === null || reconnect.getSnapshot() !== "idle") return;
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let pending = pendingActivation.current;
     if (pending?.tabId !== placeKey) {
       const asked: {
@@ -306,6 +307,7 @@ function SelectedPlace({
         answeredState: TabAsk["answeredState"];
       } = { tabId: placeKey, done: Promise.resolve(), answeredState: null };
       const wake = open.current.wake;
+      if (wake) open.current.retries = 0;
       const activate = () =>
         hostClient.activateTab(placeKey, {
           wake,
@@ -338,6 +340,7 @@ function SelectedPlace({
           ended();
           return;
         }
+        open.current.retries = 0;
         setActivation(null);
         setAsk({
           tabId: placeKey,
@@ -348,15 +351,29 @@ function SelectedPlace({
           },
         });
       },
-      () => {
-        // The tab's own fact; why the browser didn't start is never shown as raw text.
-        if (cancelled) ended();
-        else
-          setActivation({ tabId: placeKey, state: "failed", message: "This tab could not open." });
+      (error: unknown) => {
+        if (cancelled) {
+          ended();
+          return;
+        }
+        // The page is already open here. Retry only its Host binding, never the navigation.
+        const delay = [500, 1_000][open.current.retries];
+        if (
+          delay !== undefined &&
+          localOpening(hostClient, placeKey)?.sessionId &&
+          classifyClientFailure(error).retryable
+        ) {
+          ended();
+          open.current.retries += 1;
+          timer = setTimeout(() => setRetry((value) => value + 1), delay);
+          return;
+        }
+        setActivation({ tabId: placeKey, state: "failed", message: "This tab could not open." });
       },
     );
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [hostClient, needsActivation, placeKey, reconnect.getSnapshot, retry]);
   const activationError = opening?.failed

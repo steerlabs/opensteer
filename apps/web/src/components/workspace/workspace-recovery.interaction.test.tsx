@@ -24,6 +24,7 @@ import {
   client,
   goTo,
   history,
+  hostedDeploymentAccess,
   mount,
   element,
   click,
@@ -670,18 +671,7 @@ describe("a person's own view of an app on this Mac, in the desktop app", () => 
     onThisComputer: true,
     routes: [],
   } as unknown as NonNullable<Parameters<typeof AppShell>[0]["desktopDeployment"]>;
-  const deploymentAccess = {
-    // As main's snapshot always carries them: signed in, this Mac's Opensteer in the account.
-    account: { available: true, status: "signed-in" },
-    personalAccountLink: { status: "linked" },
-    deployments: [],
-    selectedDeploymentId: deploymentId,
-    personalSetup: {
-      deploymentId,
-      environmentId: "env_00000000-0000-4000-8000-000000000001",
-      state: "ready",
-    },
-  } as unknown as NonNullable<Parameters<typeof AppShell>[0]["deploymentAccess"]>;
+  const deploymentAccess = hostedDeploymentAccess(deploymentId);
 
   it("offers Use on this Mac in the view of this Mac's app alone, with the exact view and app", async () => {
     const useComputerViewOnThisMac = vi.fn(async () => ({ activated: true as const }));

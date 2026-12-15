@@ -131,6 +131,22 @@ function History() {
 type Entry =
   string | { readonly pathname: string; readonly search?: string; readonly state?: unknown };
 
+export function hostedDeploymentAccess(deploymentId: string) {
+  return {
+    // As main's snapshot always carries them: signed in, this Mac's Opensteer in the account.
+    account: { available: true, status: "signed-in" },
+    personalAccountLink: { status: "linked" },
+    deployments: [],
+    selectedDeploymentId: deploymentId,
+    personalSetup: {
+      deploymentId,
+      environmentId: "env_00000000-0000-4000-8000-000000000001",
+      components: { runner: { state: "ready" } },
+      state: "ready",
+    },
+  } as unknown as NonNullable<Parameters<typeof AppShell>[0]["deploymentAccess"]>;
+}
+
 async function mount(
   path: Entry | ((client: MockHostClient) => Entry),
   options: {
