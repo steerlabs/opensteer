@@ -4873,6 +4873,8 @@ export class RunnerRuntime {
             credentialProxy = proxy;
             return proxy.start();
           });
+      // A Run stopped before it waits for these must not leave a failed start unhandled.
+      void Promise.allSettled([browserStart, proxyStart]);
       if (this.#workers && (context.maintenance?.reason === "idle" || !this.#workers.enabled())) {
         this.#workers.reserveLocal(
           context.runId,

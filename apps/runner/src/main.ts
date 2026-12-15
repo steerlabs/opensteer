@@ -252,8 +252,10 @@ export async function runRunnerDaemon(
   if (process.platform === "linux") {
     const candidateRoot = discoverDelegatedCgroupRoot({ env: environment });
     if (candidateRoot && verifyDelegatedCgroupRoot(candidateRoot)) {
-      memory = serviceMemory(candidateRoot);
-      const memoryAccounting = enableExecutionMemory(candidateRoot);
+      // Only worker placement reads each run's memory. Elsewhere the Runner stays where it started.
+      const memoryAccounting =
+        isLinuxWorkspace(config, applicationConfig) && enableExecutionMemory(candidateRoot);
+      if (memoryAccounting) memory = serviceMemory(candidateRoot);
       const memoryMaxBytes = parsePositiveMemoryLimitBytes(
         environment[executionCgroupMemoryMaxVariable],
       );
