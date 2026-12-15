@@ -41,9 +41,9 @@ f.addEventListener("submit", (event) => {
 });
 </script>`;
 /** A sign-in in a frame, its username already known, telling its parent where it is. */
-const frameSignIn = `<!doctype html><form method="post" action="/frame-home"><input type="hidden" autocomplete="username" value="framed@example.test"><input id="p" type="password"><button>Sign in</button></form><script>document.querySelector("#p").focus();parent.postMessage(location.pathname, "*")</script>`;
+const frameSignIn = `<!doctype html><body style="margin:0"><form method="post" action="/frame-home"><input type="hidden" autocomplete="username" value="framed@example.test"><input id="p" type="password" style="display:block;width:100%;height:48px;box-sizing:border-box"><button>Sign in</button></form><script>parent.postMessage(location.pathname, "*")</script></body>`;
 const framed = (sandbox: boolean) =>
-  `<!doctype html><title>Framed</title><script>window.framePath = null; addEventListener("message", (event) => { window.framePath = event.data; });</script><iframe ${sandbox ? 'sandbox="allow-forms allow-scripts"' : ""} src="/frame-login"></iframe>`;
+  `<!doctype html><title>Framed</title><script>window.framePath = null; addEventListener("message", (event) => { window.framePath = event.data; });</script><body style="margin:0"><iframe ${sandbox ? 'sandbox="allow-forms allow-scripts"' : ""} style="position:fixed;inset:0;width:100%;height:100%;border:0" src="/frame-login"></iframe></body>`;
 
 /**
  * A sign-in that goes home on another host of the site, one whose form comes
@@ -312,6 +312,26 @@ describe("saving a login a person typed", () => {
           "/frame-login",
         );
       }, stepWait);
+      // Click the password field as a real person does; Chromium 160 blocks
+      // programmatic focus() inside cross-origin/sandboxed iframes without activation.
+      const viewport = asRecord(
+        await page.read(page.id, "({ width: innerWidth, height: innerHeight })"),
+      );
+      const viewportWidth = Number(viewport.width);
+      const viewportHeight = Number(viewport.height);
+      for (const action of ["down", "up"] as const)
+        await page.controller.handle({
+          type: "input.pointer",
+          action,
+          button: "left",
+          clickCount: 1,
+          surfaceId: page.id,
+          producerId: viewer,
+          viewportWidth,
+          viewportHeight,
+          x: 0.5,
+          y: 24 / viewportHeight,
+        });
       for (const character of "synthetic-pw") await page.key(character);
       await page.key("Enter");
       await vi.waitFor(async () => {

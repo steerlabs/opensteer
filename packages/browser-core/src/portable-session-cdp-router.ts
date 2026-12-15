@@ -1038,11 +1038,7 @@ export class SessionCdpRouter {
         );
         return result;
       }
-      if (
-        command.sessionId
-          ? !standardCdpPageMethods.has(command.method)
-          : !standardRootTargets.has(command.method) && command.method !== "Browser.getVersion"
-      )
+      if (this.#outsideStandardLists(state, command))
         throw new SessionCdpRouterError(
           "forbidden",
           state.connection
@@ -1920,6 +1916,10 @@ export class SessionCdpRouter {
   /** Whether a standard client's command is outside its lists, as its admission below reads them. */
   #outsideStandardLists(state: ConnectionState, command: CdpCommand): boolean {
     if (contextScopedCdpMethods.has(command.method)) return state.standard?.wholeContext !== true;
+    // Playwright reads storage state on a temporary page. Keep the request on its attached
+    // channel and require the same whole-context grant as the rest of the storage read.
+    if (command.method === "Network.setBypassServiceWorker")
+      return !command.sessionId || !state.standard?.wholeContext;
     return command.sessionId
       ? !standardCdpPageMethods.has(command.method)
       : !standardRootTargets.has(command.method) && command.method !== "Browser.getVersion";

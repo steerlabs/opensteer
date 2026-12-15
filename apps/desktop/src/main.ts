@@ -1104,6 +1104,8 @@ async function runDesktop(
   const sessionOwners = new Set<HostSession>();
   const accountBrokeredHostSessions = new AccountBrokeredHostSessions({
     catalog: deploymentCatalog,
+    fetch: (deploymentId, input, init) => hostNetwork.partitionFetch(deploymentId, input, init),
+    hasSession: (deploymentId, origin) => hostNetwork.hasDeploymentCookies(deploymentId, origin),
     clearDeploymentSession: (deploymentId) => hostNetwork.clearDeploymentSession(deploymentId),
   });
   const nativeAuth = new NativeOAuthManager({
@@ -1111,8 +1113,11 @@ async function runDesktop(
       hostTransport.closeDeploymentConnections(connection.authority.document.deploymentId);
     },
     beforeAccountIdentityChange: async (next) => {
-      if (!deviceLifecycle) throw new Error("Device membership is still loading.");
-      await deviceLifecycle.leaveAccountMemberships(next ?? undefined);
+      const lifecycle = deviceLifecycle;
+      if (!lifecycle) throw new Error("Device membership is still loading.");
+      await accountBrokeredHostSessions.duringMembershipLeave(() =>
+        lifecycle.leaveAccountMemberships(next ?? undefined),
+      );
     },
     accountOrigin: loaded.config.accountUrl,
     accountSessions: accountBrokeredHostSessions,
@@ -1308,7 +1313,8 @@ async function runDesktop(
         [...sessionOwners].map((sessions) => sessions.allowDeployment(deploymentId)),
       );
     },
-    clearDeploymentSession: (deploymentId) => hostNetwork.clearDeploymentSession(deploymentId),
+    clearDeploymentSession: (deploymentId) =>
+      accountBrokeredHostSessions.clearOrEndMembershipSession(deploymentId),
     leaveFetch: serviceNetwork.fetch.bind(serviceNetwork),
     // Bind, retire and leave reach a Home the way the window does, with its own sign-in.
     hostApi: (deploymentId) => ownerHost(deploymentId),

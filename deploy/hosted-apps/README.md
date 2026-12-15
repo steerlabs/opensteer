@@ -135,9 +135,9 @@ before enabling publishing for users.
 
 1. Use a separate app domain. With workspace dependencies installed, run
    `bash .github/scripts/deploy-hosted-apps.sh --preflight`. It checks the
-   configured domain against the same private suffix list shipped with Account,
-   without cloud credentials. For a small trusted trial before registration,
-   explicitly set `OPENSTEER_HOSTED_APPS_DOMAIN_TRIAL=1` in both Account and
+   BuildKit image digest pin and validates the configured domain against
+   Account's private suffix list without cloud credentials. For a small
+   trusted trial before registration, explicitly set `OPENSTEER_HOSTED_APPS_DOMAIN_TRIAL=1` in both Account and
    the release shell. Sibling apps then share a browser site and may set
    cookies on their parent domain. Before broad rollout, verify registration
    in the [Public Suffix List](https://publicsuffix.org/list/), update the
@@ -174,9 +174,16 @@ before enabling publishing for users.
 4. Run the [publisher](publisher.toml) in the infrastructure organization.
    It migrates the database and needs both buckets, the environment encryption
    key, the tenant Fly organization and its management token. Isolate the
-   [rootless builder](buildkit.toml) on its own network, accessible only to
-   the publisher. Never expose its TCP endpoint publicly or to tenant apps.
-   See the [role configuration](../../apps/hosted-apps/src/config.ts).
+   [rootless builder](buildkit.toml) on the dedicated `opensteer-buildkit-private`
+   network. Allocate only a [private Flycast IPv6 address](https://docs.fly.io/networking/flycast)
+   reachable by the publisher. Keep port 1234 inaccessible to the edge, tenant
+   apps and the public internet. Always deploy the builder with
+   `flyctl deploy --config deploy/hosted-apps/buildkit.toml --no-public-ips --ha=false`.
+   Check `flyctl ips list --app opensteer-apps-buildkit` for existing public
+   addresses before deploying. Set `FLY_BUILDKIT_TOKEN` with permission to
+   list that app's IPs to enforce this check in the release script. Without
+   that token the script checks only the image pin and domain locally.
+   See [BuildKit mutual TLS](#buildkit-mutual-tls) for connection settings.
 5. After the migration checks below, use a clean checkout of the reviewed
    commit with full history. Set `FLY_PUBLISHER_TOKEN` and `FLY_EDGE_TOKEN` for their respective
    release apps. Use `HOSTED_APPS_BOOTSTRAP=1` only for a verified first
@@ -197,6 +204,41 @@ before enabling publishing for users.
    `HOSTED_APPS_INTERNAL_TOKEN` on the publisher until all old Account instances
    have drained. Validate signed account deletion against a disposable account
    before removing the legacy token. Keep the signing key in Account only.
+
+## BuildKit mutual TLS
+
+The [publisher](publisher.toml) uses private TCP when all BuildKit TLS settings
+are absent. Keep the private network and `--no-public-ips` in place with mTLS
+enabled. Drain builds before switching both ends together.
+
+1. Issue separate server and client certificates. Include
+   `opensteer-apps-buildkit.flycast` in the server certificate's DNS names.
+   Keep the signing CA's private key off both apps.
+2. On the builder, mount the client CA certificate, server certificate and
+   server key as files readable by the rootless daemon. For
+   [Fly secret-backed files](https://docs.fly.io/reference/configuration#the-files-section),
+   store each PEM as a base64-encoded secret and map it to a `guest_path`
+   with `[[files]]`. Set the builder's command to use the mounted paths.
+   The client CA makes [BuildKit verify client certificates](https://github.com/moby/buildkit/blob/v0.35.1/cmd/buildkitd/main.go#L796-L808).
+
+   ```toml
+   [experimental]
+   cmd = [
+     "--addr", "tcp://0.0.0.0:1234",
+     "--tlscacert", "/etc/buildkit/client-ca.pem",
+     "--tlscert", "/etc/buildkit/server.pem",
+     "--tlskey", "/etc/buildkit/server-key.pem",
+   ]
+   ```
+
+3. On the publisher only, set `HOSTED_APPS_BUILDKIT_TLS_CA_CERT` (server CA),
+   `HOSTED_APPS_BUILDKIT_TLS_CERT` (client certificate) and
+   `HOSTED_APPS_BUILDKIT_TLS_KEY` (client key) together as raw multiline PEM
+   secrets. Keep `HOSTED_APPS_BUILDKIT_HOST=tcp://opensteer-apps-buildkit.flycast:1234`.
+   If the server certificate uses a different DNS name, set
+   `HOSTED_APPS_BUILDKIT_TLS_SERVER_NAME` to that name. A partial configuration
+   prevents startup. A failed TLS connection never retries in plaintext.
+4. Verify a private build and preview before resuming publishing.
 
 ## Migrate and recover
 

@@ -20,8 +20,8 @@
     "@effect/platform-node": "4.1.4",
     "@effect/sql-sqlite-do": "4.1.4",
     "esbuild": "0.28.2",
-    "miniflare": "4.20260730.0",
-    "undici": "7.16.0",
+    "miniflare": "5.20261210.0",
+    "undici": "7.30.5",
     "typescript": "catalog:",
     "@types/node": "catalog:"
   },

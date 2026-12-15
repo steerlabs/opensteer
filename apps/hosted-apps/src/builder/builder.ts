@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type { BuildkitTlsConfig } from "../config.js";
 import { hostedAppFlyName } from "../runtime/fly-runtime.js";
 
 const defaultBuildTimeoutMs = 5 * 60 * 1_000;
@@ -52,6 +53,7 @@ export interface RailpackHostedAppBuilderConfig {
   readonly buildctlBin?: string;
   /** Private 6PN BuildKit daemon address (e.g. `tcp://opensteer-buildkit.internal:1234`). */
   readonly buildkitHost?: string;
+  readonly buildkitTls?: BuildkitTlsConfig;
   readonly railpackFrontendImage?: string;
   readonly timeoutMs?: number;
 }
@@ -99,7 +101,9 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
           PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
           HOME: homeDir,
           ...(useFlyRegistryAuth ? { DOCKER_CONFIG: dockerConfigDir } : {}),
-          ...(this.#config.buildkitHost ? { BUILDKIT_HOST: this.#config.buildkitHost } : {}),
+          ...(this.#config.buildkitHost && !this.#config.buildkitTls
+            ? { BUILDKIT_HOST: this.#config.buildkitHost }
+            : {}),
         },
         timeoutMs,
         ...(input.signal ? { signal: input.signal } : {}),
@@ -149,9 +153,23 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
         );
         await writeFile(join(sourceDir, "opensteer-app-proxy"), bytes, { flag: "wx", mode: 0o755 });
       };
-      const buildctlAddrArgs = this.#config.buildkitHost
-        ? ["--addr", this.#config.buildkitHost]
-        : [];
+      const { buildkitHost, buildkitTls } = this.#config;
+      const connectionArgs = buildkitHost ? ["--addr", buildkitHost] : [];
+      if (buildkitTls) {
+        // Only src and definition are sent to BuildKit. Keep client credentials outside both.
+        for (const [flag, pem] of [
+          ["--tlscacert", buildkitTls.caCert],
+          ["--tlscert", buildkitTls.cert],
+          ["--tlskey", buildkitTls.key],
+        ] as const) {
+          const path = join(workDir, `${flag.slice(2)}.pem`);
+          await writeFile(path, pem, { flag: "wx", mode: 0o600 });
+          connectionArgs.push(flag, path);
+        }
+        if (buildkitTls.serverName) connectionArgs.push("--tlsservername", buildkitTls.serverName);
+      }
+      const buildctl = (args: readonly string[]) =>
+        runStep(buildctlBin, [...connectionArgs, "build", ...args]);
       const platformOptArgs = ["--opt", `platform=${targetPlatform}`];
       const dockerfilePath = join(sourceDir, "Dockerfile");
       const hasDockerfile = await fileExists(dockerfilePath);
@@ -170,9 +188,7 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
         const wrapped = buildSinglePassWrappedDockerfile(original, startCommand);
         const wrappedPath = join(definitionDir, "Dockerfile.opensteer");
         await writeFile(wrappedPath, wrapped, "utf8");
-        await runStep(buildctlBin, [
-          ...buildctlAddrArgs,
-          "build",
+        await buildctl([
           "--frontend",
           "dockerfile.v0",
           ...platformOptArgs,
@@ -205,9 +221,7 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
         const rawPlan = await readFile(planPath, "utf8");
         const patchedPlan = injectProxyIntoRailpackPlan(rawPlan, startCommand);
         await writeFile(planPath, patchedPlan, "utf8");
-        await runStep(buildctlBin, [
-          ...buildctlAddrArgs,
-          "build",
+        await buildctl([
           "--frontend",
           "gateway.v0",
           "--opt",
@@ -244,9 +258,7 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
           join(definitionDir, "Preview.Dockerfile"),
           `FROM ${imageRef}\nRUN --network=none ${JSON.stringify(argv)}\n`,
         );
-        await runStep(buildctlBin, [
-          ...buildctlAddrArgs,
-          "build",
+        await buildctl([
           "--frontend",
           "dockerfile.v0",
           ...platformOptArgs,
@@ -265,7 +277,9 @@ export class RailpackHostedAppBuilder implements HostedAppBuilder {
         logs: logChunks.join("\n").slice(-maxBuildLogBytes),
       };
     } finally {
-      await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+      await rm(workDir, { recursive: true, force: true }).catch((error: unknown) => {
+        console.warn("[hosted-apps] failed to remove BuildKit temporary directory", error);
+      });
     }
   }
 }

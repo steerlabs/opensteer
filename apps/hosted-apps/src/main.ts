@@ -68,6 +68,7 @@ async function main(): Promise<void> {
   if (config.HOSTED_APPS_ROLE !== "edge") {
     const builder = new RailpackHostedAppBuilder({
       registryPrefix: config.HOSTED_APPS_REGISTRY_PREFIX,
+      ...(config.buildkitTls ? { buildkitTls: config.buildkitTls } : {}),
       ...(config.HOSTED_APPS_BUILDKIT_HOST
         ? { buildkitHost: config.HOSTED_APPS_BUILDKIT_HOST }
         : {}),

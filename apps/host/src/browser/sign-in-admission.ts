@@ -50,6 +50,8 @@ function ownSiteHost(origin: string): string | null {
   }
 }
 
+const maxAdmissionEntries = 10_000;
+
 /**
  * Sliding-window limits kept in memory, so a restart forgets them. A call is
  * admitted only when every key is under its limit, and then counts against all.
@@ -65,11 +67,25 @@ export function admitWithin(
       [key, max, (ledger.get(key) ?? []).filter((at) => now - at < windowMs)] as const,
   );
   if (recent.some(([, max, calls]) => calls.length >= max)) return false;
-  for (const [key, , calls] of recent) ledger.set(key, [...calls, now]);
-  if (ledger.size > 10_000) {
+  const newKeys = new Set<string>();
+  for (const [key] of recent) {
+    if (!ledger.has(key)) newKeys.add(key);
+  }
+  if (ledger.size + newKeys.size > maxAdmissionEntries) {
+    // Entries stay ordered by last admission, so with one window per ledger
+    // every expired entry sits at the front. Prune expired entries only — never
+    // drop a live rate-limit budget to make room for new callers.
     for (const [key, calls] of ledger) {
-      if (calls.every((at) => now - at >= windowMs)) ledger.delete(key);
+      const latest = calls[calls.length - 1];
+      if (latest !== undefined && now - latest < windowMs) break;
+      ledger.delete(key);
+      if (ledger.size + newKeys.size <= maxAdmissionEntries) break;
     }
+    if (ledger.size + newKeys.size > maxAdmissionEntries) return false;
+  }
+  for (const [key, , calls] of recent) {
+    ledger.delete(key);
+    ledger.set(key, [...calls, now]);
   }
   return true;
 }

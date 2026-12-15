@@ -17,7 +17,7 @@ import {
   type Frame,
 } from "playwright-core";
 import { describe, expect, it, vi } from "vitest";
-import { assertImportedCookies } from "./native-profile-storage.js";
+import { assertImportedCookies, initializeNativePreferences } from "./native-profile-storage.js";
 import { nativeProfileRequest } from "./native-profile.test-support.js";
 import { ChromiumTabLifecycleBridge, type ChromiumTabEntry } from "./tab-lifecycle-extension.js";
 import {
@@ -1012,7 +1012,9 @@ describe("native Chromium profiles", () => {
     const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
     const directory = await mkdtemp(join(tmpdir(), "os-native-options-"));
     const sessions = join(directory, "Default", "Sessions");
+    const sessionsEncrypted = join(directory, "Default", "Sessions_Encrypted");
     await mkdir(sessions, { recursive: true });
+    await mkdir(sessionsEncrypted, { recursive: true });
     for (const name of [
       "Session_151",
       "Tabs_151",
@@ -1021,8 +1023,10 @@ describe("native Chromium profiles", () => {
       "Current Tabs",
       "Last Tabs",
       "retained",
-    ])
+    ]) {
       await writeFile(join(sessions, name), "sentinel");
+      await writeFile(join(sessionsEncrypted, name), "sentinel");
+    }
     await writeFile(join(directory, "Default", "Cookies"), "untouched");
     const close = Promise.withResolvers<void>();
     const closing = Promise.withResolvers<void>();
@@ -1093,6 +1097,7 @@ describe("native Chromium profiles", () => {
       expect(launcher.localProfiles.engine).toBe("chromium");
       // L1: Chromium's session records go before launch; nothing else in the profile is touched.
       expect(await readdir(sessions)).toEqual(["retained"]);
+      expect(await readdir(sessionsEncrypted)).toEqual(["retained"]);
       expect(await readFile(join(directory, "Default", "Cookies"), "utf8")).toBe("untouched");
       expect(disposable).not.toHaveBeenCalled();
       const options = persistent.mock.calls[0]![1]!;
@@ -1208,6 +1213,20 @@ describe("native Chromium profiles", () => {
       exit();
       await launcher.localProfiles.release(directory);
       await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a non-regular tab-restore record in Sessions or Sessions_Encrypted", async () => {
+    for (const folder of ["Sessions", "Sessions_Encrypted"] as const) {
+      const directory = await mkdtemp(join(tmpdir(), "os-native-session-nonfile-"));
+      try {
+        await mkdir(join(directory, "Default", folder, "Session_160"), { recursive: true });
+        await expect(initializeNativePreferences(directory)).rejects.toThrow(
+          "Chromium tab-restore record is not a regular file.",
+        );
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
     }
   });
 

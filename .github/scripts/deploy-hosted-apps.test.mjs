@@ -74,6 +74,7 @@ function fixture({ answers = {}, live } = {}) {
     `echo "flyctl $* token=$FLY_API_TOKEN" >> "$FAKE_DIR/calls"
 if [[ "$1 $2" == "auth docker" && "$FAKE_FAILURE" == "auth" ]]; then exit 6; fi
 case "$1 $2" in
+  "ips list") if [[ "$FAKE_FAILURE" == "ips" ]]; then exit 1; fi; echo "$FAKE_IPS" ;;
   "config show") if [[ -s "$FAKE_DIR/live" ]]; then cat "$FAKE_DIR/live"; else exit 1; fi ;;
 esac`,
   );
@@ -118,6 +119,8 @@ node -e 'const a=require(process.env.FAKE_DIR+"/answers.json");const v=a[process
         HOSTED_APPS_BOOTSTRAP: "1",
         FLY_PUBLISHER_TOKEN: "publisher-token",
         FLY_EDGE_TOKEN: "edge-token",
+        FLY_BUILDKIT_TOKEN: "",
+        FAKE_IPS: "[]",
         FAKE_FAILURE: "",
         DOCKER_CONFIG: dockerConfig,
         ...env,
@@ -130,8 +133,63 @@ node -e 'const a=require(process.env.FAKE_DIR+"/answers.json");const v=a[process
       : [];
     return { status: result.status, stdout: result.stdout, stderr: result.stderr, calls };
   };
-  return { older, newer, run, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, older, newer, run, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
+
+test("local preflight and deploy require a full BuildKit image digest before provider calls", () => {
+  const f = fixture();
+  try {
+    const config = path.join(f.root, "deploy/hosted-apps/buildkit.toml");
+    const pinned = readFileSync(config, "utf8");
+    const check = f.run("--preflight", { env: { FLY_BUILDKIT_TOKEN: "builder-token" } });
+    assert.equal(check.status, 0, check.stderr);
+    assert.deepEqual(check.calls, []);
+    for (const suffix of ["", "@sha256:deadbeef", "@sha256:" + "x".repeat(64)]) {
+      writeFileSync(config, pinned.replace(/@sha256:[a-f0-9]{64}/, suffix));
+      for (const source of ["--preflight", f.newer]) {
+        const result = f.run(source);
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, /pin its image by SHA-256 digest/);
+        assert.deepEqual(result.calls, []);
+      }
+    }
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("only private Flycast IPs pass the optional BuildKit check", () => {
+  const f = fixture();
+  try {
+    const env = { FLY_BUILDKIT_TOKEN: "builder-token" };
+    const privateIp = { Type: "private_v6", Address: "fdaa:0:1234::3" };
+    const lookup = "flyctl ips list --app opensteer-apps-buildkit --json token=builder-token";
+    for (const response of [
+      ...["shared_v4", "v4", "v6", "public", "unknown"].map((type) =>
+        JSON.stringify([privateIp, { type }]),
+      ),
+      "null",
+      "invalid",
+      "[]",
+      "[{}]",
+      '[{"Type":"v4"}]\n[]',
+    ]) {
+      const result = f.run(f.newer, { env: { ...env, FAKE_IPS: response } });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /private-only Flycast/);
+      assert.ok(result.calls.every((call) => call === lookup));
+    }
+    const failed = f.run(f.newer, { env: { ...env, FAKE_FAILURE: "ips" } });
+    assert.notEqual(failed.status, 0);
+    assert.ok(failed.calls.every((call) => call === lookup));
+    const valid = f.run(f.newer, { env: { ...env, FAKE_IPS: JSON.stringify([privateIp]) } });
+    assert.equal(valid.status, 0, valid.stderr);
+    assert.equal(valid.calls[0], lookup);
+    assert.ok(valid.calls.some((call) => call.startsWith("flyctl deploy")));
+  } finally {
+    f.cleanup();
+  }
+});
 
 test("rejects a mismatched version before any image build", () => {
   const f = fixture();
@@ -182,6 +240,7 @@ test("ships the publisher then the edge, each by digest and each checked", () =>
   try {
     const result = f.run(f.newer);
     assert.equal(result.status, 0, result.stderr);
+    assert.ok(!result.calls.some((call) => call.startsWith("flyctl ips list")));
     const deploys = result.calls.filter((call) => call.startsWith("flyctl deploy"));
     assert.equal(deploys.length, 2);
     assert.match(deploys[0], /--config \S+\/deploy\/hosted-apps\/publisher\.toml/);

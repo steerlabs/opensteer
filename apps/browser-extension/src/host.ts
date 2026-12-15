@@ -221,7 +221,11 @@ export async function requestPairing(input: {
       return await requestPairing({ ...input, version: 4 });
     }
     throw new ConnectProblem(
-      error.success && error.data.error.reason === "unsupported-version" ? "update" : "rejected",
+      response.status === 429
+        ? "busy"
+        : error.success && error.data.error.reason === "unsupported-version"
+          ? "update"
+          : "rejected",
       destination.origin,
       input.deploymentName,
     );

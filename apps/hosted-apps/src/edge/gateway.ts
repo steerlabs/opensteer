@@ -291,6 +291,10 @@ export class HostedAppsEdgeGateway {
       writeSocketHttpError(socket, 404, "Not Found");
       return;
     }
+    if (!allowsUpgradeOrigin(req.headers, this.#secureCookies)) {
+      writeSocketHttpError(socket, 403, "Forbidden");
+      return;
+    }
     const clientIp = requestClientIp(req);
     if (!this.#allowRequest(this.#generalBuckets, `${clientIp}:${appKey}`, generalRateLimitMax)) {
       writeSocketHttpError(socket, 429, "Too Many Requests");
@@ -803,6 +807,22 @@ function buildUpstreamHeaders(
   out[edgeAuthHeader] = edgeSecret;
   out["fly-force-instance-id"] = machineId;
   return out;
+}
+
+// Only serialized HTTP(S) origins are valid here. URL.origin alone would
+// discard credentials, paths, queries and fragments from malformed headers.
+const serializedAppOrigin = /^https?:\/\/[a-z0-9.-]+(?::[0-9]{1,5})?$/iu;
+
+function allowsUpgradeOrigin(headers: IncomingMessage["headers"], secure: boolean): boolean {
+  const site = headers["sec-fetch-site"];
+  if (site !== undefined && site !== "same-origin") return false;
+  const { origin, host } = headers;
+  // Non-browser clients may send neither browser header.
+  if (origin === undefined) return true;
+  const expected = `${secure ? "https" : "http"}://${host}`;
+  if (!serializedAppOrigin.test(origin) || !serializedAppOrigin.test(expected)) return false;
+  const parsed = URL.parse(origin);
+  return parsed !== null && parsed.origin === URL.parse(expected)?.origin;
 }
 
 function stripPort(hostHeader: string): string {

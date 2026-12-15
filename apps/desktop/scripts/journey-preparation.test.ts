@@ -25,7 +25,7 @@ it("noninteractive preparation installs a workspace app's development dependenci
   mkdirSync(protocol, { recursive: true });
   const json = (file: string, value: unknown) => writeFileSync(file, JSON.stringify(value));
   try {
-    json(path.join(root, "package.json"), { private: true, packageManager: "pnpm@10.29.3" });
+    json(path.join(root, "package.json"), { private: true, packageManager: "pnpm@10.34.10" });
     writeFileSync(
       path.join(root, "pnpm-workspace.yaml"),
       'packages:\n  - "apps/*"\n  - "packages/*"\n',

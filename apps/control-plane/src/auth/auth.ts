@@ -272,6 +272,20 @@ export function createControlPlaneAuth(
         scopes: [...controlPlaneOAuthScopes],
         storeClientSecret: "hashed",
         storeTokens: "hashed",
+        // A single browser session can authorize the same app more than once.
+        // Bind its JWT to the provider's stable grant identifier, which survives
+        // refresh rotation even when two grants were issued in the same second.
+        extensions: [
+          {
+            claims: {
+              accessToken: ({ authorizationCodeId, client }) =>
+                isOfficialNativeReference(client.referenceId ?? null) &&
+                authorizationCodeId !== undefined
+                  ? { grant_id: authorizationCodeId }
+                  : {},
+            },
+          },
+        ],
         resources: [config.publicOrigin.origin],
         // Existing clients have no resource links, and all use the Account API.
         enforcePerClientResources: false,
@@ -426,39 +440,72 @@ export class ControlPlaneAuthenticator {
       if (typeof payload.sid !== "string") {
         throw new ControlPlaneError("unauthorized", "Account token session is invalid");
       }
-      const session = await this.#database
-        .selectFrom("authSessions")
-        .select(["expiresAt", "signInProvider"])
-        .where("id", "=", payload.sid)
-        .where("userId", "=", subject.data)
-        .where("expiresAt", ">", new Date())
-        .executeTakeFirst();
-      if (!session) {
-        throw new ControlPlaneError("unauthorized", "Account token session is invalid");
-      }
-      // A bearer credential is only as live as the registration that issued it.
-      // A native application that left the Account's allowlist is disabled by
-      // reconciliation, but its JWT carries no database row to delete, so
-      // without this its tokens keep working for their full lifetime. The gate
-      // speaks only for the managed native registrations: browser sessions and
-      // the portal's own client reach this route unchanged.
+      // Read the session, client and grant in one snapshot. The browser session
+      // may back several independent grants, even for the same application.
       const issuedAt =
         typeof payload.iat === "number" && Number.isSafeInteger(payload.iat) ? payload.iat : null;
-      const bearerClientId = typeof payload.azp === "string" ? payload.azp : null;
-      const registration = bearerClientId
-        ? await this.#database
-            .selectFrom("oauthClients")
-            .select(["disabled", "metadata", "referenceId"])
-            .where("clientId", "=", bearerClientId)
-            .executeTakeFirst()
-        : undefined;
+      const clientId = typeof payload.azp === "string" ? payload.azp : null;
+      const grantId = payload.grant_id;
+      const now = new Date();
+      const session = await this.#database
+        .selectFrom("authSessions as session")
+        .leftJoin("oauthClients as client", (join) =>
+          join.on("client.clientId", "=", clientId ?? ""),
+        )
+        .leftJoin("oauthRefreshToken as grant", (join) => {
+          const active = join
+            .onRef("grant.clientId", "=", "client.clientId")
+            .onRef("grant.sessionId", "=", "session.id")
+            .onRef("grant.userId", "=", "session.userId")
+            .on("grant.revoked", "is", null)
+            .on("grant.expiresAt", ">", now);
+          if (typeof grantId === "string")
+            return active.on("grant.authorizationCodeId", "=", grantId);
+          // Temporary rolling-deploy compatibility: pre-upgrade JWTs lack
+          // `grant_id` and expire after 5 minutes. Refuse ambiguous credentials
+          // after explicit sign-out even if another grant is still live; remove
+          // once all Control Plane instances mint `grant_id`.
+          const legacy =
+            grantId === null ? active.on("grant.authorizationCodeId", "is", null) : active;
+          return legacy.on(({ not, exists, selectFrom }) =>
+            not(
+              exists(
+                selectFrom("oauthRefreshToken as ended")
+                  .select("ended.id")
+                  .whereRef("ended.sessionId", "=", "session.id")
+                  .whereRef("ended.clientId", "=", "client.clientId")
+                  .where("ended.rotatedAt", "is", null)
+                  .where("ended.revoked", ">=", new Date((issuedAt ?? 0) * 1_000)),
+              ),
+            ),
+          );
+        })
+        .select([
+          "session.signInProvider",
+          "client.clientId",
+          "client.disabled",
+          "client.metadata",
+          "client.referenceId",
+          "grant.id as activeGrant",
+          "grant.authTime",
+        ])
+        .where("session.id", "=", payload.sid)
+        .where("session.userId", "=", subject.data)
+        .where("session.expiresAt", ">", now)
+        .orderBy("grant.createdAt", "desc")
+        .limit(1)
+        .executeTakeFirst();
+      if (!session || (clientId && !session.clientId)) {
+        throw new ControlPlaneError("unauthorized", "Account token session is invalid");
+      }
       let application: NativeOAuthApplication | null = null;
-      if (registration && isOfficialNativeReference(registration.referenceId)) {
-        const durable = NativeOAuthRegistrationMetadataSchema.safeParse(registration.metadata);
+      const native = isOfficialNativeReference(session.referenceId);
+      if (native) {
+        const durable = NativeOAuthRegistrationMetadataSchema.safeParse(session.metadata);
         const notBefore = durable.success ? durable.data.credentialsNotBefore : undefined;
         application = durable.success ? durable.data.application : null;
         if (
-          registration.disabled ||
+          session.disabled ||
           issuedAt === null ||
           // `iat` is second-granular, so a token minted in the same second as
           // the retirement cannot be placed on either side of the line. It is
@@ -471,28 +518,14 @@ export class ControlPlaneAuthenticator {
           );
         }
       }
-      let signedInAt: Date | undefined;
-      if (options.fresh || options.signedInAt) {
-        const clientId = typeof payload.azp === "string" ? payload.azp : null;
-        const authentication = clientId
-          ? await this.#database
-              .selectFrom("oauthRefreshToken")
-              .select("authTime")
-              .where("clientId", "=", clientId)
-              .where("sessionId", "=", payload.sid)
-              .where("userId", "=", subject.data)
-              .where("revoked", "is", null)
-              .where("expiresAt", ">", new Date())
-              .orderBy("createdAt", "desc")
-              .executeTakeFirst()
-          : undefined;
-        if (options.fresh && !isRecentAccountAuthentication(authentication?.authTime)) {
-          throw new ControlPlaneError(
-            "recent_sign_in_required",
-            "Recent Opensteer Account sign-in is required",
-          );
-        }
-        if (authentication?.authTime instanceof Date) signedInAt = authentication.authTime;
+      if ((native && !session.activeGrant) || (options.signedInAt && !session.authTime)) {
+        throw new ControlPlaneError("unauthorized", "Account token grant is invalid");
+      }
+      if (options.fresh && !isRecentAccountAuthentication(session.authTime)) {
+        throw new ControlPlaneError(
+          "recent_sign_in_required",
+          "Recent Opensteer Account sign-in is required",
+        );
       }
       return {
         accountId: subject.data,
@@ -500,7 +533,7 @@ export class ControlPlaneAuthenticator {
         kind: "bearer",
         sessionId: payload.sid,
         signInProvider: parseSignInProvider(session.signInProvider) ?? null,
-        ...(options.signedInAt && signedInAt ? { signedInAt } : {}),
+        ...(options.signedInAt && session.authTime ? { signedInAt: session.authTime } : {}),
       };
     }
 

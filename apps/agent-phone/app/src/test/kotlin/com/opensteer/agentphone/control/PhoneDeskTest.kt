@@ -1,5 +1,6 @@
 package com.opensteer.agentphone.control
 
+import android.text.InputType
 import com.opensteer.agentphone.wire.ActParams
 import com.opensteer.agentphone.wire.AndroidPhoneWire
 import com.opensteer.agentphone.wire.ComputerUseOutcome
@@ -12,9 +13,12 @@ import com.opensteer.agentphone.wire.JsonNull
 import com.opensteer.agentphone.wire.JsonNumber
 import com.opensteer.agentphone.wire.JsonObject
 import com.opensteer.agentphone.wire.JsonString
+import com.opensteer.agentphone.wire.LoginDispatch
+import com.opensteer.agentphone.wire.LoginVectors
 import com.opensteer.agentphone.wire.Navigation
 import com.opensteer.agentphone.wire.PhoneAction
 import com.opensteer.agentphone.wire.PhoneTarget
+import com.opensteer.agentphone.wire.PhoneText
 import com.opensteer.agentphone.wire.PixelRect
 import com.opensteer.agentphone.wire.PixelSize
 import com.opensteer.agentphone.wire.Screenshot
@@ -111,22 +115,100 @@ class PhoneDeskTest {
         assertTrue(device.did.isEmpty())
     }
 
+    private fun emptyField(mode: PasswordMode) {
+        val ref = Ref("field")
+        device.elements[1] = ref to device.elements[1].second.copy(
+            ref = ref, password = mode.sensitive, passwordMode = mode, text = "", textLength = 0,
+            label = if (mode.sensitive) "Password" else "Username",
+        )
+    }
+
+    private fun assertPasswordRefused(mode: PasswordMode, target: PhoneTarget?, batch: Boolean = false) {
+        emptyField(mode)
+        val binding = LoginVectors.binding()
+        val session = ActiveSession(binding.sessionId, binding.runId, null)
+        val id = desk.observe(session, false, budget()).observation().string("observationId")
+        // Every decryption starts with a receiver clock read. Only a multi-action
+        // batch may authenticate before resolving the target. Neither may useText.
+        var resolved = false
+        device.duringResolve = { resolved = true }
+        val receiver = LoginVectors.receiver {
+            assertTrue("Unsafe field reached login text release", batch && !resolved)
+            LoginVectors.now()
+        }
+        val type = PhoneAction.Type(target, PhoneText.Saved(LoginVectors.envelope()), false)
+        val params = ActParams(id, if (batch) listOf(type, PhoneAction.Wake) else listOf(type), true)
+        val login = LoginDispatch(receiver, session.runId, session.id, binding.actId, binding.expiresAt)
+        val result = (desk.act(session, params, budget(), login) as ComputerUseOutcome.Ok).value as JsonObject
+        assertTrue(resolved)
+        assertEquals("unsupported", result.errorCode())
+        assertTrue((result.fields.getValue("error") as JsonObject).string("message").contains("masked password"))
+        assertTrue(result.performed().isEmpty())
+        assertTrue(device.did.isEmpty())
+    }
+
+    @Test fun savedPasswordRefusesOrdinaryFieldsBeforeFocusOrRelease() {
+        assertPasswordRefused(PasswordMode.of(false, InputType.TYPE_CLASS_TEXT), PhoneTarget.Element(1))
+    }
+
+    @Test fun preflightedBatchStillChecksThePasswordFieldBeforeRelease() {
+        assertPasswordRefused(PasswordMode.NONE, PhoneTarget.Element(1), batch = true)
+    }
+
+    @Test fun savedPasswordRefusesVisiblePasswordsEvenWithThePasswordFlag() {
+        assertEquals(PasswordMode.UNMASKED, PasswordMode.of(true, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD))
+        val visible = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        for (flag in listOf(false, true)) {
+            val mode = PasswordMode.of(flag, visible)
+            assertTrue(mode.sensitive)
+            assertPasswordRefused(mode, null)
+        }
+    }
+
+    @Test fun passwordVariationsAreRedactedButRequireMaskingForRelease() {
+        for (type in listOf(
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
+            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD,
+        )) {
+            assertEquals(PasswordMode.MASKED, PasswordMode.of(true, type))
+            assertEquals(PasswordMode.UNMASKED, PasswordMode.of(false, type))
+            assertPasswordRefused(PasswordMode.of(false, type), PhoneTarget.Element(1))
+        }
+        assertEquals(PasswordMode.NONE, PasswordMode.of(false, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI))
+    }
+
+    @Test fun savedUsernameTypesIntoAnOrdinaryField() {
+        emptyField(PasswordMode.NONE)
+        val binding = LoginVectors.binding().copy(field = "username")
+        val session = ActiveSession(binding.sessionId, binding.runId, null)
+        val id = desk.observe(session, false, budget()).observation().string("observationId")
+        val saved = PhoneText.Saved(LoginVectors.seal("example".toByteArray(), binding))
+        val params = ActParams(id, listOf(PhoneAction.Type(null, saved, false)), false)
+        val login = LoginDispatch(LoginVectors.receiver(), session.runId, session.id, binding.actId, binding.expiresAt)
+        val result = (desk.act(session, params, budget(), login) as ComputerUseOutcome.Ok).value as JsonObject
+        assertEquals(listOf("Typed saved username"), result.performed())
+        assertEquals(listOf("setText example", "select 7-7"), device.did)
+    }
+
     @Test fun savedTextUsesFixedReceiptAndDoesNotReadBack() {
+        emptyField(PasswordMode.MASKED)
         val v = com.opensteer.agentphone.wire.LoginVectors
         val binding = v.binding()
         val session = ActiveSession(binding.sessionId, binding.runId, null)
         val id = desk.observe(session, false, budget()).observation().string("observationId")
-        device.elements[1] = device.elements[1].let { (ref, field) -> ref to field.copy(text = "", textLength = 0, password = true, label = "Password") }
         var resolved = 0
         device.duringResolve = { resolved++ }
         val params = ActParams(id, listOf(PhoneAction.Type(PhoneTarget.Element(1), com.opensteer.agentphone.wire.PhoneText.Saved(v.envelope()), false)), false)
         val result = (desk.act(session, params, budget(), com.opensteer.agentphone.wire.LoginDispatch(v.receiver(), session.runId, session.id, binding.actId, binding.expiresAt)) as ComputerUseOutcome.Ok).value as JsonObject
         assertEquals(listOf("Typed saved password"), result.performed())
+        assertTrue(device.did.contains("setText " + (v.valid.fields.getValue("plaintext") as JsonString).value))
         assertEquals(1, resolved)
         assertTrue(!com.opensteer.agentphone.wire.JsonText.stringify(result).contains((v.valid.fields.getValue("plaintext") as JsonString).value))
     }
 
     @Test fun savedTextDeviceFailuresNeverEchoReleasedValues() {
+        emptyField(PasswordMode.MASKED)
         val v = com.opensteer.agentphone.wire.LoginVectors
         val binding = v.binding()
         val session = ActiveSession(binding.sessionId, binding.runId, null)
@@ -139,6 +221,7 @@ class PhoneDeskTest {
     }
 
     @Test fun disconnectedSavedTextDoesNotEvenFocusItsTarget() {
+        emptyField(PasswordMode.MASKED)
         val v = com.opensteer.agentphone.wire.LoginVectors
         val receiver = v.receiver()
         val binding = v.binding()
@@ -236,7 +319,10 @@ class PhoneDeskTest {
             duringResolve()
             return elements.firstOrNull { it.first === ref && ref is Ref && ref.name in alive }?.second
         }
-        override fun focusedInput(): LiveElement? = elements.firstOrNull { it.second.editable }?.second
+        override fun focusedInput(): LiveElement? {
+            duringResolve()
+            return elements.firstOrNull { it.second.editable }?.second
+        }
         override fun tap(point: DisplayPoint, count: Int, budget: Budget, admit: () -> Unit) = changing("tap", admit) {
             // Like the device, each later stroke of a multi-tap is admitted again before it is sent.
             repeat(count - 1) {

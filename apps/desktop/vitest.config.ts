@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const fixture = {
@@ -19,6 +19,12 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["src/**/*.test.ts"],
+    exclude: [
+      ...configDefaults.exclude,
+      "**/*.integration.test.ts",
+      "**/*.gui.test.ts",
+      "**/*.windows.test.ts",
+    ],
     restoreMocks: true,
   },
 });

@@ -514,6 +514,45 @@ function legacyAccountCredential(subject = accountSubject, expiresAt = fixtureSe
 }
 
 describe("MobileClient upgrades of Account-connected computers", () => {
+  it("revokes an Account Home with its stored PersonalRemote credential before forgetting it", async () => {
+    const connection = testDeploymentConnection({
+      deploymentId: serverId,
+      route: { kind: "connect" },
+      source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+    });
+    const request = vi.fn(async (_input: URL | RequestInfo, _init?: RequestInit) =>
+      Response.json({ ok: true, data: {} }),
+    );
+    const { client } = open(testPort({ held: false, realCredentials: true }).factory, undefined, {
+      accountOrigin,
+      fetch: request,
+    });
+    try {
+      await client.initialize();
+      await client.catalog.upsert(asInput(connection));
+      await client.sessions.save(personalSession());
+      const cleared = vi.spyOn(client.sessions, "clear");
+      await client.signOutAccount();
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        `${connection.preferredEndpointOrigin}/v1/rpc/auth.signOut`,
+        expect.objectContaining({
+          credentials: "omit",
+          headers: expect.objectContaining({
+            authorization: `PersonalRemote ${personalSession().token}`,
+            origin: connection.preferredEndpointOrigin,
+          }),
+          method: "POST",
+          redirect: "error",
+        }),
+      );
+      expect(request).toHaveBeenCalledBefore(cleared);
+      expect(await client.sessions.load(personalSession().deploymentId)).toBeNull();
+      expect((await client.catalog.load()).deployments).toEqual([]);
+    } finally {
+      client.dispose();
+    }
+  });
+
   it.each(["missing", "different subject", "refused refresh"] as const)(
     "asks for Account sign-in with a %s Account credential and a valid stored Host session",
     async (account) => {

@@ -5,7 +5,7 @@
   "private": true,
   "description": "The operating system for AI agents.",
   "type": "module",
-  "packageManager": "pnpm@10.29.3",
+  "packageManager": "pnpm@10.34.10",
   "engines": {
     "node": ">=24.13.0"
   },
@@ -71,7 +71,7 @@
     "kysely": "catalog:",
     "oxlint": "1.77.0",
     "oxlint-tsgolint": "^7.0.2001",
-    "playwright-core": "1.62.1",
+    "playwright-core": "1.66.0",
     "prettier": "3.9.6",
     "tsup": "catalog:",
     "tsx": "4.23.11",

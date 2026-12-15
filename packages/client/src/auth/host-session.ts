@@ -1,7 +1,8 @@
 import { presentActionFailure } from "../feedback/client-issue.js";
 import { HostSignInOutcomeError } from "./host-sign-in-outcome.js";
-import { DeploymentIdSchema } from "@opensteer/core";
-import type { HostBootstrapMethod } from "@opensteer/deployment-authority";
+import { DeploymentIdSchema, type DeploymentId } from "@opensteer/core";
+import { type HostBootstrapMethod } from "@opensteer/deployment-authority";
+import { createHttpHostApiClient } from "../host/host-api-client.js";
 import { AccountRequestError } from "../connections/account-deployment-directory.js";
 import { HostVersionMismatchError } from "../connections/deployment-catalog.js";
 import type {
@@ -13,9 +14,10 @@ import {
   describeConnectionAccess,
   type ResolvedConnection,
 } from "../connections/connection-resolver.js";
+import { HostResponseDeadline } from "../connections/host-response-deadline.js";
 import { ClientOperationError } from "../connections/operation-error.js";
 import {
-  credentialKindFor,
+  type SessionExchangeFetch,
   HostSessionExchangeError,
   type HostSessionExchange,
 } from "./host-session-exchange.js";
@@ -25,22 +27,28 @@ const defaultRecoveryCooldownMs = 30_000;
 
 type AccountBrokeredSessionListener = (deploymentIds: readonly string[]) => void;
 
+interface BrokeredSessionOptions {
+  readonly catalog: Pick<DeploymentCatalogStore, "load" | "removeAccountDeployments">;
+  readonly clearDeploymentSession: (deploymentId: string) => Promise<void>;
+  readonly fetch: SessionExchangeFetch;
+  /** Desktop uses its partition cookie. Mobile owns a header credential instead. */
+  readonly authorization?: (deploymentId: DeploymentId) => Promise<string | null>;
+  /** Desktop can skip network sign-out for an empty partition that holds no cookies. */
+  readonly hasSession?: (deploymentId: DeploymentId, origin: string) => Promise<boolean>;
+}
+
 /**
- * Owns destructive lifecycle changes for Host sessions brokered by one Account
- * identity. The signed catalog connection method is durable provenance, so
- * cleanup remains correct after an app restart without an in-memory cache.
+ * The catalog records which Homes the Account opened, including signed Connect
+ * routes that are currently asleep and have no preferred endpoint.
  */
 export class AccountBrokeredHostSessions {
-  readonly #catalog: Pick<DeploymentCatalogStore, "load" | "removeAccountDeployments">;
-  readonly #clearDeploymentSession: (deploymentId: string) => Promise<void>;
+  readonly #options: BrokeredSessionOptions;
   readonly #listeners = new Set<AccountBrokeredSessionListener>();
+  readonly #endedDuringLeave = new Map<DeploymentId, boolean>();
+  #membershipLeaveDepth = 0;
 
-  constructor(options: {
-    readonly catalog: Pick<DeploymentCatalogStore, "load" | "removeAccountDeployments">;
-    readonly clearDeploymentSession: (deploymentId: string) => Promise<void>;
-  }) {
-    this.#catalog = options.catalog;
-    this.#clearDeploymentSession = options.clearDeploymentSession;
+  constructor(options: BrokeredSessionOptions) {
+    this.#options = options;
   }
 
   subscribe(listener: AccountBrokeredSessionListener): () => void {
@@ -48,33 +56,124 @@ export class AccountBrokeredHostSessions {
     return () => this.#listeners.delete(listener);
   }
 
-  async removeAllAccountIdentities(): Promise<void> {
-    for (const source of await this.#accountSources()) await this.removeAccountIdentity(source);
-  }
-
-  async removeOtherAccountIdentities(next: AccountDeploymentConnectionSource): Promise<void> {
-    for (const source of await this.#accountSources()) {
-      if (source.issuer === next.issuer && source.subject === next.subject) continue;
-      await this.removeAccountIdentity(source);
+  /**
+   * Coordinates Desktop membership leave with Account sign-out so authenticated
+   * leave commands run first, then each left Deployment's Home session is
+   * revoked right before its local partition is cleared once.
+   */
+  async duringMembershipLeave<T>(run: () => Promise<T>): Promise<T> {
+    if (this.#membershipLeaveDepth === 0) this.#endedDuringLeave.clear();
+    this.#membershipLeaveDepth += 1;
+    try {
+      return await run();
+    } catch (error) {
+      if (this.#membershipLeaveDepth === 1) this.#endedDuringLeave.clear();
+      throw error;
+    } finally {
+      this.#membershipLeaveDepth -= 1;
     }
   }
 
-  async removeAccountIdentity(source: AccountDeploymentConnectionSource): Promise<void> {
-    const catalog = await this.#catalog.load();
-    const deploymentIds = catalog.deployments
-      .filter(
-        (connection) =>
-          connection.source.kind === "account" &&
-          connection.source.issuer === source.issuer &&
-          connection.source.subject === source.subject &&
-          accountConnectGrantSession(connection),
-      )
-      .map(({ authority }) => authority.document.deploymentId);
-    await Promise.all(
-      deploymentIds.map((deploymentId) => this.#clearDeploymentSession(deploymentId)),
+  /**
+   * Clears one Deployment's local session. During an active Account membership
+   * leave, revokes its Home session first and records the outcome so catalog
+   * cleanup does not revoke or wipe the partition a second time. Catalog read
+   * failures never block local partition cleanup.
+   */
+  async clearOrEndMembershipSession(deploymentId: DeploymentId): Promise<void> {
+    if (this.#membershipLeaveDepth === 0) {
+      await this.#options.clearDeploymentSession(deploymentId);
+      return;
+    }
+    let origin: string | null = null;
+    let confirmed = false;
+    try {
+      const { deployments } = await this.#options.catalog.load();
+      const connection = deployments.find(
+        (entry) => entry.authority.document.deploymentId === deploymentId,
+      );
+      if (connection?.source.kind === "account") {
+        const { route } = describeConnectionAccess(connection, null);
+        if (route?.document.route.kind === "connect") origin = route.document.route.origin;
+      } else {
+        confirmed = true;
+      }
+    } catch {
+      confirmed = false;
+    }
+    if (origin) confirmed = await this.#revoke(deploymentId, origin);
+    await this.#options.clearDeploymentSession(deploymentId);
+    this.#endedDuringLeave.set(deploymentId, confirmed);
+    this.#notifyCleared([deploymentId]);
+  }
+
+  removeAllAccountIdentities(): Promise<boolean> {
+    return this.#remove(() => true);
+  }
+
+  async removeOtherAccountIdentities(next: AccountDeploymentConnectionSource): Promise<void> {
+    // An unreachable old Home must not prevent the new Account from signing in.
+    await this.#remove((source) => !sameAccount(source, next));
+  }
+
+  removeAccountIdentity(account: AccountDeploymentConnectionSource): Promise<boolean> {
+    return this.#remove((source) => sameAccount(source, account));
+  }
+
+  async #outgoing(include: (source: AccountDeploymentConnectionSource) => boolean) {
+    const { deployments } = await this.#options.catalog.load();
+    const sources = new Map<string, AccountDeploymentConnectionSource>();
+    const homes = new Map<DeploymentId, { readonly origin: string; readonly sourceKey: string }>();
+    for (const connection of deployments) {
+      const { source } = connection;
+      if (source.kind !== "account" || !include(source)) continue;
+      const sourceKey = `${source.issuer}\u0000${source.subject}`;
+      sources.set(sourceKey, source);
+      // A sleeping Home can still have a signed Connect route. Never send
+      // credentials to a fallback address or to a private pairing route.
+      try {
+        const { deploymentId, route } = describeConnectionAccess(connection, null);
+        if (route?.document.route.kind === "connect")
+          homes.set(deploymentId, { origin: route.document.route.origin, sourceKey });
+      } catch {
+        // An invalid catalog endpoint must not block cleanup of other Homes.
+      }
+    }
+    return { homes, sources };
+  }
+
+  async #remove(include: (source: AccountDeploymentConnectionSource) => boolean) {
+    const alreadyEnded = new Map(this.#endedDuringLeave);
+    this.#endedDuringLeave.clear();
+    const { homes, sources } = await this.#outgoing(include);
+    const failedSourceKeys = new Set<string>();
+    const clearedIds: DeploymentId[] = [];
+    const cleared = await Promise.allSettled(
+      [...homes].map(async ([id, { origin, sourceKey }]) => {
+        if (alreadyEnded.has(id)) return alreadyEnded.get(id)!;
+        const confirmed = await this.#revoke(id, origin);
+        try {
+          await this.#options.clearDeploymentSession(id);
+        } catch (error) {
+          failedSourceKeys.add(sourceKey);
+          throw error;
+        }
+        clearedIds.push(id);
+        return confirmed;
+      }),
     );
-    await this.#catalog.removeAccountDeployments(source);
-    if (deploymentIds.length === 0) return;
+    const removed = await Promise.allSettled(
+      [...sources.entries()]
+        .filter(([sourceKey]) => !failedSourceKeys.has(sourceKey))
+        .map(async ([, source]) => this.#options.catalog.removeAccountDeployments(source)),
+    );
+    if (clearedIds.length > 0) this.#notifyCleared(clearedIds);
+    for (const result of [...cleared, ...removed])
+      if (result.status === "rejected") throw result.reason;
+    return cleared.every((result) => result.status === "fulfilled" && result.value);
+  }
+
+  #notifyCleared(deploymentIds: readonly DeploymentId[]): void {
     for (const listener of this.#listeners) {
       try {
         listener(deploymentIds);
@@ -84,16 +183,63 @@ export class AccountBrokeredHostSessions {
     }
   }
 
-  async #accountSources(): Promise<readonly AccountDeploymentConnectionSource[]> {
-    const catalog = await this.#catalog.load();
-    const sources = new Map<string, AccountDeploymentConnectionSource>();
-    for (const connection of catalog.deployments) {
-      if (connection.source.kind !== "account") continue;
-      const source = connection.source;
-      sources.set(`${source.issuer}\u0000${source.subject}`, source);
+  async #revoke(id: DeploymentId, origin: string): Promise<boolean> {
+    // Use only the existing credential. An authenticated transport that recovers
+    // a 401 could open a new session during the very sign-out meant to end it.
+    const deadline = new HostResponseDeadline();
+    deadline.reset(5_000);
+    try {
+      const authorization = this.#options.authorization
+        ? await deadline.wait(this.#options.authorization(id))
+        : undefined;
+      if (authorization === null) return true;
+      if (!authorization && this.#options.hasSession) {
+        const present = await deadline.wait(this.#options.hasSession(id, origin)).catch(() => true);
+        if (!present) return true;
+      }
+      const { signal } = deadline.controller;
+      let unauthorized = false;
+      const client = createHttpHostApiClient({
+        baseUrl: new URL(origin),
+        fetch: async (input, init) => {
+          const endpoint = input instanceof URL ? input.href : String(input);
+          const headers = new Headers(init?.headers);
+          headers.set("origin", origin);
+          if (authorization) headers.set("authorization", authorization);
+          const response = await this.#options.fetch(id, endpoint, {
+            ...init,
+            cache: "no-store",
+            credentials: authorization ? "omit" : "include",
+            headers: Object.fromEntries(headers.entries()),
+            redirect: "error",
+            referrerPolicy: "no-referrer",
+            signal,
+          });
+          if (response.redirected || (response.url && response.url !== endpoint)) {
+            throw new Error("Host sign-out redirected unexpectedly.");
+          }
+          if (response.status === 401) unauthorized = true;
+          return response;
+        },
+        onAuthenticationRequired: () => {
+          unauthorized = true;
+        },
+      });
+      const result = await deadline.wait(client["auth.signOut"]({}, { signal }));
+      return result.ok || unauthorized;
+    } catch {
+      return false;
+    } finally {
+      deadline.dispose();
     }
-    return [...sources.values()];
   }
+}
+
+function sameAccount(
+  source: AccountDeploymentConnectionSource,
+  next: AccountDeploymentConnectionSource | null,
+) {
+  return source.issuer === next?.issuer && source.subject === next.subject;
 }
 
 export type HostSessionOutcome = "authorizing" | "blocked" | "needs-sign-in" | "ready";
@@ -724,24 +870,6 @@ function observationFromRecovery(
 
 function supportsHostNativeSignIn(bootstrapMethods: readonly HostBootstrapMethod[]): boolean {
   return bootstrapMethods.some((method) => method === "password" || method === "oidc");
-}
-
-/**
- * Whether removing an Account identity must also close this row's Host
- * session. Decided without a live runtime: an Account-brokered session belongs
- * to the Connect route, never to the computer that happens to supervise it.
- */
-function accountConnectGrantSession(connection: DeploymentConnection): boolean {
-  let access;
-  try {
-    access = describeConnectionAccess(connection, null).access;
-  } catch {
-    return false;
-  }
-  return (
-    access !== null &&
-    credentialKindFor(access, connection.bootstrapMethods) === "account-connect-grant"
-  );
 }
 
 function recoveryFromObservation(

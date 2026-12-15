@@ -570,9 +570,9 @@ it("wires OPENSTEER_HOME_APP_HOST_SUFFIX through install.sh and keeps packaged i
 });
 
 const pinnedCaddyImage =
-  "caddy@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d";
+  "caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0";
 const pinnedNodeImage =
-  "node:24.22.2-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c";
+  "node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8";
 
 function hasPinnedCaddyRuntime(): boolean {
   for (const image of [pinnedCaddyImage, pinnedNodeImage]) {

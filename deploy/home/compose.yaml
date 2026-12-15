@@ -32,7 +32,7 @@ services:
     # Out of memory, the kernel takes a Run (its process tree raises its own score to 1000) or
     # the plugin engine first, never PostgreSQL or the Host.
     oom_score_adj: -500
-    image: postgres:18-alpine@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15
+    image: postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
     user: "70:70"
     network_mode: none
     # max_connections: only the Host's personal pool (6, plus a control connection), its plugin
