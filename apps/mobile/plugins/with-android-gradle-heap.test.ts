@@ -41,3 +41,32 @@ it("removes the dev-client scheme from a Play manifest and preserves OAuth redir
     vi.unstubAllEnvs();
   }
 });
+
+it("annotates removed permissions and API 33 splash style items for release Android Lint", async () => {
+  const config: ExportedConfig = plugin(plugin({ name: "Opensteer", slug: "opensteer" }));
+  const manifestMod = config.mods!.android!.manifest!;
+  const removedCamera = {
+    $: { "android:name": "android.permission.CAMERA", "tools:node": "remove" },
+  };
+  const internet = { $: { "android:name": "android.permission.INTERNET" } };
+  const manifest = { "uses-permission": [removedCamera, internet] };
+  await manifestMod({
+    ...config,
+    modRequest: { platform: "android", modName: "manifest" },
+    modResults: { manifest },
+  } as unknown as Parameters<typeof manifestMod>[0]);
+  expect(removedCamera.$).toMatchObject({
+    "tools:ignore": "PermissionImpliesUnsupportedChromeOsHardware",
+  });
+  expect(internet.$).not.toHaveProperty("tools:ignore");
+
+  const stylesMod = config.mods!.android!.styles!;
+  const splashBehavior = { $: { name: "android:windowSplashScreenBehavior" }, _: "icon_preferred" };
+  const resources = { style: [{ $: { name: "Theme.App.SplashScreen" }, item: [splashBehavior] }] };
+  await stylesMod({
+    ...config,
+    modRequest: { platform: "android", modName: "styles" },
+    modResults: { resources },
+  } as unknown as Parameters<typeof stylesMod>[0]);
+  expect(splashBehavior.$).toMatchObject({ "tools:targetApi": "33" });
+});
