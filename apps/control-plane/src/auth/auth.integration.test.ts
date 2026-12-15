@@ -946,7 +946,6 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
       expect([400, 401]).toContain(
         (await revoke(current.refreshToken, opensteerDesktopOAuthClientId, "invalid")).statusCode,
       );
-      expect((await revoke(original.refreshToken)).statusCode).toBe(400);
       for (const { accessToken } of [original, current, replacement, second, previous]) {
         const response = await directory(accessToken);
         expect(response.statusCode, response.body).toBe(200);
@@ -954,8 +953,10 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
           authenticator.authenticate(new Headers(headers(accessToken)), { signedInAt: true }),
         ).resolves.toMatchObject({ accountId, signedInAt: expect.any(Date) });
       }
+      // Signing out with the pre-rotation refresh token (e.g. after a lost refresh
+      // response) still revokes its live successor and JWTs without touching other logins.
       const revocations = await Promise.all([
-        revoke(current.refreshToken),
+        revoke(original.refreshToken),
         revoke(current.refreshToken),
       ]);
       expect(revocations.map((reply) => reply.statusCode)).toEqual([200, 200]);
@@ -1079,18 +1080,19 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
       expect(reads.map((reply) => reply.statusCode)).toEqual(Array(8).fill(200));
       const rotatedA = rotatedResponse.json<{ access_token: string; refresh_token: string }>();
 
-      // 3. Concurrent refresh + explicit sign-out on Desktop A never invalidates Desktop B.
+      // 3. Concurrent refresh + explicit sign-out on Desktop A always succeeds
+      //    for revocation and never invalidates Desktop B.
       const [concurrentRefresh, concurrentRevoke] = await Promise.all([
         requestRefresh(server, rotatedA.refresh_token),
         revoke(rotatedA.refresh_token),
       ]);
       expect([200, 400]).toContain(concurrentRefresh.statusCode);
-      expect([200, 400]).toContain(concurrentRevoke.statusCode);
-      // Finish revoking whichever token of Desktop A is still live, if rotation won the race.
+      expect(concurrentRevoke.statusCode).toBe(200);
+      // If rotation committed after revoke's transaction, a subsequent revoke using
+      // either the pre-rotation or successor token still ends Desktop A cleanly.
       if (concurrentRefresh.statusCode === 200) {
         const winner = concurrentRefresh.json<{ refresh_token: string }>();
-        expect((await revoke(winner.refresh_token)).statusCode).toBe(200);
-        // Replaying the revoked token afterwards still must not touch Desktop B.
+        expect((await revoke(rotatedA.refresh_token)).statusCode).toBe(200);
         expect((await requestRefresh(server, winner.refresh_token)).statusCode).toBe(400);
       } else {
         expect((await requestRefresh(server, rotatedA.refresh_token)).statusCode).toBe(400);
