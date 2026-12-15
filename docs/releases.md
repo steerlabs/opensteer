@@ -38,6 +38,10 @@ Changing a store listing alone never retires an API.
 Run the compatibility check from current main against the exact commit to ship.
 It works offline. The scheduled audit uses release tags, GitHub and Apple's US
 listing. It checks embedded builds separately from matching Expo updates.
+For TestFlight, it checks each build within
+[Apple's 90-day window](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview/)
+and the last update published for each of those builds' native fingerprints.
+It uses the tag date, falling back to the commit date for older lightweight tags.
 Play tags record submissions. Verify rollout status in Play Console.
 
 ```sh

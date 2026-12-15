@@ -30,6 +30,11 @@ function fixture(t) {
     return git("rev-parse", "HEAD");
   };
   const tag = (name) => git("tag", "--no-sign", name);
+  const publish = (name, sha, date) =>
+    execFileSync("git", ["-C", root, "tag", "--no-sign", "-a", "-m", "Published", name, sha], {
+      stdio: "pipe",
+      env: { ...process.env, GIT_COMMITTER_DATE: date },
+    });
   const group = "1".repeat(8) + "-1111-4111-8111-111111111111";
   const fingerprint = "a".repeat(40);
   const ota = (track, version, hash = fingerprint) => updateTag(track, version, hash, group);
@@ -55,6 +60,7 @@ function fixture(t) {
     git,
     commit,
     tag,
+    publish,
     ota,
     old,
     current,
@@ -78,6 +84,45 @@ test("uses numeric tag order, historical exact APIs and only the listed App Stor
   await assert.rejects(checkReleasedApis(f), /ios-app-store.*0.1.13/);
 });
 
+test("checks the latest update for each unexpired TestFlight runtime across SDKs", async (t) => {
+  const f = fixture(t);
+  const older = "a".repeat(40);
+  const newer = "b".repeat(40);
+  f.tag(`mobile-ios-build/beta/0.1.10/${older}`);
+  f.tag(buildTag("beta", "0.1.20", newer));
+  f.tag(f.ota("beta", "0.1.20", newer));
+  f.commit(81, 81);
+  f.tag(f.ota("beta", "0.1.19", older));
+  await assert.rejects(checkReleasedApis(f), /ios-testflight.*0\.1\.19.*supported devices/);
+  await assert.rejects(checkReleasedApis({ ...f, request: undefined }), /ios-testflight.*0\.1\.19/);
+
+  // A later publication can roll just this runtime back to an older commit.
+  const rollback = f.ota("beta", "0.1.8", older);
+  f.publish(rollback, f.old, "2090-01-01T00:00:00Z");
+  f.git("tag", "--no-sign", buildTag("beta", "0.1.21", newer), f.current);
+  f.reports.length = 0;
+  await checkReleasedApis(f);
+  const updates = f.reports.filter((line) => line.startsWith("ios-testflight mobile-ios-update"));
+  assert.equal(updates.length, 2);
+  assert.ok(updates.some((line) => line.includes(rollback)));
+  assert.ok(updates.some((line) => line.includes("0.1.20")));
+});
+
+test("an update cannot extend the 90-day TestFlight lifetime of its binary", async (t) => {
+  const f = fixture(t);
+  const daysAgo = (days) => new Date(Date.now() - days * 86_400_000).toISOString();
+  const expired = "c".repeat(40);
+  const broken = f.commit(81, 81);
+  f.publish(buildTag("beta", "0.1.7", expired), broken, daysAgo(91));
+  f.tag(f.ota("beta", "0.1.30", expired));
+  await checkReleasedApis(f);
+  assert.ok(f.reports.includes("ios-testflight has no unexpired build"));
+  const active = buildTag("beta", "0.1.8", "a".repeat(40));
+  f.publish(active, f.current, daysAgo(89));
+  await checkReleasedApis(f);
+  assert.ok(f.reports.some((line) => line.includes(active)));
+});
+
 for (const [platform, makeUpdate] of [
   ["ios", updateTag],
   ["android", androidUpdateTag],
@@ -93,10 +138,7 @@ for (const [platform, makeUpdate] of [
           "a".repeat(40),
           `${day.repeat(8)}-1111-4111-8111-111111111111`,
         );
-        execFileSync("git", ["-C", f.root, "tag", "--no-sign", "-a", "-m", "Published", tag, sha], {
-          stdio: "pipe",
-          env: { ...process.env, GIT_COMMITTER_DATE: `2090-01-0${day}T00:00:00Z` },
-        });
+        f.publish(tag, sha, `2090-01-0${day}T00:00:00Z`);
       };
       publish("0.1.9", f.old, "2");
       await checkReleasedApis(f);

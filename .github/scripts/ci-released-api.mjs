@@ -49,9 +49,15 @@ function lastPublished(root, prefix) {
     "for-each-ref",
     "--sort=-version:refname",
     "--sort=-creatordate",
-    "--format=%(refname:strip=2)",
+    "--format=%(creatordate:unix) %(refname:strip=2)",
     `refs/tags/${prefix}`,
-  ).split("\n");
+  )
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [seconds, tag] = line.split(" ");
+      return { tag, publishedAt: Number(seconds) * 1000 };
+    });
 }
 
 function desktopTags(tags, pattern) {
@@ -113,7 +119,12 @@ export async function checkReleasedApis({
   // A binary can launch before it downloads an update. Inspect both sources.
   // Only Apple knows which submitted build has cleared manual release. Offline
   // lint checks the most recent submission, including one awaiting review.
-  const builds = lastPublished(root, "mobile-ios-build").map((tag) => iosBuild.exec(tag));
+  const builds = lastPublished(root, "mobile-ios-build").flatMap(({ tag, publishedAt }) => {
+    const match = iosBuild.exec(tag);
+    if (!match) return [];
+    const [, track, version, fingerprint] = match;
+    return [{ tag, publishedAt, track, version, fingerprint }];
+  });
   let version;
   if (request) {
     const response = await request(
@@ -123,18 +134,33 @@ export async function checkReleasedApis({
     version = (await response.json()).results.find((r) => r.trackId === 6790934479)?.version;
     if (!version) throw Error("Apple lookup returned no Opensteer version");
   }
-  const store = builds.find((m) => m?.[1] === "stable" && (!version || m[2] === version));
-  check(version ? `ios-app-store ${version}` : "ios-app-store", store?.[0]);
-  const betaBuild = builds.find((m) => m?.[1] === "beta");
-  if (betaBuild) check("ios-testflight", betaBuild[0]);
-  for (const [track, build, surface] of [
-    ["stable", store, "ios-app-store"],
-    ["beta", betaBuild, "ios-testflight"],
-  ]) {
-    const update = lastPublished(root, `mobile-ios-update/${track}`)
-      .map(parseReleaseTag)
-      .find((record) => record && (!build || record.fingerprint === build[3]));
-    if (update || !build) check(surface, update?.tag);
+  const store = builds.find(
+    (build) => build.track === "stable" && (!version || build.version === version),
+  );
+  check(version ? `ios-app-store ${version}` : "ios-app-store", store?.tag);
+  const updates = (track) =>
+    lastPublished(root, `mobile-ios-update/${track}`)
+      .map(({ tag }) => parseReleaseTag(tag))
+      .filter(Boolean);
+  const stableUpdate = updates("stable").find((update) => update.fingerprint === store.fingerprint);
+  if (stableUpdate) check("ios-app-store", stableUpdate.tag);
+
+  // TestFlight builds expire after 90 days. A new build doesn't replace earlier
+  // installations. Each fingerprint receives its own most recently published update.
+  // Legacy lightweight tags use the commit date as the best available upload date.
+  const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
+  const betaBuilds = builds.filter((build) => build.track === "beta");
+  const fingerprints = new Set();
+  for (const build of betaBuilds) {
+    if (build.publishedAt <= cutoff) continue;
+    check("ios-testflight", build.tag);
+    fingerprints.add(build.fingerprint);
+  }
+  const betaUpdates = updates("beta");
+  if (!betaBuilds.length) check("ios-testflight", betaUpdates[0]?.tag);
+  else if (!fingerprints.size) report("ios-testflight has no unexpired build");
+  for (const update of betaUpdates) {
+    if (fingerprints.delete(update.fingerprint)) check("ios-testflight", update.tag);
   }
 
   // A Play tag records a submission, not rollout status. Re-publishing an old
@@ -144,7 +170,7 @@ export async function checkReleasedApis({
     const binary = latestTrackBinary(tags, track);
     if (binary) check(surface, binary.tag);
     const update = lastPublished(root, `mobile-android-update/${track}`)
-      .map(parsePlayTag)
+      .map(({ tag }) => parsePlayTag(tag))
       .find((record) => record && (!binary || record.fingerprint === binary.fingerprint));
     if (update) check(surface, update.tag);
     if (!binary && !update) report(`${surface} has no recorded build or update`);
