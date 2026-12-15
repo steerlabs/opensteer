@@ -66,6 +66,7 @@ export async function checkReleasedApis({
   releases = releasedApis,
   appStore = appStoreVersion,
   together = releasingTogether,
+  allowedGaps = existingApiGaps,
   request,
 } = {}) {
   const gaps = releasedApiGaps(releases);
@@ -78,7 +79,7 @@ export async function checkReleasedApis({
         `${surface} is live at API ${minimum}–${current}. Remove it from releasingTogether.`,
       );
   }
-  if (JSON.stringify(gaps) !== JSON.stringify(existingApiGaps))
+  if (JSON.stringify(gaps) !== JSON.stringify(allowedGaps))
     throw Error(`Update the shrink-only list of live API gaps. Observed ${JSON.stringify(gaps)}`);
   const tags = git(root, "tag", "--list", "desktop-v*", "v*-insider", "mobile-ios-*").split("\n");
   const check = (surface, source) => {
@@ -154,6 +155,7 @@ export function checkCandidate(
   root = process.cwd(),
   releases = releasedApis,
   together = releasingTogether,
+  allowedGaps = existingApiGaps,
 ) {
   const candidates = [{ surface, sha }, ...together.filter((r) => r.surface !== surface)].map(
     (release) => {
@@ -164,7 +166,7 @@ export function checkCandidate(
   const [candidate] = candidates;
   const before = releasedApiGaps(releases);
   const added = releasedApiGaps(releases, candidates).filter(
-    (pair) => !existingApiGaps.includes(pair) || !before.includes(pair),
+    (pair) => !allowedGaps.includes(pair) || !before.includes(pair),
   );
   const paired = candidates
     .slice(1)
