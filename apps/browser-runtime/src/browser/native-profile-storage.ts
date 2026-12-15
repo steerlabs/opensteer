@@ -5,25 +5,27 @@ import { mkdir, readdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { CDPSession } from "playwright-core";
 
+const TAB_RESTORE_RECORD_PATTERN =
+  /^(?:Session_.*|Tabs_.*|Current Session|Last Session|Current Tabs|Last Tabs)$/u;
+const TAB_RESTORE_DIRECTORIES = ["Sessions", "Sessions_Encrypted"] as const;
+
 export async function initializeNativePreferences(directory: string): Promise<void> {
   if (!path.isAbsolute(directory)) throw new Error("Native profile directory must be absolute.");
   // The runtime holds the root lock and this profile's lifecycle lane, with no
   // browser owning this directory. Chromium defers tab restore to the first
   // window; Opensteer's durable tab descriptors are the only tab-restore authority.
-  const sessions = path.join(directory, "Default", "Sessions");
-  const records = await readdir(sessions, { withFileTypes: true }).catch((error) => {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
-    throw error;
-  });
-  for (const record of records) {
-    if (
-      !/^(?:Session_.*|Tabs_.*|Current Session|Last Session|Current Tabs|Last Tabs)$/u.test(
-        record.name,
-      )
-    )
-      continue;
-    if (!record.isFile()) throw new Error("Chromium tab-restore record is not a regular file.");
-    await unlink(path.join(sessions, record.name));
+  // Chromium 160+ also stores encrypted session-restore files in Sessions_Encrypted.
+  for (const folder of TAB_RESTORE_DIRECTORIES) {
+    const sessions = path.join(directory, "Default", folder);
+    const records = await readdir(sessions, { withFileTypes: true }).catch((error) => {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
+      throw error;
+    });
+    for (const record of records) {
+      if (!TAB_RESTORE_RECORD_PATTERN.test(record.name)) continue;
+      if (!record.isFile()) throw new Error("Chromium tab-restore record is not a regular file.");
+      await unlink(path.join(sessions, record.name));
+    }
   }
   await mkdir(path.join(directory, "Default"), { recursive: true, mode: 0o700 });
   await writeFile(

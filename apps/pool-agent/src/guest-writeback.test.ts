@@ -128,7 +128,12 @@ describe("the guest writes the browser's data back after 2 s", () => {
 // init.sh's bench branch, run with stand-ins: `setpriv` writes the command it was given (one
 // argument a line), `install` makes the folder, `node` does nothing; the Chromium path and the
 // profile are here.
-function bench(sessionFiles: string[], otherFiles: string[]) {
+function bench(
+  sessionFiles: string[],
+  otherFiles: string[],
+  options: { includeEncrypted?: boolean } = {},
+) {
+  const { includeEncrypted = true } = options;
   const root = mkdtempSync(path.join(tmpdir(), "guest-bench-"));
   try {
     const bin = path.join(root, "bin");
@@ -138,15 +143,19 @@ function bench(sessionFiles: string[], otherFiles: string[]) {
     // (What the browser is started with, and which tab-restore records it would find then.)
     stub(
       "setpriv",
-      `for a in "$@"; do printf '%s\\n' "$a"; done > "${root}/command"; ls "${root}/profile/chromium/Default/Sessions" > "${root}/at-launch"`,
+      `for a in "$@"; do printf '%s\\n' "$a"; done > "${root}/command"; ls "${root}/profile/chromium/Default/Sessions" > "${root}/at-launch"; if [ -d "${root}/profile/chromium/Default/Sessions_Encrypted" ]; then ls "${root}/profile/chromium/Default/Sessions_Encrypted" > "${root}/at-launch-encrypted"; else : > "${root}/at-launch-encrypted"; fi`,
     );
     stub("install", 'for last; do :; done; mkdir -p "$last"');
     stub("node", "exit 0");
     const profile = path.join(root, "profile");
     const sessions = path.join(profile, "chromium", "Default", "Sessions");
+    const sessionsEncrypted = path.join(profile, "chromium", "Default", "Sessions_Encrypted");
     mkdirSync(sessions, { recursive: true });
-    for (const name of [...sessionFiles, ...otherFiles])
+    if (includeEncrypted) mkdirSync(sessionsEncrypted, { recursive: true });
+    for (const name of [...sessionFiles, ...otherFiles]) {
       writeFileSync(path.join(sessions, name), "x");
+      if (includeEncrypted) writeFileSync(path.join(sessionsEncrypted, name), "x");
+    }
     writeFileSync(path.join(profile, "chromium", "Default", "Preferences"), "{}");
     writeFileSync(path.join(root, "chromium-path"), "/opt/chromium/chrome\n");
     const body = between('if [ "$mode" = bench ]; then\n', "\nelse\n").replace(
@@ -170,8 +179,14 @@ function bench(sessionFiles: string[], otherFiles: string[]) {
         .split("\n")
         .filter(Boolean)
         .sort(),
+      atLaunchEncrypted: readFileSync(path.join(root, "at-launch-encrypted"), "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .sort(),
       profile,
       left: readdirSync(sessions).sort(),
+      leftEncrypted: includeEncrypted ? readdirSync(sessionsEncrypted).sort() : [],
       preferences: existsSync(path.join(profile, "chromium", "Default", "Preferences")),
     };
   } finally {
@@ -224,11 +239,15 @@ describe("the bench starts Chromium with the runtime's flags where they change w
 
   it("deletes the tab-restore records before launch, as the runtime does, and nothing else", () => {
     expect(started.atLaunch).toEqual(["Apps_13400000000000001", "notes"].sort());
+    expect(started.atLaunchEncrypted).toEqual(["Apps_13400000000000001", "notes"].sort());
     expect(started.left).toEqual(["Apps_13400000000000001", "notes"].sort());
+    expect(started.leftEncrypted).toEqual(["Apps_13400000000000001", "notes"].sort());
     expect(started.preferences).toBe(true);
   });
 
   it("starts with no records to delete", () => {
-    expect(bench([], []).left).toEqual([]);
+    const empty = bench([], [], { includeEncrypted: false });
+    expect(empty.left).toEqual([]);
+    expect(empty.leftEncrypted).toEqual([]);
   });
 });
