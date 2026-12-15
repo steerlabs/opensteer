@@ -462,7 +462,6 @@ export async function loadRunDispatchContext(
             .leftJoin("commands", "commands.id", "threadInputs.steerCommandId")
             .selectAll("messages")
             .where("messages.runId", "=", command.runId)
-            .where("threadInputs.state", "=", "claimed")
             .where("threadInputs.policy", "!=", "report")
             .where("messages.kind", "in", ["input", "run-result", "continuation"])
             .where((expression) =>
@@ -505,7 +504,6 @@ export async function loadRunDispatchContext(
             .leftJoin("commands", "commands.id", "threadInputs.steerCommandId")
             .selectAll("messages")
             .where("messages.runId", "=", command.runId)
-            .where("threadInputs.state", "=", "claimed")
             .where("threadInputs.policy", "!=", "report")
             .where("messages.kind", "in", ["input", "run-result", "continuation"])
             // Exclude non-batched steers and deferred restarts committed after
