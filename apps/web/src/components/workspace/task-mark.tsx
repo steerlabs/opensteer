@@ -54,14 +54,6 @@ function sameTaskMarkProps(
   );
 }
 
-export const AgentOrb = memo(function AgentOrb({ size }: { readonly size: TaskMarkSize | 28 }) {
-  return (
-    <span aria-hidden="true" className="chat-orb" style={{ width: size, height: size }}>
-      <img alt="" decoding="async" draggable={false} src="/opensteer.png" />
-    </span>
-  );
-});
-
 /** A stable trailing slot; unread does not change a task's lifecycle. */
 export function TaskState({
   state,

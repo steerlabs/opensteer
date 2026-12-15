@@ -39,7 +39,6 @@ import {
 import { AccessibilityInfo, Platform, Pressable, StyleSheet, View } from "react-native";
 import { color, radius, space, touchTarget } from "../theme.js";
 import { ActionReviewSheet } from "../ui/action-review.js";
-import { AgentOrb } from "../ui/agent-orb.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { TaskMark } from "../ui/task-mark.js";
@@ -227,10 +226,7 @@ function HeldTaskCards(props: {
   );
 }
 
-/**
- * A Thread's own mark, as the task list draws it: the agent orb, or the task's
- * subject. Nothing without the Host to read it from.
- */
+/** A thread's current task mark, resolved from the pane's Host. */
 export function ThreadMark(props: { readonly threadId: string }): ReactNode {
   const scope = useContext(TaskScopeContext);
   return scope === null ? null : (
@@ -248,14 +244,11 @@ function HeldThreadMark(props: {
     (snapshot) => threadMark(threadId, snapshot),
     sameMark,
   );
-  return mark === null ? <AgentOrb size={16} /> : <TaskMark mark={mark} size={16} />;
+  return <TaskMark mark={mark} size={16} />;
 }
 
-function sameMark(left: ResolvedTaskMark | null, right: ResolvedTaskMark | null): boolean {
-  return (
-    left === right ||
-    (left !== null && right !== null && left.icon === right.icon && left.color === right.color)
-  );
+function sameMark(left: ResolvedTaskMark, right: ResolvedTaskMark): boolean {
+  return left.icon === right.icon && left.color === right.color;
 }
 
 /**

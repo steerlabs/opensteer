@@ -14,7 +14,7 @@ import { useReduceMotion } from "./reduce-motion.js";
 
 /**
  * Words that are happening now: the trace's live row, its Thinking line and
- * the turn's "Working for" line. One of the transcript's two live marks (the
+ * the turn's "Working" line. One of the transcript's two live marks (the
  * other is the caret on prose still arriving), so nothing else in a trace
  * moves to say it is under way.
  *
