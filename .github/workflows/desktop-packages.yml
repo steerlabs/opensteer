@@ -110,13 +110,13 @@ jobs:
           printf '[keyring]\ndisplay-name=ci\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n' > "$data/keyrings/ci.keyring"
           chmod 600 "$data/keyrings/default" "$data/keyrings/ci.keyring"
           XDG_RUNTIME_DIR="$rt" XDG_DATA_HOME="$data" \
-            xvfb-run -a -s "-screen 0 1280x1024x24" dbus-run-session -- bash -euo pipefail -c '
-              eval "$(gnome-keyring-daemon --replace --daemonize --components=secrets 2>/dev/null)"
-              export GNOME_KEYRING_CONTROL
-              pnpm --filter @opensteer/desktop exec tsx scripts/smoke-desktop-app.ts \
-                --executable release/linux-unpacked/opensteer \
-                --artifacts-dir "$RUNNER_TEMP/launch-check"
-            '
+            xvfb-run -a -s "-screen 0 1280x1024x24" dbus-run-session -- bash -euo pipefail -s -- "$RUNNER_TEMP" <<'EOF'
+          eval "$(gnome-keyring-daemon --replace --daemonize --components=secrets 2>/dev/null)"
+          export GNOME_KEYRING_CONTROL
+          pnpm --filter @opensteer/desktop exec tsx scripts/smoke-desktop-app.ts \
+            --executable release/linux-unpacked/opensteer \
+            --artifacts-dir "$1/launch-check"
+          EOF
       # Hosted runners run steps as an administrator, and PostgreSQL refuses one.
       - name: Launch check as a standard user
         if: matrix.platform == 'windows'
