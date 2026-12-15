@@ -280,6 +280,7 @@ time.sleep(60)'`;
       await rm(root, { recursive: true, force: true });
     }
   },
+  20_000, // Each scenario waits out real cleanup deadlines that can pass the 5 s default.
 );
 
 it.skipIf(!supported)(
