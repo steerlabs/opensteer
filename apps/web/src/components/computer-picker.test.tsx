@@ -5,8 +5,7 @@ import {
   ThreadAccessModeSchema,
 } from "@opensteer/core";
 import {
-  composerExecutionSelection,
-  defaultThreadPlacement,
+  resolveComposerExecution,
   executionComputers,
   selectionForExecutionComputer,
   threadPlacementOptions,
@@ -20,7 +19,7 @@ import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
-import { ComputerLabel, ComputerPicker } from "./computer-picker.js";
+import { ComputerPicker } from "./computer-picker.js";
 import { ExecutionControls } from "./execution-controls.js";
 
 function env(
@@ -229,10 +228,8 @@ describe("ComputerPicker and ExecutionControls", () => {
           <MemoryRouter>
             <ExecutionControls
               computer={{
-                computers,
-                kind: "picker",
+                computers: { options: computers, selected: computers[0]! },
                 onSelect: vi.fn(),
-                selectedEnvironmentId: homeEnv.id,
               }}
               onApply={vi.fn()}
               placements={placements}
@@ -259,23 +256,22 @@ describe("ComputerPicker and ExecutionControls", () => {
     function Harness() {
       const [environmentId, setEnvironmentId] = useState(homeEnv.id);
       const [chosen, setChosen] = useState<ExecutionSelection | null>(null);
-      const computers = executionComputers({
-        environments,
-        machines: [],
-        selectedEnvironmentId: environmentId,
-      });
-      const envPlacements = allPlacements.filter((p) => p.environmentId === environmentId);
-      const selection = composerExecutionSelection({
-        chosen,
-        defaultPlacement: defaultThreadPlacement(environments, harnesses, null, environmentId),
+      const {
+        computers,
         placements: envPlacements,
-        remembered: null,
+        selection,
+      } = resolveComposerExecution({
+        chosen,
+        chosenEnvironmentId: environmentId,
+        environments,
+        executionPreferences: emptyExecutionPreferences,
+        harnesses,
+        placements: allPlacements,
       });
       return (
         <ExecutionControls
           computer={{
             computers,
-            kind: "picker",
             onSelect: (nextId) => {
               setEnvironmentId(nextId);
               setChosen(
@@ -286,7 +282,6 @@ describe("ComputerPicker and ExecutionControls", () => {
                 }),
               );
             },
-            selectedEnvironmentId: environmentId,
           }}
           onApply={setChosen}
           onAuthenticate={onAuthenticate}
@@ -369,42 +364,6 @@ describe("ComputerPicker and ExecutionControls", () => {
     }
   });
 
-  it("renders a quiet read-only computer label on an existing task with no control to change it", async () => {
-    const computer: ExecutionComputer = {
-      agentsStopped: false,
-      canExecuteTasks: true,
-      detail: "Online",
-      environmentId: "env-laptop",
-      glyph: "laptop",
-      home: false,
-      name: "Alex's MacBook Pro",
-      online: true,
-      runnerId: "rnr_laptop",
-      temporary: false,
-    };
-
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-    try {
-      await act(async () => root.render(<ComputerLabel computer={computer} />));
-      const label = container.querySelector<HTMLElement>(".exec-computer-label");
-      expect(label).not.toBeNull();
-      expect(label?.tagName).toBe("SPAN");
-      expect(label?.hasAttribute("data-fold")).toBe(false);
-      const labelText = label?.querySelector<HTMLElement>(".exec-pill__label");
-      expect(labelText?.getAttribute("data-fold")).not.toBeNull();
-      expect(labelText?.getAttribute("data-fold-floor")).toBe("64");
-      expect(label?.getAttribute("aria-label")).toBe("Runs on Alex's MacBook Pro");
-      expect(label?.textContent).toContain("Alex's MacBook Pro");
-      expect(container.querySelector("button")).toBeNull();
-    } finally {
-      await act(async () => root.unmount());
-      container.remove();
-    }
-  });
-
   it("keeps an offline selected computer visible in the picker so the person can switch away", async () => {
     const computers: ExecutionComputer[] = [
       {
@@ -441,9 +400,8 @@ describe("ComputerPicker and ExecutionControls", () => {
       await act(async () =>
         root.render(
           <ComputerPicker
-            computers={computers}
+            computers={{ options: computers, selected: computers[1]! }}
             onSelect={onSelect}
-            selectedEnvironmentId="env-offline"
           />,
         ),
       );
@@ -500,9 +458,8 @@ describe("ComputerPicker and ExecutionControls", () => {
       await act(async () =>
         root.render(
           <ComputerPicker
-            computers={computers}
+            computers={{ options: computers, selected: computers[0]! }}
             onSelect={onSelect}
-            selectedEnvironmentId="env-home"
           />,
         ),
       );
@@ -558,9 +515,8 @@ describe("ComputerPicker and ExecutionControls", () => {
       await act(async () =>
         root.render(
           <ComputerPicker
-            computers={computers}
+            computers={{ options: computers, selected: computers[0]! }}
             onSelect={onSelect}
-            selectedEnvironmentId="env-home"
           />,
         ),
       );
@@ -578,9 +534,8 @@ describe("ComputerPicker and ExecutionControls", () => {
       await act(async () =>
         root.render(
           <ComputerPicker
-            computers={computers}
+            computers={{ options: computers, selected: computers[1]! }}
             onSelect={onSelect}
-            selectedEnvironmentId="env-stopped"
           />,
         ),
       );

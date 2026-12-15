@@ -24,7 +24,6 @@ import {
 } from "@opensteer/core";
 import {
   accessModeConflict,
-  executionComputers,
   hostMessageOutbox,
   placementForSelection,
   isHostRefusal,
@@ -52,7 +51,7 @@ import {
   View,
   type ScrollViewInstance,
 } from "react-native";
-import Animated, { useReducedMotion } from "react-native-reanimated";
+import { useReducedMotion } from "react-native-reanimated";
 import {
   newTaskDraftKey,
   threadDraftRevision,
@@ -73,17 +72,16 @@ import {
   firstMessageBlocker,
   firstMessageExecution,
   FirstMessageComposer,
-  FirstMessageInvitation,
   handOverFirstMessage,
 } from "../thread/first-message.js";
 import { FirstMessageStarted, type FirstMessageSent } from "../thread/first-message-started.js";
 import { useDraftPlaces } from "../thread/shelf/use-composer-shelf.js";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { useMobileClient, useMobileSelector } from "../ui/mobile-client-context.js";
-import { bubbleSettleMs, exit } from "../ui/motion.js";
+import { bubbleSettleMs } from "../ui/motion.js";
 import { AppText, Notice } from "../ui/primitives.js";
 import { homeDraftId } from "../home/home-draft.js";
-import { HomeContextLine } from "../home/home-context-line.js";
+import { HomeContextLine, homeComputerStatus } from "../home/home-context-line.js";
 import { delay } from "@opensteer/shared/delay";
 
 const homeQuestion = "What do you want to get done?";
@@ -149,6 +147,25 @@ export function NewTaskPane(props: NewTaskProps): ReactNode {
   return <NewTask {...props} key={userId} userId={userId} />;
 }
 
+interface ComputerPick {
+  readonly environmentId: string;
+  readonly preferences: ExecutionPreferences;
+  readonly selection: ExecutionSelection | null;
+}
+
+// Keep the chosen computer pinned. Its local model only bridges the time until the
+// host publishes updated preferences, which can include a new choice from the AI sheet.
+function draftExecution(
+  snapshot: Pick<HostSnapshot, "environments" | "executionPreferences" | "harnesses" | "machines">,
+  pick: ComputerPick | null,
+) {
+  return firstMessageExecution(
+    snapshot,
+    pick?.preferences === snapshot.executionPreferences ? pick.selection : null,
+    pick?.environmentId ?? null,
+  );
+}
+
 function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
   const navigation = useNavigation<NativeStackNavigationProp<RootParamList>>();
   const client = useMobileClient();
@@ -207,53 +224,32 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
   const inFlight = useRef(false);
   const resume = useRef<(record: TaskStartRecord) => Promise<void>>(async () => undefined);
   const mounted = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
       mounted.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
   const staged = useDraftAttachments({ client: hostClient, draftKey, drafts, files });
   // The places Ask, `+`, `@` or the places sheet put on this draft, kept with
   // the words until they are sent or removed.
   const places = useDraftPlaces({ deploymentId, draftKey, drafts, hostClient, userId });
 
-  const [chosenEnvironmentId, setChosenEnvironmentId] = useState<string | null>(null);
-  const [localPick, setLocalPick] = useState<{
-    readonly preferences: ExecutionPreferences;
-    readonly selection: ExecutionSelection | null;
-  } | null>(null);
-  const executionChoice = useRef({ chosenEnvironmentId, localPick });
-  executionChoice.current = { chosenEnvironmentId, localPick };
-  const chosenSelection =
-    localPick !== null && localPick.preferences === snapshot.executionPreferences
-      ? localPick.selection
-      : null;
+  const [pick, setPick] = useState<ComputerPick | null>(null);
+  // Send may already be waiting for the editor's final keystroke when the user picks.
+  const latestPick = useRef(pick);
   const execution = useMemo(
-    () => firstMessageExecution(snapshot, chosenSelection, chosenEnvironmentId),
+    () => draftExecution(snapshot, pick),
     [
-      chosenEnvironmentId,
-      chosenSelection,
+      pick,
       snapshot.environments,
       snapshot.executionPreferences,
       snapshot.harnesses,
       snapshot.machines,
     ],
   );
-  const computers = useMemo(
-    () =>
-      executionComputers({
-        environments: snapshot.environments,
-        machines: snapshot.machines,
-        selectedEnvironmentId: execution.environmentId,
-      }),
-    [execution.environmentId, snapshot.environments, snapshot.machines],
-  );
-  const selectedComputer = useMemo(
-    () =>
-      computers.find((candidate) => candidate.environmentId === execution.environmentId) ?? null,
-    [computers, execution.environmentId],
-  );
+  const { computers } = execution;
+  const selectedComputer = computers.selected;
   const folderOutsideHome = Boolean(
     activeFolder &&
     isAbsoluteThreadFolder(activeFolder) &&
@@ -274,10 +270,13 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
         history: snapshot.executionPreferences.history,
         placements: threadPlacementOptions(snapshot.environments, snapshot.harnesses),
       });
-      const nextPick = { preferences: snapshot.executionPreferences, selection: next };
-      executionChoice.current = { chosenEnvironmentId: environmentId, localPick: nextPick };
-      setChosenEnvironmentId(environmentId);
-      setLocalPick(nextPick);
+      const nextPick = {
+        environmentId,
+        preferences: snapshot.executionPreferences,
+        selection: next,
+      };
+      latestPick.current = nextPick;
+      setPick(nextPick);
       if (next !== null) {
         void hostClient?.rememberExecution({ selection: next }).catch(noop);
       }
@@ -382,17 +381,11 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       try {
         if (claimed === null) {
           const live = hostClient.getSnapshot();
-          const { chosenEnvironmentId: latestEnvironmentId, localPick: latestPick } =
-            executionChoice.current;
-          const liveChosen =
-            latestPick !== null && latestPick.preferences === live.executionPreferences
-              ? latestPick.selection
-              : null;
-          const liveExecution = firstMessageExecution(live, liveChosen, latestEnvironmentId);
+          const liveExecution = draftExecution(live, latestPick.current);
           const chosen =
             requestedSelection === null
               ? liveExecution.selection
-              : resolveExecutionSelection(requestedSelection, liveExecution.placements);
+              : resolveExecutionSelection(requestedSelection, liveExecution.runnable);
           if (chosen === null)
             throw new NotStarted("Choose which AI runs this task before sending.");
           const placement = placementForSelection(liveExecution.placements, chosen);
@@ -711,41 +704,20 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
         }
       : null;
   const sent = held ?? starting ?? handedOff;
-  // Where a new task runs is the composer's: a section of its `+` menu, and the computer's name
-  // beside the model while it is not the main computer.
-  const composerComputers = useMemo(
-    () =>
-      computers.length > 1
-        ? {
-            away:
-              selectedComputer !== null && !selectedComputer.home ? selectedComputer.name : null,
-            choice: {
-              computers,
-              disabledReason: otherStart === null ? null : "Wait for the current change to finish.",
-              onSelect: selectComputer,
-              selectedEnvironmentId: execution.environmentId,
-            },
-          }
-        : undefined,
-    [computers, execution.environmentId, otherStart, selectComputer, selectedComputer],
+  const status = homeComputerStatus(
+    selectedComputer,
+    hostClient === null ? "saved" : phase === "ready" ? "ready" : "offline",
   );
-  // Under the question, only when the computer can't take a task now.
-  const contextLine = (
-    <HomeContextLine
-      detail={selectedComputer?.detail}
-      name={selectedComputer?.name ?? computerName}
-      status={
-        hostClient === null
-          ? "held"
-          : phase !== "ready" || (selectedComputer && !selectedComputer.online)
-            ? "offline"
-            : selectedComputer &&
-                (!selectedComputer.canExecuteTasks || selectedComputer.agentsStopped)
-              ? "unavailable"
-              : "live"
-      }
-    />
-  );
+  const contextLine =
+    status || (selectedComputer && computers.options.length > 1) ? (
+      <HomeContextLine
+        computers={computers}
+        disabledReason={otherStart || sending ? "Wait for the current change to finish." : null}
+        fallbackName={computerName}
+        onSelect={selectComputer}
+        status={status}
+      />
+    ) : null;
   // What Send came to and what the draft carries, under that line.
   const notices = (
     <>
@@ -807,7 +779,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       autoFocus={props.autoFocus}
       avoidKeyboard={props.avoidKeyboard}
       blocker={blocker}
-      computers={composerComputers}
+      invitation={{ title: homeQuestion, context: contextLine }}
       draft={{ drafts, key: draftKey }}
       voice={props.voice === true}
       onVoiceLine={setLine}
@@ -827,7 +799,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       }
       onPickStarter={(starter) => {
         if (!starter.home) return;
-        const home = computers.find((computer) => computer.home);
+        const home = computers.options.find((computer) => computer.home);
         if (home && home.environmentId !== execution.environmentId) {
           selectComputer(home.environmentId);
         }
@@ -892,10 +864,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
           ) : null}
         </View>
       ) : (
-        <Animated.View exiting={exit} style={styles.invitation}>
-          <FirstMessageInvitation context={contextLine} title={homeQuestion} />
-          {notices}
-        </Animated.View>
+        notices
       )}
     </FirstMessageComposer>
   );

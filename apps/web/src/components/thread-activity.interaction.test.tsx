@@ -141,7 +141,9 @@ describe("a Thread's activity on the web", () => {
         (button) => button.textContent === "Stop task…",
       );
       expect(menuStop).toBeDefined();
+      expect(document.querySelector(".conversation-menu .picker__info")).not.toBeNull();
       await act(async () => menuStop!.click());
+      expect(document.querySelector(".conversation-menu .picker__info, .task-switcher")).toBeNull();
       const confirm = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
         (button) => button.textContent === "Stop task",
       );

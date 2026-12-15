@@ -18,22 +18,17 @@ import {
   attachmentMessageMaxCount,
   DeploymentIdSchema,
   messageTextPartMaxLength,
-  type ThreadAccessMode,
 } from "@opensteer/core";
 import type { DesktopPointEvent } from "@opensteer/protocol/desktop";
 import { namedAppPart, pointBody, pointTasks } from "@opensteer/client/composer-shelf";
 import { clientScopeKey, type ClientScope } from "@opensteer/client/connections";
 import {
   accessModeConflict,
-  executionComputers,
   findRoute,
   heldThread,
-  resolveComposerExecution,
   sameTaskListSource,
-  selectionForExecutionComputer,
   taskList,
   threadStartsRunForMessage,
-  type ExecutionSelection,
   type HostSnapshot,
   type TaskRow,
 } from "@opensteer/client/host";
@@ -41,6 +36,7 @@ import { useClientConnection, useHostSelector } from "@opensteer/client/react";
 import { useDesktopPointSettings } from "../../desktop/point-store.js";
 import { useShell } from "../app-shell.js";
 import { ExecutionControls } from "../execution-controls.js";
+import { useNewTaskExecution } from "../use-new-task-execution.js";
 import { FoldRow, FoldToFit } from "../fold-to-fit.js";
 import { Icon, type IconName } from "../icon.js";
 import { useNativeBrowserOverlay } from "../native-browser-overlays.js";
@@ -306,21 +302,8 @@ function PointComposer({
   settle: (sentIds: ReadonlySet<string>) => void;
   remove: (id: string) => void;
 }) {
-  const {
-    hostClient,
-    snapshot,
-    placements,
-    executionPreferences,
-    executionResourcesLoaded = true,
-    executionResourcesUnreadable = false,
-    localRunner = null,
-    reconnecting = false,
-    startingEnvironmentIds,
-    createThreadAndSend,
-    openHarnessAuthentication,
-    refreshHarnessCatalog,
-    rememberExecution,
-  } = useShell();
+  const shell = useShell();
+  const { createThreadAndSend, hostClient, placements, snapshot } = shell;
   const { nav, dock } = useWorkspace();
   const toast = useToast();
   const state = useHostSelector(hostClient, source, sameTaskListSource);
@@ -378,60 +361,8 @@ function PointComposer({
   }, [sheetOpen]);
 
   // ---- Where it runs: a new task's AI exactly as Home chooses it ----
-  const [accessMode, setAccessMode] = useState<ThreadAccessMode>(executionPreferences.accessMode);
-  const [chosen, setChosen] = useState<ExecutionSelection | null>(null);
-  const [chosenEnvironmentId, setChosenEnvironmentId] = useState<string | null>(null);
-  const execution = useMemo(
-    () =>
-      resolveComposerExecution({
-        chosen,
-        chosenEnvironmentId,
-        environments: snapshot.environments,
-        executionPreferences,
-        harnesses: snapshot.harnesses,
-        localRunner,
-        machines: snapshot.machines,
-        placements,
-      }),
-    [
-      chosen,
-      chosenEnvironmentId,
-      executionPreferences,
-      localRunner,
-      placements,
-      snapshot.environments,
-      snapshot.harnesses,
-      snapshot.machines,
-    ],
-  );
-  const {
-    blocked: blockedSelection,
-    environmentId: activeEnvironmentId,
-    placements: environmentPlacements,
-    selectedPlacement,
-    selection,
-  } = execution;
-  const computers = useMemo(
-    () =>
-      executionComputers({
-        environments: snapshot.environments,
-        localRunner,
-        machines: snapshot.machines,
-        selectedEnvironmentId: activeEnvironmentId,
-      }),
-    [activeEnvironmentId, localRunner, snapshot.environments, snapshot.machines],
-  );
-  const selectComputer = (environmentId: string) => {
-    const next = selectionForExecutionComputer({
-      environmentId,
-      history: executionPreferences.history,
-      placements,
-    });
-    setChosenEnvironmentId(environmentId);
-    setChosen(next);
-    if (next) rememberExecution({ selection: next });
-  };
-
+  const { accessMode, controls, execution } = useNewTaskExecution(shell);
+  const { blocked: blockedSelection, selectedPlacement, selection } = execution;
   const task = tasks.find((row) => row.threadId === threadId);
   const thread = threadId ? heldThread(state, threadId) : null;
   const queue = Boolean(thread && !threadStartsRunForMessage({ runQueue: state.runQueue, thread }));
@@ -705,42 +636,10 @@ function PointComposer({
           <FoldRow className="composer__settings">
             {threadId === null ? (
               <ExecutionControls
-                access={{
-                  engine: selectedPlacement,
-                  mode: accessMode,
-                  onApply: (mode) => {
-                    setAccessMode(mode);
-                    rememberExecution({ accessMode: mode });
-                  },
-                }}
-                blocked={blockedSelection}
-                computer={
-                  computers.length > 1
-                    ? {
-                        computers,
-                        kind: "picker",
-                        onSelect: selectComputer,
-                        selectedEnvironmentId: activeEnvironmentId,
-                      }
-                    : undefined
-                }
+                {...controls}
                 disabled={busy}
-                onApply={(next) => {
-                  setChosenEnvironmentId(next.environmentId);
-                  setChosen(next);
-                  rememberExecution({ selection: next });
-                }}
-                onAuthenticate={openHarnessAuthentication ?? undefined}
-                onRefresh={refreshHarnessCatalog}
-                placements={environmentPlacements}
-                preferences={executionPreferences}
-                reconnecting={reconnecting}
                 required={required}
-                resourcesLoaded={executionResourcesLoaded}
-                resourcesUnreadable={executionResourcesUnreadable}
                 returnFocusRef={field}
-                selection={selection}
-                startingEnvironmentIds={startingEnvironmentIds}
               />
             ) : queue ? (
               <span className="exec-summary point-queue">Queues after current work</span>

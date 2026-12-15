@@ -1,65 +1,101 @@
+import { canStartTaskOnComputer, type ExecutionComputer } from "@opensteer/client/host";
 import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
-import { color, space } from "../theme.js";
-import { useInvitationCentered } from "../thread/first-message.js";
+import { color, controlFontScaleLimit, space, touchTarget } from "../theme.js";
+import { NativeMenu } from "../thread/composer-menu.js";
+import { computerSymbols } from "../screens/settings-model.js";
+import { Symbol } from "../ui/symbol.js";
+import { computerOptions, type HomeComputerChoice } from "./computer-options.js";
+import { useHomeStage } from "./home-stage.js";
 import { AppText } from "../ui/primitives.js";
 
-/** Whether the computer Home starts tasks on can take one now. */
-export type HomeComputerStatus = "live" | "held" | "offline" | "unavailable";
+interface HomeComputerStatus {
+  readonly label: string;
+  readonly dot: string;
+}
 
-/**
- * Under Home's question, one quiet line, and only when it is worth reading before asking: the
- * computer a task would start on is out of reach, can't take a task, or this is what was saved
- * on this phone. While the computer is ready there is nothing to say, and nothing is drawn.
- *
- * Which computer a new task runs on is chosen in the composer's own `+` menu, and named beside
- * the model while the bar is open whenever it is not the main computer.
- */
-export function HomeContextLine(props: {
-  /** Why the computer cannot take a task while `unavailable`, said in place of the status words. */
-  readonly detail?: string | undefined;
-  /** The computer's name, as its row in the list of computers says it. */
-  readonly name: string | null;
-  readonly status: HomeComputerStatus;
-}): ReactNode {
-  const centered = useInvitationCentered();
-  if (props.status === "live") return null;
-  const name = props.name?.trim() || "This computer";
-  const said =
-    props.status === "unavailable" && props.detail ? props.detail : statusWords[props.status];
+export function homeComputerStatus(
+  computer: ExecutionComputer | null,
+  connection: "saved" | "offline" | "ready",
+): HomeComputerStatus | null {
+  if (connection === "saved") return { label: "Saved on this phone", dot: color.amber };
+  if (connection === "offline" || computer?.online === false)
+    return { label: "Offline", dot: color.mutedDim };
+  if (computer && !canStartTaskOnComputer(computer))
+    return { label: computer.detail, dot: color.red };
+  return null;
+}
+
+/** A single place to see and change the destination, including when it becomes unavailable. */
+export function HomeContextLine(
+  props: HomeComputerChoice & {
+    readonly fallbackName: string | null;
+    readonly status: HomeComputerStatus | null;
+  },
+): ReactNode {
+  const { centered } = useHomeStage();
+  const { selected, options } = props.computers;
+  const name = selected?.name ?? (props.fallbackName?.trim() || "This computer");
+  const { status } = props;
+  if (selected && options.length > 1) {
+    return (
+      <NativeMenu
+        accessibilityLabel={status ? `Run on ${name}, ${status.label}` : `Run on ${name}`}
+        accessibilityHint="Choose which computer runs this task"
+        disabledReason={props.disabledReason}
+        fill
+        options={computerOptions(props)}
+        style={styles.menu}
+      >
+        <View style={[styles.picker, centered && styles.pickerCentered]} testID="task-computer">
+          <Symbol name={computerSymbols[selected.glyph]} size={19} tint={color.textSoft} />
+          <AppText
+            role="body"
+            tone="muted"
+            style={styles.words}
+            numberOfLines={1}
+            maxFontSizeMultiplier={controlFontScaleLimit}
+          >
+            Run on{" "}
+            <AppText inline style={styles.name}>
+              {name}
+            </AppText>
+          </AppText>
+          <Symbol name="chevron.down" size={12} tint={color.muted} />
+        </View>
+        {status ? (
+          <AppText role="caption" tone="muted" style={centered ? styles.centerText : undefined}>
+            {status.label}
+          </AppText>
+        ) : null}
+      </NativeMenu>
+    );
+  }
+  if (!status) return null;
   return (
     <View
-      accessibilityLabel={`${name}, ${said.toLocaleLowerCase()}`}
+      accessibilityLabel={`${name}, ${status.label.toLocaleLowerCase()}`}
       accessible
       style={[styles.line, centered && styles.centered]}
     >
-      <View style={[styles.dot, { backgroundColor: dotColor[props.status] }]} />
+      <View style={[styles.dot, { backgroundColor: status.dot }]} />
       <AppText role="caption" style={styles.words} tone="muted">
         <AppText inline style={styles.name}>
           {name}
         </AppText>
-        {` · ${said}`}
+        {` · ${status.label}`}
       </AppText>
     </View>
   );
 }
 
-const statusWords: Record<Exclude<HomeComputerStatus, "live">, string> = {
-  held: "Saved on this phone",
-  offline: "Offline",
-  unavailable: "Can't take a task right now",
-};
-
-const dotColor: Record<Exclude<HomeComputerStatus, "live">, string> = {
-  held: color.amber,
-  offline: color.mutedDim,
-  unavailable: color.red,
-};
-
 const styles = StyleSheet.create({
   centered: { alignSelf: "center" },
   dot: { borderRadius: 4, height: 7, width: 7 },
-  // One line at the usual sizes; at the largest the words wrap rather than lose the status.
+  menu: { alignSelf: "stretch" },
+  picker: { flexDirection: "row", alignItems: "center", gap: space[8], minHeight: touchTarget },
+  pickerCentered: { justifyContent: "center" },
+  centerText: { textAlign: "center" },
   line: { alignItems: "center", flexDirection: "row", gap: space[8], maxWidth: "100%" },
   name: { color: color.textSoft, fontWeight: "600" },
   words: { flexShrink: 1 },
