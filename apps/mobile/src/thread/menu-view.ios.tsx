@@ -17,7 +17,6 @@ import type { MenuViewProps } from "./menu-view.js";
  */
 export function MenuView(props: MenuViewProps): ReactNode {
   const size = props.fill ? { vertical: true } : true;
-  const items = menuItems(props.options, props.onSelect);
   return (
     <Host
       alignment="center"
@@ -33,27 +32,31 @@ export function MenuView(props: MenuViewProps): ReactNode {
           </RNHostView>
         }
       >
-        {props.title === undefined ? items : <Section title={props.title}>{items}</Section>}
+        {menuItems(props)}
       </Menu>
     </Host>
   );
 }
 
-function menuItems(
-  options: readonly NativeMenuOption[] | readonly NativeMenuSection[],
-  onSelect: (option: NativeMenuOption) => void,
-): ReactNode {
-  const entries = options as readonly (NativeMenuOption | NativeMenuSection)[];
-  if (!entries.some(Array.isArray))
-    return (entries as readonly NativeMenuOption[]).map((option) => menuItem(option, onSelect));
-  return (entries as readonly NativeMenuSection[])
+function menuItems({ options, onSelect, title }: MenuViewProps): ReactNode {
+  if (!options.some(Array.isArray)) {
+    const items = (options as NativeMenuSection).map((option) => menuItem(option, onSelect));
+    return title === undefined ? items : <Section title={title}>{items}</Section>;
+  }
+  // SwiftUI drops the outer heading when one section wraps other sections.
+  return (options as readonly NativeMenuSection[])
     .filter((section) => section.length > 0)
     .map((section, index) => (
-      <Section key={index}>{section.map((option) => menuItem(option, onSelect))}</Section>
+      <Section key={index} {...(index === 0 && title !== undefined ? { title } : {})}>
+        {section.map((option) => menuItem(option, onSelect))}
+      </Section>
     ));
 }
 
-function menuItem(option: NativeMenuOption, onSelect: (option: NativeMenuOption) => void) {
+function menuItem(
+  option: NativeMenuOption,
+  onSelect: (option: NativeMenuOption) => void,
+): ReactNode {
   const shared = {
     label: option.label,
     ...(option.icon === undefined ? {} : { systemImage: option.icon }),

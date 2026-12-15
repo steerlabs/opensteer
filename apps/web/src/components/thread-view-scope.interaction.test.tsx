@@ -4,7 +4,7 @@ import { act } from "react";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { MockHostClient } from "@opensteer/client/mock";
 import type { HostClient, HostSnapshot, ThreadSummary } from "@opensteer/client/host";
-import { mount, until } from "./workspace/workspace.interaction.test-support.js";
+import { click, element, mount, until } from "./workspace/workspace.interaction.test-support.js";
 
 /**
  * The open task follows the stable shell and reads its live parts for itself: another task, tab,
@@ -419,6 +419,31 @@ describe("what the open task shows of itself", () => {
     );
   });
 
+  it("keeps a single Home quiet and shows a stop even with the menu closed", async () => {
+    await open(expenses);
+    fixture.publish((snapshot) => ({
+      ...snapshot,
+      environments: snapshot.environments.filter((environment) => environment.kind === "main"),
+    }));
+    const title = element(".conv-header__menu");
+    await click(title);
+    expect(element(".conversation-menu").textContent).not.toContain("Runs on");
+    await click(title);
+    fixture.publish((snapshot) => ({
+      ...snapshot,
+      environments: snapshot.environments.map((environment) => ({
+        ...environment,
+        agentsStoppedSince: new Date().toISOString(),
+      })),
+    }));
+    await until("the computer stop never showed in the title bar", () =>
+      expect(element(".conv-header .thread__connection-label").textContent).toContain(
+        "Stopped on Mac mini",
+      ),
+    );
+    expect(document.querySelector(".conversation-menu")).toBeNull();
+  });
+
   it("follows its computer's connection and whether it is the Voice Thread", async () => {
     await open(expenses);
     const environmentId = fixture.host
@@ -426,8 +451,19 @@ describe("what the open task shows of itself", () => {
       .threads.find(({ id }) => id === expenses)!.environmentId;
     act(() => fixture.source.setEnvironmentConnected(environmentId, false));
     await until("its computer going offline never showed", () =>
-      expect(document.querySelector(".thread__connection-label")?.textContent).toMatch(/offline$/),
+      expect(element(".thread__connection-label").textContent).toBe("Offline · Mac mini"),
     );
+    const title = element(".conv-header__menu");
+    await click(title);
+    const computer = element(".conversation-menu .picker__info");
+    expect(computer.textContent).toBe("Runs on Mac mini");
+    expect(computer.getAttribute("title")).toBe("Mac mini · Offline");
+    act(() => fixture.source.setEnvironmentConnected(environmentId, true));
+    await until("the computer never reconnected", () => {
+      expect(document.querySelector(".thread__connection-label")).toBeNull();
+      expect(computer.getAttribute("title")).toBe("Mac mini · Home · Online");
+    });
+    await click(title);
     expect(document.querySelector("[data-composer-input]")).not.toBeNull();
     fixture.publish((snapshot) => ({ ...snapshot, voiceThreadId: expenses }));
     await until("becoming the Voice Thread never showed", () =>

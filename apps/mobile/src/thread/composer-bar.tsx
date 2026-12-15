@@ -145,11 +145,10 @@ export function ComposerBar(props: {
 export function ComposerGlyph(props: {
   readonly count?: number;
   readonly icon: SFSymbolName;
-  readonly muted?: boolean;
 }): ReactNode {
   const count = props.count ?? 0;
   return (
-    <View style={[styles.glyph, props.muted === true && styles.glyphMuted]}>
+    <View style={styles.glyph}>
       <Symbol
         name={props.icon}
         size={bottomBarGlyph.size}
@@ -208,7 +207,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     width: touchTarget,
   },
-  glyphMuted: { opacity: 0.45 },
   // Clear of the `+` before it, a gap from the words after it.
   restLeading: { marginLeft: space[2], marginRight: space[6] },
   // Between the ends at rest nothing is drawn, and a touch there reaches the field. What the

@@ -12,12 +12,14 @@ import {
   threadStopTarget,
   taskWorkView,
   workerAssignment,
+  type ExecutionComputer,
   type HostClient,
   type HostSnapshot,
   type RequesterLink,
 } from "@opensteer/client/host";
 import { useActionReview } from "@opensteer/client/react";
 import { useShell } from "../app-shell.js";
+import { computerIcon } from "../computers/device-art.js";
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
 import { SidebarRestoreButton } from "../sidebar-chrome.js";
@@ -45,6 +47,7 @@ import { useWorkspace } from "./workspace-context.js";
  */
 export function ConversationHeader({
   cause,
+  computer,
   hostClient,
   onFind,
   onPictureYield,
@@ -57,6 +60,7 @@ export function ConversationHeader({
 }: {
   /** One muted line: a real reason it waits, the failure, or why it cannot be reached. */
   readonly cause: ReactNode;
+  readonly computer: ExecutionComputer | null;
   readonly hostClient: HostClient;
   readonly onFind: () => void;
   /** Told whether the bar has had to give up the Run page's folded picture for want of room. */
@@ -261,34 +265,27 @@ export function ConversationHeader({
       ) : null}
       {menuOpen && menuRef.current ? (
         <ConversationMenu
-          actions={(confirming) => (
-            <TaskActions
-              key={threadId}
-              onConfirming={confirming}
-              onDone={() => setMenuOpen(false)}
-              onChangeIcon={
-                !voice && canChangeIcon
-                  ? () => {
-                      setMenuOpen(false);
-                      setChangingIcon(true);
-                    }
-                  : null
-              }
-              onRename={
-                !voice && canRename
-                  ? () => {
-                      setMenuOpen(false);
-                      setEditing(true);
-                    }
-                  : null
-              }
-              threadId={threadId}
-              title={title}
-            />
-          )}
           anchor={menuRef.current}
+          hostClient={hostClient}
           label={title}
-          tasks={{ hostClient, threadId }}
+          task={{
+            computer,
+            threadId,
+            onChangeIcon:
+              !voice && canChangeIcon
+                ? () => {
+                    setMenuOpen(false);
+                    setChangingIcon(true);
+                  }
+                : null,
+            onRename:
+              !voice && canRename
+                ? () => {
+                    setMenuOpen(false);
+                    setEditing(true);
+                  }
+                : null,
+          }}
           view={
             findInMenu
               ? {
@@ -360,22 +357,26 @@ function taskActionFacts(snapshot: HostSnapshot, threadId: string) {
   };
 }
 
-function TaskActions({
-  onConfirming,
-  onDone,
-  onRename,
-  onChangeIcon,
-  threadId,
-  title,
-}: {
-  /** Asking takes the whole menu, so the question is all there is to read. */
-  readonly onConfirming: (asking: boolean) => void;
-  readonly onDone: () => void;
+interface MenuTask {
+  readonly computer: ExecutionComputer | null;
   readonly onRename: (() => void) | null;
   readonly onChangeIcon: (() => void) | null;
   readonly threadId: string;
+}
+
+/** A stop confirmation replaces the entire menu until it is dismissed or expires. */
+function TaskMenu({
+  children,
+  onDone,
+  task,
+  title,
+}: {
+  readonly children: ReactNode;
+  readonly onDone: () => void;
+  readonly task: MenuTask;
   readonly title: string;
 }) {
+  const { onChangeIcon, onRename, threadId } = task;
   const { hostClient, reportActionError, setTaskDone } = useShell();
   const selectFacts = useCallback(
     (snapshot: HostSnapshot) => taskActionFacts(snapshot, threadId),
@@ -385,16 +386,12 @@ function TaskActions({
     useHostSelector(hostClient, selectFacts, sameFields);
   const { review, ask, dismiss } = useActionReview(hostClient);
   const runQueue = useThreadTranscriptSelector(hostClient, threadId, selectTranscriptRunQueue);
-  useEffect(() => {
-    onConfirming(review !== null);
-  }, [onConfirming, review]);
   const voice = thread?.purpose === "voice";
   const stoppable =
     handedOut ||
     (thread !== null &&
       (threadStopTarget({ runQueue, thread }) !== null ||
         (!voice && taskWorkView(thread).stoppable)));
-  if (!stoppable && !canBeDone && onRename === null && onChangeIcon === null) return null;
   if (review) {
     return (
       <div className="conversation-menu__confirm" role="group" aria-label={`Stop ${title}?`}>
@@ -427,106 +424,153 @@ function TaskActions({
       </div>
     );
   }
+  if (!stoppable && !canBeDone && onRename === null && onChangeIcon === null) return children;
   return (
-    <div aria-label="This task" className="conversation-menu__actions" role="group">
-      {onRename ? (
-        <button
-          aria-label="Rename task"
-          className="picker__row"
-          data-action="rename"
-          type="button"
-          onClick={onRename}
-        >
-          <span className="picker__glyph">
-            <Icon name="pencil" />
-          </span>
-          <span className="picker__label">Rename</span>
-        </button>
-      ) : null}
-      {onChangeIcon ? (
-        <button
-          aria-label="Change task icon"
-          className="picker__row"
-          data-action="change-icon"
-          type="button"
-          onClick={onChangeIcon}
-        >
-          <span className="picker__glyph">
-            <Icon name="pencil" />
-          </span>
-          <span className="picker__label">Change icon…</span>
-        </button>
-      ) : null}
-      {stoppable ? (
-        <button
-          aria-disabled={stopBlocked ? true : undefined}
-          className="picker__row picker__row--danger"
-          onClick={() => {
-            if (!stopBlocked)
-              ask(
-                handedOut && assignmentId !== null
-                  ? { kind: "stop-assignment", assignmentId }
-                  : { kind: voice ? "stop-run" : "stop-task", threadId },
-              );
-          }}
-          type="button"
-        >
-          <span className="picker__glyph">
-            <Icon name="stop" />
-          </span>
-          <span className="picker__label-stack">
-            <span className="picker__label">
-              {voice && !handedOut ? "Stop the reply…" : "Stop task…"}
+    <>
+      {children}
+      <div aria-label="This task" className="conversation-menu__actions" role="group">
+        {onRename ? (
+          <button
+            aria-label="Rename task"
+            className="picker__row"
+            data-action="rename"
+            type="button"
+            onClick={onRename}
+          >
+            <span className="picker__glyph">
+              <Icon name="pencil" />
             </span>
-            {stopBlocked ? <span className="picker__detail">{stopBlocked}</span> : null}
-          </span>
-        </button>
-      ) : null}
-      {canBeDone ? (
-        <button
-          className="picker__row"
-          onClick={() => {
-            onDone();
-            setTaskDone(threadId, !isDone);
-          }}
-          type="button"
-        >
-          <span className="picker__glyph">
-            <Icon name={isDone ? "arrow-up" : "check"} />
-          </span>
-          <span className="picker__label">{isDone ? "Reopen" : "Mark Done"}</span>
-        </button>
-      ) : null}
-    </div>
+            <span className="picker__label">Rename</span>
+          </button>
+        ) : null}
+        {onChangeIcon ? (
+          <button
+            aria-label="Change task icon"
+            className="picker__row"
+            data-action="change-icon"
+            type="button"
+            onClick={onChangeIcon}
+          >
+            <span className="picker__glyph">
+              <Icon name="pencil" />
+            </span>
+            <span className="picker__label">Change icon…</span>
+          </button>
+        ) : null}
+        {stoppable ? (
+          <button
+            aria-disabled={stopBlocked ? true : undefined}
+            className="picker__row picker__row--danger"
+            onClick={() => {
+              if (!stopBlocked)
+                ask(
+                  handedOut && assignmentId !== null
+                    ? { kind: "stop-assignment", assignmentId }
+                    : { kind: voice ? "stop-run" : "stop-task", threadId },
+                );
+            }}
+            type="button"
+          >
+            <span className="picker__glyph">
+              <Icon name="stop" />
+            </span>
+            <span className="picker__label-stack">
+              <span className="picker__label">
+                {voice && !handedOut ? "Stop the reply…" : "Stop task…"}
+              </span>
+              {stopBlocked ? <span className="picker__detail">{stopBlocked}</span> : null}
+            </span>
+          </button>
+        ) : null}
+        {canBeDone ? (
+          <button
+            className="picker__row"
+            onClick={() => {
+              onDone();
+              setTaskDone(threadId, !isDone);
+            }}
+            type="button"
+          >
+            <span className="picker__glyph">
+              <Icon name={isDone ? "arrow-up" : "check"} />
+            </span>
+            <span className="picker__label">{isDone ? "Reopen" : "Mark Done"}</span>
+          </button>
+        ) : null}
+      </div>
+    </>
   );
 }
 
 /**
- * What is under a conversation's name: the person's tasks to switch between,
- * first, then what the view can do and the open task's own actions.
+ * The current task's computer, the tasks to switch between, then what the
+ * view can do and the open task's own actions.
  */
 function ConversationMenu({
-  actions,
   anchor,
+  hostClient,
   label,
   onClose,
-  tasks,
+  task,
   view,
 }: {
-  /** The open task's own actions, last; told when one asks first. */
-  readonly actions: ((asking: (on: boolean) => void) => ReactNode) | null;
   readonly anchor: HTMLElement;
+  readonly hostClient: HostClient | null;
   readonly label: string;
   readonly onClose: () => void;
-  /** The task switcher, for the conversation open now (null on a page that is not one). */
-  readonly tasks: { readonly hostClient: HostClient; readonly threadId: string | null } | null;
+  readonly task: MenuTask | null;
   /** What the header has no room for: docked beside the computer, or on a bar too narrow to hold Find. */
   readonly view: {
     readonly expand: (() => void) | null;
     readonly find: (() => void) | null;
   } | null;
 }) {
-  const [asking, setAsking] = useState(false);
+  const computer = task?.computer;
+  const items = (
+    <>
+      {!computer ? null : (
+        <div className="picker__info" title={`${computer.name} · ${computer.detail}`}>
+          <span className="picker__glyph">
+            <Icon name={computerIcon(computer.glyph)} />
+          </span>
+          <span>Runs on {computer.name}</span>
+        </div>
+      )}
+      {!hostClient ? null : (
+        <TaskSwitcher
+          hostClient={hostClient}
+          onChoose={onClose}
+          threadId={task?.threadId ?? null}
+        />
+      )}
+      {!view ? null : (
+        <div aria-label="This conversation" className="conversation-menu__actions" role="group">
+          {view.expand ? (
+            <button className="picker__row" onClick={view.expand} type="button">
+              <span className="picker__glyph">
+                <Icon name="expand" />
+              </span>
+              <span className="picker__label">Expand</span>
+              <kbd aria-hidden className="kbd">
+                ⌘.
+              </kbd>
+            </button>
+          ) : null}
+          {view.find ? (
+            <button className="picker__row" onClick={view.find} type="button">
+              <span className="picker__glyph">
+                <Icon name="search" />
+              </span>
+              <span className="picker__label">Find in conversation</span>
+              <kbd aria-hidden className="kbd">
+                ⌘F
+              </kbd>
+            </button>
+          ) : null}
+        </div>
+      )}
+    </>
+  );
   return (
     <Popover
       anchor={anchor}
@@ -536,40 +580,13 @@ function ConversationMenu({
       role="dialog"
     >
       <div className="conversation-menu">
-        {asking || !tasks ? null : (
-          <TaskSwitcher
-            hostClient={tasks.hostClient}
-            onChoose={onClose}
-            threadId={tasks.threadId}
-          />
+        {task ? (
+          <TaskMenu key={task.threadId} onDone={onClose} task={task} title={label}>
+            {items}
+          </TaskMenu>
+        ) : (
+          items
         )}
-        {asking || !view ? null : (
-          <div aria-label="This conversation" className="conversation-menu__actions" role="group">
-            {view.expand ? (
-              <button className="picker__row" onClick={view.expand} type="button">
-                <span className="picker__glyph">
-                  <Icon name="expand" />
-                </span>
-                <span className="picker__label">Expand</span>
-                <kbd aria-hidden className="kbd">
-                  ⌘.
-                </kbd>
-              </button>
-            ) : null}
-            {view.find ? (
-              <button className="picker__row" onClick={view.find} type="button">
-                <span className="picker__glyph">
-                  <Icon name="search" />
-                </span>
-                <span className="picker__label">Find in conversation</span>
-                <kbd aria-hidden className="kbd">
-                  ⌘F
-                </kbd>
-              </button>
-            ) : null}
-          </div>
-        )}
-        {actions ? actions(setAsking) : null}
       </div>
     </Popover>
   );
@@ -639,11 +656,11 @@ export function AreaHeader({
       </div>
       {hasMenu && menuOpen && menuRef.current ? (
         <ConversationMenu
-          actions={null}
           anchor={menuRef.current}
+          hostClient={hostClient}
           label={title}
           onClose={() => setMenuOpen(false)}
-          tasks={hostClient ? { hostClient, threadId: null } : null}
+          task={null}
           view={
             docked
               ? {

@@ -202,6 +202,34 @@ it("starts one ordinary task on send and opens it", async () => {
   expect(show).toHaveBeenCalled();
 });
 
+it("keeps the Point draft and starts it on the computer picked in its footer", async () => {
+  await mount("/", { shell });
+  const create = vi.spyOn(client, "createThread");
+  const laptop = client
+    .getSnapshot()
+    .environments.find((env) => env.name === "Alex's MacBook Pro")!;
+  const field = await pick();
+  await write(field, "Check this on my laptop");
+  const computer = () =>
+    footer().querySelector<HTMLButtonElement>('button[aria-label^="Computer:"]')!;
+  expect(computer().textContent).toContain("Mac mini");
+  await click(computer());
+  expect(card()!.textContent).not.toContain(client.getSnapshot().personalSettings!.agentHome.path);
+  const row = [...card()!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(
+    (candidate) => candidate.textContent?.includes(laptop.name),
+  );
+  await click(row!);
+  expect(computer().textContent).toContain(laptop.name);
+  expect(card()!.querySelector("textarea")).toBe(field);
+  expect(field.value).toBe("Check this on my laptop");
+  expect(send().disabled).toBe(false);
+  await submit(field);
+  expect(create).toHaveBeenCalledWith(
+    expect.objectContaining({ environmentId: laptop.id }),
+    expect.anything(),
+  );
+});
+
 it("in the workspace follows up in the open task instead of starting another", async () => {
   await mount("/", { shell });
   const task = pointTasks(taskList(client.getSnapshot()))[0]!;

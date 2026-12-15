@@ -17,17 +17,19 @@ import {
   ComposerReferencePicker,
   insertReference,
   personalReferenceSections,
-  startReference,
+  referenceMenuOption,
 } from "../ui/composer-reference-picker.js";
 import {
   accountGettingReady,
   accessModeConflict,
+  canStartTaskOnComputer,
   isPlacementPending,
   placementForSelection,
   pageStarters,
   preparingPlacement,
   resolveComposerExecution,
   usageLimitNotice,
+  type ComposerExecutionState,
   type ExecutionSelection,
   type HostClient,
   type HostSnapshot,
@@ -37,11 +39,9 @@ import {
 import { attachmentMaxBytes, type PlaceContentPart, type ThreadAccessMode } from "@opensteer/core";
 import { useIsFocused } from "@react-navigation/native";
 import {
-  createContext,
   use,
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type ReactElement,
@@ -50,18 +50,16 @@ import {
   type RefObject,
 } from "react";
 import {
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
   View,
   type LayoutChangeEvent,
   type RefreshControlProps,
   type ScrollViewInstance,
-  type StyleProp,
   type ViewStyle,
 } from "react-native";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import type {
   TaskStartRecord,
@@ -74,17 +72,8 @@ import {
   type AttachmentDraftScope,
   type FirstMessageAttachmentDraftScope,
 } from "../platform/attachment-draft-files.js";
-import {
-  color,
-  controlFontScaleLimit,
-  material,
-  pillHeight,
-  radius,
-  space,
-  touchTarget,
-  type,
-} from "../theme.js";
-import { computerOptions, type HomeComputerChoice } from "../home/computer-options.js";
+import { color, material, radius, space, touchTarget } from "../theme.js";
+import { exit } from "../ui/motion.js";
 import { useHomeStage } from "../home/home-stage.js";
 import { ComposerAction } from "../ui/composer-action.js";
 import { AppText, DisplayTitle, type HeroSize } from "../ui/primitives.js";
@@ -93,7 +82,6 @@ import { Symbol } from "../ui/symbol.js";
 import { ComposerPills } from "./composer-pills.js";
 import { UsageNotice } from "./usage-notice.js";
 import { ComposerBar, ComposerGlyph } from "./composer-bar.js";
-import type { NativeMenuOption } from "./composer-menu.js";
 import {
   ComposerDockLayout,
   ComposerDockRow,
@@ -130,22 +118,9 @@ import { type ActionLineValue } from "../ui/action-line.js";
  */
 
 /** Which AI a first message would start its task on. */
-export interface FirstMessageExecution {
+export interface FirstMessageExecution extends ComposerExecutionState {
   readonly accessMode: ThreadAccessMode;
   readonly accessReason: string | null;
-  readonly environmentId: string | null;
-  readonly placements: readonly ThreadPlacementOption[];
-  /** The placements that can run right now. */
-  readonly runnable: readonly ThreadPlacementOption[];
-  /** What sending would start on, or null while that is a question. */
-  readonly selection: ExecutionSelection | null;
-  /**
-   * A remembered choice that no longer runs. It stays named rather than being
-   * replaced: the person chose that account, and silence reads as losing it.
-   */
-  readonly blocked: ExecutionSelection | null;
-  /** Where that choice runs, while its account is still here. */
-  readonly blockedPlacement: ThreadPlacementOption | null;
 }
 
 export function firstMessageExecution(
@@ -163,17 +138,12 @@ export function firstMessageExecution(
     ...(snapshot.machines ? { machines: snapshot.machines } : {}),
   });
   return {
+    ...resolved,
     accessMode: snapshot.executionPreferences.accessMode,
     accessReason:
       resolved.selectedPlacement === null
         ? null
         : accessModeConflict(snapshot.executionPreferences.accessMode, resolved.selectedPlacement),
-    blocked: resolved.blocked,
-    blockedPlacement: resolved.blockedPlacement,
-    environmentId: resolved.environmentId,
-    placements: resolved.placements,
-    runnable: resolved.runnable,
-    selection: resolved.selection,
   };
 }
 
@@ -216,7 +186,14 @@ export function firstMessageBlocker(input: {
   readonly execution: FirstMessageExecution;
 }): FirstMessageBlocker | null {
   const wait = (reason: string): FirstMessageBlocker => ({ choose: false, reason });
-  const { blocked, blockedPlacement, placements, runnable, selection } = input.execution;
+  const { blocked, blockedPlacement, computers, placements, runnable, selection } = input.execution;
+  if (computers.selected && !canStartTaskOnComputer(computers.selected)) {
+    return wait(
+      computers.options.some(canStartTaskOnComputer)
+        ? "Choose another computer or wait for this one to be ready."
+        : "You can send when this computer is ready.",
+    );
+  }
   if (runnable.length === 0 && input.accountsKnown === false)
     return {
       choose: false,
@@ -433,15 +410,9 @@ async function copyFiles(
   return copied;
 }
 
-/**
- * Where a new task runs, when there is more than one computer to choose: a section of the bar's
- * own `+` menu, and, while the chosen one is not the main computer, its name as a quiet pill
- * beside the model while the bar is open, so a task never starts somewhere unseen.
- */
-export interface FirstMessageComputers {
-  readonly choice: HomeComputerChoice;
-  /** The chosen computer's name while it is not the main computer; null while it is. */
-  readonly away: string | null;
+interface FirstMessageInvitation {
+  readonly title: string;
+  readonly context: ReactNode;
 }
 
 /**
@@ -478,9 +449,9 @@ export function FirstMessageComposer(props: {
    */
   readonly avoidKeyboard: boolean;
   readonly blocker: FirstMessageBlocker | null;
-  /** The computers a new task could start on; absent while there is only one. */
-  readonly computers?: FirstMessageComputers | undefined;
-  /** What scrolls above the composer: the invitation and its notices. */
+  /** The question and its context share the stage until the keyboard leaves too little room. */
+  readonly invitation?: FirstMessageInvitation;
+  /** Notices under the question, or the transcript after sending. */
   readonly children: ReactNode;
   /** The draft store and key backing this first message, so dictation saves durably. */
   readonly draft?: { readonly drafts: ThreadDraftStore; readonly key: string } | undefined;
@@ -751,9 +722,6 @@ export function FirstMessageComposer(props: {
     withdrawSend();
     props.onChooseAI();
   };
-  const computerChoices =
-    props.computers === undefined ? null : computerOptions(props.computers.choice);
-  // Media first, then the places the message can carry, then where and on which AI it starts.
   const menuSections: readonly NativeMenuSection[] = [
     props.attach === false
       ? []
@@ -772,9 +740,9 @@ export function FirstMessageComposer(props: {
             label: "Choose File…",
             onPress: () => void staged.pick("file"),
           },
+          referenceMenuOption(props.inputRef, held || dictating),
         ],
     placeMenuOptions(places, () => setSheetOpen(true), held),
-    computerChoices ?? [],
     [{ icon: "gearshape", id: "model", label: "Choose AI…", onPress: chooseManually }],
   ];
   const shelf = useComposerShelf({ places, quote: props.quote, sending, staged });
@@ -830,6 +798,13 @@ export function FirstMessageComposer(props: {
     setPaneHeight((current) => (current === next ? current : next));
   }, []);
 
+  // Use the pane above the keyboard, independent of the dock's own height. Moving the
+  // context into the dock must never change the decision. A paired page already resizes its pane.
+  const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
+  const viewport = paneHeight - topInset - (props.avoidKeyboard ? keyboardHeight : 0);
+  const invitation = props.started || props.list ? undefined : props.invitation;
+  const dockContext = invitation?.context != null && paneHeight > 0 && viewport < shortDraftHeight;
+
   // The microphone stands in the capsule at rest and beside Send while writing, wherever this
   // phone can dictate.
   const micShown = !dictating && !voiceOn && dictationView(speech.snapshot, owner).visible;
@@ -858,7 +833,6 @@ export function FirstMessageComposer(props: {
   const holdForMenu = (): void => {
     if (open) menu.hold();
   };
-  const away = props.computers?.away ?? null;
 
   const executionPending =
     props.execution.blocked !== null &&
@@ -960,6 +934,7 @@ export function FirstMessageComposer(props: {
           />
           <VoiceDock />
           {stacked ? null : starterList}
+          {dockContext ? <View style={styles.dockContext}>{invitation.context}</View> : null}
           <ComposerDockRow>
             <ComposerBar
               restActionCount={Number(micSlot) + Number(shownCircle !== null || waitingForVoice)}
@@ -994,18 +969,7 @@ export function FirstMessageComposer(props: {
                     snapshot={speech.snapshot}
                   />
                 ) : open ? (
-                  <View style={styles.pills}>
-                    <View style={styles.modelPill}>{pills}</View>
-                    {away === null || computerChoices === null ? null : (
-                      <ComputerPill
-                        disabledReason={props.computers?.choice.disabledReason ?? null}
-                        name={away}
-                        onPresent={holdForMenu}
-                        onSettle={menu.settle}
-                        options={computerChoices}
-                      />
-                    )}
-                  </View>
+                  pills
                 ) : undefined
               }
               action={
@@ -1074,34 +1038,17 @@ export function FirstMessageComposer(props: {
                 />
               }
               leading={
-                <View style={styles.leading}>
-                  <NativeMenu
-                    accessibilityHint={
-                      computerChoices === null
-                        ? "Attach photos, files, tabs or apps, or choose which AI this starts on"
-                        : "Attach photos, files, tabs or apps, or choose which computer and AI this starts on"
-                    }
-                    accessibilityLabel={
-                      !open && carried > 0 ? `Message actions, ${carried} added` : "Message actions"
-                    }
-                    onPresent={holdForMenu}
-                    onSettle={menu.settle}
-                    options={menuSections}
-                  >
-                    <ComposerGlyph count={open ? 0 : carried} icon="plus" />
-                  </NativeMenu>
-                  {open ? (
-                    <Pressable
-                      accessibilityHint="Puts a link to a task, automation or computer in your message"
-                      accessibilityLabel="Add a reference"
-                      accessibilityRole="button"
-                      disabled={held}
-                      onPress={() => startReference(props.inputRef.current)}
-                    >
-                      <ComposerGlyph icon="at" muted={held} />
-                    </Pressable>
-                  ) : null}
-                </View>
+                <NativeMenu
+                  accessibilityHint="Add attachments or references, or choose an AI"
+                  accessibilityLabel={
+                    !open && carried > 0 ? `Message actions, ${carried} added` : "Message actions"
+                  }
+                  onPresent={holdForMenu}
+                  onSettle={menu.settle}
+                  options={menuSections}
+                >
+                  <ComposerGlyph count={open ? 0 : carried} icon="plus" />
+                </NativeMenu>
               }
               shape={open ? "rounded" : "capsule"}
             />
@@ -1148,6 +1095,7 @@ export function FirstMessageComposer(props: {
                 pinned: props.pinned != null,
                 room: paneHeight === 0 ? null : paneHeight - paddingTop - clearance,
               })}
+              invitation={dockContext ? undefined : invitation}
               pinned={props.pinned}
               starters={stacked ? starterList : null}
             >
@@ -1162,53 +1110,8 @@ export function FirstMessageComposer(props: {
 
 function noop(): void {}
 
-/**
- * The computer a new task runs on while it is not the main computer, beside the model in the
- * open bar: its name, quiet, and the same choice of computers as the `+` menu's.
- */
-function ComputerPill(props: {
-  readonly disabledReason: string | null;
-  readonly name: string;
-  readonly onPresent: () => void;
-  readonly onSettle: () => void;
-  readonly options: readonly NativeMenuOption[];
-}): ReactNode {
-  return (
-    <NativeMenu
-      accessibilityHint="Chooses which computer runs this task"
-      accessibilityLabel={`Runs on ${props.name}`}
-      disabledReason={props.disabledReason}
-      onPresent={props.onPresent}
-      onSettle={props.onSettle}
-      options={props.options}
-      {...computerTouchStyles(props.disabledReason !== null)}
-      title="Computer"
-    >
-      <View style={styles.computerPill} testID="composer-computer">
-        <Text
-          maxFontSizeMultiplier={controlFontScaleLimit}
-          numberOfLines={1}
-          style={styles.computerName}
-        >
-          {props.name}
-        </Text>
-      </View>
-    </NativeMenu>
-  );
-}
-
-/**
- * The finger's height around the pill. Android's menu trigger is a view inside the menu's own, so
- * the height goes on the trigger, where a touch in it opens the menu; iOS's menu takes its label's
- * size, and a disabled pill is a plain Pressable that takes it whole.
- */
-function computerTouchStyles(disabled: boolean): {
-  readonly style: StyleProp<ViewStyle>;
-  readonly triggerStyle?: StyleProp<ViewStyle>;
-} {
-  if (disabled || Platform.OS !== "android") return { style: styles.computerTouch };
-  return { style: styles.computerMenu, triggerStyle: styles.computerTrigger };
-}
+/** Space for the question, its context and a short draft with the keyboard up. */
+const shortDraftHeight = 380;
 
 /** Below this much room above the dock, the question takes its compact size. */
 const roomyStage = 480;
@@ -1227,13 +1130,6 @@ function heroSize(input: {
 /** The share of the room above the invitation, against 1 below it. */
 const opticalShare = 0.78;
 
-interface Stage {
-  readonly centered: boolean;
-  readonly hero: HeroSize;
-}
-
-const StageContext = createContext<Stage>({ centered: false, hero: "hero" });
-
 /**
  * The room a first message's invitation stands in, between the top of the
  * pane and the dock. A card pinned at the top takes its place first, and the
@@ -1248,6 +1144,7 @@ function FirstMessageStage(props: {
   readonly centered: boolean;
   readonly children: ReactNode;
   readonly hero: HeroSize;
+  readonly invitation: FirstMessageInvitation | undefined;
   readonly pinned: ReactNode;
   /** Ways to begin drawn as rows that scroll with the stage, under the invitation. */
   readonly starters: ReactNode;
@@ -1278,44 +1175,28 @@ function FirstMessageStage(props: {
       },
     ],
   }));
-  const { centered, hero } = props;
-  const value = useMemo(() => ({ centered, hero }), [centered, hero]);
+  const { centered, hero, invitation } = props;
   return (
-    <StageContext value={value}>
-      <View style={styles.stage}>
-        {props.pinned}
-        <View
-          onLayout={measureAbove}
-          style={[styles.above, { flexGrow: grow, minHeight: leastAbove }]}
-          testID="stage-above"
-        />
-        <Animated.View style={[styles.group, rise]} testID="stage-invitation">
-          {props.children}
-        </Animated.View>
-        <View style={styles.below} testID="stage-below" />
-        {props.starters}
-      </View>
-    </StageContext>
-  );
-}
-
-/** The large question a first message answers, and a line on where it would run. */
-/** Whether the invitation stands centred in a wide pane, as what stands under its question must. */
-export function useInvitationCentered(): boolean {
-  return use(StageContext).centered;
-}
-
-export function FirstMessageInvitation(props: {
-  readonly context?: ReactNode;
-  readonly title: string;
-}): ReactNode {
-  const { centered, hero } = use(StageContext);
-  return (
-    <View style={[styles.invitation, centered && styles.invitationCentered]}>
-      <DisplayTitle size={hero} style={centered ? styles.centeredText : undefined}>
-        {props.title}
-      </DisplayTitle>
-      {props.context}
+    <View style={styles.stage}>
+      {props.pinned}
+      <View
+        onLayout={measureAbove}
+        style={[styles.above, { flexGrow: grow, minHeight: leastAbove }]}
+        testID="stage-above"
+      />
+      <Animated.View exiting={exit} style={[styles.group, rise]} testID="stage-invitation">
+        {invitation ? (
+          <View style={[styles.invitation, centered && styles.invitationCentered]}>
+            <DisplayTitle size={hero} style={centered ? styles.centeredText : undefined}>
+              {invitation.title}
+            </DisplayTitle>
+            {invitation.context}
+          </View>
+        ) : null}
+        {props.children}
+      </Animated.View>
+      <View style={styles.below} testID="stage-below" />
+      {props.starters}
     </View>
   );
 }
@@ -1501,19 +1382,7 @@ const styles = StyleSheet.create({
   waitingForVoice: { paddingRight: touchTarget },
   below: { flexBasis: 0, flexGrow: 1, minHeight: stageMinimumBelow },
   centeredText: { textAlign: "center" },
-  computerName: { ...type.caption, color: color.textSoft, fontWeight: "600" },
-  computerPill: {
-    ...material.control,
-    alignItems: "center",
-    borderRadius: radius.full,
-    flexDirection: "row",
-    minHeight: pillHeight,
-    paddingHorizontal: space[10] - (1 - StyleSheet.hairlineWidth),
-  },
-  // A finger's height around the pill, as the model's has; the model gives way before it does.
-  computerTouch: { flexShrink: 0, justifyContent: "center", maxWidth: 140, minHeight: touchTarget },
-  computerMenu: { flexShrink: 0, justifyContent: "center", maxWidth: 140 },
-  computerTrigger: { justifyContent: "center", minHeight: touchTarget },
+  dockContext: { paddingHorizontal: space[12] },
   chip: {
     ...material.plate,
     borderRadius: radius.lg,
@@ -1541,9 +1410,6 @@ const styles = StyleSheet.create({
   group: { gap: space[16] },
   invitation: { alignItems: "flex-start", gap: space[10] },
   invitationCentered: { alignItems: "center" },
-  leading: { flexDirection: "row" },
-  modelPill: { flexShrink: 1, minWidth: 0 },
-  pills: { alignItems: "center", flexDirection: "row", gap: space[6] },
   reason: { paddingHorizontal: space[12] },
   row: {
     ...material.plate,

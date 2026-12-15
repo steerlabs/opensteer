@@ -71,6 +71,7 @@ vi.mock("react-native-keyboard-controller", async () => {
   const { ScrollView } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
   return {
     KeyboardChatScrollView: ScrollView,
+    useKeyboardState: () => 300 * geometry.keyboardProgress,
     useReanimatedKeyboardAnimation: () => ({
       height: { value: -300 * geometry.keyboardProgress },
       progress: { value: geometry.keyboardProgress },
@@ -136,7 +137,9 @@ vi.mock("../voice/use-voice-value.js", () => ({
 }));
 // Nothing is sent here: the started task's view is not drawn.
 vi.mock("../thread/first-message-started.js", () => ({ FirstMessageStarted: () => null }));
-vi.mock("../thread/settings/engine-mark.js", () => ({ EngineMark: () => null }));
+vi.mock("../thread/settings/engine-mark.js", () => ({
+  EngineMark: () => <View style={{ height: 14, width: 14 }} />,
+}));
 vi.mock("../voice/pill-mic.js", () => ({ PillMic: () => null }));
 vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));
 vi.mock("react-native-webview", () => ({ WebView: () => null }));
@@ -649,6 +652,79 @@ describe("Home's composer", () => {
       expect(textElement(container, "GPT-5.6-Sol")).toBeTruthy();
     });
 
+  for (const phone of layoutPhones)
+    it(`moves one computer control above the field when typing on ${phone.name}`, async () => {
+      const { container, frames: rest } = await home(phone, 1, { live: true, root: true });
+      const field = container.querySelector("textarea")!;
+      const control = () => byTestId(container, "task-computer");
+      expect(rest.frame(control()).y).toBeGreaterThanOrEqual(
+        bottom(rest.frame(textElement(container, heading))),
+      );
+      expect(byTestId(container, "stage-invitation").contains(control())).toBe(true);
+      geometry.keyboardProgress = 1;
+      await act(async () => field.focus());
+      const typing = await layout(container, phone.window);
+      expect(typing.settled).toBe(true);
+      expect(container.querySelectorAll('[data-testid="task-computer"]')).toHaveLength(1);
+      expect(byTestId(container, "composer-dock-stack").contains(control())).toBe(true);
+      expect(container.textContent).not.toContain(heading);
+      expect(bottom(typing.frame(control()))).toBeLessThanOrEqual(
+        typing.frame(byTestId(container, "composer-bar")).y,
+      );
+      expect(typing.frame(control()).height).toBeGreaterThanOrEqual(44);
+      expect(container.querySelector("textarea")).toBe(field);
+      geometry.keyboardProgress = 0;
+      await act(async () => field.blur());
+      await layout(container, phone.window);
+      expect(byTestId(container, "stage-invitation").contains(control())).toBe(true);
+      expect(container.querySelector("textarea")).toBe(field);
+    });
+
+  it("keeps the picker below the question while typing in a tall pane", async () => {
+    const phone = layoutPanes.at(-1)!;
+    const { container } = await home(phone, 1, { live: true, root: true });
+    geometry.keyboardProgress = 1;
+    await act(async () => container.querySelector("textarea")!.focus());
+    const typing = await layout(container, phone.window);
+    expect(typing.settled).toBe(true);
+    expect(
+      byTestId(container, "stage-invitation").contains(byTestId(container, "task-computer")),
+    ).toBe(true);
+    expect(container.textContent).toContain(heading);
+  });
+
+  for (const phone of layoutPhones)
+    it(`keeps the model readable with a remembered second computer on ${phone.name}`, async () => {
+      const { container } = await home(phone, 1, {
+        live: true,
+        root: true,
+        text: "Check disk space",
+      });
+      const { firstMessageExecution } = await import("../thread/first-message.js");
+      const host = liveClient!;
+      const snapshot = host.getSnapshot();
+      const other = snapshot.environments.find((env) => env.name === "Alex's MacBook Pro")!;
+      const selection = firstMessageExecution(snapshot, null, other.id).selection!;
+      await act(async () => {
+        await host.rememberExecution({ selection });
+        container.querySelector("textarea")!.focus();
+      });
+      const frames = await layout(container, phone.window);
+      expect(frames.settled).toBe(true);
+      expect(
+        byTestId(container, "stage-invitation").contains(byTestId(container, "task-computer")),
+      ).toBe(true);
+      const picker = container.querySelector('[aria-label^="AI: "]')!;
+      const model = frames.frame(picker);
+      const computer = frames.frame(byTestId(container, "task-computer"));
+      const send = frames.frame(container.querySelector('[aria-label="Send message"]')!);
+      expect(frames.cut(picker.querySelector('[data-rn="Text"]')!)).toBe(false);
+      expect(model.y + model.height / 2).toBeCloseTo(send.y + send.height / 2, 0);
+      expect(overlaps(model, computer)).toBe(false);
+      expect(overlaps(computer, send)).toBe(false);
+      expect(frames.visible(byTestId(container, "task-computer"))).toEqual(computer);
+    });
+
   for (const phone of layoutPanes)
     it(`opens as the field takes the keyboard on ${phone.name}`, async () => {
       const { container } = await home(phone, 1, { live: true });
@@ -659,7 +735,8 @@ describe("Home's composer", () => {
       const frames = await layout(container, phone.window);
       expect(frames.settled, "the layout never comes to rest").toBe(true);
       expect(frames.frame(byTestId(container, "composer-bar")).height).toBeGreaterThan(48.5);
-      expect(container.querySelector('[aria-label="Add a reference"]')).not.toBeNull();
+      expect(container.querySelector('[aria-label="Add a reference"]')).toBeNull();
+      expect(container.querySelector('[aria-label^="AI: "]')).not.toBeNull();
       expect(container.querySelector('[data-testid="starters"]')).toBeNull();
     });
 

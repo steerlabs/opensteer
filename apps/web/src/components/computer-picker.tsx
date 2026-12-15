@@ -1,15 +1,20 @@
-import { useRef, useState } from "react";
-import type { ExecutionComputer } from "@opensteer/client/host";
+import { useId, useRef, useState } from "react";
+import type { ComputerFolder } from "@opensteer/core";
+import { canStartTaskOnComputer, type ComposerComputers } from "@opensteer/client/host";
 import { computerIcon } from "./computers/device-art.js";
 import { composerFold } from "./fold-to-fit.js";
 import { Icon } from "./icon.js";
 import { Popover } from "./popover.js";
 
-interface ComputerPickerProps {
-  readonly computers: readonly ExecutionComputer[];
-  readonly disabled?: boolean;
+export interface ComputerPickerOptions {
+  /** The default folder, only when starting in Agent home on the Home computer. */
+  readonly agentHome?: ComputerFolder | null;
+  readonly computers: ComposerComputers;
   readonly onSelect: (environmentId: string) => void;
-  readonly selectedEnvironmentId: string | null;
+}
+
+interface ComputerPickerProps extends ComputerPickerOptions {
+  readonly disabled?: boolean;
   readonly startingEnvironmentIds?: ReadonlySet<string> | null | undefined;
 }
 
@@ -19,24 +24,24 @@ interface ComputerPickerProps {
  * currently offline or switched off, so the choice stays visible and switchable).
  */
 export function ComputerPicker({
+  agentHome,
   computers,
   disabled = false,
   onSelect,
-  selectedEnvironmentId,
   startingEnvironmentIds = null,
 }: ComputerPickerProps) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLButtonElement | null>(null);
-  if (computers.length <= 1) return null;
-  const selected =
-    computers.find((computer) => computer.environmentId === selectedEnvironmentId) ?? computers[0];
-  if (!selected) return null;
+  const folderId = useId();
+  const { options, selected } = computers;
+  if (options.length <= 1 || !selected) return null;
+  const folder =
+    selected.home && agentHome?.computerId === selected.runnerId ? agentHome.path : null;
   const starting =
     !selected.online &&
     !selected.agentsStopped &&
     startingEnvironmentIds?.has(selected.environmentId) === true;
-  const unavailable =
-    !starting && (!selected.online || !selected.canExecuteTasks || selected.agentsStopped);
+  const unavailable = !starting && !canStartTaskOnComputer(selected);
 
   return (
     <>
@@ -71,12 +76,13 @@ export function ComputerPicker({
         >
           <div aria-label="Computer" className="picker__section" role="group">
             <span className="picker__heading">Computer</span>
-            {computers.map((computer) => {
+            {options.map((computer) => {
               const checked = computer.environmentId === selected.environmentId;
-              const disabledRow = (!computer.canExecuteTasks || computer.agentsStopped) && !checked;
+              const disabledRow = !checked && !canStartTaskOnComputer(computer);
               return (
                 <button
                   aria-checked={checked}
+                  aria-describedby={checked && folder ? folderId : undefined}
                   aria-disabled={disabledRow}
                   className="picker__row"
                   key={computer.environmentId}
@@ -100,37 +106,19 @@ export function ComputerPicker({
               );
             })}
           </div>
+          {folder ? (
+            <div className="picker__info" id={folderId}>
+              <span className="picker__glyph">
+                <Icon name="folder" />
+              </span>
+              <span>
+                <span className="visually-hidden">Agent home: </span>
+                {folder}
+              </span>
+            </div>
+          ) : null}
         </Popover>
       ) : null}
     </>
-  );
-}
-
-/**
- * Quiet read-only computer name on an existing task: a task stays on the
- * computer it started on, so there is no control to change it.
- */
-export function ComputerLabel({
-  computer,
-  starting = false,
-}: {
-  readonly computer: Pick<
-    ExecutionComputer,
-    "agentsStopped" | "detail" | "glyph" | "name" | "online"
-  >;
-  readonly starting?: boolean | undefined;
-}) {
-  const unavailable = (!computer.online && !starting) || computer.agentsStopped;
-  return (
-    <span
-      aria-label={`Runs on ${computer.name}`}
-      className={unavailable ? "exec-computer-label is-unavailable" : "exec-computer-label"}
-      title={`${computer.name} · ${computer.detail}`}
-    >
-      <Icon name={computerIcon(computer.glyph)} />
-      <span className="exec-pill__label" data-fold={composerFold.computer} data-fold-floor={64}>
-        {computer.name}
-      </span>
-    </span>
   );
 }
