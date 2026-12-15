@@ -2618,6 +2618,7 @@ export const hostFeatureCapabilities: Readonly<
   "command plugins.hosted.exec": "plugin-account-access-v1",
   "command plugins.hosted.inspect": "plugin-account-access-v1",
   "command plugins.account.update": "plugin-account-access-v1",
+  "command thread.place": "task-arrangement-v1",
 };
 
 export interface HostApiServerContext {
