@@ -20,6 +20,7 @@ import { AiSharing } from "@opensteer/client/ai-sharing";
 import { AiSharingProvider } from "./ui/ai-sharing.js";
 import { readAiSharing } from "./client/ai-sharing-storage.js";
 import { createBrowsingChoiceStorage } from "./client/browsing-choice-storage.js";
+import { browserLoginId, BrowserResume } from "./browser-resume.js";
 import { notificationPreviewNative } from "../modules/notification-preview/index.js";
 import { NotificationPreviews } from "./notifications/notification-preview.js";
 import { createExpoSavedViews } from "./platform/expo-saved-views.js";
@@ -188,6 +189,7 @@ const storeName = configuration.mock ? "mock" : "opensteer";
 
 interface MobileRoot {
   readonly broker: OAuthDeepLinkBroker;
+  readonly browserResume: BrowserResume;
   readonly client: MobileClient;
   readonly iphone: IphoneAppsController;
   readonly notifications: MobileNotifications;
@@ -337,6 +339,7 @@ function mobileClient(): MobileRoot {
         port.signedInSubject,
       );
   const storageRoot = `${root}${storeName}`;
+  const browserResume = new BrowserResume(privateFiles, `${storageRoot}/browser-resume.json`);
   const checkpointDirectory = `${storageRoot}/personal-stream-v${personalCacheFormat}`;
   const personalStreamCache = createPersonalStreamCache(
     fileCheckpointStorage(
@@ -455,7 +458,7 @@ function mobileClient(): MobileRoot {
     });
   };
   callbacks.deliverTo(client);
-  singleton = { broker, cleanupObsoleteFiles, client, iphone, notifications };
+  singleton = { broker, browserResume, cleanupObsoleteFiles, client, iphone, notifications };
   return singleton;
 }
 
@@ -471,7 +474,8 @@ const startupRefusal: StartupFailure | null =
     : { detail: configuration.refusal, title: "This build cannot run" };
 
 export function App(): ReactNode {
-  const [{ broker, cleanupObsoleteFiles, client, iphone, notifications }] = useState(mobileClient);
+  const [{ broker, browserResume, cleanupObsoleteFiles, client, iphone, notifications }] =
+    useState(mobileClient);
   useEffect(() => {
     if (supportsDraftPastes())
       return receiveNativeDraftPastes(client.drafts, subscribeToDraftPastes);
@@ -592,7 +596,11 @@ export function App(): ReactNode {
 
   const recordNavigation = (): void => {
     const state = navigationRef.getRootState();
-    if (state !== undefined) sideMemory.record(state);
+    if (state !== undefined) {
+      sideMemory.record(state);
+      const { selection } = client.getSnapshot();
+      void browserResume.record(state, selection, browserLoginId(selection, client.oauth));
+    }
     observeRootSelection();
   };
 
@@ -606,12 +614,16 @@ export function App(): ReactNode {
     void Linking.getInitialURL()
       .then(async (url) => {
         if (!destinations.received && url !== null) void accept(url).catch(() => undefined);
-        await client.initialize();
+        await Promise.all([client.initialize(), browserResume.load()]);
         destinations.hydrated();
         setInitialNavigationState(
           await destinations.initialState(() => {
-            const id = client.getSnapshot().selection.deploymentId;
-            return id === null ? deploymentsRoot() : deploymentRoot(id);
+            const { selection } = client.getSnapshot();
+            return browserResume.initialState(
+              selection,
+              browserLoginId(selection, client.oauth),
+              destinations.received,
+            );
           }),
         );
         await notifications.start();
@@ -632,7 +644,7 @@ export function App(): ReactNode {
       detachOpened();
       notifications.stop();
     };
-  }, [client, destinations, notifications]);
+  }, [browserResume, client, destinations, notifications]);
 
   useEffect(() => {
     /**
@@ -671,11 +683,30 @@ export function App(): ReactNode {
 
   useEffect(() => {
     let previousSubject: string | null | undefined;
+    let previousHost: HostClient | null | undefined;
     let previousId: string | null | undefined;
     let previousStatus: string | undefined;
     const sync = (): void => {
       const { account, selection } = client.getSnapshot();
       const subject = account.account.identity?.subject ?? null;
+      if (
+        selection.status === "ready" &&
+        (selection.row?.signedOut ||
+          selection.row?.signIn ||
+          selection.deploymentId === null ||
+          (previousSubject != null && subject !== previousSubject))
+      ) {
+        void browserResume.clear();
+      } else if (selection.hostClient !== previousHost || selection.deploymentId !== previousId) {
+        browserResume.stopWaiting();
+        // A page can be in front before its Host attaches, or across a reconnect.
+        if (selection.hostClient && navigationRef.isReady()) {
+          const state = navigationRef.getRootState();
+          if (state)
+            void browserResume.record(state, selection, browserLoginId(selection, client.oauth));
+        }
+      }
+      previousHost = selection.hostClient;
       if (
         subject === previousSubject &&
         selection.deploymentId === previousId &&
@@ -697,8 +728,12 @@ export function App(): ReactNode {
       observeRootSelection();
     };
     sync();
-    return client.subscribe(sync);
-  }, [client, destinations, observeRootSelection]);
+    const detach = client.subscribe(sync);
+    return () => {
+      detach();
+      browserResume.stopWaiting();
+    };
+  }, [browserResume, client, destinations, observeRootSelection]);
 
   useEffect(() => {
     if (startupRefusal !== null) return;

@@ -65,7 +65,7 @@ function cannotOpen(error?: unknown): void {
  */
 export function PersonalReferenceProvider(props: {
   readonly children: ReactNode;
-  readonly client: HostClient;
+  readonly client: HostClient | null;
   readonly deploymentId: string;
   readonly threadId: string | null;
 }): ReactNode {
@@ -74,8 +74,9 @@ export function PersonalReferenceProvider(props: {
   const navigation = useNavigation();
   const mobile = useMobileClient();
   const current = useRef<AbortController | null>(null);
-  useEffect(() => () => current.current?.abort(), []);
-  const value = useMemo((): ReferenceNavigation => {
+  useEffect(() => () => current.current?.abort(), [client, deploymentId]);
+  const value = useMemo((): ReferenceNavigation | null => {
+    if (client === null) return null;
     const ports: PersonalReferenceNavigationPorts = {
       openReference: async (destination) => {
         openReferenceDestination(navigation, deploymentId, threadId, destination);

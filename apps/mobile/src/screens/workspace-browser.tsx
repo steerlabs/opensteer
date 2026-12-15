@@ -28,6 +28,7 @@ import {
   usePlaceAgents,
   useTabStrip,
   useTabsSyncing,
+  useUnreadableResources,
 } from "@opensteer/client/react";
 import { deviceElsewhere } from "@opensteer/client/computers";
 import {
@@ -96,7 +97,7 @@ import { PlaceBarProvider, ToolbarLeave } from "../browser/place-bar.js";
 import { ToolbarButton } from "../browser/toolbar.js";
 import { localTabStarting, publishLocalTab, useTabChrome } from "../browser/local-tabs.js";
 import { openMobileTab, type OpeningTabRoute } from "../browser/open-tab.js";
-import { tabRoute, type TabRoute } from "../browser/surface-route.js";
+import { resumableProfile, tabRoute, type TabRoute } from "../browser/surface-route.js";
 import { newTaskDraftKey } from "../client/thread-drafts.js";
 import { homeDraftId } from "../home/home-draft.js";
 import { useHereDeviceId } from "../computers/here-device.js";
@@ -251,6 +252,15 @@ function Surfaces(props: { readonly hostClient: HostClient; readonly route: TabR
         />
       </Screen>
     );
+  if (props.route.resume)
+    return (
+      <ResumePage
+        hostClient={props.hostClient}
+        resume={props.route.resume}
+        tabId={props.route.tabId}
+        userId={userId}
+      />
+    );
   // Nothing one person was shown is ever shown to another.
   return (
     <SurfacesForUser
@@ -259,6 +269,44 @@ function Surfaces(props: { readonly hostClient: HostClient; readonly route: TabR
       hostClient={props.hostClient}
       route={props.route}
     />
+  );
+}
+
+/** Resolve a cold launch in place. There is no delayed push that can interrupt a newer choice. */
+function ResumePage(props: {
+  readonly hostClient: HostClient;
+  readonly resume: NonNullable<TabRoute["resume"]>;
+  readonly tabId: TabId;
+  readonly userId: string;
+}): ReactNode {
+  const { hostClient, resume, tabId, userId } = props;
+  const navigation = useNavigation<NativeStackNavigationProp<RootParamList, "WorkspaceBrowser">>();
+  const focused = useIsFocused();
+  const ready = useConnectionReady(hostClient.connection);
+  const syncing = useTabsSyncing(hostClient);
+  const { unreadable } = useUnreadableResources(hostClient, ["tab", "tab-layout"]);
+  const profileId = resumableProfile(useTabChrome(hostClient, tabId));
+  useLayoutEffect(() => {
+    if (!focused || !navigation.isFocused()) return;
+    // An incomplete inventory cannot establish absence. A failed read belongs on the grid,
+    // which already offers a retry. Never activate an unrelated tab or reopen a closed one.
+    if (userId === resume.userId && !unreadable) {
+      if (!ready || syncing) return;
+      if (profileId === resume.profileId) {
+        navigation.setParams({ resume: undefined });
+        return;
+      }
+    }
+    navigation.goBack();
+  }, [focused, navigation, profileId, ready, resume, syncing, unreadable, userId]);
+  return (
+    <Screen>
+      {ready ? (
+        <TabStatus title="Opening…" waiting />
+      ) : (
+        <ConnectionRouteGate connection={hostClient.connection} />
+      )}
+    </Screen>
   );
 }
 

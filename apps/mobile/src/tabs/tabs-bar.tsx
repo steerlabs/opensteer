@@ -437,7 +437,9 @@ export const TabsBar = memo(function TabsBar(props: TabsBarProps): ReactNode {
         </Animated.View>
       ) : null}
 
-      <View accessibilityViewIsModal={typing} pointerEvents="box-none">
+      {/* Keep the native parent even without results. Otherwise Fabric flattens this view
+          until it becomes modal, detaching the focused input on the first character. */}
+      <View accessibilityViewIsModal={typing} collapsable={false} pointerEvents="box-none">
         {typing ? (
           <Animated.View
             entering={enter}

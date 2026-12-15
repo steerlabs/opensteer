@@ -8,6 +8,8 @@ import {
 import {
   TabIdSchema,
   type BrowserPageContentPart,
+  type BrowserProfileId,
+  type Tab,
   type TabId,
   type WorkOwner,
 } from "@opensteer/core";
@@ -23,6 +25,8 @@ import { isRecord } from "@opensteer/shared/isRecord";
 export type TabRoute = {
   readonly deploymentId: string;
   readonly tabId: TabId;
+  /** A cold launch must confirm the reader and saved page before mounting a viewer. */
+  readonly resume?: { readonly userId: string; readonly profileId: BrowserProfileId } | undefined;
   /** The conversation it was opened from, when it was. */
   readonly threadId?: string;
   readonly editAddress?: boolean;
@@ -49,6 +53,11 @@ export type PlaceChoice =
 
 export function tabRoute(deploymentId: string, tabId: TabId, threadId?: string): TabRoute {
   return { deploymentId, tabId, ...(threadId === undefined ? {} : { threadId }) };
+}
+
+/** Only a page in a saved profile may be selected automatically on a cold launch. */
+export function resumableProfile(tab: Tab | undefined): BrowserProfileId | undefined {
+  return tab?.kind === "page" && tab.state !== "unavailable" ? tab.profile?.profileId : undefined;
 }
 
 /** The tab a route held in the stack, or a link, names; null for anything else. */
