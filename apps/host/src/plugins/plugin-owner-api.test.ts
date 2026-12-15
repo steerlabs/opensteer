@@ -712,6 +712,7 @@ describe("the person's plugin API", () => {
     const result = await reads["plugins.get"]({ pluginId: "p0" }, context(ownerId));
     if (!result.ok) throw new Error("refused");
     const view = hostApi["plugins.get"].success.parse(result.data);
+    expect(view.checksAccountAccess).toBe(true);
     expect(view.tools?.map(({ name }) => name)).toEqual(
       Array.from({ length: 600 }, (_, index) => `tool_${index}`)
         .sort()
@@ -1143,7 +1144,14 @@ describe("the person's plugin API", () => {
       access: "off",
     });
     expect(result).toEqual({ type: "plugins.access.set", access: "off" });
-    expect(store.setAccess).toHaveBeenCalledWith(ownerId, "p0", "off", undefined, undefined);
+    expect(store.setAccess).toHaveBeenCalledWith(
+      ownerId,
+      "p0",
+      "off",
+      undefined,
+      undefined,
+      undefined,
+    );
     await run(
       api,
       { type: "plugins.workflow.start", pluginId: "p0", workflow: "w", input: { a: 1 } },

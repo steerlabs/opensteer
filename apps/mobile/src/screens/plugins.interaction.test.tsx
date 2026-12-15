@@ -201,6 +201,12 @@ it("disables every account access control until a pending edit is saved", async 
   });
   try {
     await act(async () => work.onChange("read-write"));
+    expect(client.dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "plugins.access.set",
+        expectedAccountAccess: [{ accountId: "acc_linear_work", access: "read" }],
+      }),
+    );
     expect(access().map((r) => r.key)).toEqual(
       expect.arrayContaining([
         "access",

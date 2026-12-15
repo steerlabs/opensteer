@@ -504,6 +504,7 @@ export async function pluginScreen(
     );
     return pluginReads["plugins.get"].output.parse({
       plugin: { ...row.summary, ...sandbox.summary },
+      checksAccountAccess: true,
       ...sandbox.view,
       ...parts,
       page: page(sandbox.access),
@@ -516,6 +517,7 @@ export async function pluginScreen(
   const tools = local?.[0]?.tools;
   return pluginReads["plugins.get"].output.parse({
     plugin: row.summary,
+    checksAccountAccess: true,
     requirements: [],
     tools:
       tools

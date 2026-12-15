@@ -383,6 +383,80 @@ describe("dispatchCommand", () => {
     expect(propose).not.toHaveBeenCalled();
   });
 
+  it("only takes an existing iPhone and the Mac as agent input", async () => {
+    const { registry, calls } = spyRegistry();
+    const type = "iphone.screen.attach";
+    const command = {
+      type,
+      idempotencyKey: "proposal",
+      driverRunnerId: createId("runner"),
+      target: { kind: "existing", deviceId: createId("device") },
+    };
+    const dispatch = (c: unknown) =>
+      dispatchCommand(run("full-access"), c as HostApiCommand, {
+        registry,
+        scope: signedIn,
+        secretDigestKey,
+        admit: async () => ({
+          answer: "ask",
+          face: 0,
+          reason: "approval",
+          execution: standInExecution,
+        }),
+      });
+    await expect(dispatch(command)).resolves.toMatchObject({ status: "ask" });
+    for (const change of [
+      { identityHash: "a".repeat(64) },
+      { target: { ...command.target, expectedGeneration: 1 } },
+      { target: { kind: "phone", deviceId: command.target.deviceId } },
+      { target: { kind: "new", name: "Phone" } },
+    ])
+      await expect(dispatch({ ...command, ...change })).rejects.toMatchObject({
+        code: "bad_request",
+      });
+    expect(calls).toEqual([]);
+  });
+
+  it("does not replace a plugin's account selection through a selected grant", async () => {
+    const pluginId = "mail";
+    const grant: AgentGrant = {
+      scope: "selected",
+      tasks: false,
+      resources: [
+        { kind: "plugin", target: { kind: "installed", pluginId }, access: "read-write" },
+      ],
+    };
+    const { registry, calls } = spyRegistry();
+    await expect(
+      dispatchCommand(
+        connection("full-access", grant),
+        {
+          type: "plugins.access.set",
+          idempotencyKey: "account-selection",
+          expectedAccountAccess: null,
+          pluginId,
+          access: "all",
+          accountAccess: [],
+        },
+        {
+          registry,
+          scope: signedIn,
+          secretDigestKey,
+          admit: async () => ({
+            answer: "ask",
+            face: 1,
+            reason: "approval",
+            execution: standInExecution,
+          }),
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "bad_request",
+      message: expect.stringContaining("accountAccess"),
+    });
+    expect(calls).toEqual([]);
+  });
+
   describe.each(agents)("for %s", (_name, agent) => {
     const executionFor = (caller: AgentCaller) =>
       (caller.kind === "connection" || caller.agentConnection

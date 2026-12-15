@@ -87,6 +87,26 @@ const everything: AgentGrant = { scope: "everything" };
 const tasksOnly: AgentGrant = { scope: "selected", tasks: true, resources: [] };
 const nothing: AgentGrant = { scope: "selected", tasks: false, resources: [] };
 
+it("compares the reviewed plugin accounts under the same lock as the write", async () => {
+  const settings = new PluginAgentStore(db);
+  const personal = { accountId: "acc_personal", access: "read-write" as const };
+  const work = { accountId: "acc_work", access: "read-write" as const };
+  const initial = [personal, work];
+  const changed = [personal, { ...work, access: "read" as const }];
+  await settings.setAccess(owner, "mail", "all", undefined, initial, null);
+  await settings.setAccess(owner, "mail", "all", undefined, changed, initial);
+  await expect(
+    settings.setAccess(owner, "mail", "all", undefined, [], initial),
+  ).rejects.toMatchObject({ code: "conflict" });
+  expect(await settings.settings(owner)).toContainEqual(
+    expect.objectContaining({ pluginId: "mail", accountAccess: changed }),
+  );
+  await settings.setAccess(owner, "mail", "off");
+  await expect(
+    settings.setAccess(owner, "mail", "all", undefined, [], changed),
+  ).rejects.toMatchObject({ code: "conflict" });
+});
+
 it("raising what agents may do with a plugin asks; lowering it never does", async () => {
   const settings = new PluginAgentStore(db);
   const widens = vi.fn(async () => undefined);

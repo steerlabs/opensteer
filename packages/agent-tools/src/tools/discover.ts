@@ -1,4 +1,9 @@
-import { BlockedSchema, ThreadIdSchema } from "@opensteer/core";
+import {
+  BlockedSchema,
+  ThreadIdSchema,
+  PluginAccountAccessViewSchema,
+  PluginAccountIdSchema,
+} from "@opensteer/core";
 import { z } from "zod";
 import { defineAgentTool } from "../registry.js";
 
@@ -30,6 +35,18 @@ const item = z.object({
     })
     .optional(),
   appId: z.string().optional(),
+  pluginId: z.string().optional(),
+  accountAccess: PluginAccountAccessViewSchema.nullable().optional(),
+  accounts: z
+    .array(
+      z.object({
+        accountId: PluginAccountIdSchema,
+        label: z.string().optional(),
+        access: z.enum(["read", "read-write"]),
+      }),
+    )
+    .max(100)
+    .optional(),
   reachable: z.boolean().optional(),
   access: z.enum(["read-only", "read-write"]).optional(),
   status: z.string().optional(),

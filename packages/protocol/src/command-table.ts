@@ -1,7 +1,8 @@
 import { isLoopbackHostname, isOpensteerCommandTool, type ToolIdentity } from "@opensteer/core";
 import { parseHttpEndpointBaseUrl } from "@opensteer/shared/httpEndpoint";
 import type { z } from "zod";
-import { hostApi, type HostApiCommand } from "./host-api.js";
+import { PluginAccessSwitchSchema, PluginAccountEditSchema } from "./plugins.js";
+import { hostApi, IphoneScreenAttachProposalSchema, type HostApiCommand } from "./host-api.js";
 
 /**
  * What every Home command governs and what it does, as data. One row per command type of
@@ -166,6 +167,8 @@ export interface CommandRow<K extends CommandType = CommandType> {
   readonly scope: CommandScope;
   /** Changes the interface that runs with the person's session on the Home. */
   readonly personOnHome?: true;
+  /** A narrower input than the personal command, for both discovery and execution. */
+  readonly agentSchemas?: (selected: boolean) => readonly z.ZodObject[];
   /** `faces[0]` is the primary class. */
   readonly faces: readonly [CommandFace, ...CommandFace[]];
   /**
@@ -199,6 +202,14 @@ export interface CommandRow<K extends CommandType = CommandType> {
   readonly answersAsk?: {
     readonly faces: readonly number[];
     readonly of: (command: Command<K>) => CommandAnsweredAsk;
+  };
+  /**
+   * A narrower goal completed on the person's own screen. The agent can only
+   * propose it. Omit the local inputs when matching a successful personal write.
+   */
+  readonly personProposal?: {
+    readonly localFields: readonly string[];
+    readonly next: string;
   };
   /** Where the person reviews and changes it before approving; null where no screen exists. */
   readonly editor?: CommandEditor | null;
@@ -740,6 +751,12 @@ export const commandTable: CommandTable = {
   "iphone.screen.attach": {
     family: "devices",
     scope: "home",
+    editor: { screen: "device-access" },
+    agentSchemas: () => [IphoneScreenAttachProposalSchema],
+    personProposal: {
+      localFields: ["identityHash", "target.expectedGeneration"],
+      next: "Ask the person to open this request on the selected Mac and choose Add this Mac. They may need to connect the iPhone by USB, unlock it and tap Trust. Check opensteer_state devices for that Mac in phoneDisplay.drivers. Attached means paired. Check active availability or standbyPresent separately.",
+    },
     // Pairing a phone's screen with a Mac names a physical device: the person's own identity.
     faces: one("identity"),
     governsKinds: ["device"],
@@ -1190,6 +1207,9 @@ export const commandTable: CommandTable = {
   "plugins.access.set": {
     family: "plugins",
     scope: "nameable",
+    // Selected agents only see some links and cannot replace the Home's account list.
+    agentSchemas: (selected) =>
+      selected ? [PluginAccessSwitchSchema] : [PluginAccessSwitchSchema, PluginAccountEditSchema],
     // Lower than the stored access narrows; higher lifts a gate.
     faces: two({ class: "narrow" }, { class: "approve" }),
     face: (c) => (c.access === "off" && c.accountAccess === undefined ? 0 : undefined),

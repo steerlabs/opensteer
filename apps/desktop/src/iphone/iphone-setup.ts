@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import {
   IphoneScreenAttachCommandSchema,
@@ -73,7 +74,26 @@ export class IphoneSetup {
     target?: IphoneScreenAttachCommand["target"],
   ): Promise<DesktopIphoneSetupStatus> {
     await this.stopForSlot(owner.deploymentId);
-    const pending = await this.#service.pending(owner);
+    let pending = await this.#service.pending(owner);
+    // A pending attach may have committed already. Never reuse its retry key for
+    // a different target, or silently switch to it from a targeted request.
+    if (pending && target) {
+      const saved = pending.attachTarget;
+      // A delivery retry must keep the original generation even if the first
+      // write already advanced it. The screen ID identifies the requested goal.
+      const sameTarget =
+        pending.phase === "bound" && target.kind !== "new"
+          ? pending.deviceId === target.deviceId
+          : saved?.kind === "existing" && target.kind === "existing"
+            ? saved.deviceId === target.deviceId
+            : isDeepStrictEqual(saved, target);
+      if (!sameTarget) {
+        // A reservation interrupted before Add has never been sent to the Home.
+        if (pending.phase !== "reserved") throw new IphoneServiceError("another-setup-pending");
+        await this.#service.cancelSetup(pending);
+        pending = undefined;
+      }
+    }
     const resumed = pending?.attachTarget ?? target ?? null;
     const t: Transaction = {
       owner,
@@ -235,6 +255,23 @@ export class IphoneSetup {
     const t = this.#get(setupId);
     if (t.state.stage !== "add" || t.record?.phase !== "pending-attach" || t.work)
       throw new IphoneServiceError("no-session");
+    if (reason === "different-phone") {
+      // The Home definitively rejected this identity. A fresh reservation must
+      // observe the replacement phone and get its own idempotency key.
+      const record = t.record;
+      await this.#run(t, async () => {
+        await this.#service.cancelSetup(record, reason);
+        delete t.record;
+        this.#set(t, {
+          state: "blocked",
+          reason,
+          action: "start-over",
+          attachCommand: null,
+          wifiEnabled: false,
+        });
+      });
+      return this.#snapshot(t);
+    }
     return this.#set(t, {
       state: "blocked",
       reason: DesktopIphoneSetupReasonSchema.parse(reason),

@@ -170,11 +170,43 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     expect(await host.store.getHarnessInstance(machine.harnessInstanceId as never)).toMatchObject({
       name: "Work",
     });
+    for (const command of [
+      { type: "viewer.quietTasks.update", quietTaskDays: 7 },
+      { type: "settings.idleCompaction.set", policy: { mode: "off" } },
+    ]) {
+      const changed = await call(full, "opensteer_command", { command });
+      expect(
+        changed.structuredContent,
+        JSON.stringify({ command, content: changed.content }),
+      ).toMatchObject({
+        status: "done",
+      });
+    }
     expect(
       (await call(full, "opensteer_state", { area: "settings" })).structuredContent,
     ).toMatchObject({
       area: "settings",
-      view: expect.objectContaining({ accessMode: expect.any(String) }),
+      view: {
+        accessMode: expect.any(String),
+        quietTaskDays: 7,
+        idleCompactionPolicy: { mode: "off" },
+      },
+    });
+
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "viewer.quietTasks.update",
+        idempotencyKey: randomUUID(),
+        quietTaskDays: 1,
+      },
+      { headers: host.ownerHeaders },
+    );
+    expect(
+      (await call(full, "opensteer_state", { area: "settings" })).structuredContent,
+    ).toMatchObject({
+      view: { quietTaskDays: 1, idleCompactionPolicy: { mode: "off" } },
     });
 
     // A door command's admission from a Run reads that Run's row once, in a counted number of

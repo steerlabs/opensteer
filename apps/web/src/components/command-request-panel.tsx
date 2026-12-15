@@ -1,3 +1,5 @@
+import { deviceRoute } from "./devices/device-routes.js";
+import { useHereId } from "./computers/here.js";
 import { RequestExtrasSlot } from "./request-extras.js";
 import {
   commandApproval,
@@ -58,7 +60,8 @@ export function CommandRequestPanel({
   readonly request: RequestView;
   readonly view: CommandRequestView;
 }) {
-  const { hostClient } = useShell();
+  const { hostClient, snapshot } = useShell();
+  const hereId = useHereId();
   const navigate = useNavigate();
   const identity = view.identity;
   const notesId = useId();
@@ -132,6 +135,7 @@ export function CommandRequestPanel({
   const busy = disabled || approve.running || answer.running;
   const ready = armed && seenEnd;
   const screen = shown.personOnly?.screen;
+  const addMac = shown.personOnly?.addMac;
   const triggerId = (request.command?.command as { readonly triggerId?: unknown } | undefined)
     ?.triggerId;
   const screenPath =
@@ -223,6 +227,20 @@ export function CommandRequestPanel({
       {shown.next ? <p className="command-request__next">{shown.next}</p> : null}
       {shown.decline ? (
         <div className="operation-request__answers">
+          {addMac && hereId === addMac.driverRunnerId && hostClient.iphoneSetup ? (
+            <button
+              className="btn btn--primary"
+              disabled={busy}
+              type="button"
+              onClick={() =>
+                void navigate(deviceRoute(addMac.deviceId), {
+                  state: { addIphoneMac: { ...addMac, deploymentId: snapshot.deploymentId } },
+                })
+              }
+            >
+              Add this Mac
+            </button>
+          ) : null}
           {screen && screenPath ? (
             <button className="btn" onClick={() => void navigate(screenPath)} type="button">
               {`Open ${screen.label}`}

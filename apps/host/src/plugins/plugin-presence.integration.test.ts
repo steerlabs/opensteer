@@ -13,7 +13,7 @@ import {
   type ThreadAccessMode,
   type ThreadId,
 } from "@opensteer/core";
-import { PluginStore } from "@opensteer/database";
+import { PluginAgentStore, PluginStore } from "@opensteer/database";
 import { createPresenceSignature } from "@opensteer/runner-auth";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -184,6 +184,73 @@ afterAll(async () => {
 }, 60_000);
 beforeEach(async () => {
   await home.makeStale();
+});
+
+it("applies a reviewed account change only while the other plugin accounts are unchanged", async (test) => {
+  const published = await home.dispatch({
+    type: "plugins.publish",
+    name: "Account settings",
+    idempotencyKey: randomUUID(),
+    parts: { pages: { path: "site" } },
+  });
+  if (!published.ok) throw new Error(published.error.message);
+  const pluginId = published.data.pluginId as string;
+  const { host } = home;
+  const settings = new PluginAgentStore(host.store.database);
+  const agent = await connectAgent(host, everything, "full-access");
+  test.onTestFinished(() => agent.close());
+  const personal = { accountId: "acc_personal", access: "read-write" as const };
+  const work = { accountId: "acc_work", access: "read-write" as const };
+  const initial = [personal, work];
+  const changed = [personal, { ...work, access: "read" as const }];
+  const set = { type: "plugins.access.set", pluginId, access: "all" };
+  const propose = async (command: typeof set & Readonly<Record<string, unknown>>) => {
+    const proposed = await agent.call("opensteer_command", { command });
+    const { requestId } = z
+      .object({ status: z.literal("pending"), requestId: z.string() })
+      .parse(proposed.structuredContent);
+    const revision = (await host.store.requests.revision(requestId as never))!;
+    return () =>
+      home.dispatch(
+        {
+          type: "request.command.approve",
+          requestId,
+          expectedRevision: revision,
+          idempotencyKey: randomUUID(),
+        },
+        { proofFor: command },
+      );
+  };
+  await settings.setAccess(host.ownerId, pluginId, "all", undefined, initial);
+  const valid = await propose({ ...set, accountAccess: changed, expectedAccountAccess: initial });
+  expect(await valid()).toMatchObject({ ok: true, data: { outcome: { status: "done" } } });
+  expect(await settings.settings(host.ownerId)).toContainEqual(
+    expect.objectContaining({ pluginId, accountAccess: changed }),
+  );
+  // An older Settings screen changes Personal after the agent changed Work.
+  const olderEdit = {
+    ...set,
+    accountAccess: [{ ...personal, access: "read" }, work],
+    expectedAccountAccess: initial,
+  };
+  expect(
+    await home.dispatch({ ...olderEdit, idempotencyKey: randomUUID() }, { proofFor: olderEdit }),
+  ).toMatchObject({
+    ok: false,
+    error: { code: "conflict" },
+  });
+  expect(await settings.settings(host.ownerId)).toContainEqual(
+    expect.objectContaining({ pluginId, accountAccess: changed }),
+  );
+  const stale = await propose({ ...set, accountAccess: initial, expectedAccountAccess: changed });
+  await settings.setAccess(host.ownerId, pluginId, "all", undefined, []);
+  expect(await stale()).toMatchObject({
+    ok: true,
+    data: { outcome: { status: "failed", code: "conflict" } },
+  });
+  expect(await settings.settings(host.ownerId)).toContainEqual(
+    expect.objectContaining({ pluginId, accountAccess: [] }),
+  );
 });
 
 it("asks the person present when creating or widening a plugin's connection via plugins.connection.set, and never when narrowing, rebinding unchanged, or removing", async () => {

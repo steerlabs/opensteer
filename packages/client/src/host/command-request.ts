@@ -1,3 +1,4 @@
+import { IphoneScreenAttachProposalSchema } from "@opensteer/protocol";
 import { agentAskAnswers } from "./agent-ask.js";
 import {
   commandAgentStatus,
@@ -45,6 +46,8 @@ export interface CommandRequestRow extends CommandReviewRow {
   readonly meaning: string | null;
 }
 
+const pairingGoal = IphoneScreenAttachProposalSchema.omit({ idempotencyKey: true });
+
 export interface CommandRequestView {
   readonly requestId: string;
   /** The Request as the person reviews it: its id and revision. A new revision is a new card. */
@@ -71,6 +74,7 @@ export interface CommandRequestView {
    */
   readonly personOnly: {
     readonly needs: string;
+    readonly addMac?: { readonly deviceId: string; readonly driverRunnerId: string };
     readonly screen: { readonly id: string; readonly label: string } | null;
   } | null;
   readonly state: CommandRequestState;
@@ -249,8 +253,23 @@ export function commandRequestView(
       : part.outcome?.status === "unknown"
         ? part.outcome.progress?.message
         : undefined;
-  const personOnly =
-    part.secretPaths.length > 0
+  const pairing = part.type === "iphone.screen.attach";
+  const goal = pairing ? pairingGoal.safeParse(part.command) : null;
+  const macName = part.notes?.find((note) => note.path === "/driverRunnerId")?.name;
+  const personOnly: CommandRequestView["personOnly"] = pairing
+    ? {
+        needs: `The iPhone and ${macName ? outsideProse(macName) : "the requested Mac"}`,
+        screen: null,
+        ...(goal?.success
+          ? {
+              addMac: {
+                deviceId: goal.data.target.deviceId,
+                driverRunnerId: goal.data.driverRunnerId,
+              },
+            }
+          : {}),
+      }
+    : part.secretPaths.length > 0
       ? {
           needs: part.secretPaths
             .map((path) => path.split(".").map(commandFieldLabel).join(" › "))
@@ -271,13 +290,17 @@ export function commandRequestView(
     asked: request.createdAt ? commandAskedAgo(request.createdAt, now) : null,
     // What is true for whoever asked: a Run's task continues; a connected agent looks again; an
     // automation's firing asked with no Run to resume, so approving only does it.
-    next: pending
-      ? part.proposer.kind === "connection"
+    next: !pending
+      ? null
+      : part.proposer.kind === "connection"
         ? commandRequestWords.agentLooks
-        : part.proposer.kind === "program"
-          ? commandRequestWords.firingOwn
-          : commandRequestWords.continuesTask
-      : null,
+        : pairing
+          ? part.proposer.kind === "run"
+            ? "Pairing this Mac continues the task."
+            : null
+          : part.proposer.kind === "program"
+            ? commandRequestWords.firingOwn
+            : commandRequestWords.continuesTask,
     gives: part.gives === null ? null : outsideProse(part.gives).replace(/\n/gu, " "),
     agentWords: part.agentReason
       ? {
@@ -285,7 +308,9 @@ export function commandRequestView(
           text: outsideProse(part.agentReason),
         }
       : null,
-    rowsHeading: `Proposed by ${who(part.proposer)} “${outsideName(part.proposer.name)}”, exactly as it would run`,
+    rowsHeading: pairing
+      ? "Requested pairing"
+      : `Proposed by ${who(part.proposer)} “${outsideName(part.proposer.name)}”, exactly as it would run`,
     rows: commandReviewRows(part.command, part.notes ?? []).map((row) => ({
       ...row,
       meaning: meaningOf(row.path, row.value),
@@ -293,13 +318,17 @@ export function commandRequestView(
     personOnly,
     state,
     line:
-      pending && personOnly
-        ? personOnly.screen
-          ? commandRequestWords.personOnly
-          : commandRequestWords.noScreen
-        : reportedOutcome
-          ? outsideProse(reportedOutcome)
-          : commandRequestWords[state],
+      pending && pairing
+        ? goal?.success
+          ? "Open this request on the selected Mac and choose Add this Mac. Have your iPhone and a USB cable ready."
+          : "This pairing request is out of date. Decline it and ask the agent to try again."
+        : pending && personOnly
+          ? personOnly.screen
+            ? commandRequestWords.personOnly
+            : commandRequestWords.noScreen
+          : reportedOutcome
+            ? outsideProse(reportedOutcome)
+            : commandRequestWords[state],
     approve: pending && !personOnly ? { label: commandRequestWords.approve } : null,
     doneMyself: pending && personOnly?.screen ? { label: commandRequestWords.doneMyself } : null,
     decline: pending ? { label: commandRequestWords.decline } : null,

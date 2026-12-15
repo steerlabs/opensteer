@@ -37,6 +37,7 @@ import {
   completePluginWebhookSetup,
   confirmPluginWebhookRemoval,
   setPluginAccess,
+  setPluginAccountAccess,
   startPluginWorkflow,
   stopPluginWorkflow,
   unlinkPluginAccount,
@@ -274,8 +275,8 @@ function AccessSection({ data }: { readonly data: InstalledPluginView }) {
   const choice = pluginAccessChoices.find(({ value }) => value === current)!;
   const selected = data.plugin.accountAccess;
   const accounts = accountAccessRows(linkedUserAccounts(data), selected);
-  const saveAccounts = (next: typeof selected | null) =>
-    action.run("accounts", () => setPluginAccess(hostClient, data.plugin.id, "all", next));
+  const saveAccounts = (next: NonNullable<typeof selected> | null) =>
+    action.run("accounts", () => setPluginAccountAccess(hostClient, data, next));
   return (
     <section className="settings-group">
       <h2 className="settings-group__title">Agent access</h2>

@@ -1,3 +1,4 @@
+import { AllowedModelsSchema } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import {
   commandRow,
@@ -11,6 +12,34 @@ import {
   proposedCommand,
   titleFirst,
 } from "./requests.js";
+
+it("explains model limits and selected plugin account permissions independently", () => {
+  const remember = { type: "execution.preferences.remember" as const, idempotencyKey: "test" };
+  expect(
+    commandGives(
+      { ...remember, allowedModels: AllowedModelsSchema.parse([{ providerId: "openai" }]) },
+      0,
+    ),
+  ).toContain("listed models");
+  expect(commandGives({ ...remember, allowedModels: null }, 0)).toContain("all available models");
+  const access = {
+    type: "plugins.access.set" as const,
+    idempotencyKey: "test",
+    pluginId: "mail",
+    access: "all" as const,
+  };
+  expect(commandGives({ ...access, accountAccess: null }, 1)).toContain("future");
+  expect(commandGives({ ...access, accountAccess: [] }, 1)).toContain("without access");
+  expect(
+    commandGives({ ...access, accountAccess: [{ accountId: "acc_work", access: "read" }] }, 1),
+  ).toContain("only read");
+  expect(
+    commandGives(
+      { ...access, accountAccess: [{ accountId: "acc_work", access: "read-write" }] },
+      1,
+    ),
+  ).toContain("make changes");
+});
 
 describe("a command Request's title (X3)", () => {
   it("keeps the Home's sentence whole and cuts only what follows", () => {

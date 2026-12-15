@@ -3,6 +3,8 @@ import {
   isPhoneDisplayDefinitionId,
   runnerRunsItsDeployment,
   type DeviceFacts,
+  type DeviceId,
+  type RunnerId,
 } from "@opensteer/core";
 import {
   macSessionProblem,
@@ -484,6 +486,77 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
 /** Whether any connected computer can serve this module right now. */
 export function machineModuleIsRoutable(readiness: RunnerModuleReadiness | undefined): boolean {
   return readiness !== undefined && readiness !== "unavailable";
+}
+
+/** One view of a phone's assigned Macs for Devices and agent reads. Only the
+ * current generation for each Mac can report readiness or standby presence. */
+export function projectDeviceDrivers(
+  deviceId: DeviceId,
+  bindings: readonly import("@opensteer/database").DeviceDriverRecord[],
+  hub: Partial<
+    Pick<
+      import("../computer-apps/computer-app-hub.js").ComputerAppHub,
+      "activeScreenRunnerId" | "screenDriverLiveState"
+    >
+  >,
+  name: (id: RunnerId) => string | undefined,
+) {
+  const self =
+    bindings.find((binding) => binding.role === "self" && !binding.detachedAt) ??
+    bindings.find((binding) => binding.role === "self");
+  const screens = bindings.filter((binding) => binding.role === "screen");
+  const attached = screens.filter((binding) => !binding.detachedAt);
+  const active = hub.activeScreenRunnerId?.(deviceId);
+  const screenDriver = attached.find((binding) => binding.runnerId === active) ?? attached[0];
+  const primary = screenDriver ?? screens.sort((a, b) => b.generation - a.generation)[0];
+  const visible = attached.length ? attached : primary ? [primary] : [];
+  const screenDrivers = visible
+    .sort(
+      (a, b) =>
+        Number(b.runnerId === active) - Number(a.runnerId === active) ||
+        a.generation - b.generation,
+    )
+    .slice(0, 16)
+    .flatMap(({ runnerId, generation, detachedAt }) => {
+      const live = hub.screenDriverLiveState?.(deviceId, runnerId, generation);
+      if (!live) return [];
+      return [
+        {
+          runnerId,
+          runnerName: name(runnerId) ?? "Computer",
+          generation,
+          attached: detachedAt === null,
+          active: detachedAt === null && live.active,
+          online: live.online,
+          transport: live.transport,
+          ...(detachedAt === null && live.standbyPresent !== undefined
+            ? { standbyPresent: live.standbyPresent }
+            : {}),
+          ...(live.availability ? { availability: live.availability } : {}),
+        },
+      ];
+    });
+  const drivers = [self, primary].flatMap((binding) =>
+    binding
+      ? [
+          {
+            role: binding.role,
+            runnerId: binding.runnerId,
+            generation: binding.generation,
+            attached: binding.detachedAt === null,
+            runnerName: name(binding.runnerId) ?? "Computer",
+          },
+        ]
+      : [],
+  );
+  return {
+    screenDriver,
+    view: {
+      selfRunnerId: self?.detachedAt === null ? self.runnerId : null,
+      drivers,
+      ...(screenDrivers.length ? { screenDrivers } : {}),
+    },
+  };
 }
 
 export interface MachineDeviceInput {

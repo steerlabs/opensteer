@@ -318,6 +318,8 @@ export class CommandRequestStore {
     readonly ownerUserId: UserId;
     readonly type: string;
     readonly argumentsDigest: string;
+    /** A replayed result can outlive its effect. Check it before resolving any waiting task. */
+    readonly stillCurrent?: (transaction: Kysely<DatabaseSchema>) => Promise<boolean>;
   }): Promise<readonly RequestId[]> {
     return commitPersonalMutation(this.#database, async (transaction) => {
       const matching = () =>
@@ -334,6 +336,7 @@ export class CommandRequestStore {
       const rows = await matching().selectAll().orderBy("id").forNoKeyUpdate().execute();
       const now = this.#now();
       const settled: RequestId[] = [];
+      if (input.stillCurrent && !(await input.stillCurrent(transaction))) return settled;
       for (const row of rows) {
         const part = CommandRequestPartSchema.parse(row.command);
         const done = await transaction

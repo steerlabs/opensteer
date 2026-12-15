@@ -3,6 +3,8 @@ import { sql, type Kysely } from "kysely";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import {
   agentWorkIdleMs,
+  createId,
+  RequestIdSchema,
   isRaisedBeforeEffect,
   OpensteerError,
   raisedBeforeEffect,
@@ -31,6 +33,7 @@ import {
 import {
   describeStore,
   pendingEvent,
+  testRunnerDescriptor,
   type StoreFixture,
 } from "@opensteer/database/test-support/store";
 import { hostApi, type HostApiCommand, type HostApiServerContext } from "@opensteer/protocol";
@@ -1805,6 +1808,157 @@ describeStore("command Requests at the Home", (it) => {
       status: "done-by-person",
       requestId: mine,
     });
+  });
+
+  it("resolves an existing iPhone request only when the requested Mac really attached it", async ({
+    storeFixture,
+  }) => {
+    const { f, store, run, door, context, service, approve, registry } = await setup(storeFixture);
+    await storeFixture.enablePersonalRemoteAccess();
+    const mac = async (name: string) => {
+      const runnerId = createId("runner");
+      const token = randomUUID();
+      await store.createRunnerEnrollment({
+        allowedModules: ["browser", "integrations"],
+        createdBy: f.userId,
+        expiresAt: new Date(Date.now() + 60_000),
+        id: token,
+        idempotencyKey: token,
+        name,
+        requestFingerprint: token,
+        runnerKind: "local",
+        tokenHash: token,
+      });
+      const connection = await store.enrollRunnerConnection({
+        descriptor: {
+          ...testRunnerDescriptor({
+            runnerId,
+            runnerKind: "local",
+            name,
+            environmentId: createId("environment"),
+            modules: { integrations: { platform: "darwin", screenDrivers: 1 } },
+          }),
+          device: { platform: "macos", form: "desktop", app: "opensteer" },
+        },
+        enrollmentTokenHash: token,
+        publicKeyPem: `test-key-${token}`,
+        publicKeyFingerprint: `test-fingerprint-${token}`,
+      });
+      return {
+        driverRunnerId: runnerId,
+        driverConnectionGeneration: connection.connectionGeneration,
+      };
+    };
+    const first = await mac("First Mac");
+    const other = await mac("Other Mac");
+    const actor = { userId: f.userId, sessionId: context.session!.id };
+    const identityHash = "a".repeat(64);
+    const phone = await store.attachIphoneScreen({
+      ...actor,
+      ...first,
+      identityHash,
+      idempotencyKey: randomUUID(),
+      negotiatedScreenDrivers: 1,
+      target: { kind: "new", name: "Duo" },
+    });
+    const type = "iphone.screen.attach" as const;
+    const target = { kind: "existing" as const, deviceId: phone.deviceId };
+    const ask = (runner = other.driverRunnerId) =>
+      dispatchCommand(
+        run,
+        {
+          type,
+          driverRunnerId: runner,
+          target,
+          idempotencyKey: randomUUID(),
+        } as HostApiCommand,
+        door(run),
+      );
+    await expect(ask(first.driverRunnerId)).rejects.toMatchObject({ code: "conflict" });
+    await expect(ask(createId("runner"))).rejects.toMatchObject({ code: "conflict" });
+    const proposed = await ask();
+    if (proposed.status !== "pending") throw new Error("Expected a pairing proposal");
+    const request = () => store.requests.get(proposed.requestId as never);
+    const third = await mac("Third Mac");
+    const separate = await ask(third.driverRunnerId);
+    if (separate.status !== "pending") throw new Error("Expected a distinct proposal");
+    expect(separate.requestId).not.toBe(proposed.requestId);
+    const pending = (await request())!;
+    expect(pending.command?.sentence).toContain("Other Mac");
+    expect(pending.command?.secretPaths).toContain("identityHash");
+    expect(pending.command?.command).toEqual({
+      type,
+      target,
+      driverRunnerId: other.driverRunnerId,
+    });
+    expect(storedProposal(pending.command!)).toMatchObject({ type, target });
+    await expect(approve(proposed.requestId, {})).rejects.toMatchObject({
+      reason: "command-needs-person-screen",
+    });
+    const attach = {
+      type,
+      idempotencyKey: randomUUID(),
+      driverRunnerId: other.driverRunnerId,
+      identityHash,
+      target: { ...target, expectedGeneration: phone.generation },
+    };
+    const personDoor = {
+      registry: {
+        ...registry,
+        [type]: {
+          accepts: "person",
+          run: async (_person: PersonActor, c: typeof attach) => ({
+            type,
+            ...(await store.attachIphoneScreen({
+              ...actor,
+              ...other,
+              ...c,
+              negotiatedScreenDrivers: 1,
+            })),
+          }),
+        },
+      } as CommandRegistry,
+      afterPerson: (
+        person: PersonActor,
+        c: HostApiCommand,
+        result: import("@opensteer/protocol").HostApiCommandOutput,
+      ) => service.settleDoneByPerson(person.userId, c, result),
+    };
+    const pair = (command: typeof attach) =>
+      dispatchCommand(personActor(context), command, personDoor, context);
+    await expect(
+      pair({ ...attach, identityHash: "b".repeat(64), idempotencyKey: randomUUID() }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect((await request())?.status).toBe("pending");
+    const paired = await pair(attach);
+    if (paired.type !== type) throw new Error("Expected a pairing");
+    expect(commandContinuation((await request())!)).toMatch(/did what you proposed themselves/u);
+    const thirdRequestId = RequestIdSchema.parse(separate.requestId);
+    expect((await store.requests.get(thirdRequestId))?.status).toBe("pending");
+    // A legacy client's self-report cannot imply a physical pairing.
+    await service.decline({
+      requestId: thirdRequestId,
+      expectedRevision: (await store.requests.revision(thirdRequestId))!,
+      resolvedBy: f.userId,
+      response: { kind: "form", answers: { decision: ["done-myself"] } },
+    });
+    expect((await store.requests.get(thirdRequestId))?.response).toMatchObject({
+      answers: { decision: ["decline"] },
+    });
+
+    await store.detachIphoneScreen({
+      ...actor,
+      idempotencyKey: randomUUID(),
+      deviceId: paired.deviceId,
+      driverRunnerId: other.driverRunnerId,
+      expectedGeneration: paired.generation,
+    });
+    const again = await ask();
+    if (again.status !== "pending") throw new Error("Expected a new pairing proposal");
+    await pair(attach);
+    expect((await store.requests.get(again.requestId as never))?.status).toBe("pending");
+    await pair({ ...attach, idempotencyKey: randomUUID() });
+    expect((await store.requests.get(again.requestId as never))?.status).toBe("fulfilled");
   });
 
   it("cleans every name it writes into its own sentences, so none reads as the Home's words", async ({

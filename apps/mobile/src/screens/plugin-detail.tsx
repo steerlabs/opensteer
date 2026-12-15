@@ -32,6 +32,7 @@ import {
   completePluginWebhookSetup,
   confirmPluginWebhookRemoval,
   setPluginAccess,
+  setPluginAccountAccess,
   startPluginWorkflow,
   stopPluginWorkflow,
   unlinkPluginAccount,
@@ -245,8 +246,8 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
   const canEditAccounts = host.pluginAccountAccessAvailable?.();
   const selected = canEditAccounts ? plugin.accountAccess : undefined;
   const accountRows = canEditAccounts ? accountAccessRows(linkedUserAccounts(data), selected) : [];
-  const saveAccounts = (next: typeof selected | null) =>
-    action.run("accounts", () => setPluginAccess(host, plugin.id, "all", next));
+  const saveAccounts = (next: NonNullable<typeof selected> | null) =>
+    action.run("accounts", () => setPluginAccountAccess(host, data, next));
   const sections: NativeSettingsSection[] = [
     ...readFailure,
     {

@@ -3,6 +3,9 @@ import { PrincipalIdSchema } from "@opensteer/channel-core";
 import {
   OpensteerError,
   PersonalSettingsSchema,
+  ExecutionPreferencesSchema,
+  QuietTaskDaysSchema,
+  defaultQuietTaskDays,
   emptyExecutionPreferences,
   type ComputerFolder,
   type UserId,
@@ -53,12 +56,29 @@ export async function initializePersonalSettings(
   return (inserted.numInsertedOrUpdatedRows ?? 0n) > 0n;
 }
 
+function settingsRow(database: Kysely<DatabaseSchema>) {
+  return database.selectFrom("personalSettings").selectAll().where("singletonKey", "=", "personal");
+}
+
 export async function findPersonalSettings(database: Kysely<DatabaseSchema>) {
-  const row = await database
-    .selectFrom("personalSettings")
-    .selectAll()
-    .where("singletonKey", "=", "personal")
-    .executeTakeFirst();
+  return settingsOf(await settingsRow(database).executeTakeFirst());
+}
+
+/** One snapshot for the Settings resource and the agent's permitted settings view. */
+export async function readPersonalSettings(database: Kysely<DatabaseSchema>, owner: UserId) {
+  const row = await settingsRow(database).where("ownerId", "=", owner).executeTakeFirst();
+  return {
+    settings: settingsOf(row),
+    executionPreferences: row
+      ? ExecutionPreferencesSchema.parse(row.executionPreferences)
+      : emptyExecutionPreferences,
+    quietTaskDays: QuietTaskDaysSchema.catch(defaultQuietTaskDays).parse(row?.quietTaskDays),
+  };
+}
+
+function settingsOf(
+  row: import("kysely").Selectable<DatabaseSchema["personalSettings"]> | undefined,
+) {
   return row
     ? PersonalSettingsSchema.parse({
         idleCompactionPolicy: row.idleCompactionPolicy,

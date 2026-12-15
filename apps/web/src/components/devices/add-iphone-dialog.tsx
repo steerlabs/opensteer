@@ -76,7 +76,7 @@ export function AddIphoneDialog({
   const decision = useRef<HTMLElement | null>(null);
   const nameId = useId();
 
-  // The setup the Mac resumes may be for another iPhone than the one asked about.
+  // An untargeted setup can resume a saved iPhone on this Mac.
   const target = status ? status.target : (existing ?? null);
   const again = target && target.kind !== "new" ? target : null;
   // From the iPhone's own page: its first screen, under the name it already has.

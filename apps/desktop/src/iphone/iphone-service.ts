@@ -556,14 +556,15 @@ export class IphoneService {
   async finishSetup(record: IphoneMapping): Promise<void> {
     await this.#release(record, true);
   }
-  async cancelSetup(record: IphoneMapping): Promise<void> {
+  async cancelSetup(record: IphoneMapping, refusal?: "different-phone"): Promise<void> {
     if (record.phase !== "reserved" && record.phase !== "pending-attach") return;
     await this.#wifiWork.get(record.udid);
     await (
       await this.#connect()
     ).request("setup.withdrawWifi", this.#privateBindingRef(record), empty);
     await this.#release(record, true);
-    if (record.phase === "reserved") await this.store.remove(record);
+    if (record.phase === "reserved" || refusal === "different-phone")
+      await this.store.remove(record);
     else await this.store.save({ ...record, wifiEnabledByOpensteer: false });
     this.#records = await this.store.records();
   }

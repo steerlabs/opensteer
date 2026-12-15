@@ -1342,6 +1342,7 @@ export class MockPlugins {
     const ready = plugin.requirements.every((r) => this.#readiness(plugin, r) === "usable");
     return {
       plugin: this.summary(plugin),
+      checksAccountAccess: true,
       requirements: plugin.requirements.map((r) => ({
         name: r.name,
         scope: r.scope,

@@ -2,6 +2,24 @@ import { describe, expect, it } from "vitest";
 import { commandInputSchemas } from "./commands.js";
 
 describe("a command's input schema (AD8)", () => {
+  it("lists the same narrow proposal and account scope the command parser accepts", () => {
+    const [attach] = commandInputSchemas("iphone.screen.attach");
+    expect(attach).toMatchObject({
+      properties: {
+        driverRunnerId: expect.anything(),
+        target: { properties: { kind: { const: "existing" }, deviceId: expect.anything() } },
+      },
+    });
+    expect(JSON.stringify(attach)).not.toMatch(/identityHash|expectedGeneration|idempotencyKey/u);
+    const [, edit] = commandInputSchemas("plugins.access.set");
+    expect(edit?.required).toEqual(
+      expect.arrayContaining(["accountAccess", "expectedAccountAccess"]),
+    );
+    expect(JSON.stringify(commandInputSchemas("plugins.access.set", [], true))).not.toContain(
+      "accountAccess",
+    );
+  });
+
   it("never shows a value only the person types, nested ones included", () => {
     for (const [type, secret] of [
       ["plugin.oauthApp.save", "clientSecret"],

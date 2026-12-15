@@ -36,11 +36,14 @@ export interface CommandReviewRow extends CommandReviewField {
 
 const labels: Readonly<Record<string, string>> = {
   accessMode: "Mode",
+  accountAccess: "Proposed account access",
+  expectedAccountAccess: "Account access when requested",
   agentConnectionId: "Connected agent",
   appId: "App",
   automationId: "Automation",
   connectionId: "Connected agent",
   deviceId: "Device",
+  driverRunnerId: "Mac",
   environmentId: "Computer",
   expectedRevision: "As of version",
   grant: "What it may use",
