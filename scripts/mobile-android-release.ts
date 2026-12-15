@@ -75,7 +75,7 @@ export function parseReleaseTag(tag: string) {
 
 // A promotion can submit an older commit with a higher Play versionCode. Legacy
 // tags have no ordering evidence, so bootstrap each track with a verified build.
-function latestTrackBinary(tags: readonly string[], track: Track) {
+export function latestTrackBinary(tags: readonly string[], track: Track) {
   const builds = tags
     .map(parseReleaseTag)
     .flatMap((record) =>

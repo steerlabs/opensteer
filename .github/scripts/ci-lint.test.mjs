@@ -49,3 +49,13 @@ test("the lint job runs every check it ran one after another", () => {
   );
   assert.equal(step.env.CI_EVENT, "${{ github.event_name }}");
 });
+
+test("checks a refreshed wire snapshot against the PR base in the full checkout", () => {
+  const checks = (files) =>
+    lintGroups("pull_request", files)
+      .policy.flat()
+      .includes("packages/protocol/src/personal-wire.test.ts");
+  assert.ok(checks(["packages/protocol/src/personal-wire.baseline.json"]));
+  assert.ok(checks(null));
+  assert.ok(!checks(["README.md"]));
+});

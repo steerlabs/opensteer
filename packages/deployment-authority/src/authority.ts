@@ -1,10 +1,4 @@
 import {
-  windowCompatibility,
-  type HostApiCompatibility,
-  type ServedApiVersions,
-} from "./released-api.js";
-export type { HostApiCompatibility, ServedApiVersions } from "./released-api.js";
-import {
   CanonicalOriginSchema,
   DeploymentIdSchema,
   DeploymentKindSchema,
@@ -46,18 +40,37 @@ export const HostBootstrapMethodSchema = z.enum([
 ]);
 export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
 
+/** The inclusive API window an app or Home understands. */
+export interface ServedApiVersions {
+  readonly minimum: number;
+  readonly current: number;
+}
+
+/** Whether this tree can speak to the Host that served a descriptor. */
+export type HostApiCompatibility = "client-too-old" | "compatible" | "host-too-old";
+
+export function windowCompatibility(
+  home: ServedApiVersions,
+  app: ServedApiVersions,
+): HostApiCompatibility {
+  if (home.current < app.minimum) return "host-too-old";
+  if (home.minimum > app.current) return "client-too-old";
+  return "compatible";
+}
+
 /**
  * The newest personal Host API this tree speaks. Apps and Homes advertise the same
  * kind of window. If they overlap, both speak the lower of their current versions.
- * Announce new features with Host capabilities. An app talking to an older Home
- * may use features beyond the negotiated version only when the Home advertises them.
+ * Keep both numbers unchanged for routine releases. Announce new features
+ * with Host capabilities. Use a feature beyond the negotiated version only
+ * when the Home advertises it.
  */
 export const hostApiVersion = 80;
 /**
  * The oldest API this tree speaks as either an app or a Home. Additive changes
  * never move this floor. Ship a breaking change over two releases (expand, then
- * contract). First support both forms, then retire the old form only after no
- * live release needs it. Check released-api.ts before moving the floor.
+ * contract). Keep the oldest supported API available even after all stores
+ * list a newer release. See docs/releases.md before retiring a protocol.
  */
 export const minimumHostApiVersion = 80;
 /**

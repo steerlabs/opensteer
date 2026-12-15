@@ -11,7 +11,7 @@
  */
 export const releaseGating = {
   changes: "Plans every other job; a full run must select them all.",
-  lint: "Formatting, lint, quarantine expiry and the published Stable personal API floor.",
+  lint: "Formatting, lint, quarantine expiry and compatibility with supported apps and Homes.",
   "build-types": "Typechecks every package the release builds.",
   build: "Builds the packages in the Mac app and the Account image.",
   tests: "Unit tests of the Host, Runner, web client and Account.",

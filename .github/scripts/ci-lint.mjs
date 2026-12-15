@@ -32,6 +32,12 @@ export function lintGroups(event, changed, isFile = () => true) {
       node("--test", "scripts/security/casa-readiness-check.test.mjs"),
       node("scripts/security/casa-readiness-check.mjs"),
       node(".github/scripts/ci-released-api.mjs"),
+      // Only lint has both parents of the PR merge. Check a refreshed wire
+      // snapshot against the base branch before accepting it as the new contract.
+      ...(event === "pull_request" &&
+      (!changed || changed.includes("packages/protocol/src/personal-wire.baseline.json"))
+        ? [["pnpm", "exec", "vitest", "run", "packages/protocol/src/personal-wire.test.ts"]]
+        : []),
       ["pnpm", "exec", "tsx", "scripts/quarantine.ts"],
       ["pnpm", "exec", "tsx", "scripts/account-wire.ts"],
       // Prose guards: docs-only changes run no test lane, so lint carries them.

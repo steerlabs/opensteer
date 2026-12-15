@@ -43,13 +43,17 @@ it("executes a private task through the real Host and Runner with a fake Codex e
     });
     if (!created.ok) throw new Error(`Task admission failed: ${created.error.message}`);
     if (created.data.type !== "thread.create") throw new Error("Wrong task command receipt");
-    const sent = await runtime.api["commands.dispatch"]({
-      type: "thread.sendMessage",
-      threadId: created.data.thread.id,
-      idempotencyKey: crypto.randomUUID(),
-      delivery: "queue",
-      content: [{ type: "text", text: "Say Done." }],
-    });
+    const threadId = created.data.thread.id;
+    const sendKey = crypto.randomUUID();
+    const send = () =>
+      owned.runtime.api["commands.dispatch"]({
+        type: "thread.sendMessage",
+        threadId,
+        idempotencyKey: sendKey,
+        delivery: "queue",
+        content: [{ type: "text", text: "Say Done." }],
+      });
+    const sent = await send();
     if (!sent.ok || sent.data.type !== "thread.sendMessage")
       throw new Error("Task input was not admitted");
     const turn = await runtime.waitForInput(sent.data.message.id, AbortSignal.timeout(15000));
@@ -83,9 +87,15 @@ it("executes a private task through the real Host and Runner with a fake Codex e
     const previousHost = runtime.host;
     await runtime.restartHost();
     expect(runtime.host).not.toBe(previousHost);
+    // Simulate the sender losing its acknowledgement and retrying after the Home restarts.
+    // The previous boot's receipt must survive, even after the input ran to completion.
+    expect(await send()).toMatchObject({
+      ok: true,
+      data: { type: "thread.sendMessage", message: { id: sent.data.message.id } },
+    });
     const followup = await runtime.api["commands.dispatch"]({
       type: "thread.sendMessage",
-      threadId: created.data.thread.id,
+      threadId,
       idempotencyKey: crypto.randomUUID(),
       delivery: "queue",
       content: [{ type: "text", text: "Say Done again." }],
