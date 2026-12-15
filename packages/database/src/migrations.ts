@@ -1704,6 +1704,9 @@ async function migrateRegisteredLineage(
   }
   // Kysely has no hook as a migration starts: each pending one says so before its own body.
   const pending = migrationNames.filter((name) => !appliedNames.has(name)).sort();
+  if (hasAppliedMigrations && pending.length === 0) {
+    return { results: [] };
+  }
   const migrations = await provider.getMigrations();
   const announced: MigrationProvider = beforeMigration
     ? {

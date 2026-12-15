@@ -67,7 +67,7 @@ function useUiState(enabled = true) {
   return useSettingsRead(
     async () => (enabled ? unwrapRpcResult(await hostClient.rpc["ui.get"]({})) : null),
     enabled ? "ui-builds" : "ui-builds:off",
-    false,
+    true,
     undefined,
     "interface builds",
     enabled ? "settings" : undefined,
@@ -549,15 +549,16 @@ export function InterfaceGroup() {
           (b) => b.buildId === state.restoreBuildId && !b.draft && reviewableBuild(b, state),
         )
       : undefined;
+  const readyFresh = read.status === "ready" ? !read.stale && !read.refreshing : Boolean(read.data);
   // A native Restore request opens the ordinary review once, for that exact version only.
   // A stale link, a new draft or a changed selection can never activate a build.
   useEffect(() => {
-    if (!state || !standardDesktopWindow()) return;
+    if (!state || !standardDesktopWindow() || !readyFresh) return;
     const requested = new URLSearchParams(location.search).get("restoreInterface");
     if (!requested) return;
     if (restore && requested === restore.buildId) setReview(selection("web", state, restore));
     navigate(settingsPath, { replace: true });
-  }, [location.search, state, restore, navigate]);
+  }, [location.search, state, restore, navigate, readyFresh]);
   if (!data)
     return read.error ? (
       <>

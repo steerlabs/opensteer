@@ -28,6 +28,7 @@ import {
   conversationTurnRevealing,
   executionComputerForEnvironment,
   groupTranscriptEntries,
+  isPlacementPending,
   passwordsSetupOffer,
   incomingTranscriptMessages,
   observedPosition,
@@ -67,7 +68,7 @@ import {
 import { computerUseNowSummary, threadComputerUseNow } from "@opensteer/client/integrations";
 import type { BrowserPageContentPart, TabId } from "@opensteer/core";
 import { taskComputerRemovedSentence } from "@opensteer/core";
-import { useHostSelector, useWaitingInputs } from "@opensteer/client/react";
+import { useClientConnection, useHostSelector, useWaitingInputs } from "@opensteer/client/react";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { conversationActions } from "./conversation-actions.js";
 import {
@@ -355,6 +356,14 @@ function selectThreadPane(snapshot: HostSnapshot, threadId: string) {
         ? snapshot.personalSettings?.voiceHistories?.find(({ id }) => id === threadId)?.createdAt
         : undefined,
     environments: snapshot.environments,
+    executionResourcesLoaded:
+      snapshot.loadedResources.includes("environment") &&
+      snapshot.loadedResources.includes("harness") &&
+      snapshot.loadedResources.includes("harness-catalog"),
+    executionResourcesUnreadable:
+      snapshot.unreadableResources?.some(
+        (kind) => kind === "environment" || kind === "harness" || kind === "harness-catalog",
+      ) === true,
     harnesses: snapshot.harnesses,
     machines: snapshot.machines,
     removedDevices: snapshot.removedDevices,
@@ -422,6 +431,9 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   // the bar.
   const headerHeight = useHeaderHeight();
   const { snapshot } = props;
+  const connectionState = useClientConnection(props.hostClient.connection ?? null);
+  const reconnecting =
+    connectionState?.phase === "connecting" || connectionState?.phase === "recovering";
   const viewerUserId = snapshot.user?.id ?? null;
   const listRef = useRef<FlatList<TranscriptItem>>(null);
   // Whether the list follows the newest entry, and where it stood when last read or moved.
@@ -1947,13 +1959,28 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   readOnly={thread.status === "archived"}
                   drafts={client.drafts}
                   driverKind={placement?.driverKind}
-                  executionBlockedReason={
-                    placement === null
-                      ? "This AI account is no longer here."
-                      : !placement.available
-                        ? placement.detail
-                        : null
-                  }
+                  {...(() => {
+                    const pending = isPlacementPending({
+                      placement,
+                      reconnecting,
+                      resourcesLoaded: snapshot.executionResourcesLoaded,
+                      resourcesUnreadable: snapshot.executionResourcesUnreadable,
+                      selectionEnvironmentId: thread.environmentId,
+                    });
+                    return {
+                      computerPending:
+                        !snapshot.executionResourcesLoaded &&
+                        !snapshot.executionResourcesUnreadable,
+                      executionBlockedReason: pending
+                        ? null
+                        : placement === null
+                          ? "This AI account is no longer here."
+                          : !placement.available
+                            ? placement.detail
+                            : null,
+                      executionPending: pending,
+                    };
+                  })()}
                   engineName={placement?.engineName ?? thread.harnessLabel}
                   usageNotice={usageNotice}
                   highlightRequestId={props.requestId}

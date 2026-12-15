@@ -1418,6 +1418,12 @@ label.action-row input {
   color: var(--red);
 }
 
+/* A choice whose computer or catalog is still starting up or probing: calm and
+   muted, never painted as an error. */
+.exec-pill.is-pending {
+  color: var(--muted);
+}
+
 .exec-pill__label {
   min-width: 0;
   max-width: 13rem;

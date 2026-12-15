@@ -1092,6 +1092,159 @@ describe("HarnessRegistry with an installed engine missing", () => {
   });
 });
 
+describe("HarnessRegistry tryPrepareFast close lifecycle", () => {
+  it("aborts and awaits tryPrepareFast on close() without calling inspect() afterward", async () => {
+    const started = Promise.withResolvers<AbortSignal>();
+    const release = Promise.withResolvers<boolean>();
+    const inspectSpy = vi.fn(async () => ({ models: [model], status: "ready" as const }));
+    const prepareSpy = vi.fn(async () => undefined);
+    const registry = new HarnessRegistry();
+    registry.registerDriver(
+      driver({
+        inspect: inspectSpy,
+        prepare: prepareSpy,
+        tryPrepareFast: async (context) => {
+          started.resolve(context.signal);
+          return release.promise;
+        },
+      }),
+      { status: "runtime-check" },
+    );
+    registry.configureInstance(definition);
+
+    const inspection = inspect(registry);
+    const fastSignal = await started.promise;
+    expect(fastSignal.aborted).toBe(false);
+
+    let closeResolved = false;
+    const closing = registry.close().then(() => {
+      closeResolved = true;
+    });
+    await nextTask();
+    expect(fastSignal.aborted).toBe(true);
+    expect(closeResolved).toBe(false);
+
+    release.resolve(true);
+    await closing;
+    await expect(inspection).rejects.toThrow("Harness registry is closed");
+    expect(inspectSpy).not.toHaveBeenCalled();
+    expect(prepareSpy).not.toHaveBeenCalled();
+  });
+
+  it("never starts fallback prepare() when close() interrupts tryPrepareFast returning false", async () => {
+    const started = Promise.withResolvers<AbortSignal>();
+    const release = Promise.withResolvers<boolean>();
+    const prepareSpy = vi.fn(async () => undefined);
+    const registry = new HarnessRegistry();
+    registry.registerDriver(
+      driver({
+        inspect: async () => ({ models: [model], status: "ready" }),
+        prepare: prepareSpy,
+        tryPrepareFast: async (context) => {
+          started.resolve(context.signal);
+          return release.promise;
+        },
+      }),
+      { status: "runtime-check" },
+    );
+    registry.configureInstance(definition);
+
+    const inspection = inspect(registry);
+    const fastSignal = await started.promise;
+    const closing = registry.close();
+    await nextTask();
+    expect(fastSignal.aborted).toBe(true);
+
+    release.resolve(false);
+    await closing;
+    await expect(inspection).rejects.toThrow("Harness registry is closed");
+    expect(prepareSpy).not.toHaveBeenCalled();
+  });
+
+  it("awaits a retiring tryPrepareFast() in close() when its profile was removed first (H5)", async () => {
+    const started = Promise.withResolvers<AbortSignal>();
+    const release = Promise.withResolvers<boolean>();
+    const registry = new HarnessRegistry();
+    registry.registerDriver(
+      driver({
+        inspect: async () => ({ models: [model], status: "ready" }),
+        prepare: async () => undefined,
+        tryPrepareFast: async (context) => {
+          started.resolve(context.signal);
+          return release.promise;
+        },
+      }),
+      { status: "runtime-check" },
+    );
+    registry.configureInstance(definition);
+
+    const inspection = inspect(registry);
+    const fastSignal = await started.promise;
+    const removal = registry.removeInstance(definition.id);
+    await nextTask();
+    expect(fastSignal.aborted).toBe(true);
+
+    let closeResolved = false;
+    const closing = registry.close().then(() => {
+      closeResolved = true;
+    });
+    await nextTask();
+    expect(closeResolved).toBe(false);
+
+    release.resolve(true);
+    await Promise.all([removal, closing]);
+    await expect(inspection).rejects.toThrow(/closed|superseded/i);
+  });
+
+  it("rejects a removed profile's pending inspection when a shared tryPrepareFast() completes (H5)", async () => {
+    const secondDefinition: HarnessInstanceDefinition = {
+      ...definition,
+      id: createId("harnessInstance"),
+      name: "Second profile",
+    };
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<boolean>();
+    const inspectedIds: string[] = [];
+    const registry = new HarnessRegistry();
+    registry.registerDriver(
+      driver({
+        preparationKey: () => "shared-prep-key",
+        inspect: async (context) => {
+          inspectedIds.push(context.providerState.continuationKey);
+          return { models: [model], status: "ready" };
+        },
+        prepare: async () => undefined,
+        tryPrepareFast: async () => {
+          started.resolve();
+          return release.promise;
+        },
+      }),
+      { status: "runtime-check" },
+    );
+    registry.configureInstance(definition);
+    registry.configureInstance(secondDefinition);
+
+    const firstInspection = inspect(registry, definition, undefined, {
+      ...testProviderState,
+      continuationKey: "first",
+    });
+    await started.promise;
+    const secondInspection = inspect(registry, secondDefinition, undefined, {
+      ...testProviderState,
+      continuationKey: "second",
+    });
+    await nextTask();
+    // Remove first profile while shared fast check is still pending; second remains active.
+    await registry.removeInstance(definition.id);
+    release.resolve(true);
+
+    await expect(firstInspection).rejects.toThrow(/superseded/i);
+    await expect(secondInspection).resolves.toMatchObject({ status: "ready" });
+    expect(inspectedIds).toEqual(["second"]);
+    await registry.close();
+  });
+});
+
 function driver(overrides: Partial<HarnessDriver>): HarnessDriver {
   return {
     accessModes: ThreadAccessModeSchema.options,

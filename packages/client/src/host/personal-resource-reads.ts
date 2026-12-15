@@ -28,11 +28,11 @@ const signalKinds: ReadonlySet<PersonalResourceKind> = new Set(pluginChangeResou
 export const inventoryReadCeilingBytes = personalResourceReadCeilingBytes;
 /**
  * The kinds a Runner's connection moves. The Host bumps them on every connect and disconnect; a
- * reread waits this long after the first such push, so a Runner that drops and comes back costs
- * one read of each rather than two. A first read, a new Host boot and an attach never wait. Tabs,
- * which people change, are read at once.
+ * reread waits this long after the first such push, so a burst of connect/inventory updates or a
+ * rapid flap coalesces into one read without adding multi-second startup lag. A first read, a new
+ * Host boot and an attach never wait. Tabs, which people change, are read at once.
  */
-export const runnerSettleMs = 2_000;
+export const runnerSettleMs = 150;
 const runnerKinds: ReadonlySet<PersonalResourceKind> = new Set([
   "machine",
   "environment",

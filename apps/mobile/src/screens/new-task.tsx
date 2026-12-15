@@ -834,6 +834,9 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       }}
       onRemoveQuote={noop}
       onSend={(selection, committedText) => void send(null, selection, committedText)}
+      reconnecting={phase === "connecting" || phase === "recovering"}
+      resourcesLoaded={snapshot.executionResourcesLoaded}
+      resourcesUnreadable={snapshot.executionResourcesUnreadable}
       pinned={
         sent === null && hold ? (
           <MainComputerHoldNotice
@@ -908,6 +911,8 @@ const savedHost: ReturnType<typeof selectNewTaskHost> = {
   agentHome: null,
   environments: [],
   executionPreferences: emptyExecutionPreferences,
+  executionResourcesLoaded: false,
+  executionResourcesUnreadable: false,
   harnesses: [],
   machines: [],
   mainComputer: undefined,
@@ -930,6 +935,14 @@ function selectNewTaskHost(snapshot: HostSnapshot) {
     agentHome: snapshot.personalSettings?.agentHome.path ?? null,
     environments: snapshot.environments,
     executionPreferences: snapshot.executionPreferences,
+    executionResourcesLoaded:
+      snapshot.loadedResources.includes("environment") &&
+      snapshot.loadedResources.includes("harness") &&
+      snapshot.loadedResources.includes("harness-catalog"),
+    executionResourcesUnreadable:
+      snapshot.unreadableResources?.some(
+        (kind) => kind === "environment" || kind === "harness" || kind === "harness-catalog",
+      ) === true,
     harnesses: snapshot.harnesses,
     machines: snapshot.machines,
     mainComputer: snapshot.mainComputer,
@@ -945,6 +958,8 @@ function sameNewTaskHost(
     left.agentHome === right.agentHome &&
     left.environments === right.environments &&
     left.executionPreferences === right.executionPreferences &&
+    left.executionResourcesLoaded === right.executionResourcesLoaded &&
+    left.executionResourcesUnreadable === right.executionResourcesUnreadable &&
     left.harnesses === right.harnesses &&
     left.machines === right.machines &&
     left.mainComputer === right.mainComputer

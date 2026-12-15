@@ -70,6 +70,7 @@ interface PreparationEntry {
   readonly controller: AbortController;
   readonly instanceIds: Set<HarnessInstanceId>;
   readonly key: string;
+  fastCheck?: Promise<boolean>;
   promise: Promise<void>;
   error?: unknown;
   status: "pending" | "ready" | "failed";
@@ -79,8 +80,9 @@ export class HarnessRegistry {
   readonly #drivers = new Map<HarnessId, RegisteredDriver>();
   readonly #instances = new Map<HarnessInstanceId, RegistryEntry>();
   readonly #preparations = new Map<string, PreparationEntry>();
+  readonly #retiringPreparations = new Set<Promise<void>>();
   readonly #preparationListeners = new Set<(instanceId: HarnessInstanceId) => void>();
-  readonly #installationResolver = new EngineInstallationResolver();
+  readonly #installationResolver: EngineInstallationResolver;
   readonly #log: HarnessLog | undefined;
   #closed = false;
   /**
@@ -90,7 +92,13 @@ export class HarnessRegistry {
    */
   #mutations: Promise<unknown> = Promise.resolve();
 
-  constructor(options: { readonly log?: HarnessLog } = {}) {
+  constructor(
+    options: {
+      readonly installationResolver?: EngineInstallationResolver;
+      readonly log?: HarnessLog;
+    } = {},
+  ) {
+    this.#installationResolver = options.installationResolver ?? new EngineInstallationResolver();
     this.#log = options.log;
   }
 
@@ -152,10 +160,11 @@ export class HarnessRegistry {
    * update. Versions are read again only when a copy changes on disk. Every
    * caller of `#runningDriver` awaits this first.
    */
-  async #chooseInstalled(registered: RegisteredDriver): Promise<void> {
+  async #chooseInstalled(registered: RegisteredDriver, signal?: AbortSignal): Promise<void> {
     const installed = registered.installed;
     const facts = installed?.update;
     if (!installed?.copies || !installed.version || !facts) return;
+    signal?.throwIfAborted();
     const paths = installed.copies();
     const key = (
       await Promise.all(
@@ -170,7 +179,10 @@ export class HarnessRegistry {
       await Promise.all(
         paths.map(async (path) => ({
           path,
-          version: await installed.version!(path).catch(() => undefined),
+          version: await installed.version!(path, signal).catch((error) => {
+            if (signal?.aborted) throw error;
+            return undefined;
+          }),
         })),
       )
     ).flatMap(({ path, version }) => (version ? [{ path, version }] : []));
@@ -200,10 +212,10 @@ export class HarnessRegistry {
    * The one line an engine shows when Opensteer's own copy runs the person's
    * sign-in because every copy of theirs is too old.
    */
-  async installationNotice(kind: HarnessId): Promise<string | undefined> {
+  async installationNotice(kind: HarnessId, signal?: AbortSignal): Promise<string | undefined> {
     const registered = this.#drivers.get(kind);
     if (!registered?.installed) return undefined;
-    await this.#chooseInstalled(registered);
+    await this.#chooseInstalled(registered, signal);
     const { choice, installed } = registered;
     if (!choice?.shipped || !installed.update || !installed.shippedVersion) return undefined;
     return `Using Opensteer’s own ${installed.update.executableName} ${installed.shippedVersion}: the one on this computer (${choice.newestFound}) is too old.`;
@@ -348,11 +360,29 @@ export class HarnessRegistry {
     );
   }
 
-  async driverInstallation(kind: HarnessId): Promise<ResolvedEngineInstallation | undefined> {
+  /**
+   * Fast local-only version check for an installed engine without querying package
+   * managers or remote registries. Uses the stat-keyed version cache so unchanged
+   * binaries answer in <1ms without spawning any subprocesses.
+   */
+  async driverLocalVersion(kind: HarnessId, signal?: AbortSignal): Promise<string | undefined> {
     const registered = this.#drivers.get(kind);
     const installed = registered?.installed;
     if (!registered || !installed?.update) return undefined;
-    const notice = await this.installationNotice(kind);
+    await this.#chooseInstalled(registered, signal);
+    const executable = registered.choice?.executable ?? installed.locate();
+    if (!executable) return undefined;
+    return this.#installationResolver.readVersion(executable, installed.update, signal);
+  }
+
+  async driverInstallation(
+    kind: HarnessId,
+    signal?: AbortSignal,
+  ): Promise<ResolvedEngineInstallation | undefined> {
+    const registered = this.#drivers.get(kind);
+    const installed = registered?.installed;
+    if (!registered || !installed?.update) return undefined;
+    const notice = await this.installationNotice(kind, signal);
     // The copy an update reaches: the one that runs, or, while Opensteer's own
     // runs instead, the one the person's terminal runs.
     const executable = registered.choice?.executable ?? installed.locate();
@@ -361,6 +391,7 @@ export class HarnessRegistry {
       executable,
       installed.update,
       installed.scope ?? "ambient",
+      signal,
     );
     if (!notice) return resolved;
     const detail = [notice, resolved.descriptor.detail].filter(Boolean).join(" ");
@@ -900,7 +931,7 @@ export class HarnessRegistry {
     workingDirectory: string,
     driver: HarnessDriver,
   ): Promise<PreparationEntry | undefined> {
-    return this.#serialize(() =>
+    const entry = await this.#serialize(() =>
       this.#prepareDefinitionLocked(
         definition,
         config,
@@ -910,6 +941,19 @@ export class HarnessRegistry {
         driver,
       ),
     );
+    if (entry?.fastCheck) {
+      await entry.fastCheck;
+      this.#assertOpen();
+      this.#assertConfiguredDefinitionMatches(definition, config);
+      if (this.#preparations.get(entry.key) !== entry || !entry.instanceIds.has(definition.id)) {
+        throw new OpensteerError({
+          code: "conflict",
+          message: `Harness instance ${definition.id} preparation was superseded`,
+          retryable: true,
+        });
+      }
+    }
+    return entry;
   }
 
   async #prepareDefinitionLocked(
@@ -958,6 +1002,7 @@ export class HarnessRegistry {
       preparation.instanceIds.delete(definition.id);
       if (preparation.instanceIds.size === 0) {
         retired.push(preparation);
+        this.#trackRetiringPreparation(preparation.promise);
         this.#preparations.delete(preparation.key);
         preparation.controller.abort(new Error("Harness preparation inputs changed"));
       }
@@ -982,31 +1027,75 @@ export class HarnessRegistry {
       promise: Promise.resolve(),
       status: "pending",
     };
-    entry.promise = Promise.resolve()
-      .then(() =>
-        prepare.call(driver, {
-          config,
-          environment,
-          providerState,
-          signal: controller.signal,
-          sourceId: definition.sourceId,
-          workingDirectory,
-        }),
-      )
-      .then(
-        () => {
-          if (this.#preparations.get(key) !== entry) return;
-          entry.status = "ready";
-          for (const instanceId of entry.instanceIds) this.#notifyPreparationSettled(instanceId);
-        },
-        (error: unknown) => {
-          if (this.#preparations.get(key) !== entry) return;
-          entry.error = error;
-          entry.status = "failed";
-          for (const instanceId of entry.instanceIds) this.#notifyPreparationSettled(instanceId);
-        },
-      );
+    const startFullPreparation = (): Promise<void> =>
+      Promise.resolve()
+        .then(() =>
+          prepare.call(driver, {
+            config,
+            environment,
+            providerState,
+            signal: controller.signal,
+            sourceId: definition.sourceId,
+            workingDirectory,
+          }),
+        )
+        .then(
+          () => {
+            if (this.#closed || this.#preparations.get(key) !== entry) return;
+            entry.status = "ready";
+            for (const instanceId of entry.instanceIds) this.#notifyPreparationSettled(instanceId);
+          },
+          (error: unknown) => {
+            if (this.#closed || this.#preparations.get(key) !== entry) return;
+            entry.error = error;
+            entry.status = "failed";
+            for (const instanceId of entry.instanceIds) this.#notifyPreparationSettled(instanceId);
+          },
+        );
+    // Insert the tracked entry before running either tryPrepareFast() or prepare()
+    // so close() / cancellation / superseding always abort its signal and await it.
     this.#preparations.set(key, entry);
+    if (driver.tryPrepareFast) {
+      const fastCheck = Promise.resolve()
+        .then(async () => {
+          if (this.#closed || controller.signal.aborted || this.#preparations.get(key) !== entry) {
+            return false;
+          }
+          const fastReady = await driver.tryPrepareFast!({
+            config,
+            environment,
+            providerState,
+            signal: controller.signal,
+            sourceId: definition.sourceId,
+            workingDirectory,
+          });
+          if (
+            !fastReady ||
+            this.#closed ||
+            controller.signal.aborted ||
+            this.#preparations.get(key) !== entry
+          ) {
+            return false;
+          }
+          entry.status = "ready";
+          return true;
+        })
+        .catch(() => false);
+      entry.fastCheck = fastCheck;
+      entry.promise = fastCheck.then((fastReady) => {
+        if (
+          fastReady ||
+          this.#closed ||
+          controller.signal.aborted ||
+          this.#preparations.get(key) !== entry
+        ) {
+          return;
+        }
+        return startFullPreparation();
+      });
+    } else {
+      entry.promise = startFullPreparation();
+    }
     return entry;
   }
 
@@ -1019,6 +1108,7 @@ export class HarnessRegistry {
       preparation.instanceIds.delete(instanceId);
       if (preparation.instanceIds.size === 0) {
         retired.push(preparation);
+        this.#trackRetiringPreparation(preparation.promise);
         this.#preparations.delete(preparation.key);
         preparation.controller.abort(new Error("Harness instance preparation was canceled"));
       }
@@ -1027,6 +1117,17 @@ export class HarnessRegistry {
     // Work held for the account waits on its preparation settling, and a
     // cancelled one has settled too.
     if (preparations.length > 0) this.#notifyPreparationSettled(instanceId);
+  }
+
+  #trackRetiringPreparation(promise: Promise<void>): void {
+    const tracked = promise.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#retiringPreparations.add(tracked);
+    void tracked.finally(() => {
+      this.#retiringPreparations.delete(tracked);
+    });
   }
 
   async close(): Promise<void> {
@@ -1038,7 +1139,10 @@ export class HarnessRegistry {
     for (const preparation of preparations) {
       preparation.controller.abort(new Error("Harness registry is closing"));
     }
-    await Promise.allSettled(preparations.map(({ promise }) => promise));
+    await Promise.allSettled([
+      ...preparations.map(({ promise }) => promise),
+      ...this.#retiringPreparations,
+    ]);
     const adapters = [...this.#instances.values()].flatMap((entry) =>
       entry.adapterPromise ? [entry.adapterPromise] : [],
     );

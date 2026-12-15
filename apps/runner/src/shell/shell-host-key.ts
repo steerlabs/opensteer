@@ -20,6 +20,11 @@ export async function prepareShellModule(options: {
   readonly platform?: NodeJS.Platform;
   readonly probeFullDiskAccess?: (binary: string) => Promise<boolean>;
   readonly runKeygen?: (binary: string, directory: string) => Promise<string>;
+  /**
+   * Skips the initial macOS Full Disk Access probe when the caller already probes
+   * it during Host handshake, eliminating a duplicate native helper spawn on boot.
+   */
+  readonly skipInitialFdaProbe?: boolean;
 }): Promise<PreparedShellModule | undefined> {
   const platform = options.platform ?? process.platform;
   if (platform !== "darwin" && platform !== "linux" && platform !== "win32") return undefined;
@@ -46,7 +51,7 @@ export async function prepareShellModule(options: {
   // has no such gate, and a key absent from the descriptor is how the Host
   // tells "no gate exists" apart from "the gate is closed".
   const fullDiskAccess =
-    platform === "darwin"
+    platform === "darwin" && !options.skipInitialFdaProbe
       ? await (options.probeFullDiskAccess ?? probeFullDiskAccess)(helperBinary)
       : undefined;
   return {

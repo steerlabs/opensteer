@@ -311,7 +311,11 @@ function PointComposer({
     snapshot,
     placements,
     executionPreferences,
+    executionResourcesLoaded = true,
+    executionResourcesUnreadable = false,
     localRunner = null,
+    reconnecting = false,
+    startingEnvironmentIds,
     createThreadAndSend,
     openHarnessAuthentication,
     refreshHarnessCatalog,
@@ -730,9 +734,13 @@ function PointComposer({
                 onRefresh={refreshHarnessCatalog}
                 placements={environmentPlacements}
                 preferences={executionPreferences}
+                reconnecting={reconnecting}
                 required={required}
+                resourcesLoaded={executionResourcesLoaded}
+                resourcesUnreadable={executionResourcesUnreadable}
                 returnFocusRef={field}
                 selection={selection}
+                startingEnvironmentIds={startingEnvironmentIds}
               />
             ) : queue ? (
               <span className="exec-summary point-queue">Queues after current work</span>

@@ -28,9 +28,16 @@ const StableVersionSchema = z
 const maximumArtifactBytes = 1 * 1_024 * 1_024 * 1_024;
 const maximumArchitectureHeaderBytes = 64 * 1_024;
 const maximumReleaseEntries = 8_192;
-const artifactVerificationConcurrency = 12;
+const artifactVerificationConcurrency = 24;
 
 const releaseVerifications = new Map<string, Promise<VerifiedPersonalRuntimeRelease>>();
+const verifiedReleaseCache = new Map<
+  string,
+  {
+    readonly fileFingerprints: ReadonlyMap<string, string>;
+    readonly release: VerifiedPersonalRuntimeRelease;
+  }
+>();
 
 /**
  * What each shipped engine's runtime is, in the manifest's own vocabulary: a
@@ -326,23 +333,36 @@ export async function readPersonalRuntimeRelease(
   );
   const expectedArchitecture = normalizeArchitecture(options.architecture ?? hostArchitecture());
   const cacheKey = [
+    directory,
     realDirectory,
     expectedOperatingSystem,
     expectedArchitecture,
     `${rootMetadata.dev}:${rootMetadata.ino}:${rootMetadata.mtimeMs}:${rootMetadata.ctimeMs}`,
     `${manifestMetadata.dev}:${manifestMetadata.ino}:${manifestMetadata.size}:${manifestMetadata.mtimeMs}:${manifestMetadata.ctimeMs}`,
   ].join("\0");
-  const cached = releaseVerifications.get(cacheKey);
-  if (cached) return cached;
+  const inFlight = releaseVerifications.get(cacheKey);
+  if (inFlight) return inFlight;
 
-  const verification = verifyPersonalRuntimeRelease(
-    directory,
-    realDirectory,
-    manifestPath,
-    expectedOperatingSystem,
-    expectedArchitecture,
-  ).finally(() => {
-    releaseVerifications.delete(cacheKey);
+  const verification = (async () => {
+    const remembered = verifiedReleaseCache.get(cacheKey);
+    if (remembered && (await releaseTreeUnchanged(directory, remembered.fileFingerprints))) {
+      return remembered.release;
+    }
+    verifiedReleaseCache.delete(cacheKey);
+    const verified = await verifyPersonalRuntimeRelease(
+      directory,
+      realDirectory,
+      manifestPath,
+      expectedOperatingSystem,
+      expectedArchitecture,
+    );
+    if (verifiedReleaseCache.size >= 16) verifiedReleaseCache.clear();
+    verifiedReleaseCache.set(cacheKey, verified);
+    return verified.release;
+  })().finally(() => {
+    if (releaseVerifications.get(cacheKey) === verification) {
+      releaseVerifications.delete(cacheKey);
+    }
   });
   releaseVerifications.set(cacheKey, verification);
   return verification;
@@ -354,7 +374,10 @@ async function verifyPersonalRuntimeRelease(
   manifestPath: string,
   expectedOperatingSystem: "darwin" | "linux" | "win32",
   expectedArchitecture: "amd64" | "arm64",
-): Promise<VerifiedPersonalRuntimeRelease> {
+): Promise<{
+  readonly fileFingerprints: ReadonlyMap<string, string>;
+  readonly release: VerifiedPersonalRuntimeRelease;
+}> {
   const serialized = await readStableRegularFile(
     realDirectory,
     manifestPath,
@@ -421,6 +444,7 @@ async function verifyPersonalRuntimeRelease(
     ...Object.values(legacyPrograms),
   ]);
   const programHeaders = new Map<string, Buffer>();
+  const fileFingerprints = new Map<string, string>();
   await runBounded(manifest.files, artifactVerificationConcurrency, async (file) => {
     const artifactPath = resolveArtifactPath(directory, file.path);
     const verified = await verifyArtifactFile(
@@ -433,6 +457,7 @@ async function verifyPersonalRuntimeRelease(
     if (verified.sha256 !== file.sha256) {
       throw tampered(`Personal runtime artifact ${file.path} failed release verification.`);
     }
+    fileFingerprints.set(file.path, verified.fingerprint);
     if (programPaths.has(file.path)) programHeaders.set(file.path, verified.header);
   });
   for (const [label, programs] of [
@@ -454,50 +479,87 @@ async function verifyPersonalRuntimeRelease(
   }
 
   return {
-    assets: {
-      agentSkills: resolveArtifactPath(directory, manifest.assets.agentSkills),
-      webDistribution: {
-        directory: resolveArtifactPath(directory, manifest.assets.webDistribution.directory),
-        hostVersion: manifest.assets.webDistribution.hostVersion,
-        manifestPath: resolveArtifactPath(directory, manifest.assets.webDistribution.manifest),
+    fileFingerprints,
+    release: {
+      assets: {
+        agentSkills: resolveArtifactPath(directory, manifest.assets.agentSkills),
+        webDistribution: {
+          directory: resolveArtifactPath(directory, manifest.assets.webDistribution.directory),
+          hostVersion: manifest.assets.webDistribution.hostVersion,
+          manifestPath: resolveArtifactPath(directory, manifest.assets.webDistribution.manifest),
+        },
       },
+      directory,
+      entrypoints: {
+        browserHarness: resolveArtifactPath(directory, manifest.entrypoints.browserHarness),
+        channelRuntime: resolveArtifactPath(directory, manifest.entrypoints.channelRuntime),
+        host: resolveArtifactPath(directory, manifest.entrypoints.host),
+        initdb: resolveArtifactPath(directory, manifest.entrypoints.initdb),
+        nativeFsHelper: resolveArtifactPath(directory, manifest.entrypoints.nativeFsHelper),
+        node: resolveArtifactPath(directory, manifest.entrypoints.node),
+        pgDump: resolveArtifactPath(directory, manifest.entrypoints.pgDump),
+        pgIsReady: resolveArtifactPath(directory, manifest.entrypoints.pgIsReady),
+        pgRestore: resolveArtifactPath(directory, manifest.entrypoints.pgRestore),
+        postgres: resolveArtifactPath(directory, manifest.entrypoints.postgres),
+        psql: resolveArtifactPath(directory, manifest.entrypoints.psql),
+        runner: resolveArtifactPath(directory, manifest.entrypoints.runner),
+      },
+      harnesses: shippedHarnessKindRecord((kind) =>
+        resolveArtifactPath(directory, manifest.harnesses[kind]),
+      ),
+      identity: {
+        architecture: manifest.architecture,
+        hostVersion: manifest.hostVersion,
+        manifestSha256: createHash("sha256").update(serialized).digest("hex"),
+        operatingSystem: manifest.operatingSystem,
+        postgresMajor: manifest.postgresMajor,
+        postgresVersion: manifest.postgresVersion,
+        runnerVersion: manifest.runnerVersion,
+      },
+      legacyPostgres: manifest.legacyPostgres
+        ? {
+            major: manifest.legacyPostgres.major,
+            postgres: resolveArtifactPath(directory, manifest.legacyPostgres.postgres),
+            version: manifest.legacyPostgres.version,
+          }
+        : null,
+      manifest,
     },
-    directory,
-    entrypoints: {
-      browserHarness: resolveArtifactPath(directory, manifest.entrypoints.browserHarness),
-      channelRuntime: resolveArtifactPath(directory, manifest.entrypoints.channelRuntime),
-      host: resolveArtifactPath(directory, manifest.entrypoints.host),
-      initdb: resolveArtifactPath(directory, manifest.entrypoints.initdb),
-      nativeFsHelper: resolveArtifactPath(directory, manifest.entrypoints.nativeFsHelper),
-      node: resolveArtifactPath(directory, manifest.entrypoints.node),
-      pgDump: resolveArtifactPath(directory, manifest.entrypoints.pgDump),
-      pgIsReady: resolveArtifactPath(directory, manifest.entrypoints.pgIsReady),
-      pgRestore: resolveArtifactPath(directory, manifest.entrypoints.pgRestore),
-      postgres: resolveArtifactPath(directory, manifest.entrypoints.postgres),
-      psql: resolveArtifactPath(directory, manifest.entrypoints.psql),
-      runner: resolveArtifactPath(directory, manifest.entrypoints.runner),
-    },
-    harnesses: shippedHarnessKindRecord((kind) =>
-      resolveArtifactPath(directory, manifest.harnesses[kind]),
-    ),
-    identity: {
-      architecture: manifest.architecture,
-      hostVersion: manifest.hostVersion,
-      manifestSha256: createHash("sha256").update(serialized).digest("hex"),
-      operatingSystem: manifest.operatingSystem,
-      postgresMajor: manifest.postgresMajor,
-      postgresVersion: manifest.postgresVersion,
-      runnerVersion: manifest.runnerVersion,
-    },
-    legacyPostgres: manifest.legacyPostgres
-      ? {
-          major: manifest.legacyPostgres.major,
-          postgres: resolveArtifactPath(directory, manifest.legacyPostgres.postgres),
-          version: manifest.legacyPostgres.version,
-        }
-      : null,
-    manifest,
   };
+}
+
+async function releaseTreeUnchanged(
+  directory: string,
+  expectedFingerprints: ReadonlyMap<string, string>,
+): Promise<boolean> {
+  try {
+    const actualFiles = await enumerateReleaseFiles(directory);
+    if (actualFiles.size !== expectedFingerprints.size + 1) return false;
+    if (!actualFiles.has("release.json")) return false;
+    let unchanged = true;
+    await runBounded(
+      [...expectedFingerprints.entries()],
+      artifactVerificationConcurrency,
+      async ([relative, expected]) => {
+        if (!unchanged) return;
+        if (!actualFiles.has(relative)) {
+          unchanged = false;
+          return;
+        }
+        const artifactPath = resolveArtifactPath(directory, relative);
+        const info = await lstat(artifactPath);
+        if (info.isSymbolicLink() || !info.isFile()) {
+          unchanged = false;
+          return;
+        }
+        const fingerprint = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}:${info.mode}`;
+        if (fingerprint !== expected) unchanged = false;
+      },
+    );
+    return unchanged;
+  } catch {
+    return false;
+  }
 }
 
 export function resolveArtifactPath(directory: string, artifactPath: string): string {
@@ -621,7 +683,7 @@ async function verifyArtifactFile(
   label: string,
   executable: boolean,
   operatingSystem: "darwin" | "linux" | "win32",
-): Promise<{ readonly header: Buffer; readonly sha256: string }> {
+): Promise<{ readonly fingerprint: string; readonly header: Buffer; readonly sha256: string }> {
   const before = await lstat(candidate).catch((error: unknown) => {
     throw absent(error, `${label} is missing from the Desktop release.`);
   });
@@ -675,7 +737,11 @@ async function verifyArtifactFile(
     ) {
       throw tampered(`${label} changed while it was verified.`);
     }
-    return { header, sha256: digest.digest("hex") };
+    return {
+      fingerprint: `${after.dev}:${after.ino}:${after.size}:${after.mtimeMs}:${after.ctimeMs}:${after.mode}`,
+      header,
+      sha256: digest.digest("hex"),
+    };
   } finally {
     await handle.close();
   }

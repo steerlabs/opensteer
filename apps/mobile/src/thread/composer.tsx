@@ -131,6 +131,8 @@ export const Composer = memo(function Composer(props: {
   readonly engineName: string;
   readonly driverKind?: string | undefined;
   readonly executionBlockedReason?: string | null;
+  readonly executionPending?: boolean | undefined;
+  readonly computerPending?: boolean | undefined;
   readonly highlightRequestId: string | null;
   readonly hostClient: HostClient;
   /** What the next message will run on, in the words the settings sheet uses. */
@@ -365,7 +367,7 @@ export const Composer = memo(function Composer(props: {
     presenting: room.compact ? inUse : menuHeld || sheetOpen,
     quote: quote !== null,
     readOnly,
-    resumable: props.resumable === true && !props.executionBlockedReason,
+    resumable: props.resumable === true && !props.executionBlockedReason && !props.executionPending,
     running: props.running,
     sending,
     text: displayedText,
@@ -661,6 +663,7 @@ export const Composer = memo(function Composer(props: {
       accessModes={props.accessModes}
       disabledReason={props.settingsDisabledReason}
       blockedReason={props.executionBlockedReason}
+      pending={props.executionPending}
       driverKind={props.driverKind}
       engineName={props.engineName}
       modelLabel={props.modelLabel}
@@ -1002,7 +1005,10 @@ export const Composer = memo(function Composer(props: {
                       accessory: props.computer ? (
                         <View style={styles.pillsRow}>
                           <View style={styles.pillsPrimary}>{pills}</View>
-                          <ComputerBadge computer={props.computer} />
+                          <ComputerBadge
+                            computer={props.computer}
+                            pending={props.computerPending}
+                          />
                         </View>
                       ) : (
                         <View>{pills}</View>

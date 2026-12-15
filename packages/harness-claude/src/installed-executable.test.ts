@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -101,5 +101,19 @@ describe("installed Claude executable", () => {
     expect(result.status).toBe("unsupported");
     expect(result.detail).toContain("1.0.0");
     expect(result.detail).toContain("2.1.294");
+  });
+  it("returns each symlink caller's live path instead of a cached deleted alias (M4)", async () => {
+    const { root, executable } = await cli("2.1.295");
+    const aliasOne = join(root, "claude-alias-1");
+    const aliasTwo = join(root, "claude-alias-2");
+    await symlink(executable, aliasOne);
+    await symlink(executable, aliasTwo);
+
+    const first = await inspectClaudeExecutable(aliasOne, {});
+    expect(first).toEqual({ status: "available", executable: aliasOne, version: "2.1.295" });
+    await unlink(aliasOne);
+
+    const second = await inspectClaudeExecutable(aliasTwo, {});
+    expect(second).toEqual({ status: "available", executable: aliasTwo, version: "2.1.295" });
   });
 });

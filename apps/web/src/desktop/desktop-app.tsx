@@ -453,10 +453,24 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     [facts, placesBridge, snapshot],
   );
 
+  const previousSelectedStatusRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (selectedConnection?.status !== "connected" || !hostClient) return;
-    if (hostClient.getSnapshot().session !== "authentication-required") return;
-    void hostClient.reauthenticate().catch(() => undefined);
+    const status = selectedConnection?.status;
+    const previousStatus = previousSelectedStatusRef.current;
+    previousSelectedStatusRef.current = status;
+    if (status !== "connected" || !hostClient) return;
+    if (hostClient.getSnapshot().session === "authentication-required") {
+      void hostClient.reauthenticate().catch(() => undefined);
+      return;
+    }
+    // Wake the realtime transport immediately when Desktop transitions to
+    // connected while the client is waiting in reconnect backoff (`recovering`).
+    if (
+      previousStatus !== "connected" &&
+      hostClient.connection.getSnapshot().phase === "recovering"
+    ) {
+      hostClient.connection.retry();
+    }
   }, [hostClient, selectedConnection?.status]);
 
   // Browsing ends when a Deployment becomes ready: a Directory or connection

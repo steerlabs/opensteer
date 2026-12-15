@@ -92,6 +92,7 @@ import {
 } from "./release.js";
 import {
   prepareAntigravityRuntime,
+  tryPreparedAntigravityRuntime,
   type AntigravityRuntimeIdentity,
   type PreparedAntigravityRuntime,
 } from "./runtime.js";
@@ -705,6 +706,15 @@ export class AntigravityHarnessDriver implements HarnessDriver {
     return platform
       ? `antigravity:${antigravityReleaseManifest.platforms[platform].archive.sha256}`
       : `antigravity:unsupported:${process.platform}-${process.arch}`;
+  }
+
+  async tryPrepareFast(): Promise<boolean> {
+    if (antigravityUnavailableReason()) return true;
+    if (this.#runtime) return true;
+    const cached = await tryPreparedAntigravityRuntime(this.#options.runtimeCacheDirectory);
+    if (!cached) return false;
+    this.#runtime = cached;
+    return true;
   }
 
   async prepare(context: HarnessInspectionContext): Promise<void> {

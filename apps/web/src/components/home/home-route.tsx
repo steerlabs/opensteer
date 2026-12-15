@@ -150,13 +150,17 @@ function NewTaskComposer({
   const {
     createThreadAndSend,
     executionPreferences,
+    executionResourcesLoaded = true,
+    executionResourcesUnreadable = false,
     hostClient,
     localRunner = null,
     openHarnessAuthentication,
     refreshHarnessCatalog,
     placements,
+    reconnecting = false,
     rememberExecution,
     snapshot,
+    startingEnvironmentIds,
   } = useShell();
   const { deploymentId } = snapshot;
   const userId = snapshot.user?.id ?? null;
@@ -462,7 +466,11 @@ function NewTaskComposer({
                 onRefresh={refreshHarnessCatalog}
                 placements={environmentPlacements}
                 preferences={executionPreferences}
+                reconnecting={reconnecting}
+                resourcesLoaded={executionResourcesLoaded}
+                resourcesUnreadable={executionResourcesUnreadable}
                 selection={selection}
+                startingEnvironmentIds={startingEnvironmentIds}
               />
             }
             inputRef={inputRef}

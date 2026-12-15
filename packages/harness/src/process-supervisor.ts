@@ -25,6 +25,8 @@ type SupervisedProcessOptions = {
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
+  /** Graceful wait before force-killing when `signal` aborts; defaults to 5_000 ms. */
+  readonly abortGraceMs?: number;
   /**
    * A complete cmd.exe command line for shell source the caller planned with
    * `planShellLaunch`; `executable` is that cmd.exe and `args` is empty.
@@ -207,7 +209,7 @@ export function spawnSupervised(options: SupervisedProcessOptions): SupervisedPr
       options.signal.addEventListener(
         "abort",
         () => {
-          void terminate().catch((error: unknown) =>
+          void terminate(options.abortGraceMs).catch((error: unknown) =>
             console.error("Harness process shutdown failed", error),
           );
         },

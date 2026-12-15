@@ -188,6 +188,7 @@ import {
   type AssignmentId,
   type Deployment,
   type EnvironmentId,
+  type HarnessInstanceId,
   type RunId,
   type RunnerId,
   type UserId,
@@ -220,6 +221,7 @@ import {
   runnerAdvertisesItsEnvironmentBinding,
   TriggerStore,
   type DeploymentAuthorityLease,
+  type HarnessInstanceRecord,
 } from "@opensteer/database";
 import { hostKeyFingerprint as fingerprintForSpki } from "@opensteer/deployment-authority";
 import { IdentityService } from "@opensteer/identity";
@@ -266,11 +268,12 @@ import { agentToolHandlers } from "../mcp/handlers/index.js";
 import { ContinuationService } from "../agents/continuation-service.js";
 import { HostCommandDispatcher } from "../agents/dispatcher.js";
 import {
+  RunnerStartupCatalogRetryScheduler,
+  createStartupReadyCatalogStore,
   harnessInspectionDefinition,
   recaptureInvalidatedHarnessCatalog,
   createHarnessCatalogConvergence,
   inspectHarnessCatalogsAfterUsageLimit,
-  reconcileAndRecordHarnessCatalogs,
 } from "../agents/harness-catalogs.js";
 import { runCapabilityLifetimeSeconds } from "../agents/run-capability.js";
 import { RunnerAuthenticator } from "../agents/runner-authenticator.js";
@@ -479,13 +482,13 @@ export async function confirmRunnerRegistration(
   return false;
 }
 
-export function runnerAttachedReaction(
-  wake: () => void,
-  reconcile: () => Promise<void>,
-): () => Promise<void> {
-  return async () => {
-    wake();
-    await reconcile();
+export function runnerAttachedReaction<T = void>(
+  wake: (identity: T) => void,
+  reconcile: (identity: T) => Promise<void>,
+): (identity: T) => Promise<void> {
+  return async (identity) => {
+    wake(identity);
+    await reconcile(identity);
   };
 }
 
@@ -649,14 +652,26 @@ export async function createHostRuntime(
   const database = createDatabase({
     applicationName: "opensteer-host",
     connectionString: config.databaseUrl,
-    // At most six PostgreSQL backends, for tight memory budgets (e.g. 4 GiB Cloud Computers).
-    // The authority lease holds one for the Host's lifetime, so five serve everything else,
-    // and a writer waiting on client_sync_state keeps its backend while it waits. Work that
-    // holds a connection must never check out a second one.
-    maxConnections: 6,
+    // Keep memory tight on 4 GiB Cloud Computers while giving local Personal Hosts enough
+    // backends to serve the startup RPC burst without queueing behind the permanent authority
+    // lease connection. Work that holds a connection must never check out a second one.
+    maxConnections: config.managedHome ? 8 : 12,
     minConnections: 1,
     idleTimeoutMs: 60_000,
   });
+  const backgroundStartupTasks: Promise<unknown>[] = [];
+  const backgroundCatalogRevalidations = new Set<Promise<unknown>>();
+  const startupSyncedConnections = new Set<string>();
+  const startupCatalogRetries = new RunnerStartupCatalogRetryScheduler();
+  let hostClosing = false;
+  const deferStartupTask = (label: string, run: () => Promise<unknown>): void => {
+    const task = Promise.resolve()
+      .then(() => (hostClosing ? undefined : run()))
+      .catch((error: unknown) => {
+        if (!hostClosing) console.warn(`${label} failed`, error);
+      });
+    backgroundStartupTasks.push(task);
+  };
   let administrationCatalogs: HarnessCatalogReconciliationOwner | undefined;
   let authorityLease: DeploymentAuthorityLease | undefined;
   let notificationDispatcher: NotificationDispatcher | undefined;
@@ -927,12 +942,14 @@ export async function createHostRuntime(
     const announceResources = (...kinds: PersonalResourceKind[]) =>
       resourceRevisions.bump(...kinds);
     await recoverAssignmentResultWaits(database);
-    const harnessCatalogs = {
-      recordHarnessCatalogs: (...args: Parameters<typeof store.recordHarnessCatalogs>) =>
-        store.recordHarnessCatalogs(...args),
-      listHarnessInstances: store.listHarnessInstances.bind(store),
-      listHarnessCatalogs: store.listHarnessCatalogs.bind(store),
-    };
+    // Centralizes startup display-catalog retention across ALL recording paths
+    // (startup SWR, first-turn dispatch, convergence, admin refresh, invalidation)
+    // while execution dispatch receives live errors and invalidation/discard drops retention.
+    const harnessCatalogs = createStartupReadyCatalogStore(store, {
+      onTransientErrorSuppressed: (harnessInstanceId) => {
+        catalogConvergence?.owe(harnessInstanceId);
+      },
+    });
     const pluginSettings = new PluginSettingsStore(database);
     const notices = createPluginChangeNotices({
       send: (owner, message) => realtime.sendToUsers([owner], message),
@@ -2260,7 +2277,7 @@ export async function createHostRuntime(
       ...(options.uiRelease ? { release: options.uiRelease } : {}),
     });
     uiBuilds = ui;
-    await ui.cleanup();
+    deferStartupTask("Interface build cleanup", () => ui.cleanup());
     let harnessAuthenticationCoordinator: HarnessAuthenticationCoordinator | undefined;
     // A Runner can register before the Fastify instance that owns the log
     // exists, so the boot window gets a real sink rather than a discard. It is
@@ -2968,6 +2985,15 @@ export async function createHostRuntime(
       shell: (stream, reason) => shellHub?.detachRunner(stream.identity.runnerId, reason),
     };
     let naming: ThreadNaming | undefined;
+    const reconcileNamingWhenReady = (identity: RunnerIdentity): void => {
+      if (hostClosing || !runners.isCurrentConnection(identity)) return;
+      if (!startupSyncedConnections.has(identity.connectionId)) return;
+      if (!identity.environmentIds.some((environmentId) => runners.isAttached(environmentId))) {
+        return;
+      }
+      startupSyncedConnections.delete(identity.connectionId);
+      void naming?.reconcile().catch(reportThreadNamingError);
+    };
     // What a Runner's connection, modules and readiness change, read live from the registry.
     const runnerChanged = (readinessOnly = false) =>
       resourceRevisions.bump(
@@ -3342,6 +3368,11 @@ export async function createHostRuntime(
             .onRunnerDisconnected(identity.runnerId, identity.connectionId)
             .catch((error) => app.log.warn({ err: error }, "App disconnect handling failed"));
           tabs?.changed();
+          startupSyncedConnections.delete(identity.connectionId);
+          startupCatalogRetries.clear(identity.runnerId, identity.connectionGeneration);
+          for (const environmentId of identity.environmentIds) {
+            administrationCatalogs?.clearEnvironment(environmentId, identity.connectionGeneration);
+          }
           // "Last seen" is written when a connection ends, not on every heartbeat.
           await store.touchRunnerConnection({
             connectionGeneration: identity.connectionGeneration,
@@ -3435,7 +3466,10 @@ export async function createHostRuntime(
             ? renewProxyToken(identity, request)
             : { browserCdp: null, mcp: null, reason: "Token renewal is unavailable." },
         onAttached: runnerAttachedReaction(
-          () => wakeExecutionCoordinator(),
+          (identity) => {
+            wakeExecutionCoordinator();
+            reconcileNamingWhenReady(identity);
+          },
           () => idleCompactionService?.reconcile() ?? Promise.resolve(),
         ),
         onRunDispatchAvailable: () => wakeExecutionCoordinator(),
@@ -3503,66 +3537,282 @@ export async function createHostRuntime(
             void deviceAskReconciler
               ?.onRunnerRegistered(identity.runnerId)
               .catch(reportMutationFailure);
+            let backgroundRevalidationStarted = false;
             try {
               // A newer connection may have registered while this one awaited;
               // its follow-up work must not discard what that one recorded.
-              const current = () => runners.isCurrentConnection(identity);
-              // Reconnection supersedes the previous boot's observations even
-              // if inventory work or the replacement capture fails below.
-              for (const environmentId of identity.environmentIds) {
+              const current = () => !hostClosing && runners.isCurrentConnection(identity);
+              const advertisedDrivers = new Map(
+                (identity.modules.agents?.harnessDrivers ?? []).map((driver) => [
+                  driver.driverKind,
+                  driver.readiness,
+                ]),
+              );
+              const supportsSelectiveReconcile =
+                identity.modules.agents?.reconcileHarnessInspection === 1;
+              startupCatalogRetries.clear(identity.runnerId, identity.connectionGeneration);
+
+              const runStartupCatalogSync = async (attempt: number): Promise<void> => {
                 if (!current()) return;
-                const harnesses = await store.listHarnessInstances({
-                  environmentIds: [environmentId],
-                });
-                for (const harness of harnesses) {
-                  if (!current()) return;
-                  // Fenced in its own transaction too: a newer connection may
-                  // register between this check and the write.
-                  await store.discardHarnessCatalog(
-                    environmentId,
-                    harness.id,
-                    identity.connectionGeneration,
-                  );
-                }
-              }
-              if (current()) catalogResetCompleted.add(identity.connectionId);
-              // Managed AI-engine sign-in attempts survive reconnects, so a
-              // managed Runner replays them when it registers again.
-              if (identity.runnerKind === "managed") {
-                for (const environmentId of identity.environmentIds) {
-                  // This nudge never holds registration or catalog capture up;
-                  // the Runner start itself is idempotent.
-                  void harnessAuthenticationCoordinator
-                    ?.onRunnerConnected(environmentId)
-                    .catch((error: unknown) =>
-                      reportHarnessAuthenticationNudgeError(environmentId, error),
+                const revalidations: {
+                  readonly environmentId: EnvironmentId;
+                  readonly harnesses: readonly HarnessInstanceRecord[];
+                }[] = [];
+                try {
+                  for (const environmentId of identity.environmentIds) {
+                    if (!current()) return;
+                    if (identity.modules.agents) {
+                      await ensureDefaultHarnesses(store, environmentId, identity.modules.agents);
+                    }
+                    const [allHarnesses, storedCatalogs] = await Promise.all([
+                      store.listHarnessInstances({ environmentIds: [environmentId] }),
+                      store.listHarnessCatalogs([environmentId]),
+                    ]);
+                    if (!current()) return;
+                    const storedById = new Map(
+                      storedCatalogs.map((record) => [record.harnessInstanceId, record.catalog]),
                     );
+                    const enabledHarnesses: HarnessInstanceRecord[] = [];
+
+                    for (const harness of allHarnesses) {
+                      if (!current()) return;
+                      const driverReadiness = advertisedDrivers.get(harness.driverKind);
+                      const driverAvailable =
+                        driverReadiness !== undefined && driverReadiness !== "unavailable";
+                      const stored = storedById.get(harness.id);
+                      // Keep persisted ready catalogs in Postgres for immediate UI display while
+                      // RunnerRegistry's live execution cache waits for a live per-engine
+                      // confirmation from this Runner boot (preserving continuation identity and
+                      // preparation invariants on first turn). Non-ready catalogs (including
+                      // authentication-required, error, preparing, unavailable) are discarded
+                      // immediately on reconnect so superseded prompts never linger if the
+                      // replacement capture fails.
+                      const canKeepPersisted =
+                        supportsSelectiveReconcile &&
+                        harness.enabled &&
+                        driverAvailable &&
+                        stored?.status === "ready";
+                      if (canKeepPersisted) {
+                        harnessCatalogs.preserveReadyCatalog(
+                          harness.id,
+                          identity.connectionGeneration,
+                        );
+                      } else {
+                        harnessCatalogs.clearPreservedReadyCatalog(
+                          harness.id,
+                          identity.connectionGeneration,
+                        );
+                        // Legacy Runners, disabled profiles, missing/unavailable drivers, and
+                        // previously unsettled (error/preparing/unavailable) catalogs discard stale
+                        // observations immediately so the fresh boot starts clean.
+                        await store.discardHarnessCatalog(
+                          environmentId,
+                          harness.id,
+                          identity.connectionGeneration,
+                        );
+                      }
+                      if (harness.enabled) enabledHarnesses.push(harness);
+                    }
+                    // Prioritize default/primary accounts first so background revalidation
+                    // confirms the user's primary engine before secondary profiles.
+                    enabledHarnesses.sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+                    revalidations.push({
+                      environmentId,
+                      harnesses: enabledHarnesses,
+                    });
+                  }
+                } catch (error) {
+                  if (!current()) return;
+                  startupCatalogRetries.schedule({
+                    attempt,
+                    connectionGeneration: identity.connectionGeneration,
+                    isCurrent: current,
+                    onError: reportHarnessCatalogConvergenceError,
+                    run: (nextAttempt) => {
+                      const retryTask = runStartupCatalogSync(nextAttempt).finally(() => {
+                        backgroundCatalogRevalidations.delete(retryTask);
+                      });
+                      backgroundCatalogRevalidations.add(retryTask);
+                      return retryTask;
+                    },
+                    runnerId: identity.runnerId,
+                  });
+                  if (attempt === 0) throw error;
+                  reportHarnessCatalogConvergenceError(error);
+                  return;
                 }
-              }
-              // Capture this boot's answer; convergence retries a failed capture.
-              for (const environmentId of identity.environmentIds) {
-                if (!current()) return;
-                if (identity.modules.agents) {
-                  await ensureDefaultHarnesses(store, environmentId, identity.modules.agents);
+                if (current()) catalogResetCompleted.add(identity.connectionId);
+                // Managed AI-engine sign-in attempts survive reconnects, so a
+                // managed Runner replays them when it registers again.
+                if (identity.runnerKind === "managed") {
+                  for (const environmentId of identity.environmentIds) {
+                    // This nudge never holds registration or catalog capture up;
+                    // the Runner start itself is idempotent.
+                    void harnessAuthenticationCoordinator
+                      ?.onRunnerConnected(environmentId)
+                      .catch((error: unknown) =>
+                        reportHarnessAuthenticationNudgeError(environmentId, error),
+                      );
+                  }
                 }
-                const harnesses = (
-                  await store.listHarnessInstances({ environmentIds: [environmentId] })
-                ).filter((harness) => harness.enabled);
-                const captureStartedAt = new Date();
-                const captured = await reconcileAndRecordHarnessCatalogs({
-                  catalogs: harnessCatalogs,
-                  environmentId,
-                  harnesses: harnesses.map(harnessInspectionDefinition),
-                  runners,
-                  connectionGeneration: identity.connectionGeneration,
-                  signal: AbortSignal.timeout(harnessCatalogCaptureTimeoutMs),
-                });
-                observeRunnerCatalogs(identity, environmentId, captured, true, captureStartedAt);
-              }
-              void naming?.reconcile().catch(reportThreadNamingError);
+                if (supportsSelectiveReconcile) {
+                  // Fast profile sync routed through the single per-environment
+                  // reconciliation owner (`inspect: []`) with a bounded deadline so
+                  // obsolete profiles retire immediately without stalling registration
+                  // or racing admin edits.
+                  await Promise.all(
+                    revalidations.map(async ({ environmentId }) => {
+                      if (!current()) return;
+                      administrationCatalogs?.clearEnvironment(
+                        environmentId,
+                        identity.connectionGeneration,
+                      );
+                      await administrationCatalogs?.syncDefinitions(
+                        environmentId,
+                        AbortSignal.timeout(harnessCatalogCaptureTimeoutMs),
+                      );
+                    }),
+                  );
+                  if (!current()) return;
+                  // Background SWR revalidation: confirm full-set reconciliation per
+                  // environment through `administrationCatalogs.ensureReconciled()`
+                  // (always reading live desired profiles from Postgres) before
+                  // re-inspecting remaining profiles through RunnerRegistry's shared
+                  // per-connection concurrency limit.
+                  backgroundRevalidationStarted = true;
+                  const revalidationTask = (async () => {
+                    await Promise.allSettled(
+                      revalidations.map(async ({ environmentId, harnesses: startupHarnesses }) => {
+                        if (!current()) return;
+                        const oweUnconfirmedStartup = () => {
+                          for (const harness of startupHarnesses) {
+                            catalogConvergence?.owe(harness.id);
+                          }
+                        };
+                        const verified = administrationCatalogs
+                          ? await administrationCatalogs
+                              .ensureReconciled(
+                                environmentId,
+                                AbortSignal.timeout(harnessCatalogCaptureTimeoutMs),
+                              )
+                              .catch((error: unknown) => {
+                                reportHarnessCatalogConvergenceError(error);
+                                return {
+                                  reconciled: false,
+                                  inspectedIds: new Set<HarnessInstanceId>(),
+                                  inspectedCatalogs: [] as readonly HarnessInstanceCatalog[],
+                                };
+                              })
+                          : {
+                              reconciled: true,
+                              inspectedIds: new Set<HarnessInstanceId>(),
+                              inspectedCatalogs: [] as readonly HarnessInstanceCatalog[],
+                            };
+                        if (!current()) return;
+                        if (!verified.reconciled) {
+                          oweUnconfirmedStartup();
+                          return;
+                        }
+                        let latestEnabled: HarnessInstanceRecord[];
+                        try {
+                          latestEnabled = (
+                            await store.listHarnessInstances({ environmentIds: [environmentId] })
+                          )
+                            .filter((candidate) => candidate.enabled)
+                            .sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+                        } catch (error) {
+                          if (!current()) return;
+                          reportHarnessCatalogConvergenceError(error);
+                          oweUnconfirmedStartup();
+                          return;
+                        }
+                        if (!current()) return;
+                        if (latestEnabled.length === 0) {
+                          observeRunnerCatalogs(identity, environmentId, [], true, new Date());
+                          return;
+                        }
+                        const remaining = latestEnabled.filter(
+                          (harness) => !verified.inspectedIds.has(harness.id),
+                        );
+                        await Promise.allSettled(
+                          remaining.map(async (harness) => {
+                            if (!current()) return;
+                            const definition = harnessInspectionDefinition(harness);
+                            const captureStartedAt = new Date();
+                            try {
+                              const connectionGeneration =
+                                runners.connectionGenerationFor(environmentId);
+                              if (connectionGeneration === undefined || !current()) return;
+                              const catalogs = await runners.inspectHarnesses(
+                                environmentId,
+                                [definition],
+                                AbortSignal.timeout(harnessCatalogCaptureTimeoutMs),
+                                { fresh: true, priority: "background" },
+                              );
+                              if (!current()) return;
+                              const catalog = catalogs[0];
+                              if (!catalog) {
+                                catalogConvergence?.owe(harness.id);
+                                return;
+                              }
+                              const recorded = await harnessCatalogs.recordHarnessCatalogs({
+                                catalogs: [catalog],
+                                environmentId,
+                                connectionGeneration,
+                                expectedRevisions: new Map([
+                                  [definition.id, definition.runtimeRevision],
+                                ]),
+                              });
+                              observeRunnerCatalogs(
+                                identity,
+                                environmentId,
+                                recorded,
+                                true,
+                                captureStartedAt,
+                              );
+                            } catch (error) {
+                              if (!current()) return;
+                              reportHarnessCatalogConvergenceError(error);
+                              catalogConvergence?.owe(harness.id);
+                            }
+                          }),
+                        );
+                      }),
+                    );
+                  })().finally(() => {
+                    backgroundCatalogRevalidations.delete(revalidationTask);
+                    if (current()) catalogConvergence?.wake();
+                  });
+                  backgroundCatalogRevalidations.add(revalidationTask);
+                } else {
+                  // Legacy Runner without selective reconciliation: capture synchronously
+                  // through the same per-environment reconciliation owner so startup always
+                  // reads live desired profiles and never replays a stale snapshot over admin edits.
+                  for (const { environmentId } of revalidations) {
+                    if (!current()) return;
+                    administrationCatalogs?.clearEnvironment(
+                      environmentId,
+                      identity.connectionGeneration,
+                    );
+                    await administrationCatalogs?.reconcileNow(
+                      environmentId,
+                      "all",
+                      AbortSignal.timeout(harnessCatalogCaptureTimeoutMs),
+                    );
+                  }
+                  if (attempt > 0 && current()) catalogConvergence?.wake();
+                }
+                if (current() && identity.environmentIds.length > 0) {
+                  startupSyncedConnections.add(identity.connectionId);
+                  reconcileNamingWhenReady(identity);
+                }
+              };
+              await runStartupCatalogSync(0);
             } finally {
               watchService?.runnerRegistered(identity);
-              catalogConvergence?.wake();
+              if (!backgroundRevalidationStarted) {
+                catalogConvergence?.wake();
+              }
               reconcileMemoryPasses?.();
               defaultPluginsSeeder?.wake();
             }
@@ -3753,6 +4003,11 @@ export async function createHostRuntime(
       afterRegistrationReset = false,
       captureStartedAt?: Date,
     ): void {
+      if (
+        hostClosing ||
+        runners.identityForEnvironment(environmentId)?.connectionId !== identity.connectionId
+      )
+        return;
       for (const catalog of catalogs) {
         const previousStatus = lastObservedHarnessCatalogStatus.get(catalog.harnessInstanceId);
         lastObservedHarnessCatalogStatus.set(catalog.harnessInstanceId, catalog.status);
@@ -3775,11 +4030,7 @@ export async function createHostRuntime(
             .catch(reportMutationFailure);
         }
       }
-      if (
-        !options.onRunnerCatalogsCommitted ||
-        runners.identityForEnvironment(environmentId)?.connectionId !== identity.connectionId
-      )
-        return;
+      if (!options.onRunnerCatalogsCommitted) return;
       try {
         void Promise.resolve(
           options.onRunnerCatalogsCommitted(
@@ -3793,12 +4044,28 @@ export async function createHostRuntime(
         // Observation cannot fail registration or convergence after its commit.
       }
     }
+    // Single per-environment owner for desired-profile reconciliation across
+    // startup (selective and legacy), administration mutations, and recovery.
+    administrationCatalogs = new HarnessCatalogReconciliationOwner({
+      catalogs: harnessCatalogs,
+      reconcileTimeoutMs: harnessCatalogCaptureTimeoutMs,
+      runners,
+      onCommitted: (environmentId, catalogs, captureStartedAt) => {
+        const identity = runners.identityForEnvironment(environmentId);
+        if (identity)
+          observeRunnerCatalogs(identity, environmentId, catalogs, false, captureStartedAt);
+      },
+      onError: (environmentId, error) =>
+        app.log.warn({ environmentId, err: error }, "Harness catalog reconciliation failed"),
+    });
     // A capture that failed on connect, an answer still preparing and a ready
     // catalog older than thirty minutes are looked at again at a deadline.
     let convergencePassStartedAt: Date | undefined;
     catalogConvergence = createHarnessCatalogConvergence({
       ...(options.executionClock ? { clock: options.executionClock } : {}),
       catalogs: harnessCatalogs,
+      ensureReconciled: (environmentId, signal) =>
+        administrationCatalogs!.ensureReconciled(environmentId, signal),
       runners,
       captureTimeoutMs: harnessCatalogCaptureTimeoutMs,
       connectedEnvironmentIds: async () => {
@@ -3842,11 +4109,13 @@ export async function createHostRuntime(
       store: attachmentStore,
       runTokens: runToolTokens,
     });
-    await attachments.collectGarbage();
+    deferStartupTask("Attachment garbage collection", () => attachments.collectGarbage());
     tabPreviews = new TabPreviewService({
       repository: tabStore,
       dataDirectory,
     });
+    // Sweep orphaned preview files synchronously before listening so it cannot race
+    // with newly written `.tmp-*` or `.webp` previews.
     await tabPreviews.sweep().catch((error) => {
       reportMutationFailure(error);
     });
@@ -4364,12 +4633,6 @@ export async function createHostRuntime(
       ...(personalRemoteAccess ? { personalRemote: personalRemoteAccess } : {}),
       publicUrl: config.canonicalOrigin,
       homeOrigins: () => homeAddresses.current().origins,
-    });
-    administrationCatalogs = new HarnessCatalogReconciliationOwner({
-      catalogs: harnessCatalogs,
-      runners,
-      onError: (environmentId, error) =>
-        app.log.warn({ environmentId, err: error }, "Harness catalog reconciliation failed"),
     });
     // This Home's own problems and the one report it sends, on its own timer (outside any
     // connection's Disconnect set: never sent for a connection or a Run).
@@ -4952,6 +5215,10 @@ export async function createHostRuntime(
         signHostProof: (bytes) => sign(null, bytes, keys.privateKey).toString("base64url"),
         execution,
         harnessAuthenticationCoordinator,
+        harnessCatalogs,
+        ...(administrationCatalogs
+          ? { harnessCatalogReconciliations: administrationCatalogs }
+          : {}),
         pluginRequests: pluginExecutions,
         pluginAgentWorkStoppedSince: (runnerId) =>
           pluginStopCoordinator.proofFor(runnerId, hostingComputerStopped()),
@@ -5259,6 +5526,7 @@ export async function createHostRuntime(
           deploymentId: deployment.id,
           hostInstanceId: deployment.activeHostInstanceId,
           kind: mainComputerKind,
+          bootTimeoutMs: 1_000,
           fallbackName: () => hostname(),
           completionProof: (transfer) => ({
             authorityEnvelope: discoveryEnvelope,
@@ -5465,6 +5733,7 @@ export async function createHostRuntime(
       async close() {
         if (closed) return;
         closed = true;
+        hostClosing = true;
         // Each awaited step names itself, so a shutdown that hangs says where.
         const failures: unknown[] = [];
         const step = async (label: string, stop: () => unknown) => {
@@ -5543,6 +5812,10 @@ export async function createHostRuntime(
         await step("plugin change notices", () => notices.close());
         await step("plugin engine", () => pluginService?.close());
         await step("plugin executions", () => pluginExecutions?.close());
+        startupCatalogRetries.close();
+        await step("background startup tasks", () =>
+          Promise.allSettled([...backgroundStartupTasks, ...backgroundCatalogRevalidations]),
+        );
         await step("authority lease", () => authorityLease?.close());
         await step("database", () => database.destroy());
         exportCredentialKey?.fill(0);
@@ -5558,6 +5831,7 @@ export async function createHostRuntime(
       listen: () => app.listen({ host: config.bindAddress, port: config.port }),
     };
   } catch (error) {
+    hostClosing = true;
     exportCredentialKey?.fill(0);
     exportCredentialKey = undefined;
     leaseKeeper?.close();
@@ -5579,6 +5853,8 @@ export async function createHostRuntime(
     await deadlines?.close();
     removeMutationHooks?.();
     await pluginChangeNotices?.close();
+    startupCatalogRetries.close();
+    await Promise.allSettled([...backgroundStartupTasks, ...backgroundCatalogRevalidations]);
     await authorityLease?.close();
     await database.destroy();
     throw error;
@@ -5610,6 +5886,10 @@ export async function ensureDefaultHarnesses(
       readonly readiness?: string;
       readonly sources?: readonly {
         readonly sourceId: string;
+        readonly fields?: readonly {
+          readonly required?: boolean | undefined;
+          readonly defaultValue?: string | undefined;
+        }[];
         readonly stateKinds: readonly ("ambient" | "isolated")[];
       }[];
     }[];
@@ -5625,7 +5905,10 @@ export async function ensureDefaultHarnesses(
     // it drives. A driver that declares none is one this Host cannot seed an
     // account for, so it waits rather than inventing an answer.
     const source = driver.sources?.[0];
-    if (!source) continue;
+    // A registry entry or endpoint must be chosen by the owner. Never invent a
+    // selection or trigger an installation just because a Runner connected.
+    if (!source || source.fields?.some((field) => field.required !== false && !field.defaultValue))
+      continue;
     const sourceId = source.sourceId;
     // The person's own sign-in where this computer offers it: an engine that
     // runs the person's own install offers it only where that install is, so
