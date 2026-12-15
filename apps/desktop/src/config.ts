@@ -65,7 +65,7 @@ export interface DesktopConfiguration {
  * `OPENSTEER_DESKTOP_TRIAL_ROOT`: a source build tried by hand beside an installed Opensteer on
  * the same Mac. Everything it keeps is under `root`; it uses nothing the installed app owns: not
  * its data folder or Agent home, not its callback scheme (`oauth-protocol-client.ts`), not the
- * helpers every Opensteer on a Mac shares with their macOS grants (`desktopNativeHelperPlatform`),
+ * helpers every Opensteer on a Mac shares with their macOS grants (`nativeHelpersEnabled`),
  * and not the Opensteer account. A released app never reads it.
  */
 export interface DesktopTrial {
@@ -364,16 +364,13 @@ function within(child: string, parent: string): boolean {
 }
 
 /**
- * The platform the native helpers are told they run on. A trial runs none of them: the computer
- * use helper, Opensteer Passwords and Opensteer Dictation each install, listen and keep their
- * macOS grants inside the installed Opensteer's folder, at paths their Swift code fixes
+ * Whether this launch runs the native helpers. A trial runs none of them, on any platform: the
+ * computer use helper, Opensteer Passwords and Opensteer Dictation each install, listen and keep
+ * their grants inside the installed Opensteer's folder, at paths their native code fixes
  * (`helper-paths.ts`), so a trial must meet them as a computer without them does.
  */
-export function desktopNativeHelperPlatform(
-  config: Pick<DesktopConfiguration, "trial">,
-  platform: NodeJS.Platform = process.platform,
-): NodeJS.Platform {
-  return config.trial ? "linux" : platform;
+export function nativeHelpersEnabled(config: Pick<DesktopConfiguration, "trial">): boolean {
+  return config.trial === null;
 }
 
 const NativeOAuthCallbackSchema = z.string().superRefine((value, context) => {

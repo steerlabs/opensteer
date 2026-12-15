@@ -7,9 +7,8 @@ import { setFileMode } from "@opensteer/shared/privateFiles";
 
 const usage = `Usage: pnpm --filter @opensteer/desktop build:chrome-native-host [--help]
 
-Builds the macOS opensteer-chrome-native-host binary from apps/desktop/chrome-native-host
-into apps/desktop/generated-native/darwin-<arch>/ (unsigned in development; signed as part
-of the macOS app bundle when packaged).
+Builds the Chrome native messaging host for macOS, Linux, or Windows
+into apps/desktop/generated-native/<os>-<arch>/.
 `;
 
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
@@ -30,24 +29,25 @@ const outputDirectory = path.join(
   "generated-native",
   `${operatingSystem}-${architecture}`,
 );
-const output = path.join(outputDirectory, "opensteer-chrome-native-host");
+const output = path.join(
+  outputDirectory,
+  operatingSystem === "windows"
+    ? "opensteer-chrome-native-host.exe"
+    : "opensteer-chrome-native-host",
+);
 
-if (operatingSystem !== "darwin") {
-  process.stdout.write("Chrome native messaging host is macOS-only; skipped.\n");
-} else {
-  await mkdir(outputDirectory, { mode: 0o700, recursive: true });
-  await runGo([
-    "build",
-    "-trimpath",
-    "-buildvcs=false",
-    `-ldflags=-s -w -buildid=opensteer-chrome-native-host-v1-darwin-${architecture} -B gobuildid`,
-    "-o",
-    output,
-    ".",
-  ]);
-  await setFileMode(output, 0o555);
-  process.stdout.write(`${output}\n`);
-}
+await mkdir(outputDirectory, { mode: 0o700, recursive: true });
+await runGo([
+  "build",
+  "-trimpath",
+  "-buildvcs=false",
+  `-ldflags=-s -w -buildid=opensteer-chrome-native-host-v1-${operatingSystem}-${architecture}${operatingSystem === "darwin" ? " -B gobuildid" : ""}`,
+  "-o",
+  output,
+  ".",
+]);
+if (operatingSystem !== "windows") await setFileMode(output, 0o555);
+process.stdout.write(`${output}\n`);
 
 function normalizedOperatingSystem(value: string): "darwin" | "linux" | "windows" {
   switch (value.trim().toLowerCase()) {
@@ -85,10 +85,14 @@ async function runGo(arguments_: readonly string[]): Promise<void> {
       cwd: sourceDirectory,
       env: {
         ...process.env,
-        CGO_ENABLED: "1",
-        MACOSX_DEPLOYMENT_TARGET: minOS,
-        CGO_CFLAGS: `-O2 -g -arch ${targetArch} -mmacosx-version-min=${minOS}`,
-        CGO_LDFLAGS: `-O2 -g -arch ${targetArch} -mmacosx-version-min=${minOS}`,
+        ...(operatingSystem === "darwin"
+          ? {
+              CGO_ENABLED: "1",
+              MACOSX_DEPLOYMENT_TARGET: minOS,
+              CGO_CFLAGS: `-O2 -g -arch ${targetArch} -mmacosx-version-min=${minOS}`,
+              CGO_LDFLAGS: `-O2 -g -arch ${targetArch} -mmacosx-version-min=${minOS}`,
+            }
+          : { CGO_ENABLED: "0" }),
         GOFLAGS: "-mod=readonly",
         GOARCH: architecture,
         GOOS: operatingSystem,

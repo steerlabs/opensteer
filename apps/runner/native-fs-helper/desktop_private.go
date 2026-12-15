@@ -254,17 +254,25 @@ func executeDesktopWriteFile(root *filesystemRoot, input request, exclusive bool
 	var expected *fileIdentity
 	existing, stat, openErr := root.openDesktopNodeAt(parent, name, false)
 	if openErr == nil {
-		defer closeNode(existing)
 		if stat.kind != "file" {
+			closeNode(existing)
 			return desktopPrivateMutationResult{}, userError("not-regular", "Desktop private path must name a regular file")
 		}
 		if err := assertDesktopPrivateNode(existing, false); err != nil {
+			closeNode(existing)
 			return desktopPrivateMutationResult{}, err
 		}
 		if exclusive {
+			closeNode(existing)
 			return desktopPrivateMutationResult{}, userError("already-exists", "Desktop private file already exists")
 		}
 		expected = &stat.identity
+		if runtime.GOOS == "windows" {
+			// Classic NTFS renames require a closed destination. The parent stays locked.
+			closeNode(existing)
+		} else {
+			defer closeNode(existing)
+		}
 	} else if !isDesktopNotFound(openErr) {
 		return desktopPrivateMutationResult{}, openErr
 	}

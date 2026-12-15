@@ -30,11 +30,41 @@ const run = (program: string, args: readonly string[]) =>
     stdio: ["ignore", "pipe", "pipe"],
   }).trim();
 
+async function buildWindowsPasskeys(stageDirectory: string): Promise<void> {
+  const target = process.env.OPENSTEER_DESKTOP_TARGET_ARCH ?? process.arch;
+  const arch =
+    target === "x64" || target === "x86_64" ? "amd64" : target === "aarch64" ? "arm64" : target;
+  if (arch !== "amd64" && arch !== "arm64")
+    throw new Error(`Unsupported Windows passkey architecture: ${target}`);
+  await mkdir(stageDirectory, { recursive: true });
+  execFileSync(
+    "go",
+    [
+      "build",
+      "-trimpath",
+      "-buildvcs=false",
+      "-ldflags=-s -w -buildid=",
+      "-o",
+      path.resolve(stageDirectory, "opensteer-passkeys.exe"),
+      ".",
+    ],
+    {
+      cwd: path.join(desktop, "native/passkeys-win"),
+      env: { ...process.env, GOOS: "windows", GOARCH: arch, CGO_ENABLED: "0" },
+      windowsHide: true,
+      timeout: 120_000,
+      stdio: "inherit",
+    },
+  );
+}
+
 /** N-API has no Electron/V8 ABI dependency; both slices use the same pinned headers. */
 export async function buildPasskeysAddon(
   stageDirectory = path.join(desktop, "dist/passkeys"),
 ): Promise<void> {
-  if ((process.env.OPENSTEER_DESKTOP_TARGET_OS ?? process.platform) !== "darwin") return;
+  const platform = process.env.OPENSTEER_DESKTOP_TARGET_OS ?? process.platform;
+  if (platform === "win32" || platform === "windows") return buildWindowsPasskeys(stageDirectory);
+  if (platform !== "darwin") return;
   const source = path.join(desktop, "native/passkeys");
   const build = path.join(desktop, "generated-native/passkeys");
   const headers = path.join(build, "headers");
@@ -124,7 +154,9 @@ export async function buildPasskeysAddon(
 export async function stagePasskeysAddon(
   stageDirectory = path.join(desktop, "dist/passkeys"),
 ): Promise<void> {
-  if ((process.env.OPENSTEER_DESKTOP_TARGET_OS ?? process.platform) !== "darwin") return;
+  const platform = process.env.OPENSTEER_DESKTOP_TARGET_OS ?? process.platform;
+  if (platform === "win32" || platform === "windows") return buildWindowsPasskeys(stageDirectory);
+  if (platform !== "darwin") return;
   if (process.env.OPENSTEER_DESKTOP_RELEASE === "1") {
     if (releasePasskeyInputs(process.env)) await buildPasskeysAddon(stageDirectory);
     else await rm(path.join(stageDirectory, "opensteer-passkeys.node"), { force: true });
@@ -144,7 +176,8 @@ export async function stagePasskeysAddon(
 }
 const usage = `Usage: pnpm --filter @opensteer/desktop build:passkeys-addon [--help]
 
-Builds the universal (arm64 + x86_64) macOS N-API passkeys addon into apps/desktop/dist/passkeys
+On Windows, builds the native WebAuthn helper with Go.
+On macOS, builds the universal (arm64 + x86_64) macOS N-API passkeys addon into apps/desktop/dist/passkeys
 using the toolchain and Node header digests pinned in apps/desktop/native/passkeys/toolchain.json.
 Development bundling works without it; release bundling includes it only when both passkey
 signing inputs are supplied.

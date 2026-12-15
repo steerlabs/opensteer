@@ -30,6 +30,7 @@ const syncSnapshot = (sources: ServerSources, digest: string) =>
 function fakeHomeFiles(
   tree: Record<string, string>,
   executables: ReadonlySet<string> = new Set(),
+  executableMode = 0o755,
 ): ServerSnapshotInput["files"] {
   const dirs = new Map<string, Map<string, "file" | "directory">>();
   const ensureDir = (dir: string) => {
@@ -71,7 +72,7 @@ function fakeHomeFiles(
             kind,
             executable: isExec,
             hidden: name.startsWith("."),
-            mode: kind === "file" ? (isExec ? 0o755 : 0o644) : 0o755,
+            mode: kind === "file" ? (isExec ? executableMode : 0o644) : 0o755,
             revision: `scope_1:rev_${key}`,
             sizeBytes: kind === "file" ? Buffer.byteLength(tree[key]!, "utf8") : 0,
             modifiedAt: "2026-12-03T00:00:00.000Z",
@@ -154,6 +155,18 @@ describe("app-snapshot", () => {
     expect(extracted.find((entry) => entry.path === "bin/start")?.mode).toBe(0o755);
     expect(extracted.find((entry) => entry.path === "README.md")?.mode).toBe(0o644);
   });
+
+  it("synthesizes missing launch bits only for Windows sources", async () => {
+    const files = fakeHomeFiles({ start: "launch" }, new Set(["start"]), 0o644);
+    for (const [path, mode] of [
+      ["/Users/me/work", 0o644],
+      ["C:\\work", 0o744],
+    ] as const) {
+      const folder = { computerId, path };
+      const entries = await collectAppSources({ agentHome: folder, folder, files, launch: true });
+      expect(entries[0]?.mode).toBe(mode);
+    }
+  });
 });
 
 describe("Run package authorization", () => {
@@ -176,6 +189,37 @@ describe("Run package authorization", () => {
         code: "not_found",
       });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "publishes a new Mac launch package that a package/2 Runner can verify",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "server-source-"));
+      try {
+        const home = { computerId: syncIdentity.runnerId, path: "/Users/me/work" };
+        const digest = await pinned(root, []).snapshot(
+          {
+            files: fakeHomeFiles({ "server/aux.txt": "text", "server/data:1": "data" }),
+            agentHome: home,
+            folder: { ...home, path: home.path + "/server" },
+          },
+          { name: "server", launch: { command: "node" } },
+        );
+        // Calculated with the package/2 implementation in 14064d1b82.
+        expect(digest).toBe("1c120f2f214a24a80395794c5146721671edc92910faecfdf70d6d2b70c1020f");
+        const delivered = await syncSnapshot(pinned(root, [digest]), digest);
+        expect(delivered).toHaveLength(3);
+        expect(delivered).toEqual(
+          expect.arrayContaining([
+            { path: "aux.txt", mode: 0o644, content: Buffer.from("text").toString("base64") },
+            { path: "data:1", mode: 0o644, content: Buffer.from("data").toString("base64") },
+            expect.objectContaining({ path: "local-server-registration.json", mode: 0o600 }),
+          ]),
+        );
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("serves the pinned immutable whole package, retaining sibling files and file modes", async () => {
     const root = await mkdtemp(join(tmpdir(), "server-source-"));

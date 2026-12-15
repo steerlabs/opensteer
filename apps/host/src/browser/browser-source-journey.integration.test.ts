@@ -68,7 +68,7 @@ import { sql } from "kysely";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import {
   createServer as createHttpsServer,
@@ -175,7 +175,23 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
     await rm(artifactDirectory, { force: true, recursive: true });
     await mkdir(artifactDirectory, { recursive: true });
     scratch = await mkdtemp(join(tmpdir(), "opensteer-chrome-sign-ins-e2e-"));
-    nativeHostBinary = join(scratch, "opensteer-chrome-native-host");
+    const nativeHostTarget = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch === "x64" ? "amd64" : process.arch}`;
+    const nativeHostDirectory = join(scratch, "generated-native", nativeHostTarget);
+    await mkdir(nativeHostDirectory, { recursive: true });
+    nativeHostBinary = join(
+      nativeHostDirectory,
+      process.platform === "win32"
+        ? "opensteer-chrome-native-host.exe"
+        : "opensteer-chrome-native-host",
+    );
+    if (process.platform !== "darwin") {
+      const fakeElectronDirectory = join(scratch, "node_modules", "electron", "dist");
+      await mkdir(fakeElectronDirectory, { recursive: true });
+      await symlink(
+        process.execPath,
+        join(fakeElectronDirectory, process.platform === "win32" ? "electron.exe" : "electron"),
+      );
+    }
     execFileSync("go", ["build", "-o", nativeHostBinary, "."], {
       cwd: join(repositoryRoot, "apps/desktop/chrome-native-host"),
       stdio: "pipe",
@@ -978,7 +994,7 @@ journey.sequential("Chrome sign-ins v2: everyday Chrome to a live hosted Browser
       await popup
         .getByText(
           usesNativeMessaging
-            ? "Open Opensteer on this Mac and sign in."
+            ? `Open Opensteer on ${process.platform === "darwin" ? "this Mac" : "this computer"} and sign in.`
             : "In Opensteer, open Settings → Chrome",
         )
         .waitFor();

@@ -2,6 +2,11 @@ import { createId, type ThreadAccessMode } from "@opensteer/core";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import {
   ShellRelayResponseSchema,
+  machineAccessPolicyDefault,
+  machineAccessShareComponents,
+  machineAccessShareIssues,
+  machineAccessWidens,
+  RunnerShellModuleSchema,
   type LiveMachineFacts,
   type MachineAccessRunContext,
   type MachineAccessRunMachine,
@@ -82,6 +87,79 @@ afterEach(async () => {
   );
 });
 
+describe("Windows machine access", () => {
+  it("accepts normalized drive paths and rejects aliases, devices and alternate streams", () => {
+    expect(
+      RunnerShellModuleSchema.parse({ hostPublicKey: canonicalHostKey, platform: "win32" })
+        .platform,
+    ).toBe("win32");
+    expect(machineAccessShareComponents("C:\\Users\\Ada Lovelace")).toEqual([
+      "C:",
+      "Users",
+      "Ada Lovelace",
+    ]);
+    for (const path of [
+      "C:\\",
+      "C:relative",
+      "C:/one//two",
+      "C:/x/../y",
+      "C:/bad.",
+      "C:/bad ",
+      "C:/x:y",
+      "C:/NUL.txt",
+      "C:/COM¹",
+      "C:/LPT2.log",
+      "\\\\server\\share",
+      "C:\\x\\",
+      "C:/" + "a".repeat(256),
+    ]) {
+      expect(machineAccessShareComponents(path), path).toBeNull();
+    }
+    const root = { path: "C:\\Projects", mode: "read" as const };
+    expect(machineAccessShareIssues([root, { ...root, path: "c:/PROJECTS/secret" }])).toHaveLength(
+      1,
+    );
+    expect(machineAccessShareIssues([root, { ...root, path: "c:/projects" }])).toHaveLength(1);
+    const policy = (path: string) => ({
+      ...machineAccessPolicyDefault,
+      shares: [{ ...root, path }],
+    });
+    expect(machineAccessWidens(policy(root.path), policy("c:/PROJECTS/work"))).toBe(false);
+    expect(machineAccessWidens(policy("C:/Straße"), policy("C:/STRASSE"))).toBe(true);
+    expect(
+      machineAccessShareIssues([
+        root,
+        { ...root, path: "D:/Projects" },
+        { ...root, path: "C:/Projects2" },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("uses Windows OpenSSH quoting and publishes SFTP drive paths", () => {
+    const target = {
+      ...machine("win", "Windows"),
+      platform: "win32" as const,
+      shares: [{ mode: "read" as const, path: "D:\\My Projects" }],
+    };
+    const config = renderSshConfig({
+      platform: "win32",
+      machines: [target],
+      helperBinary: "C:\\Program Files\\Opensteer\\helper.exe",
+      relaySocket: "opensteer-shell-abc",
+      knownHostsPath: "C:\\User Files\\known_hosts",
+    });
+    expect(config).toContain(
+      'ProxyCommand "C:/Program Files/Opensteer/helper.exe" ssh-proxy --relay "opensteer-shell-abc" %h',
+    );
+    expect(config).toContain('UserKnownHostsFile "C:/User Files/known_hosts"');
+    expect(config).toContain("GlobalKnownHostsFile none");
+    expect(config).not.toContain("/dev/null");
+    expect(renderMachineAccessNotice({ ...machineContext(), machines: [target] })).toContain(
+      "win (Windows, online): shares /D:/My Projects (read-only)",
+    );
+  });
+});
+
 describe("machine access eligibility", () => {
   const accessModes: readonly ThreadAccessMode[] = [
     "approval-required",
@@ -90,8 +168,8 @@ describe("machine access eligibility", () => {
     "full-access",
   ];
 
-  it("allows every access mode on macOS and Linux by default", () => {
-    for (const platform of ["darwin", "linux"] as const) {
+  it("allows every access mode on macOS, Linux and Windows by default", () => {
+    for (const platform of ["darwin", "linux", "win32"] as const) {
       for (const accessMode of accessModes) {
         expect(isMachineAccessEligible(platform, accessMode)).toBe(true);
         expect(machineAccessUnavailableReason(platform, accessMode)).toBeUndefined();
@@ -99,18 +177,18 @@ describe("machine access eligibility", () => {
     }
   });
 
-  it("refuses Windows regardless of access mode or driver restriction", () => {
+  it("refuses unsupported platforms regardless of access mode or driver restriction", () => {
     for (const accessMode of accessModes) {
-      expect(isMachineAccessEligible("win32", accessMode)).toBe(false);
-      expect(machineAccessUnavailableReason("win32", accessMode)).toBe("platform");
+      expect(isMachineAccessEligible("freebsd", accessMode)).toBe(false);
+      expect(machineAccessUnavailableReason("freebsd", accessMode)).toBe("platform");
       expect(
-        machineAccessUnavailableReason("win32", accessMode, { requiresFullAccess: true }),
+        machineAccessUnavailableReason("freebsd", accessMode, { requiresFullAccess: true }),
       ).toBe("platform");
     }
   });
 
-  it("gates requiresFullAccess drivers to full-access on macOS and Linux", () => {
-    for (const platform of ["darwin", "linux"] as const) {
+  it("gates requiresFullAccess drivers to full-access on macOS, Linux and Windows", () => {
+    for (const platform of ["darwin", "linux", "win32"] as const) {
       expect(isMachineAccessEligible(platform, "full-access", { requiresFullAccess: true })).toBe(
         true,
       );

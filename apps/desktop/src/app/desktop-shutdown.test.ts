@@ -7,10 +7,11 @@ import {
   desktopUpdateHandoffTimeoutMs,
 } from "./desktop-shutdown.js";
 
-let signals: Map<"SIGINT" | "SIGTERM", ReturnType<typeof process.listeners>>;
+type ProcessEvent = "SIGINT" | "SIGTERM" | "exit";
+let signals: Map<ProcessEvent, ReturnType<typeof process.listeners>>;
 beforeEach(() => {
   signals = new Map(
-    ["SIGINT", "SIGTERM"].map((name) => [name as "SIGINT" | "SIGTERM", process.listeners(name)]),
+    (["SIGINT", "SIGTERM", "exit"] as const).map((name) => [name, process.listeners(name)]),
   );
   vi.useFakeTimers();
 });
@@ -20,7 +21,7 @@ afterEach(() => {
       if (!existing.includes(listener)) process.removeListener(name, listener);
   vi.useRealTimers();
 });
-function fixture(hideWindow?: () => void) {
+function fixture(hideWindow?: () => void, beforeExit?: (settled: boolean) => void) {
   const application = Object.assign(new EventEmitter(), { exit: vi.fn() });
   const log = vi.fn();
   const shutdown = new DesktopShutdown({
@@ -28,8 +29,17 @@ function fixture(hideWindow?: () => void) {
     power: new EventEmitter() as unknown as Pick<PowerMonitor, "on">,
     log,
     ...(hideWindow ? { hideWindow } : {}),
+    ...(beforeExit ? { beforeExit } : {}),
   });
   return { application, log, shutdown };
+}
+/** The `exit` listeners added since the test began, which a test runs instead of exiting. */
+function addedExitListeners(): (() => void)[] {
+  const existing = signals.get("exit") ?? [];
+  return process
+    .listeners("exit")
+    .filter((listener) => !existing.includes(listener))
+    .map((listener) => () => listener.call(process, 0));
 }
 it("hides the window before any step takes away what its page depends on", async () => {
   const calls: string[] = [];
@@ -337,4 +347,69 @@ it("exits cleanly on SIGTERM during unarmed handoff without relaunching or waiti
   expect(recover).not.toHaveBeenCalled();
   expect(application.exit).toHaveBeenCalledExactlyOnceWith(0);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("adds nothing to the process's exit unless asked to", () => {
+  fixture();
+  expect(addedExitListeners()).toEqual([]);
+});
+
+it.each([
+  { name: "a quit whose every step finished", fails: false, settled: true },
+  { name: "a quit with a step that had to be forced", fails: true, settled: false },
+])("tells the exit hook about $name", async ({ fails, settled }) => {
+  const beforeExit = vi.fn();
+  const { shutdown, application } = fixture(undefined, beforeExit);
+  shutdown.add({
+    component: "host",
+    step: "stop",
+    order: 1,
+    timeoutMs: 100,
+    stop: () => (fails ? Promise.reject(new Error("still running")) : undefined),
+  });
+  const [exit] = addedExitListeners();
+  shutdown.request("before-quit");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(application.exit).toHaveBeenCalledExactlyOnceWith(fails ? 1 : 0);
+  exit!();
+  expect(beforeExit).toHaveBeenCalledExactlyOnceWith(settled);
+});
+
+it("tells the exit hook nothing settled when the process exits before cleanup finishes", () => {
+  const beforeExit = vi.fn();
+  fixture(undefined, beforeExit);
+  addedExitListeners()[0]!();
+  expect(beforeExit).toHaveBeenCalledExactlyOnceWith(false);
+});
+
+it("counts an update handoff as settled: the app the updater relaunches is this process's child", async () => {
+  const beforeExit = vi.fn();
+  const { shutdown } = fixture(undefined, beforeExit);
+  shutdown.add({
+    component: "runner",
+    step: "graceful",
+    order: 1,
+    timeoutMs: 100,
+    stop: () => Promise.reject(new Error("forced")),
+  });
+  void shutdown.requestUpdate(({ markArmed }) => markArmed());
+  await vi.advanceTimersByTimeAsync(1);
+  addedExitListeners()[0]!();
+  expect(beforeExit).toHaveBeenCalledExactlyOnceWith(true);
+});
+
+it("quits for the system ending the session as it does for SIGTERM, with no update handoff", async () => {
+  const { shutdown, application, log } = fixture();
+  const recover = vi.fn();
+  shutdown.setUpdateRecovery(recover);
+  const result = shutdown.requestUpdate(() => new Promise<void>(() => undefined));
+  const rejected = expect(result).rejects.toThrow(/ended the app before the update could finish/);
+  await vi.advanceTimersByTimeAsync(0);
+  shutdown.terminate("windows-session-end");
+  await rejected;
+  expect(log).toHaveBeenCalledWith("desktop.shutdown.request-repeated", {
+    reason: "windows-session-end",
+  });
+  expect(recover).not.toHaveBeenCalled();
+  expect(application.exit).toHaveBeenCalledExactlyOnceWith(0);
 });

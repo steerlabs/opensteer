@@ -20,7 +20,11 @@ const {
   verifyDesktopApplicationIdentity,
   verifyPackagedRuntimeImports,
 } = require("../../scripts/after-pack.cjs") as {
-  readonly verifyAppUpdateConfig: (resources: string, desktop: unknown) => void;
+  readonly verifyAppUpdateConfig: (
+    resources: string,
+    desktop: unknown,
+    publisherName?: string,
+  ) => void;
   readonly allowOwnerWrites: (bundlePath: string) => void;
   readonly readPackagedDesktopPolicy: (archivePath: string) => unknown;
   readonly verifyDesktopApplicationIdentity: (
@@ -341,16 +345,22 @@ async function createFixtureArchive(source: string, archive: string): Promise<vo
   await finished(await createPackage(source, archive));
 }
 
-it("stages updates only for Mac arm64", () => {
+it("stages updates only for Mac arm64, Windows x64 and Linux x64", () => {
   const release = readEmbeddedDesktopRelease(
     path.join(import.meta.dirname, "desktop-release.json"),
   );
-  const staged = stageDesktopUpdatePolicy(release, "darwin", "arm64", "updates.localhost:8443");
-  expect(staged.updates).toMatchObject({
-    owner: "steerlabs",
-    repo: "opensteer",
-    host: "updates.localhost:8443",
-  });
+  for (const [os, arch] of [
+    ["darwin", "arm64"],
+    ["win32", "amd64"],
+    ["linux", "amd64"],
+  ])
+    expect(
+      stageDesktopUpdatePolicy(release, os!, arch!, "updates.localhost:8443").updates,
+    ).toMatchObject({
+      owner: "steerlabs",
+      repo: "opensteer",
+      host: "updates.localhost:8443",
+    });
   for (const [os, arch] of [
     ["darwin", "amd64"],
     ["linux", "arm64"],
@@ -403,6 +413,34 @@ it("validates app-update.yml against the staged policy", async () => {
     yaml.replace("mirror.localhost", "wrong.localhost"),
   );
   expect(() => verifyAppUpdateConfig(root, { ...release, updates })).toThrow(
+    /update configuration/u,
+  );
+});
+it("names the Windows installer's Authenticode publisher in its app-update.yml", async () => {
+  const release = readEmbeddedDesktopRelease(
+    path.join(import.meta.dirname, "desktop-release.json"),
+  );
+  const updates = stageDesktopUpdatePolicy(release, "win32", "amd64", undefined).updates!;
+  const root = await mkdtemp(path.join(tmpdir(), "opensteer-update-yaml-"));
+  temporaryDirectories.push(root);
+  const yaml = desktopAppUpdateYaml(updates, "SteerLabs, Inc.");
+  const { parse } = await import("yaml");
+  expect(parse(yaml)).toEqual({
+    provider: "github",
+    owner: "steerlabs",
+    repo: "opensteer",
+    publisherName: ["SteerLabs, Inc."],
+    updaterCacheDirName: "opensteer-updater",
+  });
+  await writeFile(path.join(root, "app-update.yml"), yaml);
+  expect(() =>
+    verifyAppUpdateConfig(root, { ...release, updates }, "SteerLabs, Inc."),
+  ).not.toThrow();
+  // A Windows feed without its publisher would install any signed installer.
+  expect(() => verifyAppUpdateConfig(root, { ...release, updates })).toThrow(
+    /update configuration/u,
+  );
+  expect(() => verifyAppUpdateConfig(root, { ...release, updates }, "Someone Else")).toThrow(
     /update configuration/u,
   );
 });

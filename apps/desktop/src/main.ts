@@ -13,7 +13,11 @@ import {
 import { forwardMedia } from "./app/media-protocol.js";
 import { forwardHostRoute } from "./app/host-route.js";
 import { PersonalDataReset } from "./supervisor/personal-data-reset.js";
-import { macHomePresencePrompt, macPresencePrompt } from "./app/presence-prompt.js";
+import {
+  macHomePresencePrompt,
+  macPresencePrompt,
+  platformTouchId,
+} from "./app/presence-prompt.js";
 import {
   AccountDeploymentAbandonResponseSchema,
   AccountTransferViewSchema,
@@ -72,7 +76,7 @@ import {
   openUrlInChromiumBrowser,
 } from "./app/external-browsers.js";
 import { DesktopPasskeyRequests } from "./passkeys/passkey-requests.js";
-import { createMacosNativePasskeys } from "./passkeys/macos-native-passkeys.js";
+import { createNativePasskeys } from "./passkeys/index.js";
 import { DesktopDownloads, desktopWindowDownloadOwner } from "./downloads/desktop-downloads.js";
 
 import { DesktopBrowserPresentationManager } from "./browser/browser-presentation.js";
@@ -83,6 +87,7 @@ import { ComputerAppSetupGuide, dataGrantSettingsUrls } from "./computer-app-set
 import { homedir, release } from "node:os";
 import { DictationService } from "./dictation/dictation-service.js";
 import { NativeDictationHelperClient } from "./dictation/helper-client.js";
+import { LocalWhisperDictationClient } from "./dictation/local-whisper-provider.js";
 import { bundledDictationBrokerPath } from "./dictation/paths.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -127,7 +132,7 @@ import {
 } from "./app/app-protocol.js";
 import {
   desktopApplicationName,
-  desktopNativeHelperPlatform,
+  nativeHelpersEnabled,
   readDesktopConfiguration,
   readEmbeddedDesktopRelease,
   type DesktopMode,
@@ -137,6 +142,11 @@ import { ensureConfiguredDeployment } from "@opensteer/client/connections";
 import { DesktopLocalVisibility } from "./app/local-visibility.js";
 import { DesktopLoginSession } from "./app/login-session.js";
 import { DesktopShutdown } from "./app/desktop-shutdown.js";
+import { desktopEnvironment } from "./platform/desktop-environment.js";
+import { linuxApplicationsDirectory } from "./platform/linux/desktop-entry.js";
+import { stopAppImageChildrenAtExit } from "./platform/linux/exit-children.js";
+import { configureDesktopPlatformBeforeReady } from "./platform/pre-ready.js";
+import { watchWindowsSessionEnd } from "./platform/windows/session-end.js";
 import { DesktopMainProcess } from "./app/desktop-main-process.js";
 import { registerDesktopBridge } from "./bridge/registration.js";
 import { DeploymentAccessService } from "./connections/deployment-access-service.js";
@@ -267,6 +277,10 @@ import {
   bundledComputerUseHelperPath,
   computerUseHelperAppPath,
 } from "./computer-use/helper-paths.js";
+import {
+  portableComputerUseHelperLocation,
+  resolvePortableComputerUseHelper,
+} from "./computer-use/platform/sidecar.js";
 import { computerName } from "./supervisor/computer-name.js";
 import { desktopComputerUseTeamId } from "./computer-use/release-identity.js";
 import { bundledPasswordsBrokerPath } from "./passwords/paths.js";
@@ -303,6 +317,7 @@ import { homeHostApi, hostApiData } from "./connections/desktop-host-api.js";
 import {
   bundledChromeNativeHostPath,
   chromeNativeHostSocketPath,
+  chromeNativeHostSupported,
   registerChromeNativeMessagingManifests,
   removeChromeNativeMessagingManifests,
   verifyChromeNativeHostExecutable,
@@ -316,6 +331,11 @@ keepDesktopAliveWithoutWindows(app);
 const embeddedRelease = readEmbeddedDesktopRelease(
   fileURLToPath(new URL("./desktop-release.json", import.meta.url)),
 );
+const desktopPlatform = desktopEnvironment({
+  applicationId: embeddedRelease.application.id,
+  packaged: app.isPackaged,
+  resourcesPath: process.resourcesPath,
+});
 const oauthDeepLinks = new OAuthDeepLinkBroker({
   ...embeddedRelease.oauth,
   application: "desktop",
@@ -383,6 +403,10 @@ const shutdown = new DesktopShutdown({
   power: powerMonitor,
   log: reportEvent,
   hideWindow: () => activeMainProcess?.hideWindow(),
+  // An AppImage's children must stop while it is still mounted (`exit-children.ts`).
+  ...(desktopPlatform.host.appImage
+    ? { beforeExit: (settled: boolean) => stopAppImageChildrenAtExit(process.pid, settled) }
+    : {}),
 });
 const confirmQuit = parentedQuitQuestion({
   focus: () => app.focus({ steal: true }),
@@ -434,6 +458,15 @@ if (acceptLaunch()) {
       Boolean(process.env.OPENSTEER_DESKTOP_TRIAL_ROOT?.trim()),
     ),
   );
+  configureDesktopPlatformBeforeReady({
+    application: app,
+    environment: desktopPlatform,
+    env: process.env,
+    homeDirectory: homedir(),
+    name: embeddedRelease.application.name,
+    schemes: [new URL(embeddedRelease.oauth.accountCallback).protocol.slice(0, -1)],
+    log: reportEvent,
+  });
   app.setAboutPanelOptions({
     applicationName: resolveDesktopAppBranding(app.getVersion()).displayName,
   });
@@ -473,6 +506,13 @@ async function startDesktop(): Promise<void> {
   desktopLog = openDesktopLog(loaded.config.dataDirectory, loaded.ignored);
   app.once("will-quit", () => desktopLog?.close());
   await app.whenReady();
+  if (desktopPlatform.host.os === "windows") {
+    watchWindowsSessionEnd({
+      createWindow: (options) => new BaseWindow(options),
+      terminate: (reason) => shutdown.terminate(reason),
+      log: reportEvent,
+    });
+  }
   await privateFiles
     .removeFile(path.join(loaded.config.dataDirectory, "computer-use-approval-key.v1.json"))
     .catch(() => undefined);
@@ -524,6 +564,12 @@ async function runDesktop(
     executablePath: process.execPath,
     scheme: new URL(loaded.config.release.oauth.accountCallback).protocol.slice(0, -1),
     trial: loaded.config.trial !== null,
+    platform: process.platform,
+    linuxDesktopEntryName: desktopPlatform.linuxDesktopEntryName,
+    ...(desktopPlatform.host.appImage
+      ? { linuxApplicationsDirectory: linuxApplicationsDirectory(process.env, homedir()) }
+      : {}),
+    log: reportEvent,
   });
   // The attached Home's own UI, once its build is known (`app://home-ui-<Home>`).
   let homeUi: DesktopHomeUi | null = null;
@@ -790,6 +836,7 @@ async function runDesktop(
     },
   });
   void iphone.start().catch(() => reportEvent("desktop.iphone.unavailable"));
+  const nativeHelpers = nativeHelpersEnabled(loaded.config);
   const computerUse = new ComputerUseService({
     ...(process.platform === "darwin" ? { macSession: localVisibility.macSession } : {}),
     appBundleId: loaded.config.release.id,
@@ -800,23 +847,41 @@ async function runDesktop(
         packaged: app.isPackaged,
         resourcesPath: process.resourcesPath,
       }),
+    // Windows and Linux launch the bundled `opensteer-computer-use` driver when none is
+    // listening; a build without it reports computer use as unavailable, never a failed start.
+    ...(process.platform === "win32" || process.platform === "linux"
+      ? {
+          portableHelper: () => {
+            const platform = process.platform === "win32" ? "win32" : "linux";
+            return resolvePortableComputerUseHelper(
+              portableComputerUseHelperLocation({
+                platform,
+                arch: process.arch,
+                packaged: app.isPackaged,
+                resourcesPath: process.resourcesPath,
+                developmentRoot: path.resolve(import.meta.dirname, "..", "..", ".."),
+              }),
+              { platform, arch: process.arch },
+            );
+          },
+        }
+      : {}),
     log: (event, fields) => reportEvent(event, fields),
-    platform: desktopNativeHelperPlatform(loaded.config),
     teamId: desktopComputerUseTeamId(app.isPackaged),
-    ...(loaded.config.trial ? { unsupported: desktopComputerUseOffInTrial } : {}),
+    ...(nativeHelpers ? {} : { unsupported: desktopComputerUseOffInTrial }),
   });
   shutdown.add(computerUseShutdownStep(computerUse));
   // One Opensteer Passwords connection for this desktop. A development build
   // talks only to the development broker, whose vault holds test data.
+  const microphoneSettingsUrl = desktopPlatform.microphoneSettingsUrl;
   const dictation = new DictationService({
-    platform: desktopNativeHelperPlatform(loaded.config),
+    enabled: nativeHelpers,
+    platform: process.platform,
     arch: process.arch,
     osMajor: Number(release().split(".")[0]),
     translated: app.runningUnderARM64Translation,
     openSettings: () =>
-      shell.openExternal(
-        "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
-      ),
+      microphoneSettingsUrl ? shell.openExternal(microphoneSettingsUrl) : Promise.resolve(),
     client: new NativeDictationHelperClient({
       development: !app.isPackaged,
       bundledAppPath: bundledDictationBrokerPath({
@@ -825,6 +890,18 @@ async function runDesktop(
         resourcesPath: process.resourcesPath,
       }),
     }),
+    // Windows and Linux dictate with whisper.cpp when the person installed it; without it
+    // the button stays hidden. A Mac always uses Apple's on-device speech above.
+    ...(process.platform === "win32" || process.platform === "linux"
+      ? {
+          local: new LocalWhisperDictationClient({
+            platform: process.platform === "win32" ? "win32" : "linux",
+            userDataPath: app.getPath("userData"),
+            locale: app.getLocale(),
+            log: (event, fields) => reportEvent(event, fields),
+          }),
+        }
+      : {}),
   });
   const interruptDictation = () => dictation.interrupt();
   powerMonitor.on("suspend", interruptDictation);
@@ -843,7 +920,7 @@ async function runDesktop(
         resourcesPath: process.resourcesPath,
       }),
     development: !app.isPackaged,
-    platform: desktopNativeHelperPlatform(loaded.config),
+    enabled: nativeHelpers,
     protocolVersion: passwordsBrokerProtocolVersion,
     log: (event, fields) => reportEvent(event, fields),
   });
@@ -852,7 +929,7 @@ async function runDesktop(
     catalog: deploymentCatalog,
   });
   const passwordsLoginAuthority =
-    desktopNativeHelperPlatform(loaded.config) === "darwin"
+    nativeHelpers && process.platform === "darwin"
       ? new PasswordsLoginAuthority({
           broker: passwords.broker(),
           ownOrigins: ownOrigins.current,
@@ -1182,7 +1259,7 @@ async function runDesktop(
     hostTransport,
     () => homeUi?.servedOrigin() ?? null,
   );
-  const nativePasskeys = createMacosNativePasskeys();
+  const nativePasskeys = createNativePasskeys();
   const browserPresentation = new DesktopBrowserPresentationManager({
     transport: hostTransport,
     autofillPreload: path.join(import.meta.dirname, "autofill-preload.cjs"),
@@ -1303,23 +1380,23 @@ async function runDesktop(
   // Before any Runner starts: a Stop the person left in place still holds.
   await localStop.restore();
   shutdown.signal.throwIfAborted();
+  const openAtLoginService = new OpenAtLoginService({
+    applicationName: app.getName(),
+    appImagePath: desktopPlatform.host.appImage,
+    environment: process.env,
+    executablePath: process.execPath,
+    getLoginItemSettings: (...options) => app.getLoginItemSettings(...options),
+    homeDirectory: homedir(),
+    packaged: app.isPackaged,
+    platform: process.platform,
+    setLoginItemSettings: (settings) => app.setLoginItemSettings(settings),
+  });
   const openAtLogin = new OpenAtLoginPolicy({
-    service: new OpenAtLoginService({
-      applicationName: app.getName(),
-      environment: process.env,
-      executablePath: process.execPath,
-      homeDirectory: homedir(),
-      packaged: app.isPackaged,
-      platform: process.platform,
-      setLoginItemSettings: (settings) => app.setLoginItemSettings(settings),
-    }),
+    service: openAtLoginService,
     choices: openAtLoginChoiceFileStore(
       path.join(loaded.config.dataDirectory, "open-at-login.json"),
     ),
-    systemEnabled: () =>
-      app.isPackaged && process.platform === "darwin"
-        ? app.getLoginItemSettings().openAtLogin
-        : null,
+    systemEnabled: () => openAtLoginService.systemEnabled(),
   });
   const openAtLoginEligibility = async () => ({
     hostsHome: (await personalFiles.load()) !== null,
@@ -1993,7 +2070,7 @@ async function runDesktop(
       reportNonFatal("desktop.main-computer-move.device-settle-failed", error),
     );
   if (
-    process.platform === "darwin" &&
+    chromeNativeHostSupported(process.platform) &&
     loaded.config.mode !== "test" &&
     loaded.config.trial === null
   ) {
@@ -2194,35 +2271,32 @@ async function runDesktop(
   });
   let noteBadgeCount: (count: number, deploymentId?: string) => void = () => undefined;
   /** Touch ID for an action that needs the person present (`presence-prompt.ts`). */
-  const presencePrompt = macPresencePrompt(systemPreferences);
+  const touchId = platformTouchId(systemPreferences, process.platform);
+  const presencePrompt = macPresencePrompt(touchId);
   /**
    * The Home's "Confirm it's you": Touch ID, or, on a Mac without it, a fresh sign-in to the
    * person's Opensteer account, after which the Home this Mac runs reads the window's session as
    * signed in moments ago. A sign-in left unfinished for five minutes is a cancel.
    */
-  const homePresencePrompt = macHomePresencePrompt(
-    systemPreferences,
-    presencePrompt,
-    async (ask) => {
-      if (
-        personal.status.state !== "ready" ||
-        personal.status.deploymentId !== ask.deploymentId ||
-        (await nativeAuth.state()).account.status !== "signed-in"
-      )
-        return "unavailable";
-      let expire: NodeJS.Timeout | undefined;
-      const signedIn = await Promise.race([
-        nativeAuth.reverifyAccount(),
-        new Promise<false>((resolve) => {
-          expire = setTimeout(() => resolve(false), 5 * 60_000);
-        }),
-      ]).finally(() => clearTimeout(expire));
-      if (!signedIn) return "cancelled";
-      return (await personal.markOwnerSessionPresent(ask.deploymentId, ask.sessionId))
-        ? "signed-in"
-        : "unavailable";
-    },
-  );
+  const homePresencePrompt = macHomePresencePrompt(touchId, presencePrompt, async (ask) => {
+    if (
+      personal.status.state !== "ready" ||
+      personal.status.deploymentId !== ask.deploymentId ||
+      (await nativeAuth.state()).account.status !== "signed-in"
+    )
+      return "unavailable";
+    let expire: NodeJS.Timeout | undefined;
+    const signedIn = await Promise.race([
+      nativeAuth.reverifyAccount(),
+      new Promise<false>((resolve) => {
+        expire = setTimeout(() => resolve(false), 5 * 60_000);
+      }),
+    ]).finally(() => clearTimeout(expire));
+    if (!signedIn) return "cancelled";
+    return (await personal.markOwnerSessionPresent(ask.deploymentId, ask.sessionId))
+      ? "signed-in"
+      : "unavailable";
+  });
   const personalDataReset = desktopPersonalDataReset({
     personal,
     eraseTarget: () => access.eraseTarget(),
@@ -3263,6 +3337,7 @@ async function runDesktop(
     },
     ipcMain,
     screen,
+    platform: process.platform,
     createTray: (image) => new Tray(image),
     createImage: (bitmap, scaleFactor) =>
       nativeImage.createFromBitmap(bitmap, {
@@ -3270,6 +3345,7 @@ async function runDesktop(
         height: 32,
         scaleFactor,
       }),
+    createMenu: (template) => Menu.buildFromTemplate(template),
     createWindow: (options) => new BrowserWindow(options),
     webPreferences: {
       ...desktopWebPreferences(

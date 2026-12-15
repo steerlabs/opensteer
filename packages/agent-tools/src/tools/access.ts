@@ -32,12 +32,12 @@ export const AccessAskSchema = z.discriminatedUnion("kind", [
     .strictObject({
       kind: z.literal("app"),
       computerId: DeviceIdSchema.optional().describe(
-        "The Mac, from computer_apps; omit for this task's computer.",
+        "The computer, from computer_apps; omit for this task's computer.",
       ),
-      app: z.string().trim().min(1).max(255).describe("Mac app name, path or bundle ID."),
+      app: z.string().trim().min(1).max(255).describe("App name, path, or id (a Mac bundle ID)."),
       access,
     })
-    .describe("One Mac app, operated through computer_use. Only a running task can ask."),
+    .describe("One desktop app, operated through computer_use. Only a running task can ask."),
   z
     .strictObject({
       kind: z.literal("phone"),
@@ -122,7 +122,7 @@ export const access_request = defineAgentTool({
   opensRequest: true,
   title: "Request access",
   description:
-    "Ask the person for one thing this task lacks: a device switch, a Mac app, a phone screen, a device data app, a plugin account or a browser profile. A refusal's next names the exact ask to copy; listings give the ids for one made up front. Ask for several at once with parallel calls. Pending grants nothing: continue other work, and the answer returns here or resumes this task in a new Run. Never repeat a pending or declined ask in this task. Sign-ins and cards have their own tools.",
+    "Ask the person for one thing this task lacks: a device switch, a desktop app, a phone screen, a device data app, a plugin account or a browser profile. A refusal's next names the exact ask to copy; listings give the ids for one made up front. Ask for several at once with parallel calls. Pending grants nothing: continue other work, and the answer returns here or resumes this task in a new Run. Never repeat a pending or declined ask in this task. Sign-ins and cards have their own tools.",
   input: z.strictObject({
     ask: AccessAskSchema,
     reason: z

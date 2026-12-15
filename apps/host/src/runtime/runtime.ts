@@ -1,7 +1,11 @@
 import type { OwnerCommandRun } from "../commands/owner-commands.js";
 import { hostname, tmpdir } from "node:os";
 import type { RunToolCapabilities } from "@opensteer/agent-tools";
-import { deviceAccess, sameRunnerAuxiliaryFence } from "@opensteer/protocol";
+import {
+  deviceAccess,
+  runnerSupportsComputerUse,
+  sameRunnerAuxiliaryFence,
+} from "@opensteer/protocol";
 import { stopPluginServerAttempt } from "./plugin-server-stopper.js";
 import { AgentPersonTools } from "../mcp/handlers/agent-person.js";
 import {
@@ -160,7 +164,7 @@ import {
 import { AgentDirectoryCache } from "../mcp/connections/agent-directory.js";
 import { AgentConnectionStore, recoverAssignmentResultWaits } from "@opensteer/database";
 import { createHmac, randomUUID } from "node:crypto";
-import { personalHomeKind, personalHomeKindOption } from "./home-kind.js";
+import { homeHealthKind, personalHomeKind, personalHomeKindOption } from "./home-kind.js";
 import { HomeProblems, problemReportDestination } from "../problems/home-problems.js";
 import { withFolderPluginPackage } from "../plugins/folder-plugin-package.js";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
@@ -1431,12 +1435,15 @@ export async function createHostRuntime(
               screenBindings.sort((a, b) => b.generation - a.generation)[0];
             const screenGeneration = screen && activeGenerations.get(screen.runnerId);
             const self = bindings.find((binding) => binding.role === "self" && !binding.detachedAt);
-            const platform = screen
-              ? "ios"
-              : self
-                ? selfRunners.get(self.runnerId)?.integrations?.platform
-                : undefined;
-            if (platform)
+            const integrations = self ? selfRunners.get(self.runnerId)?.integrations : undefined;
+            const platform = screen ? "ios" : integrations?.platform;
+            // A Windows or Linux computer serves computer use only through its desktop's
+            // driver: a server Runner on Linux is not a computer anyone sees apps on.
+            const desktopWithoutDriver =
+              !screen &&
+              (platform === "win32" || platform === "linux") &&
+              !runnerSupportsComputerUse(integrations);
+            if (platform && !desktopWithoutDriver)
               machines.push({
                 name: device.name,
                 platform,
@@ -4369,7 +4376,7 @@ export async function createHostRuntime(
     const homeProblems = new HomeProblems({
       database: store.database,
       dataDirectory: resolve(config.dataDirectory),
-      home: personalHomeKind(config) ?? "other",
+      home: homeHealthKind(config),
       readsMachineStatus: config.machineStatus === "root-maintenance",
       version: process.env.OPENSTEER_RELEASE_VERSION ?? "0.0.0",
       destination: problemReportDestination(config),

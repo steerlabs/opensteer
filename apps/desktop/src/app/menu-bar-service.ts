@@ -106,7 +106,7 @@ export class DesktopMenuBarService {
     this.changed();
   }
 
-  async status(): Promise<MenuBarStatus> {
+  async status(platform: NodeJS.Platform = "darwin"): Promise<MenuBarStatus> {
     const hostedHome = this.#hostedHome;
     const deviceHomes = this.#deviceHomes;
     const homes = new Set([
@@ -140,6 +140,7 @@ export class DesktopMenuBarService {
           callerMachineName: session.callerMachineName,
         });
     const status = menuBarStatus({
+      platform,
       hostedHome: hostedHome && {
         deploymentId: hostedHome.deploymentId,
         name: hostedHome.name,

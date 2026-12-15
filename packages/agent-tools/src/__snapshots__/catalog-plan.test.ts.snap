@@ -205,7 +205,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Ask the person for one thing this task lacks: a device switch, a Mac app, a phone screen, a device data app, a plugin account or a browser profile. A refusal's next names the exact ask to copy; listings give the ids for one made up front. Ask for several at once with parallel calls. Pending grants nothing: continue other work, and the answer returns here or resumes this task in a new Run. Never repeat a pending or declined ask in this task. Sign-ins and cards have their own tools.",
+    "description": "Ask the person for one thing this task lacks: a device switch, a desktop app, a phone screen, a device data app, a plugin account or a browser profile. A refusal's next names the exact ask to copy; listings give the ids for one made up front. Ask for several at once with parallel calls. Pending grants nothing: continue other work, and the answer returns here or resumes this task in a new Run. Never repeat a pending or declined ask in this task. Sign-ins and cards have their own tools.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -255,7 +255,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
             },
             {
               "additionalProperties": false,
-              "description": "One Mac app, operated through computer_use. Only a running task can ask.",
+              "description": "One desktop app, operated through computer_use. Only a running task can ask.",
               "properties": {
                 "access": {
                   "description": "read observes; read-write also acts.",
@@ -266,7 +266,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                   "type": "string",
                 },
                 "app": {
-                  "description": "Mac app name, path or bundle ID.",
+                  "description": "App name, path, or id (a Mac bundle ID).",
                   "maxLength": 255,
                   "minLength": 1,
                   "type": "string",
@@ -282,7 +282,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                       "type": "string",
                     },
                   ],
-                  "description": "The Mac, from computer_apps; omit for this task's computer.",
+                  "description": "The computer, from computer_apps; omit for this task's computer.",
                 },
                 "kind": {
                   "const": "app",
@@ -1038,13 +1038,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Run JavaScript to operate approved Mac windows and phone screens (Android Agent Phones and Mac-driven iPhones); variables and handles last for this Run attempt. tab(tabId), using an ID from tab_list or tab_open, binds that exact window or phone. apps() and phones() list visible targets with either access (read/read-write) or blocked {code,message,next}; app(query) and phone(query) match name, id or computerId and throw that blocked error when access is missing. Bound handles report tabId. Observe before using screenshot coordinates or element indices. Await calls and print() results; execution has a 100 second deadline. Read opensteer:computer-use for the window and phone API. After an outcome-unknown action, observe before repeating it. Connected agents: name one app or phone screen shared with you by computerId and app (omit app for a phone screen); the script reaches only that one, and tab() is not available. Use at most 20,000 characters. Set readOnly: true to observe without approval.",
+    "description": "Run JavaScript to operate approved desktop app windows (Mac, Windows, Linux) and phone screens (Android Agent Phones and Mac-driven iPhones); variables and handles last for this Run attempt. tab(tabId), using an ID from tab_list or tab_open, binds that exact window or phone. apps() and phones() list visible targets with either access (read/read-write) or blocked {code,message,next}; app(query) and phone(query) match name, id or computerId and throw that blocked error when access is missing. Bound handles report tabId. Observe before using screenshot coordinates or element indices. Await calls and print() results; execution has a 100 second deadline. Read opensteer:computer-use for the window and phone API. After an outcome-unknown action, observe before repeating it. Connected agents: name one app or phone screen shared with you by computerId and app (omit app for a phone screen); the script reaches only that one, and tab() is not available. Use at most 20,000 characters. Set readOnly: true to observe without approval.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "app": {
-          "description": "Connected agents only: the Mac app's name or bundleId; omit for a phone screen.",
+          "description": "Connected agents only: the app's name or id (a Mac bundleId); omit for a phone screen.",
           "maxLength": 240,
           "minLength": 1,
           "type": "string",
@@ -1065,7 +1065,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "string",
             },
           ],
-          "description": "Connected agents only: the Mac or phone from computer_apps.",
+          "description": "Connected agents only: the computer or phone from computer_apps.",
         },
         "operationId": {
           "description": "Connected agents only.",
@@ -1108,7 +1108,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List Macs set up for computer use and phone screens (Android Agent Phones and Mac-driven iPhones). Each visible app or phone has access (read/read-write) or blocked {code,message,next}. A computer can carry its own blocker. Pass a computerId to list that Mac's or phone's installed apps, filtered by query; phone apps include the opaque appId that launch takes. Listing grants no access; ask with access_request.",
+    "description": "List computers set up for computer use and phone screens (Android Agent Phones and Mac-driven iPhones). Each visible app or phone has access (read/read-write) or blocked {code,message,next}. A computer can carry its own blocker. Pass a computerId to list that computer's or phone's installed apps, filtered by query; phone apps include the opaque appId that launch takes. Listing grants no access; ask with access_request.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

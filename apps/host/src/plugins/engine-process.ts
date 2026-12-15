@@ -1,4 +1,8 @@
-import { execFile } from "node:child_process";
+import { windowsSupervisorDrained, writeProcessControl } from "@opensteer/shared/processControl";
+import { isAbsolute } from "node:path";
+import type { Duplex } from "node:stream";
+import { fileURLToPath } from "node:url";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, readlink } from "node:fs/promises";
 import { isNodeError } from "@opensteer/shared/nodeError";
@@ -63,4 +67,56 @@ export function engineProcessGroupGone(
   } catch (error) {
     return isNodeError(error) && error.code === "ESRCH";
   }
+}
+
+/**
+ * The engine does not use stdin. Put Node's duplex IPC channel there so the
+ * supervisor passes it straight through on both OSes, leaving fd 3 private
+ * to the supervisor. No engine messages pass through a parser in the wrapper.
+ */
+export function superviseEngine(
+  supervisor: string,
+  entry: URL,
+  execArgv: string[],
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  if (!isAbsolute(supervisor)) throw new Error("The process supervisor must be absolute");
+  const child = spawn(
+    supervisor,
+    ["--report-tree", "--", process.execPath, ...execArgv, fileURLToPath(entry)],
+    {
+      env,
+      detached: process.platform !== "win32",
+      windowsHide: true,
+      stdio: ["ipc", "ignore", "ignore", "pipe"],
+      serialization: "json",
+    },
+  );
+  const control = child.stdio[3] as Duplex;
+  const target = Promise.withResolvers<number>();
+  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  let report = "";
+  control.on("error", () => control.destroy());
+  control.setEncoding("utf8");
+  control.on("data", (chunk: string) => {
+    report += chunk;
+    const pid = /^target-started (\d+)\n/u.exec(report)?.[1];
+    if (pid) target.resolve(Number(pid));
+  });
+  return {
+    child,
+    closed,
+    pid: target.promise,
+    killed: () => /^target-signalled 9$/mu.test(report),
+    drained: (code: number | null) =>
+      process.platform === "win32"
+        ? windowsSupervisorDrained(code)
+        : /^tree-drained$/mu.test(report),
+    async force() {
+      // Closing the control channel also requests force if the write fails.
+      if (child.exitCode === null && child.signalCode === null)
+        await writeProcessControl(control, "force").catch(() => control.destroy());
+      await closed;
+    },
+  };
 }

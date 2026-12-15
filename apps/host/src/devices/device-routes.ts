@@ -1,3 +1,4 @@
+import { macAppIdentityOf } from "@opensteer/integration-core/computer-app";
 import {
   IntegrationPlatformDashboardSchema,
   integrationDefinitionSummary,
@@ -112,12 +113,26 @@ export function createDeviceRpcHandlers(
       });
       return rpcSuccess({ appApproval });
     },
-    "integration.computer.apps.installed": async (input, context) =>
-      rpcSuccess(
-        hostApi["integration.computer.apps.installed"].success.parse(
-          await approvals.installedComputerApps({ ...input, actorUserId: await owner(context) }),
-        ),
-      ),
+    "integration.computer.apps.installed": async (input, context) => {
+      const installed = await approvals.installedComputerApps({
+        ...input,
+        actorUserId: await owner(context),
+      });
+      // Mac apps stay in `apps`, as every client reads them; a Windows or Linux computer's
+      // apps travel in `desktopApps`, which only a client that knows them reads.
+      const apps = installed.apps.flatMap((app) => {
+        const mac = macAppIdentityOf(app.identity);
+        return mac ? [{ ...app, identity: mac }] : [];
+      });
+      const desktopApps = installed.apps.filter((app) => !macAppIdentityOf(app.identity));
+      return rpcSuccess(
+        hostApi["integration.computer.apps.installed"].success.parse({
+          ...installed,
+          apps,
+          ...(desktopApps.length ? { desktopApps } : {}),
+        }),
+      );
+    },
     "integration.computer.setup.review": async (input, context) => {
       const result = await approvals.reviewComputerAppSetup({
         ...input,

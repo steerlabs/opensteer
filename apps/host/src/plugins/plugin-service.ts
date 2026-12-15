@@ -1,5 +1,9 @@
 import type { PersonalCommit } from "@opensteer/database/personal-mutation";
-import { pluginEngineEntry, pluginEngineUnavailableReason } from "./engine-resources.js";
+import {
+  pluginEngineEntry,
+  pluginEngineUnavailableReason,
+  windowsEngineTemp,
+} from "./engine-resources.js";
 import { firstToGoUnderMemoryPressure, memoryKills } from "./memory-pressure.js";
 import { PluginSkillCache } from "./plugin-skill-cache.js";
 import { fork, type ChildProcess } from "node:child_process";
@@ -8,6 +12,7 @@ import { hkdfSync, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { z } from "zod";
+import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { stopProcessGroup } from "@opensteer/shared/processGroup";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { engineActiveVersions, engineDemand, engineInventoryEmpty } from "./engine-storage.js";
@@ -15,6 +20,7 @@ import {
   engineProcessGroupGone,
   engineProcessMachineId,
   engineProcessNamespace,
+  superviseEngine,
   type EngineProcess,
 } from "./engine-process.js";
 import {
@@ -78,6 +84,7 @@ export interface PluginServiceOptions {
   readonly agentWorkStopped?: () => boolean;
   readonly bridge?: string;
   readonly processEntry?: URL;
+  readonly processSupervisorPath?: string;
   readonly catalogUrl?: string;
   readonly npmRegistry?: string;
   readonly selfOrigin?: { origin: string; address: string };
@@ -192,6 +199,7 @@ export class PluginService {
   >();
   readonly #executions = new Map<string, PluginExecution>();
   #child: ChildProcess | undefined;
+  #supervisor: ReturnType<typeof superviseEngine> | undefined;
   #state: PluginServiceState = { status: "stopped", generation: 0 };
   #closed = false;
   #starting: Promise<void> | undefined;
@@ -376,15 +384,18 @@ export class PluginService {
     return true;
   }
   async #stopChild(child: ChildProcess) {
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    const supervisor = this.#supervisor;
+    if (child.exitCode !== null || child.signalCode !== null) return supervisor?.closed;
+    const exited =
+      supervisor?.closed ?? new Promise<void>((resolve) => child.once("exit", () => resolve()));
     this.#send(child, { type: "stop" });
     try {
       await withTimeout(exited, 10_000, {
         timeoutError: () => new Error("Plugin engine did not stop gracefully"),
       });
     } catch {
-      if (child.pid) await this.#cleanupTree(child.pid);
+      if (supervisor) await supervisor.force();
+      else if (child.pid) await this.#cleanupTree(child.pid);
       await exited;
     }
   }
@@ -427,24 +438,34 @@ export class PluginService {
     const generation = this.#state.generation + 1;
     this.#set({ status: "starting", generation });
     const entry = this.#options.processEntry ?? pluginEngineEntry(import.meta.url);
-    const child = fork(entry, [], {
-      execArgv: [
-        ...engineFlags(this.#options.engineOldSpaceMb),
-        ...(entry.pathname.endsWith(".ts") ? ["--import", "tsx"] : []),
-      ],
-      detached: process.platform !== "win32",
-      stdio: ["ignore", "ignore", "ignore", "ipc"],
-      serialization: "json",
-    });
-    // A script that outgrows the Host's memory limit ends the engine, not the Host.
-    firstToGoUnderMemoryPressure(child.pid);
+    const execArgv = [
+      ...engineFlags(this.#options.engineOldSpaceMb),
+      ...(entry.pathname.endsWith(".ts") ? ["--import", "tsx"] : []),
+    ];
+    // Standalone custom entries and macOS keep the existing fork contract.
+    const path =
+      this.#options.processSupervisorPath ??
+      (!this.#options.processEntry && (process.platform === "win32" || process.platform === "linux")
+        ? process.env[processSupervisorExecutableVariable]
+        : undefined);
+    const temp =
+      process.platform === "win32" && path
+        ? await windowsEngineTemp(this.#config.directory)
+        : undefined;
+    if (this.#closed) return temp?.remove();
+    const supervisor = path ? superviseEngine(path, entry, execArgv, temp?.env) : undefined;
+    const child =
+      supervisor?.child ??
+      fork(entry, [], {
+        execArgv,
+        detached: process.platform !== "win32",
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
+        serialization: "json",
+      });
     const killsBefore = memoryKills();
     this.#child = child;
+    this.#supervisor = supervisor;
     const launchId = randomUUID();
-    this.#engine =
-      namespace && child.pid
-        ? { namespace, pid: child.pid, launchId, ...(machineId ? { machineId } : {}) }
-        : null;
     const callbacks = new Map<Promise<void>, string | undefined>();
     let ready = false;
     let resolveReady!: () => void;
@@ -457,7 +478,8 @@ export class PluginService {
       if (this.#child !== child) return;
       const parsed = EngineMessageSchema.safeParse(raw);
       if (!parsed.success) {
-        child.kill("SIGTERM");
+        if (supervisor) void supervisor.force();
+        else child.kill("SIGTERM");
         rejectReady(new PluginServiceError("invalid", "Plugin engine sent an invalid message"));
         return;
       }
@@ -542,11 +564,12 @@ export class PluginService {
       }
     });
     child.once("error", (error) => rejectReady(error));
-    child.once("exit", (_code, signal) => {
+    // "close" follows the last control record, even if the wrapper exited first.
+    const ended = (code: number | null, signal: NodeJS.Signals | null) => {
       // Any SIGKILL ends the automatic relaunch (below). It is said as a memory kill only on the
       // kernel's own record of one, made while this engine ran; either way what earlier calls
       // did stays unknown.
-      const killed = signal === "SIGKILL";
+      const killed = signal === "SIGKILL" || supervisor?.killed();
       const killsAfter =
         killed && !this.#closed && this.#idleStop?.child !== child ? memoryKills() : undefined;
       const outOfMemory =
@@ -563,6 +586,7 @@ export class PluginService {
       );
       rejectReady(killed && !ready ? new PluginServiceError("unavailable", killedReason) : error);
       this.#child = undefined;
+      this.#supervisor = undefined;
       this.#engine = null;
       for (const pending of this.#pending.values()) {
         pending.cleanup();
@@ -583,7 +607,20 @@ export class PluginService {
             reason: error.message,
           });
       const pid = child.pid;
-      this.#cleaning = pid === undefined ? Promise.resolve() : this.#cleanupTree(pid);
+      if (supervisor && !supervisor.drained(code)) {
+        const reason =
+          "The plugin engine supervisor could not confirm that its process tree stopped.";
+        this.#cleaning = Promise.reject(new PluginServiceError("unavailable", reason));
+        void this.#cleaning.catch(() => {});
+        this.#set({ status: "unavailable", generation, reason });
+        return;
+      }
+      this.#cleaning =
+        !supervisor && pid !== undefined ? this.#cleanupTree(pid) : Promise.resolve();
+      if (temp)
+        this.#cleaning = temp
+          .remove()
+          .catch(() => this.#options.onDiagnostic?.("engine-temp-cleanup-failed"));
       if (this.#closed) return;
       const healthy =
         ready && this.#healthySince !== undefined && Date.now() - this.#healthySince >= 60_000;
@@ -628,26 +665,39 @@ export class PluginService {
         },
         250 * 2 ** (this.#failures - 1),
       );
-    });
-    this.#send(child, {
-      type: "init",
-      config: {
-        ...this.#config,
-        ...(this.#engine ? { process: this.#engine } : {}),
-        ...(this.#options.agentWorkStopped
-          ? { agentWorkStopped: this.#options.agentWorkStopped() }
-          : {}),
-      },
-    });
+    };
+    child.once(supervisor ? "close" : "exit", ended);
+    const initialize = (pid: number | undefined) => {
+      if (child !== this.#child || this.#closed) return;
+      // Apply memory policy and record the engine's process group, never the wrapper's.
+      firstToGoUnderMemoryPressure(pid);
+      this.#engine =
+        namespace && pid ? { namespace, pid, launchId, ...(machineId ? { machineId } : {}) } : null;
+      this.#send(child, {
+        type: "init",
+        config: {
+          ...this.#config,
+          ...(this.#engine ? { process: this.#engine } : {}),
+          ...(this.#options.agentWorkStopped
+            ? { agentWorkStopped: this.#options.agentWorkStopped() }
+            : {}),
+        },
+      });
+    };
+    if (supervisor) void supervisor.pid.then(initialize).catch(rejectReady);
+    else initialize(child.pid);
     try {
       await withTimeout(started, 30_000, {
         timeoutError: () =>
           new PluginServiceError("unavailable", "Plugin engine readiness timed out"),
       });
     } catch (error) {
-      child.kill("SIGTERM");
-      if (child.pid !== undefined && child.exitCode === null && child.signalCode === null)
-        await this.#cleanupTree(child.pid);
+      if (supervisor) await supervisor.force();
+      else {
+        child.kill("SIGTERM");
+        if (child.pid !== undefined && child.exitCode === null && child.signalCode === null)
+          await this.#cleanupTree(child.pid);
+      }
       throw error;
     }
   }
@@ -656,7 +706,9 @@ export class PluginService {
     else {
       const { execFile } = await import("node:child_process");
       await new Promise<void>((resolve) =>
-        execFile("taskkill", ["/pid", String(pid), "/t", "/f"], () => resolve()),
+        execFile("taskkill", ["/pid", String(pid), "/t", "/f"], { windowsHide: true }, () =>
+          resolve(),
+        ),
       );
     }
   }

@@ -416,105 +416,37 @@ function isDesktopRelease() {
   return process.env.OPENSTEER_DESKTOP_RELEASE === "1";
 }
 
-function verifySignedWindowsDesktop(context) {
+const { windowsSignedPrograms, authenticodeIdentity } = require("./windows-signing.cjs");
+module.exports.windowsSignedPrograms = windowsSignedPrograms;
+
+function verifySignedWindowsDesktop(context, identity = authenticodeIdentity) {
   const resources = join(context.appOutDir, "resources");
-  const applicationPath = join(
-    context.appOutDir,
-    `${context.packager.appInfo.productFilename}.exe`,
+  const personalManifest = require("./after-pack.cjs").verifyPinnedResources(resources, context);
+  const personalPrograms = windowsSignedPrograms(personalManifest, shippedHarnessArtifactModes());
+  const expectedSigner = identity(
+    join(context.appOutDir, `${context.packager.appInfo.productFilename}.exe`),
   );
-  const processSupervisorPath = join(
-    resources,
-    "process-supervisor",
-    "opensteer-process-supervisor.exe",
-  );
-  const processSupervisor = exactObject(join(resources, "process-supervisor", "release.json"), [
-    "architecture",
-    "binarySha256",
-    "operatingSystem",
-    "schemaVersion",
-  ]);
-  if (
-    processSupervisor.schemaVersion !== 1 ||
-    processSupervisor.operatingSystem !== "win32" ||
-    processSupervisor.binarySha256 !==
-      createHash("sha256").update(regularFile(processSupervisorPath)).digest("hex")
-  ) {
-    throw new Error("Signed Windows process-supervisor release identity is invalid.");
-  }
-  const personalRoot = join(resources, "personal-runtime");
-  const personalManifest = JSON.parse(
-    regularFile(join(personalRoot, "release.json")).toString("utf8"),
-  );
-  if (personalManifest.operatingSystem !== "win32" || !Array.isArray(personalManifest.files)) {
-    throw new Error("Signed Windows Personal runtime manifest is invalid.");
-  }
-  for (const artifact of personalManifest.files) {
-    const artifactPath = join(personalRoot, ...artifact.path.split("/"));
-    if (createHash("sha256").update(regularFile(artifactPath)).digest("hex") !== artifact.sha256) {
-      throw new Error(
-        `Signed Windows Personal runtime artifact ${artifact.path} failed verification.`,
-      );
-    }
-  }
-  // Every program the bundle declares, including the harness runtimes the
-  // Runner spawns, must carry a valid signature and the app's architecture.
-  const personalExecutables = [
-    ...new Set([
-      ...Object.values(personalManifest.entrypoints),
-      ...(personalManifest.legacyPostgres ? [personalManifest.legacyPostgres.postgres] : []),
-      ...Object.values(personalManifest.harnesses),
-    ]),
-  ].map((program) => join(personalRoot, ...program.split("/")));
-  const sharpNativeLibraries = personalManifest.files
-    .filter(
-      ({ path }) =>
-        path.startsWith("services/node_modules/@img/sharp-") && /\.(?:node|dll)$/u.test(path),
-    )
-    .map(({ path }) => join(personalRoot, ...path.split("/")));
-  const expectedSigner = authenticodeIdentity(applicationPath);
+  // cloudflared is the reviewed upstream distribution and retains its publisher's signature.
+  identity(join(resources, "cloudflared", "cloudflared.exe"));
+  // The computer use driver ships in every release (`verifyPinnedResources` required it) and
+  // may be absent only from a contributor build; it is signed when staged, never re-signed.
+  const computerUseDriver = join(resources, "computer-use", "opensteer-computer-use.exe");
   for (const signedPath of [
-    processSupervisorPath,
-    ...personalExecutables,
-    ...sharpNativeLibraries,
+    join(resources, "process-supervisor", "opensteer-process-supervisor.exe"),
+    join(resources, "runner", "opensteer-native-fs.exe"),
+    join(resources, "chrome-native-host", "opensteer-chrome-native-host.exe"),
+    ...(existsSync(computerUseDriver) ? [computerUseDriver] : []),
+    join(resources, "app.asar.unpacked", "dist", "passkeys", "opensteer-passkeys.exe"),
+    ...personalPrograms.map((program) =>
+      join(resources, "personal-runtime", ...program.split("/")),
+    ),
   ]) {
-    const signer = authenticodeIdentity(signedPath);
-    if (signer.thumbprint !== expectedSigner.thumbprint) {
+    if (identity(signedPath) !== expectedSigner) {
       throw new Error(`${signedPath} was not signed by the Desktop release identity.`);
     }
   }
 }
-
-function authenticodeIdentity(filePath) {
-  const script = [
-    "$signature = Get-AuthenticodeSignature -LiteralPath $args[0]",
-    "if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate) { exit 9 }",
-    "$value = @{ thumbprint = $signature.SignerCertificate.Thumbprint; subject = $signature.SignerCertificate.Subject }",
-    "$value | ConvertTo-Json -Compress",
-  ].join("; ");
-  const serialized = run(
-    "powershell.exe",
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script, filePath],
-    true,
-  ).trim();
-  let identity;
-  try {
-    identity = JSON.parse(serialized);
-  } catch (error) {
-    throw new Error(`Windows Authenticode verification returned invalid output for ${filePath}.`, {
-      cause: error,
-    });
-  }
-  if (
-    !identity ||
-    typeof identity.thumbprint !== "string" ||
-    !/^[A-F0-9]{40,128}$/u.test(identity.thumbprint) ||
-    typeof identity.subject !== "string" ||
-    !identity.subject
-  ) {
-    throw new Error(`Windows Authenticode identity is invalid for ${filePath}.`);
-  }
-  return identity;
-}
+module.exports.verifySignedWindowsDesktop = verifySignedWindowsDesktop;
 
 function regularFile(filePath) {
   const metadata = lstatSync(filePath);

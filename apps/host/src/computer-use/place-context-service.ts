@@ -11,7 +11,10 @@ import {
 } from "@opensteer/core";
 import type { OpensteerStore } from "@opensteer/database";
 import type { DeviceIntegrationConnectionSummary } from "@opensteer/integration-core/models";
-import { computerAppIdentitiesEqual } from "@opensteer/integration-core/computer-app";
+import {
+  computerAppIdentitiesEqual,
+  computerConnectionApp,
+} from "@opensteer/integration-core/computer-app";
 import type { BrowserService } from "../browser/browser-service.js";
 import type { DeviceService } from "../devices/device-service.js";
 import type { ComputerUseService } from "./computer-use-service.js";
@@ -112,12 +115,12 @@ export class PlaceContextService {
           !candidate.computer.blockedAt &&
           (part.type === "computer-app"
             ? candidate.definitionId === "macos-app" &&
-              candidate.computer.app !== null &&
-              computerAppIdentitiesEqual(candidate.computer.app, part.app)
+              computerConnectionApp(candidate.computer) !== null &&
+              computerAppIdentitiesEqual(computerConnectionApp(candidate.computer), part.app)
             : isPhoneDisplayDefinitionId(candidate.definitionId) &&
               (machine.definitionId === undefined ||
                 candidate.definitionId === machine.definitionId) &&
-              candidate.computer.app === null),
+              computerConnectionApp(candidate.computer) === null),
       );
       if (
         !connection ||

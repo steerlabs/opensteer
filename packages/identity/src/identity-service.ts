@@ -802,6 +802,7 @@ export class IdentityService {
       passkeysEnabled: false,
       exposure: this.#options.exposure,
       ...(this.#options.homeKind ? { homeKind: this.#options.homeKind } : {}),
+      ...(this.#options.homePlatform ? { homePlatform: this.#options.homePlatform } : {}),
       portalOrigin: this.#options.portalOrigin?.origin ?? null,
       publicOrigin: this.#options.publicOrigin.origin,
       setupState: administrator ? "complete" : "required",

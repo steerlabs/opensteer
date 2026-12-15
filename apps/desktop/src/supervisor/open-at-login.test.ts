@@ -55,6 +55,7 @@ describe("OpenAtLoginService", () => {
       applicationName: "Opensteer",
       environment: { XDG_CONFIG_HOME: configDirectory },
       executablePath: executable,
+      getLoginItemSettings: noLoginItem,
       homeDirectory: directory,
       packaged: true,
       platform: "linux",
@@ -79,6 +80,7 @@ describe("OpenAtLoginService", () => {
       applicationName: "Opensteer",
       environment: {},
       executablePath: "/Applications/Opensteer.app",
+      getLoginItemSettings: noLoginItem,
       homeDirectory: "/Users/test",
       packaged: false,
       platform: "linux",
@@ -93,6 +95,28 @@ describe("OpenAtLoginService", () => {
     expect(setLoginItemSettings).not.toHaveBeenCalled();
   });
 
+  it("starts the AppImage file at login, not the executable inside its mount", async () => {
+    const directory = await temporaryDirectory();
+    const appImage = path.join(directory, "Apps", "Opensteer.AppImage");
+    const service = new OpenAtLoginService({
+      applicationName: "Opensteer",
+      appImagePath: appImage,
+      environment: {},
+      executablePath: "/tmp/.mount_OpensteXYZ/opensteer",
+      getLoginItemSettings: noLoginItem,
+      homeDirectory: directory,
+      packaged: true,
+      platform: "linux",
+      setLoginItemSettings: vi.fn(),
+    });
+
+    await service.sync(true);
+
+    await expect(readFile(linuxAutostartPath({}, directory), "utf8")).resolves.toContain(
+      `Exec="${appImage}" ${hiddenDesktopLaunchArgument}`,
+    );
+  });
+
   it("opens a window only for an ordinary launch", () => {
     expect(shouldOpenDesktopWindowAtLaunch({ arguments: [], wasOpenedAtLogin: false })).toBe(true);
     expect(
@@ -103,6 +127,98 @@ describe("OpenAtLoginService", () => {
     ).toBe(false);
     expect(shouldOpenDesktopWindowAtLaunch({ arguments: [], wasOpenedAtLogin: true })).toBe(false);
   });
+});
+
+describe("OpenAtLoginService.systemEnabled", () => {
+  function service(input: {
+    platform: NodeJS.Platform;
+    packaged?: boolean;
+    state?: { openAtLogin: boolean; executableWillLaunchAtLogin: boolean };
+    readFile?: (file: string) => string;
+  }) {
+    const getLoginItemSettings = vi.fn(
+      (_options?: { readonly path?: string; readonly args?: string[] }) =>
+        input.state ?? noLoginItem(),
+    );
+    const value = new OpenAtLoginService({
+      applicationName: "Opensteer",
+      environment: { XDG_CONFIG_HOME: "/home/test/.config" },
+      executablePath: "C:\\Opensteer\\Opensteer.exe",
+      getLoginItemSettings,
+      homeDirectory: "/home/test",
+      packaged: input.packaged ?? true,
+      platform: input.platform,
+      ...(input.readFile ? { readFile: input.readFile } : {}),
+      setLoginItemSettings: vi.fn(),
+    });
+    return { getLoginItemSettings, value };
+  }
+
+  it("reads macOS's login item exactly as before, with no arguments", () => {
+    const { getLoginItemSettings, value } = service({
+      platform: "darwin",
+      state: { openAtLogin: true, executableWillLaunchAtLogin: false },
+    });
+    expect(value.systemEnabled()).toBe(true);
+    expect(getLoginItemSettings.mock.calls).toEqual([[]]);
+  });
+
+  it("reads whether Windows will start this executable, honoring Startup apps", () => {
+    const { getLoginItemSettings, value } = service({
+      platform: "win32",
+      // Registered, but the person turned it off in Task Manager.
+      state: { openAtLogin: true, executableWillLaunchAtLogin: false },
+    });
+    expect(value.systemEnabled()).toBe(false);
+    expect(getLoginItemSettings.mock.calls).toEqual([
+      [{ path: "C:\\Opensteer\\Opensteer.exe", args: [hiddenDesktopLaunchArgument] }],
+    ]);
+  });
+
+  it.each([
+    ["an entry", "[Desktop Entry]\nX-GNOME-Autostart-enabled=true\n", true],
+    ["a hidden entry", "[Desktop Entry]\nHidden=true\n", false],
+    ["an entry GNOME turned off", "[Desktop Entry]\nX-GNOME-Autostart-enabled=false\n", false],
+  ])("reads %s in the Linux autostart directory", (_name, entry, enabled) => {
+    const read: string[] = [];
+    const { getLoginItemSettings, value } = service({
+      platform: "linux",
+      readFile: (file) => {
+        read.push(file);
+        return entry;
+      },
+    });
+    expect(value.systemEnabled()).toBe(enabled);
+    expect(read).toEqual([
+      linuxAutostartPath({ XDG_CONFIG_HOME: "/home/test/.config" }, "/home/test"),
+    ]);
+    expect(getLoginItemSettings).not.toHaveBeenCalled();
+  });
+
+  it("reads a missing Linux autostart entry as off, and an unreadable one as unknown", () => {
+    const failing = (code: string) => () => {
+      throw Object.assign(new Error(code), { code });
+    };
+    expect(service({ platform: "linux", readFile: failing("ENOENT") }).value.systemEnabled()).toBe(
+      false,
+    );
+    expect(service({ platform: "linux", readFile: failing("EACCES") }).value.systemEnabled()).toBe(
+      null,
+    );
+  });
+
+  it.each(["darwin", "win32", "linux"] as const)(
+    "cannot tell from an unpackaged build on %s",
+    (platform) => {
+      const { getLoginItemSettings, value } = service({
+        platform,
+        packaged: false,
+        readFile: () => "[Desktop Entry]\n",
+      });
+      expect(value.systemEnabled()).toBeNull();
+      expect(getLoginItemSettings).not.toHaveBeenCalled();
+    },
+  );
 });
 
 function openAtLoginService(
@@ -117,11 +233,16 @@ function openAtLoginService(
     applicationName: "Opensteer",
     environment: {},
     executablePath,
+    getLoginItemSettings: noLoginItem,
     homeDirectory: "/Users/test",
     packaged: true,
     platform,
     setLoginItemSettings,
   });
+}
+
+function noLoginItem() {
+  return { openAtLogin: false, executableWillLaunchAtLogin: false };
 }
 
 async function temporaryDirectory(): Promise<string> {

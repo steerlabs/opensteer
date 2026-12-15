@@ -536,6 +536,7 @@ function setup(
   options: {
     readonly phoneScreens?: FakePhoneScreenDriver;
     readonly computerUse?: ComputerUseHandler;
+    readonly windowVideo?: () => boolean;
     readonly mediaUplink?: IntegrationsMediaUplink;
     readonly screenDrivers?: 1;
     readonly screenDriverStandby?: 1;
@@ -559,6 +560,7 @@ function setup(
     ...(options.stopped ? { stopped: true } : {}),
     ...(options.phoneScreens ? { phoneScreens: options.phoneScreens } : {}),
     ...(options.computerUse ? { computerUse: options.computerUse } : {}),
+    ...(options.windowVideo ? { windowVideo: options.windowVideo } : {}),
     ...(options.mediaUplink ? { mediaUplink: options.mediaUplink } : {}),
   });
   handlers.push(handler);
@@ -1095,6 +1097,28 @@ describe("assigned phone screens", () => {
       displayAvailable: true,
     });
     expect(statuses(fixture.events)[1]).not.toHaveProperty("ownerViewPending");
+  });
+
+  it("says a Windows or Linux desktop shows windows exactly while its driver streams video", async () => {
+    let streaming = false;
+    const desktop = {
+      run: vi.fn(),
+      onEvent: vi.fn(),
+      onGrantsChanged: vi.fn(),
+      onPasswordEvent: vi.fn(),
+      negotiateLoginText: vi.fn(),
+      releaseSessions: vi.fn(),
+      ownerViewKnown: () => true,
+      ownerViewVersion: () => undefined,
+    } as unknown as ComputerUseHandler;
+    const fixture = setup({ computerUse: desktop, windowVideo: () => streaming });
+    await vi.waitFor(() => expect(statuses(fixture.events)).toHaveLength(1), { timeout: 1000 });
+    expect(statuses(fixture.events)[0]).toMatchObject({ displayAvailable: false });
+    streaming = true;
+    const next = fixture.openStream();
+    await vi.waitFor(() => expect(statuses(next.events)).toHaveLength(1), { timeout: 1000 });
+    expect(statuses(next.events)[0]).toMatchObject({ displayAvailable: true });
+    expect(statuses(next.events)[0]).not.toHaveProperty("ownerViewVersion");
   });
 
   it("preserves untargeted Mac self and Android v4 frames", async () => {

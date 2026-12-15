@@ -24,6 +24,11 @@ import {
   nativeReleaseInputs,
   verifyNativeProducts,
 } from "./native-build-cache.js";
+import {
+  buildPortableComputerUse,
+  portableArchitecture,
+  portableComputerUseTarget,
+} from "./portable-computer-use.js";
 
 const { signingKeychainArguments } = createRequire(import.meta.url)(
   "./signing-input.cjs",
@@ -61,12 +66,13 @@ const compilerProducts = [
 const releaseArchitectures = ["arm64", "x86_64"] as const;
 
 const require = createRequire(import.meta.url);
-const { signingMode } = require("./macos-release-identity.cjs") as {
+// Read when the Mac build starts: a Windows or Linux build never needs Apple signing input.
+const macosReleaseIdentity = require("./macos-release-identity.cjs") as {
   signingMode: import("./signing-input.cjs").SigningMode;
 };
 
 async function main(): Promise<void> {
-  const mode = signingMode;
+  const mode = macosReleaseIdentity.signingMode;
   const requested = signingIdentity(process.argv.slice(2));
   const identity = mode.mode === "signed" ? mode.signing.identity : undefined;
   if (requested !== undefined && requested !== identity)
@@ -530,7 +536,21 @@ async function run(
   });
 }
 
-main().catch((error: unknown) => {
-  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-  process.exitCode = 1;
-});
+/** Windows and Linux build the Rust driver instead (`native/computer-use-rs`); a Mac never does. */
+async function buildPortable(): Promise<void> {
+  const target = portableComputerUseTarget(process.env, process.platform, arch());
+  if (target === null) throw new Error("The computer use driver is built on Windows or Linux.");
+  await buildPortableComputerUse({
+    desktopDirectory,
+    target,
+    hostArchitecture: portableArchitecture(arch()),
+    release: process.env.OPENSTEER_DESKTOP_RELEASE === "1",
+  });
+}
+
+(process.platform === "win32" || process.platform === "linux" ? buildPortable() : main()).catch(
+  (error: unknown) => {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  },
+);

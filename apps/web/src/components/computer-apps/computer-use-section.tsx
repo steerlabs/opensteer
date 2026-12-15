@@ -7,16 +7,23 @@ import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { agentViewPath, taskPath } from "../workspace/navigation.js";
 import { useComputerAppApproval } from "./computer-app-approval.js";
-import type {
-  ComputerAppIdentity,
-  ComputerUseAppApproval,
+import {
+  computerAppIdentityKey,
+  desktopAppKey,
+  macAppIdentityOf,
+  type ComputerAppIdentity,
+  type ComputerUseAppApproval,
+  type DesktopAppIdentity,
+  type PortableDesktopAppIdentity,
 } from "@opensteer/integration-core/computer-app";
 import type { IntegrationAccess } from "@opensteer/integration-core/access";
 import type { DesktopOpenComputerUsePermissionsPanelResult } from "@opensteer/protocol/desktop";
 import type {
   ComputerUseInstalledApp,
+  ComputerUsePermissionPane,
   ComputerUseSessionSummary,
   MachineSummary,
+  PermissionRemedyCode,
 } from "@opensteer/protocol";
 import {
   askForEachComputerUseApp,
@@ -28,6 +35,8 @@ import {
   computerUseApproveOn,
   computerUseAutomaticFootnote,
   computerUseConfirmApproval,
+  computerUseDesktopAbilities,
+  computerUseDesktopRemedies,
   computerUseFirstRun,
   computerUseGrantLabel,
   computerUseGrantOrder,
@@ -47,6 +56,7 @@ import {
   computerUseStops,
   takeBackComputerUseApp,
   type ComputerUseAppRow,
+  type ComputerUseDesktop,
   type ComputerUseGrant,
   type ComputerUsePendingApp,
   type ComputerUseTone,
@@ -67,9 +77,72 @@ import {
 } from "@opensteer/client/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { act, failureWords, useDisposedWithView } from "../use-action.js";
 
 import { AppMark } from "./app-icons.js";
+
+/**
+ * One app the Add app picker lists: a Mac's, or — from its v12 driver's `apps.installed` — a
+ * Windows or Linux computer's.
+ */
+type InstalledDesktopApp = Omit<ComputerUseInstalledApp, "identity"> & {
+  readonly identity: ComputerAppIdentity | PortableDesktopAppIdentity;
+};
+
+/**
+ * What one picked app is asked for by: a Mac app's bundle id, exactly as before, or a Windows or
+ * Linux app's opaque key.
+ */
+function pickerKey(identity: DesktopAppIdentity): string {
+  return macAppIdentityOf(identity)?.bundleId ?? desktopAppKey(identity);
+}
+
+const appRequestKeyPrefix = "computer-use:request:";
+/** The Host's limit on any command's idempotency key. */
+const idempotencyKeyMaxLength = 255;
+/** `:` and the UUID `mutationIdempotencyKey` appends. */
+const idempotencyKeySuffixLength = 37;
+/** The most of an app's key an approval request's idempotency key can carry. */
+const appRequestKeyMaxLength =
+  idempotencyKeyMaxLength - appRequestKeyPrefix.length - idempotencyKeySuffixLength;
+
+/**
+ * The idempotency key prefix of one app's approval request. A Mac's bundle id and almost every
+ * Windows or Linux key fit as they are; a longer one — a Windows executable path may run past
+ * 180 characters, and up to 1,024 — is cut and ends in a digest of the whole key, so the
+ * command always fits the Host's limit and two long paths never share a prefix.
+ */
+function computerUseAppRequestKey(identity: DesktopAppIdentity): string {
+  const key = pickerKey(identity);
+  if (key.length <= appRequestKeyMaxLength) return `${appRequestKeyPrefix}${key}`;
+  const digest = `${fnv1a32(key, 0x811c9dc5)}${fnv1a32(key, 0x050c5d1f)}`;
+  let end = appRequestKeyMaxLength - digest.length - 1;
+  // Never cut a surrogate pair in half.
+  const last = key.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return `${appRequestKeyPrefix}${key.slice(0, end)}#${digest}`;
+}
+
+function fnv1a32(text: string, basis: number): string {
+  let hash = basis;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+/** What tells apart two apps that go by one name: a bundle id, an AppUserModelID, a desktop file. */
+function pickerDetail(identity: DesktopAppIdentity): string {
+  const mac = macAppIdentityOf(identity);
+  if (mac) return mac.bundleId;
+  if ("platform" in identity && identity.platform === "windows")
+    return identity.appUserModelId ?? identity.executableIdentity;
+  if ("platform" in identity && identity.platform === "linux")
+    return identity.desktopId ?? identity.executableIdentity;
+  return identity.displayName;
+}
 import { unsignedBuildSentence } from "../devices/macos-permission-rows.js";
 
 /**
@@ -80,7 +153,19 @@ import { unsignedBuildSentence } from "../devices/macos-permission-rows.js";
  */
 export interface ComputerUseLocalActions {
   readonly openPermissions: () => Promise<DesktopOpenComputerUsePermissionsPanelResult>;
-  /** Shows the native approval for a setup request just created; true when allowed. */
+  /**
+   * Asks this computer's own driver for one remedy's prompt (`permissions.request`): on a
+   * Wayland desktop, the portal's screen sharing or remote control consent. By default the
+   * desktop app's bridge, which only the computer itself offers; a Mac never shows it.
+   */
+  readonly requestPermission?: (pane: ComputerUsePermissionPane) => Promise<unknown>;
+}
+
+/** The desktop app's own `permissions.request`, for a page shown on the computer itself. */
+function bridgePermissionRequest(pane: ComputerUsePermissionPane): Promise<unknown> {
+  const bridge = desktopBridge();
+  if (!bridge) return Promise.reject(new Error("Open Opensteer on this computer to allow it."));
+  return bridge.computerUsePermissionsRequest({ pane });
 }
 
 /** A failed action and the key of what it was acting on, so the error sits there. */
@@ -144,13 +229,16 @@ export function ComputerUseBlock({
    */
   async function askOnThisMac(input: {
     readonly access: IntegrationAccess;
-    readonly app: ComputerAppIdentity;
+    readonly app: DesktopAppIdentity;
   }): Promise<boolean> {
+    // A Mac app goes in `app`, exactly as before; a Windows or Linux app in `desktopApp`.
+    const mac = macAppIdentityOf(input.app);
     const result = await hostClient.dispatch({
-      idempotencyKey: mutationIdempotencyKey(`computer-use:request:${input.app.bundleId}`),
+      idempotencyKey: mutationIdempotencyKey(computerUseAppRequestKey(input.app)),
       input: {
         access: input.access,
-        app: input.app,
+        app: mac,
+        ...(mac ? {} : { desktopApp: input.app as PortableDesktopAppIdentity }),
         definitionId: view.definition.id,
         kind: "app",
         runnerId: machine.id,
@@ -199,8 +287,11 @@ export function ComputerUseBlock({
   }
 
   async function unblock(row: ComputerUseAppRow) {
+    // Only automatic approval blocks an app, and only a Mac has it.
+    const app = macAppIdentityOf(row.identity);
+    if (!app) return;
     await run(appKey(row.connectionId), async () => {
-      await askOnThisMac({ access: row.access, app: row.identity });
+      await askOnThisMac({ access: row.access, app });
     });
   }
 
@@ -215,7 +306,9 @@ export function ComputerUseBlock({
   const automatic = view.appApproval === "automatic";
   // Only the desktop app running on this Mac can act for it; a browser open on
   // the same Mac is "elsewhere", like any other device.
-  const viewer: ComputerUseViewer = { here: local !== null, machineName: machine.name };
+  // A Windows or Linux computer is never called a Mac, and acting there takes its pointer.
+  const desktop = view.desktop !== undefined;
+  const viewer: ComputerUseViewer = { here: local !== null, machineName: machine.name, desktop };
   const firstRun = computerUseFirstRun(view);
   const hasList = view.apps.length > 0 || view.pending.length > 0;
   // Each failure sits on the row it acted on; only the App approvals choice,
@@ -236,6 +329,8 @@ export function ComputerUseBlock({
             <span>{computerUseStatusLine(view, viewer)}</span>
           </span>
         </span>
+        {/* The picker lists this computer's installed apps: a Mac's from its helper, a
+            Windows or Linux computer's from its driver. */}
         {owned && ready ? (
           <span className="computer-apps__control">
             <button
@@ -263,8 +358,19 @@ export function ComputerUseBlock({
           <p className="computer-use__note">{computerUseInstallOn(machine.name)}</p>
         ) : null}
 
-        {state.kind === "permission-required" ? (
+        {state.kind === "permission-required" && state.missing.length > 0 ? (
           <PermissionSteps local={local} machineName={machine.name} missing={state.missing} />
+        ) : null}
+
+        {/* A Windows or Linux computer names what it needs as its driver's remedies, and what
+            agents get there as its capabilities: never an empty list of macOS grants. */}
+        {view.desktop && state.kind !== "offline" ? (
+          <DesktopSetup
+            desktop={view.desktop}
+            onRequested={onChanged}
+            ready={ready}
+            request={local ? (local.requestPermission ?? bridgePermissionRequest) : null}
+          />
         ) : null}
 
         {view.sessions.map((session) => (
@@ -283,7 +389,9 @@ export function ComputerUseBlock({
             disabled={busy !== null}
           >
             <legend>{firstRun ? computerUseSetupQuestion : computerUseAppApprovalsTitle}</legend>
-            {(["ask", "automatic"] as const).map((choice) => {
+            {/* Automatic approval is a Mac's: on Windows and Linux one approval would
+                widen to the whole desktop through the person's own pointer. */}
+            {(desktop ? (["ask"] as const) : (["ask", "automatic"] as const)).map((choice) => {
               // Automatic is confirmed in a window on the Mac it covers, so
               // elsewhere it can only be turned off, never on.
 
@@ -454,6 +562,7 @@ export function ComputerUseBlock({
 
       {adding ? (
         <AddAppDialog
+          desktop={desktop}
           existing={view.apps}
           // One dialog at a time: the review takes the picker's place, which keeps its search
           // and list for when the review closes without an approval.
@@ -575,6 +684,110 @@ function PermissionSteps({
 }
 
 /**
+ * A Windows or Linux computer's remedies as steps, then what agents get there. Each step is
+ * done on that computer, in its own settings or prompt: nothing here grants it remotely. On the
+ * computer itself, a step whose prompt the desktop can raise — a Wayland portal's consent — has
+ * a button that raises it.
+ */
+function DesktopSetup({
+  desktop,
+  onRequested,
+  ready,
+  request,
+}: {
+  readonly desktop: ComputerUseDesktop;
+  readonly onRequested: () => Promise<void>;
+  readonly ready: boolean;
+  /** This computer's own `permissions.request`; null anywhere else. */
+  readonly request: ((pane: ComputerUsePermissionPane) => Promise<unknown>) | null;
+}) {
+  const [requesting, setRequesting] = useState<PermissionRemedyCode | null>(null);
+  const [requestFailure, setRequestFailure] = useState<{
+    readonly code: PermissionRemedyCode;
+    readonly message: string;
+  } | null>(null);
+  const remedies = computerUseDesktopRemedies(desktop);
+  const abilities = ready ? computerUseDesktopAbilities(desktop) : null;
+  if (remedies.length === 0 && !abilities) return null;
+  function ask(code: PermissionRemedyCode, pane: ComputerUsePermissionPane) {
+    if (!request || requesting) return;
+    setRequesting(code);
+    setRequestFailure(null);
+    void act(
+      null,
+      {
+        label: "open the desktop's prompt",
+        done: "opened",
+        happened: "the desktop's prompt opened",
+      },
+      () => request(pane),
+    )
+      .then(
+        // What the person answered arrives with the computer's next report; read it now too.
+        () => onRequested().catch(() => undefined),
+        (reason: unknown) =>
+          setRequestFailure({ code, message: failureWords(reason) ?? "The prompt did not open." }),
+      )
+      .finally(() => setRequesting(null));
+  }
+  return (
+    <div className="computer-use__setup computer-use__desktop">
+      {remedies.length > 0 ? (
+        <ol className="computer-use__grants computer-use__remedies">
+          {remedies.map((remedy) => (
+            <li className="computer-use__grant" key={remedy.code}>
+              <span aria-hidden className="computer-use__grant-mark" />
+              <span className="computer-use__grant-text">
+                <span>{remedy.title}</span>
+                <span className="computer-use__grant-why">{remedy.steps}</span>
+                {remedy.request && request ? (
+                  <span className="computer-use__setup-actions">
+                    <button
+                      className="btn btn--primary btn--small"
+                      disabled={requesting !== null}
+                      onClick={() => ask(remedy.code, remedy.request!.pane)}
+                      type="button"
+                    >
+                      {requesting === remedy.code ? remedy.request.busyLabel : remedy.request.label}
+                    </button>
+                  </span>
+                ) : null}
+                {requestFailure?.code === remedy.code ? (
+                  <span className="notice notice--error" role="alert">
+                    {requestFailure.message}
+                  </span>
+                ) : null}
+              </span>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+      {abilities ? (
+        <ul
+          aria-label="What agents get here"
+          className="computer-use__grants computer-use__abilities"
+        >
+          {abilities.map((ability) => (
+            <li
+              className={`computer-use__grant${ability.available ? " computer-use__grant--done" : ""}`}
+              key={ability.key}
+            >
+              <span aria-hidden className="computer-use__grant-mark">
+                {ability.available ? <Icon name="check" /> : null}
+              </span>
+              <span className="computer-use__grant-text">
+                <span>{ability.label}</span>
+                <span className="computer-use__grant-why">{ability.detail}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+/**
  * Pick an installed app and what agents may do with it, in one choice.
  *
  * The Mac does the searching: it is the only thing that knows what is
@@ -584,6 +797,7 @@ function PermissionSteps({
  * approved or blocked is listed as such rather than offered twice.
  */
 function AddAppDialog({
+  desktop,
   existing,
   hidden,
   hostClient,
@@ -592,6 +806,8 @@ function AddAppDialog({
   onClose,
   onDone,
 }: {
+  /** A Windows or Linux computer, whose apps its v12 driver lists. */
+  readonly desktop: boolean;
   readonly existing: readonly ComputerUseAppRow[];
   /** A review it opened is on screen in its place. */
   readonly hidden: boolean;
@@ -600,14 +816,14 @@ function AddAppDialog({
   /** True when the person allowed the app. */
   readonly onApprove: (input: {
     readonly access: IntegrationAccess;
-    readonly app: ComputerAppIdentity;
+    readonly app: DesktopAppIdentity;
   }) => Promise<boolean>;
   readonly onClose: () => void;
   readonly onDone: () => Promise<void>;
 }) {
   const [query, setQuery] = useState("");
   const [heldListing, setListing] = useState<{
-    readonly apps: readonly ComputerUseInstalledApp[];
+    readonly apps: readonly InstalledDesktopApp[];
     readonly query: string;
     readonly scopeKey: string | null;
     readonly total: number;
@@ -617,7 +833,7 @@ function AddAppDialog({
 
   const [asking, setAsking] = useState<{
     readonly access: IntegrationAccess;
-    readonly bundleId: string;
+    readonly key: string;
   } | null>(null);
   const [askError, setAskError] = useState<Failure | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -672,11 +888,13 @@ function AddAppDialog({
       setListing(null);
       return;
     }
+    // A Mac's apps come in `apps`; a Windows or Linux computer's in `desktopApps`.
+    const page: readonly InstalledDesktopApp[] = [...result.apps, ...(result.desktopApps ?? [])];
     setListing((previous) => ({
       apps:
         offset > 0 && previous?.query === search && previous.scopeKey === scopeKey
-          ? [...previous.apps.slice(0, offset), ...result.apps]
-          : result.apps,
+          ? [...previous.apps.slice(0, offset), ...page]
+          : page,
       query: search,
       scopeKey,
       total: result.total,
@@ -698,13 +916,14 @@ function AddAppDialog({
   }, []);
 
   const known = useMemo(
-    () => new Map(existing.map((row) => [row.identity.bundleId.toLowerCase(), row])),
+    () => new Map(existing.map((row) => [computerAppIdentityKey(row.identity), row])),
     [existing],
   );
 
-  async function choose(app: ComputerUseInstalledApp, access: IntegrationAccess) {
+  async function choose(app: InstalledDesktopApp, access: IntegrationAccess) {
     if (asking) return;
-    setAsking({ access, bundleId: app.identity.bundleId });
+    const key = pickerKey(app.identity);
+    setAsking({ access, key });
     setAskError(null);
     try {
       const allowed = await act(
@@ -719,7 +938,7 @@ function AddAppDialog({
       }
       await onDone();
     } catch (reason) {
-      setAskError({ key: app.identity.bundleId, message: failureWords(reason) ?? "" });
+      setAskError({ key, message: failureWords(reason) ?? "" });
       setAsking(null);
     }
   }
@@ -738,6 +957,8 @@ function AddAppDialog({
     return shared;
   }, [apps]);
 
+  // A Mac is called one; a Windows or Linux computer is a computer.
+  const where = desktop ? "this computer" : "this Mac";
   if (hidden) return null;
   return (
     <Dialog
@@ -755,7 +976,7 @@ function AddAppDialog({
             aria-label="Search installed apps"
             autoComplete="off"
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search apps on this Mac"
+            placeholder={`Search apps on ${where}`}
             ref={searchRef}
             type="search"
             value={query}
@@ -779,19 +1000,20 @@ function AddAppDialog({
           )
         ) : apps.length === 0 ? (
           <p className="computer-use__fine">
-            {listing.query ? `No app matches “${listing.query}”.` : "No apps found on this Mac."}
+            {listing.query ? `No app matches “${listing.query}”.` : `No apps found on ${where}.`}
           </p>
         ) : (
           <ul aria-label="Installed apps" className="computer-use__list">
             {apps.map((app) => {
-              const { bundleId, displayName } = app.identity;
-              const row = known.get(bundleId.toLowerCase());
-              const error = askError?.key === bundleId ? askError.message : null;
+              const { displayName } = app.identity;
+              const key = pickerKey(app.identity);
+              const row = known.get(computerAppIdentityKey(app.identity));
+              const error = askError?.key === key ? askError.message : null;
               return (
                 <li
-                  aria-busy={asking?.bundleId === bundleId || undefined}
+                  aria-busy={asking?.key === key || undefined}
                   className="computer-use__app"
-                  key={bundleId}
+                  key={key}
                 >
                   <AppMark iconPng={app.iconPng} identity={app.identity} />
                   <span className="card__row-body">
@@ -802,7 +1024,7 @@ function AddAppDialog({
                           ? row.blocked
                             ? "Blocked"
                             : `Approved · ${computerUseAccessLabel[row.access]}`
-                          : bundleId}
+                          : pickerDetail(app.identity)}
                       </span>
                     ) : null}
                     {error ? (
@@ -825,7 +1047,7 @@ function AddAppDialog({
                           onClick={() => void choose(app, access)}
                           type="button"
                         >
-                          {asking?.bundleId === bundleId && asking.access === access
+                          {asking?.key === key && asking.access === access
                             ? "Confirming…"
                             : computerUseAccessLabel[access]}
                         </button>

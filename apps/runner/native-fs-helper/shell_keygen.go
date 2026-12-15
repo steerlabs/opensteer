@@ -24,7 +24,7 @@ func runShellKeygen(arguments []string, output io.Writer) error {
 	if err := flags.Parse(arguments); err != nil || *outputDirectory == "" || flags.NArg() != 0 {
 		return errors.New("usage: opensteer-native-fs shell-keygen --out <dir>")
 	}
-	if err := os.MkdirAll(*outputDirectory, 0700); err != nil {
+	if err := ensureShellKeyDirectory(*outputDirectory); err != nil {
 		return fmt.Errorf("create shell host-key directory: %w", err)
 	}
 	privatePath := filepath.Join(*outputDirectory, shellHostKeyName)
@@ -62,41 +62,13 @@ func generateShellHostKey(path string) (ssh.Signer, error) {
 }
 
 func loadShellHostKey(path string) (ssh.Signer, error) {
-	content, err := os.ReadFile(path)
+	content, err := readShellKey(path)
 	if err != nil {
 		return nil, err
-	}
-	if err := os.Chmod(path, 0600); err != nil {
-		return nil, fmt.Errorf("secure shell host key: %w", err)
 	}
 	signer, err := ssh.ParsePrivateKey(content)
 	if err != nil {
 		return nil, fmt.Errorf("parse shell host key: %w", err)
 	}
 	return signer, nil
-}
-
-func writeAtomicFile(path string, content []byte, mode os.FileMode) error {
-	temporary, err := os.CreateTemp(filepath.Dir(path), ".opensteer-key-*")
-	if err != nil {
-		return err
-	}
-	temporaryPath := temporary.Name()
-	defer os.Remove(temporaryPath)
-	if err := temporary.Chmod(mode); err != nil {
-		temporary.Close()
-		return err
-	}
-	if _, err := temporary.Write(content); err != nil {
-		temporary.Close()
-		return err
-	}
-	if err := temporary.Sync(); err != nil {
-		temporary.Close()
-		return err
-	}
-	if err := temporary.Close(); err != nil {
-		return err
-	}
-	return os.Rename(temporaryPath, path)
 }

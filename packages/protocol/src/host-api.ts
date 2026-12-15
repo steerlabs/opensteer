@@ -248,6 +248,7 @@ import {
   TaskPageSchema,
   ThreadMessagePageSchema,
 } from "./client.js";
+import { PortableDesktopAppIdentityViewSchema } from "@opensteer/integration-core/computer-app";
 import {
   ComputerAppIdentitySchema,
   ComputerAppIdentityViewSchema,
@@ -309,6 +310,11 @@ const emptyOutputSchema = z.object({});
 const ComputerUseInstalledAppViewSchema = z.object({
   ...ComputerUseInstalledAppSchema.shape,
   identity: ComputerAppIdentityViewSchema,
+});
+/** A Windows or Linux computer's app, listed beside the Mac-shaped `apps` older clients read. */
+const DesktopInstalledAppViewSchema = z.object({
+  ...ComputerUseInstalledAppSchema.shape,
+  identity: PortableDesktopAppIdentityViewSchema,
 });
 const idempotencyKeySchema = z.string().trim().min(1).max(255);
 /** Client-generated, so a retried take is the same lease. */
@@ -2174,6 +2180,14 @@ const hostApiGroup3 = defineRpc({
       app: z
         .object({ ...ComputerUseResolvedAppSchema.shape, identity: ComputerAppIdentityViewSchema })
         .nullable(),
+      /** A Windows or Linux app under review, beside `app: null`; an older Host sends none. */
+      desktopApp: z
+        .object({
+          ...ComputerUseResolvedAppSchema.shape,
+          identity: PortableDesktopAppIdentityViewSchema,
+        })
+        .optional()
+        .catch(undefined),
       /** What is being approved, as a person knows it; an older Host sends none. */
       name: z.string().min(1).max(255).optional(),
       /** Which of a server's secrets already have a value, which allowing can keep. */
@@ -2209,6 +2223,12 @@ const hostApiGroup4 = defineRpc({
     ComputerUseInstalledAppsParamsSchema.extend({ runnerId: RunnerIdSchema }),
     z.object({
       apps: z.array(ComputerUseInstalledAppViewSchema).max(computerUseMaxInstalledApps),
+      /** A Windows or Linux computer's apps; `apps` then lists none. An older Host sends none. */
+      desktopApps: z
+        .array(DesktopInstalledAppViewSchema)
+        .max(computerUseMaxInstalledApps)
+        .optional()
+        .catch(undefined),
       total: z.number().int().nonnegative(),
       unavailableReason: z.enum(["offline", "not-ready"]).optional(),
     }),

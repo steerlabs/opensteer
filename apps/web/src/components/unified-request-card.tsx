@@ -4,6 +4,7 @@ import {
   DevicePermissionKeySchema,
   HarnessInstanceIdSchema,
   RunnerIdSchema,
+  desktopAppKey,
   devicePermissionLabel,
   isDeviceNeedMet,
   type DeviceCapabilitySwitch,
@@ -42,6 +43,21 @@ function evaluationStateForMachine(machine: MachineSummary): DeviceNeedEvaluatio
     runtimeVersion: machine.facts?.runtimeVersion ?? null,
     updateRequired: machine.status === "needs-update",
   };
+}
+
+/** What one app approval is busy under: a Mac app's bundle id, or another app's key. */
+function appNeedKey(need: Extract<DeviceNeed, { kind: "app-approval" }>): string {
+  return `app:${need.bundleId ?? need.appKey ?? need.appName}`;
+}
+
+/**
+ * The Windows or Linux app an ask for `appKey` names, read from the ask's own request: only the
+ * request that carries the full identity can ask the Home to allow it in one tap.
+ */
+function desktopAppOfRequest(request: Request, appKey: string) {
+  const payload = request.payload;
+  if (payload.kind !== "computer.app.access" || !payload.desktopApp) return undefined;
+  return desktopAppKey(payload.desktopApp) === appKey ? payload.desktopApp : undefined;
 }
 
 function needLabel(need: DeviceNeed): string {
@@ -287,7 +303,14 @@ export function UnifiedRequestAction({
     if (!deviceId || busyKey || disabled) return;
     const runnerId = RunnerIdSchema.safeParse(deviceId);
     if (!runnerId.success) return;
-    setBusyKey(`app:${need.bundleId ?? need.appName}`);
+    // A Windows or Linux app is named by its opaque key, which the ask's own request carries
+    // the full identity for; a Mac app by its bundle id, exactly as before.
+    const desktopApp = need.appKey ? desktopAppOfRequest(request, need.appKey) : undefined;
+    if (need.appKey && !desktopApp) {
+      setError(`Allow ${need.appName} from ${deviceName} on the Computers page.`);
+      return;
+    }
+    setBusyKey(appNeedKey(need));
     setError(null);
     const outcome = await runAction(hostClient, {
       label: `allow ${need.appName}`,
@@ -301,9 +324,11 @@ export function UnifiedRequestAction({
             kind: "app",
             runnerId: runnerId.data,
             definitionId: need.definitionId ?? "macos-app",
-            app: need.bundleId
-              ? { bundleId: need.bundleId, displayName: need.appName, teamId: null }
-              : null,
+            app:
+              !desktopApp && need.bundleId
+                ? { bundleId: need.bundleId, displayName: need.appName, teamId: null }
+                : null,
+            ...(desktopApp ? { desktopApp } : {}),
             access: "read-write",
           },
         });
@@ -400,7 +425,7 @@ export function UnifiedRequestAction({
                     onClick={() => void approveAppNeed(need)}
                     type="button"
                   >
-                    {busyKey === `app:${need.bundleId ?? need.appName}`
+                    {busyKey === appNeedKey(need)
                       ? agentAskAnswers.allowing
                       : agentAskAnswers.allow}
                   </button>

@@ -49,3 +49,20 @@ test("incomplete passkey inputs fail closed before invoking the toolchain", asyn
   await expect(stagePasskeysAddon(stageDirectory)).rejects.toThrow(/profile and entitlement/i);
   expect(execFileSync).not.toHaveBeenCalled();
 });
+
+test.each([
+  ["x64", "amd64"],
+  ["arm64", "arm64"],
+])("stages the Windows %s helper without CGo", async (target, architecture) => {
+  vi.stubEnv("OPENSTEER_DESKTOP_TARGET_OS", "win32");
+  vi.stubEnv("OPENSTEER_DESKTOP_TARGET_ARCH", target);
+  vi.mocked(execFileSync).mockReturnValueOnce(Buffer.alloc(0));
+  await stagePasskeysAddon(stageDirectory);
+  expect(execFileSync).toHaveBeenCalledWith(
+    "go",
+    expect.arrayContaining(["build", "-o", path.join(stageDirectory, "opensteer-passkeys.exe")]),
+    expect.objectContaining({
+      env: expect.objectContaining({ GOOS: "windows", GOARCH: architecture, CGO_ENABLED: "0" }),
+    }),
+  );
+});

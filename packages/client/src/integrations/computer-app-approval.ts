@@ -1,4 +1,4 @@
-import type { ComputerAppIdentity } from "@opensteer/protocol";
+import { macAppIdentityOf, type DesktopAppIdentity } from "@opensteer/integration-core";
 import { mutationIdempotencyKey, unwrapRpcResult, type HostClient } from "../host/index.js";
 import { invalidateComputerSetupRequests } from "./computer-setup-requests.js";
 
@@ -51,8 +51,8 @@ export interface ComputerAppApprovalView {
   readonly name: string;
   /** Which computer, where there are several, and why it was asked. */
   readonly context: string | null;
-  /** A Mac app, whose own icon marks it. */
-  readonly app: ComputerAppIdentity | null;
+  /** A desktop app: a Mac app's own icon marks it, a Windows or Linux app its initial. */
+  readonly app: DesktopAppIdentity | null;
   readonly runnerId: string;
   readonly abilities: readonly ComputerAppApprovalAbility[];
   readonly warning: string | null;
@@ -85,11 +85,21 @@ export function computerAppApprovalView(
       warning: "This includes browsers, Mail and System Settings, signed in as you.",
       details: null,
     };
-  const identity = app?.identity ?? request.app;
+  // A Windows or Linux app rides beside the Mac-only `app` slots.
+  const desktop = review.desktopApp;
+  const resolved = app ?? desktop ?? null;
+  const identity: DesktopAppIdentity | null =
+    app?.identity ??
+    request.app ??
+    desktop?.identity ??
+    ("desktopApp" in request ? request.desktopApp : undefined) ??
+    null;
   const name = review.name ?? identity?.displayName ?? request.definitionId;
   const writes = request.access === "read-write";
-  // A Mac app is used through its window; any other app through its data.
+  // A desktop app is used through its window; any other app through its data.
   const mac = identity !== null;
+  // Only a Mac is operated in the background; elsewhere acting takes the person's pointer.
+  const sharedPointer = identity !== null && macAppIdentityOf(identity) === null;
   return {
     ...base,
     mark: identity ? "app" : "apps",
@@ -99,11 +109,20 @@ export function computerAppApprovalView(
     abilities: [
       { allowed: true, text: mac ? "See what’s on screen" : "Read its data" },
       writes
-        ? { allowed: true, text: mac ? "Click, type and make changes" : "Add and change things" }
+        ? {
+            allowed: true,
+            text: sharedPointer
+              ? "Click and type using your pointer and keyboard"
+              : mac
+                ? "Click, type and make changes"
+                : "Add and change things",
+          }
         : { allowed: false, text: "No changes" },
     ],
     warning:
-      app?.risk === "elevated" ? "It can reach your files, signed-in accounts or settings." : null,
-    details: app ? { label: "Details", text: app.path } : null,
+      resolved?.risk === "elevated"
+        ? "It can reach your files, signed-in accounts or settings."
+        : null,
+    details: resolved ? { label: "Details", text: resolved.path } : null,
   };
 }

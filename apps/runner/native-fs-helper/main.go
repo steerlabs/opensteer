@@ -126,6 +126,7 @@ type nodeStat struct {
 }
 
 func main() {
+	runSSHClientShim()
 	if len(os.Args) == 2 && os.Args[1] == "--runtime-pidfd-signal-probe" {
 		if err := runtimePidfdSignalProbe(); err != nil {
 			fmt.Fprintln(os.Stderr, err)

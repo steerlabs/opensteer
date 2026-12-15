@@ -1,3 +1,12 @@
+import {
+  ComputerUsePlatformUnavailable,
+  PortableComputerUseDriver,
+  PortableComputerUseSidecar,
+  selectComputerUsePlatform,
+  type PortableComputerUseDriverStatus,
+  type PortableComputerUseHelperResolution,
+} from "./platform/index.js";
+import { macAppIdentityOf } from "@opensteer/integration-core/computer-app";
 import { waitForWorkerDrain, type ComputerUseWorkerDrain } from "./worker-drain.js";
 import type { DesktopIphoneRunnerPort } from "../iphone/iphone-service.js";
 import type {
@@ -143,8 +152,26 @@ export interface ComputerUseServiceOptions {
   /** The one clock every deadline on this Mac is read against. */
   readonly now?: () => number;
   readonly platform?: NodeJS.Platform;
-  /** Why computer use is off on a platform without the helper, as the person reads it. */
+  /**
+   * Why computer use is off for this launch, as the person reads it: set where the launch runs no
+   * native helpers (a trial), whatever the platform.
+   */
   readonly unsupported?: string;
+  /**
+   * The Windows or Linux driver behind this desktop's bridge: by default the one the platform
+   * strategy names (`platform/`), `false` for none. Never used on a Mac, whose Swift helper is
+   * reached exactly as before.
+   */
+  readonly portable?: PortableComputerUseDriver | false;
+  /**
+   * The Windows or Linux driver this build launches when none is listening, resolved and
+   * verified for packaged or development (`platform/sidecar.ts`). Without it a driver started
+   * some other way is still reached, and none is launched. Never read on a Mac.
+   */
+  readonly portableHelper?: () =>
+    PortableComputerUseHelperResolution | Promise<PortableComputerUseHelperResolution>;
+  /** The environment a Linux strategy reads its runtime directory and display server from. */
+  readonly env?: NodeJS.ProcessEnv;
   readonly run?: ComputerUseHelperProcess;
   readonly teamId: string | null;
   /** The menu bar's Stop: closed, no agent's request reaches the helper. */
@@ -179,6 +206,8 @@ export class ComputerUseService {
   readonly #options: ComputerUseServiceOptions;
   readonly #ownership = new ComputerUseSessionOwnership();
   readonly #platform: NodeJS.Platform;
+  /** A Windows or Linux driver speaking protocol 12; undefined on a Mac and where computer use is off. */
+  readonly #portable: PortableComputerUseDriver | undefined;
   #client: ComputerUseHelperClient | null = null;
   #clientPromise: Promise<ComputerUseHelperClient> | null = null;
   /**
@@ -229,6 +258,17 @@ export class ComputerUseService {
     this.#now = options.now ?? Date.now;
     this.#options = options;
     this.#platform = options.platform ?? process.platform;
+    this.#portable =
+      options.unsupported === undefined ? portableDriverFor(this.#platform, options) : undefined;
+    this.#portable?.onEvent((event) => {
+      for (const listener of this.#helperEvents) listener(event);
+    });
+    this.#portable?.onDisconnect(() => {
+      for (const listener of this.#helperDisconnects) listener();
+    });
+    this.#portable?.onChanged(() => {
+      for (const listener of this.#capabilityListeners) listener();
+    });
     this.#bridgeHelper = this.#createHelperPort();
     this.#cleanup = new ComputerUseSessionCleanupCoordinator({
       helper: this.#bridgeHelper,
@@ -239,7 +279,23 @@ export class ComputerUseService {
   }
 
   get supported(): boolean {
-    return this.#platform === "darwin";
+    return (
+      (this.#platform === "darwin" || this.#portable !== undefined) &&
+      this.#options.unsupported === undefined
+    );
+  }
+
+  /**
+   * Whether this Windows or Linux computer reaches its driver now, or why not; undefined on a
+   * Mac and wherever computer use is off.
+   */
+  portableStatus(): PortableComputerUseDriverStatus | undefined {
+    return this.#portable?.status();
+  }
+
+  /** The Swift helper's paths: its install, grants, Locked Use and Apple data. A Mac's alone. */
+  get #macHelper(): boolean {
+    return this.#platform === "darwin" && this.#options.unsupported === undefined;
   }
 
   /** Reads the signed native installer's view; this never prompts or changes the Mac. */
@@ -260,7 +316,7 @@ export class ComputerUseService {
   async setLockedUse(enabled: boolean): Promise<DesktopLockedUseStatus> {
     let answer: DesktopLockedUseStatus | undefined;
     const operation = this.#lockedUseQueue.then(async () => {
-      if (!this.supported || this.#options.unsupported) {
+      if (!this.#macHelper) {
         answer = {
           state: "unavailable",
           detail: this.#options.unsupported ?? desktopComputerUseUnsupported,
@@ -309,7 +365,7 @@ export class ComputerUseService {
   }
 
   async #refreshLockedUseStatus(): Promise<DesktopLockedUseStatus> {
-    if (!this.supported || this.#options.unsupported) {
+    if (!this.#macHelper) {
       this.#setLockedUseStatus({
         state: "unavailable",
         detail: this.#options.unsupported ?? desktopComputerUseUnsupported,
@@ -436,8 +492,8 @@ export class ComputerUseService {
     if (!this.supported || this.#stopped) return null;
     // Locked Use discovery performs signature checks and a bounded native
     // status subprocess. It warms in the background so ordinary unlocked
-    // bridge startup retains its original latency.
-    void this.#warmLockedUseCapability();
+    // bridge startup retains its original latency. Only a Mac has Locked Use.
+    if (this.#macHelper) void this.#warmLockedUseCapability();
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
     const previousDrain = this.#workerDrains.get(deploymentId);
     if (previousDrain) {
@@ -494,7 +550,7 @@ export class ComputerUseService {
   async useComputerViewOnThisMac(
     input: DesktopUseComputerViewInput,
   ): Promise<DesktopUseComputerViewResult> {
-    this.#assertSupported();
+    this.#assertMacHelper();
     const bridge = this.#bridges.get(input.deploymentId);
     if (!bridge) return { activated: false, reason: "unavailable" };
     try {
@@ -574,7 +630,7 @@ export class ComputerUseService {
    */
   /** Refuses, before any setup panel opens, a helper this build would never launch. */
   async verifyBundledHelper(): Promise<void> {
-    this.#assertSupported();
+    this.#assertMacHelper();
     await verifyBundledComputerUseHelper({
       bundledAppPath: this.#options.bundledHelperPath(),
       ...(this.#options.run === undefined ? {} : { run: this.#options.run }),
@@ -589,7 +645,7 @@ export class ComputerUseService {
 
   /** A person at this Mac initiated the pick. No agent session is opened. */
   async pickPoint() {
-    this.#assertSupported();
+    this.#assertMacHelper();
     return (await this.#request("point.pick", {}, { deadline: this.#now() + 90_000 })).crop;
   }
 
@@ -604,7 +660,7 @@ export class ComputerUseService {
 
   /** The data grants, read without prompting, for somebody at this Mac. */
   async dataGrants(): Promise<ComputerUseDataGrants> {
-    this.#assertSupported();
+    this.#assertMacHelper();
     return (await this.#request("data.status", {})).grants;
   }
 
@@ -615,7 +671,7 @@ export class ComputerUseService {
    * takes rather than the default one.
    */
   async requestDataGrant(grant: ComputerUseDataGrant): Promise<ComputerUseDataGrants> {
-    this.#assertSupported();
+    this.#assertMacHelper();
     const { grants } = await this.#request(
       "data.request",
       { grant },
@@ -657,7 +713,8 @@ export class ComputerUseService {
     });
     const key = bundleId.toLowerCase();
     return (
-      result.apps.find(({ identity }) => identity.bundleId.toLowerCase() === key)?.iconPng ?? null
+      result.apps.find(({ identity }) => macAppIdentityOf(identity)?.bundleId.toLowerCase() === key)
+        ?.iconPng ?? null
     );
   }
 
@@ -697,6 +754,7 @@ export class ComputerUseService {
     this.#loginReceiver = null;
     this.#clientPromise = null;
     if (client) await this.#askHelperToExit(client);
+    await this.#portable?.close();
     try {
       await client?.close();
     } catch (error) {
@@ -726,6 +784,13 @@ export class ComputerUseService {
     if (timer) clearTimeout(timer);
     this.#options.log?.("desktop.computer-use.helper-exit", { outcome });
     return outcome;
+  }
+
+  /** Refuses, on Windows and Linux, what only the Mac's Swift helper does. */
+  #assertMacHelper(): void {
+    this.#assertSupported();
+    if (!this.#macHelper)
+      throw new ComputerUseHelperFailure("unsupported", "This is only available on a Mac.");
   }
 
   #assertSupported(): void {
@@ -758,14 +823,24 @@ export class ComputerUseService {
       },
       ownerViewVersion: () => this.#ownerViewVersion,
       ownerInputVersion: () => this.#ownerInputVersion,
-      videoProfile: () => this.#videoProfile,
-      computerUseVersion: () => this.#computerUseVersion,
+      videoProfile: () => (this.#portable ? this.#portable.videoProfile() : this.#videoProfile),
+      computerUseVersion: () =>
+        this.#portable ? (this.#portable.connected ? 2 : undefined) : this.#computerUseVersion,
+      // The v12 description a Runner that opted in reads on `permissions.get`. A Mac's
+      // helper reports none, so every Mac bridge answer stays exactly what it was.
+      ...(this.#portable ? { driver: () => this.#portable?.description() } : {}),
       loginReceiver: () => this.#loginReceiver,
       onCapabilitiesChanged: (listener) => {
         this.#capabilityListeners.add(listener);
         return () => this.#capabilityListeners.delete(listener);
       },
       attachDisplay: async (token, onFrame, onLost, options) => {
+        // A Windows or Linux driver streams on its own media pipe, attached by the same token.
+        if (this.#portable) {
+          if (this.#stopped)
+            throw new ComputerUseHelperFailure("failed", "Computer use is shutting down.");
+          return await this.#portable.attachDisplay(token, onFrame, onLost, options);
+        }
         const client = await this.#connect(
           options.deadline ?? this.#now() + defaultRequestTimeoutMs,
         );
@@ -789,6 +864,14 @@ export class ComputerUseService {
     options: ComputerUseHelperRequestOptions,
   ): Promise<ComputerUsePermissions> {
     this.#assertSupported();
+    if (this.#portable) {
+      // A v12 driver is asked each time: it is the person's own process, and its remedies
+      // (a declined portal, an elevated window) change without this app hearing of it.
+      const result = (await this.#request("permissions.get", {}, options)) as {
+        readonly permissions: ComputerUsePermissions;
+      };
+      return result.permissions;
+    }
     const client = this.#client;
     if (client?.connected) {
       const result = await client.request("permissions.get", {}, options);
@@ -810,7 +893,7 @@ export class ComputerUseService {
   async #readinessDataGrants(
     options: ComputerUseHelperRequestOptions,
   ): Promise<ComputerUseDataGrants> {
-    this.#assertSupported();
+    this.#assertMacHelper();
     const client = this.#client;
     if (client?.connected) {
       const result = await client.request("data.status", {}, options);
@@ -847,6 +930,28 @@ export class ComputerUseService {
       );
     }
     const deadline = options.deadline ?? this.#now() + defaultRequestTimeoutMs;
+    if (this.#portable) {
+      this.#assertSupported();
+      if (this.#stopped)
+        throw new ComputerUseHelperFailure("failed", "Computer use is shutting down.");
+      // A relayed owner-input batch carries its own monotonic deadline; the driver client counts
+      // in this clock, so the time left is carried across rather than the default allowance.
+      const portableDeadline =
+        options.deadline === undefined && options.ownerInputDeadline !== undefined
+          ? this.#now() + Math.max(0, options.ownerInputDeadline - performance.now())
+          : deadline;
+      // The wire callbacks travel to the driver frame that can have an effect, so a Stop that
+      // lands before the write keeps it unwritten and the bridge's epoch commits on its answer.
+      const result = await this.#portable.request(method, params, {
+        deadline: portableDeadline,
+        signal: options.signal,
+        admitted: options.admitted,
+        onWireSettled: options.onWireSettled,
+      });
+      if (method === "permissions.get" || method === "permissions.request")
+        this.#rememberPermissions(result);
+      return result as ComputerUseHelperResult<Method>;
+    }
     const receivedAt = performance.now();
     this.#active += 1;
     this.#cancelIdleDisconnect();
@@ -1158,4 +1263,38 @@ export class ComputerUseService {
   #shuttingDownFailure(): ComputerUseHelperFailure {
     return new ComputerUseHelperFailure("failed", "Computer use is shutting down on this Mac.");
   }
+}
+
+/** The Windows or Linux driver this desktop reaches, if computer use is on here at all. */
+function portableDriverFor(
+  platform: NodeJS.Platform,
+  options: ComputerUseServiceOptions,
+): PortableComputerUseDriver | undefined {
+  // A Mac keeps its Swift helper; a trial or otherwise switched-off desktop has none.
+  if (platform === "darwin" || options.unsupported !== undefined || options.portable === false)
+    return undefined;
+  if (options.portable) return options.portable;
+  const strategy = selectComputerUsePlatform(platform, {
+    ...(options.homeDirectory === undefined ? {} : { homeDirectory: options.homeDirectory }),
+    ...(options.env === undefined ? {} : { env: options.env }),
+  });
+  if (strategy instanceof ComputerUsePlatformUnavailable || strategy.kind !== "v12-driver") {
+    if (strategy instanceof ComputerUsePlatformUnavailable)
+      options.log?.("desktop.computer-use.platform-unavailable", { reason: strategy.message });
+    return undefined;
+  }
+  const sidecar = options.portableHelper
+    ? new PortableComputerUseSidecar({
+        strategy,
+        resolve: options.portableHelper,
+        ...(options.env === undefined ? {} : { env: options.env }),
+        ...(options.log === undefined ? {} : { log: options.log }),
+      })
+    : undefined;
+  return new PortableComputerUseDriver({
+    strategy,
+    clientVersion: options.appVersion,
+    ...(sidecar ? { sidecar } : {}),
+    ...(options.log === undefined ? {} : { log: options.log }),
+  });
 }

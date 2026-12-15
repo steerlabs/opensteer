@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { expect, test } from "vitest";
 import { maximumLocalServerFolderFiles, readVerifiedPluginSnapshot } from "./loader.js";
 import { fixture } from "./loader.test-support.js";
@@ -13,9 +13,9 @@ test("a folder of the most files a folder may hold registers with its registrati
       ),
     );
     const plugin = await load({ name: "example", launch: { command: "node" } });
-    expect(
-      await readVerifiedPluginSnapshot(plugin.root, plugin.root.split("/").at(-1)!),
-    ).toHaveLength(maximumLocalServerFolderFiles + 1);
+    expect(await readVerifiedPluginSnapshot(plugin.root, basename(plugin.root))).toHaveLength(
+      maximumLocalServerFolderFiles + 1,
+    );
     await writeFile(join(root, "one-more"), "");
     await expect(load({ name: "example", launch: { command: "node" } })).rejects.toThrow(
       "installation limit",

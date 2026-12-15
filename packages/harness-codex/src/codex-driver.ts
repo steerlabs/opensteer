@@ -148,6 +148,7 @@ import {
   assertEngineMayRun,
   checkCodexEffectiveConfig,
   checkCodexOthersHome,
+  ManagedAuthFile,
   isolateEngineHome,
 } from "@opensteer/harness";
 import { z } from "zod";
@@ -1007,6 +1008,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
     }
     return backgroundTextResult(signal, async () => {
       return withBackgroundTextDirectory(context, signal, async (directory) => {
+        const auth = new ManagedAuthFile();
         const environment = {
           ...(await codexProcessEnvironment(
             context.environment,
@@ -1018,6 +1020,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
               launch: this.#launch,
               signal,
               workingDirectory: directory,
+              auth,
             },
             "others",
           )),
@@ -1176,6 +1179,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
         } finally {
           signal.removeEventListener("abort", abort);
           await client?.close(0);
+          await auth.sync?.();
         }
       });
     });
@@ -1317,11 +1321,12 @@ class CodexHarnessAdapter implements HarnessAdapter {
         : undefined;
     const usesManagedFileHome =
       managedHomeCheck !== undefined && managedHomeCheck.ok && managedHomeCheck.mode === "ambient";
+    const auth = new ManagedAuthFile();
     const environment = await codexProcessEnvironment(
       baseEnvironment,
       context.providerState,
       this.#source,
-      { ...context, transport: this.#transport, launch: this.#launch, workingDirectory },
+      { ...context, transport: this.#transport, launch: this.#launch, workingDirectory, auth },
       isolateHome ? "others" : usesManagedFileHome ? "personal-managed" : "ambient",
     );
     // A call's text log can hold its session descriptions, so it lives in the
@@ -1350,6 +1355,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
       signal: lifetime,
       ...(shared ? {} : { dedicated: true as const }),
     });
+    if (auth.sync) syncServerAuth.set(server, auth.sync);
     this.#servers.add(server);
     if (callLog) {
       // Refuse a managed override that would move the call's text log elsewhere.
@@ -1377,6 +1383,8 @@ class CodexHarnessAdapter implements HarnessAdapter {
     return server;
   }
 }
+
+const syncServerAuth = new WeakMap<CodexAppServer, () => Promise<void>>();
 
 class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   readonly events: AsyncIterable<HarnessEvent>;
@@ -1653,6 +1661,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       run.signal.removeEventListener("abort", abort);
       if (active.stalledCleanup) await active.stalledCleanup;
       if (this.#activeTurn === active) this.#activeTurn = undefined;
+      if (this.#server) await syncServerAuth.get(this.#server)?.();
     }
   }
 
@@ -2365,6 +2374,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         // Its conversation closed, or its server is gone: the turn is over.
         if (active && !active.terminal) this.#publishTerminal(active, "interrupted");
       }
+      if (server) await syncServerAuth.get(server)?.();
     } finally {
       server?.detach(this);
       this.#processLifetime.abort(new Error("Codex session stopped"));
@@ -4450,6 +4460,7 @@ const providerHomeMaterializations = new Map<string, Promise<void>>();
 const providerHomesAwaitingSeed = new Set<string>();
 
 type CodexHomePreparation = Pick<HarnessInspectionContext, "signal" | "workingDirectory"> & {
+  readonly auth?: ManagedAuthFile;
   readonly launch: CodexLaunch;
   readonly transport?: Partial<CodexTransport> | undefined;
 };
@@ -4823,8 +4834,7 @@ function codexSourceApiKey(providerState: HarnessProviderState) {
 /**
  * The Opensteer-owned `CODEX_HOME` for tasks that are not the person's own on
  * an ambient Codex profile. Holds only:
- *  - `auth.json`: a symbolic link to the person's `auth.json` (never a copy),
- *    which Codex 0.162.0 writes in place on both login and OAuth refresh.
+ *  - `auth.json`: the person's shared file login, including OAuth refreshes.
  *  - `config.toml`: `cli_auth_credentials_store = "file"` plus only the
  *    reach-the-model settings extracted from the person's `config.toml`.
  *  - `sqlite/`: Codex's state directory, separate from the person's own home.
@@ -4880,19 +4890,8 @@ async function materializeCodexManagedHome(
       await mkdir(managedHome, { mode: 0o700, recursive: true });
       await mkdir(codexSqliteHome(managedHome), { mode: 0o700, recursive: true });
       await replacePrivateFileAtomically(join(managedHome, "config.toml"), check.configTomlText);
-      const authLink = join(managedHome, "auth.json");
-      const existing = await lstat(authLink).catch((error: unknown) => {
-        if (nodeErrorCode(error) === "ENOENT") return undefined;
-        throw error;
-      });
-      if (existing) {
-        if (!existing.isSymbolicLink() || !(await linkNames(authLink, check.authPath))) {
-          await rm(authLink, { force: true, recursive: true });
-          await linkAuthFile(check.authPath, authLink);
-        }
-      } else {
-        await linkAuthFile(check.authPath, authLink);
-      }
+      if (!preparation.auth) throw new Error("Managed Codex home requires file login sharing");
+      await preparation.auth.share(check.authPath, join(managedHome, "auth.json"));
       if (options.shareSessions) {
         await prepareLinkedCodexHome(managedHome, providerState, {
           environment: processEnvironment,
@@ -4914,18 +4913,6 @@ async function materializeCodexManagedHome(
     }
   }
   return processEnvironment;
-}
-
-async function linkAuthFile(target: string, linkPath: string): Promise<void> {
-  try {
-    await symlink(target, linkPath);
-  } catch (error) {
-    if (nodeErrorCode(error) !== "EEXIST") throw error;
-    const winner = await lstat(linkPath);
-    if (!winner.isSymbolicLink() || !(await linkNames(linkPath, target))) {
-      throw error;
-    }
-  }
 }
 
 type CodexAmbientHomeMode = "ambient" | "personal-managed" | "others";

@@ -1,7 +1,7 @@
 import { agentAskAnswers } from "../host/agent-ask.js";
 import type {
-  ComputerAppIdentity,
   ComputerUseAppApproval,
+  DesktopAppIdentity,
   IntegrationAccess,
   IntegrationDefinitionSummaryView,
 } from "@opensteer/integration-core";
@@ -15,9 +15,14 @@ import {
 import type { PhoneDisplayView, DeviceCapabilityReason } from "@opensteer/protocol";
 import { computerAppIdentityKey } from "@opensteer/integration-core";
 import {
+  computerUseSessionAppKey,
+  computerUseSessionApps,
+  type ComputerUsePermissionPane,
   type ComputerUsePermissions,
   type ComputerUseSessionSummary,
+  type MachineComputerUse,
   type MachineSummary,
+  type PermissionRemedyCode,
 } from "@opensteer/protocol";
 import { turnComputer, type TranscriptGroup, type Turn } from "../host/agent-activity-model.js";
 import { mutationIdempotencyKey, unwrapRpcResult } from "../host/host-session-client.js";
@@ -55,12 +60,18 @@ export const computerUseAccessSummary: Readonly<Record<IntegrationAccess, string
     "Agents can see the app and click, type, scroll, press keys, and open it in the background. What the app can do, agents can do through it.",
 };
 
-/** The feature in one sentence, where the Mac is named as the viewer sees it. */
+/**
+ * The feature in one sentence, where the computer is named as the viewer sees it. Only a Mac
+ * is operated in the background; on Windows and Linux acting uses the person's own pointer.
+ */
 export function computerUseIntroduction(viewer: {
   readonly here: boolean;
   readonly machineName: string;
+  readonly desktop?: boolean | undefined;
 }): string {
-  return `Let agents see and operate apps on ${viewer.here ? "this Mac" : viewer.machineName} while you keep using it.`;
+  return viewer.desktop
+    ? `Let agents see and operate apps on ${computerUseWhere(viewer)}. Operating an app uses the pointer and keyboard, one task at a time.`
+    : `Let agents see and operate apps on ${viewer.here ? "this Mac" : viewer.machineName} while you keep using it.`;
 }
 
 export const macosAccessibilityLabel = "macOS Accessibility";
@@ -104,11 +115,13 @@ export function computerUseAppApprovalDetail(
 export interface ComputerUseViewer {
   readonly here: boolean;
   readonly machineName: string;
+  /** A Windows or Linux computer (`ComputerUseView.desktop`), never called a Mac. */
+  readonly desktop?: boolean | undefined;
 }
 
-/** `this Mac` on the Mac itself, its name everywhere else. */
+/** `this Mac` (or `this computer` on Windows and Linux) on itself, its name everywhere else. */
 export function computerUseWhere(viewer: ComputerUseViewer): string {
-  return viewer.here ? "this Mac" : viewer.machineName;
+  return viewer.here ? (viewer.desktop ? "this computer" : "this Mac") : viewer.machineName;
 }
 
 /** The owner reviews access on their current device. */
@@ -182,14 +195,15 @@ export interface ComputerUseAppRow {
   /** The owner blocked it: no tools, no grants, and it never returns on its own. */
   readonly blocked: boolean;
   readonly connectionId: string;
-  readonly identity: ComputerAppIdentity;
-  /** True while one of the Mac's live sessions holds this app. */
+  /** A Mac app (untagged), or a Windows or Linux app; every one has a `displayName`. */
+  readonly identity: DesktopAppIdentity;
+  /** True while one of the computer's live sessions holds this app. */
   readonly inUse: boolean;
 }
 
 export interface ComputerUsePendingApp {
   readonly access: IntegrationAccess;
-  readonly identity: ComputerAppIdentity;
+  readonly identity: DesktopAppIdentity;
   readonly request: ClientComputerSetupRequest;
 }
 
@@ -198,10 +212,16 @@ export type ComputerUseState =
   | { readonly detail: string; readonly kind: "unavailable" }
   | {
       readonly kind: "permission-required";
+      /** The macOS grants missing; empty on Windows and Linux, which never have them. */
       readonly missing: readonly ComputerUseGrant[];
       readonly permissions: ComputerUsePermissions | null;
+      /** What a Windows or Linux computer needs, in its driver's words. */
+      readonly detail?: string | undefined;
     }
   | { readonly kind: "ready" };
+
+/** A Windows or Linux computer's report: seeing and operating apart, and who holds the pointer. */
+export type ComputerUseDesktop = NonNullable<MachineComputerUse["desktop"]>;
 
 export interface ComputerUseView {
   readonly appApproval: ComputerUseAppApproval;
@@ -210,6 +230,8 @@ export interface ComputerUseView {
   readonly pending: readonly ComputerUsePendingApp[];
   readonly sessions: readonly ComputerUseSessionSummary[];
   readonly state: ComputerUseState;
+  /** A Windows or Linux computer; absent on a Mac, whose helper sees and acts in the background. */
+  readonly desktop?: ComputerUseDesktop | undefined;
 }
 
 /**
@@ -262,31 +284,36 @@ export function computerUseView(input: {
   if (!definition) return null;
   const { machine } = input;
   if (machine.phoneDisplay) return null;
+  const report = machine.computerUse ?? null;
   // A machine of no known kind lends computer use only when it is a Mac (a Mac whose Runner was
-  // connected without the Opensteer app).
+  // connected without the Opensteer app), or a Windows or Linux computer whose desktop reports it.
   if (
     machine.capabilities &&
     (!machine.capabilities.some((entry) => entry.id === "apps") ||
-      (machine.kind === "unknown" && machine.device?.platform !== "macos"))
+      (machine.kind === "unknown" && machine.device?.platform !== "macos" && !report?.desktop))
   )
     return null;
-  const report = machine.computerUse ?? null;
   // A disconnected Runner cannot have a confirmed live session. Keep its
   // approved apps visible, but never describe an old report as active use.
   const sessions =
     input.hostConnected && machine.status === "online" ? (report?.sessions ?? []) : [];
   const held = new Set(
-    sessions.flatMap((session) => session.apps.map((app) => computerAppIdentityKey(app))),
+    sessions.flatMap((session) =>
+      computerUseSessionApps(session).map((app) => computerAppIdentityKey(app)),
+    ),
   );
   const apps = input.connections
     .flatMap((connection): ComputerUseAppRow[] => {
       const computer = connection.computer;
+      // A Windows or Linux app rides beside the Mac-only `app` slot.
+      const identity =
+        computer?.app ?? (computer && "desktopApp" in computer ? computer.desktopApp : undefined);
       if (
         connection.status === "revoked" ||
         connection.definitionId !== definition.id ||
         !computer ||
         computerTargetId(computer) !== machine.id ||
-        !computer.app
+        !identity
       ) {
         return [];
       }
@@ -295,8 +322,8 @@ export function computerUseView(input: {
           access: computer.access,
           blocked: computer.blockedAt !== null,
           connectionId: connection.id,
-          identity: computer.app,
-          inUse: held.has(computerAppIdentityKey(computer.app)),
+          identity,
+          inUse: held.has(computerAppIdentityKey(identity)),
         },
       ];
     })
@@ -306,14 +333,15 @@ export function computerUseView(input: {
         Number(left.blocked) - Number(right.blocked) ||
         left.identity.displayName.localeCompare(right.identity.displayName),
     );
-  const pending = (input.setupRequests ?? []).flatMap((request): ComputerUsePendingApp[] =>
-    request.kind === "app" &&
-    computerTargetId(request) === machine.id &&
-    request.definitionId === definition.id &&
-    request.app
-      ? [{ access: request.access, identity: request.app, request }]
-      : [],
-  );
+  const pending = (input.setupRequests ?? []).flatMap((request): ComputerUsePendingApp[] => {
+    const identity = request.app ?? ("desktopApp" in request ? request.desktopApp : undefined);
+    return request.kind === "app" &&
+      computerTargetId(request) === machine.id &&
+      request.definitionId === definition.id &&
+      identity
+      ? [{ access: request.access, identity, request }]
+      : [];
+  });
   if (!report && apps.length === 0 && pending.length === 0) return null;
   return {
     appApproval: report?.appApproval ?? "ask",
@@ -322,6 +350,7 @@ export function computerUseView(input: {
     pending,
     sessions,
     state: computerUseState(machine),
+    ...(report?.desktop ? { desktop: report.desktop } : {}),
   };
 }
 
@@ -332,6 +361,15 @@ export function computerUseState(machine: MachineSummary): ComputerUseState {
     return {
       detail: report?.detail ?? "Computer use needs the Opensteer desktop app on this Mac.",
       kind: "unavailable",
+    };
+  }
+  if (report.state === "permission-required" && report.desktop) {
+    // A Windows or Linux driver names what it needs as a remedy, never a macOS grant.
+    return {
+      detail: report.detail ?? "Computer use needs a setting changed on this computer.",
+      kind: "permission-required",
+      missing: [],
+      permissions: null,
     };
   }
   if (report.state === "permission-required") {
@@ -360,7 +398,7 @@ export function computerUseAppsPhrase(apps: readonly { readonly displayName: str
 export function computerUseSessionTitle(session: ComputerUseSessionSummary): string {
   return session.display
     ? "Using the whole screen"
-    : `Using ${computerUseAppsPhrase(session.apps)}`;
+    : `Using ${computerUseAppsPhrase(computerUseSessionApps(session))}`;
 }
 
 /**
@@ -371,7 +409,9 @@ export function computerUseSessionTitle(session: ComputerUseSessionSummary): str
  * and the rest of the sentence is kept: it is the only thing that says why.
  */
 export function computerUseUnavailableDetail(detail: string, viewer: ComputerUseViewer): string {
-  return viewer.here ? detail : detail.replaceAll("this Mac", viewer.machineName);
+  if (viewer.here) return detail;
+  const named = detail.replaceAll("this Mac", viewer.machineName);
+  return viewer.desktop ? named.replaceAll("this computer", viewer.machineName) : named;
 }
 
 /** The status line under the block's title, for this viewer. */
@@ -382,6 +422,11 @@ export function computerUseStatusLine(view: ComputerUseView, viewer: ComputerUse
     case "unavailable":
       return computerUseUnavailableDetail(view.state.detail, viewer);
     case "permission-required":
+      if (view.state.missing.length === 0)
+        return computerUseUnavailableDetail(
+          view.state.detail ?? "Computer use needs a setting changed on this computer.",
+          viewer,
+        );
       return view.state.missing.length === 2
         ? `Needs ${macosScreenRecordingLabel} and ${macosAccessibilityLabel}.`
         : `Needs ${computerUseGrantLabel[view.state.missing[0] ?? "accessibility"]}.`;
@@ -389,17 +434,193 @@ export function computerUseStatusLine(view: ComputerUseView, viewer: ComputerUse
       if (view.sessions.length > 0) {
         const held = new Map(
           view.sessions
-            .flatMap((session) => session.apps)
+            .flatMap((session) => computerUseSessionApps(session))
             .map((app) => [computerAppIdentityKey(app), app] as const),
         );
         return `Using ${computerUseAppsPhrase([...held.values()])} now.`;
       }
       const approved = view.apps.filter((row) => !row.blocked).length;
+      // A Windows or Linux desktop can be seen while operating it still needs something.
+      const seeOnly =
+        view.desktop && view.desktop.act !== "ready"
+          ? " Agents can see apps but not operate them yet."
+          : "";
       return approved === 0
-        ? "Ready. No apps approved yet."
-        : `${approved} ${approved === 1 ? "app" : "apps"} approved.`;
+        ? `Ready. No apps approved yet.${seeOnly}`
+        : `${approved} ${approved === 1 ? "app" : "apps"} approved.${seeOnly}`;
     }
   }
+}
+
+/** One thing a Windows or Linux computer needs before agents can do everything there. */
+export interface ComputerUseDesktopRemedyStep {
+  readonly code: PermissionRemedyCode;
+  readonly title: string;
+  readonly steps: string;
+  /**
+   * Present when the desktop itself can raise the prompt that grants it — a Wayland portal's
+   * consent dialog — from a button on that computer: `permissions.request` with this pane asks
+   * the driver for exactly this remedy. Absent for what only the person's settings can change.
+   */
+  readonly request?: ComputerUseDesktopRemedyRequest;
+}
+
+/** The button that asks the desktop for one remedy's own prompt, on the computer itself. */
+export interface ComputerUseDesktopRemedyRequest {
+  /** What `permissions.request` names: seeing (`screen-recording`) or operating (`accessibility`). */
+  readonly pane: ComputerUsePermissionPane;
+  readonly label: string;
+  readonly busyLabel: string;
+}
+
+/**
+ * The remedies whose OS prompt a driver can raise on request: xdg-desktop-portal's consent
+ * dialogs. The pane is the one part of the work each unblocks, which is how the driver picks it.
+ */
+const desktopRemedyRequests: Partial<
+  Record<PermissionRemedyCode, ComputerUseDesktopRemedyRequest>
+> = {
+  "linux-portal-screencast": {
+    pane: "screen-recording",
+    label: "Open the sharing prompt",
+    busyLabel: "Opening…",
+  },
+  "linux-portal-remote-desktop": {
+    pane: "accessibility",
+    label: "Open the control prompt",
+    busyLabel: "Opening…",
+  },
+};
+
+/**
+ * What a Windows or Linux driver's remedies ask of the person, in the order they matter. A
+ * Mac's grants are its own steps (`missing`), so a macOS code is never listed here.
+ */
+const desktopRemedySteps: Partial<
+  Record<PermissionRemedyCode, { readonly title: string; readonly steps: string }>
+> = {
+  "desktop-session-locked": {
+    title: "Unlock this computer",
+    steps: "Agents continue once the desktop is unlocked.",
+  },
+  "driver-update-required": {
+    title: "Update Opensteer",
+    steps: "Update the Opensteer desktop app on this computer to use computer use.",
+  },
+  "windows-session-disconnected": {
+    title: "Sign in to the desktop",
+    steps:
+      "This Windows session is disconnected. Sign in to the desktop so agents have a screen to work on.",
+  },
+  "windows-secure-desktop": {
+    title: "Finish the Windows prompt",
+    steps:
+      "Windows is showing a sign-in or administrator prompt. Answer it; agents continue on the normal desktop.",
+  },
+  "windows-graphics-capture-unavailable": {
+    title: "Update Windows",
+    steps:
+      "Windows cannot capture app windows here. Update Windows and the graphics driver so agents can see apps.",
+  },
+  "windows-elevated-target": {
+    title: "An app runs as administrator",
+    steps:
+      "Agents can see it but not operate it. Open that app without administrator rights to let agents use it.",
+  },
+  "linux-portal-unavailable": {
+    title: "Install a screen-sharing portal",
+    steps:
+      "Install xdg-desktop-portal and your desktop's portal backend, then sign out and back in.",
+  },
+  "linux-portal-screencast": {
+    title: "Allow screen sharing",
+    steps:
+      "When the desktop asks whether Opensteer may share the screen, choose Share. It asks once each session.",
+  },
+  "linux-portal-remote-desktop": {
+    title: "Allow remote control",
+    steps:
+      "When the desktop asks whether Opensteer may control the screen, allow it so agents can operate apps.",
+  },
+  "linux-x11-xtest-unavailable": {
+    title: "Turn on X11 input",
+    steps:
+      "This X server has no XTEST extension, so agents can see apps but not operate them. Enable XTEST to let them act.",
+  },
+  "linux-atspi-disabled": {
+    title: "Turn on accessibility",
+    steps:
+      "Turn on assistive technologies in the desktop's accessibility settings so agents can read app structure, not only pixels.",
+  },
+};
+const desktopRemedyOrder = Object.keys(desktopRemedySteps) as PermissionRemedyCode[];
+
+/**
+ * The steps a Windows or Linux computer's driver asks for, never hidden behind an empty list of
+ * macOS grants: each remedy it names, with what to do about it there.
+ */
+export function computerUseDesktopRemedies(
+  desktop: ComputerUseDesktop,
+): readonly ComputerUseDesktopRemedyStep[] {
+  const named = new Set(desktop.remedyCodes);
+  return desktopRemedyOrder.flatMap((code) => {
+    const step = desktopRemedySteps[code];
+    const request = desktopRemedyRequests[code];
+    return named.has(code) && step ? [{ code, ...step, ...(request ? { request } : {}) }] : [];
+  });
+}
+
+/** One thing agents get, or do not, on a Windows or Linux computer. */
+export interface ComputerUseDesktopAbility {
+  readonly key: "tree" | "screenshots" | "video" | "ownerViews";
+  readonly label: string;
+  readonly available: boolean;
+  readonly detail: string;
+}
+
+/**
+ * What agents and the person get on a Windows or Linux computer, as its driver and this Host
+ * serve it; null until the computer's driver has described itself, so nothing is claimed early.
+ */
+export function computerUseDesktopAbilities(
+  desktop: ComputerUseDesktop,
+): readonly ComputerUseDesktopAbility[] | null {
+  const capabilities = desktop.capabilities;
+  if (!capabilities) return null;
+  return [
+    {
+      key: "tree",
+      label: "App structure",
+      available: capabilities.tree,
+      detail: capabilities.tree
+        ? "Agents read each app's buttons and text."
+        : "Agents work from screenshots only; this desktop does not share app structure.",
+    },
+    {
+      key: "screenshots",
+      label: "Screenshots",
+      available: capabilities.screenshots,
+      detail: capabilities.screenshots
+        ? "Agents see the app windows they work in."
+        : "This desktop cannot capture single app windows.",
+    },
+    {
+      key: "video",
+      label: "Live video",
+      available: capabilities.video,
+      detail: capabilities.video
+        ? "You can watch a task's window live."
+        : "A task's window is not streamed live from this computer.",
+    },
+    {
+      key: "ownerViews",
+      label: "Your own views",
+      available: capabilities.ownerViews,
+      detail: capabilities.ownerViews
+        ? "You can open a live view of an approved app."
+        : "Opening your own live view of an app is not available on this computer.",
+    },
+  ];
 }
 
 /**
@@ -496,20 +717,29 @@ export function computerUseMachineLine(machine: MachineSummary, hostConnected: b
       if (machine.computerUse?.macSession === "unknown") return "Connecting…";
       return "Not set up";
     case "permission-required":
-      return "Needs macOS permissions";
+      // A Windows or Linux computer needs a setting of its own desktop, never a macOS grant.
+      return computerUseOnDesktop(machine) ? "Needs permissions" : "Needs macOS permissions";
     case "ready": {
       const sessions = machine.computerUse?.sessions ?? [];
       if (sessions.length === 0) {
         return computerUseAppApprovalLabel[machine.computerUse?.appApproval ?? "ask"];
       }
+      // Every app a session holds, on any OS: a Windows or Linux one rides in `desktopApps`.
       const held = new Map(
         sessions
-          .flatMap((session) => session.apps)
-          .map((app) => [computerAppIdentityKey(app), app] as const),
+          .flatMap((session) => computerUseSessionApps(session))
+          .map((app) => [computerUseSessionAppKey(app), app] as const),
       );
       return `Using ${computerUseAppsPhrase([...held.values()])} now`;
     }
   }
+}
+
+/** Whether this computer's computer use is a Windows or Linux desktop's rather than a Mac's. */
+function computerUseOnDesktop(machine: MachineSummary): boolean {
+  if (machine.computerUse?.desktop) return true;
+  const platform = machine.device?.platform;
+  return platform === "windows" || platform === "linux";
 }
 
 /* ------------------------------------------------------------------------- *
@@ -936,12 +1166,19 @@ export function computerUseNow(
       session,
     };
   }
-  const current = computerAppIdentityKey({
-    bundleId: at.bundleId,
-    displayName: at.app,
-    teamId: null,
-  });
-  const others = session.apps.filter((app) => computerAppIdentityKey(app) !== current);
+  const currentKeys = new Set([
+    at.bundleId,
+    computerAppIdentityKey({
+      bundleId: at.bundleId,
+      displayName: at.app,
+      teamId: null,
+    }),
+  ]);
+  const others = computerUseSessionApps(session).filter(
+    (app) =>
+      !currentKeys.has(computerUseSessionAppKey(app)) &&
+      !currentKeys.has(computerAppIdentityKey(app)),
+  );
   return {
     action: at.action,
     app: at.app,

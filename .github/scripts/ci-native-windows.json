@@ -12,6 +12,8 @@
   "go": [
     "apps/desktop/process-supervisor",
     "apps/desktop/personal-runtime-launcher",
+    "apps/desktop/chrome-native-host",
+    "apps/desktop/native/passkeys-win",
     "apps/runner/native-fs-helper"
   ],
   "scripts": [

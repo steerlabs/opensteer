@@ -2101,9 +2101,17 @@ class ClaudeHarnessSession implements HarnessSession {
         this.#config.provider,
         this.#context.providerState,
       );
+      const homeDirectory =
+        process.platform === "win32"
+          ? environment.HOME?.trim() ||
+            environment.USERPROFILE?.trim() ||
+            (environment.HOMEDRIVE && environment.HOMEPATH
+              ? `${environment.HOMEDRIVE}${environment.HOMEPATH}`.trim()
+              : undefined)
+          : environment.HOME;
       const profile =
         environment.CLAUDE_CONFIG_DIR ??
-        (environment.HOME ? join(environment.HOME, ".claude") : undefined);
+        (homeDirectory ? join(homeDirectory, ".claude") : undefined);
       if (profile)
         active.workflows.sessionRoot = workflowSessionRoot(
           resolve(this.#context.workspacePath, profile),

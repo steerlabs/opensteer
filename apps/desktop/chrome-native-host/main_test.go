@@ -18,16 +18,7 @@ var trusted = hostTrust{
 }
 
 func TestRunHostRelaysOneRequestAndResponse(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "os-cn-")
-	if err != nil {
-		t.Fatalf("mkdtemp: %v", err)
-	}
-	defer os.RemoveAll(dir)
-	sockPath := filepath.Join(dir, "chrome-native.sock")
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
+	ln, sockPath := hostTestListener(t)
 	defer ln.Close()
 
 	serverErr := make(chan error, 1)
@@ -61,7 +52,7 @@ func TestRunHostRelaysOneRequestAndResponse(t *testing.T) {
 		t.Fatalf("encode stdin: %v", err)
 	}
 	var stdout bytes.Buffer
-	err = runHost(
+	err := runHost(
 		[]string{"opensteer-chrome-native-host", expectedExtensionOrigin},
 		&stdin,
 		&stdout,
@@ -146,62 +137,6 @@ func TestIsPackagedExecutable(t *testing.T) {
 	}
 }
 
-func TestVerifyUnixPeerOnMacOS(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("darwin only")
-	}
-	dir, err := os.MkdirTemp("/tmp", "os-peer-")
-	if err != nil {
-		t.Fatalf("mkdtemp: %v", err)
-	}
-	defer os.RemoveAll(dir)
-	sockPath := filepath.Join(dir, "peer.sock")
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	defer ln.Close()
-
-	accepted := make(chan *net.UnixConn, 1)
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			accepted <- nil
-			return
-		}
-		accepted <- conn.(*net.UnixConn)
-	}()
-
-	client, err := net.Dial("unix", sockPath)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer client.Close()
-
-	serverConn := <-accepted
-	if serverConn == nil {
-		t.Fatal("accept failed")
-	}
-	defer serverConn.Close()
-
-	rawFile, err := serverConn.File()
-	if err != nil {
-		t.Fatalf("file: %v", err)
-	}
-	defer rawFile.Close()
-
-	selfExe, err := os.Executable()
-	if err != nil {
-		t.Fatalf("executable: %v", err)
-	}
-	if err := verifyUnixPeer(int(rawFile.Fd()), selfExe); err != nil {
-		t.Fatalf("expected self peer to verify, got: %v", err)
-	}
-	if err := verifyUnixPeer(int(rawFile.Fd()), "/bin/sh"); err == nil {
-		t.Fatal("expected wrong executable path to be rejected")
-	}
-}
-
 // A process that starts the installed helper itself is not a browser: the helper relays nothing.
 func TestRunHostRefusesACallerThatIsNotABrowser(t *testing.T) {
 	var stdin bytes.Buffer
@@ -226,16 +161,7 @@ func TestRunHostRefusesACallerThatIsNotABrowser(t *testing.T) {
 // Another process serving the socket path while Opensteer is closed receives nothing, not even
 // the request, and Chrome is told Opensteer is unavailable.
 func TestRunHostSendsNothingToAnUnprovenSocketServer(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "os-cn-")
-	if err != nil {
-		t.Fatalf("mkdtemp: %v", err)
-	}
-	defer os.RemoveAll(dir)
-	sockPath := filepath.Join(dir, "chrome-native.sock")
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
+	ln, sockPath := hostTestListener(t)
 	defer ln.Close()
 	received := make(chan int, 1)
 	go func() {
@@ -252,7 +178,7 @@ func TestRunHostSendsNothingToAnUnprovenSocketServer(t *testing.T) {
 	var stdin bytes.Buffer
 	_ = writeFrame(&stdin, binary.NativeEndian, []byte(`{"type":"connect","version":1}`))
 	var stdout bytes.Buffer
-	err = runHost(
+	err := runHost(
 		[]string{"opensteer-chrome-native-host", expectedExtensionOrigin},
 		&stdin,
 		&stdout,
@@ -314,15 +240,15 @@ func TestBrowserOf(t *testing.T) {
 
 // `go test` is started by the go tool, not a browser: the real check refuses it.
 func TestVerifyCallerRefusesThisTest(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		t.Skip("darwin/linux only")
-	}
 	if err := verifyCaller(); err == nil {
 		t.Fatal("expected a non-browser parent to be refused")
 	}
 }
 
 func TestLinuxBrowserAllowed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix paths")
+	}
 	for _, path := range []string{
 		"/opt/google/chrome/chrome",
 		"/usr/bin/chromium",
@@ -374,12 +300,54 @@ func TestVerifySocketServerRefusesAnotherExecutable(t *testing.T) {
 		t.Fatalf("dial: %v", err)
 	}
 	defer conn.Close()
-	// The test binary is not inside an app bundle, so only the owner check applies to it.
-	if err := verifySocketServer(conn); err != nil {
-		t.Fatalf("expected a development helper to accept its own user's server: %v", err)
+	// Only macOS allows an unbundled development server by UID alone.
+	if err := verifySocketServer(conn); (err == nil) != (runtime.GOOS == "darwin") {
+		t.Fatalf("unexpected development server verification: %v", err)
 	}
 	self, _ := os.Executable()
 	if err := serverExecutableAllowed("/Applications/Opensteer.app/Contents/Resources/chrome-native-host/opensteer-chrome-native-host", self); err == nil {
 		t.Fatal("expected a packaged helper to refuse the test binary as its server")
+	}
+}
+
+func TestDesktopExecutableLocations(t *testing.T) {
+	for _, test := range []struct{ platform, name, dev string }{
+		{"linux", "opensteer", "electron"},
+		{"windows", "Opensteer.exe", "electron.exe"},
+	} {
+		root := t.TempDir()
+		helper := filepath.Join(root, "resources", "chrome-native-host", "opensteer-chrome-native-host")
+		if !isPackagedExecutable(helper) {
+			t.Fatal("packaged helper was treated as development")
+		}
+		if err := verifyDesktopExecutable(helper, filepath.Join(root, test.name), test.platform); err != nil {
+			t.Fatal(err)
+		}
+		for _, other := range []string{filepath.Join(root, "other", test.name), filepath.Join(root, test.dev), filepath.Join(root, "malicious")} {
+			if verifyDesktopExecutable(helper, other, test.platform) == nil {
+				t.Fatalf("accepted %q", other)
+			}
+		}
+		dev := filepath.Join(root, "node_modules", "electron", "dist", test.dev)
+		if err := os.MkdirAll(filepath.Dir(dev), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dev, []byte("fixture"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		dev, err := filepath.EvalSymlinks(dev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		helper = filepath.Join(root, "generated-native", test.platform+"-amd64", "opensteer-chrome-native-host")
+		if isPackagedExecutable(helper) {
+			t.Fatal("development helper was treated as packaged")
+		}
+		if err := verifyDesktopExecutable(helper, dev, test.platform); err != nil {
+			t.Fatal(err)
+		}
+		if verifyDesktopExecutable(helper, filepath.Join(root, "other", test.dev), test.platform) == nil {
+			t.Fatal("accepted foreign development executable")
+		}
 	}
 }

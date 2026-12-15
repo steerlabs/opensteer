@@ -1,3 +1,4 @@
+import { authenticodeIdentity, signWindowsProgram } from "./windows-signing.cjs";
 import { verifyIphoneBridgeRelease } from "./iphone-bridge-release.cjs";
 import {
   desktopAppUpdateYaml,
@@ -13,6 +14,7 @@ import { arch, platform } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readPersonalRuntimeRelease } from "../src/releases/personal-runtime-release.js";
+import { stagePortableComputerUse } from "./portable-computer-use.js";
 import { readEmbeddedDesktopRelease } from "../src/config.js";
 import { verifyAgentPhoneRelease } from "../../../scripts/release-agent-phone.cjs";
 import {
@@ -151,9 +153,10 @@ async function main(): Promise<void> {
         agentPhoneResourceDirectory,
         "chrome-native-host",
         "cloudflared",
-        // Always created, populated on macOS only: `extraResources` names the
-        // directory unconditionally, and an empty one on Windows or Linux is
-        // the truthful statement that those platforms ship no helper.
+        // Always created: `extraResources` names the directory unconditionally.
+        // A Mac's holds the Swift helper app; Windows and Linux hold the Rust
+        // driver and its pinned `release.json`, or nothing in a contributor
+        // build without one — the truthful statement that it ships none.
         "computer-use",
         "desktop",
         // Populated on macOS only, like computer-use.
@@ -176,19 +179,28 @@ async function main(): Promise<void> {
       (process.env.OPENSTEER_DESKTOP_RELEASE !== "1" || process.env.CI)
     )
       throw new Error("The update GitHub host override requires a release build outside CI.");
-    if (stagedRelease.updates)
+    if (stagedRelease.updates) {
+      const windowsPublisher =
+        targetOs === "win32" ? process.env.OPENSTEER_WINDOWS_PUBLISHER_NAME?.trim() : undefined;
+      if (targetOs === "win32" && !windowsPublisher)
+        throw new Error(
+          "A Windows release that updates must name its Authenticode publisher in OPENSTEER_WINDOWS_PUBLISHER_NAME.",
+        );
       await writeFile(
         path.join(temporary, "desktop", "app-update.yml"),
-        desktopAppUpdateYaml(stagedRelease.updates),
+        desktopAppUpdateYaml(stagedRelease.updates, windowsPublisher),
       );
+    }
     await writeJson(path.join(temporary, "desktop", "release.json"), stagedRelease);
 
     readEmbeddedDesktopRelease(path.join(temporary, "desktop", "release.json"));
 
+    const signedWindows = targetOs === "win32" && process.env.OPENSTEER_DESKTOP_RELEASE === "1";
     const cloudflaredName = targetOs === "win32" ? "cloudflared.exe" : "cloudflared";
     const cloudflaredTarget = path.join(temporary, "cloudflared", cloudflaredName);
     await copyFile(cloudflaredSource, cloudflaredTarget);
     await setArtifactMode(cloudflaredTarget, "executable", targetOs);
+    if (signedWindows) authenticodeIdentity(cloudflaredTarget);
     await writeJson(path.join(temporary, "cloudflared", "release.json"), {
       architecture: targetArch,
       binarySha256: actualCloudflaredDigest,
@@ -206,6 +218,7 @@ async function main(): Promise<void> {
     );
     await copyFile(processSupervisorSource, processSupervisorTarget);
     await setArtifactMode(processSupervisorTarget, "executable", targetOs);
+    if (signedWindows) authenticodeIdentity(processSupervisorTarget);
     await writeJson(path.join(temporary, "process-supervisor", "release.json"), {
       architecture: targetArch,
       binarySha256: processSupervisorDigest,
@@ -214,15 +227,10 @@ async function main(): Promise<void> {
     });
 
     const helperName = targetOs === "win32" ? "opensteer-native-fs.exe" : "opensteer-native-fs";
-    if (process.env.OPENSTEER_DESKTOP_RELEASE === "1" && targetOs === "win32") {
-      await requireValidAuthenticode(
-        personal.entrypoints.nativeFsHelper,
-        "Native filesystem helper",
-      );
-    }
     const helperTarget = path.join(temporary, "runner", helperName);
     await copyFile(personal.entrypoints.nativeFsHelper, helperTarget);
     await setArtifactMode(helperTarget, "executable", targetOs);
+    if (signedWindows) authenticodeIdentity(helperTarget);
     const helperDigest = createHash("sha256")
       .update(await readFile(helperTarget))
       .digest("hex");
@@ -233,8 +241,18 @@ async function main(): Promise<void> {
       schemaVersion: 1,
     });
 
+    await stageChromeNativeHost(path.join(temporary, "chrome-native-host"), targetOs, targetArch);
+    if (targetOs === "linux" || targetOs === "win32") {
+      await stagePortableComputerUse({
+        desktopDirectory,
+        directory: path.join(temporary, "computer-use"),
+        target: { operatingSystem: targetOs, architecture: targetArch },
+        release: process.env.OPENSTEER_DESKTOP_RELEASE === "1",
+        signWindowsProgram: async (file) => await signWindowsProgram(file),
+        authenticodeIdentity: (file) => authenticodeIdentity(file),
+      });
+    }
     if (targetOs === "darwin") {
-      await stageChromeNativeHost(path.join(temporary, "chrome-native-host"), targetArch);
       await stageIphoneBridge(path.join(temporary, "iphone-bridge"), targetArch);
       await stageComputerUseHelper(path.join(temporary, "computer-use"), targetArch);
       await stagePasswordsBroker(path.join(temporary, "passwords"), targetArch);
@@ -267,20 +285,35 @@ async function main(): Promise<void> {
   }
 }
 
+/** The Chrome native messaging host `build:chrome-native-host` compiled for this target. */
 async function stageChromeNativeHost(
   directory: string,
+  operatingSystem: "darwin" | "linux" | "win32",
   architecture: "amd64" | "arm64",
 ): Promise<void> {
+  const name = `opensteer-chrome-native-host${operatingSystem === "win32" ? ".exe" : ""}`;
   const source = path.join(
     desktopDirectory,
     "generated-native",
-    `darwin-${architecture}`,
-    "opensteer-chrome-native-host",
+    `${operatingSystem === "win32" ? "windows" : operatingSystem}-${architecture}`,
+    name,
   );
   await assertRegularFile(source, "Chrome native messaging host binary source");
-  const binary = path.join(directory, "opensteer-chrome-native-host");
+  const binary = path.join(directory, name);
   await copyFile(source, binary);
-  await setArtifactMode(binary, "executable", "darwin");
+  await setArtifactMode(binary, "executable", operatingSystem);
+  if (operatingSystem === "win32") {
+    await signWindowsProgram(binary);
+    if (process.env.OPENSTEER_DESKTOP_RELEASE === "1") authenticodeIdentity(binary);
+    await writeJson(path.join(directory, "release.json"), {
+      architecture,
+      binarySha256: createHash("sha256")
+        .update(await readFile(binary))
+        .digest("hex"),
+      operatingSystem,
+      schemaVersion: 1,
+    });
+  }
 }
 
 async function stageIphoneBridge(
@@ -545,22 +578,6 @@ async function stagePasswordsBroker(
     version,
     workerSha256: await digest(worker),
   });
-}
-
-async function requireValidAuthenticode(filePath: string, label: string): Promise<void> {
-  const script = [
-    "$signature = Get-AuthenticodeSignature -LiteralPath $args[0]",
-    "if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate) { exit 9 }",
-  ].join("; ");
-  try {
-    await run(
-      "powershell.exe",
-      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script, filePath],
-      repositoryRoot,
-    );
-  } catch (error) {
-    throw new Error(`${label} must carry a valid Authenticode signature.`, { cause: error });
-  }
 }
 
 async function stagePersonalRuntime(

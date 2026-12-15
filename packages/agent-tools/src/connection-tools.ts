@@ -34,7 +34,7 @@ const descriptions = {
     "Ask the person one single-choice question: the decision in title, the prepared work in detail. Give at least two options, or omit options for Done and Unable to do it. Never ask for secrets.",
 } satisfies Partial<Record<AgentToolName, string>>;
 
-/** What a grant, as the Home holds it, lets `computer_use` reach: Mac apps, phone screens. */
+/** What a grant, as the Home holds it, lets `computer_use` reach: desktop apps, phone screens. */
 export function connectionComputerKinds(grant: AgentGrant) {
   return {
     apps:

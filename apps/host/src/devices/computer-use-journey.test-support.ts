@@ -11,6 +11,7 @@ import {
   DeviceIdSchema,
   type DeviceId,
   WindowIdSchema,
+  type WindowId,
   createId,
   HarnessIdSchema,
   type EnvironmentId,
@@ -44,7 +45,12 @@ type ComputerAppApprovalList = {
 };
 import { DeviceDriverResolver } from "../computer-use/device-drivers.js";
 import { computerAppIntegrations } from "@opensteer/integration-catalog/devices";
-import { type ComputerAppIdentity } from "@opensteer/integration-core/computer-app";
+import {
+  computerAppIdentityKey,
+  macAppIdentityOf,
+  type ComputerAppIdentity,
+  type DesktopAppIdentity,
+} from "@opensteer/integration-core/computer-app";
 import { type IntegrationDefinition } from "@opensteer/integration-core/adapter";
 import { RealtimeHub, type RunnerAuxiliaryStream } from "@opensteer/orchestration";
 import {
@@ -98,6 +104,48 @@ export const apps = {
     teamId: "2BUA8C4S2C",
   },
 } satisfies Record<string, ComputerAppIdentity>;
+
+/** The apps a Windows or Linux computer lists, by the identities its v12 driver names them with. */
+export const desktopApps = {
+  win32: [
+    {
+      platform: "windows",
+      kind: "desktop",
+      appUserModelId: null,
+      packageFamily: null,
+      executableIdentity: "c:\\program files\\notepad++\\notepad++.exe",
+      publisherIdentity: "CN=Notepad++, O=Notepad++, C=FR",
+      displayName: "Notepad++",
+    },
+    {
+      platform: "windows",
+      kind: "packaged",
+      appUserModelId: "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+      packageFamily: "Microsoft.WindowsCalculator_8wekyb3d8bbwe",
+      executableIdentity: "CalculatorApp.exe",
+      publisherIdentity: "CN=Microsoft Corporation, O=Microsoft Corporation, C=US",
+      displayName: "Calculator",
+    },
+  ],
+  linux: [
+    {
+      platform: "linux",
+      desktopId: "org.gnome.TextEditor.desktop",
+      packageIdentity: "flatpak:org.gnome.TextEditor",
+      executableIdentity: "/app/bin/gnome-text-editor",
+      displayName: "Text Editor",
+    },
+    {
+      platform: "linux",
+      desktopId: "org.gnome.Calculator.desktop",
+      packageIdentity: "deb:gnome-calculator",
+      executableIdentity: "/usr/bin/gnome-calculator",
+      displayName: "Calculator",
+    },
+  ],
+} as const satisfies Record<"win32" | "linux", readonly DesktopAppIdentity[]>;
+
+export type JourneyPlatform = "darwin" | "win32" | "linux";
 
 export const tree = '[0] window "Groceries" (0,0 1200×900)\n  [1] button "New Note" (20,10 80×40)';
 
@@ -201,23 +249,9 @@ export class FakeMac {
   readonly peer: ComputerAppControlPeer;
   readonly stream: RunnerAuxiliaryStream;
   readonly #hub: ComputerAppHub;
-  readonly #installed: readonly ComputerAppIdentity[] = [
-    apps.notes,
-    apps.calendar,
-    apps.textEdit,
-    apps.onePassword,
-  ];
-  readonly #windows = new Map(
-    this.#installed.map((app) => [
-      app.bundleId,
-      app === apps.notes
-        ? windowIds
-        : ([
-            WindowIdSchema.parse(`win_${randomUUID()}`),
-            WindowIdSchema.parse(`win_${randomUUID()}`),
-          ] as const),
-    ]),
-  );
+  /** A Mac's apps, or a Windows or Linux computer's, the first of which owns `windowIds`. */
+  readonly #installed: readonly DesktopAppIdentity[];
+  readonly #windows: Map<string, readonly [WindowId, WindowId]>;
   readonly #sessions = new Map<string, Map<string, string>>();
   readonly #owners = new Map<string, string>();
   #observations = 0;
@@ -251,8 +285,24 @@ export class FakeMac {
     macWindowVideo = true,
     ownerViews = false,
     capabilities: readonly string[] = [agentSessionGuardsCapability],
+    platform: JourneyPlatform = "darwin",
   ) {
     this.#hub = hub;
+    this.#installed =
+      platform === "darwin"
+        ? [apps.notes, apps.calendar, apps.textEdit, apps.onePassword]
+        : desktopApps[platform];
+    this.#windows = new Map(
+      this.#installed.map((app, index) => [
+        computerAppIdentityKey(app),
+        index === 0
+          ? windowIds
+          : ([
+              WindowIdSchema.parse(`win_${randomUUID()}`),
+              WindowIdSchema.parse(`win_${randomUUID()}`),
+            ] as const),
+      ]),
+    );
     const auxiliaryStreamId = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
     const fence: RunnerAuxiliaryFrameFence = {
       auxiliaryStreamId,
@@ -271,13 +321,28 @@ export class FakeMac {
         capabilities,
         connectionGeneration: 1,
         modules: {
-          integrations: {
-            ...(macWindowVideo || ownerViews ? { ownerViewVersion: 3 } : {}),
-            computerUseVersion: 2,
-            ...(macWindowVideo ? { macWindowVideoVersion: 1 } : {}),
-            platform: "darwin",
-            protocolVersion: 6,
-          },
+          integrations:
+            platform === "darwin"
+              ? {
+                  ...(macWindowVideo || ownerViews ? { ownerViewVersion: 3 } : {}),
+                  computerUseVersion: 2,
+                  ...(macWindowVideo ? { macWindowVideoVersion: 1 } : {}),
+                  platform: "darwin",
+                  protocolVersion: 6,
+                }
+              : {
+                  // A Windows or Linux desktop's Runner, as `prepareIntegrationsModule` states it.
+                  computerUseVersion: 2,
+                  computerUseDriver: {
+                    protocolVersion: 12,
+                    backend: platform === "win32" ? "windows" : "linux-wayland",
+                    inputScope: "shared-desktop",
+                    backgroundControl: false,
+                    sharedDesktopInput: true,
+                  },
+                  platform,
+                  protocolVersion: 6,
+                },
         },
         name: mac,
         runnerId,
@@ -405,9 +470,9 @@ export class FakeMac {
         "app" in target
           ? target.app
           : this.#installed.find((app) =>
-              this.#windows.get(app.bundleId)?.includes(target.windowId),
+              this.#windows.get(computerAppIdentityKey(app))?.includes(target.windowId),
             );
-      const ids = app ? this.#windows.get(app.bundleId) : undefined;
+      const ids = app ? this.#windows.get(computerAppIdentityKey(app)) : undefined;
       const windowId = "windowId" in target ? target.windowId : ids?.[0];
       await this.#hub.handleMessage(this.peer, this.stream, {
         ...this.stream.fence,
@@ -418,7 +483,8 @@ export class FakeMac {
           kind: "ok",
           value: {
             windowId: windowId ?? null,
-            app: app ?? null,
+            // Window tabs name Mac windows only; this answer is never asked of another computer.
+            app: app ? macAppIdentityOf(app) : null,
             title: windowId === ids?.[0] ? "Groceries" : "Work",
             unavailableReason: app ? null : "window-identity-lost",
           },
@@ -575,7 +641,7 @@ export class FakeMac {
         const matching = this.#installed.filter(
           (app) =>
             app.displayName.toLowerCase().includes(query) ||
-            app.bundleId.toLowerCase().includes(query),
+            computerAppIdentityKey(app).toLowerCase().includes(query),
         );
         const offset = Number(params.offset ?? 0);
         const limit = Number(params.limit ?? 50);
@@ -590,7 +656,8 @@ export class FakeMac {
         const wanted = String(params.app).toLowerCase();
         const identity = this.#installed.find(
           (app) =>
-            app.displayName.toLowerCase() === wanted || app.bundleId.toLowerCase() === wanted,
+            app.displayName.toLowerCase() === wanted ||
+            computerAppIdentityKey(app).toLowerCase() === wanted,
         );
         if (!identity)
           throw new MacError("app-not-found", `No app on this Mac is called "${params.app}".`);
@@ -616,17 +683,22 @@ export class FakeMac {
         if (!this.windowGroupsSupported)
           throw new MacError("unsupported", "This version of macOS cannot identify window groups.");
         const app = frame.app!;
-        const key = app.bundleId.toLowerCase();
+        const key = computerAppIdentityKey(app);
         const owner = this.#owners.get(key);
         if (owner && owner !== frame.sessionId)
           throw new MacError("busy", "This app is already being used by another task.");
         const session = this.#sessions.get(frame.sessionId) ?? new Map<string, string>();
         this.#sessions.set(frame.sessionId, session);
         this.#owners.set(key, frame.sessionId);
-        const ids = this.#windows.get(app.bundleId)!;
+        const ids = this.#windows.get(key)!;
         const current = session.get(`current:${key}`) ?? ids[0];
+        // A Windows key is long and holds paths; a ref is at most 128 characters.
+        const refKey =
+          "platform" in app
+            ? `app${this.#installed.findIndex((entry) => computerAppIdentityKey(entry) === key)}`
+            : key;
         const windows = ids.map((windowId) => ({
-          ref: `${frame.sessionId}:${key}:${windowId}`,
+          ref: `${frame.sessionId}:${refKey}:${windowId}`,
           windowId,
           title: windowId === ids[0] ? "Groceries" : "Work",
           focused: windowId === ids[0],
@@ -1083,8 +1155,14 @@ export async function createWorld(
     readonly sleepingRunners?: ReadonlySet<RunnerId>;
     readonly connectedWork?: boolean;
     readonly onSessionEnded?: ConstructorParameters<typeof ComputerUseService>[0]["onSessionEnded"];
+    /**
+     * The desktop computer is a Windows or Linux one whose Runner states a v12 driver, instead
+     * of a Mac: the same journey through `macos-app`, with that platform's app identities.
+     */
+    readonly desktopPlatform?: "win32" | "linux";
   } = {},
 ) {
+  const desktopPlatform: JourneyPlatform = options.desktopPlatform ?? "darwin";
   const dataDirectory = await mkdtemp(path.join(tmpdir(), "opensteer-computer-use-journey-"));
   const store = new OpensteerStore(database);
   const persistence = new IntegrationPlatformStore(database);
@@ -1115,7 +1193,7 @@ export async function createWorld(
         lastSeenAt: null,
         moduleDescriptors:
           computer === "mac"
-            ? sql`'{"integrations":{"platform":"darwin"}}'::jsonb`
+            ? sql`${JSON.stringify({ integrations: { platform: desktopPlatform } })}::jsonb`
             : sql`'{"integrations":{"platform":"android","protocolVersion":4}}'::jsonb`,
         ...(computer === "phone"
           ? { device: sql`'{"form":"phone","platform":"android"}'::jsonb` }
@@ -1261,9 +1339,10 @@ export async function createWorld(
   const fakeMac = new FakeMac(
     hub,
     macId,
-    !options.releasedMacRunner,
+    !options.releasedMacRunner && desktopPlatform === "darwin",
     options.ownerViews,
     options.releasedMacCapabilities ? releasedRunnerCapabilities : undefined,
+    desktopPlatform,
   );
   const fakePhone = phoneId ? new FakePhone(hub, phoneId) : null;
   /** Whether the Thread's engine and model both show MCP images. */

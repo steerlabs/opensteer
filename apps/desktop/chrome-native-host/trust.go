@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -94,15 +95,16 @@ func linuxBrowserAllowed(path string) bool {
 
 const packagedHelperDirectory = ".app/Contents/Resources/chrome-native-host/"
 
-// serverExecutableAllowed accepts, for a helper inside `<App>.app`, only that app's own main
-// executable (`<App>.app/Contents/MacOS/<executable>`). A development helper (not inside an app
-// bundle) has no app to name, so the socket's owner and this user's own socket folder are its
-// only checks.
+// A packaged host only talks to the main executable in its own installation.
+// A Linux or Windows source build is tied to its checkout's Electron binary.
 func serverExecutableAllowed(helper, server string) error {
 	helper = filepath.ToSlash(filepath.Clean(helper))
 	index := strings.Index(helper, packagedHelperDirectory)
 	if index < 0 {
-		return nil
+		if runtime.GOOS == "darwin" {
+			return nil
+		}
+		return verifyDesktopExecutable(filepath.FromSlash(helper), server, runtime.GOOS)
 	}
 	app := helper[:index+len(".app")]
 	want := app + "/Contents/MacOS/"
@@ -111,4 +113,34 @@ func serverExecutableAllowed(helper, server string) error {
 		return fmt.Errorf("desktop socket is served by %s, not %s", server, app)
 	}
 	return nil
+}
+
+func verifyDesktopExecutable(helper, server, platform string) error {
+	helperDir := filepath.Dir(helper)
+	var expected string
+	switch {
+	case filepath.Base(helperDir) == "chrome-native-host" && filepath.Base(filepath.Dir(helperDir)) == "resources":
+		name := "opensteer"
+		if platform == "windows" {
+			name = "Opensteer.exe"
+		}
+		expected = filepath.Join(filepath.Dir(filepath.Dir(helperDir)), name)
+	case filepath.Base(filepath.Dir(helperDir)) == "generated-native":
+		name := "electron"
+		if platform == "windows" {
+			name += ".exe"
+		}
+		electron := filepath.Join(filepath.Dir(filepath.Dir(helperDir)), "node_modules", "electron", "dist", name)
+		resolved, err := filepath.EvalSymlinks(electron)
+		if err != nil {
+			return fmt.Errorf("resolve development Electron: %w", err)
+		}
+		expected = resolved
+	default:
+		return fmt.Errorf("unknown desktop helper location: %s", helper)
+	}
+	if server == expected || (platform == "windows" && strings.EqualFold(server, expected)) {
+		return nil
+	}
+	return fmt.Errorf("unexpected desktop executable: %s", server)
 }

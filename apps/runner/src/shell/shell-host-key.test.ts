@@ -54,7 +54,12 @@ describe("shell module preparation", () => {
         probeFullDiskAccess: probe,
         runKeygen,
       }),
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({
+      descriptor: { platform: "win32", hostPublicKey: canonicalHostKey },
+      hostKeyPath: join(directory, "shell", "shell_host_ed25519"),
+    });
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(runKeygen).toHaveBeenLastCalledWith(helper, join(directory, "shell"));
   });
 
   it("refuses to advertise shell when the macOS full access probe fails", async () => {

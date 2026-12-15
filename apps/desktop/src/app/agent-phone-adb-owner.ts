@@ -1,3 +1,4 @@
+import { windowsPowerShellPath } from "@opensteer/shared/windowsSystem";
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
@@ -25,7 +26,7 @@ export async function agentPhoneAdbServerOwner(
   }
   if (platform === "win32") {
     const { stdout } = await execute(
-      "powershell.exe",
+      windowsPowerShellPath(process.env),
       [
         "-NoProfile",
         "-NonInteractive",

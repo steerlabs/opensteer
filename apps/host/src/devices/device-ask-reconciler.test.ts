@@ -1,7 +1,9 @@
 import {
   createId,
+  desktopAppKey,
   DeviceIdSchema,
   harnessUsageLimitFailureCode,
+  isDeviceNeedMet,
   OpensteerError,
   type DeviceId,
   type Request,
@@ -23,6 +25,53 @@ import type { RunCaller, ProgramCaller } from "../mcp/agent-caller.js";
 
 describe("inferDeviceNeedsFromError", () => {
   const deviceId = DeviceIdSchema.parse(createId("runner"));
+
+  it("reads a driver's remedy code and never turns a Windows or Linux refusal into a Mac grant", () => {
+    // A Windows "Accessibility" sentence is not a Mac System Settings pane.
+    expect(
+      inferDeviceNeedsFromError({
+        code: "permission-required",
+        message: "Opensteer needs Accessibility to operate this app.",
+        machineId: deviceId,
+        deviceName: "Work PC",
+        platform: "windows",
+      }),
+    ).toBeNull();
+    expect(
+      inferDeviceNeedsFromError({
+        code: "permission-required",
+        message: "The screen-capture portal was declined.",
+        machineId: deviceId,
+        deviceName: "Laptop",
+        platform: "linux",
+        remedyCode: "linux-portal-screencast",
+      }),
+    ).toBeNull();
+    expect(
+      inferDeviceNeedsFromError({
+        code: "permission-required",
+        message: "That window runs as administrator.",
+        machineId: deviceId,
+        deviceName: "Work PC",
+        platform: "windows",
+        remedyCode: "windows-elevated-target",
+      }),
+    ).toBeNull();
+    // A Mac's code wins over its sentence.
+    expect(
+      inferDeviceNeedsFromError({
+        code: "permission-required",
+        message: "Opensteer needs Accessibility.",
+        machineId: deviceId,
+        deviceName: "MacBook Pro",
+        platform: "macos",
+        remedyCode: "macos-screen-recording",
+      }),
+    ).toMatchObject({
+      title: "Allow Screen Recording on MacBook Pro",
+      needs: [{ kind: "os-permission", permission: "screen-recording" }],
+    });
+  });
 
   it("maps sleeping Mac, switch off, live OS permission states, and update errors", () => {
     expect(
@@ -145,6 +194,89 @@ describe("evaluateDeviceNeeds", () => {
 });
 
 describe("DeviceAskReconciler", () => {
+  it("meets a Windows or Linux app's ask by its app key, and a Mac app's by its bundle id", async () => {
+    const deviceId = DeviceIdSchema.parse(createId("runner"));
+    const runnerId = deviceId as unknown as RunnerId;
+    const notepad = {
+      platform: "windows" as const,
+      kind: "desktop" as const,
+      appUserModelId: null,
+      packageFamily: null,
+      executableIdentity: "c:\\windows\\system32\\notepad.exe",
+      publisherIdentity: "CN=Microsoft Windows",
+      displayName: "Notepad",
+    };
+    const gedit = {
+      platform: "linux" as const,
+      desktopId: "org.gnome.gedit.desktop",
+      packageIdentity: null,
+      executableIdentity: "/usr/bin/gedit",
+      displayName: "Text Editor",
+    };
+    const executeTakeFirst = vi
+      .fn()
+      .mockResolvedValueOnce({
+        id: deviceId,
+        accessPolicy: { reach: "owner", browser: true, apps: true, files: true },
+        facts: null,
+        removedAt: null,
+      })
+      .mockResolvedValueOnce({ appApproval: "ask" });
+    const database = {
+      selectFrom: vi.fn(() => ({
+        select: vi.fn().mockReturnThis(),
+        where: vi.fn().mockReturnThis(),
+        executeTakeFirst,
+        // Stored keys: a Windows app's opaque key, and a Mac app's lowercased bundle id.
+        execute: vi.fn().mockResolvedValue([
+          { computerAppKey: desktopAppKey(notepad), integrationDefinitionId: "macos-app" },
+          { computerAppKey: "com.apple.iwork.numbers", integrationDefinitionId: "macos-app" },
+        ]),
+      })),
+    } as unknown as ConstructorParameters<typeof DeviceAskReconciler>[0]["database"];
+    const reconciler = new DeviceAskReconciler({
+      database,
+      store: {
+        getSelfDeviceId: vi.fn(async () => deviceId),
+        getDeviceSelfRunnerId: vi.fn(async () => runnerId),
+        requests: {
+          settleDeviceNeedsForDevice: vi.fn(async () => ({ requests: [] })),
+          listPendingDeviceAsksForDevice: vi.fn(async () => []),
+        },
+      },
+      runners: {
+        isRunnerConnected: vi.fn(() => true),
+        isRunnerAsleep: vi.fn(() => false),
+        sendDeviceAsk: vi.fn(() => true),
+        clearDeviceAsk: vi.fn(() => true),
+      },
+      homeName: async () => "My Cloud Computer",
+      onSettled: vi.fn(),
+    });
+    const evaluated = await reconciler.evaluateState(deviceId);
+    expect(evaluated).not.toBeNull();
+    const ask = (appName: string, key: { bundleId?: string; appKey?: string }) =>
+      ({
+        kind: "app-approval",
+        deviceId,
+        deviceName: "Computer",
+        appName,
+        bundleId: key.bundleId ?? null,
+        ...(key.appKey ? { appKey: key.appKey } : {}),
+        definitionId: "macos-app",
+        settledOn: "device",
+      }) as const;
+    const state = evaluated!.state;
+    expect(isDeviceNeedMet(ask("Notepad", { appKey: desktopAppKey(notepad) }), state)).toBe(true);
+    expect(isDeviceNeedMet(ask("Text Editor", { appKey: desktopAppKey(gedit) }), state)).toBe(
+      false,
+    );
+    // A Mac app is met exactly as before.
+    expect(isDeviceNeedMet(ask("Numbers", { bundleId: "com.apple.iWork.Numbers" }), state)).toBe(
+      true,
+    );
+  });
+
   it("settles satisfied asks and replays remaining on-device asks on reconnect/wake", async () => {
     const deviceId = DeviceIdSchema.parse(createId("runner"));
     const runnerId = deviceId as unknown as RunnerId;

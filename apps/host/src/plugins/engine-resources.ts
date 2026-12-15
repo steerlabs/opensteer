@@ -1,5 +1,8 @@
+import { retryPluginFileOperation } from "@opensteer/agent-plugins";
+import { ensurePrivateDirectory } from "@opensteer/shared/privateFiles";
+import { resolve, join } from "node:path";
 import { constants } from "node:fs";
-import { access, open } from "node:fs/promises";
+import { access, mkdtemp, open, rm, stat } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createRequire } from "node:module";
@@ -8,6 +11,21 @@ export function pluginEngineEntry(from: string): URL {
   const extension = /\.[cm]?[jt]s$/u.exec(new URL(from).pathname)?.[0];
   if (!extension) throw new Error("Cannot locate the plugin engine beside its Host");
   return new URL(`./plugin-engine${extension}`, from);
+}
+
+/**
+ * workerd's temporary config.capnp contains private bindings. On Windows mode
+ * 0600 has no ACL semantics. Inherit the Host data directory's permissions and
+ * give each engine its own temp directory, removed after its tree drains.
+ */
+export async function windowsEngineTemp(directory: string) {
+  const root = resolve(directory);
+  await ensurePrivateDirectory(root);
+  const temp = await mkdtemp(join(root, ".tmp-"));
+  return {
+    env: { ...process.env, TEMP: temp, TMP: temp },
+    remove: () => retryPluginFileOperation(() => rm(temp, { recursive: true, force: true })),
+  };
 }
 
 export async function pluginEngineUnavailableReason(
@@ -30,7 +48,9 @@ export async function pluginEngineUnavailableReason(
     };
   try {
     const binary = resolveBinary();
-    await access(binary, platform === "win32" ? constants.F_OK : constants.X_OK);
+    if (platform === "win32") {
+      if (!(await stat(binary)).isFile()) throw new Error("Missing workerd executable");
+    } else await access(binary, constants.X_OK);
     const minimumMacOS = platform === "darwin" ? await binaryMinimumMacOS(binary) : undefined;
     try {
       signal?.throwIfAborted();

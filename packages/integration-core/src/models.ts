@@ -1,7 +1,12 @@
 import { z } from "zod";
 import { JsonObjectSchema, McpIdentifierSchema } from "./schema-primitives.js";
 import { RunnerIdSchema, DeviceIdSchema } from "@opensteer/core";
-import { ComputerAppIdentitySchema, ComputerAppIdentityViewSchema } from "./computer-app.js";
+import {
+  ComputerAppIdentitySchema,
+  ComputerAppIdentityViewSchema,
+  PortableDesktopAppIdentitySchema,
+  PortableDesktopAppIdentityViewSchema,
+} from "./computer-app.js";
 import { IntegrationProviderSchema } from "./identifiers.js";
 import {
   IntegrationConnectionIdSchema,
@@ -294,7 +299,14 @@ export const LegacyComputerConnectionSchema =
   IntegrationConnectionSummarySchema.shape.computer.unwrap();
 export const DeviceComputerConnectionSchema = LegacyComputerConnectionSchema.omit({
   runnerId: true,
-}).extend({ deviceId: DeviceIdSchema });
+}).extend({
+  deviceId: DeviceIdSchema,
+  /**
+   * A Windows or Linux app this connection names, beside `app: null`. `app` stays the Mac
+   * identity every older reader takes; nothing older ever reads a Windows or Linux one there.
+   */
+  desktopApp: PortableDesktopAppIdentitySchema.optional(),
+});
 export type DeviceComputerConnection = z.infer<typeof DeviceComputerConnectionSchema>;
 export const DeviceIntegrationConnectionSummarySchema = IntegrationConnectionSummarySchema.extend({
   computer: DeviceComputerConnectionSchema.nullable(),
@@ -308,6 +320,7 @@ export const DeviceIntegrationConnectionSummaryViewSchema = z.object({
     .object({
       ...DeviceComputerConnectionSchema.shape,
       app: ComputerAppIdentityViewSchema.nullable(),
+      desktopApp: PortableDesktopAppIdentityViewSchema.optional().catch(undefined),
     })
     .nullable()
     .default(null),

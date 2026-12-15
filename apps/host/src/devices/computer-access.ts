@@ -4,7 +4,12 @@ import {
   type IntegrationRequester,
 } from "@opensteer/database";
 import { OpensteerError, type Blocked, type RunId, type DeviceId } from "@opensteer/core";
-import { computerAppIdentityKey } from "@opensteer/integration-core";
+import {
+  computerAppIdentityKey,
+  joinDesktopAppIdentity,
+  macAppIdentityOf,
+  parseDesktopAppKey,
+} from "@opensteer/integration-core";
 import { isPhoneDisplayDefinitionId } from "@opensteer/core";
 import type { RunCapabilityClaims } from "../agents/run-capability.js";
 import type { DeviceService } from "./device-service.js";
@@ -18,6 +23,15 @@ import {
   computerUseDefinitionId,
   computerUseHolderKey,
 } from "../computer-use/computer-use-service.js";
+/**
+ * The key a listed app is matched and held by: a Mac bundle id lowercased, exactly the stored key,
+ * and a Windows or Linux app's stored key as it is (a Linux key keeps its case).
+ */
+function listingKey(bundleIdOrKey: string): string {
+  const parsed = parseDesktopAppKey(bundleIdOrKey);
+  return parsed && parsed.platform !== "macos" ? bundleIdOrKey : bundleIdOrKey.toLowerCase();
+}
+
 export async function gatherComputerAccess(
   platform: Pick<
     DeviceService,
@@ -114,11 +128,24 @@ export async function gatherComputerAccess(
     },
   };
   const grants = new Set(accessRequests.map((request) => request.requestedConnectionId));
-  const onMacRequests = setupRequests.flatMap(({ kind, definitionId, deviceId, app, access }) =>
-    kind === "app" && definitionId === computerUseDefinitionId && app
-      ? [{ deviceId, app, access }]
-      : [],
-  );
+  // Waiting approvals on a Mac or on a Windows or Linux computer, by the one app each names: a
+  // portable app rides in `desktopApp` and is listed by its stored key where a bundle id goes.
+  const onMacRequests = setupRequests.flatMap((request) => {
+    const identity = request.kind === "app" ? joinDesktopAppIdentity(request) : null;
+    return request.definitionId === computerUseDefinitionId && identity
+      ? [
+          {
+            deviceId: request.deviceId,
+            access: request.access,
+            app: {
+              displayName: identity.displayName,
+              bundleId: macAppIdentityOf(identity)?.bundleId ?? computerAppIdentityKey(identity),
+            },
+            key: computerAppIdentityKey(identity),
+          },
+        ]
+      : [];
+  });
   const [holderEntries, versionEntries] = await Promise.all([
     Promise.all(
       [...inventory.machines, ...inventory.phones].map(
@@ -173,8 +200,8 @@ export async function gatherComputerAccess(
     machine: (typeof inventory.machines)[number],
     identity: { displayName: string; bundleId: string },
   ) => {
-    const key = identity.bundleId.toLowerCase();
-    const approved = machine.apps.find((entry) => entry.bundleId.toLowerCase() === key);
+    const key = listingKey(identity.bundleId);
+    const approved = machine.apps.find((entry) => listingKey(entry.bundleId) === key);
     const refs = approved ? computerToolRefs(tools, approved.connectionId) : {};
     if (!hasRun) return runRequired;
     const device = refusals.get(machine.deviceId);
@@ -187,8 +214,7 @@ export async function gatherComputerAccess(
       callable: !!refs.observe,
       canAct: input.direct ? approved?.access === "read-write" : !!refs.act,
       pendingOnMac: onMacRequests.some(
-        (request) =>
-          request.deviceId === machine.deviceId && computerAppIdentityKey(request.app) === key,
+        (request) => request.deviceId === machine.deviceId && request.key === key,
       ),
       pendingPersonalGrant: !!approved && grants.has(approved.connectionId),
       heldByAnotherRun: held(machine.deviceId, key),
@@ -240,9 +266,7 @@ export async function gatherComputerAccess(
         .filter(
           (request) =>
             request.deviceId === machine.deviceId &&
-            !machine.apps.some(
-              (entry) => entry.bundleId.toLowerCase() === computerAppIdentityKey(request.app),
-            ),
+            !machine.apps.some((entry) => listingKey(entry.bundleId) === request.key),
         )
         .map((request) => ({
           id: null,

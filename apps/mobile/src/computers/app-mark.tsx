@@ -1,6 +1,6 @@
 import type { HostClient } from "@opensteer/client/host";
 import { useAppIcon } from "@opensteer/client/react";
-import type { ComputerAppIdentity } from "@opensteer/protocol";
+import type { DesktopAppIdentity } from "@opensteer/core";
 import { useState, type ReactNode } from "react";
 import { Image, StyleSheet, View } from "react-native";
 import { color, radius } from "../theme.js";
@@ -50,7 +50,8 @@ export function AppMark(props: {
  * A macOS icon draws its own shape, so it is shown as it comes.
  */
 export function MacAppIcon(props: {
-  readonly app: ComputerAppIdentity;
+  /** A Mac app's own icon; a Windows or Linux app is drawn as its initial. */
+  readonly app: DesktopAppIdentity;
   readonly blocked?: boolean;
   readonly hostClient: HostClient;
   readonly machineId: string;

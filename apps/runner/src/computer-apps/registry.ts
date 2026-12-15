@@ -1,8 +1,10 @@
 import {
   computerUseDataApps,
+  type ComputerUseBridgeDriver,
   type ComputerUseDataAppId,
   type ComputerUsePermissions,
 } from "@opensteer/protocol";
+import { createDesktopAppProvider } from "./desktop-app-provider.js";
 import { createHelperAppProvider, type HelperDataPort } from "./helper-app-provider.js";
 import { createMacosAppProvider } from "./macos-app-provider.js";
 import type { ComputerAppProvider } from "./provider.js";
@@ -24,12 +26,21 @@ export function computerAppProviders(
      * is. The apps it serves are registered either way, for the same reason.
      */
     readonly helperData?: HelperDataPort;
+    /**
+     * The Windows or Linux desktop's v12 driver, present exactly when the
+     * desktop app supervises this Runner there. Apple's data apps are never
+     * offered beside it: they exist only on a Mac.
+     */
+    readonly desktopDriver?: () => Promise<ComputerUseBridgeDriver | undefined>;
   },
 ): readonly ComputerAppProvider[] {
   return [
     createMacosAppProvider(
       options.computerUsePermissions ? { permissions: options.computerUsePermissions } : {},
     ),
+    // Only where the desktop app supervises this Runner: without its bridge a Windows or
+    // Linux computer has no computer use to report, as a Mac without its helper has none.
+    ...(options.desktopDriver ? [createDesktopAppProvider({ driver: options.desktopDriver })] : []),
     ...(Object.keys(computerUseDataApps) as ComputerUseDataAppId[]).map((definitionId) =>
       createHelperAppProvider(definitionId, options.helperData ?? null),
     ),

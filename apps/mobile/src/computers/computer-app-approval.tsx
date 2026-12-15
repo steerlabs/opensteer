@@ -187,6 +187,7 @@ export function ComputerSetupApprovals(props: {
         <View key={request.id}>
           <AppText role="body">
             {request.app?.displayName ??
+              ("desktopApp" in request ? request.desktopApp?.displayName : undefined) ??
               (request.kind === "policy" ? "Automatic app approval" : request.definitionId)}
           </AppText>
           <SecondaryButton

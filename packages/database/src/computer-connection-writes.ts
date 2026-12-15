@@ -7,8 +7,11 @@ import { readRequestSettlementActor, requestSettlementActor } from "./request-se
 import { assertPersonalOwner } from "./private-resource-owner.js";
 import { jsonValue } from "./store-primitives.js";
 import {
-  type ComputerAppIdentity,
-  ComputerAppIdentitySchema,
+  canonicalDesktopAppIdentity,
+  joinDesktopAppIdentity,
+  parseStoredDesktopAppIdentity,
+  type CanonicalDesktopAppIdentity,
+  type DesktopAppIdentity,
   IntegrationConnectionRequirementSchema,
   IntegrationDefinitionSummarySchema,
   IntegrationServerSchema,
@@ -24,6 +27,7 @@ import {
   computerAppIdentitiesEqual,
 } from "@opensteer/integration-core";
 import { integrationAccessCovers } from "@opensteer/integration-core/access";
+import { computerAppServesPlatform } from "@opensteer/integration-core/computer-app";
 import { computerAppApprovalChangedReason } from "@opensteer/integration-core/computer-app-setup";
 import { OpensteerError, createId, type RequestId, type UserId } from "@opensteer/core";
 import { outsideName } from "@opensteer/shared/outsideName";
@@ -52,7 +56,7 @@ export interface SetComputerConnectionInput {
   readonly definitionDigest: string;
   readonly access: IntegrationAccess;
   readonly actorUserId: UserId;
-  readonly app: ComputerAppIdentity | null;
+  readonly app: DesktopAppIdentity | null;
   readonly createIfMissing: boolean;
   readonly definitionId: string;
   readonly requestId: string;
@@ -148,7 +152,7 @@ export interface ComputerConnectionTarget {
 export async function computerConnectionTargetInTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: {
-    readonly app: ComputerAppIdentity | null;
+    readonly app: DesktopAppIdentity | null;
     readonly definitionId: string;
     readonly deviceId: DeviceId;
   },
@@ -236,9 +240,15 @@ export async function computerConnectionTargetInTransaction(
   const platform =
     runner?.moduleDescriptors.integrations?.platform ??
     (device.platform === "macos" ? "darwin" : device.platform);
+  // The stored presentation lists the catalog's platforms; `macos-app` also serves Windows and
+  // Linux computers through a digest-excluded addition, so an existing Mac installation (whose
+  // digest, and so whose stored summary, never changes) admits them too.
   if (
     platform &&
-    !definition.computerApp?.platforms.includes(platform === "windows" ? "win32" : platform)
+    !computerAppServesPlatform(
+      { id: definition.id, platforms: definition.computerApp?.platforms ?? [] },
+      platform === "windows" ? "win32" : platform,
+    )
   )
     throw new OpensteerError({
       code: "forbidden",
@@ -295,10 +305,13 @@ async function pendingComputerConnectionRequestThreads(
 
 export function storedComputerApp(
   row: Selectable<IntegrationConnectionTable> | undefined,
-): ComputerAppIdentity | null {
-  return row?.computerApp === null || row?.computerApp === undefined
-    ? null
-    : ComputerAppIdentitySchema.parse(row.computerApp);
+): CanonicalDesktopAppIdentity | null {
+  if (row?.computerApp === null || row?.computerApp === undefined) return null;
+  // The stored column is the legacy Mac identity or a tagged Windows or Linux one; anything
+  // else is a row this build cannot read, which is refused rather than read as no app.
+  const app = parseStoredDesktopAppIdentity(row.computerApp);
+  if (app === null) throw new Error("A computer connection names an app this Host cannot read.");
+  return app;
 }
 
 /**
@@ -342,7 +355,10 @@ export async function consumeComputerAppApprovalInTransaction(
     .forUpdate()
     .executeTakeFirst();
   const candidate = pending ? computerAppSetupRequestFromRow(pending) : null;
-  if (!candidate || !computerAppIdentitiesEqual(candidate.app, input.app)) {
+  // The transcript splits a Windows or Linux app into `desktopApp`; the approval is compared,
+  // written and reset with the one canonical app it names, on any OS.
+  const approvedApp = candidate ? joinDesktopAppIdentity(candidate) : null;
+  if (!candidate || !computerAppIdentitiesEqual(approvedApp, input.app)) {
     throw new OpensteerError({
       code: "forbidden",
       reason: computerAppApprovalChangedReason,
@@ -352,7 +368,7 @@ export async function consumeComputerAppApprovalInTransaction(
   const pendingRequest = candidate;
   const row = await writeComputerConnectionInTransaction(transaction, {
     access: input.access,
-    app: pendingRequest.app,
+    app: approvedApp,
     now,
     ownerUserId: input.actorUserId,
     runner: input.runner,
@@ -373,7 +389,7 @@ export async function consumeComputerAppApprovalInTransaction(
   });
   return {
     ...changed,
-    sessionReset: sessionResetFor(current, pendingRequest.app, input.access, input.target),
+    sessionReset: sessionResetFor(current, approvedApp, input.access, input.target),
   };
 }
 
@@ -501,7 +517,7 @@ export async function writeComputerConnectionInTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: {
     readonly access: IntegrationAccess;
-    readonly app: ComputerAppIdentity | null;
+    readonly app: DesktopAppIdentity | null;
     readonly now: Date;
     readonly ownerUserId: UserId;
     readonly preservePolicyRevision?: boolean;
@@ -513,7 +529,7 @@ export async function writeComputerConnectionInTransaction(
   const appName = input.app ? outsideName(input.app.displayName, 255) || "App" : null;
   const values = {
     computerAccess: input.access,
-    computerApp: input.app === null ? null : jsonValue(input.app),
+    computerApp: input.app === null ? null : jsonValue(canonicalDesktopAppIdentity(input.app)),
     computerAppKey: scope.appKey,
     computerBlockedAt: null,
     displayName: appName === null ? input.runner.name : `${appName} on ${input.runner.name}`,
@@ -713,7 +729,7 @@ export async function finishComputerConnectionChangeInTransaction(
  */
 export function sessionResetFor(
   current: Selectable<IntegrationConnectionTable> | undefined,
-  app: ComputerAppIdentity | null,
+  app: DesktopAppIdentity | null,
   access: IntegrationAccess,
   target: ComputerConnectionTarget,
 ): SetComputerConnectionResult["sessionReset"] {
@@ -737,7 +753,7 @@ export function sessionResetFor(
  * error rather than a default.
  */
 export function assertComputerAppPresence(input: {
-  readonly app: ComputerAppIdentity | null;
+  readonly app: DesktopAppIdentity | null;
   readonly requiresApp: boolean;
 }): void {
   if (input.requiresApp === (input.app !== null)) return;

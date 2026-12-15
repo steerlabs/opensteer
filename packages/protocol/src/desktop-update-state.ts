@@ -6,7 +6,19 @@ export type DesktopUpdateChannel = z.infer<typeof DesktopUpdateChannelSchema>;
 export const DesktopUpdateModeSchema = z.enum(["check", "stage", "install"]);
 export type DesktopUpdateMode = z.infer<typeof DesktopUpdateModeSchema>;
 
-export const DesktopUpdateUnavailableReasonSchema = z.enum(["outside-applications", "unsupported"]);
+/**
+ * Why this copy cannot update itself. `outside-applications`: a Mac copy that is not in
+ * Applications. `linux-package-unsupported`: a Linux copy that is neither the AppImage nor the
+ * `.deb`. `policy`: a build whose release carries no update feed. `development`: a source or
+ * unpackaged run. `unsupported`: a platform without self-updating releases.
+ */
+export const DesktopUpdateUnavailableReasonSchema = z.enum([
+  "outside-applications",
+  "linux-package-unsupported",
+  "policy",
+  "development",
+  "unsupported",
+]);
 export type DesktopUpdateUnavailableReason = z.infer<typeof DesktopUpdateUnavailableReasonSchema>;
 
 /**
@@ -39,8 +51,11 @@ export const DesktopUpdateStateSchema = z.object({
     "error",
   ]),
   reservedBy: z.enum(["local", "remote"]).nullable().optional(),
-  /** Why automatic updates are unavailable when `status === "unavailable"`. */
-  unavailableReason: DesktopUpdateUnavailableReasonSchema.nullable().optional(),
+  /** Why automatic updates are unavailable when `status === "unavailable"`; a reason a newer
+   * desktop adds reads as `unsupported` here. */
+  unavailableReason: DesktopUpdateUnavailableReasonSchema.catch("unsupported")
+    .nullable()
+    .optional(),
   channel: DesktopUpdateChannelSchema,
   latestVersion: z.string().min(1).max(64).nullable(),
   currentVersion: z.string().min(1).max(64),

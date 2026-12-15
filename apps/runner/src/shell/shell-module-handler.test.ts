@@ -18,7 +18,6 @@ import {
 } from "@opensteer/runner-client";
 import { EventEmitter, once } from "node:events";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { watch } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -549,12 +548,6 @@ describe("ShellModuleHandler", () => {
         join(directory, "init.json"),
         `fs.writeFileSync(${JSON.stringify(pidPath + ".tmp")}, String(process.pid)); fs.renameSync(${JSON.stringify(pidPath + ".tmp")}, ${JSON.stringify(pidPath)}); setInterval(() => {}, 1000);`,
       );
-      const helperInitialized = Promise.withResolvers<void>();
-      const watcher = watch(directory, (_event, name) => {
-        if (name === "helper.pid") helperInitialized.resolve();
-      });
-      watcher.once("error", helperInitialized.reject);
-      cleanups.push(() => watcher.close());
       const upgradeBlocked = Promise.withResolvers<void>();
       const upgradeSeen = Promise.withResolvers<void>();
       const heldServer = createServer();
@@ -574,7 +567,12 @@ describe("ShellModuleHandler", () => {
       const { handler, reports } = handlerFor(helper, heldUrl, 25);
       const message = openMessage();
       await handler.handleFrame(Buffer.from(JSON.stringify(message)), false);
-      await Promise.all([helperInitialized.promise, upgradeSeen.promise]);
+      // The helper publishes its PID by atomic rename. Wait for that file
+      // directly, since a filesystem watcher can coalesce the rename events.
+      const [pid] = await Promise.all([
+        vi.waitFor(async () => Number(await readFile(pidPath, "utf8"))),
+        upgradeSeen.promise,
+      ]);
       expect(reports).toEqual([]);
       if (cancellation === "close") {
         await handler.handleFrame(
@@ -591,7 +589,7 @@ describe("ShellModuleHandler", () => {
       }
       await handler.detach();
 
-      const pid = Number(await readFile(pidPath, "utf8"));
+      expect(pid).toBeGreaterThan(0);
       expect(processExists(pid)).toBe(false);
       expect(reports).toEqual([
         expect.objectContaining({

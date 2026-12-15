@@ -42,8 +42,11 @@ import {
   PersonalAdoptionNeedsUpdateError,
   PersonalDeploymentSupervisor,
   PersonalPrivatePortUnavailableError,
+  elevatedPostgresMessage,
+  postgresPrivilege,
   waitForRunnerBoot,
   type PersonalLoopbackPortPort,
+  type PostgresPrivilege,
 } from "./personal-deployment-supervisor.js";
 import {
   PersonalHostBootstrapRefusedError,
@@ -1106,6 +1109,36 @@ describe("PersonalDeploymentSupervisor", () => {
     // The browser comes up before the Runner that relays it, so a failed
     // bridge leaves only the Host and its database to tear down.
     expect(fixture.processes.kills).toEqual(["host:SIGTERM", "postgresql:SIGTERM"]);
+  });
+
+  it("refuses to run PostgreSQL with administrative rights before initdb, and says what to change", async () => {
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      postgresPrivilege: async () => "elevated",
+    });
+    await expect(fixture.supervisor.start()).rejects.toThrow(/can't start its database/u);
+    expect(fixture.supervisor.status).toMatchObject({
+      issue: { code: "database-initialization-failed", component: "postgresql" },
+      state: "repair-required",
+    });
+    expect(fixture.processes.specs.filter(({ component }) => component === "postgresql")).toEqual(
+      [],
+    );
+    expect(fixture.files.stageDatabaseInitPassword).not.toHaveBeenCalled();
+  });
+
+  it("preserves macOS PostgreSQL socket behavior and disables Unix sockets on Windows/Linux", async () => {
+    const fixture = supervisorFixture(null);
+    await expect(fixture.supervisor.start()).resolves.toMatchObject({ state: "ready" });
+    const postgres = fixture.processes.specs.find(({ executable }) =>
+      executable.endsWith("/postgres"),
+    );
+    expect(postgres?.arguments).toContain("listen_addresses=127.0.0.1");
+    if (process.platform === "darwin") {
+      expect(postgres?.arguments).not.toContain("unix_socket_directories=");
+    } else {
+      expect(postgres?.arguments).toContain("unix_socket_directories=");
+    }
+    await fixture.supervisor.stop();
   });
 
   it("initializes PostgreSQL from a staged password file that is removed afterwards", async () => {
@@ -3858,6 +3891,7 @@ function supervisorFixture(
       NonNullable<ConstructorParameters<typeof PersonalDeploymentSupervisor>[0]["computerUse"]>
     >;
     readonly appVersion?: string;
+    readonly postgresPrivilege?: () => Promise<PostgresPrivilege>;
   } = {},
 ) {
   const lifecycle: string[] = [];
@@ -3978,6 +4012,8 @@ function supervisorFixture(
       : {}),
     ...(restarts.appVersion ? { appVersion: restarts.appVersion } : {}),
     passkeys: restarts.passkeys === true,
+    // Never the account running the tests: a CI job may run as root.
+    postgresPrivilege: restarts.postgresPrivilege ?? (async () => "unprivileged"),
     allocatePort: async () => nextPort++,
     log: (event, fields) => logs.push({ event, ...fields }),
     baseEnvironment: { HOME: "/Users/test", PATH: "/usr/bin" },
@@ -5134,5 +5170,23 @@ describe("this Mac's own Opensteer moving", () => {
     expect(shelf.setAsideMoved).toHaveBeenCalledWith(home);
     expect(fixture.supervisor.status).toMatchObject({ deploymentId: null, state: "stopped" });
     expect(fixture.lifecycle).toContain("host.stop");
+  });
+});
+
+describe("postgresPrivilege", () => {
+  it("is elevated for root on Linux and an elevated or system token on Windows only", async () => {
+    const groups = (label: string) => async () =>
+      `"Everyone","Well-known group","S-1-1-0","Mandatory group"\r\n"Mandatory Label\\Level","Label","${label}",""\r\n`;
+    expect(await postgresPrivilege("linux", 0)).toBe("elevated");
+    expect(await postgresPrivilege("linux", 1000)).toBe("unprivileged");
+    expect(await postgresPrivilege("win32", undefined, groups("S-1-16-12288"))).toBe("elevated");
+    expect(await postgresPrivilege("win32", undefined, groups("S-1-16-16384"))).toBe("elevated");
+    expect(await postgresPrivilege("win32", undefined, groups("S-1-16-8192"))).toBe("unprivileged");
+    // The Mac starts PostgreSQL as it always has, whoever runs it.
+    const unread = vi.fn(async () => "");
+    expect(await postgresPrivilege("darwin", 0, unread)).toBe("unprivileged");
+    expect(unread).not.toHaveBeenCalled();
+    expect(elevatedPostgresMessage("win32")).toMatch(/Run as administrator/u);
+    expect(elevatedPostgresMessage("linux")).toMatch(/without sudo/u);
   });
 });

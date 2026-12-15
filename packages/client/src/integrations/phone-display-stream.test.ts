@@ -6,9 +6,12 @@ import { mockIphoneScreenDevice, mockIphoneScreenSource } from "../mock/mock-scr
 import { hostApiVersion, minimumHostApiVersion } from "@opensteer/deployment-authority";
 import type { NativeViewerSource } from "../host/surfaces.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { computerAppIdentityKey } from "@opensteer/integration-core";
 import {
   ComputerUseSessionIdSchema,
   DisplayClientDiagnosticSchema,
+  computerUseSessionAppKey,
+  computerUseSessionAppKeyMaxLength,
   displayRefreshCoalescingMs,
   encodeDisplayViewerFrame,
   type DisplayInputEvent,
@@ -1149,6 +1152,69 @@ describe("phone display words", () => {
         sessionId: "cus_99999999-9999-4999-8999-999999999999",
       }),
     ).toBeNull();
+  });
+});
+
+describe("a task Watch's app on any desktop OS", () => {
+  const paint = {
+    platform: "windows",
+    kind: "desktop",
+    appUserModelId: null,
+    packageFamily: null,
+    executableIdentity: "c:\\windows\\system32\\mspaint.exe",
+    publisherIdentity: "CN=Microsoft Corporation, O=Microsoft Corporation, C=US",
+    displayName: "Paint",
+  } as const;
+  /** A Windows app whose stored key is longer than the session key the wire carries. */
+  const deepTool = {
+    ...paint,
+    executableIdentity: `c:\\tools\\${"nested\\".repeat(40)}tool.exe`,
+    displayName: "Deep Tool",
+  } as const;
+  const notes = { bundleId: "com.apple.Notes", displayName: "Notes", teamId: null } as const;
+  const scoped = (session: object, appKey: string) =>
+    computerDisplayScope(
+      {
+        connection: "connected",
+        deploymentId: "dep_1",
+        machines: [
+          {
+            id: "rnr_1",
+            status: "online",
+            computerUse: { displayStreamSupported: true, sessions: [session] },
+          },
+        ],
+        session: "authenticated",
+        user: { id: "usr_1" },
+      } as unknown as HostSnapshot,
+      { kind: "task-session", sessionId, appKey },
+    );
+
+  it("scopes a Windows or Linux app's stream by the session's bounded key", () => {
+    const portable = { sessionId, display: false, apps: [], desktopApps: [paint, deepTool] };
+    const deepKey = computerUseSessionAppKey(deepTool);
+    expect(deepKey.length).toBeLessThanOrEqual(computerUseSessionAppKeyMaxLength);
+    expect(scoped(portable, deepKey)).toBe(
+      JSON.stringify(["dep_1", "usr_1", "rnr_1", deepKey, "task-session", sessionId, null]),
+    );
+    expect(scoped(portable, computerUseSessionAppKey(paint))).not.toBeNull();
+    // An app the session does not hold, or the unbounded stored key, is no Watch at all.
+    expect(scoped(portable, "linux:org.gnome.texteditor.desktop")).toBeNull();
+    expect(scoped(portable, computerAppIdentityKey(deepTool))).toBeNull();
+  });
+
+  it("scopes a Mac app's stream exactly as before", () => {
+    expect(scoped({ sessionId, display: false, apps: [notes] }, "com.apple.notes")).toBe(
+      JSON.stringify([
+        "dep_1",
+        "usr_1",
+        "rnr_1",
+        "com.apple.notes",
+        "task-session",
+        sessionId,
+        null,
+      ]),
+    );
   });
 });
 

@@ -57,7 +57,7 @@ interface ShellChild {
   readonly process: ChildProcess;
   readonly stdin: Writable;
   readonly stdout: Readable;
-  readonly stderr: Readable;
+  readonly stderr: Readable | undefined;
   readonly lifecycle: Readable;
 }
 
@@ -250,7 +250,7 @@ class ShellTargetSession {
           );
         }
       });
-      this.#drainDiagnostics(child.stderr);
+      if (child.stderr) this.#drainDiagnostics(child.stderr);
       this.#lifecycleDrained = this.#drainLifecycle(child.lifecycle);
       child.process.once("exit", () => void this.#handleProcessExit());
       child.process.once("error", (error) => {
@@ -559,7 +559,10 @@ class ShellTargetSession {
         }),
       ]);
       if (!graceful) {
-        for (const processGroupId of this.#processGroups) killProcessGroup(processGroupId);
+        // The Windows helper owns every command's sole Job handle. Terminating
+        // it closes those handles atomically, including on a stalled channel.
+        // A PID from a previous lifecycle record may already have been reused.
+        if (process.platform !== "win32") killProcessGroups(this.#processGroups);
         child.process.kill("SIGKILL");
         await Promise.race([
           exited,
@@ -570,7 +573,7 @@ class ShellTargetSession {
         ]);
       }
     }
-    for (const processGroupId of this.#processGroups) killProcessGroup(processGroupId);
+    if (process.platform !== "win32") killProcessGroups(this.#processGroups);
     this.#processGroups.clear();
     const lifecycleComplete = await lifecycleWithin(
       this.#lifecycleDrained,
@@ -609,17 +612,25 @@ function spawnShellHelper(binary: string, scope?: string): ShellChild {
       ...shellHelperEnvironment(process.env),
       ...(scope ? { [executionScopeVariable]: scope } : {}),
     },
-    stdio: ["pipe", "pipe", "pipe", "pipe"],
+    stdio:
+      process.platform === "win32" ? ["pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", "pipe"],
+    windowsHide: true,
   });
   const stdin = child.stdin;
   const stdout = child.stdout;
   const stderr = child.stderr;
-  const lifecycle = child.stdio[3];
+  const lifecycle = process.platform === "win32" ? stderr : child.stdio[3];
   if (!stdin || !stdout || !stderr || !lifecycle || typeof lifecycle === "number") {
     child.kill("SIGKILL");
     throw new Error("The shell helper did not expose its required pipes");
   }
-  return { lifecycle: lifecycle as Readable, process: child, stderr, stdin, stdout };
+  return {
+    lifecycle: lifecycle as Readable,
+    process: child,
+    stderr: process.platform === "win32" ? undefined : stderr,
+    stdin,
+    stdout,
+  };
 }
 
 async function lifecycleWithin(promise: Promise<void>, timeoutMs: number): Promise<boolean> {
@@ -837,11 +848,12 @@ function stopWebSocket(socket: WebSocket | undefined, reason: ShellCloseReason):
   else if (socket.readyState === WebSocket.OPEN) socket.close(1000, reason);
 }
 
-function killProcessGroup(processGroupId: number): void {
-  if (process.platform === "win32") return;
-  try {
-    process.kill(-processGroupId, "SIGKILL");
-  } catch {
-    // The helper may have reaped the group between its last lifecycle record and cleanup.
+function killProcessGroups(groups: ReadonlySet<number>): void {
+  for (const processGroupId of groups) {
+    try {
+      process.kill(-processGroupId, "SIGKILL");
+    } catch {
+      // The helper may have reaped the group between its last lifecycle record and cleanup.
+    }
   }
 }

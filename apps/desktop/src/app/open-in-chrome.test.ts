@@ -6,7 +6,7 @@ describe("opening the Chrome connect page", () => {
 
   it("asks macOS for Google Chrome itself, not the default browser", async () => {
     const run = vi.fn(async () => undefined);
-    await expect(openInChrome(page, run)).resolves.toEqual({ opened: true });
+    await expect(openInChrome(page, run, "darwin")).resolves.toEqual({ opened: true });
     expect(run).toHaveBeenCalledExactlyOnceWith("/usr/bin/open", ["-b", "com.google.Chrome", page]);
   });
 
@@ -16,7 +16,7 @@ describe("opening the Chrome connect page", () => {
         code: 1,
       });
     });
-    await expect(openInChrome(page, run)).resolves.toEqual({
+    await expect(openInChrome(page, run, "darwin")).resolves.toEqual({
       opened: false,
       reason: "chrome-not-installed",
     });

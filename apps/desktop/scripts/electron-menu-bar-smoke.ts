@@ -179,11 +179,13 @@ function statusItem(input: {
     },
     ipcMain,
     screen,
+    platform: process.platform,
     createTray: (image) => new Tray(image),
     createImage: (bitmap, scaleFactor) => {
       drawn = Buffer.from(bitmap);
       return nativeImage.createFromBitmap(bitmap, { width: 32, height: 32, scaleFactor });
     },
+    createMenu: (template) => Menu.buildFromTemplate(template),
     createWindow: (options) => {
       popover = new BrowserWindow(options);
       return popover;

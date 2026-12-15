@@ -42,11 +42,13 @@ import {
   ComputerUseHelperRequestSchema,
   ComputerUseSessionIdSchema,
   computerUseBridgeMaxFrameBytes,
+  computerUseBridgeDriverHeader,
   computerUseBridgeMacSessionHeader,
   computerUseBridgeOwnerInputHeader,
   macSessionProblem,
   computerUseBridgeVideoProfileHeader,
   computerUseRequestMayHaveEffect,
+  type ComputerUseBridgeDriver,
   type ComputerUseDataAppId,
   type ComputerUseDataGrants,
   type ComputerUseErrorCode,
@@ -108,6 +110,11 @@ export interface ComputerUseBridgeHelperPort {
   ownerInputVersion?(): 2 | undefined;
   videoProfile?(): 1 | undefined;
   computerUseVersion?(): 2 | undefined;
+  /**
+   * The Driver Protocol v12 description of the driver behind this bridge, for a Runner that
+   * opted in with `x-opensteer-computer-use-driver: 12`; undefined until a driver answered.
+   */
+  driver?(): ComputerUseBridgeDriver | undefined;
   loginReceiver?(): LoginReceiverKey | null;
   onCapabilitiesChanged?(listener: () => void): () => void;
   onDisconnect(listener: () => void): () => void;
@@ -702,6 +709,8 @@ interface BridgeOwner {
   readonly lifetime: AbortController;
   readonly ownerInputVersion: 2 | undefined;
   readonly videoProfile: 1 | undefined;
+  /** The Runner opted in to the v12 driver description on `permissions.get`. */
+  readonly reportDriver: boolean;
   /** The newest in-flight open epoch for each public session ID. */
   readonly opening: Map<ComputerUseSessionId, number>;
   /** A non-user stop received before its repeat-open response. */
@@ -1203,6 +1212,7 @@ export class ComputerUseBridgeServer {
           request.headers[computerUseBridgeVideoProfileHeader] === "1" ? 1 : undefined,
           request.headers[iphoneRunnerBridgeHeader] === "1",
           request.headers[computerUseBridgeMacSessionHeader] === "1",
+          request.headers[computerUseBridgeDriverHeader] === "12",
         );
       });
     });
@@ -1275,6 +1285,7 @@ export class ComputerUseBridgeServer {
     videoProfile: 1 | undefined,
     iphoneScreen: boolean,
     reportMacSession: boolean,
+    reportDriver = false,
   ): void {
     // The owner is the connection's identity for ownership and its liveness
     // fence in one object: `alive` is what tells an answer that arrived after
@@ -1288,6 +1299,7 @@ export class ComputerUseBridgeServer {
       lifetime: new AbortController(),
       ownerInputVersion,
       videoProfile,
+      reportDriver,
       opening: new Map(),
       openingStops: new Map(),
       sessionEpoch: 0,
@@ -1467,7 +1479,9 @@ export class ComputerUseBridgeServer {
     };
     const detachCapabilities = this.#helper.onCapabilitiesChanged?.(changed);
     const detachDisconnect = this.#helper.onDisconnect(() => {
-      changed();
+      // A portable v12 driver already announces genuine readiness loss through
+      // `onCapabilitiesChanged` and suppresses noise on failed handshakes.
+      if (!this.#helper.driver) changed();
       this.#releaseViews(owner, false);
       for (const { sessionId, generation } of this.#ownership.releaseAll(owner)) {
         void connectionCleanup.close(sessionId, generation, "unconfirmed");
@@ -2007,8 +2021,10 @@ export class ComputerUseBridgeServer {
         const ownerInputVersion =
           owner.ownerInputVersion === 2 ? this.#helper.ownerInputVersion?.() : undefined;
         const computerUseVersion = this.#helper.computerUseVersion?.();
+        const driver = owner.reportDriver ? this.#helper.driver?.() : undefined;
         answer({
           permissions: outcome.value,
+          ...(driver === undefined ? {} : { driver }),
           ...(owner.videoProfile === 1 && this.#helper.videoProfile?.() === 1
             ? { videoProfile: 1 }
             : {}),

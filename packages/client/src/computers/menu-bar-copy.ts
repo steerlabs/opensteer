@@ -83,12 +83,27 @@ export const menuBarCopy = {
 
 export type MenuBarCopyId = keyof typeof menuBarCopy;
 
+export function menuBarComputer(platform: string): string {
+  return platform === "win32" ? "this PC" : platform === "darwin" ? "this Mac" : "this computer";
+}
+
+/** Use only for built-in copy, before interpolating a Home name or thread title. */
+export function menuBarPlatformText(text: string, platform: string): string {
+  if (platform === "darwin") return text;
+  return text.replace(
+    /([Tt])his Mac\b/gu,
+    (_, initial: string) => initial + menuBarComputer(platform).slice(1),
+  );
+}
+
 /** One string, its `{placeholders}` filled from `values`. */
 export function menuBarWords(
   id: MenuBarCopyId,
   values: Readonly<Record<string, string | number>> = {},
+  platform = "darwin",
 ): string {
-  return menuBarCopy[id].replace(/\{(\w+)\}/gu, (match, key: string) =>
+  const template = menuBarPlatformText(menuBarCopy[id], platform);
+  return template.replace(/\{(\w+)\}/gu, (match, key: string) =>
     key in values ? String(values[key]) : match,
   );
 }
