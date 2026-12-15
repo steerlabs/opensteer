@@ -329,6 +329,17 @@ func isAuthoritativeNetworkRefusal(code wire.Reason, hasPair bool) bool {
 }
 
 func (m *Manager) openTransport(lifetime, ctx context.Context, p *localPhone) (*Session, error) {
+	// Setup and ordinary sessions must select the same capture backend.
+	s, err := m.dialTransport(lifetime, ctx, p)
+	if err == nil {
+		m.mu.Lock()
+		s.mediaFactory, s.visionOCR = m.mediaFactory, m.visionOCR
+		m.mu.Unlock()
+	}
+	return s, err
+}
+
+func (m *Manager) dialTransport(lifetime, ctx context.Context, p *localPhone) (*Session, error) {
 	d := m.device(p)
 	if d.Properties.ConnectionType == "USB" {
 		return m.usb.Open(lifetime, ctx, d)

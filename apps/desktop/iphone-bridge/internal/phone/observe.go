@@ -131,7 +131,7 @@ func (n nativeScreen) Capture(ctx context.Context, display string) ([]byte, erro
 	if display != "" {
 		input["displayUniqueID"] = display
 	}
-	out, err := exchange(ctx, n.open, "com.apple.coredevice.screencaptureservice", coredevice.BuildRequestWithAction(uuid.New().String(), "com.apple.coredevice.feature.capturescreenshot", "com.apple.coredevice.action.capturescreenshot", input), nil, false)
+	out, err := exchange(ctx, n.open, screenshotService, coredevice.BuildRequestWithAction(uuid.New().String(), "com.apple.coredevice.feature.capturescreenshot", "com.apple.coredevice.action.capturescreenshot", input), nil, false)
 	if err != nil {
 		return nil, err
 	}
@@ -226,6 +226,9 @@ func (n nativeScreen) editingReasons() (*wire.Reason, *wire.Reason) {
 }
 
 type screenSession struct {
+	native           *Session
+	displayClosing   chan struct{}
+	lastInput        time.Time
 	privacyRevision  uint64
 	ownerBatchCancel context.CancelFunc
 	lifeCancel       context.CancelFunc
@@ -311,6 +314,7 @@ func (s *Session) screenState() *screenSession {
 		procConn := &warmProcesses{life: life, dial: s}
 		lockConn := &warmLockdown{life: life, open: s.openWarmLockdown}
 		s.screen = &screenSession{
+			native:     s,
 			lifeCancel: lifeCancel,
 			closeWarm: func() {
 				stateConn.close()
@@ -454,28 +458,21 @@ func (s *screenSession) observe(ctx context.Context, p *wire.ObserveParams, guar
 	first, firstKnown := s.foregroundChecked(ctx)
 	s.applyPrivacySample(before, first, firstKnown, &beforeSample)
 	private := first != nil && first.AppID == opensteerAppID
-	var jpegData []byte
-	var g Geometry
-	var frame *MediaFrame
+	var capture capturedScreen
 	if !private {
-		if latest, ok := s.displayFrame(p.NativeEpoch, before); ok {
-			frame = latest
-			jpegData, g, err = encodeMediaScreenshot(latest)
-			if err != nil {
-				frame = nil
-			}
+		capture, err = s.capture(ctx, p.NativeEpoch, before, guard)
+		if err != nil {
+			return nil, err
 		}
-		if frame == nil {
-			png, e := s.backend.Capture(ctx, before.uniqueID)
-			if e != nil {
-				return nil, e
-			}
-			jpegData, g, err = encodeScreenshot(png)
-			if err != nil {
-				return nil, err
-			}
+		if capture.frame != nil {
+			defer clear(capture.frame.RGBA)
+		}
+		defer clear(capture.jpeg)
+		if err := guard(); err != nil {
+			return nil, err
 		}
 	}
+	jpegData, g := capture.jpeg, capture.geometry
 	g.DisplayID, g.DisplayUniqueID, g.Rotation = before.DisplayID, before.uniqueID, before.Rotation
 	last := first
 	ax := unavailableAX()
@@ -519,7 +516,7 @@ func (s *screenSession) observe(ctx context.Context, p *wire.ObserveParams, guar
 		}
 		qualifyAX(&ax, before, g)
 		if s.visionOCR != nil && g.Rotation != nil {
-			ocrFrame := frame
+			ocrFrame := capture.frame
 			if ocrFrame == nil {
 				ocrFrame = &MediaFrame{JPEG: jpegData, Width: g.Width, Height: g.Height, DisplayID: g.DisplayID, Rotation: *g.Rotation}
 			}
@@ -555,10 +552,17 @@ func (s *screenSession) observe(ctx context.Context, p *wire.ObserveParams, guar
 	if reason := after.screenBlocker(); reason != "" {
 		return s.screenStatus(p, after, reason), nil
 	}
-	if !before.same(after) || (!private && frame != nil && !s.mediaFrameStillVisible(p.NativeEpoch, frame)) {
+	if !before.same(after) {
 		return nil, wire.Fail(wire.StaleObservation)
 	}
 	limitAX(&ax)
+	if !private && capture.view != nil {
+		s.displayMu.Lock()
+		defer s.displayMu.Unlock()
+		if !s.validViewLocked(capture.view, capture.visibleAfter) {
+			return nil, wire.Fail(wire.StaleObservation)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || ctx.Err() != nil {
@@ -578,7 +582,11 @@ func (s *screenSession) observe(ctx context.Context, p *wire.ObserveParams, guar
 		o.Screenshot = &Screenshot{MimeType: "image/jpeg", Base64: base64.StdEncoding.EncodeToString(jpegData), Width: g.Width, Height: g.Height}
 	}
 	if !private {
-		s.observation = o
+		// Subsequent input only needs targets and geometry. Keep the
+		// image in the response, never in the session's action reference.
+		reference := *o
+		reference.Screenshot = nil
+		s.observation = &reference
 		s.wakeRef = &wire.PerformParams{ScreenRef: p.ScreenRef, ObservationToken: o.ObservationToken, GeometryRevision: o.GeometryRevision}
 	} else {
 		s.wakeRef = nil

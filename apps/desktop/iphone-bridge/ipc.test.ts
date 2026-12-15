@@ -238,4 +238,47 @@ it("accepts additive display methods, media states and action variants", () => {
       true,
     );
   }
+  expect(
+    iphoneNativeRequestSchema.safeParse({
+      ...request,
+      method: "phone.unlock",
+      params: { bindingToken: "b", nativeEpoch: 1, sessionId: "s", passcode: "123456" },
+    }).success,
+  ).toBe(true);
+  expect(
+    iphoneNativeMessageSchema.safeParse({
+      kind: "event",
+      bootId: "boot",
+      sequence: 2,
+      event: "roster.changed",
+      roster: {
+        revision: 2,
+        candidates: [
+          {
+            localPhoneId: "fixture-phone",
+            trust: "trusted",
+            nativeEpoch: 1,
+            name: "Fixture iPhone",
+            transport: "wifi",
+            reason: null,
+            model: "iPhoneFixture",
+            osVersion: "27.0",
+            build: "TEST",
+            capabilities: {
+              observe: null,
+              act: null,
+              launch: null,
+              installedApps: null,
+              text: null,
+              clear: null,
+              indexedTargets: null,
+              liveVideo: null,
+              wake: null,
+              unlock: null,
+            },
+          },
+        ],
+      },
+    }).success,
+  ).toBe(true);
 });

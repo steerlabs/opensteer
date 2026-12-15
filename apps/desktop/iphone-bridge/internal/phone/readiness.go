@@ -34,6 +34,7 @@ func unavailableCapabilities(reason wire.Reason, mediaAvailable bool) wire.Capab
 		IndexedTargets: reasonPointer(reason),
 		LiveVideo:      liveVideo,
 		Wake:           reasonPointer(reason),
+		Unlock:         reasonPointer(reason),
 	}
 }
 func (s *Session) setDDIReason(reason wire.Reason) {
@@ -47,6 +48,17 @@ func (s *Session) hasDDIReason() bool {
 	return s.ddiReason != ""
 }
 
+// Prefer the display decoder whenever available. PNG is a compatibility
+// path for phones without display service. Once a verified tunnel offers
+// display, a partial service refresh must never silently switch it to PNG.
+// Caller holds s.mu.
+func (s *Session) captureServiceLocked() string {
+	if s.mediaFactory != nil && (s.displaySeen || s.services.GetPort(DisplayService) > 0) {
+		return DisplayService
+	}
+	return screenshotService
+}
+
 // capabilities reports structural Apple service readiness only.
 // Momentary screen state (lock, sleep, rotation, foreground app) is never mixed into
 // capabilities; every observe, perform, and display operation enforces it live and fails closed.
@@ -54,13 +66,13 @@ func (s *Session) capabilities() wire.Capabilities {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return unavailableCapabilities(wire.PhoneDisconnected, s.mediaAvailable)
+		return unavailableCapabilities(wire.PhoneDisconnected, s.mediaFactory != nil)
 	}
 	if !s.announced {
-		return unavailableCapabilities(wire.NotInitialized, s.mediaAvailable)
+		return unavailableCapabilities(wire.NotInitialized, s.mediaFactory != nil)
 	}
 	if s.services.Udid != s.identity {
-		return unavailableCapabilities(wire.IdentityMismatch, s.mediaAvailable)
+		return unavailableCapabilities(wire.IdentityMismatch, s.mediaFactory != nil)
 	}
 	missingReason := wire.ServiceMissing
 	if s.ddiReason != "" {
@@ -75,7 +87,7 @@ func (s *Session) capabilities() wire.Capabilities {
 		return nil
 	}
 	result := wire.Capabilities{
-		Observe:       available(deviceInfoService, screenshotService),
+		Observe:       available(deviceInfoService, s.captureServiceLocked()),
 		Act:           available(deviceInfoService, hidService),
 		Launch:        available(deviceInfoService, appService, inventoryService),
 		InstalledApps: available(inventoryService),
@@ -83,12 +95,13 @@ func (s *Session) capabilities() wire.Capabilities {
 		Clear:         available(deviceInfoService, hidService, deviceHubAXService),
 		LiveVideo:     reasonPointer(wire.Unsupported),
 		Wake:          available(deviceInfoService, hidService),
+		Unlock:        available(deviceInfoService, hidService),
 	}
 	result.IndexedTargets = result.Act
 	if result.IndexedTargets == nil && s.services.GetPort(deviceHubAXService) < 1 && s.visionOCR == nil {
 		result.IndexedTargets = reasonPointer(wire.GeometryUnavailable)
 	}
-	if s.mediaAvailable {
+	if s.mediaFactory != nil {
 		result.LiveVideo = available(deviceInfoService, DisplayService)
 	}
 	return result
@@ -312,7 +325,6 @@ func (m *Manager) ensureTransport(ctx context.Context, p *localPhone) (*Session,
 				a.session = existing
 				return
 			}
-			session.mediaAvailable, session.visionOCR = m.mediaFactory != nil, m.visionOCR
 			p.session, p.cancel = session, cancelLifetime
 			m.mu.Unlock()
 			a.session = session

@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/danielpaulus/go-ios/ios/coredevice"
@@ -274,18 +275,18 @@ func TestPipelineSocketCreditsAndPrivacy(t *testing.T) {
 	for i := uint64(1); i <= 4; i++ {
 		writeTestACK(t, view, i)
 	}
-	frame, ok := p.LatestFrame(time.Second)
-	if !ok || len(frame.JPEG) == 0 || len(frame.RGBA) != 28*16*4 {
+	frame, ok := p.WaitFrame(t.Context(), time.Time{}, time.Second)
+	if !ok || len(frame.RGBA) != 28*16*4 {
 		t.Fatal("decoded snapshot unavailable")
 	}
 	p.mu.Lock()
-	cachedRGBA, cachedJPEG := p.latest.RGBA, p.latest.JPEG
+	picture := p.picture.rgba
 	p.mu.Unlock()
 	resets := dec.resets.Load()
 	p.SetPrivacyHidden("protected", "locked-screen")
-	if _, ok := p.LatestFrame(time.Second); ok || dec.resets.Load() <= resets ||
-		!bytes.Equal(cachedRGBA, make([]byte, len(cachedRGBA))) || !bytes.Equal(cachedJPEG, make([]byte, len(cachedJPEG))) {
-		t.Fatal("privacy did not flush the decoder and snapshot")
+	if _, ok := p.WaitFrame(t.Context(), time.Time{}, time.Second); ok || dec.resets.Load() <= resets ||
+		len(picture) == 0 || !bytes.Equal(picture, make([]byte, len(picture))) || frame.RGBA[0] != 9 {
+		t.Fatal("privacy must clear the decoder without mutating an owned copy")
 	}
 	if e := receiveTestValue(t, events); e.State != "protected" || e.Generation != 2 || e.Reason != "locked-screen" {
 		t.Fatalf("wrong privacy event: %+v", e)
@@ -603,9 +604,9 @@ func TestPipelineDemandPauseAndResumeStaticScreen(t *testing.T) {
 	if enc.calls.Load() != callsBefore {
 		t.Fatal("pipeline encoded outbound frames while demand-paused")
 	}
-	// Agent observation LatestFrame still works while demand-paused.
-	if frame, ok := p.LatestFrame(time.Second); !ok || frame == nil {
-		t.Fatal("LatestFrame unavailable while demand-paused")
+	// Agent observation WaitFrame still works while demand-paused.
+	if frame, ok := p.WaitFrame(t.Context(), time.Time{}, time.Second); !ok || frame == nil {
+		t.Fatal("WaitFrame unavailable while demand-paused")
 	}
 
 	// Simulate static screen (pictureAt older than maxUnackedAge) before resuming demand.
@@ -1136,4 +1137,228 @@ func (s *invalidVideoAnswerDisplayService) StartVideoStreamWithOffer(_ context.C
 			},
 		},
 	}, nil
+}
+
+func TestSnapshotOutputAndWaitFences(t *testing.T) {
+	enc := &stubEncoder{}
+	codecs := codecFactory{decoder: func() videoDecoder { return &stubDecoder{} }, encoder: func() videoEncoder { return enc }}
+	for _, cfg := range []PipelineConfig{
+		{SnapshotOnly: true, SocketPath: "/tmp/never-created"},
+		{SnapshotOnly: true, StreamID: testStreamID},
+		{SnapshotOnly: true, OnState: func(DisplayEvent) {}},
+		{},
+	} {
+		if _, err := newPipeline(cfg, loopbackTransport{}, &stubDisplayService{}, codecs); err == nil {
+			t.Fatal("invalid output accepted")
+		}
+	}
+	for _, op := range []string{"privacy", "stop", "cancel", "fresh"} {
+		t.Run(op, func(t *testing.T) {
+			p, err := newPipeline(PipelineConfig{SnapshotOnly: true, DisplayID: 2}, loopbackTransport{}, &stubDisplayService{}, codecs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = p.Stop(context.Background()) })
+			p.picture = decodedPicture{rgba: make([]byte, 16), width: 2, height: 2}
+			p.pictureAt = time.Now().Add(-time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			result := make(chan bool, 1)
+			go func() {
+				f, ok := p.WaitFrame(ctx, time.Time{}, 250*time.Millisecond)
+				result <- ok && f != nil
+			}()
+			// The stale cached picture must cause an inbound refresh request.
+			for !p.needInboundKey.Load() {
+				select {
+				case <-ctx.Done():
+					t.Fatal("stale picture did not request fresh data")
+				case <-time.After(time.Millisecond):
+				}
+			}
+			switch op {
+			case "privacy":
+				p.SetPrivacyHidden("protected", "locked-screen")
+				p.ResumeVisible(2, 0)
+			case "stop":
+				if err := p.Stop(ctx); err != nil {
+					t.Fatal(err)
+				}
+			case "cancel":
+				cancel()
+			case "fresh":
+				p.handleAccessUnit(queuedAccessUnit{unit: accessUnit{annexB: testAnnex([]byte{0x65, 9})}, codec: "avc", at: time.Now()})
+			}
+			if got := receiveTestValue(t, result); got != (op == "fresh") {
+				t.Fatalf("unexpected frame result %v", got)
+			}
+			if op == "fresh" && p.needInboundKey.Load() {
+				t.Fatal("a decoded picture left a redundant keyframe request pending")
+			}
+			if enc.calls.Load() != 0 {
+				t.Fatal("snapshot encoded viewer output")
+			}
+		})
+	}
+}
+
+func TestObservationStallRecoveryIsBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, err := newPipeline(PipelineConfig{SnapshotOnly: true}, loopbackTransport{}, &stubDisplayService{},
+			codecFactory{decoder: func() videoDecoder { return &stubDecoder{} }, encoder: func() videoEncoder { return &stubEncoder{} }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Stop(context.Background())
+		p.stream = &phoneStream{}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		result := make(chan bool, 1)
+		go func() {
+			_, ok := p.WaitFrame(ctx, time.Time{}, 250*time.Millisecond)
+			result <- ok
+		}()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		p.mu.Lock()
+		if p.epoch != 1 || p.stream != nil || p.pictureReady == nil {
+			p.mu.Unlock()
+			t.Fatal("silent stream was not retired once")
+		}
+		// Even if the replacement is silent too, do not loop indefinitely.
+		p.stream = &phoneStream{}
+		p.mu.Unlock()
+		if <-result || ctx.Err() != context.DeadlineExceeded || p.epoch != 1 || p.pictureReady != nil {
+			t.Fatal("stalled request retried repeatedly or left a pending reader")
+		}
+	})
+}
+
+// A viewer may pause while locked. On unlock, only the waiting agent needs
+// a frame. Reopen ingress without resuming the viewer's outbound video.
+func TestAgentCanReadAfterUnlockWithPausedViewer(t *testing.T) {
+	transport := loopbackTransport{}
+	sender, err := transport.ListenUDP(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	svc := &stubDisplayService{port: uint16(sender.LocalAddr().(*net.UDPAddr).Port), started: make(chan negotiatedSession, 1), stopped: make(chan []uint32, 1)}
+	enc := &stubEncoder{}
+	dir, err := os.MkdirTemp("/tmp", "ib-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "out.sock")
+	p, err := newPipeline(PipelineConfig{SocketPath: path, StreamID: testStreamID, DisplayID: 2}, transport, svc,
+		codecFactory{decoder: func() videoDecoder { return &stubDecoder{} }, encoder: func() videoEncoder { return enc }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	p.SetPrivacyHidden("protected", "locked-screen")
+	if _, err := p.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop(context.Background())
+	view, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	p.SetDemandActive(false)
+	p.ResumeVisible(2, 0)
+	result := make(chan *VideoFrame, 1)
+	go func() {
+		frame, _ := p.WaitFrame(ctx, time.Now(), time.Second)
+		result <- frame
+	}()
+	started := receiveTestValue(t, svc.started)
+	packet := aggregation([]byte{0x78}, []byte{0x67, 0x64, 0, 0x2a}, []byte{0x68, 1}, []byte{0x65, 11})
+	dest := &net.UDPAddr{IP: transport.LocalIP(), Port: started.request.ReceiverPort}
+	if _, err := sender.WriteTo(testRTP(1, 3000, 42, 123, true, packet), dest); err != nil {
+		t.Fatal(err)
+	}
+	frame := receiveTestValue(t, result)
+	if frame == nil || frame.RGBA[0] != 11 || enc.calls.Load() != 0 {
+		t.Fatal("private read did not stay independent of viewer demand")
+	}
+}
+
+// With a stalled viewer the stream can still be open, yet a keyframe
+// request goes unanswered. Keep the viewer socket and replace ingress once.
+func TestObservationRecoversSilentViewer(t *testing.T) {
+	transport := loopbackTransport{}
+	phone, err := transport.ListenUDP(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer phone.Close()
+	svc := &stubDisplayService{
+		port:    uint16(phone.LocalAddr().(*net.UDPAddr).Port),
+		started: make(chan negotiatedSession, 3), stopped: make(chan []uint32, 3),
+	}
+	dir, err := os.MkdirTemp("/tmp", "ib-recover-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "viewer.sock")
+	p, err := newPipeline(PipelineConfig{StreamID: testStreamID, SocketPath: path, DisplayID: 2},
+		transport, svc, codecFactory{decoder: func() videoDecoder { return &stubDecoder{} }, encoder: func() videoEncoder { return &stubEncoder{} }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	if _, err := p.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop(context.Background())
+	view, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	send := func(session negotiatedSession, marker byte) {
+		t.Helper()
+		dest := &net.UDPAddr{IP: transport.LocalIP(), Port: session.request.ReceiverPort}
+		payload := aggregation([]byte{0x78}, []byte{0x67, 0x64, 0, 0x2a}, []byte{0x68, 1}, []byte{0x65, marker})
+		if _, err := phone.WriteTo(testRTP(1, 1500, 42, 123, true, payload), dest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := receiveTestValue(t, svc.started)
+	send(first, 7)
+	header, _ := readTestFrame(t, view)
+	writeTestACK(t, view, header.Sequence)
+
+	since := time.Now()
+	result := make(chan *VideoFrame, 1)
+	go func() {
+		frame, _ := p.WaitFrame(ctx, since, 250*time.Millisecond)
+		result <- frame
+	}()
+	// Withhold all replies from the original stream.
+	if got := receiveTestValue(t, svc.stopped); !reflect.DeepEqual(got, []uint32{first.id}) {
+		t.Fatalf("incorrect scoped stop: %v", got)
+	}
+	second := receiveTestValue(t, svc.started)
+	send(second, 23)
+	frame := receiveTestValue(t, result)
+	if frame == nil || frame.CapturedAt.Before(since) || frame.RGBA[0] != 23 || frame.DisplayID != 2 {
+		t.Fatal("observation did not recover with fresh pixels")
+	}
+	resumed, _ := readTestFrame(t, view)
+	if !resumed.Key || resumed.Generation != header.Generation+1 || resumed.Sequence != header.Sequence+1 {
+		t.Fatalf("viewer did not resume cleanly: %+v", resumed)
+	}
+	if err := p.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := receiveTestValue(t, svc.stopped); !reflect.DeepEqual(got, []uint32{second.id}) || svc.nextID.Load() != 2 {
+		t.Fatalf("unexpected restart count or leaked stream: %v", got)
+	}
 }

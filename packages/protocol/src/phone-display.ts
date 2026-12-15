@@ -34,6 +34,7 @@ import {
   type PhoneDisplayActionType,
   type PhoneDisplayNavigationButton,
 } from "./devices.js";
+import { iphonePasscodeSchema } from "./iphone-bridge.js";
 
 export { PhoneDisplayDefinitionIdSchema, androidPhoneDefinitionId, iphoneScreenDefinitionId };
 export type { PhoneDisplayDefinitionId };
@@ -77,7 +78,8 @@ export const PhoneDisplayActionSchema = z.discriminatedUnion("type", [
 ]);
 export type PhoneDisplayAction = z.infer<typeof PhoneDisplayActionSchema>;
 export function phoneDisplayTimedActionMs(
-  action: Exclude<PhoneDisplayAction, { type: "type" }> | { readonly type: "type" },
+  action:
+    Exclude<PhoneDisplayAction | IphoneScreenAction, { type: "type" }> | { readonly type: "type" },
 ): number {
   switch (action.type) {
     case "longPress":
@@ -91,7 +93,9 @@ export function phoneDisplayTimedActionMs(
   }
 }
 function validateTimedActions(
-  actions: readonly (Exclude<PhoneDisplayAction, { type: "type" }> | { readonly type: "type" })[],
+  actions: readonly (
+    Exclude<PhoneDisplayAction | IphoneScreenAction, { type: "type" }> | { readonly type: "type" }
+  )[],
   context: z.RefinementCtx,
 ): void {
   const total = actions.reduce((sum, action) => sum + phoneDisplayTimedActionMs(action), 0);
@@ -122,6 +126,10 @@ export const PhoneDisplayDispatchActionsSchema = z
   .min(1)
   .max(computerUseMaxActions)
   .superRefine(validateTimedActions);
+const iphoneUnlockActionSchema = z.strictObject({
+  type: z.literal("unlock"),
+  passcode: iphonePasscodeSchema,
+});
 export const IphoneScreenActionSchema = z.discriminatedUnion("type", [
   neutralTap,
   neutralLongPress,
@@ -129,6 +137,7 @@ export const IphoneScreenActionSchema = z.discriminatedUnion("type", [
   neutralDrag,
   neutralType.extend({ text: neutralType.shape.text.options[0] }),
   ...neutralOther,
+  iphoneUnlockActionSchema,
 ]);
 export const IphoneScreenActionsSchema = z
   .array(IphoneScreenActionSchema)
@@ -157,8 +166,19 @@ function validateIphoneActObservationId(
   },
   ctx: z.RefinementCtx,
 ) {
-  const wakeOnly = value.actions.length === 1 && value.actions[0]?.type === "wake";
-  if (value.observationId === null && !wakeOnly) {
+  const hasUnlock = value.actions.some((action) => action.type === "unlock");
+  if (hasUnlock && value.actions.length > 1) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["actions"],
+      message: "Run unlock by itself before other iPhone actions.",
+    });
+    return;
+  }
+  const observationless =
+    value.actions.length === 1 &&
+    (value.actions[0]?.type === "wake" || value.actions[0]?.type === "unlock");
+  if (value.observationId === null && !observationless) {
     ctx.addIssue({
       code: "custom",
       path: ["observationId"],
@@ -422,7 +442,7 @@ function encodeAndroidResult(operation: PhoneDisplayOperation, value: unknown) {
 export interface PhoneDisplayCodec {
   readonly definitionId: PhoneDisplayDefinitionId;
   readonly externalRoute: boolean;
-  parseActions(value: unknown): PhoneDisplayAction[];
+  parseActions(value: unknown): (PhoneDisplayAction | IphoneScreenAction)[];
   encodeParams(operation: PhoneDisplayOperation, value: unknown): unknown;
   encodeActParams(
     value: unknown,

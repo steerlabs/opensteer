@@ -256,6 +256,7 @@ export const PhoneDisplayViewSchema = z.object({
     ),
   actions: z.array(PhoneDisplayActionTypeSchema).max(11),
   wake: z.boolean(),
+  unlock: z.boolean().optional(),
   lock: z.boolean().nullable(),
   setup: PhoneDisplaySetupSchema,
 });
