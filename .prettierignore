@@ -43,8 +43,9 @@ packages/apple-dictation/Tests/Fixtures/dictation-wire.json
 
 # Written by the dictation helper's Swift wire test.
 apps/desktop/native/dictation/Tests/Fixtures/request.json
-# Written by the personal wire guard when the minimum moves; prettier must not reshape it.
+# Generated personal protocol snapshot and frozen API 80 command readers.
 packages/protocol/src/personal-wire.baseline.json
+packages/protocol/src/command-request-v80.fixture.json
 # Written by scripts/account-wire.ts; a release tag's copy is what later commits are compared with.
 packages/control-plane-protocol/wire.lock.json
 packages/control-plane-protocol/wire.served/

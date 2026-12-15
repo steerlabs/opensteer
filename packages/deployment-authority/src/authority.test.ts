@@ -363,6 +363,21 @@ describe("Host descriptor", () => {
     expect(negotiatedHostApiVersion(apiVersionHeaders(app), { minimum, current })).toBe(version);
   });
 
+  it("connects in both update orders with the API 80 releases", () => {
+    // 0.1.910 sends an exact version. Keep the actual header names and numbers
+    // independent of this build so a change on both ends cannot mask a break.
+    expect(
+      negotiatedHostApiVersion({
+        "x-opensteer-api-version": "80",
+        "x-opensteer-api-current": "80",
+      }),
+    ).toBe(80);
+    const stableHome = { kind: "personal", apiVersion: 80, currentApiVersion: 80 };
+    expect(hostApiCompatibility(stableHome)).toBe("compatible");
+    expect(apiVersionForHost(stableHome.currentApiVersion)).toBe(80);
+    expect(apiVersionHeaders()["x-opensteer-api-version"]).toBe("80");
+  });
+
   it("pins attach to the lower current version and defaults to this build without a descriptor", () => {
     expect(apiVersionForHost(hostApiVersion - 1)).toBe(hostApiVersion - 1);
     expect(apiVersionForHost(hostApiVersion + 1)).toBe(hostApiVersion);

@@ -6,6 +6,48 @@ rebuilds a selected Insider from the same source and uses the `publish` environm
 for approval. The [desktop](../apps/desktop/README.md) and [mobile](../apps/mobile/README.md)
 guides cover local builds and App Store preparation.
 
+## Keeping devices in sync
+
+Desktop and phone updates can arrive in either order. Every release, including
+a rollback or Expo update, must support [API 80](../packages/deployment-authority/src/released-api.ts).
+That includes a phone that has never downloaded an Expo update. Older API 67
+builds need an app update to connect to an API 80 Home.
+
+Keep both API numbers unchanged for routine changes.
+
+- Preserve each existing field's type and meaning. Add an optional field where
+  older readers ignore unknown fields. For example, keep the old boolean when
+  adding a mode with three settings.
+- Gate new commands and RPCs with [Host capabilities](../packages/protocol/src/host-api.ts).
+  Hide the feature on older Homes. Send new event types only to clients that
+  opted in. Group related features that ship together. API 80 descriptors
+  accept at most 64 names. Older apps store at most 32 names they recognize.
+- Record compatible wire changes in the same pull request. The test checks the
+  previous contract before writing. CI also checks the base branch so refreshing
+  the snapshot cannot hide a break.
+
+```sh
+OPENSTEER_UPDATE_PERSONAL_WIRE=1 pnpm exec vitest run packages/protocol/src/personal-wire.test.ts
+```
+
+For a necessary protocol change, first serve both versions and verify both
+update orders and rollback. Retire the old version separately, after checking
+active versions and the upgrade path for devices that missed the rollout.
+Changing a store listing alone never retires an API.
+
+Run the compatibility check from current main against the exact commit to ship.
+It works offline. The scheduled audit uses release tags, GitHub and Apple's US
+listing. It checks embedded builds separately from matching Expo updates.
+Play tags record submissions. Verify rollout status in Play Console.
+
+```sh
+node .github/scripts/ci-released-api.mjs --candidate "$SURFACE" "$SHA"
+node .github/scripts/ci-released-api.mjs --live
+```
+
+The supported surfaces are `desktop-stable`, `desktop-beta`, `ios-app-store`,
+`ios-testflight`, `android-stable` and `android-beta`.
+
 ## Signing
 
 The release owner manages signing in the `release` environment. Mac distribution

@@ -1,11 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import {
   HostDescriptorSchema,
-  existingApiGaps,
-  releasedApiGaps,
-  releasedApis,
-  type ReleasedApi,
-  hostApiVersion,
+  assertSupportsOldestApi,
+  hostApiVersions,
   minimumHostApiVersion,
 } from "@opensteer/deployment-authority";
 import { describe, expect, it } from "vitest";
@@ -34,6 +32,7 @@ import {
 
 interface PersonalWire extends Wire {
   readonly minimumHostApiVersion: number;
+  readonly capabilities?: typeof hostFeatureCapabilities;
 }
 
 const baselinePath = new URL("./personal-wire.baseline.json", import.meta.url);
@@ -94,6 +93,7 @@ function personalWire(): PersonalWire {
     );
   return {
     minimumHostApiVersion,
+    capabilities: hostFeatureCapabilities,
     input: {
       ...Object.fromEntries(
         rpcs.map(([name, declaration]) => [`rpc ${name}`, json(declaration.payload)]),
@@ -118,16 +118,6 @@ function personalWire(): PersonalWire {
   };
 }
 
-/**
- * The version an app states when it attaches is what the window admits, so its bounds move with
- * every release and are not a shape to hold still.
- */
-function withoutStatedVersion(name: string, schema: JsonSchema): JsonSchema {
-  if (name !== "client frame client.attach") return schema;
-  const { apiVersion: _stated, ...properties } = schema.properties as Record<string, JsonSchema>;
-  return { ...schema, properties };
-}
-
 /** Where the current tree breaks a reader or sender still inside the window. */
 function windowBreaks(baseline: PersonalWire, current: PersonalWire): string[] {
   const breaks: string[] = [];
@@ -135,22 +125,19 @@ function windowBreaks(baseline: PersonalWire, current: PersonalWire): string[] {
     for (const [name, schema] of Object.entries(baseline[surface])) {
       const next: JsonSchema | undefined = current[surface][name];
       if (!next) breaks.push(`${surface} ${name} was removed`);
-      else
-        breaks.push(
-          ...surfaceBreaks(
-            withoutStatedVersion(name, schema),
-            withoutStatedVersion(name, next),
-            surface,
-            `${surface} ${name}`,
-          ),
-        );
+      else breaks.push(...surfaceBreaks(schema, next, surface, `${surface} ${name}`));
     }
   }
+  // Once a command enters the baseline it still needs its original feature
+  // check. An older Home may implement the same API without that command.
+  for (const [name, capability] of Object.entries(baseline.capabilities ?? {}))
+    if (Reflect.get(current.capabilities ?? {}, name) !== capability)
+      breaks.push(`input ${name} lost its Home capability ${capability}`);
   for (const name of Object.keys(current.input)) {
     if (
       (name.startsWith("rpc ") || name.startsWith("command ")) &&
       !(name in baseline.input) &&
-      !Object.hasOwn(hostFeatureCapabilities, name)
+      !Object.hasOwn(current.capabilities ?? {}, name)
     )
       breaks.push(`input ${name} needs a Home capability in hostFeatureCapabilities`);
   }
@@ -159,15 +146,6 @@ function windowBreaks(baseline: PersonalWire, current: PersonalWire): string[] {
       if (!optInFrames.has(name.slice("host frame ".length)))
         breaks.push(`output ${name} was added, and apps inside the window cannot read it`);
   return [...new Set(breaks)];
-}
-
-function excludedByFloorMove(
-  baseline: number,
-  floor: number,
-  releases: readonly Pick<ReleasedApi, "surface" | "current">[],
-) {
-  if (floor <= baseline) return [];
-  return releases.filter(({ current }) => current < floor).map(({ surface }) => surface);
 }
 
 describe("personal wire compatibility", () => {
@@ -241,70 +219,39 @@ describe("personal wire compatibility", () => {
     ).toBe(false);
   });
 
-  it("pairs every live app with both Homes and retires gaps as they close", () => {
-    const original = [
-      "desktop-beta -> desktop-stable",
-      "desktop-stable -> desktop-beta",
-      "ios-app-store -> desktop-beta",
-      "ios-testflight -> desktop-stable",
-    ];
-    expect(existingApiGaps.filter((pair) => !original.includes(pair))).toEqual([]);
-    expect(releasedApiGaps(releasedApis)).toEqual(existingApiGaps);
-    // A regenerated baseline must not bypass the floor check. Only the original
-    // 67-only releases predate this tree's 80 floor.
-    for (const release of releasedApis) {
-      expect(release.minimum).toBeLessThanOrEqual(hostApiVersion);
-      if (
-        minimumHostApiVersion === 80 &&
-        release.current === 67 &&
-        (release.surface === "desktop-stable" || release.surface === "ios-app-store")
-      )
-        continue;
-      expect(release.current, release.surface).toBeGreaterThanOrEqual(minimumHostApiVersion);
-    }
-    expect(releasedApis.map((r) => r.surface).sort()).toEqual([
-      "desktop-beta",
-      "desktop-stable",
-      "ios-app-store",
-      "ios-testflight",
-    ]);
-  });
-
-  it("checks every live release on a floor increase, including existing gaps", () => {
-    const releases = [
-      { surface: "ios-app-store", current: 67 },
-      { surface: "desktop-stable", current: 80 },
-      { surface: "desktop-beta", current: 81 },
-    ] as const;
-    expect(excludedByFloorMove(80, 80, releases)).toEqual([]);
-    expect(excludedByFloorMove(80, 81, releases)).toEqual(["ios-app-store", "desktop-stable"]);
-    expect(excludedByFloorMove(80, 81, releases.slice(2))).toEqual([]);
-  });
-
   it("keeps serving every app inside the window", () => {
-    expect(minimumHostApiVersion).toBeLessThanOrEqual(hostApiVersion);
+    assertSupportsOldestApi("This build", hostApiVersions);
     const current = personalWire();
     const baseline = JSON.parse(readFileSync(baselinePath, "utf8")) as PersonalWire;
-    expect(
-      excludedByFloorMove(baseline.minimumHostApiVersion, minimumHostApiVersion, releasedApis),
-      "This floor would lock out live releases. Move it only past releases recorded as no longer live in released-api.ts.",
-    ).toEqual([]);
-    if (process.env[updateVariable] === "1") {
+    // The PR can change both the implementation and the snapshot. Check the
+    // previous contract independently in the full checkout used by ci-lint.
+    const previous: PersonalWire =
+      process.env.CI_EVENT === "pull_request"
+        ? JSON.parse(
+            execFileSync(
+              "git",
+              ["show", "HEAD^1:packages/protocol/src/personal-wire.baseline.json"],
+              {
+                encoding: "utf8",
+                maxBuffer: 16 * 1024 * 1024,
+              },
+            ),
+          )
+        : baseline;
+    expect(minimumHostApiVersion).toBeGreaterThanOrEqual(previous.minimumHostApiVersion);
+    if (previous.minimumHostApiVersion === minimumHostApiVersion)
       expect(
-        baseline.minimumHostApiVersion,
-        "The baseline records the oldest version a Host serves; it moves only with minimumHostApiVersion.",
-      ).toBeLessThan(minimumHostApiVersion);
+        windowBreaks(previous, current),
+        "A supported app or Home would break. Preserve the old shape and gate new features on capabilities.",
+      ).toEqual([]);
+    if (process.env[updateVariable] === "1") {
       writeFileSync(baselinePath, `${JSON.stringify(current)}\n`);
       return;
     }
     expect(
-      baseline.minimumHostApiVersion,
-      `minimumHostApiVersion moved. Record the new baseline with ${updateVariable}=1 pnpm exec vitest run packages/protocol/src/personal-wire.test.ts`,
-    ).toBe(minimumHostApiVersion);
-    expect(
-      windowBreaks(baseline, current),
-      "This breaks apps the Home still serves. Make the change additive with an optional field or capability, or ship it expand-then-contract over two releases. The floor can only move past releases recorded as no longer live in released-api.ts.",
-    ).toEqual([]);
+      same(baseline, current),
+      `Record compatible wire changes with ${updateVariable}=1 pnpm exec vitest run packages/protocol/src/personal-wire.test.ts`,
+    ).toBe(true);
   });
 
   it("catches a new frame type, a removed field and a new required input", () => {
@@ -326,6 +273,38 @@ describe("personal wire compatibility", () => {
     ]);
     expect(windowBreaks(strip(baseline, "input", "command tab.reopen"), baseline)).toEqual([]);
     expect(same(windowBreaks(baseline, baseline), [])).toBe(true);
+  });
+
+  it("rejects a narrower client.attach even if the Home still advertises the same versions", () => {
+    const wire = personalWire();
+    const name = "client frame client.attach";
+    const attach = wire.input[name]!;
+    const properties = {
+      ...(attach.properties as Record<string, JsonSchema>),
+      apiVersion: json(z.literal(81)),
+    };
+    const input = { ...wire.input, [name]: { ...attach, properties } };
+    expect(windowBreaks(wire, { ...wire, input }).join("\n")).toContain(
+      "input client frame client.attach/properties/apiVersion",
+    );
+  });
+
+  it("preserves a shipped command and its feature check after refreshing the baseline", () => {
+    const wire = personalWire();
+    const name = "command thread.place";
+    const { [name]: _capability, ...rest } = wire.capabilities!;
+    expect(windowBreaks(wire, { ...wire, capabilities: rest })).toContain(
+      "input command thread.place lost its Home capability task-arrangement-v1",
+    );
+    const command = wire.input[name]!;
+    const properties = {
+      ...(command.properties as Record<string, JsonSchema>),
+      pinned: { type: "string" },
+    };
+    const input = { ...wire.input, [name]: { ...command, properties } };
+    expect(windowBreaks(wire, { ...wire, input })).toContain(
+      "input command thread.place/properties/pinned/type changed",
+    );
   });
 
   it("compares a union nested in a union by its members, field by field", () => {
