@@ -691,4 +691,10 @@ describe("the workflow", () => {
       else expect(job.permissions?.["contents"] ?? "read").toBe("read");
     }
   });
+
+  it("dates every tag it records, so a rollback reads as what stable has now", () => {
+    const script = JSON.stringify(workflow.jobs["record"]);
+    expect(script).toContain("/git/tags");
+    expect(script).toContain(String.raw`sha=\"$object\"`);
+  });
 });

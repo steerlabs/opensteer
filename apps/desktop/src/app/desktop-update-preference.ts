@@ -5,6 +5,7 @@ import {
   replacePrivateFileAtomically,
   securePrivateDirectory,
 } from "@opensteer/shared/atomicPrivateFile";
+import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { isNodeError } from "@opensteer/shared/nodeError";
 import { z } from "zod";
 import type { ShutdownLog } from "./desktop-shutdown.js";
@@ -64,16 +65,19 @@ export async function loadDesktopUpdateFollowRecord(dataDirectory: string, log: 
         reason: error instanceof SyntaxError ? "corrupt" : "unreadable",
       });
   }
+  // The follower saves without waiting, so the file must end as its last decision.
+  const saves = new MutationQueue();
   return {
     record,
-    async save(value: DesktopUpdateFollowRecord | null): Promise<void> {
-      if (value === null) {
-        await rm(file, { force: true });
-        return;
-      }
-      const next = FollowRecordSchema.parse(value);
-      await securePrivateDirectory(dataDirectory);
-      await replacePrivateFileAtomically(file, `${JSON.stringify(next)}\n`);
-    },
+    save: (value: DesktopUpdateFollowRecord | null): Promise<void> =>
+      saves.run(async () => {
+        if (value === null) {
+          await rm(file, { force: true });
+          return;
+        }
+        const next = FollowRecordSchema.parse(value);
+        await securePrivateDirectory(dataDirectory);
+        await replacePrivateFileAtomically(file, `${JSON.stringify(next)}\n`);
+      }),
   };
 }

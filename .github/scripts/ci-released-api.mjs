@@ -6,7 +6,11 @@ import {
   releasedApis,
   releasingTogether,
 } from "../../packages/deployment-authority/src/released-api.ts";
-import { compareVersions, trackRecords } from "../../scripts/mobile-ios-release.ts";
+import {
+  compareVersions,
+  parseReleaseTag,
+  trackRecords,
+} from "../../scripts/mobile-ios-release.ts";
 
 const authority = "packages/deployment-authority/src/authority.ts";
 const stable = /^desktop-v(\d+\.\d+\.\d+)$/u;
@@ -113,11 +117,20 @@ export async function checkReleasedApis({
   // A pending build or its OTA is invisible to installed phones on another fingerprint.
   // 0.1.803 predates the mobile release tags. Its source is the matching insider.
   const build = trackRecords(tags, "stable", "build").find((record) => record.version === version);
+  // Rolling back publishes an older version again, so the last one published is live.
   const update =
     build &&
-    trackRecords(tags, "stable", "update").find(
-      (record) => record.fingerprint === build.fingerprint,
-    );
+    git(
+      root,
+      "for-each-ref",
+      "--sort=-version:refname",
+      "--sort=-creatordate",
+      "--format=%(refname:strip=2)",
+      "refs/tags/mobile-ios-update/stable",
+    )
+      .split("\n")
+      .map(parseReleaseTag)
+      .find((record) => record?.fingerprint === build.fingerprint);
   const tag = update?.tag ?? build?.tag ?? (version === "0.1.803" ? "v0.1.803-insider" : undefined);
   check("ios-app-store", tag && { tag });
 }

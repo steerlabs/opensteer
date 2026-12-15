@@ -9,6 +9,8 @@ type Download = { readonly id: string | undefined } | null;
 const hour = 60 * 60 * 1000;
 /** A phone its main computer refuses looks for a compatible bundle this often while open. */
 const blockedRecheckMs = 5 * 60 * 1000;
+/** How often an open gate asks whether that check is due. */
+const blockedPollMs = 60 * 1000;
 const startupWaitMs = 30_000;
 let lastCheck = -Infinity;
 let current: Updates.UseUpdatesReturnType | undefined;
@@ -153,7 +155,12 @@ export default function AppUpdates({
     }
   }, [state]);
   useEffect(() => {
-    if (foreground) void checkInBackground(blocked);
+    if (!foreground) return;
+    void checkInBackground(blocked);
+    if (!blocked) return;
+    // Someone can sit at the gate: keep looking until it closes or the app leaves the screen.
+    const timer = setInterval(() => void checkInBackground(true), blockedPollMs);
+    return () => clearInterval(timer);
   }, [foreground, blocked]);
 
   const id = state.isUpdatePending ? state.downloadedUpdate?.updateId : undefined;

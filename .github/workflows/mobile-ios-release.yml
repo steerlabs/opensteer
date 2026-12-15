@@ -370,6 +370,10 @@ jobs:
               echo "$tag already recorded"
               continue
             fi
-            gh api "repos/$REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$SHA" >/dev/null
+            # A dated tag says when it shipped. A rollback publishes an older version again, so
+            # ci-released-api.mjs reads what stable has now from the date, not the version.
+            object="$(gh api "repos/$REPO/git/tags" -f tag="$tag" -f message="Published $tag" \
+              -f object="$SHA" -f type=commit --jq .sha)"
+            gh api "repos/$REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$object" >/dev/null
             echo "Recorded $tag" | tee -a "$GITHUB_STEP_SUMMARY"
           done

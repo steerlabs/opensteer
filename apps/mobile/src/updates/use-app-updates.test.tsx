@@ -126,6 +126,36 @@ it("joins ON_LOAD across its check and download and reloads only once for a tap"
   expect(host.querySelector("button")?.disabled).toBe(false);
 });
 
+it("keeps looking every few minutes while the gate stays open, and stops when it is not", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const minutes = async (count: number) => {
+    for (let index = 0; index < count; index++) {
+      now += 60_000;
+      await act(async () => vi.advanceTimersByTime(60_000));
+    }
+  };
+  try {
+    await show();
+    expect(phone.check).toHaveBeenCalledTimes(1);
+    await minutes(4);
+    expect(phone.check).toHaveBeenCalledTimes(1);
+    await minutes(1);
+    expect(phone.check).toHaveBeenCalledTimes(2);
+    phone.foreground = false;
+    await show();
+    await minutes(10);
+    expect(phone.check).toHaveBeenCalledTimes(2);
+    phone.foreground = true;
+    await show();
+    expect(phone.check).toHaveBeenCalledTimes(3);
+    await show(null);
+    await minutes(10);
+    expect(phone.check).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("does not repeat a startup check which finished before navigation mounted", async () => {
   phone.state = { lastCheckForUpdateTimeSinceRestart: new Date(now) };
   await show();

@@ -69,6 +69,43 @@ test("checks numeric tag order, historical exact APIs, and the live App Store fi
   await assert.rejects(checkReleasedApis(f), /ios-app-store/);
 });
 
+test("reads the App Store window from the last update published, including a rollback", async (t) => {
+  const f = fixture(t);
+  const publish = (version, sha, group, date) =>
+    execFileSync(
+      "git",
+      [
+        "-C",
+        f.root,
+        "tag",
+        "--no-sign",
+        "-a",
+        "-m",
+        "Published",
+        updateTag(
+          "stable",
+          version,
+          "a".repeat(40),
+          `${group.repeat(8)}-1111-4111-8111-111111111111`,
+        ),
+        sha,
+      ],
+      { stdio: "pipe", env: { ...process.env, GIT_COMMITTER_DATE: date } },
+    );
+  const bridge = f.commit(80, 67);
+  const bridged = f.releases.map((r) =>
+    r.surface === "ios-app-store" ? { ...r, current: 80 } : r,
+  );
+  publish("0.1.9", f.old, "2", "2090-01-01T00:00:00Z");
+  await checkReleasedApis(f);
+  publish("0.1.12", bridge, "3", "2090-01-02T00:00:00Z");
+  await assert.rejects(checkReleasedApis(f), /0.1.12.* serves API 67–80/);
+  // Stable rolls back: 0.1.9 is published again as a new update group.
+  publish("0.1.9", f.old, "4", "2090-01-03T00:00:00Z");
+  await checkReleasedApis(f);
+  await assert.rejects(checkReleasedApis({ ...f, releases: bridged }));
+});
+
 test("needs no record change for a release that keeps its window", async (t) => {
   const f = fixture(t);
   f.git("commit", "--allow-empty", "-m", "same window");
