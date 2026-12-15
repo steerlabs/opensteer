@@ -1,0 +1,540 @@
+import { mkdir, readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import {
+  acpAgentId,
+  acpKeyVariable,
+  acpModelList,
+  HarnessIdSchema,
+  OpensteerError,
+  harnessDriverLabel,
+  harnessCatalogEntry,
+  type ThreadAccessMode,
+} from "@opensteer/core";
+import {
+  assertEngineMayRun,
+  providerSecretFile,
+  secretInputAuthentication,
+  type HarnessAuthenticationSelection,
+  type HarnessAuthenticationStart,
+  type HarnessDriver,
+  type HarnessDriverCreateContext,
+  type HarnessInspectionContext,
+  type HarnessInspectionResult,
+  type HarnessProcessLaunch,
+  type HarnessProviderState,
+  type HarnessSessionContext,
+  type HarnessSetupMethod,
+  type HarnessSourceDescriptor,
+} from "@opensteer/harness";
+import { AcpHarnessAdapter } from "../adapter.js";
+import type { AgentIntegration } from "./models.js";
+import { agentHooks, agentPolicy } from "./compatibility.js";
+import { fxCatalog, fxLaunch } from "./fx.js";
+import type { AcpProtocolVersion } from "../types.js";
+import { KiroSession, kiroCatalog } from "./kiro.js";
+import {
+  canLogout,
+  checkInstalledVersion,
+  cliJson,
+  inspectAgent,
+  needsLogin,
+  withAgent,
+} from "./probe.js";
+import {
+  RegistryInstaller,
+  updateInterval,
+  localCommandSchema,
+  type AgentCommand,
+} from "./registry.js";
+import { agentSignIn, copilotSignIn, methodId } from "./sign-in.js";
+
+const settings = z.strictObject({
+  agent: acpAgentId,
+  models: acpModelList.optional(),
+  keyVariable: acpKeyVariable.optional(),
+});
+type Settings = z.infer<typeof settings>;
+const optionalFields = [
+  {
+    id: "models",
+    label: "Additional model IDs",
+    kind: "text",
+    required: false,
+    placeholder: "Comma-separated IDs",
+  },
+  {
+    id: "keyVariable",
+    label: "API key variable name",
+    kind: "text",
+    required: false,
+    placeholder: "Example: GEMINI_API_KEY",
+    detail:
+      "Enter only the variable name ending in _API_KEY or _TOKEN. You’ll enter the key separately.",
+  },
+] as const;
+const sources: readonly HarnessSourceDescriptor[] = [
+  {
+    sourceId: "acp-registry",
+    label: "ACP Registry",
+    kind: "gateway",
+    quota: "none",
+    stateKinds: ["isolated"],
+    detail:
+      "Install a third-party agent on this computer. Check its source and license in the ACP Registry first. Opensteer checks for updates daily.",
+    fields: [
+      {
+        id: "agent",
+        kind: "text",
+        label: "Registry agent ID",
+        placeholder: "github-copilot-cli",
+        required: true,
+      },
+      ...optionalFields,
+    ],
+  },
+  {
+    sourceId: "acp-local",
+    label: "Local ACP command",
+    kind: "gateway",
+    quota: "none",
+    stateKinds: ["isolated"],
+    detail:
+      "Use a command registered on the computer running the task in ~/.config/opensteer/acp/<name>.json.",
+    fields: [
+      {
+        id: "agent",
+        kind: "text",
+        label: "Registered command name",
+        placeholder: "my-agent",
+        required: true,
+      },
+      ...optionalFields,
+    ],
+  },
+];
+
+type Options =
+  | { kind: "acp"; cache: string; request?: typeof fetch; localDirectory?: string }
+  | { kind: "kiro" | "fx"; executable: string };
+
+function secret(state: HarnessProviderState) {
+  return providerSecretFile(state, ".opensteer-acp-key", {
+    description: "agent API key",
+    maximumBytes: 8192,
+  });
+}
+const primary = "primary";
+
+// Copilot currently negotiates v1. Start there to avoid launching it twice,
+// while keeping the normal fallback for agents that only support v2.
+function preferredProtocol(integration: AgentIntegration): AcpProtocolVersion {
+  return integration === "generic" ? 2 : 1;
+}
+
+export class AcpAgentDriver implements HarnessDriver {
+  readonly kind;
+  readonly configSchema;
+  readonly accessModes: readonly ThreadAccessMode[];
+  readonly environmentVariables: readonly string[];
+  readonly probeAccessModes?: NonNullable<HarnessDriver["probeAccessModes"]>;
+  readonly capabilities = {
+    approvals: true,
+    attachments: true,
+    messageAttachments: { nativeImages: null },
+    interruption: true,
+    mcpImageContent: false,
+    resume: true,
+    steering: false,
+    toolCalls: true,
+    userInput: true,
+    warmReuse: true,
+  };
+  readonly sources: readonly HarnessSourceDescriptor[];
+  readonly #options: Options;
+  readonly #registry: RegistryInstaller | undefined;
+  // Cache only a protocol preference. Native session capabilities can change
+  // on every launch, including after an agent update.
+  readonly #versions = new Map<string, AcpProtocolVersion>();
+
+  constructor(options: Options) {
+    this.#options = options;
+    this.kind = HarnessIdSchema.parse(options.kind);
+    this.#registry =
+      options.kind === "acp" ? new RegistryInstaller(options.cache, options.request) : undefined;
+    this.configSchema = options.kind === "acp" ? settings : z.strictObject({});
+    this.sources =
+      options.kind === "acp"
+        ? sources
+        : [
+            {
+              sourceId: options.kind,
+              label: harnessDriverLabel(options.kind),
+              kind: "first-party",
+              quota: "none",
+              stateKinds: ["ambient"],
+              fields: [],
+              detail: `Uses the sign-in from ${options.kind === "kiro" ? "kiro-cli" : "fx"} login on this computer.`,
+            },
+          ];
+    this.environmentVariables = harnessCatalogEntry(this.kind)?.userEnvironmentVariables ?? [];
+    this.accessModes =
+      options.kind === "fx" ? ["approval-required", "auto"] : ["approval-required", "full-access"];
+    if (options.kind === "fx") {
+      this.probeAccessModes = async (environment, signal) => {
+        const status = await cliJson(
+          { executable: options.executable, args: [], cwd: homedir(), environment },
+          ["status", "--json"],
+          AbortSignal.any([signal, AbortSignal.timeout(2000)]),
+        );
+        return z
+          .object({ modes: z.array(z.object({ id: z.string() })) })
+          .safeParse(status)
+          .data?.modes.some((m) => m.id === "full-access")
+          ? [...this.accessModes, "full-access"]
+          : this.accessModes;
+      };
+    }
+  }
+
+  #config(context: {
+    config: unknown;
+    sourceId: string;
+  }): Settings & { integration: AgentIntegration } {
+    if (!this.sources.some((s) => s.sourceId === context.sourceId))
+      throw new Error("Unknown ACP source.");
+    if (this.#options.kind !== "acp")
+      return { agent: acpAgentId.parse(this.#options.kind), integration: this.#options.kind };
+    const config = settings.parse(context.config);
+    // A local registration is an arbitrary alias. Calling a command "fx" must
+    // never opt it into fx's permission or configuration protocol.
+    const copilot = context.sourceId === "acp-registry" && config.agent === "github-copilot-cli";
+    return { ...config, integration: copilot ? "github-copilot-cli" : "generic" };
+  }
+  preparationKey(context: HarnessInspectionContext) {
+    const { agent } = this.#config(context);
+    return [context.sourceId, agent, Math.floor(Date.now() / updateInterval)].join(":");
+  }
+  async tryPrepareFast(context: HarnessInspectionContext) {
+    if (context.sourceId !== "acp-registry") return true;
+    return this.#registry?.readiness(this.#config(context).agent) ?? false;
+  }
+  async prepare(context: HarnessInspectionContext) {
+    if (context.sourceId === "acp-registry" && this.#registry) {
+      const { agent, integration } = this.#config(context);
+      await this.#registry.prepare(
+        agent,
+        {
+          environment: context.environment,
+          signal: context.signal,
+        },
+        async (command, signal) => {
+          // Check the installed command before publishing it, without sending a
+          // key, creating a session, or performing an interactive login.
+          const launch = await this.#launch(
+            { agent },
+            context.sourceId,
+            context.providerState,
+            context.environment,
+            context.workingDirectory,
+            command,
+          );
+          try {
+            await withAgent(launch, signal, preferredProtocol(integration), async () => undefined);
+          } catch (error) {
+            signal.throwIfAborted();
+            if (!needsLogin(error))
+              throw new Error(
+                `The installed ${agent} command did not initialize an ACP connection.`,
+                { cause: error },
+              );
+          }
+          this.#versions.clear();
+        },
+      );
+    }
+  }
+  async #command(id: string, sourceId: string): Promise<AgentCommand> {
+    const options = this.#options;
+    if (options.kind !== "acp")
+      return {
+        executable: options.executable,
+        args: options.kind === "kiro" ? ["acp", "--agent-engine=v3", "--auth-method=cli"] : ["acp"],
+        env: {},
+      };
+    if (sourceId === "acp-registry" && this.#registry) return this.#registry.command(id);
+    // Only the machine owner can register an executable. Account settings sent
+    // across the Host/Runner boundary carry a name, never a command line.
+    const path = join(
+      options.localDirectory ?? join(homedir(), ".config", "opensteer", "acp"),
+      id + ".json",
+    );
+    try {
+      return localCommandSchema.parse(JSON.parse(await readFile(path, "utf8")));
+    } catch {
+      throw new OpensteerError({
+        code: "bad_request",
+        message: `Register ${id} in ~/.config/opensteer/acp/${id}.json with an absolute executable and an array of arguments.`,
+      });
+    }
+  }
+  async #launch(
+    config: Settings,
+    sourceId: string,
+    state: HarnessProviderState,
+    environment: Readonly<Record<string, string>>,
+    cwd: string,
+    candidate?: AgentCommand,
+  ): Promise<HarnessProcessLaunch> {
+    const { executable, args, env } = candidate ?? (await this.#command(config.agent, sourceId));
+    if (this.#options.kind !== "acp") return { executable, args, environment, cwd };
+    const home = state.providerHomeDirectory;
+    if (state.kind !== "isolated" || !home)
+      throw new Error("ACP agents require a private account directory.");
+    await mkdir(home, { recursive: true, mode: 0o700 });
+    const key = config.keyVariable ? await secret(state).read() : undefined;
+    if (config.keyVariable && !key)
+      throw new OpensteerError({
+        code: "harness_error",
+        message: "Enter an API key in AI settings before starting this agent.",
+      });
+    return {
+      executable,
+      args,
+      cwd,
+      environment: {
+        ...environment,
+        ...env,
+        HOME: home,
+        USERPROFILE: home,
+        XDG_CONFIG_HOME: join(home, ".config"),
+        XDG_DATA_HOME: join(home, ".local", "share"),
+        XDG_STATE_HOME: join(home, ".local", "state"),
+        XDG_CACHE_HOME: join(home, ".cache"),
+        ...(process.platform === "win32"
+          ? {
+              APPDATA: join(home, "AppData", "Roaming"),
+              LOCALAPPDATA: join(home, "AppData", "Local"),
+            }
+          : {}),
+        ...(config.keyVariable && key ? { [config.keyVariable]: key } : {}),
+      },
+    };
+  }
+
+  async inspect(context: HarnessInspectionContext): Promise<HarnessInspectionResult> {
+    const config = this.#config(context);
+    const { agent: id } = config;
+    const { providerState: state } = context;
+    const label = this.kind === "acp" ? id : harnessDriverLabel(this.kind);
+    const setupMethods: HarnessSetupMethod[] = [];
+    const key = Boolean(config.keyVariable && (await secret(state).read()));
+    const connection = { connectionSlot: primary, label, logoutSupported: key };
+    const signIn = (): HarnessInspectionResult => ({
+      status: "authentication-required",
+      setupMethods,
+      connections: [{ ...connection, status: "authentication-required" }],
+      detail:
+        this.kind === "acp"
+          ? `Sign in to ${label} or use an API key supported by this agent.`
+          : `Run ${this.kind === "kiro" ? "kiro-cli" : "fx"} login on the computer running the task, then refresh.`,
+    });
+    if (config.keyVariable) {
+      setupMethods.push({
+        kind: "secret-input",
+        inputLabel: config.keyVariable,
+        label: "Enter API key",
+        connectionSlot: primary,
+        methodId: "api-key",
+      });
+      if (!key) return signIn();
+    }
+    if (config.integration === "github-copilot-cli")
+      setupMethods.push({
+        kind: "device-code",
+        label: "Sign in with GitHub",
+        methodId: "github-device",
+        connectionSlot: primary,
+      });
+    try {
+      const launch = await this.#launch(
+        config,
+        context.sourceId,
+        state,
+        context.environment,
+        context.workingDirectory,
+      );
+      const signal = AbortSignal.any([context.signal, AbortSignal.timeout(25_000)]);
+      if (this.#options.kind !== "acp") {
+        await checkInstalledVersion(launch, this.#options.kind, signal);
+        const models =
+          this.#options.kind === "kiro"
+            ? await kiroCatalog(launch, signal)
+            : await fxCatalog(launch, signal, cliJson);
+        if (models)
+          return models.length
+            ? { status: "ready", models, connections: [{ ...connection, status: "connected" }] }
+            : signIn();
+      }
+      const info = await inspectAgent(
+        launch,
+        id,
+        signal,
+        this.#versions.get(state.continuationKey) ?? preferredProtocol(config.integration),
+        config.models?.split(",").map((entry) => entry.trim()) ?? [],
+        config.integration,
+      );
+      this.#versions.set(state.continuationKey, info.version);
+      if (!info.models) {
+        if (this.kind === "acp" && !setupMethods.length)
+          for (const method of info.methods
+            .filter((m) => !m.terminal && !m.environment)
+            .slice(0, 16)) {
+            setupMethods.push({
+              kind: "browser-code",
+              methodId: methodId(method.id),
+              label: method.name.slice(0, 120) || "Sign in",
+              connectionSlot: primary,
+            });
+          }
+        return signIn();
+      }
+      return {
+        status: "ready",
+        models: info.models,
+        connections: [
+          {
+            ...connection,
+            status: "connected",
+            logoutSupported: key || (this.kind === "acp" && info.logoutSupported === true),
+            ...(key ? { authKind: "api-key" as const } : {}),
+          },
+        ],
+      };
+    } catch (error) {
+      context.signal.throwIfAborted();
+      if (needsLogin(error)) return signIn();
+      if (context.sourceId === "acp-registry" && (await this.tryPrepareFast(context)) === false) {
+        return {
+          status: "unavailable",
+          detail: `The installed ${label} command needs repair.`,
+          retryPreparation: true,
+        };
+      }
+      return {
+        status: "unavailable",
+        detail:
+          error instanceof OpensteerError &&
+          (error.code === "bad_request" || error.code === "harness_error")
+            ? error.message
+            : `Could not start ${label}. Check the installed command, sign-in and ACP support, then refresh.`,
+      };
+    }
+  }
+
+  async authenticate(
+    context: HarnessInspectionContext,
+    selection: HarnessAuthenticationSelection,
+  ): Promise<HarnessAuthenticationStart> {
+    const config = this.#config(context);
+    if (this.kind !== "acp" || context.providerState.kind !== "isolated")
+      throw new Error("Use the installed agent’s own login command.");
+    if (config.keyVariable && selection.methodId === "api-key") {
+      return secretInputAuthentication({
+        engineLabel: config.agent,
+        inputLabel: config.keyVariable,
+        maximumLength: 8192,
+        signal: context.signal,
+        requiredMessage: "Enter an API key.",
+        cancelledDetail: "Sign-in cancelled.",
+        storeFailedDetail: "Could not save the agent API key.",
+        store: (value) => secret(context.providerState).write(value),
+      });
+    }
+    const launch = await this.#launch(
+      config,
+      context.sourceId,
+      context.providerState,
+      context.environment,
+      context.workingDirectory,
+    );
+    if (config.integration === "github-copilot-cli" && selection.methodId === "github-device")
+      return copilotSignIn(launch, context.signal);
+    return agentSignIn(
+      launch,
+      context.signal,
+      this.#versions.get(context.providerState.continuationKey) ??
+        preferredProtocol(config.integration),
+      selection.methodId,
+    );
+  }
+
+  async logout(context: HarnessInspectionContext) {
+    const config = this.#config(context);
+    if (config.keyVariable) return secret(context.providerState).remove();
+    if (this.kind !== "acp" || context.providerState.kind !== "isolated")
+      throw new Error("Use the agent’s own sign-out command.");
+    const launch = await this.#launch(
+      config,
+      context.sourceId,
+      context.providerState,
+      context.environment,
+      context.workingDirectory,
+    );
+    const signal = AbortSignal.any([context.signal, AbortSignal.timeout(25_000)]);
+    await withAgent(
+      launch,
+      signal,
+      this.#versions.get(context.providerState.continuationKey) ??
+        preferredProtocol(config.integration),
+      async (client, info, version) => {
+        if (!canLogout(info, version))
+          throw new Error("This agent does not support signing out through ACP.");
+        await client.logout(signal);
+      },
+    );
+  }
+  async create(context: HarnessDriverCreateContext) {
+    const config = this.#config(context);
+    const launchForRun = async (run: HarnessSessionContext) => {
+      assertEngineMayRun(this.kind, run);
+      const launch = await this.#launch(
+        config,
+        context.sourceId,
+        run.providerState,
+        run.environment,
+        run.workspacePath,
+      );
+      if (this.#options.kind !== "acp")
+        await checkInstalledVersion(launch, this.#options.kind, run.signal);
+      return this.kind === "fx" ? fxLaunch(launch, run.modelSelection) : launch;
+    };
+    return new AcpHarnessAdapter(context.instanceId, {
+      engineLabel: config.agent,
+      capabilities: this.capabilities,
+      forSession: async (run) => {
+        assertEngineMayRun(this.kind, run);
+        const key = run.providerState.continuationKey;
+        let version = this.#versions.get(key) ?? (this.kind === "acp" ? undefined : 1);
+        // A Runner restart can restore an existing account without an inspection.
+        if (!version) {
+          const launch = await launchForRun(run);
+          version = await withAgent(
+            run.wrapProcessLaunch(launch),
+            run.signal,
+            preferredProtocol(config.integration),
+            async (_client, _info, result) => result,
+          );
+          this.#versions.set(key, version);
+        }
+        const kiro = config.integration === "kiro" ? new KiroSession() : undefined;
+        return {
+          policy: agentPolicy(config.integration, version, kiro),
+          hooks: agentHooks(config.integration, config.agent, kiro),
+        };
+      },
+      launch: ({ context: run }) => launchForRun(run),
+    });
+  }
+}

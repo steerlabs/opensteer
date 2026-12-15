@@ -123,6 +123,14 @@ describe("Host runtime wiring", () => {
           // An account has to name a source, and only the engine can say which
           // ones it drives. One that declares none has no account to seed.
           { driverKind: "opencode", readiness: "configured", sources: [] },
+          // No third-party agent is installed until someone picks one.
+          {
+            driverKind: "acp",
+            readiness: "runtime-check",
+            sources: [
+              { sourceId: "acp-registry", stateKinds: ["isolated"], fields: [{ required: true }] },
+            ],
+          },
           // An engine that runs the person's own install offers their sign-in
           // only where it is installed; without it the account is Opensteer's.
           {

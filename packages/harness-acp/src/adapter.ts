@@ -171,17 +171,27 @@ type PendingInteraction = { readonly root: boolean } & (
     }
 );
 
+/** Registry agents can negotiate a new protocol after updates. Stateful
+ * extension handlers live for exactly one ACP connection. */
+type AdapterOptions =
+  | AcpHarnessOptions
+  | (Omit<AcpHarnessOptions, "policy" | "hooks"> & {
+      forSession(
+        context: HarnessSessionContext,
+      ): Promise<Pick<AcpHarnessOptions, "hooks" | "policy">>;
+    });
+
 /** Shared process and native-session owner for ACP engine drivers. */
 export class AcpHarnessAdapter implements HarnessAdapter {
   readonly capabilities: AcpHarnessOptions["capabilities"];
   readonly instanceId: HarnessInstanceId;
   readonly #dependencies: Required<AcpHarnessDependencies>;
-  readonly #options: AcpHarnessOptions;
+  readonly #options: AdapterOptions;
   readonly #sessions: HarnessSessionRegistry<AcpHarnessSession>;
 
   constructor(
     instanceId: HarnessInstanceId,
-    options: AcpHarnessOptions,
+    options: AdapterOptions,
     dependencies: AcpHarnessDependencies = {},
   ) {
     this.capabilities = options.capabilities;
@@ -216,8 +226,12 @@ export class AcpHarnessAdapter implements HarnessAdapter {
     return this.#sessions.close();
   }
 
-  #open(context: HarnessSessionContext, mode: OpenMode): Promise<AcpHarnessSession> {
-    return AcpHarnessSession.open(this.#options, this.#dependencies, context, mode, (session) =>
+  async #open(context: HarnessSessionContext, mode: OpenMode): Promise<AcpHarnessSession> {
+    const options =
+      "forSession" in this.#options
+        ? { ...this.#options, ...(await this.#options.forSession(context)) }
+        : this.#options;
+    return AcpHarnessSession.open(options, this.#dependencies, context, mode, (session) =>
       this.#sessions.release(session),
     );
   }
@@ -1042,12 +1056,29 @@ class AcpHarnessSession implements HarnessSession {
     if (mode.type === "start") {
       snapshot = await this.#client.newSession(environment, this.#lifetime.signal);
     } else {
-      this.#replaying = this.#options.policy.resume.suppressReplay;
+      let resume = this.#options.policy.resume;
+      if (resume === "discover") {
+        const capabilities = inspection.agentCapabilities;
+        const sessions = capabilities.sessionCapabilities;
+        if (inspection.protocolVersion === 2 || (isRecord(sessions) && isRecord(sessions.resume))) {
+          resume = { method: "resume", suppressReplay: false };
+        } else if (capabilities.loadSession === true) {
+          resume = { method: "load", suppressReplay: true };
+        } else {
+          // The Host can reconstruct the thread from its portable history.
+          throw new OpensteerError({
+            code: harnessSessionBrokenFailureCode,
+            retryable: true,
+            message: "This ACP agent cannot reopen a previous session.",
+          });
+        }
+      }
+      this.#replaying = resume.suppressReplay;
       try {
         snapshot = await this.#client.resumeSession(
           mode.reference,
           environment,
-          this.#options.policy.resume,
+          resume,
           this.#lifetime.signal,
         );
       } catch (error) {
@@ -1087,13 +1118,16 @@ class AcpHarnessSession implements HarnessSession {
   async #configureSession(snapshot: AcpSessionSnapshot): Promise<void> {
     const signal = this.#lifetime.signal;
     const sessionId = snapshot.sessionId;
-    const modeId = this.#options.policy.accessModeIds[this.#context.accessMode];
-    if (snapshot.modes?.availableModes.some((mode) => mode.id === modeId)) {
+    const policy = this.#options.policy.model;
+    if (policy.type === "discovered") {
+      return policy.configure(this.#client, snapshot, this.#context, signal);
+    }
+    const modeId = this.#options.policy.accessModeIds?.[this.#context.accessMode];
+    if (modeId && snapshot.modes?.availableModes.some((mode) => mode.id === modeId)) {
       await this.#client.setMode(sessionId, modeId, signal);
     }
     const selection = this.#context.modelSelection;
     const modelId = selection.nativeModelId ?? selection.modelId;
-    const policy = this.#options.policy.model;
     if (policy.type === "set-model") {
       const effort = policy.effortOptionId ? selection.options[policy.effortOptionId] : undefined;
       await this.#client.setModel(

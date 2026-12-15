@@ -75,6 +75,11 @@ export type AcpPromptBlock =
 
 export interface AcpProtocolClient {
   readonly version: AcpProtocolVersion;
+  requestExtension?(
+    method: string,
+    params: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<unknown>;
   close(error?: unknown): void;
   initialize(options: {
     readonly capabilities: AcpClientCapabilities;
@@ -174,6 +179,41 @@ export function createAcpProtocolClient(options: {
     : createV2Client(options.process, options.handlers, options.stdout);
 }
 
+// Both SDKs discard unknown notifications. Copilot sends the parent of a
+// text delta in the extension notification immediately before the ACP chunk.
+function dispatchCopilotEvent(message: unknown, handlers: AcpProtocolHandlers): boolean {
+  if (
+    !isRecord(message) ||
+    "id" in message ||
+    (message.method !== "github.com/copilot/sessionEvent" &&
+      message.method !== "_github.com/copilot/sessionEvent") ||
+    !isRecord(message.params) ||
+    typeof message.params.sessionId !== "string"
+  )
+    return false;
+  handlers.update(message.params.sessionId, {
+    sessionUpdate: "github.com/copilot/sessionEvent",
+    event: message.params,
+  });
+  return true;
+}
+
+function authMethod(
+  id: string,
+  method: { readonly name: string; readonly _meta?: unknown },
+  type: unknown,
+) {
+  // Some agents (including codex-acp) advertise API keys as an ordinary
+  // agent method, with the actual input contract in extension metadata.
+  const environment = type === "env_var" || isRecord(objectOrEmpty(method._meta)["api-key"]);
+  return {
+    id,
+    name: method.name,
+    ...(type === "terminal" ? { terminal: true as const } : {}),
+    ...(environment ? { environment: true as const } : {}),
+  };
+}
+
 function createV1Client(
   process: SupervisedProcess,
   handlers: AcpProtocolHandlers,
@@ -208,10 +248,25 @@ function createV1Client(
     pendingPromptWrites,
     stdinSink.setNextWriteHook,
   );
+  // ACP v1's SDK decodes unknown auth variants as legacy login methods.
+  // Preserve the discriminator before decoding so an API key or shell flow
+  // can never be offered as a browser challenge.
+  const authTypes = new Map<string, string>();
   // SDK dispatch walks async handlers; project updates before a following RPC response can settle.
   const readable = stream.readable.pipeThrough(
     new TransformStream({
       transform(message, controller) {
+        if (
+          isRecord(message) &&
+          "result" in message &&
+          isRecord(message.result) &&
+          Array.isArray(message.result.authMethods)
+        ) {
+          for (const item of message.result.authMethods)
+            if (isRecord(item) && typeof item.id === "string" && typeof item.type === "string")
+              authTypes.set(item.id, item.type);
+        }
+        if (dispatchCopilotEvent(message, handlers)) return;
         if (
           isRecord(message) &&
           !("id" in message) &&
@@ -235,6 +290,8 @@ function createV1Client(
   const agent = connection.agent;
   return {
     version: 1,
+    requestExtension: (method, params, signal) =>
+      agent.request<unknown, unknown>(method, params, { cancellationSignal: signal }),
     close: (error) => connection.close(error),
     initialize: async (options) => {
       const response = (await withTimeout(
@@ -258,10 +315,9 @@ function createV1Client(
       return {
         agentCapabilities: objectOrEmpty(response.agentCapabilities),
         ...(response.agentInfo ? { agentInfo: response.agentInfo } : {}),
-        authMethods: (response.authMethods ?? []).map((method) => ({
-          id: method.id,
-          name: method.name,
-        })),
+        authMethods: (response.authMethods ?? []).map((method) =>
+          authMethod(method.id, method, authTypes.get(method.id)),
+        ),
         metadata: objectOrEmpty(response._meta),
         protocolVersion: response.protocolVersion,
       };
@@ -387,6 +443,13 @@ function createV2Client(
   );
   const connection = app.connect({
     ...rawStream,
+    readable: rawStream.readable.pipeThrough(
+      new TransformStream({
+        transform(message, controller) {
+          if (!dispatchCopilotEvent(message, handlers)) controller.enqueue(message);
+        },
+      }),
+    ),
     writable: observePromptWrites(
       rawStream.writable,
       acpV2.methods.agent.session.prompt,
@@ -405,7 +468,7 @@ function createV2Client(
           {
             protocolVersion: 2,
             info: options.info,
-            capabilities: options.capabilities.elicitation ? { elicitation: { form: {} } } : {},
+            capabilities: sharedCapabilities(options.capabilities),
             ...(options.metadata ? { _meta: { ...options.metadata } } : {}),
           },
           { cancellationSignal: options.signal },
@@ -420,10 +483,9 @@ function createV2Client(
       return {
         agentCapabilities: objectOrEmpty(response.capabilities),
         agentInfo: response.info,
-        authMethods: (response.authMethods ?? []).map((method) => ({
-          id: method.methodId,
-          name: method.name,
-        })),
+        authMethods: (response.authMethods ?? []).map((method) =>
+          authMethod(method.methodId, method, method.type),
+        ),
         metadata: objectOrEmpty(response._meta),
         protocolVersion: response.protocolVersion,
       };
@@ -639,6 +701,17 @@ function observePromptWrites<Message>(
   });
 }
 
+function sharedCapabilities(capabilities: AcpClientCapabilities) {
+  const elicitation = {
+    ...(capabilities.elicitation ? { form: {} } : {}),
+    ...(capabilities.urlElicitation ? { url: {} } : {}),
+  };
+  return {
+    ...(capabilities.metadata ? { _meta: { ...capabilities.metadata } } : {}),
+    ...(capabilities.elicitation || capabilities.urlElicitation ? { elicitation } : {}),
+  };
+}
+
 function v1Capabilities(capabilities: AcpClientCapabilities): acpV1.ClientCapabilities {
   return {
     ...(capabilities.fileSystem === "read-only"
@@ -646,7 +719,7 @@ function v1Capabilities(capabilities: AcpClientCapabilities): acpV1.ClientCapabi
       : {}),
     terminal: false,
     session: { configOptions: { boolean: {} } },
-    ...(capabilities.elicitation ? { elicitation: { form: {} } } : {}),
+    ...sharedCapabilities(capabilities),
   };
 }
 
@@ -686,8 +759,15 @@ function v2Block(block: AcpPromptBlock): acpV2.ContentBlock {
     : { type: "image", data: block.data, mimeType: block.mimeType };
 }
 
+// ACP moved models into configOptions. Some v1 agents still send the older state.
+const legacyModelState = z.object({
+  currentModelId: z.string(),
+  availableModels: z.array(z.object({ modelId: z.string(), name: z.string() })),
+});
 function v1Snapshot(response: acpV1.NewSessionResponse): AcpSessionSnapshot {
+  const legacy = legacyModelState.safeParse("models" in response ? response.models : undefined);
   return {
+    ...(legacy.success ? { legacyModels: legacy.data } : {}),
     configOptions: sessionOptions(response.configOptions ?? []),
     metadata: objectOrEmpty(response._meta),
     ...(response.modes
@@ -713,9 +793,7 @@ function v2Snapshot(
   };
 }
 
-function sessionOptions(
-  options: readonly (acpV1.SessionConfigOption | acpV2.SessionConfigOption)[],
-): readonly AcpSessionConfigOption[] {
+export function sessionOptions(options: readonly unknown[]): readonly AcpSessionConfigOption[] {
   return options.flatMap((rawOption): AcpSessionConfigOption[] => {
     const parsed = SessionConfigOptionSchema.safeParse(rawOption);
     if (!parsed.success) return [];
@@ -818,6 +896,7 @@ function elicitationRequest(
     message: request.message,
     ...(meta ? { meta } : {}),
     mode: request.mode,
+    ...(request.mode === "url" && typeof request.url === "string" ? { url: request.url } : {}),
     ...(request.mode === "form" ? { requestedSchema: request.requestedSchema } : {}),
     ...(sessionId ? { sessionId } : {}),
     ...(toolCallId ? { toolCallId } : {}),

@@ -476,7 +476,13 @@ export class ReconnectingHostConnection {
   /** The socket the Home accepted agent-stop notices on, and how to stop telling it. */
   /** The last agent-stop notice sent, settled whether or not it reached the Home. */
   /** The engines the current socket's hello advertised; see `recheckEngines`. */
-  #advertisedEngines: { readonly signature: string; readonly socket: WebSocket } | undefined;
+  #advertisedEngines:
+    | {
+        readonly signature: string;
+        readonly socket: WebSocket;
+        readonly supportsHarnessCatalogReconciled: boolean;
+      }
+    | undefined;
   /** The integrations descriptor the current socket's hello advertised; see `recheckIntegrations`. */
   #advertisedIntegrations: { readonly signature: string; readonly socket: WebSocket } | undefined;
   #integrationsRecheckTimer: ReturnType<typeof setTimeout> | undefined;
@@ -823,7 +829,11 @@ export class ReconnectingHostConnection {
     const runtime = this.#agents?.runtime;
     if (!advertised || !runtime || advertised.socket !== this.#socket) return;
     if (advertised.socket.readyState !== WebSocket.OPEN) return;
-    if (engineSignature(runtime.harnessDriverAvailability()) === advertised.signature) return;
+    const drivers = driversForHost(
+      runtime.harnessDriverAvailability(),
+      advertised.supportsHarnessCatalogReconciled,
+    );
+    if (engineSignature(drivers) === advertised.signature) return;
     const serving = this.#work;
     if (
       runtime.activeTriggerOccurrenceIds().length > 0 ||
@@ -1079,7 +1089,7 @@ export class ReconnectingHostConnection {
       throw new Error(runEventsUpdateReason);
     const supportsUsageWindowProviderIds = first.usageWindowProviderIds === true;
     const supportsHarnessCatalogReconciled = first.harnessCatalogReconciled === true;
-    const descriptor = await this.#descriptor(expiresAt, signal);
+    const descriptor = await this.#descriptor(expiresAt, signal, supportsHarnessCatalogReconciled);
     signal.throwIfAborted();
     if (Date.now() >= expiresAt) throw new Error("Host Runner challenge is expired");
     const proof = this.#proof(first, descriptor);
@@ -1148,7 +1158,7 @@ export class ReconnectingHostConnection {
     this.#reenroll = false;
     const advertisedDrivers = descriptor.modules.agents?.harnessDrivers;
     this.#advertisedEngines = advertisedDrivers
-      ? { signature: engineSignature(advertisedDrivers), socket }
+      ? { signature: engineSignature(advertisedDrivers), socket, supportsHarnessCatalogReconciled }
       : undefined;
     const advertisedIntegrations = descriptor.modules.integrations;
     this.#advertisedIntegrations = advertisedIntegrations
@@ -1178,10 +1188,14 @@ export class ReconnectingHostConnection {
   }
 
   /** Exactly the modules this process runs, and nothing it merely could run. */
-  async #descriptor(expiresAt: number, signal: AbortSignal): Promise<RunnerDescriptor> {
+  async #descriptor(
+    expiresAt: number,
+    signal: AbortSignal,
+    supportsHarnessCatalogReconciled: boolean,
+  ): Promise<RunnerDescriptor> {
     const agents = this.#agents;
     const bridge = this.#browserBridge;
-    const [harnessDrivers, browserCapabilities, facts] = await withTimeout(
+    const [allDrivers, browserCapabilities, facts] = await withTimeout(
       Promise.all([
         agents ? agents.runtime.harnessDrivers() : [],
         bridge ? new LocalBrowserRuntimeBridge(bridge).capabilities() : {},
@@ -1190,6 +1204,7 @@ export class ReconnectingHostConnection {
       Math.min(handshakeTimeoutMs, expiresAt - Date.now()),
       { signal, timeoutError: () => new Error("Runner capability probes timed out") },
     );
+    const harnessDrivers = driversForHost(allDrivers, supportsHarnessCatalogReconciled);
     const deviceFacts = facts?.deviceFacts;
     if (this.#shellModule?.descriptor.platform === "darwin") this.#fullDiskAccess = facts?.fda;
     this.#deviceFactsAppliedGeneration = ++this.#deviceFactsGeneration;
@@ -3823,6 +3838,17 @@ export async function waitForRunnerReconnect(
 }
 
 /** What the Host would see change in a driver advertisement when a CLI appears or goes. */
+// Older Homes seed an empty account for every advertised driver, even when
+// its sources require an agent ID. Use the same view on hello and recheck.
+function driversForHost<T extends HarnessDriverAvailability>(
+  drivers: readonly T[],
+  supportsHarnessCatalogReconciled: boolean,
+): readonly T[] {
+  return supportsHarnessCatalogReconciled
+    ? drivers
+    : drivers.filter(({ driverKind }) => driverKind !== "acp");
+}
+
 function engineSignature(drivers: readonly HarnessDriverAvailability[]): string {
   return JSON.stringify(
     drivers.map(({ driverKind, readiness, sources }) => [

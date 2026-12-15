@@ -26,9 +26,9 @@ or phone.
   sign-in to use your browser profiles, Mac apps, phones, plugins and tasks.
   A Home serves MCP over Streamable HTTP at `<home-origin>/mcp`; clients discover sign-in from
   there. See [Connecting an agent](docs/connecting-an-agent.md).
-- **Coding agents.** Claude Code, Codex, Cursor, Grok, OpenCode, Pi, Antigravity and Muse Code,
-  signed in with the subscriptions you already have, plus models on your own hardware. See
-  [AI engines](docs/ai-engines.md).
+- **Coding agents.** Run Claude Code, Codex, Cursor, Grok, OpenCode, Pi, Antigravity, Muse Code,
+  Kiro and fx. Add GitHub Copilot CLI or another agent through the ACP Registry, or register
+  a local ACP command. See [AI engines](docs/ai-engines.md).
 - **Real browser.** Signed-in browser profiles on your Home. Approve a site to copy its
   sign-in from Chrome into Opensteer.
 - **Desktop apps and phones.** Drive approved Mac apps, an Android Agent Phone, or an iPhone screen

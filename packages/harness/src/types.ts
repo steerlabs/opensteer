@@ -800,6 +800,8 @@ export type HarnessInspectionResult =
       readonly connections?: readonly HarnessObservedConnection[];
       readonly setupMethods?: readonly HarnessSetupMethod[];
       readonly status: "unavailable";
+      /** Inspection found a previously prepared installation missing or damaged. */
+      readonly retryPreparation?: true;
     };
 
 /** A provider-owned sign-in flow that can be completed outside the Runner. */
@@ -865,6 +867,11 @@ export interface HarnessDriver {
    * the product cannot keep.
    */
   readonly accessModes: readonly ThreadAccessMode[];
+  /** Installed engines may advertise additional modes confirmed by a local CLI probe. */
+  probeAccessModes?(
+    environment: Readonly<Record<string, string>>,
+    signal: AbortSignal,
+  ): Promise<readonly ThreadAccessMode[]>;
   /**
    * True only when this engine's own command sandbox deterministically blocks
    * Unix domain sockets outside `full-access` (so probing or provisioning SSH
@@ -907,10 +914,10 @@ export interface HarnessDriver {
   /** One-time, potentially slow preparation required before inspection or use. */
   preparationKey?(context: HarnessPreparationContext): string;
   /**
-   * Fast synchronous/disk check that returns `true` when preparation is already complete
-   * on disk so inspection can proceed immediately without entering `"preparing"`.
+   * Return true for a ready install, false when preparation must finish first,
+   * or "refresh" to keep the working install available during a tracked update.
    */
-  tryPrepareFast?(context: HarnessPreparationContext): Promise<boolean>;
+  tryPrepareFast?(context: HarnessPreparationContext): Promise<boolean | "refresh">;
   prepare?(context: HarnessPreparationContext): Promise<void>;
   inspect?(context: HarnessInspectionContext): Promise<HarnessInspectionResult>;
   create(context: HarnessDriverCreateContext): Promise<HarnessAdapter>;

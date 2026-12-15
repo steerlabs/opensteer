@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,6 +26,23 @@ function node(script: string, options: Partial<Parameters<typeof spawnSupervised
     executable: process.execPath,
     ...options,
   } as Parameters<typeof spawnSupervised>[0]);
+}
+
+function waitForProcessState(pid: number, state: "T" | "Z") {
+  // Linux can finish reaping the other threads in less time than it takes
+  // to start ps. Read the leader's state directly while that window is open.
+  if (process.platform === "linux") {
+    const file = `/proc/${String(pid)}/stat`;
+    const start = performance.now();
+    while (performance.now() - start < 100) {
+      const stat = readFileSync(file, "utf8");
+      if (stat[stat.lastIndexOf(")") + 2] === state) return;
+    }
+  }
+  return vi.waitFor(() => {
+    const status = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+    expect(status.trimStart()[0]).toBe(state);
+  });
 }
 
 describe("spawnSupervised", () => {
@@ -116,12 +133,11 @@ describe("spawnSupervised", () => {
       const targetPid = Number(printed.trim());
       process.kill(supervisorPid, "SIGSTOP");
       try {
+        // SIGSTOP is asynchronous. The supervisor must be stopped before the
+        // target exits or it can reap the target before we observe it.
+        await waitForProcessState(supervisorPid, "T");
         process.kill(targetPid, "SIGKILL");
-        await vi.waitFor(() =>
-          expect(
-            execFileSync("ps", ["-o", "stat=", "-p", String(targetPid)], { encoding: "utf8" }),
-          ).toMatch(/^Z/u),
-        );
+        await waitForProcessState(targetPid, "Z");
         runningSupervisedProcesses()
           .find(({ pid }) => pid === supervisorPid)
           ?.control("force");
@@ -175,12 +191,9 @@ describe("spawnSupervised", () => {
         for await (const chunk of busy.stdout) if (String(chunk).includes("busy")) break;
         process.kill(supervisorPid, "SIGSTOP");
         try {
+          await waitForProcessState(supervisorPid, "T");
           process.kill(targetPid, "SIGKILL");
-          await vi.waitFor(() =>
-            expect(
-              execFileSync("ps", ["-o", "stat=", "-p", String(targetPid)], { encoding: "utf8" }),
-            ).toMatch(/^Z/u),
-          );
+          await waitForProcessState(targetPid, "Z");
           stillDying = threads().length > 0;
           runningSupervisedProcesses()
             .find(({ pid }) => pid === supervisorPid)

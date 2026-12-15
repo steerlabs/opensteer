@@ -12,7 +12,7 @@ import type {
   ToolIdentity,
 } from "@opensteer/core";
 
-import type { AcpPromptResult } from "./protocol.js";
+import type { AcpPromptResult, AcpProtocolClient } from "./protocol.js";
 
 export type AcpElicitationContentValue = string | number | boolean | string[];
 
@@ -28,6 +28,7 @@ export interface AcpElicitationRequest {
   readonly message: string;
   readonly meta?: Readonly<Record<string, unknown>>;
   readonly mode: string;
+  readonly url?: string;
   readonly requestedSchema?: unknown;
   readonly sessionId?: string;
   readonly toolCallId?: string;
@@ -54,6 +55,8 @@ export interface AcpClientInfo {
 
 export interface AcpClientCapabilities {
   readonly elicitation: boolean;
+  readonly urlElicitation?: boolean;
+  readonly metadata?: Readonly<Record<string, unknown>>;
   readonly fileSystem: "none" | "read-only";
   readonly terminal: false;
 }
@@ -79,13 +82,23 @@ export interface AcpSessionPolicy {
   readonly clientCapabilities: AcpClientCapabilities;
   readonly initializeDeadlineMs: number;
   readonly eagerAuthentication: boolean;
-  readonly resume: AcpResumePolicy;
+  /** Registry commands choose load or resume from the current initialize response. */
+  readonly resume: AcpResumePolicy | "discover";
   readonly cancel: AcpCancelPolicy;
   readonly initializeMetadata?: Readonly<Record<string, unknown>>;
-  readonly accessModeIds: Readonly<Record<ThreadAccessMode, string>>;
+  readonly accessModeIds?: Readonly<Record<ThreadAccessMode, string>>;
   /** When set to `"prompt"`, mid-turn steers send a follow-up `session/prompt` onto the active session. */
   readonly steering?: "prompt";
   readonly model:
+    | {
+        readonly type: "discovered";
+        readonly configure: (
+          client: AcpProtocolClient,
+          snapshot: AcpSessionSnapshot,
+          context: HarnessSessionContext,
+          signal: AbortSignal,
+        ) => Promise<void>;
+      }
     | {
         readonly type: "set-model";
         readonly effortOptionId?: string;
@@ -287,7 +300,12 @@ export interface AcpHarnessOptions {
 export interface AcpInspectionSnapshot {
   readonly agentCapabilities: Readonly<Record<string, unknown>>;
   readonly agentInfo?: { readonly name: string; readonly version: string };
-  readonly authMethods: readonly { readonly id: string; readonly name: string }[];
+  readonly authMethods: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly terminal?: boolean;
+    readonly environment?: boolean;
+  }[];
   readonly metadata: Readonly<Record<string, unknown>>;
   readonly protocolVersion: number;
 }
@@ -295,6 +313,10 @@ export interface AcpInspectionSnapshot {
 export interface AcpSessionSnapshot {
   readonly configOptions: readonly AcpSessionConfigOption[];
   readonly metadata: Readonly<Record<string, unknown>>;
+  readonly legacyModels?: {
+    readonly currentModelId: string;
+    readonly availableModels: readonly { readonly modelId: string; readonly name: string }[];
+  };
   readonly modes?: {
     readonly currentModeId: string;
     readonly availableModes: readonly { readonly id: string; readonly name: string }[];

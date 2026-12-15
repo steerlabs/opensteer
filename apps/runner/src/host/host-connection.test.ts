@@ -3050,6 +3050,36 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     },
   );
 
+  it.each([false, true])(
+    "advertises configurable ACP accounts only to compatible Homes (reconciliation support %s)",
+    async (supported) => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      const host = await fakeAgentsHost(supported ? { harnessCatalogReconciled: true } : {});
+      const runner = engineRecheckRunner(host.url, () => true);
+      const drivers = await runner.runtime.harnessDrivers();
+      const acp = { ...drivers[0]!, driverKind: HarnessIdSchema.parse("acp") };
+      const all = [...drivers, acp];
+      vi.spyOn(runner.runtime, "harnessDrivers").mockResolvedValue(all);
+      vi.spyOn(runner.runtime, "harnessDriverAvailability").mockReturnValue(all);
+      const abort = new AbortController();
+      const running = runner.connection.run(abort.signal);
+      try {
+        await host.until(() => host.attaches.length === 1, "the first connection");
+        expect(host.hellos[0]).toEqual(supported ? all : drivers);
+        runner.connection.recheckEngines();
+        vi.advanceTimersByTime(1_000);
+        await host.until(() => host.heartbeats(1) === 1, "a heartbeat on the same connection");
+        expect(host.hellos).toHaveLength(1);
+      } finally {
+        abort.abort();
+        await running;
+        await runner.runtime.close();
+        await host.close();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("never reconnects while its engines are unchanged, and re-advertises one installed since its hello with its Runs held", async () => {
     // Only the heartbeat's interval is faked, so each heartbeat is one the test sends.
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });

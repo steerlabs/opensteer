@@ -42,6 +42,20 @@ export interface QualifiedEngine {
 type QualificationAccount = Omit<QualifiedEngine, "executable" | "label">;
 
 export const qualificationAccounts = {
+  kiro: {
+    driverKind: "kiro",
+    sourceId: "kiro",
+    stateKind: "ambient",
+    signInGuidance: "Run kiro-cli login.",
+  },
+  fx: { driverKind: "fx", sourceId: "fx", stateKind: "ambient", signInGuidance: "Run fx login." },
+  acp: {
+    driverKind: "acp",
+    sourceId: "acp-registry",
+    stateKind: "isolated",
+    apiKey: { methodId: "api-key", variable: "OPENSTEER_TEST_ACP_GEMINI_API_KEY" },
+    signInGuidance: "Set OPENSTEER_TEST_ACP_GEMINI_API_KEY for the Gemini CLI ACP qualification.",
+  },
   antigravity: {
     apiKey: { methodId: "gemini-api-key", variable: "GEMINI_API_KEY" },
     driverKind: "antigravity",
@@ -183,19 +197,21 @@ export function qualificationModel<
 }
 
 export function qualificationAccount(engine: QualifiedEngine) {
+  const config: Record<string, string> =
+    engine.driverKind === "acp" ? { agent: "gemini", keyVariable: "GEMINI_API_KEY" } : {};
   const key = engine.apiKey ? process.env[engine.apiKey.variable] : undefined;
   // The person's own CLI only ever runs on the person's own sign-in.
   if (engine.executable !== "installed" && engine.apiKey && key) {
     return {
       apiKey: { methodId: engine.apiKey.methodId, value: key },
-      config: {},
+      config,
       driverKind: engine.driverKind,
       sourceId: engine.sourceId,
       stateKind: "isolated" as const,
     };
   }
   return {
-    config: {},
+    config,
     driverKind: engine.driverKind,
     sourceId: engine.sourceId,
     stateKind: engine.stateKind,

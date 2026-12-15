@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
+  accountFieldProblem,
   addAccountAddressField,
   addAccountChoice,
   addAccountComplete,
@@ -9,6 +10,7 @@ import {
   type AddAccountChoice,
 } from "@opensteer/client/host";
 import type { HarnessSourceDescriptor, HarnessSourceField } from "@opensteer/protocol";
+import { acpAgents } from "@opensteer/core";
 import { Dialog } from "../../dialog.js";
 
 /**
@@ -54,6 +56,7 @@ export function AddAccountDialog({
   const trimmed = (field: HarnessSourceField) => (values[field.id] ?? "").trim();
   const complete = source !== undefined && addAccountComplete(source, values);
   const address = addAccountAddressField(source);
+  const registry = source?.sourceId === "acp-registry";
   const server = source?.kind === "compatible-endpoint";
   const set = (id: string, value: string) => setValues((current) => ({ ...current, [id]: value }));
 
@@ -76,7 +79,7 @@ export function AddAccountDialog({
             form="add-account-form"
             type="submit"
           >
-            {server ? "Connect" : "Continue"}
+            {registry ? "Install agent" : server ? "Connect" : "Continue"}
           </button>
         </>
       }
@@ -117,10 +120,18 @@ export function AddAccountDialog({
         ) : source?.detail ? (
           <p className="field__hint">{source.detail}</p>
         ) : null}
+        {registry ? (
+          <datalist id="acp-agents">
+            {acpAgents.map(({ id, name }) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </datalist>
+        ) : null}
         {source?.fields.map((field) => {
           const shown = touched.has(field.id) && trimmed(field) !== "";
-          const problem =
-            field.kind === "url" && shown ? serverAddressProblem(trimmed(field)) : null;
+          const problem = shown ? accountFieldProblem(source, field, trimmed(field)) : null;
           const hint =
             problem ??
             (server && field === address
@@ -153,6 +164,7 @@ export function AddAccountDialog({
                 </select>
               ) : (
                 <input
+                  list={registry && field.id === "agent" ? "acp-agents" : undefined}
                   aria-invalid={problem !== null}
                   autoFocus={
                     source.fields.find((first) => first.kind !== "select")?.id === field.id
@@ -163,9 +175,9 @@ export function AddAccountDialog({
                   id={`add-account-${field.id}`}
                   inputMode={field.kind === "url" ? "url" : "text"}
                   onBlur={() => {
-                    if (field.kind !== "url" || trimmed(field) === "") return;
+                    if (trimmed(field) === "") return;
                     setTouched((current) => new Set(current).add(field.id));
-                    if (serverAddressProblem(trimmed(field)) === null)
+                    if (field.kind === "url" && serverAddressProblem(trimmed(field)) === null)
                       set(field.id, normalizeServerAddress(trimmed(field)));
                   }}
                   onChange={(event) => set(field.id, event.target.value)}

@@ -102,6 +102,17 @@ describe("installed Claude executable", () => {
     expect(result.detail).toContain("1.0.0");
     expect(result.detail).toContain("2.1.294");
   });
+  it("rechecks a version manager launcher when its target changes", async () => {
+    const { executable } = await cli();
+    await writeFile(executable, '#!/bin/sh\necho "$CLI_VERSION (Claude Code)"\n');
+    expect((await inspectClaudeExecutable(executable, { CLI_VERSION: "1.0.0" })).status).toBe(
+      "unsupported",
+    );
+    expect(await inspectClaudeExecutable(executable, { CLI_VERSION: "2.1.295" })).toMatchObject({
+      status: "available",
+      version: "2.1.295",
+    });
+  });
   it("returns each symlink caller's live path instead of a cached deleted alias (M4)", async () => {
     const { root, executable } = await cli("2.1.295");
     const aliasOne = join(root, "claude-alias-1");

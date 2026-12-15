@@ -186,7 +186,13 @@ export class EngineInstallationResolver {
     const executable = await realpath(visibleExecutable).catch(() => visibleExecutable);
     const statKey = await versionCacheKey(executable, facts.version.args);
     const cached = this.#cache.get(visibleExecutable);
-    if (cached && cached.expiresAt > this.#now() && cached.statKey === statKey) return cached.value;
+    if (
+      cached &&
+      cached.expiresAt > this.#now() &&
+      cached.statKey === statKey &&
+      meetsMinimumVersion(cached.value.descriptor.version, facts.minimumVersion)
+    )
+      return cached.value;
     const version = await this.#readVersion(visibleExecutable, executable, facts, signal);
     const ownership = await this.#ownership(visibleExecutable, executable, facts, signal);
     // The latest release is optional: without it the person can still run the updater.
@@ -227,7 +233,8 @@ export class EngineInstallationResolver {
       },
       ...(plan ? { plan } : {}),
     };
-    this.#cache.set(visibleExecutable, { expiresAt: this.#now() + hourMs, statKey, value });
+    if (!belowMinimum)
+      this.#cache.set(visibleExecutable, { expiresAt: this.#now() + hourMs, statKey, value });
     return value;
   }
 
@@ -253,9 +260,15 @@ export class EngineInstallationResolver {
     if (statKey) {
       this.#trackVersionKey(visibleExecutable, executable, statKey);
       const hit = this.#versionMemoryCache.get(statKey) ?? this.#versionCache?.get(statKey);
-      if (hit) {
+      // An unchanged version-manager shim may now launch a newer target.
+      // Ignore unsupported results left by earlier Runner releases as well.
+      if (hit && meetsMinimumVersion(hit, facts.minimumVersion)) {
         this.#versionMemoryCache.set(statKey, hit);
         return hit;
+      }
+      if (hit) {
+        this.#versionMemoryCache.delete(statKey);
+        this.#versionCache?.delete?.(statKey);
       }
     }
     const result = await this.#runInspection(
@@ -267,7 +280,7 @@ export class EngineInstallationResolver {
     const match = facts.version.pattern.exec(`${result.stdout}\n${result.stderr}`);
     if (result.code !== 0 || !match?.[1])
       throw new Error(`Could not read ${facts.executableName} version`);
-    if (statKey) {
+    if (statKey && meetsMinimumVersion(match[1], facts.minimumVersion)) {
       this.#versionMemoryCache.set(statKey, match[1]);
       this.#versionCache?.set(statKey, match[1]);
     }

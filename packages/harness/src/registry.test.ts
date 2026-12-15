@@ -1047,6 +1047,54 @@ describe("HarnessRegistry choosing among copies of the person's CLI", () => {
     );
   });
 
+  it("reuses access mode probes across reconnects and rechecks a changed installation", async () => {
+    const registry = new HarnessRegistry();
+    const installed = engine({ "/bin/first": "0.160.0", "/bin/new": "0.169.0" }, "all");
+    let path = "/bin/first";
+    const probe = vi.fn(async () => ["approval-required", "full-access"] as const);
+    const probing = { ...shipped, probeAccessModes: probe };
+    registry.registerDriver(
+      probing,
+      { status: "runtime-check" },
+      {
+        ...installed.engine,
+        copies: () => [path],
+        create: () => probing,
+      },
+    );
+    const read = () =>
+      registry.advertisedAccessModes(driverKind, async () => ({}), new AbortController().signal);
+    try {
+      expect(await read()).toEqual(["approval-required", "full-access"]);
+      await read();
+      expect(probe).toHaveBeenCalledTimes(1);
+      path = "/bin/new";
+      probe.mockRejectedValueOnce(new Error("status timed out"));
+      expect(await read()).toEqual(shipped.accessModes);
+      expect(await read()).toEqual(shipped.accessModes);
+      expect(probe).toHaveBeenCalledTimes(2);
+    } finally {
+      await registry.close();
+    }
+  });
+
+  it("picks up an upgraded target behind the same previously unsupported launcher", async () => {
+    const registry = new HarnessRegistry();
+    const versions = { "/bin/wrapper": "0.100.0" };
+    const installed = engine(versions, "ambient");
+    registry.registerDriver(shipped, { status: "runtime-check" }, installed.engine);
+    registry.configureInstance(ambient);
+    expect(await registry.installationNotice(driverKind)).toContain("too old");
+    versions["/bin/wrapper"] = "0.160.0";
+    expect(await registry.installationNotice(driverKind)).toBeUndefined();
+    await expect(
+      inspect(registry, ambient, undefined, ambientProviderState),
+    ).resolves.toMatchObject({
+      models: [{ displayName: "Installed at /bin/wrapper" }],
+    });
+    await registry.close();
+  });
+
   it("keeps the copy the person's terminal runs when Opensteer has none of its own", async () => {
     const registry = new HarnessRegistry();
     const installed = engine(
@@ -1093,6 +1141,67 @@ describe("HarnessRegistry with an installed engine missing", () => {
 });
 
 describe("HarnessRegistry tryPrepareFast close lifecycle", () => {
+  it("retires a shared update when the last account joins its replacement", async () => {
+    const registry = new HarnessRegistry();
+    const second = { ...definition, id: createId("harnessInstance") };
+    let key = "first";
+    const updates: AbortSignal[] = [];
+    registry.registerDriver(
+      driver({
+        preparationKey: () => key,
+        tryPrepareFast: async () => "refresh" as const,
+        prepare: async ({ signal }) => {
+          updates.push(signal);
+          await new Promise<void>((resolve) =>
+            signal.addEventListener("abort", () => resolve(), { once: true }),
+          );
+        },
+        inspect: async () => ({ models: [model], status: "ready" }),
+      }),
+      { status: "runtime-check" },
+    );
+    registry.configureInstance(definition);
+    registry.configureInstance(second);
+    try {
+      await inspect(registry, definition);
+      await inspect(registry, second);
+      expect(updates).toHaveLength(1);
+      key = "next";
+      await inspect(registry, definition);
+      expect(updates[0]?.aborted).toBe(false);
+      await inspect(registry, second);
+      expect(updates.map((signal) => signal.aborted)).toEqual([true, false]);
+    } finally {
+      await registry.close();
+    }
+  });
+
+  it("keeps a usable install ready while refreshing and cancels its update on close", async () => {
+    const started = Promise.withResolvers<AbortSignal>();
+    const registry = new HarnessRegistry();
+    registry.registerDriver(
+      driver({
+        tryPrepareFast: async () => "refresh" as const,
+        prepare: async ({ signal }) => {
+          started.resolve(signal);
+          await new Promise<void>((resolve) =>
+            signal.addEventListener("abort", () => resolve(), { once: true }),
+          );
+        },
+        inspect: async () => ({ models: [model], status: "ready" as const }),
+      }),
+      { status: "runtime-check" },
+    );
+    registry.configureInstance(definition);
+    try {
+      expect(await inspect(registry)).toMatchObject({ status: "ready" });
+      expect((await started.promise).aborted).toBe(false);
+      expect(await inspect(registry)).toMatchObject({ status: "ready" });
+    } finally {
+      await registry.close();
+    }
+    expect((await started.promise).aborted).toBe(true);
+  });
   it("aborts and awaits tryPrepareFast on close() without calling inspect() afterward", async () => {
     const started = Promise.withResolvers<AbortSignal>();
     const release = Promise.withResolvers<boolean>();
