@@ -420,7 +420,7 @@ a.update-line__source:hover {
   font-size: inherit;
 }
 
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .update-line__toggle {
     min-height: var(--touch-target);
   }
@@ -526,7 +526,7 @@ a.update-line__source:hover {
   }
 }
 
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .composer--conversation .composer__input {
     min-height: var(--touch-target);
     font-size: var(--text-input);
@@ -541,12 +541,12 @@ a.update-line__source:hover {
   }
 
   .message-disclosure {
-    min-width: 44px;
-    min-height: 44px;
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
   }
 
   .typing__body--opens {
-    height: 44px;
+    height: var(--touch-target);
   }
 }
 

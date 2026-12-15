@@ -133,7 +133,7 @@
 }
 
 /* Nothing to point at: controls grow to a fingertip. */
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .surface-menu,
   .chat-toggle .icon-btn {
     min-height: var(--touch-target);
@@ -1059,7 +1059,7 @@ button.surface-chip:hover {
 
 /* Fingers: chips grow to a size a thumb can land on; the chips stay one
    height, the "+N" with them. */
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .surface-chip {
     height: var(--touch-target);
     min-height: var(--touch-target);

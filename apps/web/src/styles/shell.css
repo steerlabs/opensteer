@@ -966,10 +966,10 @@ html.sidebar-drawer-open body {
   font-weight: var(--weight-heavy);
 }
 
-/* A finger needs the app's 44px target, so touch screens get fewer columns. */
-@media (any-pointer: coarse) {
+/* Use fewer columns when touch is primary. */
+@media (pointer: coarse) {
   .workspace-icon-picker__grid {
-    grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(var(--touch-target), 1fr));
   }
 }
 

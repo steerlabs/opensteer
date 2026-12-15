@@ -771,7 +771,7 @@ async function shot(page: Page, file: string) {
 
 const slug = (text: string) => text.replace(/[^a-z0-9]+/giu, "-").toLowerCase();
 
-/** A frameless window like the app's, on the mock web, that never reaches the network. */
+/** Mirror desktopWindowChromeOptions("darwin") on the mock web, without network access. */
 const electronMain = `
 const { app, BrowserWindow, session } = require("electron");
 const origin = process.env.OPENSTEER_WINDOW_DRAG_ORIGIN;
@@ -784,8 +784,8 @@ app.whenReady().then(() => {
     width: ${wide.width},
     height: ${wide.height},
     useContentSize: true,
-    titleBarStyle: "hidden",
-    trafficLightPosition: { x: 18, y: 18 },
+    titleBarStyle: "hiddenInset",
+    trafficLightPosition: { x: 16, y: 18 },
     show: false,
   });
   // Shown, so the window has regions, but never seen.

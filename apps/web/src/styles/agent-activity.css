@@ -494,7 +494,7 @@
 }
 
 /* Below 16px, mobile Safari zooms the page to a field; the copy follows. */
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .waiting-edit__bubble {
     font-size: var(--text-input);
     line-height: 1.4;

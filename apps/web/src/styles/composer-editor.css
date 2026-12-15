@@ -156,7 +156,7 @@ img.ProseMirror-separator {
   caret-color: var(--ember);
 }
 
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .waiting-edit--card .waiting-edit__field {
     font-size: var(--text-input);
     line-height: 1.4;
