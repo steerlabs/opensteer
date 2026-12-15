@@ -685,6 +685,29 @@ describe("account completion", () => {
     },
   );
 
+  it("still offers a key when a new account can already run free models", async () => {
+    const test = fixture({
+      catalogStatus: "ready",
+      setupMethods: [
+        {
+          kind: "secret-input",
+          methodId: "api-key",
+          label: "API key",
+          inputLabel: "OpenCode Zen API key",
+          connectionSlot: "primary",
+        },
+      ],
+      authentication: {
+        status: "pending",
+        challenge: { kind: "secret-input", inputLabel: "OpenCode Zen API key" },
+      },
+    });
+    await flush();
+    expect([...test.attempts]).toEqual(["api-key"]);
+    expect(test.flow.getState()).toMatchObject({ kind: "signing-in", methodId: "api-key" });
+    await test.flow.cancel();
+  });
+
   it("honors a specific method even if a new account reports that slot connected", async () => {
     const test = fixture({
       catalogStatus: "ready",

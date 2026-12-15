@@ -736,16 +736,18 @@ export function startAccountSignIn({
     } else if (
       target.kind === "create" &&
       current.status === "ready" &&
-      // An engine can offer reauthentication even when already connected.
-      // Adding it should not restart sign-in unless a method was requested.
+      // Skip redundant sign-in for a connected account. A key may still
+      // unlock paid models on a free account, so keep that choice available.
       (current.setupMethods.length === 0 ||
         (!selectMethod &&
-          current.setupMethods.every((method) =>
-            current.connections.some(
-              (connection) =>
-                connection.status === "connected" &&
-                connection.connectionSlot === method.connectionSlot,
-            ),
+          current.setupMethods.every(
+            (method) =>
+              method.kind !== "secret-input" &&
+              current.connections.some(
+                (connection) =>
+                  connection.status === "connected" &&
+                  connection.connectionSlot === method.connectionSlot,
+              ),
           )))
     ) {
       finish();

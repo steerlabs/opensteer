@@ -16,7 +16,7 @@ import {
   type ExecutionStatus,
 } from "./model-catalog.js";
 import { modelSettings, type ModelSetting } from "./model-options.js";
-import type { ThreadPlacementOption } from "./thread-placement.js";
+import { automaticallyRunnable, type ThreadPlacementOption } from "./thread-placement.js";
 
 /**
  * The execution menu every client draws: the person's AIs (a side list on a
@@ -221,13 +221,14 @@ function listedAccount(
 ): ThreadPlacementOption | null {
   const find = (ref: { environmentId: string; harnessInstanceId: string } | null | undefined) =>
     ref ? engine.accounts.find((candidate) => samePlacement(candidate, ref)) : undefined;
-  const lastUsed = history.map(find).find((candidate) => candidate?.available);
+  const chosen = find(anchor) ?? history.map(find).find((candidate) => candidate?.available);
+  if (chosen) return chosen;
+  // Match the Home's defaults, while keeping manual retries available.
+  const eligible = engine.accounts.filter(automaticallyRunnable);
+  const choices = eligible.length
+    ? eligible
+    : engine.accounts.filter((account) => account.available);
   return (
-    find(anchor) ??
-    lastUsed ??
-    engine.accounts.find((candidate) => candidate.available && candidate.defaultAccount) ??
-    engine.accounts.find((candidate) => candidate.available) ??
-    engine.accounts[0] ??
-    null
+    choices.find((account) => account.defaultAccount) ?? choices[0] ?? engine.accounts[0] ?? null
   );
 }

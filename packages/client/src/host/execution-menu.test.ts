@@ -69,6 +69,21 @@ describe("execution menu", () => {
     expect(menu.current?.model.modelId).toBe("gpt-6.1-terra");
   });
 
+  it("shows an eligible alternative to a refused default without overriding a person's choice", () => {
+    const refused = { ...codexPro, automaticEligible: false };
+    const other = { ...codexPro, harnessInstanceId: "second", defaultAccount: false };
+    const input = {
+      browsing: "codex",
+      history: [],
+      placements: [refused, other],
+      selection: null,
+    };
+    expect(executionMenu(input).account).toBe(other);
+    expect(executionMenu({ ...input, selection: onTerra }).account).toBe(refused);
+    expect(executionMenu({ ...input, history: [onTerra] }).account).toBe(refused);
+    expect(executionMenu({ ...input, placements: [refused] }).account).toBe(refused);
+  });
+
   it("keeps an account that can no longer run as the one shown, so its reason and fix are what the person sees", () => {
     const signedOut = {
       ...codexPro,
