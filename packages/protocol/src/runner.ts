@@ -2036,6 +2036,8 @@ export const RunnerChallengeSchema = z.object({
   runEventsVersion: z.number().int().positive().optional(),
   /** Advertised by Hosts whose strict catalog schema accepts `usage.windows[].providerIds`. */
   usageWindowProviderIds: z.literal(true).optional(),
+  /** Advertised by Hosts whose strict `runner.harness-catalog` schema accepts `reconciled`. */
+  harnessCatalogReconciled: z.literal(true).optional(),
   /**
    * Kept for 0.1.808: advertised by Hosts that read `confirmed` on `runner.integrations.mcp.closed`.
    * A Runner sends `confirmed` only to one of them; a 0.1.808 Home's strict schema refuses it.
@@ -2438,6 +2440,8 @@ export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({
     ...fencedMessageBase,
     catalogs: z.array(HarnessInstanceCatalogSchema).max(maxHarnessInstancesPerEnvironment),
+    /** Present on `host.reconcile-harnesses` replies when the Host advertised `harnessCatalogReconciled`. */
+    reconciled: z.boolean().optional(),
     requestId: CorrelationIdSchema,
     type: z.literal("runner.harness-catalog"),
   }),

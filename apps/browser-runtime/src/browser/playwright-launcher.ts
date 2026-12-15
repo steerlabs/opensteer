@@ -48,9 +48,9 @@ import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { ChildProcess, execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access } from "node:fs/promises";
+import { access, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import {
@@ -175,6 +175,8 @@ interface PlaywrightChromiumLauncherOptions {
   tabLifecycleProbeMs?: number;
   onNativeOpenTiming?: (timing: NativeProfileOpenTiming) => void;
   probePasskeys?: boolean;
+  /** Optional path to persist stat-fingerprinted passkey capability probes across restarts. */
+  passkeyProbeCachePath?: string;
   args?: readonly string[];
   chromiumSandbox: boolean;
   environment?: Readonly<NodeJS.ProcessEnv>;
@@ -334,6 +336,7 @@ export class PlaywrightChromiumLauncher implements BrowserLauncher {
   private readonly onNativeOpenTiming: ((timing: NativeProfileOpenTiming) => void) | undefined;
   private readonly tabLifecycleProbeMs: number;
   private readonly probePasskeys: boolean;
+  private readonly passkeyProbeCachePath: string | undefined;
   private securityStateAvailable = false;
   get passkeys(): 1 | undefined {
     return this.securityStateAvailable ? 1 : undefined;
@@ -363,6 +366,7 @@ export class PlaywrightChromiumLauncher implements BrowserLauncher {
     this.onNativeOpenTiming = options.onNativeOpenTiming;
     this.tabLifecycleProbeMs = options.tabLifecycleProbeMs ?? lifecycleProbeMs;
     this.probePasskeys = options.probePasskeys === true || options.authenticator !== undefined;
+    this.passkeyProbeCachePath = options.passkeyProbeCachePath;
     this.authenticator = options.authenticator;
     this.args = options.args ?? [];
     this.chromiumSandbox = options.chromiumSandbox;
@@ -457,6 +461,12 @@ export class PlaywrightChromiumLauncher implements BrowserLauncher {
   prepare(): Promise<void> {
     this.preparation ??= (async () => {
       if (!this.probePasskeys) return;
+      const cacheKey = await this.passkeyProbeCacheKey();
+      const cached = cacheKey ? await this.readCachedPasskeyProbe(cacheKey) : undefined;
+      if (cached === true) {
+        this.securityStateAvailable = true;
+        return;
+      }
       let server: PlaywrightBrowserServer | undefined;
       try {
         server = await this.startServer(2000);
@@ -490,12 +500,77 @@ export class PlaywrightChromiumLauncher implements BrowserLauncher {
           });
         }
       }
+      // Cache only positive proofs of visible Security state so transient CDP
+      // errors, timeouts, or cleanup failures never poison subsequent restarts.
+      if (cacheKey && this.securityStateAvailable) {
+        await this.writeCachedPasskeyProbe(cacheKey, true);
+      }
       if (!this.securityStateAvailable)
         process.stderr.write(
           '{"event":"browser-runtime.passkeys-unavailable","reason":"Browser did not provide visible Security state; using absent policy."}\n',
         );
     })();
     return this.preparation;
+  }
+
+  private async passkeyProbeCacheKey(): Promise<string | undefined> {
+    if (!this.passkeyProbeCachePath) return undefined;
+    const realExecutable = await realpath(this.executablePath).catch(() => this.executablePath);
+    const info = await stat(realExecutable).catch(() => undefined);
+    if (!info?.isFile()) return undefined;
+    return createHash("sha256")
+      .update(
+        JSON.stringify({
+          probeVersion: 1,
+          executable: realExecutable,
+          dev: info.dev,
+          ino: info.ino,
+          size: info.size,
+          mtimeMs: Math.trunc(info.mtimeMs),
+          ctimeMs: Math.trunc(info.ctimeMs),
+          headless: this.headless,
+          chromiumSandbox: this.chromiumSandbox,
+          args: this.args,
+          hasProxy: Boolean(this.proxyUrl),
+          preserveLoopbackBypass: this.preserveLoopbackBypass,
+        }),
+      )
+      .digest("hex");
+  }
+
+  private async readCachedPasskeyProbe(cacheKey: string): Promise<boolean | undefined> {
+    if (!this.passkeyProbeCachePath) return undefined;
+    try {
+      const raw = await readFile(this.passkeyProbeCachePath, "utf8");
+      const parsed: unknown = JSON.parse(raw);
+      if (
+        isRecord(parsed) &&
+        parsed.schemaVersion === 1 &&
+        parsed.key === cacheKey &&
+        parsed.available === true
+      ) {
+        return true;
+      }
+    } catch {
+      /* Missing or corrupt cache simply falls through to live probe. */
+    }
+    return undefined;
+  }
+
+  private async writeCachedPasskeyProbe(cacheKey: string, available: boolean): Promise<void> {
+    if (!this.passkeyProbeCachePath) return;
+    const tempPath = `${this.passkeyProbeCachePath}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(
+        tempPath,
+        `${JSON.stringify({ available, cachedAt: Date.now(), key: cacheKey, schemaVersion: 1 })}\n`,
+        { mode: 0o600 },
+      );
+      await rename(tempPath, this.passkeyProbeCachePath);
+    } catch {
+      await unlink(tempPath).catch(() => undefined);
+      /* Best-effort cache write; probe already succeeded. */
+    }
   }
 
   async launch(request: BrowserLaunchRequest, signal?: AbortSignal): Promise<LaunchedBrowser> {

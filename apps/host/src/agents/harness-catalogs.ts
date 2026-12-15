@@ -30,7 +30,10 @@ export interface HarnessCatalogInspector extends HarnessCatalogSource {
     environmentId: EnvironmentId,
     harnesses: HarnessInspectionDefinitions,
     signal: AbortSignal,
-    options?: { readonly fresh: boolean },
+    options?: {
+      readonly fresh?: boolean;
+      readonly priority?: "interactive" | "background";
+    },
   ): Promise<readonly HarnessInstanceCatalog[]>;
 }
 
@@ -59,6 +62,10 @@ interface HarnessCatalogReconciler extends HarnessCatalogSource {
 
 interface HarnessCatalogReconciliationRunner extends HarnessCatalogReconciler {
   isAvailable(environmentId: EnvironmentId): boolean;
+  isReconciliationConfirmed?(
+    environmentId: EnvironmentId,
+    harnesses: HarnessInspectionDefinitions,
+  ): boolean;
 }
 
 export interface HarnessCatalogRecorder {
@@ -69,6 +76,15 @@ export interface HarnessCatalogRecorder {
     /** The Runner connection that supplied the answer; refused unless still current. */
     readonly connectionGeneration: number;
   }): Promise<readonly HarnessInstanceCatalog[]>;
+  /**
+   * Clears any startup-preserved ready display catalog once the durable row is
+   * discarded. When `connectionGeneration` is provided, only clears retention
+   * from that generation or older so a superseded connection cannot drop newer retention.
+   */
+  clearPreservedReadyCatalog?(
+    harnessInstanceId: HarnessInstanceId,
+    connectionGeneration?: number,
+  ): void;
 }
 
 interface HarnessCatalogReader {
@@ -128,19 +144,46 @@ export async function inspectAndRecordHarnessCatalogs(options: {
   readonly runners: HarnessCatalogInspector;
   readonly signal: AbortSignal;
   readonly fresh?: boolean;
+  readonly priority?: "interactive" | "background";
+  /**
+   * When set (e.g. invalidation recapture), fences the inspection and durable
+   * write to this exact connection generation: if a newer connection has
+   * already superseded it, returns `[]` without querying or recording there.
+   */
+  readonly expectedConnectionGeneration?: number;
 }): Promise<readonly HarnessInstanceCatalog[]> {
   // Read before asking: a reply that a newer connection superseded is refused
   // at the write, never recorded under the newer connection's authority.
   const connectionGeneration = options.runners.connectionGenerationFor(options.environmentId);
   if (connectionGeneration === undefined) throw catalogUnavailable();
+  if (
+    options.expectedConnectionGeneration !== undefined &&
+    connectionGeneration !== options.expectedConnectionGeneration
+  ) {
+    return [];
+  }
+  const inspectOptions =
+    options.fresh !== undefined || options.priority !== undefined
+      ? [
+          {
+            ...(options.fresh !== undefined ? { fresh: options.fresh } : {}),
+            ...(options.priority !== undefined ? { priority: options.priority } : {}),
+          },
+        ]
+      : [];
   const catalogs = await options.runners.inspectHarnesses(
     options.environmentId,
     options.harnesses,
     options.signal,
-    ...(options.fresh ? [{ fresh: true }] : []),
+    ...inspectOptions,
   );
   // The registry answers an empty list once the Runner has gone: not a capture.
   if (catalogs.length < options.harnesses.length) throw catalogUnavailable();
+  if (options.expectedConnectionGeneration !== undefined) {
+    const postInspectGeneration = options.runners.connectionGenerationFor(options.environmentId);
+    if (postInspectGeneration === undefined) throw catalogUnavailable();
+    if (postInspectGeneration !== options.expectedConnectionGeneration) return [];
+  }
   return options.catalogs.recordHarnessCatalogs({
     catalogs,
     environmentId: options.environmentId,
@@ -162,6 +205,10 @@ export function createHarnessCatalogConvergence(options: {
   readonly connectedEnvironmentIds: () => Promise<readonly EnvironmentId[]>;
   readonly catalogs: HarnessCatalogConvergenceStore;
   readonly runners: HarnessCatalogInspector;
+  readonly ensureReconciled?: (
+    environmentId: EnvironmentId,
+    signal?: AbortSignal,
+  ) => Promise<HarnessReconciliationVerification>;
   readonly captureTimeoutMs: number;
   readonly onCommitted: (
     environmentId: EnvironmentId,
@@ -183,6 +230,7 @@ export function createHarnessCatalogConvergence(options: {
       const convergence = await reconcileHarnessCatalogs({
         catalogs: options.catalogs,
         connectedEnvironmentIds: await options.connectedEnvironmentIds(),
+        ...(options.ensureReconciled ? { ensureReconciled: options.ensureReconciled } : {}),
         reinspect,
         runners: options.runners,
         signal: AbortSignal.timeout(options.captureTimeoutMs),
@@ -247,19 +295,34 @@ export async function recaptureInvalidatedHarnessCatalog(options: {
       !options.environmentIds.includes(harness.environmentId)
     )
       return;
+    const currentGeneration = options.runners.connectionGenerationFor(harness.environmentId);
+    if (currentGeneration !== undefined && currentGeneration !== options.connectionGeneration) {
+      return;
+    }
+    options.catalogs.clearPreservedReadyCatalog?.(harness.id, options.connectionGeneration);
     await options.store.discardHarnessCatalog(
       harness.environmentId,
       harness.id,
       options.connectionGeneration,
     );
+    const postDiscardGeneration = options.runners.connectionGenerationFor(harness.environmentId);
+    if (
+      postDiscardGeneration !== undefined &&
+      postDiscardGeneration !== options.connectionGeneration
+    ) {
+      return;
+    }
     const captured = await inspectAndRecordInvalidatedHarnessCatalog({
       catalogs: options.catalogs,
       environmentId: harness.environmentId,
+      expectedConnectionGeneration: options.connectionGeneration,
       harnesses: [harnessInspectionDefinition(harness)],
       runners: options.runners,
       signal: options.signal,
     });
-    options.onCaptured(harness.environmentId, captured);
+    if (captured.length > 0) {
+      options.onCaptured(harness.environmentId, captured);
+    }
   } catch (error) {
     options.onFailed(error);
   }
@@ -269,12 +332,22 @@ export async function recaptureInvalidatedHarnessCatalog(options: {
 export async function inspectAndRecordInvalidatedHarnessCatalog(options: {
   readonly catalogs: HarnessCatalogRecorder;
   readonly environmentId: EnvironmentId;
+  readonly expectedConnectionGeneration?: number;
   readonly harnesses: HarnessInspectionDefinitions;
   readonly runners: HarnessCatalogInspector;
   readonly signal: AbortSignal;
 }): Promise<readonly HarnessInstanceCatalog[]> {
   for (;;) {
     options.signal.throwIfAborted();
+    if (options.expectedConnectionGeneration !== undefined) {
+      const currentGeneration = options.runners.connectionGenerationFor(options.environmentId);
+      if (
+        currentGeneration !== undefined &&
+        currentGeneration !== options.expectedConnectionGeneration
+      ) {
+        return [];
+      }
+    }
     try {
       return await inspectAndRecordHarnessCatalogs({ ...options, fresh: true });
     } catch (error) {
@@ -319,27 +392,225 @@ export async function reconcileAndRecordHarnessCatalogs(options: {
   });
 }
 
+export interface HarnessReconciliationVerification {
+  readonly reconciled: boolean;
+  readonly inspectedIds: ReadonlySet<HarnessInstanceId>;
+  readonly inspectedCatalogs: readonly HarnessInstanceCatalog[];
+}
+
+interface PendingReconciliationRequest {
+  inspect: "all" | Set<HarnessInstanceId>;
+  verify: boolean;
+}
+
+interface ScheduledReconciliationRetry {
+  inspect: "all" | Set<HarnessInstanceId>;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
+const defaultReconciliationRetryBaseMs = 1_000;
+const defaultReconciliationRetryMaxMs = 30_000;
+const defaultReconciliationTimeoutMs = 30_000;
+
+function mergeReconciliationInspect(
+  left: "all" | ReadonlySet<HarnessInstanceId> | readonly HarnessInstanceId[] | undefined,
+  right: "all" | ReadonlySet<HarnessInstanceId> | readonly HarnessInstanceId[] | undefined,
+): "all" | Set<HarnessInstanceId> {
+  if (left === "all" || right === "all") return "all";
+  return new Set([...(left ?? []), ...(right ?? [])]);
+}
+
+async function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) throw signal.reason ?? new Error("Aborted");
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error("Aborted"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 /**
- * Owns desired-profile convergence independently of the mutation request that
- * changed the durable set. One worker per environment rereads that set after
- * every change, so overlapping mutations cannot publish stale full-set writes
- * to the Runner or keep an HTTP response open during native catalog startup.
+ * Centralizes startup display-catalog retention across every recording path
+ * (startup SWR, first-turn dispatch, convergence, admin refresh, invalidation).
+ *
+ * Keeps a pre-restart `"ready"` display catalog in Postgres across the first
+ * transient startup error observation (even when multiple coalesced callers
+ * report that same wire error object) while returning the live error to callers
+ * and immediately owing convergence a fresh retry. Any distinct subsequent error
+ * observation, expiry, non-error observation, or explicit catalog discard drops
+ * retention so genuine failures are persisted honestly.
+ */
+export function createStartupReadyCatalogStore<TStore extends HarnessCatalogConvergenceStore>(
+  store: TStore,
+  options: {
+    readonly onTransientErrorSuppressed: (harnessInstanceId: HarnessInstanceId) => void;
+    readonly now?: () => number;
+    readonly ttlMs?: number;
+  },
+): HarnessCatalogConvergenceStore & {
+  preserveReadyCatalog(harnessInstanceId: HarnessInstanceId, connectionGeneration: number): void;
+  clearPreservedReadyCatalog(
+    harnessInstanceId: HarnessInstanceId,
+    connectionGeneration?: number,
+  ): void;
+} {
+  const now = options.now ?? (() => Date.now());
+  const ttlMs = options.ttlMs ?? 30_000;
+  const preserved = new Map<
+    HarnessInstanceId,
+    {
+      readonly connectionGeneration: number;
+      readonly expiresAt: number;
+      suppressedObservation?: HarnessInstanceCatalog;
+    }
+  >();
+  return {
+    preserveReadyCatalog(harnessInstanceId: HarnessInstanceId, connectionGeneration: number): void {
+      preserved.set(harnessInstanceId, {
+        connectionGeneration,
+        expiresAt: now() + ttlMs,
+      });
+    },
+    clearPreservedReadyCatalog(
+      harnessInstanceId: HarnessInstanceId,
+      connectionGeneration?: number,
+    ): void {
+      if (connectionGeneration === undefined) {
+        preserved.delete(harnessInstanceId);
+        return;
+      }
+      const entry = preserved.get(harnessInstanceId);
+      if (entry && entry.connectionGeneration <= connectionGeneration) {
+        preserved.delete(harnessInstanceId);
+      }
+    },
+    async recordHarnessCatalogs(input) {
+      const currentNow = now();
+      const suppressedIds = new Set<HarnessInstanceId>();
+      const toPersist: HarnessInstanceCatalog[] = [];
+      for (const catalog of input.catalogs) {
+        const entry = preserved.get(catalog.harnessInstanceId);
+        if (
+          catalog.status === "error" &&
+          entry &&
+          entry.connectionGeneration === input.connectionGeneration &&
+          entry.expiresAt > currentNow
+        ) {
+          if (entry.suppressedObservation === undefined) {
+            entry.suppressedObservation = catalog;
+            suppressedIds.add(catalog.harnessInstanceId);
+            options.onTransientErrorSuppressed(catalog.harnessInstanceId);
+            continue;
+          }
+          if (entry.suppressedObservation === catalog) {
+            // Same wire observation reported by a coalesced sibling caller (e.g.
+            // startup SWR + first-turn dispatch): keep display retention intact.
+            suppressedIds.add(catalog.harnessInstanceId);
+            continue;
+          }
+          // A distinct subsequent error observation after the first suppressed one
+          // confirms a genuine failure: clear retention and persist it honestly.
+          preserved.delete(catalog.harnessInstanceId);
+          toPersist.push(catalog);
+        } else {
+          if (
+            entry &&
+            ((catalog.status !== "error" &&
+              entry.connectionGeneration <= input.connectionGeneration) ||
+              entry.expiresAt <= currentNow)
+          ) {
+            preserved.delete(catalog.harnessInstanceId);
+          }
+          toPersist.push(catalog);
+        }
+      }
+      const persisted =
+        toPersist.length > 0
+          ? await store.recordHarnessCatalogs({ ...input, catalogs: toPersist })
+          : [];
+      if (suppressedIds.size === 0) return persisted;
+      const persistedById = new Map(
+        persisted.map((catalog) => [catalog.harnessInstanceId, catalog]),
+      );
+      return input.catalogs.flatMap((catalog) => {
+        if (suppressedIds.has(catalog.harnessInstanceId)) return [catalog];
+        const saved = persistedById.get(catalog.harnessInstanceId);
+        return saved ? [saved] : [];
+      });
+    },
+    listHarnessInstances: store.listHarnessInstances.bind(store),
+    listHarnessCatalogs: store.listHarnessCatalogs.bind(store),
+  };
+}
+
+/**
+ * Single per-environment owner for desired-profile reconciliation across
+ * startup (both selective and legacy Runners), administration mutations, and
+ * failed-reconciliation recovery.
+ *
+ * One worker per environment rereads the live desired set from Postgres before
+ * and after every synchronization, enforces bounded reconciliation deadlines,
+ * tracks explicit acknowledgement per `(connectionGeneration, desiredFingerprint)`,
+ * and retries the complete desired set (preserving pending inspections) with
+ * bounded exponential backoff if any step fails.
  */
 export class HarnessCatalogReconciliationOwner {
   readonly #catalogs: HarnessCatalogInventoryStore;
-  readonly #dirty = new Map<EnvironmentId, "all" | ReadonlySet<HarnessInstanceId>>();
+  readonly #dirty = new Map<EnvironmentId, PendingReconciliationRequest>();
   readonly #lifetime = new AbortController();
+  readonly #onCommitted:
+    | ((
+        environmentId: EnvironmentId,
+        catalogs: readonly HarnessInstanceCatalog[],
+        captureStartedAt: Date,
+      ) => void)
+    | undefined;
   readonly #onError: (environmentId: EnvironmentId, error: unknown) => void;
   readonly #operations = new Map<EnvironmentId, Promise<void>>();
+  readonly #reconciled = new Map<
+    EnvironmentId,
+    { readonly connectionGeneration: number; readonly fingerprint: string }
+  >();
+  readonly #reconcileTimeoutMs: number;
+  readonly #retryAttempts = new Map<EnvironmentId, number>();
+  readonly #retryBaseMs: number;
+  readonly #retryMaxMs: number;
+  readonly #retryTimers = new Map<EnvironmentId, ScheduledReconciliationRetry>();
   readonly #runners: HarnessCatalogReconciliationRunner;
+  readonly #activeInspected = new Map<
+    EnvironmentId,
+    Set<Map<HarnessInstanceId, HarnessInstanceCatalog>>
+  >();
 
   constructor(options: {
     readonly catalogs: HarnessCatalogInventoryStore;
+    readonly onCommitted?: (
+      environmentId: EnvironmentId,
+      catalogs: readonly HarnessInstanceCatalog[],
+      captureStartedAt: Date,
+    ) => void;
     readonly onError: (environmentId: EnvironmentId, error: unknown) => void;
+    readonly reconcileTimeoutMs?: number;
+    readonly retryBaseMs?: number;
+    readonly retryMaxMs?: number;
     readonly runners: HarnessCatalogReconciliationRunner;
   }) {
     this.#catalogs = options.catalogs;
+    this.#onCommitted = options.onCommitted;
     this.#onError = options.onError;
+    this.#reconcileTimeoutMs = options.reconcileTimeoutMs ?? defaultReconciliationTimeoutMs;
+    this.#retryBaseMs = options.retryBaseMs ?? defaultReconciliationRetryBaseMs;
+    this.#retryMaxMs = options.retryMaxMs ?? defaultReconciliationRetryMaxMs;
     this.#runners = options.runners;
   }
 
@@ -348,18 +619,283 @@ export class HarnessCatalogReconciliationOwner {
     inspect: "all" | readonly HarnessInstanceId[] = "all",
   ): void {
     if (this.#lifetime.signal.aborted) return;
-    const pending = this.#dirty.get(environmentId);
-    this.#dirty.set(
-      environmentId,
-      pending === "all" || inspect === "all" ? "all" : new Set([...(pending ?? []), ...inspect]),
-    );
+    this.#enqueue(environmentId, inspect, inspect === "all" || inspect.length > 0);
     if (!this.#operations.has(environmentId)) this.#start(environmentId);
+  }
+
+  /**
+   * Synchronizes the live desired profile set to the Runner without blocking on
+   * cold CLI inspection (`inspect: []`), serialized through the environment's
+   * single reconciliation owner so startup never races admin edits.
+   */
+  async syncDefinitions(environmentId: EnvironmentId, signal?: AbortSignal): Promise<void> {
+    if (this.#lifetime.signal.aborted || signal?.aborted) return;
+    this.#enqueue(environmentId, [], false);
+    if (!this.#operations.has(environmentId)) this.#start(environmentId);
+    const operation = this.#operations.get(environmentId);
+    if (operation) {
+      await awaitWithSignal(
+        operation.catch(() => undefined),
+        signal,
+      ).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Synchronizes and inspects the live desired profile set synchronously through
+   * the environment's single reconciliation owner (used for legacy Runners that
+   * lack selective reconciliation so startup never replays a stale snapshot).
+   */
+  #attachCollector(
+    environmentId: EnvironmentId,
+    collector: Map<HarnessInstanceId, HarnessInstanceCatalog>,
+  ): () => void {
+    let collectors = this.#activeInspected.get(environmentId);
+    if (!collectors) {
+      collectors = new Set();
+      this.#activeInspected.set(environmentId, collectors);
+    }
+    collectors.add(collector);
+    return () => {
+      const current = this.#activeInspected.get(environmentId);
+      if (!current) return;
+      current.delete(collector);
+      if (current.size === 0) this.#activeInspected.delete(environmentId);
+    };
+  }
+
+  #recordForCollectors(
+    environmentId: EnvironmentId,
+    catalogs: readonly HarnessInstanceCatalog[],
+  ): void {
+    const collectors = this.#activeInspected.get(environmentId);
+    if (!collectors) return;
+    for (const collector of collectors) {
+      for (const catalog of catalogs) collector.set(catalog.harnessInstanceId, catalog);
+    }
+  }
+
+  async reconcileNow(
+    environmentId: EnvironmentId,
+    inspect: "all" | readonly HarnessInstanceId[] = "all",
+    signal?: AbortSignal,
+  ): Promise<readonly HarnessInstanceCatalog[]> {
+    if (this.#lifetime.signal.aborted) return [];
+    signal?.throwIfAborted();
+    const collected = new Map<HarnessInstanceId, HarnessInstanceCatalog>();
+    const detachCollector = this.#attachCollector(environmentId, collected);
+    try {
+      this.#enqueue(environmentId, inspect, true);
+      if (!this.#operations.has(environmentId)) this.#start(environmentId);
+      while (this.#operations.has(environmentId)) {
+        const operation = this.#operations.get(environmentId);
+        if (!operation) break;
+        await awaitWithSignal(operation, signal);
+      }
+      return [...collected.values()];
+    } finally {
+      detachCollector();
+    }
+  }
+
+  /**
+   * Ensures the Runner has explicitly acknowledged the latest desired profile
+   * set for the current connection generation before plain per-profile
+   * inspections proceed. If reconciliation fails, schedules bounded-backoff
+   * retries of the complete desired set and reports `{ reconciled: false }`.
+   */
+  async ensureReconciled(
+    environmentId: EnvironmentId,
+    signal?: AbortSignal,
+  ): Promise<HarnessReconciliationVerification> {
+    if (this.#lifetime.signal.aborted || !this.#runners.isAvailable(environmentId)) {
+      return { reconciled: false, inspectedIds: new Set(), inspectedCatalogs: [] };
+    }
+    signal?.throwIfAborted();
+    const connectionGeneration = this.#runners.connectionGenerationFor(environmentId);
+    if (connectionGeneration === undefined) {
+      return { reconciled: false, inspectedIds: new Set(), inspectedCatalogs: [] };
+    }
+    const readDesiredOrRetry = async (): Promise<HarnessInspectionDefinitions> => {
+      try {
+        return await awaitWithSignal(this.#desired(environmentId), signal);
+      } catch (error) {
+        if (!this.#lifetime.signal.aborted && !signal?.aborted) {
+          this.#reconciled.delete(environmentId);
+          this.#scheduleRetry(environmentId, new Set());
+        }
+        throw error;
+      }
+    };
+    const confirmed = this.#reconciled.get(environmentId);
+    if (
+      confirmed?.connectionGeneration === connectionGeneration &&
+      !this.#dirty.has(environmentId) &&
+      !this.#operations.has(environmentId) &&
+      !this.#retryTimers.has(environmentId)
+    ) {
+      const desired = await readDesiredOrRetry();
+      if (this.#lifetime.signal.aborted) {
+        return { reconciled: false, inspectedIds: new Set(), inspectedCatalogs: [] };
+      }
+      const postReadGeneration = this.#runners.connectionGenerationFor(environmentId);
+      if (postReadGeneration === undefined) {
+        return { reconciled: false, inspectedIds: new Set(), inspectedCatalogs: [] };
+      }
+      const currentConfirmed = this.#reconciled.get(environmentId);
+      if (
+        postReadGeneration === connectionGeneration &&
+        currentConfirmed?.connectionGeneration === postReadGeneration &&
+        currentConfirmed.fingerprint === definitionsFingerprint(desired) &&
+        !this.#dirty.has(environmentId) &&
+        !this.#operations.has(environmentId) &&
+        !this.#retryTimers.has(environmentId)
+      ) {
+        return { reconciled: true, inspectedIds: new Set(), inspectedCatalogs: [] };
+      }
+    }
+    const inspected = new Map<HarnessInstanceId, HarnessInstanceCatalog>();
+    const detachCollector = this.#attachCollector(environmentId, inspected);
+    try {
+      this.#enqueue(environmentId, [], true);
+      if (!this.#operations.has(environmentId)) this.#start(environmentId);
+      while (this.#operations.has(environmentId)) {
+        const operation = this.#operations.get(environmentId);
+        if (!operation) break;
+        await awaitWithSignal(
+          operation.catch(() => undefined),
+          signal,
+        );
+      }
+      const postGeneration = this.#runners.connectionGenerationFor(environmentId);
+      const inspectedIds = new Set(inspected.keys());
+      const inspectedCatalogs = [...inspected.values()];
+      if (postGeneration === undefined || this.#lifetime.signal.aborted) {
+        return { reconciled: false, inspectedIds, inspectedCatalogs };
+      }
+      const postDesired = await readDesiredOrRetry();
+      const finalGeneration = this.#runners.connectionGenerationFor(environmentId);
+      if (finalGeneration === undefined || this.#lifetime.signal.aborted) {
+        return { reconciled: false, inspectedIds, inspectedCatalogs };
+      }
+      const postFingerprint = definitionsFingerprint(postDesired);
+      return {
+        reconciled:
+          finalGeneration === postGeneration &&
+          this.#isReconciled(environmentId, finalGeneration, postFingerprint) &&
+          !this.#dirty.has(environmentId) &&
+          !this.#operations.has(environmentId) &&
+          !this.#retryTimers.has(environmentId),
+        inspectedIds,
+        inspectedCatalogs,
+      };
+    } finally {
+      detachCollector();
+    }
+  }
+
+  clearEnvironment(environmentId: EnvironmentId, connectionGeneration?: number): void {
+    if (connectionGeneration !== undefined) {
+      const currentGeneration = this.#runners.connectionGenerationFor(environmentId);
+      if (currentGeneration !== undefined && currentGeneration > connectionGeneration) {
+        return;
+      }
+    }
+    this.#clearRetryTimer(environmentId);
+    this.#reconciled.delete(environmentId);
+    this.#retryAttempts.delete(environmentId);
   }
 
   async close(): Promise<void> {
     this.#lifetime.abort(new Error("Harness catalog reconciliation is closing"));
+    for (const scheduled of this.#retryTimers.values()) clearTimeout(scheduled.timer);
+    this.#retryTimers.clear();
     await Promise.allSettled(this.#operations.values());
     this.#dirty.clear();
+    this.#reconciled.clear();
+    this.#retryAttempts.clear();
+    this.#activeInspected.clear();
+  }
+
+  #enqueue(
+    environmentId: EnvironmentId,
+    inspect: "all" | readonly HarnessInstanceId[],
+    verify: boolean,
+  ): void {
+    const retry = this.#retryTimers.get(environmentId);
+    this.#clearRetryTimer(environmentId);
+    const pending = this.#dirty.get(environmentId);
+    const nextInspect = mergeReconciliationInspect(
+      mergeReconciliationInspect(retry?.inspect, pending?.inspect),
+      inspect,
+    );
+    this.#dirty.set(environmentId, {
+      inspect: nextInspect,
+      verify: (pending?.verify ?? false) || retry !== undefined || verify,
+    });
+  }
+
+  #isReconciled(
+    environmentId: EnvironmentId,
+    connectionGeneration: number,
+    fingerprint: string,
+  ): boolean {
+    const confirmed = this.#reconciled.get(environmentId);
+    return (
+      confirmed !== undefined &&
+      confirmed.connectionGeneration === connectionGeneration &&
+      confirmed.fingerprint === fingerprint
+    );
+  }
+
+  #markReconciled(
+    environmentId: EnvironmentId,
+    connectionGeneration: number,
+    fingerprint: string,
+  ): void {
+    this.#reconciled.set(environmentId, { connectionGeneration, fingerprint });
+    this.#retryAttempts.delete(environmentId);
+    this.#clearRetryTimer(environmentId);
+  }
+
+  #clearRetryTimer(environmentId: EnvironmentId): void {
+    const scheduled = this.#retryTimers.get(environmentId);
+    if (scheduled !== undefined) {
+      clearTimeout(scheduled.timer);
+      this.#retryTimers.delete(environmentId);
+    }
+  }
+
+  #scheduleRetry(
+    environmentId: EnvironmentId,
+    inspect: "all" | ReadonlySet<HarnessInstanceId>,
+  ): void {
+    if (this.#lifetime.signal.aborted || !this.#runners.isAvailable(environmentId)) return;
+    const existing = this.#retryTimers.get(environmentId);
+    if (existing) {
+      existing.inspect = mergeReconciliationInspect(existing.inspect, inspect);
+      return;
+    }
+    const attempt = this.#retryAttempts.get(environmentId) ?? 0;
+    this.#retryAttempts.set(environmentId, attempt + 1);
+    const delayMs = Math.min(this.#retryMaxMs, this.#retryBaseMs * 2 ** Math.min(attempt, 10));
+    const scheduled: ScheduledReconciliationRetry = {
+      inspect: mergeReconciliationInspect(undefined, inspect),
+      timer: setTimeout(() => {
+        const current = this.#retryTimers.get(environmentId);
+        if (current !== scheduled) return;
+        this.#retryTimers.delete(environmentId);
+        if (this.#lifetime.signal.aborted || !this.#runners.isAvailable(environmentId)) return;
+        this.#enqueue(
+          environmentId,
+          current.inspect === "all" ? "all" : [...current.inspect],
+          true,
+        );
+        if (!this.#operations.has(environmentId)) this.#start(environmentId);
+      }, delayMs),
+    };
+    scheduled.timer.unref();
+    this.#retryTimers.set(environmentId, scheduled);
   }
 
   #start(environmentId: EnvironmentId): void {
@@ -384,42 +920,253 @@ export class HarnessCatalogReconciliationOwner {
 
   async #drain(environmentId: EnvironmentId): Promise<void> {
     while (this.#dirty.has(environmentId)) {
-      const inspect = this.#dirty.get(environmentId)!;
+      const queuedRequest = this.#dirty.get(environmentId)!;
       this.#dirty.delete(environmentId);
-      if (!this.#runners.isAvailable(environmentId)) continue;
-      const desired = await this.#desired(environmentId);
-      if (this.#lifetime.signal.aborted) return;
-      const connectionGeneration = this.#runners.connectionGenerationFor(environmentId);
-      if (connectionGeneration === undefined) continue;
-      const catalogs = await this.#runners.reconcileHarnesses(
-        environmentId,
-        desired,
-        this.#lifetime.signal,
-        ...(inspect === "all"
-          ? []
-          : [desired.filter((harness) => inspect.has(harness.id)).map((harness) => harness.id)]),
-      );
-      if (this.#lifetime.signal.aborted) return;
-      const current = await this.#desired(environmentId);
-      if (this.#lifetime.signal.aborted) return;
-      if (!sameHarnessDefinitions(desired, current)) {
-        this.schedule(environmentId, inspect === "all" ? "all" : [...inspect]);
+      const retry = this.#retryTimers.get(environmentId);
+      this.#clearRetryTimer(environmentId);
+      const request: PendingReconciliationRequest = {
+        inspect: mergeReconciliationInspect(retry?.inspect, queuedRequest.inspect),
+        verify: queuedRequest.verify || retry !== undefined,
+      };
+      if (!this.#runners.isAvailable(environmentId)) {
+        this.#reconciled.delete(environmentId);
+        this.#retryAttempts.delete(environmentId);
         continue;
       }
-      await this.#catalogs.recordHarnessCatalogs({
-        catalogs,
-        environmentId,
-        connectionGeneration,
-        expectedRevisions: new Map(desired.map(({ id, runtimeRevision }) => [id, runtimeRevision])),
-      });
+      try {
+        const desired = await this.#desired(environmentId);
+        if (this.#lifetime.signal.aborted) return;
+        const connectionGeneration = this.#runners.connectionGenerationFor(environmentId);
+        if (connectionGeneration === undefined) {
+          this.#reconciled.delete(environmentId);
+          this.#retryAttempts.delete(environmentId);
+          continue;
+        }
+        const desiredFingerprint = definitionsFingerprint(desired);
+        const requestedInspect = request.inspect;
+        let inspectIds: "all" | readonly HarnessInstanceId[];
+        if (requestedInspect === "all") {
+          inspectIds = "all";
+        } else {
+          const validIds = desired
+            .filter((harness) => requestedInspect.has(harness.id))
+            .map((harness) => harness.id);
+          if (
+            validIds.length === 0 &&
+            request.verify &&
+            desired.length > 0 &&
+            !this.#isReconciled(environmentId, connectionGeneration, desiredFingerprint)
+          ) {
+            const attempt = this.#retryAttempts.get(environmentId) ?? 0;
+            inspectIds = [desired[attempt % desired.length]!.id];
+          } else {
+            inspectIds = validIds;
+          }
+        }
+        const captureStartedAt = new Date();
+        const catalogs = await this.#runners.reconcileHarnesses(
+          environmentId,
+          desired,
+          AbortSignal.any([this.#lifetime.signal, AbortSignal.timeout(this.#reconcileTimeoutMs)]),
+          ...(inspectIds === "all" ? [] : [inspectIds]),
+        );
+        if (this.#lifetime.signal.aborted) return;
+        const current = await this.#desired(environmentId);
+        if (this.#lifetime.signal.aborted) return;
+        if (!sameHarnessDefinitions(desired, current)) {
+          this.#reconciled.delete(environmentId);
+          this.#enqueue(
+            environmentId,
+            request.inspect === "all" ? "all" : [...request.inspect],
+            request.verify,
+          );
+          continue;
+        }
+        const recorded = await this.#catalogs.recordHarnessCatalogs({
+          catalogs,
+          environmentId,
+          connectionGeneration,
+          expectedRevisions: new Map(
+            desired.map(({ id, runtimeRevision }) => [id, runtimeRevision]),
+          ),
+        });
+        if (recorded.length > 0) {
+          this.#recordForCollectors(environmentId, recorded);
+          this.#onCommitted?.(environmentId, recorded, captureStartedAt);
+        } else if (desired.length === 0 && inspectIds === "all") {
+          this.#onCommitted?.(environmentId, [], captureStartedAt);
+        }
+        if (this.#runners.connectionGenerationFor(environmentId) !== connectionGeneration) {
+          this.#reconciled.delete(environmentId);
+          continue;
+        }
+        if (this.#runners.isReconciliationConfirmed?.(environmentId, desired) === true) {
+          this.#markReconciled(environmentId, connectionGeneration, desiredFingerprint);
+          continue;
+        }
+        if (desired.length === 0) {
+          this.#markReconciled(environmentId, connectionGeneration, desiredFingerprint);
+          continue;
+        }
+        const probedNonEmpty = inspectIds === "all" || inspectIds.length > 0;
+        if (!probedNonEmpty) {
+          // Fast `inspect: []` sync leaves `#reconciled` unconfirmed on legacy Runners
+          // until a non-empty probe proves the Runner accepted `desired`.
+          continue;
+        }
+        if (catalogs.some((catalog) => catalog.status !== "error")) {
+          this.#markReconciled(environmentId, connectionGeneration, desiredFingerprint);
+          continue;
+        }
+        // Single probe returned `status: "error"`. Try one sibling profile (preferring another
+        // driverKind) if available so one broken CLI doesn't mask a healthy reconciliation.
+        const probedIds = new Set(inspectIds === "all" ? desired.map((h) => h.id) : inspectIds);
+        const probedDriverKinds = new Set(
+          desired.filter((h) => probedIds.has(h.id)).map((h) => h.driverKind),
+        );
+        const sibling =
+          desired.find((h) => !probedIds.has(h.id) && !probedDriverKinds.has(h.driverKind)) ??
+          desired.find((h) => !probedIds.has(h.id));
+        if (sibling) {
+          const siblingStartedAt = new Date();
+          const siblingCatalogs = await this.#runners.reconcileHarnesses(
+            environmentId,
+            desired,
+            AbortSignal.any([this.#lifetime.signal, AbortSignal.timeout(this.#reconcileTimeoutMs)]),
+            [sibling.id],
+          );
+          if (this.#lifetime.signal.aborted) return;
+          const afterSibling = await this.#desired(environmentId);
+          if (this.#lifetime.signal.aborted) return;
+          if (!sameHarnessDefinitions(desired, afterSibling)) {
+            this.#reconciled.delete(environmentId);
+            this.#enqueue(
+              environmentId,
+              request.inspect === "all" ? "all" : [...request.inspect],
+              request.verify,
+            );
+            continue;
+          }
+          if (siblingCatalogs.length > 0) {
+            const recordedSibling = await this.#catalogs.recordHarnessCatalogs({
+              catalogs: siblingCatalogs,
+              environmentId,
+              connectionGeneration,
+              expectedRevisions: new Map(
+                desired.map(({ id, runtimeRevision }) => [id, runtimeRevision]),
+              ),
+            });
+            this.#recordForCollectors(environmentId, recordedSibling);
+            this.#onCommitted?.(environmentId, recordedSibling, siblingStartedAt);
+          }
+          if (siblingCatalogs.some((catalog) => catalog.status !== "error")) {
+            this.#markReconciled(environmentId, connectionGeneration, desiredFingerprint);
+            continue;
+          }
+        }
+        this.#reconciled.delete(environmentId);
+        this.#scheduleRetry(environmentId, request.inspect);
+      } catch (error) {
+        if (this.#lifetime.signal.aborted) return;
+        this.#reconciled.delete(environmentId);
+        if (this.#runners.isAvailable(environmentId)) {
+          this.#scheduleRetry(environmentId, request.inspect);
+        }
+        throw error;
+      }
     }
   }
 
   async #desired(environmentId: EnvironmentId): Promise<HarnessInspectionDefinitions> {
     return (await this.#catalogs.listHarnessInstances({ environmentIds: [environmentId] }))
       .filter((candidate) => candidate.enabled)
+      .sort((a, b) => Number(b.isDefault) - Number(a.isDefault))
       .map(harnessInspectionDefinition);
   }
+}
+
+/**
+ * Generation-scoped bounded-backoff retry scheduler for initial Runner startup
+ * inventory preparation (default-profile seeding, inventory/catalog reads, and
+ * initial sync). Ensures a transient database failure during `onRegistered`
+ * never leaves preserved catalogs (such as `authentication-required`) stuck
+ * without reconciliation or recapture, while superseding connections,
+ * disconnects, and Host shutdown cancel stale timers immediately.
+ */
+export class RunnerStartupCatalogRetryScheduler {
+  readonly #timers = new Map<
+    string,
+    { readonly connectionGeneration: number; readonly timer: ReturnType<typeof setTimeout> }
+  >();
+  readonly #retryBaseMs: number;
+  readonly #retryMaxMs: number;
+  #closed = false;
+
+  constructor(options?: { readonly retryBaseMs?: number; readonly retryMaxMs?: number }) {
+    this.#retryBaseMs = options?.retryBaseMs ?? defaultReconciliationRetryBaseMs;
+    this.#retryMaxMs = options?.retryMaxMs ?? defaultReconciliationRetryMaxMs;
+  }
+
+  schedule(input: {
+    readonly runnerId: string;
+    readonly connectionGeneration: number;
+    readonly attempt: number;
+    readonly isCurrent: () => boolean;
+    readonly run: (nextAttempt: number) => Promise<void>;
+    readonly onError: (error: unknown) => void;
+  }): void {
+    if (this.#closed || !input.isCurrent()) return;
+    const existing = this.#timers.get(input.runnerId);
+    if (existing) {
+      if (existing.connectionGeneration > input.connectionGeneration) return;
+      clearTimeout(existing.timer);
+      this.#timers.delete(input.runnerId);
+    }
+    const delayMs = Math.min(
+      this.#retryMaxMs,
+      this.#retryBaseMs * 2 ** Math.min(input.attempt, 10),
+    );
+    const entry = {
+      connectionGeneration: input.connectionGeneration,
+      timer: setTimeout(() => {
+        if (this.#timers.get(input.runnerId) === entry) {
+          this.#timers.delete(input.runnerId);
+        }
+        if (this.#closed || !input.isCurrent()) return;
+        void input.run(input.attempt + 1).catch((error: unknown) => {
+          if (!this.#closed) input.onError(error);
+        });
+      }, delayMs),
+    };
+    entry.timer.unref();
+    this.#timers.set(input.runnerId, entry);
+  }
+
+  clear(runnerId: string, connectionGeneration?: number): void {
+    const existing = this.#timers.get(runnerId);
+    if (!existing) return;
+    if (
+      connectionGeneration !== undefined &&
+      existing.connectionGeneration > connectionGeneration
+    ) {
+      return;
+    }
+    clearTimeout(existing.timer);
+    this.#timers.delete(runnerId);
+  }
+
+  close(): void {
+    this.#closed = true;
+    for (const entry of this.#timers.values()) clearTimeout(entry.timer);
+    this.#timers.clear();
+  }
+}
+
+function definitionsFingerprint(definitions: HarnessInspectionDefinitions): string {
+  return [...definitions]
+    .sort((left, right) => left.id.localeCompare(right.id))
+    .map((definition) => `${definition.id}:${definition.runtimeRevision}`)
+    .join(",");
 }
 
 function sameHarnessDefinitions(
@@ -488,6 +1235,10 @@ export async function inspectHarnessCatalogsAfterUsageLimit(options: {
 export async function reconcileHarnessCatalogs(options: {
   readonly catalogs: HarnessCatalogConvergenceStore;
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
+  readonly ensureReconciled?: (
+    environmentId: EnvironmentId,
+    signal?: AbortSignal,
+  ) => Promise<HarnessReconciliationVerification>;
   readonly runners: HarnessCatalogInspector;
   readonly signal: AbortSignal;
   readonly now?: number;
@@ -543,24 +1294,40 @@ export async function reconcileHarnessCatalogs(options: {
     pending.set(harness.environmentId, definitions);
   }
   const results = await Promise.allSettled(
-    [...pending].map(([environmentId, definitions]) => {
-      const capture = inspectAndRecordHarnessCatalogs({
+    [...pending].map(async ([environmentId, definitions]) => {
+      let remaining = definitions;
+      if (options.ensureReconciled) {
+        const verified = await options.ensureReconciled(environmentId, options.signal);
+        for (const id of verified.inspectedIds) recorded.add(id);
+        if (verified.inspectedIds.size > 0) {
+          options.onRecorded?.([...verified.inspectedIds]);
+        }
+        for (const catalog of verified.inspectedCatalogs) {
+          lookAgain(catalog.status, now);
+        }
+        if (!verified.reconciled) {
+          lookAgainAt(now + harnessCatalogRetryMs);
+          return;
+        }
+        remaining = definitions.filter((definition) => !verified.inspectedIds.has(definition.id));
+        if (remaining.length === 0) return;
+      }
+      const catalogs = await inspectAndRecordHarnessCatalogs({
         catalogs: options.catalogs,
         environmentId,
         // A missing durable observation may follow failed invalidation
         // recapture. Never restore the superseded answer from the live cache.
         fresh: true,
-        harnesses: definitions,
+        priority: "background",
+        harnesses: remaining,
         runners: options.runners,
         signal: options.signal,
       });
-      return capture.then((catalogs) => {
-        // Only a committed capture discharges a profile's debt.
-        for (const catalog of catalogs) recorded.add(catalog.harnessInstanceId);
-        options.onRecorded?.(catalogs.map(({ harnessInstanceId }) => harnessInstanceId));
-        for (const catalog of catalogs) lookAgain(catalog.status, now);
-        options.onCommitted?.(environmentId, catalogs);
-      });
+      // Only a committed capture discharges a profile's debt.
+      for (const catalog of catalogs) recorded.add(catalog.harnessInstanceId);
+      options.onRecorded?.(catalogs.map(({ harnessInstanceId }) => harnessInstanceId));
+      for (const catalog of catalogs) lookAgain(catalog.status, now);
+      options.onCommitted?.(environmentId, catalogs);
     }),
   );
   const failures = results.flatMap((result) =>

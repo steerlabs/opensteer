@@ -3,6 +3,7 @@ import {
   executionMenu,
   executionAccounts,
   findRoute,
+  isPlacementPending,
   placementForSelection,
   placementAccountTitle,
   accessModeOptions,
@@ -36,9 +37,13 @@ interface ModelPickerProps extends AccountFixes {
   onSelect: (route: ExecutionRoute) => void;
   onAccount?: ((placement: ThreadPlacementOption) => void) | undefined;
   placements: readonly ThreadPlacementOption[];
+  reconnecting?: boolean | undefined;
   required?: boolean;
+  resourcesLoaded?: boolean | undefined;
+  resourcesUnreadable?: boolean | undefined;
   selection: ExecutionSelection | null;
   settings?: ExecutionSettings | null;
+  startingEnvironmentIds?: ReadonlySet<string> | null | undefined;
   summary?: string | null;
   conversationRequest?: number;
 }
@@ -52,9 +57,13 @@ export function ModelPicker({
   onSelect,
   onAccount,
   placements,
+  reconnecting = false,
   required = false,
+  resourcesLoaded = true,
+  resourcesUnreadable = false,
   selection,
   settings = null,
+  startingEnvironmentIds = null,
   summary = null,
   conversationRequest = 0,
 }: ModelPickerProps) {
@@ -72,7 +81,18 @@ export function ModelPicker({
     route?.placement ?? (blocked ? placementForSelection(placements, blocked) : null);
   const label = route?.model.displayName ?? blocked?.modelSelection.modelId ?? "Choose AI";
   const named = [placement?.engineName, label, summary].filter(Boolean).join(" · ");
-  const unavailable = blocked !== null && route === null;
+  const pending =
+    blocked !== null &&
+    route === null &&
+    isPlacementPending({
+      placement,
+      reconnecting,
+      resourcesLoaded,
+      resourcesUnreadable,
+      selectionEnvironmentId: blocked.environmentId,
+      startingEnvironmentIds,
+    });
+  const unavailable = blocked !== null && route === null && !pending;
   const level =
     route && selection ? reasoningLevel(route.model, selection.modelSelection.options) : null;
   const close = () => {
@@ -88,16 +108,24 @@ export function ModelPicker({
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={
-          required ? "Choose AI" : `Agent and model: ${named}${unavailable ? " (unavailable)" : ""}`
+          required
+            ? "Choose AI"
+            : `Agent and model: ${named}${unavailable ? " (unavailable)" : pending ? " (getting ready)" : ""}`
         }
-        title={[named, unavailable ? placement?.accountName : null].filter(Boolean).join(" · ")}
+        title={[named, unavailable || pending ? placement?.accountName : null]
+          .filter(Boolean)
+          .join(" · ")}
         aria-description={
-          unavailable ? (placement?.detail ?? "Its account is no longer offered here.") : undefined
+          unavailable
+            ? (placement?.detail ?? "Its account is no longer offered here.")
+            : pending
+              ? (placement?.detail ?? "Getting ready…")
+              : undefined
         }
         className={
           required
             ? "btn btn--primary btn--small exec-choose"
-            : `exec-pill${unavailable ? " is-unavailable" : ""}`
+            : `exec-pill${unavailable ? " is-unavailable" : pending ? " is-pending" : ""}`
         }
         onClick={() => setOpen(!open)}
       >

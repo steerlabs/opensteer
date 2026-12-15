@@ -444,7 +444,7 @@ export class DeploymentAccessService {
     );
   }
 
-  async initialize(): Promise<void> {
+  async initialize(options: { readonly awaitStartupRefresh?: boolean } = {}): Promise<void> {
     this.#assertActive();
     const initialCatalogRead = ++this.#catalogRead;
     const [account, catalogResult, personalLink] = await Promise.all([
@@ -495,9 +495,33 @@ export class DeploymentAccessService {
     });
     await this.#finishInterruptedSignOut(false);
     void this.#mainComputer?.nudge();
-    if (this.#account.status === "signed-in") await this.#refreshDirectory("required", "startup");
-    if (this.#selectedDeployment()?.source === "account") {
-      this.#attachSelectedReturningDeployment();
+    const initialOperationId = this.#operationId;
+    const initialAccount = this.#account;
+    const initialSelectedId = this.#catalog.selectedDeploymentId;
+    const finishAccountStartup = async () => {
+      let applied = true;
+      if (this.#account.status === "signed-in") {
+        applied = await this.#refreshDirectory("required", "startup");
+      }
+      if (
+        this.#disposed ||
+        !applied ||
+        this.#operationId !== initialOperationId ||
+        this.#account.status !== initialAccount.status ||
+        this.#account.issuer !== initialAccount.issuer ||
+        this.#account.subject !== initialAccount.subject ||
+        (initialSelectedId !== null && this.#catalog.selectedDeploymentId !== initialSelectedId)
+      ) {
+        return;
+      }
+      if (this.#selectedDeployment()?.source === "account") {
+        this.#attachSelectedReturningDeployment();
+      }
+    };
+    if (options.awaitStartupRefresh === false) {
+      void finishAccountStartup().catch(() => undefined);
+    } else {
+      await finishAccountStartup();
     }
   }
 

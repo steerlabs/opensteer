@@ -23,7 +23,8 @@ import {
   threadPlacementOptions,
   type ThreadPlacementOption,
 } from "./thread-placement.js";
-import type { EnvironmentSummary, HarnessSummary } from "./client.js";
+import type { EnvironmentSummary, HarnessSummary, HostSnapshot } from "./client.js";
+import { sameStableHostSnapshot } from "./host-snapshot-selectors.js";
 
 const gptOnCodex = model({
   displayName: "GPT-5.6-Sol",
@@ -660,4 +661,47 @@ it("uses the core catalog default for empty Chat and task previews", () => {
       placements: [withoutDefault],
     }),
   ).toBeNull();
+});
+
+it("treats an unreadableResources-only change as unequal in sameStableHostSnapshot (M8)", () => {
+  const base = {
+    browserProfileDeletions: [],
+    browserProfiles: [],
+    browserProfileHomes: [],
+    connection: "connected",
+    deploymentId: "dep_1",
+    network: "online",
+    deploymentShape: { kind: "personal" },
+    environments: [],
+    executionPreferences: { accessMode: "full-access", history: [] },
+    harnesses: [],
+    loadedResources: [],
+    unreadableResources: [],
+    identityConfig: null,
+    machines: [],
+    deviceConnectedNotices: [],
+    removedDevices: [],
+    machineRevision: 0,
+    ownerProfile: null,
+    runQueue: [],
+    session: "authenticated",
+    sessionSurface: "active",
+    personalSettings: null,
+    can: {},
+    needsYou: 0,
+    triggerRevision: 0,
+    user: null,
+    threadRenameAvailable: true,
+    taskMarksAvailable: true,
+    harnessUpdateAvailable: true,
+    iphoneAppsAvailable: false,
+    devicesAvailable: true,
+    multiMacScreenDriversAvailable: false,
+    threads: [],
+  } as unknown as HostSnapshot;
+
+  expect(sameStableHostSnapshot(base, { ...base, unreadableResources: [] })).toBe(true);
+  expect(sameStableHostSnapshot(base, { ...base, unreadableResources: ["harness-catalog"] })).toBe(
+    false,
+  );
 });

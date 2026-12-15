@@ -294,6 +294,7 @@ import {
   HarnessCatalogReconciliationOwner,
   harnessInspectionDefinition,
   inspectAndRecordHarnessCatalogs,
+  type HarnessCatalogInventoryStore,
 } from "./agents/harness-catalogs.js";
 import type { RunnerAuthenticator } from "./agents/runner-authenticator.js";
 import type { AttachmentService } from "./attachments/attachment-service.js";
@@ -581,6 +582,10 @@ export interface HostServerDependencies {
   };
   /** Shared with Runner registration so live sign-in attempts resume on reconnect. */
   readonly harnessAuthenticationCoordinator: HarnessAuthenticationCoordinator;
+  /** Shared catalog recorder (including startup display-catalog retention) when hosted by HostRuntime. */
+  readonly harnessCatalogs?: HarnessCatalogInventoryStore;
+  /** Shared per-environment reconciliation owner across startup, admin edits, and recovery. */
+  readonly harnessCatalogReconciliations?: HarnessCatalogReconciliationOwner;
   /** Present when reachability is loopback and no account is attached. */
   readonly localBootstrap?: { readonly service: LocalBootstrapService } | undefined;
   /** Present when reachability is routed personal. */
@@ -814,19 +819,24 @@ export async function createHostServer(
   installHostHttpBoundary(app);
   installRunnerIngressRule(app);
   await registerResponseCompression(app);
-  const harnessCatalogs = {
+  const harnessCatalogs: HarnessCatalogInventoryStore = dependencies.harnessCatalogs ?? {
     recordHarnessCatalogs: (...args: Parameters<OpensteerStore["recordHarnessCatalogs"]>) =>
       dependencies.store.recordHarnessCatalogs(...args),
     listHarnessInstances: (options?: Parameters<OpensteerStore["listHarnessInstances"]>[0]) =>
       dependencies.store.listHarnessInstances(options),
   };
-  const harnessCatalogReconciliations = new HarnessCatalogReconciliationOwner({
-    catalogs: harnessCatalogs,
-    onError: (environmentId, error) =>
-      app.log.warn({ environmentId, err: error }, "Harness catalog reconciliation failed"),
-    runners: dependencies.runners,
-  });
-  app.addHook("onClose", async () => harnessCatalogReconciliations.close());
+  const ownsHarnessCatalogReconciliations = !dependencies.harnessCatalogReconciliations;
+  const harnessCatalogReconciliations =
+    dependencies.harnessCatalogReconciliations ??
+    new HarnessCatalogReconciliationOwner({
+      catalogs: harnessCatalogs,
+      onError: (environmentId, error) =>
+        app.log.warn({ environmentId, err: error }, "Harness catalog reconciliation failed"),
+      runners: dependencies.runners,
+    });
+  if (ownsHarnessCatalogReconciliations) {
+    app.addHook("onClose", async () => harnessCatalogReconciliations.close());
+  }
   const administration = new AdministrationService(
     dependencies,
     (id) => harnessCatalogReconciliations.schedule(id),
@@ -1299,6 +1309,7 @@ export async function createHostServer(
     authentication: HarnessAuthenticationState,
   ): Promise<void> => {
     if (authentication.status !== "ready") return;
+    harnessCatalogs.clearPreservedReadyCatalog?.(target.harness.id);
     await dependencies.store.discardHarnessCatalog(target.environment.id, target.harness.id);
     harnessCatalogReconciliations.schedule(target.environment.id, [target.harness.id]);
   };
@@ -1817,6 +1828,7 @@ export async function createHostServer(
       // rather than a transport failure.
       const deadline = AbortSignal.timeout(interactiveRunnerRequestTimeoutMs);
       try {
+        harnessCatalogs.clearPreservedReadyCatalog?.(target.harness.id);
         await dependencies.store.discardHarnessCatalog(target.environment.id, target.harness.id);
         await inspectAndRecordHarnessCatalogs({
           catalogs: harnessCatalogs,
@@ -2377,6 +2389,7 @@ export async function createHostServer(
           AbortSignal.timeout(30_000),
           command.connectionSlot,
         );
+        harnessCatalogs.clearPreservedReadyCatalog?.(target.harness.id);
         await dependencies.store.discardHarnessCatalog(target.environment.id, target.harness.id);
         harnessCatalogReconciliations.schedule(target.environment.id, [target.harness.id]);
         return { ...envelope, type: command.type };

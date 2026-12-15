@@ -6104,3 +6104,106 @@ describe("Codex provider retry visibility and budget", () => {
     }
   });
 });
+
+describe("CodexHarnessDriver.tryPrepareFast marker verification", () => {
+  it("requires a verified initialization marker matching the launch binary and paths", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opensteer-codex-fast-prep-"));
+    temporaryDirectories.push(root);
+    const ambientHome = join(root, "ambient-codex");
+    const privateStateRoot = join(root, "private-state");
+    await mkdir(ambientHome, { recursive: true });
+    await mkdir(privateStateRoot, { recursive: true });
+    await writeFile(join(ambientHome, "state_1.sqlite"), "sqlite");
+    const driver = new CodexHarnessDriver({
+      launch: {
+        arguments: [fakeServer],
+        executable: process.execPath,
+      },
+    });
+    const baseContext = {
+      config: {},
+      environment: {
+        ...stringEnvironment(process.env),
+        CODEX_HOME: ambientHome,
+        FAKE_CODEX_CAPTURE_PATH: join(root, "capture.jsonl"),
+        FAKE_CODEX_SCENARIO: "ready",
+      },
+      providerState: {
+        continuationKey: "codex-ambient",
+        kind: "ambient" as const,
+        privateStateRoot,
+        providerHomeDirectory: undefined,
+        store: { directory: ambientHome, id: "store-ambient" },
+      },
+      signal: new AbortController().signal,
+      sourceId: "codex-cli",
+      workingDirectory: root,
+    };
+
+    // Even when state_*.sqlite exists, tryPrepareFast() refuses until prepare() records the marker.
+    await expect(driver.tryPrepareFast(baseContext)).resolves.toBe(false);
+    // Missing CODEX_HOME/HOME fails closed rather than falling back to os.homedir().
+    await expect(
+      driver.tryPrepareFast({ ...baseContext, environment: { PATH: process.env.PATH ?? "" } }),
+    ).resolves.toBe(false);
+
+    await driver.prepare(baseContext);
+    await expect(driver.tryPrepareFast(baseContext)).resolves.toBe(true);
+
+    // Changing the launch arguments (e.g. upgraded binary/script) misses the marker.
+    const upgraded = new CodexHarnessDriver({
+      launch: {
+        arguments: [fakeServer, "--upgraded"],
+        executable: process.execPath,
+      },
+    });
+    await expect(upgraded.tryPrepareFast(baseContext)).resolves.toBe(false);
+
+    // A directory named `state_1.sqlite` must NOT satisfy the regular-file SQLite check (H6).
+    await rm(join(ambientHome, "state_1.sqlite"));
+    await mkdir(join(ambientHome, "state_1.sqlite"));
+    await expect(driver.tryPrepareFast(baseContext)).resolves.toBe(false);
+  });
+
+  it("refuses to certify a launch binary replaced mid-initialization (H6)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opensteer-codex-swap-prep-"));
+    temporaryDirectories.push(root);
+    const ambientHome = join(root, "ambient-codex");
+    const privateStateRoot = join(root, "private-state");
+    const launcher = join(root, "fake-codex.sh");
+    await mkdir(ambientHome, { recursive: true });
+    await mkdir(privateStateRoot, { recursive: true });
+    await writeFile(join(ambientHome, "state_1.sqlite"), "sqlite");
+    await writeFile(
+      launcher,
+      `#!/bin/sh\nprintf '#!/bin/sh\\n# replaced mid-init\\nexec "%s" "%s" "$@"\\n' '${process.execPath}' '${fakeServer}' > '${launcher}.new'\nchmod 755 '${launcher}.new'\nmv '${launcher}.new' '${launcher}'\nexec '${process.execPath}' '${fakeServer}' "$@"\n`,
+      { mode: 0o755 },
+    );
+    const driver = new CodexHarnessDriver({
+      launch: { arguments: [], executable: launcher },
+    });
+    const context = {
+      config: {},
+      environment: {
+        ...stringEnvironment(process.env),
+        CODEX_HOME: ambientHome,
+        FAKE_CODEX_CAPTURE_PATH: join(root, "capture.jsonl"),
+        FAKE_CODEX_SCENARIO: "ready",
+      },
+      providerState: {
+        continuationKey: "codex-ambient-swap",
+        kind: "ambient" as const,
+        privateStateRoot,
+        providerHomeDirectory: undefined,
+        store: { directory: ambientHome, id: "store-ambient-swap" },
+      },
+      signal: new AbortController().signal,
+      sourceId: "codex-cli",
+      workingDirectory: root,
+    };
+
+    await driver.prepare(context);
+    // Because the executable changed during initializeCodexHome(), marker must NOT certify it.
+    await expect(driver.tryPrepareFast(context)).resolves.toBe(false);
+  });
+});

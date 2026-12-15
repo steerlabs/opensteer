@@ -164,21 +164,26 @@ export async function preparePrivateDesktopDeploymentDirectories(
   deploymentId: DeploymentId | string,
 ): Promise<DesktopDeploymentPaths> {
   const paths = desktopDeploymentPaths(dataDirectory, deploymentId);
-  for (const directory of [
-    path.resolve(dataDirectory),
-    path.join(path.resolve(dataDirectory), "deployments"),
-    paths.rootDirectory,
-    path.join(path.resolve(dataDirectory), "session"),
-    path.join(path.resolve(dataDirectory), "session", "browser-profiles"),
-    paths.browserProfilesDirectory,
-    paths.hostDataDirectory,
-    paths.logsDirectory,
-    paths.postgresDataDirectory,
-    paths.runnerDataDirectory,
-    paths.runtimeDirectory,
-    paths.temporaryDirectory,
-  ]) {
-    await privateFiles.ensureDirectory(directory);
-  }
+  const root = path.resolve(dataDirectory);
+  // Create directories in parent-before-child waves so independent leaves run
+  // concurrently instead of serializing 12 separate native-fs helper spawns.
+  await privateFiles.ensureDirectory(root);
+  await Promise.all([
+    privateFiles.ensureDirectory(path.join(root, "deployments")),
+    privateFiles.ensureDirectory(path.join(root, "session")),
+  ]);
+  await Promise.all([
+    privateFiles.ensureDirectory(paths.rootDirectory),
+    privateFiles.ensureDirectory(path.join(root, "session", "browser-profiles")),
+  ]);
+  await Promise.all([
+    privateFiles.ensureDirectory(paths.browserProfilesDirectory),
+    privateFiles.ensureDirectory(paths.hostDataDirectory),
+    privateFiles.ensureDirectory(paths.logsDirectory),
+    privateFiles.ensureDirectory(paths.postgresDataDirectory),
+    privateFiles.ensureDirectory(paths.runnerDataDirectory),
+    privateFiles.ensureDirectory(paths.runtimeDirectory),
+    privateFiles.ensureDirectory(paths.temporaryDirectory),
+  ]);
   return paths;
 }

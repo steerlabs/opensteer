@@ -25,6 +25,7 @@ export function sameStableHostSnapshot(previous: HostSnapshot, next: HostSnapsho
       previous.executionPreferences === next.executionPreferences &&
       previous.harnesses === next.harnesses &&
       previous.loadedResources === next.loadedResources &&
+      sameOptionalStringList(previous.unreadableResources, next.unreadableResources) &&
       previous.identityConfig === next.identityConfig &&
       previous.machines === next.machines &&
       previous.deviceConnectedNotices === next.deviceConnectedNotices &&
@@ -47,6 +48,18 @@ export function sameStableHostSnapshot(previous: HostSnapshot, next: HostSnapsho
       previous.multiMacScreenDriversAvailable === next.multiMacScreenDriversAvailable &&
       sameThreadsIgnoringActivityTime(previous.threads, next.threads))
   );
+}
+
+function sameOptionalStringList(
+  previous: readonly string[] | undefined,
+  next: readonly string[] | undefined,
+): boolean {
+  if (previous === next) return true;
+  if (!previous || !next || previous.length !== next.length) return false;
+  for (let index = 0; index < previous.length; index += 1) {
+    if (previous[index] !== next[index]) return false;
+  }
+  return true;
 }
 
 function sameThreadsIgnoringActivityTime(

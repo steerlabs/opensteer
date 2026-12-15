@@ -1,7 +1,7 @@
 import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   compareRevisionVersions,
   EngineInstallationResolver,
@@ -394,6 +394,74 @@ describe("EngineInstallationResolver", () => {
     await resolver.resolve("/test/codex", codex, "ambient");
 
     expect(probes).toBe(1);
+  });
+
+  it("never invokes run or fetchJson when the caller signal is already aborted", async () => {
+    const run = vi.fn(async () => result("codex-cli 0.160.0"));
+    const fetchJson = vi.fn(async () => ({ version: "0.161.0" }));
+    const resolver = new EngineInstallationResolver({
+      environment: { PATH: "" },
+      fetchJson,
+      run,
+    });
+    const controller = new AbortController();
+    controller.abort(new Error("already stopped"));
+
+    await expect(
+      resolver.resolve("/test/codex", codex, "ambient", controller.signal),
+    ).rejects.toThrow("already stopped");
+    await expect(
+      resolver.readVersion("/test/codex", codex, controller.signal),
+    ).resolves.toBeUndefined();
+    expect(run).not.toHaveBeenCalled();
+    expect(fetchJson).not.toHaveBeenCalled();
+  });
+
+  it("evicts persistent versionCache entries on invalidate()", async () => {
+    const { executable } = await installedCodex("lib/codex", []);
+    const store = new Map<string, string>();
+    let probes = 0;
+    const resolver = new EngineInstallationResolver({
+      environment: { PATH: "" },
+      run: async () => {
+        probes += 1;
+        return result(`codex-cli 0.160.${probes}`);
+      },
+      versionCache: {
+        clear: () => store.clear(),
+        delete: (key) => {
+          store.delete(key);
+        },
+        get: (key) => store.get(key),
+        set: (key, version) => {
+          store.set(key, version);
+        },
+      },
+    });
+
+    await expect(resolver.readVersion(executable, codex)).resolves.toBe("0.160.1");
+    expect(store.size).toBe(1);
+    resolver.invalidate(executable);
+    expect(store.size).toBe(0);
+    await expect(resolver.readVersion(executable, codex)).resolves.toBe("0.160.2");
+    expect(probes).toBe(2);
+  });
+
+  it("invalidates the hour-long resolve() cache immediately when the executable changes on disk (M4)", async () => {
+    const { executable } = await installedCodex("lib/codex", []);
+    let version = "0.160.0";
+    const resolver = new EngineInstallationResolver({
+      environment: { PATH: "" },
+      run: async () => result(`codex-cli ${version}`),
+    });
+
+    const first = await resolver.resolve(executable, codex, "ambient");
+    expect(first.descriptor.version).toBe("0.160.0");
+
+    version = "0.165.0";
+    await writeFile(executable, "upgraded-binary-payload-v2");
+    const second = await resolver.resolve(executable, codex, "ambient");
+    expect(second.descriptor.version).toBe("0.165.0");
   });
 });
 

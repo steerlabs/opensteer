@@ -139,17 +139,16 @@ export class HostStaticDistribution {
       );
     }
     const declared = new Set<string>();
-    // Keep only verified disk paths and metadata in memory so the Host does not pin the entire
-    // web bundle (including source maps) on its V8 heap.
-    const files = new Map<string, VerifiedStaticAsset>();
-    const agentPhoneFiles = new Map<string, Buffer>();
-    const buildIdMarker = Buffer.from(manifest.buildId, "utf8");
-    let embedsBuildId = false;
-    let totalBytes = 0;
     for (const file of manifest.files) {
       if (reservedApiPath(file.path)) throw new Error("Host Web distribution uses a reserved path");
       if (declared.has(file.path)) throw new Error("Host Web distribution repeats a file");
       declared.add(file.path);
+    }
+    // Keep only verified disk paths and metadata in memory so the Host does not pin the entire
+    // web bundle (including source maps) on its V8 heap.
+    // Phase 1: stat/realpath every file and enforce the aggregate 256 MiB bundle cap BEFORE
+    // reading any file contents into memory.
+    const inspected = await mapBounded(manifest.files, 16, async (file) => {
       const candidate = path.resolve(directory, ...file.path.split("/"));
       const metadata = await lstat(candidate);
       if (metadata.isSymbolicLink() || !metadata.isFile()) {
@@ -162,28 +161,58 @@ export class HostStaticDistribution {
       if (metadata.size < 1 || metadata.size > maximumStaticFileBytes) {
         throw new Error(`Host Web distribution file ${file.path} has an invalid size`);
       }
-      totalBytes += metadata.size;
+      return {
+        file,
+        mtimeMs: Math.trunc(metadata.mtimeMs),
+        realPath: realCandidate,
+        size: metadata.size,
+      };
+    });
+    let totalDeclaredBytes = 0;
+    for (const entry of inspected) {
+      totalDeclaredBytes += entry.size;
+      if (totalDeclaredBytes > uiBuildMaximumBytes) {
+        throw new Error("Host Web distribution is too large");
+      }
+    }
+    // Phase 2: read & SHA-256 verify with bounded concurrency (8) so memory stays bounded
+    // while packaged Host boot still scales with SSD throughput.
+    const buildIdMarker = Buffer.from(manifest.buildId, "utf8");
+    const verified = await mapBounded(inspected, 8, async (entry) => {
+      const bytes = await readFile(entry.realPath);
+      if (bytes.byteLength !== entry.size) {
+        throw new Error(`Host Web distribution file ${entry.file.path} failed verification`);
+      }
+      if (createHash("sha256").update(bytes).digest("hex") !== entry.file.sha256) {
+        throw new Error(`Host Web distribution file ${entry.file.path} failed verification`);
+      }
+      return {
+        agentPhoneBytes: agentPhoneReleasePaths.has(entry.file.path) ? bytes : undefined,
+        asset: {
+          contentType: staticContentType(entry.file.path),
+          etag: `"${entry.file.sha256}"`,
+          cache: hashedAsset(entry.file.path) ? ("immutable" as const) : ("none" as const),
+          mtimeMs: entry.mtimeMs,
+          realPath: entry.realPath,
+          size: bytes.byteLength,
+        },
+        embedsBuildId: entry.file.path.endsWith(".js") && bytes.includes(buildIdMarker),
+        path: entry.file.path,
+        size: entry.size,
+      };
+    });
+    const files = new Map<string, VerifiedStaticAsset>();
+    const agentPhoneFiles = new Map<string, Buffer>();
+    let embedsBuildId = false;
+    let totalBytes = 0;
+    for (const entry of verified) {
+      totalBytes += entry.size;
       if (totalBytes > uiBuildMaximumBytes) {
         throw new Error("Host Web distribution is too large");
       }
-      const bytes = await readFile(realCandidate);
-      if (createHash("sha256").update(bytes).digest("hex") !== file.sha256) {
-        throw new Error(`Host Web distribution file ${file.path} failed verification`);
-      }
-      if (!embedsBuildId && file.path.endsWith(".js") && bytes.includes(buildIdMarker)) {
-        embedsBuildId = true;
-      }
-      if (agentPhoneReleasePaths.has(file.path)) {
-        agentPhoneFiles.set(file.path, bytes);
-      }
-      files.set(file.path, {
-        contentType: staticContentType(file.path),
-        etag: `"${file.sha256}"`,
-        cache: hashedAsset(file.path) ? "immutable" : "none",
-        mtimeMs: Math.trunc(metadata.mtimeMs),
-        realPath: realCandidate,
-        size: bytes.byteLength,
-      });
+      if (entry.embedsBuildId) embedsBuildId = true;
+      if (entry.agentPhoneBytes) agentPhoneFiles.set(entry.path, entry.agentPhoneBytes);
+      files.set(entry.path, entry.asset);
     }
     if (!files.has("index.html")) {
       throw new Error("Host Web distribution does not declare index.html");
@@ -450,4 +479,37 @@ function reservedApiPath(filePath: string): boolean {
     first === ".well-known" ||
     first === "healthz"
   );
+}
+
+async function mapBounded<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  mapper: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = Array.from<R>({ length: items.length });
+  let nextIndex = 0;
+  let failure: unknown;
+  let failed = false;
+  const worker = async (): Promise<void> => {
+    while (!failed) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      try {
+        results[index] = await mapper(items[index]!);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          failure = error;
+        }
+        return;
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(Math.max(1, concurrency), items.length) }, () => worker()),
+  );
+  if (failed) throw failure;
+  return results;
 }

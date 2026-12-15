@@ -41,7 +41,7 @@ export type ExecutionComputerControl =
   | {
       readonly computer: Pick<
         ExecutionComputer,
-        "agentsStopped" | "detail" | "glyph" | "name" | "online"
+        "agentsStopped" | "detail" | "environmentId" | "glyph" | "name" | "online"
       >;
       readonly kind: "label";
     };
@@ -71,6 +71,14 @@ interface ExecutionControlsProps {
   onRefresh?: ((placement: ThreadPlacementOption) => Promise<void>) | undefined;
   placements: readonly ThreadPlacementOption[];
   preferences: ExecutionPreferences;
+  /** True while the Host realtime connection is connecting or recovering. */
+  reconnecting?: boolean | undefined;
+  /** False before initial environment/harness/catalog resources have loaded. */
+  resourcesLoaded?: boolean | undefined;
+  /** True when environment/harness/catalog resource reads failed permanently. */
+  resourcesUnreadable?: boolean | undefined;
+  /** Local computer environments currently starting up on this device. */
+  startingEnvironmentIds?: ReadonlySet<string> | null | undefined;
   /**
    * Decides what a candidate choice would do before it is applied. Without it
    * every choice applies straight away, which is right for a composer that has
@@ -114,11 +122,15 @@ export function ExecutionControls({
   onRefresh,
   placements,
   preferences,
+  reconnecting = false,
   required = false,
+  resourcesLoaded = true,
+  resourcesUnreadable = false,
   review,
   reviewFresh,
   returnFocusRef,
   selection,
+  startingEnvironmentIds = null,
 }: ExecutionControlsProps) {
   const [pending, setPending] = useState(false);
   const [candidate, setCandidate] = useState<{
@@ -226,8 +238,12 @@ export function ExecutionControls({
         onRefresh={onRefresh}
         onSelect={chooseRoute}
         placements={placements}
+        reconnecting={reconnecting}
         required={required && selection === null && blocked === null}
+        resourcesLoaded={resourcesLoaded}
+        resourcesUnreadable={resourcesUnreadable}
         selection={selection}
+        startingEnvironmentIds={startingEnvironmentIds}
         settings={{
           access: access ?? null,
           current: current
@@ -254,9 +270,16 @@ export function ExecutionControls({
           disabled={controlsDisabled}
           onSelect={computer.onSelect}
           selectedEnvironmentId={computer.selectedEnvironmentId}
+          startingEnvironmentIds={startingEnvironmentIds}
         />
       ) : computer?.kind === "label" ? (
-        <ComputerLabel computer={computer.computer} />
+        <ComputerLabel
+          computer={computer.computer}
+          starting={
+            computer.computer.environmentId !== undefined &&
+            startingEnvironmentIds?.has(computer.computer.environmentId) === true
+          }
+        />
       ) : null}
       {access && accessWorthSeeing ? (
         <AccessModeControl

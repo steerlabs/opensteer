@@ -10,6 +10,8 @@ import { HarnessInstanceCatalogSchema, type HarnessInstanceCatalog } from "@open
 import { describe, expect, it, vi } from "vitest";
 import {
   HarnessCatalogReconciliationOwner,
+  RunnerStartupCatalogRetryScheduler,
+  createStartupReadyCatalogStore,
   harnessCatalogMaxAgeMs,
   harnessCatalogRetryMs,
   inspectHarnessCatalogsAfterUsageLimit,
@@ -21,6 +23,7 @@ import {
   type HarnessCatalogConvergenceStore,
   type HarnessCatalogInspector,
 } from "./harness-catalogs.js";
+import { OpensteerError } from "@opensteer/core";
 const harnessInstanceId = createId("harnessInstance");
 const harnessEnvironmentId = createId("environment");
 const harness: HarnessInstanceRecord = {
@@ -756,6 +759,930 @@ describe("mutation-owned harness catalog reconciliation", () => {
     inventory.resolve([harness]);
     await closing;
     expect(reconcileHarnesses).not.toHaveBeenCalled();
+  });
+  it("gates convergence on confirmed reconciliation and retries the complete desired set on error (H3)", async () => {
+    const secondId = createId("harnessInstance");
+    const secondHarness: HarnessInstanceRecord = { ...harness, id: secondId, isDefault: false };
+    let attempts = 0;
+    const reconcileHarnesses = vi.fn(
+      async (
+        _environmentId: EnvironmentId,
+        desired: readonly { id: HarnessInstanceId }[],
+        _signal: AbortSignal,
+        inspect?: readonly HarnessInstanceId[],
+      ) => {
+        attempts += 1;
+        const targets = inspect ?? desired.map((item) => item.id);
+        return targets.map((id) =>
+          attempts <= 2
+            ? HarnessInstanceCatalogSchema.parse({
+                detail: "Reconcile failed",
+                driverKind: harness.driverKind,
+                harnessInstanceId: id,
+                models: [],
+                status: "error" as const,
+              })
+            : { ...readyCatalog(), harnessInstanceId: id },
+        );
+      },
+    );
+    const owner = new HarnessCatalogReconciliationOwner({
+      catalogs: {
+        listHarnessInstances: async () => [harness, secondHarness],
+        recordHarnessCatalogs: async ({ catalogs }) => catalogs,
+      },
+      onError: () => undefined,
+      retryBaseMs: 5,
+      retryMaxMs: 20,
+      runners: {
+        isAvailable: () => true,
+        connectionGenerationFor: () => 1,
+        reconcileHarnesses,
+      },
+    });
+    const inspectHarnesses = vi.fn(async () => [readyCatalog()]);
+    try {
+      // First convergence pass: reconciliation fails on both probed profiles -> plain
+      // inspectHarnesses MUST NOT run while reconciliation is unconfirmed.
+      const firstPass = await reconcileHarnessCatalogs({
+        catalogs: {
+          listHarnessCatalogs: async () => [],
+          listHarnessInstances: async () => [harness, secondHarness],
+          recordHarnessCatalogs: async ({ catalogs }) => catalogs,
+        },
+        connectedEnvironmentIds: [harnessEnvironmentId],
+        ensureReconciled: (envId) => owner.ensureReconciled(envId),
+        runners: { connectionGenerationFor: () => 1, inspectHarnesses },
+        signal: AbortSignal.timeout(1_000),
+      });
+      expect(inspectHarnesses).not.toHaveBeenCalled();
+      expect(firstPass.staleAt).not.toBeNull();
+
+      // Subsequent pass: reconciliation succeeds on full desired set -> remaining profile inspects.
+      await reconcileHarnessCatalogs({
+        catalogs: {
+          listHarnessCatalogs: async () => [],
+          listHarnessInstances: async () => [harness, secondHarness],
+          recordHarnessCatalogs: async ({ catalogs }) => catalogs,
+        },
+        connectedEnvironmentIds: [harnessEnvironmentId],
+        ensureReconciled: (envId) => owner.ensureReconciled(envId),
+        runners: { connectionGenerationFor: () => 1, inspectHarnesses },
+        signal: AbortSignal.timeout(1_000),
+      });
+      expect(reconcileHarnesses.mock.calls.at(-1)?.[1].map((item) => item.id)).toEqual([
+        harness.id,
+        secondId,
+      ]);
+      expect(inspectHarnesses).toHaveBeenCalledTimes(1);
+    } finally {
+      await owner.close();
+    }
+  });
+  it("never replays a stale desired profile set when an admin adds a profile during startup sync (H4)", async () => {
+    const addedId = createId("harnessInstance");
+    const addedHarness: HarnessInstanceRecord = { ...harness, id: addedId, isDefault: false };
+    let profiles: readonly HarnessInstanceRecord[] = [harness];
+    const firstSyncEntered = Promise.withResolvers<void>();
+    const releaseFirstSync = Promise.withResolvers<void>();
+    const reconciledSets: HarnessInstanceId[][] = [];
+    const owner = new HarnessCatalogReconciliationOwner({
+      catalogs: {
+        listHarnessInstances: async () => profiles,
+        recordHarnessCatalogs: async ({ catalogs }) => catalogs,
+      },
+      onError: () => undefined,
+      runners: {
+        isAvailable: () => true,
+        connectionGenerationFor: () => 1,
+        reconcileHarnesses: async (_env, desired, _signal, inspect) => {
+          reconciledSets.push(desired.map((item) => item.id));
+          if (reconciledSets.length === 1) {
+            firstSyncEntered.resolve();
+            await releaseFirstSync.promise;
+          }
+          const targets = inspect ?? desired.map((item) => item.id);
+          return targets.map((id) => ({ ...readyCatalog(), harnessInstanceId: id }));
+        },
+      },
+    });
+    try {
+      const sync = owner.syncDefinitions(harnessEnvironmentId);
+      await firstSyncEntered.promise;
+      // Admin adds a second profile while startup fast sync is in flight.
+      profiles = [harness, addedHarness];
+      owner.schedule(harnessEnvironmentId, [addedId]);
+      releaseFirstSync.resolve();
+      await sync;
+      const verified = await owner.ensureReconciled(harnessEnvironmentId);
+      expect(verified.reconciled).toBe(true);
+      expect(reconciledSets.at(-1)).toEqual([harness.id, addedId]);
+    } finally {
+      releaseFirstSync.resolve();
+      await owner.close();
+    }
+  });
+  it("retries empty-environment reconciliation with bounded backoff when explicit acknowledgement fails (H3)", async () => {
+    let attempts = 0;
+    let confirmed = false;
+    const owner = new HarnessCatalogReconciliationOwner({
+      catalogs: {
+        listHarnessInstances: async () => [],
+        recordHarnessCatalogs: async ({ catalogs }) => catalogs,
+      },
+      onError: () => undefined,
+      retryBaseMs: 5,
+      retryMaxMs: 20,
+      runners: {
+        isAvailable: () => true,
+        isReconciliationConfirmed: () => confirmed,
+        connectionGenerationFor: () => 1,
+        reconcileHarnesses: async (_env, desired) => {
+          expect(desired).toEqual([]);
+          attempts += 1;
+          if (attempts === 1) {
+            confirmed = false;
+            throw new Error("Runner failed to reconcile AI engine profiles");
+          }
+          confirmed = true;
+          return [];
+        },
+      },
+    });
+    try {
+      const first = await owner.ensureReconciled(harnessEnvironmentId);
+      expect(first.reconciled).toBe(false);
+      await vi.waitFor(() => expect(attempts).toBeGreaterThanOrEqual(2));
+      const second = await owner.ensureReconciled(harnessEnvironmentId);
+      expect(second.reconciled).toBe(true);
+    } finally {
+      await owner.close();
+    }
+  });
+  it("enforces bounded reconciliation deadlines so hanging reconciliations never stall startup or convergence (H3)", async () => {
+    const observedSignals: AbortSignal[] = [];
+    const owner = new HarnessCatalogReconciliationOwner({
+      catalogs: {
+        listHarnessInstances: async () => [harness],
+        recordHarnessCatalogs: async ({ catalogs }) => catalogs,
+      },
+      onError: () => undefined,
+      reconcileTimeoutMs: 40,
+      retryBaseMs: 500,
+      retryMaxMs: 1_000,
+      runners: {
+        isAvailable: () => true,
+        connectionGenerationFor: () => 1,
+        reconcileHarnesses: async (_env, _desired, signal) => {
+          observedSignals.push(signal);
+          return await new Promise<readonly HarnessInstanceCatalog[]>((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+        },
+      },
+    });
+    try {
+      await owner.syncDefinitions(harnessEnvironmentId, AbortSignal.timeout(150));
+      expect(observedSignals.length).toBeGreaterThanOrEqual(1);
+      await vi.waitFor(() => expect(observedSignals[0]?.aborted).toBe(true));
+
+      await expect(
+        reconcileHarnessCatalogs({
+          catalogs: {
+            listHarnessCatalogs: async () => [],
+            listHarnessInstances: async () => [harness],
+            recordHarnessCatalogs: async ({ catalogs }) => catalogs,
+          },
+          connectedEnvironmentIds: [harnessEnvironmentId],
+          ensureReconciled: (envId, signal) => owner.ensureReconciled(envId, signal),
+          runners: {
+            connectionGenerationFor: () => 1,
+            inspectHarnesses: vi.fn(async () => []),
+          },
+          signal: AbortSignal.timeout(30),
+        }),
+      ).rejects.toThrow();
+    } finally {
+      await owner.close();
+    }
+  });
+  it("preserves all requested profile inspections across failed reconciliation retries and transient inventory read errors (H3)", async () => {
+    const p2: HarnessInstanceRecord = {
+      ...harness,
+      id: createId("harnessInstance"),
+      isDefault: false,
+    };
+    const p3: HarnessInstanceRecord = {
+      ...harness,
+      id: createId("harnessInstance"),
+      isDefault: false,
+    };
+    let listCalls = 0;
+    const inspectedBatches: (readonly HarnessInstanceId[] | undefined)[] = [];
+    let confirmed = false;
+    const owner = new HarnessCatalogReconciliationOwner({
+      catalogs: {
+        listHarnessInstances: async () => {
+          listCalls += 1;
+          // Simulate a transient DB read error on the first retry attempt after reconcile failure.
+          if (listCalls === 2) throw new Error("transient inventory read failure");
+          return [harness, p2, p3];
+        },
+        recordHarnessCatalogs: async ({ catalogs }) => catalogs,
+      },
+      onError: () => undefined,
+      retryBaseMs: 5,
+      retryMaxMs: 20,
+      runners: {
+        isAvailable: () => true,
+        isReconciliationConfirmed: () => confirmed,
+        connectionGenerationFor: () => 1,
+        reconcileHarnesses: async (_env, desired, _signal, inspect) => {
+          inspectedBatches.push(inspect);
+          if (inspectedBatches.length === 1) {
+            confirmed = false;
+            throw new Error("initial reconcile failed");
+          }
+          confirmed = true;
+          const targets = inspect ?? desired.map((item) => item.id);
+          return targets.map((id) => ({ ...readyCatalog(), harnessInstanceId: id }));
+        },
+      },
+    });
+    try {
+      owner.schedule(harnessEnvironmentId, [harness.id, p2.id, p3.id]);
+      await vi.waitFor(() => expect(inspectedBatches).toHaveLength(2));
+      // The retry after BOTH the reconcile error AND the transient inventory read failure
+      // must still inspect all 3 requested profiles (never degrading to a 1-profile probe).
+      expect(inspectedBatches[1]).toEqual([harness.id, p2.id, p3.id]);
+      expect((await owner.ensureReconciled(harnessEnvironmentId)).reconciled).toBe(true);
+    } finally {
+      await owner.close();
+    }
+  });
+  it("computes convergence staleAt deadlines for verification-only captures (H3)", async () => {
+    const now = Date.parse("2026-04-01T12:00:00.000Z");
+    for (const status of ["ready", "preparing"] as const) {
+      const capturedCatalog: HarnessInstanceCatalog =
+        status === "ready"
+          ? readyCatalog()
+          : HarnessInstanceCatalogSchema.parse({
+              detail: "Preparing Codex home",
+              driverKind: harness.driverKind,
+              harnessInstanceId: harness.id,
+              models: [],
+              status: "preparing",
+            });
+      const owner = new HarnessCatalogReconciliationOwner({
+        catalogs: {
+          listHarnessInstances: async () => [harness],
+          recordHarnessCatalogs: async ({ catalogs }) => catalogs,
+        },
+        onError: () => undefined,
+        runners: {
+          isAvailable: () => true,
+          isReconciliationConfirmed: () => true,
+          connectionGenerationFor: () => 1,
+          reconcileHarnesses: async () => [capturedCatalog],
+        },
+      });
+      try {
+        const convergenceResult = await reconcileHarnessCatalogs({
+          catalogs: {
+            listHarnessCatalogs: async () => [],
+            listHarnessInstances: async () => [harness],
+            recordHarnessCatalogs: async ({ catalogs }) => catalogs,
+          },
+          connectedEnvironmentIds: [harnessEnvironmentId],
+          ensureReconciled: (envId, signal) => owner.ensureReconciled(envId, signal),
+          now,
+          runners: {
+            connectionGenerationFor: () => 1,
+            inspectHarnesses: vi.fn(async () => []),
+          },
+          signal: AbortSignal.timeout(1_000),
+        });
+        expect(convergenceResult.staleAt?.getTime()).toBe(
+          now + (status === "ready" ? harnessCatalogMaxAgeMs : harnessCatalogRetryMs),
+        );
+      } finally {
+        await owner.close();
+      }
+    }
+  });
+  it("routes legacy startup reconciliation through the owner so concurrent admin edits are never overwritten (H4)", async () => {
+    const addedId = createId("harnessInstance");
+    const addedHarness: HarnessInstanceRecord = { ...harness, id: addedId, isDefault: false };
+    let profiles: readonly HarnessInstanceRecord[] = [harness];
+    const adminStarted = Promise.withResolvers<void>();
+    const releaseAdmin = Promise.withResolvers<void>();
+    const reconciledSets: HarnessInstanceId[][] = [];
+    const owner = new HarnessCatalogReconciliationOwner({
+      catalogs: {
+        listHarnessInstances: async () => profiles,
+        recordHarnessCatalogs: async ({ catalogs }) => catalogs,
+      },
+      onError: () => undefined,
+      runners: {
+        isAvailable: () => true,
+        connectionGenerationFor: () => 1,
+        reconcileHarnesses: async (_env, desired) => {
+          reconciledSets.push(desired.map((item) => item.id));
+          if (reconciledSets.length === 1) {
+            adminStarted.resolve();
+            await releaseAdmin.promise;
+          }
+          return desired.map((item) => ({ ...readyCatalog(), harnessInstanceId: item.id }));
+        },
+      },
+    });
+    try {
+      // Admin adds second profile while an earlier reconciliation is active; legacy startup
+      // calling reconcileNow reads live Postgres desired definitions and never replays `[harness]`.
+      owner.schedule(harnessEnvironmentId, "all");
+      await adminStarted.promise;
+      profiles = [harness, addedHarness];
+      const legacyStartup = owner.reconcileNow(
+        harnessEnvironmentId,
+        "all",
+        AbortSignal.timeout(2_000),
+      );
+      releaseAdmin.resolve();
+      const captured = await legacyStartup;
+      expect(reconciledSets.at(-1)).toEqual([harness.id, addedId]);
+      expect(captured.map((item) => item.harnessInstanceId)).toEqual([harness.id, addedId]);
+    } finally {
+      releaseAdmin.resolve();
+      await owner.close();
+    }
+  });
+  it("deduplicates coalesced startup error observations and clears display retention on invalidation discard (M1)", async () => {
+    const persistedWrites: HarnessInstanceCatalog[][] = [];
+    const owed: HarnessInstanceId[] = [];
+    const baseStore: HarnessCatalogConvergenceStore = {
+      listHarnessCatalogs: async () => [],
+      listHarnessInstances: async () => [harness],
+      recordHarnessCatalogs: async ({ catalogs }) => {
+        persistedWrites.push([...catalogs]);
+        return catalogs;
+      },
+    };
+    const store = createStartupReadyCatalogStore(baseStore, {
+      onTransientErrorSuppressed: (id) => owed.push(id),
+    });
+    store.preserveReadyCatalog(harness.id, 1);
+
+    const sharedError = HarnessInstanceCatalogSchema.parse({
+      detail: "Transient startup error",
+      driverKind: harness.driverKind,
+      harnessInstanceId: harness.id,
+      models: [],
+      status: "error",
+    });
+    const recordInput = {
+      catalogs: [sharedError],
+      connectionGeneration: 1,
+      environmentId: harnessEnvironmentId,
+      expectedRevisions: new Map([[harness.id, harness.runtimeRevision]]),
+    };
+    // Both startup SWR and coalesced dispatch record the SAME wire error object:
+    // display retention survives and owes convergence once.
+    expect(await store.recordHarnessCatalogs(recordInput)).toEqual([sharedError]);
+    expect(await store.recordHarnessCatalogs(recordInput)).toEqual([sharedError]);
+    expect(persistedWrites).toEqual([]);
+    expect(owed).toEqual([harness.id]);
+
+    // A distinct subsequent error observation (from fresh convergence retry) persists honestly.
+    const distinctError = HarnessInstanceCatalogSchema.parse({
+      detail: "Still failing on fresh retry",
+      driverKind: harness.driverKind,
+      harnessInstanceId: harness.id,
+      models: [],
+      status: "error",
+    });
+    await store.recordHarnessCatalogs({ ...recordInput, catalogs: [distinctError] });
+    expect(persistedWrites).toEqual([[distinctError]]);
+
+    // Re-preserve ready catalog, then trigger invalidation recapture returning error:
+    // invalidation discards the saved catalog AND clears preservation so the error persists.
+    store.preserveReadyCatalog(harness.id, 1);
+    const invalidationError = HarnessInstanceCatalogSchema.parse({
+      detail: "Broken after invalidation",
+      driverKind: harness.driverKind,
+      harnessInstanceId: harness.id,
+      models: [],
+      status: "error",
+    });
+    await recaptureInvalidatedHarnessCatalog({
+      catalogs: store,
+      connectionGeneration: 1,
+      environmentIds: [harnessEnvironmentId],
+      harnessInstanceId: harness.id,
+      onCaptured: () => undefined,
+      onFailed: () => undefined,
+      runners: {
+        connectionGenerationFor: () => 1,
+        inspectHarnesses: async () => [invalidationError],
+      },
+      signal: AbortSignal.timeout(1_000),
+      store: {
+        discardHarnessCatalog: async () => undefined,
+        getHarnessInstance: async () => harness,
+      },
+    });
+    expect(persistedWrites).toEqual([[distinctError], [invalidationError]]);
+  });
+  it("merges failed retry inspections into concurrently queued dirty work when a wake overtakes a failed reconciliation (H3)", async () => {
+    const pB: HarnessInstanceRecord = {
+      ...harness,
+      id: createId("harnessInstance"),
+      isDefault: false,
+    };
+    const pC: HarnessInstanceRecord = {
+      ...harness,
+      id: createId("harnessInstance"),
+      isDefault: false,
+    };
+    const firstEntered = Promise.withResolvers<void>();
+    const failFirst = Promise.withResolvers<void>();
+    const inspectedBatches: (readonly HarnessInstanceId[] | undefined)[] = [];
+    let confirmed = false;
+    const owner = new HarnessCatalogReconciliationOwner({
+      catalogs: {
+        listHarnessInstances: async () => [harness, pB, pC],
+        recordHarnessCatalogs: async ({ catalogs }) => catalogs,
+      },
+      onError: () => undefined,
+      retryBaseMs: 500,
+      retryMaxMs: 1_000,
+      runners: {
+        isAvailable: () => true,
+        isReconciliationConfirmed: () => confirmed,
+        connectionGenerationFor: () => 1,
+        reconcileHarnesses: async (_env, desired, _signal, inspect) => {
+          inspectedBatches.push(inspect);
+          if (inspectedBatches.length === 1) {
+            firstEntered.resolve();
+            await failFirst.promise;
+            throw new Error("first reconciliation failed");
+          }
+          confirmed = true;
+          const targets = inspect ?? desired.map((item) => item.id);
+          return targets.map((id) => ({ ...readyCatalog(), harnessInstanceId: id }));
+        },
+      },
+    });
+    try {
+      owner.schedule(harnessEnvironmentId, [harness.id, pB.id]);
+      await firstEntered.promise;
+      // Queue [C] while [A, B] is still running, then fail [A, B].
+      owner.schedule(harnessEnvironmentId, [pC.id]);
+      failFirst.resolve();
+      await vi.waitFor(() => expect(inspectedBatches).toHaveLength(2));
+      // The immediate follow-up drain must merge failed [A, B] into queued [C] -> [A, B, C].
+      expect(inspectedBatches[1]).toEqual([harness.id, pB.id, pC.id]);
+    } finally {
+      failFirst.resolve();
+      await owner.close();
+    }
+  });
+  it("schedules recovery retry when ensureReconciled hits a transient inventory read error outside #drain (H3)", async () => {
+    let failNextList = false;
+    let reconcileCalls = 0;
+    const owner = new HarnessCatalogReconciliationOwner({
+      catalogs: {
+        listHarnessInstances: async () => {
+          if (failNextList) {
+            failNextList = false;
+            throw new Error("transient postgres read error");
+          }
+          return [harness];
+        },
+        recordHarnessCatalogs: async ({ catalogs }) => catalogs,
+      },
+      onError: () => undefined,
+      retryBaseMs: 5,
+      retryMaxMs: 20,
+      runners: {
+        isAvailable: () => true,
+        isReconciliationConfirmed: () => true,
+        connectionGenerationFor: () => 1,
+        reconcileHarnesses: async () => {
+          reconcileCalls += 1;
+          return [readyCatalog()];
+        },
+      },
+    });
+    try {
+      expect((await owner.ensureReconciled(harnessEnvironmentId)).reconciled).toBe(true);
+      expect(reconcileCalls).toBe(1);
+      failNextList = true;
+      await expect(owner.ensureReconciled(harnessEnvironmentId)).rejects.toThrow(
+        "transient postgres read error",
+      );
+      // Bounded retry must automatically run and re-confirm reconciliation once inventory recovers.
+      await vi.waitFor(() => expect(reconcileCalls).toBeGreaterThanOrEqual(2));
+      expect((await owner.ensureReconciled(harnessEnvironmentId)).reconciled).toBe(true);
+    } finally {
+      await owner.close();
+    }
+  });
+  it("prevents superseded connection-generation invalidations from clearing newer startup retention or recapturing (M1)", async () => {
+    const persistedWrites: HarnessInstanceCatalog[][] = [];
+    const owed: HarnessInstanceId[] = [];
+    const store = createStartupReadyCatalogStore(
+      {
+        listHarnessCatalogs: async () => [],
+        listHarnessInstances: async () => [harness],
+        recordHarnessCatalogs: async ({ catalogs }) => {
+          persistedWrites.push([...catalogs]);
+          return catalogs;
+        },
+      },
+      { onTransientErrorSuppressed: (id) => owed.push(id) },
+    );
+    // Connection generation 2 is live and has a preserved ready display catalog.
+    store.preserveReadyCatalog(harness.id, 2);
+    const discardHarnessCatalog = vi.fn(async () => undefined);
+    const inspectHarnesses = vi.fn(async () => [readyCatalog()]);
+
+    // Delayed invalidation from superseded generation 1 must be ignored completely.
+    await recaptureInvalidatedHarnessCatalog({
+      catalogs: store,
+      connectionGeneration: 1,
+      environmentIds: [harnessEnvironmentId],
+      harnessInstanceId: harness.id,
+      onCaptured: vi.fn(),
+      onFailed: vi.fn(),
+      runners: {
+        connectionGenerationFor: () => 2,
+        inspectHarnesses,
+      },
+      signal: AbortSignal.timeout(1_000),
+      store: {
+        discardHarnessCatalog,
+        getHarnessInstance: async () => harness,
+      },
+    });
+    expect(discardHarnessCatalog).not.toHaveBeenCalled();
+    expect(inspectHarnesses).not.toHaveBeenCalled();
+
+    // Generation 2 retention must still be intact for its first transient error.
+    const transientError = HarnessInstanceCatalogSchema.parse({
+      detail: "Transient gen-2 startup error",
+      driverKind: harness.driverKind,
+      harnessInstanceId: harness.id,
+      models: [],
+      status: "error",
+    });
+    await store.recordHarnessCatalogs({
+      catalogs: [transientError],
+      connectionGeneration: 2,
+      environmentId: harnessEnvironmentId,
+      expectedRevisions: new Map([[harness.id, harness.runtimeRevision]]),
+    });
+    expect(persistedWrites).toEqual([]);
+    expect(owed).toEqual([harness.id]);
+  });
+  it("keeps per-caller inspection collectors isolated when a sibling caller times out (H3)", async () => {
+    const reconcileEntered = Promise.withResolvers<void>();
+    const releaseReconcile = Promise.withResolvers<void>();
+    const owner = new HarnessCatalogReconciliationOwner({
+      catalogs: {
+        listHarnessInstances: async () => [harness],
+        recordHarnessCatalogs: async ({ catalogs }) => catalogs,
+      },
+      onError: () => undefined,
+      runners: {
+        isAvailable: () => true,
+        isReconciliationConfirmed: () => true,
+        connectionGenerationFor: () => 1,
+        reconcileHarnesses: async () => {
+          reconcileEntered.resolve();
+          await releaseReconcile.promise;
+          return [readyCatalog()];
+        },
+      },
+    });
+    try {
+      const caller1Abort = new AbortController();
+      const caller1 = owner.reconcileNow(harnessEnvironmentId, "all", caller1Abort.signal);
+      await reconcileEntered.promise;
+      const caller2 = owner.ensureReconciled(harnessEnvironmentId, AbortSignal.timeout(2_000));
+      // Caller 1 aborts/times out while Caller 2 is still awaiting the same in-flight reconciliation.
+      caller1Abort.abort(new Error("caller1 timeout"));
+      await expect(caller1).rejects.toThrow("caller1 timeout");
+
+      releaseReconcile.resolve();
+      const verified = await caller2;
+      expect(verified.reconciled).toBe(true);
+      expect(verified.inspectedIds.has(harness.id)).toBe(true);
+      expect(verified.inspectedCatalogs).toEqual([readyCatalog()]);
+    } finally {
+      releaseReconcile.resolve();
+      await owner.close();
+    }
+  });
+  it("ignores delayed clearEnvironment calls from a superseded connection generation so replacement retries survive (H3)", async () => {
+    let currentGeneration = 2;
+    let attempts = 0;
+    let confirmed = false;
+    const owner = new HarnessCatalogReconciliationOwner({
+      catalogs: {
+        listHarnessInstances: async () => [],
+        recordHarnessCatalogs: async ({ catalogs }) => catalogs,
+      },
+      onError: () => undefined,
+      retryBaseMs: 15,
+      retryMaxMs: 30,
+      runners: {
+        isAvailable: () => true,
+        isReconciliationConfirmed: () => confirmed,
+        connectionGenerationFor: () => currentGeneration,
+        reconcileHarnesses: async () => {
+          attempts += 1;
+          if (attempts === 1) {
+            confirmed = false;
+            throw new Error("gen-2 initial empty reconcile failed");
+          }
+          confirmed = true;
+          return [];
+        },
+      },
+    });
+    try {
+      const first = await owner.ensureReconciled(harnessEnvironmentId);
+      expect(first.reconciled).toBe(false);
+      // Delayed generation-1 disconnect calls clearEnvironment(env, 1) while gen 2 is active.
+      owner.clearEnvironment(harnessEnvironmentId, 1);
+      // Generation 2's bounded retry timer must NOT be cancelled and must succeed.
+      await vi.waitFor(() => expect(attempts).toBeGreaterThanOrEqual(2));
+      expect((await owner.ensureReconciled(harnessEnvironmentId)).reconciled).toBe(true);
+    } finally {
+      currentGeneration = 0;
+      await owner.close();
+    }
+  });
+  it("retries initial startup inventory failures with generation-scoped backoff and fences delayed clears (H3)", async () => {
+    const scheduler = new RunnerStartupCatalogRetryScheduler({ retryBaseMs: 5, retryMaxMs: 20 });
+    try {
+      let currentGeneration = 1;
+      let gen1Runs = 0;
+      let gen2Runs = 0;
+      // Gen 1 initial inventory fails -> schedules retry -> succeeds.
+      scheduler.schedule({
+        attempt: 0,
+        connectionGeneration: 1,
+        isCurrent: () => currentGeneration === 1,
+        onError: () => undefined,
+        run: async () => {
+          gen1Runs += 1;
+        },
+        runnerId: "runner-1",
+      });
+      await vi.waitFor(() => expect(gen1Runs).toBe(1));
+
+      // Gen 2 fails initial inventory and schedules a retry; delayed Gen 1 clear must not cancel it.
+      currentGeneration = 2;
+      scheduler.schedule({
+        attempt: 0,
+        connectionGeneration: 2,
+        isCurrent: () => currentGeneration === 2,
+        onError: () => undefined,
+        run: async () => {
+          gen2Runs += 1;
+        },
+        runnerId: "runner-1",
+      });
+      scheduler.clear("runner-1", 1);
+      await vi.waitFor(() => expect(gen2Runs).toBe(1));
+
+      // Superseded Gen 2 retry must not run once Gen 3 clears it.
+      let gen2LateRan = false;
+      scheduler.schedule({
+        attempt: 0,
+        connectionGeneration: 2,
+        isCurrent: () => currentGeneration === 2,
+        onError: () => undefined,
+        run: async () => {
+          gen2LateRan = true;
+        },
+        runnerId: "runner-1",
+      });
+      currentGeneration = 3;
+      scheduler.clear("runner-1", 3);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(gen2LateRan).toBe(false);
+    } finally {
+      scheduler.close();
+    }
+  });
+  it("does not confirm a replacement connection via fast-path verification when reconnect races desired-set read (H3)", async () => {
+    let currentGeneration = 1;
+    let holdSecondRead = false;
+    const secondReadEntered = Promise.withResolvers<void>();
+    const releaseSecondRead = Promise.withResolvers<void>();
+    const reconcileGenerations: number[] = [];
+    const owner = new HarnessCatalogReconciliationOwner({
+      catalogs: {
+        listHarnessInstances: async () => {
+          if (holdSecondRead) {
+            holdSecondRead = false;
+            secondReadEntered.resolve();
+            await releaseSecondRead.promise;
+          }
+          return [harness];
+        },
+        recordHarnessCatalogs: async ({ catalogs }) => catalogs,
+      },
+      onError: () => undefined,
+      runners: {
+        isAvailable: () => true,
+        isReconciliationConfirmed: () => true,
+        connectionGenerationFor: () => currentGeneration,
+        reconcileHarnesses: async () => {
+          reconcileGenerations.push(currentGeneration);
+          return [readyCatalog()];
+        },
+      },
+    });
+    try {
+      // Confirm generation 1 first.
+      expect((await owner.ensureReconciled(harnessEnvironmentId)).reconciled).toBe(true);
+      expect(reconcileGenerations).toEqual([1]);
+
+      // Start fast-path verification under generation 1; while reading desired profiles,
+      // Runner reconnects on generation 2. Must NOT short-circuit confirm generation 2!
+      holdSecondRead = true;
+      const verifying = owner.ensureReconciled(harnessEnvironmentId);
+      await secondReadEntered.promise;
+      currentGeneration = 2;
+      releaseSecondRead.resolve();
+      const result = await verifying;
+      expect(result.reconciled).toBe(true);
+      expect(reconcileGenerations).toEqual([1, 2]);
+    } finally {
+      releaseSecondRead.resolve();
+      await owner.close();
+    }
+  });
+  it("does not let an older connection generation's non-error observation clear newer startup display retention (M1)", async () => {
+    const persistedWrites: HarnessInstanceCatalog[][] = [];
+    const owed: HarnessInstanceId[] = [];
+    const store = createStartupReadyCatalogStore(
+      {
+        listHarnessCatalogs: async () => [],
+        listHarnessInstances: async () => [harness],
+        recordHarnessCatalogs: async ({ catalogs, connectionGeneration }) => {
+          // Simulate Postgres refusing stale gen-1 write once gen-2 is live.
+          if (connectionGeneration < 2) return [];
+          persistedWrites.push([...catalogs]);
+          return catalogs;
+        },
+      },
+      { onTransientErrorSuppressed: (id) => owed.push(id) },
+    );
+    store.preserveReadyCatalog(harness.id, 2);
+
+    // Delayed generation-1 non-error observation arrives after generation 2 preserved ready display.
+    await store.recordHarnessCatalogs({
+      catalogs: [readyCatalog()],
+      connectionGeneration: 1,
+      environmentId: harnessEnvironmentId,
+      expectedRevisions: new Map([[harness.id, harness.runtimeRevision]]),
+    });
+
+    // Generation 2's first transient error must STILL be suppressed and owe convergence!
+    const gen2Error = HarnessInstanceCatalogSchema.parse({
+      detail: "Transient gen-2 error",
+      driverKind: harness.driverKind,
+      harnessInstanceId: harness.id,
+      models: [],
+      status: "error",
+    });
+    await store.recordHarnessCatalogs({
+      catalogs: [gen2Error],
+      connectionGeneration: 2,
+      environmentId: harnessEnvironmentId,
+      expectedRevisions: new Map([[harness.id, harness.runtimeRevision]]),
+    });
+    expect(persistedWrites).toEqual([]);
+    expect(owed).toEqual([harness.id]);
+  });
+  it("fences invalidation stale-read retries to the originating connection generation so retries never migrate across reconnects (M1)", async () => {
+    let currentGeneration = 1;
+    const inspectGenerations: number[] = [];
+    const recordedGenerations: number[] = [];
+    const onCaptured = vi.fn();
+    const onFailed = vi.fn();
+    await recaptureInvalidatedHarnessCatalog({
+      catalogs: {
+        recordHarnessCatalogs: async ({ catalogs, connectionGeneration }) => {
+          recordedGenerations.push(connectionGeneration);
+          return catalogs;
+        },
+      },
+      connectionGeneration: 1,
+      environmentIds: [harnessEnvironmentId],
+      harnessInstanceId: harness.id,
+      onCaptured,
+      onFailed,
+      runners: {
+        connectionGenerationFor: () => currentGeneration,
+        inspectHarnesses: async () => {
+          inspectGenerations.push(currentGeneration);
+          // First attempt under generation 1 hits stale-read while Runner reconnects on generation 2.
+          currentGeneration = 2;
+          throw new OpensteerError({
+            code: "conflict",
+            message: "Harness catalog changed while it was being read",
+            reason: "harness-catalog-stale-read",
+            retryable: true,
+          });
+        },
+      },
+      signal: AbortSignal.timeout(1_000),
+      store: {
+        discardHarnessCatalog: async () => undefined,
+        getHarnessInstance: async () => harness,
+      },
+    });
+    expect(inspectGenerations).toEqual([1]);
+    expect(recordedGenerations).toEqual([]);
+    expect(onCaptured).not.toHaveBeenCalled();
+    expect(onFailed).not.toHaveBeenCalled();
+  });
+  it("does not confirm a replacement connection via slow-path verification when reconnect races post-reconcile desired-set read (H3)", async () => {
+    let currentGeneration = 1;
+    let listCalls = 0;
+    const postReadEntered = Promise.withResolvers<void>();
+    const releasePostRead = Promise.withResolvers<void>();
+    const owner = new HarnessCatalogReconciliationOwner({
+      catalogs: {
+        listHarnessInstances: async () => {
+          listCalls += 1;
+          // Calls 1 & 2 happen inside #drain (before & after reconcile).
+          // Call 3 is the slow-path postDesired read in ensureReconciled.
+          if (listCalls === 3) {
+            postReadEntered.resolve();
+            await releasePostRead.promise;
+          }
+          return [harness];
+        },
+        recordHarnessCatalogs: async ({ catalogs }) => catalogs,
+      },
+      onError: () => undefined,
+      runners: {
+        isAvailable: () => true,
+        isReconciliationConfirmed: () => true,
+        connectionGenerationFor: () => currentGeneration,
+        reconcileHarnesses: async () => [readyCatalog()],
+      },
+    });
+    try {
+      const verifying = owner.ensureReconciled(harnessEnvironmentId);
+      await postReadEntered.promise;
+      // Runner reconnects on generation 2 while slow-path postDesired read is awaited.
+      currentGeneration = 2;
+      releasePostRead.resolve();
+      const result = await verifying;
+      expect(result.reconciled).toBe(false);
+    } finally {
+      releasePostRead.resolve();
+      await owner.close();
+    }
+  });
+  it("calls onFailed when Runner disconnects after returning an invalidation inspection before recording (M1)", async () => {
+    let currentGeneration: number | undefined = 1;
+    const onCaptured = vi.fn();
+    const onFailed = vi.fn();
+    const recordHarnessCatalogs = vi.fn(
+      async ({ catalogs }: { readonly catalogs: readonly HarnessInstanceCatalog[] }) => catalogs,
+    );
+    await recaptureInvalidatedHarnessCatalog({
+      catalogs: { recordHarnessCatalogs },
+      connectionGeneration: 1,
+      environmentIds: [harnessEnvironmentId],
+      harnessInstanceId: harness.id,
+      onCaptured,
+      onFailed,
+      runners: {
+        connectionGenerationFor: () => currentGeneration,
+        inspectHarnesses: async () => {
+          // Runner disconnects right as its inspection answer returns, before recording.
+          currentGeneration = undefined;
+          return [readyCatalog()];
+        },
+      },
+      signal: AbortSignal.timeout(1_000),
+      store: {
+        discardHarnessCatalog: async () => undefined,
+        getHarnessInstance: async () => harness,
+      },
+    });
+    expect(recordHarnessCatalogs).not.toHaveBeenCalled();
+    expect(onCaptured).not.toHaveBeenCalled();
+    expect(onFailed).toHaveBeenCalledTimes(1);
   });
 });
 describe("harness catalog re-inspection after a usage limit", () => {

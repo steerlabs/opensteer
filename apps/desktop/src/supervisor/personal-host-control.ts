@@ -236,6 +236,7 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
     const expectedDeploymentId = DeploymentIdSchema.parse(manifest.deploymentId);
     const expectedHostInstanceId = HostInstanceIdSchema.parse(manifest.hostInstanceId);
     const expectedFingerprint = HostKeyFingerprintSchema.parse(manifest.hostKeyFingerprint);
+    let pollMs = Math.min(25, this.#pollIntervalMs);
     while (true) {
       throwIfAborted(signal, "Personal setup was cancelled.");
       try {
@@ -267,7 +268,8 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
       } catch (error) {
         if (error instanceof PersonalHostAuthorityMismatchError) throw error;
         throwIfAborted(signal, "Personal setup was cancelled.");
-        await delay(this.#pollIntervalMs, signal);
+        await delay(pollMs, signal);
+        pollMs = Math.min(this.#pollIntervalMs, pollMs * 2);
       }
     }
   }
@@ -281,6 +283,7 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
    */
   async waitForMessaging(origin: string, deploymentId: string, signal: AbortSignal): Promise<void> {
     const readiness = new URL("/readyz", origin);
+    let pollMs = Math.min(25, this.#pollIntervalMs);
     while (true) {
       throwIfAborted(signal, "Personal setup was cancelled.");
       try {
@@ -298,7 +301,8 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
         // case while it starts.
       }
       throwIfAborted(signal, "Personal setup was cancelled.");
-      await delay(this.#pollIntervalMs, signal);
+      await delay(pollMs, signal);
+      pollMs = Math.min(this.#pollIntervalMs, pollMs * 2);
     }
   }
 
@@ -466,6 +470,7 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
     onPending?: (pending: "agent-home" | undefined) => void,
   ) {
     const read = this.#hostApi(deploymentId, origin)["personal.readiness.get"];
+    let pollMs = Math.min(25, this.#pollIntervalMs);
     for (;;) {
       throwIfAborted(signal, "Personal setup was cancelled.");
       try {
@@ -479,7 +484,8 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
         throwIfAborted(signal, "Personal setup was cancelled.");
         if (error instanceof PersonalHostBootstrapRefusedError) throw error;
       }
-      await delay(this.#pollIntervalMs, signal);
+      await delay(pollMs, signal);
+      pollMs = Math.min(this.#pollIntervalMs, pollMs * 2);
     }
   }
 

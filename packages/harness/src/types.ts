@@ -906,6 +906,11 @@ export interface HarnessDriver {
   modelCommandLaunch?(context: HarnessModelCommandContext): Promise<HarnessProcessLaunchWrapper>;
   /** One-time, potentially slow preparation required before inspection or use. */
   preparationKey?(context: HarnessPreparationContext): string;
+  /**
+   * Fast synchronous/disk check that returns `true` when preparation is already complete
+   * on disk so inspection can proceed immediately without entering `"preparing"`.
+   */
+  tryPrepareFast?(context: HarnessPreparationContext): Promise<boolean>;
   prepare?(context: HarnessPreparationContext): Promise<void>;
   inspect?(context: HarnessInspectionContext): Promise<HarnessInspectionResult>;
   create(context: HarnessDriverCreateContext): Promise<HarnessAdapter>;
@@ -936,7 +941,7 @@ export interface HarnessInstalledEngine {
    * engine runs the copy Opensteer ships (`shippedVersion`).
    */
   readonly copies?: () => readonly string[];
-  readonly version?: (executable: string) => Promise<string | undefined>;
+  readonly version?: (executable: string, signal?: AbortSignal) => Promise<string | undefined>;
   readonly shippedVersion?: string;
 }
 

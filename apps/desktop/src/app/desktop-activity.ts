@@ -28,6 +28,12 @@ export interface HomeRead {
   readonly runningTasks: readonly string[];
 }
 
+export function readHomeMachines(host: HomeHost) {
+  return host["machines.list"]({}, { signal: AbortSignal.timeout(homeReadTimeoutMs) }).then(
+    hostApiData,
+  );
+}
+
 /**
  * One owner read of a Home: this Mac's row there and, for the Home this Mac
  * hosts, the tasks running on it. Rejects when either read fails, so a caller
@@ -39,11 +45,12 @@ export async function readHome(
     readonly deploymentId: string;
     readonly runnerId: string | null;
     readonly hosted: boolean;
+    readonly machines?: ReturnType<typeof readHomeMachines>;
   },
 ): Promise<HomeRead> {
   const signal = () => AbortSignal.timeout(homeReadTimeoutMs);
   const [machines, shell] = await Promise.all([
-    host["machines.list"]({}, { signal: signal() }).then(hostApiData),
+    input.machines ?? readHomeMachines(host),
     input.hosted ? host["personal.shell.get"]({}, { signal: signal() }).then(hostApiData) : null,
   ]);
   const runnerId = input.runnerId;

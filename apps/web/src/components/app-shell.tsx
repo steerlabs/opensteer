@@ -85,7 +85,7 @@ import {
   taskUnderWay,
 } from "@opensteer/client/host";
 import { Dialog } from "./dialog.js";
-import { useActionReview, useHostSelector } from "@opensteer/client/react";
+import { useActionReview, useClientConnection, useHostSelector } from "@opensteer/client/react";
 import {
   sendMessageCommand,
   storageUnavailable,
@@ -197,6 +197,10 @@ export interface ShellContext {
    * two composers on one screen can never disagree about what was last used.
    */
   executionPreferences: ExecutionPreferences;
+  /** False until initial environment, harness, and catalog resources have landed. */
+  executionResourcesLoaded?: boolean | undefined;
+  /** True when environment, harness, or catalog resource reads are unreadable. */
+  executionResourcesUnreadable?: boolean | undefined;
   hostClient: HostClient;
   localExecutionStatus: DesktopLocalExecutionStatus | null;
   localRunner?: LocalRunnerIdentity | null;
@@ -208,10 +212,14 @@ export interface ShellContext {
     ((placement: ThreadPlacementOption, options?: { readonly methodId?: string }) => void) | null;
   refreshHarnessCatalog: (placement: ThreadPlacementOption) => Promise<void>;
   placements: ThreadPlacementOption[];
+  /** True while the Host realtime connection is connecting or reconnecting. */
+  reconnecting?: boolean | undefined;
   rememberExecution: (choice: ExecutionChoice) => void;
   reportActionError: (error: unknown) => void;
   /** Marks shared Done or reopens a task; a refusal is reported here. */
   setTaskDone: (threadId: string, done: boolean) => void;
+  /** Environments whose local Runner on this device is actively starting up. */
+  startingEnvironmentIds?: ReadonlySet<string> | undefined;
   /** The Runner id supervised on this computer, when Desktop proves one. */
   thisMachineId?: string | null;
   /**
@@ -1016,6 +1024,37 @@ export function AppShell({
     else toggleSidebar();
   }, [mobileNavigation, toggleSidebar]);
 
+  const executionResourcesLoaded =
+    snapshot.loadedResources.includes("environment") &&
+    snapshot.loadedResources.includes("harness") &&
+    snapshot.loadedResources.includes("harness-catalog");
+  const executionResourcesUnreadable =
+    snapshot.unreadableResources?.some(
+      (kind) => kind === "environment" || kind === "harness" || kind === "harness-catalog",
+    ) === true;
+  const connectionState = useClientConnection(hostClient.connection ?? null);
+  const reconnecting =
+    connectionState?.phase === "connecting" || connectionState?.phase === "recovering";
+  const startingEnvironmentIds = useMemo(() => {
+    const starting = new Set<string>();
+    if (
+      hostedEnvironmentId !== null &&
+      personalSetup !== null &&
+      (personalSetup.state === "starting" || personalSetup.components.runner.state === "starting")
+    ) {
+      starting.add(hostedEnvironmentId);
+    }
+    if (viewedLocalExecutionStatus?.runner.state === "starting") {
+      const runnerId = viewedLocalExecutionStatus.runner.runnerId;
+      if (runnerId) {
+        for (const environment of snapshot.environments) {
+          if (environment.runnerId === runnerId) starting.add(environment.id);
+        }
+      }
+    }
+    return starting;
+  }, [hostedEnvironmentId, personalSetup, snapshot.environments, viewedLocalExecutionStatus]);
+
   // The one shell for everything AppShell draws, routed or not.
   const shell = useMemo<ShellContext>(
     () => ({
@@ -1025,6 +1064,8 @@ export function AppShell({
       desktopBridge: localBridge,
       desktopDeployment,
       executionPreferences,
+      executionResourcesLoaded,
+      executionResourcesUnreadable,
       hostClient,
       localExecutionStatus: viewedLocalExecutionStatus,
       localRunner,
@@ -1034,11 +1075,13 @@ export function AppShell({
       openHarnessAuthentication:
         harnessAuthenticationEnvironmentIds.size > 0 ? openHarnessAuthentication : null,
       placements,
+      reconnecting,
       rememberExecution,
       refreshHarnessCatalog,
       reportActionError,
       setTaskDone,
       snapshot,
+      startingEnvironmentIds,
       thisMachineId,
     }),
     [
@@ -1047,6 +1090,7 @@ export function AppShell({
       deploymentAccess,
       desktopDeployment,
       executionPreferences,
+      executionResourcesLoaded,
       harnessAuthenticationEnvironmentIds,
       hostClient,
       localBridge,
@@ -1057,11 +1101,13 @@ export function AppShell({
       addHarnessAccount,
       openHarnessAuthentication,
       placements,
+      reconnecting,
       rememberExecution,
       refreshHarnessCatalog,
       reportActionError,
       setTaskDone,
       snapshot,
+      startingEnvironmentIds,
       thisMachineId,
     ],
   );

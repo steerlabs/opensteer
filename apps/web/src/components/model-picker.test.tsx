@@ -289,6 +289,122 @@ describe("ModelPicker", () => {
     expect(html).not.toContain("Choose AI");
   });
 
+  it("renders a calm pending pill instead of red unavailable during startup, probing, or unloaded resources", () => {
+    const blocked = {
+      environmentId: "environment-main",
+      harnessInstanceId: "hin-codex-main",
+      modelSelection: selectionForModel(gptOnCodex),
+    };
+    const checking: ThreadPlacementOption = {
+      ...placement("Codex", "hin-codex-main", [], { accountName: "Codex" }),
+      availability: "runtime-check",
+      available: false,
+      detail: "Checking models on this work location",
+    };
+    const disconnectedMain: ThreadPlacementOption = {
+      ...placement("Codex", "hin-codex-main", [], { accountName: "Codex" }),
+      availability: "disconnected",
+      available: false,
+      detail: "This work location is not connected",
+    };
+
+    for (const html of [
+      renderToStaticMarkup(
+        <ModelPicker
+          history={[]}
+          blocked={blocked}
+          placements={[checking]}
+          onSelect={vi.fn()}
+          selection={null}
+        />,
+      ),
+      renderToStaticMarkup(
+        <ModelPicker
+          history={[]}
+          blocked={blocked}
+          placements={[]}
+          resourcesLoaded={false}
+          onSelect={vi.fn()}
+          selection={null}
+        />,
+      ),
+      renderToStaticMarkup(
+        <ModelPicker
+          history={[]}
+          blocked={blocked}
+          placements={[disconnectedMain]}
+          startingEnvironmentIds={new Set(["environment-main"])}
+          onSelect={vi.fn()}
+          selection={null}
+        />,
+      ),
+      renderToStaticMarkup(
+        <ModelPicker
+          history={[]}
+          blocked={blocked}
+          placements={[disconnectedMain]}
+          reconnecting
+          onSelect={vi.fn()}
+          selection={null}
+        />,
+      ),
+    ]) {
+      expect(html).toContain("gpt-5.6-sol");
+      expect(html).toContain("is-pending");
+      expect(html).not.toContain("is-unavailable");
+      expect(html).not.toContain("(unavailable)");
+      expect(html).not.toContain("no longer offered");
+    }
+  });
+
+  it("never masks explicit unavailability states or unreadable resources as pending", () => {
+    const blocked = {
+      environmentId: "environment-main",
+      harnessInstanceId: "hin-codex-main",
+      modelSelection: selectionForModel(gptOnCodex),
+    };
+    for (const availability of [
+      "authentication-required",
+      "disabled",
+      "missing",
+      "unavailable",
+    ] as const) {
+      const explicit: ThreadPlacementOption = {
+        ...placement("Codex", "hin-codex-main", [], { accountName: "Codex" }),
+        availability,
+        available: false,
+        detail: `Account state: ${availability}`,
+      };
+      const html = renderToStaticMarkup(
+        <ModelPicker
+          history={[]}
+          blocked={blocked}
+          placements={[explicit]}
+          resourcesLoaded={false}
+          reconnecting
+          onSelect={vi.fn()}
+          selection={null}
+        />,
+      );
+      expect(html).toContain("is-unavailable");
+      expect(html).not.toContain("is-pending");
+    }
+
+    const unreadableHtml = renderToStaticMarkup(
+      <ModelPicker
+        history={[]}
+        blocked={blocked}
+        placements={[]}
+        resourcesLoaded={false}
+        resourcesUnreadable
+        onSelect={vi.fn()}
+        selection={null}
+      />,
+    );
+    expect(unreadableHtml).toContain("is-unavailable");
+    expect(unreadableHtml).not.toContain("is-pending");
+  });
+
   it("marks the blocked account as current in its engine, with its reason", () => {
     const off: ThreadPlacementOption = {
       ...placement("Codex", "hin-codex-work", [], { accountName: "Codex Work" }),

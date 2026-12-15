@@ -2690,6 +2690,294 @@ describe("Runner connection registry", () => {
         registry,
       };
     }
+    it("requires a live Runner observation before caching and coalesces concurrent callers onto one inspection", async () => {
+      const { answer, catalogs, environmentId, registry } = await attached(undefined, true);
+      try {
+        const harness = definition(createId("harnessInstance"));
+        expect(registry.cachedHarnessCatalog(environmentId, harness)).toBeUndefined();
+
+        // A background revalidation and a first-turn dispatch requesting the same
+        // profile share a single live inspection without waiting on unrelated profiles.
+        const background = registry.inspectHarnesses(
+          environmentId,
+          [harness],
+          AbortSignal.timeout(2_000),
+          { fresh: true },
+        );
+        const dispatch = registry.inspectHarnesses(
+          environmentId,
+          [harness],
+          AbortSignal.timeout(2_000),
+        );
+        await vi.waitFor(() => expect(catalogs()).toHaveLength(1));
+        await answer(0, "ready", "live-model");
+        const [bgCatalogs, dispatchCatalogs] = await Promise.all([background, dispatch]);
+        expect(bgCatalogs[0]?.models[0]?.modelId).toBe("live-model");
+        expect(dispatchCatalogs[0]).toEqual(bgCatalogs[0]);
+        expect(registry.cachedHarnessCatalog(environmentId, harness)).toEqual(bgCatalogs[0]);
+      } finally {
+        await registry.close();
+      }
+    });
+    it("coalesces single-profile inspectHarnesses onto an in-flight selective reconcileHarnesses (H1/M1)", async () => {
+      const { answer, catalogs, environmentId, registry } = await attached(undefined, true);
+      try {
+        const first = definition(createId("harnessInstance"));
+        const second = definition(createId("harnessInstance"));
+        const signal = AbortSignal.timeout(2_000);
+        const reconcile = registry.reconcileHarnesses(environmentId, [first, second], signal, [
+          first.id,
+        ]);
+        await vi.waitFor(() => expect(catalogs()).toHaveLength(1));
+        const dispatch = registry.inspectHarnesses(environmentId, [first], signal);
+        // Must reuse the in-flight selective reconciliation rather than issuing a second wire frame.
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(catalogs()).toHaveLength(1);
+        await answer(0, "ready", "coalesced-model");
+        const [reconciled, inspected] = await Promise.all([reconcile, dispatch]);
+        expect(inspected).toEqual(reconciled);
+        expect(inspected[0]?.models[0]?.modelId).toBe("coalesced-model");
+      } finally {
+        await registry.close();
+      }
+    });
+    it("bounds concurrent in-flight catalog wire requests per connection across 70 profiles (H2)", async () => {
+      const { answer, catalogs, environmentId, registry } = await attached(undefined, true);
+      try {
+        const profiles = Array.from({ length: 70 }, () => definition(createId("harnessInstance")));
+        const signal = AbortSignal.timeout(5_000);
+        const allRequests = Promise.all(
+          profiles.map((profile) =>
+            registry.inspectHarnesses(environmentId, [profile], signal, { fresh: true }),
+          ),
+        );
+        let answered = 0;
+        let maxConcurrentOnWire = 0;
+        while (answered < 70) {
+          await vi.waitFor(() => expect(catalogs().length).toBeGreaterThan(answered));
+          const inFlightNow = catalogs().length - answered;
+          maxConcurrentOnWire = Math.max(maxConcurrentOnWire, inFlightNow);
+          expect(inFlightNow).toBeLessThanOrEqual(8);
+          await answer(answered, "ready", `model-${answered}`);
+          answered += 1;
+        }
+        const results = await allRequests;
+        expect(results).toHaveLength(70);
+        expect(maxConcurrentOnWire).toBe(8);
+      } finally {
+        await registry.close();
+      }
+    });
+    it("keeps abandoned sent requests counted against wire concurrency until late replies arrive (H2)", async () => {
+      const { answer, catalogs, environmentId, registry } = await attached(undefined, true);
+      try {
+        const profiles = Array.from({ length: 70 }, () => definition(createId("harnessInstance")));
+        const controllers = profiles.map(() => new AbortController());
+        const calls = profiles.map((profile, index) =>
+          registry
+            .inspectHarnesses(environmentId, [profile], controllers[index]!.signal, { fresh: true })
+            .catch(() => "aborted"),
+        );
+        // Wait until all 8 wire slots are filled.
+        await vi.waitFor(() => expect(catalogs()).toHaveLength(8));
+        // Cancel all 70 callers before any Runner reply arrives.
+        for (const controller of controllers) controller.abort(new Error("deadline"));
+        await Promise.all(calls);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        // Still only 8 requests ever reached the wire; cancelled queued waiters never sent.
+        expect(catalogs()).toHaveLength(8);
+
+        // Start a 9th request: it must stay queued until one abandoned wire reply arrives.
+        const freshProfile = definition(createId("harnessInstance"));
+        const nextRequest = registry.inspectHarnesses(
+          environmentId,
+          [freshProfile],
+          AbortSignal.timeout(2_000),
+          { fresh: true },
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(catalogs()).toHaveLength(8);
+
+        // Deliver the earliest late reply: accepted/dropped without a stale error AND frees slot 1.
+        await expect(answer(0, "ready", "late-0")).resolves.toBeUndefined();
+        await vi.waitFor(() => expect(catalogs()).toHaveLength(9));
+        await answer(8, "ready", "fresh-model");
+        const freshResult = await nextRequest;
+        expect(freshResult[0]?.status).toBe("ready");
+
+        // Remaining 7 late replies are also cleanly dropped without stale-request errors.
+        for (let i = 1; i < 8; i += 1) {
+          await expect(answer(i, "ready", `late-${i}`)).resolves.toBeUndefined();
+        }
+      } finally {
+        await registry.close();
+      }
+    });
+    it("promotes queued background work to the front when an interactive (including fresh) caller joins it (H2)", async () => {
+      const { answer, catalogs, environmentId, registry } = await attached(undefined, true);
+      try {
+        const profiles = Array.from({ length: 70 }, () => definition(createId("harnessInstance")));
+        const signal = AbortSignal.timeout(5_000);
+        const background = profiles.map((profile) =>
+          registry.inspectHarnesses(environmentId, [profile], signal, {
+            fresh: true,
+            priority: "background",
+          }),
+        );
+        // Wait for slots 0..7 to reach the wire; profiles 68 & 69 sit at the back of the queue.
+        await vi.waitFor(() => expect(catalogs()).toHaveLength(8));
+        // Interactive cached read joins queued profile 69 and promotes it.
+        const interactive = registry.inspectHarnesses(environmentId, [profiles[69]!], signal);
+        // Interactive explicit fresh refresh (HTTP refresh button) joins queued profile 68 and promotes it too.
+        const interactiveFresh = registry.inspectHarnesses(environmentId, [profiles[68]!], signal, {
+          fresh: true,
+        });
+        // Answering slot 0 must dispatch profile 69 next (9th on wire, not 70th).
+        await answer(0, "ready", "m0");
+        await vi.waitFor(() => expect(catalogs()).toHaveLength(9));
+        expect(catalogs()[8]?.harnesses[0]?.id).toBe(profiles[69]!.id);
+        // Answering slot 1 must dispatch profile 68 next (10th on wire, not 69th).
+        await answer(1, "ready", "m1");
+        await vi.waitFor(() => expect(catalogs()).toHaveLength(10));
+        expect(catalogs()[9]?.harnesses[0]?.id).toBe(profiles[68]!.id);
+        await answer(8, "ready", "m69");
+        await answer(9, "ready", "m68");
+        expect((await interactive)[0]?.harnessInstanceId).toBe(profiles[69]!.id);
+        expect((await interactiveFresh)[0]?.harnessInstanceId).toBe(profiles[68]!.id);
+
+        // Drain the rest cleanly.
+        for (let answered = 2; answered < 70; answered += 1) {
+          if (answered === 8 || answered === 9) continue;
+          await vi.waitFor(() => expect(catalogs().length).toBeGreaterThan(answered));
+          await answer(answered, "ready", `m${answered}`);
+        }
+        await Promise.all(background);
+      } finally {
+        await registry.close();
+      }
+    });
+    it("rejects pre-aborted and synchronously cancelled queued callers without consuming wire slots while keeping live waiters intact (H2)", async () => {
+      const { answer, catalogs, environmentId, registry } = await attached(undefined, true);
+      try {
+        const preAborted = new AbortController();
+        preAborted.abort(new Error("already aborted"));
+        const p0 = definition(createId("harnessInstance"));
+        await expect(
+          registry.inspectHarnesses(environmentId, [p0], preAborted.signal, { fresh: true }),
+        ).rejects.toThrow("already aborted");
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(catalogs()).toHaveLength(0);
+
+        // Fill all 8 slots, then queue profile #8 (single caller) and profile #9 (two waiters).
+        const profiles = Array.from({ length: 10 }, () => definition(createId("harnessInstance")));
+        const signal = AbortSignal.timeout(5_000);
+        const initial = profiles.slice(0, 8).map((profile) =>
+          registry.inspectHarnesses(environmentId, [profile], signal, {
+            fresh: true,
+            priority: "background",
+          }),
+        );
+        await vi.waitFor(() => expect(catalogs()).toHaveLength(8));
+
+        const singleAbort = new AbortController();
+        const queuedSingle = registry.inspectHarnesses(
+          environmentId,
+          [profiles[8]!],
+          singleAbort.signal,
+          { fresh: true, priority: "background" },
+        );
+        const siblingAbort = new AbortController();
+        const queuedSharedA = registry.inspectHarnesses(
+          environmentId,
+          [profiles[9]!],
+          siblingAbort.signal,
+          { fresh: true, priority: "background" },
+        );
+        const queuedSharedB = registry.inspectHarnesses(environmentId, [profiles[9]!], signal, {
+          fresh: true,
+          priority: "background",
+        });
+
+        // Answer slot 0 (granting queuedSingle synchronously) and abort singleAbort in the SAME turn.
+        // Synchronous waiter abandonment must release the slot to queuedShared without sending profiles[8].
+        const answerZero = answer(0, "ready", "m0");
+        singleAbort.abort(new Error("cancelled right after grant"));
+        await answerZero;
+        await expect(queuedSingle).rejects.toThrow("cancelled right after grant");
+        await vi.waitFor(() => expect(catalogs()).toHaveLength(9));
+        expect(catalogs()[8]?.harnesses[0]?.id).toBe(profiles[9]!.id);
+
+        // Aborting one of two shared waiters leaves the live sibling waiter completing cleanly.
+        siblingAbort.abort(new Error("one waiter left"));
+        await expect(queuedSharedA).rejects.toThrow("one waiter left");
+        await answer(8, "ready", "m9");
+        expect((await queuedSharedB)[0]?.harnessInstanceId).toBe(profiles[9]!.id);
+
+        for (let i = 1; i < 8; i += 1) {
+          await answer(i, "ready", `m${i}`);
+        }
+        await Promise.all(initial);
+      } finally {
+        await registry.close();
+      }
+    });
+    it("does not send to a detached peer when disconnect races slot grant (H2)", async () => {
+      const { answer, catalogs, environmentId, peer, registry } = await attached(undefined, true);
+      try {
+        const profiles = Array.from({ length: 9 }, () => definition(createId("harnessInstance")));
+        const signal = AbortSignal.timeout(2_000);
+        const requests = profiles.map((profile) =>
+          registry.inspectHarnesses(environmentId, [profile], signal, { fresh: true }),
+        );
+        await vi.waitFor(() => expect(catalogs()).toHaveLength(8));
+        const sendSpy = vi.spyOn(peer, "send");
+        // Answer request 0 (granting the slot to queued profile #8) and disconnect immediately
+        // in the same turn before the granted microtask resumes.
+        const answerPromise = answer(0, "ready", "m0");
+        registry.disconnect(peer);
+        await answerPromise.catch(() => undefined);
+        // Queued request #8 must reject promptly and NEVER call peer.send on the detached peer.
+        await expect(requests[8]).rejects.toThrow(/disconnect/i);
+        expect(sendSpy).not.toHaveBeenCalled();
+        await Promise.allSettled(requests);
+      } finally {
+        await registry.close();
+      }
+    });
+    it("rejects failed explicit reconciliation acknowledgements even for empty environments and records confirmed ones (H3)", async () => {
+      const { catalogs, environmentId, peer, registry } = await attached(undefined, true);
+      try {
+        const signal = AbortSignal.timeout(2_000);
+        const failedEmpty = registry.reconcileHarnesses(environmentId, [], signal, []);
+        await vi.waitFor(() => expect(catalogs()).toHaveLength(1));
+        await registry.handle(peer, {
+          ...fenceOf(peer),
+          catalogs: [],
+          reconciled: false,
+          requestId: catalogs()[0]!.requestId,
+          type: "runner.harness-catalog",
+        });
+        await expect(failedEmpty).rejects.toMatchObject({
+          code: "harness_error",
+          retryable: true,
+        });
+        expect(registry.isReconciliationConfirmed(environmentId, [])).toBe(false);
+
+        const succeededEmpty = registry.reconcileHarnesses(environmentId, [], signal, []);
+        await vi.waitFor(() => expect(catalogs()).toHaveLength(2));
+        await registry.handle(peer, {
+          ...fenceOf(peer),
+          catalogs: [],
+          reconciled: true,
+          requestId: catalogs()[1]!.requestId,
+          type: "runner.harness-catalog",
+        });
+        await expect(succeededEmpty).resolves.toEqual([]);
+        expect(registry.isReconciliationConfirmed(environmentId, [])).toBe(true);
+      } finally {
+        await registry.close();
+      }
+    });
     it.each([true, false])(
       "gates targeted reconcile inspections on Runner support (%s)",
       async (supported) => {
