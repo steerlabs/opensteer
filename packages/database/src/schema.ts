@@ -1196,6 +1196,8 @@ export interface RequestTable {
   originatingHomeKey: Generated<string | null>;
   /** Unified settlement descriptor governing how this Request settles. */
   settlement: Generated<Readonly<Record<string, unknown>> | null>;
+  /** Digest of an unspent task script review. Only the Home may claim it, once. */
+  scriptReview: Generated<string | null>;
   /** The direct operation this Request decides, in its parts (`Request.agentOperation`). */
   agentOperation: Generated<Readonly<Record<string, unknown>> | null>;
   /** The Home command an agent proposed, in its parts (`Request.command`). */

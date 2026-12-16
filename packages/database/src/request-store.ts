@@ -1,3 +1,4 @@
+import { operationAllow, operationDecisionFieldId } from "./agent-work-store.js";
 import { expiredPersonalSignInRequests, nextPersonalRequestDeadline } from "./request-deadlines.js";
 import { liveConnection } from "./connection-liveness.js";
 import { assertRequestOriginMayContinue } from "./resource-access.js";
@@ -197,6 +198,8 @@ export type RequestCallIdentity = { readonly callId: string } & (RequestOriginIn
     : never
   : never);
 interface CreateRequestFields {
+  /** Home-only binding of one script to its target, task, mode and grant. Never sent to clients. */
+  readonly scriptReview?: string;
   readonly callId: string;
   readonly kind: PendingRequest["kind"];
   readonly mode: PendingRequest["mode"];
@@ -590,6 +593,12 @@ export class RequestStore {
         });
       assertRequestRevision(row, input.expectedRevision);
       const pending = requestFromRow(row);
+      const scriptDeclined =
+        row.scriptReview &&
+        !(
+          input.response.kind === "form" &&
+          input.response.answers[operationDecisionFieldId]?.[0] === operationAllow
+        );
       if (pending.presentation.kind === "external") {
         if (!declined)
           throw new OpensteerError({
@@ -655,7 +664,7 @@ export class RequestStore {
       const resolved = await transaction
         .updateTable("requests")
         .set({
-          status: declined ? "declined" : "fulfilled",
+          status: declined || scriptDeclined ? "declined" : "fulfilled",
           resolvedAt: now,
           resolvedBy: input.resolvedBy,
           response: jsonValue(input.response),
@@ -3090,6 +3099,17 @@ export class RequestStore {
         }
       : null;
   }
+  /** Claim before starting a script. A crash after this point cannot authorize another send. */
+  async claimScriptReview(requestId: RequestId, digest: string): Promise<boolean> {
+    const result = await this.#database
+      .updateTable("requests")
+      .set({ scriptReview: null })
+      .where("id", "=", requestId)
+      .where("status", "=", "fulfilled")
+      .where("scriptReview", "=", digest)
+      .executeTakeFirst();
+    return result.numUpdatedRows === 1n;
+  }
   async markToolDelivered(
     requestId: RequestId,
     claims: Parameters<typeof assertActiveGrant>[1],
@@ -3782,7 +3802,7 @@ async function createRequestInTransaction(
       };
     }
   }
-  if (input.kind === "person.question") {
+  if (input.kind === "person.question" && !input.scriptReview) {
     // Coalesce equivalent open device-needs or home-auth asks on the same task so
     // parallel subagents or repeated tool attempts never flood the person's phone.
     if (
@@ -3845,6 +3865,7 @@ async function createRequestInTransaction(
         .where("status", "=", "pending")
         .where("requestedBy", "=", input.requestedBy)
         .where("originatingThreadId", "=", input.originatingThreadId)
+        .where("scriptReview", "is", null)
         .where(
           sql<boolean>`presentation = ${JSON.stringify(RequestPresentationSchema.parse(input.presentation))}::jsonb`,
         )
@@ -3902,7 +3923,7 @@ async function createRequestInTransaction(
       };
     }
   }
-  const { integrationDetail: _integrationDetail, ...requestInput } = input;
+  const { integrationDetail: _integrationDetail, scriptReview, ...requestInput } = input;
   const request = PendingRequestSchema.parse({
     ...requestInput,
     cancellationReason: null,
@@ -3923,7 +3944,7 @@ async function createRequestInTransaction(
   });
   const inserted = await transaction
     .insertInto("requests")
-    .values(requestInsert(request))
+    .values({ ...requestInsert(request), ...(scriptReview ? { scriptReview } : {}) })
     // Call identity is unique per origin through a partial index, so the
     // conflict target has to name that index's predicate too.
     .onConflict((conflict) =>

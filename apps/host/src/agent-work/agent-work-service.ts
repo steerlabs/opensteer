@@ -8,6 +8,7 @@ import {
   agentOperationEndingSentence,
   agentOperationEndingWords,
   agentOperationHoldMs,
+  operationReview,
   agentWorkIdleMs,
   refused,
   requestOperationCallsMaxLength,
@@ -1099,11 +1100,9 @@ export class AgentWorkService {
   ): Promise<AgentOperationRow> {
     const decide = (decision: AgentOperationWrittenDecision) =>
       decideAgentOperation(this.#store.database, row, decision);
-    // Every other mode, Auto included, asks the person before an effect.
-    if (!operation.question) {
-      if (row.effect === "read") return decide({ by: "structural-read" });
-      if (row.mode === "full-access") return decide({ by: "full-access" });
-    }
+    const review = operationReview(row.mode, row.effect, "direct");
+    if (!operation.question && (review === "structural-read" || review === "full-access"))
+      return decide({ by: review });
     const asked = await askForAgentOperation(this.#store.database, this.#store.requests, {
       operation: row,
       generation: row.generation,
