@@ -557,7 +557,7 @@ it.each([true, false])(
         async () => [],
       );
       const detail = async (id?: string) => {
-        const { data } = await resources.detail({ user: { id: ownerId } } as never, {
+        const { data } = await resources.detail(ownerId, {
           kind: "environment",
           id,
         });

@@ -207,7 +207,6 @@ function fixture(
     errorMessage: (cause) => (cause instanceof Error ? cause.message : "Failed"),
     ...(options.selectMethod ? { selectMethod: options.selectMethod } : {}),
     ...(options.localRunnerId === undefined ? {} : { localRunnerId: options.localRunnerId }),
-    ...(options.selectMethod ? { selectMethod: options.selectMethod } : {}),
   });
   return {
     flow,
