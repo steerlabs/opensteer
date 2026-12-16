@@ -1,4 +1,5 @@
 import { AccessAsk } from "../apps/host/src/access/access-ask.js";
+import { RequestHold } from "../apps/host/src/mcp/request-hold.js";
 import { pluginCommands } from "./plugin-command.test-support.js";
 import type { CommandRequestService } from "../apps/host/src/commands/requests.js";
 import { discoverHandler } from "../apps/host/src/mcp/handlers/discover.js";
@@ -3487,6 +3488,53 @@ async function linkedCalendars(name: string) {
   const personalId = await link("Personal");
   return { installed, id, slug, link, shared, work, personalId };
 }
+
+test("a task told Not now during plugin execution is not told to ask again", async ({
+  onTestFinished,
+}) => {
+  const { id, slug, work, personalId } = await linkedCalendars("Later");
+  const hold = new RequestHold({
+    store,
+    continuations: {
+      outcome: async (request) =>
+        request.status === "pending" ? null : { request, text: request.status },
+    },
+    onError: (error) => errors.push(error),
+    onStopped: () => {},
+  });
+  authority.options.access = () => new AccessAsk(database, () => commandRequests, hold);
+  onTestFinished(() => {
+    delete authority.options.access;
+  });
+  onTestFinished(async () => {
+    await service.remove({ plugin: id }, ownerContext);
+  });
+  // The app itself is available. The engine discovers that the only writable
+  // account asks first when it resolves the call.
+  await ruleFor(id, "allow", { kind: "readOnly" }, work);
+  await ruleFor(id, "ask", { kind: "all" }, personalId);
+  const caller = await run("full-access");
+  const pending = call(
+    caller,
+    "plugin_call",
+    { calls: { path: `tools.${slug}.write`, input: {} } },
+    true,
+  );
+  const request = await pendingRequest(caller);
+  expect(request.command).toMatchObject({
+    type: "access.set",
+    command: { change: { source: { kind: "account", accountId: personalId } } },
+  });
+  await commandRequests.decline({
+    requestId: request.id,
+    expectedRevision: (await store.requests.revision(request.id))!,
+    resolvedBy: caller.userId,
+    response: { kind: "external", value: { decision: "declined" } },
+  });
+  expect(await pending).toMatchObject({
+    error: { code: "access_denied", next: "The person declined. Continue without this access." },
+  });
+});
 
 test("an account can allow what its plugin asks about or limits to reads", async ({
   onTestFinished,
