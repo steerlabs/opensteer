@@ -73,6 +73,14 @@ describe("two agents with the same name", () => {
     expect([...connectedAgentDistinctions([oauth, token])]).toEqual([[token.id, "Token"]]);
   });
 
+  it("includes seconds for two connections added in the same minute", () => {
+    const first = connection({ createdAt: "2026-12-03T09:00:01.000Z" });
+    const second = connection({ createdAt: "2026-12-03T09:00:48.000Z" });
+    const words = connectedAgentDistinctions([first, second], { locale: "en-US" });
+    expect(words.get(first.id)).toContain(":00:01");
+    expect(words.get(second.id)).toContain(":00:48");
+  });
+
   it("falls back to when each was added, with the time when both came the same day", () => {
     const first = connection({ createdAt: "2026-12-03T09:00:00.000Z" });
     const second = connection({ createdAt: "2026-12-05T09:00:00.000Z" });
