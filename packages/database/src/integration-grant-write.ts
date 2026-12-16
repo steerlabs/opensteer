@@ -45,36 +45,15 @@ export function integrationGrantFromRow(row: Selectable<IntegrationGrantTable>):
 }
 
 /**
- * Serialises every grant write for one person and installation.
- *
- * Postgres advisory locks are re-entrant within a session, so a caller that
- * reads a grant before deciding what to write may take this first and still
- * call `writeIntegrationGrantInTransaction`, which takes it again.
- */
-export async function lockIntegrationGrantScopeInTransaction(
-  transaction: Transaction<DatabaseSchema>,
-  scope: {
-    readonly installationId: IntegrationInstallationId;
-    readonly ownerUserId: UserId;
-  },
-): Promise<void> {
-  await sql`select pg_advisory_xact_lock(hashtextextended(${[
-    "integration-grant",
-    scope.ownerUserId,
-    scope.installationId,
-  ].join(":")}, 0))`.execute(transaction);
-}
-
-/**
  * Creates the grant, or replaces the access and alias of the active one for
  * the same connection. This is the explicit edit, so it may lower access;
  * a path that must never lower one reads the active grant first.
+ * Every caller holds the Home's write lock, which serialises grant writes.
  */
 export async function writeIntegrationGrantInTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: CreateIntegrationGrantInput,
 ): Promise<IntegrationGrant> {
-  await lockIntegrationGrantScopeInTransaction(transaction, input);
   await validateIntegrationGrantInTransaction(transaction, input);
   if (input.isDefault) {
     await transaction

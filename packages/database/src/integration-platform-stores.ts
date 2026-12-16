@@ -1,4 +1,9 @@
 import { narrowComputerRule, editComputerGrant } from "./access-rule-store.js";
+import {
+  lockConnectionDeviceAccess,
+  lockDeviceAccess,
+  lockDeviceSettlement,
+} from "./device-access-lock.js";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { createHash } from "node:crypto";
 import { outsideName } from "@opensteer/shared/outsideName";
@@ -434,12 +439,7 @@ export async function revokeComputerConnectionsInTransaction(
   }
   const discoveredConnections = await query.execute();
   if ("connectionId" in selector && discoveredConnections[0]?.deviceId)
-    await transaction
-      .selectFrom("devices")
-      .select("id")
-      .where("id", "=", discoveredConnections[0].deviceId)
-      .forNoKeyUpdate()
-      .execute();
+    await lockDeviceAccess(transaction, [discoveredConnections[0].deviceId]);
   const discoveredIds = discoveredConnections.map(({ id }) => id);
   if (discoveredIds.length)
     await transaction
@@ -455,6 +455,14 @@ export async function revokeComputerConnectionsInTransaction(
     .orderBy("integrationConnections.id", "asc")
     .forNoKeyUpdate("integrationConnections")
     .execute();
+  await lockDeviceSettlement(
+    transaction,
+    "runnerId" in selector
+      ? [...new Set([DeviceIdSchema.parse(selector.runnerId), ...(selector.deviceIds ?? [])])]
+      : "deviceId" in selector
+        ? [selector.deviceId]
+        : connections.flatMap(({ deviceId }) => (deviceId ? [deviceId] : [])),
+  );
   // Removing an app takes its approval back, and no more than its own: only
   // the whole-computer selectors are wider than one `(deviceId, definitionId, appKey)`.
   const revokedSetupRequestIds = await (async (): Promise<readonly string[]> => {
@@ -653,10 +661,18 @@ export async function installIntegrationInTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: InstallIntegrationInput,
 ): Promise<InstallIntegrationMutation> {
+  await lockIntegrationInstallationIdentityInTransaction(transaction, input.installation);
+  return writeIntegrationInstallationInTransaction(transaction, input);
+}
+
+/** Writes one installation and its servers. The caller fences others of the same name. */
+export async function writeIntegrationInstallationInTransaction(
+  transaction: Transaction<DatabaseSchema>,
+  input: InstallIntegrationInput,
+): Promise<InstallIntegrationMutation> {
   validateInstallation(input);
   if (input.servers.some(({ transport }) => transport.type === "runner"))
     throw invalidAdapterInstallation("Publish Runner servers through plugins");
-  await lockIntegrationInstallationIdentityInTransaction(transaction, input.installation);
   const current = await transaction
     .selectFrom("integrationInstallations")
     .selectAll()
@@ -1333,20 +1349,7 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
 
   async createGrant(input: CreateIntegrationGrantInput): Promise<IntegrationGrant> {
     return commitPersonalMutation(this.database, async (transaction) => {
-      if (input.connectionId) {
-        const named = await transaction
-          .selectFrom("integrationConnections")
-          .select(computerConnectionDeviceId.as("deviceId"))
-          .where("id", "=", input.connectionId)
-          .executeTakeFirst();
-        if (named?.deviceId)
-          await transaction
-            .selectFrom("devices")
-            .select("id")
-            .where("id", "=", named.deviceId)
-            .forNoKeyUpdate()
-            .execute();
-      }
+      await lockConnectionDeviceAccess(transaction, [input.connectionId]);
       // Standalone grants have no Request/approval transaction to fence their
       // parents. Hold those fences before the grant scope, then validate current
       // membership and resource state in createGrantInTransaction.

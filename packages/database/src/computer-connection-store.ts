@@ -1,4 +1,5 @@
 import { compileDeviceAccess, deviceRules } from "./device-access-compiler.js";
+import { lockDeviceAccess, lockDeviceSettlement } from "./device-access-lock.js";
 import {
   legacySelfConnection,
   legacySelfSetupRequest,
@@ -339,6 +340,8 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
     ),
   ) {
     return commitPersonalMutation(this.database, async (transaction) => {
+      await lockDeviceAccess(transaction, [input.deviceId]);
+      await lockDeviceSettlement(transaction, [input.deviceId]);
       const device = await this.#computerUsePolicyOwner(
         transaction,
         input.deviceId,

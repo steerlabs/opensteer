@@ -10,7 +10,6 @@ import {
   hostedPreviewMigrationName,
   pluginAccountAccessMigrationName,
   pluginRulesMigrationName,
-  scriptReviewMigrationName,
   migrateToLatest,
 } from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -69,7 +68,6 @@ describeStore(
         { migrationName: pluginAccountAccessMigrationName, direction: "Up", status: "Success" },
         { migrationName: deviceAccessRulesMigrationName, direction: "Up", status: "Success" },
         { migrationName: pluginRulesMigrationName, direction: "Up", status: "Success" },
-        { migrationName: scriptReviewMigrationName, direction: "Up", status: "Success" },
       ]);
       await previousHomeWrites(database, { ...ids, execution: "pex_after" });
       expect((await migrateToLatest(database)).results).toEqual([]);

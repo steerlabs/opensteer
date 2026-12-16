@@ -1,9 +1,9 @@
+export { computerDefinitions } from "./device-access-lock.js";
 export * from "./access-target.js";
 export * from "./access-rule-store.js";
 export {
   prepareDeviceDefinition,
   devicePlugins,
-  computerDefinitions,
   deviceRules,
   ruledDevice,
   thingDecision,

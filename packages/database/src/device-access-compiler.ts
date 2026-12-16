@@ -1,4 +1,9 @@
 import { settleAccessAsks } from "./command-request-store.js";
+import {
+  computerDefinitions,
+  lockDeviceAccess,
+  lockDeviceSettlement,
+} from "./device-access-lock.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -10,7 +15,6 @@ import {
   type AccessDecision,
   type RuledDevice,
 } from "@opensteer/core";
-import { deviceDefinitions } from "@opensteer/integration-catalog/devices";
 import { computerAppTools } from "@opensteer/integration-core/computer-app-tools";
 import { integrationDefinitionDigest } from "@opensteer/integration-core/digest";
 import {
@@ -18,7 +22,6 @@ import {
   computerAppIdentityKey,
   createIntegrationId,
   integrationDefinitionSummary,
-  isComputerAppDefinition,
   type ComputerAppDefinition,
   type IntegrationInstallation,
   type IntegrationAccess,
@@ -35,8 +38,8 @@ import {
 import { sql, type Transaction, type Selectable } from "kysely";
 import type { DatabaseSchema, IntegrationConnectionTable } from "./schema.js";
 import {
-  installIntegrationInTransaction,
   upsertConnectionTools,
+  writeIntegrationInstallationInTransaction,
   type InstallIntegrationInput,
   type RemovedComputerApp,
 } from "./integration-platform-stores.js";
@@ -52,14 +55,10 @@ import { getDeviceSelfRunnerId } from "./device-inventory-store.js";
 import { computerConnectionDeviceId } from "./integration-connections.js";
 import { deviceOwnershipIn } from "./machine-ownership.js";
 import { jsonValue } from "./store-primitives.js";
-import {
-  activeIntegrationGrantInTransaction,
-  lockIntegrationGrantScopeInTransaction,
-} from "./integration-grant-write.js";
+import { activeIntegrationGrantInTransaction } from "./integration-grant-write.js";
 
 type Tx = Transaction<DatabaseSchema>;
 export type ComputerRow = Selectable<IntegrationConnectionTable>;
-export const computerDefinitions = deviceDefinitions.filter(isComputerAppDefinition);
 export function devicePlugins(platform: string | null) {
   return computerDefinitions.filter(
     ({ config }) =>
@@ -152,7 +151,6 @@ async function compilePersonalGrant(
 ) {
   const { ownerUserId, id: connectionId } = row;
   const scope = { ownerUserId, connectionId, installationId };
-  await lockIntegrationGrantScopeInTransaction(tx, scope);
   const grant = await activeIntegrationGrantInTransaction(tx, scope);
   const status = row.status === "connected" ? "active" : "paused";
   const access = row.computerAccess ?? "read";
@@ -305,6 +303,7 @@ export interface ThingEdit {
   access: IntegrationAccess;
   names: string[] | null;
 }
+/** A device's approvals, read under `lockDeviceAccess`. */
 export async function computerRows(tx: Tx, deviceId: DeviceId) {
   return tx
     .selectFrom("integrationConnections")
@@ -313,11 +312,10 @@ export async function computerRows(tx: Tx, deviceId: DeviceId) {
     .where(computerConnectionDeviceId, "=", deviceId)
     .where("status", "!=", "revoked")
     .orderBy("id")
-    .forNoKeyUpdate()
     .execute();
 }
 
-/** Caller owns the device lock. Only changes in authority rebuild tools or settle waiting requests. */
+/** Only changes in authority rebuild tools or settle waiting requests. */
 export async function compileDeviceAccess(
   tx: Tx,
   deviceId: DeviceId,
@@ -329,11 +327,11 @@ export async function compileDeviceAccess(
     forceRevision?: boolean;
   } = {},
 ) {
+  await lockDeviceAccess(tx, [deviceId]);
   const device = await tx
     .selectFrom("devices")
     .selectAll()
     .where("id", "=", deviceId)
-    .forNoKeyUpdate()
     .executeTakeFirstOrThrow();
   const saved = input.policy ?? device.accessPolicy;
   const policy = compileDevicePolicy({
@@ -401,6 +399,7 @@ export async function compileDeviceAccess(
         names: null,
       });
   }
+  if (changed || edits.length) await lockDeviceSettlement(tx, [deviceId]);
   for (const edit of edits.sort((a, b) => a.definitionId.localeCompare(b.definitionId))) {
     const { definitionId, app, access, rule, names } = edit;
     const definition = computerDefinitions.find((d) => d.id === definitionId);
@@ -410,8 +409,9 @@ export async function compileDeviceAccess(
       .select("id")
       .where("name", "=", definitionId)
       .executeTakeFirst();
+    // No identity lock: every installer holds the Home's write lock, as this transaction does.
     if (!installed)
-      await installIntegrationInTransaction(tx, {
+      await writeIntegrationInstallationInTransaction(tx, {
         ...prepareDeviceDefinition({ definition }),
         actorUserId: owner,
         requestId,

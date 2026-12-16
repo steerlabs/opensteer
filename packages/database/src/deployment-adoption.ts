@@ -1,3 +1,4 @@
+import { lockDeviceAccess } from "./device-access-lock.js";
 import {
   OpensteerError,
   runTerminationUnprovenCode,
@@ -944,20 +945,18 @@ async function rebindMainComputer(
       .execute();
   // Each table's rows are taken in id order before they change.
   const changedRunnerIds = changes.map(({ runner }) => runner.id);
-  if (changedRunnerIds.length > 0)
-    await transaction
-      .selectFrom("devices")
-      .select("id")
-      .where("id", "in", (eb) =>
-        eb
-          .selectFrom("deviceDrivers")
-          .select("deviceId")
-          .where("runnerId", "in", changedRunnerIds)
-          .where("role", "=", "self"),
-      )
-      .orderBy("id")
-      .forNoKeyUpdate()
+  if (changedRunnerIds.length > 0) {
+    const selves = await transaction
+      .selectFrom("deviceDrivers")
+      .select("deviceId")
+      .where("runnerId", "in", changedRunnerIds)
+      .where("role", "=", "self")
       .execute();
+    await lockDeviceAccess(
+      transaction,
+      selves.map(({ deviceId }) => deviceId),
+    );
+  }
   for (const { runner, to } of changes) {
     const devices = await transaction
       .updateTable("devices")

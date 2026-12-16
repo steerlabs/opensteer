@@ -426,8 +426,8 @@ export class CommandRequestService {
             stillAsks: async (transaction: Kysely<DatabaseSchema>) =>
               (await stillReaches(transaction, input.ownerUserId, subject, command)) &&
               (!input.accessTarget ||
-                (await accessSubject(transaction, input.ownerUserId, input.accessTarget, true))
-                  ?.rule.decision === "ask"),
+                (await accessSubject(transaction, input.ownerUserId, input.accessTarget))?.rule
+                  .decision === "ask"),
           }
         : {}),
     });
@@ -986,8 +986,8 @@ export class CommandRequestService {
     return (
       !request.command?.alsoCovers ||
       command.type !== "access.set" ||
-      (await accessSubject(database, owner, accessChangeTarget(command.change), true))?.rule
-        .decision === "ask"
+      (await accessSubject(database, owner, accessChangeTarget(command.change)))?.rule.decision ===
+        "ask"
     );
   }
 

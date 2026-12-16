@@ -967,28 +967,43 @@ export function accessAskAbout(deviceIds: readonly string[]) {
     = any(${[...deviceIds]}::text[]))`;
 }
 
+type AccessAsksOf = { readonly deviceId: string } | { readonly pluginId: string };
+
+const accessAsks = (tx: Transaction<DatabaseSchema>, owner: UserId, of: AccessAsksOf) =>
+  pendingCommand(tx, owner)
+    .where(sql<boolean>`command->>'type' = 'access.set' and command->'alsoCovers' is not null`)
+    .where(
+      "deviceId" in of
+        ? accessAskAbout([of.deviceId])
+        : sql<boolean>`command#>>'{command,change,pluginId}' = ${of.pluginId} and command#>>'{command,change,source,kind}' <> 'device'`,
+    );
+
+/** Holds the tasks waiting on these asks: before the thing itself, in the order locks are taken. */
+export async function lockAccessAskTasks(
+  tx: Transaction<DatabaseSchema>,
+  owner: UserId,
+  of: AccessAsksOf,
+) {
+  const tasks = await accessAsks(tx, owner, of).select("originatingThreadId").distinct().execute();
+  await lockRequestThreads(
+    tx,
+    tasks.map((row) => row.originatingThreadId),
+  );
+}
+
+/** Holds the asks themselves: after the thing, before its saved rule. */
+export function lockAccessAsks(tx: Transaction<DatabaseSchema>, owner: UserId, of: AccessAsksOf) {
+  return accessAsks(tx, owner, of).selectAll().orderBy("id").forNoKeyUpdate().execute();
+}
+
 /** Settings and the command card write the very same rule. Settle covered asks under the
  * writer's lock, including a child now following an allowed parent; a refusal closes the card. */
 export async function settleAccessAsks(
   tx: Transaction<DatabaseSchema>,
   owner: UserId,
-  changed: { deviceId: string } | { pluginId: string },
+  changed: AccessAsksOf,
 ) {
-  const select = () =>
-    pendingCommand(tx, owner)
-      .where(sql<boolean>`command->>'type' = 'access.set' and command->'alsoCovers' is not null`)
-      .where(
-        "deviceId" in changed
-          ? sql<boolean>`coalesce(command#>>'{command,change,deviceId}',command#>>'{command,change,source,deviceId}') = ${changed.deviceId}`
-          : sql<boolean>`command#>>'{command,change,pluginId}' = ${changed.pluginId} and command#>>'{command,change,source,kind}' <> 'device'`,
-      );
-  const threads = await select().select("originatingThreadId").distinct().execute();
-  if (!threads.length) return;
-  await lockRequestThreads(
-    tx,
-    threads.map((r) => r.originatingThreadId),
-  );
-  const rows = await select().selectAll().orderBy("id").forNoKeyUpdate().execute();
+  const rows = await lockAccessAsks(tx, owner, changed);
   const now = new Date();
   for (const row of rows) {
     const part = CommandRequestPartSchema.parse(row.command);

@@ -1054,7 +1054,6 @@ integration("PostgreSQL global lock order checker", () => {
           "browser-sources-owner:owner",
           "browser-profile:owner",
           "browser-grants:owner",
-          "integration-grant:owner:w:i",
         ]) {
           await client.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [key]);
         }
@@ -1069,10 +1068,6 @@ integration("PostgreSQL global lock order checker", () => {
             expect.objectContaining({
               from: "advisory:browser-profile",
               to: "advisory:browser-grants",
-            }),
-            expect.objectContaining({
-              from: "advisory:browser-grants",
-              to: "advisory:integration-grant",
             }),
           ]),
         );

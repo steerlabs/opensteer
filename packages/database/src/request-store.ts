@@ -1925,6 +1925,14 @@ export class RequestStore {
     };
     bumpWriteSeq();
     const created = await commitPersonalMutation(this.#database, async (transaction, mutation) => {
+      // The account's row comes before the task's, whether or not the refusal is written below.
+      if (input.authReason === "signed-out")
+        await transaction
+          .selectFrom("harnessInstances")
+          .select("id")
+          .where(sql<string>`id`, "=", input.harnessInstanceId)
+          .forNoKeyUpdate()
+          .execute();
       const result = await createRequestInTransaction(this.#links, transaction, {
         callId: input.callId,
         kind: "person.question",

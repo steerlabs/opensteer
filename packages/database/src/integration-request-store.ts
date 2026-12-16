@@ -1,3 +1,4 @@
+import { lockConnectionDeviceAccess } from "./device-access-lock.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { requestSettlementActor, readRequestSettlementProvenance } from "./request-settlement.js";
@@ -198,6 +199,10 @@ export class IntegrationRequestStore {
         };
       }
       if (decision.decision === "fulfilled") {
+        await lockConnectionDeviceAccess(transaction, [
+          decision.connectionId,
+          observed.detailRequestedConnectionId,
+        ]);
         await lockAndValidateIntegrationAccessResources(transaction, {
           installationId: observed.detailInstallationId,
           ownerUserId: input.resolvedBy,

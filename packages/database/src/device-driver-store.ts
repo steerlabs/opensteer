@@ -1,4 +1,5 @@
 import { accessAskAbout } from "./command-request-store.js";
+import { lockDeviceAccess, lockDeviceSettlement } from "./device-access-lock.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { initialDevicePolicy, compileDeviceAccess } from "./device-access-compiler.js";
 import { outsideName } from "@opensteer/shared/outsideName";
@@ -788,6 +789,10 @@ export async function attachIphoneScreen(
                 .execute();
             }
           }
+        }
+        if (fold.length) {
+          await lockDeviceAccess(transaction, [deviceId, ...fold]);
+          await lockDeviceSettlement(transaction, [deviceId, ...fold]);
         }
         for (const from of fold) {
           await foldScreenPhoneInTransaction(transaction, {

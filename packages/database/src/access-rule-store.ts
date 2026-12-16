@@ -1,4 +1,5 @@
 import { deviceTasksChanged } from "./device-tasks-changed.js";
+import { lockDeviceAccess } from "./device-access-lock.js";
 import { accessSubject } from "./access-target.js";
 import {
   writeIntegrationGrantInTransaction,
@@ -144,12 +145,12 @@ export async function setAccessRule(
           ...writer,
           pluginChanged: (effect) => (savedEffects.plugin = effect),
         });
+      await lockDeviceAccess(tx, [deviceId]);
       const device = await tx
         .selectFrom("devices")
         .selectAll()
         .where("id", "=", deviceId)
         .where("removedAt", "is", null)
-        .forNoKeyUpdate()
         .executeTakeFirst();
       if (!device || (await deviceOwnershipIn(tx, deviceId))?.effectiveOwner !== ownerUserId)
         throw new OpensteerError({ code: "not_found", message: "Device not found." });
@@ -295,11 +296,11 @@ export async function setAccessRule(
 /** Old clients remove authority. Clearing an exception under Allow would do the opposite. */
 export async function narrowComputerRule(tx: Tx, row: ComputerRow) {
   if (!row.deviceId || !row.integrationDefinitionId) return;
+  await lockDeviceAccess(tx, [row.deviceId]);
   const d = await tx
     .selectFrom("devices")
     .select(["accessPolicy", "platform"])
     .where("id", "=", row.deviceId)
-    .forNoKeyUpdate()
     .executeTakeFirstOrThrow();
   const rules = deviceRules(d.accessPolicy);
   const inherited = thingDecision(
@@ -339,19 +340,13 @@ export async function editComputerGrant(tx: Tx, input: CreateIntegrationGrantInp
       code: "forbidden",
       message: "The selected integration connection is unavailable",
     });
-  await tx
-    .selectFrom("devices")
-    .select("id")
-    .where("id", "=", named.deviceId)
-    .forNoKeyUpdate()
-    .executeTakeFirstOrThrow();
+  await lockDeviceAccess(tx, [named.deviceId]);
   const row = await tx
     .selectFrom("integrationConnections")
     .selectAll()
     .where("id", "=", id)
     .where("deviceId", "=", named.deviceId)
     .where("status", "=", "connected")
-    .forNoKeyUpdate()
     .executeTakeFirst();
   if (!row?.integrationDefinitionId)
     throw new OpensteerError({
@@ -382,7 +377,7 @@ export async function materializeAllowedApp(
   target: Extract<AccessChange, { kind: "app" }>,
 ) {
   return commitPersonalMutation(database, async (tx) => {
-    const current = await accessSubject(tx, owner, target, true);
+    const current = await accessSubject(tx, owner, target);
     if (current?.rule.decision !== "allow")
       throw new OpensteerError({ code: "forbidden", message: "App access changed." });
     if (!current.row)

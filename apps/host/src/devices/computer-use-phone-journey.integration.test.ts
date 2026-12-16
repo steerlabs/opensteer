@@ -1166,9 +1166,9 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     const unknown = (runnerId: string) =>
       `No phone display set up for agents has computerId ${runnerId}. Call computer_apps to list your phones and their computerIds.`;
 
-    expect(await ask(strangers)).toEqual(toolRefusal("invalid_input", unknown(strangers)));
+    expect(await ask(strangers)).toEqual(toolRefusal("not_found", unknown(strangers)));
     const nobody = createId("runner");
-    expect(await ask(nobody)).toEqual(toolRefusal("invalid_input", unknown(nobody)));
+    expect(await ask(nobody)).toEqual(toolRefusal("not_found", unknown(nobody)));
     expect(await ask(world.macId)).toEqual(
       toolRefusal("invalid_input", `${mac} is a Mac. Name one app on this computer.`),
     );

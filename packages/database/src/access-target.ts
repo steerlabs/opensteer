@@ -97,7 +97,6 @@ export async function accessSubject(
   db: Kysely<DatabaseSchema>,
   owner: UserId,
   target: AccessTarget,
-  lock = false,
 ) {
   const deviceId =
     target.kind === "plugin"
@@ -113,7 +112,6 @@ export async function accessSubject(
       .where("id", "=", target.pluginId)
       .where("ownerId", "=", owner)
       .where("deleting", "=", false)
-      .$if(lock, (q) => q.forNoKeyUpdate())
       .executeTakeFirst();
     if (!plugin) return null;
     const saved = await db
@@ -136,7 +134,6 @@ export async function accessSubject(
     .where("id", "=", deviceId)
     .where("removedAt", "is", null)
     .where((eb) => eb.or([eb("ownerUserId", "=", owner), eb("kind", "=", "home")]))
-    .$if(lock, (q) => q.forNoKeyUpdate())
     .executeTakeFirst();
   if (!device || target.kind === "device") return null;
   const ruled = ruledDevice(device.accessPolicy);

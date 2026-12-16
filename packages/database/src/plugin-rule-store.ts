@@ -1,4 +1,4 @@
-import { settleAccessAsks } from "./command-request-store.js";
+import { lockAccessAsks, lockAccessAskTasks, settleAccessAsks } from "./command-request-store.js";
 import { isDeepStrictEqual } from "node:util";
 import {
   accessRuleWidens,
@@ -211,7 +211,9 @@ export async function setPluginRule(
   const { pluginId } = edit;
   return commitPersonalMutation(database, async (tx, mutation) => {
     await requirePersonalOwner(tx, owner);
+    await lockAccessAskTasks(tx, owner, { pluginId });
     if ("kind" in edit) await lockPlugin(tx, owner, pluginId);
+    await lockAccessAsks(tx, owner, { pluginId });
     const stored = await tx
       .selectFrom("pluginAgentSettings")
       .select(["decision", "tools", "accountRules", "askUnlisted", "revision"])

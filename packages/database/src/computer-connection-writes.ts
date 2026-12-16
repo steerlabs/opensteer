@@ -1,5 +1,5 @@
 import { compileComputerConnection } from "./device-access-compiler.js";
-import { lockComputerApprovalRequestThreads } from "./computer-app-setup.js";
+import { lockDeviceSettlement } from "./device-access-lock.js";
 import { isPhoneDisplayDefinitionId, type DeviceId } from "@opensteer/core";
 import { deviceOwnershipIn } from "./machine-ownership.js";
 import { computerConnectionDeviceId } from "./integration-connections.js";
@@ -276,32 +276,6 @@ export async function computerConnectionTargetInTransaction(
   };
 }
 
-async function pendingComputerConnectionRequestThreads(
-  tx: Transaction<DatabaseSchema>,
-  target: ComputerConnectionTarget,
-  ownerId: UserId,
-) {
-  const rows = await tx
-    .selectFrom("requests")
-    .innerJoin("integrationRequestDetails", "integrationRequestDetails.requestId", "requests.id")
-    .select("requests.originatingThreadId")
-    .distinct()
-    .where("requests.kind", "=", "integration.access")
-    .where("requests.status", "=", "pending")
-    .where("requests.requestedBy", "=", ownerId)
-    .where("integrationRequestDetails.installationId", "=", target.installed.installationId)
-    .where((eb) =>
-      eb.or([
-        eb("integrationRequestDetails.requestedConnectionId", "is", null),
-        ...(target.current
-          ? [eb("integrationRequestDetails.requestedConnectionId", "=", target.current.id)]
-          : []),
-      ]),
-    )
-    .execute();
-  return rows.map(({ originatingThreadId }) => originatingThreadId);
-}
-
 export function storedComputerApp(
   row: Selectable<IntegrationConnectionTable> | undefined,
 ): CanonicalDesktopAppIdentity | null {
@@ -333,11 +307,7 @@ export async function consumeComputerAppApprovalInTransaction(
   const widened = current?.computerAccess === "read" && input.access === "read-write";
   if (widened && !input.createIfMissing) throw new ComputerAppNotOfferedError(input.runner.name);
   const now = new Date();
-  await lockComputerApprovalRequestThreads(
-    transaction,
-    [input.setupRequestId],
-    await pendingComputerConnectionRequestThreads(transaction, input.target, input.actorUserId),
-  );
+  await lockDeviceSettlement(transaction, [input.deviceId]);
   const pending = await transaction
     .selectFrom("computerAppSetupRequests")
     .selectAll()
@@ -419,6 +389,7 @@ export async function reviseComputerConnectionInTransaction(
       message: "Approve this access in Opensteer on the computer that provides the app.",
     });
   }
+  await lockDeviceSettlement(transaction, [input.deviceId]);
   const now = new Date();
   const app = storedComputerApp(current);
   const row = await compileComputerConnection(transaction, {
@@ -484,6 +455,7 @@ export async function approveComputerAppAutomaticallyInTransaction(
       message: "Approve this access in Opensteer on the computer that provides the app.",
     });
   }
+  await lockDeviceSettlement(transaction, [input.deviceId]);
   await assertPersonalOwner(transaction, input.actorUserId);
   const now = new Date();
   const row = await compileComputerConnection(transaction, {
@@ -513,7 +485,7 @@ export async function approveComputerAppAutomaticallyInTransaction(
   return { ...changed, sessionReset: null };
 }
 
-/** Settle the requests this approval covers and record who changed it. */
+/** Settle the requests this approval covers, under `lockDeviceSettlement`, and record who changed it. */
 export async function finishComputerConnectionChangeInTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: {
@@ -566,18 +538,6 @@ export async function finishComputerConnectionChangeInTransaction(
     input.alsoGrant?.access === "read-write" || pendingAccess === "read-write"
       ? "read-write"
       : (input.alsoGrant?.access ?? pendingAccess);
-  const requestThreads = pendingRequests.map(({ originatingThreadId }) => originatingThreadId);
-  await lockComputerApprovalRequestThreads(
-    transaction,
-    transaction
-      .selectFrom("computerAppSetupRequests")
-      .select("id")
-      .where("kind", "=", scope.kind)
-      .where("runnerId", "=", scope.deviceId)
-      .where("definitionId", "=", scope.definitionId)
-      .where("appKey", scope.appKey === null ? "is" : "=", scope.appKey),
-    requestThreads,
-  );
   const settlement =
     input.row.status !== "connected"
       ? { grants: [], requestIds: [], reissuedSetupRequestId: null }

@@ -230,7 +230,6 @@ export const databaseLockOrder = [
   "computer_app_setup_requests",
   // A server's secrets change under its locked server, inside or after its approval.
   "integration_server_secrets",
-  "advisory:integration-grant",
   "integration_grants",
   // Request authority settles before Assignments, Commands and input receipts.
   "requests",
@@ -409,7 +408,6 @@ export function advisoryLockResource(key: string, seed: number): string {
     "browser-sign-in",
     "browser-grants",
     "browser-site-grants",
-    "integration-grant",
     "integration-installation",
     "integration-catalog-definition",
     "channel-link-code",
