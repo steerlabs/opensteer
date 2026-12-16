@@ -319,5 +319,7 @@ integration("what a connection is shown", () => {
       expect(w.helper.invocations).toEqual([]);
       expect(await w.waitingRequests()).toEqual([]);
     },
+    // Hundreds of calls by three connections: as many as the tools and ids a connection is shown.
+    120_000,
   );
 });

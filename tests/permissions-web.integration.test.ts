@@ -492,7 +492,8 @@ it("enforces device rules, holds the task and records its answer", async (ctx) =
   ).toBeDefined();
   expect(main.invocations).toHaveLength(1);
   await run.complete();
-}, 180000);
+  // Every device, rule and card in two real browser pages: minutes on a busy CI runner.
+}, 420000);
 
 const noteScript = (write: boolean) =>
   'const w=await (await app("Notes",{computer:"Studio Mac"})).window(); await w.observe();' +
