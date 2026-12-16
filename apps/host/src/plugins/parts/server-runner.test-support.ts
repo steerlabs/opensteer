@@ -309,6 +309,8 @@ export async function startRunner(
         || '{"reach": "owner", "commands": true, "agents": true}'::jsonb`,
     })
     .where("id", "=", device.id)
+    // Once: a later start of the same computer keeps what the test turned off.
+    .where(sql<boolean>`access_policy->>'reach' = 'nobody'`)
     .execute();
 
   return { ...device, dataDirectory, close, logs: () => logs };
