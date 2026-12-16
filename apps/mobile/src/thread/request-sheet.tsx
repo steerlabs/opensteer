@@ -581,6 +581,7 @@ function SheetForRequest(props: {
       <ScrollView keyboardShouldPersistTaps="handled" stickyHeaderIndices={[0]}>
         <SheetBar onClose={props.onClose} title={requestSheetTitle} />
         <View style={styles.questionSheet}>
+          {signInFeedback}
           <RequestPageLink hostClient={hostClient} onOpen={openPage} request={surface.request} />
           <QuestionCard
             canRespond={props.canRespond}
@@ -594,7 +595,6 @@ function SheetForRequest(props: {
             surface={surface}
             userId={userId}
           />
-          {signInFeedback}
         </View>
       </ScrollView>
     );
@@ -813,6 +813,7 @@ export function RequestSheetContent(props: {
           title is said once, whole, under it. */}
       <SheetBar onClose={close} title={askingWhy ? "Tell the agent why" : requestSheetTitle} />
       <View style={[styles.body, sides]}>
+        {props.signInFeedback}
         {presentation.kind === "choice" && presentation.risk === "high" ? <HighRisk /> : null}
         {askingWhy ? null : (
           <View accessibilityRole="header">
@@ -884,7 +885,6 @@ export function RequestSheetContent(props: {
             surface={surface}
           />
         )}
-        {props.signInFeedback}
         {/* What the sheet commits is its own button under what it asks, never a bar button. */}
         {send === null ? null : <AnswerRow>{send}</AnswerRow>}
       </View>

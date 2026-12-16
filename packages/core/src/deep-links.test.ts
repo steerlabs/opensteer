@@ -17,6 +17,23 @@ const deploymentId = createId("deployment");
 const threadId = createId("thread");
 const requestId = createId("request");
 
+it("accepts the empty host iOS supplies for local navigation links", () => {
+  const tabId = TabIdSchema.parse("demo/test");
+  for (const [parse, link] of [
+    [parseMobileNeedsYouDeepLink, buildMobileNeedsYouDeepLink(deploymentId, requestId)],
+    [parseMobileDevicesDeepLink, buildMobileDevicesDeepLink(deploymentId)],
+    [parseMobileThreadDeepLink, buildMobileThreadDeepLink({ deploymentId, requestId, threadId })],
+    [parseMobileTabDeepLink, buildMobileTabDeepLink({ deploymentId, tabId })],
+    [parseMobileOpenDeepLink, `com.opensteer.mobile:/open?d=${deploymentId}`],
+  ] as const) {
+    expect(parse(link)).not.toBeNull();
+    expect(parse(link.replace(":/", ":///"))).toEqual(parse(link));
+    expect(parse(link.replace(":/", "://other.example/"))).toBeNull();
+    expect(parse(link.replace(":/", ":////"))).toBeNull();
+    expect(parse(link.replace(":/", ":///") + "#approve")).toBeNull();
+  }
+});
+
 describe("mobile thread deep links", () => {
   it("round-trips a Request destination", () => {
     const link = buildMobileThreadDeepLink({ deploymentId, requestId, threadId });

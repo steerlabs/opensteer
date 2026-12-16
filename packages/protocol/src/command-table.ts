@@ -105,9 +105,9 @@ export interface CommandFace {
    */
   readonly readWrite?: true;
   /**
-   * The person's alone: no agent runs it or asks to, not at Full access and not through a
-   * proposal the person approves. Every agent reads it as not there (moving Opensteer to another
-   * computer, or backing it up to the Opensteer account).
+   * Only the person can run this command. A row with personProposal also lets the owner's
+   * own tasks ask for review, but the person still has to act on the trusted screen.
+   * All other agent callers see the command as unavailable.
    */
   readonly personOnly?: true;
   /**

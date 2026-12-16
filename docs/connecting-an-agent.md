@@ -37,3 +37,21 @@ task, `onPending` defaults to `hold` to wait in the call. Choose `notify` to
 continue working and resume the task when the request settles, or `return`
 to handle follow-up yourself. When several calls share a request, the
 receipt tells each caller how it will receive the answer.
+
+For a command that needed approval, a held call returns `answered` with an
+`outcome`. Check `outcome.status` before reporting success. A separate
+request read can still show `approved-running` while the change is underway.
+
+### Example of an agent requesting sign-in
+
+An agent with access to AI accounts reads `opensteer_state` with
+`area: "engines"`. To request sign-in to Muse Code, it sends
+`harness.authentication.begin` with the account's `environmentId` and
+`harnessInstanceId`. If the account has several connections, the agent
+also specifies the `connectionSlot`.
+
+If the account is already ready, the command returns `done`. Otherwise,
+when sign-in is available, the agent gets a request link. You open it and
+follow the steps on your device. The code and provider link stay out of
+the agent's response. Once the Home verifies the account, the request
+reads `done-by-person`. Finishing in **Settings → AI** works too.

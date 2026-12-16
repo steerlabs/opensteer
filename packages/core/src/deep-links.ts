@@ -19,6 +19,15 @@ import {
  */
 export const mobileDeepLinkScheme = "com.opensteer.mobile";
 
+/** iOS can deliver scheme:/path as scheme:///path. Match the raw route in
+ * either spelling, leaving hosts, extra slashes and encoded tab IDs intact. */
+function mobileRoute(value: string): string {
+  const prefix = `${mobileDeepLinkScheme}:`;
+  if (!value.startsWith(prefix)) return "";
+  const route = value.slice(prefix.length);
+  return route.startsWith("///") ? route.slice(2) : route;
+}
+
 /**
  * Everything a notification tap may say. Identifiers only: a link names a
  * Thread inside a Deployment the phone already has a catalog entry for, and
@@ -54,10 +63,7 @@ export function buildMobileThreadDeepLink(link: MobileThreadDeepLink): string {
  * app's guess — and the only correct reaction is to ignore it.
  */
 export function parseMobileThreadDeepLink(value: string): MobileThreadDeepLink | null {
-  const separator = value.indexOf(":");
-  if (separator !== mobileDeepLinkScheme.length || !value.startsWith(`${mobileDeepLinkScheme}:`)) {
-    return null;
-  }
+  if (!mobileRoute(value).startsWith("/deployments/")) return null;
   let url: URL;
   try {
     url = new URL(value);
@@ -143,7 +149,7 @@ export function parseMobileOpenDeepLink(value: string): {
   readonly deploymentId: DeploymentId;
   readonly signInProvider?: AccountSignInProvider;
 } | null {
-  if (!value.startsWith(`${mobileDeepLinkScheme}:/open?`) || value.includes("#")) return null;
+  if (!mobileRoute(value).startsWith("/open?") || value.includes("#")) return null;
   try {
     const url = new URL(value);
     if (url.host || url.username || url.password || url.pathname !== "/open") return null;
@@ -181,7 +187,7 @@ export function buildMobileNeedsYouDeepLink(
 export function parseMobileNeedsYouDeepLink(
   value: string,
 ): { readonly deploymentId: DeploymentId; readonly requestId?: RequestId } | null {
-  if (!value.startsWith(`${mobileDeepLinkScheme}:/deployments/`)) return null;
+  if (!mobileRoute(value).startsWith("/deployments/")) return null;
   try {
     const url = new URL(value);
     const segments = url.pathname.split("/");
@@ -215,7 +221,7 @@ export function buildMobileDevicesDeepLink(deploymentId: DeploymentId): string {
 export function parseMobileDevicesDeepLink(
   value: string,
 ): { readonly deploymentId: DeploymentId } | null {
-  if (!value.startsWith(`${mobileDeepLinkScheme}:/deployments/`)) return null;
+  if (!mobileRoute(value).startsWith("/deployments/")) return null;
   try {
     const url = new URL(value);
     const segments = url.pathname.split("/");
@@ -244,7 +250,7 @@ export function buildMobileTabDeepLink(link: MobileTabDeepLink): string {
   return `${mobileDeepLinkScheme}:/deployments/${DeploymentIdSchema.parse(link.deploymentId)}/tabs/${encodeURIComponent(TabIdSchema.parse(link.tabId))}`;
 }
 export function parseMobileTabDeepLink(value: string): MobileTabDeepLink | null {
-  const match = /^com\.opensteer\.mobile:\/deployments\/([^/?#]+)\/tabs\/([^/?#]+)$/u.exec(value);
+  const match = /^\/deployments\/([^/?#]+)\/tabs\/([^/?#]+)$/u.exec(mobileRoute(value));
   if (!match) return null;
   try {
     const deploymentId = DeploymentIdSchema.safeParse(match[1]);

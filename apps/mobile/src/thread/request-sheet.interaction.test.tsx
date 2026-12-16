@@ -232,15 +232,20 @@ vi.mock("../screens/account-sign-in-sheet.js", () => ({
   AccountSignInStep: ({
     title,
     onClose,
+    onDone,
     onShowTab,
   }: {
     title: string;
     onClose: () => void;
+    onDone: (result: { accountLabel: string }) => void;
     onShowTab?: unknown;
   }) => (
-    <button data-browser={!!onShowTab} onClick={onClose}>
-      {title}
-    </button>
+    <>
+      <button data-browser={!!onShowTab} onClick={onClose}>
+        {title}
+      </button>
+      <button onClick={() => onDone({ accountLabel: "Second account" })}>Finish sign-in</button>
+    </>
   ),
 }));
 vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
@@ -1970,6 +1975,13 @@ describe("RequestSheetScreen opened from a link", () => {
     expect(findButton("Sign in")).toBeUndefined();
     await act(async () => step.click());
     expect(findButton("Sign in")).toBeDefined();
+    await act(async () => findButton("Sign in")!.click());
+    await act(async () => findButton("Finish sign-in")!.click());
+    // The sheet can be shorter than the request. Show the outcome above the card.
+    expect(container.textContent).toContain("Signed in as Second account");
+    expect(container.textContent!.indexOf("Signed in as Second account")).toBeLessThan(
+      container.textContent!.indexOf("Sign in"),
+    );
     expect(goBack).not.toHaveBeenCalled();
   });
 
