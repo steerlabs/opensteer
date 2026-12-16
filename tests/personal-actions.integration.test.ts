@@ -450,7 +450,13 @@ const museDeviceCode = {
   verificationUrl: "https://example.test/verify?code=ABCD-EFGH",
   userCode: "ABCD-EFGH",
 };
-it.each(["live", "approved offline", "approved after reconnect"] as const)(
+it.each([
+  "live",
+  "approved during a network outage",
+  "approved offline",
+  "approved before attach",
+  "approved after reconnect",
+] as const)(
   "finishes a Muse sign-in through web, Home, Runner, driver and a local provider process (%s)",
   async (mode) => {
     const sandbox = await mkdtemp(join(tmpdir(), "opensteer-muse-provider-journey-"));
@@ -561,8 +567,45 @@ it.each(["live", "approved offline", "approved after reconnect"] as const)(
         { timeout: 15_000 },
       );
     };
-    if (mode === "approved offline") {
+    if (mode === "approved during a network outage") {
+      // The same Home still remembers the original attempt. A reconnect
+      // must read its result without starting the provider again.
+      const lost = vi.spyOn(runner, "connectionLost");
+      runtime.network.block();
+      try {
+        await vi.waitFor(() => expect(lost).toHaveBeenCalled(), { timeout: 10_000 });
+        await approve();
+        expect(
+          (await peer.call("opensteer_request_read", { requestId })).structuredContent,
+        ).toMatchObject({ request: { status: "pending" } });
+      } finally {
+        runtime.network.unblock();
+        lost.mockRestore();
+      }
+    } else if (mode === "approved offline") {
       await runtime.restartHost({ whileDown: approve });
+    } else if (mode === "approved before attach") {
+      // The Home can inspect accounts while the Runner is still sending its
+      // initial settings. Finish after that inspection, before execution attach.
+      const release = Promise.withResolvers<void>();
+      const observe = runner.observeAgentHomeSettings.bind(runner);
+      const settings = vi
+        .spyOn(runner, "observeAgentHomeSettings")
+        .mockImplementation(async (observer, home) => {
+          if (observer) await release.promise;
+          await observe(observer, home);
+        });
+      const attach = vi.spyOn(runner, "attach");
+      try {
+        await runtime.restartHost();
+        expect(await inspect()).toMatchObject({ status: "authentication-required" });
+        await approve();
+        expect(attach).not.toHaveBeenCalled();
+      } finally {
+        release.resolve();
+        settings.mockRestore();
+        attach.mockRestore();
+      }
     } else {
       if (mode === "approved after reconnect") {
         await runtime.restartHost();

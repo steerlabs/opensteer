@@ -148,6 +148,7 @@ describe("AgentsWorkSession", () => {
         setHostRunRetryEvents: () => undefined,
         setHostRunWorking: () => undefined,
         subscribeHarnessPreparation: () => () => undefined,
+        subscribeHarnessSignIn: () => () => undefined,
         appServers: { observe: () => () => undefined },
         handleCommand: async (command: RunnerCommand) => {
           calls.push(command.type);
@@ -240,12 +241,14 @@ describe("AgentsWorkSession", () => {
     },
   );
 
-  it("flushes preparation invalidation per profile without blocking on unrelated slow catalog requests", async () => {
+  it("sends sign-in and unrelated preparation changes immediately during a catalog inspection", async () => {
+    const signedInId = createId("harnessInstance");
     const slowId = createId("harnessInstance");
     const fastId = createId("harnessInstance");
     const environmentId = createId("environment");
     const slowInspect = Promise.withResolvers<readonly HarnessInstanceCatalog[]>();
     let onPrepared: ((id: HarnessInstanceId) => void) | undefined;
+    let onSignIn: ((id: HarnessInstanceId) => void) | undefined;
     const messages: RunnerOperationalReport[] = [];
     const sink = new CausallyOrderedRunnerSink({
       send: async (message) => {
@@ -263,6 +266,12 @@ describe("AgentsWorkSession", () => {
       reconcileHarnesses: async () => undefined,
       setHostRunRetryEvents: () => undefined,
       setHostRunWorking: () => undefined,
+      subscribeHarnessSignIn: (listener: (id: HarnessInstanceId) => void) => {
+        onSignIn = listener;
+        return () => {
+          onSignIn = undefined;
+        };
+      },
       subscribeHarnessPreparation: (listener: (id: HarnessInstanceId) => void) => {
         onPrepared = listener;
         return () => {
@@ -303,7 +312,7 @@ describe("AgentsWorkSession", () => {
       } as unknown as HarnessInstanceDefinition;
       await work.handle({
         ...fence,
-        harnesses: [slowHarness],
+        harnesses: [slowHarness, { ...slowHarness, id: signedInId }],
         requestId: CorrelationIdSchema.parse("slow-req"),
         type: "host.inspect-harnesses",
       });
@@ -319,6 +328,12 @@ describe("AgentsWorkSession", () => {
         harnessInstanceId: slowId,
         type: "runner.harness-catalog-invalidated",
       });
+      // A sign-in supersedes any preparation notification already queued
+      // for this account. It must reach the Home before the older reply.
+      onPrepared?.(signedInId);
+      onSignIn?.(signedInId);
+      const changed = { harnessInstanceId: signedInId, type: "runner.harness-catalog-invalidated" };
+      await vi.waitFor(() => expect(messages).toContainEqual(changed));
       slowInspect.resolve([]);
       await vi.waitFor(() =>
         expect(messages).toContainEqual({
@@ -326,11 +341,20 @@ describe("AgentsWorkSession", () => {
           type: "runner.harness-catalog-invalidated",
         }),
       );
+      expect(
+        messages.filter(
+          (report) =>
+            report.type === "runner.harness-catalog-invalidated" &&
+            report.harnessInstanceId === signedInId,
+        ),
+      ).toEqual([changed]);
       expect(fail).not.toHaveBeenCalled();
     } finally {
       slowInspect.resolve([]);
       await work.close();
       sink.close();
+      expect(onSignIn).toBeUndefined();
+      expect(onPrepared).toBeUndefined();
     }
   });
 
@@ -354,6 +378,7 @@ describe("AgentsWorkSession", () => {
       setHostRunRetryEvents: () => undefined,
       setHostRunWorking: () => undefined,
       subscribeHarnessPreparation: () => () => undefined,
+      subscribeHarnessSignIn: () => () => undefined,
     } as unknown as RunnerRuntime;
     const fail = vi.fn();
     const fence: RunnerConnectionFence = {

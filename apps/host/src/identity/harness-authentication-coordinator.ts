@@ -9,6 +9,7 @@ import type {
   HarnessAuthenticationState,
   HostToRunnerMessage,
   RunnerBootId,
+  RunnerDescriptor,
 } from "@opensteer/protocol";
 
 const defaultMaximumLifetimeMs = 15 * 60_000;
@@ -25,6 +26,8 @@ type HarnessAuthenticationStartRequest = Extract<HarnessAuthenticationRequest, {
 interface HarnessAuthenticationAttempt {
   /** A passive read is evidence only on the boot that accepted this start. */
   acceptedBy?: RunnerBootId;
+  /** A concurrent submit or dialog read may already have handled this same result. */
+  authenticated?: true;
   timer?: ReturnType<typeof setTimeout>;
   readonly stop: AbortController;
   readonly connectionSlot?: string;
@@ -260,10 +263,20 @@ export class HarnessAuthenticationCoordinator {
     if (attempt && authentication.status === "not-started") this.#deleteAttempt(attempt);
   }
 
-  /** A managed Runner may reconnect after the person already finished sign-in. */
-  async onRunnerConnected(environmentId: EnvironmentId): Promise<void> {
+  /** Recheck accepted attempts on any reconnect. Only a managed Runner
+   * can need a start after waking or replacement. */
+  async onRunnerConnected(
+    environmentId: EnvironmentId,
+    runnerKind: RunnerDescriptor["runnerKind"],
+  ): Promise<void> {
     const attempts = this.#liveAttempts(environmentId);
-    await Promise.all(attempts.map((attempt) => this.#startAfterRegistration(attempt)));
+    await Promise.all(
+      attempts.map((attempt) =>
+        runnerKind === "managed"
+          ? this.#startAfterRegistration(attempt)
+          : this.#checkAttempt(attempt),
+      ),
+    );
   }
 
   /** The lifecycle's synchronous, lazily-pruned interactive-demand predicate. */
@@ -288,7 +301,9 @@ export class HarnessAuthenticationCoordinator {
   ): Promise<boolean> {
     for (const environmentId of environmentIds) {
       const attempt = this.#liveAttempt(environmentId, harnessInstanceId);
-      if (attempt) return this.#checkAttempt(attempt);
+      if (!attempt) continue;
+      await this.#checkAttempt(attempt);
+      return attempt.authenticated === true;
     }
     return false;
   }
@@ -399,12 +414,12 @@ export class HarnessAuthenticationCoordinator {
     attempt.timer.unref();
   }
 
-  async #checkAttempt(attempt: HarnessAuthenticationAttempt): Promise<boolean> {
+  async #checkAttempt(attempt: HarnessAuthenticationAttempt): Promise<void> {
     const { environmentId, harnessInstanceId, driverKind } = attempt;
-    if (this.#liveAttempt(environmentId, harnessInstanceId) !== attempt) return false;
+    if (this.#liveAttempt(environmentId, harnessInstanceId) !== attempt) return;
     try {
       const bootId = this.#runners.identityForEnvironment(environmentId)?.bootId;
-      if (!bootId || attempt.acceptedBy !== bootId) return false;
+      if (!bootId || attempt.acceptedBy !== bootId) return;
       const state = await this.#manage(
         environmentId,
         { action: "read", driverKind, harnessInstanceId },
@@ -415,12 +430,11 @@ export class HarnessAuthenticationCoordinator {
         attempt.acceptedBy !== bootId ||
         this.#runners.identityForEnvironment(environmentId)?.bootId !== bootId
       )
-        return false;
-      return this.#deleteIfTerminal(attempt, state) && state.status === "ready";
+        return;
+      this.#deleteIfTerminal(attempt, state);
     } catch {
       // A transport error says nothing about the sign-in. The next check is
       // bounded by the same hard deadline, even while the Runner is offline.
-      return false;
     } finally {
       this.#follow(attempt);
     }
@@ -439,13 +453,13 @@ export class HarnessAuthenticationCoordinator {
   #deleteIfTerminal(
     attempt: HarnessAuthenticationAttempt,
     authentication: HarnessAuthenticationState,
-  ): boolean {
-    if (authentication.status !== "ready" && authentication.status !== "failed") return false;
-    if (!this.#deleteAttempt(attempt)) return false;
+  ): void {
+    if (authentication.status !== "ready" && authentication.status !== "failed") return;
+    if (!this.#deleteAttempt(attempt)) return;
     if (authentication.status === "ready") {
+      attempt.authenticated = true;
       this.#notifyAuthenticated(attempt.environmentId, attempt.harnessInstanceId);
     }
-    return true;
   }
 
   #ensureAttempt(
