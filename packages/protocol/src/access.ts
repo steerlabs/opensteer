@@ -1,6 +1,7 @@
 import {
   AccessDecisionSchema,
   AgentConnectionIdSchema,
+  AgentGrantPluginTargetViewSchema,
   ComputerAppIdentityViewSchema,
   DesktopAppIdentitySchema,
   DeviceIdSchema,
@@ -201,6 +202,8 @@ export type AccessDeviceView = z.infer<typeof AccessDeviceViewSchema>;
 export const AccessPluginSourceViewSchema = decisionView.extend({
   source: PluginSourceSchema,
   name: z.string(),
+  /** What a connected agent's grant names to be given it; null where it can't be given. */
+  grantTarget: AgentGrantPluginTargetViewSchema.nullable(),
   tools: ToolScopeViewSchema,
   needs: needsView,
   agents: agentsView,
