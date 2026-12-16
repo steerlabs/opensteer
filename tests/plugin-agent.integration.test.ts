@@ -3381,51 +3381,55 @@ test("an account can allow what its plugin asks about or limits to reads", async
   const invoke = (caller: AgentCaller, tool: string) =>
     call(caller, "plugin_call", { calls: { path: path(tool), input: {} } }, true);
   await ruleFor(id, "ask", all);
-  await ruleFor(id, "allow", { kind: "selected", names: ["list"] }, work);
-  const list = await invoke(workOnly, "list");
-  expect(list, JSON.stringify(list)).toMatchObject({
-    result: { execution: { value: { ok: true, value: [work] } } },
-  });
-  const personalCall = { calls: { path: path("list"), input: {} } };
-  const pending = record.parse(
-    (
-      await mcp.callToolResult("token", "plugin_call", personalCall, {
-        caller: personalOnly,
-        operationKey: "personal-calendar",
-        hold: false,
-      })
-    ).structuredContent,
-  );
-  expect(pending).toMatchObject({
-    operationId: expect.any(String),
-    status: "pending",
-    requestId: expect.any(String),
-  });
-  const accessId = RequestIdSchema.parse(pending.requestId);
-  expect((await store.requests.get(accessId))?.command).toMatchObject({
-    type: "access.set",
-    command: {
-      change: {
-        kind: "plugin",
-        pluginId: id,
-        source: { kind: "account", accountId: personalId },
-        rule: "allow",
+  const list = { calls: { path: path("list"), input: {} } };
+  const ask = async (caller: AgentCaller, accountId: string) => {
+    const pending = record.parse(
+      (
+        await mcp.callToolResult("token", "plugin_call", list, {
+          caller,
+          operationKey: randomUUID(),
+          hold: false,
+        })
+      ).structuredContent,
+    );
+    expect(pending).toMatchObject({
+      status: "pending",
+      requestId: expect.any(String),
+      operationId: expect.any(String),
+    });
+    const requestId = RequestIdSchema.parse(pending.requestId);
+    expect((await store.requests.get(requestId))?.command).toMatchObject({
+      type: "access.set",
+      command: {
+        change: {
+          kind: "plugin",
+          pluginId: id,
+          source: { kind: "account", accountId },
+          rule: "allow",
+        },
       },
-    },
-  });
-  await ruleFor(id, "allow", all, personalId);
-  expect((await store.requests.get(accessId))?.status).toBe("fulfilled");
+    });
+    return { requestId, operationId: pending.operationId };
+  };
+  // Work was linked first, so its catalog is already published. A connection
+  // never gets to evaluate a new dynamic listing on the person's behalf.
+  const pending = await ask(workOnly, work);
+  await ruleFor(id, "allow", { kind: "selected", names: ["list"] }, work);
+  expect((await store.requests.get(pending.requestId))?.status).toBe("fulfilled");
   const resumed = await call(
-    personalOnly,
+    workOnly,
     "plugin_call",
-    { ...personalCall, operationId: pending.operationId },
+    { ...list, operationId: pending.operationId },
     true,
   );
-  expect(resumed).toMatchObject({
+  expect(resumed, JSON.stringify(resumed)).toMatchObject({
     operationId: pending.operationId,
     status: "completed",
-    result: { execution: { value: { ok: true, value: [personalId] } } },
+    result: { execution: { value: { ok: true, value: [work] } } },
   });
+  const second = await ask(personalOnly, personalId);
+  await ruleFor(id, "refuse", all, personalId);
+  expect((await store.requests.get(second.requestId))?.status).toBe("cancelled");
   await ruleFor(id, "ask", all, personalId);
   const mixed = await call(
     both,
@@ -3497,7 +3501,18 @@ test("an account can allow what its plugin asks about or limits to reads", async
       });
     else {
       expect(JSON.stringify(answer)).not.toContain(shared);
-      if (rule === "ask") expect(JSON.stringify(answer)).toMatch(/asked first/);
+      if (rule === "ask") {
+        // Lending just Work cannot authorize a proposal to allow the whole plugin.
+        expect(answer).toMatchObject({
+          error: {
+            access: {
+              because: "not-given",
+              target: { kind: "plugin", pluginId: id, source: { kind: "plugin" } },
+            },
+          },
+        });
+        expect(JSON.stringify(answer)).not.toContain(personalId);
+      }
     }
   }
 }, 60000);

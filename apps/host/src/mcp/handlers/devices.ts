@@ -23,6 +23,7 @@ import {
   shortRequestHoldMs,
   ToolBlockedError,
   type DeviceId,
+  type RuledTool,
   type RunId,
 } from "@opensteer/core";
 import type { OpensteerStore } from "@opensteer/database";
@@ -551,6 +552,7 @@ export class DeviceToolHandlers {
       const device = await accessSubject(this.#access.database, caller.userId, apps);
       if (!device || device.reach === "refuse" || device.reach === "selected")
         throw accessRefused({ target: apps, because: "rule" });
+      if (machine.state === "offline") throw refused("conflict", machine.name + " is offline.");
     }
     const app =
       saved ??
@@ -565,6 +567,7 @@ export class DeviceToolHandlers {
   async #admit(
     call: ToolCall<"computer_use"> | ToolCall<"access_request">,
     target: Exclude<AccessTarget, { kind: "device" }>,
+    operation?: RuledTool,
   ) {
     const input = call.input;
     const level =
@@ -577,9 +580,11 @@ export class DeviceToolHandlers {
             ? "read"
             : "read-write"
           : undefined;
-    const tool = level
-      ? { name: level === "read" ? "observe" : "act", readOnly: level === "read" }
-      : undefined;
+    const tool =
+      operation ??
+      (level
+        ? { name: level === "read" ? "observe" : "act", readOnly: level === "read" }
+        : undefined);
     const result = await this.#access.ask(call.caller, target, {
       tool,
       callKey: call.operationKey,
@@ -602,6 +607,7 @@ export class DeviceToolHandlers {
   ) {
     const { caller } = call;
     let target: Exclude<AccessTarget, { kind: "device" }>;
+    let operation: RuledTool | undefined;
     switch (ask.kind) {
       case "computer":
         target = { kind: ask.access === "apps" ? "apps" : "files", deviceId: ask.computerId };
@@ -623,7 +629,7 @@ export class DeviceToolHandlers {
       case "data-app": {
         const devices = await this.#access.database
           .selectFrom("devices")
-          .select(["id", "name", "platform"])
+          .select(["id", "platform"])
           .where("removedAt", "is", null)
           .where((eb) => eb.or([eb("ownerUserId", "=", caller.userId), eb("kind", "=", "home")]))
           .execute();
@@ -635,18 +641,32 @@ export class DeviceToolHandlers {
                 (!ask.computerId || d.id === ask.computerId),
             )
             .map((p) => ({
-              kind: "plugin" as const,
-              pluginId: p.id,
-              source: { kind: "device" as const, deviceId: d.id },
+              operations: p.config.operations,
+              target: {
+                kind: "plugin" as const,
+                pluginId: p.id,
+                source: { kind: "device" as const, deviceId: d.id },
+              },
             })),
         );
         if (choices.length !== 1)
           throw refused("bad_request", "Name one device that offers this plugin with computerId.");
-        target = choices[0]!;
+        const choice = choices[0]!;
+        target = choice.target;
+        // This older input names a level, not an operation. Any tool of that level
+        // suffices, but a read-only grant must never advertise a writable plugin.
+        for (const item of choice.operations) {
+          const readOnly = item.effect === "read";
+          if (readOnly !== (ask.access === "read")) continue;
+          operation = { name: item.name, readOnly };
+          if ((await this.#access.decision(caller, target, operation)).answer !== "refuse") break;
+        }
+        if (!operation)
+          throw refused("bad_request", "This plugin has no operations at that access level.");
         break;
       }
     }
-    const result = await this.#admit(call, target);
+    const result = await this.#admit(call, target, operation);
     return result
       ? domainRequestResult(
           { id: result.requestId, kind: "person.question", status: result.status },

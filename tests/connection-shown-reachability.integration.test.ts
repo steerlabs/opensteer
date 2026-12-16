@@ -106,7 +106,7 @@ integration("what a connection is shown", () => {
 
   it.each(states)(
     "lists a data app that is lent but cannot be reached (%s) with its call's reason, to a connected agent and a Run, asking no one",
-    async (_, change) => {
+    async (state, change) => {
       const w = await world();
       // A supervised connected agent holding Calendar, and a supervised Run of the person's own
       // agents whose task was given it.
@@ -175,10 +175,24 @@ integration("what a connection is shown", () => {
         throw new Error(`${String(error)}: ${JSON.stringify(last)}`);
       });
       for (const { tool, connection, run } of await reasons()) {
-        expect(connection.listed, `${tool}: ${JSON.stringify(connection)}`).toEqual(
-          connection.called,
-        );
-        expect(run.listed, `${tool}: ${JSON.stringify(run)}`).toEqual(run.called);
+        for (const { listed, called } of [connection, run]) {
+          const denial =
+            state === "agents can't use the device"
+              ? {
+                  ...(listed as object),
+                  access: {
+                    because: "rule",
+                    tool,
+                    target: {
+                      kind: "plugin",
+                      pluginId: "apple-calendar",
+                      source: { kind: "device", deviceId: w.mac },
+                    },
+                  },
+                }
+              : listed;
+          expect(called, `${tool}: ${JSON.stringify({ listed, called })}`).toEqual(denial);
+        }
       }
       expect(w.helper.invocations).toEqual([]);
       expect(await w.waitingRequests()).toEqual([]);

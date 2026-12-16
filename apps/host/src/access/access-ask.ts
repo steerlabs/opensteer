@@ -1,3 +1,5 @@
+import { deviceAccessBlocked } from "../devices/target-blocked.js";
+import { DeviceAccessRefusal } from "../administration/device-access.js";
 import { delay } from "@opensteer/shared/delay";
 import { operationArgumentDigest } from "../agent-work/agent-work-service.js";
 import type { ConnectionCaller } from "../mcp/agent-caller.js";
@@ -11,6 +13,7 @@ import {
   requestHoldLimitMs,
   shortRequestHoldMs,
   ToolBlockedError,
+  type Blocked,
   type RequestId,
   type RuledTool,
   type ToolScope,
@@ -47,12 +50,22 @@ export type AccessWait = {
   next: string;
 };
 
-export function accessRefused(access: AccessRefusal) {
+export function accessRefused(access: AccessRefusal, reason?: Blocked) {
+  // Keep the same reason that discovery showed for a tool this caller holds.
+  if (
+    reason?.code === "access_denied" &&
+    (access.because === "rule" || access.because === "tools")
+  ) {
+    const blocked = { ...reason, access };
+    return new ToolBlockedError(blocked);
+  }
   const outside = access.because === "not-given" || access.because === "agent-tools";
   const blocked = {
     code: outside ? "not_found" : "access_denied",
     message: outside
-      ? "That item is unavailable."
+      ? access.target.kind === "plugin"
+        ? "Plugin tool is unavailable to this caller."
+        : "That item is unavailable."
       : access.because === "tools" &&
           access.tool === "act" &&
           (access.target.kind === "app" || access.target.kind === "screen")
@@ -107,7 +120,27 @@ export class AccessAsk {
       )
         given = { kind: "selected", names: [] };
     }
-    return decideAccess({ given, rule: subject.rule, ...(tool ? { tool } : {}) });
+    const result = decideAccess({ given, rule: subject.rule, ...(tool ? { tool } : {}) });
+    if (
+      result.answer === "refuse" &&
+      subject.off &&
+      (target.kind === "app" || target.kind === "screen")
+    ) {
+      return {
+        ...result,
+        blocked: deviceAccessBlocked(
+          new DeviceAccessRefusal(
+            "device-access-off",
+            target.deviceId,
+            "apps",
+            subject.name,
+            false,
+          ),
+          caller.kind === "connection",
+        ),
+      };
+    }
+    return result;
   }
 
   /** Keep a direct call's id and argument digest across a wait. Only live admission after
@@ -162,21 +195,25 @@ export class AccessAsk {
       hold?: boolean | undefined;
       signal?: AbortSignal | undefined;
       tool?: RuledTool | undefined;
+      blocked?: Blocked | undefined;
     },
   ): Promise<AccessWait | null> {
     const check = async () => {
       const result = await this.decision(caller, target, options.tool);
       if (result.answer === "refuse")
-        throw accessRefused({
-          target,
-          because: result.because,
-          ...(caller.kind === "connection" &&
-          caller.label &&
-          ["agent-tools", "not-given"].includes(result.because)
-            ? { agent: { connectionId: caller.connectionId, name: caller.label.slice(0, 200) } }
-            : {}),
-          ...(options.tool ? { tool: options.tool.name } : {}),
-        });
+        throw accessRefused(
+          {
+            target,
+            because: result.because,
+            ...(caller.kind === "connection" &&
+            caller.label &&
+            ["agent-tools", "not-given"].includes(result.because)
+              ? { agent: { connectionId: caller.connectionId, name: caller.label.slice(0, 200) } }
+              : {}),
+            ...(options.tool ? { tool: options.tool.name } : {}),
+          },
+          "blocked" in result ? result.blocked : options.blocked,
+        );
       return result.answer;
     };
     if ((await check()) === "allow") return null;

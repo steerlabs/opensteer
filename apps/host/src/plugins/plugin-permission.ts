@@ -131,7 +131,7 @@ export async function pluginAccessTarget(
         "Name one linked account with accountId. These accounts ask first. " +
         asks.map((c) => c.id).join(", "),
     });
-  const held = choices.find((c) => c.decision.because !== "not-given");
-  if (held) return account(held.id);
-  throw accessRefused({ target: whole, because: "not-given" });
+  // None can serve. The remaining app-bound target follows the plugin itself.
+  // An unnamed, refused link must never appear in a caller's error.
+  return whole;
 }

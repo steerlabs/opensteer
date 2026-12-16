@@ -187,6 +187,7 @@ export async function accessSubject(
     return null;
   return {
     name: device.name,
+    off: ruled.off,
     row,
     rows: row ? [row] : [],
     rule: {
