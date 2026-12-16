@@ -25,7 +25,13 @@ export type AccessDestination =
   | { page: "agents" };
 
 export function accessRevision(view: AccessView, target: AccessTarget) {
-  return target.kind === "plugin"
-    ? view.plugins.find((p) => p.pluginId === target.pluginId)?.revision
-    : view.devices.find((d) => d.deviceId === target.deviceId)?.revision;
+  // Each device owns the revision for its built-in plugins, even when one
+  // Calendar page groups sources from several computers and phones.
+  if (target.kind === "plugin") {
+    const { source, pluginId } = target;
+    return source.kind === "device"
+      ? view.devices.find((d) => d.deviceId === source.deviceId)?.revision
+      : view.plugins.find((p) => p.pluginId === pluginId)?.revision;
+  }
+  return view.devices.find((d) => d.deviceId === target.deviceId)?.revision;
 }

@@ -7,6 +7,7 @@ import {
 } from "@opensteer/core";
 import type { AccessView } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
+import { accessRevision } from "./destinations.js";
 import { MockAccess } from "../mock/mock-access.js";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { connectedAgentsClient } from "../host/connected-agents.js";
@@ -33,6 +34,17 @@ const mac = view.devices[0]!,
 const plugin = (name: string) => view.plugins.find((p) => p.name === name)!;
 const gmail = plugin("Gmail");
 describe("Plugin access", () => {
+  it("saves a device plugin against the selected device’s revision", () => {
+    const calendar = plugin("Calendar");
+    const target = pluginAccessView(view, calendar).sources[1]!.target;
+    const changed = { ...view, devices: [{ ...air, revision: "42" }, mac] };
+    expect(accessRevision(changed, target)).toBe("42");
+    expect(accessRevision({ ...view, devices: [mac] }, target)).toBeUndefined();
+    expect(accessRevision(changed, pluginAccessView(view, gmail).sources[0]!.target)).toBe(
+      gmail.revision,
+    );
+  });
+
   it("groups accounts and devices and filters to the source on a device", () => {
     const all = pluginAccessRows(view);
     expect(all).toHaveLength(8);
