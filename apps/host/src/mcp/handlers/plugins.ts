@@ -4,6 +4,7 @@ import {
   pluginAccountLimits,
 } from "../../plugins/plugin-authority.js";
 import { parseToolPath } from "@opensteer/plugin-engine-mcp";
+import { pluginDecision, pluginAskMessage } from "../../plugins/plugin-permission.js";
 import { pluginTargetBlocked } from "../../plugins/target-blocked.js";
 import { pluginAccountResult } from "../request-result.js";
 import type { PluginCaller } from "../../plugins/engine-protocol.js";
@@ -20,6 +21,7 @@ import {
 import { PluginWebhookViewSchema, type PluginChange } from "@opensteer/protocol";
 import {
   commandNotFoundMessage,
+  coveredPluginServers,
   PluginStore,
   type OpensteerStore,
   type PluginAgentStore,
@@ -101,7 +103,6 @@ export class PluginToolHandlers {
     const context = this.options.authority.admit(caller);
     const settings = await this.options.settings.settings(caller.userId);
     const grant = await this.options.authority.listingGrant(caller);
-    const { accountAccess } = pluginAccountLimits(settings, grant);
     const listsInstalled =
       !grant ||
       grant.resources.some(
@@ -112,16 +113,6 @@ export class PluginToolHandlers {
       c.discoveryInput !== undefined &&
       c.discoveryInput.id === undefined &&
       this.options.service.state().status === "unavailable";
-    const access = (id: string) => {
-      const configured = settings.find((s) => s.pluginId === id)?.access ?? "all";
-      if (configured === "off") return configured;
-      if (!grant) return configured;
-      return grantHolds(grant, id, true)
-        ? configured
-        : grantHolds(grant, id, false)
-          ? "read-only"
-          : "off";
-    };
     const filter = {
       ...(c.input.hasPage === undefined ? {} : { hasPage: c.input.hasPage }),
       ...(c.input.query ? { query: c.input.query } : {}),
@@ -135,6 +126,45 @@ export class PluginToolHandlers {
         .owner()
         .agentInventory(caller.userId, (id) => !grant || grantHolds(grant, id, false), filter),
     ]);
+    const aliases = inventory.flatMap(({ id, provider }) =>
+      provider ? [{ id, alias: provider }] : [],
+    );
+    if (grant)
+      for (const { pluginId, transportId } of coveredPluginServers(grant))
+        aliases.push({ id: pluginId, alias: `app_server_${transportId}` });
+    const limits = pluginAccountLimits(settings, grant, aliases);
+    const { accountAccess } = limits;
+    const toolsOf = (provider: import("../../plugins/engine-protocol.js").PluginHostProvider) =>
+      provider.tools.filter(
+        (tool) =>
+          pluginDecision(
+            {
+              allowed: true,
+              ...limits,
+              ...(grant && !grantHolds(grant, provider.id, true)
+                ? { readOnlyGrant: [provider.id] }
+                : {}),
+            },
+            provider.id,
+            { name: tool.name, readOnly: tool.readOnly === true },
+          ).answer === "allow",
+      );
+    const access = (id: string) => {
+      const setting = limits.rules?.[id];
+      const configured =
+        setting && setting.decision !== "allow"
+          ? "off"
+          : setting?.tools.kind === "readOnly"
+            ? "read-only"
+            : "all";
+      if (configured === "off") return configured;
+      if (!grant) return configured;
+      return grantHolds(grant, id, true)
+        ? configured
+        : grantHolds(grant, id, false)
+          ? "read-only"
+          : "off";
+    };
     const rows = new Map(inventory.map((row) => [row.id, row]));
     const visible = inventory.filter(
       (row) =>
@@ -226,7 +256,7 @@ export class PluginToolHandlers {
         // Only a Home-wide, single-plugin read can return the complete replacement list.
         // A selected grant sees effective permissions on visible links only.
         ...(detailRequested && !grant && access(id) !== "off"
-          ? { accountAccess: allowed ?? null }
+          ? { accountAccess: settings.find((row) => row.pluginId === id)?.accountAccess ?? null }
           : {}),
         name: row.name,
         slug: row.namespace ?? provider?.slug ?? null,
@@ -244,7 +274,7 @@ export class PluginToolHandlers {
           ...(blocked ? { blocked } : {}),
           requirements: {},
           links: [],
-          ...(provider ? { toolCount: provider.tools.length } : {}),
+          ...(provider ? { toolCount: toolsOf(provider).length } : {}),
           status: blocked ? ("unavailable" as const) : ("active" as const),
         };
       }
@@ -254,7 +284,11 @@ export class PluginToolHandlers {
         if (link.scope === "app") return true;
         const requirement = plugin.requirements.accounts[link.requirement];
         if (requirement?.scope !== "user" || !link.current) return false;
-        return !levels || levels.has(link.account);
+        return (
+          !levels ||
+          (levels.has(link.account) &&
+            allowed?.find((row) => row.accountId === link.account)?.tools?.length !== 0)
+        );
       });
       const needsAccount = Object.values(detail.readiness).some(({ state }) => state !== "usable");
       const restricted =
@@ -275,7 +309,11 @@ export class PluginToolHandlers {
         : restricted
           ? {
               code: "access_denied" as const,
-              message: "No linked account is shared for this plugin.",
+              message: detail.links.some(
+                (link) => link.current && limits.askAccounts?.[id]?.includes(link.account),
+              )
+                ? pluginAskMessage
+                : "No linked account is shared for this plugin.",
               next: "Ask the person to change account access in Plugins.",
             }
           : needsAccount
@@ -327,6 +365,7 @@ export class PluginToolHandlers {
       local: page.items.flatMap(({ kind, id }) => {
         const provider = kind === "local" ? local.find((entry) => entry.id === id) : undefined;
         if (!provider) return [];
+        const tools = toolsOf(provider);
         return [
           {
             id: provider.id,
@@ -335,8 +374,8 @@ export class PluginToolHandlers {
             access: access(provider.id) as "all" | "read-only",
             status: provider.blocked ? ("unavailable" as const) : ("active" as const),
             ...(provider.blocked ? { blocked: provider.blocked } : {}),
-            toolCount: provider.tools.length,
-            readOnlyToolCount: provider.tools.filter(({ readOnly }) => readOnly === true).length,
+            toolCount: tools.length,
+            readOnlyToolCount: tools.filter(({ readOnly }) => readOnly === true).length,
           },
         ];
       }),

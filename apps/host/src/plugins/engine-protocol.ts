@@ -1,6 +1,8 @@
 import { plugin_resources, opensteer_plugin_resource_update } from "@opensteer/agent-tools/tools";
 import {
   BlockedSchema,
+  AccessDecisionSchema,
+  ToolScopeSchema,
   PluginAccountAccessSchema,
   ThreadIdSchema,
   DeploymentIdSchema,
@@ -213,6 +215,8 @@ const executionTarget = z.strictObject({
   version: id,
   write: z.boolean(),
   accountSelection: id.optional(),
+  tool: id.optional(),
+  userAccounts: z.array(id).optional(),
 });
 export type PluginExecutionTarget = z.infer<typeof executionTarget>;
 
@@ -646,9 +650,19 @@ export const AuthorizationSchema = z.strictObject({
 export type PluginAuthorization = z.infer<typeof AuthorizationSchema>;
 export const AuthorizationResultSchema = z.strictObject({
   accountAccess: z.record(z.string(), PluginAccountAccessSchema).optional(),
+  rules: z
+    .record(z.string(), z.object({ decision: AccessDecisionSchema, tools: ToolScopeSchema }))
+    .optional(),
+  givenTools: z.record(z.string(), z.array(id)).optional(),
+  askAccounts: z.record(z.string(), z.array(id)).optional(),
   allowed: z.boolean(),
   reason: z
-    .enum([pluginComputerStoppedReason, pluginTargetUnavailableReason, "starter_changed"])
+    .enum([
+      pluginComputerStoppedReason,
+      pluginTargetUnavailableReason,
+      "starter_changed",
+      "plugin-ask",
+    ])
     .optional(),
   grants: z.record(z.string(), z.enum(["all", "read-only", "off"])).optional(),
   /** For a connection's selected grant: the only apps it may learn exist. */

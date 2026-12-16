@@ -28,6 +28,7 @@ import {
   createDatabase,
   OpensteerStore,
   PluginAgentStore,
+  setPluginRule,
   PluginStore,
   type PluginExecutionRecord,
   TriggerStore,
@@ -72,6 +73,7 @@ import { OpensteerMcpService } from "../apps/host/src/mcp/opensteer-mcp-service.
 import { pluginSourceFiles, exportPluginSource } from "../apps/host/src/plugins/plugin-source.js";
 import type { AgentCaller, RunCaller } from "../apps/host/src/mcp/agent-caller.js";
 import { fixtureConnectionCaller } from "./connection-caller.test-support.js";
+import { pluginAccessView } from "../apps/host/src/access/plugin-access-view.js";
 import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-engine/fixture.js";
 import { continuationMessage } from "../apps/host/src/agents/continuation-service.js";
 import { pendingEvent } from "../packages/database/src/store.integration.test-support.js";
@@ -712,6 +714,7 @@ async function connect(
   pluginId = plugin,
   tasks = false,
   accounts?: PluginAccountAccess,
+  tools?: string[],
 ) {
   const connections = new AgentConnectionStore(database);
   const grant: AgentGrant =
@@ -726,6 +729,7 @@ async function connect(
               target: { kind: "installed", pluginId },
               access,
               ...(accounts ? { accounts } : {}),
+              ...(tools ? { tools } : {}),
             },
           ],
         };
@@ -758,6 +762,187 @@ async function connectedRun(connection: Awaited<ReturnType<typeof connect>>) {
 
 const readCall = { calls: { path: "tools.fixture.read", input: { amount: 1 } } };
 const writeCall = { calls: { path: "tools.fixture.reviewed", input: { amount: 7 } } };
+
+const ruleFor = (
+  pluginId: string,
+  rule: "allow" | "refuse" | "ask",
+  tools: import("../packages/core/src/index.js").ToolScope,
+  accountId?: string,
+) =>
+  setPluginRule(
+    database,
+    {
+      type: "access.set",
+      idempotencyKey: randomUUID(),
+      change: {
+        kind: "plugin",
+        pluginId,
+        source: accountId ? { kind: "account", accountId } : { kind: "plugin" },
+        rule,
+        tools,
+      },
+    },
+    { ownerUserId: personal.userId },
+  );
+
+test("search, describe, calls and programs use the same plugin and agent tools", async () => {
+  const readers = await connectedRun(
+    await connect("full-access", "read", plugin, true, undefined, ["read", "periodic"]),
+  );
+  const writers = await connectedRun(
+    await connect("full-access", "read-write", plugin, true, undefined, ["periodic"]),
+  );
+  const all = await run("full-access");
+  try {
+    for (const decision of ["allow", "ask", "refuse"] as const)
+      for (const tools of [
+        { kind: "all" },
+        { kind: "readOnly" },
+        { kind: "selected", names: ["periodic"] },
+      ] as const) {
+        await ruleFor(
+          plugin,
+          decision,
+          tools.kind === "selected" ? { kind: "selected", names: [...tools.names] } : tools,
+        );
+        for (const caller of [all, readers, writers]) {
+          const paths = ["tools.fixture.read", "tools.fixture.periodic"];
+          const lists = [
+            await call(caller, "plugin_search", { namespace: "fixture" }),
+            await call(caller, "plugin_describe", { paths }, true),
+          ];
+          for (const path of paths) {
+            const read = path.endsWith(".read");
+            const given = caller === all || (caller === readers ? read : !read);
+            const allowed =
+              given &&
+              decision === "allow" &&
+              (read ? tools.kind !== "selected" : tools.kind !== "readOnly");
+            const detail = {
+              decision,
+              tools,
+              caller: caller === all ? "all" : caller === readers ? "reader" : "writer",
+              path,
+            };
+            for (const listing of lists) {
+              const row = (
+                listing.items as { path: string; blocked?: unknown }[] | undefined
+              )?.find((row) => row.path === path);
+              const blocked = (listing.namespaces as { blocked?: unknown }[] | undefined)?.[0]
+                ?.blocked;
+              expect(
+                !!row && !row.blocked && !blocked,
+                JSON.stringify({ ...detail, listing }),
+              ).toBe(allowed);
+            }
+            const input = read ? { amount: 10 } : {};
+            const direct = await call(caller, "plugin_call", { calls: { path, input } }, true);
+            const program = await call(
+              caller,
+              "plugin_execute",
+              { code: `return await ${path}(${JSON.stringify(input)});` },
+              true,
+            );
+            const value = read ? 11 : "ran";
+            for (const result of [direct, program]) {
+              expect(
+                JSON.stringify(result).includes(`"value":${JSON.stringify(value)}`),
+                JSON.stringify({ ...detail, result }),
+              ).toBe(allowed);
+            }
+          }
+        }
+      }
+  } finally {
+    await ruleFor(plugin, "allow", { kind: "all" });
+  }
+}, 180_000);
+
+test("renaming a query never adds it to a specific selection", async ({ onTestFinished }) => {
+  const name = "Renamed";
+  const first = await service.install(
+    {
+      kind: "files",
+      files: pluginFixtureFiles(1),
+      name,
+      publication: await home.publication(name),
+    },
+    ownerContext,
+  );
+  if (first.status !== "installed") throw new Error("Install failed");
+  const { id, slug } = first.plugin;
+  onTestFinished(async () => {
+    await service.remove({ plugin: id }, ownerContext);
+  });
+  await ruleFor(id, "allow", { kind: "selected", names: ["read"] });
+  const files = pluginFixtureFiles(2).map((file) =>
+    file.path === "index.ts"
+      ? { ...file, content: file.content.replace("read: query", "renamed: query") }
+      : file,
+  );
+  const second = await service.install(
+    { kind: "files", files, publication: await home.publication(name, id) },
+    ownerContext,
+  );
+  expect(second.status).toBe("installed");
+  const caller = await run("full-access");
+  const renamed = () =>
+    call(
+      caller,
+      "plugin_call",
+      { calls: { path: `tools.${slug}.renamed`, input: { amount: 50 } } },
+      true,
+    );
+  expect(JSON.stringify(await renamed())).not.toContain('"value":52');
+  for (const kind of ["readOnly", "all"] as const) {
+    await ruleFor(id, "allow", { kind });
+    expect(JSON.stringify(await renamed())).toContain('"value":52');
+  }
+}, 60000);
+
+test("a narrower tool list stops the next dispatch and hides saved results, including a suspended invocation", async () => {
+  const caller = await run("full-access");
+  const suspended = await run();
+  const saved = await call(caller, "plugin_call", readCall);
+  const pending = await call(suspended, "plugin_call", writeCall);
+  await answer(RequestIdSchema.parse(pending.requestId));
+  const before = effects;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  authorizationWait = async (input) => {
+    if (input.operation === "callTool" && input.tool === "periodic") {
+      entered.resolve();
+      await release.promise;
+    }
+  };
+  const work = call(
+    caller,
+    "plugin_execute",
+    { code: "await tools.fixture.read({amount:1}); return await tools.fixture.periodic({});" },
+    true,
+  );
+  try {
+    await deadline(entered.promise, "The second call did not reach the engine");
+    await ruleFor(plugin, "allow", { kind: "selected", names: ["wait"] });
+    release.resolve();
+    expect(JSON.stringify(await work)).not.toContain('"ran"');
+    expect(
+      await call(caller, "plugin_resume", { executionId: saved.executionId }),
+    ).not.toHaveProperty("result");
+    const resumed = await call(
+      suspended,
+      "plugin_resume",
+      { executionId: pending.executionId },
+      true,
+    );
+    expect(JSON.stringify(resumed)).not.toContain('"value":8');
+    expect(effects).toBe(before);
+  } finally {
+    release.resolve();
+    authorizationWait = undefined;
+    await ruleFor(plugin, "allow", { kind: "all" });
+  }
+}, 60_000);
 
 test("a Run reads hidden and missing plugins alike", async () => {
   const uninstalled = "app_uninstalled";
@@ -2698,7 +2883,7 @@ test("retention still names a Workspace plugin removed before its versions had n
     .values({
       ownerUserId: caller.userId,
       pluginId,
-      access: "all",
+      decision: "allow",
       author: "agent",
       versionAuthors: jsonValue({ [installed.version.id]: "agent" }),
     })
@@ -3179,6 +3364,92 @@ test("account selections reach discovery, direct calls and programs before plugi
   ];
   const caller = await connect("full-access", "read-write", id, false, selection);
   const other = await link("Other");
+  const both = await connect("full-access", "everything");
+  await ruleFor(id, "allow", { kind: "readOnly" }, work);
+  await ruleFor(id, "ask", { kind: "all" }, other);
+  const dispatches: import("../apps/host/src/plugins/engine-protocol.js").PluginAuthorization[] =
+    [];
+  authorizationWait = async (input) => {
+    if (input.operation === "call" && input.plugin === id && input.tool) dispatches.push(input);
+  };
+  const result = await call(both, "plugin_execute", {
+    namespace: `tools.${slug}`,
+    code: `return [await tools.${slug}.list({}),await tools.${slug}.write({})];`,
+  });
+  authorizationWait = undefined;
+  expect(dispatches).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        tool: "list",
+        version: installed.plugin.activeVersion,
+        write: false,
+        userAccounts: [work, personalId],
+      }),
+      expect.objectContaining({
+        tool: "write",
+        version: installed.plugin.activeVersion,
+        write: true,
+        userAccounts: [personalId],
+      }),
+    ]),
+  );
+  expect(result).toMatchObject({
+    result: { execution: { value: [[work, personalId], [personalId]] } },
+  });
+  await ruleFor(id, "allow", { kind: "selected", names: ["write"] }, personalId);
+  const byName = await call(both, "plugin_execute", {
+    namespace: `tools.${slug}`,
+    code: `return [await tools.${slug}.list({}),await tools.${slug}.write({})];`,
+  });
+  expect(byName).toMatchObject({ result: { execution: { value: [[work], [personalId]] } } });
+  const named = await connect(
+    "full-access",
+    "read-write",
+    id,
+    false,
+    [
+      { accountId: work, access: "read", tools: ["list", "write"] },
+      { accountId: personalId, access: "read-write", tools: ["list"] },
+    ],
+    ["write", "list"],
+  );
+  const separate = await call(named, "plugin_execute", {
+    namespace: `tools.${slug}`,
+    code: `return [await tools.${slug}.list({}),await tools.${slug}.write({})];`,
+  });
+  expect(separate).toMatchObject({ result: { execution: { value: [[work], []] } } });
+  const view = (await pluginAccessView(database, personal.userId, null)).find(
+    (row) => row.pluginId === id,
+  );
+  expect(view?.sources).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        name: "Work",
+        own: "allow",
+        tools: { kind: "readOnly" },
+        agents: expect.arrayContaining([
+          expect.objectContaining({ connectionId: caller.connectionId }),
+        ]),
+      }),
+      expect.objectContaining({ name: "Other", own: "ask", decision: "ask" }),
+    ]),
+  );
+  const cut = (await pluginAccessView(database, personal.userId, named.grant)).find(
+    (row) => row.pluginId === id,
+  );
+  expect(cut?.sources.map((row) => row.name).sort()).toEqual(["Personal", "Work"]);
+  for (const source of cut!.sources)
+    expect(source.grantTarget).toEqual({ kind: "installed", pluginId: id });
+  expect(cut?.tools?.map((row) => row.name)).toEqual(["list", "write"]);
+  expect(view?.tools).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: "list", readOnly: true }),
+      expect.objectContaining({ name: "write", readOnly: false }),
+    ]),
+  );
+  await ruleFor(id, "allow", { kind: "all" }, personalId);
+  await ruleFor(id, "allow", { kind: "all" }, work);
+  await ruleFor(id, "allow", { kind: "all" }, other);
   // The account name is shared across the whole Home, even across unrelated plugins.
   // A selected connection may use the account without editing that shared identity.
   const editLabel = (accountId: string) =>

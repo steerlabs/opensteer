@@ -230,6 +230,7 @@ export class PluginExecutions {
           tool?.readOnly !== true,
           tx,
           signal,
+          input.tool,
         );
       const current = await new PluginStore(tx).get(userId, input.pluginId);
       if (

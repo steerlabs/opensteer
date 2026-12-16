@@ -1,9 +1,13 @@
 import type { ResolvedAccounts } from "apps/contracts";
 import { migrateEngineProduct, lockEngineApp, readEngineLinks } from "./engine-storage.js";
 export { migrateEngineProduct };
+import { pluginAskMessage } from "./plugin-permission.js";
 import { createHash } from "node:crypto";
 import {
   OpensteerError,
+  allTools,
+  decideAccess,
+  toolScopeOf,
   type PluginAccountAccess,
   presenceRequiredReason,
   UserIdSchema,
@@ -58,10 +62,25 @@ export function scopedAccountLinks<T extends { id: string }>(
   links: Readonly<Record<string, { cardinality: "one" | "many"; accounts: readonly T[] }>>,
   access: PluginAccountAccess | undefined,
   write = false,
+  tool?: string,
 ) {
   if (!access) return links;
   const allowed = new Set(
-    access.filter((row) => !write || row.access === "read-write").map((row) => row.accountId),
+    access
+      .filter((row) => {
+        if (!tool) return (!write || row.access === "read-write") && row.tools?.length !== 0;
+        return (
+          decideAccess({
+            given: toolScopeOf(row.access),
+            rule: {
+              decision: "allow",
+              tools: row.tools ? { kind: "selected", names: row.tools } : allTools,
+            },
+            tool: { name: tool, readOnly: !write },
+          }).answer === "allow"
+        );
+      })
+      .map((row) => row.accountId),
   );
   return Object.fromEntries(
     Object.entries(links).map(([name, slot]) => {
@@ -454,24 +473,33 @@ export function engineAccounts(options: {
         ),
       };
     });
-  const accounts = (app: AppId, version?: VersionId, access?: PluginAccountAccess, write = false) =>
+  const accounts = (
+    app: AppId,
+    version?: VersionId,
+    access?: PluginAccountAccess,
+    write = false,
+    tool?: string,
+    ask?: string[],
+  ) =>
     Effect.gen(function* () {
       const target = yield* get(app);
       const { appLinks, userLinks } = yield* resolved(target, version);
-      const scoped = scopedAccountLinks(userLinks, access, write);
+      const scoped = scopedAccountLinks(userLinks, access, write, tool);
       // A required single account must never silently switch to another link. Empty many()
       // is valid for discovery and may coexist with an app-bound requirement.
-      if (
-        access &&
-        Object.entries(userLinks).some(
-          ([name, slot]) =>
-            slot.cardinality === "one" && slot.accounts.length && !scoped[name]?.accounts.length,
-        )
-      ) {
-        return yield* Effect.fail(
-          new PluginServiceError("forbidden", "No linked account is available for this operation."),
-        );
-      }
+      if (access)
+        for (const [name, slot] of Object.entries(userLinks)) {
+          const current = slot.accounts.at(-1);
+          if (slot.cardinality !== "one" || !current || scoped[name]?.accounts.length) continue;
+          return yield* Effect.fail(
+            new PluginServiceError(
+              "forbidden",
+              ask?.includes(current.id)
+                ? pluginAskMessage
+                : "No linked account is available for this operation.",
+            ),
+          );
+        }
       return yield* resolveLinkedAccounts({
         app,
         version: version ?? target.activeVersion,

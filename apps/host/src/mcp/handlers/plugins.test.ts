@@ -47,6 +47,50 @@ it("pages an agent's plugin list once over every entry while names change betwee
 
 const caller = { kind: "run", userId: "user_1" } as unknown as AgentCaller;
 
+it("counts only server tools within the installed plugin rule and the agent's grant", async () => {
+  const pluginId = "app_fixture";
+  const transportId = "fixture";
+  const grant = grantAsHeld(
+    { scope: "selected", tasks: false, resources: [] },
+    {
+      devices: [],
+      homes: [],
+      resources: [],
+      serverParts: [{ pluginId, transportId, access: "read", tools: ["list", "update", "other"] }],
+    },
+  );
+  const handlers = new PluginToolHandlers({
+    authority: { admit: () => ({}), listingGrant: async () => grant },
+    settings: {
+      settings: async () => [
+        {
+          pluginId,
+          decision: "allow",
+          tools: { kind: "selected", names: ["list", "update", "extra"] },
+          accountRules: [],
+        },
+      ],
+    },
+    owner: () => ({ agentInventory: async () => [] }),
+    localProviders: {
+      providers: async () => [
+        {
+          id: `app_server_${transportId}`,
+          name: "Fixture",
+          slug: "fixture",
+          version: "dpl_fixture",
+          tools: ["list", "update", "extra", "other"].map((name) => ({
+            name,
+            readOnly: name !== "update",
+          })),
+        },
+      ],
+    },
+  } as unknown as PluginToolHandlers["options"]);
+  const result = await handlers.list({ caller, input: {}, operationKey: "list" });
+  expect(result.local).toMatchObject([{ toolCount: 1, readOnlyToolCount: 1, access: "read-only" }]);
+});
+
 it("reads exactly the editable account selection and limits each visible link to the caller", async () => {
   const versions = vi.spyOn(PluginStore.prototype, "versionSummaries").mockResolvedValue([]);
   const pluginId = "mail";
@@ -74,7 +118,25 @@ it("reads exactly the editable account selection and limits each visible link to
           { id: pluginId, name: "Mail", namespace: "mail", sandbox: true },
         ],
       }),
-      settings: { settings: async () => [{ pluginId, access: "all", accountAccess: accounts }] },
+      settings: {
+        settings: async () => [
+          {
+            pluginId,
+            access: "all",
+            accountAccess: accounts,
+            decision: "allow",
+            tools: { kind: "all" },
+            linkedAccounts: [],
+            askUnlisted: !!accounts,
+            accountRules:
+              accounts?.map((row) => ({
+                accountId: row.accountId,
+                decision: "allow",
+                tools: { kind: row.access === "read" ? "readOnly" : "all" },
+              })) ?? [],
+          },
+        ],
+      },
       authority: { admit: () => ({}), listingGrant: async () => (selected ? grant : undefined) },
       service: {
         installedIfReady: async () => [
