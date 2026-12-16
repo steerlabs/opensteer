@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { type PooledBrowserUseTrace } from "../apps/host/src/agent-work/agent-work-service.js";
 import { workPage } from "../packages/client/src/host/agent-place-links.js";
 
@@ -25,6 +25,7 @@ import {
   parkedAfterWork,
   parkedEffects,
   row,
+  tabOf,
   text,
   unansweredAtChannelLoss,
 } from "./browser-pool-direct-work.test-support.js";
@@ -202,11 +203,6 @@ it("names a second connection as the holder of its tab, after the person disconn
   try {
     home = await j.startHome();
     const work = await directWork(j, () => home!, { endsBrowserWork: true });
-    const tabOf = (reply: Awaited<ReturnType<typeof work.use>>) => {
-      const id = /(?:tab|surface)_[A-Za-z0-9-]+/u.exec(text(reply))?.[0];
-      if (!id) throw new Error(`The script returned no tab: ${text(reply)}`);
-      return id;
-    };
     // The first connection opens a tab and works in it; the person disconnects it.
     const first = tabOf(
       await work.use(
@@ -340,31 +336,25 @@ it("names a connected agent as the holder of the tab its script binds, so the pe
     const [tab] = await home.service.savedPages(j.task.userId, session.id);
     if (!tab?.pageBinding) throw new Error("The saved profile has no durable tab.");
     await j.draft();
-    const work = await directWork(j, () => home);
-    // The agent's script binds the person's tab and keeps working in it.
-    let done = false;
-    const working = work
-      .useTab(
-        `const page = await openPage(${JSON.stringify(tab.id)}); await page.js("document.title"); await page.waitForTimeout(4000); return 1;`,
-        tab.id,
-      )
-      .finally(() => {
-        done = true;
-      });
-    const connectionId = work.agent.id;
-    // While it works, the Home names the agent as the tab's holder, and Watch picks that tab.
-    await vi.waitFor(
-      async () => {
-        expect(done).toBe(false);
+    // Read the Home's view during the bind, while the script still holds the tab.
+    let holders: ReturnType<typeof holdersOf> = [];
+    const work = await directWork(j, () => home, {
+      afterBind: async () => {
         const state = await home.service.pageTabs.state!(
           j.task.userId,
           await row(j, tab.id),
           j.database,
         );
-        expect(holdersOf(state.usedBy)).toEqual([{ connectionId, since: expect.any(String) }]);
+        holders = holdersOf(state.usedBy);
       },
-      { timeout: 4_000 },
+    });
+    const result = await work.useTab(
+      `const page = await openPage(${JSON.stringify(tab.id)}); return await page.js("document.title");`,
+      tab.id,
     );
+    expect(result.isError, text(result)).not.toBe(true);
+    const connectionId = work.agent.id;
+    expect(holders).toEqual([{ connectionId, since: expect.any(String) }]);
     const listed = TabSchema.parse({
       tabId: tab.id,
       kind: "page",
@@ -372,7 +362,7 @@ it("names a connected agent as the holder of the tab its script binds, so the pe
       computer: { computerId: j.task.runnerId, name: "Main computer" },
       groupId: null,
       state: "open",
-      usedBy: [{ connectionId }],
+      usedBy: holders,
       openedBy: "person",
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -385,8 +375,6 @@ it("names a connected agent as the holder of the tab its script binds, so the pe
         connectionId,
       }),
     ).toEqual({ tabId: tab.id });
-    const result = await working;
-    expect(result.isError, text(result)).not.toBe(true);
   } finally {
     await j.close();
   }
@@ -502,27 +490,35 @@ it("runs a connected agent's script on a parked browser after one wake, and rebi
   }
 });
 
-it("keeps a connected agent's pooled browser_use page attachment alive across multiple commands, navigations, and openPage, and settles unknown if attachment ends after a command was sent", async () => {
-  const site = createServer((request, response) => {
-    const url = new URL(request.url ?? "/", "http://127.0.0.1");
-    const step = url.searchParams.get("r") ?? "0";
-    response.writeHead(200, { "content-type": "text/html" });
-    response.end(
-      `<!doctype html><title>Step ${step}</title><p id="step">step-${step}</p><a href="/?r=linked">Next</a>`,
-    );
-  });
-  site.listen(0, "127.0.0.1");
-  await once(site, "listening");
-  const origin = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
-  const j = await journey("direct-script-goto", { profile: true });
-  try {
+describe("a connected agent's pooled browser_use page attachment", () => {
+  async function setup(name: string) {
+    const j = await journey(name, { profile: true });
+    onTestFinished(j.close);
+    const site = createServer((request, response) => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      const step = url.searchParams.get("r") ?? "0";
+      response.writeHead(200, { "content-type": "text/html" });
+      response.end(
+        `<!doctype html><title>Step ${step}</title><p id="step">step-${step}</p><a href="/?r=linked">Next</a>`,
+      );
+    });
+    site.listen(0, "127.0.0.1");
+    await once(site, "listening");
+    const origin = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
+    onTestFinished(() => {
+      site.close();
+    });
     const home = await j.startHome();
     const { session } = await home.service.start({
       ownerId: j.task.userId,
       profileId: j.profile!.id,
     });
     const work = await directWork(j, () => home);
-    // 1. newPage + multiple commands (url, title, goto, url, title, locator click + waitForURL)
+    return { j, home, session, work, origin };
+  }
+
+  it("keeps the page attached through navigation, openPage and a park and wake", async () => {
+    const { j, home, session, work, origin } = await setup("direct-script-goto");
     const first = await work.use(
       `globalThis.p = await newPage(${JSON.stringify(`${origin}/?r=0`)}); print(await p.url()); print(await p.title()); await p.goto(${JSON.stringify(`${origin}/?r=1`)}); print(await p.url(), await p.title()); await p.locator("a").first().click(); await p.waitForURL(${JSON.stringify(`${origin}/?r=linked`)}); print(await p.title()); return p.tabId;`,
     );
@@ -532,8 +528,6 @@ it("keeps a connected agent's pooled browser_use page attachment alive across mu
     expect(text(first)).toContain(`${origin}/?r=1 Step 1`);
     expect(text(first)).toContain("Step linked");
 
-    // 2. A second script using openPage(tabId) on the tab created by the first script succeeds on
-    // its first and subsequent commands (including goto).
     // The page's own navigation (the link click) is saved shortly after the script returns.
     const createdTab = await j.untilTabs(async () => {
       const pages = await home.service.savedPages(j.task.userId, session.id);
@@ -548,9 +542,27 @@ it("keeps a connected agent's pooled browser_use page attachment alive across mu
     expect(text(second)).toContain(`${origin}/?r=linked`);
     expect(text(second)).toContain("Step 2");
 
+    // Tab-targeted browser_use({ tabId, code }) also stays attached across its own goto.
+    const tabTargeted = await work.useTab(
+      `const t = await openPage(${JSON.stringify(createdTab.id)}); await t.goto(${JSON.stringify(`${origin}/?r=tab-nav`)}); return await t.title();`,
+      createdTab.id,
+    );
+    expect(tabTargeted.isError, text(tabTargeted)).not.toBe(true);
+    expect(text(tabTargeted)).toContain("Step tab-nav");
+
+    // A park/wake after the script's own navigation still rebinds the cached handle to the new document.
+    await vi.waitFor(() => expect(home.coordinator.gate.held).toBe(0));
+    expect(await home.coordinator.tryPark()).toBe("parked");
+    const afterWake = await work.use(`return await p.title()`);
+    expect(afterWake.isError, text(afterWake)).not.toBe(true);
+    expect(text(afterWake)).toContain("Step tab-nav");
+  });
+
+  it("reports oversized replies, keeps the script running and lists its popup", async () => {
+    const { j, work, origin } = await setup("direct-script-large-reply");
     // Read the reported large DOM, plus a shorter answer whose JSON escapes put it over budget.
     const largeRead = await work.use(`
-      const demo = await openPage(${JSON.stringify(createdTab.id)});
+      const demo = await newPage(${JSON.stringify(origin + "/?r=demo")});
       const form = await newPage(${JSON.stringify(origin + "/?r=form")});
       print({ two: await Promise.all([demo.title(), form.title()]) });
       await demo.evaluate(() => {
@@ -579,20 +591,25 @@ it("keeps a connected agent's pooled browser_use page attachment alive across mu
       }
       print({ continued: await demo.title() });
       await demo.locator("#large-popup").click();
-      await demo.waitForTimeout(2000);
-      print({ afterPopup: await pages() });
+      return demo.tabId;
     `);
     expect(largeRead.structuredContent, text(largeRead)).toMatchObject({
       status: "completed",
     });
     expect(text(largeRead)).toMatch(/answer is 60[0-9] KiB, over the 432 KiB limit/u);
     expect(text(largeRead)).toMatch(/escapedReadError.*over the 432 KiB limit/u);
-    expect(text(largeRead)).toMatch(/afterPopup.*\/popup/u);
-    const { rows: popupRows } = await j.tabs.snapshot(j.task.userId);
-    expect(popupRows.find((row) => row.url === origin + "/popup")).toMatchObject({
-      openedBy: createdTab.openedBy,
-      openerTabId: createdTab.id,
+    const createdTab = await row(j, tabOf(largeRead));
+    const popup = await j.untilTabs(async () => {
+      const { rows } = await j.tabs.snapshot(j.task.userId);
+      const tab = rows.find((row) => row.url === origin + "/popup");
+      if (!tab) throw new Error("Expected the popup in the Home's tab list.");
+      return tab;
     });
+    expect(popup).toMatchObject({ openedBy: createdTab.openedBy, openerTabId: createdTab.id });
+    const listed = await work.use("return await pages();");
+    expect(listed.isError, text(listed)).not.toBe(true);
+    expect(text(listed)).toContain(popup.id);
+    expect(text(listed)).toContain(origin + "/popup");
     const uncaught = await work.use(
       `const demo = await openPage(${JSON.stringify(createdTab.id)});
        return await demo.evaluate(() => document.documentElement.outerHTML);`,
@@ -601,24 +618,14 @@ it("keeps a connected agent's pooled browser_use page attachment alive across mu
       status: "failed",
       error: { message: expect.stringMatching(/answer is 60[0-9] KiB, over the 432 KiB limit/u) },
     });
+  });
 
-    // 2b. Tab-targeted browser_use({ tabId, code }) also stays attached across its own goto.
-    const tabTargeted = await work.useTab(
-      `const t = await openPage(${JSON.stringify(createdTab.id)}); await t.goto(${JSON.stringify(`${origin}/?r=tab-nav`)}); return await t.title();`,
-      createdTab.id,
+  it("records and replays an unknown outcome when the page closes after a command was sent", async () => {
+    const { j, work, origin } = await setup("direct-script-close");
+    const opened = await work.use(
+      `globalThis.p = await newPage(${JSON.stringify(origin)}); return await p.title();`,
     );
-    expect(tabTargeted.isError, text(tabTargeted)).not.toBe(true);
-    expect(text(tabTargeted)).toContain("Step tab-nav");
-
-    // 3. A park/wake after the script's own navigation still rebinds the cached handle to the new document.
-    await vi.waitFor(() => expect(home.coordinator.gate.held).toBe(0));
-    expect(await home.coordinator.tryPark()).toBe("parked");
-    const afterWake = await work.use(`return await p.title()`);
-    expect(afterWake.isError, text(afterWake)).not.toBe(true);
-    expect(text(afterWake)).toContain("Step tab-nav");
-
-    // 4. Rule 4: if the attachment ends after a command was sent (e.g. target closes mid-script),
-    // the operation settles as `unknown`, never `failed`.
+    expect(opened.isError, text(opened)).not.toBe(true);
     const lostCode = `await p.goto(${JSON.stringify(`${origin}/?r=3`)}); print("before close"); await p.close();
         try { await p.title(); } catch {}
         const recovery = await newPage(${JSON.stringify(`${origin}/?r=recovered`)});
@@ -651,10 +658,7 @@ it("keeps a connected agent's pooled browser_use page attachment alive across mu
       operationId,
       error: { code: "outcome-unknown", method: "Runtime.evaluate" },
     });
-  } finally {
-    site.close();
-    await j.close();
-  }
+  });
 });
 
 /** A connected agent's unanswered command on a saved profile's page, then the Runner's channel drops. */
