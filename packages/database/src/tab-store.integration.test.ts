@@ -807,7 +807,7 @@ integration("workspace tabs", () => {
   });
 
   it("persists content-addressed tab preview pointers, refuses Guest tabs, and fences old documents on navigation", async () => {
-    const { tabs, database, ownerId, computerId } = await fixture();
+    const { tabs, database, ownerId, computerId, write } = await fixture();
     const profileId = createId("browserProfile");
     await database
       .insertInto("browserProfiles")
@@ -880,27 +880,28 @@ integration("workspace tabs", () => {
 
     // Valid capture sets ref and is indexed for startup GC sweep & direct reads.
     const page = { sessionId, url: "https://example.com/start" };
+    const checked = "web2-" + "b".repeat(32);
     expect(await tabs.allowsPreview(ownerId, pageId, { generation: 1, page })).toBe(true);
     expect(
       await tabs.setPreview(ownerId, pageId, {
         generation: 1,
         page,
-        ref: "ref-v1",
+        ref: checked,
         width: 512,
         height: 384,
       }),
     ).toEqual({ updated: true, previousRef: null });
-    expect(await tabs.hasPreview(ownerId, pageId, "ref-v1")).toBe(true);
+    expect(await tabs.hasPreview(ownerId, pageId, checked)).toBe(true);
     expect(
       await tabs.allowsPreview(ownerId, pageId, {
         generation: 1,
         page: { ...page, sessionId: guestSessionId },
       }),
     ).toBe(false);
-    expect(await tabs.activePreviewRefs()).toContainEqual({
+    expect(await tabs.preparePreviewSweep()).toContainEqual({
       ownerId,
       tabId: pageId,
-      ref: "ref-v1",
+      ref: checked,
     });
 
     // Neither an unbound upload nor a late result can replace a checked picture.
@@ -910,13 +911,13 @@ integration("workspace tabs", () => {
       (await tabs.setPreview(ownerId, pageId, { ...image, page, isCurrent: () => false })).updated,
     ).toBe(false);
     await tabs.updatePage(ownerId, pageId, 1, binding, { title: "Renamed", url: page.url });
-    expect(await tabs.hasPreview(ownerId, pageId, "ref-v1")).toBe(true);
+    expect(await tabs.hasPreview(ownerId, pageId, checked)).toBe(true);
     await tabs.updatePage(ownerId, pageId, 1, binding, {
       title: "Renamed",
       url: page.url,
       documentChanged: true,
     });
-    expect(await tabs.hasPreview(ownerId, pageId, "ref-v1")).toBe(false);
+    expect(await tabs.hasPreview(ownerId, pageId, checked)).toBe(false);
     expect((await tabs.setPreview(ownerId, pageId, { ...image, page })).updated).toBe(true);
     const next = { sessionId, url: "https://example.com/next" };
     await tabs.updatePage(ownerId, pageId, 1, binding, {
@@ -950,18 +951,54 @@ integration("workspace tabs", () => {
     // Upgrading an existing Host must not replay unchecked pictures, even with no live browser.
     const input = { ...image, page: { sessionId, url: "https://other.invalid/" } };
     await tabs.setPreview(ownerId, pageId, { ...input, ref: "a".repeat(32) });
-    await tabs.clearUncheckedPagePreviews();
+    expect(await tabs.preparePreviewSweep()).toEqual([]);
     expect((await tabs.get(ownerId, pageId))?.previewRef).toBeNull();
-    const checked = "web2-" + "b".repeat(32);
     await tabs.setPreview(ownerId, pageId, { ...input, ref: checked });
-    await tabs.clearUncheckedPagePreviews();
+    expect(await tabs.preparePreviewSweep()).toEqual([{ ownerId, tabId: pageId, ref: checked }]);
     expect(await tabs.hasPreview(ownerId, pageId, checked)).toBe(true);
+
+    // A closed WebView also has no page binding, and its hash can match an old remote picture.
+    const localId = id();
+    const localProfile = createId("browserProfile");
+    await database
+      .insertInto("browserProfiles")
+      .values({
+        id: localProfile,
+        ownerId,
+        name: "Phone",
+        storageEngine: "wkwebview",
+        archivedAt: null,
+      })
+      .execute();
+    await tabs.syncLocal(
+      {
+        ownerId,
+        computerId: DeviceIdSchema.parse(computerId),
+        tabs: [
+          {
+            tabId: localId,
+            profileId: localProfile,
+            profileName: "Phone",
+            title: "Local",
+            url: page.url,
+          },
+        ],
+      },
+      "preview-local",
+    );
+    const display = write("phone");
+    await tabs.open(display, "preview-display");
     const legacy = "c".repeat(32);
+    const keep = [localId, display.id].map((tabId) => ({ ownerId, tabId, ref: legacy }));
+    for (const { tabId } of keep) {
+      await tabs.setPreview(ownerId, tabId, { ...image, ref: legacy });
+    }
     await tabs.setPreview(ownerId, pageId, { ...input, ref: legacy });
-    await tabs.close(ownerId, [pageId], "preview-close");
+    await tabs.close(ownerId, [pageId, localId], "preview-close");
     expect((await tabs.get(ownerId, pageId, true))?.pageBinding).toBeNull();
-    await tabs.clearUncheckedPagePreviews();
+    expect(new Set(await tabs.preparePreviewSweep())).toEqual(new Set(keep));
     expect(await tabs.hasPreview(ownerId, pageId, legacy)).toBe(false);
+    expect(new Set(await tabs.preparePreviewSweep())).toEqual(new Set(keep));
     await tabs.reopen(ownerId, pageId, "preview-reopen");
     expect(await tabs.allowsPreview(ownerId, pageId)).toBe(false);
   });

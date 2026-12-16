@@ -30,9 +30,6 @@ export interface TabPreviewRepository {
   ): Promise<{ readonly updated: boolean; readonly previousRef: string | null }>;
   clearPreview(ownerId: UserId, tabId: TabId): Promise<string | null>;
   hasPreview(ownerId: UserId, tabId: TabId, ref: string): Promise<boolean>;
-  activePreviewRefs(): Promise<
-    readonly { readonly ownerId: UserId; readonly tabId: TabId; readonly ref: string }[]
-  >;
 }
 
 export interface TabPreviewPutInput extends TabPreviewTarget {
@@ -354,8 +351,9 @@ export class TabPreviewService {
       if (key.startsWith(prefix)) this.#lastCapturedAt.delete(key);
   }
 
-  async sweep(): Promise<number> {
-    const active = await this.#repository.activePreviewRefs();
+  async sweep(
+    active: readonly { readonly ownerId: UserId; readonly tabId: TabId; readonly ref: string }[],
+  ): Promise<number> {
     const valid = new Set(active.map((row) => tabPreviewBlobKey(row.ownerId, row.tabId, row.ref)));
     return this.#blobs.sweep(valid);
   }

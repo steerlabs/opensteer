@@ -28,7 +28,14 @@ import { BrowserFaviconSchema } from "@opensteer/protocol";
 import type { TabGroupUpdateInput, TabOrganizeInput } from "@opensteer/protocol";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { createHash, randomUUID } from "node:crypto";
-import { sql, type Kysely, type RawBuilder, type Selectable, type Transaction } from "kysely";
+import {
+  expressionBuilder,
+  sql,
+  type Kysely,
+  type RawBuilder,
+  type Selectable,
+  type Transaction,
+} from "kysely";
 import { z } from "zod";
 import type { DatabaseSchema } from "./schema.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
@@ -1793,40 +1800,44 @@ export class TabStore {
       return row !== undefined;
     });
   }
-  /** Run before the startup blob sweep. Older browser pictures have no privacy verdict. */
-  async clearUncheckedPagePreviews(): Promise<void> {
-    await commitPersonalMutation(this.database, async (tx, mutation) => {
-      const cleared = await tx
-        .updateTable("personalTabs")
-        .set({ previewRef: null, previewWidth: null, previewHeight: null, updatedAt: new Date() })
-        .where("kind", "=", "page")
-        .where((eb) =>
-          eb.or([
-            eb("pageBinding", "is not", null),
-            // Closed and reopened browser tabs have already released their bindings.
-            eb.and([eb("generation", ">", 1), eb("profileId", "not in", phoneProfiles(tx))]),
-          ]),
-        )
-        .where("previewRef", "is not", null)
-        .where(sql<boolean>`preview_ref !~ ${`^${checkedPagePreviewPrefix}[A-Za-z0-9_-]{32}$`}`)
-        .returning("id")
-        .execute(databaseOperationOptions());
-      if (!cleared.length) return;
-      mutation.bumpResource("tab");
-      mutation.changeTabs(cleared.map(({ id }) => id));
-    });
-  }
-
-  async activePreviewRefs(): Promise<
+  /** Retire unverified browser pictures and return the references the startup sweep must keep. */
+  async preparePreviewSweep(): Promise<
     readonly { readonly ownerId: UserId; readonly tabId: TabId; readonly ref: string }[]
   > {
+    const eb = expressionBuilder<DatabaseSchema, "personalTabs">();
+    const unchecked = eb.and([
+      eb("kind", "=", "page"),
+      sql<boolean>`preview_ref !~ ${`^${checkedPagePreviewPrefix}[A-Za-z0-9_-]{32}$`}`,
+      eb.or([
+        eb("pageBinding", "is not", null),
+        // Closed and reopened browser tabs have already released their bindings.
+        eb.and([eb("generation", ">", 1), eb("profileId", "not in", phoneProfiles(this.database))]),
+      ]),
+    ]);
     const rows = await this.database
       .selectFrom("personalTabs")
-      .select(["ownerId", "id", "previewRef"])
+      .select(["ownerId", "id", "previewRef", unchecked.as("unchecked")])
       .where("previewRef", "is not", null)
       .execute(databaseOperationOptions());
+
+    // Only an upgrade needs the sync lock. Recheck the same condition under that lock.
+    if (rows.some((row) => row.unchecked)) {
+      await commitPersonalMutation(this.database, async (tx, mutation) => {
+        const cleared = await tx
+          .updateTable("personalTabs")
+          .set({ previewRef: null, previewWidth: null, previewHeight: null, updatedAt: new Date() })
+          .where(unchecked)
+          .returning("id")
+          .execute(databaseOperationOptions());
+        if (!cleared.length) return;
+        mutation.bumpResource("tab");
+        mutation.changeTabs(cleared.map(({ id }) => id));
+      });
+    }
     return rows.flatMap((row) =>
-      row.previewRef ? [{ ownerId: row.ownerId, tabId: row.id, ref: row.previewRef }] : [],
+      row.previewRef && !row.unchecked
+        ? [{ ownerId: row.ownerId, tabId: row.id, ref: row.previewRef }]
+        : [],
     );
   }
   async ownerOf(tabId: TabId): Promise<UserId | null> {

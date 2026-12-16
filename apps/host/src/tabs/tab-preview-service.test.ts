@@ -86,7 +86,7 @@ class MemoryTabPreviewRepo implements TabPreviewRepository {
     return this.rows.get(`${ownerId}:${tabId}`)?.ref === ref;
   }
 
-  async activePreviewRefs() {
+  activePreviewRefs() {
     return [...this.rows.values()].flatMap((row) =>
       row.ref ? [{ ownerId: row.ownerId, tabId: row.tabId, ref: row.ref }] : [],
     );
@@ -215,7 +215,7 @@ describe("TabPreviewService", () => {
 
     // Simulate tab2 deleted directly in DB (e.g. purge / profile delete) without deleting its file.
     repo.rows.delete(`${ownerA}:${tab2}`);
-    expect(await service.sweep()).toBe(1);
+    expect(await service.sweep(repo.activePreviewRefs())).toBe(1);
     expect(await service.get(ownerA, tab1, p1!.ref)).not.toBeNull();
   });
 
@@ -236,8 +236,8 @@ describe("TabPreviewService", () => {
       current = false;
     });
     expect(await service.put(ownerA, tab1, { bytes, isCurrent: () => current })).toBeNull();
-    expect(await repo.activePreviewRefs()).toEqual([]);
-    expect(await service.sweep()).toBe(0);
+    expect(repo.activePreviewRefs()).toEqual([]);
+    expect(await service.sweep(repo.activePreviewRefs())).toBe(0);
 
     const saved = await service.put(ownerA, tab1, { bytes });
     const get = blobs.get.bind(blobs);

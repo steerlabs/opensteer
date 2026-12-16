@@ -1659,8 +1659,8 @@ export async function createHostRuntime(
     });
     const tabPreviews = new TabPreviewService({ repository: tabStore, dataDirectory });
     // Sweep before accepting pictures so it cannot race freshly written preview files.
-    await tabStore.clearUncheckedPagePreviews();
-    await tabPreviews.sweep().catch(reportMutationFailure);
+    const activePreviews = await tabStore.preparePreviewSweep();
+    await tabPreviews.sweep(activePreviews).catch(reportMutationFailure);
     const tabStills: TabStills = new TabStills({
       onKeep: async (rawTabId, source, target, isCurrent) => {
         const parsed = TabIdSchema.safeParse(rawTabId);
