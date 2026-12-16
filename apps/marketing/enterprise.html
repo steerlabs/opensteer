@@ -1,0 +1,923 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Opensteer Enterprise | Make your entire company AI native</title>
+    <meta
+      name="description"
+      content="Opensteer puts AI agents inside the apps your teams already use, on the models you already pay for, with per role access, approvals and a full audit trail set by IT. Faster quotes, less manual entry and quicker follow up across every department."
+    />
+  </head>
+  <body class="enterprise">
+    <header class="nav">
+      <div class="nav__inner">
+        <a class="brand" href="/" aria-label="Opensteer home"><span class="orb"></span>opensteer</a>
+        <span class="division">Enterprise</span>
+        <nav class="nav__end" aria-label="Enterprise">
+          <a class="nav__link" href="#results">Results</a>
+          <a class="nav__link" href="#controls">Controls</a>
+          <a class="nav__link" href="#models">Models</a>
+          <a class="nav__link" href="#deployment">Deployment</a>
+          <a
+            class="btn btn--ember btn--sm"
+            href="https://cal.com/tim-opensteer/30min"
+            target="_blank"
+            rel="noopener"
+            >Talk to us</a
+          >
+        </nav>
+      </div>
+    </header>
+    <main>
+      <div class="navSentinel" aria-hidden="true"></div>
+      <section class="intro" aria-labelledby="title">
+        <div class="introCopy wrap">
+          <h1 id="title">Make your entire <br />company <em>AI native.</em></h1>
+          <p>
+            AI agents that run inside your apps, on your models, under your rules.
+            <span>Built to move the business metrics every department cares about.</span>
+          </p>
+          <div class="actions">
+            <a class="btn btn--ember" href="#results">
+              See how it works
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M8 2.5v11m-4.5-4.5L8 13.5 12.5 9" />
+              </svg>
+            </a>
+            <a class="btn" href="https://cal.com/tim-opensteer/30min" target="_blank" rel="noopener"
+              >Talk to us</a
+            >
+          </div>
+        </div>
+        <div class="campus" id="demo">
+          <img
+            fetchpriority="high"
+            src="/src/enterprise/opening.webp"
+            width="2098"
+            height="749"
+            draggable="false"
+            alt="Robotic arms move cartons along a factory line as trucks leave the loading docks at dusk"
+          />
+          <canvas aria-hidden="true"></canvas>
+        </div>
+        <div class="backers" aria-label="Backed by Y Combinator and Vercel">
+          <p class="backers__label">Backed by</p>
+          <div class="backers__list">
+            <span class="backers__item"
+              ><i data-mark="ycombinator" aria-hidden="true"></i>Y Combinator</span
+            >
+            <span class="backers__sep" aria-hidden="true"></span>
+            <span class="backers__item"><i data-mark="vercel" aria-hidden="true"></i>Vercel</span>
+          </div>
+        </div>
+      </section>
+      <section id="results" class="band outcomes" aria-labelledby="results-title">
+        <div class="wrap">
+          <header class="head">
+            <h2 id="results-title">Real results across <em>every department.</em></h2>
+            <p>
+              Opensteer puts AI agents directly inside the ERPs, CRMs, browsers and desktop tools
+              your teams already rely on. Workflows run automatically under each person’s
+              permissions, cutting cycle times and manual work across the whole org.
+            </p>
+          </header>
+          <div class="utabs" role="tablist" aria-label="Example workflows">
+            <button
+              type="button"
+              role="tab"
+              id="r-tab-quotes"
+              aria-controls="r-quotes"
+              aria-selected="true"
+            >
+              Quotes
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="r-tab-erp"
+              aria-controls="r-erp"
+              aria-selected="false"
+              tabindex="-1"
+            >
+              ERP entry
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="r-tab-clinic"
+              aria-controls="r-clinic"
+              aria-selected="false"
+              tabindex="-1"
+            >
+              Clinic intake
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="r-tab-leads"
+              aria-controls="r-leads"
+              aria-selected="false"
+              tabindex="-1"
+            >
+              Lead follow up
+            </button>
+            <span class="ink" aria-hidden="true"></span>
+          </div>
+          <div class="results__stage">
+            <article
+              class="scenario"
+              id="r-quotes"
+              role="tabpanel"
+              aria-labelledby="r-tab-quotes"
+              tabindex="0"
+              data-on
+            >
+              <div
+                class="scene scene--split"
+                role="img"
+                aria-label="RFQ 4418 for 500 aluminum brackets becomes a priced quote in Excel, waiting for the estimator to review and send"
+              >
+                <div class="paper">
+                  <p class="paper__name"><i class="glyph" data-mark="pdf"></i>RFQ 4418.pdf</p>
+                  <dl class="fields">
+                    <div>
+                      <dt>Part</dt>
+                      <dd>6061 Aluminum bracket</dd>
+                    </div>
+                    <div>
+                      <dt>Qty</dt>
+                      <dd>500</dd>
+                    </div>
+                    <div>
+                      <dt>Finish</dt>
+                      <dd>Clear anodize</dd>
+                    </div>
+                    <div>
+                      <dt>Due</dt>
+                      <dd>Dec 18</dd>
+                    </div>
+                  </dl>
+                  <span class="paper__lines"><i></i><i></i><i></i></span>
+                </div>
+                <svg class="scene__flow" viewBox="0 0 100 100" preserveAspectRatio="none">
+                  <path d="M0 34C46 34 58 48 58 100" pathLength="100" />
+                  <path class="packet" d="M0 34C46 34 58 48 58 100" pathLength="100" />
+                </svg>
+                <div class="win">
+                  <p class="win__bar">
+                    <i class="tile" data-mark="excel"></i><span>Quote Q4418</span
+                    ><span class="win__meta">Lakeside Machining</span>
+                  </p>
+                  <table class="tbl">
+                    <thead>
+                      <tr>
+                        <th>Item</th>
+                        <th>Qty</th>
+                        <th class="opt">Unit</th>
+                        <th>Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td>6061 Aluminum bracket</td>
+                        <td>500</td>
+                        <td class="fill opt">$11.20</td>
+                        <td class="fill">$5,600</td>
+                      </tr>
+                      <tr>
+                        <td>Clear anodize</td>
+                        <td>500</td>
+                        <td class="fill opt">$1.40</td>
+                        <td class="fill">$700</td>
+                      </tr>
+                      <tr>
+                        <td>Setup and tooling</td>
+                        <td>1</td>
+                        <td class="fill opt">$450</td>
+                        <td class="fill">$450</td>
+                      </tr>
+                    </tbody>
+                    <tfoot>
+                      <tr>
+                        <td colspan="2">Total</td>
+                        <td class="opt"></td>
+                        <td class="fill">$6,750</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                  <p class="win__foot">
+                    <span class="agent"><span class="orb"></span>Aluminum price checked today</span
+                    ><span class="cta">Review &amp; send</span>
+                  </p>
+                </div>
+              </div>
+              <div class="impact">
+                <p class="impact__what">Quote turnaround</p>
+                <p class="metric">
+                  <span class="sr">Today: 2 days. With Opensteer: Same day.</span>
+                  <span class="from" aria-hidden="true">2 days</span>
+                  <span class="next" aria-hidden="true"
+                    ><svg class="arrow" viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M2.5 8h11m-4-4 4 4-4 4" /></svg
+                    ><strong class="to">Same day</strong></span
+                  >
+                </p>
+                <div class="bars" style="--to: 0.2" aria-hidden="true"><i></i><i></i></div>
+                <p class="impact__line">
+                  All four estimators at a 60 person machine shop quote this way, on their own ERP
+                  logins and the AI licenses you already pay for.
+                </p>
+              </div>
+            </article>
+            <article
+              class="scenario"
+              id="r-erp"
+              role="tabpanel"
+              aria-labelledby="r-tab-erp"
+              tabindex="0"
+              inert
+            >
+              <div
+                class="scene scene--single"
+                role="img"
+                aria-label="An SAP batch with 98 orders entered and matched, and one order flagged for a quantity mismatch before the clerk posts"
+              >
+                <div class="win">
+                  <p class="win__bar">
+                    <i class="tile" data-mark="sap"></i><span>Sales orders</span
+                    ><span class="win__meta">Dec 14 batch · 99 entries</span>
+                  </p>
+                  <table class="tbl tbl--erp">
+                    <thead>
+                      <tr>
+                        <th>Order</th>
+                        <th>Customer</th>
+                        <th class="opt">Item</th>
+                        <th>Qty</th>
+                        <th><span class="sr">Status</span></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td>4500018821</td>
+                        <td>Hudson Market</td>
+                        <td class="opt">Cola 12 oz case</td>
+                        <td>120</td>
+                        <td><i class="ok"></i></td>
+                      </tr>
+                      <tr>
+                        <td>4500018822</td>
+                        <td>Pine Street Deli</td>
+                        <td class="opt">Seltzer 24 pack</td>
+                        <td>40</td>
+                        <td><i class="ok"></i></td>
+                      </tr>
+                      <tr>
+                        <td>4500018823</td>
+                        <td>Bayside Grocers</td>
+                        <td class="opt">Iced tea case</td>
+                        <td>85</td>
+                        <td><i class="ok"></i></td>
+                      </tr>
+                      <tr class="flag">
+                        <td>4500018824</td>
+                        <td>Brightway Foods<small>Their email says 240 cases</small></td>
+                        <td class="opt">Lemon soda case</td>
+                        <td>420</td>
+                        <td><span class="pill pill--amber">Qty mismatch</span></td>
+                      </tr>
+                      <tr>
+                        <td>4500018825</td>
+                        <td>Corner Mart</td>
+                        <td class="opt">Cola 12 oz case</td>
+                        <td>60</td>
+                        <td><i class="ok"></i></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                  <p class="win__foot">
+                    <span class="agent"><span class="orb"></span>98 matched · 1 flagged</span
+                    ><span class="cta">Post 98</span>
+                  </p>
+                </div>
+              </div>
+              <div class="impact">
+                <p class="impact__what">Clerk time on SAP entry, per day</p>
+                <p class="metric">
+                  <span class="sr">Today: 5 hours. With Opensteer: Under 1 hour.</span>
+                  <span class="from" aria-hidden="true">5 hours</span>
+                  <span class="next" aria-hidden="true"
+                    ><svg class="arrow" viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M2.5 8h11m-4-4 4 4-4 4" /></svg
+                    ><strong class="to">Under 1 hour</strong></span
+                  >
+                </p>
+                <div class="bars" style="--to: 0.18" aria-hidden="true"><i></i><i></i></div>
+                <p class="impact__line">
+                  Two clerks at a beverage distributor run this on their own Windows PCs, with their
+                  own SAP permissions.
+                </p>
+              </div>
+            </article>
+            <article
+              class="scenario"
+              id="r-clinic"
+              role="tabpanel"
+              aria-labelledby="r-tab-clinic"
+              tabindex="0"
+              inert
+            >
+              <div
+                class="scene scene--split"
+                role="img"
+                aria-label="A cardiology referral is read, BlueCross eligibility comes back active, and an appointment is drafted for the front desk to confirm"
+              >
+                <div class="paper">
+                  <p class="paper__name">
+                    <i class="glyph" data-mark="pdf"></i>Cardiology referral
+                  </p>
+                  <dl class="fields">
+                    <div>
+                      <dt>Patient</dt>
+                      <dd>Rosa Alvarez</dd>
+                    </div>
+                    <div>
+                      <dt>Born</dt>
+                      <dd>Mar 12, 1961</dd>
+                    </div>
+                    <div>
+                      <dt>Reason</dt>
+                      <dd>Chest pain on exertion</dd>
+                    </div>
+                    <div>
+                      <dt>From</dt>
+                      <dd>Dr. Patel, Hudson Family</dd>
+                    </div>
+                  </dl>
+                  <span class="paper__lines"><i></i><i></i></span>
+                </div>
+                <svg class="scene__flow" viewBox="0 0 100 100" preserveAspectRatio="none">
+                  <path d="M0 34C46 34 58 48 58 100" pathLength="100" />
+                  <path class="packet" d="M0 34C46 34 58 48 58 100" pathLength="100" />
+                </svg>
+                <div class="stack">
+                  <div class="card">
+                    <i class="tile" data-mark="chrome"></i>
+                    <p><b>BlueCross PPO</b><span>Specialist copay $40</span></p>
+                    <span class="pill pill--green">Active</span>
+                  </div>
+                  <div class="card card--slot">
+                    <i class="tile" data-mark="calendar"></i>
+                    <p><b>Thu, Dec 17 · 9:30 AM</b><span>Dr. Chen · Jersey City</span></p>
+                    <span class="cta">Confirm</span>
+                  </div>
+                  <p class="win__foot win__foot--bare">
+                    <span class="agent"><span class="orb"></span>Drafted for the front desk</span>
+                  </p>
+                </div>
+              </div>
+              <div class="impact">
+                <p class="impact__what">Referral to booked visit</p>
+                <p class="metric">
+                  <span class="sr">Today: 4 days. With Opensteer: 1 day.</span>
+                  <span class="from" aria-hidden="true">4 days</span>
+                  <span class="next" aria-hidden="true"
+                    ><svg class="arrow" viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M2.5 8h11m-4-4 4 4-4 4" /></svg
+                    ><strong class="to">1 day</strong></span
+                  >
+                </p>
+                <div class="bars" style="--to: 0.25" aria-hidden="true"><i></i><i></i></div>
+                <p class="impact__line">
+                  Front desk staff at three cardiology clinics confirm every booking, and patient
+                  data stays on a model in your own Azure.
+                </p>
+              </div>
+            </article>
+            <article
+              class="scenario"
+              id="r-leads"
+              role="tabpanel"
+              aria-labelledby="r-tab-leads"
+              tabindex="0"
+              inert
+            >
+              <div
+                class="scene scene--split"
+                role="img"
+                aria-label="A lead that arrives at 11:42 PM is qualified in Salesforce and handed to a recruiter in Slack with notes"
+              >
+                <div class="paper">
+                  <p class="paper__name">
+                    <i class="glyph" data-mark="form"></i>Web form · 11:42 PM
+                  </p>
+                  <dl class="fields">
+                    <div>
+                      <dt>Name</dt>
+                      <dd>Erin Walsh</dd>
+                    </div>
+                    <div>
+                      <dt>Company</dt>
+                      <dd>Northgate Logistics</dd>
+                    </div>
+                    <div>
+                      <dt>Need</dt>
+                      <dd>12 forklift operators</dd>
+                    </div>
+                    <div>
+                      <dt>Start</dt>
+                      <dd>Monday, Newark</dd>
+                    </div>
+                  </dl>
+                  <span class="paper__lines"><i></i><i></i></span>
+                </div>
+                <svg class="scene__flow" viewBox="0 0 100 100" preserveAspectRatio="none">
+                  <path d="M0 34C46 34 58 48 58 100" pathLength="100" />
+                  <path class="packet" d="M0 34C46 34 58 48 58 100" pathLength="100" />
+                </svg>
+                <div class="stack">
+                  <div class="card">
+                    <i class="tile" data-mark="salesforce"></i>
+                    <p><b>Northgate Logistics</b><span>240 employees · Newark</span></p>
+                    <span class="pill pill--green">Qualified</span>
+                  </div>
+                  <div class="card card--msg">
+                    <i class="tile" data-mark="slack"></i>
+                    <p>
+                      <b>To Sam Ortiz <time>11:44 PM</time></b
+                      ><span
+                        >Northgate needs 12 forklift operators in Newark by Monday. Budget is
+                        confirmed and notes are in Salesforce.</span
+                      >
+                    </p>
+                  </div>
+                </div>
+              </div>
+              <div class="impact">
+                <p class="impact__what">Leads that never get a call</p>
+                <p class="metric">
+                  <span class="sr">Today: 1 in 20. With Opensteer: None.</span>
+                  <span class="from" aria-hidden="true">1 in 20</span>
+                  <span class="next" aria-hidden="true"
+                    ><svg class="arrow" viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M2.5 8h11m-4-4 4 4-4 4" /></svg
+                    ><strong class="to">None</strong></span
+                  >
+                </p>
+                <div class="bars bars--count" aria-hidden="true"><i></i><i></i></div>
+                <p class="impact__line">
+                  All 40 recruiters at a staffing firm get ready leads in Slack, worked from their
+                  own Salesforce seats.
+                </p>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+      <section id="controls" class="band controls" aria-labelledby="controls-title">
+        <div class="wrap">
+          <header class="head">
+            <h2 id="controls-title">Every agent works inside <em>the rules IT sets.</em></h2>
+            <p>
+              Access is set per person and role, across company knowledge and every app agents use.
+              Reading is automatic. Actions that move money or change records wait for the right
+              owner. Sensitive data only reaches the models you allow. Every step is logged, and IT
+              can turn any agent off.
+            </p>
+          </header>
+          <div
+            class="sheet"
+            role="group"
+            aria-label="Example of access, approvals and audit for four roles"
+          >
+            <div class="sheet__head">
+              <p class="sheet__who">
+                <span class="avatar" data-initial aria-hidden="true">M</span><b data-who>Maya</b
+                ><span data-title>Sales rep</span>
+              </p>
+              <div class="seg" role="tablist" aria-label="View as">
+                <button
+                  type="button"
+                  role="tab"
+                  id="c-tab-sales"
+                  aria-controls="c-body"
+                  aria-selected="true"
+                >
+                  Sales
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  id="c-tab-operations"
+                  aria-controls="c-body"
+                  aria-selected="false"
+                  tabindex="-1"
+                >
+                  Operations
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  id="c-tab-finance"
+                  aria-controls="c-body"
+                  aria-selected="false"
+                  tabindex="-1"
+                >
+                  Finance
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  id="c-tab-hr"
+                  aria-controls="c-body"
+                  aria-selected="false"
+                  tabindex="-1"
+                >
+                  HR
+                </button>
+                <span class="thumb" aria-hidden="true"></span>
+              </div>
+            </div>
+            <div class="sheet__body" id="c-body" role="tabpanel" aria-labelledby="c-tab-sales">
+              <p class="ask" data-request>
+                Lakeview wants 500 cases. Update their quote with a 12% discount and send it.
+              </p>
+              <ul class="rows" aria-label="Access">
+                <li>
+                  <i class="tile" data-mark="salesforce" aria-hidden="true"></i
+                  ><span>Salesforce</span
+                  ><span class="state" data-state="write" data-short="Write">Write</span>
+                </li>
+                <li>
+                  <i class="tile" data-mark="sap" aria-hidden="true"></i><span>SAP</span
+                  ><span class="state" data-state="read" data-short="Read">Read</span>
+                </li>
+                <li>
+                  <i class="tile" data-mark="invoice" aria-hidden="true"></i><span>Invoices</span
+                  ><span class="state" data-state="read" data-short="Read">Read</span>
+                </li>
+                <li>
+                  <i class="tile" data-mark="people" aria-hidden="true"></i><span>HR records</span
+                  ><span class="state" data-state="blocked" data-short="Blocked">Blocked</span>
+                </li>
+              </ul>
+              <div class="gate" data-status="waiting">
+                <div class="gate__top">
+                  <p class="gate__route">
+                    <span class="state" data-state="approval">Waiting on Jordan</span>
+                  </p>
+                  <p class="model">
+                    <i class="tile" data-mark="claude" aria-hidden="true"></i
+                    ><span data-model>Claude on Bedrock</span>
+                  </p>
+                </div>
+                <p class="gate__what">Quote Q1182 · $31,500 · 12% off</p>
+                <p class="gate__rule">Discounts over 10% need Jordan, sales manager</p>
+                <div class="gate__args" id="c-args" hidden>
+                  <ol>
+                    <li data-kind="done">
+                      <span>Read Lakeview’s account and open quote in Salesforce</span><b>Done</b>
+                    </li>
+                    <li data-kind="done">
+                      <span>Checked stock in SAP: 320 cases here, 180 in Newark</span><b>Done</b>
+                    </li>
+                    <li data-kind="note">
+                      <span
+                        >Support is already handling Lakeview’s misapplied payment. Left it out of
+                        the email.</span
+                      ><b>Shared note</b>
+                    </li>
+                  </ol>
+                </div>
+                <div class="gate__actions">
+                  <button
+                    type="button"
+                    class="btn btn--sm gate__inspect"
+                    aria-expanded="false"
+                    aria-controls="c-args"
+                  >
+                    Inspect
+                  </button>
+                  <button type="button" class="btn btn--sm btn--ember gate__approve">
+                    Approve as Jordan
+                  </button>
+                  <button type="button" class="gate__reset" hidden>Reset</button>
+                </div>
+              </div>
+            </div>
+            <div class="sheet__foot">
+              <span class="audit__dot" aria-hidden="true"></span>
+              <ol class="audit" aria-label="Audit log" aria-live="polite">
+                <li><time>9:41 AM</time> Maya’s agent held quote Q1182 for Jordan</li>
+              </ol>
+              <button type="button" class="off" aria-pressed="false">Turn off agent</button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="models" class="band models" aria-labelledby="models-title">
+        <div class="wrap">
+          <header class="head head--center">
+            <h2 id="models-title">Bring the AI you <em>already pay for.</em></h2>
+            <p>
+              Copilot, Claude, ChatGPT Enterprise, Gemini or an open model on your own servers.
+              Opensteer gives each of them hands in your real apps and holds every one to the same
+              rules. Switch or mix models without rewriting a single playbook.
+            </p>
+          </header>
+          <div class="models__body">
+            <div
+              class="arch"
+              id="arch"
+              data-pattern="licenses"
+              role="tabpanel"
+              aria-labelledby="m-tab-licenses"
+            >
+              <svg class="arch__wires" aria-hidden="true">
+                <defs>
+                  <linearGradient id="ent-wire-in">
+                    <stop offset="0" stop-color="#e6beb0" stop-opacity="0.22" />
+                    <stop offset="1" stop-color="#f1cabe" stop-opacity="0.9" />
+                  </linearGradient>
+                  <linearGradient id="ent-wire-out">
+                    <stop offset="0" stop-color="#f1cabe" stop-opacity="0.9" />
+                    <stop offset="1" stop-color="#e6beb0" stop-opacity="0.22" />
+                  </linearGradient>
+                </defs>
+                <g class="wires"></g>
+              </svg>
+              <div class="arch__col arch__models">
+                <ul aria-label="Licensed models">
+                  <li class="node" data-node="copilot">
+                    <i class="tile" data-mark="copilot" aria-hidden="true"></i
+                    ><span data-short="Copilot">Microsoft Copilot</span>
+                  </li>
+                  <li class="node" data-node="openai">
+                    <i class="tile" data-mark="openai" aria-hidden="true"></i><span>OpenAI</span>
+                  </li>
+                  <li class="node" data-node="claude">
+                    <i class="tile" data-mark="claude" aria-hidden="true"></i><span>Claude</span>
+                  </li>
+                  <li class="node" data-node="gemini">
+                    <i class="tile" data-mark="gemini" aria-hidden="true"></i><span>Gemini</span>
+                  </li>
+                </ul>
+                <ul aria-label="Open models on your servers">
+                  <li class="node" data-node="ollama">
+                    <i class="tile" data-mark="ollama" aria-hidden="true"></i><span>Llama</span>
+                  </li>
+                  <li class="node" data-node="qwen">
+                    <i class="tile" data-mark="qwen" aria-hidden="true"></i><span>Qwen</span>
+                  </li>
+                  <li class="node" data-node="deepseek">
+                    <i class="tile" data-mark="deepseek" aria-hidden="true"></i
+                    ><span>DeepSeek</span>
+                  </li>
+                </ul>
+              </div>
+              <div class="arch__spine">
+                <span class="orb"></span>
+                <p class="spine__name">Opensteer</p>
+                <ul aria-label="What Opensteer keeps the same for every model">
+                  <li>Permissions</li>
+                  <li>Approvals</li>
+                  <li>Playbooks</li>
+                  <li>Audit</li>
+                </ul>
+              </div>
+              <div class="arch__col arch__apps">
+                <ul aria-label="Apps">
+                  <li class="node" data-node="salesforce">
+                    <i class="tile" data-mark="salesforce" aria-hidden="true"></i
+                    ><span>Salesforce</span>
+                  </li>
+                  <li class="node" data-node="slack">
+                    <i class="tile" data-mark="slack" aria-hidden="true"></i><span>Slack</span>
+                  </li>
+                  <li class="node" data-node="excel">
+                    <i class="tile" data-mark="excel" aria-hidden="true"></i><span>Excel</span>
+                  </li>
+                  <li class="node" data-node="sap">
+                    <i class="tile" data-mark="sap" aria-hidden="true"></i><span>SAP</span>
+                  </li>
+                  <li class="node" data-node="chrome">
+                    <i class="tile" data-mark="chrome" aria-hidden="true"></i
+                    ><span>Any web app</span>
+                  </li>
+                  <li class="node" data-node="window">
+                    <i class="tile" data-mark="window" aria-hidden="true"></i
+                    ><span>Desktop apps</span>
+                  </li>
+                </ul>
+              </div>
+              <div class="arch__network" aria-hidden="true"><span>Your network</span></div>
+            </div>
+            <div class="captabs" role="tablist" aria-label="Ways to connect models">
+              <button
+                type="button"
+                role="tab"
+                id="m-tab-licenses"
+                aria-controls="arch"
+                aria-selected="true"
+              >
+                <b>Copilot in your apps</b>
+                <span
+                  >Your Copilot license, now working in your ERP, desktop apps and browser.</span
+                >
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="m-tab-hybrid"
+                aria-controls="arch"
+                aria-selected="false"
+                tabindex="-1"
+              >
+                <b>Chain local and cloud</b>
+                <span
+                  >Open models read sensitive records in your network. Claude only sees a
+                  summary.</span
+                >
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="m-tab-switch"
+                aria-controls="arch"
+                aria-selected="false"
+                tabindex="-1"
+              >
+                <b>Switch any time</b>
+                <span
+                  >Move from Gemini to Claude or Qwen and keep every playbook and permission.</span
+                >
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="deployment" class="band deployment" aria-labelledby="deployment-title">
+        <div class="wrap">
+          <header class="head">
+            <h2 id="deployment-title">Built for your <em>infrastructure.</em></h2>
+            <p>
+              Opensteer is open source under the MIT license and stays thin by design. It runs on
+              employee machines and inside your own cloud or data center, without replacing your
+              software or locking you into one AI vendor.
+            </p>
+          </header>
+          <ul class="pillars">
+            <li>
+              <div class="vis vis--apps" aria-hidden="true">
+                <div class="vis__win">
+                  <span class="vis__bar"><i></i><i></i><i></i></span>
+                  <span class="vis__form">
+                    <span><i></i><b></b></span>
+                    <span><i></i><b></b></span>
+                    <span class="is-typing"><i></i><b></b></span>
+                  </span>
+                  <svg class="vis__cursor" viewBox="0 0 16 16">
+                    <path d="M3 2v11.5l3.2-3 2.3 4.8 2-.9-2.2-4.7H12.5Z" />
+                  </svg>
+                </div>
+                <span class="vis__dock">
+                  <i class="tile" data-mark="apple"></i><i class="tile" data-mark="microsoft"></i
+                  ><i class="tile" data-mark="chrome"></i><i class="tile" data-mark="sap"></i
+                  ><i class="tile" data-mark="excel"></i
+                ></span>
+              </div>
+              <h3>Works in every app</h3>
+              <p>Agents work in browsers, desktop apps and ERPs on Windows, Mac and Linux.</p>
+            </li>
+            <li>
+              <div class="vis vis--net" aria-hidden="true">
+                <svg class="vis__lines" viewBox="0 0 100 100" preserveAspectRatio="none">
+                  <path d="M30 56H50M50 56H70" />
+                </svg>
+                <span class="vis__fence"><i class="vis__lock"></i></span>
+                <span class="vis__node vis__node--core"><span class="orb"></span></span>
+                <span class="vis__node vis__node--a"><i class="tile" data-mark="ollama"></i></span>
+                <span class="vis__node vis__node--b"
+                  ><i class="tile" data-mark="database"></i
+                ></span>
+              </div>
+              <h3>Stays inside your network</h3>
+              <p>
+                Run the control plane, knowledge and open models in Azure, your VPC or on premises.
+              </p>
+            </li>
+            <li>
+              <div class="vis vis--layer" aria-hidden="true">
+                <svg class="vis__lines" viewBox="0 0 100 100" preserveAspectRatio="none">
+                  <path
+                    d="M20 30C20 48 50 44 50 62M40 30C40 46 50 48 50 62M60 30C60 46 50 48 50 62M80 30C80 48 50 44 50 62"
+                  />
+                </svg>
+                <span class="vis__models">
+                  <i class="tile" data-mark="claude"></i><i class="tile" data-mark="openai"></i
+                  ><i class="tile" data-mark="gemini"></i><i class="tile" data-mark="qwen"></i>
+                </span>
+                <span class="vis__core">
+                  <span class="orb"></span>
+                  <span class="vis__files"><i></i><i></i><i></i></span>
+                </span>
+              </div>
+              <h3>One shared layer</h3>
+              <p>
+                Playbooks, permissions and audit logs live in files you own, shared by every model.
+              </p>
+            </li>
+          </ul>
+          <div class="faq">
+            <div class="faq__side">
+              <h3>Questions from IT and leadership</h3>
+              <p>
+                Something else?
+                <a href="mailto:tim@opensteer.com?subject=Opensteer%20Enterprise">Email Tim</a>
+              </p>
+            </div>
+            <div class="questions">
+              <details open>
+                <summary>How do teams measure ROI?</summary>
+                <p>
+                  Every workflow ties to an operational metric you already track, like quote
+                  turnaround, hours spent on manual ERP entry or lead response speed. Because agents
+                  run on your existing model licenses and audit every completed action, leadership
+                  can see exact throughput and cost.
+                </p>
+              </details>
+              <details>
+                <summary>Can sensitive patient or HR data stay inside our network?</summary>
+                <p>
+                  Yes. Opensteer runs in your Azure tenant, your VPC or on premises alongside open
+                  models like Llama or Qwen. Admins define which data stays strictly on local models
+                  and which destinations are allowed, and we verify those boundaries with your IT
+                  team during setup.
+                </p>
+              </details>
+              <details>
+                <summary>Do permissions hold when agents hand off work or switch models?</summary>
+                <p>
+                  Yes. Access rules are tied to the employee and the data, not the model. An agent
+                  acting for a rep inherits that rep’s scope, and switching from Gemini to Claude or
+                  a local model keeps every permission, approval rule and playbook intact. Hand offs
+                  and model switches are tested against your policy before going live.
+                </p>
+              </details>
+              <details>
+                <summary>We already pay for Microsoft Copilot. How does Opensteer fit?</summary>
+                <p>
+                  Opensteer plugs directly into your existing Copilot, Claude, ChatGPT Enterprise
+                  and Gemini licenses. Copilot stays focused on documents and email. Opensteer lets
+                  your models operate across browsers, desktop apps, ERPs and legacy screens under
+                  one IT control plane, with no second AI seat markup.
+                </p>
+              </details>
+              <details>
+                <summary>How does licensing and pricing work?</summary>
+                <p>
+                  Opensteer’s core software is free and open source under the MIT license. You keep
+                  your own model subscriptions, API keys or local GPU infrastructure. You pay
+                  Opensteer for enterprise deployment, guardrail configuration and ongoing
+                  engineering support.
+                </p>
+              </details>
+              <details>
+                <summary>What will our security team review?</summary>
+                <p>
+                  The full public source code, where the control plane runs, which accounts and
+                  scopes each agent holds, which models receive which data and where the audit log
+                  is stored. Opensteer works inside strict enterprise policies, including locked
+                  down Windows endpoints.
+                </p>
+              </details>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="closing" aria-labelledby="closing-title">
+        <span class="orb"></span>
+        <h2 id="closing-title">See Opensteer on <em>your own stack.</em></h2>
+        <p>Walk through your apps, models and security requirements with the founder.</p>
+        <a
+          class="btn btn--ember btn--lg"
+          href="https://cal.com/tim-opensteer/30min"
+          target="_blank"
+          rel="noopener"
+          >Talk to the founder</a
+        >
+      </section>
+    </main>
+    <!-- site:footer -->
+    <script type="module" src="/src/enterprise/index.ts"></script>
+  </body>
+</html>

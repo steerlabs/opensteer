@@ -157,8 +157,9 @@ button {
   top: env(safe-area-inset-top, 0px);
   z-index: 30;
   background: color-mix(in srgb, var(--bg) 84%, transparent);
-  backdrop-filter: blur(16px) saturate(1.3);
+  /* Prefixed first: the minifier drops an unprefixed backdrop-filter followed by the prefixed one. */
   -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  backdrop-filter: blur(16px) saturate(1.3);
   border-bottom: 1px solid var(--line);
   transition: transform 420ms var(--ease-out);
 }
