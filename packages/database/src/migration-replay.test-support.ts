@@ -156,9 +156,12 @@ class HistoricalPluginNames extends OperationNodeTransformer {
     const transformed = super.transformRaw(node, queryId);
     return RawNode.create(
       transformed.sqlFragments.map((fragment) =>
-        fragment.replace(/\b(plugins|plugin_versions)\b/gu, (name) =>
-          name === "plugins" ? "plugin_registry_plugins" : "plugin_registry_versions",
-        ),
+        fragment
+          .replace(/\b(plugins|plugin_versions)\b/gu, (name) =>
+            name === "plugins" ? "plugin_registry_plugins" : "plugin_registry_versions",
+          )
+          // A refused app was a blocked one before its rule was saved.
+          .replace(".computer_rule is distinct from 'refuse'", ".computer_blocked_at is null"),
       ),
       transformed.parameters,
     );

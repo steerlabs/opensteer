@@ -82,12 +82,12 @@ integration("what a connection is shown", () => {
     );
   const states: readonly [string, (world: World) => Promise<void>][] = [
     [
-      "the device's Apps switch is off",
+      "agents can't use the device",
       async (w) => {
         await w.host.store.database
           .updateTable("devices")
           .set({
-            accessPolicy: sql`jsonb_set(access_policy, '{apps}', 'false')`,
+            accessPolicy: sql`jsonb_set(access_policy, '{use}', 'false')`,
             accessPolicyRevision: sql`access_policy_revision + 1`,
           } as never)
           .where("id", "=", w.mac as never)
@@ -552,12 +552,12 @@ integration("what a connection is shown", () => {
   /** Mac apps too: what the device refuses is listed as a call to the app says it. */
   const macStates: readonly [string, (world: World) => Promise<void>][] = [
     [
-      "the device's Apps switch is off",
+      "agents can't use the device",
       async (w) => {
         await w.host.store.database
           .updateTable("devices")
           .set({
-            accessPolicy: sql`jsonb_set(access_policy, '{apps}', 'false')`,
+            accessPolicy: sql`jsonb_set(access_policy, '{use}', 'false')`,
             accessPolicyRevision: sql`access_policy_revision + 1`,
           } as never)
           .where("id", "=", w.mac as never)

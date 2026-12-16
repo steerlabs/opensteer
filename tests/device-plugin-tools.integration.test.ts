@@ -337,7 +337,7 @@ return { events, cloud: await tools.fixture.read({ amount: 2 }) };`,
       )!;
     const readFixture = async () =>
       JSON.stringify(
-        await gateway.call("plugin_call", {
+        await gateway.callRaw("plugin_call", {
           calls: { path: "tools.fixture.read", input: { amount: 2 } },
         }),
       );
