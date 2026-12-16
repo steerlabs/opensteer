@@ -147,7 +147,7 @@ describe("ComputerUseBlock", () => {
         input: { kind: "policy", appApproval: "automatic", runnerId: mac },
       }),
     );
-    await click(button(dialog(), "Allow"));
+    await click(button(dialog(), "Always allow"));
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "integration.computer.setup.respond",
@@ -263,7 +263,7 @@ describe("ComputerUseBlock", () => {
         type: "integration.computer.setup.request",
       }),
     );
-    await click(button(dialog(), "Allow"));
+    await click(button(dialog(), "Always allow"));
   });
 
   it("lets a remote owner review a blocked app before unblocking", async () => {
@@ -348,7 +348,7 @@ describe("ComputerUseBlock", () => {
         type: "integration.computer.setup.request",
       }),
     );
-    await click(button(dialog(), "Allow"));
+    await click(button(dialog(), "Always allow"));
     expect(onChanged).toHaveBeenCalledOnce();
     expect(document.querySelector(".dialog")).toBeNull();
   });
@@ -665,7 +665,7 @@ describe("ComputerUseBlock", () => {
     // The review alone is open: nothing covers its Allow.
     const open = () => [...document.querySelectorAll<HTMLElement>(".dialog")];
     expect(open()).toHaveLength(1);
-    expect(button(open()[0]!, "Allow")).not.toBeNull();
+    expect(button(open()[0]!, "Always allow")).not.toBeNull();
     // Closed without a decision: back in the picker, as it was.
     await click(open()[0]!.querySelector<HTMLButtonElement>('[aria-label="Close"]'));
     await settle();
@@ -682,7 +682,7 @@ describe("ComputerUseBlock", () => {
     await click(button(again, "Can see and control"));
     await settle();
     expect(open()).toHaveLength(1);
-    await click(button(open()[0]!, "Allow"));
+    await click(button(open()[0]!, "Always allow"));
     expect(document.querySelector(".dialog")).toBeNull();
     expect(onChanged).toHaveBeenCalledOnce();
   });
@@ -933,7 +933,7 @@ describe("ComputerUseBlock", () => {
       },
     });
     await click(radio(container, "automatic"));
-    await click(button(dialog(), "Allow"));
+    await click(button(dialog(), "Always allow"));
     // Said in the presenter's words, never the Host's own sentence.
     expect(dialog().textContent).toContain("Signed out");
     expect(dialog().textContent).not.toContain("Your session changed.");

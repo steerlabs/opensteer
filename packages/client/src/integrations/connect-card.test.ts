@@ -82,7 +82,10 @@ describe("connectCard", () => {
     const card = connectCard({ loaded: loaded("computer", count) });
     expect(card.accounts).toHaveLength(count);
     expect(card.accounts[0]).toMatchObject({ label: "Mac 0", selected: true });
-    expect(card).toMatchObject({ primary: { kind: "use", label: "Allow" }, title: `Use ${name}` });
+    expect(card).toMatchObject({
+      primary: { kind: "use", label: "Always allow" },
+      title: `Use ${name}`,
+    });
   });
 
   it("keeps the computer's own ceiling separate from what the Request asks", () => {
@@ -98,7 +101,7 @@ describe("connectCard", () => {
   it("allows a local server that needs no account without inventing one", () => {
     expect(connectCard({ loaded: loaded("none") })).toMatchObject({
       phase: "ask",
-      primary: { kind: "use", label: "Allow" },
+      primary: { kind: "use", label: "Always allow" },
       accounts: [],
     });
   });

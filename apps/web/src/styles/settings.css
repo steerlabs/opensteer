@@ -1649,6 +1649,11 @@ a.connected-agents__row:focus-visible {
   flex: 1;
   min-width: 0;
 }
+.connected-agent__pencil {
+  margin-inline-start: 8px;
+  vertical-align: middle;
+  color: var(--muted);
+}
 .connected-agent__status {
   align-items: flex-start;
 }

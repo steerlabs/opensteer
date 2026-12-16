@@ -1,3 +1,4 @@
+import { accessCopy } from "@opensteer/client/access";
 import { agentAskAnswers } from "@opensteer/client/host";
 import { computerTargetId } from "@opensteer/client/host";
 import type {
@@ -949,7 +950,7 @@ function SetupPanel({
             onClick={() => onApprove(target)}
             type="button"
           >
-            {pending ? agentAskAnswers.allowing : agentAskAnswers.allow}
+            {pending ? agentAskAnswers.allowing : accessCopy.always}
           </button>
         </div>
       </div>

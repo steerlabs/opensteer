@@ -910,13 +910,15 @@ function DevicePage(props: {
               kind: "content",
               label: `${computerUseSessionTitle(session)}, ${computerSessionOwnerTitle(session, sessionOwners)}`,
               content: (
-                <ComputerUseSessionRow
-                  canRespond={canRespond}
-                  hostClient={props.hostClient}
-                  machineName={machine.name}
-                  onOpenOwner={tasks.openOwner}
-                  session={session}
-                />
+                <View style={Platform.OS === "android" && styles.session}>
+                  <ComputerUseSessionRow
+                    canRespond={canRespond}
+                    hostClient={props.hostClient}
+                    machineName={machine.name}
+                    onOpenOwner={tasks.openOwner}
+                    session={session}
+                  />
+                </View>
               ),
             })),
           },
@@ -1122,4 +1124,7 @@ const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
 /** The Account page, where this Opensteer's sign-in lives, by the name the app uses for it. */
 const remoteAccessLabel = deviceWords("home.account");
 
-const styles = StyleSheet.create({ apps: { gap: space[20], width: "100%" } });
+const styles = StyleSheet.create({
+  session: { paddingHorizontal: space[16], paddingVertical: space[4] },
+  apps: { gap: space[20], width: "100%" },
+});

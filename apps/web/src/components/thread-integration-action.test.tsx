@@ -58,7 +58,7 @@ describe("ThreadIntegrationAction computer access", () => {
     expect(notes(container)).toContain(
       "Agents can search and read your conversations, and send messages as you.",
     );
-    expect(buttonWithText(container, "Allow")).not.toBeNull();
+    expect(buttonWithText(container, "Always allow")).not.toBeNull();
 
     const optionalWrite = container.querySelector<HTMLButtonElement>(
       '.connect-card__access [data-value="read-write"]',
@@ -68,7 +68,7 @@ describe("ThreadIntegrationAction computer access", () => {
     await act(async () => optionalWrite.click());
 
     expect(buttonWithText(container, "Request sending access on Mac mini")).not.toBeNull();
-    expect(buttonWithText(container, "Allow")).toBeNull();
+    expect(buttonWithText(container, "Always allow")).toBeNull();
 
     await act(async () => buttonWithText(container, "Request sending access on Mac mini")?.click());
 
@@ -101,7 +101,7 @@ describe("ThreadIntegrationAction for a local server", () => {
     };
     const container = await mountThreadAction(requestRecord(loaded, "Use TV remote"));
 
-    await act(async () => buttonWithText(container, "Allow")?.click());
+    await act(async () => buttonWithText(container, "Always allow")?.click());
 
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({

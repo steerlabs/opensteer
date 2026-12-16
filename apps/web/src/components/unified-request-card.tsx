@@ -1,3 +1,4 @@
+import { accessCopy } from "@opensteer/client/access";
 import { agentAskAnswers } from "@opensteer/client/host";
 import {
   DeviceIdSchema,
@@ -359,44 +360,6 @@ export function UnifiedRequestAction({
     setBusyKey(null);
   }
 
-  async function alwaysAllowApps() {
-    if (!deviceId || busyKey || disabled) return;
-    const runnerId = RunnerIdSchema.safeParse(deviceId);
-    if (!runnerId.success) return;
-    setBusyKey("app:always-allow");
-    setError(null);
-    const outcome = await runAction(hostClient, {
-      label: `always allow apps on ${deviceName}`,
-      done: "automatic app approval turned on",
-      happened: "automatic app approval was turned on",
-      execute: async () => {
-        const requested = await hostClient.dispatch({
-          type: "integration.computer.setup.request",
-          idempotencyKey: mutationIdempotencyKey(`app-policy:${request.id}:${runnerId.data}`),
-          input: {
-            kind: "policy",
-            appApproval: "automatic",
-            runnerId: runnerId.data,
-          },
-        });
-        if (
-          requested.type === "integration.computer.setup.request" &&
-          "request" in requested &&
-          requested.request?.id
-        ) {
-          await hostClient.dispatch({
-            type: "integration.computer.setup.respond",
-            idempotencyKey: mutationIdempotencyKey(`app-policy-respond:${requested.request.id}`),
-            setupRequestId: requested.request.id,
-            decision: "allow",
-          });
-        }
-      },
-    });
-    if (outcome.kind !== "confirmed") setError(outcomeWords(outcome));
-    setBusyKey(null);
-  }
-
   const showStandaloneExternalAction =
     settlement.externalAction &&
     (settlement.externalAction.kind === "open-url" ||
@@ -423,34 +386,18 @@ export function UnifiedRequestAction({
                 >
                   {busyKey === `switch:${need.capability}`
                     ? agentAskAnswers.allowing
-                    : agentAskAnswers.allow}
+                    : accessCopy.always}
                 </button>
               ) : null}
               {!met && need.kind === "app-approval" ? (
-                <span className="unified-ask__row-actions">
-                  <button
-                    className="btn btn--primary btn--small"
-                    disabled={disabled || busyKey !== null}
-                    onClick={() => void approveAppNeed(need)}
-                    type="button"
-                  >
-                    {busyKey === appNeedKey(need)
-                      ? agentAskAnswers.allowing
-                      : agentAskAnswers.allow}
-                  </button>
-                  {need.offerAlwaysAllow ? (
-                    <button
-                      className="btn btn--small"
-                      disabled={disabled || busyKey !== null}
-                      onClick={() => void alwaysAllowApps()}
-                      type="button"
-                    >
-                      {busyKey === "app:always-allow"
-                        ? "Enabling…"
-                        : `Always allow apps on ${deviceName}`}
-                    </button>
-                  ) : null}
-                </span>
+                <button
+                  className="btn btn--primary btn--small"
+                  disabled={disabled || busyKey !== null}
+                  onClick={() => void approveAppNeed(need)}
+                  type="button"
+                >
+                  {busyKey === appNeedKey(need) ? agentAskAnswers.allowing : accessCopy.always}
+                </button>
               ) : null}
               {!met && need.kind === "os-permission" && onThisDevice ? (
                 <button

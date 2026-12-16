@@ -1,3 +1,4 @@
+import { accessCopy } from "@opensteer/client/access";
 import { agentAskAnswers } from "@opensteer/client/host";
 import { TranscriptImageContext, useThreadTranscript } from "@opensteer/client/react";
 import { setPhoneDisplayAccess } from "@opensteer/client/integrations";
@@ -1917,7 +1918,7 @@ function ComputerAppAccessBody(props: {
         <AnswerPill
           busy={props.pendingId === "computer-app-allow"}
           disabled={locked}
-          label={agentAskAnswers.allow}
+          label={accessCopy.always}
           onPress={props.onAllow}
           tone="primary"
         />
@@ -1950,7 +1951,7 @@ function DeviceAccessBody(props: {
         <AnswerPill
           busy={props.pendingId === "device-access-allow"}
           disabled={locked}
-          label={agentAskAnswers.allow}
+          label={accessCopy.always}
           onPress={props.onTurnOn}
           tone="primary"
         />

@@ -322,7 +322,7 @@ describe("RequestSheetContent computer owner approvals", () => {
         machines: [studio],
       });
       expect(review).not.toHaveBeenCalled();
-      await click("Allow");
+      await click("Always allow");
       if (definitionId === "macos-app") {
         expect(review).toHaveBeenCalledOnce();
         // Nothing is presented over a sheet: the review is a step of this one, under its bar,
@@ -334,7 +334,7 @@ describe("RequestSheetContent computer owner approvals", () => {
         );
         expect(document.querySelectorAll('[aria-label="Close"]')).toHaveLength(1);
         expect(text()).toContain("Not now");
-        await click("Allow");
+        await click("Always allow");
         expect(dispatch).toHaveBeenCalledWith(
           expect.objectContaining({
             type: "integration.computer.setup.respond",
@@ -370,7 +370,7 @@ describe("RequestSheetContent computer owner approvals", () => {
       const dispatch = vi.fn(async (command: { type: string }) => ({ type: command.type }));
       const review = computerAppReview(request);
       await render(surface(request), dispatch, { review });
-      await click("Allow");
+      await click("Always allow");
       expect(text()).toContain("Allow macos-app?");
       if (way === "the bar's Back") await click("Back");
       else
@@ -382,8 +382,8 @@ describe("RequestSheetContent computer owner approvals", () => {
       expect(text()).not.toContain("Allow macos-app?");
       expect(document.querySelector('[data-testid="sheet-bar"] [aria-label="Back"]')).toBeNull();
       expect(hardwareBack.handlers.size).toBe(0);
-      expect(button("Allow").disabled).toBe(false);
-      await click("Allow");
+      expect(button("Always allow").disabled).toBe(false);
+      await click("Always allow");
       expect(review).toHaveBeenCalledTimes(2);
       expect(dispatch).not.toHaveBeenCalled();
       expect(document.querySelector("[data-modal]")).toBeNull();
@@ -395,10 +395,10 @@ describe("RequestSheetContent computer owner approvals", () => {
     const dispatch = vi.fn(async (command: { type: string }) => ({ type: command.type }));
     const review = computerAppReview(request);
     await render(surface(request), dispatch, { review });
-    await click("Allow");
+    await click("Always allow");
     await closeAndReopen();
     expect(document.querySelector("[data-modal]")).toBeNull();
-    await click("Allow");
+    await click("Always allow");
     expect(review).toHaveBeenCalledTimes(2);
     expect(dispatch).not.toHaveBeenCalled();
   });
@@ -414,14 +414,14 @@ describe("RequestSheetContent computer owner approvals", () => {
     );
     const review = computerAppReview(request);
     await render(surface(request), dispatch, { review });
-    await click("Allow");
-    await click("Allow");
+    await click("Always allow");
+    await click("Always allow");
     await closeAndReopen();
-    await click("Allow");
+    await click("Always allow");
     expect(review).toHaveBeenCalledTimes(2);
-    expect(button("Allow").disabled).toBe(true);
+    expect(button("Always allow").disabled).toBe(true);
     await act(async () => fail?.(new Error("offline")));
-    await click("Allow");
+    await click("Always allow");
     expect(dispatch).toHaveBeenCalledTimes(2);
     // An answer on its way outlives its sheet, so this one has to finish too.
     await act(async () => fail?.(new Error("offline")));
@@ -437,10 +437,10 @@ describe("RequestSheetContent computer owner approvals", () => {
         }),
     );
     await render(surface(request), dispatch, { review: computerAppReview(request) });
-    await click("Allow");
-    await click("Allow");
+    await click("Always allow");
+    await click("Always allow");
     await closeAndReopen();
-    await click("Allow");
+    await click("Always allow");
     await act(async () => land?.({ type: "integration.computer.setup.respond" }));
     expect(document.querySelector("[data-modal]")).toBeNull();
     expect(dispatch).toHaveBeenCalledOnce();
@@ -455,10 +455,10 @@ describe("RequestSheetContent computer owner approvals", () => {
         }),
     );
     await render(surface(request), vi.fn(), { review });
-    await click("Allow");
+    await click("Always allow");
     await closeAndReopen();
     expect(text()).not.toContain("Couldn't confirm your answer was sent.");
-    expect(button("Allow").disabled).toBe(false);
+    expect(button("Always allow").disabled).toBe(false);
   });
 });
 
@@ -970,7 +970,7 @@ describe("RequestSheetContent external requests", () => {
     }));
     await render(surface(request), dispatch, { machines: [laptop] });
     expect(text()).toContain("Let your agent use Apps on MacBook Pro (2)?");
-    await click("Allow");
+    await click("Always allow");
     expect(dispatch).toHaveBeenCalledWith({
       expectedRevision: 7,
       idempotencyKey: expect.any(String),
@@ -1015,7 +1015,7 @@ describe("RequestSheetContent external requests", () => {
       machine.access!.policy.shares = [{ path: "/current", mode: "read" }];
     });
     await render(surface(request), dispatch, { machines: [machine], refresh });
-    await click("Allow");
+    await click("Always allow");
     expect(dispatch).toHaveBeenCalledTimes(2);
     expect(dispatch).toHaveBeenNthCalledWith(
       2,
@@ -1026,9 +1026,9 @@ describe("RequestSheetContent external requests", () => {
     );
     expect(refresh).toHaveBeenCalled();
     expect(text()).toContain("Couldn't confirm your answer was sent.");
-    expect(button("Allow").disabled).toBe(false);
+    expect(button("Always allow").disabled).toBe(false);
     succeeds = true;
-    await click("Allow");
+    await click("Always allow");
     expect(dispatch).toHaveBeenLastCalledWith(
       expect.objectContaining({ expectedRevision: machine.access!.revision }),
     );
@@ -1057,7 +1057,7 @@ describe("RequestSheetContent external requests", () => {
       revision: 8,
     }));
     await render(surface(files), dispatch, { machines: [laptop] });
-    await click("Allow");
+    await click("Always allow");
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         policy: {
