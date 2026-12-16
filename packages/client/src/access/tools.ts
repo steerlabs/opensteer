@@ -11,18 +11,20 @@ export function toolsSummary(plugin: AccessPluginView, scope: ToolScope) {
 
 export function toolPickerView(
   plugin: AccessPluginView,
-  scope: ToolScope,
+  saved: ToolScope,
   options: { limit?: string | null; readOnly?: boolean } = {},
 ) {
   const tools = plugin.tools;
-  const fixed =
-    !!tools?.length && tools.every((tool) => tool.readOnly) && scope.kind !== "selected";
+  // Where every tool only reads, Read-only is All tools: offer All and Specific tools.
+  const onlyReads = !!tools?.length && tools.every((tool) => tool.readOnly);
+  const scope: ToolScope = onlyReads && saved.kind === "readOnly" ? { kind: "all" } : saved;
+  const fixed = onlyReads && scope.kind !== "selected";
   const visible =
     tools?.filter((tool) => coversTool(scope, tool) && (!options.readOnly || tool.readOnly)) ?? [];
-  const choices =
-    fixed || !tools
-      ? []
-      : (["all", "readOnly", "selected"] as const).map((value) => ({
+  const choices = !tools
+    ? []
+    : (onlyReads ? (["all", "selected"] as const) : (["all", "readOnly", "selected"] as const)).map(
+        (value) => ({
           value,
           label: words.tools[value][0],
           scope:
@@ -35,7 +37,8 @@ export function toolPickerView(
                       visible.length > toolScopeMaxNames ? [] : visible.map((tool) => tool.name),
                   }
               : { kind: value },
-        }));
+        }),
+      );
   const rows =
     scope.kind === "selected"
       ? (tools ?? []).map((tool) => {

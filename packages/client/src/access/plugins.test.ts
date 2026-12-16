@@ -113,11 +113,17 @@ describe("Plugin access", () => {
     expect(specific.rows[0]!.toggle.names).toEqual(["read_mail"]);
     expect(specific.rows[2]!.toggle.names).toEqual(["search_mail", "read_mail", "write_draft"]);
     expect(specific.note).toBe("Only what you pick. New tools stay off.");
-    expect(toolPickerView(plugin("Contacts"), allTools)).toMatchObject({
+    // Every tool only reads: Read-only would be All tools, and specific tools can still be picked.
+    const contacts = toolPickerView(plugin("Contacts"), allTools);
+    expect(contacts).toMatchObject({
       summary: "Read-only",
-      choices: [],
       note: "Contacts only has read-only tools.",
     });
+    expect(contacts.choices.map((c) => c.value)).toEqual(["all", "selected"]);
+    expect(toolPickerView(plugin("Contacts"), readOnlyTools).scope).toEqual(allTools);
+    const picked = contacts.choices.find((c) => c.value === "selected")!.scope;
+    expect(picked).toMatchObject({ kind: "selected" });
+    expect(toolPickerView(plugin("Contacts"), picked).rows.length).toBeGreaterThan(0);
     expect(toolPickerView({ ...gmail, tools: null }, allTools)).toMatchObject({
       choices: [],
       rows: [],
