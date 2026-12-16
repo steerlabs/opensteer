@@ -797,6 +797,11 @@ export function commandContinuation(request: Request): string {
 
 /** What the person said to a question the agent asked, beside each question as they saw it. */
 export function personQuestionContinuation(request: Request): string {
+  if (request.callId.startsWith("script:")) {
+    if (request.status !== "fulfilled")
+      return "The person declined the script. It did not run. Continue without it.";
+    return `The person allowed the ${request.callId.split(":")[1]} change once. To finish it, repeat the exact script and target with operationKey "${request.id}". If the approval was already used, check the current state before continuing.`;
+  }
   const { presentation, response, settlement } = request;
   if (settlement?.subjectKind === "device-needs") {
     const device = settlement.deviceName ?? "The device";

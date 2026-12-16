@@ -262,11 +262,3 @@ function storedGrant(overrides: Partial<IntegrationGrant> = {}): IntegrationGran
     ...overrides,
   });
 }
-
-it("intersects external writes with the Run access mode", async () => {
-  const { integrationAccessCeilingForRun } = await import("./effective-grants.js");
-  expect(integrationAccessCeilingForRun("approval-required")).toBe("read");
-  expect(integrationAccessCeilingForRun("auto-accept-edits")).toBe("read");
-  expect(integrationAccessCeilingForRun("auto")).toBe("read-write");
-  expect(integrationAccessCeilingForRun("full-access")).toBe("read-write");
-});

@@ -177,6 +177,67 @@ integration("device data apps as plugin tools", () => {
     }
   });
 
+  it.each(["approval-required", "auto-accept-edits"] as const)(
+    "holds the resolved Reminders call for one decision in %s",
+    async (accessMode) => {
+      const { host, caller, helper, run } = await start();
+      await run.complete();
+      await host.store.updateThreadAccessMode({
+        threadId: run.threadId,
+        requestedBy: host.ownerId,
+        accessMode,
+      });
+      const task = await dispatchCallerRun(host, caller, {
+        threadId: run.threadId,
+        key: `review-${accessMode}`,
+        title: "Reminders",
+      });
+      closers.unshift(() => task.complete());
+      const gateway = await integrationGateway(task.integrationTools);
+      closers.unshift(() => gateway.close());
+      const path = await pluginPath(gateway, "create_reminder", "create_reminder");
+      const pending = () =>
+        host.store.database
+          .selectFrom("requests")
+          .select("id")
+          .where("originatingThreadId", "=", run.threadId)
+          .where("kind", "=", "plugin.approval")
+          .where("status", "=", "pending")
+          .execute();
+      for (const optionId of ["decline", "accept"] as const) {
+        const before = helper.invocations.length;
+        const work = pluginCall(gateway, path, { title: "Pick up a book" });
+        await Promise.race([
+          waitForCondition(async () => (await pending()).length > 0),
+          work.then((result) => {
+            throw new Error(JSON.stringify(result.raw));
+          }),
+        ]);
+        const requests = await pending();
+        expect(requests).toHaveLength(1);
+        expect(helper.invocations).toHaveLength(before);
+        const requestId = requests[0]!.id;
+        await testRpcData(
+          host.origin,
+          "commands.dispatch",
+          {
+            type: "request.respond",
+            idempotencyKey: randomUUID(),
+            requestId,
+            expectedRevision: (await host.store.requests.revision(requestId))!,
+            response: { kind: "choice", optionId },
+          },
+          { headers: host.ownerHeaders },
+        );
+        const result = await work;
+        expect(helper.invocations).toHaveLength(before + Number(optionId === "accept"));
+        if (optionId === "decline") expect(JSON.stringify(result.raw)).toContain("declined");
+        expect(await pending()).toHaveLength(0);
+      }
+    },
+    60000,
+  );
+
   it("refuses a write when task mode narrows during the final Runner send lookup", async () => {
     const { host, helper, gateway, run } = await start();
     const path = await pluginPath(gateway, "create_reminder", "create_reminder");

@@ -1128,7 +1128,6 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
           connectionId: IntegrationConnectionId | null,
           requiredAccess: IntegrationAccess,
         ) => {
-          if (!integrationAccessCovers(requesterAccess.runAccess, requiredAccess)) return false;
           const connection =
             connectionId === null
               ? null
@@ -1152,7 +1151,6 @@ export class IntegrationInstallStore extends IntegrationPlatformStoreBase {
             connectionRequirement: server.connectionRequirement,
             connections: shownConnections,
             hasAccess: hasInstallationAccess,
-            runAccess: requesterAccess.runAccess,
             installationStatus: installation.status,
             requiredAccess,
             requiredConnectionId,
@@ -1552,7 +1550,6 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
       const grant = authority.execution.agentConnection?.grant;
       return tools.flatMap((tool) => {
         const write = integrationToolEffect(tool.tool.annotations) !== "read";
-        if (authority.runAccess !== "read-write" && write) return [];
         if (grant?.scope !== "selected") return [tool];
         // Each tool's own effect is intersected with what the grant allows of its target.
         const target = tool.grant.connectionId ? targets?.get(tool.grant.connectionId) : undefined;

@@ -102,6 +102,7 @@ import { z } from "zod";
 import type { RunCapabilityClaims } from "../agents/run-capability.js";
 import type { RunFileRelay } from "../agents/run-file-relay.js";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
+import type { TaskScriptReview } from "../agent-work/task-script-review.js";
 import type { RunToolContext, ToolCaller } from "../agents/tool-caller.js";
 import {
   computerAppAvailabilityDetail,
@@ -231,6 +232,7 @@ export interface ComputerAgentCaller {
  * Every callback re-checks the automation's live binding before sending a command.
  */
 export interface ComputerProgramCaller {
+  readonly script?: TaskScriptReview | undefined;
   readonly ownerUserId: UserId;
   readonly threadId: ThreadId;
   readonly bindingId: string;
@@ -244,11 +246,16 @@ export interface ComputerProgramCaller {
  * agent's direct work, which is in none.
  */
 type ComputerCaller =
-  | (ToolCaller & { readonly agent?: undefined; readonly program?: ComputerProgramCaller })
+  | (ToolCaller & {
+      readonly script?: TaskScriptReview | undefined;
+      readonly agent?: undefined;
+      readonly program?: ComputerProgramCaller;
+    })
   | {
       readonly run: null;
       readonly agentBindingId: AgentWorkBinding;
       readonly agent: ComputerAgentCaller;
+      readonly script?: undefined;
       readonly program?: undefined;
     };
 
@@ -670,12 +677,9 @@ export class DeviceService {
           operation?: string,
         ) => {
           // The owner can fix a disconnected device before agents request access.
-          // A task still sees its outstanding authorization requirement first. What keeps a
-          // device's app (a permission missing, its helper not running) comes before the task's
-          // read-only mode (pluginToolReason's order).
+          // A task still sees its outstanding authorization requirement first.
           if (
             readiness.code !== "READY" &&
-            !(readiness.code === "READ_ONLY_TASK" && computerServers.has(readiness.serverId)) &&
             !(
               input.ownerView &&
               readiness.code === "ACCESS_GRANT_REQUIRED" &&
@@ -1194,7 +1198,7 @@ export class DeviceService {
     existingTab?: ExistingNativeTab,
     facts?: Awaited<ReturnType<DeviceService["computerAccess"]>>,
   ): Promise<ReplReply> {
-    if ((!caller.run && !caller.agent) || !this.#computerUse)
+    if ((!caller.run && !caller.agent && !caller.program) || !this.#computerUse)
       throw refused("forbidden", "Computer use requires a running task.");
     try {
       return await this.#callComputerOperation(
@@ -1332,6 +1336,35 @@ export class DeviceService {
       );
     }
   }
+  // Re-resolve the actual target even for handles kept from earlier scripts.
+  async #checkScriptTarget(
+    script: TaskScriptReview,
+    connection: ComputerPlacement,
+    target: IntegrationConnectionId,
+    write: boolean,
+  ) {
+    const computer = connection.connection.computer;
+    const app = computerConnectionApp(computer);
+    const grant = integrationConnectionGrantTarget({
+      id: target,
+      deviceId: connection.deviceId,
+      computerApp: app,
+      integrationDefinitionId: connection.connection.definitionId,
+    });
+    const driver = await this.#agentDeviceDriver(connection);
+    await script.authorize(
+      AgentOperationTargetSchema.parse({
+        grant,
+        name: app
+          ? (macAppIdentityOf(app)?.bundleId ?? computerAppIdentityKey(app))
+          : connection.runnerName,
+        ...(app ? { untrustedTitle: app.displayName } : {}),
+        device: { id: connection.deviceId, name: connection.runnerName },
+      }),
+      computerApprovalGeneration(driver, computer),
+      write,
+    );
+  }
   async #callComputerOperation(
     caller: ComputerCaller,
     target: IntegrationConnectionId,
@@ -1343,7 +1376,7 @@ export class DeviceService {
     facts?: Awaited<ReturnType<DeviceService["computerAccess"]>>,
   ): Promise<ReplReply> {
     const run = caller.run;
-    if ((!run && !caller.agent) || !this.#computerUse)
+    if ((!run && !caller.agent && !caller.program) || !this.#computerUse)
       throw refused("forbidden", "Computer use requires a running task.");
     const owner = computerOwner(caller);
     const authority = this.#computerUseAuthority(caller);
@@ -1446,7 +1479,7 @@ export class DeviceService {
     // cannot read `noLaunch` would launch one, so it is refused before any frame.
     if (
       mac &&
-      caller.agent?.readOnly &&
+      (caller.agent?.readOnly || caller.script?.observing) &&
       (operation === "windows" || operation === "bind") &&
       !(await this.#deviceApps.agentSessionGuardsSupported(placement.deviceId))
     ) {
@@ -1471,6 +1504,11 @@ export class DeviceService {
           "bad_request",
           `Invalid ${operation} arguments at ${issue.path}: ${issue.message}`,
         );
+    }
+    if (caller.script && !computerObservations.has(operation)) {
+      const current = await admit(async (connection) => connection);
+      // No admission lock or lease while waiting for the person.
+      await this.#checkScriptTarget(caller.script, current, target, true);
     }
     let lease: ComputerUseLease | undefined;
     let started:
@@ -1558,6 +1596,13 @@ export class DeviceService {
             ) !== canonicalJson(scope)
           )
             throw new IntegrationAuthorizationRequiredError(callable);
+          if (caller.script)
+            await this.#checkScriptTarget(
+              caller.script,
+              connection,
+              target,
+              !computerObservations.has(operation),
+            );
           await start(connection, scope);
           return send();
         });
@@ -1583,7 +1628,8 @@ export class DeviceService {
                       currentLease,
                       authorizedTarget,
                       operation,
-                      caller.agent?.readOnly && (operation === "windows" || operation === "bind")
+                      (caller.agent?.readOnly || caller.script?.observing) &&
+                        (operation === "windows" || operation === "bind")
                         ? { ...rawArgs, noLaunch: true }
                         : rawArgs,
                       signal,
@@ -1694,7 +1740,11 @@ export class DeviceService {
       // Mac window and show the Mac's owner view, which these computers do not serve.
       const boundApp = mac ? computerConnectionApp(placement.connection.computer) : null;
       const portableApp = !existingTab && boundApp !== null && macAppIdentityOf(boundApp) === null;
-      if (operation === "bind" && (!run || portableApp))
+      // An observing script can bind a handle without changing the person's tab list.
+      if (
+        operation === "bind" &&
+        (!run || portableApp || (!existingTab && caller.script?.observing))
+      )
         return {
           value: z.json().parse(
             mac
@@ -2049,6 +2099,7 @@ export class DeviceService {
       await caller.program.recheck?.();
       request.signal.throwIfAborted();
     }
+    await caller.script?.recheck();
     const session = caller.agent;
     // A session stays on its one target, and re-admits before each command it sends.
     if (session) {
@@ -2177,6 +2228,8 @@ export class DeviceService {
             ? "This phone is no longer approved for this task. Call discover for current access."
             : "This phone is no longer approved for this task. Call computer_apps for current access.",
         );
+      if (caller.script)
+        await this.#checkScriptTarget(caller.script, connection, connectionId, false);
       const { phones } = await this.computerAppApprovals.computerUseInventory(owner);
       const installed = await this.computerAppApprovals.installedComputerApps(
         {
@@ -2332,7 +2385,11 @@ export class DeviceService {
   readonly #computerOperationSettlements = new Map<string, { runId: RunId; done: Promise<void> }>();
   readonly #replCallers = new Map<string, ComputerCaller>();
   readonly #replTargets = new Map<string, Set<string>>();
-  async runComputerCode(caller: ToolCaller, code: string, signal: AbortSignal) {
+  async runComputerCode(
+    caller: ToolCaller & { readonly script?: TaskScriptReview | undefined },
+    code: string,
+    signal: AbortSignal,
+  ) {
     const run = caller.run;
     if (!run || !(await this.computerToolEnabled(run)))
       throw refused(
@@ -2387,6 +2444,7 @@ export class DeviceService {
     const caller: ComputerCaller = {
       run: null,
       agentBindingId: program.bindingId,
+      script: program.script,
       ...(program.connectionWork ? { connectionWork: true as const } : {}),
       program,
     };

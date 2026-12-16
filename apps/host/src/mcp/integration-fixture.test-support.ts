@@ -1,4 +1,5 @@
-import type { Thread } from "@opensteer/core";
+import { minThreadAccessMode, type Thread } from "@opensteer/core";
+import type { OpensteerStore } from "@opensteer/database";
 import type { RunCapabilityClaims } from "../agents/run-capability.js";
 import type { DeviceServicesTestHarness } from "../devices/device-services.test-support.js";
 import type {
@@ -16,12 +17,14 @@ type TriggerScope = TriggerCapabilityClaims<"opensteer-trigger-integration-tools
 export function createIntegrationMcpFixture(options: {
   readonly platform: Pick<DeviceServicesTestHarness, "access" | "devices">;
   readonly publicUrl?: URL;
+  readonly store?: OpensteerStore;
   readonly runTokens: { authenticate(token: string): Promise<RunCapabilityClaims<string>> };
   readonly triggerTokens: { authenticate(token: string): Promise<TriggerScope> };
 }) {
   const devices = new DeviceToolHandlers({
     devices: options.platform.devices,
     access: options.platform.access,
+    ...(options.store ? { scripts: { store: options.store } } : {}),
   });
   const unavailable = new Proxy(
     {},
@@ -55,6 +58,23 @@ export function createIntegrationMcpFixture(options: {
       authenticate: async (token: string): Promise<AgentCaller> => {
         const run = await options.runTokens.authenticate(token).catch(() => null);
         const claims = run ?? (await options.triggerTokens.authenticate(token));
+        if (run && options.store) {
+          const thread = await options.store.getThreadForOwner(run.threadId, run.requestedBy);
+          if (!thread) throw new Error("Missing task");
+          const key = `run:${run.runId}`;
+          const { mode } = await options.store.admitExecution({
+            ownerUserId: run.requestedBy,
+            subject: { kind: "binding", bindingId: key },
+          });
+          return {
+            kind: "run",
+            key,
+            userId: run.requestedBy,
+            accessMode: minThreadAccessMode(mode, thread.accessMode),
+            thread,
+            claims: run as RunCaller["claims"],
+          };
+        }
         const thread = {
           id: claims.threadId,
 
