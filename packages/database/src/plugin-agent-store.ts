@@ -136,10 +136,19 @@ export class PluginAgentStore {
       .execute();
     const linked = await linkedPluginAccounts(
       this.database,
-      rows.filter((row) => row.askUnlisted || row.accountRules.length).map((row) => row.pluginId),
+      rows
+        .filter(
+          (row) =>
+            row.askUnlisted ||
+            row.accountRules.length ||
+            row.decision !== "allow" ||
+            row.tools.kind !== "all",
+        )
+        .map((row) => row.pluginId),
     );
     return rows.map((row) => {
-      const linkedAccounts = linked.get(row.pluginId) ?? [];
+      // Omitted means every link follows an unrestricted plugin. An empty list permits none.
+      const linkedAccounts = linked.get(row.pluginId);
       return { ...row, linkedAccounts, ...legacyPluginAccess(row, linkedAccounts) };
     });
   }

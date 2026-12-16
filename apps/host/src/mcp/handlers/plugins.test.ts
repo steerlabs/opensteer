@@ -68,6 +68,7 @@ it("counts only server tools within the installed plugin rule and the agent's gr
           decision: "allow",
           tools: { kind: "selected", names: ["list", "update", "extra"] },
           accountRules: [],
+          linkedAccounts: [],
         },
       ],
     },
@@ -126,7 +127,7 @@ it("reads exactly the editable account selection and limits each visible link to
             accountAccess: accounts,
             decision: "allow",
             tools: { kind: "all" },
-            linkedAccounts: [],
+            linkedAccounts: accounts?.map((row) => row.accountId) ?? [],
             askUnlisted: !!accounts,
             accountRules:
               accounts?.map((row) => ({

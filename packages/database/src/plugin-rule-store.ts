@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   accessRuleWidens,
   allTools,
-  decideAccess,
+  pluginAccountRule,
   OpensteerError,
   raisedBeforeEffect,
   readOnlyTools,
@@ -30,31 +30,23 @@ export const defaultPluginRules: PluginRules = {
   askUnlisted: false,
 };
 
-function accountRule(settings: PluginRules, accountId?: string): AccessRule {
-  const own = settings.accountRules.find((row) => row.accountId === accountId);
-  return {
-    decision: own?.decision ?? (settings.askUnlisted ? "ask" : settings.decision),
-    tools: own?.tools ?? settings.tools,
-  };
-}
-
 export function effectivePluginRule(settings: PluginRules, accountId?: string): AccessRule {
   if (!accountId) return { decision: settings.decision, tools: settings.tools };
-  const rule = accountRule(settings, accountId);
-  if (settings.decision === "allow" || rule.decision === "refuse") return rule;
-  return { ...rule, decision: settings.decision };
+  return pluginAccountRule(
+    settings,
+    settings.accountRules.find((row) => row.accountId === accountId),
+    settings.askUnlisted,
+  );
 }
 
 function widens(before: PluginRules, after: PluginRules) {
-  if (
-    accessRuleWidens(before, after) ||
-    (before.askUnlisted && !after.askUnlisted) ||
-    accessRuleWidens(accountRule(before), accountRule(after))
-  )
-    return true;
+  if (accessRuleWidens(before, after) || (before.askUnlisted && !after.askUnlisted)) return true;
+  // Compare saved choices under the same default too, even while the plugin is off.
+  const previous = { ...before, decision: "allow" as const };
+  const next = { ...after, decision: "allow" as const };
   return [...before.accountRules, ...after.accountRules].some(
     ({ accountId: id }) =>
-      accessRuleWidens(accountRule(before, id), accountRule(after, id)) ||
+      accessRuleWidens(effectivePluginRule(previous, id), effectivePluginRule(next, id)) ||
       accessRuleWidens(effectivePluginRule(before, id), effectivePluginRule(after, id)),
   );
 }
@@ -68,12 +60,17 @@ interface LegacyEdit {
 
 export function legacyPluginAccess(settings: PluginRules, linked: readonly string[] = []) {
   const access: PluginAgentAccess =
-    decideAccess({ rule: settings, given: allTools }).answer === "allow" ? "all" : "off";
+    settings.decision === "allow" ||
+    (settings.decision === "ask" && settings.accountRules.some((row) => row.decision === "allow"))
+      ? "all"
+      : "off";
   if (!settings.askUnlisted && !settings.accountRules.length) return { access };
   const ids = new Set([...linked, ...settings.accountRules.map((row) => row.accountId)]);
   const accountAccess: PluginAccountAccess = [];
+  const restored =
+    settings.decision === "refuse" ? { ...settings, decision: "allow" as const } : settings;
   for (const accountId of [...ids].sort()) {
-    const rule = accountRule(settings, accountId);
+    const rule = effectivePluginRule(restored, accountId);
     if (rule.decision === "allow")
       accountAccess.push({ accountId, access: rule.tools.kind === "all" ? "read-write" : "read" });
   }
@@ -94,7 +91,7 @@ function olderEdit(before: PluginRules, edit: LegacyEdit, linked: readonly strin
       }),
     );
   const decision =
-    current.access === edit.access ? before.decision : edit.access === "all" ? "allow" : "refuse";
+    edit.access === "off" ? "refuse" : current.access === "all" ? before.decision : "allow";
   const next = edit.accountAccess;
   if (next === undefined || isDeepStrictEqual(current.accountAccess ?? null, next))
     return { ...before, decision };
@@ -132,7 +129,11 @@ function olderEdit(before: PluginRules, edit: LegacyEdit, linked: readonly strin
 }
 
 type PluginChange = Extract<AccessSetCommand["change"], { kind: "plugin" }>;
-function changeRule(before: PluginRules, { source, rule, tools }: PluginChange): PluginRules {
+async function changeRule(
+  tx: Transaction<DatabaseSchema>,
+  before: PluginRules,
+  { pluginId, source, rule, tools }: PluginChange,
+): Promise<PluginRules> {
   if (source.kind === "device")
     throw new OpensteerError({ code: "bad_request", message: "Choose an installed plugin." });
   if (source.kind === "plugin")
@@ -147,11 +148,24 @@ function changeRule(before: PluginRules, { source, rule, tools }: PluginChange):
   const decision = rule === undefined ? (own?.decision ?? null) : rule;
   if (decision !== null || tools || (own && !isDeepStrictEqual(own.tools, before.tools)))
     accountRules.push({ accountId, decision, tools: tools ?? own?.tools ?? before.tools });
+  if (before.decision === "refuse" && (rule === "allow" || rule === "ask")) {
+    // Lifting Off for this account must not restore another account's saved access.
+    const linked = (await linkedPluginAccounts(tx, [pluginId])).get(pluginId) ?? [];
+    const rows = new Map(accountRules.map((row) => [row.accountId, row]));
+    for (const id of new Set([...linked, ...rows.keys()]))
+      if (id !== accountId)
+        rows.set(id, {
+          accountId: id,
+          decision: "refuse",
+          tools: rows.get(id)?.tools ?? before.tools,
+        });
+    return { ...before, decision: "ask", accountRules: [...rows.values()] };
+  }
   return { ...before, accountRules };
 }
 
 export async function linkedPluginAccounts(database: Kysely<DatabaseSchema>, ids: string[]) {
-  const accounts = new Map<string, string[]>();
+  const accounts = new Map<string, string[]>(ids.map((id) => [id, []]));
   if (!ids.length) return accounts;
 
   const schema = await sql<{
@@ -215,7 +229,7 @@ export async function setPluginRule(
     }
     const next =
       "kind" in edit
-        ? changeRule(before, edit)
+        ? await changeRule(tx, before, edit)
         : olderEdit(
             before,
             edit,
@@ -249,7 +263,7 @@ export async function setPluginRule(
       pluginId,
       accessChanged: before.decision !== next.decision,
       narrowed: changed && widens(next, before),
-      off: next.decision !== "allow",
+      off: legacyPluginAccess(next).access === "off",
     });
     const id = "kind" in edit && edit.source.kind === "account" ? edit.source.accountId : undefined;
     return {

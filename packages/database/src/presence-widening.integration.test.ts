@@ -143,6 +143,43 @@ it("keeps newer rules on a legacy round trip and compares revisions and inherite
   expect((await read()).accountRules).toContainEqual({ accountId, decision: "allow", tools });
 });
 
+it.each(["ask", "allow"] as const)(
+  "requires presence to set one account to %s while Off",
+  async (rule) => {
+    const pluginId = await seedPlugin(db);
+    const settings = new PluginAgentStore(db);
+    await settings.setAccess(owner, pluginId, "all", undefined, [
+      { accountId: "acc_stored", access: "read" },
+    ]);
+    await settings.setAccess(owner, pluginId, "off");
+    const widens = vi.fn(async () => undefined);
+    await setPluginRule(
+      db,
+      {
+        type: "access.set",
+        idempotencyKey: randomUUID(),
+        change: {
+          kind: "plugin",
+          pluginId,
+          source: { kind: "account", accountId: "acc_chosen" },
+          rule,
+        },
+      },
+      { ownerUserId: owner, widens },
+    );
+    expect(widens).toHaveBeenCalledTimes(1);
+    expect((await settings.settings(owner)).find((row) => row.pluginId === pluginId)).toMatchObject(
+      {
+        decision: "ask",
+        accountRules: [
+          { accountId: "acc_chosen", decision: rule },
+          { accountId: "acc_stored", decision: "refuse", tools: { kind: "readOnly" } },
+        ],
+      },
+    );
+  },
+);
+
 it("compares the reviewed plugin accounts under the same lock as the write", async () => {
   const settings = new PluginAgentStore(db);
   const personal = { accountId: "acc_personal", access: "read-write" as const };

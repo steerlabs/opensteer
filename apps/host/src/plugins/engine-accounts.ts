@@ -479,7 +479,7 @@ export function engineAccounts(options: {
     access?: PluginAccountAccess,
     write = false,
     tool?: string,
-    ask?: string[],
+    ask?: PluginAccountAccess,
   ) =>
     Effect.gen(function* () {
       const target = yield* get(app);
@@ -494,7 +494,7 @@ export function engineAccounts(options: {
           return yield* Effect.fail(
             new PluginServiceError(
               "forbidden",
-              ask?.includes(current.id)
+              ask?.some((row) => row.accountId === current.id)
                 ? pluginAskMessage
                 : "No linked account is available for this operation.",
             ),

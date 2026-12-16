@@ -151,10 +151,12 @@ export class PluginToolHandlers {
       );
     const access = (id: string) => {
       const setting = limits.rules?.[id];
+      const permission = { allowed: true, ...limits };
       const configured =
-        setting && setting.decision !== "allow"
+        pluginDecision(permission, id).answer !== "allow"
           ? "off"
-          : setting?.tools.kind === "readOnly"
+          : setting?.tools.kind === "readOnly" &&
+              !accountAccess?.[id]?.some((row) => row.access === "read-write")
             ? "read-only"
             : "all";
       if (configured === "off") return configured;
@@ -310,7 +312,9 @@ export class PluginToolHandlers {
           ? {
               code: "access_denied" as const,
               message: detail.links.some(
-                (link) => link.current && limits.askAccounts?.[id]?.includes(link.account),
+                (link) =>
+                  link.current &&
+                  limits.askAccounts?.[id]?.some((row) => row.accountId === link.account),
               )
                 ? pluginAskMessage
                 : "No linked account is shared for this plugin.",

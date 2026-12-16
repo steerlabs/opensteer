@@ -296,6 +296,31 @@ function pluginOwnerApi() {
   });
 }
 
+function ownerCommandContext(): Parameters<PluginOwnerApi["command"]>[1] {
+  return {
+    session: {
+      id: createId("authSession"),
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      absoluteExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      user: {
+        id: personal.userId,
+        displayName: "Person",
+        email: "fixture@example.test",
+        emailVerified: true,
+        disabledAt: null,
+        image: null,
+      },
+    },
+    headers: {},
+    requestId: "fixture",
+    requestUrl: "/",
+    signal: new AbortController().signal,
+    surface: "canonical",
+    setHeader: () => {},
+  };
+}
+
 function pluginOwner() {
   const api = pluginOwnerApi();
   return {
@@ -3068,28 +3093,7 @@ test.each(["off", "remove", "unlink", "delete account"] as const)(
     });
     expect(pending).toMatchObject({ status: "pending" });
     const requestId = RequestIdSchema.parse(pending.requestId);
-    await api.command(changeCommand, {
-      session: {
-        id: createId("authSession"),
-        createdAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 60_000).toISOString(),
-        absoluteExpiresAt: new Date(Date.now() + 60_000).toISOString(),
-        user: {
-          id: personal.userId,
-          displayName: "Person",
-          email: "fixture@example.test",
-          emailVerified: true,
-          disabledAt: null,
-          image: null,
-        },
-      },
-      headers: {},
-      requestId: "fixture",
-      requestUrl: "/",
-      signal: new AbortController().signal,
-      surface: "canonical",
-      setHeader: () => {},
-    });
+    await api.command(changeCommand, ownerCommandContext());
     expect(await store.requests.get(requestId)).toMatchObject({
       status: "cancelled",
       cancellationReason: "plugin-interrupted",
@@ -3305,8 +3309,7 @@ test("Stop discards an execution and cancels its Request", async () => {
   ).rejects.toThrow();
 });
 
-test("account selections reach discovery, direct calls and programs before plugin setup", async () => {
-  const name = "Calendars";
+async function linkedCalendars(name: string) {
   const files = pluginFixtureFiles(1, ["api.fixture.invalid"]).map((file) =>
     file.path !== "index.ts"
       ? file
@@ -3358,6 +3361,110 @@ test("account selections reach discovery, direct calls and programs before plugi
   const shared = await link("App", { plugin: id, requirement: "shared", scope: "app" });
   const work = await link("Work");
   const personalId = await link("Personal");
+  return { installed, id, slug, link, shared, work, personalId };
+}
+
+test("an account can allow what its plugin asks about or limits to reads", async ({
+  onTestFinished,
+}) => {
+  const { id, slug, work, personalId, shared, link } = await linkedCalendars("Mailboxes");
+  onTestFinished(async () => {
+    await service.remove({ plugin: id }, ownerContext);
+  });
+  const all = { kind: "all" } as const;
+  const only = (accountId: string) =>
+    connect("full-access", "read-write", id, false, [{ accountId, access: "read-write" }]);
+  const workOnly = await only(work);
+  const personalOnly = await only(personalId);
+  const both = await connect("full-access", "everything");
+  const path = (tool: string) => `tools.${slug}.${tool}`;
+  const invoke = (caller: AgentCaller, tool: string) =>
+    call(caller, "plugin_call", { calls: { path: path(tool), input: {} } }, true);
+  await ruleFor(id, "ask", all);
+  await ruleFor(id, "allow", { kind: "selected", names: ["list"] }, work);
+  const list = await invoke(workOnly, "list");
+  expect(list, JSON.stringify(list)).toMatchObject({
+    result: { execution: { value: { ok: true, value: [work] } } },
+  });
+  expect(JSON.stringify(await invoke(personalOnly, "list"))).toMatch(/asked first/);
+  const mixed = await call(
+    both,
+    "plugin_execute",
+    {
+      namespace: `tools.${slug}`,
+      code: `await ${path("list")}({});return await ${path("write")}({});`,
+    },
+    true,
+  );
+  expect(JSON.stringify(mixed)).toMatch(/asked first/);
+  const task = await run("full-access");
+  for (const result of [
+    await call(task, "plugin_search", { namespace: slug }),
+    await call(task, "plugin_describe", { paths: [path("list"), path("write")] }, true),
+  ]) {
+    const items = result.items as { path: string; blocked?: { message: string } }[];
+    expect(items.find((item) => item.path === path("list"))).toBeDefined();
+    expect(items.find((item) => item.path === path("list"))?.blocked).toBeUndefined();
+    expect(items.find((item) => item.path === path("write"))?.blocked?.message).toMatch(
+      /asked first/,
+    );
+  }
+  await ruleFor(id, "allow", { kind: "readOnly" });
+  await ruleFor(id, "allow", all, work);
+  expect(await invoke(both, "write")).toMatchObject({
+    result: { execution: { value: { ok: true, value: [work] } } },
+  });
+  const api = pluginOwnerApi();
+  const legacy = (access: "off" | "all") =>
+    api.command(
+      { type: "plugins.access.set", pluginId: id, idempotencyKey: randomUUID(), access },
+      ownerCommandContext(),
+    );
+  await legacy("off");
+  expect(JSON.stringify(await invoke(workOnly, "write"))).not.toContain(work);
+  await legacy("all");
+  expect(await invoke(both, "write")).toMatchObject({
+    result: { execution: { value: { ok: true, value: [work] } } },
+  });
+  const third = await link("Third");
+  await legacy("off");
+  await ruleFor(id, "allow", all, personalId);
+  const view = (await pluginAccessView(database, personal.userId, null)).find(
+    (row) => row.pluginId === id,
+  )!;
+  for (const accountId of [work, personalId, third]) {
+    const decision = accountId === personalId ? "allow" : "refuse";
+    expect(
+      view.sources.find(
+        (row) => row.source.kind === "account" && row.source.accountId === accountId,
+      ),
+    ).toMatchObject({ own: decision, decision });
+  }
+  // The dynamic catalog for Personal alone has never been published. Connected
+  // discovery cannot evaluate a plugin to build a new catalog on the caller's behalf.
+  for (const caller of [task, both]) {
+    expect(await invoke(caller, "write")).toMatchObject({
+      result: { execution: { value: { ok: true, value: [personalId] } } },
+    });
+  }
+  // No user link is eligible for this call. Its app-bound account follows the plugin.
+  for (const rule of ["ask", "allow", "refuse"] as const) {
+    await ruleFor(id, rule, all);
+    const answer = await invoke(workOnly, "shared");
+    if (rule === "allow")
+      expect(answer).toMatchObject({
+        result: { execution: { value: { ok: true, value: { app: shared, user: [] } } } },
+      });
+    else {
+      expect(JSON.stringify(answer)).not.toContain(shared);
+      if (rule === "ask") expect(JSON.stringify(answer)).toMatch(/asked first/);
+    }
+  }
+}, 60000);
+
+test("account selections reach discovery, direct calls and programs before plugin setup", async () => {
+  const { installed, id, slug, link, shared, work, personalId } =
+    await linkedCalendars("Calendars");
   const selection = [
     { accountId: work, access: "read" as const },
     { accountId: personalId, access: "read-write" as const },

@@ -123,51 +123,57 @@ function engineGrantPolicy(
     approval: "client",
     apps: apps.flatMap((app): GrantApp[] => {
       const access = grants[app] ?? "all";
+      if (access === "off" || (visible && !visible.includes(app))) return [];
       const rule = rules?.[app];
-      if (
-        access === "off" ||
-        (visible && !visible.includes(app)) ||
-        (rule && rule.decision !== "allow")
-      )
-        return [];
+      const selection = accountAccess?.[app];
       const names = intersectToolNames(
         givenTools?.[app],
         rule?.tools.kind === "selected" ? rule.tools.names : undefined,
       );
       const readOnly = access === "read-only" || rule?.tools.kind === "readOnly";
-      const selection = accountAccess?.[app];
-      // A union of two entries would authorize either scope. Bind a name to the live
-      // tool first, then require the engine to enforce the query kind on that name.
-      const entry = (read: boolean): GrantApp => {
-        const tools: GrantApp["tools"] = read
-          ? names && (!toolName || !names.includes(toolName))
-            ? { kind: "selected", names: [] }
-            : { kind: "readOnly" }
-          : names
-            ? { kind: "selected", names: names.map((name) => ToolName.make(name)) }
-            : { kind: "all" };
-        const eligible = selection?.filter(
-          (row) =>
-            (read || row.access === "read-write") &&
-            (!row.tools || (toolName && row.tools.includes(toolName))),
-        );
-        return {
+      const entries: GrantApp[] = [];
+      // The app target covers only calls without user accounts. Without account
+      // overrides the same rule also covers all links, including future ones.
+      if (
+        (!rule || rule.decision === "allow") &&
+        (!readOnly || !names || (toolName && names.includes(toolName)))
+      ) {
+        entries.push({
           app,
-          tools,
-          ...(eligible
-            ? {
-                targets: [
-                  { kind: "app" as const },
-                  ...eligible.map(({ accountId }) => ({
-                    kind: "account" as const,
-                    id: AccountId.make(accountId),
-                  })),
-                ],
-              }
-            : {}),
-        };
-      };
-      return readOnly ? [entry(true)] : selection ? [entry(true), entry(false)] : [entry(false)];
+          tools: readOnly
+            ? { kind: "readOnly" }
+            : names
+              ? { kind: "selected", names: names.map((name) => ToolName.make(name)) }
+              : { kind: "all" },
+          ...(selection ? { targets: [{ kind: "app" as const }] } : {}),
+        });
+      }
+      if (!selection) return entries;
+      // Each entry must span the entire invocation. Bind any name restriction
+      // before granting a query so a name and a read ceiling stay conjunctive.
+      for (const read of [true, false]) {
+        if (!read && access === "read-only") continue;
+        const given = givenTools?.[app];
+        if (given && (!toolName || !given.includes(toolName))) continue;
+        const targets = selection
+          .filter(
+            (row) =>
+              (read || row.access === "read-write") &&
+              (!row.tools || (toolName && row.tools.includes(toolName))),
+          )
+          .map(({ accountId }) => ({ kind: "account" as const, id: AccountId.make(accountId) }));
+        if (targets.length)
+          entries.push({
+            app,
+            targets,
+            tools: read
+              ? { kind: "readOnly" }
+              : toolName
+                ? { kind: "selected", names: [ToolName.make(toolName)] }
+                : { kind: "all" },
+          });
+      }
+      return entries;
     }),
   };
 }
@@ -200,7 +206,7 @@ export function compositeBackend(
     local?: PluginHostProvider,
   ) => {
     const decision = pluginDecision(permission, app, tool);
-    if (permission.reason === "plugin-ask" || decision.answer === "ask")
+    if (decision.answer === "ask" || (!permission.allowed && permission.reason === "plugin-ask"))
       return {
         code: "access_denied" as const,
         message: pluginAskMessage,
@@ -430,7 +436,7 @@ export function compositeBackend(
             namespaces.set(app.id, app.slug);
             // The person's setting first, then what keeps a local provider.
             const blocked =
-              (permission.rules?.[app.id]?.decision === "ask"
+              (pluginDecision(permission, app.id).answer === "ask"
                 ? {
                     code: "access_denied" as const,
                     message: pluginAskMessage,

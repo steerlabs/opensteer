@@ -654,7 +654,7 @@ export const AuthorizationResultSchema = z.strictObject({
     .record(z.string(), z.object({ decision: AccessDecisionSchema, tools: ToolScopeSchema }))
     .optional(),
   givenTools: z.record(z.string(), z.array(id)).optional(),
-  askAccounts: z.record(z.string(), z.array(id)).optional(),
+  askAccounts: z.record(z.string(), PluginAccountAccessSchema).optional(),
   allowed: z.boolean(),
   reason: z
     .enum([

@@ -1554,34 +1554,33 @@ async function ownedThread(database: Kysely<DatabaseSchema>, id: ThreadId, owner
   return thread;
 }
 
-/**
- * May this admitted execution touch this concrete resource? The grant's ceiling only: the
- * owner's own approval, its access level and the Device switch are intersected by the caller.
- */
-/**
- * The person's switch on a plugin, Off or All, read here and nowhere else. Off: for every agent the
- * plugin is nothing at all (its tools, its page, its schedules, its engine's calls). All: the grant
- * and the task's mode decide, at the door, as for anything else the Home holds.
- */
+/** SQL preflight only. An allowed account can run under an Ask default.
+ * The actual tool and accounts are checked at dispatch. */
+export const pluginUnavailable = sql<boolean>`(settings.decision = 'refuse' or
+  (settings.decision = 'ask' and not settings.account_rules @> '[{"decision":"allow"}]'::jsonb))`;
+
 export function pluginsOff(database: Kysely<DatabaseSchema>, ownerId: UserId) {
   return database
-    .selectFrom("pluginAgentSettings as switch")
-    .select("switch.pluginId")
-    .where("switch.ownerUserId", "=", ownerId)
-    .where("switch.decision", "!=", "allow");
+    .selectFrom("pluginAgentSettings as settings")
+    .select("settings.pluginId")
+    .where("settings.ownerUserId", "=", ownerId)
+    .where(pluginUnavailable);
 }
-/** Whether the person left this plugin on (All); see `pluginsOff`. */
 export async function pluginOn(
   database: Kysely<DatabaseSchema>,
   ownerId: UserId,
   pluginId: string,
 ): Promise<boolean> {
   const off = await pluginsOff(database, ownerId)
-    .where("switch.pluginId", "=", pluginId)
+    .where("settings.pluginId", "=", pluginId)
     .executeTakeFirst();
   return off === undefined;
 }
 
+/**
+ * May this admitted execution touch this concrete resource? The grant's ceiling only: the
+ * owner's own approval, its access level and the Device switch are intersected by the caller.
+ */
 export function authorizeTarget(
   execution: Pick<ExecutionAuthority, "actor" | "agentConnection">,
   target: ExecutionGrantTarget,

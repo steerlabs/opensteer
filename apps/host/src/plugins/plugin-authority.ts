@@ -62,27 +62,22 @@ export function pluginAccountLimits(
   const limits = new Map<string, PluginAccountAccess>();
   const rules = new Map<string, AccessRule>();
   const given = new Map<string, string[]>();
-  const askAccounts = new Map<string, string[]>();
+  const askAccounts = new Map<string, PluginAccountAccess>();
   for (const row of settings) {
     const id = row.pluginId;
     rules.set(id, effectivePluginRule(row));
-    if (!row.askUnlisted && !row.accountRules.length) continue;
+    if (!row.linkedAccounts) continue;
     const allowed: PluginAccountAccess = [];
-    const ask: string[] = [];
-    const ids = new Set([
-      ...row.accountRules.map((account) => account.accountId),
-      ...row.linkedAccounts,
-    ]);
-    for (const accountId of ids) {
+    const ask: PluginAccountAccess = [];
+    for (const accountId of row.linkedAccounts) {
       const rule = effectivePluginRule(row, accountId);
       const { answer } = decideAccess({ rule, given: allTools });
-      if (answer === "ask") ask.push(accountId);
-      if (answer === "allow")
-        allowed.push({
-          accountId,
-          access: rule.tools.kind === "readOnly" ? "read" : "read-write",
-          ...(rule.tools.kind === "selected" ? { tools: rule.tools.names } : {}),
-        });
+      if (answer === "refuse") continue;
+      (answer === "ask" ? ask : allowed).push({
+        accountId,
+        access: rule.tools.kind === "readOnly" ? "read" : "read-write",
+        ...(rule.tools.kind === "selected" ? { tools: rule.tools.names } : {}),
+      });
     }
     limits.set(id, allowed);
     if (ask.length) askAccounts.set(id, ask);
@@ -102,13 +97,7 @@ export function pluginAccountLimits(
       if (resource.accounts) {
         limits.set(id, intersectAccountAccess(limits.get(id), resource.accounts)!);
         const ask = askAccounts.get(id);
-        if (ask)
-          askAccounts.set(
-            id,
-            ask.filter((accountId) =>
-              resource.accounts?.some((item) => item.accountId === accountId),
-            ),
-          );
+        if (ask) askAccounts.set(id, intersectAccountAccess(ask, resource.accounts)!);
       }
     }
     for (const server of coveredPluginServers(grant))
@@ -603,13 +592,10 @@ export class PluginAuthority {
       decision.accountAccess?.[input.plugin]?.some((row) => row.tools)
     )
       return { allowed: false };
-    const answers = [undefined, ...(input.userAccounts ?? [])].map((id) =>
-      pluginDecision(decision, input.plugin!, tool, id),
-    );
-    if (answers.some((answer) => answer.answer === "refuse"))
+    const { answer } = pluginDecision(decision, input.plugin, tool, input.userAccounts);
+    if (answer === "refuse")
       return { ...decision, allowed: false, reason: pluginTargetUnavailableReason };
-    if (answers.some((answer) => answer.answer === "ask"))
-      return { ...decision, allowed: false, reason: "plugin-ask" };
+    if (answer === "ask") return { ...decision, allowed: false, reason: "plugin-ask" };
     return decision;
   }
   async #decide(
@@ -714,7 +700,9 @@ export class PluginAuthority {
     const serverComponent = part &&
       partDeployment && { id: part.alias, deployment: partDeployment };
     const settingId = aliases.find((part) => part.alias === input.plugin)?.id ?? input.plugin;
-    const ask = settings.some((row) => row.pluginId === settingId && row.decision === "ask");
+    const ask = settings.some(
+      (row) => row.pluginId === settingId && row.decision === "ask" && row.access === "off",
+    );
     const denied = { allowed: false, grants, ...(ask ? { reason: "plugin-ask" as const } : {}) };
 
     if (input.caller === pluginOwnerId) {

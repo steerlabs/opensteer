@@ -126,6 +126,21 @@ export function deviceThingDecision(
   return kind === "shared-input" ? "ask" : apps;
 }
 
+/** A plugin supplies defaults to its user accounts. Refusing the plugin stops all of them. */
+export function pluginAccountRule(
+  plugin: AccessRule,
+  own: { readonly decision: AccessDecision | null; readonly tools?: ToolScope } | undefined,
+  askUnlisted: boolean,
+): AccessRule {
+  return {
+    decision:
+      plugin.decision === "refuse"
+        ? "refuse"
+        : (own?.decision ?? (askUnlisted ? "ask" : plugin.decision)),
+    tools: own?.tools ?? plugin.tools,
+  };
+}
+
 export type AccessAnswer = AccessDecision;
 /** Why, in the order it is decided. The first two are the agent's own limits, never the person's. */
 export type AccessReason = "not-given" | "agent-tools" | "rule" | "tools";

@@ -718,7 +718,7 @@ export async function sandboxScreen(
             })),
       webhooks: detail.webhooks.slice(0, 50).map(webhookView),
       backgroundUnavailable:
-        settingsOf?.decision === "ask"
+        settingsOf?.decision === "ask" && settingsOf.access === "off"
           ? `${pluginAskMessage} Its schedules, webhooks and workflows cannot run.`
           : settingsOf?.access === "off"
             ? "This plugin is off. Its schedules, webhooks and workflows cannot run."

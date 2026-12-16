@@ -3,6 +3,7 @@ import {
   allTools,
   decideAccess,
   pluginGrantResource,
+  pluginAccountRule,
   toolScopeOf,
   OpensteerError,
   minThreadAccessMode,
@@ -188,6 +189,8 @@ export function admitPluginSchedule(
           "settings.author",
           "settings.decision",
           "settings.tools",
+          "settings.accountRules",
+          "settings.askUnlisted",
         ])
         .where("plugin.id", "=", input.pluginId)
         .where("plugin.ownerId", "=", ownerId)
@@ -195,14 +198,30 @@ export function admitPluginSchedule(
         .executeTakeFirst();
       const grant = execution.agentConnection?.grant;
       const resource = grant && pluginGrantResource(grant, target(input.pluginId).target);
+      if (!plugin || plugin.sandbox?.deploymentId !== input.deploymentId) return "decline";
+      const rule = { decision: plugin.decision ?? "allow", tools: plugin.tools ?? allTools };
+      const tool = { name: input.tool, readOnly: false };
+      const given = resource ? toolScopeOf(resource.access, resource.tools) : allTools;
+      // The scheduler resolves the final set of linked accounts at dispatch.
       if (
-        !plugin ||
-        plugin.sandbox?.deploymentId !== input.deploymentId ||
-        decideAccess({
-          rule: { decision: plugin.decision ?? "allow", tools: plugin.tools ?? allTools },
-          given: resource ? toolScopeOf(resource.access, resource.tools) : allTools,
-          tool: { name: input.tool, readOnly: false },
-        }).answer !== "allow"
+        decideAccess({ rule, given, tool }).answer !== "allow" &&
+        !plugin.accountRules?.some((own) => {
+          const account = resource?.accounts?.find((row) => row.accountId === own.accountId);
+          if (
+            resource?.accounts &&
+            (!account ||
+              account.access === "read" ||
+              (account.tools && !account.tools.includes(input.tool)))
+          )
+            return false;
+          return (
+            decideAccess({
+              rule: pluginAccountRule(rule, own, plugin.askUnlisted ?? false),
+              given,
+              tool,
+            }).answer === "allow"
+          );
+        })
       )
         return "decline";
 

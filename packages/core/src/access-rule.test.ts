@@ -6,6 +6,7 @@ import {
   decideAccess,
   deviceReachRule,
   deviceThingDecision,
+  pluginAccountRule,
   DeviceRulesSchema,
   readOnlyTools,
   toolScopeOf,
@@ -56,6 +57,31 @@ describe("tools a rule covers", () => {
     expect(toolScopeOf("read-write")).toEqual(allTools);
     expect(toolScopeOf("read", null)).toEqual(readOnlyTools);
     expect(toolScopeOf("read-write", [])).toEqual(only());
+  });
+});
+
+describe("plugin account defaults", () => {
+  const choices = [null, "allow", "ask", "refuse"] as const;
+  const scopes = [allTools, readOnlyTools, only("events.find")];
+  it.each([
+    ["allow", false, ["allow", "allow", "ask", "refuse"]],
+    ["allow", true, ["ask", "allow", "ask", "refuse"]],
+    ["ask", false, ["ask", "allow", "ask", "refuse"]],
+    ["ask", true, ["ask", "allow", "ask", "refuse"]],
+    ["refuse", false, ["refuse", "refuse", "refuse", "refuse"]],
+    ["refuse", true, ["refuse", "refuse", "refuse", "refuse"]],
+  ] as const)("resolves %s with askUnlisted %s", (decision, askUnlisted, answers) => {
+    for (const tools of scopes)
+      for (const [i, own] of choices.entries())
+        for (const scope of [undefined, ...scopes]) {
+          const account = { decision: own, ...(scope ? { tools: scope } : {}) };
+          const expected = { decision: answers[i], tools: scope ?? tools };
+          expect(pluginAccountRule({ decision, tools }, account, askUnlisted)).toEqual(expected);
+          if (!own && !scope)
+            expect(pluginAccountRule({ decision, tools }, undefined, askUnlisted)).toEqual(
+              expected,
+            );
+        }
   });
 });
 
