@@ -779,13 +779,18 @@ return { found, described, refused };`,
       status: "pending",
     });
 
+    helper.grants.contacts = "granted";
+    helper.grants["full-disk-access"] = "granted";
+    helper.grants.automation = "granted";
     const messagesPath = await pluginPath(gateway, "query_messages", "query_messages");
     const before = helper.invocations.length;
-    const implicit = await host.runtime.pluginTools!.handlers().plugin_call!({
-      caller,
-      operationKey: "trigger-messages",
-      input: { calls: { path: messagesPath, input: {} } },
-    });
+    const query = () =>
+      host.runtime.pluginTools!.handlers().plugin_call!({
+        caller,
+        operationKey: "trigger-messages",
+        input: { calls: { path: messagesPath, input: { sql: "SELECT 1" } } },
+      });
+    const implicit = await query();
     expect(implicit).toMatchObject({
       status: "pending",
       requestId: asked.requestId,
@@ -841,6 +846,28 @@ return { found, described, refused };`,
           .executeTakeFirst(),
       ).toBeUndefined();
     }
+    const requestId = asked.requestId!;
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "request.command.approve",
+        requestId,
+        idempotencyKey: randomUUID(),
+        expectedRevision: (await host.store.requests.revision(requestId))!,
+      },
+      { headers: host.ownerHeaders },
+    );
+    expect((await host.store.requests.get(requestId))?.status).toBe("fulfilled");
+    const rows = { columns: ["guid"], rows: [["chat-1"]], truncated: false };
+    helper.answer = () => rows;
+    expect(helper.invocations).toHaveLength(before);
+    const resumed = await query();
+    expect(resumed, JSON.stringify(resumed)).toMatchObject({
+      status: "completed",
+      result: { execution: { value: { ok: true, value: rows } } },
+    });
+    expect(helper.invocations.slice(before)).toMatchObject([{ operation: "query_messages" }]);
   }, 240_000);
 });
 
