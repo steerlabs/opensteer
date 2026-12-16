@@ -35,9 +35,9 @@ import { useDeviceGrantFollowUps } from "./thread-device-access-action.js";
 import {
   AgentEngine,
   AgentFolds,
-  AgentMark,
   AgentElapsed,
   AgentProgressScope,
+  SubagentMark,
   WorkflowPhases,
 } from "./subagent-rows.js";
 import { readableMarkdown } from "./references/readable-markdown.js";
@@ -345,7 +345,7 @@ function PaneBody({
         {card.title}
       </h2>
       <p className="subagent-pane__meta">
-        <AgentMark card={card} />
+        <SubagentMark card={card} />
         <span className="subagent-pane__word" data-tone={card.tone}>
           {card.word}
         </span>

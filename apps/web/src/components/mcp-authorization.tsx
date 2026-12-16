@@ -604,7 +604,7 @@ function ConsentForm({
         {heading.mark ? (
           <AgentMark
             identity={{ ...identity, initial: Array.from(heading.title)[0] ?? "A" }}
-            large
+            size={44}
           />
         ) : null}
         <ConsentHeading embedded={embedded} title={heading.title} />

@@ -817,6 +817,58 @@
 .task-mark--quiet {
   opacity: 0.6;
 }
+
+/* A connected agent's mark (`AgentMark`): its logo or initial on a round plate, at the size its
+   caller names, so it stands beside a task's mark at that mark's size. A page's heading holds it
+   as a tile. Only these rules size it: no row, bar or header resizes it. */
+.agent-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-full);
+  background: var(--sheen) var(--surface-raised);
+  box-shadow: var(--edge-plate);
+  color: var(--text-soft);
+  font-weight: var(--weight-strong);
+}
+.agent-mark--16 {
+  width: 16px;
+  height: 16px;
+  font-size: var(--text-3xs);
+}
+.agent-mark--20 {
+  width: 20px;
+  height: 20px;
+  font-size: var(--text-2xs);
+}
+.agent-mark--36 {
+  width: 36px;
+  height: 36px;
+  font-size: var(--text-md);
+}
+.agent-mark--44 {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-md);
+  font-size: var(--display-sm);
+}
+.agent-mark--16 > .provider-logo {
+  width: 10px;
+  height: 10px;
+}
+.agent-mark--20 > .provider-logo {
+  width: 12px;
+  height: 12px;
+}
+.agent-mark--36 > .provider-logo {
+  width: 18px;
+  height: 18px;
+}
+.agent-mark--44 > .provider-logo {
+  width: 24px;
+  height: 24px;
+}
 .task-state {
   position: relative;
   display: inline-grid;
@@ -3611,6 +3663,11 @@
   box-shadow: 0 0 0 2px var(--ground);
 }
 
+/* An agent's mark is round, so the ground cut around it is round too. */
+.start-tile__task--agent {
+  border-radius: var(--radius-full);
+}
+
 .start-tile__count {
   position: absolute;
   right: -6px;
@@ -5351,24 +5408,6 @@ html[data-row-sorting] * {
 }
 
 /* ---- A connected agent's view: its head, its days, its bar, its requests ---- */
-
-/* The agent's mark stands where a task's mark does, round, in the ring a working task wears. */
-.conv-header__mark > .agent-mark.card__row-glyph {
-  width: 20px;
-  height: 20px;
-  border: 1px solid var(--rim-plate);
-  border-radius: var(--radius-full);
-  background: var(--sheen) var(--surface-raised);
-  box-shadow: var(--edge-plate);
-  color: var(--text-soft);
-  font-size: var(--text-2xs);
-  font-weight: var(--weight-strong);
-}
-
-.conv-header__mark > .agent-mark .provider-logo {
-  width: 12px;
-  height: 12px;
-}
 
 .conv-header__distinction {
   margin-left: var(--space-6);

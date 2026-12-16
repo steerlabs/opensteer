@@ -13,7 +13,7 @@ import {
 import { useConnectedAgents, useHostSelector } from "@opensteer/client/react";
 import { workOwnerKey, type AgentConnectionId, type WorkOwner } from "@opensteer/core";
 import { useOptionalShell, useShell } from "../app-shell.js";
-import { AgentMark } from "../settings/agent-mark.js";
+import { AgentMark, type AgentMarkSize } from "../settings/agent-mark.js";
 import {
   TaskMark,
   TaskBadge,
@@ -89,7 +89,8 @@ export const OccupantMarks = memo(function OccupantMarks({
    * them acts here, as the place's bar says it (`placeAgents`).
    */
   readonly places?: readonly string[];
-  readonly size: TaskMarkSize;
+  /** A task's mark and an agent's beside it, at one size. */
+  readonly size: TaskMarkSize & AgentMarkSize;
 }) {
   const listed = occupants;
   if (listed.length === 0) return null;
@@ -107,6 +108,7 @@ export const OccupantMarks = memo(function OccupantMarks({
             onOpen={onOpen}
             placeTitle={placeTitle}
             places={places}
+            size={size}
           />
         ) : (
           <OccupantMark
@@ -184,7 +186,7 @@ function OccupantOverflow({
                     onOpen(owner);
                   }}
                 >
-                  <AgentMark identity={agent} />
+                  <AgentMark identity={agent} size={16} />
                   <span className="picker__label">{agent.name}</span>
                   {acting ? <TaskState state="working" /> : null}
                 </button>
@@ -307,7 +309,7 @@ function useLingering(acting: boolean): boolean {
 /** A connected agent's mark alone, by its connection: what a start tile wears while it is there. */
 export function AgentOccupantGlyph({ connectionId }: { readonly connectionId: string }) {
   const agent = useAgentNames(true)(connectionId);
-  return <AgentMark identity={agent} />;
+  return <AgentMark identity={agent} size={16} />;
 }
 
 /** A connected agent in a place: its mark, ringed while it acts; pressing it opens its view. */
@@ -318,6 +320,7 @@ function AgentOccupantMark({
   onOpen,
   placeTitle,
   places,
+  size,
 }: {
   readonly acting: boolean;
   readonly connectionId: AgentConnectionId;
@@ -325,6 +328,7 @@ function AgentOccupantMark({
   readonly onOpen: (owner: WorkOwner) => void;
   readonly placeTitle: string;
   readonly places: readonly string[];
+  readonly size: AgentMarkSize;
 }) {
   const acting = useActsHere(connectionId, places, held);
   const lingering = useLingering(acting);
@@ -345,7 +349,7 @@ function AgentOccupantMark({
       type="button"
     >
       <span className="occupant-mark__mark">
-        <AgentMark identity={agent} />
+        <AgentMark identity={agent} size={size} />
         {acting || lingering ? <WorkingRing settling={!acting} /> : null}
       </span>
     </button>

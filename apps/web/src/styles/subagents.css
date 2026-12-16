@@ -156,7 +156,7 @@ a.agent-step__head:hover .agent-step__title {
 
 /* The mark: the engine's glyph in the trace's own quiet ink, and one status
    dot cut out of the ground. A finished subagent has no dot. */
-.agent-mark {
+.subagent-mark {
   position: relative;
   display: grid;
   place-items: center;
@@ -165,17 +165,17 @@ a.agent-step__head:hover .agent-step__title {
   color: var(--muted-dim);
 }
 
-.agent-mark > svg,
-.agent-mark > .icon {
+.subagent-mark > svg,
+.subagent-mark > .icon {
   width: 13.5px;
   height: 13.5px;
 }
 
-.agent-mark[data-dot="working"] {
+.subagent-mark[data-dot="working"] {
   color: var(--ember-dim);
 }
 
-.agent-mark__dot {
+.subagent-mark__dot {
   position: absolute;
   right: -2.5px;
   bottom: -2px;
@@ -186,33 +186,33 @@ a.agent-step__head:hover .agent-step__title {
 }
 
 /* A dot is the card's state, not motion: what is under way shimmers on its second line. */
-[data-dot="working"] > .agent-mark__dot {
+[data-dot="working"] > .subagent-mark__dot {
   background: var(--ember);
 }
 
-[data-dot="needs"] > .agent-mark__dot {
+[data-dot="needs"] > .subagent-mark__dot {
   background: var(--amber);
 }
 
-[data-dot="waiting"] > .agent-mark__dot {
+[data-dot="waiting"] > .subagent-mark__dot {
   background: var(--ground);
   box-shadow:
     0 0 0 2px var(--ground),
     inset 0 0 0 1.5px var(--muted);
 }
 
-[data-dot="failed"] > .agent-mark__dot {
+[data-dot="failed"] > .subagent-mark__dot {
   background: var(--red);
 }
 
-[data-dot="stopped"] > .agent-mark__dot {
+[data-dot="stopped"] > .subagent-mark__dot {
   width: 6px;
   height: 6px;
   border-radius: 1.5px;
   background: var(--muted);
 }
 
-[data-dot="last-known"] > .agent-mark__dot {
+[data-dot="last-known"] > .subagent-mark__dot {
   background: var(--ground);
   box-shadow:
     0 0 0 2px var(--ground),

@@ -50,7 +50,7 @@ export function AgentRowContent({
   return (
     <>
       <span className="agent-row__mark">
-        <AgentMark identity={identity} />
+        <AgentMark identity={identity} size={36} />
         {working ? <WorkingRing /> : null}
       </span>
       <span className="agent-row__text">

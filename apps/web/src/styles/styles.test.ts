@@ -102,3 +102,30 @@ test("pane and split resize styles lock cursor and disable pointer-events across
     /\.is-resizing-split\s+:is\(\.sidebar__header,\s*\.sidebar__footer,\s*\.side-section,\s*\.app-shell__main,\s*iframe,\s*webview\)\s*\{[^}]*pointer-events:\s*none\s*!important/u,
   );
 });
+
+/**
+ * A connected agent's mark draws itself whole at the size its caller names (`AgentMark`): only its
+ * own rules style it, so no row, bar or header resizes it, and a new place that shows it never
+ * inherits another place's size (a Settings row's 34px tile once spilled out of a 26px tab mark).
+ */
+test("an agent's mark is styled by its own rules alone, at every size it comes in", () => {
+  const root = fileURLToPath(new URL(".", import.meta.url));
+  const rules = readdirSync(root)
+    .filter((file) => file.endsWith(".css"))
+    .flatMap((file) => {
+      const css = readFileSync(join(root, file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+      return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].flatMap(([, selectors, body]) =>
+        selectors!.split(",").map((selector) => ({ selector: selector.trim(), body: body! })),
+      );
+    })
+    .filter(({ selector }) => /\.agent-mark\b/u.test(selector));
+  const foreign = rules
+    .map(({ selector }) => selector)
+    .filter((selector) => !/^\.agent-mark(?:--\d+)?(?: > \.provider-logo)?$/u.test(selector));
+  expect(foreign).toEqual([]);
+  for (const size of [16, 20, 36, 44]) {
+    const body = rules.find(({ selector }) => selector === `.agent-mark--${size}`)?.body ?? "";
+    expect(body).toMatch(new RegExp(`(?:^|;)\\s*width:\\s*${size}px`, "u"));
+    expect(body).toMatch(new RegExp(`(?:^|;)\\s*height:\\s*${size}px`, "u"));
+  }
+});
