@@ -31,16 +31,16 @@ are separate choices. A link request opens the plugin's current account review.
 Connecting the account from **Plugins** also completes the request. Linking
 keeps the agent's existing access limits.
 
-Under **Agent access**, each user account can be **Off**, **Read only** or
-**Read and write**. All accounts are included by default. Once you choose
-individual accounts, newly linked accounts stay off until you include them.
-A connected agent can have a narrower selection. Delegated work keeps the
-limits of both the parent and the delegate. Access follows the saved account
-when you rename or reconnect it. Check the provider identity when reconnecting.
+Each account has its own setting: **Allow**, **Ask first** or **Don't allow**,
+with all its tools, read-only tools or specific ones. See
+[What agents can use](what-agents-can-use.md). A connected agent can be given
+less. Delegated work keeps the limits of both the parent and the delegate.
+Access follows the saved account when you rename or reconnect it. Check the
+provider identity when reconnecting.
 
-These controls apply to accounts a plugin uses on your behalf. A plugin can
-also have its own account or run a separate server. The plugin switch governs
-those. A device's data accounts are shared through the device's controls.
+These settings apply to accounts a plugin uses on your behalf. A plugin can
+also have its own account or run a server on one of your computers. A server
+runs only where **Run tasks here** is on.
 
 ## Updating an existing Home
 

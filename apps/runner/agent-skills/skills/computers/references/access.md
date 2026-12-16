@@ -1,6 +1,6 @@
 # Computer access and refusals
 
-`computer_list` includes access-off devices without granting SSH. For an online disabled switch or `device-access-off`, call `access_request` (`ask: { kind: "computer", computerId, access }` with `access`: `browser`|`apps`|`files`, and a `reason`). Never request for `device-offline` or re-ask after Not now in this task. Fulfillment resumes in a new Run with rebuilt routes.
+`computer_list` includes devices agents can't use, without granting SSH. Where the person set files and commands to Ask first, the first refused `ssh` or `sftp` asks them by itself and says so. Wait for that answer: it resumes in a new Run with rebuilt routes. Don't allow, and No access for the whole device, send no request. Never ask about an offline device, and don't ask again after Not now in this task.
 
 ## macOS Full Disk Access
 

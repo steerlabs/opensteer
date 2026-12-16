@@ -34,6 +34,6 @@ Underlying reasons, and what to ask the person:
 - `trust-required`, `developer-mode-required`, `setup-required`, `permission-required`, `helper-unavailable`: finish setup in Opensteer on the named Mac
 - `driver-update-required`: update Opensteer on the named Mac
 - `paused`, `protected`: resume the phone or leave the protected screen
-- `access-off`: allow Apps (`access_request` kind `computer`, once)
+- `access-off`: the person set this phone to No access or its screen to Don’t allow; say so and don’t ask
 
 One task holds a phone at a time: call `await p.release()` when done. On `outcome-unknown`, observe first; on ended-before-sent, nothing ran (rebind/observe). Sensitive screens may omit picture/tree — say what you could not see.
