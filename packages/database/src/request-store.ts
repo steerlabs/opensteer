@@ -827,7 +827,10 @@ export class RequestStore {
       .selectAll()
       .where("id", "=", id)
       .executeTakeFirst();
-    return row ? requestFromRow(row) : null;
+    if (!row) return null;
+    const request = requestFromRow(row);
+    await refreshAccessAudience(this.#database, [request]);
+    return request;
   }
   async revision(id: RequestId): Promise<string | null> {
     const row = await this.#database

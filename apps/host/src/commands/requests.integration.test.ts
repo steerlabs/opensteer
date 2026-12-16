@@ -279,7 +279,7 @@ describeStore("command Requests at the Home", (it) => {
   it("asks through the command door and applies just Calendar from the phone", async ({
     storeFixture,
   }) => {
-    const { ask, approve, target, store } = await accessFixture(storeFixture);
+    const { ask, approve, target, store, f } = await accessFixture(storeFixture);
     const proposal = await ask("first");
     expect(proposal?.status).toBe("pending");
     expect((await store.requests.get(proposal!.requestId))?.command).toMatchObject({
@@ -289,6 +289,25 @@ describeStore("command Requests at the Home", (it) => {
       alsoCovers: [],
       agentReason: "Find a free hour",
     });
+    const connections = new AgentConnectionStore(storeFixture.database);
+    const other = await connections.create({
+      userId: f.userId,
+      label: "Claude Code",
+      clientName: "Fixture",
+      accessMode: "full-access",
+      resource: "https://home.test/mcp",
+      expiresAt: new Date(Date.now() + 60 * 60_000),
+      grant: { scope: "everything" },
+    });
+    await connections.connect(other.id, { accessHash: randomUUID() });
+    expect((await store.requests.get(proposal!.requestId))?.command?.alsoCovers).toEqual([
+      "Claude Code",
+    ]);
+    const shown = await store.requests.referenceForOwner({
+      ownerId: f.userId,
+      requestId: proposal!.requestId,
+    });
+    expect(shown?.request.command?.alsoCovers).toEqual(["Claude Code"]);
     expect(await approve(proposal!.requestId, {})).toMatchObject({ status: "done" });
     expect(await ask("next")).toBeNull();
   });
