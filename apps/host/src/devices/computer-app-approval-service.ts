@@ -643,12 +643,17 @@ export class ComputerAppApprovalService {
     return mutation.connection;
   }
 
-  async accessChanged(owner: UserId, narrowed: readonly RemovedDeviceComputerApp[]) {
+  /**
+   * Ends what a narrower rule no longer allows. A program on a plugin of the device stops at once,
+   * unless the device was turned off (`ended`): that already ended its call in flight, with the
+   * answer the device gave, and refuses the next.
+   */
+  async accessChanged(owner: UserId, narrowed: readonly RemovedDeviceComputerApp[], ended = false) {
     await endComputerUseSessions(this.#computerUse, this.#definitions, narrowed);
     for (const row of narrowed) {
       if (isPhoneDisplayDefinitionId(row.definitionId))
         await this.#onInputAccessWithdrawn(row.deviceId);
-      else if (row.definitionId !== computerUseDefinitionId)
+      else if (!ended && row.definitionId !== computerUseDefinitionId)
         await this.#onPluginNarrowed?.(owner, row.connectionId);
     }
     this.#onConnectionsChanged();

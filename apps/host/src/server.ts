@@ -477,9 +477,11 @@ export interface HostServerDependencies {
   readonly personReads?: (reads: import("./mcp/handlers/commands.js").OwnerStateReads) => void;
   /** Hands the agents' command door the owner's commands it runs for an admitted agent. */
   readonly accessCommand?: (run: AccessCommand) => void;
+  /** `ended`: the device was turned off, which already ended its work with its own answer. */
   readonly deviceRulesChanged?: (
     owner: UserId,
     narrowed: DeviceAccessEffects["narrowed"],
+    ended: boolean,
   ) => Promise<void>;
   readonly ownerCommands?: (run: import("./commands/owner-commands.js").OwnerCommandRun) => void;
   /** The owner's plugin API; personal Hosts only. */
@@ -3360,7 +3362,7 @@ export async function createHostServer(
     else if (a.apps && !b.apps) await dependencies.computerApps.disableAgentAccess(deviceId, true);
     if (runner && a.agents && !b.agents) dependencies.computerApps.endServerSessions(runner);
     if (a.agents !== b.agents) dependencies.wakeDispatch?.();
-    await dependencies.deviceRulesChanged?.(owner, narrowed);
+    await dependencies.deviceRulesChanged?.(owner, narrowed, a.use && !b.use);
     await dependencies.deviceAsks?.reconcileDevice(deviceId);
   }
   const accessCommand: AccessCommand = async (command, writer) => {

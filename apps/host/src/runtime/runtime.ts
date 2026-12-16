@@ -5355,8 +5355,8 @@ export async function createHostRuntime(
         accessCommand: (run) => {
           accessCommand = run;
         },
-        deviceRulesChanged: async (owner, narrowed) => {
-          await devices.computerAppApprovals.accessChanged(owner, narrowed);
+        deviceRulesChanged: async (owner, narrowed, ended) => {
+          await devices.computerAppApprovals.accessChanged(owner, narrowed, ended);
           pluginsChanged(owner);
         },
         personReads: (handlers) => {
