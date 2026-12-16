@@ -500,14 +500,17 @@ describeStore("one admission for Home commands", (it) => {
       expect(await admit(`run:${f.run.id}`, on(triggerId))).not.toBe("not_found");
     }
     // Tabs, browsers, delegations and setups no selected grant names: not there.
-    for (const command of [
-      { ...sample("tab.close"), tabIds: ["tab_missing"] },
-      { ...sample("tab.group.update"), groupId: "group_missing" },
-      { ...sample("browser.session.close"), sessionId: `bsn_${randomUUID()}` },
-      { ...sample("assignment.cancel"), assignmentId: `asg_${randomUUID()}` },
-      { ...sample("integration.computer.setup.respond"), setupRequestId: randomUUID() },
-      { ...sample("request.respond"), requestId: createId("request") },
-    ] as Command[])
+    const withInput = (type: Parameters<typeof sample>[0], input: object): Command =>
+      Object.assign(sample(type), input);
+    const ungranted: readonly Command[] = [
+      withInput("tab.close", { tabIds: ["tab_missing"] }),
+      withInput("tab.group.update", { groupId: "group_missing" }),
+      withInput("browser.session.close", { sessionId: `bsn_${randomUUID()}` }),
+      withInput("assignment.cancel", { assignmentId: `asg_${randomUUID()}` }),
+      withInput("integration.computer.setup.respond", { setupRequestId: randomUUID() }),
+      withInput("request.respond", { requestId: createId("request") }),
+    ];
+    for (const command of ungranted)
       expect([command.type, await admit(self, command)]).toEqual([command.type, "not_found"]);
     // Stop and Resume are the person's: no connection reaches them, its own included.
     for (const type of ["agent.stop", "agent.resume"] as const)

@@ -61,6 +61,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "harness.authentication.cancel": "Cancel an AI engine sign-in",
   "harness.authentication.browse": "Open an AI engine sign-in page",
   "harness.authentication.logout": "Sign out of an AI engine account",
+  "access.set": "Change what agents may use",
   "machine.access.update": "Change what agents may use on a device",
   "machine.rename": "Rename a device",
   "machine.revoke": "Remove a device",
@@ -447,6 +448,8 @@ export function commandGives(
         : "You could ask your agents to work from that conversation.";
     case "channel.connection.status.set":
       return "Its chats reach your agents again.";
+    case "access.set":
+      return "It lets agents use more than you allow now.";
     case "machine.access.update":
       return "It turns on something agents may use on this device.";
     case "personal.remoteAccess.request":

@@ -65,10 +65,11 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `harness.authentication.browse` | sign-in opened as a tab | secret | nf | nf | nf | nf | Only the sign-in client can open a live challenge. Agents use harness.authentication.begin. |
 | `harness.authentication.logout` | engine sign-in | narrow | now | ask | now | nf | ambient CLI rule stays (`server.ts:2313`) |
 
-## Devices (13)
+## Devices (14)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| `access.set` | one rule for what agents may use ← `change` (a device, its apps, its files, one app, a phone's screen, or a plugin on a device or account) vs stored | narrow / approve | now/ask | ask | now/ask | now/ask | the store compares both under the row lock |
 | `machine.access.update` | device switches ← `deviceId`\|`runnerId`, `policy` vs stored; all down/equal narrow / any up approve | narrow / approve | now/ask | ask | now/ask | nf | `server.ts:2339`; store already computes `changed` (`packages/database/src/machine-store.ts:396-400`) |
 | `machine.rename` | device ← `machineId` | preference | now | ask | now | nf | `admin-svc:545`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `machine.revoke` | device ← `machineId` (deletes its profiles) | destroy | now | ask | now | nf | `admin-svc:532`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |

@@ -293,6 +293,7 @@ import {
   ShellSessionIdSchema,
   machineAccessHistoryMaxSessions,
 } from "./shell.js";
+import { AccessSetCommandSchema, AccessSetResultSchema, AccessViewSchema } from "./access.js";
 import {
   VoiceContextInputSchema,
   VoiceEmptyResultSchema,
@@ -595,6 +596,7 @@ const AgentOperationPageSchema = z.object({
   commands: z.array(AgentCommandActivitySchema).max(100),
 });
 const otherCommandInputSchema = z.discriminatedUnion("type", [
+  AccessSetCommandSchema,
   IphoneScreenAttachCommandSchema,
   IphoneScreenDetachCommandSchema,
   ComputerViewCloseCommandSchema,
@@ -1625,6 +1627,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   harnessAuthenticationEnvelopeSchema.extend({ type: z.literal("harness.authentication.logout") }),
   harnessAuthenticationEnvelopeSchema.extend({ type: z.literal("harness.authentication.cancel") }),
   z.object({ tabId: TabIdSchema, type: z.literal("harness.authentication.browse") }),
+  AccessSetResultSchema,
   z.object({ type: z.literal("machine.revoke") }),
   z.object({ type: z.literal("machine.rename") }),
   z.object({ type: z.literal("machine.notice.dismiss") }),
@@ -2022,6 +2025,7 @@ const hostApiGroup3 = defineRpc({
   ),
   "personal.accountLink.get": declaration("GET", emptyInputSchema, PersonalAccountLinkStatusSchema),
   "plugins.overview.get": declaration("GET", z.strictObject({}), PluginsOverviewViewSchema),
+  "access.get": declaration("GET", z.strictObject({}), AccessViewSchema),
   "devices.overview.get": declaration("GET", z.strictObject({}), DevicesOverviewViewSchema),
   "plugins.installed.list": declaration(
     "GET",
@@ -2660,6 +2664,8 @@ export const hostFeatureCapabilities: Readonly<
   "command plugins.hosted.inspect": "plugin-account-access-v1",
   "command plugins.account.update": "plugin-account-access-v1",
   "command thread.place": "task-arrangement-v1",
+  "rpc access.get": "access-rules-v1",
+  "command access.set": "access-rules-v1",
 };
 
 export interface HostApiServerContext {

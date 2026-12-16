@@ -38,6 +38,8 @@ export * from "./runner-auxiliary.js";
 export * from "./rpc.js";
 export * from "./session-exchange.js";
 export * from "./shell.js";
+export * from "./access.js";
+export * from "./device-rules.js";
 export * from "./computer-view.js";
 
 export * from "./mac-window-video.js";

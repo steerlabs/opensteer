@@ -29,6 +29,7 @@ import {
   intersectResourceAccess,
   pluginGrantResource,
   intersectAccountAccess,
+  intersectToolNames,
   scopedPluginGrant,
   isAllowedConnectionPageUrl,
   isExtensionUrl,
@@ -157,6 +158,10 @@ export function grantCoverage(
     ), covering as (
       select distinct entry->>'kind' as kind, entry->>'deviceId' as device_id
       from named where entry->>'kind' in ('device', 'device-apps', 'guest-browser')
+      union
+      select 'device-files', device_id from jsonb_array_elements_text(
+        case when ${grant}->>'scope' = 'selected' then coalesce(${grant}->'files', '[]'::jsonb)
+        else '[]'::jsonb end) files(device_id)
     ), live as (
       select covering.kind, devices.id, devices.kind as device_kind
       from covering join devices on devices.id = covering.device_id
@@ -189,7 +194,7 @@ export function grantCoverage(
       'serverParts', coalesce((select jsonb_agg(jsonb_build_object(
         'pluginId', id, 'transportId', transport_id, 'access', access)) from server_parts), '[]'::jsonb),
       'devices', coalesce((select jsonb_agg(distinct id) from live), '[]'::jsonb),
-      'homes', coalesce((select jsonb_agg(id) from whole where device_kind = 'home'), '[]'::jsonb),
+      'homes', coalesce((select jsonb_agg(distinct id) from live where device_kind = 'home'), '[]'::jsonb),
       'resources', coalesce((select jsonb_agg(resource) from (
         select jsonb_build_object('kind', part.kind, 'deviceId', whole.id) as resource
         from whole cross join (values ('device-apps'), ('guest-browser')) part(kind)
@@ -303,6 +308,10 @@ export function grantAsHeld(grant: AgentGrant, coverage: unknown): HeldGrant {
     resources: [...byKey.entries()]
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
       .map(([, resource]) => resource),
+    // As with a whole `device`, never on the computer that hosts the Home, nor one that is gone.
+    ...grantedFilesOf(
+      (grant.files ?? []).filter((deviceId) => live.has(deviceId) && !homes.has(deviceId)),
+    ),
   };
 }
 
@@ -324,7 +333,15 @@ export function intersectHeldGrants(ceiling: HeldGrant, parent: HeldGrant): Held
       if (access && (!accounts || accounts.length)) {
         resources.set(
           agentGrantResourceKey(resource),
-          scopedPluginGrant(resource.target, access, accounts),
+          scopedPluginGrant(
+            resource.target,
+            access,
+            accounts,
+            intersectToolNames(
+              pluginGrantResource(ceiling, resource.target)?.tools,
+              pluginGrantResource(parent, resource.target)?.tools,
+            ),
+          ),
         );
       }
     } else if (agentGrantHolds(ceiling, resource) && agentGrantHolds(parent, resource)) {
@@ -343,7 +360,18 @@ export function intersectHeldGrants(ceiling: HeldGrant, parent: HeldGrant): Held
     tasks: ceiling.tasks && parent.tasks,
     ...(heldServers.length ? { [serverParts]: heldServers } : {}),
     resources: [...resources.values()],
+    ...grantedFilesOf(
+      [...(ceiling.files ?? []), ...(parent.files ?? [])].filter(
+        (deviceId) =>
+          agentGrantAccess(ceiling, { kind: "shell", deviceId }) !== null &&
+          agentGrantAccess(parent, { kind: "shell", deviceId }) !== null,
+      ),
+    ),
   };
+}
+
+function grantedFilesOf(deviceIds: readonly string[]) {
+  return deviceIds.length ? { files: [...new Set(deviceIds)].sort() } : {};
 }
 
 /**

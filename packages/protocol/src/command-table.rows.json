@@ -1116,6 +1116,29 @@
       }
     },
     {
+      "type": "access.set",
+      "family": "devices",
+      "governs": "one rule for what agents may use ← `change` (a device, its apps, its files, one app, a phone's screen, or a plugin on a device or account) vs stored",
+      "faces": [
+        {
+          "when": "neither the saved nor the effective rule lets an agent do or ask for more",
+          "class": "narrow",
+          "answers": { "a": "now", "b": "ask", "c": "now", "d": "now" }
+        },
+        {
+          "when": "it lets an agent do or ask for more, or that can't be ruled out",
+          "class": "approve",
+          "answers": { "a": "ask", "b": "ask", "c": "ask", "d": "ask" }
+        }
+      ],
+      "note": "the store compares both under the row lock",
+      "effect": {
+        "where": "outside",
+        "why": "access-rule-store.ts:1: the rules and what is compiled from them commit in one transaction; sessions it takes away end after it",
+        "ongoing": false
+      }
+    },
+    {
       "type": "machine.access.update",
       "family": "devices",
       "governs": "device switches ← `deviceId`|`runnerId`, `policy` vs stored; all down/equal narrow / any up approve",
@@ -4060,6 +4083,39 @@
     "ui.update platform": "Names the web interface, the only one with updates.",
     "ui.publish activate": "Selects whether the build also becomes active.",
     "ui.publish platform": "Selects the interface: a web build, or a phone interface folder.",
+    "channel.chat.create grant.files": "same class (widen-other): what the chat's work may reach",
+    "channel.chat.create grant.resources.[].accounts.[].tools": "same class (widen-other): what the chat's work may reach",
+    "channel.chat.create grant.resources.[].tools": "same class (widen-other): what the chat's work may reach",
+    "connection.authorize decision.grant.files": "same class as the approve face (widen-other); the person's screen",
+    "connection.authorize decision.grant.resources.[].accounts.[].tools": "same class as the approve face (widen-other); the person's screen",
+    "connection.authorize decision.grant.resources.[].tools": "same class as the approve face (widen-other); the person's screen",
+    "connection.token.create grant.files": "person-view: only the person creates a token connection; agents get not_found",
+    "connection.token.create grant.resources.[].accounts.[].tools": "person-view: only the person creates a token connection; agents get not_found",
+    "connection.token.create grant.resources.[].tools": "person-view: only the person creates a token connection; agents get not_found",
+    "connection.update grant.files": "stored face: a grant inside the stored one narrows, else widens; omitted on a resource that stored a list: the list is kept",
+    "connection.update grant.resources.[].accounts.[].tools": "stored face: a grant inside the stored one narrows, else widens; omitted on a resource that stored a list: the list is kept",
+    "connection.update grant.resources.[].tools": "stored face: a grant inside the stored one narrows, else widens; omitted on a resource that stored a list: the list is kept",
+    "plugins.connection.set connection.grant.files": "Affects the grant. Compare with the current grant: a longer list, or none, gives more.",
+    "plugins.connection.set connection.grant.resources.[].accounts.[].tools": "Affects the grant. Compare with the current grant: a longer list, or none, gives more.",
+    "plugins.connection.set connection.grant.resources.[].tools": "Affects the grant. Compare with the current grant: a longer list, or none, gives more.",
+    "plugins.publish connection.grant.files": "Affects the grant. Compare with the current grant: a longer list, or none, gives more.",
+    "plugins.publish connection.grant.resources.[].accounts.[].tools": "Affects the grant. Compare with the current grant: a longer list, or none, gives more.",
+    "plugins.publish connection.grant.resources.[].tools": "Affects the grant. Compare with the current grant: a longer list, or none, gives more.",
+    "plugins.access.set accountAccess.[].tools": "Affects the rule. Compare with the saved one: a longer list, or none, gives more.",
+    "plugins.access.set expectedAccountAccess.[].tools": "A precondition only. Does not grant account access.",
+    "access.set change.kind": "names what the rule is about; same stored comparison for each",
+    "access.set change.access": "stored face: compared with the saved and the effective rule of the device and everything that follows it",
+    "access.set change.reset": "stored face: clearing a refusal under it can give more",
+    "access.set change.rule": "stored face: compared with the saved and the effective rule; null is judged by what it then follows; omitted (plugins only): keeps the decision",
+    "access.set change.folders": "stored face: a folder no saved one covers gives more; omitted: keeps the saved folders",
+    "access.set change.folders.[].mode": "stored face: read-write over a folder saved as read gives more",
+    "access.set change.runTasks": "stored face: on gives more; omitted: keeps the saved choice",
+    "access.set change.app.kind": "part of the app's identity, never a level",
+    "access.set change.app.platform": "part of the app's identity, never a level",
+    "access.set change.source.kind": "names where the plugin works, never a level",
+    "access.set change.tools": "stored face: tools the saved ones do not cover, now or later, give more; omitted: keeps them",
+    "access.set change.tools.kind": "stored face: see change.tools",
+    "access.set expectedRevision": "a precondition only: changed rules refuse the edit; omitted: judged against what is saved at commit",
     "machine.access.update policy.browser": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403); omitted: keeps the stored value (machine-store.ts:360-363)",
     "machine.access.update policy.apps": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403); omitted: keeps the stored value (machine-store.ts:360-363)",
     "machine.access.update policy.agents": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts); omitted: keeps the stored value; refused off on the Home's own computer",

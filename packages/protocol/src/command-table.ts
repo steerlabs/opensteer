@@ -6,6 +6,7 @@ import {
 } from "@opensteer/core";
 import { parseHttpEndpointBaseUrl } from "@opensteer/shared/httpEndpoint";
 import type { z } from "zod";
+import { accessChangeTarget, accessTargetKey } from "./access.js";
 import {
   PluginAccessSwitchSchema,
   PluginAccountEditSchema,
@@ -145,6 +146,7 @@ export const commandResourceKinds = [
   "local-server",
   "device-plugin",
   "plugin-setting",
+  "access",
   "chat-account",
   "home",
 ] as const;
@@ -729,6 +731,18 @@ export const commandTable: CommandTable = {
     faces: one("narrow"),
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
+  },
+
+  // What agents may use
+  "access.set": {
+    family: "devices",
+    scope: "nameable",
+    // The store judges the saved and the effective authority, whatever the change names.
+    faces: two({ class: "narrow" }, { class: "approve" }),
+    face: stored,
+    governsKinds: ["access"],
+    governs: (c) => resource("access", accessTargetKey(accessChangeTarget(c.change))),
+    presence: "if-the-change-needs-it",
   },
 
   // Devices

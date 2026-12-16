@@ -20,6 +20,7 @@ import {
   agentGrantMaxResources,
   chatGrantRefusal,
   chatGrantShape,
+  intersectAccountAccess,
   connectedAgentAccessModes,
   connectionAccessModes,
   connectionModeRefusal,
@@ -555,5 +556,74 @@ describe("saved accounts in plugin grants", () => {
         ],
       }),
     ).toThrow();
+  });
+});
+
+describe("tools and files a connected agent is limited to", () => {
+  const gmail = { kind: "installed", pluginId: "gmail" } as const;
+  const id = "dev_00000000-0000-4000-8000-0000000000dd";
+  const selected = (resources: unknown[], more: Record<string, unknown> = {}) =>
+    AgentGrantSchema.parse({ scope: "selected", tasks: false, resources, ...more });
+  const plugin = (more: Record<string, unknown> = {}) => ({
+    kind: "plugin",
+    target: gmail,
+    access: "read-write",
+    ...more,
+  });
+
+  it("widens when a tool is added or the list goes, and narrows the other way", () => {
+    const one = selected([plugin({ tools: ["send"] })]);
+    const two = selected([plugin({ tools: ["send", "search"] })]);
+    const all = selected([plugin()]);
+    expect(agentGrantWidened(one, two)).toBe(true);
+    expect(agentGrantWidened(two, all)).toBe(true);
+    expect(agentGrantWidened(all, one)).toBe(false);
+    expect(agentGrantNarrowed(all, one)).toBe(true);
+    expect(agentGrantWidened(one, one)).toBe(false);
+  });
+
+  it("counts tools added on one account", () => {
+    const account = (tools?: string[]) =>
+      selected([
+        plugin({
+          accounts: [{ accountId: "acc_work", access: "read", ...(tools ? { tools } : {}) }],
+        }),
+      ]);
+    expect(agentGrantWidened(account(["search"]), account())).toBe(true);
+    expect(agentGrantWidened(account(), account(["search"]))).toBe(false);
+  });
+
+  it("intersects account tools as both limits, never either alone", () => {
+    expect(
+      intersectAccountAccess(
+        [{ accountId: "acc_work", access: "read-write", tools: ["search", "send"] }],
+        [{ accountId: "acc_work", access: "read", tools: ["send", "archive"] }],
+      ),
+    ).toEqual([{ accountId: "acc_work", access: "read", tools: ["send"] }]);
+    expect(
+      intersectAccountAccess(
+        [{ accountId: "acc_work", access: "read" }],
+        [{ accountId: "acc_work", access: "read-write", tools: ["send"] }],
+      ),
+    ).toEqual([{ accountId: "acc_work", access: "read", tools: ["send"] }]);
+  });
+
+  it("reaches a device's files by its own list, and nothing else there", () => {
+    const files = selected([], { files: [id] });
+    expect(agentGrantAccess(files, { kind: "shell", deviceId: id })).toBe("read-write");
+    expect(agentGrantAccess(files, { kind: "guest-browser", deviceId: id })).toBeNull();
+    expect(agentGrantWidened(selected([]), files)).toBe(true);
+    expect(agentGrantNarrowed(files, selected([]))).toBe(true);
+    const whole = selected([{ kind: "device", deviceId: id }]);
+    expect(agentGrantWidened(files, whole)).toBe(true);
+    expect(agentGrantNarrowed(files, whole)).toBe(false);
+  });
+
+  it("stores a grant without them exactly as before", () => {
+    expect(selected([plugin()])).toEqual({
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "plugin", target: gmail, access: "read-write" }],
+    });
   });
 });

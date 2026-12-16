@@ -27,6 +27,12 @@ export const ToolScopeSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 export type ToolScope = z.infer<typeof ToolScopeSchema>;
+/** The same scope as a client reads it: a newer Home may say more about it. */
+export const ToolScopeViewSchema: z.ZodType<ToolScope, unknown> = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("all") }),
+  z.object({ kind: z.literal("readOnly") }),
+  z.object({ kind: z.literal("selected"), names: z.array(z.string()).max(toolScopeMaxNames) }),
+]);
 
 export const allTools: ToolScope = Object.freeze({ kind: "all" });
 export const readOnlyTools: ToolScope = Object.freeze({ kind: "readOnly" });
