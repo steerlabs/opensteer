@@ -1,3 +1,5 @@
+import { applySetupRules } from "../access/setup.js";
+import type { AccessView } from "@opensteer/client/access";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { DeviceInitialAccess, MachineSummary } from "@opensteer/protocol";
 import type {
@@ -46,12 +48,14 @@ export const localEnrollmentModules = [
 export interface DeviceSetupChoice {
   readonly name: string;
   readonly access: DeviceInitialAccess;
+  readonly rules?: AccessView;
   readonly notifications: boolean;
 }
 
 export interface ThisDevice {
   readonly deploymentId: string;
   readonly hosting: boolean;
+  readonly rulesAvailable?: boolean;
   readonly membership: DeviceMembership;
   /** This Mac's own device row, once the Host lists it. */
   readonly machine: MachineSummary | null;
@@ -111,7 +115,7 @@ export function useThisDeviceLifecycle(input: {
     bridge !== null &&
     deployment !== null &&
     (hosting || (localStatus !== null && localStatus.platform !== "windows"));
-  const devicesAvailable = snapshot.devicesAvailable === true;
+  const devicesAvailable = snapshot.devicesAvailable === true || hostClient.accessRulesAvailable();
   const record = membershipRecord(localStatus);
   const enrolledRunnerId =
     !hosting && record?.state === "active" && record.enrolled === true
@@ -218,7 +222,8 @@ export function useThisDeviceLifecycle(input: {
             };
           },
           applyAccess: async (runnerId, access) => {
-            await applyDeviceAccess(hostClient, runnerId, access);
+            if (next.rules) await applySetupRules(hostClient, next.rules, runnerId);
+            else await applyDeviceAccess(hostClient, runnerId, access);
           },
         },
         { name: next.name, access: next.access, devicesAvailable, homeName, enrolledRunnerId },
@@ -228,13 +233,16 @@ export function useThisDeviceLifecycle(input: {
       if (!result.ok) {
         if (result.cause.kind !== "bind") rememberDeferredSetup(deploymentId, result.cause.kind);
         setCause(result.cause.kind === "bind" ? null : result.cause);
-        goTo(null);
+        goTo(next.rules && result.cause.kind === "failed" ? "choose" : null);
         return;
       }
       rememberDeferredSetup(deploymentId, null);
       if (next.notifications) void bridge.testNotification().catch(() => undefined);
       const macos = localStatus?.platform === "macos" && (next.access.apps || next.access.files);
-      goTo(macos ? "macos" : "ready");
+      if (next.rules) {
+        const target = next.rules.devices[0]!;
+        goTo(macos && target.access !== "none" && target.apps?.rule !== "refuse" ? "macos" : null);
+      } else goTo(macos ? "macos" : "ready");
     },
     [
       bridge,
@@ -273,6 +281,7 @@ export function useThisDeviceLifecycle(input: {
   return {
     deploymentId,
     hosting,
+    rulesAvailable: hostClient.accessRulesAvailable(),
     membership,
     machine,
     machineId,

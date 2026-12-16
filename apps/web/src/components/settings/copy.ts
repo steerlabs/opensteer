@@ -141,8 +141,8 @@ export const settingsItems: Readonly<Record<SettingsSectionId, SettingsRailItem>
  * Setup stays available at the foot of the list, outside the everyday groups. */
 export const settingsGroups = [
   { label: null, sections: ["general", "account"] },
-  { label: "Agents", sections: ["ai", "plugins", "sign-ins"] },
-  { label: "Connections", sections: ["external-agents", "messaging", "devices"] },
+  { label: "Agents", sections: ["ai", "sign-ins", "messaging"] },
+  { label: "Connections", sections: ["devices", "plugins", "external-agents"] },
 ] as const satisfies readonly { label: string | null; sections: readonly SettingsSectionId[] }[];
 
 export const settingsSections = [

@@ -57,23 +57,18 @@ export function markSetupTelemetryCompleted(deploymentId: string): void {
   }
 }
 
-/**
- * The steps that apply here, in order. First-run onboarding goes straight from
- * choosing your AI into Home; OS permissions and adding a phone are handled on
- * demand or in Settings → Set up Opensteer.
- */
-export function setupSteps(_input: {
+/** A new personal Home on the Mac that hosts it can review its rules before AI. */
+export function setupSteps(input: {
   readonly mac: boolean;
   readonly onThisComputer: boolean;
+  readonly accessRules?: boolean;
 }): readonly SetupStepId[] {
-  return ["ai"];
+  return input.mac && input.onThisComputer && input.accessRules ? ["permissions", "ai"] : ["ai"];
 }
 
 export function resumeStep(
   applicable: readonly SetupStepId[],
   remembered: SetupStepId | null,
 ): SetupStepId {
-  if (remembered === null) return applicable[0]!;
-  const from = steps.indexOf(remembered);
-  return applicable.find((step) => steps.indexOf(step) >= from) ?? applicable.at(-1)!;
+  return remembered && applicable.includes(remembered) ? remembered : applicable[0]!;
 }

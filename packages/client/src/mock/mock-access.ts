@@ -250,6 +250,28 @@ export class MockAccess {
             item.grantTarget.integrationConnectionId,
           );
   }
+  addMac(id: DeviceId, name: string) {
+    const mac = device(id, name);
+    mac.access = "none";
+    this.#view.devices.push(mac);
+    for (const plugin of this.#view.plugins) {
+      if (!mac.plugins.includes(plugin.pluginId)) continue;
+      const integrationConnectionId = "con_" + crypto.randomUUID();
+      const item: AccessPluginSourceView = {
+        source: { kind: "device", deviceId: id },
+        name,
+        grantTarget: { kind: "device-account", integrationConnectionId },
+        decision: "refuse",
+        own: null,
+        tools: allTools,
+        needs: null,
+        agents: [],
+      };
+      plugin.sources.push(item);
+      this.#ids.set(accessTargetKey(pluginSourceTarget(plugin, item)), integrationConnectionId);
+    }
+    this.#view = previewAccessChange(this.#view, { kind: "device", deviceId: id, access: "none" });
+  }
   deviceName(id: string) {
     return this.#view.devices.find((d) => d.deviceId === id)?.name;
   }

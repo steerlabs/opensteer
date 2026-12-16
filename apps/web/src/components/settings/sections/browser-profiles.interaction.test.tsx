@@ -33,7 +33,7 @@ afterEach(() => {
 
 describe("Settings → Browser profiles", () => {
   it("sits with the other browser sign-ins", async () => {
-    expect(settingsGroups[1].sections).toEqual(["ai", "plugins", "sign-ins"]);
+    expect(settingsGroups[1].sections).toEqual(["ai", "sign-ins", "messaging"]);
     const { page } = await mount();
     expect(rows(page)).toEqual(["Shopping", "Work"]);
   });

@@ -37,6 +37,8 @@ import { PasswordsSection } from "./sections/passwords.js";
 import { SetupOpensteerSection } from "./sections/setup-opensteer.js";
 import { PluginsArea } from "../plugins/plugins-area.js";
 import { DevicesSection } from "../devices/devices-page.js";
+import { DeviceRulePage } from "../access/device.js";
+import { LegacyTool } from "../access/plugins.js";
 import { DevicePage } from "../devices/device-page.js";
 import { DeviceDataToolsPage } from "../devices/device-data-tools.js";
 import { OtherDevicePage } from "../devices/other-device-page.js";
@@ -172,7 +174,7 @@ export function SettingsSectionRoute({ section }: { readonly section: SettingsRo
       break;
     case "external-agents":
       content = (
-        <Suspense fallback={<p role="status">Loading external agents…</p>}>
+        <Suspense fallback={<p role="status">Loading connected agents…</p>}>
           <ExternalAgentsSection client={hostClient} view={view} />
         </Suspense>
       );
@@ -213,7 +215,16 @@ export function SettingsSectionRoute({ section }: { readonly section: SettingsRo
           <Route index element={<DevicesSection />} />
           <Route path="other/:pluginId" element={<OtherDevicePage />} />
           <Route path=":deviceId" element={<DevicePage />} />
-          <Route path=":deviceId/tools/:connectionId" element={<DeviceDataToolsPage />} />
+          {hostClient.accessRulesAvailable?.() ? (
+            <>
+              <Route path=":deviceId/apps" element={<DeviceRulePage page="apps" />} />
+              <Route path=":deviceId/files" element={<DeviceRulePage page="files" />} />
+            </>
+          ) : null}
+          <Route
+            path=":deviceId/tools/:connectionId"
+            element={hostClient.accessRulesAvailable?.() ? <LegacyTool /> : <DeviceDataToolsPage />}
+          />
         </Routes>
       );
       break;
@@ -239,13 +250,42 @@ export function SettingsSectionRoute({ section }: { readonly section: SettingsRo
  * a way back to the list of sections sits above it.
  */
 export function SettingsPage({ children }: { readonly children: ReactNode }) {
-  const { openMobileNavigation } = useShell();
+  const { openMobileNavigation, hostClient } = useShell();
   const location = useLocation();
   const content = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
-    if (content.current && !location.hash) content.current.scrollTop = 0;
-  }, [location]);
+    const node = content.current;
+    if (!node) return;
+    const apps = location.pathname.endsWith("/apps");
+    if (location.hash && !apps) return;
+    node.scrollTop = 0;
+    if (
+      !hostClient.accessRulesAvailable?.() ||
+      !["devices", "plugins", "external-agents"].includes(location.pathname.split("/")[2] ?? "")
+    )
+      return;
+    const focus = () => {
+      if (location.hash) {
+        const row = document.getElementById(location.hash.slice(1));
+        if (row && node.contains(row)) {
+          row.querySelector<HTMLElement>("select,button")?.focus();
+          return true;
+        }
+      }
+      const heading = node.querySelector<HTMLElement>("h1");
+      if (!heading) return false;
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+      return true;
+    };
+    if (focus()) return;
+    const observer = new MutationObserver(() => {
+      if (focus()) observer.disconnect();
+    });
+    observer.observe(node, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [location, hostClient]);
 
   return (
     <div className="page settings">

@@ -1,15 +1,7 @@
-import type { DeviceInitialAccess } from "@opensteer/protocol";
-
-/**
- * "Add this Mac to Opensteer", remembered on this Mac until the account's Opensteer opens and
- * this Mac joins it as a device: the one switch the person set, for the Opensteer they chose.
- * It outlives a quit, because the main computer can be asleep for a while; it is forgotten
- * once the join is sent, or when another account signs in.
- */
+/** Continue opening the selected Home when it wakes. A saved destination is never
+ * permission to enroll the Mac or to let agents use it. */
 export interface AddThisMacWish {
   readonly deploymentId: string;
-  /** "Let agents use this Mac". */
-  readonly agents: boolean;
   readonly issuer: string;
   readonly subject: string;
 }
@@ -22,7 +14,6 @@ function readAll(): AddThisMacWish | null {
     if (!raw) return null;
     const value = JSON.parse(raw) as Partial<AddThisMacWish>;
     return typeof value.deploymentId === "string" &&
-      typeof value.agents === "boolean" &&
       typeof value.issuer === "string" &&
       typeof value.subject === "string"
       ? (value as AddThisMacWish)
@@ -38,8 +29,7 @@ export function rememberAddThisMac(wish: AddThisMacWish): void {
     globalThis.localStorage.setItem(storageKey, JSON.stringify(wish));
     memory = null;
   } catch {
-    // Without storage the wish lasts as long as this window: the join still happens once the
-    // Opensteer opens in it.
+    // Without storage the wish lasts as long as this window: the person can still wait for their main computer.
     memory = wish;
   }
 }
@@ -63,15 +53,4 @@ export function forgetAddThisMac(): void {
   } catch {
     // Nothing kept, nothing to forget.
   }
-}
-
-/**
- * What the switch means for this Mac as a device, in the access model devices already have.
- * Off: it joins with nothing agents can use, and no tasks run on it. On: exactly what joining a
- * Mac offered before — its browser, apps and files, with tasks running on it.
- */
-export function addThisMacAccess(agents: boolean): DeviceInitialAccess {
-  return agents
-    ? { apps: true, browser: true, files: true }
-    : { agents: false, apps: false, browser: false, files: false };
 }

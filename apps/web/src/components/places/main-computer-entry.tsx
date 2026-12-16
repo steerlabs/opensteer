@@ -228,8 +228,7 @@ export function CheckingAccount() {
 }
 
 /**
- * The account already has Opensteer on another computer. This Mac is added to it as a device,
- * with one choice: whether agents may use this Mac. When this Mac has its own Opensteer from
+ * Open the account’s main computer so setup can offer the choices it supports. When this Mac has its own Opensteer from
  * before accounts, the screen says first that its tasks and files stay on this Mac's disk,
  * unshown, and that nothing is deleted.
  */
@@ -250,9 +249,7 @@ export function AddThisMacScreen({
   const account = snapshot.account;
   const wish = addThisMacWish(account);
   const waiting = wish !== null && wish.deploymentId === elsewhere.deploymentId;
-  const [agents, setAgents] = useState(wish?.agents ?? false);
   const { error, pending, run } = useRun();
-  const switchId = useId();
   usePlaceChecks(bridge, true);
   const row = elsewhere.deploymentId
     ? snapshot.deployments.find(({ id }) => id === elsewhere.deploymentId)
@@ -263,7 +260,7 @@ export function AddThisMacScreen({
   // computer's name when it is known, and otherwise say "another computer", never the Opensteer.
   const computer = useComputerName(places, target);
 
-  // Added while its computer was asleep or away: it opens by itself once that computer answers.
+  // Waiting for the main computer: it opens by itself once that computer answers.
   const opening = useRef(false);
   useEffect(() => {
     if (!waiting || !reachable || !target || opening.current) return;
@@ -283,7 +280,6 @@ export function AddThisMacScreen({
       return;
     }
     rememberAddThisMac({
-      agents,
       deploymentId: target,
       issuer: account.issuer,
       subject: account.subject,
@@ -313,7 +309,7 @@ export function AddThisMacScreen({
         bare
         description={`It connects by itself when ${computer ?? "your main computer"} is back.`}
         live
-        title="This Mac is added to Opensteer"
+        title="Waiting to set up this Mac"
       >
         <div aria-live="polite" className="place-card" role="status">
           <p className="place-card__title">{away.title}</p>
@@ -337,8 +333,8 @@ export function AddThisMacScreen({
       bare
       description={
         computer
-          ? `Opensteer runs on ${computer}. This Mac becomes one of its devices.`
-          : "Your account already has Opensteer on another computer. This Mac becomes one of its devices."
+          ? `Opensteer runs on ${computer}. Choose what agents can use before adding this Mac.`
+          : "Your account already has Opensteer on another computer. Choose what agents can use before adding this Mac."
       }
       eyebrow={account.email ? <SignedInAs email={account.email} /> : undefined}
       live
@@ -354,29 +350,6 @@ export function AddThisMacScreen({
           </p>
         </div>
       ) : null}
-      <div className="desktop-entry__setup desktop-entry__switch">
-        <div className="desktop-entry__switch-words">
-          <label className="desktop-entry__switch-label" htmlFor={switchId}>
-            Let agents use this Mac
-          </label>
-          <span className="desktop-entry__switch-detail" id={`${switchId}-detail`}>
-            {agents
-              ? "Agents can use this Mac’s browser, apps and files, and run tasks here."
-              : "Off: you open Opensteer here, and agents don’t use this Mac."}{" "}
-            You can change this later in Devices.
-          </span>
-        </div>
-        <input
-          aria-describedby={`${switchId}-detail`}
-          checked={agents}
-          className="switch"
-          disabled={pending}
-          id={switchId}
-          onChange={(event) => setAgents(event.currentTarget.checked)}
-          role="switch"
-          type="checkbox"
-        />
-      </div>
       <ErrorNotice message={error} />
       <button
         className="btn btn--primary onboarding__primary"
@@ -384,7 +357,7 @@ export function AddThisMacScreen({
         onClick={add}
         type="button"
       >
-        {pending ? "Adding…" : "Add this Mac"}
+        {pending ? "Opening…" : "Continue to setup"}
       </button>
       {startNew ? <StartNewHere bridge={bridge} offer={startNew} /> : null}
       {useAnotherAccount}

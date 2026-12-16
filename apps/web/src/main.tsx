@@ -183,6 +183,7 @@ async function renderOpensteer(): Promise<void> {
               const mockHome = search.get("mock-home");
               const agentFixtures = agents ? mockConnectedAgents(agents) : null;
               const client = new MockHostClient({
+                accessRulesAvailable: search.has("mock-access"),
                 ...(cloudScene ? { portalOrigin: "https://app.opensteer.example" } : {}),
                 ...(mockHome === "server" ||
                 mockHome === "cloud" ||
@@ -350,6 +351,18 @@ async function renderOpensteer(): Promise<void> {
                 host: client.rpc,
               });
               if (!bridge) return client;
+              if (client.accessRulesAvailable()) {
+                bridge.computerUseSetupApps = async (input) => {
+                  const runnerId = client.getSnapshot().machines.find((m) => m.kind === "home")!.id;
+                  const result = await client.rpc["integration.computer.apps.installed"]({
+                    ...input,
+                    runnerId,
+                  });
+                  if (!result.ok) throw new Error(result.error.message);
+                  return result.data;
+                };
+                bridge.pickFolder = async () => ({ path: "/Users/alex/Documents" });
+              }
               if (cloud)
                 Object.assign(bridge, {
                   cloudComputerRead: () => cloud.read(),

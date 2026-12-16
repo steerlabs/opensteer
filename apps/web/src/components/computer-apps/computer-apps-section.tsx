@@ -37,7 +37,7 @@ import { act, failureWords, runRead } from "../use-action.js";
 
 import { type ComputerUseLocalActions } from "./computer-use-section.js";
 
-export function useComputerAppData(hostClient: HostClient, revision: number) {
+export function useComputerAppData(hostClient: HostClient, revision: number, enabled = true) {
   const [result, setResult] = useState<{
     readonly client: HostClient;
     readonly data: {
@@ -87,13 +87,14 @@ export function useComputerAppData(hostClient: HostClient, revision: number) {
   }, [hostClient, source]);
 
   useEffect(() => {
+    if (!enabled) return;
     source.active = true;
     void load().catch(() => undefined);
     return () => {
       source.active = false;
       source.request += 1;
     };
-  }, [load, revision, source]);
+  }, [load, revision, source, enabled]);
 
   return {
     data: result?.client === hostClient ? result.data : null,

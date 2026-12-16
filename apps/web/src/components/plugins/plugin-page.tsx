@@ -1,3 +1,6 @@
+import { PluginRules, PluginBack } from "../access/plugins.js";
+import type { Editor } from "../access/editor.js";
+import { useSearchParams } from "react-router";
 import { pluginNoPageReason, pluginOffReason } from "@opensteer/shared/appFrame";
 import { act, failureWords, readWords } from "../use-action.js";
 import { useId, useState } from "react";
@@ -91,7 +94,7 @@ function usePluginAction() {
   return { pending, error, run };
 }
 
-export function PluginPage({ pluginId }: { readonly pluginId: string }) {
+export function PluginPage({ pluginId, editor }: { readonly pluginId: string; editor?: Editor }) {
   const { hostClient } = useShell();
   const { plugin: data, error, retry } = usePlugin(hostClient, pluginId);
   const scheduled = usePluginScheduleRuns(hostClient, pluginId);
@@ -105,16 +108,36 @@ export function PluginPage({ pluginId }: { readonly pluginId: string }) {
     ) : null;
   const refused = data ? null : pluginEngineRefusal(error);
   const engine = usePluginEngine(refused);
+  const [params] = useSearchParams();
+  const target = editor?.view.plugins.find((p) => p.pluginId === pluginId);
+
   return (
     <div className="plugins-area plugin-page">
-      <Link className="plugins-back" to={pluginsPath}>
-        <Icon name="arrow-left" />
-        Plugins
-      </Link>
+      <PluginBack />
+      {editor && target && !data && error ? (
+        <>
+          <SectionHeader title={target.name} />
+          <PluginRules editor={editor} plugin={target} initial={params.get("account")} />
+        </>
+      ) : null}
       <EngineNotice engine={data ? null : engine} />
       <SettingsError message={!refused ? readWords(error) : null} />
       {data ? (
-        <PluginContent data={data} reload={retry} runs={runs} schedules={schedules} />
+        <PluginContent
+          access={
+            editor ? (
+              target ? (
+                <PluginRules editor={editor} plugin={target} initial={params.get("account")} />
+              ) : null
+            ) : (
+              <AccessSection data={data} />
+            )
+          }
+          data={data}
+          reload={retry}
+          runs={runs}
+          schedules={schedules}
+        />
       ) : !error ? (
         <LoadingRows label="Loading plugin" rows={4} />
       ) : null}
@@ -131,6 +154,7 @@ export function PluginPage({ pluginId }: { readonly pluginId: string }) {
 type WorkflowRuns = ReturnType<typeof usePluginWorkflowRuns>;
 
 function PluginContent({
+  access,
   data,
   reload,
   runs,
@@ -140,6 +164,7 @@ function PluginContent({
   readonly reload: () => void;
   readonly runs: WorkflowRuns;
   readonly schedules: React.ReactNode;
+  access: React.ReactNode;
 }) {
   const { plugin } = data;
   const status = pluginStatusView(plugin);
@@ -208,7 +233,7 @@ function PluginContent({
           onClose={() => setPageOpen(false)}
         />
       ) : null}
-      <AccessSection data={data} />
+      {access}
       <AccountsSection data={data} reload={reload} />
       <ToolsSection data={data} />
       {schedules}

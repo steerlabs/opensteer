@@ -160,8 +160,7 @@ import { useToast } from "./toast.js";
 import { presentFailure } from "./use-action.js";
 import { openAppLink } from "./apps/app-links.js";
 import { thisComputerRunnerId } from "./this-computer.js";
-import { useAddedMacJoins } from "./places/added-mac-joins.js";
-import { OnboardingCard } from "./onboarding-card.js";
+import { addThisMacWish, forgetAddThisMac } from "./places/add-this-mac.js";
 
 interface TaskStartDraft {
   readonly draftKey: string | null;
@@ -1024,9 +1023,13 @@ export function AppShell({
     snapshot,
   });
 
-  // "Add this Mac to Opensteer" already asked its one question: this Mac joins with that answer,
-  // without the device setup screen asking again.
-  const addingThisMac = useAddedMacJoins(thisDevice, deploymentAccess?.account ?? null);
+  useEffect(() => {
+    if (
+      thisDevice &&
+      addThisMacWish(deploymentAccess?.account ?? null)?.deploymentId === thisDevice.deploymentId
+    )
+      forgetAddThisMac();
+  }, [thisDevice?.deploymentId, deploymentAccess?.account]);
 
   const toggleSidebar = useCallback(() => {
     setSidebarCollapsed((collapsed) => {
@@ -1167,17 +1170,6 @@ export function AppShell({
           onConnectAgain={thisDevice.openSetup}
           unconfirmed={viewedLocalExecutionStatus?.membership?.leaveUnconfirmed === true}
         />
-      </ShellContext>
-    );
-  }
-  if (thisDevice && localBridge && addingThisMac) {
-    return (
-      <ShellContext value={shell}>
-        <OnboardingCard bare live title="Adding this Mac to Opensteer…">
-          <p className="desktop-entry__note" role="status">
-            This takes a moment.
-          </p>
-        </OnboardingCard>
       </ShellContext>
     );
   }

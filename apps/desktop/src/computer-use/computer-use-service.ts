@@ -693,6 +693,10 @@ export class ComputerUseService {
     for (const bridge of this.#bridges.values()) bridge.announceGrantsChanged();
   }
 
+  async setupApps(input: import("@opensteer/protocol").ComputerUseInstalledAppsParams) {
+    this.#assertSupported();
+    return this.#request("apps.installed", input);
+  }
   async resolveApp(app: string): Promise<ComputerUseResolvedApp> {
     this.#assertSupported();
     return (await this.#request("app.resolve", { app })).app;

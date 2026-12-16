@@ -1089,6 +1089,54 @@ export class MockPlugins {
           : { status: "idle" };
   }
 
+  /** The account and version panels for the same installed plugins shown in the access scene. */
+  seedAccessPlugins(view: import("@opensteer/protocol").AccessView["plugins"]) {
+    for (const { pluginId: id, name, sources, tools, fromDevice } of view) {
+      if (fromDevice) continue;
+      const provider = id.replace(/^plg_/u, "");
+      const version = "ver_" + provider + "_1";
+      const links = sources.flatMap(({ source, name: label }) => {
+        if (source.kind !== "account") return [];
+        this.accounts.push({ id: source.accountId, provider, label });
+        return [{ requirement: provider, account: source.accountId }];
+      });
+      const plugin = this.plugins.find((p) => p.id === id);
+      if (plugin) {
+        plugin.links = links;
+        continue;
+      }
+      this.plugins.push({
+        id,
+        name,
+        author: "catalog",
+        access: "all",
+        activeVersion: version,
+        versions: [{ id: version, createdAt: "2026-11-14T08:00:00.000Z", author: "catalog" }],
+        requirements: [
+          {
+            name: provider,
+            provider,
+            providerName: name,
+            scope: "app",
+            sites: ["https://" + provider + ".example"],
+            credential: "sealed",
+            cardinality: "many",
+          },
+        ],
+        links,
+        tools: (tools ?? []).map((t) => ({
+          name: t.name,
+          description: t.title ?? t.name,
+          readOnly: t.readOnly,
+        })),
+        skills: [],
+        schedules: [],
+        workflows: [],
+        webhooks: [],
+        hasPage: false,
+      });
+    }
+  }
   subscribeEngine(listener: (engine: PluginEngineStateView) => void) {
     this.#engineListeners.add(listener);
     return () => {

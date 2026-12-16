@@ -1,3 +1,5 @@
+import { MacSetup } from "../access/setup.js";
+
 import { useId, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
@@ -79,8 +81,27 @@ export function SetUpThisMac({
   readonly bridge: OpensteerDesktopBridge;
   readonly device: ThisDevice;
 }) {
+  const rules = device.rulesAvailable;
   if (device.step === "macos") return <MacosStep bridge={bridge} device={device} />;
   if (device.step === "ready") return <ReadyStep bridge={bridge} device={device} />;
+  if (rules)
+    return (
+      <MacSetup
+        bridge={bridge}
+        mainName={device.homeName}
+        initialName={device.choice?.name ?? device.computerName}
+        initialDraft={device.choice?.rules}
+        busy={!!device.stage}
+        notifications={device.choice?.notifications ?? true}
+        error={
+          device.cause && "detail" in device.cause
+            ? device.cause.detail || "Couldn’t save your choices. Try again."
+            : null
+        }
+        progress={{ index: 0, count: 2 }}
+        onConfirm={(choice) => void device.setUp(choice)}
+      />
+    );
   return <ChooseStep device={device} />;
 }
 
@@ -204,10 +225,15 @@ function MacosStep({
 }) {
   const { grants, reload } = useMacosGrants(bridge);
   const access = applied(device) ?? device.choice?.access ?? allOn;
-  const finish = () => device.goTo("ready");
+  const rules = device.rulesAvailable;
+  const finish = () => device.goTo(rules ? null : "ready");
   return (
     <SetupFrame
-      description="Apps and Files and commands need macOS’s permission. Each one turns green as soon as you allow it."
+      description={
+        rules
+          ? "macOS needs two permissions before agents can see and control apps on this Mac."
+          : "Apps and Files and commands need macOS’s permission. Each one turns green as soon as you allow it."
+      }
       footer={
         <SetupFooter
           action={
@@ -216,18 +242,18 @@ function MacosStep({
             </button>
           }
           onSkip={finish}
-          skipLabel="Do this later"
+          skipLabel={rules ? "Finish later in Devices" : "Do this later"}
         />
       }
       progress={{ count: 2, index: 1 }}
       stepKey="device-macos"
-      title="Let macOS allow it"
+      title={rules ? "Allow Computer Use" : "Let macOS allow it"}
     >
       <SetupList label="macOS permissions">
         <MacosPermissionRows
-          apps={access.apps}
+          apps={rules || access.apps}
           bridge={bridge}
-          files={access.files}
+          files={!rules && access.files}
           grants={grants}
           onAsked={reload}
         />

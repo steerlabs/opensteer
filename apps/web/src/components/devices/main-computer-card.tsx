@@ -49,7 +49,9 @@ export function MainComputerCard({
   row,
   home,
   main,
+  summary,
 }: {
+  readonly summary?: string | undefined;
   readonly row: DeviceScreenRow | undefined;
   readonly home: HomeKindFact;
   readonly main: MainComputerView;
@@ -59,7 +61,7 @@ export function MainComputerCard({
   // Only a main computer the Opensteer account manages can be changed: the Home says so by
   // publishing its status.
   const changeable = snapshot.mainComputer !== undefined;
-  const body = <DeviceRowContents row={row} main={main} />;
+  const body = <DeviceRowContents row={row} main={main} summary={summary} />;
   return (
     <section aria-labelledby="devices-main-title" className="devices-main">
       <div className="devices-main__inner card__row devices-row">
