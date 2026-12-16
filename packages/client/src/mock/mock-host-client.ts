@@ -162,6 +162,9 @@ import {
   answeredQuestionPreviewBytes,
   answeredQuestionWithin,
   matchModelSelection,
+  canChangeModelDuringRun,
+  queuedTaskModel,
+  sameModelSelection,
   storedModelSelection as coreStoredModelSelection,
   type AgentOperationView,
 } from "@opensteer/core";
@@ -1553,6 +1556,7 @@ interface ActiveMockRun {
 
 /** One queued message no Run has picked up yet, as the mock Host holds it. */
 interface PendingMockInput {
+  taskModel?: Pick<ThreadSummary, "harnessInstanceId" | "modelSelection">;
   body: string;
   /** Set once a person edited it while it waited; `message` already holds the edit. */
   edit?: MessageEdit;
@@ -3358,6 +3362,7 @@ async function executeMockCommand(
       }
       const result = await client.sendMessage({
         body,
+        ...(command.taskModel ? { taskModel: command.taskModel } : {}),
         ...(command.compaction ? { compaction: command.compaction } : {}),
         content: command.content,
         ...(command.freshContext !== undefined ? { freshContext: command.freshContext } : {}),
@@ -9629,8 +9634,8 @@ class MockHostState {
     if (queue.steerRunId === null || queue.steerRunId !== expectedRunId) {
       throw mockConflict("This Run cannot accept steering. Your message remains queued.");
     }
-    if (queue.items.find((item) => item.input.messageId === messageId)?.input.freshContext)
-      throw mockConflict("A fresh-context input cannot be steered.");
+    if (queue.items.find((item) => item.input.messageId === messageId)?.canSteer === false)
+      throw mockConflict("This Run cannot accept steering. Your message remains queued.");
     const item = this.takePendingInput(threadId, messageId);
     const input = ThreadInputSchema.parse({
       ...item.input,
@@ -10026,6 +10031,7 @@ class MockHostState {
       head && (head.status === "queued" || head.status === "starting" || head.status === "running")
         ? head.id
         : null;
+    const person = this.activeRuns.get(threadId)?.person;
     return ThreadInputQueueViewSchema.parse({
       threadId,
       paused: thread.inputQueuePaused,
@@ -10036,7 +10042,12 @@ class MockHostState {
         canCancel: true,
         canEdit: mockEditable(item),
         canMove: true,
-        canSteer: steerRunId !== null && !item.input.freshContext,
+        canSteer:
+          steerRunId !== null &&
+          !item.input.freshContext &&
+          (!item.taskModel ||
+            !person ||
+            sameModelSelection(person.modelSelection, queuedTaskModel(thread, item.taskModel))),
         lease: this.liveLease(item.message.id)?.view ?? null,
       })),
     });
@@ -10153,7 +10164,7 @@ class MockHostState {
       harnessInstanceId: thread.harnessInstanceId,
       id: run.id,
       providerSessionId: thread.providerSessionId ?? createId("providerSession"),
-      modelSelection: thread.modelSelection,
+      modelSelection: queuedTaskModel(thread, pending.taskModel),
       replyTarget: null,
       requestedBy: mockUserId,
       runOrdinal,
@@ -13981,9 +13992,8 @@ class MockHostState {
     const thread = this.snapshot.threads.find((item) => item.id === input.threadId);
     if (!thread) throw new Error("Thread not found.");
     if (
-      this.snapshot.runQueue.some(
-        (run) => run.threadId === input.threadId && run.status !== "queued",
-      )
+      this.snapshot.runQueue.some((run) => run.threadId === input.threadId) &&
+      !canChangeModelDuringRun(thread, input.harnessInstanceId, input.continuation !== undefined)
     )
       throw new Error("An active Run must finish before changing accounts.");
     if (
@@ -14080,6 +14090,7 @@ class MockHostState {
     input: SendMessageInput & {
       quotedMessageId?: string;
       freshContext?: boolean;
+      taskModel?: PendingMockInput["taskModel"];
       /** The sender's key, which the Host shows the sender on their message so its local copy meets it. */
       clientSendKey?: string;
     },
@@ -14090,6 +14101,32 @@ class MockHostState {
 
     let thread = this.snapshot.threads.find((item) => item.id === input.threadId);
     if (!thread) throw new Error("Thread not found.");
+
+    let taskModel: PendingMockInput["taskModel"];
+    if (thread.purpose === "task") {
+      const { harnessInstanceId, modelSelection } = thread;
+      taskModel = { harnessInstanceId, modelSelection };
+      if (input.taskModel) {
+        if (input.taskModel.harnessInstanceId !== harnessInstanceId)
+          throw mockConflict("The task's AI account changed before the message arrived.");
+        const chosen = input.taskModel.modelSelection;
+        if (!sameModelSelection(chosen, modelSelection)) {
+          const placement = resolveThreadPlacement(
+            this.snapshot.environments,
+            this.snapshot.harnesses,
+            thread,
+          );
+          const match = matchModelSelection(placement.models, chosen, "refuse");
+          if (match.kind !== "offered") throw mockConflict("This task model is unavailable.");
+          taskModel = {
+            harnessInstanceId,
+            modelSelection: coreStoredModelSelection(chosen, match.model),
+          };
+        }
+      }
+    } else if (input.taskModel) {
+      throw mockConflict("Only queued task messages can choose a model.");
+    }
 
     // As the Host does, a person's message reopens a Done task.
     if (thread.doneAt !== null) {
@@ -14204,7 +14241,12 @@ class MockHostState {
       threadId: thread.id,
       updatedAt: timestamp,
     });
-    const pending: PendingMockInput = { body, input: threadInput, message };
+    const pending: PendingMockInput = {
+      body,
+      input: threadInput,
+      message,
+      ...(taskModel ? { taskModel } : {}),
+    };
     this.generateThreadName(thread, body);
     const joining = input.freshContext ? null : this.replyInProgress(thread, message.author);
     if (joining) {

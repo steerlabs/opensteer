@@ -468,18 +468,6 @@ const exists = (path: string) =>
   );
 const read = (path: string) => readFile(path, "utf8").catch(() => undefined);
 
-function expectOpensteerServers(servers: McpServerStatus[] | undefined) {
-  expect(servers?.map(({ name }) => name).sort()).toEqual(["opensteer", "opensteer-local"]);
-  expect(servers?.find(({ name }) => name === "opensteer")).toMatchObject({
-    scope: "dynamic",
-    config: { type: "http", url: "http://127.0.0.1:9/internal/v1/mcp" },
-  });
-  const local = servers?.find(({ name }) => name === "opensteer-local");
-  expect(local?.scope).toBe("dynamic");
-  expect(local?.config).toBeUndefined();
-  expect(local?.tools?.map(({ name }) => name)).toEqual(["background_wait"]);
-}
-
 it("enforces the Opensteer runtime boundary on a personal-context Supervised task too", async () => {
   const { api, events, init, requests, servers, setup } = await runOnce({
     accessMode: "approval-required",

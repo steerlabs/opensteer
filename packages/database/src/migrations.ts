@@ -138,10 +138,11 @@ import {
 } from "./guest-tab-tombstones-migration.js";
 export const hostedPreviewMigrationName = "0207_hosted_preview";
 export const pluginAccountAccessMigrationName = "0208_plugin_account_access";
-export const pluginRulesMigrationName = "0212_plugin_rules_contract";
+export const taskMessageModelMigrationName = "0210_task_message_model";
+export const pluginRulesMigrationName = "0213_plugin_rules_contract";
 export { deviceAccessRulesMigrationName };
-export const scriptReviewMigrationName = "0213_script_review";
-export const harnessAuthRefusalMigrationName = "0210_harness_auth_refusal";
+export const scriptReviewMigrationName = "0214_script_review";
+export const harnessAuthRefusalMigrationName = "0211_harness_auth_refusal";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
@@ -1619,6 +1620,15 @@ export function migrationProvider(options?: {
                 },
               },
               [taskArrangementMigrationName]: { up: applyTaskArrangement },
+              [taskMessageModelMigrationName]: {
+                async up(database) {
+                  await sql`
+                    alter table thread_inputs add column task_model jsonb;
+                    create or replace view thread_work_inputs as
+                      select * from thread_inputs where policy in ('queue', 'steer');
+                  `.execute(database);
+                },
+              },
               [harnessAuthRefusalMigrationName]: {
                 async up(database) {
                   // Only outstanding refusals are known on upgrade. A closed

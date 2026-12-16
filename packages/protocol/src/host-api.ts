@@ -595,6 +595,7 @@ const AgentOperationPageSchema = z.object({
   /** The commands sent through the door in the same span as this page's operations, newest first. */
   commands: z.array(AgentCommandActivitySchema).max(100),
 });
+
 const otherCommandInputSchema = z.discriminatedUnion("type", [
   AccessSetCommandSchema,
   IphoneScreenAttachCommandSchema,
@@ -651,7 +652,18 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     threadId: ThreadIdSchema,
     type: z.literal("thread.icon.set"),
   }),
-  ThreadSendMessageSchema,
+  ThreadSendMessageSchema.safeExtend({
+    /** With task-message-model-v1, a queued task message keeps the choice made at Send. */
+    taskModel: z
+      .strictObject({
+        harnessInstanceId: HarnessInstanceIdSchema,
+        modelSelection: ModelSelectionSchema.omit({ nativeModelId: true }),
+      })
+      .optional(),
+  }).refine((command) => !command.taskModel || command.delivery === "queue", {
+    message: "taskModel requires queue delivery",
+    path: ["taskModel"],
+  }),
   z.strictObject({
     assignmentId: AssignmentIdSchema,
     idempotencyKey: idempotencyKeySchema,

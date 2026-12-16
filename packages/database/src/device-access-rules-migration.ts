@@ -1,7 +1,7 @@
 import { sql, type Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 
-export const deviceAccessRulesMigrationName = "0211_device_access_rules_contract";
+export const deviceAccessRulesMigrationName = "0212_device_access_rules_contract";
 
 /**
  * Folds what a device allowed into its saved rules, never giving more than it did. It is plain SQL

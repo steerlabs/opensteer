@@ -4,6 +4,7 @@ import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js
 import { lockPersonalSyncState } from "./personal-transaction.js";
 import {
   createId,
+  ModelSelectionSchema,
   type AssignmentId,
   type MessageId,
   type RunId,
@@ -261,6 +262,15 @@ async function wokenWorker(
   return {
     ...task,
     assignmentRow: assignment,
+    changeNextModel: () =>
+      s.store.updateThreadExecutionSelection({
+        threadId: task.thread.id,
+        requestedBy: s.f.userId,
+        harnessInstanceId: task.run.harnessInstanceId,
+        continuationIdentity: testContinuationIdentity,
+        idempotencyKey: "next-model",
+        modelSelection: ModelSelectionSchema.parse({ ...testModelSelection, modelId: "next" }),
+      }),
     origin,
     emitNext,
     background: () =>
@@ -591,6 +601,7 @@ describeStore("Assignment result delivery", (it) => {
       expectedRevision: (await s.store.requests.revision(request.id))!,
     });
     await worker.background();
+    await worker.changeNextModel();
     const [pending] = await s.store.requests.listPendingContinuations();
     expect(pending?.request).toMatchObject({
       id: request.id,
@@ -647,7 +658,12 @@ describeStore("Assignment result delivery", (it) => {
     const message = await s.store.enqueueThreadInput({
       requestedBy: s.f.userId,
       threadId: worker.thread.id,
+      // Sent on the original model before the picker changed, delivered afterwards.
       idempotencyKey: "background-human-follow-up",
+      taskModel: {
+        harnessInstanceId: worker.run.harnessInstanceId,
+        modelSelection: testModelSelection,
+      },
       policy: "queue",
       source: { kind: "human" },
       content: [{ type: "text", text: "Sort it by date" }],
@@ -684,12 +700,13 @@ describeStore("Assignment result delivery", (it) => {
     expect(input.state).not.toBe("cancelled");
   });
 
-  it("delivers a child's question notice and result to the early-settled assigner", async ({
+  it("delivers child questions and results to the running assigner across a model change", async ({
     storeFixture,
   }) => {
     const s = await deliveryFixture(storeFixture, "return-background-child");
     const worker = await wokenWorker(s);
     const child = await s.delegate("Follow-up task", worker.origin);
+    await worker.changeNextModel();
     expect(child.assignment).toMatchObject({ parentThreadId: worker.thread.id, status: "open" });
     const requestId = createId("request");
     await child.emit({
@@ -719,6 +736,15 @@ describeStore("Assignment result delivery", (it) => {
     await worker.background();
     if (!notice.messageId) throw new Error("The question notice has no message");
     await worker.receive(notice.messageId, "Approve the follow-up");
+    const next = await s.store.enqueueThreadInput({
+      requestedBy: s.f.userId,
+      threadId: worker.thread.id,
+      idempotencyKey: "follow-up-on-next-model",
+      policy: "queue",
+      source: { kind: "human" },
+      content: [{ type: "text", text: "Check again on the new model" }],
+    });
+    expect(next.disposition).toBe("pending");
 
     const { command } = await s.store.enqueueRunnerControl({
       type: "request.respond",
@@ -744,6 +770,13 @@ describeStore("Assignment result delivery", (it) => {
       .executeTakeFirstOrThrow();
     expect(returned.resultStatus).toBe("delivered");
     await worker.receive(returned.resultMessageId!, "The child found the answer.");
+    await expect(
+      s.database
+        .selectFrom("threadInputs")
+        .select(["state", "runId"])
+        .where("messageId", "=", next.message.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({ state: "pending", runId: null });
     expect(await worker.assignmentRow()).toMatchObject({
       status: "completed",
       resultText: "The initial answer.",

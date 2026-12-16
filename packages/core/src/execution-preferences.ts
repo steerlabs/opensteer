@@ -25,6 +25,9 @@ export const ExecutionSelectionViewSchema = z.object({
 });
 export type ExecutionSelection = z.infer<typeof ExecutionSelectionSchema>;
 
+/** A task message keeps its model on the chosen account. The task owns its computer. */
+export type TaskMessageModel = Pick<ExecutionSelection, "harnessInstanceId" | "modelSelection">;
+
 /** A provider entry includes its future models. A model entry names the canonical pair. */
 const allowedModelLimit = 500;
 export const AllowedModelsSchema = z

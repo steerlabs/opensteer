@@ -560,6 +560,38 @@ describe("Expo engine/account/model journeys", () => {
     expect(execution).not.toHaveBeenCalled();
   });
 
+  it("changes reasoning and model on the same account during a run", async () => {
+    await mount();
+    await act(async () =>
+      move({
+        ...snapshot,
+        threads: snapshot.threads.map((thread) => ({
+          ...thread,
+          purpose: "task",
+          status: "running",
+        })),
+        runQueue: [
+          { threadId: original.id, status: "running" } as HostSnapshot["runQueue"][number],
+        ],
+      }),
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLElement>('[role="adjustable"]')!
+        .dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })),
+    );
+    expect(execution).toHaveBeenCalledExactlyOnceWith(original.id, {
+      harnessInstanceId: codex.harnessInstanceId,
+      modelSelection: { ...codex.modelSelection, options: { effort: "medium" } },
+    });
+    await press(codex.models[1]!.displayName);
+    expect(execution).toHaveBeenLastCalledWith(original.id, {
+      harnessInstanceId: codex.harnessInstanceId,
+      modelSelection: expect.objectContaining({ modelId: codex.models[1]!.modelId }),
+    });
+    expect(access).not.toHaveBeenCalled();
+  });
+
   it("revalidates busy state when review confirms", async () => {
     await mount();
     await browseSecond();

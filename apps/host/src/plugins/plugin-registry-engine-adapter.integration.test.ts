@@ -34,6 +34,7 @@ import {
   hostedPreviewMigrationName,
   pluginAccountAccessMigrationName,
   taskArrangementMigrationName,
+  taskMessageModelMigrationName,
   harnessAuthRefusalMigrationName,
   deviceAccessRulesMigrationName,
   pluginRulesMigrationName,
@@ -337,6 +338,7 @@ it("migrates engine tables that predate the product tables, then installs the re
   ).toEqual([
     { migrationName: pluginAccountAccessMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskArrangementMigrationName, direction: "Up", status: "Success" },
+    { migrationName: taskMessageModelMigrationName, direction: "Up", status: "Success" },
     { migrationName: harnessAuthRefusalMigrationName, direction: "Up", status: "Success" },
   ]);
   const damaged = `app_${randomUUID()}`;

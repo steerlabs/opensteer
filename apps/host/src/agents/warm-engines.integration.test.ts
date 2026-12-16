@@ -211,6 +211,72 @@ integration("Warm engines", () => {
     };
   }
   it(
+    "keeps a running turn intact and dispatches queued task messages with their own picker settings",
+    { timeout: 120_000 },
+    async () => {
+      const release = join(await mkdtemp(join(tmpdir(), "opensteer-next-turn-")), "release");
+      const { active, captureFile, threadId } = await start("vertical", [
+        "--single-response",
+        "--unique-turns",
+        "--background-models",
+        `--hold-turn-start-file=${release}`,
+      ]);
+      const first = await active.queueMessage({ threadId, text: "First question" });
+      await waitFor(
+        async () =>
+          (await captured(captureFile)).some((line) => line.fakeTurnStartHeld !== undefined),
+        "the engine to take the first turn",
+      );
+      const high = { ...selection, options: { effort: "high" } };
+      const other = ModelSelectionSchema.parse({ ...selection, modelId: "gpt-6-luna" });
+      try {
+        await active.updateThreadExecution(threadId, high);
+        // The second send sat in a client outbox while the user picked a third model.
+        const taskModel = { harnessInstanceId: active.harnessInstanceId, modelSelection: high };
+        await active.updateThreadExecution(threadId, other);
+        const second = await active.api["commands.dispatch"]({
+          type: "thread.sendMessage",
+          content: [{ type: "text", text: "Second question" }],
+          delivery: "queue",
+          idempotencyKey: randomUUID(),
+          threadId,
+          taskModel,
+        });
+        expect(second).toMatchObject({ ok: true, data: { type: "thread.sendMessage", run: null } });
+        const third = await active.queueMessage({ threadId, text: "Third question" });
+        expect(third.runId).toBeNull();
+        expect((await runRow(active, first.runId!)).status).toMatch(/starting|running/u);
+      } finally {
+        await writeFile(release, "");
+      }
+      const runs = () =>
+        active.host.store.database
+          .selectFrom("runs")
+          .select(["modelSelection", "providerSessionId", "status"])
+          .where("threadId", "=", threadId)
+          .orderBy("runOrdinal")
+          .execute();
+      await waitFor(async () => (await runs()).length === 3, "the third turn to start");
+      await waitFor(
+        async () => (await runs()).every((run) => run.status === "completed"),
+        "all three turns to complete",
+      );
+      const finished = await runs();
+      expect(finished.map((run) => run.modelSelection)).toEqual([selection, high, other]);
+      expect(new Set(finished.map((run) => run.providerSessionId)).size).toBe(1);
+      const conversation = await codexThreadOf(active, threadId);
+      const turns = (await captured(captureFile)).filter(
+        (line) => line.method === "turn/start" && line.params?.threadId === conversation,
+      );
+      expect(turns.map((turn) => turn.params)).toMatchObject([
+        { model: selection.modelId, effort: "low" },
+        { model: high.modelId, effort: "high" },
+        { model: other.modelId, effort: "low" },
+      ]);
+    },
+  );
+
+  it(
     "filters a disabled loose skill through Host dispatch and retires the warm engine",
     {
       timeout: 120_000,
@@ -1018,6 +1084,7 @@ integration("Warm engines", () => {
 
 /** What the fake engines recorded: each turn's process, its token, each cleanup. */
 interface Captured {
+  readonly fakeTurnStartHeld?: string;
   readonly params?: {
     readonly additionalContext?: Readonly<Record<string, unknown>>;
     readonly threadId?: string;

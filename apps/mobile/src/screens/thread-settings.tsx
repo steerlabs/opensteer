@@ -25,7 +25,11 @@ import {
 } from "@opensteer/client/host";
 import { useHostSnapshot } from "@opensteer/client/react";
 import { voiceAccountEligible, voiceHistoryMode } from "@opensteer/client/voice";
-import type { ModelSelection, ThreadAccessMode } from "@opensteer/core";
+import {
+  canChangeModelDuringRun,
+  type ModelSelection,
+  type ThreadAccessMode,
+} from "@opensteer/core";
 import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -337,6 +341,18 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
       };
       const startsFresh = !canContinueThreadOnPlacement(live.thread, placement);
       const accessReason = accessModeUnavailableReason(live.thread.accessMode, placement);
+      if (
+        runningHere(props.hostClient, props.threadId) &&
+        (accessReason !== null ||
+          !canChangeModelDuringRun(
+            live.thread,
+            placement.harnessInstanceId,
+            startsFresh || reviewed !== undefined,
+          ))
+      ) {
+        setFailure("Finish the current run before switching accounts or starting fresh.");
+        return;
+      }
       if ((startsFresh || accessReason !== null) && reviewed === undefined) {
         setReview({
           change,
@@ -619,7 +635,7 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
         picker.step.kind === "conversation" && currentPlacement !== null ? (
           <View style={styles.freshStart}>
             <SecondaryButton
-              disabled={disabledReason !== null}
+              disabled={disabledReason !== null || props.hasRun}
               label={`Start fresh with ${currentPlacement.engineName}`}
               onPress={startFresh}
             />
@@ -688,7 +704,7 @@ interface ExecutionSwitchReview {
   readonly expectedSelection: ExecutionSelection;
 }
 
-/** A Run that has not finished is what a switch has to wait for. */
+/** Recheck at confirmation because the task may have started while the sheet was open. */
 function runningHere(client: HostClient, threadId: string): boolean {
   return (client.getThreadTranscript(threadId)?.getSnapshot().runQueue.length ?? 0) > 0;
 }
