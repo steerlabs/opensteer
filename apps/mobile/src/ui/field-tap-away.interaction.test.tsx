@@ -17,6 +17,7 @@ interface LayerProps {
   readonly onStartShouldSetResponder?: (event: Touch) => boolean;
   readonly onTouchCancel?: (event: Touch) => void;
   readonly onTouchEnd?: (event: Touch) => void;
+  readonly onTouchMove?: (event: Touch) => void;
 }
 
 interface Touch {
@@ -167,6 +168,29 @@ it("keeps focus through a scroll, a drag, a long press and a second finger", () 
   tap(layer, touch(100, 200, 4_000, { touches: 2 }), touch(100, 200, 4_100, { touches: 1 }));
 
   expect(editor.release).not.toHaveBeenCalled();
+});
+
+it("keeps focus for a drag that comes back where it started, on content that does not scroll", () => {
+  const editor = field(composer);
+  nativeFieldFocused(editor);
+  const layer = render();
+
+  expect(layer.onStartShouldSetResponder?.(touch(100, 200, 1_000, { touches: 1 }))).toBe(false);
+  layer.onTouchMove?.(touch(100, 260, 1_050, { touches: 1 }));
+  layer.onTouchMove?.(touch(100, 202, 1_100, { touches: 1 }));
+  layer.onTouchEnd?.(touch(100, 202, 1_150));
+
+  // A second finger joins and lifts first, leaving the first to end alone.
+  expect(layer.onStartShouldSetResponder?.(touch(100, 200, 2_000, { touches: 1 }))).toBe(false);
+  layer.onTouchMove?.(touch(100, 200, 2_050, { touches: 2 }));
+  layer.onTouchEnd?.(touch(100, 200, 2_100));
+
+  // A finger that wavers within the slop still taps.
+  expect(layer.onStartShouldSetResponder?.(touch(100, 200, 3_000, { touches: 1 }))).toBe(false);
+  layer.onTouchMove?.(touch(104, 206, 3_050, { touches: 1 }));
+  layer.onTouchEnd?.(touch(103, 204, 3_100));
+
+  expect(editor.release).toHaveBeenCalledTimes(1);
 });
 
 it("does nothing without a software keyboard or a focused native field", () => {

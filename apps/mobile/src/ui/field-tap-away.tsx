@@ -47,6 +47,15 @@ function AndroidFieldTapAway(props: { readonly children: ReactNode }): ReactNode
       tap.current = { field, x: pageX, y: pageY, at: timestamp };
     return false;
   };
+  // A finger that once drifted past the slop, or was joined by another, dragged or pinched,
+  // wherever it ends: content that does not scroll never takes such a touch back.
+  const moved = (event: GestureResponderEvent): void => {
+    const started = tap.current;
+    if (started === null) return;
+    const { pageX, pageY, touches } = event.nativeEvent;
+    if (touches.length > 1 || Math.hypot(pageX - started.x, pageY - started.y) > tapSlop)
+      tap.current = null;
+  };
   const ended = (event: GestureResponderEvent): void => {
     const started = tap.current;
     tap.current = null;
@@ -70,6 +79,7 @@ function AndroidFieldTapAway(props: { readonly children: ReactNode }): ReactNode
         tap.current = null;
       }}
       onTouchEnd={ended}
+      onTouchMove={moved}
       style={styles.fill}
     >
       {props.children}
