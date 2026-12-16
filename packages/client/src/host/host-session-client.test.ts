@@ -1515,7 +1515,7 @@ describe("mutation session fencing", () => {
   });
 
   it.each([true, false])(
-    "sends the queued model only to a Host that supports it (support %s)",
+    "sends a saved message's model only to a Host that accepts it (accepted %s)",
     async (supported) => {
       const host = new MockPersonalHost();
       const sends: Record<string, unknown>[] = [];

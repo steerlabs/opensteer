@@ -1903,7 +1903,7 @@ const ThreadView = memo(function ThreadView({
                       usageAlternative ? (
                         <button
                           className="usage-notice__action"
-                          disabled={updatingExecution || !canRespond || threadRunQueue.length > 0}
+                          disabled={updatingExecution || !canRespond}
                           onClick={() => {
                             void applyExecution(
                               recoverySelection(usageAlternative, thread.modelSelection),

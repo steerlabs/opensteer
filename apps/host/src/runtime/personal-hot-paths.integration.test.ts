@@ -335,6 +335,8 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * What agents may use is saved as rules: Home startup compiles its own computer's rules once (thirteen
  * statements, its apps' rows, its policy and the asks they answer), and grant reads carry named tools and
  * files. No other path adds a statement.
+ * A task's choice of account and model applies from its next Run: the dispatch pass names the
+ * thread's account for a Run not yet started, and idle compaction passes over a task that starts fresh.
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",

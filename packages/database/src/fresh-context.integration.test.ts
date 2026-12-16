@@ -8,7 +8,6 @@ import {
   testModelSelection,
   type StoreFixture,
 } from "./store.integration.test-support.js";
-import { ensureSelectedProviderSession } from "./thread-inbox.js";
 
 async function complete(f: StoreFixture, runId: RunId) {
   const run = await f.database
@@ -211,12 +210,14 @@ describeStore("fresh model context", (it) => {
       const selected = await f.store.getThreadForOwner(prior.thread.id, prior.userId);
       expect(selected!.providerSessionId).not.toBe(prior.run.providerSessionId);
       expect(claimed?.command.id).toBe(fresh.command.id);
-      // Audience rotation also creates a new session, so it must reconstruct from the boundary.
+      // Audience rotation also creates a new session, so it must reconstruct from the boundary:
+      // the next Run starts a new one for a session whose personal context differs from its own.
       await f.database
-        .transaction()
-        .execute((tx) =>
-          ensureSelectedProviderSession(tx, prior.thread, { personalContext: false }),
-        );
+        .updateTable("providerSessions")
+        .set({ personalContext: false })
+        .where("threadId", "=", prior.thread.id)
+        .where("active", "=", true)
+        .execute();
       const next = await f.enqueueHumanTrigger({
         content: [{ type: "text", text: "Continue" }],
         idempotencyKey: "after-rotation",

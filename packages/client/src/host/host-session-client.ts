@@ -1430,6 +1430,7 @@ export class HttpHostClient {
   }
 
   #withoutUnsupportedFields(command: HostApiCommandInput): HostApiCommandInput {
+    // Only a message a 0.1.942 app saved carries it: a Host from before it would refuse it.
     if (
       command.type === "thread.sendMessage" &&
       command.taskModel &&

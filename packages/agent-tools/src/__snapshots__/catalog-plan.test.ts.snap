@@ -4213,7 +4213,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Set a task's AI account or model with values copied from opensteer_ai_account_list; a refused choice has no substitute. Its access mode stays. continuation confirms a known native-session switch.",
+    "description": "Set a task's AI account or model with values copied from opensteer_ai_account_list; a refused choice has no substitute. Its access mode stays. It applies from the task's next turn. continuation confirms a known native-session switch.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

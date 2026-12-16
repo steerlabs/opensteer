@@ -199,7 +199,10 @@ export const HostCapabilitySchema = z.enum([
   "thread-titles-v1",
   /** `thread.sendMessage` and `voice.start` accept the sender's `origin`. */
   "message-origin-v1",
-  /** Task messages can carry the model and options the person chose at Send. */
+  /**
+   * `thread.sendMessage` accepts `taskModel`. Only 0.1.942 apps write it; later Hosts accept and
+   * ignore it, so a message one of them saved still sends. A client strips it otherwise.
+   */
   "task-message-model-v1",
 
   "task-marks-v1",

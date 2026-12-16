@@ -779,7 +779,7 @@ describe("the command table", () => {
     ).toBe(bashWithSecretTypeText);
   });
 
-  it("reserves the task picker choice for a person's queued message", async () => {
+  it("still accepts the retired task picker choice on an app's queued message only", async () => {
     const { parseCommandArguments } = await import("./command-arguments.js");
     const { command } = sampleCommand("thread.sendMessage");
     const chosen = {

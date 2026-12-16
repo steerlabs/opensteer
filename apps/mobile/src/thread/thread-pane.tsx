@@ -1286,10 +1286,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     ],
   );
 
-  const threadRuns = useMemo(
-    () => threadDetail.runQueue.filter((run) => run.threadId === threadId),
-    [threadDetail.runQueue, threadId],
-  );
   const workLine = workView?.line ?? null;
   const indicator = useMemo(
     () =>
@@ -1928,7 +1924,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   hostClient={hostClient}
                   modelHold={settingsDisabledReason({
                     canRespond,
-                    hasRun: threadRuns.length > 0,
                     mutationOwner,
                     kind: "thread",
                     thread,
@@ -2041,7 +2036,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   // been dismissed — has to close both doors, not just that one.
                   settingsDisabledReason={settingsDisabledReason({
                     canRespond,
-                    hasRun: threadRuns.length > 0,
                     mutationOwner,
                     kind: "thread",
                     thread,

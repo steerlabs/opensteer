@@ -16,7 +16,6 @@ export type SettingsGuardInput =
   | { readonly canRespond: boolean; readonly kind: "draft" }
   | {
       readonly canRespond: boolean;
-      readonly hasRun: boolean;
       readonly kind: "thread";
       readonly mutationOwner: ThreadMutationOwner | null;
       readonly thread: ThreadSummary;
@@ -38,9 +37,8 @@ export function settingsDisabledReason(input: SettingsGuardInput): string | null
     case null:
       break;
   }
-  return input.hasRun && input.thread.purpose !== "task"
-    ? "Finish the current run before changing thread settings."
-    : null;
+  // A reply in progress keeps its settings; a change applies from the next one.
+  return null;
 }
 
 export interface ModelRow {

@@ -163,8 +163,6 @@ import {
   answeredQuestionPreviewBytes,
   answeredQuestionWithin,
   matchModelSelection,
-  canChangeModelDuringRun,
-  queuedTaskModel,
   sameModelSelection,
   storedModelSelection as coreStoredModelSelection,
   type AgentOperationView,
@@ -415,6 +413,7 @@ import type { NativeViewerSource } from "../host/surfaces.js";
 import { threadStopTarget } from "../host/thread-activity.js";
 import {
   resolveThreadPlacement,
+  canContinueThreadOnPlacement,
   threadPlacementOptions,
   type ThreadPlacementOption,
 } from "../host/thread-placement.js";
@@ -1557,7 +1556,6 @@ interface ActiveMockRun {
 
 /** One queued message no Run has picked up yet, as the mock Host holds it. */
 interface PendingMockInput {
-  taskModel?: Pick<ThreadSummary, "harnessInstanceId" | "modelSelection">;
   body: string;
   /** Set once a person edited it while it waited; `message` already holds the edit. */
   edit?: MessageEdit;
@@ -3363,7 +3361,6 @@ async function executeMockCommand(
       }
       const result = await client.sendMessage({
         body,
-        ...(command.taskModel ? { taskModel: command.taskModel } : {}),
         ...(command.compaction ? { compaction: command.compaction } : {}),
         content: command.content,
         ...(command.freshContext !== undefined ? { freshContext: command.freshContext } : {}),
@@ -7976,6 +7973,8 @@ class MockHostState {
   private readonly integrations = createInitialIntegrationState(mockUserId);
   readonly chrome: MockChromeSignIns;
   private readonly nextRunOrdinals = new Map<string, number>();
+  /** Tasks whose next Run starts a new session, as Start fresh asked. */
+  private readonly freshStarts = new Set<string>();
   /** Queued messages per Thread in send order; a Run's seed is never here. */
   private readonly threadInputQueues = new Map<string, PendingMockInput[]>();
   /**
@@ -10051,12 +10050,14 @@ class MockHostState {
         canCancel: true,
         canEdit: mockEditable(item),
         canMove: true,
+        // As the Host does, the person's message joins only a reply on the task's choice.
         canSteer:
           steerRunId !== null &&
           !item.input.freshContext &&
-          (!item.taskModel ||
-            !person ||
-            sameModelSelection(person.modelSelection, queuedTaskModel(thread, item.taskModel))),
+          (!person ||
+            (person.harnessInstanceId === thread.harnessInstanceId &&
+              person.accessMode === thread.accessMode &&
+              sameModelSelection(person.modelSelection, thread.modelSelection))),
         lease: this.liveLease(item.message.id)?.view ?? null,
       })),
     });
@@ -10133,7 +10134,18 @@ class MockHostState {
     readonly message: Message;
     readonly run: Run;
   } {
-    if (pending.input.freshContext) {
+    const placement = resolveThreadPlacement(this.snapshot.environments, this.snapshot.harnesses, {
+      environmentId: thread.environmentId,
+      harnessInstanceId: thread.harnessInstanceId,
+    });
+    // As the Host does, the Run applies the task's choice as it starts: its session carries on
+    // unless a fresh start was asked for or the chosen account cannot continue it.
+    const startsFresh = this.freshStarts.delete(thread.id);
+    if (
+      pending.input.freshContext ||
+      startsFresh ||
+      !canContinueThreadOnPlacement(thread, placement)
+    ) {
       thread = {
         ...thread,
         providerSessionId: createId("providerSession"),
@@ -10151,10 +10163,6 @@ class MockHostState {
     };
     const runOrdinal = this.nextRunOrdinals.get(thread.id) ?? 0;
     this.nextRunOrdinals.set(thread.id, runOrdinal + 1);
-    const placement = resolveThreadPlacement(this.snapshot.environments, this.snapshot.harnesses, {
-      environmentId: thread.environmentId,
-      harnessInstanceId: thread.harnessInstanceId,
-    });
     const message: Message = MessageSchema.parse({ ...pending.message, runId: run.id });
     const input: ThreadInput = ThreadInputSchema.parse({
       ...pending.input,
@@ -10173,7 +10181,7 @@ class MockHostState {
       harnessInstanceId: thread.harnessInstanceId,
       id: run.id,
       providerSessionId: thread.providerSessionId ?? createId("providerSession"),
-      modelSelection: queuedTaskModel(thread, pending.taskModel),
+      modelSelection: thread.modelSelection,
       replyTarget: null,
       requestedBy: mockUserId,
       runOrdinal,
@@ -14000,11 +14008,7 @@ class MockHostState {
   ): Promise<ThreadSummary> {
     const thread = this.snapshot.threads.find((item) => item.id === input.threadId);
     if (!thread) throw new Error("Thread not found.");
-    if (
-      this.snapshot.runQueue.some((run) => run.threadId === input.threadId) &&
-      !canChangeModelDuringRun(thread, input.harnessInstanceId, input.continuation !== undefined)
-    )
-      throw new Error("An active Run must finish before changing accounts.");
+    // As the Host does, a choice never waits for a reply in progress: it applies from the next.
     if (
       input.continuation &&
       input.continuation.expectedProviderSessionId !== thread.providerSessionId
@@ -14030,15 +14034,14 @@ class MockHostState {
     );
     if (incompatible && !input.continuation)
       throw new Error("Review this account change before continuing.");
+    // A confirmed end of a session that could continue is a fresh start; the session itself
+    // changes only when the next Run starts, so picking back loses nothing.
+    if (input.continuation && !incompatible) this.freshStarts.add(thread.id);
     const harness = this.snapshot.harnesses.find((item) => item.id === input.harnessInstanceId);
     const updated: ThreadSummary = {
       ...thread,
       harnessInstanceId: input.harnessInstanceId,
       harnessLabel: harness?.name ?? thread.harnessLabel,
-      providerSessionId: input.continuation
-        ? createId("providerSession")
-        : thread.providerSessionId,
-      continuationIdentity: input.continuation ? null : thread.continuationIdentity,
       modelLabel: model.displayName,
       modelSelection: storedModelSelection(input.modelSelection, model),
       updatedAt: this.now().toISOString(),
@@ -14099,7 +14102,6 @@ class MockHostState {
     input: SendMessageInput & {
       quotedMessageId?: string;
       freshContext?: boolean;
-      taskModel?: PendingMockInput["taskModel"];
       /** The sender's key, which the Host shows the sender on their message so its local copy meets it. */
       clientSendKey?: string;
     },
@@ -14110,32 +14112,6 @@ class MockHostState {
 
     let thread = this.snapshot.threads.find((item) => item.id === input.threadId);
     if (!thread) throw new Error("Thread not found.");
-
-    let taskModel: PendingMockInput["taskModel"];
-    if (thread.purpose === "task") {
-      const { harnessInstanceId, modelSelection } = thread;
-      taskModel = { harnessInstanceId, modelSelection };
-      if (input.taskModel) {
-        if (input.taskModel.harnessInstanceId !== harnessInstanceId)
-          throw mockConflict("The task's AI account changed before the message arrived.");
-        const chosen = input.taskModel.modelSelection;
-        if (!sameModelSelection(chosen, modelSelection)) {
-          const placement = resolveThreadPlacement(
-            this.snapshot.environments,
-            this.snapshot.harnesses,
-            thread,
-          );
-          const match = matchModelSelection(placement.models, chosen, "refuse");
-          if (match.kind !== "offered") throw mockConflict("This task model is unavailable.");
-          taskModel = {
-            harnessInstanceId,
-            modelSelection: coreStoredModelSelection(chosen, match.model),
-          };
-        }
-      }
-    } else if (input.taskModel) {
-      throw mockConflict("Only queued task messages can choose a model.");
-    }
 
     // As the Host does, a person's message reopens a Done task.
     if (thread.doneAt !== null) {
@@ -14250,12 +14226,7 @@ class MockHostState {
       threadId: thread.id,
       updatedAt: timestamp,
     });
-    const pending: PendingMockInput = {
-      body,
-      input: threadInput,
-      message,
-      ...(taskModel ? { taskModel } : {}),
-    };
+    const pending: PendingMockInput = { body, input: threadInput, message };
     this.generateThreadName(thread, body);
     const joining = input.freshContext ? null : this.replyInProgress(thread, message.author);
     if (joining) {

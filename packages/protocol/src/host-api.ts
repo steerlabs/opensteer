@@ -653,7 +653,10 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("thread.icon.set"),
   }),
   ThreadSendMessageSchema.safeExtend({
-    /** With task-message-model-v1, a queued task message keeps the choice made at Send. */
+    /**
+     * Retired: the model 0.1.942 apps chose at Send. A Home accepts it and runs a waiting message
+     * on its task's choice when it starts.
+     */
     taskModel: z
       .strictObject({
         harnessInstanceId: HarnessInstanceIdSchema,

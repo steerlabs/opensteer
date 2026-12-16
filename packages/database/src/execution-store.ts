@@ -728,7 +728,7 @@ export async function acquireExecutionBinding(
       .executeTakeFirstOrThrow();
     const harness = await transaction
       .selectFrom("harnessInstances")
-      .select("enabled")
+      .select(["driverKind", "enabled"])
       .where("id", "=", input.harnessInstanceId)
       .forShare()
       .executeTakeFirst();
@@ -738,17 +738,15 @@ export async function acquireExecutionBinding(
         message: "AI engine is unavailable",
       });
     }
+    // A Run runs on what it started with: the task's choice may already have moved on.
     const thread = await transaction
       .selectFrom("threads")
       .innerJoin("executionEnvironments", "executionEnvironments.id", "threads.environmentId")
-      .innerJoin("harnessInstances", "harnessInstances.id", "threads.harnessInstanceId")
       .select([
         "threads.environmentId",
         "threads.id as threadId",
-        "threads.harnessInstanceId",
         "threads.unconfirmedStopRunId",
         "executionEnvironments.runnerId",
-        "harnessInstances.driverKind",
       ])
       .where("threads.id", "=", input.threadId)
       .forNoKeyUpdate("threads")
@@ -764,16 +762,13 @@ export async function acquireExecutionBinding(
         message: "The connected Runner does not own this thread's execution environment",
       });
     }
-    if (
-      thread.harnessInstanceId !== input.harnessInstanceId ||
-      run.harnessInstanceId !== input.harnessInstanceId
-    ) {
+    if (run.harnessInstanceId !== input.harnessInstanceId) {
       throw new OpensteerError({
         code: "conflict",
-        message: "Run harness does not match thread",
+        message: "Run harness does not match this execution",
       });
     }
-    if (thread.driverKind !== continuationIdentity.driverKind) {
+    if (harness.driverKind !== continuationIdentity.driverKind) {
       throw new OpensteerError({
         code: "conflict",
         message: "Harness continuation identity does not match its driver",

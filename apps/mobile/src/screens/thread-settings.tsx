@@ -25,11 +25,7 @@ import {
 } from "@opensteer/client/host";
 import { useHostSnapshot } from "@opensteer/client/react";
 import { voiceAccountEligible, voiceHistoryMode } from "@opensteer/client/voice";
-import {
-  canChangeModelDuringRun,
-  type ModelSelection,
-  type ThreadAccessMode,
-} from "@opensteer/core";
+import type { ModelSelection, ThreadAccessMode } from "@opensteer/core";
 import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -110,7 +106,8 @@ function SubscribedThreadSettings(props: {
   readonly threadId: string;
 }): ReactNode {
   const { snapshot } = useHostSnapshot(props.hostClient);
-  const { runQueue } = useThreadTranscript(props.hostClient, props.threadId);
+  // Keeps the task's runs current, so a review can say whether a reply is in progress.
+  useThreadTranscript(props.hostClient, props.threadId);
   const navigation = useNavigation();
   const userId = snapshot.user?.id ?? null;
   const thread = snapshot.threads.find(({ id }) => id === props.threadId) ?? null;
@@ -132,7 +129,6 @@ function SubscribedThreadSettings(props: {
   return (
     <ModelPickerForUser
       {...props}
-      hasRun={runQueue.length > 0}
       key={`${props.deploymentId}:${userId ?? "signed-out"}:${props.threadId}`}
       snapshot={snapshot}
       thread={thread}
@@ -149,7 +145,6 @@ function readOnlyVoice(snapshot: HostSnapshot, id: string) {
 interface PickerForUserProps {
   readonly conversation: boolean;
   readonly deploymentId: string;
-  readonly hasRun: boolean;
   readonly hostClient: HostClient;
   readonly snapshot: HostSnapshot;
   readonly thread: ThreadSummary;
@@ -197,7 +192,6 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
   );
   const disabledReason = settingsDisabledReason({
     canRespond: canRespondToRequests(props.snapshot),
-    hasRun: props.hasRun,
     mutationOwner: owner,
     kind: "thread",
     thread: props.thread,
@@ -260,7 +254,6 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
     if (thread === undefined) return { error: "This thread is no longer here." };
     const reason = settingsDisabledReason({
       canRespond: canRespondToRequests(snapshot),
-      hasRun: runningHere(props.hostClient, props.threadId),
       mutationOwner: null,
       kind: "thread",
       thread,
@@ -341,18 +334,6 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
       };
       const startsFresh = !canContinueThreadOnPlacement(live.thread, placement);
       const accessReason = accessModeUnavailableReason(live.thread.accessMode, placement);
-      if (
-        runningHere(props.hostClient, props.threadId) &&
-        (accessReason !== null ||
-          !canChangeModelDuringRun(
-            live.thread,
-            placement.harnessInstanceId,
-            startsFresh || reviewed !== undefined,
-          ))
-      ) {
-        setFailure("Finish the current run before switching accounts or starting fresh.");
-        return;
-      }
       if ((startsFresh || accessReason !== null) && reviewed === undefined) {
         setReview({
           change,
@@ -365,6 +346,7 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
           expectedSelection: current,
           expectedAccessMode: live.thread.accessMode,
           kind: "switch",
+          replying: runningHere(props.hostClient, props.threadId),
           requested,
           startsFresh,
           accessReason,
@@ -578,10 +560,6 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
       setFailure("This AI is not available right now, so it cannot be started fresh.");
       return;
     }
-    if (runningHere(props.hostClient, props.threadId)) {
-      setFailure("Finish or stop this response before starting fresh.");
-      return;
-    }
     setReview({
       accountName: current.accountName,
       change: { busyKey: "fresh", closeOnSuccess: true },
@@ -589,6 +567,7 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
       engineName: current.engineName,
       expectedProviderSessionId: props.thread.providerSessionId,
       kind: "fresh",
+      replying: runningHere(props.hostClient, props.threadId),
       requested: variant,
       startsFresh: true,
       accessReason: accessModeUnavailableReason(props.thread.accessMode, current),
@@ -635,7 +614,7 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
         picker.step.kind === "conversation" && currentPlacement !== null ? (
           <View style={styles.freshStart}>
             <SecondaryButton
-              disabled={disabledReason !== null || props.hasRun}
+              disabled={disabledReason !== null}
               label={`Start fresh with ${currentPlacement.engineName}`}
               onPress={startFresh}
             />
@@ -696,6 +675,8 @@ interface ExecutionSwitchReview {
   readonly engineName: string;
   readonly expectedProviderSessionId: string | null;
   readonly kind: "fresh" | "switch";
+  /** A reply is in progress, which finishes on the AI it started with. */
+  readonly replying: boolean;
   readonly requested: ExecutionRoute;
   readonly startsFresh: boolean;
   readonly accessReason: string | null;
@@ -704,7 +685,7 @@ interface ExecutionSwitchReview {
   readonly expectedSelection: ExecutionSelection;
 }
 
-/** Recheck at confirmation because the task may have started while the sheet was open. */
+/** Whether a reply is under way, which finishes before a fresh start. */
 function runningHere(client: HostClient, threadId: string): boolean {
   return (client.getThreadTranscript(threadId)?.getSnapshot().runQueue.length ?? 0) > 0;
 }
@@ -737,6 +718,7 @@ function ExecutionSwitchReviewPanel(props: {
           <AppText role="secondary" tone="muted">
             Your messages stay here. {review.engineName} starts fresh, with recent messages, your
             shared notes, and access to earlier conversation.
+            {review.replying ? " The reply in progress finishes first." : null}
           </AppText>
         ) : null}
         <AppText role="secondary" tone="muted">

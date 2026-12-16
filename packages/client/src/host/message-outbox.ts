@@ -971,22 +971,8 @@ export function initializeMessageOutbox(
       );
     },
     prepare: (command) => {
-      const origin = command.origin ?? client.messageOrigin?.();
-      const thread = client.getSnapshot().threads.find(({ id }) => id === command.threadId);
-      // Only a loaded task has a picker choice. The Host supplies the default
-      // for other sends. A persisted command is never prepared again on retry.
-      if (!command.taskModel && command.delivery !== "steer" && thread?.purpose === "task") {
-        const { providerId, modelId, options } = thread.modelSelection;
-        return {
-          ...command,
-          ...(origin ? { origin } : {}),
-          taskModel: {
-            harnessInstanceId: thread.harnessInstanceId,
-            modelSelection: { providerId, modelId, options },
-          },
-        };
-      }
-      return origin ? { ...command, origin } : command;
+      const origin = client.messageOrigin?.();
+      return command.origin || !origin ? command : { ...command, origin };
     },
     dispatch: async (command, expectedLogin) => {
       const result = await client.dispatch(command, { preserveOrigin: true, expectedLogin });

@@ -583,7 +583,6 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       ? await this.#attachmentPlan(context.run.id, context.thread.id, sentInputs, sentReports)
       : undefined;
     const sentInitial = initialContext ? await scrub(initialContext.messages) : [];
-    const planAccessMode = authority.agentConnection ? authority.mode : context.thread.accessMode;
     const workspace = await this.#runWorkspace(
       context.agentHome,
       identity.runnerId,
@@ -666,7 +665,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       voiceCall: Boolean(context.voiceCall),
       purpose: context.thread.purpose,
       personalContext: context.personalContext,
-      accessMode: planAccessMode,
+      accessMode: runAccessMode,
       ...(toolExposure ? { toolExposure } : {}),
     });
     const maintenanceSnapshot = context.run.maintenance

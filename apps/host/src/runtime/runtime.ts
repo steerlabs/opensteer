@@ -2848,16 +2848,23 @@ export async function createHostRuntime(
           ? 2
           : undefined;
       },
-      mcpImageContent: async ({ ownerUserId, threadId }) => {
-        const thread = await store.getThreadForOwner(threadId, ownerUserId);
-        if (!thread) return false;
-        const harness = await store.getHarnessInstance(thread.harnessInstanceId);
+      mcpImageContent: async ({ ownerUserId, runId, threadId }) => {
+        if (!(await store.getThreadForOwner(threadId, ownerUserId))) return false;
+        // The Run's own engine and model read the image, whatever its task chose since.
+        const run = await database
+          .selectFrom("runs")
+          .select(["environmentId", "harnessInstanceId", "modelSelection"])
+          .where("id", "=", runId)
+          .where("threadId", "=", threadId)
+          .executeTakeFirst();
+        if (!run) return false;
+        const harness = await store.getHarnessInstance(run.harnessInstanceId);
         if (harness?.enabled !== true) return false;
         return requiredService(runnerRegistry, "Runner registry").rendersMcpImagesForModel({
           driverKind: harness.driverKind,
-          environmentId: thread.environmentId,
-          harnessInstanceId: thread.harnessInstanceId,
-          modelSelection: thread.modelSelection,
+          environmentId: run.environmentId,
+          harnessInstanceId: run.harnessInstanceId,
+          modelSelection: run.modelSelection,
         });
       },
       onInputAccessWithdrawn: (runnerId) => displayStreams?.withdrawOwnerInput(runnerId),
@@ -4060,6 +4067,7 @@ export async function createHostRuntime(
     ): Promise<void> => {
       const authReason = classifyHomeAuthFailure(code, message);
       if (!authReason) return;
+      // The account the Run ran on, which its task may have moved off since.
       const run = await database
         .selectFrom("runs")
         .innerJoin("harnessInstances", "harnessInstances.id", "runs.harnessInstanceId")

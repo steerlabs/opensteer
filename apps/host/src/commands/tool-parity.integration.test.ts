@@ -1022,8 +1022,7 @@ export default defineApp({}, { tools: router({ tick }),
       {
         name: "thread.execution.update",
         tool: "opensteer_task_configure",
-        // First: the other task has no Run yet (a sent message would start one, and an engine
-        // does not change under an active Run).
+        // First: the other task has no Run yet, so the change is all this scenario observes.
         args: (c) => ({
           taskId: others[c],
           aiAccountId: machine.harnessInstanceId,

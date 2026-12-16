@@ -84,10 +84,16 @@ export async function startPersonalQueuedRunFixture(
     .where("type", "=", "run.execute")
     .executeTakeFirstOrThrow();
   await store.claimCommand(command.id, `fixture-dispatch:${runId}`);
+  // The claim starts the Run on its task's choice; it runs on the account it started on.
+  const { harnessInstanceId } = await store.database
+    .selectFrom("runs")
+    .select("harnessInstanceId")
+    .where("id", "=", runId)
+    .executeTakeFirstOrThrow();
   const binding = await store.acquireExecutionBinding({
     bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
     continuationIdentity: testContinuationIdentity,
-    harnessInstanceId: thread.harnessInstanceId,
+    harnessInstanceId,
     leaseTokenHash: crypto.randomUUID(),
     runnerBootId,
     runnerId: environment.runnerId,
@@ -96,7 +102,7 @@ export async function startPersonalQueuedRunFixture(
   });
   await store.bindProviderSession({
     bindingGeneration: binding.bindingGeneration,
-    harnessInstanceId: thread.harnessInstanceId,
+    harnessInstanceId,
     providerSessionId: binding.providerSessionId,
     providerSessionReference: `fixture:${thread.id}`,
     runId,

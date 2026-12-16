@@ -4243,7 +4243,7 @@
     "thread.sendMessage content.[].documentId": "same class; omitted: as the content says (schema only)",
     "thread.sendMessage content.[].sizeBytes": "same class; omitted: as the content says (schema only)",
     "thread.sendMessage delivery": "same class: steer or queue its own task's input; omitted: queue (host-api.ts thread.sendMessage default)",
-    "thread.sendMessage taskModel": "Same class. Only a person queuing a task message can choose a model on its current account. Omission keeps the task default (thread-inbox.ts taskMessageModel).",
+    "thread.sendMessage taskModel": "Same class. Retired: accepted from 0.1.942 apps and ignored; a waiting message runs on its task's choice when it starts (thread-inbox.ts startRunOnTaskChoice).",
     "thread.sendMessage compaction": "same class; omitted: the engine's default (schema only)",
     "thread.sendMessage freshContext": "same class; omitted: the task's context is kept (schema only)",
     "thread.sendMessage origin": "same class; omitted: no client origin recorded (server.ts thread.sendMessage)",
