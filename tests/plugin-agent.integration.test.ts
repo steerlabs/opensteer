@@ -1205,6 +1205,40 @@ test("connected plugin discovery and calls enforce the selected installation and
   ).rejects.toThrow();
 });
 
+test("a connected plugin write waits for the installed plugin and resumes its operation once", async () => {
+  const writer = await connect("full-access", "everything");
+  const all = { kind: "all" } as const;
+  await ruleFor(plugin, "ask", all);
+  const before = effects;
+  const request = await mcp.callToolResult("token", "plugin_call", writeCall, {
+    caller: writer,
+    operationKey: randomUUID(),
+    hold: false,
+  });
+  const pending = record.parse(request.structuredContent);
+  expect(pending).toMatchObject({ status: "pending", operationId: expect.any(String) });
+  const id = RequestIdSchema.parse(pending.requestId);
+  expect((await store.requests.get(id))?.command).toMatchObject({
+    type: "access.set",
+    command: {
+      change: {
+        kind: "plugin",
+        pluginId: plugin,
+        source: { kind: "plugin" },
+        rule: "allow",
+      },
+    },
+  });
+  expect(effects).toBe(before);
+  await ruleFor(plugin, "allow", all);
+  expect((await store.requests.get(id))?.status).toBe("fulfilled");
+  const resume = () =>
+    call(writer, "plugin_call", { ...writeCall, operationId: pending.operationId });
+  expect(await resume()).toMatchObject({ status: "completed", operationId: pending.operationId });
+  expect(await resume()).toMatchObject({ status: "completed", operationId: pending.operationId });
+  expect(effects).toBe(before + 1);
+});
+
 test("a connected plugin write is reviewed once, can be declined, and records the exact call", async () => {
   const writer = await connect("approval-required", "read-write");
   const before = effects;
