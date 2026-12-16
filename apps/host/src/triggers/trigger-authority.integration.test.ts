@@ -2349,6 +2349,7 @@ integration.sequential("Trigger authority through real Host services and Postgre
         expect(mcp.isError).not.toBe(true);
         const saved = opensteer_automation_create.output.parse(mcp.structuredContent);
         if (!("automation" in saved)) throw new Error("Expected automation creation output");
+        expect(saved.accessNote).toContain("Ask first");
         const changed = await client.callTool({
           name: "opensteer_automation_update",
           arguments: {
