@@ -143,7 +143,8 @@ export function pluginAccountRule(
 
 export type AccessAnswer = AccessDecision;
 /** Why, in the order it is decided. The first two are the agent's own limits, never the person's. */
-export type AccessReason = "not-given" | "agent-tools" | "rule" | "tools";
+export const AccessReasonSchema = z.enum(["not-given", "agent-tools", "rule", "tools"]);
+export type AccessReason = z.infer<typeof AccessReasonSchema>;
 
 /**
  * May this caller use this thing, or this tool of it?

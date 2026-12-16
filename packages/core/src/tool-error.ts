@@ -12,6 +12,11 @@ export const ToolErrorSchema = z.strictObject({
   device: z
     .strictObject({ id: z.string().min(1).max(100), name: z.string().min(1).max(200) })
     .optional(),
+  /**
+   * The setting that refused it, as `AccessRefusalSchema` in the protocol reads it, so an app can
+   * say so in its own words and link there. Structured only, like `device`.
+   */
+  access: z.record(z.string(), z.unknown()).optional(),
 });
 export const ToolErrorViewSchema = z.object({
   ...ToolErrorSchema.shape,
