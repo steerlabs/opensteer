@@ -716,7 +716,7 @@
 
 /* A finger's targets keep a finger's size. Only the active tab shows its
    close under touch, so tapping a quiet tab switches to it instead of closing it. */
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .workspace {
     --tab-height: var(--touch-target);
   }
@@ -2035,7 +2035,7 @@
   opacity: 1;
 }
 
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .side-new__keys {
     display: none;
   }
@@ -2199,7 +2199,7 @@
   transition-delay: 0ms;
 }
 
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .sidebar__me-row {
     --update-size: var(--touch-target);
   }
@@ -4457,22 +4457,9 @@
   }
 }
 
-/* Fingers: every row, mark and close lands under a thumb. */
-@media (any-pointer: coarse) {
-  .side-task__main,
-  .side-tab__main,
-  .side-new__main,
+@media (pointer: coarse) {
   .task-family__row {
     min-height: var(--touch-target);
-  }
-
-  .occupant-mark {
-    width: var(--touch-target);
-    height: var(--touch-target);
-  }
-
-  .side-row-action {
-    --row-action-size: var(--touch-target);
   }
 }
 

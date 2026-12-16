@@ -342,7 +342,7 @@ button.connect-card__scope:hover {
   border-top-color: var(--ink-on-ember);
 }
 
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .connect-card {
     --connect-row: var(--touch-target);
   }

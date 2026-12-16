@@ -220,7 +220,7 @@ color-scheme:dark;
 --font-mono:ui-monospace,"SF Mono","Cascadia Code","Segoe UI Mono",Menlo,monospace;
 --ease-out:cubic-bezier(0.22,1,0.36,1);--fast:130ms;--slow:380ms
 }
-@media (any-pointer:coarse){:root{--control:44px}}
+@media (pointer:coarse){:root{--control:44px}}
 @media (prefers-contrast:more){:root{--rim-plate:rgb(var(--light) / 22%);--rim-quiet:rgb(var(--light) / 22%);--rim-float:rgb(var(--light) / 30%);--edge-plate:inset 0 1px 0 rgb(var(--light) / 14%);--muted:#b3afab}}
 html{-webkit-text-size-adjust:100%;background:var(--bg)}
 body{margin:0;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;

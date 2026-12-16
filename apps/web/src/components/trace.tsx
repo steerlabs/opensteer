@@ -392,7 +392,6 @@ const TraceGroup = memo(function TraceGroup({
 
 /** Past this many rows a group's list draws only the rows in and near its view. */
 const windowedFrom = 40;
-const estimateRowHeight = () => 24;
 
 /**
  * A group's rows, flat, in a list of bounded height that fades where it
@@ -415,7 +414,7 @@ function TraceList({
   const plan = useWindowedRows({
     list: listRef,
     keys,
-    estimate: estimateRowHeight,
+    estimatedHeight: 24,
     pinned,
     all: rows.length < windowedFrom,
   });

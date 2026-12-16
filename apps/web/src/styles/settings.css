@@ -813,7 +813,7 @@ button.settings-navigation__connection:hover {
   }
 }
 
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .settings__list,
   .settings-navigation__link {
     min-height: var(--touch-target);

@@ -228,9 +228,9 @@ a.agent-step__head:hover .agent-step__title {
   margin-block: var(--space-6);
 }
 
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .agent-step__head {
-    min-height: 44px;
+    min-height: var(--touch-target);
     padding-block: var(--space-6);
   }
 }
@@ -404,15 +404,15 @@ button.running-now__open:hover .agent-step__l2 {
   min-height: 27px;
 }
 
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .running-now__bar,
   .running-now__open {
-    min-height: 44px;
+    min-height: var(--touch-target);
   }
 
   .running-now__stop {
-    width: 44px;
-    min-height: 44px;
+    width: var(--touch-target);
+    min-height: var(--touch-target);
   }
 }
 

@@ -298,7 +298,7 @@ button.computer-watch__picture {
   }
 }
 
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .computer-watch__status .btn {
     min-height: var(--touch-target);
   }
@@ -383,7 +383,7 @@ button.computer-watch__picture {
   gap: var(--space-4);
 }
 
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .phone-display__nav .icon-btn {
     width: var(--touch-target);
     height: var(--touch-target);

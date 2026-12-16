@@ -493,10 +493,10 @@
   height: 14px;
 }
 
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .request-card__pager > .icon-btn {
-    width: 44px;
-    height: 44px;
+    width: var(--touch-target);
+    height: var(--touch-target);
   }
 }
 
@@ -1115,7 +1115,7 @@ label.action-row input {
   height: 13px;
 }
 
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .usage-notice__dismiss {
     width: var(--touch-target);
     height: var(--touch-target);
@@ -1327,7 +1327,7 @@ label.action-row input {
 }
 
 /* Touch keeps every toolbar target a finger's size; the faces grow a little. */
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .composer__attach,
   .composer__send,
   .composer__stop {
@@ -1487,7 +1487,7 @@ label.action-row input {
 }
 
 /* A control folded down to its mark is still a finger's width. */
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .exec-pill {
     min-width: var(--touch-target);
   }

@@ -958,13 +958,9 @@ svg.icon {
   }
 }
 
-/* Wherever a finger can reach the screen — phones, tablets, touch laptops,
-   an iPad with a trackpad — chrome keeps a finger-sized hit area. Buttons get
-   theirs from --control-height. Inline prose links retain their reading
-   rhythm; every control-shaped link is included explicitly. Checkboxes and
-   radios are excluded: the row around one is its target, and a 44px-tall box
-   would slide below its own label. */
-@media (any-pointer: coarse) {
+/* When touch is primary, give each control a full tap target. Checkboxes
+   and radios use their surrounding row as the target. */
+@media (pointer: coarse) {
   button,
   summary,
   .brand-link,

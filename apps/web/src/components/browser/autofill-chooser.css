@@ -142,7 +142,7 @@
   line-height: 1.3;
 }
 
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .autofill-chooser {
     --autofill-row: var(--touch-target);
   }

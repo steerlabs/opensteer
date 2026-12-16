@@ -185,8 +185,8 @@
   --pane-inset: var(--space-6);
 
   /* ---- Controls ----
-     30px under a mouse or trackpad; 44px wherever a finger can reach the
-     screen, touch laptops and iPads included (below). */
+     Size the layout for the primary pointer. A secondary touchscreen can
+     extend hit areas without changing desktop spacing. */
   --control-height: 30px;
   --control-height-sm: 26px;
   --voice-pill-height: calc(var(--control-height) + var(--space-12));
@@ -379,7 +379,7 @@
   }
 }
 
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   :root {
     --control-height: var(--touch-target);
     --control-height-sm: var(--touch-target);

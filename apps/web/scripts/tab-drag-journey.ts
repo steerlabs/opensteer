@@ -154,12 +154,21 @@ async function drag(
 async function watchRows(page: Page, trigger: "pointerup" | "keydown") {
   await page.evaluate((type) => {
     const list = document.querySelector<HTMLElement>(".side-section--tabs .side-list")!;
+    // A smooth scroll can finish and re-enable snapping between two frames.
+    // Record its final position while snap is still off.
+    let beforeSnap = list.scrollTop;
+    const onScroll = () => {
+      if (list.hasAttribute("data-moving")) beforeSnap = list.scrollTop;
+    };
     const read = () => {
       const top = list.getBoundingClientRect().top + list.clientTop;
+      const moving = list.hasAttribute("data-moving");
+      if (moving) beforeSnap = list.scrollTop;
       return {
         scroll: list.scrollTop,
         end: list.scrollHeight - list.clientHeight,
-        moving: list.hasAttribute("data-moving"),
+        moving,
+        beforeSnap,
         top,
         bottom: top + list.clientHeight,
         rows: [...list.querySelectorAll<HTMLElement>(":scope > [data-motion-key]")].map((row) => {
@@ -173,12 +182,16 @@ async function watchRows(page: Page, trigger: "pointerup" | "keydown") {
     const start = (event: Event) => {
       if (event instanceof KeyboardEvent && !event.key.startsWith("Arrow")) return;
       window.removeEventListener(type, start, { capture: true });
+      list.addEventListener("scroll", onScroll);
       watch.frames.push(read());
       const until = performance.now() + 1500;
       const tick = () => {
         watch.frames.push(read());
         if (performance.now() < until) requestAnimationFrame(tick);
-        else watch.done = true;
+        else {
+          list.removeEventListener("scroll", onScroll);
+          watch.done = true;
+        }
       };
       requestAnimationFrame(tick);
     };
@@ -202,6 +215,7 @@ async function rowsAfter(page: Page, moved: string) {
           scroll: number;
           end: number;
           moving: boolean;
+          beforeSnap: number;
           top: number;
           bottom: number;
           rows: { key: string; top: number; bottom: number }[];
@@ -235,9 +249,7 @@ async function rowsAfter(page: Page, moved: string) {
   const resumed = frames
     .slice(1)
     .flatMap((frame, index) =>
-      frames[index]!.moving && !frame.moving
-        ? [Math.abs(frame.scroll - frames[index]!.scroll)]
-        : [],
+      frames[index]!.moving && !frame.moving ? [Math.abs(frame.scroll - frame.beforeSnap)] : [],
     );
   return {
     frames: frames.length,
@@ -932,6 +944,44 @@ try {
 
   const stress = await openWorld("stress");
   const stressList = stress.page.locator(".side-section--tabs .side-list");
+  await check("offscreen tabs keep their spacing on reopen and resize", async () => {
+    const count = (await listRows(stress.page)).length;
+    const measure = () =>
+      stressList.evaluate((list, count) => {
+        const row = list.querySelector<HTMLElement>(".side-tab")!.offsetHeight;
+        const gap = parseFloat(getComputedStyle(list).rowGap);
+        return { row, actual: list.scrollHeight, expected: count * (row + gap) - gap };
+      }, count);
+    await stress.page.keyboard.press("Meta+Backslash");
+    await stress.page.locator(".sidebar--collapsed").waitFor({ state: "attached" });
+    await stress.page.keyboard.press("Meta+Backslash");
+    await stressList.waitFor();
+    await settle(stress.page);
+    const reopened = await measure();
+    expectThat(reopened, reopened.actual === reopened.expected, "Tabs lost gaps on reopen");
+    // Leave measured rows offscreen before switching to taller rows.
+    await stressList.evaluate((list) => (list.scrollTop = list.scrollHeight / 2));
+    await settle(stress.page);
+    await stress.page.setViewportSize({ width: 640, height: 1000 });
+    await stress.page.getByRole("button", { name: /^(Open sidebar|Open navigation)/ }).click();
+    await stress.page.locator(".sidebar--open").waitFor();
+    await settle(stress.page);
+    const drawer = await measure();
+    await stress.page.setViewportSize({ width: 1440, height: 1000 });
+    await settle(stress.page);
+    const restored = await measure();
+    expectThat(
+      drawer,
+      drawer.row > reopened.row && drawer.actual === drawer.expected,
+      "Tabs kept desktop heights in the drawer",
+    );
+    expectThat(
+      restored,
+      restored.actual === reopened.actual,
+      "Tabs kept drawer heights on desktop",
+    );
+    return { reopened, drawer, restored };
+  });
   /**
    * The list scrolled to its top and at rest there. It draws only the rows near its view and
    * snaps to rows, so a jump from far down lands on the nearest row it draws: it jumps again
