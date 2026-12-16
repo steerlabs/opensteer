@@ -47,7 +47,7 @@ try {
           const overflow = await page.evaluate(() =>
             [
               ...document.querySelectorAll(
-                ".settings-content,.rule-row,.setup-frame__body,.dialog__body,.segmented,.rule-check",
+                ".settings-content,.rule-row,.setup-frame__body,.dialog__body,.segmented,.rule-check,.command-request,.command-request__scroll",
               ),
             ]
               .filter((el) => el.scrollWidth > el.clientWidth + 2)
@@ -64,6 +64,51 @@ try {
           assert.deepEqual(overflow, []);
         }
         try {
+          const task = "tasks/thr_00000000-0000-4000-8000-000000000008?mock-access";
+          const agent = "?mock-access&needs-you=req_00000000-0000-4000-8000-000000000082";
+          await open(task + "&requestId=req_00000000-0000-4000-8000-000000000081");
+          await text("Let this task use Keynote on MacBook Air?").first().waitFor();
+          await page.getByRole("link", { name: "Open Messages" }).waitFor();
+          const allow = button("Always allow");
+          await allow.click({ trial: true });
+          await shot("task-ask");
+          await allow.click();
+          const setting = page.getByRole("link", { name: "See the setting" });
+          await setting.waitFor();
+          assert.match(
+            await page.locator("body").innerText(),
+            /Keynote on MacBook Air is now set to Allow/,
+          );
+          await shot("task-saved");
+          // A fresh reference to this same Request is read-only.
+          await page.evaluate(() => {
+            const url = new URL(location.href);
+            url.searchParams.set("requestId", "req_00000000-0000-4000-8000-000000000081");
+            history.pushState(history.state, "", url);
+            window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+          });
+          const dialog = page.getByRole("dialog");
+          await dialog.getByRole("link", { name: "See the setting" }).waitFor();
+          assert.equal(await allow.count(), 0);
+          await page.keyboard.press("Escape");
+          await dialog.waitFor({ state: "detached" });
+          await setting.click();
+          await text("Which apps can agents use?").first().waitFor();
+          await shot("allowed-setting");
+          await open(agent);
+          await text(
+            "Always allow saves this for next time. It also covers your tasks and Codex.",
+          ).waitFor();
+          await allow.click({ trial: true });
+          await shot("agent-ask");
+          await button("Not now").click();
+          await text("Nothing was saved. It can ask again next time.").waitFor();
+          await shot("agent-declined");
+          await open(task);
+          await page.getByRole("link", { name: "Open Messages" }).click();
+          await root.getByText("Don’t allow", { exact: true }).first().waitFor();
+          assert.match(page.url(), /apple-messages\?device=/);
+          await shot("refused-setting");
           await open("settings/devices?mock-access");
           await root.getByText("Full access", { exact: true }).first().waitFor();
           await shot("devices");
@@ -85,9 +130,7 @@ try {
           await radio("Ask first").waitFor();
           await shot("device");
           await radio("Ask first").click();
-          await text(
-            "Asks the first time an agent needs it, then remembers your answer.",
-          ).waitFor();
+          await text("Your changes below still apply.").waitFor();
           await shot("preset");
           await root.getByText("Computer Use", { exact: true }).click();
           await text("Specific apps").waitFor();
