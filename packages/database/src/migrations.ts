@@ -139,6 +139,7 @@ import {
 export const hostedPreviewMigrationName = "0207_hosted_preview";
 export const pluginAccountAccessMigrationName = "0208_plugin_account_access";
 export const pluginRulesMigrationName = "0212_plugin_rules_contract";
+export { deviceAccessRulesMigrationName };
 export const scriptReviewMigrationName = "0213_script_review";
 export const harnessAuthRefusalMigrationName = "0210_harness_auth_refusal";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";

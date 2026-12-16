@@ -35,6 +35,7 @@ import {
   pluginAccountAccessMigrationName,
   taskArrangementMigrationName,
   harnessAuthRefusalMigrationName,
+  deviceAccessRulesMigrationName,
   pluginRulesMigrationName,
   scriptReviewMigrationName,
   type DatabaseSchema,
@@ -349,6 +350,7 @@ it("migrates engine tables that predate the product tables, then installs the re
     database,
   );
   expect((await migrateToLatest(database)).results).toEqual([
+    { migrationName: deviceAccessRulesMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginRulesMigrationName, direction: "Up", status: "Success" },
     { migrationName: scriptReviewMigrationName, direction: "Up", status: "Success" },
   ]);
