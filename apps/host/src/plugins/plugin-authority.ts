@@ -583,9 +583,11 @@ export class PluginAuthority {
     handoff?: Transaction<DatabaseSchema>,
   ): Promise<import("./engine-protocol.js").PluginAuthorizationResult> {
     let decision = await this.#decide(input, signal, handoff);
+    // Ask first reads as Off to the engine. A program's own tool call still asks, below.
+    const asking = !decision.allowed && decision.reason === "plugin-ask";
     if (
       !input.plugin ||
-      !decision.allowed ||
+      (!decision.allowed && !asking) ||
       input.operation === "cancel" ||
       discovery.has(input.operation) ||
       input.operation === "resourcesStop"
@@ -617,15 +619,21 @@ export class PluginAuthority {
       tool &&
       input.userAccounts === undefined &&
       this.options.access &&
-      (input.plugin.startsWith("app_device_") ||
+      (asking ||
+        input.plugin.startsWith("app_device_") ||
         decision.askAccounts?.[input.plugin]?.length ||
         pluginDecision(decision, input.plugin, tool).answer === "ask")
     ) {
       const access = this.options.access();
-      const links = [
-        ...(decision.accountAccess?.[input.plugin] ?? []),
-        ...(decision.askAccounts?.[input.plugin] ?? []),
-      ].map((r) => r.accountId);
+      const plugin = input.plugin;
+      const links = asking
+        ? ((await this.options.settings.settings(scope.caller.userId)).find(
+            (row) => row.pluginId === plugin,
+          )?.linkedAccounts ?? [])
+        : [
+            ...(decision.accountAccess?.[plugin] ?? []),
+            ...(decision.askAccounts?.[plugin] ?? []),
+          ].map((r) => r.accountId);
       const target = await pluginAccessTarget(
         access,
         scope.caller,
@@ -642,9 +650,9 @@ export class PluginAuthority {
         });
         if (waiting) return { ...decision, allowed: false, reason: "plugin-ask" };
         decision = await this.#decide(input, signal);
-        if (!decision.allowed) return decision;
       }
     }
+    if (!decision.allowed) return decision;
     const { answer } = pluginDecision(decision, input.plugin, tool, input.userAccounts);
     if (answer === "refuse")
       return { ...decision, allowed: false, reason: pluginTargetUnavailableReason };
