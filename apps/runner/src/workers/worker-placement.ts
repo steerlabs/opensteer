@@ -60,9 +60,9 @@ type Request = Omit<
 type Prepared = Pick<WorkerStart, "plan" | "resolvedExecutable" | "urls">;
 
 interface Opening {
+  readonly id: string;
   readonly result: Promise<void>;
   readonly cold: boolean;
-  readonly siblings: number;
   failed?: { readonly error: unknown };
 }
 
@@ -168,7 +168,7 @@ export class WorkerPlacement {
   readonly #reported = new Set<string>();
   readonly #held = new Map<string, Held>();
 
-  readonly #waiting = new Map<() => void, string | undefined>();
+  readonly #waiting = new Map<(handoff?: Iterable<Opening>) => void, string | undefined>();
   readonly #opening = new Map<string, Opening>();
   readonly #changeListeners = new Set<() => void>();
   #changeVersion = 0;
@@ -386,13 +386,25 @@ export class WorkerPlacement {
 
     // Only the head can spend capacity. Cancelling any other request simply
     // removes it. Every deadline starts on arrival, including time in line.
-    let wake: (() => void) | undefined;
-    const leave = () => {
+    let wake: ((handoff?: Iterable<Opening>) => void) | undefined;
+    let onAbort: (() => void) | undefined;
+    const observedOpenings = new Set<Opening>();
+    const trackOpenings = (extra?: Iterable<Opening>) => {
+      for (const entry of this.#opening.values()) observedOpenings.add(entry);
+      if (extra) {
+        for (const entry of extra) {
+          if (entry.failed || this.#opening.has(entry.id)) observedOpenings.add(entry);
+        }
+      }
+    };
+    const leave = (handoff?: Iterable<Opening>) => {
       if (!wake) return;
-      stopped.removeEventListener("abort", wake);
+      if (onAbort) stopped.removeEventListener("abort", onAbort);
+      const wasHead = this.#waiting.keys().next().value === wake;
       this.#waiting.delete(wake);
-      this.#waiting.keys().next().value?.();
+      if (wasHead) this.#waiting.keys().next().value?.(handoff);
       wake = undefined;
+      onAbort = undefined;
     };
 
     let stage = input.warm ? "warm" : "unsupported-engine";
@@ -405,14 +417,19 @@ export class WorkerPlacement {
       while (!stopped.aborted) {
         if (!wake) {
           const turn = Promise.withResolvers<void>();
-          wake = () => turn.resolve();
+          wake = (handoff) => {
+            if (!stopped.aborted) trackOpenings(handoff);
+            turn.resolve();
+          };
           this.#waiting.set(wake, remote ? input.engine : undefined);
           if (this.#waiting.size > 1) {
-            stopped.addEventListener("abort", wake, { once: true });
+            onAbort = () => turn.resolve();
+            stopped.addEventListener("abort", onAbort, { once: true });
             show("waiting");
             if (!stopped.aborted) await turn.promise;
             continue;
           }
+          trackOpenings();
         }
 
         available = this.#readAvailable();
@@ -448,22 +465,34 @@ export class WorkerPlacement {
               }
               continue;
             }
-            const openingBefore = [...this.#opening.values()];
+            trackOpenings();
+            const openingBefore = this.#opening.size;
             const found = await this.#room(input.engine, short, stopped, until);
             stopped.throwIfAborted();
-            const failedOrder = !found ? openingBefore.find((entry) => entry.failed) : undefined;
-            if (failedOrder?.failed) {
-              stage =
-                failedOrder.failed.error instanceof PccRefusal
-                  ? failedOrder.failed.error.reason
-                  : "attach";
-              orderFailed = true;
-              remote = failedOrder.siblings > 1;
-              continue;
+            if (!found) {
+              const failedOrder = [...observedOpenings].find((entry) => entry.failed);
+              if (failedOrder?.failed) {
+                observedOpenings.delete(failedOrder);
+                const hasSibling =
+                  this.#opening.size > 0 || [...observedOpenings].some((entry) => !entry.failed);
+                for (const entry of observedOpenings) {
+                  if (!this.#opening.has(entry.id)) observedOpenings.delete(entry);
+                }
+                stage =
+                  failedOrder.failed.error instanceof PccRefusal
+                    ? failedOrder.failed.error.reason
+                    : "attach";
+                orderFailed = true;
+                remote = hasSibling;
+                continue;
+              }
+              for (const entry of observedOpenings) {
+                if (!this.#opening.has(entry.id) && !entry.failed) observedOpenings.delete(entry);
+              }
             }
             if (
               Date.now() >= until ||
-              openingBefore.length !== this.#opening.size ||
+              openingBefore !== this.#opening.size ||
               (status && status !== this.#status)
             )
               continue;
@@ -489,6 +518,7 @@ export class WorkerPlacement {
               delete worker.idle;
               worker.starts.add(start);
               // The reservation covers the engine until its memory shows up.
+              observedOpenings.clear();
               leave();
               input.mark?.("reserveEnd");
               show("checking");
@@ -512,6 +542,7 @@ export class WorkerPlacement {
             if (order) {
               stage = "worker-too-small";
               this.#orderWorkers(status, input.engine, order, remaining, show);
+              trackOpenings();
             }
             stage = this.#waitStage(status, short);
             if (!this.#opening.size || this.#unreported) void this.#refresh(1000);
@@ -534,15 +565,24 @@ export class WorkerPlacement {
           show,
           changeVersion,
         });
-        if (waited) {
+        if (waited && !stopped.aborted) {
+          for (const entry of opening) {
+            if (entry.failed) observedOpenings.delete(entry);
+          }
+          const hasSibling =
+            waited.keepRemote &&
+            (this.#opening.size > 0 || [...observedOpenings].some((entry) => !entry.failed));
+          for (const entry of observedOpenings) {
+            if (!this.#opening.has(entry.id)) observedOpenings.delete(entry);
+          }
           stage = waited.stage;
           orderFailed = true;
-          remote = waited.keepRemote;
+          remote = hasSibling;
         }
       }
       return local("cancelled");
     } finally {
-      leave();
+      leave(stopped.aborted ? observedOpenings : undefined);
     }
   }
 
@@ -587,13 +627,12 @@ export class WorkerPlacement {
       throw new Error("worker-too-small");
     const deadline = AbortSignal.any([this.#shutdown.signal, AbortSignal.timeout(remaining)]);
     const cold = !status.ready;
-    const siblings = this.#opening.size + order;
     for (let i = 0; i < order; i++) {
       const id = randomUUID();
       const result = this.#open(id, deadline, status, cold, () => show("checking")).finally(() => {
         this.#opening.delete(id);
       });
-      const entry: Opening = { result, cold, siblings };
+      const entry: Opening = { id, result, cold };
       result.catch((error: unknown) => {
         entry.failed = { error };
       });

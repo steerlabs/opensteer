@@ -2301,3 +2301,50 @@ it("preserves an order failure across queue handoff when the opener aborts befor
   await first!.finish(false);
   await f.pool.shutdown();
 });
+
+it("preserves an order failure across queue handoff while the successor's workerLaunch() is pending", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.status.ready = 1;
+  f.status.limit = 2;
+  const createGate = Promise.withResolvers<Worker>();
+  vi.mocked(f.client.create).mockImplementationOnce(() => createGate.promise);
+
+  const successorLaunch = Promise.withResolvers<HarnessWorkerLaunch | undefined>();
+  const defaultLaunch = f.workerLaunch.getMockImplementation()!;
+  f.workerLaunch
+    .mockImplementationOnce(defaultLaunch)
+    .mockImplementationOnce(() => successorLaunch.promise);
+
+  const openerStop = new AbortController();
+  const opener = f.pool.place({ ...f.input, signal: openerStop.signal });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.client.create).toHaveBeenCalledTimes(1);
+
+  const successor = f.pool.place({ ...f.input, runId: createId("run") });
+  await vi.advanceTimersByTimeAsync(1);
+
+  // Abort the opener so the successor is promoted and pauses inside workerLaunch().
+  openerStop.abort();
+  expect(await opener).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.workerLaunch).toHaveBeenCalledTimes(2);
+
+  // Reject the shared order while the successor's workerLaunch() is still pending.
+  createGate.reject(new PccRefusal("worker-limit", false));
+  await vi.advanceTimersByTimeAsync(1);
+
+  // Now finish workerLaunch() and advance past status refresh + capacity wait.
+  successorLaunch.resolve(await defaultLaunch());
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(f.client.create).toHaveBeenCalledTimes(1);
+
+  await vi.advanceTimersByTimeAsync(capacityWaitMs);
+  expect(await successor).toBeUndefined();
+  expect(f.client.create).toHaveBeenCalledTimes(1);
+  expect(f.log).toHaveBeenCalledWith(
+    "run.placement",
+    expect.objectContaining({ outcome: "fallback", reason: "worker-limit" }),
+  );
+  await f.pool.shutdown();
+});
