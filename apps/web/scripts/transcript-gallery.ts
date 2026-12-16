@@ -320,7 +320,7 @@ const scenes: Scene[] = [
         reply,
         run("completed", reply.id),
       ],
-      open: ["View activity"],
+      open: ["Worked for"],
     };
   }),
   scene("coding-live-tool", () => ({
@@ -397,7 +397,7 @@ const scenes: Scene[] = [
         reply,
         run("completed", reply.id),
       ],
-      open: ["View activity"],
+      open: ["Worked for"],
     };
   }),
   scene("browser-web-open", () => {
@@ -458,7 +458,7 @@ const scenes: Scene[] = [
         reply,
         run("completed", reply.id),
       ],
-      open: ["View activity"],
+      open: ["Worked for"],
     };
   }),
   // What a reader opens: a group, a failed step's command and output, a thought.
@@ -471,7 +471,7 @@ const scenes: Scene[] = [
         reply,
         run("completed", reply.id),
       ],
-      open: ["View activity", "Edited 2 files"],
+      open: ["Worked for", "Edited 2 files"],
     };
   }),
   scene("coding-step-open", () => {
@@ -483,7 +483,7 @@ const scenes: Scene[] = [
         reply,
         run("completed", reply.id),
       ],
-      open: ["View activity", "Edited 2 files", "test cart\\s*failed"],
+      open: ["Worked for", "Edited 2 files", "test cart\\s*failed"],
     };
   }),
   scene("coding-thought-open", () => {
@@ -495,7 +495,7 @@ const scenes: Scene[] = [
         reply,
         run("completed", reply.id),
       ],
-      open: ["View activity", "Searched code", "The total on mobile"],
+      open: ["Worked for", "Searched code", "The total on mobile"],
     };
   }),
   // A live turn whose last word is written and whose next step has not begun: the thinking tail.

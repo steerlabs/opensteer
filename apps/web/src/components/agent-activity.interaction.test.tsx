@@ -457,24 +457,23 @@ describe("AgentTranscript work", () => {
     expect(stepNode?.textContent).toContain("Ran a command");
     expect(answerNode?.textContent).toBe(answer.body);
     render(root, [{ ...run, attempt: 2, replyMessageId: answer.id }, note, first, answer]);
-    const marks = container.querySelector(".msg--assistant__marks")!;
-    expect(content()).toEqual([answerNode, marks]);
-    expect(head?.isConnected).toBe(false);
-    expect(marks.textContent).toBe("View activity · 3s");
+    expect(content()).toEqual([head, answerNode]);
+    expect(head?.textContent).toBe("Worked for 3s");
     expect(container.textContent).toContain("Restarted");
-    expect(marks.querySelector('[aria-label="Copy reply"]')).not.toBeNull();
+    expect(answerNode?.querySelector('[aria-label="Copy reply"]')).not.toBeNull();
     const disclosure = status(container);
     disclosure.focus();
     click(disclosure);
     expect(document.activeElement).toBe(disclosure);
-    expect(content()[0]).toBe(answerNode);
-    expect(content()[1]).toBe(marks);
-    expect(marks.textContent).toBe("Hide activity · 3s");
-    expect(content()[2]?.textContent).toContain(note.body);
-    expect(content()[3]?.textContent).toContain("Ran a command");
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+    expect(content()[0]).toBe(head);
+    expect(content()[1]?.textContent).toContain(note.body);
+    expect(content()[2]?.textContent).toContain("Ran a command");
+    expect(content().at(-1)).toBe(answerNode);
     expect(container.querySelectorAll(".msg--assistant__marks")).toHaveLength(1);
     click(disclosure);
-    expect(content()).toEqual([answerNode, marks]);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(content()).toEqual([head, answerNode]);
   });
 
   it("keeps a reader's closed live turn closed when it settles", () => {
@@ -595,7 +594,7 @@ describe("AgentTranscript work", () => {
     expect(button(container, "Show earlier work")).toBeUndefined();
   });
 
-  it("keeps the reply mounted as the live status gives way to the activity control", () => {
+  it("keeps the same status above the reply through writing, waiting, stopping and completion", () => {
     const first = tool();
     const answer = {
       ...note,
@@ -611,16 +610,12 @@ describe("AgentTranscript work", () => {
       [{ ...run, status: "running" }, "Working ·"],
       [{ ...run, status: "waiting" }, "Waiting for you"],
       [{ ...run, status: "running", stopping: true }, "Stopping"],
-      [{ ...run, replyMessageId: answer.id }, "View activity"],
+      [{ ...run, replyMessageId: answer.id }, "Worked"],
     ];
     for (const [phase, label] of phases) {
       render(root, [phase, first, note, { ...answer, streaming: phase.status !== "completed" }]);
       expect(container.querySelector(`[data-message-id="${answer.id}"]`)).toBe(message);
-      const content = container.querySelector(".turn__content")!;
-      if (phase.status === "completed") {
-        expect(content.firstElementChild).toBe(message);
-        expect(content.lastElementChild?.contains(status(container))).toBe(true);
-      } else expect(content.firstElementChild).toBe(statusNode);
+      expect(container.querySelector(".turn__content")?.firstElementChild).toBe(statusNode);
       expect(container.querySelector(".msg--assistant__author, .chat-orb")).toBeNull();
       expect(status(container).textContent).toContain(label);
     }
@@ -2147,7 +2142,7 @@ describe("deferred turn work hydration", () => {
     // Collapsed initially: does not fetch deferred work until expanded.
     expect(loadDeferredWork).not.toHaveBeenCalled();
     const toggle = Array.from(container.querySelectorAll("button")).find((btn) =>
-      btn.textContent?.includes("View activity · 5m"),
+      btn.textContent?.includes("Worked for 5m"),
     );
     expect(toggle).toBeDefined();
 

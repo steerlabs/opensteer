@@ -1113,8 +1113,6 @@ function isProducing(entry: WorkEntry): boolean {
  * which says its own failures. A Run that failed says so below the turn.
  */
 export interface WorkSummary {
-  /** When present, this line opens activity beneath the named answer. */
-  readonly activityReplyId?: string;
   /**
    * While live, "Working", or why the turn is not working (stopping, waiting
    * for the person, queued, starting, running on in the background); once
@@ -1142,7 +1140,7 @@ export interface WorkSummary {
  * without a reply, which only the line can say; a turn that settled on its
  * words alone did no work to sum up.
  */
-export function workSummary(turn: Turn, open = false): WorkSummary | null {
+export function workSummary(turn: Turn): WorkSummary | null {
   const { run } = turn;
   const state = turnState(turn);
   const silent = run?.status === "completed" && run.replyMessageId === null;
@@ -1156,18 +1154,6 @@ export function workSummary(turn: Turn, open = false): WorkSummary | null {
   // The work is what came before the reply: writing the answer is not more of it.
   const steps = stepsOf(turn);
   const duration = workDuration(steps, turn.deferredWork);
-  if (turn.reply) {
-    const action = open ? "Hide activity" : "View activity";
-    return {
-      activityReplyId: turn.reply.id,
-      label: foldedSubagentSummary(
-        duration ? `${action} · ${duration}` : action,
-        turnSubagentCount(turn),
-        turn.assignments.length,
-      ),
-      state,
-    };
-  }
   const deferredOnlyThinking = (turn.deferredWork ?? []).every(
     (entry) => entry.onlyThinking === true,
   );
@@ -1924,8 +1910,8 @@ function joinClauses(labels: readonly string[]): string {
  * The items an open trace draws: its latest, where the story is, with how
  * many earlier ones wait behind one control. A group is one item. A kept entry
  * extends the window back to the item that holds it, inside a group or not.
- * A finished answer stands before its disclosure, outside the window. Keep
- * the original keyed row so the same message stays mounted as it finishes.
+ * Keep the finished reply last, outside the step limit, even if a tool
+ * finished after it. Its key stays the same when the steps open or close.
  */
 export function traceWindow(
   items: readonly TraceItem[],
@@ -1938,25 +1924,25 @@ export function traceWindow(
     readonly keep: string | null;
     readonly replyId?: string | undefined;
   },
-): { items: readonly TraceItem[]; hidden: number; reply?: Extract<TraceItem, { kind: "row" }> } {
+): { items: readonly TraceItem[]; hidden: number } {
   const answer =
     replyId === undefined
       ? undefined
       : items.findLast(
-          (item): item is Extract<TraceItem, { kind: "row" }> =>
+          (item) =>
             item.kind === "row" && item.row.kind === "note" && item.row.entry.id === replyId,
         );
-  const steps = answer ? items.filter((item) => item !== answer) : items;
-  let hidden = showAll ? 0 : Math.max(0, steps.length - traceWindowItems);
+  const ordered =
+    answer && answer !== items.at(-1)
+      ? [...items.filter((item) => item !== answer), answer]
+      : items;
+  const stepCount = answer ? ordered.length - 1 : ordered.length;
+  let hidden = showAll ? 0 : Math.max(0, stepCount - traceWindowItems);
   if (keep !== null && hidden > 0) {
-    const index = steps.findIndex((item) => traceHolds(item, keep));
+    const index = ordered.findIndex((item) => traceHolds(item, keep));
     if (index >= 0) hidden = Math.min(hidden, index);
   }
-  return {
-    items: hidden === 0 ? steps : steps.slice(hidden),
-    hidden,
-    ...(answer ? { reply: answer } : {}),
-  };
+  return { items: hidden === 0 ? ordered : ordered.slice(hidden), hidden };
 }
 
 // Bounds what a long turn mounts and redraws on each streamed step on a phone.
