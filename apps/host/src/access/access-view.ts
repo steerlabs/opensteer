@@ -86,7 +86,6 @@ export async function accessView(
           phone && reaches({ kind: "screen", deviceId })
             ? { decision: thingDecision(ruled, platform, screenId, screenRule), own: screenRule }
             : null;
-        const needs = d.asleepSince ? { title: "Device asleep", detail: null } : null;
         const { permissions } = DeviceFactsSchema.safeParse(d.facts).data ?? emptyDeviceFacts;
         const ids: string[] = [];
         for (const def of devicePlugins(platform)) {
@@ -123,10 +122,9 @@ export async function accessView(
             decision: thingDecision(ruled, platform, def.id, own),
             tools: toolScopeOf(row?.computerAccess ?? "read-write", row?.computerTools),
             needs:
-              needs ??
-              (permission && permission !== "granted"
+              permission && permission !== "granted"
                 ? { title: `Allow ${def.name} on ${name}`, detail: null }
-                : null),
+                : null,
             agents: also(target),
           });
           plugins.set(def.id, plugin);
@@ -151,6 +149,22 @@ export async function accessView(
                 runTasks: main || rules.kept.runTasks,
               }
             : null;
+        // What macOS still asks for before agents can use the apps allowed here.
+        const missing =
+          platform === "macos" && apps && apps.rule !== "refuse"
+            ? [
+                ["screen-recording", "Screen Recording"] as const,
+                ["accessibility", "Accessibility"] as const,
+              ].flatMap(([key, title]) =>
+                permissions[key] && permissions[key] !== "granted" ? [title] : [],
+              )
+            : [];
+        const needs = missing.length
+          ? {
+              title: "Finish Computer Use setup",
+              detail: `Needs ${missing.join(" and ")} on ${name}`,
+            }
+          : null;
         if (!apps && !files && !screen && !ids.length && !reaches(device)) continue;
         result.push({
           deviceId,

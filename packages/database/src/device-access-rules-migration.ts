@@ -1,9 +1,13 @@
-import { compileDeviceAccess } from "./device-access-compiler.js";
-import { sql, type Kysely, type Transaction } from "kysely";
+import { sql, type Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 
 export const deviceAccessRulesMigrationName = "0211_device_access_rules_contract";
 
+/**
+ * Folds what a device allowed into its saved rules, never giving more than it did. It is plain SQL
+ * over the columns of its own time: a device gets rows for the plugins it supports when it next
+ * reports itself (`upsertSelfDeviceInTransaction`).
+ */
 export async function applyDeviceAccessRules(database: Kysely<DatabaseSchema>) {
   await sql`
     drop trigger personal_settings_open_home_computer on personal_settings;
@@ -88,14 +92,4 @@ export async function applyDeviceAccessRules(database: Kysely<DatabaseSchema>) {
     drop table computer_use_policies;
     alter table integration_connections drop column computer_blocked_at;
   `.execute(database);
-  // Kysely runs the complete migration in one PostgreSQL transaction.
-  const tx = database as Transaction<DatabaseSchema>;
-  const devices = await tx
-    .selectFrom("devices")
-    .select("id")
-    .where("removedAt", "is", null)
-    .where("platform", "in", ["ios", "macos"])
-    .orderBy("id")
-    .execute();
-  for (const { id } of devices) await compileDeviceAccess(tx, id);
 }
