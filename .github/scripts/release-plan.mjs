@@ -7,8 +7,11 @@ import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { checkCandidate } from "./ci-released-api.mjs";
 import { releaseGateStep, releaseGating } from "./ci-release-gate.mjs";
-const { deriveReleaseVersion } = createRequire(import.meta.url)(
-  "../../scripts/release-version.cjs",
+const scripts = createRequire(import.meta.url);
+const { deriveReleaseVersion } = scripts("../../scripts/release-version.cjs");
+// Node built-ins only, so preflight and discovery need no install.
+const { COMBINED_PLATFORMS, LEGACY_PLATFORMS, platformsOf, samePlatforms } = scripts(
+  "../../scripts/release-platforms.cjs",
 );
 const repo = "steerlabs/opensteer";
 /** Changes that never reach a desktop, APK or Account image: documentation and CI only. */
@@ -135,6 +138,9 @@ export function preflight(
     throw Error("Release tooling must be on first-parent main");
   let sha;
   let version;
+  // Every insider ships Windows; a Stable follows its insider, so a promoted Mac-only insider
+  // stays a Mac-only Stable.
+  let windows = true;
   if (event === "workflow_run") {
     channel = "beta";
     if (!exactSha.test(sourceSha))
@@ -165,6 +171,8 @@ export function preflight(
     if (insiderPattern.exec(insiderTag)[1] !== version || release.target_commitish !== sha)
       throw Error("Insider tag/source/version disagree");
     sameManifest(provenance, { sha, version, channel: "beta", tag: insiderTag });
+    // A Stable ships exactly what its insider shipped and proved.
+    windows = platformsOf(provenance).includes("win-x64");
   } else throw Error("Choose insider, or stable with a published insider_tag");
   if (!exactSha.test(sha)) throw Error("Expected an exact source SHA");
   git("merge-base", "--is-ancestor", sha, "refs/remotes/origin/main");
@@ -176,8 +184,27 @@ export function preflight(
   const tag = channel === "beta" ? `v${version}-insider` : `desktop-v${version}`;
   if (git("tag", "--list", tag) && git("rev-parse", `${tag}^{commit}`) !== sha)
     throw Error("Existing tag points to another source");
-  const source = { sha, tooling_sha: toolingSha, version, channel, tag };
+  if (!windows) requireWindowsKept(channel, github);
+  const source = { sha, tooling_sha: toolingSha, version, channel, tag, windows: String(windows) };
   return qualify(source, github, event);
+}
+/**
+ * Once a channel has published Windows, its Windows updaters follow it: a newer release
+ * without Windows would strand them. The publisher checks this again before publishing.
+ */
+function requireWindowsKept(channel, { publishedVersions, manifest }) {
+  const [pattern, glob, prefix, suffix] =
+    channel === "beta"
+      ? [insiderPattern, "refs/tags/v*-insider", "v", "-insider"]
+      : [stablePattern, "refs/tags/desktop-v*", "desktop-v", ""];
+  const newest = publishedVersions(pattern, glob).reduce(
+    (best, version) => (best === undefined || isNewer(version, best) ? version : best),
+    undefined,
+  );
+  if (newest === undefined) return;
+  const tag = `${prefix}${newest}${suffix}`;
+  if (platformsOf(manifest(tag)).includes("win-x64"))
+    throw Error(`${tag} already ships Windows x64; this ${channel} release would drop it`);
 }
 function qualify(source, github, event) {
   return (
@@ -355,6 +382,9 @@ export async function qualifiedPreflight(
 }
 export function discover(source, run = execute, root = process.cwd()) {
   const { findRelease, publishedVersions, manifest } = client(root, run);
+  if (!["true", "false"].includes(source.windows))
+    throw Error("Discovery needs preflight's windows output");
+  const platforms = source.windows === "true" ? COMBINED_PLATFORMS : LEGACY_PLATFORMS;
   const existing = findRelease(source.tag);
   if (source.channel === "beta" && existing?.draft === false) {
     if (existing.prerelease !== true || existing.target_commitish !== source.sha)
@@ -384,6 +414,11 @@ export function discover(source, run = execute, root = process.cwd()) {
   sameManifest(checkedManifest, source);
   if (checkedManifest.launchCheck !== "passed")
     throw Error("Draft lacks passed launch-check evidence");
+  // A draft built for other platforms is never published in this release's place.
+  if (!samePlatforms(platformsOf(checkedManifest), platforms))
+    throw Error(
+      `Existing draft ships ${JSON.stringify(platformsOf(checkedManifest))}, not ${JSON.stringify(platforms)}; delete it to rebuild`,
+    );
   return { skip: false, reuse: true };
 }
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
@@ -409,6 +444,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
               version: process.env.VERSION,
               channel: process.env.CHANNEL,
               tag: process.env.TAG,
+              windows: process.env.WINDOWS,
             })
           : (() => {
               throw Error("Expected preflight or discover");

@@ -416,35 +416,86 @@ function isDesktopRelease() {
   return process.env.OPENSTEER_DESKTOP_RELEASE === "1";
 }
 
-const { windowsSignedPrograms, authenticodeIdentity } = require("./windows-signing.cjs");
+const windowsSigning = require("./windows-signing.cjs");
+const { windowsSignedPrograms } = windowsSigning;
 module.exports.windowsSignedPrograms = windowsSignedPrograms;
 
-function verifySignedWindowsDesktop(context, identity = authenticodeIdentity) {
+/**
+ * Every Windows program the package ships must carry the Desktop release's signature, except
+ * cloudflared, which keeps Cloudflare's. A release checks them all in one Authenticode run
+ * against `OPENSTEER_WINDOWS_PUBLISHER_NAME` and requires one signer identity among them;
+ * `identity` replaces that run with a per-file identity for tests.
+ */
+function verifySignedWindowsDesktop(context, identity) {
   const resources = join(context.appOutDir, "resources");
   const personalManifest = require("./after-pack.cjs").verifyPinnedResources(resources, context);
-  const personalPrograms = windowsSignedPrograms(personalManifest, shippedHarnessArtifactModes());
-  const expectedSigner = identity(
-    join(context.appOutDir, `${context.packager.appInfo.productFilename}.exe`),
+  const cloudflared = join(resources, "cloudflared", "cloudflared.exe");
+  const programs = windowsDesktopPrograms(
+    context,
+    windowsSignedPrograms(personalManifest, shippedHarnessArtifactModes()),
+    cloudflared,
   );
-  // cloudflared is the reviewed upstream distribution and retains its publisher's signature.
-  identity(join(resources, "cloudflared", "cloudflared.exe"));
-  // The computer use driver ships in every release (`verifyPinnedResources` required it) and
-  // may be absent only from a contributor build; it is signed when staged, never re-signed.
+  if (identity) {
+    const expectedSigner = identity(programs[0]);
+    identity(cloudflared);
+    for (const signedPath of programs.slice(1))
+      if (identity(signedPath) !== expectedSigner)
+        throw new Error(`${signedPath} was not signed by the Desktop release identity.`);
+    return;
+  }
+  const publisher = process.env.OPENSTEER_WINDOWS_PUBLISHER_NAME?.trim();
+  if (!publisher)
+    throw new Error("OPENSTEER_WINDOWS_PUBLISHER_NAME is required to verify a Windows release.");
+  windowsSigning.verifyCloudflaredSignature(cloudflared);
+  // Azure Artifact Signing renews its certificate daily and may rotate intermediate CAs, so
+  // the signer identity is its canonical subject DN (with chain trust checked by Status=Valid).
+  const identities = windowsSigning.verifyWindowsSignatures(programs, {
+    expectedPublisher: publisher,
+  });
+  identities.forEach((signer, index) => {
+    if (signer !== identities[0])
+      throw new Error(`${programs[index]} was not signed by the Desktop release identity.`);
+  });
+}
+
+/**
+ * The packaged app's own Windows programs, the app first: what the release must ship (its
+ * pinned helpers, the passkey helper and every Personal runtime program) and every other
+ * PE file anywhere in the package, so nothing ships without a check.
+ */
+function windowsDesktopPrograms(context, personalPrograms, cloudflared) {
+  const resources = join(context.appOutDir, "resources");
   const computerUseDriver = join(resources, "computer-use", "opensteer-computer-use.exe");
-  for (const signedPath of [
+  const required = [
+    join(context.appOutDir, `${context.packager.appInfo.productFilename}.exe`),
+    join(resources, "app.asar.unpacked", "dist", "passkeys", "opensteer-passkeys.exe"),
     join(resources, "process-supervisor", "opensteer-process-supervisor.exe"),
     join(resources, "runner", "opensteer-native-fs.exe"),
     join(resources, "chrome-native-host", "opensteer-chrome-native-host.exe"),
+    // The computer use driver ships in every release (`verifyPinnedResources` required it) and
+    // may be absent only from a contributor build; it is signed when staged, never re-signed.
     ...(existsSync(computerUseDriver) ? [computerUseDriver] : []),
-    join(resources, "app.asar.unpacked", "dist", "passkeys", "opensteer-passkeys.exe"),
     ...personalPrograms.map((program) =>
       join(resources, "personal-runtime", ...program.split("/")),
     ),
-  ]) {
-    if (identity(signedPath) !== expectedSigner) {
-      throw new Error(`${signedPath} was not signed by the Desktop release identity.`);
-    }
-  }
+  ];
+  for (const program of required) regularFile(program);
+  return [...new Set([...required, ...windowsPortableExecutables(context.appOutDir)])].filter(
+    (program) => program !== cloudflared,
+  );
+}
+
+/** Electron's executable, its DLLs and unpacked native code (NSIS adds `elevate.exe` later, checked by `prepareWindows`). */
+function windowsPortableExecutables(directory) {
+  return readdirSync(directory, { withFileTypes: true })
+    .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
+    .flatMap((entry) => {
+      const entryPath = join(directory, entry.name);
+      if (entry.isDirectory()) return windowsPortableExecutables(entryPath);
+      if (!/\.(?:exe|dll|node)$/iu.test(entry.name)) return [];
+      if (!entry.isFile()) throw new Error(`${entryPath} must be a real regular file.`);
+      return [entryPath];
+    });
 }
 module.exports.verifySignedWindowsDesktop = verifySignedWindowsDesktop;
 

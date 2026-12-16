@@ -245,9 +245,11 @@ test("an automatic run and a dispatched insider for the same commit never build 
     f.state.releases = [{ ...published(f.source), draft: true }];
     assert.deepEqual(discover(f.source, f.run, f.root), { skip: false, reuse: true });
     const needs = {
-      preflight: { outputs: { channel: "beta" } },
+      preflight: { outputs: { channel: "beta", windows: "true" } },
       discover: { result: "success", outputs: { reuse: "true", skip: "false" } },
       build: { result: "skipped" },
+      "agent-phone": { result: "skipped" },
+      "build-windows": { result: "skipped" },
       draft: { result: "skipped" },
       account: { result: "success" },
     };
@@ -260,6 +262,8 @@ test("an automatic run and a dispatched insider for the same commit never build 
         }),
       );
     assert.equal(enabled("build"), false);
+    assert.equal(enabled("agent-phone"), false);
+    assert.equal(enabled("build-windows"), false);
     assert.equal(enabled("draft"), false);
     assert.equal(enabled("publish-insider"), true);
     f.state.releases = [published(f.source)];
@@ -271,12 +275,16 @@ test("an automatic run and a dispatched insider for the same commit never build 
 test("read-only preflight, secret-free discovery and only stable publication approval", () => {
   assert.deepEqual(workflow.permissions, { contents: "read" });
   assert.doesNotMatch(text, /pull_request_target|OPENSTEER_DESKTOP_UPDATE_/);
+  const agentPhoneBuild = workflow.jobs.build.steps.find(
+    (step) => step.name === "Build signed Agent Phone",
+  );
   for (const [name, job] of Object.entries(workflow.jobs)) {
     assert.equal(
       job["runs-on"],
       {
         build: "macos-26",
         promote: "macos-26",
+        "build-windows": "windows-2025",
       }[name] ?? "ubuntu-latest",
     );
     assert.deepEqual(job.permissions ?? workflow.permissions, {
@@ -284,12 +292,15 @@ test("read-only preflight, secret-free discovery and only stable publication app
         ? "write"
         : "read",
       ...(name === "preflight" ? { actions: "read" } : {}),
-      ...(name === "account" ? { "id-token": "write" } : {}),
+      // Account and Windows signing federate the run's identity; neither holds a secret.
+      ...(["account", "build-windows"].includes(name) ? { "id-token": "write" } : {}),
     });
     assert.equal(
       job.environment,
       {
         build: "release",
+        "agent-phone": "release",
+        "build-windows": "release",
         "publish-stable": "publish",
         account: "account",
       }[name],
@@ -299,6 +310,11 @@ test("read-only preflight, secret-free discovery and only stable publication app
       if (step.uses?.startsWith("actions/checkout@"))
         assert.equal(step.with["persist-credentials"], false);
       if (JSON.stringify(step).includes("secrets.") && name !== "build") {
+        // The Linux Agent Phone build holds the keystore exactly as the Mac build does.
+        if (name === "agent-phone") {
+          assert.deepEqual(step, agentPhoneBuild);
+          continue;
+        }
         assert.equal(name, "account");
         assert.deepEqual(step, {
           name: "Release the Account image",
@@ -484,6 +500,7 @@ function fixture({ publishedInsider = true } = {}) {
     version: "1.2.4",
     channel: "beta",
     tag: "v1.2.4-insider",
+    windows: "true",
   };
   const state = {
     releases: [],
@@ -493,6 +510,7 @@ function fixture({ publishedInsider = true } = {}) {
       version: source.version,
       channel: "beta",
       tag: source.tag,
+      platforms: ["mac-arm64", "win-x64"],
     },
     runs: [
       {
@@ -668,6 +686,7 @@ test("CI completing red, rerun green, or out of order releases main's newest gre
       version: "1.2.5",
       channel: "beta",
       tag: "v1.2.5-insider",
+      windows: "true",
     };
     f.state.runs = [valid, newerRun];
     assert.deepEqual(automatic(), newerSource);
@@ -720,7 +739,14 @@ test("the run that replaced a newer commit's waiting release releases that newer
     assert.deepEqual(github.cancelled, ["newer"]);
     assert.deepEqual(
       preflight({ root: f.root, event: "workflow_run", sourceSha: older, mainSha: newer }, f.run),
-      { sha: newer, tooling_sha: newer, version: "1.2.5", channel: "beta", tag: "v1.2.5-insider" },
+      {
+        sha: newer,
+        tooling_sha: newer,
+        version: "1.2.5",
+        channel: "beta",
+        tag: "v1.2.5-insider",
+        windows: "true",
+      },
     );
   } finally {
     f.close();
@@ -774,6 +800,7 @@ test("a commit whose releasable files a published insider already holds does not
       version: "1.2.5",
       channel: "beta",
       tag: "v1.2.5-insider",
+      windows: "true",
       superseded: true,
       supersededBy: "v1.2.4-insider",
     });
@@ -789,6 +816,7 @@ test("a commit whose releasable files a published insider already holds does not
       version: "1.2.7",
       channel: "beta",
       tag: "v1.2.7-insider",
+      windows: "true",
     });
   } finally {
     f.close();
@@ -1341,11 +1369,21 @@ test("a cancelled source skips cleanly only after main advances and a newer push
       preflight: { result: "success", outputs: { ...result, superseded: "true" } },
       discover: { result: "skipped", outputs: {} },
       build: { result: "skipped", outputs: {} },
+      "agent-phone": { result: "skipped", outputs: {} },
+      "build-windows": { result: "skipped", outputs: {} },
       draft: { result: "skipped", outputs: {} },
       promote: { result: "skipped", outputs: {} },
       account: { result: "skipped", outputs: {} },
     };
-    for (const job of ["discover", "build", "draft", "publish-insider", "publish-stable"])
+    for (const job of [
+      "discover",
+      "build",
+      "agent-phone",
+      "build-windows",
+      "draft",
+      "publish-insider",
+      "publish-stable",
+    ])
       assert.equal(Boolean(evaluate(job, needs)), false, job);
 
     const cancelled = { ...f.state.runs[0] };
@@ -1497,20 +1535,22 @@ test("stable is gated only by the full run's jobs for what a release ships", asy
         { name: "Run pnpm exec tsx scripts/ci-check.ts", ...red },
       ],
     });
-    const jobs = ({ check = gate(green), gating = {}, windows = red } = {}) => [
+    // Every platform a release publishes gates it, Windows included.
+    assert.deepEqual(Object.keys(notReleaseGating), []);
+    assert.ok(Object.hasOwn(releaseGating, "native-windows"));
+    const jobs = ({ check = gate(green), gating = {} } = {}) => [
       ...names.map((name) => ({ name, ...green, ...gating[name] })),
-      ...Object.keys(notReleaseGating).map((name) => ({ name, ...windows })),
       check,
     ];
     // Full run green.
-    f.state.fullJobs = jobs({ check: { name: "Check", ...green }, windows: green });
+    f.state.fullJobs = jobs({ check: { name: "Check", ...green } });
     assert.equal(preflight(options, f.run).sha, f.source.sha);
-    // Red only in a job for a platform no release publishes: promotion proceeds.
+    // A red run whose gating jobs and gating verification are green still promotes.
     f.state.fullRuns[0].conclusion = "failure";
     f.state.fullJobs = jobs();
     assert.equal(preflight(options, f.run).sha, f.source.sha);
     // Red in a gating job, or Check's gating verification red, missing or still running.
-    for (const name of ["tests (2)", "native-mac (1)", "android", "changes"]) {
+    for (const name of ["tests (2)", "native-mac (1)", "native-windows", "android", "changes"]) {
       f.state.fullJobs = jobs({ gating: { [name]: red } });
       assert.throws(() => preflight(options, f.run), message, name);
     }
@@ -1555,4 +1595,388 @@ test("a command's output larger than Node's one megabyte default is returned who
     process.cwd(),
   );
   assert.equal(output.length, size);
+});
+
+// A published release of another tag, as `gh release download TAG --pattern release.json` reads it.
+function withPublishedManifests(f, manifests) {
+  const downloads = [];
+  const run = (exe, args) => {
+    if (exe === "gh" && args[0] === "release" && args[1] === "download") {
+      downloads.push(args[2]);
+      if (manifests[args[2]]) {
+        writeFileSync(
+          path.join(args[args.indexOf("--dir") + 1], "release.json"),
+          JSON.stringify(manifests[args[2]]),
+        );
+        return "";
+      }
+    }
+    return f.run(exe, args);
+  };
+  return { run, downloads };
+}
+test("every insider ships Windows, and a Stable exactly when its promoted insider did", () => {
+  const f = fixture();
+  try {
+    const options = { root: f.root, channel: "stable", insiderTag: f.source.tag };
+    const stable = { ...f.source, channel: "stable", tag: "desktop-v1.2.4" };
+    f.state.releases = [published(f.source)];
+    // The fixture's insider names both platforms.
+    assert.deepEqual(preflight(options, f.run), stable);
+    // A Mac-only insider, from before Windows shipped, promotes to a Mac-only Stable.
+    delete f.state.manifest.platforms;
+    assert.deepEqual(preflight(options, f.run), { ...stable, windows: "false" });
+    // An insider naming anything else is refused rather than guessed.
+    for (const platforms of [["win-x64"], ["mac-arm64"], ["win-x64", "mac-arm64"], null]) {
+      f.state.manifest.platforms = platforms;
+      assert.throws(() => preflight(options, f.run), /Unsupported release platforms/);
+    }
+    delete f.state.manifest.platforms;
+    // Once a Stable shipped Windows, a Mac-only Stable would strand its Windows updaters.
+    f.git("tag", "--no-sign", "desktop-v1.2.2");
+    f.git("tag", "--no-sign", "desktop-v1.2.3");
+    const combined = { platforms: ["mac-arm64", "win-x64"] };
+    let published_ = withPublishedManifests(f, { "desktop-v1.2.3": combined });
+    assert.throws(
+      () => preflight(options, published_.run),
+      /desktop-v1\.2\.3 already ships Windows x64/,
+    );
+    // The newest published Stable decides.
+    published_ = withPublishedManifests(f, { "desktop-v1.2.2": combined, "desktop-v1.2.3": {} });
+    assert.deepEqual(preflight(options, published_.run), { ...stable, windows: "false" });
+    assert.deepEqual(published_.downloads, [f.source.tag, "desktop-v1.2.3"]);
+    // A Stable that ships Windows never needs to look.
+    f.state.manifest.platforms = combined.platforms;
+    published_ = withPublishedManifests(f, { "desktop-v1.2.3": combined });
+    assert.deepEqual(preflight(options, published_.run), stable);
+    assert.deepEqual(published_.downloads, [f.source.tag]);
+  } finally {
+    f.close();
+  }
+  const insider = fixture({ publishedInsider: false });
+  try {
+    // Insiders ship Windows without reading any published manifest.
+    const { run, downloads } = withPublishedManifests(insider, {});
+    assert.equal(preflight(insider.automatic(), run).windows, "true");
+    assert.equal(
+      preflight({ root: insider.root, event: "workflow_dispatch", channel: "insider" }, run)
+        .windows,
+      "true",
+    );
+    assert.deepEqual(downloads, []);
+  } finally {
+    insider.close();
+  }
+});
+test("discovery reuses a draft only when it ships the platforms preflight chose", () => {
+  const f = fixture();
+  try {
+    f.state.releases = [{ ...published(f.source), draft: true }];
+    assert.deepEqual(discover(f.source, f.run, f.root), { skip: false, reuse: true });
+    // A Mac-only draft left from before Windows shipped is never published as this insider.
+    delete f.state.manifest.platforms;
+    assert.throws(() => discover(f.source, f.run, f.root), /delete it to rebuild/);
+    // A Stable promoted from a Mac-only insider reuses only a Mac-only draft.
+    const macOnly = { ...f.source, windows: "false" };
+    assert.deepEqual(discover(macOnly, f.run, f.root), { skip: false, reuse: true });
+    f.state.manifest.platforms = ["mac-arm64", "win-x64"];
+    assert.throws(() => discover(macOnly, f.run, f.root), /delete it to rebuild/);
+    f.state.manifest.platforms = ["win-x64"];
+    assert.throws(() => discover(f.source, f.run, f.root), /Unsupported release platforms/);
+    // Discovery never guesses which platforms a release ships.
+    for (const windows of [undefined, "", "yes", true])
+      assert.throws(() => discover({ ...f.source, windows }, f.run, f.root), /windows output/);
+  } finally {
+    f.close();
+  }
+});
+const unwrap = (expression) => expression.replace(/^\$\{\{\s*|\s*\}\}$/g, "");
+test("Windows builds in its own signed, launch-checked job only when preflight ships it", () => {
+  const { preflight: plan, discover: discovery, build } = workflow.jobs;
+  const phone = workflow.jobs["agent-phone"];
+  const windows = workflow.jobs["build-windows"];
+  assert.equal(plan.outputs.windows, "${{ steps.resolve.outputs.windows }}");
+  assert.equal(
+    discovery.steps.find((step) => step.id === "discover").env.WINDOWS,
+    "${{ needs.preflight.outputs.windows }}",
+  );
+  assert.deepEqual(phone.needs, ["preflight", "discover"]);
+  assert.deepEqual(windows.needs, ["preflight", "discover", "agent-phone"]);
+  assert.equal(windows["timeout-minutes"], 150);
+  assert.equal(phone["timeout-minutes"], 45);
+  for (const job of ["agent-phone", "build-windows"]) {
+    const runs = (windowsOutput, skip = "false", reuse = "false") =>
+      Boolean(
+        runInNewContext(workflow.jobs[job].if, {
+          needs: {
+            preflight: { outputs: { windows: windowsOutput } },
+            discover: { outputs: { skip, reuse } },
+          },
+        }),
+      );
+    assert.equal(runs("true"), true, job);
+    assert.equal(runs("false"), false, job);
+    assert.equal(runs(undefined), false, job);
+    assert.equal(runs("true", "true"), false, job);
+    assert.equal(runs("true", "false", "true"), false, job);
+  }
+  // The pinned actions the Mac build and draft already trust, plus the reviewed Azure login.
+  const trusted = new Set(
+    [build, workflow.jobs.draft].flatMap((job) => job.steps.flatMap((step) => step.uses ?? [])),
+  );
+  trusted.add("azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6");
+  for (const job of [phone, windows])
+    for (const step of job.steps) if (step.uses) assert.ok(trusted.has(step.uses), step.uses);
+  const setupGo = (job) => job.steps.find((step) => step.uses?.startsWith("actions/setup-go@"));
+  assert.deepEqual(setupGo(windows).with, setupGo(build).with);
+  const gradle = (job) =>
+    job.steps.find((step) => step.name === "Cache Gradle dependencies for releases");
+  assert.deepEqual(gradle(phone).with, gradle(build).with);
+  assert.equal(gradle(phone).with["restore-keys"], undefined);
+  // Job env cannot read the runner context; nothing there or anywhere in Windows is a secret.
+  for (const job of [phone, windows])
+    for (const [name, value] of Object.entries(job.env ?? {}))
+      assert.doesNotMatch(String(value), /\$\{\{\s*runner\./, name);
+  assert.doesNotMatch(JSON.stringify(windows), /secrets\./);
+  for (const name of [
+    "OPENSTEER_AZURE_SIGNING_ENDPOINT",
+    "OPENSTEER_AZURE_SIGNING_ACCOUNT",
+    "OPENSTEER_AZURE_SIGNING_PROFILE",
+    "OPENSTEER_WINDOWS_PUBLISHER_NAME",
+    "AZURE_CLIENT_ID",
+    "AZURE_TENANT_ID",
+  ])
+    assert.equal(windows.env[name], `\${{ vars.${name} }}`, name);
+  assert.equal(windows.env.OPENSTEER_DESKTOP_TARGET_ARCH, "amd64");
+  for (const name of [
+    "OPENSTEER_RELEASE_TRACK",
+    "OPENSTEER_RELEASE_VERSION",
+    "OPENSTEER_SOURCE_REVISION",
+  ])
+    assert.equal(windows.env[name], build.env[name], name);
+  const steps = windows.steps;
+  const index = (predicate) => {
+    const found = steps.findIndex(predicate);
+    assert.ok(found >= 0, String(predicate));
+    return found;
+  };
+  const named = (name) => index((step) => step.name === name);
+  const checkout = steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+  assert.equal(checkout.with.ref, "${{ needs.preflight.outputs.sha }}");
+  assert.equal(checkout.with["fetch-depth"], 0);
+  assert.match(
+    steps[named("Locate release phase timings")].run,
+    /OPENSTEER_RELEASE_TIMING_FILE=\$RUNNER_TEMP\/release-timing\.jsonl.*GITHUB_ENV/,
+  );
+  // The computer use driver is part of every Windows release: its absence fails the build.
+  const rust = steps[named("Rust toolchain for the computer use driver")].run;
+  assert.match(rust, /Cargo\.toml" \]; then[^]*exit 1/);
+  assert.doesNotMatch(rust, /exit 0/);
+  const install = index((step) => step.run?.includes("stampReleaseVersion"));
+  assert.match(
+    steps[install].run,
+    /^test "\$\(node -p process\.arch\)" = x64\npnpm install --frozen-lockfile\n/,
+  );
+  // The Agent Phone comes from its own job and is verified against that job's receipt digest.
+  const phoneDownload = index(
+    (step) => step.with?.name === "agent-phone-${{ needs.preflight.outputs.channel }}",
+  );
+  const staged = named("Stage the signed Agent Phone");
+  assert.ok(install < phoneDownload && phoneDownload < staged);
+  assert.equal(
+    steps[staged].env.OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256,
+    "${{ needs.agent-phone.outputs.receipt_sha256 }}",
+  );
+  assert.match(steps[staged].run, /node scripts\/release-agent-phone\.cjs/);
+  assert.equal(phone.outputs.receipt_sha256, "${{ steps.stage.outputs.receipt_sha256 }}");
+  const phoneStage = phone.steps.find((step) => step.id === "stage");
+  assert.match(
+    phoneStage.run,
+    /cmp "\$desktop\/agent-phone-release\.json" "\$web\/agent-phone-release\.json"/,
+  );
+  const phoneUpload = phone.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
+  assert.deepEqual(phoneUpload.with, {
+    name: "agent-phone-${{ needs.preflight.outputs.channel }}",
+    path: "${{ runner.temp }}/agent-phone/",
+    "if-no-files-found": "error",
+  });
+  assert.ok(
+    phone.steps.findIndex((step) => step.run?.includes("stampReleaseVersion")) <
+      phone.steps.findIndex((step) => step.name === "Build signed Agent Phone"),
+  );
+  // Launch tooling comes from verified main, outside the source checkout.
+  const tooling = steps[named("Checkout launch tooling")];
+  assert.equal(tooling.with.ref, "${{ needs.preflight.outputs.tooling_sha }}");
+  assert.match(steps[named("Install launch tooling")].run, /Move-Item[^\n]*launch-tooling/);
+  // The signing module is pinned and must carry Microsoft's valid catalog signature before any use.
+  const module = steps[named("Install TrustedSigning module")];
+  assert.equal(module.shell, "powershell");
+  assert.match(module.run, /SecurityProtocolType\]::Tls12/);
+  assert.match(module.run, /Install-PackageProvider -Name NuGet -MinimumVersion 2\.8\.5\.201/);
+  assert.match(
+    module.run,
+    /Install-Module -Name TrustedSigning -RequiredVersion 0\.5\.8 -Repository PSGallery -Scope CurrentUser -Force/,
+  );
+  assert.match(module.run, /catalog\.cat/);
+  assert.match(module.run, /Get-AuthenticodeSignature -LiteralPath \$catalog/);
+  assert.match(module.run, /\$signature\.Status -ne 'Valid'/);
+  assert.match(module.run, /O=Microsoft Corporation/);
+  assert.match(
+    module.run,
+    /Test-FileCatalog -Path \$module\.ModuleBase -CatalogFilePath \$catalog -FilesToSkip 'PSGetModuleInfo\.xml','catalog\.cat','\*\.nuspec','\*\.nupkg'/,
+  );
+  const login = index((step) => step.uses?.startsWith("azure/login@"));
+  assert.deepEqual(steps[login].with, {
+    "client-id": "${{ vars.AZURE_CLIENT_ID }}",
+    "tenant-id": "${{ vars.AZURE_TENANT_ID }}",
+    "subscription-id": "${{ vars.AZURE_SUBSCRIPTION_ID }}",
+  });
+  const token = named("Check Azure Artifact Signing access");
+  assert.match(
+    steps[token].run,
+    /az account get-access-token --resource https:\/\/codesigning\.azure\.net --output none/,
+  );
+  const signed = named("Build and sign Windows desktop");
+  assert.equal(
+    steps[signed].env.OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256,
+    "${{ needs.agent-phone.outputs.receipt_sha256 }}",
+  );
+  assert.match(
+    steps[signed].run,
+    /pnpm desktop:build-release:windows --out \(Join-Path \$env:RUNNER_TEMP windows-build\)/,
+  );
+  assert.ok(named("Install TrustedSigning module") < login && login < token && token < signed);
+  assert.ok(staged < signed && named("Install launch tooling") < signed);
+  // The Azure session ends before anything runs the built app, and again when the job ends.
+  const cleared = steps[signed + 1];
+  assert.equal(cleared.name, "Clear Azure signing session before verification");
+  assert.equal(cleared.if, "always()");
+  assert.match(cleared.run, /az logout/);
+  assert.match(cleared.run, /Remove-Item -LiteralPath \$config -Recurse -Force/);
+  assert.equal(steps.at(-1).if, "always()");
+  assert.equal(steps.at(-1).run, cleared.run);
+  assert.doesNotMatch(
+    JSON.stringify(steps.slice(signed + 2, -1)),
+    /azure\/login|AZURE_SUBSCRIPTION_ID|get-access-token/,
+  );
+  // The launch check installs the exact installer as a disposable standard user, which gets
+  // only the listed variables: never the Azure identity or the OIDC token request.
+  const launch = steps[named("Launch check as a standard user")];
+  assert.ok(signed + 1 < steps.indexOf(launch));
+  assert.match(launch.run, /Set-Location \(Join-Path \$env:RUNNER_TEMP launch-tooling\)/);
+  assert.match(launch.run, /-Script \.github\/scripts\/ci-desktop-smoke-windows\.mjs/);
+  assert.match(launch.run, /-Writable "\$env:RUNNER_TEMP\\launch"/);
+  assert.match(
+    launch.run,
+    /OPENSTEER_WINDOWS_SMOKE_INSTALLER = "\$env:GITHUB_WORKSPACE\\apps\\desktop\\release\\Opensteer-win-x64-setup\.exe"/,
+  );
+  const variables = /-Variables (\S+)/.exec(launch.run)[1].split(",");
+  assert.deepEqual(variables, ["PATH", "CI", "RUNNER_TEMP", "OPENSTEER_WINDOWS_SMOKE_INSTALLER"]);
+  for (const variable of variables) assert.doesNotMatch(variable, /^(AZURE_|ACTIONS_ID_TOKEN_)/);
+  assert.match(launch.run, /-TimeoutMinutes 23\b/);
+  // Then the checked bytes are frozen by the verified-main publisher.
+  const prepared = steps[named("Prepare checked Windows release bytes")];
+  assert.ok(steps.indexOf(launch) < steps.indexOf(prepared));
+  assert.match(prepared.run, /Set-Location \(Join-Path \$env:RUNNER_TEMP launch-tooling\)/);
+  assert.match(
+    prepared.run,
+    /pnpm desktop:public-release prepare-windows --channel "\$env:OPENSTEER_RELEASE_TRACK"/,
+  );
+  assert.match(
+    prepared.run,
+    /--installer "\$env:GITHUB_WORKSPACE\\apps\\desktop\\release\\Opensteer-win-x64-setup\.exe"/,
+  );
+  assert.match(prepared.run, /--feed "\$env:GITHUB_WORKSPACE\\apps\\desktop\\release\\\$feedName"/);
+  assert.match(
+    prepared.run,
+    /\$feedName = if \(\$env:OPENSTEER_RELEASE_TRACK -eq 'beta'\) \{ 'insider\.yml' \} else \{ 'latest\.yml' \}/,
+  );
+  assert.match(prepared.run, /--out "\$env:RUNNER_TEMP\\prepared-windows" --launch-check-passed/);
+  const upload = steps.find(
+    (step) => step.with?.name === "desktop-windows-${{ needs.preflight.outputs.channel }}",
+  );
+  assert.deepEqual(upload.with, {
+    name: "desktop-windows-${{ needs.preflight.outputs.channel }}",
+    path: "${{ runner.temp }}/prepared-windows/",
+    "if-no-files-found": "error",
+  });
+  assert.ok(steps.indexOf(prepared) < steps.indexOf(upload));
+  assert.equal(steps[named("Launch failure artifacts")].if, "failure()");
+  assert.equal(steps[named("Release phase timings")].if, "always()");
+  // Every PowerShell step that runs a native command checks its exit code.
+  for (const step of [...steps, ...phone.steps].filter((step) => step.shell === "pwsh"))
+    if (/^(pnpm|node|sdkmanager|az account)\b/m.test(step.run))
+      assert.match(step.run, /if \(\$LASTEXITCODE\) \{ exit \$LASTEXITCODE \}/, step.name);
+});
+test("the draft holds both platforms, or the Mac alone for a Mac-only Stable", () => {
+  const draft = workflow.jobs.draft;
+  assert.deepEqual(draft.needs, ["preflight", "build", "build-windows"]);
+  const enabled = (windows, build, buildWindows) =>
+    Boolean(
+      runInNewContext(unwrap(draft.if), {
+        needs: {
+          preflight: { outputs: { windows } },
+          build: { result: build },
+          "build-windows": { result: buildWindows },
+        },
+        cancelled: () => false,
+      }),
+    );
+  assert.equal(enabled("true", "success", "success"), true);
+  for (const result of ["failure", "skipped", "cancelled"])
+    assert.equal(enabled("true", "success", result), false, result);
+  assert.equal(enabled("false", "success", "skipped"), true);
+  for (const result of ["success", "failure"])
+    assert.equal(enabled("false", "success", result), false, result);
+  for (const result of ["failure", "skipped"])
+    assert.equal(enabled("true", result, "success"), false, result);
+  const steps = draft.steps;
+  const drafted = steps.findIndex(
+    (step) =>
+      step.run ===
+      'pnpm desktop:public-release draft --dir "$RUNNER_TEMP/prepared" --repo steerlabs/opensteer',
+  );
+  const merge = steps.findIndex((step) => step.name === "Merge the Mac and Windows release bytes");
+  assert.equal(merge, drafted - 1);
+  const windowsDownload = steps[merge - 1];
+  const macDownload = steps[merge - 2];
+  assert.deepEqual(macDownload.with, {
+    name: "desktop-${{ needs.preflight.outputs.channel }}",
+    path: "${{ runner.temp }}/prepared",
+  });
+  assert.equal(macDownload.if, undefined);
+  assert.deepEqual(windowsDownload.with, {
+    name: "desktop-windows-${{ needs.preflight.outputs.channel }}",
+    path: "${{ runner.temp }}/prepared-windows",
+  });
+  for (const step of [windowsDownload, steps[merge]])
+    assert.equal(step.if, "needs.preflight.outputs.windows == 'true'");
+  // The merged directory takes the Mac part's place, where the unchanged draft step reads it.
+  const dir = mkdtempSync(path.join(tmpdir(), "opensteer-merge-step-"));
+  try {
+    const calls = path.join(dir, "calls");
+    mkdirSync(path.join(dir, "bin"));
+    writeFileSync(path.join(dir, "bin", "pnpm"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${calls}"\n`, {
+      mode: 0o755,
+    });
+    mkdirSync(path.join(dir, "prepared"));
+    writeFileSync(path.join(dir, "prepared", "release.json"), "mac");
+    execFileSync("bash", ["-eo", "pipefail", "-c", steps[merge].run], {
+      env: { PATH: `${path.join(dir, "bin")}:${process.env.PATH}`, RUNNER_TEMP: dir },
+    });
+    assert.equal(readFileSync(path.join(dir, "prepared-mac", "release.json"), "utf8"), "mac");
+    assert.equal(
+      readFileSync(calls, "utf8").trim(),
+      `desktop:public-release merge --mac-dir ${dir}/prepared-mac --windows-dir ${dir}/prepared-windows --out ${dir}/prepared`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+test("the release workflow names no unreviewed signing tool", async () => {
+  const { auditSigningInvocations } = await import("../../scripts/signing-invocation-guard.ts");
+  assert.deepEqual(
+    auditSigningInvocations([{ file: ".github/workflows/release.yml", source: text }]),
+    [],
+  );
 });

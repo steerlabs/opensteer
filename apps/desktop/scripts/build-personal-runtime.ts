@@ -71,7 +71,7 @@ import { pluginEngineExternals } from "../../../scripts/plugin-engine/node-build
 import { runnerBuildPlugins } from "../../../scripts/runner-build-options.js";
 import { stagePluginEngineRuntime } from "../../../scripts/plugin-engine/stage-runtime.js";
 import { hostProcessEntries } from "../../host/src/process-entries.js";
-import { signWindowsProgram, windowsSignedPrograms } from "./windows-signing.cjs";
+import { signWindowsPrograms, windowsSignedPrograms } from "./windows-signing.cjs";
 import { postgresReleaseVersion } from "./postgres-release-version.js";
 import { pnpmInvocation } from "../../../scripts/pnpm-invocation.js";
 
@@ -536,10 +536,15 @@ export async function prepareStagedPrograms(
   }
 
   if (targetOs === "win32" && process.env.OPENSTEER_DESKTOP_RELEASE === "1") {
-    await timePhase("runtime.sign", async () => {
-      for (const program of windowsSignedPrograms({ files: artifacts }))
-        await signWindowsProgram(path.join(staging, ...program.split("/")));
-    });
+    // Every staged program in one call, so Azure Artifact Signing signs them in batches
+    // instead of a sign-in and service request per program.
+    await timePhase("runtime.sign", () =>
+      signWindowsPrograms(
+        windowsSignedPrograms({ files: artifacts }).map((program) =>
+          path.join(staging, ...program.split("/")),
+        ),
+      ),
+    );
   }
 
   if (targetOs === "darwin") {

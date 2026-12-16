@@ -114,18 +114,26 @@ Options:
   const run = (
     command: string,
     args: readonly string[],
-    options: { readonly cwd?: string; readonly capture?: boolean } = {},
+    options: {
+      readonly cwd?: string;
+      readonly capture?: boolean;
+      readonly timeoutMs?: number;
+    } = {},
   ) =>
     runBounded(command, args, {
       cwd: options.cwd ?? root,
       env,
       signal: signal.signal,
-      timeoutMs: 900_000,
+      timeoutMs: options.timeoutMs ?? 900_000,
       inheritOutput: !options.capture,
     });
   const pnpm = z.string().min(1).parse(process.env.npm_execpath);
   const desktop = (...args: string[]) =>
     run(process.execPath, [pnpm, "--dir", "apps/desktop", ...args]);
+  // The steps that sign every runtime and package program: a release signs hundreds of them
+  // through Azure Artifact Signing, which outlasts the default bound.
+  const signingDesktop = (...args: string[]) =>
+    run(process.execPath, [pnpm, "--dir", "apps/desktop", ...args], { timeoutMs: 1_800_000 });
   const download = async (url: string, filename: string, digest: string) => {
     await run("curl", [
       "--fail",
@@ -217,18 +225,23 @@ Options:
     const receipt = path.join(out, agentPhoneReceiptName);
     await copyFile(path.join(phone, agentPhoneReceiptName), receipt);
     const digest = await sha256File(receipt);
+    const expectedReceiptDigest = env.OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256?.trim();
+    if (expectedReceiptDigest && expectedReceiptDigest !== digest)
+      throw new Error(
+        "Agent Phone release receipt digest disagrees with the trusted release input.",
+      );
     verifyAgentPhoneRelease(phone, receipt, {
       sourceRevision: sha,
       version,
-      receiptSha256: digest,
+      receiptSha256: expectedReceiptDigest || digest,
     });
     Object.assign(env, {
       OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT: receipt,
-      OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256: digest,
+      OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256: expectedReceiptDigest || digest,
     });
   }
-  await desktop("exec", "tsx", "scripts/build-personal-runtime.ts");
-  await desktop(
+  await signingDesktop("exec", "tsx", "scripts/build-personal-runtime.ts");
+  await signingDesktop(
     operatingSystem === "win32" ? "package:win" : "package:linux",
     ...(unsigned ? ["--unsigned"] : []),
   );

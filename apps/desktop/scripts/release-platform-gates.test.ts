@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { windowsPackagingEnvironment } from "./package-desktop-installer.js";
 
 const require = createRequire(import.meta.url);
 const linuxPackage = require("./linux-package.cjs") as {
@@ -19,7 +20,7 @@ const signing = require("./windows-signing.cjs") as typeof import("./windows-sig
 const { windowsSignedPrograms, verifySignedWindowsDesktop } = require("./after-sign.cjs") as {
   readonly verifySignedWindowsDesktop: (
     context: unknown,
-    identity: (file: string) => string,
+    identity?: (file: string) => string,
   ) => void;
   readonly windowsSignedPrograms: (
     manifest: unknown,
@@ -44,7 +45,10 @@ const { verifyChromeNativeHostBinary, verifyPinnedResources, verifyPortableCompu
 
 const roots: string[] = [];
 afterEach(async () => {
+  signing.resetAzureOidcRefreshCache();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
 });
 async function temporary(): Promise<string> {
@@ -209,7 +213,7 @@ describe("the Windows signature gate", () => {
     expect(sign).not.toHaveBeenCalled();
     const unpinned = [
       "win-unpacked/Opensteer.exe",
-      "release/opensteer-1.0.0-x64-setup.exe",
+      "release/Opensteer-win-x64-setup.exe",
       "win-unpacked/resources/app.asar.unpacked/dist/passkeys/opensteer-passkeys.exe",
       "win-unpacked/resources/app.asar.unpacked/runner/addon.node",
       "win-unpacked/resources/app.asar.unpacked/vendor/resources/runner/addon.node",
@@ -234,7 +238,7 @@ describe("the Windows signature gate", () => {
         OPENSTEER_DESKTOP_RELEASE: "1",
         OPENSTEER_AZURE_SIGNING_ACCOUNT: "test",
       }),
-    ).rejects.toThrow(/Azure Trusted Signing/u);
+    ).rejects.toThrow(/Azure Artifact Signing/u);
   });
 
   it("checks the same digests before and after signing and verifies each publisher", async () => {
@@ -330,15 +334,40 @@ describe("the Windows signature gate", () => {
         harnesses: { codex: "codex.exe", opencode: "opencode.exe", pi: "pi.js" },
       }),
     );
+    // The app itself: Electron's program and DLLs, its elevation helper and unpacked code.
+    const appPrograms = [
+      "Opensteer.exe",
+      "ffmpeg.dll",
+      "locales/en-US.pak",
+      "resources/elevate.exe",
+      "resources/app.asar.unpacked/dist/passkeys/opensteer-passkeys.exe",
+      "resources/app.asar.unpacked/node_modules/@img/sharp-win32-x64/lib/sharp-win32-x64.node",
+      "resources/app.asar.unpacked/node_modules/@img/sharp-win32-x64/lib/libvips-42.dll",
+    ];
+    for (const file of appPrograms) {
+      await mkdir(path.dirname(path.join(appOutDir, file)), { recursive: true });
+      await writeFile(path.join(appOutDir, file), binary);
+    }
     const identity = vi.fn((file: string) =>
       file.endsWith("cloudflared.exe") ? "upstream" : "release",
     );
     verifyPinnedResources(resources, context);
     verifySignedWindowsDesktop(context, identity);
+    // The app's own identity is the one every other program must share.
+    expect(identity.mock.calls[0]).toEqual([path.join(appOutDir, "Opensteer.exe")]);
     expect(identity).toHaveBeenCalledWith(path.join(resources, "cloudflared/cloudflared.exe"));
     expect(identity).toHaveBeenCalledWith(
       path.join(resources, "computer-use", "opensteer-computer-use.exe"),
     );
+    for (const file of appPrograms.filter((name) => !name.endsWith(".pak")))
+      expect(identity).toHaveBeenCalledWith(path.join(appOutDir, file));
+    expect(identity).toHaveBeenCalledWith(path.join(resources, "personal-runtime/bin/node.exe"));
+    expect(identity).not.toHaveBeenCalledWith(path.join(appOutDir, "locales/en-US.pak"));
+    expect(() =>
+      verifySignedWindowsDesktop(context, (file) =>
+        file.endsWith("elevate.exe") ? "other" : "release",
+      ),
+    ).toThrow(/elevate\.exe was not signed by the Desktop release identity/u);
     expect(() =>
       verifySignedWindowsDesktop(context, (file) =>
         file.endsWith("sharp.node") ? "other" : "release",
@@ -355,10 +384,484 @@ describe("the Windows signature gate", () => {
     }
   });
 
+  it("checks a release's programs in one Authenticode run against its publisher", async () => {
+    const appOutDir = await temporary();
+    const context = {
+      appOutDir,
+      electronPlatformName: "win32",
+      packager: { appInfo: { productFilename: "Opensteer" } },
+    };
+    const resources = path.join(appOutDir, "resources");
+    const pinned = vi.fn();
+    const afterPack = require("./after-pack.cjs") as { verifyPinnedResources: unknown };
+    vi.spyOn(
+      afterPack as { verifyPinnedResources: () => unknown },
+      "verifyPinnedResources",
+    ).mockImplementation(() => {
+      pinned();
+      return {
+        entrypoints: { node: "bin/node.exe" },
+        files: [{ path: "bin/node.exe", mode: "executable" }],
+        harnesses: {},
+      };
+    });
+    for (const file of [
+      "Opensteer.exe",
+      "ffmpeg.dll",
+      "resources/elevate.exe",
+      "resources/app.asar.unpacked/dist/passkeys/opensteer-passkeys.exe",
+      "resources/cloudflared/cloudflared.exe",
+      "resources/process-supervisor/opensteer-process-supervisor.exe",
+      "resources/runner/opensteer-native-fs.exe",
+      "resources/chrome-native-host/opensteer-chrome-native-host.exe",
+      "resources/personal-runtime/bin/node.exe",
+    ]) {
+      await mkdir(path.dirname(path.join(appOutDir, file)), { recursive: true });
+      await writeFile(path.join(appOutDir, file), pe(0x8664));
+    }
+    const cloudflared = vi.spyOn(signing, "verifyCloudflaredSignature").mockReturnValue("upstream");
+    const verify = vi
+      .spyOn(signing, "verifyWindowsSignatures")
+      .mockImplementation((files) => files.map(() => "subject=CN=SteerLabs|issuer=CN=CA"));
+    vi.stubEnv("OPENSTEER_WINDOWS_PUBLISHER_NAME", "");
+    expect(() => verifySignedWindowsDesktop(context)).toThrow(/OPENSTEER_WINDOWS_PUBLISHER_NAME/u);
+    vi.stubEnv("OPENSTEER_WINDOWS_PUBLISHER_NAME", " SteerLabs ");
+    verifySignedWindowsDesktop(context);
+    expect(pinned).toHaveBeenCalled();
+    expect(cloudflared).toHaveBeenCalledWith(
+      path.join(resources, "cloudflared", "cloudflared.exe"),
+    );
+    expect(verify).toHaveBeenCalledTimes(1);
+    const [programs, options] = verify.mock.calls[0]!;
+    expect(options).toEqual({ expectedPublisher: "SteerLabs" });
+    expect(programs[0]).toBe(path.join(appOutDir, "Opensteer.exe"));
+    expect([...programs].sort()).toEqual(
+      [
+        "Opensteer.exe",
+        "ffmpeg.dll",
+        "resources/elevate.exe",
+        "resources/app.asar.unpacked/dist/passkeys/opensteer-passkeys.exe",
+        "resources/process-supervisor/opensteer-process-supervisor.exe",
+        "resources/runner/opensteer-native-fs.exe",
+        "resources/chrome-native-host/opensteer-chrome-native-host.exe",
+        "resources/personal-runtime/bin/node.exe",
+      ]
+        .map((file) => path.join(appOutDir, file))
+        .sort(),
+    );
+    // Azure renews its certificate daily: one subject and issuer, whatever the certificate.
+    verify.mockImplementation((files) =>
+      files.map((file) =>
+        file.endsWith("ffmpeg.dll")
+          ? "subject=CN=Other|issuer=CN=CA"
+          : "subject=CN=SteerLabs|issuer=CN=CA",
+      ),
+    );
+    expect(() => verifySignedWindowsDesktop(context)).toThrow(
+      /ffmpeg\.dll was not signed by the Desktop release identity/u,
+    );
+    // Every program the package must ship has to be there to be checked.
+    await rm(
+      path.join(appOutDir, "resources/app.asar.unpacked/dist/passkeys/opensteer-passkeys.exe"),
+    );
+    expect(() => verifySignedWindowsDesktop(context)).toThrow(/opensteer-passkeys\.exe/u);
+  });
+
   it("refuses a program Authenticode cannot sign", () => {
     expect(() =>
       windowsSignedPrograms(manifest, { codex: "executable", pi: "executable" }),
     ).toThrow(/harnesses\/pi\/pi\.js is not a signable PE file/u);
+  });
+});
+
+describe("Windows release signing", () => {
+  const release = { OPENSTEER_DESKTOP_RELEASE: "1" };
+  const azure = {
+    ...release,
+    OPENSTEER_AZURE_SIGNING_ENDPOINT: "https://eus.codesigning.azure.net",
+    OPENSTEER_AZURE_SIGNING_ACCOUNT: "opensteer",
+    OPENSTEER_AZURE_SIGNING_PROFILE: "public-trust",
+    OPENSTEER_WINDOWS_PUBLISHER_NAME: "SteerLabs, Inc.",
+  };
+
+  it("selects exactly one configured provider and fails closed otherwise", () => {
+    expect(signing.windowsSigningProvider(azure)).toBe("azure");
+    expect(signing.windowsSigningProvider({ OPENSTEER_WINDOWS_SIGN_COMMAND: " signer " })).toBe(
+      "command",
+    );
+    expect(signing.windowsSigningProvider({ WIN_CSC_LINK: "cert.pfx" })).toBe("pfx");
+    // A workflow's unset secrets arrive empty, and the Mac's certificate is never a fallback.
+    expect(() =>
+      signing.windowsSigningProvider({
+        CSC_LINK: "mac.p12",
+        OPENSTEER_AZURE_SIGNING_ENDPOINT: " ",
+        OPENSTEER_WINDOWS_SIGN_COMMAND: "",
+        WIN_CSC_LINK: "",
+      }),
+    ).toThrow(/needs a certificate \(WIN_CSC_LINK\), Azure Artifact Signing or a signing command/u);
+    for (const ambiguous of [
+      { ...azure, OPENSTEER_WINDOWS_SIGN_COMMAND: "signer" },
+      { ...azure, WIN_CSC_LINK: "cert.pfx" },
+      { OPENSTEER_WINDOWS_SIGN_COMMAND: "signer", WIN_CSC_KEY_PASSWORD: "secret" },
+    ])
+      expect(() => signing.windowsSigningProvider(ambiguous)).toThrow(/ambiguous/u);
+    for (const missing of [
+      "OPENSTEER_AZURE_SIGNING_ENDPOINT",
+      "OPENSTEER_AZURE_SIGNING_ACCOUNT",
+      "OPENSTEER_AZURE_SIGNING_PROFILE",
+      "OPENSTEER_WINDOWS_PUBLISHER_NAME",
+    ])
+      expect(() => signing.windowsSigningProvider({ ...azure, [missing]: "" })).toThrow(
+        /Azure Artifact Signing requires/u,
+      );
+    expect(() => signing.windowsSigningProvider({ WIN_CSC_KEY_PASSWORD: "secret" })).toThrow(
+      /password was given without WIN_CSC_LINK/u,
+    );
+  });
+
+  it("keeps the Mac's certificate and empty signing settings from a Windows package", () => {
+    expect(
+      windowsPackagingEnvironment({
+        CSC_LINK: "mac.p12",
+        csc_key_password: "mac-password",
+        CSC_KEYCHAIN: "kept.keychain-db",
+        WIN_CSC_LINK: "",
+        WIN_CSC_KEY_PASSWORD: " ",
+        OPENSTEER_WINDOWS_SIGN_COMMAND: "",
+        OPENSTEER_AZURE_SIGNING_ENDPOINT: "https://eus.codesigning.azure.net",
+        OPENSTEER_AZURE_SIGNING_ACCOUNT: "",
+        OPENSTEER_WINDOWS_PUBLISHER_NAME: "SteerLabs, Inc.",
+        PATH: "C:\\Windows",
+      }),
+    ).toEqual({
+      CSC_KEYCHAIN: "kept.keychain-db",
+      OPENSTEER_AZURE_SIGNING_ENDPOINT: "https://eus.codesigning.azure.net",
+      OPENSTEER_WINDOWS_PUBLISHER_NAME: "SteerLabs, Inc.",
+      PATH: "C:\\Windows",
+    });
+  });
+
+  it("validates every program before any provider runs", async () => {
+    await signing.signWindowsPrograms([], azure);
+    // A package that is not a release is never signed.
+    await signing.signWindowsPrograms(["app.exe", "notes.txt"], {
+      ...azure,
+      OPENSTEER_DESKTOP_RELEASE: "0",
+    });
+    await expect(signing.signWindowsPrograms(["app.exe", "notes.txt"], azure)).rejects.toThrow(
+      /Not a signable Windows program: notes\.txt/u,
+    );
+    // `Invoke-TrustedSigning -Files` splits its one argument at commas.
+    await expect(
+      signing.signWindowsPrograms(["C:/build/app.exe", "C:/build/a,b.dll"], azure),
+    ).rejects.toThrow(/must not have a comma in its path: C:\/build\/a,b\.dll/u);
+    await expect(
+      signing.signWindowsPrograms(["app.exe"], { ...azure, WIN_CSC_LINK: "cert.pfx" }),
+    ).rejects.toThrow(/ambiguous/u);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "runs a signing command once per program with its absolute path",
+    async () => {
+      const root = await temporary();
+      const log = path.join(root, "signed.log");
+      const command = path.join(root, "signer");
+      await writeFile(command, `#!/bin/sh\nprintf '%s\\n' "$1" >> "${log}"\n`, { mode: 0o755 });
+      const programs = ["bin/node.exe", path.join(root, "lib", "libpq.dll"), "addon.node"];
+      await signing.signWindowsPrograms(programs, {
+        ...release,
+        OPENSTEER_WINDOWS_SIGN_COMMAND: ` ${command} `,
+      });
+      expect((await readFile(log, "utf8")).trim().split("\n")).toEqual(
+        programs.map((program) => path.resolve(program)),
+      );
+    },
+  );
+
+  it("signs Azure batches of at most 80 programs", () => {
+    const files = Array.from({ length: 161 }, (_, index) => `C:/runtime/program-${index}.dll`);
+    const batches = signing.azureSigningBatches(files);
+    expect(batches.map((batch) => batch.length)).toEqual([80, 80, 1]);
+    expect(batches.flat()).toEqual(files);
+    // Every batch's comma-joined paths stay well inside the module's 10,000-character batches.
+    const longest = Array.from(
+      { length: 80 },
+      (_, index) =>
+        `D:\\a\\opensteer\\opensteer\\apps\\desktop\\release\\win-unpacked\\resources\\personal-runtime\\services\\node_modules\\program-${index}.dll`,
+    ).join(",");
+    expect(longest.length).toBeLessThan(10_000);
+  });
+
+  it("retries only throttling, server and network failures", () => {
+    for (const message of [
+      "Status: 429 (Too Many Requests)",
+      "Response status code does not indicate success: 503 (Service Unavailable).",
+      "InternalError: the signing service failed",
+      "The operation has timed out.",
+      "read ECONNRESET",
+      "connect ETIMEDOUT 20.1.2.3:443",
+      "socket hang up",
+      "GitHub's federated token request failed (TimeoutError).",
+      "GitHub refused the federated token request (HTTP 502).",
+    ])
+      expect(signing.transientAzureFailure(message), message).toBe(true);
+    for (const message of [
+      "AADSTS700024: Client assertion is not within its valid time range. 503",
+      "Status: 403 (Forbidden)",
+      "Unauthorized",
+      "Import-Module : The specified module 'TrustedSigning' with version '0.5.8' was not loaded",
+      "SignTool Error: File not found: C:\\build\\libvips-500.dll",
+      "Invalid certificate profile name",
+    ])
+      expect(signing.transientAzureFailure(message), message).toBe(false);
+  });
+
+  it("does not refresh an Azure sign-in outside GitHub Actions' OIDC", async () => {
+    const request = vi.fn();
+    vi.stubGlobal("fetch", request);
+    expect(await signing.refreshAzureOidcLogin(azure)).toBe(false);
+    expect(
+      await signing.refreshAzureOidcLogin({
+        ...azure,
+        ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.test/?api-version=2.0",
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-token",
+        AZURE_CLIENT_ID: "client",
+      }),
+    ).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("asks GitHub for an Azure-audience token and never reports it", async () => {
+    const token = `eyJhbGciOiJSUzI1NiJ9.${"a".repeat(40)}.${"b".repeat(40)}`;
+    const request = vi.fn(async () => new Response(JSON.stringify({ value: token })));
+    vi.stubGlobal("fetch", request);
+    const oidc = {
+      ...azure,
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.test/token?api-version=2.0",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-bearer-secret",
+      AZURE_CLIENT_ID: " client-id ",
+      AZURE_TENANT_ID: "tenant-id",
+      // No Windows PowerShell here, so the Azure CLI sign-in fails after the request.
+      SystemRoot: "C:\\NoWindows",
+    };
+    const failure = await signing.refreshAzureOidcLogin(oidc).then(
+      () => undefined,
+      (error: unknown) => error as Error,
+    );
+    expect(failure?.message).toMatch(/Azure sign-in with a fresh GitHub federated token failed/u);
+    expect(failure?.message).not.toContain(token);
+    expect(failure?.message).not.toContain("request-bearer-secret");
+    expect(request).toHaveBeenCalledTimes(1);
+    const [url, init] = request.mock.calls[0] as unknown as [URL, RequestInit];
+    expect(url.searchParams.get("api-version")).toBe("2.0");
+    expect(url.searchParams.get("audience")).toBe("api://AzureADTokenExchange");
+    expect(new Headers(init.headers).get("authorization")).toBe("Bearer request-bearer-secret");
+
+    request.mockImplementation(async () => new Response("unavailable", { status: 503 }));
+    await expect(signing.refreshAzureOidcLogin(oidc)).rejects.toThrow(/HTTP 503/u);
+    request.mockImplementation(async () => new Response(JSON.stringify({ value: "not a jwt" })));
+    await expect(signing.refreshAzureOidcLogin(oidc)).rejects.toThrow(/invalid federated token/u);
+  });
+
+  it("throttles OIDC refreshes within the cooldown unless forced or expired", async () => {
+    const token = `eyJhbGciOiJSUzI1NiJ9.${"c".repeat(40)}.${"d".repeat(40)}`;
+    const request = vi.fn(async () => new Response(JSON.stringify({ value: token })));
+    vi.stubGlobal("fetch", request);
+    const run = vi.fn(async () => ({
+      ok: true,
+      reason: "exit 0",
+      stdout: "",
+      stderr: "",
+      timedOut: false,
+    }));
+    const oidc = {
+      ...azure,
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.test/token?api-version=2.0",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-bearer-secret",
+      AZURE_CLIENT_ID: "client-id",
+      AZURE_TENANT_ID: "tenant-id",
+    };
+    let clock = 1_000_000;
+    expect(await signing.refreshAzureOidcLogin(oidc, { now: () => clock, run })).toBe(true);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledTimes(1);
+    // Within 10 minutes: skipped without hitting GitHub or PowerShell.
+    clock += 9 * 60_000;
+    expect(await signing.refreshAzureOidcLogin(oidc, { now: () => clock, run })).toBe(false);
+    expect(request).toHaveBeenCalledTimes(1);
+    // Forced (retry path): refreshes immediately.
+    expect(await signing.refreshAzureOidcLogin(oidc, { force: true, now: () => clock, run })).toBe(
+      true,
+    );
+    expect(request).toHaveBeenCalledTimes(2);
+    // Past 10 minutes: refreshes again automatically.
+    clock += 10 * 60_000;
+    expect(await signing.refreshAzureOidcLogin(oidc, { now: () => clock, run })).toBe(true);
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("strips PSModulePath so Windows PowerShell 5.1 uses its own module path under pwsh", () => {
+    expect(
+      signing.windowsPowerShellEnvironment({
+        PSModulePath: "C:\\Users\\runner\\Documents\\PowerShell\\Modules",
+        psmodulepath: "C:\\Other",
+        SystemRoot: "C:\\Windows",
+        PATH: "C:\\Windows\\System32",
+      }),
+    ).toEqual({
+      SystemRoot: "C:\\Windows",
+      PATH: "C:\\Windows\\System32",
+    });
+  });
+
+  it("finds Windows PowerShell under the system root without regard to case", () => {
+    expect(signing.windowsPowerShellPath({ systemroot: "D:\\Windows" })).toBe(
+      "D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    expect(signing.windowsPowerShellPath({ SystemRoot: "relative", WINDIR: "E:\\Win" })).toBe(
+      "E:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    expect(signing.windowsPowerShellPath({})).toBe(
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+  });
+
+  describe("Authenticode verification", () => {
+    const subject =
+      'CN="SteerLabs, Inc.", O="SteerLabs, Inc.", L=San Francisco, S=California, C=US';
+    const issuer = "CN=Microsoft ID Verified CS EOC CA 01, O=Microsoft Corporation, C=US";
+    const signed = (file: string, overrides: Record<string, unknown> = {}) => ({
+      path: file,
+      status: "Valid",
+      subject,
+      issuer,
+      timestamped: true,
+      ekus: ["1.3.6.1.5.5.7.3.3", "1.3.6.1.4.1.311.97.1.0"],
+      ...overrides,
+    });
+    const verify = (
+      overrides: Record<string, unknown>,
+      options: Parameters<typeof signing.verifyWindowsSignatures>[1] = {},
+    ) =>
+      signing.verifyWindowsSignatures(["C:/release/app.exe"], {
+        env: {},
+        read: (files) => files.map((file) => signed(file, overrides)) as never,
+        ...options,
+      });
+
+    const canonicalSteerLabs =
+      'subject=C="US",CN="SteerLabs, Inc.",L="San Francisco",O="SteerLabs, Inc.",S="California"';
+
+    it("names the signer by canonical subject DN across daily renewals and intermediate CA rotations", () => {
+      const escapedSubject =
+        "CN=SteerLabs\\, Inc., O=SteerLabs\\, Inc., L=San Francisco, S=California, C=US";
+      const secondIssuer = "CN=Microsoft ID Verified CS EOC CA 02, O=Microsoft Corporation, C=US";
+      const read = vi.fn((files: readonly string[]) => [
+        signed(files[0]!, { subject, issuer }),
+        signed(files[1]!, { subject: escapedSubject, issuer: secondIssuer }),
+      ]);
+      expect(
+        signing.verifyWindowsSignatures(["C:/a.exe", "C:/b.dll"], {
+          env: { OPENSTEER_WINDOWS_PUBLISHER_NAME: "SteerLabs, Inc." },
+          read,
+        }),
+      ).toEqual([canonicalSteerLabs, canonicalSteerLabs]);
+      // Every file is read in the one run.
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(read.mock.calls[0]![0]).toEqual(["C:/a.exe", "C:/b.dll"]);
+    });
+
+    it("requires a valid, timestamped code signing signature", () => {
+      expect(() => verify({ status: "NotSigned", subject: null, issuer: null })).toThrow(
+        /does not carry a valid Authenticode signature \(NotSigned\)/u,
+      );
+      expect(() => verify({ status: "HashMismatch" })).toThrow(/HashMismatch/u);
+      expect(() => verify({ timestamped: false })).toThrow(/no RFC 3161 timestamp/u);
+      expect(verify({ timestamped: false }, { requireTimestamp: false })).toHaveLength(1);
+      expect(() => verify({ ekus: ["1.3.6.1.5.5.7.3.1"] })).toThrow(/code signing certificate/u);
+      expect(() => verify({ ekus: [] })).toThrow(/code signing certificate/u);
+      expect(verify({ ekus: [] }, { requireCodeSigningEku: false })).toHaveLength(1);
+      expect(() =>
+        signing.verifyWindowsSignatures(["C:/release/app.exe"], {
+          env: {},
+          read: () => [signed("C:/release/other.exe")] as never,
+        }),
+      ).toThrow(/No Authenticode signature was reported for C:\/release\/app\.exe/u);
+      expect(() =>
+        signing.verifyWindowsSignatures(["C:/a.exe", "C:/b.exe"], {
+          env: {},
+          read: () => [signed("C:/a.exe")] as never,
+        }),
+      ).toThrow(/one signature per file/u);
+    });
+
+    it("matches the publisher as electron-updater matches an update's publisherName", () => {
+      // A bare name is the certificate's common name.
+      expect(verify({}, { expectedPublisher: "SteerLabs, Inc." })).toHaveLength(1);
+      expect(() => verify({}, { expectedPublisher: "SteerLabs" })).toThrow(
+        /not the Windows publisher SteerLabs/u,
+      );
+      // A distinguished name must match in every part it names.
+      expect(verify({}, { expectedPublisher: 'CN="SteerLabs, Inc.", C=US' })).toHaveLength(1);
+      expect(() => verify({}, { expectedPublisher: 'CN="SteerLabs, Inc.", C=GB' })).toThrow(
+        /not the Windows publisher/u,
+      );
+      // The release's publisher is the default, and any valid signer passes only without one.
+      expect(() =>
+        verify(
+          { subject: "CN=Someone Else, O=Someone Else, C=US" },
+          { env: { OPENSTEER_WINDOWS_PUBLISHER_NAME: " SteerLabs, Inc. " } },
+        ),
+      ).toThrow(/not the Windows publisher SteerLabs, Inc\./u);
+      expect(verify({ subject: "CN=Someone Else, C=US" })).toEqual([
+        'subject=C="US",CN="Someone Else"',
+      ]);
+    });
+
+    it("keeps cloudflared's own publisher", () => {
+      const cloudflare =
+        'CN="Cloudflare, Inc.", O="Cloudflare, Inc.", L=San Francisco, S=California, C=US';
+      const canonicalCloudflare =
+        'subject=C="US",CN="Cloudflare, Inc.",L="San Francisco",O="Cloudflare, Inc.",S="California"';
+      const read = (overrides: Record<string, unknown>) => () =>
+        [signed("C:/cloudflared.exe", { subject: cloudflare, ...overrides })] as never;
+      const env = { OPENSTEER_WINDOWS_PUBLISHER_NAME: "SteerLabs, Inc." };
+      expect(
+        signing.verifyCloudflaredSignature("C:/cloudflared.exe", env, { read: read({}) }),
+      ).toBe(canonicalCloudflare);
+      expect(() =>
+        signing.verifyCloudflaredSignature("C:/cloudflared.exe", env, {
+          read: read({ subject }),
+        }),
+      ).toThrow(/not the Windows publisher Cloudflare, Inc\./u);
+      expect(() =>
+        signing.verifyCloudflaredSignature("C:/cloudflared.exe", env, {
+          read: read({ timestamped: false }),
+        }),
+      ).toThrow(/timestamp/u);
+    });
+
+    it("parses quoted, escaped and bare distinguished names", () => {
+      expect(Object.fromEntries(signing.parseDistinguishedName(subject))).toEqual({
+        CN: "SteerLabs, Inc.",
+        O: "SteerLabs, Inc.",
+        L: "San Francisco",
+        S: "California",
+        C: "US",
+      });
+      expect(signing.parseDistinguishedName("SteerLabs, Inc.").size).toBe(0);
+    });
+
+    it("refuses to read a file that is missing or not a regular file", async () => {
+      const root = await temporary();
+      await expect(async () =>
+        signing.readAuthenticodeSignatures([path.join(root, "missing.exe")], {}),
+      ).rejects.toThrow(/does not exist/u);
+      await expect(async () => signing.readAuthenticodeSignatures([root], {})).rejects.toThrow(
+        /must be a regular file/u,
+      );
+      expect(signing.readAuthenticodeSignatures([], {})).toEqual([]);
+    });
   });
 });
 

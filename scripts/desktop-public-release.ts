@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { constants, createReadStream } from "node:fs";
 import {
   copyFile,
   lstat,
@@ -8,6 +10,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +21,16 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 // Match electron-builder exactly: its blockmap format is consumed by electron-updater.
 import { buildBlockMap } from "app-builder-lib/out/targets/blockmap/blockmap.js";
 import { runBounded } from "./command-runner.js";
+import {
+  COMBINED_PLATFORMS,
+  LEGACY_PLATFORMS,
+  WINDOWS_BLOCKMAP_NAME,
+  WINDOWS_INSTALLER_NAME,
+  platformsOf,
+  samePlatforms,
+  windowsAssetsFor,
+  windowsFeedName,
+} from "./release-platforms.cjs";
 
 export const signedAppFeedURL = "https://github.com/steerlabs/opensteer";
 export const publicFeedURL = "https://github.com/steerlabs/opensteer#latest";
@@ -48,15 +61,45 @@ const absolutePath = z
     "Use a normalized absolute non-root path",
   );
 const hashSchema = z.string().regex(/^[a-f0-9]{64}$/u);
-export function assetsFor(channel: Channel): string[] {
+const sourceShaSchema = z.string().regex(/^[a-f0-9]{40}$/u);
+/** Whether a platform list ships Windows; refuses any list but Mac-only or Mac and Windows. */
+function shipsWindows(platforms: readonly string[]): boolean {
+  if (samePlatforms(platforms, COMBINED_PLATFORMS)) return true;
+  if (samePlatforms(platforms, LEGACY_PLATFORMS)) return false;
+  throw new Error(`Unsupported release platforms ${JSON.stringify(platforms)}`);
+}
+export function assetsFor(
+  channel: Channel,
+  platforms: readonly string[] = LEGACY_PLATFORMS,
+): string[] {
   const config = channelConfig(channel);
   return [
     config.zip,
     `${config.zip}.blockmap`,
     config.metadata,
+    ...(shipsWindows(platforms) ? windowsAssetsFor(channel) : []),
     ...(channel === "stable" ? ["install.sh"] : []),
     "SHA256SUMS",
   ];
+}
+const macInstallSnippet =
+  "```sh\ncurl -fsSL https://github.com/steerlabs/opensteer/releases/latest/download/install.sh | sh\n```";
+/** Release notes; a Mac-only release keeps the exact text `prepare` writes. */
+export function notesFor(
+  channel: Channel,
+  platforms: readonly string[] = LEGACY_PLATFORMS,
+  extraNotes = "",
+): string {
+  const kind = channel === "beta" ? "a beta" : "an alpha";
+  const base = shipsWindows(platforms)
+    ? `This is ${kind} release of Opensteer for Apple silicon Macs and Windows x64.` +
+      (channel === "stable"
+        ? `\n\nOn a Mac, install it from Terminal:\n\n${macInstallSnippet}`
+        : "") +
+      `\n\nOn Windows, download and run \`${WINDOWS_INSTALLER_NAME}\`.`
+    : `This is ${kind} release of Opensteer for Apple silicon Macs.` +
+      (channel === "stable" ? `\n\n${macInstallSnippet}` : "");
+  return base + (extraNotes ? `\n\n${extraNotes.trim()}` : "");
 }
 export const assetNames = [
   "Opensteer-mac-arm64.zip",
@@ -75,6 +118,8 @@ export const manifestSchema = z
     notes: z.string(),
     version: versionSchema,
     sourceSha: z.string().regex(/^[a-f0-9]{40}$/u),
+    // Absent on a Mac-only release; a release that ships Windows names both platforms.
+    platforms: z.tuple([z.literal("mac-arm64"), z.literal("win-x64")]).optional(),
     assets: z.record(z.string(), hashSchema),
     feedURL: z.string().url(),
     privateFeed: z.boolean(),
@@ -92,7 +137,7 @@ export const manifestSchema = z
       });
     if (
       Object.keys(manifest.assets).sort().join("\n") !==
-      assetsFor(manifest.channel).sort().join("\n")
+      assetsFor(manifest.channel, platformsOf(manifest)).sort().join("\n")
     )
       ctx.addIssue({ code: "custom", message: "Manifest assets disagree with channel" });
     if (manifest.feedURL !== config.feed && !manifest.privateFeed)
@@ -306,6 +351,459 @@ export async function prepare(
   }
 }
 
+/**
+ * `windows.json`: what the Windows release job proves about its three assets. It is never a
+ * release by itself; `merge` folds it into the Mac part's release.json.
+ */
+export const windowsPartManifestSchema = z
+  .strictObject({
+    platform: z.literal("win-x64"),
+    channel: channelSchema,
+    version: versionSchema,
+    sourceSha: sourceShaSchema,
+    launchCheck: z.literal("passed"),
+    privateFeed: z.boolean(),
+    publisherName: z
+      .string()
+      .min(1)
+      .refine((value) => value.trim() === value, "Publisher name has surrounding whitespace"),
+    assets: z.record(z.string(), hashSchema),
+  })
+  .superRefine((part, ctx) => {
+    if (
+      Object.keys(part.assets).sort().join("\n") !==
+      windowsAssetsFor(part.channel).sort().join("\n")
+    )
+      ctx.addIssue({ code: "custom", message: "Windows assets disagree with channel" });
+  });
+type WindowsPartManifest = z.infer<typeof windowsPartManifestSchema>;
+
+/** Checks Authenticode: Valid, RFC 3161 timestamped, signed by the expected publisher DN. */
+export type WindowsSignatureVerifier = (
+  files: readonly string[],
+  options: { expectedPublisher: string; requireTimestamp: true; env: NodeJS.ProcessEnv },
+) => unknown;
+/** Checks cloudflared's Authenticode signature against Cloudflare's publisher. */
+export type CloudflaredSignatureVerifier = (file: string, env: NodeJS.ProcessEnv) => unknown;
+/** electron-updater's own installer check: resolves null when it would install the file. */
+export type UpdaterSignatureVerifier = (
+  publisherNames: string[],
+  file: string,
+) => Promise<string | null>;
+export interface WindowsPreparationTools {
+  /** Tests run the Windows preparation elsewhere with fakes for every Windows tool. */
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  /** A full 7-Zip, which reads NSIS installers (the standalone 7za does not). */
+  sevenZip?: string;
+  verifySignatures?: WindowsSignatureVerifier;
+  verifyCloudflaredSignature?: CloudflaredSignatureVerifier;
+  verifyUpdaterSignature?: UpdaterSignatureVerifier;
+  readAsarFile?: (archive: string, file: string) => Buffer;
+}
+const scriptRequire = createRequire(import.meta.url);
+// The packaged app's own dependencies, as the desktop workspace resolves them.
+const desktopRequire = createRequire(new URL("../apps/desktop/package.json", import.meta.url));
+function defaultSignatureVerifier(): WindowsSignatureVerifier {
+  const { verifyWindowsSignatures } = scriptRequire(
+    "../apps/desktop/scripts/windows-signing.cjs",
+  ) as { verifyWindowsSignatures?: WindowsSignatureVerifier };
+  if (typeof verifyWindowsSignatures !== "function")
+    throw new Error("windows-signing.cjs must export verifyWindowsSignatures");
+  return verifyWindowsSignatures;
+}
+function defaultCloudflaredSignatureVerifier(): CloudflaredSignatureVerifier {
+  const { verifyCloudflaredSignature } = scriptRequire(
+    "../apps/desktop/scripts/windows-signing.cjs",
+  ) as { verifyCloudflaredSignature?: CloudflaredSignatureVerifier };
+  if (typeof verifyCloudflaredSignature !== "function")
+    throw new Error("windows-signing.cjs must export verifyCloudflaredSignature");
+  return verifyCloudflaredSignature;
+}
+function defaultUpdaterSignatureVerifier(): UpdaterSignatureVerifier {
+  const { verifySignature } = desktopRequire(
+    "electron-updater/out/windowsExecutableCodeSignatureVerifier.js",
+  ) as {
+    verifySignature: (
+      publisherNames: string[],
+      file: string,
+      logger: Record<"info" | "warn" | "error" | "debug", (message: unknown) => void>,
+    ) => Promise<string | null>;
+  };
+  const quiet = () => {};
+  const report = (message: unknown) => console.error(message);
+  return (publisherNames, file) =>
+    verifySignature(publisherNames, file, {
+      info: quiet,
+      debug: quiet,
+      warn: report,
+      error: report,
+    });
+}
+function defaultAsarReader(archive: string, file: string): Buffer {
+  const { extractFile } = desktopRequire("@electron/asar") as {
+    extractFile: (archive: string, file: string) => Buffer;
+  };
+  return extractFile(archive, file);
+}
+function defaultSevenZip(env: NodeJS.ProcessEnv): string {
+  const programFiles =
+    Object.entries(env)
+      .find(([key]) => key.toUpperCase() === "PROGRAMFILES")?.[1]
+      ?.trim() || "C:\\Program Files";
+  return path.join(programFiles, "7-Zip", "7z.exe");
+}
+async function requireRegularFile(file: string, label: string) {
+  const status = await lstat(file).catch(() => undefined);
+  if (!status?.isFile()) throw new Error(`${label} must be a regular file: ${file}`);
+}
+/** Every PE file extracted from the NSIS payload, sorted deterministically; refuses symlinks. */
+async function extractedWindowsPrograms(directory: string): Promise<string[]> {
+  const entries = (await readdir(directory, { withFileTypes: true })).sort((left, right) =>
+    left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
+  );
+  const files: string[] = [];
+  for (const entry of entries) {
+    const entryPath = path.join(directory, entry.name);
+    if (entry.isSymbolicLink())
+      throw new Error(`Unexpected symlink in extracted Windows payload: ${entryPath}`);
+    if (entry.isDirectory()) {
+      files.push(...(await extractedWindowsPrograms(entryPath)));
+      continue;
+    }
+    if (!/\.(?:exe|dll|node)$/iu.test(entry.name)) continue;
+    if (!entry.isFile()) throw new Error(`${entryPath} must be a regular file`);
+    files.push(entryPath);
+  }
+  return files;
+}
+async function sha512File(file: string): Promise<{ sha512: string; size: number }> {
+  const hash = createHash("sha512");
+  let size = 0;
+  for await (const chunk of createReadStream(file) as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    hash.update(chunk);
+  }
+  return { sha512: hash.digest("base64"), size };
+}
+/** The entry paths of a 7-Zip technical listing; refuses absolute and parent paths. */
+async function archiveEntries(sevenZip: string, archive: string, command: Run) {
+  const lines = (await command(sevenZip, ["l", "-slt", "--", archive])).split(/\r?\n/u);
+  const start = lines.indexOf("----------");
+  if (start < 0) throw new Error(`Unreadable archive listing: ${path.basename(archive)}`);
+  const entries = lines
+    .slice(start + 1)
+    .flatMap((line) => /^Path = (.+)$/u.exec(line)?.[1] ?? [])
+    .map((raw) => ({ raw, path: raw.replaceAll("\\", "/") }));
+  if (
+    entries.some(
+      ({ path: entry }) =>
+        entry.startsWith("/") || /^[A-Za-z]:/u.test(entry) || entry.split("/").includes(".."),
+    )
+  )
+    throw new Error(`Unsafe archive paths in ${path.basename(archive)}`);
+  return entries;
+}
+const windowsFeedSchema = (packageVersion: string) =>
+  z.object({
+    version: z.literal(packageVersion),
+    files: z.tuple([
+      z.object({
+        url: z.literal(WINDOWS_INSTALLER_NAME),
+        sha512: z.string().min(1),
+        size: z.number().int().positive(),
+      }),
+    ]),
+    path: z.literal(WINDOWS_INSTALLER_NAME).optional(),
+    sha512: z.string().min(1),
+  });
+function windowsPackageVersion(channel: Channel, version: string) {
+  return version + (channel === "beta" ? "-insider" : "");
+}
+
+/**
+ * Freezes the signed NSIS installer into a new directory and proves, on those exact bytes and
+ * on the app they install, what the Mac `prepare` proves of its archive: signature and
+ * publisher, the app's version and source, its public update feed, and the updater metadata.
+ * Writes the installer, its blockmap, the channel's feed and `windows.json`.
+ */
+export async function prepareWindows(
+  input: {
+    launchCheckPassed?: boolean;
+    releaseDate?: string;
+    blockmap?: string;
+    channel: Channel;
+    installer: string;
+    feed: string;
+    version: string;
+    sourceSha: string;
+    out: string;
+    publisherName?: string;
+    allowPrivateFeed?: boolean;
+  },
+  run: Run = runBounded,
+  tools: WindowsPreparationTools = {},
+): Promise<WindowsPartManifest> {
+  const channel = channelSchema.parse(input.channel);
+  const config = channelConfig(channel);
+  const version = versionSchema.parse(input.version);
+  const sourceSha = sourceShaSchema.parse(input.sourceSha);
+  const installer = absolutePath.parse(input.installer);
+  const feed = absolutePath.parse(input.feed);
+  const out = absolutePath.parse(input.out);
+  const env = tools.env ?? process.env;
+  const publisherInput = input.publisherName ?? env.OPENSTEER_WINDOWS_PUBLISHER_NAME;
+  if (!publisherInput?.trim())
+    throw new Error(
+      "Name the Authenticode publisher (--publisher-name or OPENSTEER_WINDOWS_PUBLISHER_NAME)",
+    );
+  const publisherName = publisherInput.trim();
+  if ((tools.platform ?? process.platform) !== "win32")
+    throw new Error("Preparing a Windows release requires Windows");
+  if (!input.launchCheckPassed)
+    throw new Error("Set --launch-check-passed only after the launch check passed");
+  if (path.basename(installer) !== WINDOWS_INSTALLER_NAME)
+    throw new Error(`The installer must be ${WINDOWS_INSTALLER_NAME}`);
+  if (path.extname(feed) !== ".yml") throw new Error("The updater feed must be a .yml file");
+  await requireRegularFile(installer, "The installer");
+  await requireRegularFile(feed, "The updater feed");
+  if (input.blockmap) await requireRegularFile(absolutePath.parse(input.blockmap), "The blockmap");
+  const packageVersion = windowsPackageVersion(channel, version);
+  const sevenZip = tools.sevenZip ?? defaultSevenZip(env);
+  const verifySignatures = tools.verifySignatures ?? defaultSignatureVerifier();
+  const verifyCloudflared =
+    tools.verifyCloudflaredSignature ?? defaultCloudflaredSignatureVerifier();
+  const verifyUpdaterSignature = tools.verifyUpdaterSignature ?? defaultUpdaterSignatureVerifier();
+  const readAsarFile = tools.readAsarFile ?? defaultAsarReader;
+  const command: Run = (exe, args, options) => run(exe, args, { timeoutMs: 600_000, ...options });
+  const checkUpdaterSignature = async (file: string) => {
+    // The installed app's updater refuses a downloaded installer this check rejects.
+    const refusal = await verifyUpdaterSignature([publisherName], file);
+    if (refusal !== null)
+      throw new Error(`The updater would refuse ${path.basename(file)}: ${refusal}`);
+  };
+  const signed = async (file: string) => {
+    await verifySignatures([file], {
+      expectedPublisher: publisherName,
+      requireTimestamp: true,
+      env,
+    });
+    await checkUpdaterSignature(file);
+  };
+  const temp = await mkdtemp(path.join(tmpdir(), "opensteer-windows-release-"));
+  let created = false;
+  try {
+    // mkdir without recursive deliberately refuses to overwrite prior release evidence.
+    await mkdir(out);
+    created = true;
+    // Freeze the input first, so every check below and the asset cover identical bytes.
+    const frozen = path.join(out, WINDOWS_INSTALLER_NAME);
+    await copyFile(installer, frozen, constants.COPYFILE_EXCL);
+    await signed(frozen);
+    const packages = (await archiveEntries(sevenZip, frozen, command)).filter(({ path: entry }) =>
+      /^\$PLUGINSDIR\/app-[^/]+\.7z$/u.test(entry),
+    );
+    if (packages.length !== 1 || packages[0]!.path !== "$PLUGINSDIR/app-64.7z")
+      throw new Error("The installer must carry exactly one x64 app package");
+    const nsis = path.join(temp, "installer");
+    await mkdir(nsis);
+    await command(sevenZip, ["e", "-y", `-o${nsis}`, "--", frozen, packages[0]!.raw]);
+    const appPackage = path.join(nsis, "app-64.7z");
+    await requireRegularFile(appPackage, "The installer's app package");
+    await archiveEntries(sevenZip, appPackage, command);
+    const app = path.join(temp, "app");
+    await mkdir(app);
+    await command(sevenZip, ["x", "-y", `-o${app}`, "--", appPackage]);
+    const executable = path.join(app, "Opensteer.exe");
+    await requireRegularFile(executable, "The installed executable");
+    const resources = path.join(app, "resources");
+    const cloudflared = path.join(resources, "cloudflared", "cloudflared.exe");
+    const extracted = await extractedWindowsPrograms(app);
+    // NSIS adds `resources/elevate.exe` after electron-builder's `afterSign` hook, so check
+    // every PE file the installer actually unpacks in one Authenticode run.
+    const appPrograms = [
+      executable,
+      ...extracted.filter((file) => file !== executable && file !== cloudflared),
+    ];
+    await verifySignatures(appPrograms, {
+      expectedPublisher: publisherName,
+      requireTimestamp: true,
+      env,
+    });
+    if (extracted.includes(cloudflared)) await verifyCloudflared(cloudflared, env);
+    await checkUpdaterSignature(executable);
+    await requireRegularFile(path.join(resources, "app-update.yml"), "The updater configuration");
+    const updater = z
+      .strictObject({
+        provider: z.literal("github"),
+        owner: z.literal("steerlabs"),
+        repo: z.literal("opensteer"),
+        host: z.string().min(1).optional(),
+        publisherName: z.tuple([z.literal(publisherName)]),
+        updaterCacheDirName: z.literal(config.cache),
+      })
+      .parse(parseYaml(await readFile(path.join(resources, "app-update.yml"), "utf8")));
+    if (updater.host !== undefined && !input.allowPrivateFeed)
+      throw new Error("Private updater host requires --allow-private-feed");
+    const privateFeed = updater.host !== undefined;
+    const asar = path.join(resources, "app.asar");
+    await requireRegularFile(asar, "The app archive");
+    const manifest = z
+      .object({
+        name: z.literal("opensteer"),
+        version: z.string(),
+        opensteerBuild: z.object({ version: z.string(), sourceRevision: z.string() }),
+      })
+      .parse(JSON.parse(readAsarFile(asar, "package.json").toString("utf8")));
+    if (manifest.version !== packageVersion || manifest.opensteerBuild.version !== version)
+      throw new Error("App versions disagree");
+    if (manifest.opensteerBuild.sourceRevision !== sourceSha)
+      throw new Error("Source revision disagrees");
+    const blockmap = path.join(out, WINDOWS_BLOCKMAP_NAME);
+    const { sha512, size } = await buildBlockMap(frozen, "gzip", blockmap);
+    if (input.blockmap && !(await readFile(input.blockmap)).equals(await readFile(blockmap)))
+      throw new Error("The supplied blockmap is not the installer's");
+    const built = windowsFeedSchema(packageVersion).parse(parseYaml(await readFile(feed, "utf8")));
+    if (built.sha512 !== sha512 || built.files[0].sha512 !== sha512 || built.files[0].size !== size)
+      throw new Error("The updater feed does not describe this installer");
+    // GitHubProvider prepends its release-download path, including on private hosts.
+    await writeFile(
+      path.join(out, windowsFeedName(channel)),
+      stringifyYaml({
+        version: packageVersion,
+        files: [{ url: WINDOWS_INSTALLER_NAME, sha512, size }],
+        path: WINDOWS_INSTALLER_NAME,
+        sha512,
+        releaseDate: input.releaseDate ?? new Date().toISOString(),
+        releaseName: config.title(version),
+      }),
+    );
+    const assets = Object.fromEntries(
+      await Promise.all(
+        windowsAssetsFor(channel).map(
+          async (name) => [name, await sha256File(path.join(out, name))] as const,
+        ),
+      ),
+    );
+    const part = windowsPartManifestSchema.parse({
+      platform: "win-x64",
+      channel,
+      version,
+      sourceSha,
+      launchCheck: "passed",
+      privateFeed,
+      publisherName,
+      assets,
+    });
+    await writeFile(path.join(out, "windows.json"), `${JSON.stringify(part, null, 2)}\n`);
+    return part;
+  } catch (error) {
+    // Only a directory this call created: a refused installer leaves no release evidence.
+    if (created) await rm(out, { recursive: true, force: true });
+    throw error;
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}
+
+/** Exactly these names, each a regular file (never a link or directory). */
+async function requireExactDirectory(dir: string, names: readonly string[]) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  if (
+    entries
+      .map((entry) => entry.name)
+      .sort()
+      .join("\n") !== [...names].sort().join("\n") ||
+    entries.some((entry) => !entry.isFile())
+  )
+    throw new Error(`Unexpected or missing release files in ${dir}`);
+}
+
+/**
+ * Folds the checked Mac release directory and the checked Windows part into one new release
+ * directory: every asset is copied, re-hashed and recorded in a fresh SHA256SUMS and a
+ * release.json that names both platforms. Runs anywhere; it trusts only recorded hashes.
+ */
+export async function mergePreparedReleases(input: {
+  macDir: string;
+  windowsDir: string;
+  out: string;
+}): Promise<Manifest> {
+  const macDir = absolutePath.parse(input.macDir);
+  const windowsDir = absolutePath.parse(input.windowsDir);
+  const out = absolutePath.parse(input.out);
+  const mac = manifestSchema.parse(
+    JSON.parse(await readFile(path.join(macDir, "release.json"), "utf8")),
+  );
+  if (mac.platforms !== undefined) throw new Error("The Mac part must be a Mac-only release");
+  if (mac.launchCheck !== "passed")
+    throw new Error("The Mac part lacks passed launch-check evidence");
+  await requireExactDirectory(macDir, [...assetsFor(mac.channel), "release.json"]);
+  await verifyAssets(macDir, mac);
+  const windows = windowsPartManifestSchema.parse(
+    JSON.parse(await readFile(path.join(windowsDir, "windows.json"), "utf8")),
+  );
+  await requireExactDirectory(windowsDir, [...windowsAssetsFor(windows.channel), "windows.json"]);
+  for (const [name, hash] of Object.entries(windows.assets))
+    if ((await sha256File(path.join(windowsDir, name))) !== hash)
+      throw new Error(`Windows asset differs: ${name}`);
+  if (
+    windows.channel !== mac.channel ||
+    windows.version !== mac.version ||
+    windows.sourceSha !== mac.sourceSha ||
+    windows.privateFeed !== mac.privateFeed
+  )
+    throw new Error("Mac and Windows parts disagree on channel/version/source/feed");
+  const installer = await sha512File(path.join(windowsDir, WINDOWS_INSTALLER_NAME));
+  const feed = windowsFeedSchema(windowsPackageVersion(mac.channel, mac.version))
+    .extend({ releaseName: z.literal(channelConfig(mac.channel).title(mac.version)) })
+    .parse(parseYaml(await readFile(path.join(windowsDir, windowsFeedName(mac.channel)), "utf8")));
+  if (
+    feed.sha512 !== installer.sha512 ||
+    feed.files[0].sha512 !== installer.sha512 ||
+    feed.files[0].size !== installer.size
+  )
+    throw new Error("The Windows feed does not describe its installer");
+  // Notes `prepare --notes-file` appended to the Mac-only text carry over unchanged.
+  const macNotes = notesFor(mac.channel, LEGACY_PLATFORMS);
+  const extra = mac.notes.slice(macNotes.length);
+  if (!mac.notes.startsWith(macNotes) || (extra !== "" && !extra.startsWith("\n\n")))
+    throw new Error("The Mac part's notes are not the Mac release notes");
+  const names = assetsFor(mac.channel, COMBINED_PLATFORMS).filter((name) => name !== "SHA256SUMS");
+  const recorded: Record<string, string> = { ...mac.assets, ...windows.assets };
+  // mkdir without recursive deliberately refuses to overwrite prior release evidence.
+  await mkdir(out);
+  try {
+    const hashes: Array<readonly [string, string]> = [];
+    for (const name of names) {
+      const source = path.join(windows.assets[name] ? windowsDir : macDir, name);
+      await copyFile(source, path.join(out, name), constants.COPYFILE_EXCL);
+      const hash = await sha256File(path.join(out, name));
+      if (hash !== recorded[name]) throw new Error(`Asset differs: ${name}`);
+      hashes.push([name, hash]);
+    }
+    await writeFile(
+      path.join(out, "SHA256SUMS"),
+      hashes.map(([name, hash]) => `${hash}  ${name}\n`).join(""),
+    );
+    const manifest = manifestSchema.parse({
+      ...mac,
+      platforms: [...COMBINED_PLATFORMS],
+      notes: notesFor(mac.channel, COMBINED_PLATFORMS) + extra,
+      assets: Object.fromEntries([
+        ...hashes,
+        ["SHA256SUMS", await sha256File(path.join(out, "SHA256SUMS"))],
+      ]),
+    });
+    await verifyAssets(out, manifest);
+    await writeFile(path.join(out, "release.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+    return manifest;
+  } catch (error) {
+    await rm(out, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 export async function verifyAssets(dir: string, manifest: Manifest) {
   for (const name of Object.keys(manifest.assets)) {
     if ((await sha256File(path.join(dir, name))) !== manifest.assets[name])
@@ -336,7 +834,8 @@ export function releaseManifest(
     release.assets
       .map((asset) => asset.name)
       .sort()
-      .join("\n") !== [...assetsFor(manifest.channel), "release.json"].sort().join("\n")
+      .join("\n") !==
+      [...assetsFor(manifest.channel, platformsOf(manifest)), "release.json"].sort().join("\n")
   )
     throw new Error("Release metadata/assets disagree with manifest");
   return manifest;
@@ -353,11 +852,13 @@ export function publicGuard(repo: string, manifest: Manifest) {
   )
     throw new Error("Refusing a private feed in the public repository");
 }
+// A release that ships Windows carries its installer beside the Mac archive.
+const releaseTransferTimeoutMs = 900_000;
 async function verifyDraftAssets(repo: string, tag: string, run: Run, expectedBytes?: Buffer) {
   const temp = await mkdtemp(path.join(tmpdir(), "opensteer-draft-check-"));
   try {
     await run("gh", ["release", "download", tag, "--repo", repo, "--dir", temp], {
-      timeoutMs: 610_000,
+      timeoutMs: releaseTransferTimeoutMs,
     });
     const bytes = await readFile(path.join(temp, "release.json"));
     if (expectedBytes && !bytes.equals(expectedBytes))
@@ -444,9 +945,11 @@ export async function draft(
         "--notes-file",
         notesPath,
         ...(manifest.prerelease ? ["--prerelease", "--latest=false"] : []),
-        ...[...assetsFor(manifest.channel), "release.json"].map((name) => path.join(dir, name)),
+        ...[...assetsFor(manifest.channel, platformsOf(manifest)), "release.json"].map((name) =>
+          path.join(dir, name),
+        ),
       ],
-      { timeoutMs: 610_000 },
+      { timeoutMs: releaseTransferTimeoutMs },
     );
   } finally {
     await rm(notesDir, { recursive: true, force: true });
@@ -485,7 +988,7 @@ export function requireNewerInsider(version: string, tags: readonly string[]) {
   requireNewer("beta", version, tags);
 }
 // A draft gets its tag only when published, so a channel's tags are its published releases.
-async function headGuard(repo: string, channel: Channel, version: string, run: Run) {
+async function publishedTags(repo: string, channel: Channel, run: Run) {
   const refs = await run("git", [
     "ls-remote",
     "--tags",
@@ -493,15 +996,68 @@ async function headGuard(repo: string, channel: Channel, version: string, run: R
     `https://github.com/${repo}.git`,
     channelTag[channel].glob,
   ]);
-  requireNewer(
-    channel,
-    version,
-    refs.split("\n").flatMap((line) => line.split("\trefs/tags/")[1] ?? []),
-  );
+  return refs.split("\n").flatMap((line) => line.split("\trefs/tags/")[1] ?? []);
+}
+async function headGuard(repo: string, channel: Channel, version: string, run: Run) {
+  requireNewer(channel, version, await publishedTags(repo, channel, run));
+}
+/**
+ * Once a channel has published Windows, its Windows updaters follow that channel: a newer
+ * release without Windows would strand them, so it is refused. Runs after headGuard, which
+ * has already checked every published tag of the channel parses.
+ */
+async function requireWindowsKept(repo: string, manifest: Manifest, run: Run) {
+  if (platformsOf(manifest).includes("win-x64")) return;
+  const { pattern } = channelTag[manifest.channel];
+  let newest: { tag: string; version: bigint[] } | undefined;
+  for (const tag of await publishedTags(repo, manifest.channel, run)) {
+    const published = pattern.exec(tag)?.[1];
+    if (published === undefined) continue;
+    const version = versionSchema.parse(published).split(".").map(BigInt);
+    const previous = newest?.version;
+    if (
+      !previous ||
+      (version.map((value, i) => value - previous[i]!).find((value) => value !== 0n) ?? 0n) > 0n
+    )
+      newest = { tag, version };
+  }
+  if (!newest) return;
+  const temp = await mkdtemp(path.join(tmpdir(), "opensteer-published-platforms-"));
+  try {
+    await run(
+      "gh",
+      [
+        "release",
+        "download",
+        newest.tag,
+        "--repo",
+        repo,
+        "--pattern",
+        "release.json",
+        "--dir",
+        temp,
+      ],
+      { timeoutMs: 610_000 },
+    );
+    const published: unknown = JSON.parse(await readFile(path.join(temp, "release.json"), "utf8"));
+    if (platformsOf(published).includes("win-x64"))
+      throw new Error(
+        `${newest.tag} already ships Windows x64; refusing to publish ${manifest.tag} without it`,
+      );
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
 }
 
 export async function verifyInsiderProvenance(
-  input: { repo: string; tag: string; sourceSha: string; version: string },
+  input: {
+    repo: string;
+    tag: string;
+    sourceSha: string;
+    version: string;
+    /** The platforms the Stable ships, which must be exactly the insider's. */
+    platforms?: readonly string[];
+  },
   run: Run = runBounded,
 ) {
   const repo = repoSchema.parse(input.repo);
@@ -512,7 +1068,7 @@ export async function verifyInsiderProvenance(
   const temp = await mkdtemp(path.join(tmpdir(), "opensteer-provenance-"));
   try {
     await run("gh", ["release", "download", tag, "--repo", repo, "--dir", temp], {
-      timeoutMs: 610_000,
+      timeoutMs: releaseTransferTimeoutMs,
     });
     const manifest = manifestSchema.parse(
       JSON.parse(await readFile(path.join(temp, "release.json"), "utf8")),
@@ -526,6 +1082,8 @@ export async function verifyInsiderProvenance(
       manifest.version !== input.version
     )
       throw new Error("Insider source/version/launch-check evidence disagree");
+    if (!samePlatforms(platformsOf(manifest), input.platforms ?? LEGACY_PLATFORMS))
+      throw new Error("Stable must ship exactly the platforms of its insider");
     await verifyAssets(temp, manifest);
     await headGuard(repo, "stable", manifest.version, run);
     return manifest;
@@ -580,11 +1138,13 @@ export async function publish(
           tag: `v${manifest.version}-insider`,
           sourceSha: manifest.sourceSha,
           version: manifest.version,
+          platforms: platformsOf(manifest),
         },
         run,
       );
       await headGuard(repo, "stable", manifest.version, run);
     } else await headGuard(repo, "beta", manifest.version, run);
+    await requireWindowsKept(repo, manifest, run);
     await run("node", [
       ".github/scripts/ci-released-api.mjs",
       "--candidate",
@@ -636,7 +1196,7 @@ export async function publish(
   }
 }
 
-const usage = `Usage: pnpm desktop:public-release <prepare|draft|publish> [options]
+const usage = `Usage: pnpm desktop:public-release <prepare|prepare-windows|merge|draft|publish> [options]
 
 Subcommands:
   prepare   Build release directory (ZIP, blockmap, updater YAML, SHA256SUMS, manifest):
@@ -644,6 +1204,16 @@ Subcommands:
               --source-sha 40_HEX --out /abs/new-dir --launch-check-passed
               [--download-base URL] [--allow-private-feed] [--notes-file PATH]
             Set --launch-check-passed only after the launch checker passed on those exact ZIP bytes.
+  prepare-windows
+            On Windows, verify the signed installer and the app it installs, then write it,
+            its blockmap, the channel's updater feed and windows.json to a new directory:
+              --channel beta|stable --installer /abs/${WINDOWS_INSTALLER_NAME}
+              --feed /abs/feed.yml --version X.Y.Z --source-sha 40_HEX --out /abs/new-dir
+              --launch-check-passed [--publisher-name DN] [--allow-private-feed]
+            The publisher defaults to OPENSTEER_WINDOWS_PUBLISHER_NAME.
+  merge     Combine a prepared Mac directory and a prepared Windows directory into one
+            new release directory naming both platforms:
+              --mac-dir /abs/prepared-mac --windows-dir /abs/prepared-windows --out /abs/new-dir
   draft     Create/update GitHub release draft from prepared directory:
               --dir /abs/prepared --repo owner/repo [--channel beta|stable]
   publish   Verify and publish an existing draft release (normally run by release.yml):
@@ -674,6 +1244,11 @@ export async function main(args = process.argv.slice(2)) {
       repo: { type: "string" },
       tag: { type: "string" },
       "certified-zip-sha256": { type: "string" },
+      installer: { type: "string" },
+      feed: { type: "string" },
+      "publisher-name": { type: "string" },
+      "mac-dir": { type: "string" },
+      "windows-dir": { type: "string" },
     },
   });
   const required = (key: keyof typeof values) => z.string().min(1).parse(values[key]);
@@ -689,6 +1264,24 @@ export async function main(args = process.argv.slice(2)) {
       allowPrivateFeed: values["allow-private-feed"] ?? false,
       ...(values["notes-file"] ? { notesFile: values["notes-file"] } : {}),
     });
+  else if (subcommand === "prepare-windows")
+    await prepareWindows({
+      channel: channelSchema.parse(required("channel")),
+      launchCheckPassed: values["launch-check-passed"] ?? false,
+      installer: required("installer"),
+      feed: required("feed"),
+      version: required("version"),
+      sourceSha: required("source-sha"),
+      out: required("out"),
+      ...(values["publisher-name"] ? { publisherName: values["publisher-name"] } : {}),
+      allowPrivateFeed: values["allow-private-feed"] ?? false,
+    });
+  else if (subcommand === "merge")
+    await mergePreparedReleases({
+      macDir: required("mac-dir"),
+      windowsDir: required("windows-dir"),
+      out: required("out"),
+    });
   else if (subcommand === "draft")
     await draft(required("dir"), required("repo"), runBounded, values.channel);
   else if (subcommand === "publish")
@@ -697,7 +1290,10 @@ export async function main(args = process.argv.slice(2)) {
       sourceSha: values["source-sha"] || undefined,
       certifiedZipSha256: values["certified-zip-sha256"] || undefined,
     });
-  else throw new Error("Usage: desktop:public-release prepare|draft|publish [options]");
+  else
+    throw new Error(
+      "Usage: desktop:public-release prepare|prepare-windows|merge|draft|publish [options]",
+    );
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await main().catch((error: unknown) => {

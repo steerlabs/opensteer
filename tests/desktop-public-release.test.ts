@@ -19,6 +19,7 @@ import { sha256File } from "@opensteer/shared/fileDigest";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   assetNames,
+  assetsFor,
   downloadBase,
   draft,
   manifestSchema,
@@ -30,6 +31,7 @@ import {
   requireNewerStable,
 } from "../scripts/desktop-public-release.js";
 import type { runBounded } from "../scripts/command-runner.js";
+import { COMBINED_PLATFORMS, LEGACY_PLATFORMS } from "../scripts/release-platforms.cjs";
 
 const exec = promisify(execFile);
 const roots: string[] = [];
@@ -221,8 +223,8 @@ it.skipIf(process.platform !== "darwin").each(["stable", "beta"] as const)(
 const certifiedZip = (manifest: { assets: Record<string, string>; channel: "stable" | "beta" }) =>
   manifest.assets["Opensteer-mac-arm64.zip"]!;
 
-async function releaseFixture(channel: "stable" | "beta" = "stable") {
-  const names =
+async function releaseFixture(channel: "stable" | "beta" = "stable", { windows = false } = {}) {
+  const mac =
     channel === "stable"
       ? [...assetNames]
       : [
@@ -231,6 +233,16 @@ async function releaseFixture(channel: "stable" | "beta" = "stable") {
           "insider-mac.yml",
           "SHA256SUMS",
         ];
+  // A release that ships Windows adds its installer, blockmap and feed after the Mac feed.
+  const names = windows
+    ? [
+        ...mac.slice(0, 3),
+        "Opensteer-win-x64-setup.exe",
+        "Opensteer-win-x64-setup.exe.blockmap",
+        channel === "stable" ? "latest.yml" : "insider.yml",
+        ...mac.slice(3),
+      ]
+    : mac;
   const dir = await scratch();
   for (const name of names) await writeFile(path.join(dir, name), name);
   await writeFile(
@@ -259,6 +271,7 @@ async function releaseFixture(channel: "stable" | "beta" = "stable") {
       channel === "stable" ? publicFeedURL : "https://github.com/steerlabs/opensteer#insider",
     launchCheck: "passed",
     privateFeed: false,
+    ...(windows ? { platforms: ["mac-arm64", "win-x64"] } : {}),
   });
   await writeFile(path.join(dir, "release.json"), JSON.stringify(manifest));
   const release = {
@@ -367,8 +380,11 @@ it("creates alpha drafts beside legacy releases, reuses exact assets, refuses dr
   await expect(draft(dir, "steerlabs/opensteer", run)).rejects.toThrow("Asset differs");
 });
 
-async function withInsider(run: typeof runBounded): Promise<typeof runBounded> {
-  const insider = await releaseFixture("beta");
+async function withInsider(
+  run: typeof runBounded,
+  { windows = false } = {},
+): Promise<typeof runBounded> {
+  const insider = await releaseFixture("beta", { windows });
   Object.assign(insider.release, { id: 456, draft: false, immutable: true });
   return async (exe, args, options) => {
     if (exe === "gh" && args[1] === "download" && args[2] === insider.manifest.tag) {
@@ -867,4 +883,175 @@ it("Stable refuses a draft, mutable or incomplete insider and mismatched source 
   await expect(
     verifyInsiderProvenance({ ...input, sourceSha: "b".repeat(40) }, run),
   ).rejects.toThrow(/source\/version/);
+});
+
+// GitHub serving a fixture's stored bytes: a whole-release download, or one anonymous asset.
+async function serveRelease(dir: string, names: readonly string[], args: readonly string[]) {
+  if (args[1] === "download") {
+    const output = args[args.indexOf("--dir") + 1]!;
+    for (const name of names)
+      await writeFile(path.join(output, name), await readFile(path.join(dir, name)));
+  } else {
+    const dest = args[args.indexOf("-o") + 1]!;
+    await writeFile(dest, await readFile(path.join(dir, path.basename(dest))));
+  }
+  return "";
+}
+
+it("drafts and publishes a release that ships Windows with every asset of both platforms", async () => {
+  const { dir, manifest, release } = await releaseFixture("beta", { windows: true });
+  expect(Object.keys(manifest.assets)).toEqual(assetsFor("beta", COMBINED_PLATFORMS));
+  const names = [...Object.keys(manifest.assets), "release.json"];
+  let created = false;
+  let patches = 0;
+  const run: typeof runBounded = async (exe, args, options) => {
+    if (args.includes("PATCH")) {
+      patches++;
+      expect(args).toContain("make_latest=false");
+    } else if (args[1] === "create") {
+      created = true;
+      // The installer is uploaded beside the Mac archive, in one bounded transfer.
+      expect(options?.timeoutMs).toBe(900_000);
+      expect(
+        args
+          .filter((arg) => arg.startsWith(`${dir}${path.sep}`))
+          .map((file) => path.basename(file))
+          .sort(),
+      ).toEqual([...names].sort());
+    } else if (args[1] === "download" || exe === "curl") {
+      expect(options?.timeoutMs).toBeGreaterThanOrEqual(600_000);
+      return serveRelease(dir, names, args);
+    } else return releaseApi(created ? release : [], args);
+    return "";
+  };
+  await draft(dir, "steerlabs/opensteer", run, "beta");
+  // A rerun reuses the draft only once its stored Mac and Windows bytes match.
+  await draft(dir, "steerlabs/opensteer", run, "beta");
+  const installer = release.assets.find(({ name }) => name === "Opensteer-win-x64-setup.exe")!;
+  release.assets.splice(release.assets.indexOf(installer), 1);
+  await expect(draft(dir, "steerlabs/opensteer", run, "beta")).rejects.toThrow(
+    "metadata/assets disagree",
+  );
+  release.assets.push(installer);
+  await publish("steerlabs/opensteer", manifest.tag, run, { channel: "beta" });
+  expect(patches).toBe(1);
+});
+
+it("a Stable ships exactly the platforms of its insider", async () => {
+  for (const windows of [false, true]) {
+    const insider = await releaseFixture("beta", { windows });
+    Object.assign(insider.release, { draft: false, immutable: true });
+    const run: typeof runBounded = async (_exe, args) => {
+      if (args[1] === "download")
+        return serveRelease(
+          insider.dir,
+          [...Object.keys(insider.manifest.assets), "release.json"],
+          args,
+        );
+      return releaseApi(insider.release, args);
+    };
+    const input = { repo: "steerlabs/opensteer", tag: insider.manifest.tag, sourceSha, version };
+    const shipped = windows ? COMBINED_PLATFORMS : LEGACY_PLATFORMS;
+    const other = windows ? LEGACY_PLATFORMS : COMBINED_PLATFORMS;
+    expect(await verifyInsiderProvenance({ ...input, platforms: shipped }, run)).toEqual(
+      insider.manifest,
+    );
+    await expect(verifyInsiderProvenance({ ...input, platforms: other }, run)).rejects.toThrow(
+      /exactly the platforms of its insider/u,
+    );
+  }
+  // Publication passes the Stable's own platforms: a Windows Stable needs a Windows insider.
+  const stable = await releaseFixture("stable", { windows: true });
+  const names = [...Object.keys(stable.manifest.assets), "release.json"];
+  let patches = 0;
+  const run: typeof runBounded = async (exe, args) => {
+    if (args.includes("PATCH")) {
+      patches++;
+      expect(args).toContain("make_latest=true");
+    } else if (args[1] === "download" || exe === "curl")
+      return serveRelease(stable.dir, names, args);
+    else return releaseApi(stable.release, args);
+    return "";
+  };
+  const expected = { channel: "stable", certifiedZipSha256: certifiedZip(stable.manifest) };
+  await expect(
+    publish("steerlabs/opensteer", stable.manifest.tag, await withInsider(run), expected),
+  ).rejects.toThrow(/exactly the platforms of its insider/u);
+  expect(patches).toBe(0);
+  await publish(
+    "steerlabs/opensteer",
+    stable.manifest.tag,
+    await withInsider(run, { windows: true }),
+    expected,
+  );
+  expect(patches).toBe(1);
+});
+
+it("never publishes a release without Windows once its channel shipped Windows", async () => {
+  for (const channel of ["beta", "stable"] as const) {
+    const { dir, manifest, release } = await releaseFixture(channel);
+    const names = [...Object.keys(manifest.assets), "release.json"];
+    const previous = {
+      id: 790,
+      draft: false,
+      tag_name: channel === "beta" ? "v0.1.219-insider" : "desktop-v0.1.219",
+    };
+    const older = {
+      id: 791,
+      draft: false,
+      tag_name: channel === "beta" ? "v0.1.218-insider" : "desktop-v0.1.218",
+    };
+    let previousPlatforms: unknown;
+    let patches = 0;
+    const run: typeof runBounded = async (exe, args, options) => {
+      if (args.includes("PATCH")) patches++;
+      else if (args[1] === "download" && args[2] !== manifest.tag) {
+        // Only the newest published release of the channel is read, and only its release.json.
+        expect(args.slice(0, -1)).toEqual([
+          "release",
+          "download",
+          previous.tag_name,
+          "--repo",
+          "steerlabs/opensteer",
+          "--pattern",
+          "release.json",
+          "--dir",
+        ]);
+        expect(options?.timeoutMs).toBeGreaterThanOrEqual(600_000);
+        await writeFile(
+          path.join(args.at(-1)!, "release.json"),
+          JSON.stringify({
+            ...manifest,
+            version: "0.1.219",
+            tag: previous.tag_name,
+            ...(previousPlatforms === undefined ? {} : { platforms: previousPlatforms }),
+          }),
+        );
+      } else if (args[1] === "download" || exe === "curl") return serveRelease(dir, names, args);
+      else return releaseApi([release, older, previous], args);
+      return "";
+    };
+    // A Beta is its own insider; only a Stable needs one published beside it.
+    const publishIt = async () =>
+      publish(
+        "steerlabs/opensteer",
+        manifest.tag,
+        channel === "beta" ? run : await withInsider(run),
+        {
+          channel,
+          certifiedZipSha256: certifiedZip(manifest),
+        },
+      );
+    previousPlatforms = ["mac-arm64", "win-x64"];
+    await expect(publishIt(), channel).rejects.toThrow(
+      `${previous.tag_name} already ships Windows x64; refusing to publish ${manifest.tag} without it`,
+    );
+    // A published release.json it cannot read fails closed.
+    previousPlatforms = ["win-x64"];
+    await expect(publishIt(), channel).rejects.toThrow(/Unsupported release platforms/u);
+    expect(patches, channel).toBe(0);
+    previousPlatforms = undefined;
+    await publishIt();
+    expect(patches, channel).toBe(1);
+  }
 });
