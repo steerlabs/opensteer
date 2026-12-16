@@ -2767,19 +2767,14 @@ function selectedHoldsKind(
   const named = grantNamed[(reachedThrough[kind] ?? kind) as keyof typeof grantNamed];
   if (named) return grant.resources.some((entry) => named.holds(entry));
   switch (kind) {
-    case "access":
-      return (
-        Boolean(grant.files?.length) ||
-        grant.resources.some((r) =>
-          ["device", "device-apps", "computer-app", "plugin"].includes(r.kind),
-        )
-      );
     case "task":
     case "assignment":
     case "automation":
       return agentGrantAllowsTasks(grant);
     case "request":
     case "connection":
+    // Admission finds the thing itself or answers not_found; the listing never hints at either.
+    case "access":
       return true;
     default:
       return false;

@@ -1,4 +1,7 @@
-import { historicalPluginSchema } from "./migration-replay.test-support.js";
+import {
+  historicalPluginReaders,
+  historicalPluginSchema,
+} from "./migration-replay.test-support.js";
 import { randomUUID } from "node:crypto";
 import { AgentGrantSchema, AppIdSchema, createId, type AppBundleManifest } from "@opensteer/core";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
@@ -1397,9 +1400,9 @@ it("migrates only approved active app pages to person-owned Supervised connectio
       })),
     ),
   );
-  // Today's store reads them once the Home is current.
-  await migrateToLatest(database);
-  expect(await new AgentConnectionStore(database).list(home.userId)).toEqual(
+  expect(
+    await new AgentConnectionStore(historicalPluginReaders(database)).list(home.userId),
+  ).toEqual(
     expect.arrayContaining(
       [read, readWrite].map((pluginId) =>
         expect.objectContaining({

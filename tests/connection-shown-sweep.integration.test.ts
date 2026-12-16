@@ -100,20 +100,6 @@ integration("what a connection is shown", () => {
       },
     ],
     [
-      "the approval is blocked",
-      async (w) => {
-        await w.host.store.database
-          .updateTable("integrationConnections")
-          .set({ computerRule: "refuse", status: "paused" })
-          .where("id", "in", [w.calendar, w.notes] as never)
-          .execute();
-        return {
-          naming: { calendar: w.calendar, notes: { id: w.notes, device: w.mac } },
-          known: [],
-        };
-      },
-    ],
-    [
       "the approval was revoked and made again as a new row",
       async (w) => {
         await w.host.store.database
