@@ -4,12 +4,18 @@ import {
   resolveComposerExecution,
   selectionForExecutionComputer,
   type ExecutionSelection,
+  type WorkspaceDraftTarget,
 } from "@opensteer/client/host";
+import { useDraftComputer } from "@opensteer/client/react";
 import type { ShellContext } from "./app-shell.js";
 import type { ExecutionControls } from "./execution-controls.js";
 
 /** Home and Point each own a draft. Both pick a computer and its model in one update. */
-export function useNewTaskExecution(shell: ShellContext, agentHome: ComputerFolder | null = null) {
+export function useNewTaskExecution(
+  shell: ShellContext,
+  agentHome: ComputerFolder | null = null,
+  draft?: { scope: string | null; target: WorkspaceDraftTarget | undefined },
+) {
   const {
     executionPreferences,
     localRunner = null,
@@ -20,15 +26,21 @@ export function useNewTaskExecution(shell: ShellContext, agentHome: ComputerFold
   const { environments, harnesses, machines } = snapshot;
   const [accessMode, setAccessMode] = useState(executionPreferences.accessMode);
   // A computer can be selected before it has a signed-in account.
-  const [choice, setChoice] = useState<{
+  const {
+    pick: choice,
+    choose: setChoice,
+    chosenEnvironmentId,
+    target,
+    releaseWorkspace,
+  } = useDraftComputer<{
     environmentId: string;
     selection: ExecutionSelection | null;
-  } | null>(null);
+  }>(draft?.target, draft?.scope ?? null, environments);
   const execution = useMemo(
     () =>
       resolveComposerExecution({
         chosen: choice?.selection ?? null,
-        chosenEnvironmentId: choice?.environmentId ?? null,
+        chosenEnvironmentId,
         environments,
         executionPreferences,
         harnesses,
@@ -36,7 +48,16 @@ export function useNewTaskExecution(shell: ShellContext, agentHome: ComputerFold
         machines,
         placements,
       }),
-    [choice, environments, executionPreferences, harnesses, localRunner, machines, placements],
+    [
+      choice,
+      chosenEnvironmentId,
+      environments,
+      executionPreferences,
+      harnesses,
+      localRunner,
+      machines,
+      placements,
+    ],
   );
 
   function choose(environmentId: string, selection: ExecutionSelection | null) {
@@ -63,8 +84,20 @@ export function useNewTaskExecution(shell: ShellContext, agentHome: ComputerFold
       },
     },
     blocked: execution.blocked,
-    computer: { agentHome, computers: execution.computers, onSelect: selectComputer },
-    onApply: (selection) => choose(selection.environmentId, selection),
+    computer: {
+      agentHome,
+      computers: execution.computers,
+      onSelect: selectComputer,
+      allowWake: !!draft,
+    },
+    onApply: (selection) => {
+      if (
+        target &&
+        (target.scope !== draft?.scope || target.environmentId !== selection.environmentId)
+      )
+        return;
+      choose(selection.environmentId, selection);
+    },
     onAuthenticate: shell.openHarnessAuthentication ?? undefined,
     onRefresh: shell.refreshHarnessCatalog,
     placements: execution.placements,
@@ -75,5 +108,13 @@ export function useNewTaskExecution(shell: ShellContext, agentHome: ComputerFold
     selection: execution.selection,
     startingEnvironmentIds: shell.startingEnvironmentIds,
   } satisfies ComponentProps<typeof ExecutionControls>;
-  return { accessMode, controls, execution, selectComputer };
+  return {
+    accessMode,
+    controls,
+    execution,
+    selectComputer,
+    chosenEnvironmentId,
+    target,
+    releaseWorkspace,
+  };
 }

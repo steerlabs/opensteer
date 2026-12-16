@@ -84,6 +84,32 @@ it("offers explicit repair and removal when this Mac's Locked Use install is par
   });
 });
 
+it.each(["page", "notice"])(
+  "warns about continued Linux charges when removing a connected computer from its %s",
+  async (source) => {
+    await mount(source === "page" ? devicesRoute : "/");
+    const { machines, environments } = client.getSnapshot();
+    const computer = machines.find((entry) => entry.name === "Alex's MacBook Pro")!;
+    const location = environments.find((entry) => entry.runnerId === computer.selfRunnerId)!;
+    location.managedWorkspace = true;
+    if (source === "page") await act(async () => goTo!(deviceRoute(computer.id)));
+    else client.recordDeviceConnectedNotice({ deviceId: computer.id, name: computer.name });
+    const selector = source === "page" ? ".device-remove" : ".device-finish-bar";
+    const remove = await vi.waitFor(() => {
+      const action = [...document.querySelectorAll<HTMLButtonElement>(`${selector} button`)].find(
+        (entry) => entry.textContent?.trim() === "Remove",
+      );
+      if (!action) throw new Error("Device removal was not offered");
+      return action;
+    });
+    await act(async () => remove.click());
+    const dialog = document.querySelector(".dialog:not(.dialog--large)");
+    expect(dialog?.textContent).toContain("doesn’t stop Linux");
+    expect(dialog?.textContent).toContain("incur charges");
+    expect(dialog?.textContent).toContain("Settings → Account → Opensteer Cloud Computer");
+  },
+);
+
 it("cancels a device's setup from Devices, so its token can never join", async () => {
   await mount(devicesRoute);
   const minted = await client.dispatch({

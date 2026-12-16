@@ -1622,6 +1622,9 @@ export class HttpHostClient {
   }
 
   activateThread(threadId: string): void {
+    // A pane may briefly refocus after its Home has detached. Recreating
+    // readers here would leave subscriptions on a permanently closed client.
+    if (this.#disposed) return;
     const id = ThreadIdSchema.safeParse(threadId);
     if (!id.success) return;
     const previous = this.#activeThreadId;
@@ -1644,6 +1647,7 @@ export class HttpHostClient {
   }
 
   observeThread(threadId: string): () => void {
+    if (this.#disposed) return () => {};
     const id = ThreadIdSchema.safeParse(threadId);
     if (!id.success) return () => {};
     this.#watchDetail(threadId);
@@ -1659,6 +1663,7 @@ export class HttpHostClient {
   }
 
   warmThreadCheckpoint(threadId: string): void {
+    if (this.#disposed) return;
     const id = ThreadIdSchema.safeParse(threadId);
     if (id.success) this.#stream.warmThreadCheckpoint({ kind: "thread", threadId: id.data });
   }
@@ -2387,7 +2392,8 @@ export class HttpHostClient {
       session &&
       (this.#snapshot.user?.id !== session.user.id ||
         this.#snapshot.sessionId !== session.sessionId ||
-        this.#snapshot.role !== session.role)
+        this.#snapshot.role !== session.role ||
+        !sameCapabilities(this.#snapshot.can, session.can))
     ) {
       const { role: _previousRole, ...withoutRole } = this.#snapshot;
       this.#update({
@@ -2754,7 +2760,15 @@ export class HttpHostClient {
         }),
       };
     }
+    // A shell opened before provisioning can still carry the initial
+    // capabilities. Ask the Host for a fresh cut once settings first arrive.
+    const justOpened =
+      first.kind === "settings" &&
+      this.#snapshot.personalSettings === null &&
+      snapshot.personalSettings !== null &&
+      snapshot.can?.createTasks === false;
     if (snapshot !== this.#snapshot) this.#update(snapshot);
+    if (justOpened) this.#stream.repairShell();
   }
 
   /** The tab rows or layout of one read, replacing what the tab store holds in one step. */
@@ -4459,6 +4473,8 @@ export class HttpHostClient {
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
+    this.#activeThreadId = null;
+    this.#observedThreads.clear();
     this.#resetHandshakeDiagnostic();
     if (this.#doneCountTimer) clearTimeout(this.#doneCountTimer);
     // Their retries are gated on observation already; this also lets their timers go now.
@@ -6658,4 +6674,16 @@ function resourceKindsOf(field: PropertyKey): readonly PersonalResourceKind[] | 
   return typeof field === "string" && Object.hasOwn(resourceBackedFields, field)
     ? resourceBackedFields[field as keyof typeof resourceBackedFields]
     : undefined;
+}
+
+/** Each shell cut parses its capabilities afresh; only a changed value is news. */
+function sameCapabilities(
+  held: Readonly<Record<string, boolean>> | null | undefined,
+  next: Readonly<Record<string, boolean>> | null | undefined,
+): boolean {
+  if (held === next) return true;
+  if (!held || !next) return false;
+  const keys = new Set([...Object.keys(held), ...Object.keys(next)]);
+  for (const key of keys) if (held[key] !== next[key]) return false;
+  return true;
 }

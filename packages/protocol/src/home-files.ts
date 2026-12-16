@@ -66,12 +66,40 @@ export const HomeFileOutputImageExtensionSchema = z.enum([
 ]);
 export type HomeFileOutputImageExtension = z.infer<typeof HomeFileOutputImageExtensionSchema>;
 
+/**
+ * A main Runner that can take over Agent home from the Host when Opensteer moved to a computer
+ * whose Agent home is on another machine (`agentHomeHandover` in the welcome), and give the Host
+ * a copy of it for a later move (`host.home-files.pack`).
+ */
+export const agentHomeTransferCapability = "agent-home-transfer-v1" as const;
+/** One move's Agent home handover: the same for every retry of it, new for the next move. */
+export const AgentHomeSeedIdSchema = z.string().regex(/^ahs_[A-Za-z0-9_-]{16,96}$/u);
+export type AgentHomeSeedId = z.infer<typeof AgentHomeSeedIdSchema>;
+/**
+ * In a welcome: the archive's Agent home waits on the Host, to be fetched once from
+ * `agentHomeHandoverPath(seedId)` with the token and placed into an Agent home with nothing in it.
+ */
+export const AgentHomeHandoverOfferSchema = z.strictObject({
+  seedId: AgentHomeSeedIdSchema,
+  token: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
+});
+export type AgentHomeHandoverOffer = z.infer<typeof AgentHomeHandoverOfferSchema>;
+export const agentHomeHandoverRoute = "/v1/runner/agent-home-handover/:seedId";
+export const agentHomeHandoverPath = (seedId: AgentHomeSeedId): string =>
+  `/v1/runner/agent-home-handover/${encodeURIComponent(seedId)}`;
+/** The content type of a single file tree in the deployment archive's tar format. */
+export const agentHomeTreeContentType = "application/x-opensteer-agent-home-tree";
+/** At most this much of Agent home rides one `host.home-files.pack` part. */
+export const agentHomePackPartBytes = 8 * 1_024 * 1_024;
+
 /** The hosting Runner created and canonicalized Agent home and reports its root identity. */
 export const RunnerAgentHomeReportSchema = z.strictObject({
   ...RunnerConnectionFenceSchema.shape,
   environmentId: EnvironmentIdSchema,
   path: z.string().min(1).max(4_096),
   rootIdentity: HomeDirectoryIdentitySchema,
+  /** The handover the welcome offered is in this Agent home: placed now or earlier. */
+  seedId: AgentHomeSeedIdSchema.optional(),
   type: z.literal("runner.agent-home.report"),
 });
 export type RunnerAgentHomeReport = z.infer<typeof RunnerAgentHomeReportSchema>;
@@ -131,6 +159,18 @@ export const HostHomeFileRequestSchema = z.discriminatedUnion("type", [
     ...base,
     type: z.literal("host.home-files.instructions"),
   }),
+  /**
+   * The next part of one copy of the whole Agent home, as a single tree in the deployment
+   * archive's tar format, read on the Agent home computer for a move or a backup. Parts are asked
+   * for in order from 0; the copy ends at the part answered `eof`.
+   */
+  z.strictObject({
+    ...base,
+    exportId: z.uuid(),
+    part: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    transfer: RunFileTransferSchema,
+    type: z.literal("host.home-files.pack"),
+  }),
   z.strictObject({
     ...base,
     type: z.literal("host.home-files.cancel"),
@@ -179,6 +219,17 @@ export const RunnerHomeFileDataSchema = z.discriminatedUnion("kind", [
     kind: z.literal("instructions"),
     /** Null when Agent home has no AGENTS.md. */
     text: AgentInstructionsTextSchema.nullable(),
+  }),
+  z.strictObject({
+    bytes: z.number().int().positive().max(agentHomePackPartBytes),
+    eof: z.boolean(),
+    kind: z.literal("pack"),
+    part: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    /** At `eof`: the SHA-256 of every part's bytes in order. */
+    sha256: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/u)
+      .optional(),
   }),
   z.strictObject({
     kind: z.literal("cancel"),

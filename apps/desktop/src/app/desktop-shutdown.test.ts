@@ -112,6 +112,64 @@ it.each([500, 60_000])(
     expect(vi.getTimerCount()).toBe(0);
   },
 );
+it.each([
+  ["while it stops", false],
+  ["before the quit", true],
+])(
+  "lets what must not be cut short finish, when that is said %s, with every other limit kept",
+  async (_when, early) => {
+    const { shutdown, application, log } = fixture();
+    let cut = false;
+    if (early) shutdown.allowLonger(50_000);
+    shutdown.add({
+      component: "local-runners",
+      step: "stop",
+      order: 10,
+      timeoutMs: 8_000,
+      stop: async (signal) => {
+        signal.addEventListener("abort", () => (cut = true));
+        if (!early) shutdown.allowLonger(50_000);
+        await new Promise((resolve) => setTimeout(resolve, 45_000));
+      },
+    });
+    shutdown.add({
+      component: "personal",
+      step: "stop",
+      order: 20,
+      timeoutMs: 22_000,
+      stop: () => new Promise<void>(() => undefined),
+    });
+    shutdown.request("test");
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(cut).toBe(false);
+    expect(application.exit).not.toHaveBeenCalled();
+    // The next one hangs: 22 seconds from when the first might have ended.
+    await vi.advanceTimersByTimeAsync(26_999);
+    expect(application.exit).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(application.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(log).not.toHaveBeenCalledWith("desktop.shutdown.deadline", expect.anything());
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+it("still ends a quit that takes longer than it was allowed", async () => {
+  const { shutdown, application } = fixture();
+  shutdown.add({
+    component: "local-runners",
+    step: "stop",
+    order: 10,
+    timeoutMs: 60_000,
+    stop: () => {
+      shutdown.allowLonger(50_000);
+      return new Promise<void>(() => undefined);
+    },
+  });
+  shutdown.request("test");
+  await vi.advanceTimersByTimeAsync(50_000 + desktopShutdownTimeoutMs - 501);
+  expect(application.exit).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(application.exit).toHaveBeenCalledExactlyOnceWith(1);
+});
 it("aggregate disposal errors retain every cause, continue cleanup, and repeated quit never cancels or repeats cleanup", async () => {
   const { shutdown, application, log } = fixture();
   const fail = vi.fn(() => {

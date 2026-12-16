@@ -27,6 +27,7 @@ import {
   conversationActivityTurn,
   conversationTurn,
   conversationRows,
+  runRestartLabel,
   silentRunLabel,
   conversationTurnRevealing,
   activityStepHead,
@@ -826,7 +827,7 @@ describe("workSummary", () => {
     }
     expect(
       workSummary(turns([run({ replyMessageId: reply.id }), reasoning(), reply])[0]!)?.label,
-    ).toBe("View activity · 3s");
+    ).toBe("Thought for 3s");
     expect(workSummary(turns([run({ endedAt: at(9), startedAt: at(1) })])[0]!)?.label).toBe(
       "Worked for 8s",
     );
@@ -887,11 +888,7 @@ describe("workSummary", () => {
       { endedAt: end, itemCount: 84, itemId: "tool:anchor", startedAt: start },
     ]);
     expect(turnFolds(longTurn)).toBe(true);
-    expect(workSummary(longTurn)).toEqual({
-      activityReplyId: reply.id,
-      label: "View activity · 1h 10m",
-      state: "settled",
-    });
+    expect(workSummary(longTurn)).toEqual({ label: "Worked for 1h 10m", state: "settled" });
 
     const foldedThought = reasoning({
       completedAt: "2026-08-16T10:00:05.000Z",
@@ -905,11 +902,7 @@ describe("workSummary", () => {
       id: "thought:anchor",
     });
     const thoughtTurn = turns([run({ replyMessageId: reply.id }), foldedThought, reply])[0]!;
-    expect(workSummary(thoughtTurn)).toEqual({
-      activityReplyId: reply.id,
-      label: "View activity · 45s",
-      state: "settled",
-    });
+    expect(workSummary(thoughtTurn)).toEqual({ label: "Thought for 45s", state: "settled" });
 
     // Even when a subagent spawn tool is hidden from visible work steps, its deferredWork anchor survives.
     const spawnCallId = "call-spawn";
@@ -970,8 +963,7 @@ describe("a task's turn", () => {
     expect(turnOpen(answered, null)).toBe(false);
     expect(turnOpen(answered, true)).toBe(true);
     expect(turnWords(answered)).toEqual([reply]);
-    expect(workSummary(answered)?.label).toBe("View activity · 4s");
-    expect(workSummary(answered, true)?.label).toBe("Hide activity · 4s");
+    expect(workSummary(answered)?.label).toBe("Worked for 4s");
 
     // A Run that ended without naming a reply still leaves its last word in view.
     const failed = turns([run({ status: "failed" }), note, command("ls")])[0]!;
@@ -2192,10 +2184,8 @@ describe("a Computer use turn", () => {
   });
 
   it("says only how long it worked, however many of its steps failed", () => {
-    const turn = slackTurn("settled");
-    expect(workSummary(turn)).toEqual({
-      activityReplyId: turn.reply!.id,
-      label: "View activity · 1m 22s",
+    expect(workSummary(slackTurn("settled"))).toEqual({
+      label: "Worked for 1m 22s",
       state: "settled",
     });
   });
@@ -3035,15 +3025,16 @@ describe("traceWindow", () => {
       null,
     );
 
-  it("keeps the named reply outside the activity window, even before the latest steps", () => {
+  it("keeps the named reply last and outside the step limit even when later steps arrive", () => {
     const items = notes(42);
     const replyId = "note-1";
     const recent = traceWindow(items, { showAll: false, keep: null, replyId });
-    expect(recent.reply).toBe(items[1]);
-    expect(recent.items).toEqual(items.slice(-traceWindowItems));
+    expect(recent.items.at(-1)).toBe(items[1]);
+    expect(recent.items.slice(0, -1)).toEqual(items.slice(-traceWindowItems));
     expect(recent.hidden).toBe(11);
     const all = traceWindow(items, { showAll: true, keep: null, replyId });
-    expect(all.items).toEqual(items.filter((item) => item !== all.reply));
+    expect(all.items).toEqual([items[0], ...items.slice(2), items[1]]);
+    expect(all.hidden).toBe(0);
   });
 
   it.each(["note-35", "note-5", "unknown"])("keeps %s mounted", (keep) => {
@@ -3431,4 +3422,14 @@ describe("ACP engine steps", () => {
     expect(present("acp", "execute", { command: "pwd" })).toMatchObject({ kind: "command" });
     expect(present("acp", "edit", { path: "/a/b.ts" })).toMatchObject({ kind: "edit" });
   });
+});
+
+it("describes a recovered attempt without assuming the person sent another message", () => {
+  expect(runRestartLabel(null)).toBeNull();
+  expect(runRestartLabel({ status: "running" })).toBeNull();
+  expect(runRestartLabel({ status: "completed", attempt: 1 })).toBeNull();
+  expect(runRestartLabel({ status: "queued", attempt: 2 })).toBe("Restarting");
+  expect(runRestartLabel({ status: "starting", attempt: 2 })).toBe("Restarting");
+  expect(runRestartLabel({ status: "running", attempt: 2 })).toBe("Restarted");
+  expect(runRestartLabel({ status: "completed", attempt: 3 })).toBe("Restarted");
 });

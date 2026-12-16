@@ -10,6 +10,8 @@ export type EnginePackageManager = "bun" | "homebrew" | "npm" | "pnpm" | "volta"
 
 export interface InstalledEngineUpdateFacts {
   readonly executableName: string;
+  /** The factory copy is immutable. PCC discovers user updates in ~/.local/bin. */
+  readonly pccCommand?: "claude" | "codex";
   readonly minimumVersion: string;
   readonly packageName?: string;
   readonly version: {
@@ -119,6 +121,7 @@ const defaultInspectionTimeoutMs = 5_000;
 /** Resolves only ownership the filesystem or package manager can prove. */
 export class EngineInstallationResolver {
   readonly #cache = new Map<string, CachedResolution>();
+  readonly #versionReads = new Map<string, Promise<string>>();
   readonly #versionMemoryCache = new Map<string, string>();
   readonly #versionKeysByExecutable = new Map<string, Set<string>>();
   readonly #versionCache: EngineVersionCache | undefined;
@@ -148,6 +151,7 @@ export class EngineInstallationResolver {
   invalidate(executable?: string): void {
     if (!executable) {
       this.#cache.clear();
+      this.#versionReads.clear();
       this.#versionMemoryCache.clear();
       if (this.#versionCache?.clear) {
         this.#versionCache.clear();
@@ -162,13 +166,15 @@ export class EngineInstallationResolver {
       const keys = this.#versionKeysByExecutable.get(executable);
       if (keys) {
         for (const key of keys) {
+          this.#versionReads.delete(key);
           this.#versionMemoryCache.delete(key);
           this.#versionCache?.delete?.(key);
         }
         this.#versionKeysByExecutable.delete(executable);
       }
       for (const key of this.#versionMemoryCache.keys()) {
-        if (key.startsWith(`${executable}\0`)) {
+        if (key.startsWith(`${executable}:`)) {
+          this.#versionReads.delete(key);
           this.#versionMemoryCache.delete(key);
           this.#versionCache?.delete?.(key);
         }
@@ -241,7 +247,7 @@ export class EngineInstallationResolver {
   /** The version one copy of an engine reports, or `undefined` when it cannot be read. */
   async readVersion(
     executable: string,
-    facts: InstalledEngineUpdateFacts,
+    facts: Pick<InstalledEngineUpdateFacts, "executableName" | "minimumVersion" | "version">,
     signal?: AbortSignal,
   ): Promise<string | undefined> {
     if (signal?.aborted) return undefined;
@@ -252,7 +258,7 @@ export class EngineInstallationResolver {
   async #readVersion(
     visibleExecutable: string,
     executable: string,
-    facts: InstalledEngineUpdateFacts,
+    facts: Pick<InstalledEngineUpdateFacts, "executableName" | "minimumVersion" | "version">,
     signal?: AbortSignal,
   ): Promise<string> {
     signal?.throwIfAborted();
@@ -271,20 +277,37 @@ export class EngineInstallationResolver {
         this.#versionCache?.delete?.(statKey);
       }
     }
-    const result = await this.#runInspection(
+    // A generation that owns an abort signal must be able to end its own probe.
+    const sharedKey = signal ? undefined : statKey;
+    const pending = sharedKey && this.#versionReads.get(sharedKey);
+    if (pending) return pending;
+    const reading = this.#runInspection(
       executable,
       facts.version.args,
       processEnvironment(this.#environment, this.#platform),
       signal,
-    );
-    const match = facts.version.pattern.exec(`${result.stdout}\n${result.stderr}`);
-    if (result.code !== 0 || !match?.[1])
-      throw new Error(`Could not read ${facts.executableName} version`);
-    if (statKey && meetsMinimumVersion(match[1], facts.minimumVersion)) {
-      this.#versionMemoryCache.set(statKey, match[1]);
-      this.#versionCache?.set(statKey, match[1]);
+    ).then((result) => {
+      signal?.throwIfAborted();
+      const match = facts.version.pattern.exec(`${result.stdout}\n${result.stderr}`);
+      if (result.code !== 0 || !match?.[1])
+        throw new Error(`Could not read ${facts.executableName} version`);
+      if (
+        statKey &&
+        meetsMinimumVersion(match[1], facts.minimumVersion) &&
+        (!sharedKey || this.#versionReads.get(sharedKey) === reading)
+      ) {
+        this.#versionMemoryCache.set(statKey, match[1]);
+        this.#versionCache?.set(statKey, match[1]);
+      }
+      return match[1];
+    });
+    if (!sharedKey) return reading;
+    this.#versionReads.set(sharedKey, reading);
+    try {
+      return await reading;
+    } finally {
+      if (this.#versionReads.get(sharedKey) === reading) this.#versionReads.delete(sharedKey);
     }
-    return match[1];
   }
 
   #trackVersionKey(visibleExecutable: string, executable: string, key: string): void {
@@ -304,6 +327,33 @@ export class EngineInstallationResolver {
     facts: InstalledEngineUpdateFacts,
     signal?: AbortSignal,
   ): Promise<ResolvedOwnership> {
+    const command = facts.pccCommand;
+    const home = this.#environment.HOME;
+    if (command && facts.packageName && home && this.#platform === "linux") {
+      const prefix = join(home, ".local");
+      const factory =
+        executable === join("/opt/opensteer-runner/bin", command) ||
+        (/^\/opt\/opensteer-pcc-runners\/[0-9a-f]{64}\/bin$/u.test(dirname(executable)) &&
+          basename(executable) === command);
+      const updated = executable.startsWith(
+        join(prefix, "lib/node_modules", facts.packageName) + sep,
+      );
+      // Never modify the image or Runner archive. The registry chooses the newest
+      // supported copy and passes its absolute path to workers on the same home.
+      if (factory || updated) {
+        const npm = this.#onPath("npm");
+        if (npm) {
+          const { plan } = packageManagerPlan(
+            { kind: "npm", executable: npm },
+            facts,
+            this.#environment,
+            this.#platform,
+          );
+          if (plan)
+            return { kind: "npm", plan: { ...plan, args: [...plan.args, "--prefix", prefix] } };
+        }
+      }
+    }
     const normalized = slash(executable).toLowerCase();
     if (normalized.includes("/mise/installs/") || normalized.includes("/mise/shims/")) {
       return { detail: "Update this engine with mise." };
@@ -547,9 +597,15 @@ async function versionCacheKey(
   executable: string,
   args: readonly string[],
 ): Promise<string | undefined> {
-  const details = await stat(executable).catch(() => undefined);
-  if (!details?.isFile()) return undefined;
-  return `${executable}\0${details.dev}\0${details.ino}\0${details.size}\0${details.mtimeMs}\0${details.ctimeMs}\0${args.join("\0")}`;
+  const identity = await engineFileIdentity(executable).catch(() => undefined);
+  return identity && `${identity}\0${args.join("\0")}`;
+}
+
+/** File identity shared by CLI version reads, Codex preparation and worker verdicts. */
+export async function engineFileIdentity(path: string): Promise<string | undefined> {
+  const file = await stat(path, { bigint: true });
+  if (!file.isFile()) return undefined;
+  return [path, file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(":");
 }
 
 function packageManagerPlan(

@@ -753,7 +753,7 @@ describe("native transcript prose", () => {
     },
   );
 
-  it("keeps the words mounted as tools arrive and puts activity below a finished answer", () => {
+  it("keeps the status above the reply as tools arrive and the run ends", () => {
     const { container, render } = setup();
     render([run, thought, note]);
     const message = container.querySelector("p");
@@ -773,12 +773,13 @@ describe("native transcript prose", () => {
     ]);
     expect(container.textContent).not.toContain(note.body);
     expect(container.textContent).toContain(answer.body);
-    expect(statusLine(container).textContent).toBe("View activity · 2s");
+    expect(statusLine(container)).toBe(status);
+    expect(status.textContent).toBe("Worked for 2s");
     const text = container.textContent!;
-    expect(text.indexOf(answer.body)).toBeLessThan(text.indexOf("View activity"));
+    expect(text.indexOf("Worked")).toBeLessThan(text.indexOf(answer.body));
   });
 
-  it("keeps the live status through writing, waiting and stopping, then opens activity below the answer", () => {
+  it("keeps the status in place through writing, waiting and stopping, then opens steps above the answer", () => {
     const { container, render } = setup();
     const answer = {
       ...note,
@@ -801,30 +802,29 @@ describe("native transcript prose", () => {
       expect(status.textContent).toContain(label);
     }
 
-    // The answer leads and the folded steps are unmounted.
+    // The same status line now opens the folded steps above the answer.
     const answered = [
-      { ...run, replyMessageId: answer.id, status: "completed" } satisfies RunEntry,
+      { ...run, attempt: 2, replyMessageId: answer.id, status: "completed" } satisfies RunEntry,
       command,
       note,
       { ...answer, streaming: false },
     ];
     render(answered);
-    const activity = statusLine(container);
-    expect(activity.textContent).toBe("View activity · 2s");
-    expect(activity.getAttribute("aria-expanded")).toBe("false");
+    expect(statusLine(container)).toBe(status);
+    expect(status.textContent).toBe("Worked for 2s");
+    expect(container.textContent).toContain("Restarted");
+    expect(status.getAttribute("aria-expanded")).toBe("false");
     expect(container.querySelectorAll("p")).toHaveLength(1);
     expect(container.querySelector("p")).toBe(message);
     expect(container.textContent).not.toContain("Ran a command");
 
-    // The answer stays in place with the steps in time order below it.
-    act(() => activity.click());
-    expect(activity.getAttribute("aria-expanded")).toBe("true");
+    act(() => status.click());
+    expect(status.getAttribute("aria-expanded")).toBe("true");
     const text = container.textContent!;
-    expect(activity.textContent).toBe("Hide activity · 2s");
-    expect(text.indexOf(answer.body)).toBeLessThan(text.indexOf("Hide activity"));
-    expect(text.indexOf("Hide activity")).toBeLessThan(text.indexOf("Ran a command"));
+    expect(text.indexOf("Worked")).toBeLessThan(text.indexOf("Ran a command"));
     expect(text.indexOf("Ran a command")).toBeLessThan(text.indexOf(note.body));
-    expect(container.querySelector("p")).toBe(message);
+    expect(text.indexOf(note.body)).toBeLessThan(text.indexOf(answer.body));
+    expect(container.querySelectorAll("p")[1]).toBe(message);
     expect(container.querySelectorAll("[data-message-more]")).toHaveLength(1);
     expect(container.querySelector("[data-message-more]")?.getAttribute("data-message-more")).toBe(
       answer.id,
@@ -899,7 +899,7 @@ describe("a turn's subagents", () => {
   };
 
   /** A pane's row over a Host whose transcript is the entries drawn. */
-  async function pane() {
+  async function pane(placement?: { text: string }) {
     const loaded = new MockHostClient({ latencyMs: 0, subagents: "absent" });
     await loaded.load();
     let current: TranscriptFixtureSnapshot = { ...loaded.getSnapshot(), connection: "connected" };
@@ -913,7 +913,13 @@ describe("a turn's subagents", () => {
     const hostClient = {
       ...scopedTranscriptFixture(() => current, subscribe),
       getSnapshot: () => current,
-      getThreadItemText: () => undefined,
+      getThreadItemText: () =>
+        placement
+          ? {
+              get: (id: string) => (id === run.id ? placement : undefined),
+              subscribe: () => () => {},
+            }
+          : undefined,
       subscribe,
     } as unknown as HostClient;
     const onOpenSubagent = vi.fn();
@@ -956,6 +962,21 @@ describe("a turn's subagents", () => {
       },
     };
   }
+
+  it("shows worker placement on the live status and leaves stops intact", async () => {
+    const placement = { text: "checking" };
+    const { container, draw } = await pane(placement);
+    draw([{ ...run, status: "starting" }]);
+    expect(container.textContent).toContain("Connecting to a worker");
+    placement.text = "waiting";
+    draw([{ ...run, status: "starting" }]);
+    expect(container.textContent).toContain("Waiting for capacity");
+    placement.text = "worker";
+    draw([run]);
+    expect(container.textContent).toContain("Working on a worker ·");
+    draw([{ ...run, stopping: true }]);
+    expect(container.textContent).toContain("Stopping");
+  });
 
   it("attributes another agent's replies and keeps local and platform replies unbranded", async () => {
     const { container, draw } = await pane();

@@ -283,7 +283,16 @@ async function waitingTask(storeFixture: StoreFixture, suffix: string) {
     });
     return binding;
   };
-  const checkLive = vi.fn(async () => {});
+  // The second liveness check follows the initial snapshot. Coordinate
+  // changes with that read, even if a busy database takes over a second.
+  const reading = Promise.withResolvers<void>();
+  const checkLive = vi.fn(async () => {
+    if (checkLive.mock.calls.length === 2) reading.resolve();
+  });
+  const afterRead = async (pending: Promise<unknown>) => {
+    await Promise.race([reading.promise, pending]);
+    expect(checkLive).toHaveBeenCalledTimes(2);
+  };
   const wait = (timeoutMs = 2_000, caller: AgentCaller = s.caller, signal?: AbortSignal) =>
     s.product.opensteer_task_wait({
       caller,
@@ -321,6 +330,7 @@ async function waitingTask(storeFixture: StoreFixture, suffix: string) {
     status,
     returns,
     checkLive,
+    afterRead,
   };
 }
 
@@ -1442,7 +1452,7 @@ describeStore("shaped agent task tools", (it) => {
   }) => {
     const s = await waitingTask(storeFixture, "wait-result");
     const pending = s.wait();
-    await vi.waitFor(() => expect(s.checkLive).toHaveBeenCalledTimes(2), { timeout: 1000 });
+    await s.afterRead(pending);
     await s.settle();
     await storeFixture.store.drainAssignmentReturn(s.assignmentId);
     const queuedWhileWaiting = await s.returns();
@@ -1466,7 +1476,7 @@ describeStore("shaped agent task tools", (it) => {
       operationKey: randomUUID(),
       checkLive: s.checkLive,
     });
-    await vi.waitFor(() => expect(s.checkLive).toHaveBeenCalledTimes(2), { timeout: 1000 });
+    await s.afterRead(pending);
     await s.settle();
     await storeFixture.store.drainAssignmentReturn(s.assignmentId);
     await s.wake();
@@ -1499,7 +1509,7 @@ describeStore("shaped agent task tools", (it) => {
       operationKey: randomUUID(),
       checkLive: s.checkLive,
     });
-    await vi.waitFor(() => expect(s.checkLive).toHaveBeenCalledTimes(2), { timeout: 1000 });
+    await s.afterRead(pending);
     await s.settle();
     await storeFixture.store.drainAssignmentReturn(s.assignmentId);
     // Nothing is queued for the assigner while its own wait can still hand it the result.
@@ -1646,7 +1656,7 @@ describeStore("shaped agent task tools", (it) => {
     const s = await waitingTask(storeFixture, "wait-authority");
     const pending = s.wait();
     const rejected = expect(pending).rejects.toThrow("Run tool authority has ended");
-    await vi.waitFor(() => expect(s.checkLive).toHaveBeenCalledTimes(2), { timeout: 1000 });
+    await s.afterRead(pending);
     await storeFixture.database
       .updateTable("grants")
       .set({ status: "revoked", revokedAt: new Date(), revokedReason: "stopped" })
@@ -1727,7 +1737,7 @@ describeStore("shaped agent task tools", (it) => {
     const s = await waitingTask(storeFixture, "wait-request");
     await s.startWorker();
     const pending = s.wait();
-    await vi.waitFor(() => expect(s.checkLive).toHaveBeenCalledTimes(2), { timeout: 1000 });
+    await s.afterRead(pending);
     const created = await storeFixture.store.requests.create({
       callId: "child-browser",
       kind: "browser.access",

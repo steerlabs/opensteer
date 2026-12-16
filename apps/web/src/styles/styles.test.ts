@@ -60,6 +60,14 @@ test("the code that links me keeps its sentence's measure and puts its controls 
   expect(css).toMatch(/\.messaging-me > \.card__row-body \{[^}]*flex:\s*1 1 18rem/u);
 });
 
+test("Linux setup wraps actions and long key material inside narrow Settings cards", () => {
+  const css = readFileSync(fileURLToPath(new URL("settings.css", import.meta.url)), "utf8");
+  expect(css).toMatch(/\.card__row\.linux-workspace-action[^{}]*\{[^}]*flex-wrap:\s*wrap/u);
+  expect(css).toMatch(/\.linux-workspace-action > \.card__row-body \{[^}]*flex:\s*1 1 18rem/u);
+  expect(css).toMatch(/\.linux-workspace-key \.form-actions \{[^}]*flex-wrap:\s*wrap/u);
+  expect(css).toMatch(/\.linux-workspace-fingerprint[^{}]*\{[^}]*overflow-wrap:\s*anywhere/u);
+});
+
 /** Where a person adds or links an account, its name is never cut with an ellipsis. */
 test("a Messaging account's name is drawn whole", () => {
   const css = readFileSync(fileURLToPath(new URL("settings.css", import.meta.url)), "utf8");

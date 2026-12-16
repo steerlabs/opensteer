@@ -145,6 +145,24 @@ it("turns what each device allowed into rules that give no more", async () => {
     expect((await policyOf(id)).rules, id).not.toHaveProperty("apps");
 });
 
+it("keeps a temporary computer running the task it was added for", async () => {
+  await device("dev_worker", { ...on, reach: "nobody", commands: false });
+  await sql`insert into runners(id,owner_kind,owner_user_id,name,kind,public_key_pem,public_key_fingerprint,
+      enrollment_token_hash,capabilities,allowed_modules,module_descriptors,connection_generation,ephemeral)
+    values('rnr_worker','user',${owner},'Worker','local','worker-key','worker-fingerprint','worker-enrollment',
+      '{}','["agents"]','{}',1,true)`.execute(db);
+  await sql`insert into device_drivers(device_id,role,runner_id,generation,created_at,updated_at)
+    values('dev_worker','self','rnr_worker',1,now(),now())`.execute(db);
+
+  await migrateToLatest(db);
+
+  expect(await policyOf("dev_worker")).toMatchObject({
+    agents: true,
+    commands: true,
+    rules: { files: "allow" },
+  });
+});
+
 it("keeps blocked, read-only and never-enabled apps as strict as they were", async () => {
   await device("dev_mac", on);
   await device("dev_off", { ...on, use: false });

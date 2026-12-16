@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # HTTPS POST /v1/cloud-computers/:id/boot with {hostname, bootstrapToken}.
-# The Account returns CloudComputerBootResponseSchema. The token permits replay
+# The installer also accepts a negotiated disk snapshot response. The token permits replay
 # until expiry or completion. POST /boot-complete on the same resource adds
 # identity:{deploymentId,hostKeyFingerprint} and expects {completed:true}.
 # Repeating completion with the same identity recovers a lost acknowledgement.
@@ -37,7 +37,7 @@ if [[ $action == boot-complete ]]; then
 fi
 status=$(printf '%s' "$body" | curl -q --silent --show-error --proto '=https' --tlsv1.2 \
   --connect-timeout 10 --max-time 30 --max-filesize 131072 \
-  --header 'Content-Type: application/json' --data-binary @- \
+  --header 'Opensteer-Home-Storage: disk-snapshots' --header 'Content-Type: application/json' --data-binary @- \
   --output "$response" --write-out '%{http_code}' \
   "${origin%/}/v1/cloud-computers/$id/$action") || fail "The Account $action request failed."
 case "$status" in
@@ -74,13 +74,24 @@ jq -e --arg hostname "$(jq -r .hostname "$spec")" --arg origin "${origin%/}" --a
   (.appHostSuffix == null or (.appHostSuffix |
     type == "string" and length <= 226 and
     test("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?\\z"))) and
-  (.backup |
+  (if .storage == "disk-snapshots" then
+    (.managedHome != null and .browserPool == true and .browserPoolNetwork != null and
+      (has("backup") or has("restoreSnapshot") or has("egress") | not))
+  else
+    (has("storage") | not) and (.backup |
     (.endpoint | type == "string" and test("^https://[a-zA-Z0-9.-]+(:[0-9]+)?$")) and
     (.bucket | type == "string" and test("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")) and
     (.prefix | type == "string" and length <= 512 and test("^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$")) and
     .repository == ("s3:" + .endpoint + "/" + .bucket + "/" + .prefix) and
     (.password|secret) and (.accessKeyId|secret) and (.secretAccessKey|secret))
+  end)
 ' "$response" >/dev/null 2>&1 || fail "The Account returned invalid Home boot configuration."
+# Check before replacing the last known-good answer. The firewall and the
+# restart path must accept the exact network returned by the Account.
+if jq -e '.browserPool == true' "$response" >/dev/null; then
+  (source "$(dirname -- "$0")/common.sh"; pool_network_from "$response" >/dev/null) ||
+    fail "The Account returned invalid Home boot configuration."
+fi
 temporary="$destination.new"
 install -m 0600 "$response" "$temporary"
 sync "$temporary"

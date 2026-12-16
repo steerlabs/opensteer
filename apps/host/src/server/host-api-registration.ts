@@ -126,6 +126,7 @@ export const hostApiScopes = {
   "integrations.get": "session",
   "access.get": "session",
   "machines.list": "session",
+  "machines.wakeWorkspace": "mutation",
   "problems.get": "session",
   "machine.access.history": "session",
   "requests.list": "session",

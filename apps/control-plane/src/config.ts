@@ -187,7 +187,7 @@ const AccountEnvironmentSchema = z
       .optional(),
     OPENSTEER_APP_REVIEW_PASSWORD: z.string().min(24).max(4_096).optional(),
     /**
-     * The synthetic purchase's own Account (scripts/synthetic-cloud-computer.mjs), signed in the
+     * The synthetic purchase's own Account (monitored checkout), signed in the
      * same way as App Review but never the same account. Set it only on a stack that sells in
      * Stripe test mode.
      */
@@ -309,7 +309,7 @@ export interface ControlPlaneConfig {
     };
   };
   readonly cloudComputers?: CloudComputerConfig;
-  /** Thin bridge to the standalone `apps/hosted-apps` service (Ed25519 JWT minting, its public key, and the account deletion hook). */
+  /** Thin bridge to the standalone hosted-apps service (Ed25519 JWT minting, its public key, and the account deletion hook). */
   readonly hostedApps?: {
     readonly publishApiUrl: string;
     readonly domain: string;

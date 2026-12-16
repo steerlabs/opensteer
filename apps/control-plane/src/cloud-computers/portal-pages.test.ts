@@ -1,4 +1,8 @@
-import { CloudComputerIdSchema, cloudWords } from "@opensteer/control-plane-protocol";
+import {
+  CloudComputerIdSchema,
+  cloudWords,
+  type LinuxWorkspace,
+} from "@opensteer/control-plane-protocol";
 import { escapeHtml } from "@opensteer/shared/browserPage";
 import { describe, expect, it } from "vitest";
 import {
@@ -17,7 +21,95 @@ const plan = {
 const id = CloudComputerIdSchema.parse("cc_00000000-0000-4000-8000-000000000001");
 const words = (text: string) => escapeHtml(text);
 
+function linux(
+  state: LinuxWorkspace["state"],
+  fields: Partial<LinuxWorkspace> = {},
+  personal = false,
+) {
+  return cloudComputerLandingBody({
+    state: {
+      kind: "computer",
+      plan,
+      openAction: null,
+      computer: {
+        id,
+        ...(personal ? { personalLinux: true } : {}),
+        egress: "assigned",
+        status: "ready",
+        address: "https://a.home.example.test",
+        workspace: {
+          revision: 7,
+          state,
+          alwaysOn: false,
+          keys: [],
+          activeWorkers: 0,
+          workerLimit: 2,
+          ...fields,
+        },
+      },
+    },
+    refusal: null,
+    notice: null,
+  });
+}
+
 describe("Cloud Computer website pages", () => {
+  it("offers one computer, requires consent for Ubuntu and keeps legacy checkout unchanged", () => {
+    const checkout = (personal: boolean) =>
+      cloudComputerCheckoutBody({
+        plan: { ...plan, ...(personal ? { personalLinux: true as const } : {}) },
+        requestId: "00000000-0000-4000-8000-000000000009",
+        refusal: null,
+      });
+    const current = checkout(true);
+    expect(current).toContain(words(cloudWords("cloud.personal.access")));
+    expect(current).toContain(words(cloudWords("cloud.personal.consent")));
+    expect(current).toContain('type="checkbox" name="personalLinux" value="1" required');
+    expect(current).not.toContain(" checked");
+    expect(checkout(false)).not.toContain("personalLinux");
+    const closed = cloudComputerLandingBody({
+      state: { kind: "offer", plan: null, deleted: false },
+      refusal: null,
+      notice: null,
+    });
+    expect(closed).toContain(words(cloudWords("cloud.notForSaleDetail")));
+    expect(closed).not.toContain("/checkout");
+  });
+
+  it("reports the personal computer's actual state even when Account is already available", () => {
+    for (const [label, html] of [
+      ["Setting up Ubuntu", linux("available", { device: "available" }, true)],
+      ["Starting your Cloud Computer", linux("starting", { device: "connecting" }, true)],
+      ["Reconnecting", linux("running", { device: "offline" }, true)],
+      ["Connecting", linux("running", { connectionPendingUpdate: true }, true)],
+      ["Sleeping", linux("stopped", { autoWake: true }, true)],
+      ["Stopped", linux("stopped", {}, true)],
+      ["Needs attention", linux("failed", {}, true)],
+    ] as const) {
+      expect(html).toContain(label);
+      expect(html).not.toContain("Linux workspace");
+      expect(html).not.toContain("Set up and connect");
+      expect(html).not.toContain("Cloud Computer is ready");
+      expect(html).not.toContain(">Running<");
+    }
+    const sleeping = linux("stopped", { autoWake: true }, true);
+    expect(sleeping).toContain(">Wake computer</button>");
+    const shutdown = /<details[^>]*><summary[^>]*>Shut down<\/summary>(.*?)<\/details>/su.exec(
+      sleeping,
+    )?.[1];
+    expect(shutdown).toContain("work still in memory");
+    expect(shutdown).toContain("Confirm shutdown");
+    expect(sleeping).not.toContain("Keep Linux stopped");
+    const stopped = linux("stopped", {}, true);
+    expect(stopped).toContain(">Start computer</button>");
+    expect(stopped).not.toContain("Confirm shutdown");
+    const active = linux("running", { device: "online" }, true);
+    expect(active).toContain("Settings → AI");
+    expect(active).toContain("Confirm shutdown");
+    expect(active).toContain(words(cloudWords("cloud.personal.delete")));
+    expect(active).not.toContain("If you have a Linux workspace");
+  });
+
   it("offers sign-in with the price when signed out, and never a checkout form", () => {
     const body = cloudComputerLandingBody({
       state: { kind: "signed-out", plan, signInHref: "/sign-in?return=%2Fcloud-computer" },
@@ -26,6 +118,9 @@ describe("Cloud Computer website pages", () => {
     });
     expect(body).toContain("$29.00 a month");
     expect(body).toContain(words(cloudWords("cloud.point.awake.title")));
+    expect(body).toContain(
+      words("Tasks and automations assigned to your Mac still need it awake."),
+    );
     expect(body).toContain('href="/sign-in?return=%2Fcloud-computer"');
     expect(body).not.toContain("<form");
   });
@@ -49,7 +144,9 @@ describe("Cloud Computer website pages", () => {
     });
     for (const fact of [
       "your Mac stays one of your devices",
-      "You sign in to your sites again in its browser.",
+      "keep it awake after checkout",
+      "moves automatically when work finishes",
+      "Sign in to your sites and AI accounts again on the Cloud Computer.",
     ])
       expect(body).toContain(words(fact));
     expect(body).not.toContain(words("stays connected"));
@@ -106,10 +203,102 @@ describe("Cloud Computer website pages", () => {
     expect(body).toContain('href="/cloud-computer/billing"');
     expect(body).toMatch(/<details[^>]*><summary[^>]*>Suspend<\/summary>/u);
     expect(body).toContain('action="/cloud-computer/suspend"');
+    expect(body).toContain("saved files and installed software stay on disk");
+    expect(body).toContain(words("You can lose unsaved work."));
     expect(body).toContain(`name="id" value="${id}"`);
     expect(body).toContain('action="/cloud-computer/delete"');
     expect(body).not.toContain("/cloud-computer/resume");
+    expect(body).not.toContain("Linux workspace</h2>");
+    expect(body).not.toContain("/cloud-computer/workspace");
   });
+
+  it("guides Linux setup in the app and leaves connection and key approvals there", () => {
+    const body = linux("available", { revision: 0, device: "available" });
+    expect(body).toContain("Settings → Account → Opensteer Cloud Computer");
+    expect(body).toContain("Set up and connect");
+    expect(body).not.toContain("/cloud-computer/workspace");
+    expect(linux("available")).toContain("desktop app to set up SSH");
+    const waiting = linux("available", { connectionPendingUpdate: true });
+    expect(waiting).not.toContain("Set up and connect");
+    expect(waiting).toContain("Wait for your Cloud Computer to confirm Linux support");
+  });
+
+  it("asks before interrupting a running or possibly running machine and includes only power inputs", () => {
+    for (const state of ["running", "failed"] as const) {
+      const body = linux(state, {
+        keys: ["SHA256:owner-key"],
+        ssh: {
+          address: "192.0.2.7",
+          port: 22,
+          user: "test-user",
+          fingerprint: "SHA256:host-key",
+          hostKey: "ssh-ed25519 placeholder",
+        },
+      });
+      const stop = /<details[^>]*><summary[^>]*>Stop Linux<\/summary>(.*?)<\/details>/su.exec(
+        body,
+      )?.[1];
+      expect(stop).toContain("Save your work first.");
+      expect(stop).toContain("unsaved work");
+      expect(stop).toContain('method="post" action="/cloud-computer/workspace"');
+      expect(stop).toContain(`name="id" value="${id}"`);
+      expect(stop).toContain('name="revision" value="7"');
+      expect(stop).toContain('name="action" value="stop">Confirm stop');
+      expect(body).not.toMatch(/SHA256:|ssh-ed25519|192\.0\.2\.7|test-user|<script/u);
+      if (state === "failed") {
+        expect(body).toContain("It may still be running.");
+        expect(body).toContain("Start Linux");
+      } else expect(body).not.toContain('value="start"');
+    }
+  });
+
+  it("shows what keeps a running machine awake only while the report applies", () => {
+    const fields = { idleBlocker: "ssh" as const };
+    const reason = "An SSH connection is keeping Linux awake";
+    expect(linux("running", fields)).toContain(reason);
+    expect(linux("running", { ...fields, alwaysOn: true })).not.toContain(reason);
+    expect(linux("running", { ...fields, activeWorkers: 1 })).not.toContain(reason);
+    expect(linux("stopped", fields)).not.toContain(reason);
+    expect(linux("starting", fields)).not.toContain(reason);
+  });
+
+  it("distinguishes idle sleep from a manual stop and warns that shutdown stops workers", () => {
+    const asleep = linux("stopped", { autoWake: true });
+    expect(asleep).toContain("Linux is sleeping");
+    expect(asleep).toContain("wake Linux and incur charges");
+    expect(asleep).toContain("Any work held only in memory is lost.");
+    expect(asleep).toContain('name="action" value="stop">Keep Linux stopped');
+    expect(asleep).toContain('name="action" value="start">Start Linux');
+    const stopped = linux("stopped", { alwaysOn: true });
+    expect(stopped).toContain("Linux is stopped");
+    expect(stopped).not.toContain("held only in memory");
+    expect(stopped).toContain("stays on until you stop it");
+    expect(stopped).toContain("Running time can incur charges.");
+    expect(stopped).toContain('name="action" value="start"');
+    expect(stopped).not.toContain('value="stop"');
+    const working = linux("running", {
+      activeWorkers: 1,
+      workers: [
+        {
+          id: "00000000-0000-4000-8000-000000000008",
+          startedAt: "2026-01-01T00:00:00Z",
+          state: "running",
+        },
+      ],
+    });
+    expect(working).toContain("stops and erases all running workers");
+    expect(working).not.toContain("00000000-0000-4000-8000-000000000008");
+    expect(working).toContain('name="action" value="stop">Confirm stop');
+  });
+
+  it.each(["starting", "stopping"] as const)(
+    "offers a fresh read without another write while %s",
+    (state) => {
+      const body = linux(state);
+      expect(body).toContain('href="/cloud-computer">Check status</a>');
+      expect(body).not.toContain("/cloud-computer/workspace");
+    },
+  );
 
   it("offers resume for a suspended computer and shows the store's reason", () => {
     const body = cloudComputerLandingBody({
@@ -130,6 +319,11 @@ describe("Cloud Computer website pages", () => {
     expect(body).toContain("You suspended this Cloud Computer.");
     expect(body).toContain('action="/cloud-computer/resume"');
     expect(body).not.toContain('action="/cloud-computer/suspend"');
+    // Suspended views omit workspace data even if Linux still has a disk.
+    expect(body).toContain(
+      "If you have a Linux workspace, its files, installed software and workers are deleted too.",
+    );
+    expect(body).toContain('action="/cloud-computer/delete"');
   });
 
   it("warns when it needs attention or its browser IP is paused, and opens delete after a mistyped word", () => {

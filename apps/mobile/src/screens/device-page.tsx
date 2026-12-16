@@ -143,6 +143,7 @@ export function confirmRemoveOtherDevice(input: {
   const removal = deviceRemoval(input.machine, {
     noun: thisPhoneNoun,
     profiles: input.profiles,
+    environments: input.hostClient.getSnapshot().environments,
     thisDevice: false,
   });
   if (!removal) return;

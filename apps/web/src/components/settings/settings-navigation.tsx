@@ -1,5 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Link, NavLink, useLocation } from "react-router";
+import { useCloudComputerStore } from "@opensteer/client/react";
+import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { useDesktopPlaces } from "../../desktop/places-context.js";
 import { useDesktopPointSettings } from "../../desktop/point-store.js";
 import { useDesktopTelemetry } from "../../desktop/telemetry-store.js";
@@ -16,6 +18,9 @@ import {
 import { useAccessRead } from "../access/editor.js";
 import { searchSettings } from "./settings-search.js";
 import type { SettingsView } from "./primitives.js";
+import { cloudComputerAccountFor } from "./sections/cloud-computer.js";
+import { workerAccessView } from "@opensteer/client/computers";
+import { linuxWorkspaceTools } from "./sections/linux-workspace.js";
 
 const icons: Record<SettingsSection, IconName> = {
   account: "user",
@@ -41,11 +46,32 @@ function SectionLink({ section }: { section: SettingsSection }) {
   );
 }
 
+const noSubscription = () => () => {};
+
+/** Observe existing snapshots only. Searching must never start an Account read or poll. */
+function useCachedCloudScreen(bridge: OpensteerDesktopBridge | null | undefined) {
+  const account = cloudComputerAccountFor(bridge);
+  const store = useCloudComputerStore(account);
+  const read = () => store?.getSnapshot().screen;
+  return useSyncExternalStore(store?.subscribe ?? noSubscription, read, read);
+}
+
 function SearchResults({ query }: { query: string }) {
-  const { snapshot, desktopBridge, hostClient } = useShell();
+  const { snapshot, desktopBridge, deploymentAccess, hostClient } = useShell();
   const pointSettings = useDesktopPointSettings(desktopBridge?.point);
   const telemetry = useDesktopTelemetry(desktopBridge?.telemetry);
   const access = useAccessRead(hostClient);
+  const places = useDesktopPlaces();
+  const signedIn = deploymentAccess?.account.status === "signed-in";
+  // Desktop watches the Account through its Places bridge before Settings opens.
+  const settings = useCachedCloudScreen(signedIn ? desktopBridge : null);
+  const cached = useCachedCloudScreen(
+    signedIn && settings?.kind === "loading" ? places?.bridge : null,
+  );
+  const screen = cached ?? settings;
+  const workspace = screen?.kind === "computer" ? screen.computer.workspace : undefined;
+  const personalLinux = screen?.kind === "computer" && Boolean(screen.computer.personalLinux);
+  const { connection, showSshWake } = linuxWorkspaceTools(workspace);
   const results = searchSettings(
     query,
     {
@@ -55,6 +81,11 @@ function SearchResults({ query }: { query: string }) {
       point: pointSettings?.available === true,
       export: !!hostClient.exportEverything,
       name: !!snapshot.ownerProfile,
+      linux: !!workspace && !personalLinux,
+      personalLinux: personalLinux && !!workspace && workspace.state !== "available",
+      linuxSsh: !!connection,
+      linuxSshWake: showSshWake,
+      linuxWorkers: Boolean(workspace && workerAccessView(workspace)),
     },
     access.data,
   );

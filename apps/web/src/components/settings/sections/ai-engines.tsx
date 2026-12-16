@@ -18,6 +18,8 @@ import {
   accountSource,
   aiEngineAccountRow,
   aiEngineActions,
+  aiSettingsEnvironment,
+  cloudAiOffline,
   backgroundModelRows,
   backgroundModelsFileError,
   backgroundModelsNote,
@@ -296,7 +298,7 @@ export function AiEngineSettings({
   // page opens on that one rather than on whichever sorts first.
   const [searchParams] = useSearchParams();
   const [requestedEnvironmentId, setRequestedEnvironmentId] = useState<string | null>(
-    searchParams.get("location") ?? environments[0]?.id ?? null,
+    searchParams.get("location") ?? aiSettingsEnvironment(environments, null)?.id ?? null,
   );
   const [rowState, setRowState] = useState<AiEngineRowState | null>(null);
   const [pending, setPending] = useState<string | null>(null);
@@ -323,8 +325,7 @@ export function AiEngineSettings({
   const createAttempts = useRef(
     new Map<string, Extract<HostApiCommandInput, { type: "harness.create" }>>(),
   );
-  const environment =
-    environments.find(({ id }) => id === requestedEnvironmentId) ?? environments[0] ?? null;
+  const environment = aiSettingsEnvironment(environments, requestedEnvironmentId);
   const profiles = environment
     ? harnesses.filter((harness) => harness.environmentId === environment.id)
     : [];
@@ -918,6 +919,11 @@ export function AiEngineSettings({
             />
           }
         />
+      ) : null}
+      {environment.kind === "main" && environment.managedWorkspace && !environment.connected ? (
+        <p className="settings-footnote" role="status">
+          {cloudAiOffline}
+        </p>
       ) : null}
       {signInAfterCreate ? (
         <div className="notice" role="status">

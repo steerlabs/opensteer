@@ -64,6 +64,16 @@ function harness(input: {
 }
 
 describe("MainComputerSeal", () => {
+  it("keeps late work running during an automatic move and waits for confirmed cancellation to reopen", async () => {
+    const { seal, state, steps } = harness({ endsOnStop: true });
+    await expect(seal.seal("trf_1", undefined, "idle-only")).resolves.toBe("busy");
+    expect(steps).toEqual(["mark"]);
+    expect(state.row?.sealedTransferId).toBe("trf_1");
+    await seal.unseal("trf_1");
+    expect(steps).toEqual(["mark", "wake"]);
+    expect(state.row?.sealedTransferId).toBeNull();
+  });
+
   it("closes admission first and lets a Run that ends within the grace end on its own", async () => {
     const { seal, state, steps } = harness({ endsAfterPolls: 2 });
     await seal.seal("trf_1");

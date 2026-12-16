@@ -7,6 +7,7 @@ import {
   verifyPresenceSignature,
 } from "@opensteer/runner-auth";
 import { ControlPlaneAccountIdSchema } from "@opensteer/control-plane-protocol";
+import { runnerShutdownProofTimeoutMs } from "@opensteer/runner";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { readMemberships, writeMemberships } from "./device-membership.js";
 import type { DeploymentConnectionSource } from "@opensteer/client/connections";
@@ -1250,19 +1251,20 @@ describe("LocalRunnerService", () => {
       confirming.emit("message", { type: "runner.worker.sign-in-required" });
       confirming.emit("message", { type: "runner.worker.sign-in-required" });
       await eventually(() => running.host.binds.length === 2);
-      const restoredId = session.id;
-      expect(restoredId).not.toBe(running.host.binds[0]?.sessionId);
-      expect(running.host.binds[1]).toMatchObject({ machineId: runnerId, sessionId: restoredId });
+      expect(running.host.binds[1]).toMatchObject({ machineId: runnerId, sessionId: session.id });
+      expect(session.id).not.toBe(running.host.binds[0]?.sessionId);
       expect(cleared).toContain(target.deploymentId);
-      // The Host confirms membership before the Mac finishes saving its new session.
-      const file = path.join(directory, "runner", "desktop-runner.json");
-      await eventually(async () => {
-        const saved = (await readMemberships(file)).runners[target.deploymentId];
-        return (
-          saved?.boundSession?.id === restoredId &&
-          (await running.service.status(target.deploymentId)).membership?.sessionState === "ready"
-        );
-      });
+      // The Host receives the bind before the Mac has saved the new session.
+      await eventually(
+        async () =>
+          (await readMemberships(path.join(directory, "runner", "desktop-runner.json"))).runners[
+            target.deploymentId
+          ]?.boundSession?.id === session.id,
+      );
+      await eventually(
+        async () =>
+          (await running.service.status(target.deploymentId)).membership?.sessionState === "ready",
+      );
       await expect(
         running.service.assertSessionAllowed(target.deploymentId),
       ).resolves.toBeUndefined();
@@ -1270,6 +1272,39 @@ describe("LocalRunnerService", () => {
       const stopped = running.service.shutdown();
       running.children.forEach((child) => child.kill());
       await stopped;
+      running.service.dispose();
+    }
+  });
+
+  it("does not turn a delayed restore reply into a sign-in prompt after shutdown", async () => {
+    const directory = await temporaryDirectory();
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://restored-late.opensteer.test");
+    const reply = Promise.withResolvers<void>();
+    const fence = vi.fn();
+    const running = fixture(await configuration(directory), targets, undefined, undefined, {
+      bindReply: () => reply.promise,
+      fenceDeployment: fence,
+    });
+    const start = running.service.start(startInput(target.deploymentId));
+    await eventually(() => running.children.length === 1);
+    const child = childAt(running.children, 0);
+    connect(child);
+    await start;
+    try {
+      child.emit("message", { type: "runner.worker.sign-in-required" });
+      await eventually(() => running.host.binds.length === 1);
+      // Join the pending bind so we know when its late answer has been handled.
+      const pending = running.service.bindDeviceSession(target.deploymentId);
+      const stopped = running.service.shutdown();
+      child.kill();
+      await stopped;
+      fence.mockClear();
+      reply.resolve();
+      await expect(pending).rejects.toThrow("before session binding completed");
+      expect(fence).not.toHaveBeenCalled();
+    } finally {
+      reply.resolve();
       running.service.dispose();
     }
   });
@@ -1980,54 +2015,117 @@ describe("LocalRunnerService", () => {
     await restoring;
   });
 
-  it("restarts a Device in the saved mode and reports missing shutdown evidence", async () => {
-    const targets = mutableTargetAuthority();
-    const target = targets.add("https://first.opensteer.test");
-    let stoppedSince: string | null = null;
-    const running = fixture(
-      await configuration(await temporaryDirectory()),
-      targets,
-      undefined,
-      undefined,
-      {
-        agentsStoppedSince: () => stoppedSince,
-      },
-    );
-    const starting = running.service.start(startInput(target.deploymentId));
-    await eventually(() => running.children.length === 1);
-    const first = childAt(running.children, 0);
-    // Local-stop mode travels over typed IPC, never as an empty env var Chromium would strip.
-    expect(first.environment).not.toHaveProperty("OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE");
-    expect(RunnerWorkerSecretsMessageSchema.parse(first.messages[0]).agentsStoppedSince).toBeNull();
-    connect(first);
-    await starting;
+  it.each(["on time", "missing", "too late"])(
+    "restarts a Device in the saved mode with shutdown evidence %s",
+    async (receipt) => {
+      const targets = mutableTargetAuthority();
+      const target = targets.add("https://first.opensteer.test");
+      let stoppedSince: string | null = null;
+      const running = fixture(
+        await configuration(await temporaryDirectory()),
+        targets,
+        undefined,
+        undefined,
+        {
+          agentsStoppedSince: () => stoppedSince,
+          stubborn: true,
+        },
+      );
+      const starting = running.service.start(startInput(target.deploymentId));
+      await eventually(() => running.children.length === 1);
+      const first = childAt(running.children, 0);
+      // Local-stop mode travels over typed IPC, never as an empty env var Chromium would strip.
+      expect(first.environment).not.toHaveProperty("OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE");
+      expect(
+        RunnerWorkerSecretsMessageSchema.parse(first.messages[0]).agentsStoppedSince,
+      ).toBeNull();
+      connect(first);
+      await starting;
 
-    stoppedSince = "2026-11-20T09:00:00.000Z";
-    const transition = running.service.restartForAgentMode();
-    const checked = expect(transition).rejects.toThrow(
-      "Couldn't confirm that one device connection",
-    );
-    await eventually(() =>
-      first.messages.some((message) => JSON.stringify(message).includes("runner.worker.stop")),
-    );
-    first.emit("exit", 0);
-    await eventually(() => running.children.length === 2);
-    const replacement = childAt(running.children, 1);
-    expect(replacement.environment).not.toHaveProperty("OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE");
-    expect(RunnerWorkerSecretsMessageSchema.parse(replacement.messages[0]).agentsStoppedSince).toBe(
-      stoppedSince,
-    );
-    replacement.emit("message", {
-      type: "runner.worker.ready",
-      control: {
-        port: 32123,
-        token: "390e4dab-300a-4cce-8703-6db1f627463c",
-        earlierBootsContained: true,
-      },
-    });
-    connect(replacement);
-    await checked;
-  });
+      stoppedSince = "2026-11-20T09:00:00.000Z";
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const transition = running.service.restartForAgentMode();
+      const checked =
+        receipt === "on time"
+          ? expect(transition).resolves.toBeUndefined()
+          : expect(transition).rejects.toThrow("Couldn't confirm that one device connection");
+      expect(hasStopMessage(first)).toBe(true);
+      if (receipt !== "missing") {
+        // The helper and containment can take longer than a normal app shutdown.
+        await vi.advanceTimersByTimeAsync(runnerShutdownProofTimeoutMs - 1);
+        expect(first.kills).toBe(0);
+        if (receipt === "too late") {
+          await vi.advanceTimersByTimeAsync(1);
+          expect(first.kills).toBe(1);
+        }
+        first.emit("message", {
+          type: "runner.worker.stopped",
+          proof: { bootId: "rbt_previous", termination: "proven", processIdentities: [] },
+        });
+      }
+      vi.useRealTimers();
+      first.emit("exit", 0);
+      await eventually(() => running.children.length === 2);
+      const replacement = childAt(running.children, 1);
+      expect(replacement.environment).not.toHaveProperty("OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE");
+      expect(
+        RunnerWorkerSecretsMessageSchema.parse(replacement.messages[0]).agentsStoppedSince,
+      ).toBe(stoppedSince);
+      replacement.emit("message", {
+        type: "runner.worker.ready",
+        control: {
+          port: 32123,
+          token: "390e4dab-300a-4cce-8703-6db1f627463c",
+          earlierBootsContained: true,
+        },
+      });
+      connect(replacement);
+      await checked;
+    },
+  );
+
+  it.each(["finishes", "never finishes"])(
+    "waits longer for a Runner that says it is renewing a sign-in, but not forever: it %s",
+    async (outcome) => {
+      const targets = mutableTargetAuthority();
+      const target = targets.add("https://renewing.opensteer.test");
+      const onFinishingSignIn = vi.fn();
+      const running = fixture(
+        await configuration(await temporaryDirectory()),
+        targets,
+        undefined,
+        undefined,
+        {
+          onFinishingSignIn,
+          stopTimeouts: { finishingSignInMs: 300, forcedMs: 2_000, gracefulMs: 20 },
+          stubborn: true,
+        },
+      );
+      const starting = running.service.start(startInput(target.deploymentId));
+      await eventually(() => running.children.length === 1);
+      const child = childAt(running.children, 0);
+      connect(child);
+      await starting;
+      // From a worker nobody stops it means nothing.
+      child.emit("message", { type: "runner.worker.finishing-sign-in" });
+      expect(onFinishingSignIn).not.toHaveBeenCalled();
+
+      const began = performance.now();
+      const stopping = running.service.shutdown();
+      await eventually(() => hasStopMessage(child));
+      child.emit("message", { type: "runner.worker.finishing-sign-in" });
+      expect(onFinishingSignIn).toHaveBeenCalledExactlyOnceWith(300);
+      if (outcome === "finishes") {
+        await vi.waitUntil(() => performance.now() - began > 150);
+        expect(child.kills).toBe(0);
+      } else {
+        await eventually(() => child.kills === 1);
+        expect(performance.now() - began).toBeGreaterThan(290);
+      }
+      child.emit("exit", 0);
+      await stopping;
+    },
+  );
 
   it.each(["deadline", "shutdown"])(
     "releases reconciliation on %s during stalled Device cleanup",
@@ -4052,6 +4150,7 @@ function fixture(
     /** A worker that answers neither the stop message nor the kill. */
     readonly stubborn?: boolean;
     readonly stopTimeouts?: LocalRunnerServiceDependencies["stopTimeouts"];
+    readonly onFinishingSignIn?: LocalRunnerServiceDependencies["onFinishingSignIn"];
     readonly bindRetryDelaysMs?: LocalRunnerServiceDependencies["bindRetryDelaysMs"];
     readonly agentsStoppedSince?: LocalRunnerServiceDependencies["agentsStoppedSince"];
     readonly onUncontainedBoot?: LocalRunnerServiceDependencies["onUncontainedBoot"];
@@ -4085,6 +4184,7 @@ function fixture(
   });
   const service = new LocalRunnerService(config, {
     ...(options.assertAccountSource ? { assertAccountSource: options.assertAccountSource } : {}),
+    ...(options.onFinishingSignIn ? { onFinishingSignIn: options.onFinishingSignIn } : {}),
     hostApi: host.api,
     ...(options.mainComputer ? { mainComputer: options.mainComputer } : {}),
     ...(options.leaveFetch ? { leaveFetch: options.leaveFetch } : {}),

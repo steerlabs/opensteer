@@ -1,4 +1,4 @@
-import { toolOutputWithImages, type HarnessLog } from "@opensteer/harness";
+import { workerEligibility, toolOutputWithImages, type HarnessLog } from "@opensteer/harness";
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { isRecord } from "@opensteer/shared/isRecord";
@@ -391,7 +391,7 @@ export class PiHarnessDriver implements HarnessDriver {
     if (row.sourceId === piCompatibleSourceId) {
       return inspectPiCompatibleEndpoint(config, context, row, this.#dependencies);
     }
-    const ready = await readPiAuthStatus(
+    const auth = await readPiAuthStatus(
       this.#dependencies,
       environment,
       context.workingDirectory,
@@ -399,7 +399,7 @@ export class PiHarnessDriver implements HarnessDriver {
       context.signal,
     );
     const isolated = context.providerState.kind === "isolated";
-    if (!ready) {
+    if (auth.status !== "ready") {
       return {
         connections: [
           {
@@ -440,10 +440,22 @@ export class PiHarnessDriver implements HarnessDriver {
     const credential = isolated
       ? await readPiCredential(context.providerState, row.authKey)
       : undefined;
+    const { authKind } = piConnectionAuthKind(row, credential);
+    // A source can offer both kinds. A label inferred from the available
+    // methods alone is not evidence of which one an ambient sign-in uses.
+    const credentialKind =
+      credential?.type === "oauth" || auth.authType === "oauth"
+        ? "subscription"
+        : credential?.type === "api_key" ||
+            (auth.authType === "api_key" && row.credentials.includes("api-key"))
+          ? "api-key"
+          : row.credentials.includes("device-code")
+            ? undefined
+            : authKind;
     return {
       connections: [
         {
-          ...piConnectionAuthKind(row, credential),
+          authKind,
           ...(row.billingLabel ? { billingLabel: row.billingLabel } : {}),
           connectionSlot: primaryConnectionSlot,
           label: clampConnectionLabel(row.label) ?? row.label,
@@ -454,6 +466,7 @@ export class PiHarnessDriver implements HarnessDriver {
       detail: `Pi is signed in to ${row.label} and ready`,
       models,
       ...(isolated ? { setupMethods: piSetupMethods(row) } : {}),
+      workerEligibility: workerEligibility(credentialKind),
       status: "ready",
     };
   }
@@ -2607,7 +2620,7 @@ async function readPiVersion(
   return undefined;
 }
 
-const PiAuthCheckSchema = z.looseObject({ status: z.string() });
+const PiAuthCheckSchema = z.looseObject({ status: z.string(), authType: z.unknown().optional() });
 
 /**
  * `pi auth check --provider <p> --json` is the one thing Pi offers that answers
@@ -2623,7 +2636,7 @@ async function readPiAuthStatus(
   workingDirectory: string,
   provider: string,
   signal: AbortSignal,
-): Promise<boolean> {
+): Promise<z.infer<typeof PiAuthCheckSchema>> {
   const result = await runPiCommand({
     args: ["auth", "check", "--provider", provider, "--json"],
     cwd: workingDirectory,
@@ -2635,7 +2648,7 @@ async function readPiAuthStatus(
   });
   const parsed = PiAuthCheckSchema.safeParse(safeJson(result.stdout));
   if (!parsed.success) throw protocolError("Pi did not report a readable authentication status");
-  return parsed.data.status === "ready";
+  return parsed.data;
 }
 
 function safeJson(value: string): unknown {
@@ -2888,6 +2901,7 @@ async function inspectPiCompatibleEndpoint(
     detail: `${host} is reachable and ready`,
     models,
     setupMethods: piSetupMethods(row),
+    workerEligibility: workerEligibility(apiKey === undefined ? "none" : "api-key"),
     status: "ready",
   };
 }

@@ -2,11 +2,14 @@ import { resetManagedCloudTables } from "./reset.test-support.js";
 import { testBackupVault } from "./backup-erasure.test-support.js";
 import { createHmac, randomUUID } from "node:crypto";
 import { request as httpRequest } from "node:http";
+import { runInNewContext } from "node:vm";
 import {
   cloudComputerStripeWebhookPath,
   cloudWords,
   ControlPlaneAccountIdSchema,
+  type CloudComputerId,
   type ControlPlaneAccountId,
+  type LinuxWorkspace,
 } from "@opensteer/control-plane-protocol";
 import { escapeHtml } from "@opensteer/shared/browserPage";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,6 +27,7 @@ import { browserPoolRelease } from "./pool-release.test-support.js";
 import { cloudComputerPreparingRefreshSeconds } from "./portal-routes.js";
 import { CloudComputerStore } from "./store.js";
 import type { StripeBilling, StripeSubscription } from "./stripe.js";
+import type { WorkspaceProvider } from "./workspace-provider.js";
 
 const url = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
 // The focused integration launcher supplies a disposable Account database.
@@ -93,10 +97,37 @@ integration("Cloud Computer website pages", () => {
     googleClientId: "test-client",
     googleClientSecret: "test-secret",
   });
+  const workspaces = new Map<CloudComputerId, LinuxWorkspace>();
+  const change = vi.fn<WorkspaceProvider["change"]>(async (_tx, id, request) => {
+    const current = workspaces.get(id);
+    if (!current || current.revision !== request.revision)
+      throw new ControlPlaneError("conflict", "private provider detail");
+    const { autoWake: _sleeping, ...workspace } = current;
+    workspaces.set(id, {
+      ...workspace,
+      revision: current.revision + 1,
+      state:
+        request.change.kind === "start"
+          ? "starting"
+          : current.state === "stopped"
+            ? "stopped"
+            : "stopping",
+    });
+  });
+  const offer = { ...config };
+  const setupPersonalLinux = vi.fn(async () => true);
   const cloud = new CloudComputerStore(database, {
+    workspaces: {
+      views: async () => workspaces,
+      change,
+      verifyPermit: async () => false,
+      wake: async () => {},
+      setupPersonalLinux,
+      checkPersonalLinuxCapacity: async () => true,
+    },
     backupKeyVault: testBackupVault(),
     purgeBackupStep: async () => true,
-    config,
+    config: offer,
     accountOrigin: publicOrigin,
     cipher: new CloudComputerSecretCipher(Buffer.alloc(32, 5).toString("base64url")),
     stripe,
@@ -138,6 +169,16 @@ integration("Cloud Computer website pages", () => {
   beforeEach(async () => {
     await resetManagedCloudTables(database);
     for (const mock of Object.values(stripe)) mock.mockClear();
+    workspaces.clear();
+    change.mockClear();
+    setupPersonalLinux.mockClear();
+    delete offer.personalLinux;
+    delete offer.snapshotCapacity;
+    await cloud.lease("00000000-0000-4000-8000-000000000001", true, "10.40.0.0/20", {
+      domain: config.domain,
+      appsDomain: config.appsDomain ?? null,
+      release: { version: config.release.version, images: config.release.images },
+    });
     await cloud.checkOffer();
     await cloud.addBackupTarget({
       endpoint: "https://s3.example.test",
@@ -232,6 +273,239 @@ integration("Cloud Computer website pages", () => {
     );
   });
 
+  it("returns a stale checkout to the offer page when new placements close", async () => {
+    const person = await signIn();
+    const path = "/cloud-computer/checkout";
+    const requestId = checkoutRequestId((await page(path, person)).body);
+    offer.personalLinux = true;
+    offer.snapshotCapacity = 0;
+    await cloud.checkOffer();
+    for (const response of [await page(path, person), await post(path, person, { requestId })]) {
+      expect(response.status).toBe(303);
+      expect(response.headers.get("location")).toBe("/cloud-computer");
+    }
+    expect((await page("/cloud-computer", person)).body).toContain(
+      escapeHtml(cloudWords("cloud.notForSaleDetail")),
+    );
+    expect(stripe.checkout).not.toHaveBeenCalled();
+  });
+
+  it("accepts automatic Linux setup only after the current offer has been approved", async () => {
+    const person = await signIn();
+    const path = "/cloud-computer/checkout";
+    const old = await page(path, person);
+    const oldId = checkoutRequestId(old.body);
+    expect(old.body).not.toContain('name="personalLinux"');
+    expect(old.body).not.toContain('name="timeZone"');
+    offer.personalLinux = true;
+    offer.snapshotCapacity = 2;
+    await cloud.checkOffer();
+    const checkout = await page(path, person);
+    expect(checkout.body).toContain('type="checkbox" name="personalLinux" value="1" required');
+    expect(checkout.body).toContain(escapeHtml(cloudWords("cloud.personal.consent")));
+    const requestId = checkoutRequestId(checkout.body);
+    expect((await post(path, person, { requestId: oldId })).status).toBe(409);
+    expect((await post(path, person, { requestId })).status).toBe(409);
+    expect((await post(path, person, { requestId, personalLinux: "0" })).status).toBe(400);
+    expect(stripe.checkout).not.toHaveBeenCalled();
+    const script = checkout.body.match(/<script nonce="([^"]+)">([\s\S]*?)<\/script>/u);
+    expect(checkout.headers.get("content-security-policy")).toContain(
+      `script-src 'nonce-${script?.[1]}'`,
+    );
+    const field = { value: "UTC" };
+    const label = { textContent: "UTC" };
+    runInNewContext(script![2]!, {
+      document: { getElementById: (id: string) => (id === "checkout-zone" ? field : label) },
+      Intl: { DateTimeFormat: () => ({ resolvedOptions: () => ({ timeZone: "Asia/Kathmandu" }) }) },
+    });
+    expect(field.value).toBe("Asia/Kathmandu");
+    expect(label.textContent).toBe(field.value);
+    const accepted = await post(path, person, {
+      requestId,
+      personalLinux: "1",
+      timeZone: field.value,
+    });
+    expect(accepted.headers.get("location")).toBe(checkoutUrl);
+    expect(stripe.checkout).toHaveBeenCalledTimes(1);
+    await complete(person.id, requestId);
+    const [computer] = await cloud.listForAccount(person.id);
+    expect(computer).toMatchObject({ personalLinux: true, status: "preparing" });
+    expect(
+      await database
+        .selectFrom("cloudComputers")
+        .select("timeZone")
+        .where("id", "=", computer!.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ timeZone: "Asia/Kathmandu" });
+    expect(
+      await database
+        .selectFrom("cloudComputerCheckouts")
+        .select("timeZone")
+        .where("requestId", "=", requestId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ timeZone: null });
+    expect(setupPersonalLinux).not.toHaveBeenCalled();
+    const id = computer!.id;
+    const now = new Date();
+    await database
+      .updateTable("cloudComputers")
+      .set({ phase: "ready", bootstrapReceiptAt: now, bootCompletedAt: now })
+      .where("id", "=", id)
+      .execute();
+    workspaces.set(id, {
+      state: "available",
+      device: "available",
+      keys: [],
+      revision: 0,
+      alwaysOn: false,
+      activeWorkers: 0,
+      workerLimit: 0,
+    });
+    const settingUp = await page("/cloud-computer", person);
+    expect(settingUp.headers.get("refresh")).toBe(String(cloudComputerPreparingRefreshSeconds));
+    expect(settingUp.body).toContain("Setting up Ubuntu");
+    expect(settingUp.body).not.toContain("Cloud Computer is ready");
+    expect(settingUp.body).not.toContain("Set up and connect");
+    expect(setupPersonalLinux).not.toHaveBeenCalled();
+    expect(change).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "retains the original computer on renewal (personal Linux %s)",
+    async (personal) => {
+      const person = await signIn();
+      const path = "/cloud-computer/checkout";
+      const original = randomUUID();
+      if (personal) {
+        offer.personalLinux = true;
+        offer.snapshotCapacity = 1;
+        await cloud.checkOffer();
+        await cloud.checkout(person.id, original, true);
+      }
+      await complete(person.id, original);
+      const { id } = await database
+        .updateTable("cloudComputers")
+        .set({ state: "suspended", billingStatus: "canceled", billingLapsedAt: new Date() })
+        .where("accountId", "=", person.id)
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      // A subsequent product rollout or sales pause must not silently
+      // upgrade a retained disk or ask for a second installation.
+      if (personal) delete offer.personalLinux;
+      else offer.personalLinux = true;
+      offer.snapshotCapacity = 0;
+      await cloud.checkOffer();
+      const status = await page("/cloud-computer", person);
+      expect(status.body).toContain(cloudWords("cloud.plan.restart"));
+      const checkout = await page(path, person);
+      expect(checkout.body).toContain(`name="renew" value="${id}"`);
+      expect(checkout.body).not.toContain('type="checkbox"');
+      expect(checkout.body).not.toContain('name="timeZone"');
+      expect(checkout.body.includes('name="personalLinux"')).toBe(personal);
+      const requestId = checkoutRequestId(checkout.body);
+      const data = { requestId, ...(personal ? { personalLinux: "1" } : {}) };
+      expect((await post(path, person, data)).status).toBe(400);
+      expect((await post(path, person, { ...data, renew: id })).headers.get("location")).toBe(
+        checkoutUrl,
+      );
+      const recorded = await database
+        .selectFrom("cloudComputerCheckouts")
+        .select("personalLinux")
+        .where("requestId", "=", requestId)
+        .executeTakeFirstOrThrow();
+      expect(recorded.personalLinux).toBe(personal);
+    },
+  );
+
+  it("applies only the signed-in owner’s power choice and refreshes without replaying the write", async () => {
+    const owner = await signIn();
+    const other = await signIn();
+    await complete(owner.id, randomUUID());
+    const [computer] = await cloud.listForAccount(owner.id);
+    const id = computer!.id;
+    const path = "/cloud-computer/workspace";
+    const stop = { id, revision: "7", action: "stop" };
+    const signedOut = await post(path, { cookie: "" }, stop);
+    expect(signedOut.status).toBe(303);
+    expect(signedOut.headers.get("location")).toBe("/auth/sign-in?return=%2Fcloud-computer");
+    expect((await post(path, owner, stop, { origin: publicOrigin.origin })).status).toBe(403);
+    expect((await post(path, other, stop)).status).toBe(404);
+    expect((await post(path, owner, stop)).status).toBe(409); // Preparing Home.
+    const now = new Date();
+    const { generation } = await database
+      .updateTable("cloudComputers")
+      .set({ phase: "ready", bootstrapReceiptAt: now, bootCompletedAt: now })
+      .where("id", "=", id)
+      .returning("generation")
+      .executeTakeFirstOrThrow();
+    await database
+      .insertInto("cloudComputerHealth")
+      .values({ computerId: id, receivedAt: now, workspaceGeneration: generation, report: "{}" })
+      .execute();
+    workspaces.set(id, {
+      state: "stopped",
+      autoWake: true,
+      revision: 7,
+      alwaysOn: false,
+      keys: [],
+      activeWorkers: 0,
+      workerLimit: 1,
+    });
+    const sleeping = await page("/cloud-computer", owner);
+    expect(sleeping.body).toContain("Keep Linux stopped");
+    expect(sleeping.body).toContain('name="revision" value="7"');
+    for (const invalid of [
+      { ...stop, action: "connect" },
+      { ...stop, action: "authorize" },
+      { ...stop, action: "stop-workers" },
+      { ...stop, publicKey: "unused" },
+      { ...stop, revision: "" },
+      { ...stop, revision: "7.0" },
+      { ...stop, revision: "9007199254740992" },
+    ])
+      expect((await post(path, owner, invalid)).status).toBe(400);
+    expect(change).not.toHaveBeenCalled();
+
+    const kept = await post(path, owner, stop);
+    expect(kept.status).toBe(303);
+    expect(kept.headers.get("location")).toBe("/cloud-computer#linux-workspace");
+    expect(kept.headers.get("cache-control")).toBe("no-store");
+    expect(change).toHaveBeenLastCalledWith(expect.anything(), id, {
+      revision: 7,
+      change: { kind: "stop" },
+    });
+    const stopped = await page("/cloud-computer", owner);
+    expect(stopped.body).toContain("Linux is stopped");
+    expect(stopped.body).not.toContain("Keep Linux stopped");
+    expect(change).toHaveBeenCalledTimes(1);
+    expect((await post(path, owner, { id, revision: "8", action: "start" })).status).toBe(303);
+    expect(change).toHaveBeenLastCalledWith(expect.anything(), id, {
+      revision: 8,
+      change: { kind: "start" },
+    });
+    const pending = await page("/cloud-computer", owner);
+    expect(pending.body).toContain("Starting Linux");
+    expect(pending.body).not.toContain(path);
+    expect(pending.headers.get("refresh")).toBeNull();
+    expect(change).toHaveBeenCalledTimes(2);
+
+    // A previous tab must not silently stop a workspace someone has since started.
+    workspaces.set(id, { ...workspaces.get(id)!, state: "running" });
+    const stale = await post(path, owner, stop);
+    expect(stale.status).toBe(409);
+    expect(stale.body).toContain("Check the latest status");
+    expect(stale.body).toContain("Linux is running");
+    expect(stale.body).not.toContain("private provider detail");
+    expect(change).toHaveBeenCalledTimes(3);
+    // A worker can start without changing the revision shown in the confirmation.
+    workspaces.set(id, { ...workspaces.get(id)!, activeWorkers: 1 });
+    expect((await page("/cloud-computer", owner)).body).toContain(
+      "stops and erases all running workers",
+    );
+    expect((await post(path, owner, { ...stop, revision: "9" })).status).toBe(303);
+    expect((await page("/cloud-computer", owner)).body).toContain("Stopping Linux");
+  });
+
   it("suspends, resumes and deletes only after the typed word, for its owner alone", async () => {
     const person = await signIn();
     const stranger = await signIn();
@@ -303,6 +577,12 @@ integration("Cloud Computer website pages", () => {
   }
 
   /** Stripe reports a paid Checkout for this request, as its webhook does. */
+  function checkoutRequestId(html: string) {
+    const id = /name="requestId" value="([^"]+)"/u.exec(html)?.[1];
+    if (!id) throw new Error("Missing checkout form");
+    return id;
+  }
+
   async function complete(accountId: ControlPlaneAccountId, requestId: string) {
     if (
       !(await database

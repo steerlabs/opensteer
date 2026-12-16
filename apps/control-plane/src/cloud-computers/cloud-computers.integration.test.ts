@@ -1,16 +1,7 @@
 import { accountDeploymentAbandonPath } from "@opensteer/control-plane-protocol/main-computer-completion";
 import { resetManagedCloudTables } from "./reset.test-support.js";
-import { testBackupVault } from "./backup-erasure.test-support.js";
 import { ControlPlaneError } from "../server/errors.js";
-import {
-  createHash,
-  createHmac,
-  generateKeyPairSync,
-  randomBytes,
-  randomUUID,
-  sign,
-  type KeyObject,
-} from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import {
   accountCloudComputerBillingPortalPath,
   accountCloudComputerCheckoutPath,
@@ -23,24 +14,19 @@ import {
   CloudComputerDesiredResponseSchema,
   CloudComputerIdSchema,
   type CloudComputerId,
-  CloudComputerIdentitySchema,
   cloudComputerBootPath,
   cloudComputerCheckPath,
   cloudComputerEgressPath,
   cloudComputerReleaseFeedPath,
   CloudComputerReleaseFeedResponseSchema,
-  cloudComputerBootCompletePath,
   cloudComputerLeasePath,
-  cloudComputerLeaseHeader,
   cloudComputerDeleteConfirmation,
   cloudComputerReadinessDeadline,
-  cloudComputerStatusPath,
   cloudComputerStripeWebhookPath,
   cloudComputerTransferClaimPath,
   cloudComputerTransferNotHoldingPath,
   cloudComputerTransferStatusPath,
   cloudComputersDesiredPath,
-  ControlPlaneAccountIdSchema,
   GoogleComputeServerRefSchema,
   hostLeasePath,
   hostTransferArchivePath,
@@ -49,28 +35,15 @@ import {
   hostTransfersPath,
   PersonalHostAccountAuthoritySchema,
   PersonalHostAccountLinkOperationIdSchema,
-  ManagedHomeClaimClaimsSchema,
-  ManagedHomeClaimReceiptDocumentSchema,
-  ManagedHomeClaimReceiptSchema,
-  ManagedHomeClaimRequestSchema,
-  managedHomeClaimPath,
-  managedHomeClaimReceiptSigningBytes,
-  type CloudComputerBootResponse,
   type CloudComputerDesired,
-  type CloudComputerReport,
   type ControlPlaneAccountId,
-  type ManagedHomeClaimReceipt,
 } from "@opensteer/control-plane-protocol";
 import {
-  HostDiscoveryDocumentSchema,
   HostDiscoveryEnvelopeSchema,
-  hostApiVersion,
   hostDiscoverySigningBytes,
-  hostKeyFingerprint,
-  minimumHostApiVersion,
 } from "@opensteer/deployment-authority";
 import { digestSecret } from "@opensteer/shared/secretDigest";
-import { createLocalJWKSet, exportJWK, jwtVerify, SignJWT } from "jose";
+import { createLocalJWKSet, jwtVerify } from "jose";
 import {
   sql,
   type KyselyPlugin,
@@ -80,30 +53,17 @@ import {
   type RootOperationNode,
   type UnknownRow,
 } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
-import { MemoryConnectProvider } from "../account/memory-connect-provider.test-support.js";
+import { describe, expect, it, vi } from "vitest";
 import { accountOpensteerSlots } from "../account/account-deployment-capacity.js";
 import { PersonalAccountLinkOperationCipher } from "../account/personal-account-link-operation-crypto.js";
 import { PersonalRemoteAccountService } from "../account/personal-remote-account.js";
 import { createId, DeploymentIdSchema, HostKeyFingerprintSchema } from "@opensteer/core";
-import { ControlPlaneAuthenticator, createControlPlaneAuth } from "../auth/auth.js";
-import { createControlPlaneDatabase } from "../database/database.js";
-import { migrateControlPlaneToLatest } from "../database/migrations.js";
-import { ControlPlaneStore } from "../database/store.js";
-import { googleServiceAccountVerifier } from "./provisioner-verifier.js";
-import { CloudComputerSecretCipher } from "./secret-cipher.js";
-import { createControlPlaneServer } from "../server/server.js";
-import { CloudComputerClaimer, HttpManagedHomeClient } from "./claim.js";
-import { loadCloudComputerConfig } from "./config.js";
-import { browserPoolRelease } from "./pool-release.test-support.js";
+import { createControlPlaneAuth } from "../auth/auth.js";
 import {
   billingLapseKeptMilliseconds,
   CloudComputerStore,
   type CloudComputerFinding,
 } from "./store.js";
-import { cloudComputerTransfers } from "../main-computer/cloud-computer-transfers.js";
-import { MainComputerLeaseStore } from "../main-computer/lease.js";
 import {
   bearer,
   completionRequest,
@@ -112,591 +72,64 @@ import {
   sourceArchive,
   testHost,
 } from "../main-computer/main-computer.test-support.js";
-import { DeploymentTransferService, leaseTransfer } from "../main-computer/transfers.js";
 import { billingErrorDetails } from "./billing-error.js";
 import { cloudComputerBillingSettledMigration } from "./migration.js";
 import { cloudComputerOperatorUsage, runCloudComputerOperator } from "./operator.js";
-import type { StripeBilling, StripeSubscription } from "./stripe.js";
 import {
   cloudComputerHealthPath,
   reportTime,
   type HomeHealthReport,
 } from "@opensteer/protocol/problems";
 
-const url = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
-// The focused integration launcher supplies a disposable Account database.
-const integration = url ? describe : describe.skip;
-const publicOrigin = new URL("https://account.cloud-computers.example.test");
-const portalOrigin = new URL("https://portal.cloud-computers.example.test");
-const authSecret = "test-auth-secret-for-cloud-computers-32";
-const provisionerEmail = "home@example.iam.gserviceaccount.com";
-const webhookSecret = "whsec_abcdefghijklmno";
-const checkoutUrl = "https://checkout.stripe.example.test/pay";
-const portalUrl = "https://billing.stripe.example.test/session";
-const digest = "a".repeat(64);
-const releaseManifestUrl = "https://releases.example.test/managed/stable.json";
-const services = [
-  "host",
-  "runner",
-  "browser-runtime",
-  "browser-egress",
-  "channel-runtime",
-  "gateway",
-];
-const config = loadCloudComputerConfig({
-  OPENSTEER_CLOUD_COMPUTER_PROVISIONER_EMAIL: provisionerEmail,
-  OPENSTEER_CLOUD_COMPUTER_DOMAIN: "home.example.test",
-  OPENSTEER_CLOUD_COMPUTER_REGION: "us-central1-a",
-  OPENSTEER_CLOUD_COMPUTER_SERVER_TYPE: "e2-standard-4",
-  OPENSTEER_CLOUD_COMPUTER_RELEASE_JSON: JSON.stringify({
-    version: "1.2.3",
-    installerUrl: "https://releases.example.test/install.sh",
-    installerSha256: digest,
-    images: Object.fromEntries(
-      services.map((service) => [service, `example.test/${service}@sha256:${digest}`]),
-    ),
-  }),
-  OPENSTEER_CLOUD_COMPUTER_RELEASE_MANIFEST_URL: releaseManifestUrl,
-  OPENSTEER_CLOUD_COMPUTER_STRIPE_SECRET_KEY: "sk_test_abcdefghijklmno",
-  OPENSTEER_CLOUD_COMPUTER_STRIPE_WEBHOOK_SECRET: webhookSecret,
-  OPENSTEER_CLOUD_COMPUTER_STRIPE_PRICE_ID: "price_1",
-  OPENSTEER_CLOUD_COMPUTER_STRIPE_PORTAL_CONFIGURATION_ID: "bpc_cloud",
-  OPENSTEER_CLOUD_COMPUTER_PLAN_NAME: "Cloud Computer",
-  OPENSTEER_CLOUD_COMPUTER_CURRENCY: "usd",
-  OPENSTEER_CLOUD_COMPUTER_PRICE_MINOR: "2900",
-  OPENSTEER_CLOUD_COMPUTER_POOL_SLOTS_PER_HOST: "10",
-  OPENSTEER_CLOUD_COMPUTER_POOL_RELEASE_JSON: JSON.stringify(browserPoolRelease(digest)),
-})!;
-// The Home's own signing key: the fingerprint Account pins is the one its discovery proves.
-const homeKeys = generateKeyPairSync("ed25519");
-const homeSpki = homeKeys.publicKey.export({ format: "der", type: "spki" }).toString("base64url");
-const identity = CloudComputerIdentitySchema.parse({
-  deploymentId: "dep_00000000-0000-4000-8000-000000000010",
-  hostKeyFingerprint: hostKeyFingerprint(homeSpki),
-});
+import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
 
 integration("Cloud Computer Account service", () => {
-  const database = createControlPlaneDatabase({ connectionString: url!, maxConnections: 4 });
-  const other = createControlPlaneDatabase({ connectionString: url!, maxConnections: 1 });
-  const subscriptions = new Map<string, StripeSubscription>();
-  const byRequest = new Map<string, string>();
-  const checkout = vi.fn<StripeBilling["checkout"]>(async (input) => {
-    const id = byRequest.get(input.requestId);
-    if (!id) throw new Error("Unexpected Checkout request");
-    return { id, url: checkoutUrl };
-  });
-  const stripe = {
+  const fixture = cloudComputerFixture();
+  const {
+    auth,
+    billingAttention,
+    boot,
+    bootable,
+    buy,
     checkout,
-    portal: vi.fn<StripeBilling["portal"]>(async () => ({ url: portalUrl })),
-    subscription: vi.fn(async (id: string) => subscriptions.get(id)!),
-    validateOffer: vi.fn<StripeBilling["validateOffer"]>(async () => {}),
-    validatePortal: vi.fn<StripeBilling["validatePortal"]>(async () => {}),
-    expireCheckout: vi.fn<StripeBilling["expireCheckout"]>(async (id) => ({
-      id,
-      status: "expired",
-      url: null,
-      payment: undefined,
-    })),
-    refundCheckout: vi.fn<StripeBilling["refundCheckout"]>(async () => true),
-    deleteIdleCustomer: vi.fn<StripeBilling["deleteIdleCustomer"]>(async () => {}),
-    findCheckout: vi.fn<StripeBilling["findCheckout"]>(async () => undefined),
-    cancel: vi.fn<StripeBilling["cancel"]>(async (id) => {
-      subscriptions.set(id, { ...subscriptions.get(id)!, status: "canceled" });
-    }),
-  } satisfies StripeBilling;
-  const logs: string[] = [];
-  const billingAttention = vi.fn<(message: string) => void>();
-  let now = new Date();
-  let app: Awaited<ReturnType<typeof createControlPlaneServer>>;
-  const auth = createControlPlaneAuth(database, {
-    publicOrigin,
-    authSecret,
-    googleClientId: "test-client",
-    googleClientSecret: "test-secret",
-  });
-  const cipher = new CloudComputerSecretCipher(Buffer.alloc(32, 5).toString("base64url"));
-  const vault = testBackupVault();
-  const eraseKey = vi.fn(vault.destroy);
-  const purge = vi.fn<import("./backup-purge.js").BackupPurgeStep>(async () => true);
-  const cloudOptions: ConstructorParameters<typeof CloudComputerStore>[1] = {
-    backupKeyVault: { ...vault, destroy: eraseKey },
-    purgeBackupStep: purge,
-    onBillingAttention: billingAttention,
-    config,
-    accountOrigin: publicOrigin,
-    portalOrigin,
+    checkoutUrl,
     cipher,
+    claimErrors,
+    claimer,
+    cloud,
+    createBillingStore,
+    complete,
+    config,
+    connectLifecycle,
+    connectProvider,
+    createAccount,
+    database,
+    digest,
+    directory,
+    eraseKey,
+    fakeHome,
+    getDesired,
+    http,
+    identity,
+    kickBilling,
+    lease,
+    leaseHeaders,
+    logs,
+    other,
+    portalOrigin,
+    portalUrl,
+    publicOrigin,
+    purchase,
+    purge,
+    releaseManifestUrl,
+    report,
+    requestAs,
     stripe,
-    now: () => now,
-    connectDomain: "connect.test.invalid",
-  };
-  const cloud = new CloudComputerStore(database, cloudOptions);
-  const connectProvider = new MemoryConnectProvider();
-  const connectLifecycle = new ConnectLifecycleService(database, connectProvider, {
-    managedConnectDomain: "connect.test.invalid",
-  });
-  const kickBootstrap = vi.fn();
-  const kickBilling = vi.fn();
-  const claimErrors: unknown[] = [];
-  const directory = new ControlPlaneStore(database, publicOrigin, { portalOrigin });
-  const claimer = (
-    fetch: typeof globalThis.fetch,
-    store: ConstructorParameters<typeof CloudComputerClaimer>[0]["store"] = cloud,
-  ) =>
-    new CloudComputerClaimer({
-      store,
-      home: new HttpManagedHomeClient({ fetch }),
-      issuer: publicOrigin,
-      sign: async (claims) => (await auth.api.signJWT({ body: { payload: claims } })).token,
-      onError: (error) => claimErrors.push(error),
-      now: () => now.getTime(),
-    });
-
-  /**
-   * A Home behind exactly the two routes Account calls, making the same checks
-   * the real Host makes (pinned in apps/host managed-home.integration.test.ts):
-   * the Account's EdDSA assertion against its live JWKS, every binding, the
-   * setup code against the digest it booted with, one owner, replay.
-   */
-  function fakeHome(input: {
-    readonly hostname: string;
-    readonly boot: CloudComputerBootResponse;
-    readonly deploymentId?: string;
-    readonly hostInstanceId?: string;
-    readonly privateKey?: KeyObject;
-    readonly spki?: string;
-  }) {
-    const spki = input.spki ?? homeSpki;
-    const privateKey = input.privateKey ?? homeKeys.privateKey;
-    const origin = `https://${input.hostname}`;
-    const document = HostDiscoveryDocumentSchema.parse({
-      canonicalOrigin: origin,
-      deploymentId: input.deploymentId ?? identity.deploymentId,
-      hostInstanceId: input.hostInstanceId ?? "hst_00000000-0000-4000-8000-000000000020",
-      hostKey: { algorithm: "Ed25519" },
-      deploymentShape: { kind: "personal" },
-    });
-    const authority = {
-      document,
-      publicKey: { algorithm: "Ed25519", spki },
-      signature: sign(null, hostDiscoverySigningBytes(document), privateKey).toString("base64url"),
-    };
-    const state: {
-      claims: number;
-      receipt?: ManagedHomeClaimReceipt;
-      owner?: string;
-      hostCredential?: string;
-    } = {
-      claims: 0,
-    };
-    const answer = (status: number) => Response.json({ error: { status } }, { status });
-    const fetch: typeof globalThis.fetch = async (target, init) => {
-      const url = new URL(String(target));
-      expect(url.origin).toBe(origin);
-      if (url.pathname === "/.well-known/opensteer")
-        return Response.json({
-          kind: "personal",
-          apiVersion: minimumHostApiVersion,
-          currentApiVersion: hostApiVersion,
-          authority,
-          bootstrapMethods: ["oidc"],
-          capabilities: [],
-        });
-      if (url.pathname !== managedHomeClaimPath) return answer(404);
-      state.claims += 1;
-      const request = ManagedHomeClaimRequestSchema.parse(JSON.parse(String(init?.body)));
-      const jwks = await http({ method: "GET", url: "/api/auth/jwks" });
-      let claims;
-      try {
-        const verified = await jwtVerify(request.assertion, createLocalJWKSet(jwks.json()), {
-          algorithms: ["EdDSA"],
-          audience: origin,
-          issuer: publicOrigin.origin,
-          maxTokenAge: "5m",
-        });
-        claims = ManagedHomeClaimClaimsSchema.parse(verified.payload);
-      } catch {
-        return answer(403);
-      }
-      if (
-        claims.authority.deploymentId !== document.deploymentId ||
-        claims.authority.hostKeyFingerprint !== hostKeyFingerprint(spki) ||
-        claims.authority.canonicalOrigin !== origin ||
-        claims.link.hostCredentialSha256 !==
-          createHash("sha256").update(request.hostCredential).digest("base64url") ||
-        digestSecret(request.setupCode) !== input.boot.setupCodeDigest
-      )
-        return answer(403);
-      if (
-        claims.claim.cloudComputerId !== input.boot.managedHome?.cloudComputerId ||
-        claims.claim.generation !== input.boot.managedHome.generation
-      )
-        return answer(409);
-      if (state.receipt)
-        return state.owner === claims.sub ? Response.json(state.receipt) : answer(409);
-      const receiptDocument = ManagedHomeClaimReceiptDocumentSchema.parse({
-        purpose: "opensteer-managed-home-claim-receipt",
-        documentVersion: 1,
-        account: { issuer: publicOrigin.origin, subject: claims.sub },
-        authority: {
-          canonicalOrigin: origin,
-          deploymentId: document.deploymentId,
-          hostInstanceId: document.hostInstanceId,
-          hostKeyFingerprint: hostKeyFingerprint(spki),
-        },
-        claim: claims.claim,
-        linkGeneration: claims.link.generation,
-        hostCredentialSha256: claims.link.hostCredentialSha256,
-        claimedAt: new Date().toISOString(),
-      });
-      state.receipt = ManagedHomeClaimReceiptSchema.parse({
-        document: receiptDocument,
-        publicKey: { algorithm: "Ed25519", spki },
-        signature: sign(
-          null,
-          managedHomeClaimReceiptSigningBytes(receiptDocument),
-          privateKey,
-        ).toString("base64url"),
-      });
-      state.owner = claims.sub;
-      state.hostCredential = request.hostCredential;
-      return Response.json(state.receipt);
-    };
-    return { fetch, state };
-  }
-  const google = generateKeyPairSync("rsa", { modulusLength: 2048 });
-  let provisionerToken: string;
-  let listener: URL;
-  const lease = randomUUID();
-  const leaseHeaders = () => ({
-    authorization: `Bearer ${provisionerToken}`,
-    [cloudComputerLeaseHeader]: lease,
-  });
-
-  async function http(input: {
-    method: string;
-    url: string;
-    headers?: Record<string, string>;
-    payload?: unknown;
-    redirect?: RequestInit["redirect"];
-  }) {
-    const headers = new Headers(input.headers);
-    if (input.payload !== undefined && !headers.has("content-type"))
-      headers.set("content-type", "application/json");
-    const response = await fetch(new URL(input.url, listener), {
-      method: input.method,
-      redirect: input.redirect ?? "follow",
-      headers,
-      ...(input.payload === undefined
-        ? {}
-        : {
-            body: typeof input.payload === "string" ? input.payload : JSON.stringify(input.payload),
-          }),
-    });
-    const body = await response.text();
-    return {
-      statusCode: response.status,
-      body,
-      headers: Object.fromEntries(response.headers),
-      json: () => JSON.parse(body),
-    };
-  }
-
-  beforeAll(async () => {
-    await migrateControlPlaneToLatest(database);
-    const keys = createLocalJWKSet({
-      keys: [{ ...(await exportJWK(google.publicKey)), kid: "gke", alg: "RS256" }],
-    });
-    const deploymentTransfers = new DeploymentTransferService(database, {
-      operationKey: Buffer.alloc(32, 9).toString("base64url"),
-      issuer: publicOrigin,
-      now: () => now,
-      cloudComputers: cloudComputerTransfers(() => kickBilling(), cipher),
-      settleConnectHandoff: (deploymentId) => connectLifecycle.settleHandoff(deploymentId),
-      freshBoot: async (computerId) => {
-        await cloud.mutate(computerId as CloudComputerId, "reissue");
-      },
-    });
-    app = await createControlPlaneServer(
-      {
-        auth,
-        authenticator: new ControlPlaneAuthenticator(auth, database, publicOrigin),
-        connectLifecycle,
-        mainComputer: {
-          lease: new MainComputerLeaseStore(database, {
-            now: () => now,
-            openTransfer: leaseTransfer,
-          }),
-          transfers: deploymentTransfers,
-        },
-        cloudComputers: {
-          store: cloud,
-          kickBootstrap,
-          kickBilling,
-          stripeWebhookSecret: webhookSecret,
-          verifyProvisioner: googleServiceAccountVerifier({
-            audience: publicOrigin.origin,
-            email: provisionerEmail,
-            keys,
-          }),
-        },
-        portalOrigin,
-        publicOrigin,
-        store: new ControlPlaneStore(database, publicOrigin, { portalOrigin }),
-      },
-      { logger: { level: "error", stream: { write: (line: string) => logs.push(line) } } },
-    );
-    provisionerToken = await workloadToken(provisionerEmail);
-    listener = new URL(await app.listen({ host: "127.0.0.1", port: 0 }));
-  });
-
-  beforeEach(async () => {
-    await resetManagedCloudTables(database);
-    await database
-      .deleteFrom("deployments")
-      .where("id", "=", DeploymentIdSchema.parse(identity.deploymentId))
-      .execute();
-    claimErrors.length = 0;
-    checkout.mockClear();
-    eraseKey.mockReset().mockImplementation(vault.destroy);
-    purge.mockReset().mockResolvedValue(true);
-    stripe.subscription.mockClear();
-    stripe.portal.mockClear();
-    stripe.cancel.mockClear();
-    stripe.validatePortal.mockReset().mockResolvedValue(undefined);
-    stripe.expireCheckout.mockClear();
-    stripe.refundCheckout.mockReset().mockResolvedValue(true);
-    stripe.deleteIdleCustomer.mockReset().mockResolvedValue(undefined);
-    billingAttention.mockClear();
-    stripe.findCheckout.mockReset().mockResolvedValue(undefined);
-    stripe.validateOffer.mockReset().mockResolvedValue(undefined);
-    kickBootstrap.mockClear();
-    kickBilling.mockClear();
-    logs.length = 0;
-    now = new Date();
-    await cloud.checkOffer();
-    await cloud.addBackupTarget({
-      endpoint: "https://s3.example.test",
-      bucket: "test-backups",
-      prefix: "first",
-      accessKeyId: "access-a",
-      secretAccessKey: "secret-a",
-    });
-    await cloud.addBackupTarget({
-      endpoint: "https://s3.example.test",
-      bucket: "test-backups",
-      prefix: "second",
-      accessKeyId: "access-b",
-      secretAccessKey: "secret-b",
-    });
-    expect(
-      (
-        await http({
-          method: "POST",
-          url: cloudComputerLeasePath,
-          headers: leaseHeaders(),
-          payload: { holder: lease, poolNetwork: "10.40.0.0/20" },
-        })
-      ).statusCode,
-    ).toBe(200);
-  });
-
-  afterAll(async () => {
-    await app?.close();
-    await Promise.all([database.destroy(), other.destroy()]);
-  });
-
-  async function workloadToken(email: string) {
-    return new SignJWT({ email, email_verified: true })
-      .setProtectedHeader({ alg: "RS256", kid: "gke" })
-      .setIssuer("https://accounts.google.com")
-      .setAudience(publicOrigin.origin)
-      .setIssuedAt()
-      .setExpirationTime("5m")
-      .sign(google.privateKey);
-  }
-
-  async function createAccount() {
-    const id = ControlPlaneAccountIdSchema.parse(`acct_${randomUUID()}`);
-    await database
-      .insertInto("users")
-      .values({
-        id,
-        displayName: "Cloud tester",
-        email: `${id}@example.test`,
-        emailVerified: true,
-        image: null,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .executeTakeFirst();
-    const context = await auth.$context;
-    const session = await context.internalAdapter.createSession(id);
-    const signature = createHmac("sha256", authSecret).update(session.token).digest("base64");
-    const headers = {
-      cookie: `${context.authCookies.sessionToken.name}=${encodeURIComponent(`${session.token}.${signature}`)}`,
-      origin: publicOrigin.origin,
-      host: publicOrigin.host,
-    };
-    return { id, headers };
-  }
-
-  async function webhook(
-    type: string,
-    object: unknown,
-    id = `evt_${randomUUID().replaceAll("-", "")}`,
-  ) {
-    const body = JSON.stringify({ id, type, data: { object } });
-    const timestamp = Math.floor(Date.now() / 1000);
-    const signature = createHmac("sha256", webhookSecret)
-      .update(`${timestamp}.${body}`)
-      .digest("hex");
-    return http({
-      method: "POST",
-      url: cloudComputerStripeWebhookPath,
-      payload: body,
-      headers: {
-        "content-type": "application/json",
-        "stripe-signature": `t=${timestamp},v1=${signature}`,
-      },
-    });
-  }
-
-  function purchase(accountId: ControlPlaneAccountId) {
-    const requestId = randomUUID();
-    const key = requestId.replaceAll("-", "");
-    const checkoutId = `cs_test_${key}`;
-    const customer = `cus_${key}`;
-    const subscription = `sub_${key}`;
-    const metadata = { account_id: accountId, request_id: requestId };
-    const details = {
-      id: subscription,
-      customer,
-      status: "active",
-      latest_invoice: { status: "paid", attempt_count: 1 },
-      metadata,
-      items: {
-        has_more: false,
-        data: [{ quantity: 1, price: { id: "price_1", currency: "usd" } }],
-      },
-    } satisfies StripeSubscription;
-    byRequest.set(requestId, checkoutId);
-    subscriptions.set(subscription, details);
-    return {
-      requestId,
-      details,
-      subscription,
-      customer,
-      session: {
-        id: checkoutId,
-        mode: "subscription",
-        client_reference_id: accountId,
-        metadata,
-        subscription,
-        customer,
-        payment_status: "paid",
-        currency: "usd",
-      },
-    };
-  }
-
-  async function buy(existing?: Awaited<ReturnType<typeof createAccount>>) {
-    const account = existing ?? (await createAccount());
-    const order = purchase(account.id);
-    const response = await http({
-      method: "POST",
-      url: accountCloudComputerCheckoutPath,
-      headers: account.headers,
-      payload: { requestId: order.requestId },
-    });
-    expect(response.statusCode, response.body).toBe(200);
-    expect(response.json()).toEqual({ url: checkoutUrl });
-    expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
-    const id = (
-      await database
-        .selectFrom("cloudComputers")
-        .select("id")
-        .where("accountId", "=", account.id)
-        .where("tombstonedAt", "is", null)
-        .executeTakeFirstOrThrow()
-    ).id;
-    return { account, order, id };
-  }
-
-  async function getDesired(id: CloudComputerDesired["id"], provider?: "google") {
-    const response = await http({
-      method: "GET",
-      url: provider
-        ? `${cloudComputersDesiredPath}?provider=${provider}`
-        : cloudComputersDesiredPath,
-      headers: leaseHeaders(),
-    });
-    expect(response.statusCode, response.body).toBe(200);
-    return CloudComputerDesiredResponseSchema.parse(response.json()).computers.find(
-      (computer) => computer.id === id,
-    );
-  }
-
-  function report(computer: CloudComputerDesired, patch: Partial<CloudComputerReport> = {}) {
-    return http({
-      method: "POST",
-      url: cloudComputerStatusPath(computer.id),
-      headers: leaseHeaders(),
-      payload: {
-        id: computer.id,
-        generation: computer.generation,
-        revision: computer.revision,
-        phase: "ready",
-        providerServerId: 7,
-        ipv4: "192.0.2.7",
-        ipv6: null,
-        observedIdentity: identity,
-        lastError: null,
-        ...patch,
-      },
-    });
-  }
-
-  function boot(computer: CloudComputerDesired, token = computer.bootstrapToken, id = computer.id) {
-    return http({
-      method: "POST",
-      url: cloudComputerBootPath(id),
-      payload: { hostname: computer.hostname, bootstrapToken: token },
-    });
-  }
-
-  function complete(computer: CloudComputerDesired, observed = identity) {
-    return http({
-      method: "POST",
-      url: cloudComputerBootCompletePath(computer.id),
-      payload: {
-        hostname: computer.hostname,
-        bootstrapToken: computer.bootstrapToken,
-        identity: observed,
-      },
-    });
-  }
-  async function bootable(computer: CloudComputerDesired) {
-    expect(
-      (await report(computer, { phase: "provisioning", observedIdentity: null })).json(),
-    ).toEqual({ recorded: true });
-    return CloudComputerBootResponseSchema.parse((await boot(computer)).json());
-  }
-
-  function requestAs(
-    account: Awaited<ReturnType<typeof createAccount>>,
-    method: string,
-    url: string,
-    payload?: unknown,
-  ) {
-    return http({
-      method,
-      url,
-      headers: account.headers,
-      ...(payload !== undefined ? { payload } : {}),
-    });
-  }
-
+    subscriptions,
+    vault,
+    webhook,
+    workloadToken,
+  } = fixture;
   it("reports only observed preparation, location, Home identity, egress and Stripe renewal facts", async () => {
     const { id, account, order } = await buy();
     const path = accountCloudComputerPath(id);
@@ -761,7 +194,7 @@ integration("Cloud Computer Account service", () => {
     const home = fakeHome({ hostname: preparing.hostname, boot: install });
     expect(await claimer(home.fetch).runOnce()).toBe(1);
 
-    const period = Math.floor(now.getTime() / 1000) + 3600;
+    const period = Math.floor(fixture.now.getTime() / 1000) + 3600;
     const stripePeriod = (current_period_end: number) => ({
       ...order.details,
       items: { has_more: false, data: [{ ...order.details.items.data[0]!, current_period_end }] },
@@ -865,8 +298,8 @@ integration("Cloud Computer Account service", () => {
       ["POST", accountCloudComputerCheckoutPath],
       ["POST", accountCloudComputerBillingPortalPath],
     ] as const)
-      expect(app.hasRoute({ method, url }), `${method} ${url}`).toBe(true);
-    expect(app.hasRoute({ method: "POST", url: `${prefix}/:id/bootstrap` })).toBe(false);
+      expect(fixture.app.hasRoute({ method, url }), `${method} ${url}`).toBe(true);
+    expect(fixture.app.hasRoute({ method: "POST", url: `${prefix}/:id/bootstrap` })).toBe(false);
     const denied = await http({ method: "GET", url: cloudComputersDesiredPath });
     expect(denied.statusCode).toBe(401);
     const competing = await http({
@@ -876,439 +309,6 @@ integration("Cloud Computer Account service", () => {
       payload: { holder: randomUUID(), poolNetwork: "10.40.0.0/20" },
     });
     expect(competing.statusCode).toBe(409);
-  });
-
-  it("runs checkout through the real reconciler, boot configuration, readiness, suspend, resume and tombstone", async () => {
-    const { account, order, id } = await buy();
-    const first = await getDesired(id);
-    let server:
-      | {
-          id: number;
-          generation: number;
-          status: "off" | "running";
-          ipv4: string;
-          ipv6: null;
-          firewalls: readonly [];
-        }
-      | undefined;
-    let records = false;
-    let discovers = true;
-    // The provider's next read fails with this; a newer generation appears beside this one.
-    let findFails: Error | undefined;
-    let newerGeneration = false;
-    // The next report is delivered twice: a retried request whose first copy landed.
-    let duplicate = false;
-    // Every report the provisioner sent, and the provider's answer to the next create.
-    const sent: CloudComputerReport[] = [];
-    let createRefusal: Error | undefined;
-    // The shared firewall step refused for the whole stack while this is set (an IAM change).
-    let firewallRefused = false;
-    let bootCount = 0;
-    let booted: CloudComputerBootResponse | undefined;
-    const provider = {
-      ensureFirewall: async () => {
-        if (firewallRefused) throw new RemoteRequestError("Google Compute Engine", 403);
-        return 1;
-      },
-      ensureFirewallAttached: async () => true,
-      listManaged: async () => [],
-      find: async () => {
-        const failure = findFails;
-        findFails = undefined;
-        if (failure) throw failure;
-        if (!server) return [];
-        return newerGeneration
-          ? [server, { ...server, id: 8, generation: server.generation + 1 }]
-          : [server];
-      },
-      create: async ({ generation, userData }: { generation: number; userData: string }) => {
-        const refusal = createRefusal;
-        createRefusal = undefined;
-        if (refusal) throw refusal;
-        expect(first?.bootstrapToken).toBeTruthy();
-        expect(userData).toContain(first!.bootstrapToken!);
-        server = { id: 7, generation, status: "off", ipv4: "192.0.2.7", ipv6: null, firewalls: [] };
-        return server;
-      },
-      describe: async () => server,
-      powerOn: async () => {
-        if (!bootCount++) {
-          const response = await boot(first!);
-          expect(response.statusCode, response.body).toBe(200);
-          booted = CloudComputerBootResponseSchema.parse(response.json());
-          expect(booted).toMatchObject({
-            hostname: first!.hostname,
-            accountOrigin: publicOrigin.origin,
-            // The account's portal, which the Home's own pages link to (Add a device).
-            portalOrigin: portalOrigin.origin,
-            release: { version: "1.2.3" },
-            // What the Home needs to accept its Account-bound claim and Account sign-in.
-            managedHome: {
-              cloudComputerId: first!.id,
-              generation: first!.generation,
-              oidc: { clientId: expect.stringMatching(/^occ_/u) },
-            },
-          });
-        }
-        server = { ...server!, status: "running" };
-      },
-      powerOff: async () => {
-        server = { ...server!, status: "off" };
-      },
-      delete: async () => {
-        server = undefined;
-      },
-    };
-    const dns = {
-      listManaged: async () => [],
-      ensureRecords: async () => {
-        records = true;
-      },
-      removeRecords: async () => {
-        records = false;
-      },
-    };
-    const { accountClient } = await vi.importActual<{
-      accountClient: (
-        origin: URL,
-        token: () => Promise<string>,
-        http: { timeoutMs: number },
-        holder: string,
-        provider?: "google",
-        poolNetwork?: string,
-      ) => {
-        desired: (signal: AbortSignal) => Promise<readonly CloudComputerDesired[]>;
-        report: (report: CloudComputerReport, signal: AbortSignal) => Promise<boolean>;
-      };
-    }>("../../../home-provisioner/src/account.js");
-    const { RemoteRequestError, ProviderWriteRejected } = await vi.importActual<{
-      RemoteRequestError: new (service: string, status: number) => Error;
-      ProviderWriteRejected: new (original: Error) => Error;
-    }>("../../../home-provisioner/src/http.js");
-    const client = accountClient(
-      listener,
-      async () => provisionerToken,
-      { timeoutMs: 5000 },
-      lease,
-      undefined,
-      "10.40.0.0/20",
-    );
-    const options = {
-      account: {
-        ...client,
-        report: async (report: CloudComputerReport, signal: AbortSignal) => {
-          sent.push(report);
-          const recorded = await client.report(report, signal);
-          if (duplicate) {
-            duplicate = false;
-            await client.report(report, signal);
-          }
-          return recorded;
-        },
-      },
-      provider,
-      dns,
-      discover: async () => (discovers ? identity : undefined),
-      accountOrigin: publicOrigin,
-      image: "image",
-      defaultRegion: "us-central1-a",
-      defaultServerType: "e2-standard-4",
-      concurrency: 1,
-      readinessTimeoutMs: 10 * 60_000,
-      now: () => now.getTime(),
-    };
-    const { Reconciler } = await vi.importActual<{
-      Reconciler: new (input: typeof options) => { pass: (signal: AbortSignal) => Promise<void> };
-    }>("../../../home-provisioner/src/reconcile.js");
-    const reconciler = new Reconciler(options);
-    const pass = () => reconciler.pass(new AbortController().signal);
-    const path = accountCloudComputerPath(id);
-    const read = () => http({ method: "GET", url: path, headers: account.headers });
-    const mutation = (action: string) =>
-      http({ method: "POST", url: `${path}/${action}`, headers: account.headers });
-    expect((await read()).json()).toMatchObject({ status: "preparing" });
-    // A create the provider refused (a 400) fails the computer, and pages at once (Q2); the next
-    // pass creates it.
-    createRefusal = new ProviderWriteRejected(new RemoteRequestError("Google Compute Engine", 400));
-    await pass();
-    expect(createRefusal).toBeUndefined();
-    expect(
-      (await cloud.watch(30 * 60_000)).filter(
-        (finding) => finding.event === "account.cloud_computer.not_ready",
-      ),
-    ).toEqual([
-      expect.objectContaining({ computerId: id, phase: "failed", code: "provider-failed" }),
-    ]);
-    await pass();
-    expect(records).toBe(true);
-    expect(kickBootstrap).not.toHaveBeenCalled();
-    expect((await complete(first!)).json()).toEqual({ completed: true });
-    await pass();
-    // Running is not ready: nobody can sign in until the Home is claimed for its Account.
-    expect((await read()).json()).toMatchObject({ status: "preparing" });
-    expect(kickBootstrap).toHaveBeenCalledOnce();
-    await expect(directory.listDeployments(account.id)).resolves.toEqual([]);
-    const home = fakeHome({ hostname: first!.hostname, boot: booted! });
-    expect(await claimer(home.fetch).runOnce()).toBe(1);
-    expect(claimErrors).toEqual([]);
-    expect(home.state.owner).toBe(account.id);
-    // Its address is its Opensteer's stable one, never the VM's own hostname.
-    expect((await read()).json()).toMatchObject({
-      status: "ready",
-      address: `https://connect-${identity.deploymentId.slice("dep_".length)}.connect.test.invalid`,
-      egress: "pending",
-    });
-    // Its owner's devices list it as a Mac is listed: routed, linked to their Account, reached at
-    // its Connect route once its Host turns Connect on.
-    await expect(directory.listDeployments(account.id)).resolves.toMatchObject([
-      {
-        id: identity.deploymentId,
-        reachability: "routed",
-        accountLink: { subject: account.id },
-        connectRoute: null,
-        authorityEnvelope: {
-          document: {
-            canonicalOrigin: `https://${first!.hostname}`,
-            deploymentShape: { kind: "personal" },
-          },
-        },
-      },
-    ]);
-    await expect(
-      database
-        .selectFrom("oauthClients")
-        .select(["clientId", "redirectUris", "userId"])
-        .where("clientId", "=", booted!.managedHome!.oidc.clientId)
-        .executeTakeFirst(),
-    ).resolves.toMatchObject({
-      redirectUris: [`https://${first!.hostname}/v1/auth/oidc/callback`],
-      userId: account.id,
-    });
-    expect(await claimer(home.fetch).runOnce()).toBe(0);
-    expect(records).toBe(true);
-    expect((await getDesired(id))?.observedIdentity).toEqual(identity);
-    expect((await boot(first!)).statusCode).toBe(401);
-    // Case a through the real provisioner: ready for 23 minutes, then a 26-second restart in
-    // which its discovery misses once. It read the desired state while the computer was still
-    // ready, so it judged its ten-minute deadline by the clock of the attempt before (V1). The
-    // account records that first report as booting and starts this outage's clocks: never failed,
-    // never a page, never a set-up failure on its owner's page.
-    const notReady = async () =>
-      (await cloud.watch(30 * 60_000)).filter(
-        ({ event }) => event === "account.cloud_computer.not_ready",
-      );
-    const clocks = () =>
-      database
-        .selectFrom("cloudComputers")
-        .select(["phase", "lastError", "readinessStartedAt", "downAt"])
-        .where("id", "=", id)
-        .executeTakeFirstOrThrow();
-    const logged = logs.length;
-    now = new Date(now.getTime() + 23 * 60_000);
-    discovers = false;
-    // And that first report is delivered twice: the second copy, judged against the attempt
-    // before this outage, changes nothing (P1).
-    duplicate = true;
-    await pass();
-    expect(duplicate).toBe(false);
-    expect(await clocks()).toEqual({
-      phase: "booting",
-      lastError: null,
-      readinessStartedAt: now,
-      downAt: now,
-    });
-    expect(await notReady()).toEqual([]);
-    expect((await read()).json()).not.toMatchObject({ status: "failed" });
-    now = new Date(now.getTime() + 26_000);
-    expect(await notReady()).toEqual([]);
-    discovers = true;
-    await pass();
-    expect(await clocks()).toMatchObject({ phase: "ready", downAt: null });
-    expect(await notReady()).toEqual([]);
-    expect(
-      logs
-        .slice(logged)
-        .filter(
-          (line) => line.includes("account.cloud_computer.setup_failed") && line.includes(id),
-        ),
-    ).toEqual([]);
-    // A copy of that first report arriving now, after the computer is ready again: it names an
-    // attempt that is over and changes nothing, and nothing pages thirty minutes on (Q1).
-    const firstNews = sent.find(
-      ({ lastError }) =>
-        lastError === "The Cloud Computer did not become ready before its deadline.",
-    )!;
-    expect(firstNews.judgedReadinessStartedAt).toBeDefined();
-    expect(await client.report(firstNews, new AbortController().signal)).toBe(true);
-    expect(await clocks()).toMatchObject({ phase: "ready", downAt: null });
-    now = new Date(now.getTime() + 30 * 60_000);
-    expect(await notReady()).toEqual([]);
-    expect((await read()).json()).toMatchObject({ status: "ready" });
-    // A second outage, and no pass between its first report and ten real minutes in: the deadline
-    // then names this outage's attempt, so it is sent though it reads like the stale one before,
-    // and it fails the computer and pages at ten minutes, not thirty (P1).
-    now = new Date(now.getTime() + 23 * 60_000);
-    discovers = false;
-    await pass();
-    expect(await clocks()).toMatchObject({ phase: "booting", readinessStartedAt: now });
-    now = new Date(now.getTime() + 10 * 60_000);
-    await pass();
-    expect(await clocks()).toMatchObject({
-      phase: "failed",
-      lastError: "The Cloud Computer did not become ready before its deadline.",
-    });
-    expect(await notReady()).toEqual([
-      expect.objectContaining({ computerId: id, phase: "failed", code: "readiness-timeout" }),
-    ]);
-    discovers = true;
-    await pass();
-    expect(await clocks()).toMatchObject({ phase: "ready", lastError: null });
-    // A provider read that failed (a 503) says nothing of the computer: nothing is reported, it
-    // stays ready, nothing pages, and its owner's page never says its set-up failed (P2).
-    findFails = new RemoteRequestError("Google Compute Engine", 503);
-    await pass();
-    expect(findFails).toBeUndefined();
-    expect(await clocks()).toMatchObject({ phase: "ready", lastError: null });
-    expect(await notReady()).toEqual([]);
-    expect((await read()).json()).toMatchObject({ status: "ready" });
-    // The firewall step every computer shares, refused (403) for the whole stack: the stack's
-    // problem, not this computer's, which is still read and reported as it is: ready, and
-    // nothing pages (Q3, Q4).
-    firewallRefused = true;
-    await pass();
-    expect(await clocks()).toMatchObject({ phase: "ready", lastError: null });
-    expect(await notReady()).toEqual([]);
-    // And while it stays refused, a machine that stopped is still reported, so its outage begins
-    // and the watch pages it by the ordinary clocks (Q4).
-    server = { ...server!, status: "off" };
-    discovers = false;
-    await pass();
-    expect(await clocks()).toMatchObject({ phase: "booting", downAt: now });
-    now = new Date(now.getTime() + 31 * 60_000);
-    expect(await notReady()).toEqual([
-      expect.objectContaining({ computerId: id, phase: "booting" }),
-    ]);
-    firewallRefused = false;
-    discovers = true;
-    await pass();
-    expect(await clocks()).toMatchObject({ phase: "ready", lastError: null });
-    // Evidence of a terminal state still fails it, and pages at once.
-    newerGeneration = true;
-    await pass();
-    expect(await clocks()).toMatchObject({
-      phase: "failed",
-      lastError: "The provider has a newer Cloud Computer generation.",
-    });
-    expect(await notReady()).toEqual([
-      expect.objectContaining({ computerId: id, phase: "failed", code: "newer-generation" }),
-    ]);
-    newerGeneration = false;
-    await pass();
-    expect((await read()).json()).toMatchObject({ status: "ready" });
-    expect((await mutation("suspend")).statusCode).toBe(200);
-    expect((await mutation("resume")).statusCode).toBe(200);
-    await pass();
-    expect((await read()).json()).toMatchObject({ status: "ready" });
-    expect((await mutation("suspend")).statusCode).toBe(200);
-    await pass();
-    expect(server?.status).toBe("off");
-    expect(records).toBe(false);
-    expect((await read()).json()).toMatchObject({
-      status: "suspended",
-      reason: "You suspended this Cloud Computer.",
-    });
-    expect((await mutation("resume")).statusCode).toBe(200);
-    await pass();
-    expect((await read()).json()).toMatchObject({ status: "ready" });
-    expect(
-      (
-        await http({
-          method: "POST",
-          url: accountCloudComputerBillingPortalPath,
-          headers: account.headers,
-        })
-      ).json(),
-    ).toEqual({ url: portalUrl });
-    expect(stripe.portal).toHaveBeenCalledOnce();
-    const [customer, returnUrl, configuration] = stripe.portal.mock.calls[0]!;
-    expect(configuration).toBe("bpc_cloud");
-    expect(customer).toBe(order.customer);
-    expect(returnUrl).toBeUndefined();
-    expect(
-      (
-        await http({
-          method: "DELETE",
-          url: path,
-          headers: account.headers,
-          payload: { confirmation: id },
-        })
-      ).statusCode,
-    ).toBe(400);
-    expect(
-      (
-        await http({
-          method: "DELETE",
-          url: path,
-          headers: account.headers,
-          payload: { confirmation: cloudComputerDeleteConfirmation(id) },
-        })
-      ).statusCode,
-    ).toBe(200);
-    expect((await getDesired(id))?.state).toBe("deleted");
-    await pass();
-    expect(server).toBeUndefined();
-    expect(records).toBe(false);
-    expect(await getDesired(id)).toBeUndefined();
-    expect((await read()).json()).toMatchObject({ status: "deleted" });
-    // A deleted Cloud Computer leaves no listing and no sign-in client behind.
-    await expect(directory.listDeployments(account.id)).resolves.toEqual([]);
-    await expect(
-      database
-        .selectFrom("oauthClients")
-        .select("clientId")
-        .where("clientId", "=", booted!.managedHome!.oidc.clientId)
-        .execute(),
-    ).resolves.toEqual([]);
-    expect(
-      (
-        await database
-          .selectFrom("cloudComputers")
-          .select("tombstonedAt")
-          .where("id", "=", id)
-          .executeTakeFirst()
-      )?.tombstonedAt,
-    ).toBeInstanceOf(Date);
-
-    // A new purchase while the shared firewall step is refused: no machine can be created for
-    // it, so it is reported provisioning, fails at its ten-minute deadline and pages (Q4).
-    const next = await buy();
-    firewallRefused = true;
-    await pass();
-    const phaseOf = async () =>
-      await database
-        .selectFrom("cloudComputers")
-        .select(["phase", "lastError"])
-        .where("id", "=", next.id)
-        .executeTakeFirstOrThrow();
-    expect(await phaseOf()).toEqual({ phase: "provisioning", lastError: null });
-    expect(server).toBeUndefined();
-    now = new Date(now.getTime() + 10 * 60_000);
-    await pass();
-    expect(await phaseOf()).toEqual({
-      phase: "failed",
-      lastError: "The Cloud Computer did not become ready before its deadline.",
-    });
-    expect(
-      (await cloud.watch(30 * 60_000)).filter(
-        (finding) => finding.event === "account.cloud_computer.not_ready",
-      ),
-    ).toEqual([
-      expect.objectContaining({
-        computerId: next.id,
-        phase: "failed",
-        code: "readiness-timeout",
-      }),
-    ]);
   });
 
   it("replays checkout requests and events, fences one live computer and honors billing without undoing manual suspension", async () => {
@@ -1390,7 +390,7 @@ integration("Cloud Computer Account service", () => {
     expect(denied.body).not.toContain(initial.bootstrapToken!);
     expect((await boot(initial)).statusCode).toBe(401);
     expect((await report(initial)).json()).toEqual({ recorded: false });
-    now = new Date(now.getTime() + 21 * 60_000);
+    fixture.now = new Date(fixture.now.getTime() + 21 * 60_000);
     expect(await cloud.lease(lease, true, "10.40.0.0/20")).toBe(true);
     expect((await getDesired(id))?.bootstrapToken).toBe(initial.bootstrapToken);
     await cloud.mutate(id, "reissue");
@@ -1430,17 +430,17 @@ integration("Cloud Computer Account service", () => {
     // Down again 50 ms after it became ready: the provisioner's deadline clock starts again with
     // this outage, never kept from the attempt before it. The watch's outage starts now; its run
     // of outages is the one the reissue began, 50 ms ago, since it was ready only 50 ms between.
-    const reissuedAt = now;
-    now = new Date(now.getTime() + 50);
+    const reissuedAt = fixture.now;
+    fixture.now = new Date(fixture.now.getTime() + 50);
     expect((await report(pinned, { phase: "booting" })).json()).toEqual({ recorded: true });
-    expect((await getDesired(id))?.readinessStartedAt).toBe(now.toISOString());
+    expect((await getDesired(id))?.readinessStartedAt).toBe(fixture.now.toISOString());
     expect(
       await database
         .selectFrom("cloudComputers")
         .select(["downAt", "unstableSince"])
         .where("id", "=", id)
         .executeTakeFirstOrThrow(),
-    ).toEqual({ downAt: now, unstableSince: reissuedAt });
+    ).toEqual({ downAt: fixture.now, unstableSince: reissuedAt });
     expect((await getDesired(id))?.observedIdentity).toEqual(identity);
 
     await expect(cloud.mutate(id, "reissue")).rejects.toThrow("still working cannot be reissued");
@@ -1479,7 +479,7 @@ integration("Cloud Computer Account service", () => {
     // Its backoff elapses (moved, not waited for: the assertion is signed at the real time).
     await database
       .updateTable("cloudComputers")
-      .set({ claimNextAt: new Date(now.getTime() - 1) })
+      .set({ claimNextAt: new Date(fixture.now.getTime() - 1) })
       .where("id", "=", id)
       .execute();
     expect(await claimer(home.fetch).runOnce()).toBe(1);
@@ -1523,7 +523,7 @@ integration("Cloud Computer Account service", () => {
     });
     await database
       .updateTable("cloudComputers")
-      .set({ readinessStartedAt: new Date(now.getTime() - 61 * 60_000) })
+      .set({ readinessStartedAt: new Date(fixture.now.getTime() - 61 * 60_000) })
       .where("id", "=", id)
       .executeTakeFirstOrThrow();
     expect(await runCloudComputerOperator(cloud, ["claim-retry", id])).toEqual({ queued: true });
@@ -1533,7 +533,7 @@ integration("Cloud Computer Account service", () => {
     expect(await runCloudComputerOperator(cloud, ["show", id])).toMatchObject({
       claim: { error: null, receiptAt: expect.any(Date) },
       generation: computer.generation,
-      readinessStartedAt: now,
+      readinessStartedAt: fixture.now,
     });
     await expect(runCloudComputerOperator(cloud, ["claim-retry", id])).rejects.toThrow(
       "no eligible failed claim",
@@ -1672,7 +672,7 @@ integration("Cloud Computer Account service", () => {
         .statusCode,
     ).toBe(404);
     // A stale cloud_computers.last_backup_at value is ignored by both views and watch.
-    const staleLegacy = new Date(now.getTime() - 10_000);
+    const staleLegacy = new Date(fixture.now.getTime() - 10_000);
     await sql`update public.cloud_computers set last_backup_at = ${staleLegacy} where id = ${id}`.execute(
       database,
     );
@@ -1687,14 +687,14 @@ integration("Cloud Computer Account service", () => {
         wrapped_key, manifest, size_bytes, created_at, completed_at
       ) values (
         ${backupId}, ${depId}, ${account.id}, 1, ${randomUUID()}, false, 'completed',
-        ${`backups/${backupId}`}, null, 'wrapped-test-key', '{}'::jsonb, 64, ${now}, ${now}
+        ${`backups/${backupId}`}, null, 'wrapped-test-key', '{}'::jsonb, 64, ${fixture.now}, ${fixture.now}
       )
     `.execute(database);
     expect((await read()).json()).not.toHaveProperty("lastBackupAt");
     expect(
       JSON.stringify((await requestAs(account, "GET", accountCloudComputersPath)).json()),
     ).not.toContain("lastBackupAt");
-    now = new Date(now.getTime() + 37 * 60 * 60_000);
+    fixture.now = new Date(fixture.now.getTime() + 37 * 60 * 60_000);
     expect(JSON.stringify(await cloud.watch(30 * 60_000))).not.toContain("backup_overdue");
   });
 
@@ -1746,7 +746,7 @@ integration("Cloud Computer Account service", () => {
       portalOrigin,
       cipher,
       stripe,
-      now: () => now,
+      now: () => fixture.now,
       backupKeyVault: vault,
       purgeBackupStep: purge,
     });
@@ -1788,17 +788,18 @@ integration("Cloud Computer Account service", () => {
         {
           code: "stop.unconfirmed",
           count: 2,
-          firstSeenAt: reportTime(now),
-          lastSeenAt: reportTime(now),
+          firstSeenAt: reportTime(fixture.now),
+          lastSeenAt: reportTime(fixture.now),
           fields: {},
         },
       ],
     };
-    const send = (payload: unknown, credentials = oidc) =>
+    const send = (payload: unknown, credentials = oidc, source = "198.51.100.1") =>
       http({
         method: "POST",
         url: cloudComputerHealthPath(id),
         headers: {
+          "x-forwarded-for": source,
           authorization: `Basic ${Buffer.from(`${credentials.clientId}:${credentials.clientSecret}`).toString("base64")}`,
         },
         payload,
@@ -1808,25 +809,32 @@ integration("Cloud Computer Account service", () => {
     // Only a booted Home, with its own credentials, and only the fixed schema.
     expect((await send(report)).statusCode).toBe(401);
     expect((await complete(current)).statusCode).toBe(200);
-    expect(
-      (await send(report, { ...oidc, clientSecret: `ocs_${"x".repeat(43)}` })).statusCode,
-    ).toBe(401);
+    const transactions = vi.spyOn(database, "transaction");
+    const wrong = { ...oidc, clientSecret: `ocs_${"x".repeat(43)}` };
+    try {
+      for (let n = 0; n < 20; n++)
+        expect((await send(report, wrong, "198.51.100.2")).statusCode).toBe(401);
+      expect((await send(report, wrong, "198.51.100.2")).statusCode).toBe(429);
+      expect(transactions).not.toHaveBeenCalled();
+    } finally {
+      transactions.mockRestore();
+    }
     for (const bad of [
       { ...report, note: "https://example.com/a-private-page" },
       { ...report, home: "server" },
       { ...report, version: "1.0.0-person.example.com" },
-      { ...report, problems: [{ ...report.problems[0], firstSeenAt: now.toISOString() }] },
+      { ...report, problems: [{ ...report.problems[0], firstSeenAt: fixture.now.toISOString() }] },
       { ...report, problems: [{ ...report.problems[0], fields: { detail: "Bearer TOKEN" } }] },
     ])
       expect((await send(bad)).statusCode).toBe(400);
     expect(await show()).toBeNull();
     expect((await send(report)).statusCode).toBe(204);
-    expect(await show()).toEqual({ receivedAt: now, report });
+    expect(await show()).toEqual({ receivedAt: fixture.now, report });
     // The next report replaces it; nothing older is kept.
-    now = new Date(now.getTime() + 15 * 60_000);
+    fixture.now = new Date(fixture.now.getTime() + 15 * 60_000);
     const later = { ...report, services: { host: "healthy", runner: "healthy" }, problems: [] };
     expect((await send(later)).statusCode).toBe(204);
-    expect(await show()).toEqual({ receivedAt: now, report: later });
+    expect(await show()).toEqual({ receivedAt: fixture.now, report: later });
     expect(await database.selectFrom("cloudComputerHealth").select("computerId").execute()).toEqual(
       [{ computerId: id }],
     );
@@ -1838,10 +846,10 @@ integration("Cloud Computer Account service", () => {
     // Ready and claimed, then an hour with no report: the watch says so.
     await database
       .updateTable("cloudComputers")
-      .set({ phase: "ready", bootstrapReceiptAt: now })
+      .set({ phase: "ready", bootstrapReceiptAt: fixture.now })
       .where("id", "=", id)
       .execute();
-    now = new Date(now.getTime() + 61 * 60_000);
+    fixture.now = new Date(fixture.now.getTime() + 61 * 60_000);
     expect(
       (await cloud.watch(30 * 60_000)).filter(
         ({ event }) => event === "account.cloud_computer.report_missing",
@@ -1933,7 +941,7 @@ integration("Cloud Computer Account service", () => {
       expired: false,
     });
     await expect(run("lease-release", lease)).rejects.toThrow("expired lease");
-    now = new Date(now.getTime() + 10 * 60_000 + 1);
+    fixture.now = new Date(fixture.now.getTime() + 10 * 60_000 + 1);
     expect(await run("lease-show")).toMatchObject({ holder: lease, expired: true });
     await expect(run("lease-release", randomUUID())).rejects.toThrow("expired lease");
     expect(await run("lease-release", lease)).toEqual({ released: true });
@@ -1988,7 +996,7 @@ integration("Cloud Computer Account service", () => {
   it("reconciles a subscription and reports findings with one pooled connection", async () => {
     const { id } = await buy();
     stripe.subscription.mockClear();
-    const billing = new CloudComputerStore(other, cloudOptions);
+    const billing = createBillingStore();
     const onError = vi.fn();
     const onFinding = vi.fn();
     await expect(
@@ -2006,7 +1014,7 @@ integration("Cloud Computer Account service", () => {
     const findings = async (event: string) =>
       (await cloud.watch(30 * 60_000)).filter((finding) => finding.event === event);
     expect(await findings("account.cloud_computer.not_ready")).toEqual([]);
-    now = new Date(now.getTime() + 31 * 60_000);
+    fixture.now = new Date(fixture.now.getTime() + 31 * 60_000);
     expect(await findings("account.cloud_computer.not_ready")).toEqual([
       expect.objectContaining({ computerId: id, phase: "provisioning", minutes: 31 }),
     ]);
@@ -2049,8 +1057,8 @@ integration("Cloud Computer Account service", () => {
         phase: "ready",
         lastError: null,
         deploymentId: watchedDep.host.deploymentId,
-        bootstrapReceiptAt: now,
-        bootCompletedAt: now,
+        bootstrapReceiptAt: fixture.now,
+        bootCompletedAt: fixture.now,
       })
       .where("id", "=", id)
       .execute();
@@ -2064,11 +1072,11 @@ integration("Cloud Computer Account service", () => {
     // limit passes it is a person who pays and has no working computer (R2).
     await database
       .updateTable("cloudComputers")
-      .set({ phase: "booting", readinessStartedAt: now })
+      .set({ phase: "booting", readinessStartedAt: fixture.now })
       .where("id", "=", id)
       .execute();
     expect(await findings("account.cloud_computer.not_ready")).toEqual([]);
-    now = new Date(now.getTime() + 31 * 60_000);
+    fixture.now = new Date(fixture.now.getTime() + 31 * 60_000);
     expect(await findings("account.cloud_computer.not_ready")).toEqual([
       { event: "account.cloud_computer.not_ready", computerId: id, phase: "booting", minutes: 31 },
     ]);
@@ -2078,7 +1086,7 @@ integration("Cloud Computer Account service", () => {
     const { id } = await buy();
     await database
       .updateTable("cloudComputers")
-      .set({ bootCompletedAt: now, bootstrapReceiptAt: now })
+      .set({ bootCompletedAt: fixture.now, bootstrapReceiptAt: fixture.now })
       .where("id", "=", id)
       .execute();
     const takeLease = () =>
@@ -2112,7 +1120,7 @@ integration("Cloud Computer Account service", () => {
         ({ event }) => event === "account.cloud_computer.not_ready",
       );
     const later = (ms: number) => {
-      now = new Date(now.getTime() + ms);
+      fixture.now = new Date(fixture.now.getTime() + ms);
     };
     // A slow first set-up: ready ten minutes after its clock began.
     later(10 * 60_000);
@@ -2162,7 +1170,7 @@ integration("Cloud Computer Account service", () => {
       const bought = await buy();
       await database
         .updateTable("cloudComputers")
-        .set({ bootCompletedAt: now, bootstrapReceiptAt: now })
+        .set({ bootCompletedAt: fixture.now, bootstrapReceiptAt: fixture.now })
         .where("id", "=", bought.id)
         .execute();
       expect((await takeLease()).statusCode).toBe(200);
@@ -2172,14 +1180,14 @@ integration("Cloud Computer Account service", () => {
       return bought;
     };
     const resumed = await working();
-    now = new Date(now.getTime() + 60 * 60_000);
+    fixture.now = new Date(fixture.now.getTime() + 60 * 60_000);
     expect(await notReady()).toEqual([]);
     // A Resume puts it back to provisioning; the provisioner never reports it again (it is down,
     // or it lost it).
     await cloud.mutate(resumed.id, "suspend", resumed.account.id);
     await cloud.mutate(resumed.id, "resume", resumed.account.id);
     expect(await notReady()).toEqual([]);
-    now = new Date(now.getTime() + 31 * 60_000);
+    fixture.now = new Date(fixture.now.getTime() + 31 * 60_000);
     expect(await notReady()).toEqual([
       expect.objectContaining({ computerId: resumed.id, phase: "provisioning" }),
     ]);
@@ -2190,7 +1198,7 @@ integration("Cloud Computer Account service", () => {
     // Up and claimed, as after its first set-up.
     await database
       .updateTable("cloudComputers")
-      .set({ bootCompletedAt: now, bootstrapReceiptAt: now })
+      .set({ bootCompletedAt: fixture.now, bootstrapReceiptAt: fixture.now })
       .where("id", "=", id)
       .execute();
     const takeLease = () =>
@@ -2228,23 +1236,23 @@ integration("Cloud Computer Account service", () => {
     const pages: number[] = [];
     for (let minute = 0; minute < 60; minute += 10) {
       await flap("booting");
-      now = new Date(now.getTime() + 3 * 60_000);
+      fixture.now = new Date(fixture.now.getTime() + 3 * 60_000);
       if ((await notReady()).length) pages.push(minute + 3);
       await flap("ready");
-      now = new Date(now.getTime() + 7 * 60_000);
+      fixture.now = new Date(fixture.now.getTime() + 7 * 60_000);
     }
     await flap("booting");
-    now = new Date(now.getTime() + 3 * 60_000);
+    fixture.now = new Date(fixture.now.getTime() + 3 * 60_000);
     if ((await notReady()).length) pages.push(63);
     // Its first outage began at minute 0, so from minute 33 on, each time it is down, it pages.
     expect(pages).toEqual([33, 43, 53, 63]);
     // Up again for the whole limit, then down: a fresh outage, with a fresh clock.
     await flap("ready");
-    now = new Date(now.getTime() + 30 * 60_000);
+    fixture.now = new Date(fixture.now.getTime() + 30 * 60_000);
     await flap("booting");
-    now = new Date(now.getTime() + 29 * 60_000);
+    fixture.now = new Date(fixture.now.getTime() + 29 * 60_000);
     expect(await notReady()).toEqual([]);
-    now = new Date(now.getTime() + 60_000);
+    fixture.now = new Date(fixture.now.getTime() + 60_000);
     expect(await notReady()).toEqual([
       expect.objectContaining({ computerId: id, phase: "booting", minutes: 30 }),
     ]);
@@ -2253,7 +1261,7 @@ integration("Cloud Computer Account service", () => {
   it("pages by the two clocks, case by case (the fourth look's cases a to h)", async () => {
     const minutes = (count: number) => count * 60_000;
     const later = (ms: number) => {
-      now = new Date(now.getTime() + ms);
+      fixture.now = new Date(fixture.now.getTime() + ms);
     };
     const deadline = "The Cloud Computer did not become ready before its deadline.";
     // One backup target for each computer below, beside the two every test has.
@@ -2271,8 +1279,8 @@ integration("Cloud Computer Account service", () => {
       await database
         .updateTable("cloudComputers")
         .set({
-          bootCompletedAt: now,
-          bootstrapReceiptAt: claimed ? now : null,
+          bootCompletedAt: fixture.now,
+          bootstrapReceiptAt: claimed ? fixture.now : null,
         })
         .where("id", "=", id)
         .execute();
@@ -2427,7 +1435,7 @@ integration("Cloud Computer Account service", () => {
     await to(deleting, "booting");
     await database
       .updateTable("cloudComputers")
-      .set({ deletionRequestedAt: now })
+      .set({ deletionRequestedAt: fixture.now })
       .where("id", "=", deleting)
       .execute();
     const unpaid = await working();
@@ -2709,7 +1717,7 @@ integration("Cloud Computer Account service", () => {
       state: "active",
     });
     const same = CloudComputerBootResponseSchema.parse((await boot(first)).json());
-    expect(same.backup).toEqual(config.backup);
+    expect(same).toMatchObject({ backup: config.backup });
   });
 
   it("keeps capacity while a Checkout create is in flight and reuses the original Stripe parameters", async () => {
@@ -2727,7 +1735,7 @@ integration("Cloud Computer Account service", () => {
     });
     await entered.promise;
     try {
-      now = new Date(now.getTime() + 60_001);
+      fixture.now = new Date(fixture.now.getTime() + 60_001);
       const competing = await requestAs(account, "POST", accountCloudComputerCheckoutPath, {
         requestId: randomUUID(),
       });
@@ -2782,7 +1790,7 @@ integration("Cloud Computer Account service", () => {
     await database
       .updateTable("users")
       .where("id", "=", account.id)
-      .set({ deletionFencedUntil: new Date(now.getTime() + 60_001) })
+      .set({ deletionFencedUntil: new Date(fixture.now.getTime() + 60_001) })
       .executeTakeFirst();
     expect(
       (await webhook("checkout.session.completed", order.session, "evt_fenced")).statusCode,
@@ -2811,7 +1819,7 @@ integration("Cloud Computer Account service", () => {
         },
       ],
     });
-    now = new Date(now.getTime() + 60_002);
+    fixture.now = new Date(fixture.now.getTime() + 60_002);
     expect(await runCloudComputerOperator(cloud, ["billing-reconcile"])).toEqual({
       ran: true,
       errors: [],
@@ -2985,7 +1993,7 @@ integration("Cloud Computer Account service", () => {
       200,
     );
     expect(stripe.refundCheckout).not.toHaveBeenCalled();
-    now = new Date(now.getTime() + 15 * 60_000 + 1);
+    fixture.now = new Date(fixture.now.getTime() + 15 * 60_000 + 1);
     await cloud.reconcileBilling(() => {
       throw new Error("unexpected billing failure");
     });
@@ -3031,253 +2039,6 @@ integration("Cloud Computer Account service", () => {
         .where("checkoutKey", "is not", null)
         .execute(),
     ).toEqual([]);
-  });
-
-  async function liveReconciler(input: {
-    id: CloudComputerDesired["id"];
-    holder?: string;
-    server?: FakeVm;
-    invalidDiscovery?: boolean;
-    unreachableDiscovery?: boolean;
-    interceptCheck?: (check: CloudComputerCheck, reply: Promise<boolean>) => Promise<boolean>;
-  }) {
-    const { accountClient } = await vi.importActual<{
-      accountClient(
-        origin: URL,
-        token: () => Promise<string>,
-        http: { timeoutMs: number },
-        holder: string,
-        provider?: "google",
-        poolNetwork?: string,
-      ): { check(id: string, check: CloudComputerCheck, signal: AbortSignal): Promise<boolean> };
-    }>("../../../home-provisioner/src/account.js");
-    const { discoverHome } = await vi.importActual<{
-      discoverHome(http: { timeoutMs: number; fetch: typeof fetch }): () => Promise<unknown>;
-    }>("../../../home-provisioner/src/discovery.js");
-    const machine = { server: input.server, previous: undefined as FakeVm | undefined };
-    const provider = {
-      ensureFirewall: async () => 1,
-      ensureFirewallAttached: async () => true,
-      listManaged: async () => [],
-      find: async (id: string) =>
-        id === input.id ? [machine.server, machine.previous].filter(Boolean) : [],
-      create: vi.fn(
-        async (
-          { generation }: { generation: number },
-          _signal: AbortSignal,
-          check?: () => Promise<void>,
-        ) => {
-          await check?.();
-          return (machine.server = vm(generation, "off"));
-        },
-      ),
-      describe: async (id: number) =>
-        [machine.server, machine.previous].find((server) => server?.id === id),
-      powerOn: vi.fn(async (_id: number, _signal: AbortSignal, check?: () => Promise<void>) => {
-        await check?.();
-        machine.server = { ...machine.server!, status: "running" };
-      }),
-      powerOff: vi.fn(async (id: number) => {
-        if (machine.server && machine.server.id === id)
-          machine.server = { ...machine.server, status: "off" };
-        if (machine.previous && machine.previous.id === id)
-          machine.previous = { ...machine.previous, status: "off" };
-      }),
-      delete: vi.fn(async (id: number) => {
-        if (machine.server?.id === id) machine.server = undefined;
-        if (machine.previous?.id === id) machine.previous = undefined;
-      }),
-    };
-    const dnsState = { token: undefined as string | undefined, published: false };
-    const dns = {
-      listManaged: async () => [],
-      observeWrites: async () => (dnsState.token ? [dnsState.token] : []),
-      ensureRecords: vi.fn(
-        async (
-          _host: string,
-          _addresses: object,
-          _signal: AbortSignal,
-          _check?: () => Promise<void>,
-          publish?: (type: "A", send: (token: string) => Promise<void>) => Promise<void>,
-        ) => {
-          await publish?.("A", async (token) => {
-            dnsState.token = token;
-            dnsState.published = true;
-          });
-        },
-      ),
-      removeRecords: vi.fn(
-        async (
-          _host: string,
-          _signal: AbortSignal,
-          _check?: () => Promise<void>,
-          observed?: (token: string) => Promise<void>,
-        ) => {
-          if (dnsState.token) await observed?.(dnsState.token);
-          dnsState.token = undefined;
-          dnsState.published = false;
-        },
-      ),
-    };
-    const options = {
-      account: accountClient(
-        listener,
-        async () => provisionerToken,
-        { timeoutMs: 5000 },
-        input.holder ?? lease,
-        undefined,
-        "10.40.0.0/20",
-      ),
-      provider,
-      dns,
-      discover:
-        input.invalidDiscovery || input.unreachableDiscovery
-          ? discoverHome({
-              timeoutMs: 5000,
-              fetch: async () =>
-                input.unreachableDiscovery
-                  ? new Response(null, { status: 503 })
-                  : Response.json({ kind: "personal", authority: {} }),
-            })
-          : async () => identity,
-      accountOrigin: publicOrigin,
-      image: "image",
-      defaultRegion: "us-central1-a",
-      defaultServerType: "e2-standard-4",
-      concurrency: 1,
-      readinessTimeoutMs: 20 * 60_000,
-      now: () => now.getTime(),
-    };
-    const { Reconciler } = await vi.importActual<{
-      Reconciler: new (input: typeof options) => { pass(signal: AbortSignal): Promise<void> };
-    }>("../../../home-provisioner/src/reconcile.js");
-    function pass(holder = input.holder ?? lease) {
-      const client = accountClient(
-        listener,
-        async () => provisionerToken,
-        { timeoutMs: 5000 },
-        holder,
-        undefined,
-        "10.40.0.0/20",
-      );
-      const account = input.interceptCheck
-        ? {
-            ...client,
-            check: (id: string, check: CloudComputerCheck, signal: AbortSignal) =>
-              input.interceptCheck!(check, client.check(id, check, signal)),
-          }
-        : client;
-      return new Reconciler({ ...options, account }).pass(AbortSignal.timeout(8000));
-    }
-    return { pass, machine, provider, dns, dnsState };
-  }
-
-  type FakeVm = ReturnType<typeof vm>;
-  function vm(generation: number, status: "off" | "running") {
-    return { id: 6 + generation, generation, status, ipv4: "192.0.2.7", ipv6: null, firewalls: [] };
-  }
-
-  it.each(["create", "dns-a"] as const)(
-    "keeps pools reserved when a journaled %s lands after the lease changes",
-    async (kind) => {
-      const { id, account } = await buy();
-      const harness = await liveReconciler({
-        id,
-        ...(kind === "dns-a" ? { server: vm(1, "running") } : {}),
-      });
-      const dispatched = Promise.withResolvers<void>();
-      const deliver = Promise.withResolvers<void>();
-      if (kind === "create") {
-        harness.provider.create.mockImplementationOnce(async ({ generation }, _signal, check) => {
-          await check?.();
-          dispatched.resolve();
-          await deliver.promise;
-          return (harness.machine.server = vm(generation, "off"));
-        });
-      } else {
-        harness.dns.ensureRecords.mockImplementationOnce(
-          async (_host, _addresses, _signal, check, publish) => {
-            await check?.();
-            await publish?.("A", async (token) => {
-              dispatched.resolve();
-              await deliver.promise;
-              harness.dnsState.token = token;
-              harness.dnsState.published = true;
-            });
-          },
-        );
-      }
-      const old = harness.pass().catch((error: unknown) => error);
-      await dispatched.promise;
-      const holder = randomUUID();
-      try {
-        const journaled = await getDesired(id);
-        expect(journaled?.pendingProviderWrites).toMatchObject([{ kind, generation: 1 }]);
-        expect(
-          (
-            await requestAs(account, "DELETE", accountCloudComputerPath(id), {
-              confirmation: cloudComputerDeleteConfirmation(id),
-            })
-          ).statusCode,
-        ).toBe(200);
-        now = new Date(now.getTime() + 11 * 60_000);
-        await harness.pass(holder);
-        const premature = await database
-          .selectFrom("cloudComputers")
-          .select(["phase", "tombstonedAt"])
-          .where("id", "=", id)
-          .executeTakeFirstOrThrow();
-        expect(premature).toEqual({ phase: "deleting", tombstonedAt: null });
-        expect((await cloud.listBackupTargets()).some((entry) => entry.computerId === id)).toBe(
-          true,
-        );
-      } finally {
-        deliver.resolve();
-        await old;
-      }
-      await harness.pass(holder);
-      expect(harness.machine.server).toBeUndefined();
-      expect(harness.dnsState.published).toBe(false);
-      expect((await cloud.listBackupTargets()).some((entry) => entry.needsRotation)).toBe(true);
-    },
-  );
-
-  it("powers off a suspended Home even when withdrawing DNS fails", async () => {
-    const { id, account } = await buy();
-    const harness = await liveReconciler({ id, server: vm(1, "running") });
-    harness.dnsState.published = true;
-    harness.dns.removeRecords.mockRejectedValueOnce(new Error("Cloudflare unavailable"));
-    expect(
-      (await requestAs(account, "POST", `${accountCloudComputerPath(id)}/suspend`)).statusCode,
-    ).toBe(200);
-    await harness.pass();
-    expect(harness.machine.server?.status).toBe("off");
-    expect(harness.dnsState.published).toBe(true);
-    await harness.pass();
-    expect(harness.dnsState.published).toBe(false);
-  });
-
-  it("withdraws DNS for an invalid discovery response at the pinned address", async () => {
-    const { id, account } = await buy();
-    const computer = (await getDesired(id))!;
-    await bootable(computer);
-    expect((await complete(computer)).statusCode).toBe(200);
-    const harness = await liveReconciler({ id, server: vm(1, "running"), invalidDiscovery: true });
-    harness.dnsState.published = true;
-    await harness.pass();
-    expect(harness.dnsState.published).toBe(false);
-    expect(harness.dns.ensureRecords).not.toHaveBeenCalled();
-    expect((await requestAs(account, "GET", accountCloudComputerPath(id))).json()).toMatchObject({
-      status: "needs_attention",
-    });
-    const unreachable = await liveReconciler({
-      id,
-      server: vm(1, "running"),
-      unreachableDiscovery: true,
-    });
-    await unreachable.pass();
-    expect(unreachable.dns.ensureRecords).not.toHaveBeenCalled();
-    expect((await getDesired(id))?.dnsQuarantined).toBe(true);
   });
 
   it("returns all desired rows through the listener's cursor pages", async () => {
@@ -3510,7 +2271,7 @@ integration("Cloud Computer Account service", () => {
           activeHostInstanceId: createId("hostInstance"),
           authorityEnvelope: null,
           canonicalOrigin: `https://mac-${randomUUID()}.test.invalid`,
-          createdAt: now,
+          createdAt: fixture.now,
           directoryGeneration: 1,
           hostKeyFingerprint: HostKeyFingerprintSchema.parse(
             `sha256:${createHash("sha256").update(randomUUID()).digest("base64url")}`,
@@ -3521,16 +2282,18 @@ integration("Cloud Computer Account service", () => {
           name: "This Mac",
           oidcClientId: null,
           ownerAccountId: accountId,
-          updatedAt: now,
+          updatedAt: fixture.now,
           mainComputerKind: "mac",
           mainComputerName: "This Mac",
-          mainComputerSeenAt: now,
+          mainComputerSeenAt: fixture.now,
         })
         .execute();
       return id;
     };
     const slots = (accountId: ControlPlaneAccountId) =>
-      database.transaction().execute((tx) => accountOpensteerSlots(tx, accountId, { now }));
+      database
+        .transaction()
+        .execute((tx) => accountOpensteerSlots(tx, accountId, { now: fixture.now }));
     const startCheckout = (account: Awaited<ReturnType<typeof createAccount>>, requestId: string) =>
       requestAs(account, "POST", accountCloudComputerCheckoutPath, { requestId });
     /** Boots and claims a bought Cloud Computer, which lists its Deployment for the owner. */
@@ -3710,7 +2473,7 @@ integration("Cloud Computer Account service", () => {
       // The Mac is lost; its owner chooses "Start new".
       await database
         .updateTable("deployments")
-        .set({ leaseExpiresAt: new Date(now.getTime() - 1_000) })
+        .set({ leaseExpiresAt: new Date(fixture.now.getTime() - 1_000) })
         .where("id", "=", mac)
         .execute();
       const abandoned = await requestAs(account, "POST", accountDeploymentAbandonPath(mac));
@@ -3828,7 +2591,7 @@ integration("Cloud Computer Account service", () => {
         method: "POST",
         url: hostTransferCompletePath(transferId),
         payload: {
-          ...completionRequest(claimed, cloudHost, { issuedAt: now }),
+          ...completionRequest(claimed, cloudHost, { issuedAt: fixture.now }),
           mainComputer: { kind: "cloud-computer", name: "Cloud Computer" },
         },
       });
@@ -3934,7 +2697,7 @@ integration("Cloud Computer Account service", () => {
         payload: completionRequest(
           macClaimResp.json() as Parameters<typeof completionRequest>[0],
           nextMacHost,
-          { issuedAt: now },
+          { issuedAt: fixture.now },
         ),
       });
       expect(backToMac.statusCode).toBe(200);
@@ -4260,7 +3023,7 @@ integration("Cloud Computer Account service", () => {
         method: "POST",
         url: hostTransferCompletePath(first.transferId),
         payload: {
-          ...completionRequest(first.claim, cloudHost, { issuedAt: now }),
+          ...completionRequest(first.claim, cloudHost, { issuedAt: fixture.now }),
           mainComputer: { kind: "cloud-computer", name: "Cloud Computer" },
         },
       });
@@ -4277,7 +3040,7 @@ integration("Cloud Computer Account service", () => {
         method: "POST",
         url: hostTransferCompletePath(first.transferId),
         payload: {
-          ...completionRequest(first.claim, cloudHost, { issuedAt: now }),
+          ...completionRequest(first.claim, cloudHost, { issuedAt: fixture.now }),
           mainComputer: { kind: "cloud-computer", name: "Cloud Computer" },
         },
       });
@@ -4301,7 +3064,7 @@ integration("Cloud Computer Account service", () => {
         method: "POST",
         url: hostTransferCompletePath(first.transferId),
         payload: {
-          ...completionRequest(first.claim, cloudHost, { issuedAt: now }),
+          ...completionRequest(first.claim, cloudHost, { issuedAt: fixture.now }),
           mainComputer: { kind: "cloud-computer", name: "Cloud Computer" },
         },
       });
@@ -4345,7 +3108,7 @@ integration("Cloud Computer Account service", () => {
       const deploymentId = DeploymentIdSchema.parse(computerRow.deploymentId);
 
       // Billing lapses: computer is suspended and exposes its 30-day keep-until date.
-      const lapsedAt = now;
+      const lapsedAt = fixture.now;
       subscriptions.set(stripeSubscriptionId, {
         ...subscriptions.get(stripeSubscriptionId)!,
         status: "past_due",
@@ -4364,7 +3127,9 @@ integration("Cloud Computer Account service", () => {
       ]);
 
       // Day 29: still kept.
-      now = new Date(lapsedAt.getTime() + billingLapseKeptMilliseconds - 24 * 60 * 60 * 1_000);
+      fixture.now = new Date(
+        lapsedAt.getTime() + billingLapseKeptMilliseconds - 24 * 60 * 60 * 1_000,
+      );
       await cloud.reconcileBilling((error) => {
         throw error;
       });
@@ -4379,7 +3144,7 @@ integration("Cloud Computer Account service", () => {
       ).toBeNull();
 
       // Day 30: enters deletion flow and cancels Stripe; the Opensteer it ran is let go, not deleted.
-      now = expectedDelete;
+      fixture.now = expectedDelete;
       await cloud.reconcileBilling((error) => {
         throw error;
       });
@@ -4421,7 +3186,7 @@ integration("Cloud Computer Account service", () => {
         .executeTakeFirstOrThrow();
 
       // First lapse: canceled and kept for 10 days.
-      const firstLapseAt = now;
+      const firstLapseAt = fixture.now;
       subscriptions.set(firstSub, { ...subscriptions.get(firstSub)!, status: "canceled" });
       await cloud.reconcileBilling((error) => {
         throw error;
@@ -4437,7 +3202,7 @@ integration("Cloud Computer Account service", () => {
       ).toEqual(firstLapseAt);
 
       // Rebuy 10 days later: billingLapsedAt must clear immediately (and stay clear across reconcile).
-      now = new Date(firstLapseAt.getTime() + 10 * 24 * 60 * 60 * 1_000);
+      fixture.now = new Date(firstLapseAt.getTime() + 10 * 24 * 60 * 60 * 1_000);
       const second = purchase(account.id);
       expect((await startCheckout(account, second.requestId)).statusCode).toBe(200);
       expect((await webhook("checkout.session.completed", second.session)).statusCode).toBe(200);
@@ -4452,8 +3217,8 @@ integration("Cloud Computer Account service", () => {
 
       // 25 days later (>30 days since firstLapseAt), subscription lapses a second time:
       // must NOT delete immediately and must start a fresh 30-day window from secondLapseAt.
-      const secondLapseAt = new Date(now.getTime() + 25 * 24 * 60 * 60 * 1_000);
-      now = secondLapseAt;
+      const secondLapseAt = new Date(fixture.now.getTime() + 25 * 24 * 60 * 60 * 1_000);
+      fixture.now = secondLapseAt;
       subscriptions.set(secondSub, { ...subscriptions.get(secondSub)!, status: "past_due" });
       await cloud.reconcileBilling((error) => {
         throw error;
@@ -4494,7 +3259,7 @@ integration("Cloud Computer Account service", () => {
       expect(fulfilled).toEqual({
         state: "suspended",
         billingStatus: "past_due",
-        billingLapsedAt: now,
+        billingLapsedAt: fixture.now,
       });
     });
 
@@ -4866,310 +3631,6 @@ integration("Cloud Computer Account service", () => {
       await expect(linkMac(account.id)).rejects.toMatchObject(macRefusal);
     });
 
-    it("keeps a waiting-to-adopt computer healthy past the readiness deadline, heals pre-existing deadline failures, and becomes ready once adopted", async () => {
-      const account = await createAccount();
-      const { host: macHost, credential: macCredential } = await insertMacDeployment(
-        database,
-        account.id,
-      );
-      const order = purchase(account.id);
-      expect((await startCheckout(account, order.requestId)).statusCode).toBe(200);
-      expect((await webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
-      const bought = await database
-        .selectFrom("cloudComputers")
-        .select(["id", "hostname"])
-        .where("accountId", "=", account.id)
-        .executeTakeFirstOrThrow();
-
-      // Before /boot: desired() does NOT mark waitingToAdopt, and view is preparing.
-      const beforeBoot = (await getDesired(bought.id, "google"))!;
-      expect(beforeBoot.waitingToAdopt).toBeUndefined();
-      expect(beforeBoot.bootCompleted).toBe(false);
-      expect(await cloud.show(bought.id, account.id)).toMatchObject({
-        status: "preparing",
-        adoptsDeploymentId: macHost.deploymentId,
-      });
-
-      // Set up a live provisioner Reconciler talking to this Account.
-      let vm:
-        | {
-            id: number;
-            generation: number;
-            status: "running" | "off" | "transitioning";
-            ipv4: string | null;
-            ipv6: string | null;
-          }
-        | undefined;
-      let discovered: { deploymentId: string; hostKeyFingerprint: string } | undefined;
-      let describeOnce: "transitioning" | undefined;
-      let dnsFailure: Error | undefined;
-      const { accountClient } = await vi.importActual<{
-        accountClient: (
-          origin: URL,
-          token: () => Promise<string>,
-          http: { timeoutMs: number },
-          holder: string,
-          provider?: "google",
-          poolNetwork?: string,
-        ) => {
-          acquire: (signal: AbortSignal) => Promise<void>;
-          check: (
-            id: CloudComputerId,
-            check: CloudComputerCheck,
-            signal: AbortSignal,
-          ) => Promise<boolean>;
-          desired: (signal: AbortSignal) => Promise<readonly CloudComputerDesired[]>;
-          report: (report: CloudComputerReport, signal: AbortSignal) => Promise<boolean>;
-        };
-      }>("../../../home-provisioner/src/account.js");
-      const { Reconciler } = await vi.importActual<{
-        Reconciler: new (input: unknown) => { pass: (signal: AbortSignal) => Promise<void> };
-      }>("../../../home-provisioner/src/reconcile.js");
-      const { RemoteRequestError, ProviderWriteRejected } = await vi.importActual<{
-        RemoteRequestError: new (service: string, status: number) => Error;
-        ProviderWriteRejected: new (original: Error) => Error;
-      }>("../../../home-provisioner/src/http.js");
-      const client = accountClient(
-        listener,
-        async () => provisionerToken,
-        { timeoutMs: 5000 },
-        lease,
-        undefined,
-        "10.40.0.0/20",
-      );
-      const makeReconciler = () =>
-        new Reconciler({
-          account: client,
-          provider: {
-            ensureFirewall: async () => 1,
-            ensureFirewallAttached: async () => true,
-            listManaged: async () => (vm ? [{ id: bought.id, server: vm }] : []),
-            find: async (targetId: CloudComputerId) => (vm && targetId === bought.id ? [vm] : []),
-            create: async ({ generation }: { generation: number }) => {
-              vm = { id: 42, generation, status: "off", ipv4: "192.0.2.42", ipv6: null };
-              return vm;
-            },
-            describe: async () => {
-              if (describeOnce && vm) {
-                const status = describeOnce;
-                describeOnce = undefined;
-                return { ...vm, status };
-              }
-              return vm;
-            },
-            powerOn: async () => {
-              if (vm) vm = { ...vm, status: "running" };
-            },
-            powerOff: async () => {
-              if (vm) vm = { ...vm, status: "off" };
-            },
-            delete: async () => {
-              vm = undefined;
-            },
-          },
-          dns: {
-            listManaged: async () => [],
-            ensureRecords: async () => {
-              if (dnsFailure) {
-                const err = dnsFailure;
-                dnsFailure = undefined;
-                throw err;
-              }
-            },
-            removeRecords: async () => {},
-          },
-          discover: async () => discovered,
-          accountOrigin: publicOrigin,
-          image: "image",
-          defaultRegion: "us-central1-a",
-          defaultServerType: "e2-standard-4",
-          concurrency: 1,
-          readinessTimeoutMs: 10 * 60_000,
-          now: () => now.getTime(),
-        });
-      const reconciler = makeReconciler();
-      const pass = () => reconciler.pass(new AbortController().signal);
-
-      // First reconcile creates and starts the VM; VM hasn't called /boot yet.
-      await pass();
-      expect(vm?.status).toBe("running");
-      expect(await cloud.show(bought.id, account.id)).toMatchObject({
-        status: "preparing",
-        adoptsDeploymentId: macHost.deploymentId,
-      });
-
-      // VM calls /boot and receives its OIDC client; now desired() sets waitingToAdopt: true.
-      const bootResponse = await boot(beforeBoot);
-      expect(bootResponse.statusCode, bootResponse.body).toBe(200);
-      const booted = CloudComputerBootResponseSchema.parse(bootResponse.json());
-      expect(booted.adoptsDeploymentId).toBe(macHost.deploymentId);
-      const waitingDesired = (await getDesired(bought.id, "google"))!;
-      expect(waitingDesired.waitingToAdopt).toBe(true);
-      expect(waitingDesired.bootCompleted).toBe(false);
-      expect(await cloud.show(bought.id, account.id)).toMatchObject({
-        status: "waiting-for-opensteer",
-        adoptsDeploymentId: macHost.deploymentId,
-      });
-
-      // Hours later (way past the 10-minute readiness deadline and 20-minute bootstrap expiry):
-      // reconciler keeps the computer healthy and view stays waiting-for-opensteer.
-      now = new Date(now.getTime() + 6 * 60 * 60_000);
-      await pass();
-      expect(await cloud.show(bought.id, account.id)).toMatchObject({
-        status: "waiting-for-opensteer",
-        adoptsDeploymentId: macHost.deploymentId,
-      });
-
-      // Survives a VM reboot past the deadline (off -> transitioning -> running).
-      vm = { ...vm!, status: "off" };
-      describeOnce = "transitioning";
-      now = new Date(now.getTime() + 60_000);
-      await pass();
-      expect(await cloud.show(bought.id, account.id)).toMatchObject({
-        status: "waiting-for-opensteer",
-        adoptsDeploymentId: macHost.deploymentId,
-      });
-      await pass();
-      expect(await cloud.show(bought.id, account.id)).toMatchObject({
-        status: "waiting-for-opensteer",
-        adoptsDeploymentId: macHost.deploymentId,
-      });
-
-      // A stale deadline report while waiting (e.g. racing with /boot or from an older provisioner)
-      // does not mark the computer failed.
-      const staleDesired = (await getDesired(bought.id))!;
-      const staleDeadlineResp = await report(staleDesired, {
-        phase: "failed",
-        observedIdentity: null,
-        lastError: cloudComputerReadinessDeadline,
-        judgedReadinessStartedAt: staleDesired.readinessStartedAt,
-      });
-      expect(staleDeadlineResp.statusCode).toBe(200);
-      expect(staleDeadlineResp.json()).toEqual({ recorded: true });
-      expect(await cloud.show(bought.id, account.id)).toMatchObject({
-        status: "waiting-for-opensteer",
-        adoptsDeploymentId: macHost.deploymentId,
-      });
-
-      // Pre-release DB healing: a waiting-to-adopt computer that was previously flipped to failed
-      // with cloudComputerReadinessDeadline heals back to waiting-for-opensteer on the next reconcile.
-      await database
-        .updateTable("cloudComputers")
-        .set({ phase: "failed", lastError: cloudComputerReadinessDeadline })
-        .where("id", "=", bought.id)
-        .execute();
-      expect(await cloud.show(bought.id, account.id)).toMatchObject({
-        status: "needs_attention",
-        reasonCode: "cloud-computer-provisioning-failed",
-      });
-      await makeReconciler().pass(new AbortController().signal);
-      expect(await cloud.show(bought.id, account.id)).toMatchObject({
-        status: "waiting-for-opensteer",
-        adoptsDeploymentId: macHost.deploymentId,
-      });
-
-      // Real failures (e.g. DNS 400 refusal) still turn it into needs_attention, and recover once fixed.
-      dnsFailure = new ProviderWriteRejected(new RemoteRequestError("Cloudflare", 400));
-      await pass();
-      expect(await cloud.show(bought.id, account.id)).toMatchObject({
-        status: "needs_attention",
-        reasonCode: "cloud-computer-provisioning-failed",
-      });
-      await pass();
-      expect(await cloud.show(bought.id, account.id)).toMatchObject({
-        status: "waiting-for-opensteer",
-        adoptsDeploymentId: macHost.deploymentId,
-      });
-
-      // Now complete adoption (transfer from Mac onto this Cloud Computer).
-      const oidcAuth = `Basic ${Buffer.from(
-        `${booted.managedHome!.oidc.clientId}:${booted.managedHome!.oidc.clientSecret}`,
-      ).toString("base64")}`;
-      await publishConnectRoute(database, macHost.deploymentId);
-      const begun = await http({
-        method: "POST",
-        url: hostTransfersPath,
-        headers: { authorization: bearer(macCredential) },
-        payload: {
-          deploymentId: macHost.deploymentId,
-          hostInstanceId: macHost.hostInstanceId,
-          epoch: 1,
-          target: { kind: "cloud-computer", computerId: bought.id },
-          archive: "source",
-        },
-      });
-      expect(begun.statusCode).toBe(200);
-      const { transferId } = begun.json() as { transferId: string };
-      expect(
-        (
-          await http({
-            method: "POST",
-            url: hostTransferArchivePath(transferId),
-            headers: { authorization: bearer(macCredential) },
-            payload: sourceArchive(),
-          })
-        ).statusCode,
-      ).toBe(200);
-      const claimedResp = await http({
-        method: "POST",
-        url: cloudComputerTransferClaimPath(bought.id),
-        headers: { authorization: oidcAuth },
-        payload: { archive: "source" },
-      });
-      const { claim: claimed } = claimedResp.json() as {
-        claim: Parameters<typeof completionRequest>[0];
-      };
-      const cloudHost = testHost(macHost.deploymentId, `https://${bought.hostname}`);
-      expect(
-        (
-          await http({
-            method: "POST",
-            url: hostTransferCompletePath(transferId),
-            payload: {
-              ...completionRequest(claimed, cloudHost, { issuedAt: now }),
-              mainComputer: { kind: "cloud-computer", name: "Cloud Computer" },
-            },
-          })
-        ).statusCode,
-      ).toBe(200);
-
-      // After adoption: desired() clears waitingToAdopt, sets bootCompleted and observedIdentity.
-      const adoptedDesired = (await getDesired(bought.id, "google"))!;
-      expect(adoptedDesired.waitingToAdopt).toBeUndefined();
-      expect(adoptedDesired.bootCompleted).toBe(true);
-      expect(adoptedDesired.bootstrapReceiptRecorded).toBe(true);
-      expect(adoptedDesired.observedIdentity).toEqual({
-        deploymentId: macHost.deploymentId,
-        hostKeyFingerprint: cloudHost.fingerprint,
-      });
-      expect(adoptedDesired.readinessStartedAt).toBe(now.toISOString());
-
-      // Reconciler discovers the adopted Host and keeps it ready.
-      discovered = {
-        deploymentId: macHost.deploymentId,
-        hostKeyFingerprint: cloudHost.fingerprint,
-      };
-      await pass();
-      expect(await cloud.show(bought.id, account.id)).toMatchObject({
-        status: "ready",
-        // The Opensteer's one address, the same before and after the move.
-        address: `https://connect-${macHost.deploymentId.slice("dep_".length)}.connect.test.invalid`,
-        deploymentId: macHost.deploymentId,
-      });
-
-      // After adoption, normal readiness rules apply again if the Host stops answering discovery.
-      discovered = undefined;
-      now = new Date(now.getTime() + 10 * 60_000);
-      await pass(); // First deadline while ready begins an outage (phase -> booting, clock reset).
-      expect(await cloud.show(bought.id, account.id)).toMatchObject({ status: "preparing" });
-      now = new Date(now.getTime() + 10 * 60_000);
-      await pass(); // Second deadline while down marks it failed.
-      expect(await cloud.show(bought.id, account.id)).toMatchObject({
-        status: "needs_attention",
-        reasonCode: "cloud-computer-provisioning-failed",
-      });
-    });
-
     it("still fails an adopting computer that never booted by its readiness deadline, while normal fresh computers are unchanged", async () => {
       // Case 1: Adopting computer that never called /boot.
       const adoptingAccount = await createAccount();
@@ -5264,9 +3725,9 @@ integration("Cloud Computer Account service", () => {
         .values({
           accountId,
           requestId: randomUUID(),
-          expiresAt: new Date(now.getTime() + 3_600_000),
-          createdAt: now,
-          lastStripeAttemptAt: now,
+          expiresAt: new Date(fixture.now.getTime() + 3_600_000),
+          createdAt: fixture.now,
+          lastStripeAttemptAt: fixture.now,
           targetComputerId: target,
           stripeSessionId: null,
           url: null,
@@ -5335,7 +3796,7 @@ integration("Cloud Computer Account service", () => {
       expect((await computer(id)).state).not.toBe("deleted");
       expect(stripe.deleteIdleCustomer).not.toHaveBeenCalled();
       // Ten minutes on, Stripe answers.
-      now = new Date(now.getTime() + 10 * 60_000);
+      fixture.now = new Date(fixture.now.getTime() + 10 * 60_000);
       const { errors } = await billingPass();
       expect(stripe.cancel).toHaveBeenCalledTimes(3);
       expect(stripe.cancel).toHaveBeenLastCalledWith(order.subscription);
@@ -5445,7 +3906,7 @@ integration("Cloud Computer Account service", () => {
       stripe.cancel.mockRejectedValue(new Error("Stripe unavailable"));
       try {
         expect((await billingPass()).errors).toHaveLength(1);
-        now = new Date(now.getTime() + 61 * 60_000);
+        fixture.now = new Date(fixture.now.getTime() + 61 * 60_000);
         const { errors } = await billingPass();
         expect(errors).toEqual([
           expect.objectContaining({
@@ -5678,7 +4139,7 @@ integration("Cloud Computer Account service", () => {
         .updateTable("deploymentTransfers")
         .set({
           state: "completed",
-          completedAt: now,
+          completedAt: fixture.now,
           completedHostInstanceId: testHost(macHost.deploymentId).hostInstanceId,
           sealedArchive: null,
         })

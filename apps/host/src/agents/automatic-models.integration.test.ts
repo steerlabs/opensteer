@@ -551,8 +551,15 @@ describe("automatic model resolution on the Host", () => {
         }),
       },
     });
-    // Opus lives on the laptop: background work runs with the Home's accounts only, so naming has
-    // nothing it asked for and nightly memory ends with Chat's model.
+    await owner.store.rememberExecutionChoice(userId, {
+      selection: {
+        environmentId: laptop,
+        harnessInstanceId: harnesses[0]!.id,
+        modelSelection: selection("claude-opus-5-5"),
+      },
+    });
+    // The laptop holds the latest choice and the only Opus account. Naming has no eligible
+    // account, and nightly memory still falls back to the latest Chat model on the Home.
     expect(await readAutomaticModelPreview(dependencies, userId)).toEqual({
       file: { status: "invalid", error },
       excludedAccounts: [],

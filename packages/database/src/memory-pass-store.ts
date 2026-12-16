@@ -1,9 +1,11 @@
 import { commitPersonalMutation } from "./personal-mutation.js";
-import { lineageHasPersonalContext } from "./resource-access.js";
 import { publishThreadSummary } from "./thread-status.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import {
   createId,
+  nonTerminalRunStatuses,
+  type EnvironmentId,
+  type ExecutionSelection,
   ModelSelectionSchema,
   OpensteerError,
   type HarnessInstanceId,
@@ -26,8 +28,9 @@ import { sql, type Kysely, type Transaction } from "kysely";
 import "./connection.js";
 import type { DatabaseSchema, ThreadRow } from "./schema.js";
 import { jsonValue, lockCommandIdempotency } from "./store-primitives.js";
-import { changedTasksSubquery } from "./changed-tasks.js";
+import { memoryPassWakes, memoryChanges, lightSourceCheck } from "./memory-wake-window.js";
 
+import { outstandingDelegation } from "./work-predicates.js";
 import { createThreadInTransaction } from "./thread-store.js";
 import { createTriggerInTransaction } from "./trigger-store.js";
 
@@ -37,7 +40,7 @@ export async function createMemoryPass(
   database: Kysely<DatabaseSchema>,
   input: {
     readonly ownerId: UserId;
-    readonly execution: import("@opensteer/core").ExecutionSelection;
+    readonly execution: ExecutionSelection;
     readonly systemRole: TriggerSystemRole;
     readonly script: AutomationScript;
     readonly source: TriggerSource;
@@ -85,6 +88,125 @@ export async function createMemoryPass(
   });
 }
 
+/**
+ * Adoption leaves ordinary tasks on their original computer. A system memory worker,
+ * however, must follow Agent home. Keep its task and schedule, including Done, manual
+ * pauses, wake history and the next fire time. An old Run's session must never move.
+ */
+export async function moveMemoryPassToHome(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly ownerId: UserId;
+    readonly triggerId: TriggerId;
+    readonly workerId: ThreadId;
+    readonly environmentId: EnvironmentId;
+    readonly choice?: Pick<ExecutionSelection, "harnessInstanceId" | "modelSelection">;
+  },
+) {
+  return commitPersonalMutation(database, async (tx, mutation) => {
+    await requirePersonalOwner(tx, input.ownerId);
+    const home = await tx
+      .selectFrom("personalSettings")
+      .innerJoin(
+        "executionEnvironments",
+        "executionEnvironments.runnerId",
+        "personalSettings.agentHomeComputerId",
+      )
+      .select("executionEnvironments.id")
+      .where("personalSettings.ownerId", "=", input.ownerId)
+      .where("personalSettings.agentHomeRebind", "=", false)
+      .where("executionEnvironments.kind", "=", "main")
+      .where("executionEnvironments.id", "=", input.environmentId)
+      .forNoKeyUpdate("personalSettings")
+      .executeTakeFirst();
+    const unchanged = { ready: false, changed: false };
+    if (!home) return unchanged;
+    const choice = input.choice;
+    const selected =
+      choice &&
+      (await tx
+        .selectFrom("harnessInstances")
+        .select("id")
+        .where("id", "=", choice.harnessInstanceId)
+        .where("enabled", "=", true)
+        .where("removedAt", "is", null)
+        .where("environmentId", "=", home.id)
+        .forNoKeyUpdate()
+        .executeTakeFirst());
+    const worker = await tx
+      .selectFrom("threads")
+      .selectAll()
+      .where("id", "=", input.workerId)
+      .where("createdBy", "=", input.ownerId)
+      .where("purpose", "=", "background-job")
+      .where("originConnectionId", "is", null)
+      .where("removedAt", "is", null)
+      .where("parentThreadId", "is", null)
+      .where("lineageRootThreadId", "=", input.workerId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (!worker) return unchanged;
+    const trigger = await tx
+      .selectFrom("triggers")
+      .select(["id", "waitingReason"])
+      .where("id", "=", input.triggerId)
+      .where("createdBy", "=", input.ownerId)
+      .where("anchorThreadId", "=", worker.id)
+      .where("kind", "=", "schedule")
+      .where("systemRole", "in", ["memory-light", "memory-nightly"])
+      .where("originConnectionId", "is", null)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (!trigger) return unchanged;
+    if (worker.environmentId === home.id) return { ready: true, changed: false };
+    const waiting = async (reason: string) => {
+      if (trigger.waitingReason === reason) return unchanged;
+      await tx
+        .updateTable("triggers")
+        .set({ waitingReason: reason, updatedAt: new Date() })
+        .where("id", "=", trigger.id)
+        .execute();
+      return { ready: false, changed: true };
+    };
+    if (!choice || !selected)
+      return waiting("Choose an AI account for a task on this Home to continue memory here.");
+    // Personal mutations serialize changes to the worker, including acceptance
+    // of new inputs. Never move work that still belongs to the former computer.
+    if (
+      worker.unconfirmedStopRunId ||
+      worker.runStartHoldReason ||
+      worker.pendingRequestCount ||
+      worker.status === "running" ||
+      worker.status === "waiting" ||
+      (await hasMemoryWork(tx, worker.id, trigger.id))
+    )
+      return waiting(
+        "Memory is waiting for work on the previous computer to finish. Reconnect that computer to continue.",
+      );
+    await placeMemoryPass(tx, worker, { ...choice, environmentId: home.id });
+    mutation.react({ type: "triggerSchedulesChanged" });
+    return { ready: true, changed: true };
+  });
+}
+
+/** The worker is locked. Other Personal writes cannot queue work during this read. */
+async function hasMemoryWork(
+  tx: Transaction<DatabaseSchema>,
+  worker: ThreadId,
+  trigger: TriggerId,
+) {
+  const { rows } = await sql<{ busy: boolean }>`select
+    exists (select 1 from runs where thread_id = ${worker}
+      and status in (${sql.join(nonTerminalRunStatuses)}))
+    or exists (select 1 from thread_inputs where thread_id = ${worker} and state in ('pending', 'claimed'))
+    or exists (select 1 from delegations where (parent_thread_id = ${worker} or child_thread_id = ${worker})
+      and ${outstandingDelegation()})
+    or exists (select 1 from trigger_occurrences where trigger_id = ${trigger} and status in ('pending', 'running'))
+    or exists (select 1 from triggers where anchor_thread_id = ${worker} and id <> ${trigger})
+    as busy`.execute(tx);
+  return rows[0]?.busy !== false;
+}
+
 export interface MemoryPassExecution {
   readonly harnessInstanceId: HarnessInstanceId;
   readonly harnessRevision: number;
@@ -121,6 +243,17 @@ export async function startMemoryPassInTransaction(
       code: "conflict",
       message: MANAGED_MEMORY_WAKE_SKIPPED,
     });
+  return placeMemoryPass(transaction, worker, {
+    ...execution,
+    environmentId: worker.environmentId,
+  });
+}
+
+async function placeMemoryPass(
+  transaction: Transaction<DatabaseSchema>,
+  worker: ThreadRow,
+  execution: ExecutionSelection,
+) {
   await transaction
     .updateTable("triggers")
     .set({
@@ -169,6 +302,9 @@ export async function startMemoryPassInTransaction(
   const updated = await transaction
     .updateTable("threads")
     .set({
+      ...(execution.environmentId !== worker.environmentId && {
+        environmentId: execution.environmentId,
+      }),
       harnessInstanceId: execution.harnessInstanceId,
       modelSelection: jsonValue(ModelSelectionSchema.parse(execution.modelSelection)),
       updatedAt: new Date(),
@@ -186,7 +322,6 @@ export async function startMemoryPassInTransaction(
   });
   return { worker: updated };
 }
-const lightSourceCheck = 2 * 60 * 60 * 1000;
 const firstPassWindow = {
   "memory-light": 24 * 60 * 60 * 1000,
   "memory-nightly": 28 * 24 * 60 * 60 * 1000,
@@ -213,40 +348,14 @@ export async function memoryPassWakeContext(
     .where("systemRole", "is not", null)
     .executeTakeFirstOrThrow();
   const role = TriggerSystemRoleSchema.parse(trigger.systemRole);
-  const wakes = await transaction
-    .selectFrom("threadInputs")
-    .innerJoin("messages", "messages.id", "threadInputs.messageId")
-    .innerJoin("triggerOccurrences", (join) =>
-      join.on(
-        sql<boolean>`trigger_occurrences.id = thread_inputs.authority_source->>'occurrenceId'`,
-      ),
-    )
-    .leftJoin("runs", "runs.id", "threadInputs.runId")
-    .select(({ fn }) => [
-      fn.min("messages.createdAt").as("first"),
-      sql<Date | null>`max(messages.created_at) filter (where runs.status = 'completed')`.as(
-        "completed",
-      ),
-      sql<
-        string | null
-      >`(array_agg(runs.id order by messages.created_at desc) filter (where runs.status = 'completed'))[1]`.as(
-        "completedRunId",
-      ),
-    ])
-    .where("threadInputs.threadId", "=", worker.id)
-    .where(sql<string>`thread_inputs.authority_source->>'kind'`, "=", "trigger-occurrence")
-    .where("triggerOccurrences.triggerId", "=", trigger.id)
-    .executeTakeFirstOrThrow();
+  const wakes = await memoryPassWakes(transaction, worker.id, trigger.id);
   const now = Date.now();
   const since = new Date(
     (wakes.completed?.getTime() ?? (wakes.first?.getTime() ?? now) - firstPassWindow[role]) -
       commitOverlap,
   );
   // A task that could not read the person's memory is never a source of it.
-  const conversations = await changedTasksSubquery(transaction, since, {
-    excludeSystemWorkers: true,
-  })
-    .where(lineageHasPersonalContext(sql.ref("threads.origin_connection_id")))
+  const conversations = await memoryChanges(transaction, since)
     .orderBy("newest", "desc")
     .limit(maxConversations + 1)
     .execute();

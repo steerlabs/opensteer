@@ -2,7 +2,7 @@
 
 A plugin can provide tools, data or a page. Its page can call the plugin's tools
 and use a separate connection for other Opensteer features. Where sharing is
-available, a link opens a [hosted copy](../deploy/hosted-apps/README.md) with
+available, a link opens a hosted copy with
 its own data. Changes at home appear there after you publish an update.
 
 A custom interface changes how you use Opensteer. The browser and desktop share

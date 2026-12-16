@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { OpensteerError, type UserId } from "@opensteer/core";
-import type { DefaultPluginRecord, PluginStore } from "@opensteer/database";
+import { isHomeWorkWaiting, type DefaultPluginRecord, type PluginStore } from "@opensteer/database";
 import { packageFile } from "@opensteer/plugin-engine-app-templates";
 import type { PluginCatalogEntryView } from "@opensteer/protocol";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
@@ -165,6 +165,8 @@ export class DefaultPluginSeeder {
       );
       return true;
     } catch (error) {
+      // Work held by a lease or a move is woken by the main computer.
+      if (isHomeWorkWaiting(error)) return false;
       if (!(error instanceof OpensteerError)) throw error;
       if (error.reason === "plugin-engine-unavailable") return false;
       // A source this Host ships that does not build.

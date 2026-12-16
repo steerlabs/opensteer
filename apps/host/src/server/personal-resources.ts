@@ -504,8 +504,22 @@ export class PersonalResources {
     }: { limit: number } & NonNullable<Parameters<OpensteerStore["listEnvironmentsForUser"]>[2]>,
   ): Promise<DetailEnvironment[]> {
     const rows = await store.listEnvironmentsForUser(ownerId, limit, options);
+    const workspace = this.#dependencies.managedWorkspace;
+    const identity =
+      // A personal Linux main may be the only row, including a read by id.
+      workspace && rows.some((row) => row.kind === "main" || row.kind === "local")
+        ? await workspace.identify(store.database, ownerId)
+        : undefined;
     return rows.map(({ agentsOn, temporary: _temporary, ...environment }) => {
       const runner = this.#dependencies.runners.identityForEnvironment(environment.id);
+      const managedWorkspace = environment.id === identity?.environmentId;
+      const canWake =
+        managedWorkspace &&
+        identity.canWake &&
+        agentsOn &&
+        !runner &&
+        environment.runnerId &&
+        !this.#dependencies.runners.isRunnerConnected(environment.runnerId);
       const toolFailure = runner && runnerAgentToolsFailure([...runner.capabilities]);
       const canRelayVoice = runner?.capabilities.includes("voice-run-v1");
       return {
@@ -527,10 +541,12 @@ export class PersonalResources {
           return driver;
         }),
         status: runner ? "connected" : "disconnected",
+        ...(managedWorkspace ? { managedWorkspace: true as const } : {}),
         can: {
           // Every computer of the person's that runs tasks (the rows are admitted already),
           // connected, and with its Agents switch on.
           executeTasks: !!runner && !toolFailure && agentsOn,
+          ...(canWake ? { wakeWorkspace: true as const } : {}),
         },
         ...(() => {
           const runnerId = runner?.runnerId ?? environment.runnerId;
@@ -558,13 +574,18 @@ export class PersonalResources {
           settings: settings?.voiceThreadId
             ? {
                 ...settings,
-                voiceHistories: (await voiceHistories(tx, ownerId)).map(
-                  ({ id, createdAt, removed }) => ({
-                    id,
-                    createdAt: createdAt.toISOString(),
-                    removed,
-                  }),
-                ),
+                voiceHistories: (
+                  await voiceHistories(tx, ownerId, Boolean(this.#dependencies.managedWorkspace))
+                ).map(({ id, createdAt, removed, environmentId }) => ({
+                  id,
+                  createdAt: createdAt.toISOString(),
+                  removed,
+                  // Voice conversations are hidden from the ordinary Thread list.
+                  // A new device still needs to know if Voice depends on sleeping Linux.
+                  ...(environmentId && id === settings.voiceThreadId && !removed
+                    ? { environmentId }
+                    : {}),
+                })),
               }
             : settings,
           executionPreferences,

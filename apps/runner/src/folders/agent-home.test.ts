@@ -195,6 +195,24 @@ describe("Agent home", () => {
     expect(await readdir(f.away)).toEqual([]);
   });
 
+  it("retains the owner's working folder when Linux reconnects with a new device identity", async () => {
+    const f = await fixture();
+    const projects = join(f.root, "projects");
+    await mkdir(projects);
+    const prepare = () =>
+      new AgentHomeManager(createId("runner"), projects).prepare({
+        workspace: { kind: "away", instructions: null },
+        signal: signal(),
+      });
+    const first = await prepare();
+    expect(first.path).toBe(join(projects, "workspace"));
+    await writeFile(join(first.path, "keep.txt"), "saved");
+    const reconnected = await prepare();
+    expect(reconnected.path).toBe(first.path);
+    expect(await readdir(reconnected.path)).toEqual(["keep.txt"]);
+    await expect(stat(f.away)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("re-verifies the away workspace folder on each prepare instead of caching a swapped symlink", async () => {
     const f = await fixture();
     const first = await f.manager.prepare({

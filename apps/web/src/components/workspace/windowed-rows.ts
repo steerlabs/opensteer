@@ -60,20 +60,26 @@ interface Measured {
  * children, keyed as `keys`: it draws the rows in view and `pinned` (the
  * active and focused rows, so neither is ever unmounted under the person),
  * or every row while `all` (a drag measures them all). Rows are measured as
- * they are drawn; one never drawn counts at `estimate`. A list that scrolls
- * one element and holds its rows in another inside it names that one `rows`.
+ * they are drawn. Unseen rows use the sample's height when available.
+ * A list that scrolls one element and holds its rows in another names
+ * the inner element `rows`.
  */
 export function useWindowedRows(input: {
   readonly list: RefObject<HTMLElement | null>;
   readonly rows?: RefObject<HTMLElement | null>;
   readonly keys: readonly string[];
-  readonly estimate: (index: number) => number;
+  /** A representative row outside the scrolling list, if one is always present. */
+  readonly sample?: RefObject<HTMLElement | null>;
+  /** Initial row height, excluding the list gap. */
+  readonly estimatedHeight: number;
   readonly pinned: readonly string[];
   readonly all: boolean;
 }): readonly WindowItem[] {
-  const { all, estimate, keys, list, pinned: pinnedKeys } = input;
+  const { all, keys, list, pinned: pinnedKeys, sample } = input;
   const rows = input.rows ?? list;
-  const measured = useRef(new Map<string, Measured>());
+  const [rowHeight, setRowHeight] = useState(input.estimatedHeight);
+  // A layout change also invalidates measurements of rows currently offscreen.
+  const measured = useMemo(() => new Map<string, Measured>(), [rowHeight]);
   // Where the list stands; a scroll or resize that keeps the same rows drawn renders nothing.
   const scroll = useRef({ top: 0, height: 0 });
   const [view, setView] = useState({ gap: 0, version: 0 });
@@ -81,21 +87,21 @@ export function useWindowedRows(input: {
     const map = new Map<string, number>();
     for (let index = 0; index < keys.length; index++) map.set(keys[index]!, index);
     // Drop measurements for closed rows so the map never grows unbounded over a long session.
-    if (measured.current.size > map.size) {
-      for (const key of measured.current.keys()) {
-        if (!map.has(key)) measured.current.delete(key);
+    if (measured.size > map.size) {
+      for (const key of measured.keys()) {
+        if (!map.has(key)) measured.delete(key);
       }
     }
     return map;
-  }, [keys]);
+  }, [keys, measured]);
   const sizes = useMemo(
     () =>
-      keys.map((key, index) => {
-        const held = measured.current.get(key);
-        return held ? held.height + held.marginTop + view.gap : estimate(index);
+      keys.map((key) => {
+        const held = measured.get(key);
+        return (held ? held.height + held.marginTop : rowHeight) + view.gap;
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [estimate, keys, view.gap, view.version],
+    [keys, measured, rowHeight, view.gap, view.version],
   );
   const pinned = useMemo(() => {
     const out: number[] = [];
@@ -135,14 +141,14 @@ export function useWindowedRows(input: {
       if (key === undefined) continue;
       const height = row.offsetHeight;
       const marginTop = parseFloat(getComputedStyle(row).marginTop) || 0;
-      const held = measured.current.get(key);
+      const held = measured.get(key);
       if (held && held.height === height && held.marginTop === marginTop) continue;
-      measured.current.set(key, { height, marginTop });
+      measured.set(key, { height, marginTop });
       if (!held || Math.abs(held.height + held.marginTop - (height + marginTop)) > 0.5)
         changed = true;
     }
     if (changed || gap !== view.gap) setView((current) => ({ gap, version: current.version + 1 }));
-  }, [all, keys, plan, rows, view.gap]);
+  }, [all, keys, measured, plan, rows, view.gap]);
 
   // After commit, not in layout: a parent list's ref is attached after its children's layout effects.
   useEffect(() => {
@@ -159,8 +165,9 @@ export function useWindowedRows(input: {
       if (before.height === height && Math.abs(before.top - top) < 1) return;
       const { plan: drawn, sizes: held, gap } = latest.current;
       const next = windowPlan({ sizes: held, gap, top, height, overscan, pinned: [] });
-      // A window that still holds every row it needs (a list growing shorter) renders nothing.
-      if (!covers(drawn, next))
+      // The first visible layout needs its real rows and gap, even when the
+      // initial screen-sized window already covers the whole list viewport.
+      if (before.height === 0 || !covers(drawn, next))
         setView((current) => ({ ...current, version: current.version + 1 }));
     };
     const schedule = () => {
@@ -168,14 +175,25 @@ export function useWindowedRows(input: {
     };
     read();
     node.addEventListener("scroll", schedule, { passive: true });
-    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+    const sampleRow = sample?.current;
+    const resize =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver((entries) => {
+            for (const entry of entries) {
+              if (entry.target === sampleRow && sampleRow.offsetHeight > 0)
+                setRowHeight(sampleRow.offsetHeight);
+            }
+            schedule();
+          });
     resize?.observe(node);
+    if (sampleRow) resize?.observe(sampleRow, { box: "border-box" });
     return () => {
       if (frame !== 0) cancelAnimationFrame(frame);
       node.removeEventListener("scroll", schedule);
       resize?.disconnect();
     };
-  }, [list, rows]);
+  }, [list, rows, sample]);
   return plan;
 }
 

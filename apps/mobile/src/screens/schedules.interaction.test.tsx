@@ -541,11 +541,31 @@ describe("One schedule", () => {
     expect(screen.textContent).toContain("Watching continuously");
   });
 
-  it("titles itself and opens the task it runs in", async () => {
+  it("can resume and pause a continuous watch without offering a one-off run", async () => {
+    const f = host();
+    const summary = await named(f, "Inbox watcher");
+    const screen = detailScreen(summary.id);
+    await shown(screen, "Resume", "the paused watch never loaded");
+    expect(screen.querySelector('[aria-label="Run now"]')).toBeNull();
+    press(button(screen, "Resume"));
+    await vi.waitFor(() => expect(button(screen, "Pause").disabled).toBe(false), { timeout: 2000 });
+    expect(screen.querySelector('[aria-label="Run now"]')).toBeNull();
+    press(button(screen, "Pause"));
+    await vi.waitFor(() => expect(button(screen, "Resume").disabled).toBe(false), {
+      timeout: 2000,
+    });
+    expect(f.dispatch.mock.calls.map(([command]) => command.type)).toEqual([
+      "trigger.status.set",
+      "trigger.status.set",
+    ]);
+  });
+
+  it("shows the webhook’s title, Run now and the task it runs in", async () => {
     const f = host();
     const summary = await named(f, "GitHub deploys");
     const screen = detailScreen(summary.id);
     await shown(screen, "Runs in", "the schedule never loaded");
+    expect(button(screen, "Run now").disabled).toBe(false);
     expect(harness.setOptions).toHaveBeenLastCalledWith({ title: "GitHub deploys" });
     press(button(screen, /^Runs in /));
     expect(pushed()).toEqual([

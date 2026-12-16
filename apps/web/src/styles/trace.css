@@ -1,6 +1,6 @@
 /* ---- The trace ----
-   A live turn shows each step in order. After a reply, those same steps
-   open below it. Every line of work is one row — a glyph in a 20px slot, a
+   How an agent's turn reads: its status line, then what it wrote and what it
+   did, in order. Every line of work is one row — a glyph in a 20px slot, a
    label and its detail on one line, then what failed, how long it took and a
    chevron — so a step, a thought, a group, the live row, the thinking tail and
    a place all share one height, one ink and one indent. Rows of one stretch
@@ -490,11 +490,6 @@ a.trace-line__head:hover .trace-line__detail {
   width: 12px;
   height: 12px;
   transition: transform var(--duration-fast) var(--ease-out);
-}
-
-.work--activity .work__chevron {
-  order: -1;
-  margin-inline-start: -3px;
 }
 
 .work__toggle[aria-expanded="true"] .work__chevron svg {

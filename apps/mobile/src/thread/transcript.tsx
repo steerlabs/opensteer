@@ -1,7 +1,7 @@
 import { accessSteps, useAccessReceipt } from "@opensteer/client/react";
 import { AccessReceipt, AccessFailure } from "./access-receipt.js";
 import type { HostClient } from "@opensteer/client/host";
-import { useTranscriptMessage, useTranscriptText } from "@opensteer/client/react";
+import { useRunLabel, useTranscriptMessage, useTranscriptText } from "@opensteer/client/react";
 import {
   compactionDisclosure,
   compactionLabel,
@@ -25,6 +25,7 @@ import {
   runInterruptedTitle,
   runOutcomeMessage,
   runOutcomeTitle,
+  runRestartLabel,
   silentRunLabel,
   incomingMessagePreview,
   messageAuthorName,
@@ -67,7 +68,6 @@ import {
 import { voiceCallSeed } from "@opensteer/core";
 import { replyParts, type ReplyPart } from "@opensteer/shared/markdown";
 import {
-  Fragment,
   createContext,
   memo,
   useCallback,
@@ -313,7 +313,8 @@ function TurnView(props: {
         <AccessStep key={entry.id} entry={entry} />
       ))}
       <TaskCards entries={turn.assignments} live={props.live ?? true} />
-      {turn.run !== null && (hasRunOutcome(turn.run) || restarted(turn.run)) ? (
+      {turn.run !== null &&
+      (hasRunOutcome(turn.run) || runRestartLabel(turn.run) === "Restarted") ? (
         <RunOutcome run={turn.run} />
       ) : null}
     </View>
@@ -331,7 +332,7 @@ function AgentByline({ agent }: { agent: NonNullable<ReturnType<typeof assistant
   );
 }
 
-/** The running status becomes the activity disclosure below a finished answer. */
+/** One status line above the reply opens the steps in place. */
 function WorkStatus(props: {
   readonly summary: WorkSummary;
   readonly turn: Turn;
@@ -341,9 +342,16 @@ function WorkStatus(props: {
   readonly open?: boolean;
 }): ReactNode {
   const { summary, turn } = props;
+  const scope = useContext(TaskScopeContext);
+  const label = useRunLabel(
+    scope?.hostClient,
+    scope?.threadId,
+    props.live === false ? undefined : turn.run?.runId,
+    summary.label,
+  );
   const line = useComputerLine(turn, props.live !== false);
   const working = props.live !== false && summary.working === true;
-  const restart = summary.state === "live" && restarting(turn.run);
+  const restart = summary.state === "live" ? runRestartLabel(turn.run) : null;
   const toggle =
     props.onToggle === undefined ? null : { onToggle: props.onToggle, open: props.open === true };
   if (line?.kind === "now")
@@ -352,7 +360,7 @@ function WorkStatus(props: {
     return <KeptComputerStopLine key={line.stop.sessionId} stop={line.stop} toggle={toggle} />;
   const words = (
     <StatusWords
-      label={restart ? restartingLabel : summary.label}
+      label={restart === "Restarting" ? restart : label}
       live={working}
       // A clock that cannot tick says nothing true: out of the Host's reach the line is just "Working".
       since={working && !restart ? summary.since : undefined}
@@ -364,10 +372,6 @@ function WorkStatus(props: {
         {words}
       </View>
     );
-  const activity = summary.activityReplyId !== undefined;
-  const chevron = (
-    <Symbol name={toggle.open ? "chevron.down" : "chevron.right"} size={11} tint={color.mutedDim} />
-  );
   return (
     <Pressable
       accessibilityHint={toggle.open ? "Hides this reply's steps" : "Shows this reply's steps"}
@@ -381,9 +385,12 @@ function WorkStatus(props: {
         pressed && trace.pressed,
       ]}
     >
-      {activity ? chevron : null}
       {words}
-      {activity ? null : chevron}
+      <Symbol
+        name={toggle.open ? "chevron.down" : "chevron.right"}
+        size={11}
+        tint={color.mutedDim}
+      />
     </Pressable>
   );
 }
@@ -486,7 +493,7 @@ function ConversationTurn(props: {
     turn.run !== null &&
     (view.unprompted
       ? turn.run.status === "failed"
-      : hasRunOutcome(turn.run) || restarted(turn.run)) ? (
+      : hasRunOutcome(turn.run) || runRestartLabel(turn.run) === "Restarted") ? (
       turn.run.status === "completed" && turn.run.replyMessageId === null ? (
         <Pressable accessibilityRole="button" onPress={onActivity}>
           <AppText role="caption" tone="muted" style={{ fontSize: 12.5 }}>
@@ -527,11 +534,10 @@ function ConversationTurn(props: {
       ) : view.startHold !== null ? (
         <WorkingIndicator indicator={{ kind: "status", label: view.startHold }} live={props.live} />
       ) : null}
-      {/* Typing alone would not say the reader's steered message is why it began again. */}
-      {composing && restarting(turn.run) ? (
+      {composing && runRestartLabel(turn.run) === "Restarting" ? (
         <Animated.View accessibilityLiveRegion="polite" entering={appear}>
           <AppText role="caption" tone="muted">
-            {restartingLabel}
+            {runRestartLabel(turn.run)}
           </AppText>
         </Animated.View>
       ) : null}
@@ -861,10 +867,7 @@ function TurnRows(
   const [showAll, setShowAll] = useState(false);
   const active = turnState(turn) !== "settled";
   const status = props.status !== false;
-  const summary = useMemo(
-    () => (status ? workSummary(turn, fold?.open) : null),
-    [status, turn, fold?.open],
-  );
+  const summary = useMemo(() => (status ? workSummary(turn) : null), [status, turn]);
   const agent = status ? turnByline(turn, scope?.threadId ?? null) : null;
   const byline = agent ? <AgentByline agent={agent} /> : null;
   // Closed, only the last word stays mounted, keeping long transcripts light to scroll;
@@ -895,14 +898,10 @@ function TurnRows(
     held.current = next;
     return drawn;
   }, [active, closed, props.entries, turn]);
+  const replyId = status && !active ? turn.reply?.id : undefined;
   const shown = useMemo(
-    () =>
-      traceWindow(items, {
-        showAll: closed || showAll,
-        keep: props.reveal ?? null,
-        replyId: summary?.activityReplyId,
-      }),
-    [closed, items, props.reveal, showAll, summary?.activityReplyId],
+    () => traceWindow(items, { showAll: closed || showAll, keep: props.reveal ?? null, replyId }),
+    [closed, items, props.reveal, showAll, replyId],
   );
   const drawnItems = useMemo(() => withAgentsInTrace(shown.items, agents), [agents, shown.items]);
   const cards = useMemo(
@@ -931,18 +930,16 @@ function TurnRows(
   );
   const lastWord = active
     ? null
-    : (shown.reply?.row ??
-      shown.items.findLast(
+    : shown.items.findLast(
         (item): item is Extract<TraceItem, { kind: "row" }> =>
           item.kind === "row" && item.row.kind === "note",
-      )?.row);
+      )?.row;
   // What the reply still opens trails its last word's actions, wherever the word is
   // drawn as a row of its own; otherwise it ends the turn.
   const surfacesInReply =
     props.surfaces !== undefined &&
     lastWord != null &&
-    (shown.reply !== undefined ||
-      drawnItems.some((item) => item.kind === "row" && item.row === lastWord));
+    drawnItems.some((item) => item.kind === "row" && item.row === lastWord);
   const line =
     summary === null ? null : (
       <WorkStatus
@@ -952,9 +949,10 @@ function TurnRows(
         {...(fold === undefined ? {} : fold)}
       />
     );
-  const head = (
-    <Fragment key="work">
-      {shown.reply ? null : active && byline ? (
+  return (
+    <AgentRowsScope live={props.live} scope={agentScope}>
+      {active ? null : byline}
+      {active && byline ? (
         <View style={styles.speaker}>
           {byline}
           {line}
@@ -988,64 +986,60 @@ function TurnRows(
           </AppText>
         </Pressable>
       ) : null}
-    </Fragment>
-  );
-  const renderItem = (item: DrawnTraceItem) => {
-    switch (item.kind) {
-      case "agents":
-        return agentScope === null ? null : <AgentGroupRow group={item.group} key={item.key} />;
-      case "workflow":
-        return agentScope === null ? null : <WorkflowRow card={item.card} key={item.key} />;
-      case "group":
-        return (
-          <Animated.View entering={appear} exiting={exit} key={item.key}>
-            <WorkGroupRow
-              group={item.group}
-              live={props.live}
-              renderRow={renderRow}
-              reveal={props.reveal ?? null}
-            />
-          </Animated.View>
-        );
-      case "thinking":
-        return (
-          <Animated.View entering={appear} exiting={exit} key={item.key}>
-            <ThinkingRow label={item.label} live={props.live} />
-          </Animated.View>
-        );
-      case "row": {
-        const { row } = item;
-        const content = (
-          <WorkRowView
-            active={active}
-            activity={item === shown.reply ? line : null}
-            answer={row === lastWord}
-            {...(surfacesInReply && row === lastWord ? { surfaces: props.surfaces } : {})}
-            highlightRequestId={highlightRequestId}
-            live={props.live}
-            onOpenStep={onOpenStep}
-            row={row}
-            key={item.key}
-          />
-        );
-        // A row and the group it settled from share the item's key and this
-        // wrapper, so a live stretch of one step settling into its row stays put.
-        return row.kind === "note" ? (
-          content
-        ) : (
-          <Animated.View entering={appear} exiting={exit} key={item.key}>
-            {content}
-          </Animated.View>
-        );
-      }
-    }
-  };
-  return (
-    <AgentRowsScope live={props.live} scope={agentScope}>
-      {active ? null : byline}
-      {/* Keyed siblings keep the selectable answer mounted as its status moves below it. */}
+      {/* Steps ease in and out after the turn is first drawn. Notes stay
+          unanimated when a streamed message receives its durable id. */}
       <LayoutAnimationConfig skipEntering>
-        {[shown.reply && renderItem(shown.reply), head, ...drawnItems.map(renderItem)]}
+        {drawnItems.map((item) => {
+          switch (item.kind) {
+            case "agents":
+              return agentScope === null ? null : (
+                <AgentGroupRow group={item.group} key={item.key} />
+              );
+            case "workflow":
+              return agentScope === null ? null : <WorkflowRow card={item.card} key={item.key} />;
+            case "group":
+              return (
+                <Animated.View entering={appear} exiting={exit} key={item.key}>
+                  <WorkGroupRow
+                    group={item.group}
+                    live={props.live}
+                    renderRow={renderRow}
+                    reveal={props.reveal ?? null}
+                  />
+                </Animated.View>
+              );
+            case "thinking":
+              return (
+                <Animated.View entering={appear} exiting={exit} key={item.key}>
+                  <ThinkingRow label={item.label} live={props.live} />
+                </Animated.View>
+              );
+            case "row": {
+              const { row } = item;
+              const content = (
+                <WorkRowView
+                  active={active}
+                  answer={row === lastWord}
+                  {...(surfacesInReply && row === lastWord ? { surfaces: props.surfaces } : {})}
+                  highlightRequestId={highlightRequestId}
+                  live={props.live}
+                  onOpenStep={onOpenStep}
+                  row={row}
+                  key={item.key}
+                />
+              );
+              // A row and the group it settled from share the item's key and this
+              // wrapper, so a live stretch of one step settling into its row stays put.
+              return row.kind === "note" ? (
+                content
+              ) : (
+                <Animated.View entering={appear} exiting={exit} key={item.key}>
+                  {content}
+                </Animated.View>
+              );
+            }
+          }
+        })}
       </LayoutAnimationConfig>
       {surfacesInReply ? null : props.surfaces?.("pill")}
     </AgentRowsScope>
@@ -1380,7 +1374,6 @@ export function SubagentSteps(props: {
 /** One row of a turn's work; a helper's progress redraws its own row, never these. */
 const WorkRowView = memo(function WorkRowView(props: {
   readonly active: boolean;
-  readonly activity?: ReactNode;
   readonly answer?: boolean;
   readonly highlightRequestId: string | null;
   /** Whether what is under way still moves: the Host is in reach. */
@@ -1395,7 +1388,6 @@ const WorkRowView = memo(function WorkRowView(props: {
     case "note":
       return (
         <AssistantMessage
-          activity={props.activity}
           answer={props.answer === true}
           message={row.entry}
           {...(props.surfaces === undefined ? {} : { surfaces: props.surfaces })}
@@ -1565,7 +1557,6 @@ function ThoughtRow(props: {
 /* ---- Messages ---- */
 
 function AssistantMessage(props: {
-  readonly activity?: ReactNode;
   /** The turn's finished last word, which is what a person came to copy. */
   readonly answer: boolean;
   readonly message: MessageEntry;
@@ -1595,19 +1586,15 @@ function AssistantMessage(props: {
           reads as stray glyphs in the middle of the output. What the reply used trails
           those actions on the same line, so the reply ends in one quiet row. */}
       {message.streaming === true || !props.answer ? (
-        <>
-          {props.activity}
-          {props.surfaces ? (
-            <View style={styles.replySurfaces}>{props.surfaces("pill")}</View>
-          ) : null}
-        </>
+        props.surfaces === undefined ? null : (
+          <View style={styles.replySurfaces}>{props.surfaces("pill")}</View>
+        )
       ) : (
-        <View style={props.activity ? styles.activityMarks : styles.marks}>
-          {props.activity}
+        <View style={styles.marks}>
           {body ? (
             <CopyMark accessibilityLabel="Copy reply" style={styles.mark} text={body} />
           ) : null}
-          <View style={body && !props.activity ? styles.markAfter : null}>
+          <View style={body ? styles.markAfter : null}>
             <MessageMore reportId={props.message.id} text={body} />
           </View>
           {props.surfaces === undefined ? null : (
@@ -2098,25 +2085,6 @@ function Attribution(props: {
 
 /* ---- Run outcomes ---- */
 
-const restartingLabel = "Restarting with your message";
-
-/**
- * A Run a steered message restarted, until the attempt that takes the message
- * starts. It keeps its identity; only its execution began again.
- */
-function restarting(run: RunEntry | null): boolean {
-  return (
-    run !== null &&
-    (run.attempt ?? 1) >= 2 &&
-    (run.status === "queued" || run.status === "starting")
-  );
-}
-
-/** A Run whose first attempt a restart replaced, once the attempt that took the message began. */
-function restarted(run: RunEntry): boolean {
-  return (run.attempt ?? 1) >= 2 && !restarting(run);
-}
-
 function RunOutcome(props: {
   /** A conversation says what happened to the reply, not to a run. */
   readonly conversation?: boolean;
@@ -2127,11 +2095,13 @@ function RunOutcome(props: {
   const scope = useContext(TaskScopeContext);
   const [rechecking, setRechecking] = useState(false);
   const [recheckNote, setRecheckNote] = useState<string | null>(null);
-  const footer = restarted(run) ? (
-    <AppText role="caption" tone="muted">
-      Restarted to include your message
-    </AppText>
-  ) : null;
+  const restart = runRestartLabel(run);
+  const footer =
+    restart === "Restarted" ? (
+      <AppText role="caption" tone="muted">
+        {restart}
+      </AppText>
+    ) : null;
   if (run.status === "failed") {
     const message = runOutcomeMessage(run);
     const unproven = isRunTerminationUnproven(run);
@@ -2318,11 +2288,6 @@ const styles = StyleSheet.create({
     marginBottom: -space[12],
     marginLeft: -markEdge,
     marginTop: -space[6],
-  },
-  activityMarks: {
-    alignItems: "center",
-    flexDirection: "row",
-    flexWrap: "wrap",
   },
   mark: { alignItems: "center", height: touchTarget, justifyContent: "center", width: touchTarget },
   /**

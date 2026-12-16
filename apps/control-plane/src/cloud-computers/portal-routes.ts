@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import {
   CloudComputerIdSchema,
+  CloudComputerTimeZoneSchema,
   ControlPlaneAccountIdSchema,
   cloudWords,
+  personalLinuxStatus,
   type CloudComputerView,
   type ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
@@ -11,7 +13,7 @@ import type { BrowserPageFonts } from "@opensteer/shared/browserPage";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { parseForm, requireExactOrigin } from "../portal/browser-http.js";
-import { sendBrowserPage } from "../portal/pages.js";
+import { browserPagePolicyWithScript, sendBrowserPage } from "../portal/pages.js";
 import type { PortalSession } from "../portal/portal-sessions.js";
 import { ControlPlaneError } from "../server/errors.js";
 import {
@@ -23,6 +25,8 @@ import {
   cloudComputerPortalPath,
   cloudComputerRefusal,
   cloudComputerUnavailableBody,
+  cloudComputerWorkspaceAnchor,
+  cloudComputerWorkspacePortalPath,
   type CloudComputerLanding,
   type CloudComputerRefusal,
 } from "./portal-pages.js";
@@ -31,8 +35,23 @@ import type { CloudComputerStore } from "./store.js";
 /** How often a page still being set up asks the browser to load it again, in seconds. */
 export const cloudComputerPreparingRefreshSeconds = 5;
 const titles = cloudWords("cloud.web.title");
-const CheckoutFormSchema = z.strictObject({ requestId: z.string().max(64) });
+const CheckoutFormSchema = z.strictObject({
+  requestId: z.uuid(),
+  personalLinux: z.literal("1").optional(),
+  // An older browser can know a zone this server doesn't. It can still check out.
+  timeZone: CloudComputerTimeZoneSchema.optional().catch(undefined),
+  renew: CloudComputerIdSchema.optional(),
+});
 const ActionFormSchema = z.strictObject({ id: z.string().max(64) });
+const WorkspacePowerFormSchema = z.strictObject({
+  id: CloudComputerIdSchema,
+  revision: z
+    .string()
+    .regex(/^(?:0|[1-9][0-9]{0,15})$/u)
+    .transform(Number)
+    .pipe(z.int().nonnegative()),
+  action: z.enum(["start", "stop"]),
+});
 const DeleteFormSchema = z.strictObject({ id: z.string().max(64), confirm: z.string().max(64) });
 const CheckoutQuerySchema = z.object({ checkout: z.uuid().optional() }).loose();
 
@@ -88,8 +107,9 @@ export function registerCloudComputerPortal(
     if (!session) return signIn(reply, cloudComputerCheckoutPortalPath);
     const current = currentComputer(await cloudComputers.listForAccount(accountOf(session)));
     // Nothing to buy while one is set up or running: its own page says where it stands.
-    if (current) return reply.redirect(cloudComputerPortalPath, 303);
-    return renderCheckout(reply, cloudComputers, null);
+    if (current ? !current.canResubscribe : !cloudComputers.offer)
+      return reply.redirect(cloudComputerPortalPath, 303);
+    return renderCheckout(reply, cloudComputers, current, null);
   });
 
   app.post(cloudComputerCheckoutPortalPath, async (request, reply) => {
@@ -99,20 +119,40 @@ export function registerCloudComputerPortal(
     if (!cloudComputers) return unavailable(reply);
     const session = await readSession(request, reply);
     if (!session) return signIn(reply, cloudComputerCheckoutPortalPath);
-    const { requestId } = CheckoutFormSchema.parse(parseForm(request.body));
-    if (!z.uuid().safeParse(requestId).success)
+    const current = currentComputer(await cloudComputers.listForAccount(accountOf(session)));
+    if (current ? !current.canResubscribe : !cloudComputers.offer)
+      return reply.redirect(cloudComputerPortalPath, 303);
+    const form = CheckoutFormSchema.safeParse(parseForm(request.body));
+    if (!form.success || form.data.renew !== current?.id)
       return renderCheckout(
         reply.code(400),
         cloudComputers,
+        current,
         cloudComputerRefusal("bad_request", "This checkout link is incomplete. Start again."),
       );
+    // A new subscription requires approval on the form the person saw. A
+    // renewal keeps the existing machine even if the current offer changed.
+    const { requestId, personalLinux } = form.data;
+    if (
+      Boolean(personalLinux) !==
+      Boolean(current ? current.personalLinux : cloudComputers.offer?.personalLinux)
+    )
+      return renderCheckout(reply.code(409), cloudComputers, current, {
+        sentence: "Review your Cloud Computer before continuing.",
+        next: "Check the current offer and approve setup to continue.",
+      });
     try {
-      const { url } = await cloudComputers.checkout(accountOf(session), requestId);
+      const { url } = await cloudComputers.checkout(
+        accountOf(session),
+        requestId,
+        Boolean(personalLinux),
+        form.data.timeZone,
+      );
       return reply.redirect(url, 303);
     } catch (error) {
       const refusal = refused(error);
       if (!refusal) throw error;
-      return renderCheckout(reply.code(refusal.status), cloudComputers, refusal.refusal);
+      return renderCheckout(reply.code(refusal.status), cloudComputers, current, refusal.refusal);
     }
   });
 
@@ -133,6 +173,38 @@ export function registerCloudComputerPortal(
       });
     }
   });
+
+  if (cloudComputers?.workspaces) {
+    app.post(cloudComputerWorkspacePortalPath, { bodyLimit: 2048 }, async (request, reply) => {
+      guard(request);
+      void reply.header("cache-control", "no-store");
+      requireExactOrigin(request, portalOrigin.origin);
+      const session = await readSession(request, reply);
+      if (!session) return signIn(reply, cloudComputerPortalPath);
+      const { id, revision, action } = WorkspacePowerFormSchema.parse(parseForm(request.body));
+      try {
+        // Both manual stop and keeping a sleeping machine stopped use the
+        // revision the owner saw. Never retry against a newer workspace.
+        await cloudComputers.changeWorkspace(id, accountOf(session), {
+          revision,
+          change: { kind: action },
+        });
+      } catch (error) {
+        if (!(error instanceof ControlPlaneError)) throw error;
+        return renderLanding(reply.code(error.status), cloudComputers, session, {
+          refusal: {
+            sentence:
+              error.code === "conflict"
+                ? "Linux changed or isn’t ready for that request."
+                : "We couldn’t confirm the change to Linux.",
+            next: "Check the latest status before trying again.",
+          },
+          notice: null,
+        });
+      }
+      return reply.redirect(cloudComputerWorkspaceAnchor, 303);
+    });
+  }
 
   for (const action of ["suspend", "resume", "delete"] as const) {
     app.post(cloudComputerActionPortalPath(action), async (request, reply) => {
@@ -184,7 +256,7 @@ export function registerCloudComputerPortal(
     if (!session) {
       state = {
         kind: "signed-out",
-        plan: store.plan,
+        plan: store.offer,
         signInHref: signInHref(cloudComputerPortalPath),
       };
     } else {
@@ -200,7 +272,7 @@ export function registerCloudComputerPortal(
           }
         : {
             kind: "offer",
-            plan: store.plan,
+            plan: store.offer,
             deleted: computers[0]?.status === "deleted",
             ...(computers[0]?.deletion ? { deletion: computers[0].deletion } : {}),
           };
@@ -208,7 +280,11 @@ export function registerCloudComputerPortal(
     // A plain timed reload follows setup without a script.
     if (
       (state.kind === "computer" &&
-        (state.computer.status === "preparing" || state.computer.deletion)) ||
+        (state.computer.status === "preparing" ||
+          state.computer.deletion ||
+          (state.computer.status === "ready" &&
+            state.computer.personalLinux &&
+            personalLinuxStatus(state.computer.workspace).pending))) ||
       (state.kind === "offer" && state.deletion && !state.deletion.storedBackupDataRemovedAt)
     )
       void reply.header("refresh", String(cloudComputerPreparingRefreshSeconds));
@@ -228,11 +304,21 @@ export function registerCloudComputerPortal(
   function renderCheckout(
     reply: FastifyReply,
     store: CloudComputerStore,
+    current: ReturnType<typeof currentComputer>,
     refusal: CloudComputerRefusal | null,
-  ): string {
+  ) {
+    const { personalLinux: _mode, ...price } = store.plan;
+    const plan = current
+      ? { ...price, ...(current.personalLinux ? { personalLinux: true as const } : {}) }
+      : store.offer;
+    if (!plan) return reply.redirect(cloudComputerPortalPath, 303);
+    const nonce = plan.personalLinux && !current ? randomUUID() : undefined;
     return sendBrowserPage(reply, {
+      ...(nonce ? { policy: browserPagePolicyWithScript(nonce) } : {}),
       body: `${cloudComputerStyles}${cloudComputerCheckoutBody({
-        plan: store.plan,
+        plan,
+        ...(current ? { renew: current.id } : {}),
+        ...(nonce ? { nonce } : {}),
         requestId: randomUUID(),
         refusal,
       })}`,
@@ -295,6 +381,8 @@ function accountOf(session: PortalSession): ControlPlaneAccountId {
 const cloudComputerStyles = `<style>
 .cloud-computer .places{margin:0}
 .cloud-computer__price strong{color:var(--text);font-weight:600}
+.cloud-computer__consent{display:flex;gap:10px;align-items:flex-start;cursor:pointer}
+.cloud-computer__consent input{width:18px;height:18px;flex:none;margin:3px 0}
 .cloud-computer__ready{display:flex;gap:8px;align-items:flex-start;color:var(--text)}
 .cloud-computer__ready .icon{flex:none;color:var(--green)}
 .cloud-computer__power,.cloud-computer__confirm{display:grid;gap:10px}

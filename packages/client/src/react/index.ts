@@ -77,4 +77,5 @@ export * from "./use-quiet-moment.js";
 export * from "./use-reach-stall-tick.js";
 export * from "./use-unreadable-resources.js";
 export * from "./use-cloud-computer.js";
+export * from "./use-workspace-wake.js";
 export * from "./use-owner-view-reconnect.js";

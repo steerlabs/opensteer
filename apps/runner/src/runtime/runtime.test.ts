@@ -1,3 +1,5 @@
+import { PccClient } from "../workers/pcc-client.js";
+import { WorkerPlacement } from "../workers/worker-placement.js";
 import { pluginSnapshotDigest } from "@opensteer/agent-plugins";
 import * as pluginCache from "../skills/plugin-cache.js";
 import { fetchPluginPackage, prunePluginCache } from "../skills/plugin-cache.js";
@@ -37,6 +39,7 @@ import {
   requestTextMaxLength,
   requestTitleMaxLength,
   runFailureMessageMaxLength,
+  runOutOfMemoryCode,
   runTerminationUnprovenCode,
   toolArgumentsMaxSerializedBytes,
   toolOutputTextMaxBytes,
@@ -58,6 +61,7 @@ import {
   type HarnessAuthenticationStart,
   type HarnessCapabilities,
   type HarnessDriver,
+  type WorkerEngine,
   type HarnessEvent,
   type HarnessInput,
   type HarnessSession,
@@ -66,6 +70,7 @@ import {
   type HarnessSourceDescriptor,
   type HarnessSteerInput,
   type HarnessRunInput,
+  trackSignInRenewal,
 } from "@opensteer/harness";
 import {
   CorrelationIdSchema,
@@ -274,6 +279,50 @@ describe("RunnerRuntime", () => {
       }
     },
   );
+
+  it("lets a sign-in renewal under way finish before it ends the engines", async () => {
+    const registry = new HarnessRegistry();
+    const closing = vi.spyOn(registry, "close");
+    const runtime = configuredRuntime({ environmentId: createId("environment"), registry });
+    const renewal = Promise.withResolvers<void>();
+    expect(runtime.idleForUpdate()).toBe(true);
+    void trackSignInRenewal(renewal.promise);
+    const warm = vi.spyOn(WarmEnginePool.prototype, "close");
+    // No update, and no computer going to sleep, begins a stop in the middle of one.
+    expect(runtime.idleForUpdate()).toBe(false);
+    const closed = runtime.close();
+    // Everything that comes before it in the shutdown is done.
+    await vi.waitFor(() => expect(warm).toHaveBeenCalled());
+    await warm.mock.results[0]!.value;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(closing).not.toHaveBeenCalled();
+    renewal.resolve();
+    await closed;
+    expect(closing).toHaveBeenCalledOnce();
+  });
+
+  it("gives a renewal its time from when the Runner was asked to stop, and no more", async () => {
+    vi.useFakeTimers();
+    const renewal = Promise.withResolvers<void>();
+    try {
+      const registry = new HarnessRegistry();
+      const closing = vi.spyOn(registry, "close");
+      const runtime = configuredRuntime({ environmentId: createId("environment"), registry });
+      void trackSignInRenewal(renewal.promise);
+      // What tells the Home about the stop comes first, and takes a while.
+      await runtime.drainTerminalJournals();
+      await vi.advanceTimersByTimeAsync(40_000);
+      const closed = runtime.close();
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(closing).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.waitFor(() => expect(closing).toHaveBeenCalledOnce());
+      await closed;
+    } finally {
+      renewal.resolve();
+      vi.useRealTimers();
+    }
+  });
 
   it("retries a fenced Run stop until it can confirm containment", async () => {
     const registry = new HarnessRegistry();
@@ -2228,6 +2277,89 @@ describe("RunnerRuntime", () => {
             message.installation.update === "succeeded",
         ),
       );
+    } finally {
+      await runtime.close();
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("holds an installed-engine update while a run of that engine is active on a worker", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opensteer-engine-update-worker-"));
+    const executable = join(root, "test-engine");
+    await writeFile(
+      executable,
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "1.0.0"; fi\nexit 0\n',
+      { mode: 0o755 },
+    );
+    const driverKind = HarnessIdSchema.parse("installed-update-worker-run-test");
+    const session = new HeldHarnessSession();
+    const base = catalogDriver(driverKind);
+    const driver: HarnessDriver = {
+      ...base,
+      create: async (context) => ({
+        ...(await base.create(context)),
+        startSession: async () => session,
+      }),
+    };
+    const registry = new HarnessRegistry();
+    registry.registerDriver(
+      driver,
+      { status: "configured" },
+      {
+        create: () => driver,
+        locate: () => executable,
+        missing: "Engine missing",
+        scope: "all",
+        update: {
+          executableName: "Test engine",
+          minimumVersion: "1.0.0",
+          native: { executableBasename: "test-engine", updateArgs: ["update"] },
+          version: { args: ["--version"], pattern: /(\d+\.\d+\.\d+)/ },
+        },
+      },
+    );
+    // The run is placed on a worker: its engine executes the shared copy there.
+    const pool = new WorkerPlacement(new PccClient("test"));
+    vi.spyOn(WorkerPlacement, "onComputer").mockReturnValue(pool);
+    vi.spyOn(pool, "canPlace", "get").mockReturnValue(true);
+    vi.spyOn(pool, "enabled").mockReturnValue(true);
+    vi.spyOn(pool, "sweep").mockResolvedValue();
+    const place = vi.spyOn(pool, "place").mockResolvedValue({
+      command: {
+        credentials: {},
+        executable,
+        store: root,
+        links: [],
+        homeVariable: "TEST",
+      },
+      maxUntil: "2026-12-30T00:00:00.000Z",
+      finish: async () => ({ oom: false }),
+      wrap: (launch) => launch,
+    });
+    const environmentId = createId("environment");
+    const runtime = configuredRuntime({ environmentId, registry });
+    const execute = executeCommand(environmentId, driverKind);
+    const sink: RunnerMessageSink = { send: async () => undefined };
+    await reconcile(registry, execute);
+    try {
+      await expect(runtime.handleCommand(execute, sink)).resolves.toEqual({ status: "accepted" });
+      await waitUntil(() => place.mock.calls.length === 1);
+      await waitUntil(() => runtime.activeRunIds().length === 1);
+      await expect(
+        runtime.handleCommand(updateCommand(environmentId, driverKind), sink),
+      ).resolves.toMatchObject({
+        error: {
+          code: "conflict",
+          message: "This AI engine is in use. End its active run before updating.",
+          retryable: true,
+        },
+        status: "rejected",
+      });
+      session.publish({ data: { status: "completed" }, type: "run.completed" });
+      await waitUntil(() => runtime.activeRunIds().length === 0);
+      await expect(
+        runtime.handleCommand(updateCommand(environmentId, driverKind), sink),
+      ).resolves.toEqual({ status: "accepted" });
     } finally {
       await runtime.close();
       await rm(root, { force: true, recursive: true });
@@ -8690,6 +8822,96 @@ describe("harness process environment", () => {
     }
   });
 
+  it.each([
+    [true, true, false],
+    [false, true, false],
+    [false, false, false],
+    [false, false, true],
+    [false, true, true],
+  ])(
+    "attributes a memory kill to the right engine group (shared %s, engine died %s, usage limit %s)",
+    async (shared, died, limit) => {
+      const dir = await mkdtemp(join(tmpdir(), "runner-kill-"));
+      const eventsFile = join(dir, "memory.events");
+      await writeFile(eventsFile, "oom_kill 0\n");
+      const containment = new ExecutionContainment({
+        bootId: "boot-test",
+        dataDirectory: dirname(testPrivateStateRoot),
+        listProcesses: async () => [],
+      });
+      const directory = vi.spyOn(containment, "groupDirectory").mockReturnValue(dir);
+      const pool = new WorkerPlacement(new PccClient("test"));
+      vi.spyOn(WorkerPlacement, "onComputer").mockReturnValue(pool);
+      vi.spyOn(pool, "sweep").mockResolvedValue();
+      vi.spyOn(pool, "enabled").mockReturnValue(true);
+      const gate = deferred<void>();
+      const registry = new HarnessRegistry();
+      const driver = new FakeHarnessDriver(
+        "test-driver",
+        () => new GatedFailureSession(gate.promise, limit ? "harness_usage_limit" : undefined),
+      );
+      const create = driver.create.bind(driver);
+      driver.create = async (input) => {
+        const adapter = await create(input);
+        return {
+          ...adapter,
+          capabilities: { ...adapter.capabilities, sharedEngineProcess: shared },
+        };
+      };
+      registry.registerDriver(driver);
+      const environmentId = createId("environment");
+      const command = executeCommand(environmentId);
+      const scope = "engine-" + command.context.harnessInstanceId;
+      const engineKilled = vi.fn(
+        (name: string) => died && (!shared || name === containment.scope(scope)),
+      );
+      const runtime = configuredRuntime({
+        containment,
+        registry,
+        environmentId,
+        engineKilled,
+        memoryKills: { mark: () => 0, claimKill: () => true },
+      });
+      const events: RunnerOperationalReport[] = [];
+      try {
+        await reconcile(registry, command);
+        await runtime.handleCommand(command, {
+          send: async (message) => {
+            events.push(message);
+          },
+        });
+        await waitUntil(() => hasEvent(events, "run.started"));
+        await writeFile(eventsFile, "oom_kill 1\n");
+        gate.resolve();
+        await waitUntil(() => hasEvent(events, "run.failed"));
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            event: expect.objectContaining({
+              data: expect.objectContaining(
+                died && !limit
+                  ? { code: "run_out_of_memory" }
+                  : {
+                      code: limit ? "harness_usage_limit" : "opencode_harness_error",
+                      message: expect.stringContaining("also killed"),
+                    },
+              ),
+            }),
+          }),
+        );
+        if (shared) {
+          expect(directory).toHaveBeenCalledWith(scope);
+          expect(engineKilled).toHaveBeenCalledWith(containment.scope(scope));
+        } else {
+          expect(engineKilled).toHaveBeenCalledTimes(limit ? 0 : 1);
+        }
+      } finally {
+        gate.resolve();
+        await runtime.close();
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("tells the Run whose engine the kernel killed for memory, not another Run failing beside it, and claims nothing for a Run that completed", async () => {
     const environmentId = createId("environment");
     const registry = new HarnessRegistry();
@@ -8736,7 +8958,14 @@ describe("harness process environment", () => {
     const claims = vi.fn((since: number | undefined) =>
       since === 1 && kills > 0 ? (kills--, true) : false,
     );
+    const pool = new WorkerPlacement(new PccClient("test"));
+    vi.spyOn(WorkerPlacement, "onComputer").mockReturnValue(pool);
+    vi.spyOn(pool, "sweep").mockResolvedValue();
+    vi.spyOn(pool, "enabled").mockReturnValue(true);
+    const finished = vi.spyOn(pool.memory, "finished");
+    const info = vi.fn();
     const runtime = configuredRuntime({
+      logger: { info, error: vi.fn() },
       engineKilled: (scope) =>
         scope.endsWith(`.${killed.context.runId}-${killed.context.bindingGeneration}`),
       environmentId,
@@ -8789,6 +9018,18 @@ describe("harness process environment", () => {
       await waitUntil(() => end(completed) !== undefined);
       expect(claims).toHaveBeenCalledTimes(1);
       expect(marks).toHaveBeenCalledTimes(3);
+      expect(info).toHaveBeenCalledWith(
+        "run.measurements",
+        expect.objectContaining({
+          runId: killed.context.runId,
+          oom: true,
+          dispatch: expect.any(Number),
+          firstEvent: expect.any(Number),
+        }),
+      );
+      expect(finished.mock.calls.filter((call) => call[3])).toEqual([
+        [killed.context.runId, killedKind, undefined, true, false, undefined],
+      ]);
     } finally {
       await runtime.close();
     }
@@ -9255,7 +9496,9 @@ class GatedFailureSession implements HarnessSession {
   readonly events: AsyncIterable<HarnessEvent> = this.#stream;
   readonly #dies: Promise<void>;
 
-  constructor(dies: Promise<void>) {
+  readonly code: string;
+  constructor(dies: Promise<void>, code = "opencode_harness_error") {
+    this.code = code;
     this.#dies = dies;
   }
 
@@ -9264,7 +9507,7 @@ class GatedFailureSession implements HarnessSession {
     await this.#dies;
     publish(this.#stream, {
       data: {
-        code: "opencode_harness_error",
+        code: this.code,
         message: "OpenCode event stream failed: terminated",
         retryable: false,
         status: "failed",
@@ -11960,3 +12203,719 @@ it("does not block Run startup on hanging or rejecting skill and settings observ
     await rm(root, { force: true, recursive: true });
   }
 });
+
+it("does no placement sampling or logging when PCC workers are switched off", async () => {
+  const client = new PccClient("test");
+  vi.spyOn(client, "status").mockResolvedValue({
+    available: true,
+    limit: 0,
+    active: 0,
+    ready: 3,
+    expiresAt: null,
+    now: new Date().toISOString(),
+    layout: { readWrite: [], readOnly: [], private: [] },
+    limits: { maxAgeSeconds: 7200, maxWaitSeconds: 10, defaultLeaseSeconds: 300 },
+    worker: { memoryMiB: 8192 },
+  });
+  const pool = new WorkerPlacement(client);
+  vi.spyOn(WorkerPlacement, "onComputer").mockReturnValue(pool);
+  vi.spyOn(pool, "canPlace", "get").mockReturnValue(true);
+  vi.spyOn(pool, "sweep").mockResolvedValue();
+  const place = vi.spyOn(pool, "place");
+  const containment = new ExecutionContainment({
+    bootId: "boot-test",
+    dataDirectory: dirname(testPrivateStateRoot),
+    listProcesses: async () => [],
+  });
+  const directory = vi.spyOn(containment, "groupDirectory");
+  const registry = new HarnessRegistry();
+  registry.registerDriver(new FakeHarnessDriver("test-driver", () => new FakeHarnessSession()));
+  const environmentId = createId("environment");
+  const command = executeCommand(environmentId);
+  const info = vi.fn();
+  const runtime = configuredRuntime({
+    environmentId,
+    registry,
+    containment,
+    logger: { info, error: vi.fn() },
+  });
+  try {
+    await reconcile(registry, command);
+    await runtime.handleCommand(command, { send: async () => undefined });
+    await waitUntil(() => runtime.activeRunIds().length === 0);
+    expect(client.status).toHaveBeenCalledOnce();
+    expect(place).not.toHaveBeenCalled();
+    expect(directory).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalledWith("run.measurements", expect.anything());
+  } finally {
+    await runtime.close();
+  }
+});
+
+it("gives a placed run dedicated launch, worker facts and no reusable engine", async () => {
+  vi.stubEnv("PCC_PRIVATE_DIR", tmpdir());
+  const pool = new WorkerPlacement(new PccClient("test"));
+  vi.spyOn(WorkerPlacement, "onComputer").mockReturnValue(pool);
+  vi.spyOn(pool, "canPlace", "get").mockReturnValue(true);
+  vi.spyOn(pool, "enabled").mockReturnValue(true);
+  const sweep = vi.spyOn(pool, "sweep").mockResolvedValue();
+  const finish = vi.fn(async () => ({ oom: false }));
+  const wrap = vi.fn((launch: Parameters<HarnessSessionContext["wrapProcessLaunch"]>[0]) => launch);
+  const place = vi.spyOn(pool, "place").mockResolvedValue({
+    command: {
+      credentials: { CODEX_API_KEY: "worker-key" },
+      executable: "/engine",
+      store: "/state",
+      links: [],
+      homeVariable: "TEST",
+    },
+    maxUntil: "2026-12-30T00:00:00.000Z",
+    finish,
+    wrap,
+  });
+  class WarmSession extends FakeHarnessSession {
+    readonly engineProcess = "shared";
+    async releaseForReuse() {
+      return true;
+    }
+  }
+  const session = new WarmSession();
+  const stop = vi.spyOn(session, "stop");
+  const reuse = vi.spyOn(session, "releaseForReuse");
+  const driver = new FakeHarnessDriver("test-driver", () => session);
+  const create = driver.create.bind(driver);
+  driver.create = async (input) => {
+    const adapter = await create(input);
+    return {
+      ...adapter,
+      capabilities: { ...adapter.capabilities, warmReuse: true, sharedEngineProcess: true },
+    };
+  };
+  const registry = new HarnessRegistry();
+  registry.registerDriver(driver);
+  const environmentId = createId("environment");
+  const command = executeCommand(environmentId);
+  const runtime = configuredRuntime({ environmentId, registry });
+  vi.stubEnv("HTTPS_PROXY", "http://proxy.example:3128");
+  vi.stubEnv("NO_PROXY", "internal.example");
+  try {
+    await reconcile(registry, command);
+    await runtime.handleCommand(command, { send: async () => undefined });
+    await waitUntil(() => runtime.activeRunIds().length === 0);
+    expect(sweep).toHaveBeenCalledOnce();
+    expect(place).toHaveBeenCalledOnce();
+    const context = driver.context!;
+    expect(context.worker).toBe((await place.mock.results[0]!.value).command);
+    expect(context.sharedEngine).toBeUndefined();
+    expect(context.wrapProcessLaunch).toBe(wrap);
+    expect(context.environment.CODEX_API_KEY).toBe("worker-key");
+    // The Run's own services, its sign-in relay among them, are reached past any proxy.
+    expect(context.environment.HTTPS_PROXY).toBe("http://proxy.example:3128");
+    expect(context.environment.NO_PROXY).toBe("internal.example,127.0.0.1");
+    expect(place.mock.calls[0]![0].context.engineVerdicts).toBeDefined();
+    expect(await place.mock.calls[0]![0].urls).toEqual([
+      context.environment.OPENSTEER_BROWSER_CDP_WS,
+      context.agentTools.url,
+    ]);
+    expect(context.machineAccessNotice).toContain("temporary worker");
+    expect(context.machineAccessNotice).toContain(
+      "Machine access is unavailable on a temporary worker.",
+    );
+    expect(context.machineAccessNotice).toContain("$PCC_PRIVATE_DIR");
+    expect(context.machineAccessNotice).toContain(
+      "Files and local Git commits in the shared home stay on the computer after release",
+    );
+    expect(context.machineAccessNotice).toContain("without a push");
+    expect(context.machineAccessNotice).toContain("$PCC_PRIVATE_DIR and /tmp are lost on release");
+    expect(context.machineAccessNotice).toContain(
+      "Dependency installs are much slower in the shared home",
+    );
+    expect(context.machineAccessNotice).toContain(
+      "copy the source and lockfile to a new folder under $PCC_PRIVATE_DIR, install and run there, and copy needed output back before the run ends",
+    );
+    expect(context.machineAccessNotice).toContain("process group stops when the run ends");
+    expect(context.machineAccessNotice).toContain("containers and system services");
+    expect(context.machineAccessNotice).toContain(
+      "writing to the shared home until the worker is released",
+    );
+    expect(context.machineAccessNotice).toContain("until at most 2026-12-30T00:00:00.000Z");
+    expect(context.machineAccessNotice).toContain(
+      "Programs you start here yourself that use the computer’s own sign-in files directly (for example, running another agent CLI) share the person’s sign-in with the computer.",
+    );
+    expect(stop).toHaveBeenCalledBefore(finish);
+    expect(reuse).not.toHaveBeenCalled();
+    expect(finish).toHaveBeenCalledExactlyOnceWith(false);
+  } finally {
+    vi.unstubAllEnvs();
+    await runtime.close();
+  }
+});
+
+it.skipIf(process.platform === "win32").each([true, false])(
+  "checks an account's engine when the Runner learns of it and after an update, and ends a check when it closes (fast preparation: %s)",
+  async (fast) => {
+    const root = await mkdtemp(join(tmpdir(), "opensteer-engine-checks-"));
+    vi.stubEnv("PCC_PRIVATE_DIR", root);
+    const executable = join(root, "test-engine");
+    await writeFile(
+      executable,
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "1.0.0"; fi\n' +
+        'if [ "$1" = "update" ]; then echo "# updated" >> "$0"; fi\nexit 0\n',
+      { mode: 0o755 },
+    );
+    const driverKind = HarnessIdSchema.parse("engine-checks-test");
+    const pool = new WorkerPlacement(new PccClient("test"), () => 8 * 1024 ** 3);
+    vi.spyOn(WorkerPlacement, "onComputer").mockReturnValue(pool);
+    vi.spyOn(pool, "sweep").mockResolvedValue();
+    const enabled = vi.spyOn(pool, "enabled").mockReturnValue(false);
+    const examine = vi.fn<WorkerEngine["examine"]>(async () => ({ outcome: "passed" }));
+    const workerEngine = vi.fn(async (_context: object): Promise<WorkerEngine> => ({
+      name: "Test engine",
+      executable,
+      revision: 1,
+      version: async () => "1.0.0",
+      examine,
+    }));
+    const base = catalogDriver(driverKind);
+    const prepare = vi.fn(async () => undefined);
+    const driver: HarnessDriver = {
+      ...base,
+      ...(fast ? { prepare, tryPrepareFast: async () => true } : {}),
+      create: async (context) => ({ ...(await base.create(context)), workerEngine }),
+    };
+    const registry = new HarnessRegistry();
+    registry.registerDriver(
+      driver,
+      { status: "configured" },
+      {
+        create: () => driver,
+        locate: () => executable,
+        missing: "Engine missing",
+        scope: "all",
+        update: {
+          executableName: "Test engine",
+          minimumVersion: "1.0.0",
+          native: { executableBasename: "test-engine", updateArgs: ["update"] },
+          version: { args: ["--version"], pattern: /(\d+\.\d+\.\d+)/ },
+        },
+      },
+    );
+    const environmentId = createId("environment");
+    const info = vi.fn();
+    const runtime = configuredRuntime({
+      environmentId,
+      registry,
+      logger: { info, error: vi.fn() },
+      privateStateDirectory: join(root, "private", "harness-state"),
+    });
+    const definitions = [harnessDefinition(driverKind, "Account", 1)];
+    try {
+      // Nothing can be placed from here: nothing is started either.
+      await runtime.reconcileHarnesses(definitions);
+      await vi.waitFor(() => expect(enabled).toHaveBeenCalled());
+      expect(workerEngine).not.toHaveBeenCalled();
+
+      enabled.mockReturnValue(true);
+      // The Host syncs definitions first, then revalidates its saved catalog.
+      const adapter = vi.spyOn(registry, "adapter");
+      await runtime.reconcileHarnesses(definitions);
+      if (fast) {
+        await vi.waitFor(() => expect(adapter).toHaveBeenCalled());
+        expect(workerEngine).not.toHaveBeenCalled();
+        await runtime.inspectHarnesses(definitions, new AbortController().signal);
+        expect(prepare).not.toHaveBeenCalled();
+      }
+      await vi.waitFor(() =>
+        expect(info).toHaveBeenCalledWith(
+          "worker.engine-check",
+          expect.objectContaining({ engine: "Test engine", outcome: "passed" }),
+        ),
+      );
+      expect(workerEngine.mock.calls[0]![0]).toMatchObject({
+        environment: expect.any(Object),
+        providerState: { kind: "ambient" },
+      });
+      expect(examine).toHaveBeenCalledOnce();
+
+      let signal: AbortSignal | undefined;
+      examine.mockImplementation((examination) => {
+        signal = examination.signal;
+        const ended = Promise.withResolvers<never>();
+        signal.addEventListener("abort", () => ended.reject(new Error("aborted")));
+        return ended.promise;
+      });
+      const invalidated = Promise.withResolvers<void>();
+      await runtime.handleCommand(updateCommand(environmentId, driverKind), {
+        send: async (report) => {
+          if (report.type === "runner.harness-catalog-invalidated") invalidated.resolve();
+        },
+      });
+      if (fast) {
+        await invalidated.promise;
+        await runtime.inspectHarnesses(definitions, new AbortController().signal);
+      }
+      await vi.waitFor(() => expect(examine).toHaveBeenCalledTimes(2));
+      await runtime.close();
+      expect(signal!.aborted).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      await runtime.close();
+      await rm(root, { force: true, recursive: true });
+    }
+  },
+);
+
+it
+  .skipIf(process.platform === "win32")
+  .each(["closed", "account offline", "unconfirmed", "shutdown", "sibling completed"])(
+  "shares a real placement, drains at maxUntil and proves worker retirement (%s)",
+  async (scenario) => {
+    const root = await mkdtemp(join(tmpdir(), "pcc-"));
+    const socket = join(root, "api.sock");
+    const records = join(root, "workers");
+    let unconfirmed = scenario === "unconfirmed";
+    const creates: string[] = [];
+    const releases: string[] = [];
+    const release = vi.spyOn(PccClient.prototype, "release");
+
+    const server = createServer((req, res) => {
+      let json = "";
+      req.on("data", (chunk) => {
+        json += chunk;
+      });
+      req.on("end", () => {
+        const { id, labels } = JSON.parse(json);
+        const send = (body: object) => res.end(JSON.stringify(body));
+        const machine = {
+          id,
+          version: "v1",
+          leaseUntil: new Date(Date.now() + 300_000).toISOString(),
+          maxUntil: new Date(Date.now() + (creates.length === 1 ? 7_200_000 : -1)).toISOString(),
+        };
+        switch (req.url) {
+          case "/v1/list":
+            expect(labels).toEqual({ app: "opensteer-runner", runner: "my-runner" });
+            // Retired reservations no longer appear in list.
+            send({ workers: [] });
+            break;
+          case "/v1/status":
+            send({
+              available: true,
+              ready: 2 - creates.filter((id) => !releases.includes(id)).length,
+              now: new Date().toISOString(),
+              expiresAt: null,
+              active: creates.filter((id) => !releases.includes(id)).length,
+              limit: 2,
+              worker: { memoryMiB: 4096 },
+              layout: { readWrite: ["/"], readOnly: ["/usr"], private: [] },
+              limits: { defaultLeaseSeconds: 300, maxAgeSeconds: 7200, maxWaitSeconds: 5 },
+            });
+            break;
+          case "/v1/create":
+            expect(labels.runner).toBe("my-runner");
+            creates.push(id);
+            send({
+              ...machine,
+              maxUntil: new Date(
+                Date.now() + (creates.length === 1 ? 7_200_000 : -1),
+              ).toISOString(),
+              state: "running",
+              ssh: {
+                address: "10.0.0.1",
+                port: 22,
+                user: "owner",
+                identityFile: "/key",
+                hostKey: "ssh-ed25519 AAAA",
+              },
+            });
+            break;
+          case "/v1/release":
+            releases.push(id);
+            if (id === creates[0] && (unconfirmed || scenario === "account offline")) {
+              res.statusCode = 503;
+              send({
+                error: { reason: "unavailable", ...(unconfirmed ? {} : { accessClosed: true }) },
+              });
+            } else send({ state: "released", accessClosed: true });
+            break;
+          case "/v1/get":
+            send({
+              ...machine,
+              state: "ended",
+              endReason: "lease-expired",
+              leaseUntil: new Date(0).toISOString(),
+            });
+            break;
+          default:
+            res.writeHead(404).end();
+        }
+      });
+    });
+    server.listen(socket);
+    await once(server, "listening");
+    const close = vi.fn(async () => ({ empty: true, oom: false }));
+    const dropPin = vi.fn(async () => {});
+    vi.spyOn(WorkerPlacement, "onComputer").mockImplementation(() => {
+      const pool = new WorkerPlacement(
+        new PccClient("my-runner", socket),
+        () => (creates.length === 2 ? 8 * 1024 ** 3 : 0),
+        async () => ({
+          start: (input) => {
+            input.onRemote();
+            return { ready: Promise.resolve(), wrap: (launch) => launch, close };
+          },
+          idle: async () => true,
+          memoryBytes: async () => (sessions.size >= 2 ? 1024 : 4096) * 1024 ** 2,
+          close: dropPin,
+        }),
+        records,
+      );
+      pool.memory.reserveLocal(createId("run"), "other");
+      return pool;
+    });
+    const environmentId = createId("environment");
+    const [a, b, c] = [
+      executeCommand(environmentId),
+      executeCommand(environmentId),
+      executeCommand(environmentId),
+    ] as const;
+    const sessions = new Map<string, HeldHarnessSession>();
+    const makeRuntime = async () => {
+      const registry = new HarnessRegistry();
+      const driver = new FakeHarnessDriver("test-driver", (ctx) => {
+        if (!ctx.worker) return new FakeHarnessSession();
+        const session = new HeldHarnessSession();
+        sessions.set(ctx.threadId, session);
+        return session;
+      });
+      const create = driver.create.bind(driver);
+      driver.create = async (input) => ({
+        ...(await create(input)),
+        workerLaunch: async () => ({
+          credentials: {},
+          executable: "/engine",
+          homeVariable: "TEST",
+          store: root,
+          links: [],
+        }),
+      });
+      registry.registerDriver(driver);
+      await reconcile(registry, a, b, c);
+      return configuredRuntime({ environmentId, registry });
+    };
+    const events: RunnerEvent[] = [];
+    const sink: RunnerMessageSink = {
+      send: async (message) => {
+        if (message.type === "runner.event") events.push(message.event);
+      },
+    };
+    const runtime = await makeRuntime();
+    let stopped = false;
+    try {
+      await Promise.all([runtime.handleCommand(a, sink), runtime.handleCommand(b, sink)]);
+      await waitUntil(() => sessions.size === 2);
+      expect(creates).toHaveLength(1);
+      await runtime.handleCommand(c, sink);
+      await waitUntil(() => !runtime.activeRunIds().includes(c.context.runId));
+      expect(creates).toHaveLength(2);
+      // Local fallback starts the release immediately. The socket can deliver
+      // it to the fake agent after the local run has already finished.
+      expect(release).toHaveBeenCalledExactlyOnceWith(creates[1], expect.any(AbortSignal));
+      await waitUntil(() => releases.length > 0);
+      expect(releases).toEqual([creates[1]]);
+      expect(sessions.has(c.context.threadId)).toBe(false);
+      if (scenario === "shutdown") {
+        const both = Promise.withResolvers<void>();
+        close.mockImplementation(async () => {
+          if (close.mock.calls.length === 2) both.resolve();
+          await both.promise;
+          return { empty: true, oom: false };
+        });
+        const proof = await runtime.close(true);
+        stopped = true;
+        expect(proof?.termination).toBe("proven");
+      } else {
+        const first = Promise.withResolvers<{ empty: boolean; oom: boolean }>();
+        close.mockReturnValueOnce(first.promise);
+        sessions
+          .get(a.context.threadId)!
+          .publish({ type: "run.completed", data: { status: "completed" } });
+        await waitUntil(() => close.mock.calls.length === 1);
+        if (scenario === "sibling completed") {
+          sessions
+            .get(b.context.threadId)!
+            .publish({ type: "run.completed", data: { status: "completed" } });
+          await waitUntil(() => close.mock.calls.length === 2);
+        }
+        first.resolve({ empty: false, oom: false });
+        await waitUntil(() => runtime.activeRunIds().length === 0);
+        const event = (runId: string) => events.filter((e) => e.runId === runId).at(-1);
+        if (unconfirmed) {
+          expect(event(a.context.runId)).toMatchObject({
+            type: "run.failed",
+            data: { code: runTerminationUnprovenCode },
+          });
+          const followup = () => ({
+            ...a,
+            commandId: createId("command"),
+            context: { ...a.context, runId: createId("run") },
+          });
+          expect(await runtime.handleCommand(followup(), sink)).toMatchObject({
+            status: "rejected",
+            error: { reason: "previous-stop-unconfirmed" },
+          });
+          expect(await runtime.recheckThreadStop(a.context.threadId)).toEqual({ proven: false });
+          expect(await fsPromises.readdir(records)).toEqual([
+            [creates[0], a.context.runId, a.context.bindingGeneration, a.context.threadId].join(
+              ".",
+            ),
+          ]);
+          unconfirmed = false;
+          await vi.waitFor(async () => expect(await fsPromises.readdir(records)).toEqual([]), {
+            timeout: 8000,
+          });
+          await vi.waitFor(async () =>
+            expect(await runtime.handleCommand(followup(), sink)).toMatchObject({
+              status: "accepted",
+            }),
+          );
+          await waitUntil(() => runtime.activeRunIds().length === 0);
+        } else expect(event(a.context.runId)?.type).toBe("run.completed");
+        if (scenario === "sibling completed")
+          expect(event(b.context.runId)?.type).toBe("run.completed");
+        else
+          expect(event(b.context.runId)).toMatchObject({
+            type: "run.failed",
+            data: { message: expect.stringContaining("another run") },
+          });
+      }
+      expect(close).toHaveBeenCalledTimes(2);
+      expect(dropPin).toHaveBeenCalledTimes(creates.length);
+      expect(releases.filter((id) => id === creates[0])).toHaveLength(
+        scenario === "unconfirmed" ? 2 : 1,
+      );
+      expect(await fsPromises.readdir(records)).toEqual([]);
+    } finally {
+      if (!stopped) await runtime.close();
+      server.closeAllConnections();
+      server.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it.each(["memory kill", "local teardown exception", "computer-stopped", "released", "crashed"])(
+  "always finishes the worker and reports the outcome (%s)",
+  async (cause) => {
+    const pool = new WorkerPlacement(new PccClient("test"));
+    vi.spyOn(WorkerPlacement, "onComputer").mockReturnValue(pool);
+    vi.spyOn(pool, "canPlace", "get").mockReturnValue(true);
+    vi.spyOn(pool, "enabled").mockReturnValue(true);
+    vi.spyOn(pool, "sweep").mockResolvedValue();
+    const finish = vi.fn(async () => ({
+      oom: cause === "memory kill",
+      engineLost: true,
+      // Memory kills and unconfirmed stops take precedence even during shutdown.
+      reason:
+        cause === "memory kill" || cause === "local teardown exception"
+          ? "computer-stopped"
+          : cause,
+    }));
+    vi.spyOn(pool, "place").mockResolvedValue({
+      command: {
+        credentials: {},
+        executable: "/engine",
+        store: "/state",
+        links: [],
+        homeVariable: "TEST",
+      },
+      wrap: (launch) => launch,
+      maxUntil: undefined,
+      finish,
+    });
+    const registry = new HarnessRegistry();
+    registry.registerDriver(
+      new FakeHarnessDriver("test-driver", () => {
+        throw new Error("engine exited");
+      }),
+    );
+    const environmentId = createId("environment");
+    const command = executeCommand(environmentId);
+    const containment = new ExecutionContainment({
+      bootId: "worker-stop",
+      dataDirectory: testPrivateStateRoot,
+      listProcesses: async () => [],
+    });
+    if (cause === "local teardown exception")
+      vi.spyOn(containment, "terminate").mockImplementationOnce(() => {
+        throw new Error("local teardown failed");
+      });
+    const runtime = configuredRuntime({ environmentId, registry, containment });
+    const events: RunnerEvent[] = [];
+    try {
+      await reconcile(registry, command);
+      await runtime.handleCommand(command, {
+        send: async (report) => {
+          if (report.type === "runner.event") events.push(report.event);
+        },
+      });
+      await waitUntil(() => runtime.activeRunIds().length === 0);
+      expect(finish).toHaveBeenCalledExactlyOnceWith(true);
+      if (cause === "computer-stopped") {
+        expect(events.at(-1)).toMatchObject({
+          type: "run.interrupted",
+          data: { status: "interrupted", cause: "lease-lost" },
+        });
+        return;
+      }
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "run.failed",
+          data: expect.objectContaining(
+            cause === "memory kill"
+              ? { code: runOutOfMemoryCode, message: expect.stringContaining("worker kernel") }
+              : cause === "local teardown exception"
+                ? { code: runTerminationUnprovenCode }
+                : { message: expect.stringContaining(`Worker ended (${cause})`) },
+          ),
+        }),
+      );
+    } finally {
+      await runtime.close();
+    }
+  },
+);
+
+it("restores only marked conversations when PCC is unreachable and accepts unrelated work immediately", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pcc-offline-"));
+  const client = new PccClient("my-runner", join(root, "missing.sock"));
+  const status = vi.spyOn(client, "status");
+  const get = vi.spyOn(client, "get");
+  const release = vi.spyOn(client, "release");
+  const pool = new WorkerPlacement(client, () => 0, undefined, root);
+  const place = vi.spyOn(pool, "place");
+  vi.spyOn(WorkerPlacement, "onComputer").mockReturnValue(pool);
+  const environmentId = createId("environment");
+  const [a, b, c] = [
+    executeCommand(environmentId),
+    executeCommand(environmentId),
+    executeCommand(environmentId),
+  ] as const;
+  const id = randomUUID();
+  for (const command of [a, b])
+    await writeFile(
+      join(
+        root,
+        [
+          id,
+          command.context.runId,
+          command.context.bindingGeneration,
+          command.context.threadId,
+        ].join("."),
+      ),
+      "",
+    );
+  const registry = new HarnessRegistry();
+  registry.registerDriver(new FakeHarnessDriver("test-driver", () => new FakeHarnessSession()));
+  await reconcile(registry, a, b, c);
+  const runtime = configuredRuntime({ environmentId, registry });
+  const sink = { send: async () => undefined };
+  try {
+    await runtime.workerRecovery;
+    expect(runtime.attachInventory()).toEqual(
+      expect.arrayContaining(
+        [a, b].map(({ context }) => ({
+          runId: context.runId,
+          threadId: context.threadId,
+          environmentId,
+          bindingGeneration: context.bindingGeneration,
+          terminal: true,
+          nextOrdinal: 0,
+        })),
+      ),
+    );
+    for (const command of [a, b]) {
+      const commandId = createId("command");
+      expect(
+        await runtime.handleCommand(
+          {
+            type: "run.interrupt",
+            commandId,
+            environmentId,
+            correlationId: CorrelationIdSchema.parse(commandId),
+            runId: command.context.runId,
+            threadId: command.context.threadId,
+            bindingGeneration: command.context.bindingGeneration,
+            stop: { id: commandId, bootId: "old-boot" },
+          },
+          sink,
+        ),
+      ).toEqual({ status: "accepted", stopState: "still-ending" });
+      expect(await runtime.handleCommand(command, sink)).toMatchObject({
+        status: "rejected",
+        error: { reason: "previous-stop-unconfirmed" },
+      });
+      expect(await runtime.recheckThreadStop(command.context.threadId)).toEqual({ proven: false });
+    }
+    expect(await runtime.handleCommand(c, sink)).toMatchObject({ status: "accepted" });
+    await waitUntil(() => runtime.activeRunIds().length === 0);
+    expect(place).not.toHaveBeenCalled();
+    expect(status).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+    expect(await fsPromises.readdir(root)).toHaveLength(2);
+    expect((await runtime.close(true))?.termination).toBe("unknown");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each(["stop", "idle"])(
+  "does not start a queued engine after stop or queue idle compaction (%s)",
+  async (scenario) => {
+    const pool = new WorkerPlacement(new PccClient("test"));
+    vi.spyOn(WorkerPlacement, "onComputer").mockReturnValue(pool);
+    vi.spyOn(pool, "enabled").mockReturnValue(true);
+    vi.spyOn(pool, "sweep").mockResolvedValue();
+    const reserve = vi.spyOn(pool.memory, "reserveLocal");
+    const place = vi.spyOn(pool, "place").mockImplementation(async ({ signal }) => {
+      if (!signal.aborted)
+        await new Promise<void>((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+      return undefined;
+    });
+    const registry = new HarnessRegistry();
+    const launch = vi.fn(() => new FakeHarnessSession());
+    registry.registerDriver(new FakeHarnessDriver("test-driver", launch));
+    const environmentId = createId("environment");
+    const command = executeCommand(environmentId);
+    if (scenario === "idle")
+      Object.assign(command.context, {
+        maintenance: {
+          kind: "claude-compaction",
+          reason: "idle",
+          sourceRunId: createId("run"),
+          providerSessionId: command.context.providerSessionId,
+        },
+        maintenanceExpiresAt: Date.now() + 60000,
+      });
+    const runtime = configuredRuntime({ environmentId, registry });
+    try {
+      await reconcile(registry, command);
+      await runtime.handleCommand(command, { send: async () => undefined });
+      if (scenario === "stop") {
+        await waitUntil(() => place.mock.calls.length > 0);
+        expect(runtime.stopRunLocally(command.context.runId)).toBe(true);
+      }
+      await waitUntil(() => !runtime.activeRunIds().length);
+      if (scenario === "stop") expect(launch).not.toHaveBeenCalled();
+      else {
+        expect(place).not.toHaveBeenCalled();
+        expect(reserve).toHaveBeenCalledOnce();
+      }
+    } finally {
+      await runtime.close();
+    }
+  },
+);

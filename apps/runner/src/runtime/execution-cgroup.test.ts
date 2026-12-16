@@ -2,6 +2,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   discoverDelegatedCgroupRoot,
+  enableExecutionMemory,
   executionCgroupRootVariable,
   LinuxExecutionCgroups,
   parseCgroupV2Path,
@@ -79,6 +80,33 @@ class FakeCgroupFs implements ExecutionCgroupFs {
 }
 
 describe("LinuxExecutionCgroups", () => {
+  it("moves the Runner into a leaf before distributing memory to execution groups", () => {
+    const fs = new FakeCgroupFs();
+    fs.addDir("/unit");
+    fs.files.set("/unit/cgroup.procs", String(process.pid));
+    fs.files.set("/unit/cgroup.subtree_control", "cpu");
+    fs.onWrite.set("/unit/cgroup.subtree_control", (value) => {
+      expect(value).toBe("+memory");
+      expect(fs.files.get("/unit/runner/cgroup.procs")).toBe(String(process.pid));
+      fs.files.set("/unit/cgroup.subtree_control", "cpu memory");
+    });
+    expect(enableExecutionMemory("/unit", fs)).toBe(true);
+    expect(enableExecutionMemory("/unit", fs)).toBe(true);
+  });
+
+  it("leaves other service processes alone and tolerates denied delegation", () => {
+    const fs = new FakeCgroupFs();
+    fs.addDir("/unit");
+    fs.files.set("/unit/cgroup.procs", process.pid + "\n123");
+    fs.files.set("/unit/cgroup.subtree_control", "");
+    expect(enableExecutionMemory("/unit", fs)).toBe(false);
+    expect(fs.exists("/unit/runner")).toBe(false);
+    fs.files.set("/unit/cgroup.procs", "");
+    fs.onWrite.set("/unit/cgroup.subtree_control", () => {
+      throw new Error("EACCES");
+    });
+    expect(enableExecutionMemory("/unit", fs)).toBe(false);
+  });
   it("parses /proc/self/cgroup and discovers delegated cgroup v2 roots only on Linux", () => {
     expect(parseCgroupV2Path("0::/user.slice/user-1000.slice/opensteer.service\n")).toBe(
       "/user.slice/user-1000.slice/opensteer.service",

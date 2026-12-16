@@ -63,6 +63,26 @@ it("reads settings.json and says exactly where a broken one is wrong", async () 
   });
 });
 
+it("recovers without a directory watcher and stops reporting after disconnect", async () => {
+  const root = await home();
+  const path = join(root, "returning");
+  const changed = vi.fn();
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const stop = watchAgentHomeSettings(path, changed);
+  try {
+    await mkdir(path);
+    await writeFile(join(path, "notes"), "unrelated");
+    await writeFile(join(path, "settings.json"), "{}");
+    vi.advanceTimersByTime(2_000);
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+    stop();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});
+
 it("notices settings.json replaced the way editors and agents write it, and nothing else", async () => {
   const path = await home();
   const changed = vi.fn();

@@ -2849,6 +2849,7 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
                 problems: client.problems,
               }),
       }),
+    "machines.wakeWorkspace": async () => rpcNotFound("Workspace unavailable."),
     "machines.list": async () => {
       const snapshot = client.getSnapshot();
       const tasks = snapshot.tasks?.entries ?? [];

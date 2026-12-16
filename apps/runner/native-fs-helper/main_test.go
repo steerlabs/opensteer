@@ -238,6 +238,55 @@ func TestFilesOperationsUseIdentityBoundOpaqueSegmentsAndRevisions(t *testing.T)
 	}
 }
 
+func TestFilesDirectoryPagesWithIdenticalMetadata(t *testing.T) {
+	workspace := t.TempDir()
+	// Simulate a coarse clock deterministically. The inode, size and both
+	// timestamps can be identical after inserting or renaming a regular file.
+	metadata := nodeRevision(nodeStat{kind: "directory"})
+	page := func(recent bool, expected string, offset int64, limit int) ([]string, string, bool) {
+		t.Helper()
+		dir, err := os.Open(workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dir.Close()
+		names, revision, more, err := filesDirectoryPage(dir, metadata, recent, request{
+			ExpectedDirectoryRevision: expected, Offset: offset, Limit: limit,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return names, revision, more
+	}
+	for i := 0; i < filesReadBatchEntries+1; i++ {
+		if err := os.WriteFile(filepath.Join(workspace, fmt.Sprintf("file-%d", i)), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, recent, more := page(true, "", 0, 1)
+	if len(first) != 1 || !more || recent == metadata || len(recent) != 43 {
+		t.Fatalf("unexpected revision for fresh directory: %q", recent)
+	}
+	// Continue with a different limit after the directory has aged.
+	rest, next, more := page(false, recent, 1, filesReadBatchEntries)
+	if len(rest) != filesReadBatchEntries || more || next != recent {
+		t.Fatalf("unstable continuation: count=%d more=%v revision=%q", len(rest), more, next)
+	}
+	_, stable, more := page(false, "", 0, 1)
+	if stable != metadata || !more {
+		t.Fatal("stable directory lost metadata-only paging")
+	}
+	if _, continued, more := page(true, stable, 1, filesReadBatchEntries); more || continued != stable {
+		t.Fatal("an unchanged metadata cursor must survive a clock change")
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "new"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, changed, _ := page(false, recent, 1, 1); changed == recent {
+		t.Fatal("membership change with identical directory metadata was missed")
+	}
+}
+
 func expectedRootIdentity(t *testing.T, workspace string) directoryIdentityResult {
 	t.Helper()
 	root, err := openFilesystemRoot(workspace, false)

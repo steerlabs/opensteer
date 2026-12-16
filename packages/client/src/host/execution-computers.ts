@@ -1,4 +1,5 @@
 import { deviceAccess, type MachineSummary, type RemovedDeviceSummary } from "@opensteer/protocol";
+import { z } from "zod";
 import { computerGlyph, type ComputerGlyph } from "../computers/computers.js";
 import { deviceWords } from "../computers/devices-copy.js";
 import {
@@ -24,6 +25,21 @@ import {
   type ThreadPlacementOption,
 } from "./thread-placement.js";
 
+/** A sleeping computer has no runnable model to remember. Only the draft
+ * explicitly aimed there keeps that choice, never permission to wake it. */
+export const WorkspaceDraftTargetSchema = z.strictObject({
+  environmentId: z.string().min(1).max(200),
+  scope: z.string().min(1).max(2048),
+});
+export type WorkspaceDraftTarget = z.infer<typeof WorkspaceDraftTargetSchema>;
+
+export function sameWorkspaceTarget(
+  first: WorkspaceDraftTarget | undefined,
+  second: WorkspaceDraftTarget | undefined,
+): boolean {
+  return first?.environmentId === second?.environmentId && first?.scope === second?.scope;
+}
+
 /**
  * One computer that a task can run on (or that is currently selected for a
  * draft or existing task, even while offline or switched off so the choice
@@ -32,6 +48,9 @@ import {
 export interface ExecutionComputer {
   readonly agentsStopped: boolean;
   readonly canExecuteTasks: boolean;
+  /** The owner can request wake. This alone never permits a task. */
+  readonly canWakeWorkspace?: true;
+  readonly managedWorkspace?: true;
   readonly detail: string;
   readonly environmentId: string;
   readonly glyph: ComputerGlyph;
@@ -393,6 +412,15 @@ function toExecutionComputer(
   return {
     agentsStopped,
     canExecuteTasks: environment.can.executeTasks,
+    ...(environment.managedWorkspace ? { managedWorkspace: true } : {}),
+    ...(environment.can.wakeWorkspace &&
+    !environment.connected &&
+    (environment.kind !== "main" || environment.managedWorkspace) &&
+    environment.runnerId &&
+    !agentsStopped &&
+    configuredForTasks(environment, machine)
+      ? { canWakeWorkspace: true }
+      : {}),
     detail: computerDetail(environment, machine, name, now),
     environmentId: environment.id,
     glyph: machine ? computerGlyph(machine) : "computer",
@@ -460,5 +488,7 @@ function computerDetail(
     }
     return mark("Unavailable");
   }
-  return environment.kind === "main" ? "Home · Online" : mark("Online");
+  return environment.kind === "main" && !environment.managedWorkspace
+    ? "Home · Online"
+    : mark("Online");
 }

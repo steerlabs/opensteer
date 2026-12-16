@@ -230,20 +230,22 @@ export class PersonalLiveText {
         ? { kind: "node", threadId, nodeId }
         : { kind: "thread", threadId };
       const itemId =
-        item.stream === "assistant"
-          ? live.assistantMessageId
-          : item.stream === "reasoning"
-            ? transcriptIdentity(
-                "reasoning",
-                runId,
-                attemptId,
-                bindingGeneration,
-                nodeId,
-                item.blockId,
-              )
-            : item.stream === "node"
-              ? `node:${item.nodeId}`
-              : `tool:${toolCallId({ runId, attemptId, bindingGeneration, nodeId, callId: item.callId })}`;
+        item.stream === "placement"
+          ? `run:${runId}`
+          : item.stream === "assistant"
+            ? live.assistantMessageId
+            : item.stream === "reasoning"
+              ? transcriptIdentity(
+                  "reasoning",
+                  runId,
+                  attemptId,
+                  bindingGeneration,
+                  nodeId,
+                  item.blockId,
+                )
+              : item.stream === "node"
+                ? `node:${item.nodeId}`
+                : `tool:${toolCallId({ runId, attemptId, bindingGeneration, nodeId, callId: item.callId })}`;
       if (!itemId) continue;
       const existing = streams.get(itemId);
       const previous = existing?.frame.update;

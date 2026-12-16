@@ -32,7 +32,7 @@ export function createHarnessRegistry(
   executables: AgentExecutionConfig["harnessExecutables"],
   runtime: HarnessDriverRuntime,
   logger?: RunnerLogger,
-  options?: { readonly versionCache?: EngineVersionCache },
+  options?: { readonly pcc?: boolean; readonly versionCache?: EngineVersionCache },
 ): HarnessRegistry {
   // One shared resolver so `#chooseInstalled` and `driverInstallation` reuse
   // the exact same stat-keyed version cache without running `--version` twice.
@@ -78,6 +78,9 @@ export function createHarnessRegistry(
       const update = {
         ...installedEngineUpdateFacts[kind],
         minimumVersion,
+        ...(options?.pcc && (kind === "claude" || kind === "codex")
+          ? ({ pccCommand: kind } as const)
+          : {}),
       };
       return {
         install: () => resolveInstalledEngineInstall(kind),
@@ -87,7 +90,7 @@ export function createHarnessRegistry(
       };
     };
     registry.registerDriver(
-      factory.create(executables[entry.kind], runtime),
+      factory.create(executables[entry.kind], runtime, versions),
       {
         note: `${entry.label} availability and models are inspected per configured engine`,
         status: "runtime-check",
@@ -108,7 +111,7 @@ export function createHarnessRegistry(
             environment: process.env,
             platform: hostCommandPlatform(),
           }).map(({ path }) => path),
-        create: (executable) => factory.create(executable, runtime),
+        create: (executable) => factory.create(executable, runtime, versions),
         missing:
           entry.kind === "claude"
             ? claudeInstallGuidance

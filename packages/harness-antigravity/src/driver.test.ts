@@ -9,6 +9,7 @@ import {
 import { AcpHarnessAdapter, type AcpSessionConfigOption } from "@opensteer/harness-acp";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import {
+  workerEligibility,
   spawnSupervised,
   type HarnessEvent,
   type HarnessRunInput,
@@ -33,6 +34,7 @@ import {
   extractAntigravityElicitationForm,
   extractAntigravityPermissionQuestion,
 } from "./questions.js";
+import { antigravitySource } from "./config.js";
 import * as antigravityRuntime from "./runtime.js";
 import { antigravityToolHoldsCompletion, antigravityToolIdentity } from "./tool-identity.js";
 
@@ -70,6 +72,14 @@ const initial: readonly AcpSessionConfigOption[] = [
 ];
 
 describe("Antigravity ACP policy", () => {
+  it.each([
+    ["google", false],
+    ["google-gemini-enterprise", false],
+    ["google-gemini-api-key", true],
+    ["google-agent-platform", true],
+  ] as const)("checks %s credentials before offering workers", (source, allowed) => {
+    expect(workerEligibility(antigravitySource(source).authKind).allowed).toBe(allowed);
+  });
   it("uses Opensteer identity, native prompt steering on ACP v1, read-only files, resume, and explicit access-mode mappings", () => {
     expect(antigravityHarnessCapabilities.steering).toBe(true);
     expect(antigravityHarnessCapabilities.messageAttachments?.nativeImages?.steering).toBe(true);

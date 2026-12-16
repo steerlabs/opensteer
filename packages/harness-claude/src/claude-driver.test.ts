@@ -3036,6 +3036,81 @@ describe("Claude Agent SDK harness", () => {
   });
 
   it.each([
+    { signedOut: false, code: "worker_sign_in_unavailable", status: 503 },
+    { signedOut: false, code: "authentication_failed", status: 403 },
+    { signedOut: true, code: "authentication_failed", status: 401 },
+    // Only this one is the engine's: the computer had a sign-in, and Claude refused it.
+    { signedOut: false, refused: true as const, code: "worker_sign_in_unavailable", status: 401 },
+  ])(
+    "on a worker, says in Opensteer's words why the computer's sign-in could not serve the Run (signed out: $signedOut, refused: $refused)",
+    async ({ signedOut, refused, code, status }) => {
+      const reason = {
+        message: signedOut ? "The computer is signed out." : "Not renewed just now.",
+        signedOut,
+        ...(refused ? { refused } : {}),
+      };
+      const signInRefused = vi.fn();
+      let failure: typeof reason | undefined = status === 403 ? undefined : reason;
+      const sdk = new FakeSdk((parameters) => {
+        const sessionId = providerSessionId(parameters.options);
+        return scriptedQuery([
+          initMessage(sessionId),
+          message({
+            error: signedOut ? "authentication_failed" : "server_error",
+            message: {
+              content: [{ text: `API Error: ${status} · Please run /login`, type: "text" }],
+              role: "assistant",
+            },
+            parent_tool_use_id: null,
+            session_id: sessionId,
+            type: "assistant",
+            uuid: randomProviderUuid(),
+          }),
+          message({
+            api_error_status: status,
+            duration_api_ms: 0,
+            duration_ms: 1,
+            is_error: true,
+            modelUsage: {},
+            num_turns: 1,
+            permission_denials: [],
+            result: `API Error: ${status}`,
+            session_id: sessionId,
+            stop_reason: null,
+            subtype: "success",
+            total_cost_usd: 0,
+            type: "result",
+            usage: {},
+            uuid: randomProviderUuid(),
+          }),
+        ]);
+      });
+      const { adapter, session } = await openSession(sdk, {
+        worker: { executable: fakeClaudeExecutable, signInFailure: () => failure, signInRefused },
+      });
+      const observer = observe(session.events);
+      await send(session, "Hello");
+      const failed = await observer.waitFor("run.failed");
+      if (status === 403) {
+        expect(signInRefused).not.toHaveBeenCalled();
+        await session.stop();
+        await observer.done;
+        await adapter.close();
+        return;
+      }
+      expect(failed).toMatchObject({
+        data: { code, message: reason.message, retryable: !signedOut },
+      });
+      expect(JSON.stringify(failed)).not.toMatch(/\/login|sign out|log out/iu);
+      expect(signInRefused).toHaveBeenCalledTimes(refused ? 1 : 0);
+      failure = undefined;
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    },
+  );
+
+  it.each([
     {
       result: { api_error_status: 429 },
       assistant: { text: "account quota exhausted" },
@@ -4383,6 +4458,70 @@ describe("Claude Agent SDK harness", () => {
     ).rejects.toThrow();
   });
 
+  it("does not end an inspection that may be renewing the sign-in, however it was asked to stop", async () => {
+    const home = await temporaryDirectory();
+    const file = join(home, ".claude", ".credentials.json");
+    await mkdir(join(home, ".claude"));
+    const write = (accessToken: string, msLeft: number) =>
+      writeFile(
+        file,
+        JSON.stringify({ claudeAiOauth: { accessToken, expiresAt: Date.now() + msLeft } }),
+        { mode: 0o600 },
+      );
+    const allowed: number[] = [];
+    const inspect = async (msLeft: number, stop: boolean) => {
+      await write("old", msLeft);
+      const sdk = new FakeSdk(() => {
+        throw new Error("An inspection makes no query");
+      });
+      const answer = Promise.withResolvers<void>();
+      const inspected = sdk.inspectModels;
+      sdk.inspectModels = async (options: Options, initializeTimeoutMs?: number) => {
+        allowed.push(initializeTimeoutMs!);
+        const result = await inspected(options);
+        if (stop) await answer.promise;
+        return result;
+      };
+      const canceled = new AbortController();
+      const catalog = new ClaudeHarnessDriver({ executable: fakeClaudeExecutable, sdk }).inspect({
+        config: {},
+        environment: { HOME: home },
+        providerState: testProviderState(home, "ambient"),
+        signal: canceled.signal,
+        sourceId: "anthropic",
+        workingDirectory: home,
+      });
+      if (stop) {
+        await vi.waitFor(() => expect(sdk.inspections).toHaveLength(1));
+        canceled.abort(new Error("The Host went away"));
+        await expect(catalog).rejects.toThrow("The Host went away");
+        answer.resolve();
+      } else await catalog;
+      return sdk.inspections[0]!.abortController!.signal;
+    };
+    vi.useFakeTimers();
+    try {
+      // Plenty of time left: it ends with its answer.
+      const plain = await inspect(3_600_000, false);
+      await vi.waitFor(() => expect(plain.aborted).toBe(true));
+      expect(allowed.at(-1)).toBe(30_000);
+      const answered = await inspect(60_000, false);
+      // Renewing too, it is not given up on as early as another.
+      expect(allowed.at(-1)).toBe(120_000);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(answered.aborted).toBe(false);
+      await write("new", 8 * 3_600_000);
+      await vi.waitFor(() => expect(answered.aborted).toBe(true));
+      const stopped = await inspect(60_000, true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(stopped.aborted).toBe(false);
+      await write("new", 8 * 3_600_000);
+      await vi.waitFor(() => expect(stopped.aborted).toBe(true));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reports provider-qualified canonical models without duplicate aliases", async () => {
     const sdk = new FakeSdk(
       () => scriptedQuery([]),
@@ -4542,6 +4681,8 @@ describe("Claude Code sources", () => {
       }),
     }).inspect({ ...inspection, sourceId: "anthropic" });
     expect(subscription).toMatchObject({
+      workerEligibility: { allowed: true },
+      setupMethods: [expect.objectContaining({ methodId: "claude-subscription" })],
       connections: [expect.objectContaining({ authKind: "subscription" })],
       status: "ready",
     });
@@ -4555,6 +4696,7 @@ describe("Claude Code sources", () => {
       }),
     }).inspect({ ...inspection, sourceId: "anthropic" });
     expect(apiKey).toMatchObject({
+      workerEligibility: { allowed: true },
       connections: [expect.objectContaining({ authKind: "api-key" })],
       status: "ready",
     });
@@ -4564,6 +4706,7 @@ describe("Claude Code sources", () => {
       sdk: new FakeSdk(() => scriptedQuery([]), models, null),
     }).inspect({ ...inspection, sourceId: "bedrock" });
     expect(bedrock).toMatchObject({
+      workerEligibility: { allowed: true },
       connections: [expect.objectContaining({ authKind: "cloud-identity" })],
       setupMethods: [],
       status: "ready",
@@ -5765,6 +5908,7 @@ async function openSession(
     readonly providerStateKind?: "ambient" | "isolated";
     readonly sourceId?: string;
     readonly wrapProcessLaunch?: HarnessSessionContext["wrapProcessLaunch"];
+    readonly worker?: HarnessSessionContext["worker"];
   } = {},
 ): Promise<{
   adapter: HarnessAdapter;
@@ -5797,6 +5941,7 @@ async function openSession(
     personLineage:
       overrides.personLineage ?? overrides.personalContext ?? baseContext.personLineage,
     wrapProcessLaunch: overrides.wrapProcessLaunch ?? baseContext.wrapProcessLaunch,
+    ...(overrides.worker ? { worker: overrides.worker } : {}),
   };
   const session = await adapter.startSession(sessionContext);
   return { adapter, context: sessionContext, session };

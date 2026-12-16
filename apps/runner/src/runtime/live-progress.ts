@@ -66,7 +66,9 @@ export class LiveProgressBuffer {
   }
 
   append(
-    key: Exclude<LiveStreamKey, { stream: "node" }> & { readonly nodeId?: ExecutionNodeId },
+    key: Exclude<LiveStreamKey, { stream: "node" | "placement" }> & {
+      readonly nodeId?: ExecutionNodeId;
+    },
     text: string,
   ): void {
     if (this.#closed || text.length === 0) return;
@@ -95,9 +97,18 @@ export class LiveProgressBuffer {
   }
 
   replaceNode(nodeId: ExecutionNodeId, text: string): void {
+    this.#replace(
+      { stream: "node", nodeId },
+      text.slice(0, surrogateSafeCut(text, liveNodeProgressMaxLength)),
+    );
+  }
+
+  placement(state: "checking" | "worker" | "local" | "waiting") {
+    this.#replace({ stream: "placement" }, state);
+  }
+
+  #replace(key: LiveStreamKey, bounded: string) {
     if (this.#closed) return;
-    const bounded = text.slice(0, surrogateSafeCut(text, liveNodeProgressMaxLength));
-    const key = { stream: "node" as const, nodeId };
     const id = liveStreamKeyId(key);
     const previous = this.#streams.get(id);
     this.#pendingBytes -= Buffer.byteLength(previous?.pending ?? "", "utf8");
@@ -272,6 +283,7 @@ function appendItem(stream: LiveStream, at: number, text: string): LiveItem {
         stream: "tool",
         text,
       };
+    case "placement":
     case "node":
       return replaceItem(stream);
   }
@@ -290,6 +302,8 @@ function replaceItem(stream: LiveStream): LiveItem {
         stream: "reasoning",
         text: stream.tail,
       };
+    case "placement":
+      return { length: stream.length, op: "replace", stream: "placement", text: stream.tail };
     case "node":
       return {
         nodeId: key.nodeId,

@@ -24,7 +24,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-async function mount() {
+async function mount(personalLinux = false) {
   const client = new MockHostClient();
   clients.push(client);
   const container = document.createElement("div");
@@ -66,7 +66,12 @@ async function mount() {
       );
     });
   };
-  await render();
+  if (personalLinux) {
+    const { environments } = client.getSnapshot();
+    const main = environments.find(({ kind }) => kind === "main")!;
+    const laptop = environments.find(({ kind }) => kind === "local")!;
+    await render(undefined, [laptop, { ...main, managedWorkspace: true, name: "Cloud Computer" }]);
+  } else await render();
   return { client, container, onAuthenticate, onError, render };
 }
 
@@ -79,6 +84,17 @@ function addButton(container: HTMLElement): HTMLButtonElement {
 }
 
 describe("adding an account", () => {
+  it("opens account setup on personal Linux when a laptop appears first", async () => {
+    const { client, container } = await mount(true);
+    const main = client.getSnapshot().environments.find(({ kind }) => kind === "main")!;
+    await act(async () => addButton(container).click());
+    expect(onAddAccount).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        request: expect.objectContaining({ environmentId: main.id }),
+      }),
+    );
+    onAddAccount.mockClear();
+  });
   it("hands one press to the sign-in dialog, named with the next free name", async () => {
     const { container } = await mount();
     await act(async () => addButton(container).click());

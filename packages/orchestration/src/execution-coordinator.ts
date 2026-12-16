@@ -63,6 +63,8 @@ interface ExecutionCoordinatorOptions {
   readonly maxQueuedCommands: number;
   /** Time and timers for dispatch backoff; defaults to the system clock. */
   readonly clock?: Clock;
+  /** Observe a fresh listing, including an empty queue. The observer never claims work. */
+  readonly onPending?: (commands: readonly PendingCommandRow[], signal: AbortSignal) => void;
   readonly onDispatchError?: (error: unknown, command: CommandRow) => void;
   /** The retry delay after a failed read or claim. */
   readonly pollIntervalMs?: number;
@@ -99,6 +101,7 @@ export class ExecutionCoordinator {
   readonly #maxQueuedCommands: number;
   readonly #clock: Clock;
   readonly #now: () => number;
+  readonly #onPending: ExecutionCoordinatorOptions["onPending"];
   readonly #onDispatchError: ExecutionCoordinatorOptions["onDispatchError"];
   readonly #pollIntervalMs: number;
   readonly #store: ExecutionCoordinatorStore;
@@ -151,6 +154,7 @@ export class ExecutionCoordinator {
     this.#maxQueuedCommands = positiveInteger(options.maxQueuedCommands, "maxQueuedCommands");
     this.#clock = options.clock ?? systemClock;
     this.#now = this.#clock.now;
+    this.#onPending = options.onPending;
     this.#onDispatchError = options.onDispatchError;
     this.#pollIntervalMs = positiveInteger(options.pollIntervalMs ?? 500, "pollIntervalMs");
     this.#store = options.store;
@@ -229,6 +233,8 @@ export class ExecutionCoordinator {
     }
     const recordedBefore = this.#backoffRecords;
     const commands = await this.#store.listPendingCommands(this.#maxQueuedCommands);
+    const signal = this.#controller?.signal;
+    if (signal && !signal.aborted) this.#onPending?.(commands, signal);
     this.#readFailed = false;
     // Backoff is dispatch pacing for commands that are still pending. A command
     // that has left the listing can never be dispatched again, so its entry is

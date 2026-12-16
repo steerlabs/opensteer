@@ -16,7 +16,7 @@ import {
   computerGlyph,
   computerVersionLine,
   deviceAsleepDetail,
-  deviceRemovalProfiles,
+  deviceRemovalImpact,
   deviceTemporaryDetail,
   deviceWords,
   homeKeptWords,
@@ -217,7 +217,8 @@ export function deviceRemovalCopy(input: {
     "id" | "name" | "status" | "selfRunnerId" | "capabilities"
   >;
   readonly thisDevice: boolean;
-  readonly profiles: Parameters<typeof deviceRemovalProfiles>[1];
+  readonly profiles: Parameters<typeof deviceRemovalImpact>[1];
+  readonly environments?: Parameters<typeof deviceRemovalImpact>[2];
 }): { readonly title: string; readonly body: string; readonly confirm: string } {
   if (input.thisDevice)
     return {
@@ -225,13 +226,12 @@ export function deviceRemovalCopy(input: {
       body: "Agents can no longer use this Mac. Browser profiles kept here are deleted. Your files stay.",
       confirm: "Sign out and remove",
     };
-  const profiles = deviceRemovalProfiles(input.machine, input.profiles);
   return {
     title: `Remove ${input.machine.name}?`,
     body: [
       "It is signed out and your agent can’t use it.",
       input.machine.status === "online" ? null : "It finishes the next time it connects.",
-      profiles ?? "Browser profiles kept on it are deleted.",
+      deviceRemovalImpact(input.machine, input.profiles, input.environments),
     ]
       .filter((part): part is string => part !== null)
       .join(" "),
@@ -253,14 +253,19 @@ export function DeviceRemoveDialog({
     MachineSummary,
     "id" | "name" | "status" | "selfRunnerId" | "capabilities"
   >;
-  readonly profiles: Parameters<typeof deviceRemovalProfiles>[1];
+  readonly profiles: Parameters<typeof deviceRemovalImpact>[1];
   readonly onClose: () => void;
   readonly onRemoved?: () => void;
   readonly onError?: (message: string) => void;
 }) {
   const titleId = useId();
   const [removing, setRemoving] = useState(false);
-  const copy = deviceRemovalCopy({ machine, thisDevice: false, profiles });
+  const copy = deviceRemovalCopy({
+    machine,
+    thisDevice: false,
+    profiles,
+    environments: hostClient.getSnapshot().environments,
+  });
 
   const confirm = async () => {
     setRemoving(true);
@@ -396,6 +401,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
           machine,
           thisDevice: leavesHere,
           profiles: snapshot.browserProfiles,
+          environments: snapshot.environments,
         }),
       };
   const singleAttachedMac = attachedMacs.length === 1 ? attachedMacs[0]! : null;

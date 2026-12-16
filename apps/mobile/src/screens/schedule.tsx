@@ -317,6 +317,8 @@ function ScheduleBody(props: {
       : (item.waitingReason ??
         (watch?.tone === "warn" ? (definition.activation?.lastError ?? null) : null));
   const changeable = item.status !== "archived";
+  const canRun =
+    item.kind !== "watch" && (!managed || (item.status === "active" && !item.waitingReason));
   const reachable = useReachableThreads(props.hostClient, detail);
 
   return (
@@ -417,7 +419,7 @@ function ScheduleBody(props: {
                 onPress={() => props.onAct("pause")}
               />
             )}
-            {managed && (item.status !== "active" || item.waitingReason) ? null : (
+            {canRun ? (
               <ActionButton
                 busy={pending === "run"}
                 disabled={pending !== null && pending !== "run"}
@@ -425,7 +427,7 @@ function ScheduleBody(props: {
                 label="Run now"
                 onPress={() => props.onAct("run")}
               />
-            )}
+            ) : null}
           </View>
           {props.line === null ? null : (
             <ActionLine

@@ -116,7 +116,6 @@ describe("useWindowedRows", () => {
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(30);
 
     const keys = Array.from({ length: 40 }, (_, index) => `row-${index}`);
-    const estimate = () => 32;
     let latestPlan: ReturnType<typeof useWindowedRows> = [];
 
     function Harness({
@@ -130,7 +129,7 @@ describe("useWindowedRows", () => {
       const plan = useWindowedRows({
         list: listRef,
         keys,
-        estimate,
+        estimatedHeight: 30,
         pinned,
         all,
       });

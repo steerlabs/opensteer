@@ -69,13 +69,17 @@ export async function applyDeviceAccessRules(database: Kysely<DatabaseSchema>) {
       -- The reader requires a list of folders, which a damaged row may not hold.
       select d.id, case when jsonb_typeof(d.access_policy->'shares') = 'array' then d.access_policy
           else d.access_policy || '{"shares":[]}'::jsonb end as p,
-        coalesce(d.access_policy->>'reach','nobody') <> 'nobody' as files,
-        d.access_policy @> '{"commands":true}'::jsonb as commands,
+        temporary or coalesce(d.access_policy->>'reach','nobody') <> 'nobody' as files,
+        temporary or d.access_policy @> '{"commands":true}'::jsonb as commands,
         coalesce(d.access_policy->>'apps','true') = 'true' and d.platform = 'macos'
           and exists (select from computer_use_policies a where a.runner_id = d.id
             and a.deployment_id = d.deployment_id and a.app_approval = 'automatic'
             and a.owner_user_id = coalesce(d.owner_user_id,(select owner_id from personal_settings))) as automatic
-      from devices d
+      -- A temporary computer exists only to run the task it was added for, which is all it holds.
+      from devices d cross join lateral (select exists (
+        select from device_drivers s join runners r on r.id = s.runner_id
+        where s.device_id = d.id and s.role = 'self' and s.detached_at is null and r.ephemeral
+      ) as temporary) worker
     )
     update devices d set access_policy = p || jsonb_build_object(
       'rules', jsonb_strip_nulls(jsonb_build_object('preset','ask',

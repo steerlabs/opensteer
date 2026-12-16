@@ -119,6 +119,52 @@ export function discoverDelegatedCgroupRoot(
   return candidate;
 }
 
+// The leaf created below has no limit. The service limit still applies to
+// the Runner and all sibling runs, including when systemd changes it live.
+export function serviceMemory(root: string, fs = nodeExecutionCgroupFs) {
+  const read = (name: string) => {
+    try {
+      const value = Number(fs.readFile(path.posix.join(root, name)));
+      return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const constrainedMemory = () => read("memory.max") ?? process.constrainedMemory();
+  return {
+    constrainedMemory,
+    availableMemory: () => {
+      const available = process.availableMemory();
+      const limit = read("memory.max");
+      if (limit === undefined) return available;
+      return Math.min(available, Math.max(0, limit - (read("memory.current") ?? limit)));
+    },
+  };
+}
+
+// A cgroup v2 domain can distribute memory only while it has no resident
+// processes. Move only this Runner, never another member of the service.
+export function enableExecutionMemory(root: string, fs = nodeExecutionCgroupFs) {
+  try {
+    const file = path.posix.join(root, "cgroup.subtree_control");
+    const hasMemory = (name: string) => fs.readFile(name).split(/\s+/u).includes("memory");
+    if (hasMemory(file)) return true;
+    if (!hasMemory(path.posix.join(root, "cgroup.controllers"))) return false;
+    const members = fs.readFile(path.posix.join(root, "cgroup.procs")).trim();
+    if (members) {
+      if (members !== String(process.pid)) return false;
+      const leaf = path.posix.join(root, "runner");
+      fs.mkdir(leaf);
+      fs.writeFile(path.posix.join(leaf, "cgroup.procs"), String(process.pid));
+    }
+    fs.writeFile(file, "+memory");
+    return hasMemory(file);
+  } catch {
+    // The delegated root can still provide process containment and RSS.
+    return false;
+  }
+}
+
 /**
  * Runs a one-time round-trip self-test against a candidate cgroup v2 root:
  * creates a throwaway leaf, verifies a child shell can actually move itself

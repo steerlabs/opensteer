@@ -6,18 +6,42 @@ import {
   cloudWords,
   type CloudComputerDetail,
   type CloudComputerScreen as CloudScreen,
+  type WorkerSelection,
 } from "@opensteer/client/computers";
-import { useCloudComputer } from "@opensteer/client/react";
+import {
+  useCloudComputerSettings,
+  useCloudComputerDirectory,
+  useCloudComputerStore,
+} from "@opensteer/client/react";
+import type { LinuxWorkspace } from "@opensteer/control-plane-protocol";
 import type { DesktopCloudComputerActInput } from "@opensteer/protocol/desktop";
 import { useNavigation } from "@react-navigation/native";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, AppState } from "react-native";
-import { resetToDeployment } from "../navigation-ref.js";
+import { isMacHomeRow } from "../client/deployment-rows.js";
+import { holdForCloudSettings, openCloudSettings, resetToDeployment } from "../navigation-ref.js";
 import { useCopy } from "../ui/copy-mark.js";
 import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
+import {
+  linuxWorkspaceSection,
+  sameWorkerAccess,
+  activeWorkersSection,
+  workerLimitsSection,
+} from "./linux-workspace.js";
 import { addressDetail } from "../ui/sentence-parts.js";
+
+type WorkspaceAction = Extract<DesktopCloudComputerActInput, { action: "workspace" }>;
+type WorkerSheet =
+  | { readonly id: CloudComputerDetail["id"]; readonly kind: "workers" }
+  | {
+      readonly id: CloudComputerDetail["id"];
+      readonly kind: "limits";
+      readonly personalLinux: boolean;
+      readonly workspace: LinuxWorkspace;
+      readonly selection: WorkerSelection;
+    };
 
 /**
  * Opensteer Cloud Computer on the phone. Checkout and billing happen on the Opensteer
@@ -27,66 +51,287 @@ import { addressDetail } from "../ui/sentence-parts.js";
  * already on a Cloud Computer shows its status and power, and a deleted one only that it is gone.
  */
 export function CloudComputerScreen(): ReactNode {
+  const state = useMobileState();
+  const owner = state.account.account.identity;
+  // A sheet, copied value or typed confirmation belongs to just one person,
+  // even when an external destination keeps the navigator mounted.
+  return <ComputerForOwner key={JSON.stringify([owner?.issuer, owner?.subject])} state={state} />;
+}
+
+function ComputerForOwner({ state }: { readonly state: ReturnType<typeof useMobileState> }) {
   const client = useMobileClient();
-  const { rows } = useMobileState();
+  const { account, rows, selection } = state;
   const navigation = useNavigation();
-  const cloud = useCloudComputer(client.cloudComputers);
+  const store = useCloudComputerStore(client.cloudComputers);
+  const cloud = useCloudComputerSettings(
+    client.cloudComputers,
+    () => AppState.currentState === "active" && navigation.isFocused(),
+  );
   const { copy, copied } = useCopy();
   const [deleting, setDeleting] = useState<CloudComputerDetail | null>(null);
   const [typed, setTyped] = useState("");
+  const [workspaceAction, setWorkspaceAction] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const cancelOpen = useRef<(() => void) | null>(null);
+  const [editing, setEditing] = useState<WorkerSheet | null>(null);
   const refresh = cloud.refresh;
+  const computer = cloud.screen.kind === "computer" ? cloud.screen.computer : null;
+  const workspace = computer?.workspace;
+  // A move keeps the Home's ID and Connect address. Wait for the directory
+  // to replace the former Mac before opening the Cloud Computer.
+  const listedId = computer?.address
+    ? (rows.find((row) => row.deploymentId === computer.deploymentId && !isMacHomeRow(row))
+        ?.deploymentId ?? null)
+    : null;
+  useLayoutEffect(() => () => cancelOpen.current?.(), [computer?.id, listedId]);
+  // A native confirmation can outlive a refresh, even when only the Home's support
+  // or worker count changed and the workspace revision is still the same.
+  const latest = useRef<{
+    computer: CloudComputerDetail;
+    listedId: string | null;
+    pending: boolean;
+    editing: WorkerSheet | null;
+  } | null>(null);
+  useLayoutEffect(() => {
+    latest.current = computer ? { computer, listedId, pending: !!cloud.pending, editing } : null;
+    return () => {
+      latest.current = null;
+    };
+  }, [computer, listedId, cloud.pending, editing]);
   // Coming back to the app, from the website or anywhere else, reads the status again.
   useEffect(() => {
     if (!refresh) return;
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active") void refresh();
+      if (state === "active" && navigation.isFocused()) void refresh();
     });
-    return () => subscription.remove();
-  }, [refresh]);
-  // The Account names the Home it pinned; until it has, the Home isn't listed yet.
-  const listed = (deploymentId: string | null) =>
-    deploymentId === null ? null : (rows.find((row) => row.deploymentId === deploymentId) ?? null);
-  const open = (deploymentId: string, then: "home" | "agents") => {
-    const row = listed(deploymentId);
-    if (!row) return;
-    void client.openDeployment(row.deploymentId).then(() => {
-      if (then === "home") resetToDeployment(row.deploymentId);
-      else navigation.navigate("SettingsExternalAgents", { deploymentId: row.deploymentId });
+    // A child screen can cover Settings for the entire time the app is away.
+    // Stopped and unconfigured workspaces have no status timer to catch up.
+    const unsubscribe = navigation.addListener("focus", () => {
+      if (AppState.currentState === "active") store?.checkSettings();
     });
+    const blur = navigation.addListener("blur", () => cancelOpen.current?.());
+    return () => {
+      subscription.remove();
+      unsubscribe();
+      blur();
+    };
+  }, [navigation, refresh, store]);
+  const directory = useCloudComputerDirectory(
+    client,
+    account.account.status === "signed-in" ? account.account.identity : null,
+    computer?.address && !listedId ? computer.deploymentId : null,
+  );
+  const transferFrom = computer?.transferFrom;
+  const open = async (deploymentId: string, then: "home" | "agents" | "ai") => {
+    const current = () =>
+      navigation.isFocused() &&
+      latest.current?.listedId === deploymentId &&
+      latest.current.computer.id === computer?.id &&
+      (then !== "ai" ||
+        (latest.current.computer.personalLinux && latest.current.computer.status.tone === "good"));
+    if (cancelOpen.current || !current()) return;
+    const release = then === "home" ? null : holdForCloudSettings(deploymentId);
+    const finish = () => {
+      if (cancelOpen.current !== finish) return;
+      cancelOpen.current = null;
+      release?.();
+      setOpening(false);
+    };
+    cancelOpen.current = finish;
+    setOpening(true);
+    try {
+      await client.openDeployment(deploymentId);
+      if (
+        cancelOpen.current !== finish ||
+        !current() ||
+        client.getSnapshot().selection.deploymentId !== deploymentId
+      )
+        return;
+      if (then === "home") resetToDeployment(deploymentId);
+      else openCloudSettings(deploymentId, then === "ai" ? "SettingsAI" : "SettingsExternalAgents");
+    } catch {
+      if (cancelOpen.current === finish && current() && AppState.currentState === "active")
+        Alert.alert(
+          "Couldn’t open your Cloud Computer",
+          "Check your connection and sign-in, then try again.",
+        );
+    } finally {
+      finish();
+    }
   };
-  const act = (input: DesktopCloudComputerActInput) => void cloud.act?.(input);
+  const act = (input: DesktopCloudComputerActInput) => {
+    setWorkspaceAction(input.action === "workspace");
+    void cloud.act?.(input);
+  };
+  const onWorkspace = (input: WorkspaceAction) => {
+    const current = latest.current;
+    if (!current || current.pending || current.computer.id !== input.id || !navigation.isFocused())
+      return;
+    const linux = current.computer.workspace;
+    const change = input.request.change;
+    const { kind } = change;
+    if (
+      kind === "stop-worker" &&
+      (editing?.kind !== "workers" ||
+        current.editing !== editing ||
+        AppState.currentState !== "active")
+    )
+      return;
+    if (
+      !workspace ||
+      !linux ||
+      linux.revision !== input.request.revision ||
+      linux.state !== workspace.state ||
+      (kind === "allow-workers" &&
+        (AppState.currentState !== "active" ||
+          (linux.workerAccess?.limit &&
+            linux.workerAccess.expiresAt &&
+            Date.parse(linux.workerAccess.expiresAt) <= Date.now()))) ||
+      (kind === "ssh-wake" &&
+        (AppState.currentState !== "active" ||
+          !linux.sshWake ||
+          linux.sshWake.revision !== change.accessRevision ||
+          linux.sshWake.origin !== workspace.sshWake?.origin ||
+          !linux.sshWake.grants.some(
+            (grant) =>
+              grant.fingerprint === change.fingerprint &&
+              workspace.sshWake?.grants.some((old) => old.id === grant.id),
+          ))) ||
+      (kind === "connect" &&
+        (linux.connectionPendingUpdate || linux.device !== workspace.device)) ||
+      (kind === "stop" &&
+        (linux.autoWake !== workspace.autoWake ||
+          (current.computer.personalLinux && AppState.currentState !== "active"))) ||
+      ((kind === "allow-workers" || kind === "stop-workers" || kind === "stop-worker") &&
+        (current.computer.personalLinux !== computer?.personalLinux ||
+          !sameWorkerAccess(
+            workspace,
+            linux,
+            kind === "stop-worker" ? change.workerId : undefined,
+          )))
+    ) {
+      Alert.alert(
+        current.computer.personalLinux ? "Computer changed" : "Linux changed",
+        "Check the latest status before trying again.",
+      );
+      return;
+    }
+    if (kind === "stop-worker") setEditing(null);
+    act(input);
+  };
   const sections = cloudComputerSections({
     screen: cloud.screen,
     pending: cloud.pending,
     actionFailure: cloud.actionFailure,
+    workspaceAction,
+    onWorkspace,
+    onEditWorkers: (selection) => {
+      if (computer && workspace?.workerAccess && !cloud.pending)
+        setEditing({
+          id: computer.id,
+          kind: "limits",
+          personalLinux: !!computer.personalLinux,
+          workspace,
+          selection,
+        });
+    },
+    onReviewWorkers: () => {
+      if (computer && workspace?.workerAccess && !cloud.pending && navigation.isFocused())
+        setEditing({ id: computer.id, kind: "workers" });
+    },
     portalOrigin: client.portalOrigin,
     copied,
     onCopy: (text) => void copy(text),
-    onRetry: () => void refresh?.(),
+    onRetry: () => {
+      if (workspaceAction) cloud.dismissFailure?.();
+      void refresh?.();
+    },
     onSignIn: () => navigation.goBack(),
     onDone: () => navigation.goBack(),
-    listed: (deploymentId) => listed(deploymentId) !== null,
-    onOpen: (deploymentId) => open(deploymentId, "home"),
-    onAgents: (deploymentId) => open(deploymentId, "agents"),
+    directory,
+    onOpenDevices:
+      transferFrom && transferFrom === selection.deploymentId
+        ? () => navigation.navigate("SettingsDevices", { deploymentId: transferFrom })
+        : null,
+    opening,
+    listed: (deploymentId) => deploymentId !== null && deploymentId === listedId,
+    onOpen: (deploymentId) => void open(deploymentId, "home"),
+    onSettings: (deploymentId, page) => void open(deploymentId, page),
     onSuspend: (computer) =>
-      Alert.alert(cloudWords("cloud.suspend.title"), cloudWords("cloud.suspend.body"), [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: cloudWords("cloud.suspend"),
-          onPress: () => act({ action: "suspend", id: computer.id }),
-        },
-      ]),
+      Alert.alert(
+        cloudWords("cloud.suspend.title"),
+        cloudWords(computer.personalLinux ? "cloud.personal.suspendConfirm" : "cloud.suspend.body"),
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: cloudWords("cloud.suspend"),
+            onPress: () => act({ action: "suspend", id: computer.id }),
+          },
+        ],
+      ),
     onResume: (computer) => act({ action: "resume", id: computer.id }),
     onDelete: (computer) => {
       setTyped("");
       setDeleting(computer);
     },
   });
-  const remove = deleting ? cloudComputerDeleteInput(deleting.id, typed) : null;
+  const confirming = deleting && deleting.id === computer?.id ? deleting : null;
+  const remove = confirming ? cloudComputerDeleteInput(confirming.id, typed) : null;
+  const access = editing?.kind === "limits" ? editing.workspace.workerAccess : undefined;
   return (
     <>
       <NativeSettingsPage sections={sections} />
-      {deleting === null ? null : (
+      {editing?.kind === "workers" && editing.id === computer?.id && workspace ? (
+        <NativeSettingsPage
+          sheet={{
+            title: "Active workers",
+            onClose: () => setEditing(null),
+          }}
+          sections={[
+            activeWorkersSection(workspace, !!cloud.pending, (request) =>
+              onWorkspace({ action: "workspace", id: editing.id, request }),
+            ),
+          ]}
+        />
+      ) : null}
+      {editing?.kind === "limits" && access && editing.id === computer?.id ? (
+        <NativeSettingsPage
+          sheet={{
+            title: access.limit ? "Change worker limits" : "Allow workers",
+            onClose: () => setEditing(null),
+          }}
+          sections={[
+            workerLimitsSection(
+              workspace &&
+                editing.personalLinux === !!computer.personalLinux &&
+                sameWorkerAccess(editing.workspace, workspace)
+                ? workspace
+                : undefined,
+              editing.selection,
+              !!cloud.pending,
+              (selection) =>
+                setEditing((draft) => (draft === editing ? { ...editing, selection } : draft)),
+              () => {
+                if (latest.current?.editing !== editing || latest.current.pending) return;
+                setEditing(null);
+                onWorkspace({
+                  action: "workspace",
+                  id: editing.id,
+                  request: {
+                    revision: editing.workspace.revision,
+                    change: {
+                      kind: "allow-workers",
+                      accessRevision: access.revision,
+                      ...editing.selection,
+                    },
+                  },
+                });
+              },
+            ),
+          ]}
+        />
+      ) : null}
+      {confirming === null ? null : (
         <NativeSettingsPage
           sheet={{ title: cloudWords("cloud.delete.title"), onClose: () => setDeleting(null) }}
           sections={[
@@ -94,6 +339,13 @@ export function CloudComputerScreen(): ReactNode {
               key: "delete",
               title: "",
               rows: [
+                {
+                  key: "linux",
+                  kind: "text",
+                  label: cloudWords(
+                    confirming.personalLinux ? "cloud.personal.delete" : "cloud.delete.linux",
+                  ),
+                },
                 {
                   key: "word",
                   kind: "input",
@@ -116,7 +368,7 @@ export function CloudComputerScreen(): ReactNode {
               ],
               footer: {
                 text: cloudWords(
-                  phoneOffersCloudComputer ? "cloud.delete.body" : "cloud.delete.app",
+                  phoneOffersCloudComputer ? "cloud.delete.details" : "cloud.delete.app",
                 ),
               },
             },
@@ -183,11 +435,14 @@ const points = [
   ["cloud.point.mac.title", "cloud.point.mac.detail"],
 ] as const;
 
-function whatItIs(): NativeSettingsSection {
+function whatItIs(personalLinux: boolean): NativeSettingsSection {
+  const features = personalLinux
+    ? ([["cloud.personal.install", "cloud.personal.installDetail"], ...points] as const)
+    : points;
   return {
     key: "points",
     title: "",
-    rows: points.map(([title, detail]) => ({
+    rows: features.map(([title, detail]) => ({
       key: title,
       kind: "text",
       label: cloudWords(title),
@@ -196,38 +451,63 @@ function whatItIs(): NativeSettingsSection {
   };
 }
 
-function changes(): NativeSettingsSection {
+function changes(personalLinux: boolean): NativeSettingsSection {
   return {
     key: "changes",
     title: cloudWords("cloud.changes.title"),
-    rows: [{ key: "changes", kind: "text", label: cloudWords("cloud.changes.detail") }],
+    rows: [
+      {
+        key: "changes",
+        kind: "text",
+        label: cloudWords(
+          phoneOffersCloudComputer
+            ? personalLinux
+              ? "cloud.personal.changes"
+              : "cloud.changes.detail"
+            : personalLinux
+              ? "cloud.personal.changes.app"
+              : "cloud.changes.detail.app",
+        ),
+      },
+    ],
   };
 }
 
 /** The screen as Settings sections: pure, so each state is checked without a device. */
 export function cloudComputerSections(props: {
   readonly screen: CloudScreen;
-  readonly pending: "suspend" | "resume" | "delete" | null;
+  readonly pending: DesktopCloudComputerActInput["action"] | null;
   readonly actionFailure: string | null;
+  readonly workspaceAction: boolean;
+  readonly onWorkspace: (input: WorkspaceAction) => void;
+  readonly onEditWorkers: (selection: WorkerSelection) => void;
+  readonly onReviewWorkers: () => void;
   readonly portalOrigin: string | null;
   readonly copied: boolean;
   readonly onCopy: (text: string) => void;
   readonly onRetry: () => void;
   readonly onSignIn: () => void;
   readonly onDone: () => void;
+  readonly directory: ReturnType<typeof useCloudComputerDirectory>;
+  readonly onOpenDevices: (() => void) | null;
+  readonly opening: boolean;
   readonly listed: (deploymentId: string | null) => boolean;
   readonly onOpen: (deploymentId: string) => void;
-  readonly onAgents: (deploymentId: string) => void;
+  readonly onSettings: (deploymentId: string, page: "agents" | "ai") => void;
   readonly onSuspend: (computer: CloudComputerDetail) => void;
   readonly onResume: (computer: CloudComputerDetail) => void;
   readonly onDelete: (computer: CloudComputerDetail) => void;
 }): readonly NativeSettingsSection[] {
   const { screen } = props;
+  const personalLinux =
+    screen.kind === "offer"
+      ? Boolean(screen.plan?.personalLinux)
+      : "computer" in screen && Boolean(screen.computer.personalLinux);
   const lead: NativeSettingsSection = {
     key: "lead",
     title: "",
     rows: [],
-    footer: { text: cloudWords("cloud.lead") },
+    footer: { text: cloudWords(personalLinux ? "cloud.personal.lead" : "cloud.lead") },
   };
   const website = (page: "checkout" | "billing", text: string): NativeSettingsSection => {
     const url = props.portalOrigin ? cloudComputerWebsite(props.portalOrigin, page) : null;
@@ -312,7 +592,7 @@ export function cloudComputerSections(props: {
       ...(screen.deleted
         ? [{ key: "deleted", title: "", rows: [], footer: { text: cloudWords("cloud.deleted") } }]
         : []),
-      whatItIs(),
+      whatItIs(personalLinux),
       // A price only where the stores' rules allow it; "Not available yet" is not a price.
       ...(screen.plan && !phoneShowsCloudComputerPrice
         ? []
@@ -332,7 +612,7 @@ export function cloudComputerSections(props: {
               ],
             },
           ]),
-      changes(),
+      changes(personalLinux),
       ...(screen.plan ? [website("checkout", cloudWords("cloud.checkoutWebDetail"))] : []),
     ];
   if (screen.kind === "preparing")
@@ -354,7 +634,7 @@ export function cloudComputerSections(props: {
           text: `${cloudWords("cloud.step.machineDetail")} ${cloudWords("cloud.preparing.footer")}`,
         },
       },
-      changes(),
+      changes(personalLinux),
     ];
   const { computer } = screen;
   const busy = props.pending !== null;
@@ -364,6 +644,7 @@ export function cloudComputerSections(props: {
   if (address !== null) {
     const { deploymentId } = computer;
     const listed = props.listed(deploymentId);
+    const { directory } = props;
     sections.push({
       key: "ready",
       title: "",
@@ -371,25 +652,42 @@ export function cloudComputerSections(props: {
         {
           key: "open",
           kind: "button",
-          label: cloudWords("cloud.ready.open"),
+          label: cloudWords(personalLinux ? "cloud.personal.open" : "cloud.ready.open"),
           ...addressDetail(computer.host ?? address),
-          disabled: !listed,
+          disabled: !listed || props.opening,
           onPress: () => {
             if (deploymentId) props.onOpen(deploymentId);
           },
         },
-        {
-          key: "agents",
-          kind: "button",
-          label: cloudWords("cloud.ready.reconnect"),
-          opens: true,
-          disabled: !listed,
-          onPress: () => {
-            if (deploymentId) props.onAgents(deploymentId);
-          },
-        },
+        ...(!personalLinux || computer.status.tone === "good"
+          ? [
+              {
+                key: personalLinux ? "ai" : "agents",
+                kind: "button" as const,
+                label: cloudWords(personalLinux ? "cloud.personal.ai" : "cloud.ready.reconnect"),
+                opens: true,
+                disabled: !listed || props.opening,
+                onPress: () => {
+                  if (deploymentId) props.onSettings(deploymentId, personalLinux ? "ai" : "agents");
+                },
+              },
+            ]
+          : []),
+        ...(directory || !deploymentId
+          ? [
+              {
+                key: "refresh-list",
+                kind: "button" as const,
+                label: directory?.label ?? "Check status",
+                disabled: directory?.pending ?? false,
+                onPress: directory?.retry ?? props.onRetry,
+              },
+            ]
+          : []),
       ],
-      ...(listed ? {} : { footer: { text: cloudWords("cloud.ready.notListed") } }),
+      ...(listed
+        ? {}
+        : { footer: { text: directory?.detail ?? cloudWords("cloud.ready.notListed") } }),
     });
   }
   sections.push({
@@ -403,6 +701,29 @@ export function cloudComputerSections(props: {
         label: computer.status.label,
         ...(address === null ? {} : addressDetail(address)),
       },
+      ...(props.onOpenDevices
+        ? [
+            {
+              key: "devices",
+              kind: "button" as const,
+              opens: true,
+              label: "Open Devices",
+              onPress: props.onOpenDevices,
+            },
+          ]
+        : []),
+      ...(computer.transferFrom ||
+      (personalLinux && computer.address && computer.status.tone !== "good")
+        ? [
+            {
+              key: "check-status",
+              kind: "button" as const,
+              label: "Check status",
+              disabled: busy,
+              onPress: props.onRetry,
+            },
+          ]
+        : []),
       ...(address === null
         ? []
         : [
@@ -442,6 +763,28 @@ export function cloudComputerSections(props: {
     ],
     ...(said.length > 0 ? { footer: { text: said.join(" ") } } : {}),
   });
+  const workspaceFailure = computer.workspace && props.workspaceAction && props.actionFailure;
+  if (computer.workspace && !(personalLinux && computer.workspace.state === "available")) {
+    sections.push({
+      ...linuxWorkspaceSection(
+        computer.workspace,
+        busy,
+        (request) => props.onWorkspace({ action: "workspace", id: computer.id, request }),
+        props.onEditWorkers,
+        props.onReviewWorkers,
+        personalLinux,
+      ),
+      ...(workspaceFailure
+        ? {
+            footer: {
+              text: workspaceFailure,
+              tone: "danger" as const,
+              link: { label: "Refresh", onPress: props.onRetry },
+            },
+          }
+        : {}),
+    });
+  }
   sections.push({
     key: "plan",
     title: cloudWords("cloud.plan.title"),
@@ -454,8 +797,13 @@ export function cloudComputerSections(props: {
       },
     ],
   });
-  if (phoneOffersCloudComputer)
-    sections.push(website("billing", cloudWords("cloud.plan.manageWeb")));
+  if (phoneOffersCloudComputer) {
+    sections.push(
+      computer.canResubscribe
+        ? website("checkout", cloudWords("cloud.plan.restartDetail"))
+        : website("billing", cloudWords("cloud.plan.manageWeb")),
+    );
+  }
   const power: NativeSettingsRow[] = [];
   if (computer.canSuspend)
     power.push({
@@ -463,7 +811,7 @@ export function cloudComputerSections(props: {
       kind: "button",
       label:
         props.pending === "suspend" ? cloudWords("cloud.suspending") : cloudWords("cloud.suspend"),
-      detail: cloudWords("cloud.suspend.detail"),
+      detail: cloudWords(personalLinux ? "cloud.personal.suspend" : "cloud.suspend.detail"),
       disabled: busy,
       onPress: () => props.onSuspend(computer),
     });
@@ -488,7 +836,7 @@ export function cloudComputerSections(props: {
     key: "power",
     title: "",
     rows: power,
-    ...(props.actionFailure
+    ...(props.actionFailure && !workspaceFailure
       ? { footer: { text: props.actionFailure, tone: "danger" as const } }
       : {}),
   });

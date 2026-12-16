@@ -18,6 +18,7 @@ import { RunnerSettingsReportSchema } from "./runner-agent-home-settings.js";
 
 import { HostRunFileRequestSchema, RunnerRunFileResultSchema } from "./run-files.js";
 import {
+  AgentHomeHandoverOfferSchema,
   AgentInstructionsTextSchema,
   HostHomeFileRequestSchema,
   HostOutputImageUploadSchema,
@@ -522,6 +523,7 @@ export const PendingAgentEventSchema = z
 export const runEventsVersion = 2;
 export const runEventsCapability = "run-events-v2";
 export const runRetryCapability = "run-retry-v1";
+export const runPlacementCapability = "run-placement-v1";
 export const runWorkingCapability = "run-working-v1";
 export const runEventsUpdateReason = "Update Opensteer on the Host and this computer to run tasks.";
 export const PendingAgentEventV2Schema = z
@@ -2554,10 +2556,17 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
     acceptsAutomationScripts: z.literal(true).optional(),
     agentHome: ComputerFolderSchema.optional(),
     agentHomeIsProvisional: z.literal(true).optional(),
+    /**
+     * Opensteer moved here and its Agent home waits on the Host: this main Runner fetches it
+     * once into the provisional Agent home, before it reports Agent home. Sent only to a main
+     * Runner advertising `agent-home-transfer-v1`.
+     */
+    agentHomeHandover: AgentHomeHandoverOfferSchema.optional(),
     /** Present and true when the Host accepts `run.retry` events; sent only to a Runner advertising `run-retry-v1`. */
     runRetryEvents: z.literal(true).optional(),
     /** Present and true when the Host accepts `runner.run-working`; sent only to a Runner advertising `run-working-v1`. */
     acceptsRunWorking: z.literal(true).optional(),
+    acceptsRunPlacement: z.literal(true).optional(),
     serverTime: IsoDateTimeSchema,
     type: z.literal("host.welcome"),
   }),

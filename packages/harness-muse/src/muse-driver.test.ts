@@ -72,10 +72,31 @@ describe("Muse Code model catalog", () => {
 });
 
 describe("Muse Code inspection", () => {
+  it("allows a private API key on a worker", async () => {
+    const fixture = await setup("happy");
+    const context = {
+      ...fixture.inspection,
+      providerState: {
+        ...fixture.inspection.providerState,
+        kind: "isolated" as const,
+        providerHomeDirectory: join(fixture.inspection.workingDirectory, "isolated"),
+      },
+    };
+    const flow = await fixture.driver.authenticate(context, { methodId: "muse-api-key" });
+    if (flow.status !== "pending") throw new Error("Expected key setup");
+    await flow.submit?.("fake-muse-key");
+    await expect(fixture.driver.inspect(context)).resolves.toMatchObject({
+      status: "ready",
+      workerEligibility: { allowed: true },
+    });
+  });
   it("reports the real wire model and display-safe usage", async () => {
     const fixture = await setup("happy");
     const result = await fixture.driver.inspect?.(fixture.inspection);
-    expect(result).toMatchObject({ status: "ready" });
+    expect(result).toMatchObject({
+      status: "ready",
+      workerEligibility: { allowed: false, reason: expect.any(String) },
+    });
     if (result?.status !== "ready") throw new Error("Expected ready inspection");
     expect(result.models[0]).toMatchObject({ modelId: "muse-test", providerId: "meta" });
     expect(result.connections?.[0]).toMatchObject({

@@ -33,7 +33,7 @@ export const handleCloudComputerRead =
     return client ? client.read() : unavailable;
   };
 
-/** Suspend, resume or delete one; the Account decides and its refusal is passed on as said. */
+/** Send the owner’s computer or workspace change to Account for approval. */
 export const handleCloudComputerAct =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   async (event, envelope): Promise<DesktopCloudComputerActResult> => {

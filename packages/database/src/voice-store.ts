@@ -41,13 +41,18 @@ function ownerVoiceThreads(database: Kysely<DatabaseSchema>, ownerId: UserId) {
 }
 
 /** A removed computer keeps its conversation. Only the person's current one takes calls. */
-export function voiceHistories(database: Kysely<DatabaseSchema>, ownerId: UserId) {
+export function voiceHistories(
+  database: Kysely<DatabaseSchema>,
+  ownerId: UserId,
+  includeComputer = false,
+) {
   return ownerVoiceThreads(database, ownerId)
     .select([
       "threads.id",
       "threads.createdAt",
       sql<boolean>`runners.revoked_at is not null`.as("removed"),
     ])
+    .$if(includeComputer, (query) => query.select("threads.environmentId"))
     .orderBy("threads.createdAt", "desc")
     .orderBy("threads.id", "desc")
     .execute();

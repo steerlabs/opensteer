@@ -2,6 +2,7 @@ import { mkdtemp, rm, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
+import { vi } from "vitest";
 import WebSocket from "ws";
 import { createId, type NotificationView } from "@opensteer/core";
 import { hostApiVersion } from "@opensteer/deployment-authority";
@@ -88,22 +89,46 @@ export async function startPersonalVertical(options: VerticalStackOptions): Prom
     const initialCatalog = HarnessInstanceCatalogViewSchema.parse(current.initialCatalog);
     if (initialCatalog.status === "authentication-required" && options.harnessInstance.apiKey) {
       const key = options.harnessInstance.apiKey;
-      await command({
-        type: "harness.authentication.begin",
+      const target = {
         environmentId: current.environmentId,
         harnessInstanceId: current.harnessInstanceId,
+      };
+      const begun = await command({
+        type: "harness.authentication.begin",
+        ...target,
         idempotencyKey: crypto.randomUUID(),
         methodId: key.methodId,
         ...(key.connectionSlot ? { connectionSlot: key.connectionSlot } : {}),
       });
-      if (key.value !== undefined)
-        await command({
-          type: "harness.authentication.submit",
-          environmentId: current.environmentId,
-          harnessInstanceId: current.harnessInstanceId,
-          idempotencyKey: crypto.randomUUID(),
-          value: key.value,
-        });
+      const result =
+        key.value === undefined
+          ? begun
+          : await command({
+              type: "harness.authentication.submit",
+              ...target,
+              idempotencyKey: crypto.randomUUID(),
+              value: key.value,
+            });
+      if (
+        result.type !== "harness.authentication.begin" &&
+        result.type !== "harness.authentication.submit"
+      )
+        throw new Error("Unexpected sign-in receipt");
+      // A pending submission settles asynchronously. Like the client, read
+      // its state so the Host observes readiness and refreshes the catalog.
+      const auth =
+        result.authentication.status === "pending"
+          ? await vi.waitUntil(
+              async () => {
+                const reply = await current.api["harness.authentication.get"](target);
+                if (!reply.ok) throw new Error(reply.error.message);
+                const state = reply.data.authentication;
+                return state.status === "pending" ? undefined : state;
+              },
+              { timeout: options.catalogTimeoutMs, interval: 200 },
+            )
+          : result.authentication;
+      if (auth.status !== "ready") throw new Error("Personal account sign-in did not complete");
     }
     if (initialCatalog.status !== "ready" && !options.harnessInstance.apiKey)
       throw new Error(
@@ -157,6 +182,7 @@ export async function startPersonalVertical(options: VerticalStackOptions): Prom
       initialCatalog,
       notifications,
       runnerDataDirectory: current.runnerDataDirectory,
+      harnessStateDirectory: current.harnessStateDirectory,
       network: current.network,
       ...(current.network instanceof RunnerWire ? { wire: current.network } : {}),
       agentHomePreparations: current.agentHomePreparations,

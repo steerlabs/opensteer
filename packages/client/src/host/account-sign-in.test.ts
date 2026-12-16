@@ -207,6 +207,7 @@ function fixture(
     errorMessage: (cause) => (cause instanceof Error ? cause.message : "Failed"),
     ...(options.selectMethod ? { selectMethod: options.selectMethod } : {}),
     ...(options.localRunnerId === undefined ? {} : { localRunnerId: options.localRunnerId }),
+    ...(options.selectMethod ? { selectMethod: options.selectMethod } : {}),
   });
   return {
     flow,
@@ -716,6 +717,27 @@ describe("account completion", () => {
     });
     await flush();
     expect([...test.attempts]).toEqual(["device"]);
+    await test.flow.cancel();
+  });
+
+  it.each([
+    ["a method this account does not offer", () => "workers-only"],
+    ["no method at all", () => undefined],
+  ])("fails at once, starting nothing, when the caller picks %s", async (_, selectMethod) => {
+    const test = fixture({ existing: true, selectMethod });
+    await flush();
+    expect(test.flow.getState()).toMatchObject({
+      kind: "failed",
+      message: "Sign in to this account",
+    });
+    expect([...test.attempts]).toEqual([]);
+    expect(test.slots).toEqual([]);
+  });
+
+  it("begins the offered method the caller picks", async () => {
+    const test = fixture({ existing: true, selectMethod: () => "other" });
+    await flush();
+    expect([...test.attempts]).toEqual(["other"]);
     await test.flow.cancel();
   });
 

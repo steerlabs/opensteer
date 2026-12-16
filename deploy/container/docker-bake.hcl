@@ -176,14 +176,6 @@ target "gateway" {
   cache-to   = cache_to("gateway")
 }
 
-target "home-provisioner" {
-  inherits   = ["_common"]
-  target     = "home-provisioner"
-  tags       = ["${REGISTRY}/home-provisioner:${TAG}"]
-  cache-from = cache_from("home-provisioner")
-  cache-to   = cache_to("home-provisioner")
-}
-
 group "home" {
   targets = ["home-host", "home-runner", "home-browser-runtime", "home-browser-egress", "home-channel-runtime", "home-gateway"]
 }

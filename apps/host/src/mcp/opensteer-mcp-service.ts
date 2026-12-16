@@ -345,6 +345,7 @@ export class OpensteerMcpService {
   >();
   readonly #detachObserve: (() => void) | undefined;
   readonly options: {
+    readonly wakesManagedMain?: boolean;
     readonly callers: Pick<AgentCallerResolver, "authenticate"> &
       Partial<Pick<AgentCallerResolver, "plugin">>;
     readonly handlers: Partial<AgentToolHandlers>;
@@ -362,6 +363,7 @@ export class OpensteerMcpService {
     readonly onToolError?: (error: unknown, tool: string) => void;
   };
   constructor(options: {
+    readonly wakesManagedMain?: boolean;
     readonly callers: Pick<AgentCallerResolver, "authenticate"> &
       Partial<Pick<AgentCallerResolver, "plugin">>;
     readonly handlers: Partial<AgentToolHandlers>;
@@ -802,7 +804,11 @@ export class OpensteerMcpService {
           const annotations = agentToolAnnotations(tool);
           const registration = {
             annotations,
-            description: connectionToolDescription(tool, caller.grant),
+            description:
+              connectionToolDescription(tool, caller.grant) +
+              (this.options.wakesManagedMain && tool.name === "opensteer_task_create"
+                ? " Creating a task on the personal Linux computer wakes it if asleep and can use paid compute. Supply an operationKey and reuse it on retry."
+                : ""),
             title: tool.title,
             inputSchema: z.looseObject({}),
           };

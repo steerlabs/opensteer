@@ -36,6 +36,14 @@ import {
   guestTabTombstonesMigrationName,
 } from "./migrations.js";
 import { deviceAccessRulesMigrationName } from "./device-access-rules-migration.js";
+import {
+  ensureMainComputerRow,
+  homeWaitingReason,
+  recordLeaseRenewed,
+  sealMainComputer,
+  unsealMainComputer,
+} from "./main-computer-store.js";
+import { hostedSource, openHostedAttempt, recordHostedAttempt } from "./plugin-hosted-attempts.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
 import { PluginHostingStore } from "./plugin-hosting-store.js";
@@ -719,6 +727,47 @@ it("commits seven part combinations and adds or drops parts without changing ide
   expect(await hosting.kvGet(home.userId, id, "retained")).toMatchObject({ value: 42 });
   expect((await plugins.inventoryPage(home.userId, { limit: 20 })).items).toHaveLength(7);
   expect(await plugins.referencedDigests()).toEqual({ html: [digest], blobs: [] });
+});
+
+it("waits for the main computer before pinning or starting a shared app publish", async () => {
+  await migrateToLatest(database);
+  const { pluginId, version } = await publication("shared-follow", "Shared", {
+    pages,
+    pageSource: "pages",
+  });
+  const operationId = randomUUID();
+  const publish = () =>
+    recordHostedAttempt(
+      database,
+      { kind: "person", ownerId: home.userId },
+      {
+        pluginId,
+        operationId,
+        source: {
+          pluginId,
+          version,
+          kind: "static",
+          snapshotDigest: digest,
+          archiveSha256: digest,
+        },
+      },
+    );
+  await ensureMainComputerRow(database);
+  await expect(publish()).rejects.toMatchObject({
+    reason: homeWaitingReason,
+    standing: "waiting-to-confirm",
+  });
+  await recordLeaseRenewed(database, {
+    renewedAt: new Date(),
+    leaseUntil: new Date(Date.now() + 60_000),
+  });
+  await sealMainComputer(database, { transferId: "move", at: new Date() });
+  await expect(publish()).rejects.toMatchObject({ reason: homeWaitingReason, standing: "moving" });
+  expect(await hostedSource(database, pluginId, version)).toBeUndefined();
+  expect(await openHostedAttempt(database, pluginId)).toBeUndefined();
+  await unsealMainComputer(database, "move");
+  await expect(publish()).resolves.toMatchObject({ replayed: false, attempt: { id: operationId } });
+  await expect(publish()).resolves.toMatchObject({ replayed: true, attempt: { id: operationId } });
 });
 
 it("shares a sandbox and pages version, keeps its cloud link through a sandbox-only publish until the person revokes it, and activates a retired start placement", async () => {

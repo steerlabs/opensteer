@@ -28,7 +28,17 @@ const recordedPath = (tag: string) => `packages/control-plane-protocol/wire.serv
 const stableTag = /^desktop-v(\d+)\.(\d+)\.(\d+)$/u;
 
 /** Schemas a peer sends and only the hosted service reads, beyond the ones named `*Request`. */
-const serviceReads = new Set(["HostNotificationPublicationSchema"]);
+const serviceReads = new Set([
+  "HostNotificationPublicationSchema",
+  // Only the provisioner sends this status document, to Account. Account
+  // never returns reports to older provisioners or installed apps.
+  "CloudComputerReportSchema",
+  // These are also one-way provisioner inputs. The only readers are
+  // the Account lease, revision check and desired-state routes.
+  "CloudComputerCheckSchema",
+  "CloudComputerLeaseSchema",
+  "CloudComputerDesiredPageSchema",
+]);
 
 /**
  * Who reads a schema decides what may change. Only the service reads a

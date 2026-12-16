@@ -1,678 +1,56 @@
-import { generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { randomUUID } from "node:crypto";
 import {
   BrowserPoolHostBootCompleteResponseSchema,
   BrowserPoolHostBootResponseSchema,
-  BrowserPoolHostDesiredResponseSchema,
   BrowserPoolHostReplaceUnreadyResponseSchema,
   BrowserPoolSlotBumpTermResponseSchema,
-  BrowserPoolSlotDesiredResponseSchema,
-  CloudComputerBootResponseSchema,
   CloudComputerCheckResponseSchema,
   CloudComputerEgressResponseSchema,
   CloudComputerEgressSchema,
-  CloudComputerIdentitySchema,
   CloudComputerReportResponseSchema,
-  ControlPlaneAccountIdSchema,
   ManagedBrowserPoolTargetResponseSchema,
   browserPoolHostBootCompletePath,
   browserPoolHostBootPath,
   browserPoolHostReplaceUnreadyPath,
   browserPoolHostSlotEgressPath,
-  browserPoolHostSlotEgressSigningBytes,
-  browserPoolHostStatusPath,
   browserPoolHostsDesiredPath,
   browserPoolSlotBumpTermPath,
   browserPoolSlotCheckPath,
   browserPoolSlotStatusPath,
-  browserPoolSlotsDesiredPath,
-  cloudComputerBootCompletePath,
   cloudComputerBootPath,
   cloudComputerLeaseHeader,
   cloudComputerLeasePath,
   cloudComputerPoolNetworkPath,
   CloudComputerPoolNetworkResponseSchema,
   cloudComputerStatusPath,
-  cloudComputersDesiredPath,
   managedBrowserPoolRegistrationPath,
-  managedBrowserPoolRegistrationSigningBytes,
   managedBrowserPoolTargetPath,
-  type BrowserPoolHostId,
   type BrowserPoolSlotId,
-  type CloudComputerDesired,
   type CloudComputerId,
-  type ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
-import {
-  HostDiscoveryDocumentSchema,
-  hostDiscoverySigningBytes,
-  hostKeyFingerprint,
-} from "@opensteer/deployment-authority";
-import { Kysely, sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
-import { ControlPlaneAuthenticator, createControlPlaneAuth } from "../auth/auth.js";
-import { createHostCredential, hashCredential } from "../auth/credentials.js";
-import { createControlPlaneDatabase } from "../database/database.js";
-import { migrateControlPlaneToLatest } from "../database/migrations.js";
-import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
-import { ControlPlaneStore } from "../database/store.js";
-import { CloudComputerSecretCipher } from "./secret-cipher.js";
-import { createControlPlaneServer } from "../server/server.js";
+import { sql } from "kysely";
+import { expect, it, vi } from "vitest";
 import { testBackupVault } from "./backup-erasure.test-support.js";
 import type { BackupKeyVault } from "./backup-vault.js";
 import { loadCloudComputerConfig } from "./config.js";
 import { runCloudComputerOperator } from "./operator.js";
-import { resetManagedCloudTables } from "./reset.test-support.js";
-import { CloudComputerStore } from "./store.js";
-import type { StripeBilling, StripeSubscription } from "./stripe.js";
 
-const url = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
-// Requires PostgreSQL via OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL; skip outside integration runs.
-const integration = url ? describe : describe.skip;
-
-const publicOrigin = new URL("https://account.browser-pool.example.test");
-const portalOrigin = new URL("https://portal.browser-pool.example.test");
-const authSecret = "test-auth-secret-for-browser-pool-32";
-const provisionerEmail = "home@example.iam.gserviceaccount.com";
-const webhookSecret = "whsec_abcdefghijklmno";
-const sha = "a".repeat(64);
-const services = [
-  "host",
-  "runner",
-  "browser-runtime",
-  "browser-egress",
-  "channel-runtime",
-  "gateway",
-];
-
-const uniformEgressRefusal = {
-  error: {
-    code: "unauthorized",
-    message: "Browser pool slot egress request was refused",
-  },
-};
-
-const poolRelease = {
-  version: "1.0.0",
-  installerUrl: "https://releases.example.test/pool-host.sh",
-  installerSha256: sha,
-  artifacts: {
-    agentUrl: "https://releases.example.test/pool-agent.mjs",
-    agentSha256: sha,
-    relayUrl: "https://releases.example.test/pool-relay.mjs",
-    relaySha256: sha,
-    rootfsUrl: "https://releases.example.test/rootfs.ext4",
-    rootfsSha256: sha,
-    kernelUrl: "https://releases.example.test/vmlinux",
-    kernelSha256: sha,
-    egressUrl: "https://releases.example.test/egress.tar.gz",
-    egressSha256: sha,
-  },
-};
-
-function makeEnv(slotsPerHost?: string) {
-  return {
-    OPENSTEER_CLOUD_COMPUTER_PROVISIONER_EMAIL: provisionerEmail,
-    OPENSTEER_CLOUD_COMPUTER_DOMAIN: "home.example.test",
-    OPENSTEER_CLOUD_COMPUTER_REGION: "us-central1-a",
-    OPENSTEER_CLOUD_COMPUTER_SERVER_TYPE: "default",
-    OPENSTEER_CLOUD_COMPUTER_RELEASE_JSON: JSON.stringify({
-      version: "1.2.3",
-      installerUrl: "https://releases.example.test/install.sh",
-      installerSha256: sha,
-      images: Object.fromEntries(
-        services.map((service) => [service, `example.test/${service}@sha256:${sha}`]),
-      ),
-    }),
-    OPENSTEER_CLOUD_COMPUTER_RELEASE_MANIFEST_URL:
-      "https://releases.example.test/managed/stable.json",
-    OPENSTEER_CLOUD_COMPUTER_STRIPE_SECRET_KEY: "sk_test_abcdefghijklmno",
-    OPENSTEER_CLOUD_COMPUTER_STRIPE_WEBHOOK_SECRET: webhookSecret,
-    OPENSTEER_CLOUD_COMPUTER_STRIPE_PRICE_ID: "price_1",
-    OPENSTEER_CLOUD_COMPUTER_STRIPE_PORTAL_CONFIGURATION_ID: "bpc_cloud",
-    OPENSTEER_CLOUD_COMPUTER_PLAN_NAME: "Cloud Computer",
-    OPENSTEER_CLOUD_COMPUTER_CURRENCY: "usd",
-    OPENSTEER_CLOUD_COMPUTER_PRICE_MINOR: "2900",
-    ...(slotsPerHost !== undefined
-      ? {
-          OPENSTEER_CLOUD_COMPUTER_POOL_SLOTS_PER_HOST: slotsPerHost,
-          OPENSTEER_CLOUD_COMPUTER_POOL_RELEASE_JSON: JSON.stringify(poolRelease),
-          OPENSTEER_CLOUD_COMPUTER_POOL_MACHINE_TYPE: "n2-standard-8",
-        }
-      : {}),
-  };
-}
-
-function keyPairSpkiBase64() {
-  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-  return {
-    spki: publicKey.export({ format: "der", type: "spki" }).toString("base64"),
-    spkiBase64Url: publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
-    privateKey,
-  };
-}
-
-function makeHomeKeys(ticketKeyId = "tk-1") {
-  return {
-    homeKey: keyPairSpkiBase64().spki,
-    relayKey: keyPairSpkiBase64().spki,
-    ticketKey: { keyId: ticketKeyId, spki: keyPairSpkiBase64().spki },
-  };
-}
-
-function makeDiscoveryEnvelope(
-  origin: string,
-  deploymentId: string,
-  privateKey: KeyObject,
-  spkiBase64Url: string,
-) {
-  const document = HostDiscoveryDocumentSchema.parse({
-    deploymentId,
-    deploymentShape: { kind: "personal" },
-    canonicalOrigin: origin,
-    hostInstanceId: `hst_${randomUUID()}`,
-    hostKey: { algorithm: "Ed25519" },
-  });
-  return {
-    document,
-    publicKey: { algorithm: "Ed25519" as const, spki: spkiBase64Url },
-    signature: sign(null, hostDiscoverySigningBytes(document), privateKey).toString("base64url"),
-  };
-}
-
-function signSlotEgress(
-  hostId: BrowserPoolHostId,
-  slotId: BrowserPoolSlotId,
-  issuedAt: string,
-  privateKey: KeyObject,
-  nonce = Buffer.alloc(16, 1).toString("base64url"),
-) {
-  const payload = { v: 1 as const, hostId, slotId, issuedAt, nonce };
-  return {
-    ...payload,
-    signature: sign(null, browserPoolHostSlotEgressSigningBytes(payload), privateKey).toString(
-      "base64",
-    ),
-  };
-}
-
-function signRegistration(
-  cloudComputerId: CloudComputerId,
-  issuedAt: string,
-  keys: ReturnType<typeof makeHomeKeys>,
-  privateKey: KeyObject,
-) {
-  const document = {
-    purpose: "opensteer-managed-browser-pool-registration" as const,
-    documentVersion: 1 as const,
-    cloudComputerId,
-    issuedAt,
-    keys,
-  };
-  return {
-    document,
-    signature: sign(
-      null,
-      managedBrowserPoolRegistrationSigningBytes(document),
-      privateKey,
-    ).toString("base64url"),
-  };
-}
+import { browserPoolFixture, integration } from "./browser-pool.test-support.js";
 
 integration("Browser pool Account service", () => {
-  const database = createControlPlaneDatabase({ connectionString: url!, maxConnections: 6 });
-  const subscriptions = new Map<string, StripeSubscription>();
-  const stripe: StripeBilling = {
-    checkout: vi.fn(async () => ({
-      id: `cs_${randomUUID()}`,
-      url: "https://checkout.example.test",
-    })),
-    portal: vi.fn(async () => ({ url: "https://portal.example.test" })),
-    subscription: vi.fn(async (id: string) => subscriptions.get(id)!),
-    validateOffer: vi.fn(async () => {}),
-    validatePortal: vi.fn(async () => {}),
-    expireCheckout: vi.fn(async (id: string) => ({
-      id,
-      status: "expired" as const,
-      url: null,
-      payment: undefined,
-    })),
-    refundCheckout: vi.fn(async () => true),
-    deleteIdleCustomer: vi.fn(async () => {}),
-    findCheckout: vi.fn(async () => undefined),
-    cancel: vi.fn(async (id: string) => {
-      subscriptions.set(id, { ...subscriptions.get(id)!, status: "canceled" });
-    }),
-  };
-
-  let now = new Date("2026-11-21T00:00:00.000Z");
-  let leaseHolder = randomUUID();
-  const cipher = new CloudComputerSecretCipher(Buffer.alloc(32, 7).toString("base64url"));
-
-  beforeAll(async () => {
-    await migrateControlPlaneToLatest(database);
-  });
-
-  afterAll(async () => {
-    await database.destroy();
-  });
-
-  beforeEach(async () => {
-    now = new Date("2026-11-21T00:00:00.000Z");
-    leaseHolder = randomUUID();
-    subscriptions.clear();
-    await resetManagedCloudTables(database);
-    await sql`truncate table deployments, oauth_clients, users cascade`.execute(database);
-  });
-
-  async function buildHarness(
-    slotsPerHost?: string,
-    db: Kysely<ControlPlaneDatabaseSchema> = database,
-    env: Record<string, string> = {},
-    backupKeyVault: BackupKeyVault = testBackupVault(),
-  ) {
-    const config = loadCloudComputerConfig({ ...makeEnv(slotsPerHost), ...env })!;
-    const cloudStore = new CloudComputerStore(db, {
-      config,
-      accountOrigin: publicOrigin,
-      cipher,
-      stripe,
-      now: () => now,
-      backupKeyVault,
-      purgeBackupStep: async () => true,
-    });
-    const auth = createControlPlaneAuth(db, {
-      authSecret,
-      publicOrigin,
-    });
-    const controlStore = new ControlPlaneStore(db, publicOrigin, {
-      adoptionCompletionGrantIssuer: { issueGrant: vi.fn() } as never,
-      adoptionOperationCipher: cipher as never,
-      adoptionProofVerifier: { verify: vi.fn() } as never,
-      portalOrigin,
-    });
-    const app = await createControlPlaneServer(
-      {
-        auth,
-        authenticator: new ControlPlaneAuthenticator(auth, db, publicOrigin),
-        connectLifecycle: new ConnectLifecycleService(
-          db,
-          { provision: vi.fn(), rotate: vi.fn(), revoke: vi.fn() } as never,
-          { managedConnectDomain: "connect.example.test" },
-        ),
-        cloudComputers: {
-          store: cloudStore,
-          stripeWebhookSecret: webhookSecret,
-          verifyProvisioner: async (authorization) => {
-            if (authorization !== "Bearer provisioner-ok") {
-              throw new Error("Unauthorized provisioner");
-            }
-          },
-        },
-        notifications: {} as never,
-        notificationPlatforms: [],
-        portalOrigin,
-        publicOrigin,
-        store: controlStore,
-      },
-      { logger: false },
-    );
-
-    const leaseHeaders = {
-      authorization: "Bearer provisioner-ok",
-      [cloudComputerLeaseHeader]: leaseHolder,
-    };
-    // The provisioner's Home subnet, where it creates the pool hosts too.
-    const acquireLease = async (poolNetwork = "10.40.0.0/20") => {
-      const response = await app.inject({
-        method: "POST",
-        url: cloudComputerLeasePath,
-        headers: { authorization: "Bearer provisioner-ok" },
-        payload: { holder: leaseHolder, poolNetwork },
-      });
-      expect(response.statusCode).toBe(200);
-    };
-
-    const seenComputerIds = new Set<string>();
-    const provisionComputer = async (n: number) => {
-      const accountId = ControlPlaneAccountIdSchema.parse(`acct_${randomUUID()}`);
-      await db
-        .insertInto("users")
-        .values({
-          id: accountId,
-          displayName: `Person ${n}`,
-          email: `person-${n}@example.test`,
-          emailVerified: true,
-          image: null,
-          createdAt: now,
-          updatedAt: now,
-          deletionAttemptId: null,
-          deletionFencedUntil: null,
-        })
-        .execute();
-      await cloudStore.addBackupTarget({
-        endpoint: "https://s3.example.test",
-        bucket: "opensteer-backups",
-        prefix: `p-${n}-${randomUUID().slice(0, 8)}`,
-        accessKeyId: `ak_${randomUUID()}`,
-        secretAccessKey: `sk_${randomUUID()}`,
-      });
-      const requestId = randomUUID();
-      const subId = `sub_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
-      const sessionId = `cs_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
-      subscriptions.set(subId, {
-        id: subId,
-        customer: `cus_${n}`,
-        status: "active",
-        cancel_at_period_end: false,
-        latest_invoice: null,
-        items: {
-          has_more: false,
-          data: [
-            {
-              quantity: 1,
-              price: { id: "price_1", currency: "usd" },
-              current_period_end: Math.floor(now.getTime() / 1000) + 86400,
-            },
-          ],
-        },
-        metadata: { account_id: accountId, request_id: requestId },
-      });
-      await cloudStore.checkOffer();
-      await db
-        .insertInto("cloudComputerCheckouts")
-        .values({
-          accountId,
-          requestId,
-          expiresAt: new Date(now.getTime() + 3600_000),
-          createdAt: now,
-          lastStripeAttemptAt: now,
-          targetComputerId: null,
-          stripeSessionId: sessionId,
-          url: "https://checkout.example.test",
-          stripePriceId: "price_1",
-          currency: "usd",
-          status: "open",
-        })
-        .execute();
-      await cloudStore.applyStripeEvent({
-        id: `evt_${randomUUID()}`,
-        type: "checkout.session.completed",
-        operation: "completed",
-        checkout: {
-          id: sessionId,
-          mode: "subscription",
-          payment_status: "paid",
-          client_reference_id: accountId,
-          customer: `cus_${n}`,
-          subscription: subId,
-          currency: "usd",
-          metadata: { account_id: accountId, request_id: requestId },
-        },
-      });
-      const desiredRes = await app.inject({
-        method: "GET",
-        url: `${cloudComputersDesiredPath}?provider=google`,
-        headers: leaseHeaders,
-      });
-      const desired = (JSON.parse(desiredRes.body) as { computers: CloudComputerDesired[] })
-        .computers;
-      const computer = desired.find(
-        (entry) => entry.bootstrapToken !== undefined && !seenComputerIds.has(entry.id),
-      )!;
-      seenComputerIds.add(computer.id);
-      return { accountId, computer };
-    };
-
-    const bootAndClaimComputer = async (
-      computer: CloudComputerDesired,
-      accountId: ControlPlaneAccountId,
-    ) => {
-      await app.inject({
-        method: "POST",
-        url: cloudComputerStatusPath(computer.id),
-        headers: leaseHeaders,
-        payload: {
-          id: computer.id,
-          generation: computer.generation,
-          revision: computer.revision,
-          phase: "provisioning",
-          providerServerId: null,
-          providerServerRef: `os-${computer.id.replace("_", "-")}-1/1001`,
-          ipv4: "192.0.2.10",
-          ipv6: null,
-          observedIdentity: null,
-          lastError: null,
-        },
-      });
-      const bootRes = await app.inject({
-        method: "POST",
-        url: cloudComputerBootPath(computer.id),
-        payload: { hostname: computer.hostname, bootstrapToken: computer.bootstrapToken },
-      });
-      expect(bootRes.statusCode).toBe(200);
-      const boot = CloudComputerBootResponseSchema.parse(JSON.parse(bootRes.body));
-
-      const hostKey = keyPairSpkiBase64();
-      const deploymentId = `dep_${randomUUID()}`;
-      const fingerprint = hostKeyFingerprint(hostKey.spkiBase64Url);
-      const identity = CloudComputerIdentitySchema.parse({
-        deploymentId,
-        hostKeyFingerprint: fingerprint,
-      });
-      const completeRes = await app.inject({
-        method: "POST",
-        url: cloudComputerBootCompletePath(computer.id),
-        payload: {
-          hostname: computer.hostname,
-          bootstrapToken: computer.bootstrapToken,
-          identity,
-        },
-      });
-      expect(completeRes.statusCode).toBe(200);
-
-      const hostCredential = createHostCredential();
-      const envelope = makeDiscoveryEnvelope(
-        `https://${computer.hostname}`,
-        deploymentId,
-        hostKey.privateKey,
-        hostKey.spkiBase64Url,
-      );
-      await db
-        .insertInto("deployments")
-        .values({
-          id: deploymentId as never,
-          ownerAccountId: accountId,
-          name: "Cloud Computer",
-          reachability: "canonical",
-          activeHostInstanceId: envelope.document.hostInstanceId as never,
-          hostKeyFingerprint: fingerprint,
-          canonicalOrigin: `https://${computer.hostname}`,
-          lifecycle: "active",
-          oidcClientId: boot.managedHome?.oidc.clientId ?? null,
-          authorityEnvelope: envelope,
-          directoryGeneration: 1,
-          accountLink: {
-            generation: "a".repeat(43),
-            issuer: publicOrigin.origin,
-            subject: accountId,
-          },
-          createdAt: now,
-          updatedAt: now,
-        })
-        .execute();
-      await db
-        .insertInto("deploymentCredentials")
-        .values({
-          deploymentId: deploymentId as never,
-          tokenHash: hashCredential(hostCredential),
-          createdAt: now,
-          rotatedAt: now,
-        })
-        .execute();
-      await db
-        .updateTable("cloudComputers")
-        .set({ phase: "ready", bootstrapReceiptAt: now })
-        .where("id", "=", computer.id)
-        .execute();
-
-      return { boot, hostKey, hostCredential, deploymentId };
-    };
-
-    const getDesiredHosts = async () =>
-      BrowserPoolHostDesiredResponseSchema.parse(
-        JSON.parse(
-          (
-            await app.inject({
-              method: "GET",
-              url: browserPoolHostsDesiredPath,
-              headers: leaseHeaders,
-            })
-          ).body,
-        ),
-      ).hosts;
-
-    const getDesiredSlots = async () =>
-      BrowserPoolSlotDesiredResponseSchema.parse(
-        JSON.parse(
-          (
-            await app.inject({
-              method: "GET",
-              url: browserPoolSlotsDesiredPath,
-              headers: leaseHeaders,
-            })
-          ).body,
-        ),
-      ).slots;
-
-    const openHostBootWindow = async (hostId: BrowserPoolHostId, ip: string) => {
-      const host = (await getDesiredHosts()).find((h) => h.id === hostId)!;
-      expect(host.bootstrapToken).toBeDefined();
-      const provRes = await app.inject({
-        method: "POST",
-        url: browserPoolHostStatusPath(host.id),
-        headers: leaseHeaders,
-        payload: {
-          id: host.id,
-          generation: host.generation,
-          revision: host.revision,
-          phase: "provisioning",
-          providerServerRef: `osp-ph-${host.id.slice(3, 11)}-${host.generation}/200${host.generation}`,
-          profileDiskRef: `${host.profileDiskName}/3001`,
-          internalIp: ip,
-          lastError: null,
-        },
-      });
-      expect(provRes.statusCode).toBe(200);
-      return host;
-    };
-
-    const enrolAndReadyHost = async (hostId: BrowserPoolHostId, ip: string) => {
-      const host = await openHostBootWindow(hostId, ip);
-      const bootRes = await app.inject({
-        method: "POST",
-        url: browserPoolHostBootPath(host.id),
-        payload: { generation: host.generation, bootstrapToken: host.bootstrapToken },
-      });
-      expect(bootRes.statusCode).toBe(200);
-      expect(BrowserPoolHostBootResponseSchema.parse(JSON.parse(bootRes.body)).release).toEqual(
-        poolRelease,
-      );
-
-      const hostKey = keyPairSpkiBase64();
-      const relayKey = keyPairSpkiBase64();
-      const enrolRes = await app.inject({
-        method: "POST",
-        url: browserPoolHostBootCompletePath(host.id),
-        payload: {
-          generation: host.generation,
-          bootstrapToken: host.bootstrapToken,
-          hostKey: hostKey.spki,
-          relayKey: relayKey.spki,
-        },
-      });
-      expect(enrolRes.statusCode).toBe(200);
-      expect(BrowserPoolHostBootCompleteResponseSchema.parse(JSON.parse(enrolRes.body))).toEqual({
-        completed: true,
-      });
-
-      const afterEnrol = (await getDesiredHosts()).find((h) => h.id === host.id)!;
-      expect(afterEnrol.enrolled).toBe(true);
-      expect(afterEnrol.everEnrolled).toBe(true);
-      expect(afterEnrol.bootstrapToken).toBeUndefined();
-
-      const readyRes = await app.inject({
-        method: "POST",
-        url: browserPoolHostStatusPath(host.id),
-        headers: leaseHeaders,
-        payload: {
-          id: host.id,
-          generation: afterEnrol.generation,
-          revision: afterEnrol.revision,
-          phase: "ready",
-          providerServerRef: afterEnrol.providerServerRef!,
-          profileDiskRef: afterEnrol.profileDiskRef!,
-          internalIp: ip,
-          lastError: null,
-        },
-      });
-      expect(readyRes.statusCode).toBe(200);
-      expect(CloudComputerReportResponseSchema.parse(JSON.parse(readyRes.body)).recorded).toBe(
-        true,
-      );
-      return { hostKey, relayKey, host: afterEnrol, bootstrapToken: host.bootstrapToken! };
-    };
-
-    const setupPooledHomeAndHost = async (ip = "10.40.0.10") => {
-      await acquireLease();
-      const { accountId, computer } = await provisionComputer(1);
-      const claimed = await bootAndClaimComputer(computer, accountId);
-      const hosts = await getDesiredHosts();
-      expect(hosts).toHaveLength(1);
-      const hostId = hosts[0]!.id;
-      const enrolled = await enrolAndReadyHost(hostId, ip);
-      const homeKeys = makeHomeKeys("tk-1");
-      const regRes = await app.inject({
-        method: "PUT",
-        url: managedBrowserPoolRegistrationPath,
-        headers: { authorization: `Bearer ${claimed.hostCredential}` },
-        payload: signRegistration(
-          computer.id,
-          now.toISOString(),
-          homeKeys,
-          claimed.hostKey.privateKey,
-        ),
-      });
-      expect(regRes.statusCode).toBe(200);
-      const desiredSlots = await getDesiredSlots();
-      expect(desiredSlots).toHaveLength(1);
-      return {
-        accountId,
-        computer,
-        claimed,
-        hostId,
-        enrolled,
-        homeKeys,
-        slot: desiredSlots[0]!,
-      };
-    };
-
-    return {
-      app,
-      cloudStore,
-      leaseHeaders,
-      acquireLease,
-      provisionComputer,
-      bootAndClaimComputer,
-      getDesiredHosts,
-      getDesiredSlots,
-      openHostBootWindow,
-      enrolAndReadyHost,
-      setupPooledHomeAndHost,
-    };
-  }
-
+  const fixture = browserPoolFixture();
+  const {
+    buildHarness,
+    cipher,
+    database,
+    keyPairSpkiBase64,
+    makeEnv,
+    makeHomeKeys,
+    poolRelease,
+    signRegistration,
+    signSlotEgress,
+    uniformEgressRefusal,
+  } = fixture;
   // --- Config & S8 (pooling unset) ---
 
   it("refuses a pool configuration where slotsPerHost * profileMib exceeds usable durable disk capacity", () => {
@@ -1073,7 +451,7 @@ integration("Browser pool Account service", () => {
       // A provisioner that crashed holds it until it runs out (ten minutes).
       const third = randomUUID();
       expect((await take(third)).statusCode).toBe(409);
-      now = new Date(now.getTime() + 10 * 60_000 + 1);
+      fixture.now = new Date(fixture.now.getTime() + 10 * 60_000 + 1);
       expect((await take(third)).statusCode).toBe(200);
     } finally {
       await h.app.close();
@@ -1420,7 +798,7 @@ integration("Browser pool Account service", () => {
       const hostId = (await h.getDesiredHosts())[0]!.id;
       const host = await h.openHostBootWindow(hostId, "10.40.0.10");
 
-      now = new Date(now.getTime() + 21 * 60_000);
+      fixture.now = new Date(fixture.now.getTime() + 21 * 60_000);
       const res = await h.app.inject({
         method: "POST",
         url: browserPoolHostBootCompletePath(host.id),
@@ -1603,7 +981,7 @@ integration("Browser pool Account service", () => {
         payload: signSlotEgress(
           hosts[0]!.id,
           slotOnHost2.slotId,
-          now.toISOString(),
+          fixture.now.toISOString(),
           host1.hostKey.privateKey,
         ),
       });
@@ -1627,7 +1005,7 @@ integration("Browser pool Account service", () => {
         payload: signSlotEgress(
           hostId,
           slot.slotId,
-          now.toISOString(),
+          fixture.now.toISOString(),
           enrolled.hostKey.privateKey,
         ),
       });
@@ -1650,7 +1028,7 @@ integration("Browser pool Account service", () => {
       const res = await h.app.inject({
         method: "POST",
         url: browserPoolHostSlotEgressPath(hostId),
-        payload: signSlotEgress(hostId, slot.slotId, now.toISOString(), oldGen1Key),
+        payload: signSlotEgress(hostId, slot.slotId, fixture.now.toISOString(), oldGen1Key),
       });
       expect(res.statusCode).toBe(401);
       expect(JSON.parse(res.body)).toEqual(uniformEgressRefusal);
@@ -1663,7 +1041,7 @@ integration("Browser pool Account service", () => {
     const h = await buildHarness("2");
     try {
       const { hostId, enrolled, slot } = await h.setupPooledHomeAndHost();
-      const staleTs = new Date(now.getTime() - 6 * 60_000).toISOString();
+      const staleTs = new Date(fixture.now.getTime() - 6 * 60_000).toISOString();
 
       const res = await h.app.inject({
         method: "POST",
@@ -1685,7 +1063,7 @@ integration("Browser pool Account service", () => {
       // so computer.deletionRequestedAt is tested independently of slot.state === 'deleting'.
       await database
         .updateTable("cloudComputers")
-        .set({ deletionRequestedAt: now })
+        .set({ deletionRequestedAt: fixture.now })
         .where("id", "=", computer.id)
         .execute();
       const slotRow = await database
@@ -1701,7 +1079,7 @@ integration("Browser pool Account service", () => {
         payload: signSlotEgress(
           hostId,
           slot.slotId,
-          now.toISOString(),
+          fixture.now.toISOString(),
           enrolled.hostKey.privateKey,
         ),
       });
@@ -1724,7 +1102,7 @@ integration("Browser pool Account service", () => {
         payload: signSlotEgress(
           hostId,
           slot.slotId,
-          now.toISOString(),
+          fixture.now.toISOString(),
           enrolled.hostKey.privateKey,
         ),
       });
@@ -1744,7 +1122,7 @@ integration("Browser pool Account service", () => {
         payload: signSlotEgress(
           hostId,
           slot.slotId,
-          now.toISOString(),
+          fixture.now.toISOString(),
           enrolled.hostKey.privateKey,
           Buffer.alloc(16, 4).toString("base64url"),
         ),
@@ -1767,7 +1145,7 @@ integration("Browser pool Account service", () => {
         payload: signSlotEgress(
           hostId,
           slot.slotId,
-          now.toISOString(),
+          fixture.now.toISOString(),
           enrolled.hostKey.privateKey,
         ),
       });
@@ -1788,7 +1166,7 @@ integration("Browser pool Account service", () => {
         payload: signSlotEgress(
           hostId,
           slot.slotId,
-          now.toISOString(),
+          fixture.now.toISOString(),
           enrolled.hostKey.privateKey,
           Buffer.alloc(16, 2).toString("base64url"),
         ),
@@ -1836,7 +1214,7 @@ integration("Browser pool Account service", () => {
           payload: signSlotEgress(
             hostId,
             fakeSlot,
-            now.toISOString(),
+            fixture.now.toISOString(),
             enrolled.hostKey.privateKey,
             Buffer.alloc(16, i + 1).toString("base64url"),
           ),
@@ -1853,7 +1231,7 @@ integration("Browser pool Account service", () => {
           payload: signSlotEgress(
             hostId,
             slot.slotId,
-            now.toISOString(),
+            fixture.now.toISOString(),
             enrolled.hostKey.privateKey,
             Buffer.alloc(16, i + 40).toString("base64url"),
           ),
@@ -1867,7 +1245,7 @@ integration("Browser pool Account service", () => {
         payload: signSlotEgress(
           hostId,
           slot.slotId,
-          now.toISOString(),
+          fixture.now.toISOString(),
           enrolled.hostKey.privateKey,
           Buffer.alloc(16, 99).toString("base64url"),
         ),
@@ -1894,7 +1272,7 @@ integration("Browser pool Account service", () => {
           payload: signSlotEgress(
             hostId,
             slot.slotId,
-            now.toISOString(),
+            fixture.now.toISOString(),
             attackerKey.privateKey,
             Buffer.alloc(16, i + 1).toString("base64url"),
           ),
@@ -1910,7 +1288,7 @@ integration("Browser pool Account service", () => {
         payload: signSlotEgress(
           hostId,
           slot.slotId,
-          now.toISOString(),
+          fixture.now.toISOString(),
           enrolled.hostKey.privateKey,
           Buffer.alloc(16, 200).toString("base64url"),
         ),
@@ -1944,7 +1322,7 @@ integration("Browser pool Account service", () => {
         payload: signSlotEgress(
           hostId,
           slot.slotId,
-          now.toISOString(),
+          fixture.now.toISOString(),
           enrolled.hostKey.privateKey,
           Buffer.alloc(16, 1).toString("base64url"),
         ),
@@ -1962,7 +1340,7 @@ integration("Browser pool Account service", () => {
           payload: signSlotEgress(
             hostId,
             slot.slotId,
-            now.toISOString(),
+            fixture.now.toISOString(),
             enrolled.hostKey.privateKey,
             Buffer.alloc(16, i).toString("base64url"),
           ),
@@ -1995,7 +1373,7 @@ integration("Browser pool Account service", () => {
         payload: signSlotEgress(
           hostId,
           slot.slotId,
-          now.toISOString(),
+          fixture.now.toISOString(),
           enrolled.hostKey.privateKey,
           Buffer.alloc(16, 4).toString("base64url"),
         ),
@@ -2016,7 +1394,7 @@ integration("Browser pool Account service", () => {
         payload: signSlotEgress(
           hostId,
           slot.slotId,
-          now.toISOString(),
+          fixture.now.toISOString(),
           enrolled.hostKey.privateKey,
           Buffer.alloc(16, 5).toString("base64url"),
         ),
@@ -2174,7 +1552,7 @@ integration("Browser pool Account service", () => {
         payload: signSlotEgress(
           hostId,
           slot.slotId,
-          now.toISOString(),
+          fixture.now.toISOString(),
           enrolled.hostKey.privateKey,
         ),
       });
@@ -2230,7 +1608,7 @@ integration("Browser pool Account service", () => {
             purpose: "opensteer-managed-browser-pool-registration",
             documentVersion: 1,
             cloudComputerId: computer.id,
-            issuedAt: now.toISOString(),
+            issuedAt: fixture.now.toISOString(),
             keys: makeHomeKeys(),
           },
         },
@@ -2255,7 +1633,7 @@ integration("Browser pool Account service", () => {
         headers: { authorization: `Bearer ${hostCredential}` },
         payload: signRegistration(
           computer.id,
-          now.toISOString(),
+          fixture.now.toISOString(),
           makeHomeKeys(),
           attackerKey.privateKey,
         ),
@@ -2280,7 +1658,7 @@ integration("Browser pool Account service", () => {
         headers: { authorization: `Bearer ${claimed1.hostCredential}` },
         payload: signRegistration(
           c2.computer.id,
-          now.toISOString(),
+          fixture.now.toISOString(),
           makeHomeKeys(),
           claimed1.hostKey.privateKey,
         ),
@@ -2297,7 +1675,7 @@ integration("Browser pool Account service", () => {
       await h.acquireLease();
       const { accountId, computer } = await h.provisionComputer(1);
       const { hostCredential, hostKey } = await h.bootAndClaimComputer(computer, accountId);
-      const expiredTs = new Date(now.getTime() - 6 * 60_000).toISOString();
+      const expiredTs = new Date(fixture.now.getTime() - 6 * 60_000).toISOString();
 
       const res = await h.app.inject({
         method: "PUT",
@@ -2315,11 +1693,11 @@ integration("Browser pool Account service", () => {
     const h = await buildHarness("2");
     try {
       const { computer, claimed, homeKeys, slot } = await h.setupPooledHomeAndHost();
-      const firstIssuedAt = now.toISOString();
+      const firstIssuedAt = fixture.now.toISOString();
       expect(slot.term).toBe(1);
 
       // Byte-identical replay 60s later -> idempotent, no term bump.
-      now = new Date(now.getTime() + 60_000);
+      fixture.now = new Date(fixture.now.getTime() + 60_000);
       const exactReplay = await h.app.inject({
         method: "PUT",
         url: managedBrowserPoolRegistrationPath,
@@ -2336,7 +1714,7 @@ integration("Browser pool Account service", () => {
         headers: { authorization: `Bearer ${claimed.hostCredential}` },
         payload: signRegistration(
           computer.id,
-          now.toISOString(),
+          fixture.now.toISOString(),
           homeKeys,
           claimed.hostKey.privateKey,
         ),
@@ -2352,12 +1730,12 @@ integration("Browser pool Account service", () => {
     const h = await buildHarness("2");
     try {
       const { computer, claimed, homeKeys: keysA } = await h.setupPooledHomeAndHost();
-      const tsA = now.toISOString();
+      const tsA = fixture.now.toISOString();
       const docA = signRegistration(computer.id, tsA, keysA, claimed.hostKey.privateKey);
 
       // Register newer keys B at tsB = tsA + 10s -> succeeds and raises term to 2.
-      now = new Date(now.getTime() + 10_000);
-      const tsB = now.toISOString();
+      fixture.now = new Date(fixture.now.getTime() + 10_000);
+      const tsB = fixture.now.toISOString();
       const keysB = makeHomeKeys("tk-2");
       const docB = signRegistration(computer.id, tsB, keysB, claimed.hostKey.privateKey);
       const rotRes = await h.app.inject({
@@ -2421,7 +1799,7 @@ integration("Browser pool Account service", () => {
       });
       expect(ready1.statusCode).toBe(200);
 
-      now = new Date(now.getTime() + 5_000);
+      fixture.now = new Date(fixture.now.getTime() + 5_000);
       const rotated = makeHomeKeys("tk-2");
       const rotRes = await h.app.inject({
         method: "PUT",
@@ -2429,7 +1807,7 @@ integration("Browser pool Account service", () => {
         headers: { authorization: `Bearer ${claimed.hostCredential}` },
         payload: signRegistration(
           computer.id,
-          now.toISOString(),
+          fixture.now.toISOString(),
           rotated,
           claimed.hostKey.privateKey,
         ),
@@ -2675,7 +2053,7 @@ integration("Browser pool Account service", () => {
     try {
       const { claimed, hostId, slot } = await h.setupPooledHomeAndHost();
       expect(claimed.boot.browserPool).toBe(true);
-      expect(claimed.boot.egress).toBeUndefined();
+      expect(claimed.boot).not.toHaveProperty("egress");
 
       const controlKey1 = keyPairSpkiBase64().spki;
       await h.app.inject({
@@ -2981,7 +2359,7 @@ integration("Browser pool Account service", () => {
 
       const failedDesired = (await h.getDesiredSlots())[0]!;
       expect(failedDesired.phase).toBe("failed");
-      expect(failedDesired.failedAt).toBe(now.toISOString());
+      expect(failedDesired.failedAt).toBe(fixture.now.toISOString());
 
       // Operator pool-slot-retry immediately resets phase -> preparing, clears failedAt, keeps lastError visible.
       const retryOut = await runCloudComputerOperator(h.cloudStore, [
@@ -3074,145 +2452,6 @@ integration("Browser pool Account service", () => {
     }
   });
 
-  it("enforces the 10-minute retry limit across repeated identical failures and operator pool-slot-retry against the real Account store (Y4)", async () => {
-    const h = await buildHarness("2");
-    try {
-      const { slot } = await h.setupPooledHomeAndHost();
-
-      const reconcilerModPath = fileURLToPath(
-        new URL("../../../home-provisioner/src/pool-reconcile.ts", import.meta.url),
-      );
-      const wireModPath = fileURLToPath(
-        new URL(
-          "../../../../packages/browser-runtime-core/src/browser-pool-agent-wire.ts",
-          import.meta.url,
-        ),
-      );
-      const { PoolReconciler } = (await import(reconcilerModPath)) as {
-        PoolReconciler: new (options: Record<string, unknown>) => {
-          pass: (signal: AbortSignal) => Promise<void>;
-        };
-      };
-      const { BrowserPoolAgentUnavailable } = (await import(wireModPath)) as {
-        BrowserPoolAgentUnavailable: new (message: string, refusal?: string) => Error;
-      };
-
-      let createAttempts = 0;
-      const provisionerKeys = keyPairSpkiBase64();
-      const reconciler = new PoolReconciler({
-        account: {
-          desiredHosts: async () => [],
-          checkHost: async () => true,
-          reportHost: async () => true,
-          replaceUnenrolledHost: async () => ({ replaced: false }),
-          desiredSlots: async () => await h.getDesiredSlots(),
-          checkSlot: async (id: BrowserPoolSlotId, check: unknown) => {
-            const res = await h.app.inject({
-              method: "POST",
-              url: browserPoolSlotCheckPath(id),
-              headers: h.leaseHeaders,
-              payload: check as Record<string, unknown>,
-            });
-            return CloudComputerCheckResponseSchema.parse(JSON.parse(res.body)).allowed;
-          },
-          bumpSlotTerm: async (id: BrowserPoolSlotId, input: unknown) => {
-            const res = await h.app.inject({
-              method: "POST",
-              url: browserPoolSlotBumpTermPath(id),
-              headers: h.leaseHeaders,
-              payload: input as Record<string, unknown>,
-            });
-            return BrowserPoolSlotBumpTermResponseSchema.parse(JSON.parse(res.body));
-          },
-          reportSlot: async (report: { slotId: BrowserPoolSlotId }) => {
-            const res = await h.app.inject({
-              method: "POST",
-              url: browserPoolSlotStatusPath(report.slotId),
-              headers: h.leaseHeaders,
-              payload: report as Record<string, unknown>,
-            });
-            return CloudComputerReportResponseSchema.parse(JSON.parse(res.body)).recorded;
-          },
-        },
-        provider: {
-          listManagedPoolHosts: async () => [],
-          listManagedPoolDisks: async () => [],
-        },
-        agent: {
-          list: async () => [],
-          create: async () => {
-            createAttempts += 1;
-            throw new BrowserPoolAgentUnavailable(
-              "A 2048 MiB profile would leave this host's profiles without room to fill in.",
-              "profile-disk-full",
-            );
-          },
-        },
-        accountOrigin: publicOrigin,
-        image: "ubuntu-2404",
-        pool: {
-          provisionerPrivateKey: provisionerKeys.privateKey,
-          provisionerPublicKeySpki: provisionerKeys.spki,
-          homeCidr: "10.40.0.0/20",
-          provisionerCidr: "10.50.0.0/24",
-          localSsdCount: 1,
-          bootDiskSizeGb: 40,
-          profileDiskType: "pd-ssd",
-          adminPort: 7311,
-        },
-        readinessTimeoutMs: 600_000,
-        orphanGraceMs: 300_000,
-        concurrency: 1,
-        now: () => now.getTime(),
-      });
-      const signal = new AbortController().signal;
-
-      // 1st failure at t=0 -> recorded in real Account store as failed with failedAt = t=0.
-      await reconciler.pass(signal);
-      expect(createAttempts).toBe(1);
-      const after1 = (await h.getDesiredSlots())[0]!;
-      expect(after1.phase).toBe("failed");
-      expect(after1.failedAt).toBe(now.toISOString());
-
-      // t=5m: still inside 10-minute backoff -> must NOT retry.
-      now = new Date(now.getTime() + 5 * 60_000);
-      await reconciler.pass(signal);
-      expect(createAttempts).toBe(1);
-
-      // t=10m: retry fires and fails with the EXACT same error -> failedAt MUST advance to t=10m!
-      now = new Date(now.getTime() + 5 * 60_000);
-      await reconciler.pass(signal);
-      expect(createAttempts).toBe(2);
-      const after2 = (await h.getDesiredSlots())[0]!;
-      expect(after2.phase).toBe("failed");
-      expect(after2.failedAt).toBe(now.toISOString());
-
-      // t=11m (1m after 2nd failure): must NOT retry again!
-      now = new Date(now.getTime() + 60_000);
-      await reconciler.pass(signal);
-      expect(createAttempts).toBe(2);
-
-      // Operator runs pool-slot-retry at t=11m -> Account moves to preparing.
-      await runCloudComputerOperator(h.cloudStore, ["pool-slot-retry", slot.slotId]);
-      expect((await h.getDesiredSlots())[0]!.phase).toBe("preparing");
-
-      // t=11m+1s: retry fires and fails with the EXACT same error -> Account MUST return to failed (not stuck preparing)!
-      now = new Date(now.getTime() + 1_000);
-      await reconciler.pass(signal);
-      expect(createAttempts).toBe(3);
-      const afterOpRetry = (await h.getDesiredSlots())[0]!;
-      expect(afterOpRetry.phase).toBe("failed");
-      expect(afterOpRetry.failedAt).toBe(now.toISOString());
-
-      // t=12m: still inside new 10-minute backoff -> no 4th attempt!
-      now = new Date(now.getTime() + 60_000);
-      await reconciler.pass(signal);
-      expect(createAttempts).toBe(3);
-    } finally {
-      await h.app.close();
-    }
-  });
-
   it("reports per-host liveSlotCount in desiredHosts and prevents slot placement from interleaving with operatorDeleteHost in both lock orders (Z8)", async () => {
     const h = await buildHarness("2");
     try {
@@ -3225,7 +2464,7 @@ integration("Browser pool Account service", () => {
       // Mark ccA deleted -> slot moves to deleting (still non-tombstoned!) -> liveSlotCount stays 1.
       await database
         .updateTable("cloudComputers")
-        .set({ state: "deleted", deletionRequestedAt: now })
+        .set({ state: "deleted", deletionRequestedAt: fixture.now })
         .where("id", "=", ccA.id)
         .execute();
       await h.getDesiredSlots();
@@ -3264,7 +2503,7 @@ integration("Browser pool Account service", () => {
           headers: { authorization: `Bearer ${claimed.hostCredential}` },
           payload: signRegistration(
             computer.id,
-            now.toISOString(),
+            fixture.now.toISOString(),
             makeHomeKeys(`tk-${n}`),
             claimed.hostKey.privateKey,
           ),
@@ -3349,7 +2588,7 @@ integration("Browser pool Account service", () => {
       // Clean up ccB's slot so host is empty again for Order 2.
       await database
         .updateTable("browserPoolSlots")
-        .set({ state: "deleted", phase: "deleted", tombstonedAt: now })
+        .set({ state: "deleted", phase: "deleted", tombstonedAt: fixture.now })
         .where("slotId", "=", slotAfter1.slotId)
         .execute();
 

@@ -310,6 +310,18 @@ async function personalSetup(allow: readonly string[]) {
   return { config, home, hookMarker, project, projectHookMarker, root };
 }
 
+function expectOpensteerServers(servers: McpServerStatus[] | undefined) {
+  expect(servers?.map(({ name }) => name).sort()).toEqual(["opensteer", "opensteer-local"]);
+  expect(servers?.find(({ name }) => name === "opensteer")).toMatchObject({
+    source: "dynamic",
+    config: { url: "http://127.0.0.1:9/internal/v1/mcp" },
+  });
+  expect(servers?.find(({ name }) => name === "opensteer-local")).toMatchObject({
+    source: "sdk",
+    tools: [{ name: "background_wait" }],
+  });
+}
+
 async function runOnce(input: {
   readonly accessMode: ThreadAccessMode;
   readonly allow: readonly string[];
@@ -502,7 +514,7 @@ it("enforces the Opensteer runtime boundary on a personal-context Supervised tas
   expect(sent).not.toContain("Project CLAUDE.local.md marker 8c4d.");
   expect(sent).not.toContain("Project rule marker 3e9b.");
   expect(sent).toContain("Agent home AGENTS.md marker 2c9d.");
-  // Only Opensteer's dynamic MCP servers and bounded tools are exposed.
+  // Only Opensteer's own servers and bounded tools are exposed.
   expect(init?.tools).not.toContain("WebSearch");
   expect(init?.tools).not.toContain("WebFetch");
   expect(init?.slash_commands).not.toContain("person-skill");

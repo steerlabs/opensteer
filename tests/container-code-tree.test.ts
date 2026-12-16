@@ -89,6 +89,9 @@ it("runs the guard in every Home image after its copies, before its release reco
   expect(host).toContain(
     "sh /tmp/assert-readable-tree.sh --root-owned /app /usr/local/share/opensteer",
   );
+  expect(host).toContain(
+    "COPY --from=package-stamps --chmod=0444 /output/host/package.json ./package.json",
+  );
   expect(stage("host-build")).toContain("chmod -R a+rX,go-w /output/host");
   expect(stage("web-build")).toContain("chmod -R a+rX,go-w /source/apps/web/dist");
   expect(host).not.toMatch(/^COPY [^\n]*--chown=10001/mu);

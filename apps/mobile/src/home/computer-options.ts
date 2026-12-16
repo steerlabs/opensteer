@@ -19,12 +19,18 @@ export function computerOptions(choice: HomeComputerChoice): NativeMenuOption[] 
   return options.map((computer) => {
     const checked = computer.environmentId === selected?.environmentId;
     const disabled =
-      !checked && (choice.disabledReason !== null || !canStartTaskOnComputer(computer));
+      !checked &&
+      (choice.disabledReason !== null ||
+        (!computer.canWakeWorkspace && !canStartTaskOnComputer(computer)));
     return {
       disabled,
       icon: computerSymbols[computer.glyph],
       id: computer.environmentId,
-      label: computer.online ? computer.name : `${computer.name} · Offline`,
+      label: computer.canWakeWorkspace
+        ? `${computer.name} · Wake if asleep`
+        : computer.online
+          ? computer.name
+          : `${computer.name} · Offline`,
       onPress: () => {
         if (!checked && !disabled) choice.onSelect(computer.environmentId);
       },

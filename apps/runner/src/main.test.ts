@@ -1,9 +1,10 @@
 import { withTimeout } from "@opensteer/shared/withTimeout";
+import { trackSignInRenewal } from "@opensteer/harness";
 import { inspectRunnerIdentity } from "@opensteer/runner-client";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { closeSync, openSync } from "node:fs";
-import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
@@ -19,12 +20,62 @@ import {
   consumeRunnerConfig,
   machineAccessRuntimeOptions,
   runRunnerDaemon,
+  runnerFinishingSignInReceipt,
+  runnerReceiptHandlers,
   runnerRuntimeVersion,
 } from "./main.js";
 import { ReconnectingHostConnection } from "./host/host-connection.js";
 import { RunnerRuntime } from "./runtime/runtime.js";
 import { PluginSyncManager } from "./skills/plugin-sync.js";
 import { harnessLaunchValidationHook } from "./shell/machine-access-setup.js";
+
+it.each([
+  ["a temporary disconnect", false, true, "proven", [], false],
+  ["an unconfirmed previous boot", true, false, "proven", [], false],
+  ["an unknown shutdown", true, true, "unknown", [], false],
+  ["a remaining scope", true, true, "proven", ["child"], false],
+  ["a clean removal", true, true, "proven", [], true],
+] as const)(
+  "writes a removal receipt only after confirmed shutdown for %s",
+  async (_case, revoked, earlierBootsContained, termination, scopes, removed) => {
+    const directory = await temporaryDirectory();
+    const receipt = join(directory, "control.json");
+    const marker = join(directory, "removed");
+    const hooks = runnerReceiptHandlers(receipt, marker);
+    const ready = { port: 1, token: randomUUID(), earlierBootsContained };
+    await hooks.onStarted(ready);
+    expect(JSON.parse(await readFile(receipt, "utf8"))).toEqual(ready);
+    if (revoked) hooks.onRevoked();
+    const proof = {
+      bootId: "rbt_test",
+      termination,
+      unconfirmedScopes: [...scopes],
+      processIdentities: [],
+    };
+    await hooks.onShutdown(proof);
+    expect(JSON.parse(await readFile(receipt, "utf8"))).toEqual(proof);
+    if (removed) expect(await readFile(marker, "utf8")).toBe(proof.bootId);
+    else await expect(readFile(marker)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
+it("leaves the proof in the receipt even when a renewal of a sign-in ends at once", async () => {
+  const receipt = join(await temporaryDirectory(), "control.json");
+  const hooks = runnerReceiptHandlers(receipt);
+  const proof = {
+    bootId: "rbt_test",
+    termination: "proven" as const,
+    unconfirmedScopes: [],
+    processIdentities: [],
+  };
+  hooks.onFinishingSignIn();
+  await vi.waitFor(async () =>
+    expect(await readFile(receipt, "utf8")).toBe(runnerFinishingSignInReceipt),
+  );
+  hooks.onFinishingSignIn();
+  await hooks.onShutdown(proof);
+  expect(JSON.parse(await readFile(receipt, "utf8"))).toEqual(proof);
+});
 
 const canonicalHostKey =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH";
@@ -105,6 +156,8 @@ it("stops work at once but stays connected until the Home records a planned stop
   vi.spyOn(RunnerRuntime.prototype, "drainTerminalJournals").mockImplementationOnce(async () => {
     order.push("work stopped");
   });
+  const renewal = Promise.withResolvers<void>();
+  void trackSignInRenewal(renewal.promise);
   const stop = new AbortController();
   const daemon = runRunnerDaemon(
     {
@@ -116,14 +169,17 @@ it("stops work at once but stays connected until the Home records a planned stop
       OPENSTEER_RUNNER_MODULES: "agents",
     },
     stop.signal,
+    { onFinishingSignIn: () => order.push("renewing a sign-in") },
   );
   const connection = await connected.promise;
   stop.abort();
   await new Promise((resolve) => setImmediate(resolve));
-  expect(order).toEqual(["stopping", "work stopped"]);
+  // Whatever stops the Runner may otherwise not wait long enough.
+  expect(order).toEqual(["renewing a sign-in", "stopping", "work stopped"]);
   // The Home counts a lost Run only once the Runner disconnects.
   expect(connection.aborted).toBe(false);
   recorded.resolve();
+  renewal.resolve();
   await daemon;
   expect(connection.aborted).toBe(true);
 });

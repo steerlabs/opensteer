@@ -198,6 +198,9 @@ describe("Cursor inspection", () => {
   it("reports the signed-in account, its plan and its catalog", async () => {
     const result = await inspect({});
     expect(result?.status).toBe("ready");
+    expect(result).toMatchObject({
+      workerEligibility: { allowed: false, reason: expect.any(String) },
+    });
     if (result?.status !== "ready") throw new Error("Expected a ready inspection");
     expect(result.connections?.[0]).toMatchObject({
       accountLabel: "cursor@example.test",

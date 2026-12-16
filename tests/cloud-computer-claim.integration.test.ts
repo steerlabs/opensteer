@@ -562,7 +562,7 @@ async function bootAndClaim(id: string) {
   expect(boot.status, bootBody).toBe(200);
   const booted = CloudComputerBootResponseSchema.parse(JSON.parse(bootBody));
   expect(booted.managedHome).toBeDefined();
-  expect(booted.restoreSnapshot).toBeUndefined();
+  expect(booted).not.toHaveProperty("restoreSnapshot");
 
   const home = await startManagedHome(booted);
   const { homeOrigin } = home;

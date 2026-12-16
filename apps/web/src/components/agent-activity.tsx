@@ -47,7 +47,12 @@ import {
   providerRetryDetail,
   providerRetryLabel,
 } from "@opensteer/client/host";
-import { useTabRead, useTranscriptMessage, useTranscriptText } from "@opensteer/client/react";
+import {
+  useRunLabel,
+  useTabRead,
+  useTranscriptMessage,
+  useTranscriptText,
+} from "@opensteer/client/react";
 import { copyText } from "@opensteer/shared/clipboard";
 import { voiceCallSeed } from "@opensteer/core";
 import { AppCard } from "./apps/app-card.js";
@@ -93,6 +98,7 @@ import {
   runInterruptedTitle,
   runOutcomeMessage,
   runOutcomeTitle,
+  runRestartLabel,
   silentRunLabel,
   isTerminalRunEntryStatus,
   incomingMessagePreview,
@@ -997,8 +1003,7 @@ function BylineTaskMark({
 }
 
 /**
- * The live status also opens the steps. After an answer it becomes the
- * activity disclosure below the reply.
+ * The status stays above the reply and opens the steps in place.
  * On the reader's Mac the line says where the agent is instead, with the Stop.
  */
 function WorkStatus({
@@ -1015,6 +1020,12 @@ function WorkStatus({
 }) {
   const connected = useContext(TranscriptLive);
   const requestShown = useContext(RequestShown);
+  const label = useRunLabel(
+    useContext(TranscriptHostClientContext),
+    useContext(Speakers).threadId,
+    connected ? turn.run?.runId : undefined,
+    summary.label,
+  );
   const now = useComputerUseNow(turn);
   const kept = useKeptComputerStop(turn, now);
   // Only an agent at work shimmers ("Working"): waiting on the person, stopping, queued, starting
@@ -1025,32 +1036,27 @@ function WorkStatus({
   if (now) return <ComputerUseLine key={now.session.sessionId} now={now} toggle={toggle} />;
   if (kept) return <KeptComputerStopLine key={kept.sessionId} stop={kept} toggle={toggle} />;
   if (summary.state === "waiting" && requestShown && !onToggle) return null;
-  const restarting = summary.state === "live" && restartPending(turn.run);
-  const ticking = !restarting && summary.since !== undefined && connected;
+  const restart = summary.state === "live" ? runRestartLabel(turn.run) : null;
+  const ticking = restart !== "Restarting" && summary.since !== undefined && connected;
   // The line sits in the transcript's live region: the ticking words are only seen, and a screen
   // reader hears "Working" once rather than each second.
   const head = (
     <>
       <span aria-hidden={ticking || undefined} className="work__label">
-        {restarting ? (
-          restartingLabel
+        {restart === "Restarting" ? (
+          restart
         ) : ticking ? (
           <>
-            {summary.label} · <Elapsed live since={summary.since!} />
+            {label} · <Elapsed live since={summary.since!} />
           </>
         ) : (
-          summary.label
+          label
         )}
       </span>
-      {ticking ? <span className="visually-hidden">Working</span> : null}
+      {ticking ? <span className="visually-hidden">{label}</span> : null}
     </>
   );
-  const className = [
-    "work",
-    live ? "work--live" : "",
-    summary.activityReplyId !== undefined ? "work--activity" : "",
-    onToggle && open ? "work--open" : "",
-  ]
+  const className = ["work", live ? "work--live" : "", onToggle && open ? "work--open" : ""]
     .filter(Boolean)
     .join(" ");
   return (
@@ -1323,7 +1329,9 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
       ) : kept ? (
         <KeptComputerStopLine key={kept.sessionId} stop={kept} />
       ) : null}
-      {composing && restartPending(turn.run) ? <RunRestart>{restartingLabel}</RunRestart> : null}
+      {composing && runRestartLabel(turn.run) === "Restarting" ? (
+        <RunRestart>{runRestartLabel(turn.run)}</RunRestart>
+      ) : null}
       {turn.source ? <TurnSource source={turn.source} /> : null}
       {helpers?.length ? (
         <div className="turn__content">
@@ -1922,10 +1930,7 @@ function TurnContent({
   const active = turnState(turn) !== "settled";
   const folded = fold !== undefined && !fold.open;
   const deferred = useDeferredWorkLoading(hostClient, threadId, turn.deferredWork, !folded);
-  const summary = useMemo(
-    () => (status ? workSummary(turn, fold?.open) : null),
-    [status, turn, fold?.open],
-  );
+  const summary = useMemo(() => (status ? workSummary(turn) : null), [status, turn]);
   const agent = status ? turnByline(turn, threadId) : null;
   const byline = agent ? <AgentByline agent={agent} /> : null;
   // A note keeps its row's key folded or not, so opening the steps never redraws it.
@@ -1946,12 +1951,11 @@ function TurnContent({
   const trace = traceWindow(items, {
     showAll: folded || showAll,
     keep: reveal,
-    replyId: summary?.activityReplyId,
+    replyId: status && !active ? turn.reply?.id : undefined,
   });
   const lastWord = active
     ? null
-    : (trace.reply ??
-      trace.items.findLast((item) => item.kind === "row" && item.row.kind === "note"));
+    : trace.items.findLast((item) => item.kind === "row" && item.row.kind === "note");
   const line =
     summary === null ? null : (
       <WorkStatus
@@ -1960,9 +1964,11 @@ function TurnContent({
         {...(fold ? { onToggle: fold.onToggle, open: fold.open } : {})}
       />
     );
-  const head = (
-    <Fragment key="work">
-      {trace.reply ? null : active && byline ? (
+  const drawn = new Set<string>();
+  return (
+    <div className="turn__content">
+      {active ? null : byline}
+      {active && byline ? (
         <div className="turn__speaker">
           {byline}
           {line}
@@ -1985,43 +1991,34 @@ function TurnContent({
           Show earlier work
         </button>
       ) : null}
-    </Fragment>
-  );
-  const drawn = new Set<string>();
-  const renderItem = (item: TraceItem) => {
-    if (item.kind !== "row") {
-      return <TraceItemView active={active} item={item} key={item.key} reveal={reveal} />;
-    }
-    const { row } = item;
-    if (row.kind === "note") {
-      return (
-        <Reply
-          activity={item === trace.reply ? line : null}
-          copyable={item === lastWord}
-          key={row.key}
-          message={row.entry}
-          streaming={live && row.entry.streaming === true}
-        />
-      );
-    }
-    if (row.kind === "subagent") {
-      // A helper stands where it started, with the helpers that started beside it.
-      const place = agents?.placed.get(`node:${row.entry.nodeId}`);
-      if (!place || drawn.has(place.key)) return null;
-      drawn.add(place.key);
-      return place.kind === "group" ? (
-        <AgentGroupRow group={place.group} key={place.key} />
-      ) : (
-        <WorkflowRow card={place.card} key={place.key} />
-      );
-    }
-    return <TraceRow active={active} key={row.key} row={row} />;
-  };
-  // Keep one keyed list so the reply stays mounted while it moves ahead of its steps.
-  return (
-    <div className="turn__content">
-      {active ? null : byline}
-      {[trace.reply && renderItem(trace.reply), head, ...trace.items.map(renderItem)]}
+      {trace.items.map((item) => {
+        if (item.kind !== "row") {
+          return <TraceItemView active={active} item={item} key={item.key} reveal={reveal} />;
+        }
+        const { row } = item;
+        if (row.kind === "note") {
+          return (
+            <Reply
+              copyable={item === lastWord}
+              key={row.key}
+              message={row.entry}
+              streaming={live && row.entry.streaming === true}
+            />
+          );
+        }
+        if (row.kind === "subagent") {
+          // A helper stands where it started, with the helpers that started beside it.
+          const place = agents?.placed.get(`node:${row.entry.nodeId}`);
+          if (!place || drawn.has(place.key)) return null;
+          drawn.add(place.key);
+          return place.kind === "group" ? (
+            <AgentGroupRow group={place.group} key={place.key} />
+          ) : (
+            <WorkflowRow card={place.card} key={place.key} />
+          );
+        }
+        return <TraceRow active={active} key={row.key} row={row} />;
+      })}
     </div>
   );
 }
@@ -2189,12 +2186,10 @@ function SubagentMessage({
 /* ---- Messages ---- */
 
 function Reply({
-  activity,
   copyable = false,
   message: preview,
   streaming: wasStreaming,
 }: {
-  activity?: ReactNode;
   copyable?: boolean;
   message: MessageEntry;
   streaming: boolean;
@@ -2203,33 +2198,25 @@ function Reply({
   const { threadId } = useContext(Speakers);
   const message = useTranscriptMessage(client, threadId, preview, true);
   const streaming = wasStreaming || message.streaming === true;
-  const copy =
-    copyable && !streaming && message.body ? (
-      <CopyMark label="Copy reply" text={message.body} />
-    ) : null;
   return (
-    <>
-      <div aria-busy={streaming} className="msg--assistant__body" data-message-id={message.id}>
-        {message.body ? (
-          <Suspense
-            fallback={<p className="md-prose md-prose--plain">{readableMarkdown(message.body)}</p>}
-          >
-            <Markdown streaming={streaming} text={message.body} />
-          </Suspense>
-        ) : null}
-        {streaming ? <span aria-hidden className="stream-caret" /> : null}
-        <MessagePages pages={message.pages ?? []} />
-        <MessagePlaces places={message.places ?? []} />
-        <MessageAttachments attachments={message.attachments ?? []} />
-        {!activity && copy ? <div className="msg--assistant__marks">{copy}</div> : null}
-      </div>
-      {activity ? (
-        <div className="msg--assistant__marks msg--assistant__marks--activity">
-          {activity}
-          {copy}
+    <div aria-busy={streaming} className="msg--assistant__body" data-message-id={message.id}>
+      {message.body ? (
+        <Suspense
+          fallback={<p className="md-prose md-prose--plain">{readableMarkdown(message.body)}</p>}
+        >
+          <Markdown streaming={streaming} text={message.body} />
+        </Suspense>
+      ) : null}
+      {streaming ? <span aria-hidden className="stream-caret" /> : null}
+      <MessagePages pages={message.pages ?? []} />
+      <MessagePlaces places={message.places ?? []} />
+      <MessageAttachments attachments={message.attachments ?? []} />
+      {copyable && !streaming && message.body ? (
+        <div className="msg--assistant__marks">
+          <CopyMark label="Copy reply" text={message.body} />
         </div>
       ) : null}
-    </>
+    </div>
   );
 }
 
@@ -2923,21 +2910,12 @@ function TranscriptAnsweredQuestion({ entry }: { entry: AnsweredQuestionEntry })
 
 /* ---- Run outcomes ---- */
 
-const restartingLabel = "Restarting with your message";
-
-/** A Run whose first attempt a restart replaced, to take a message steered into it. */
-function restarted(run: RunEntry): boolean {
-  return (run.attempt ?? 1) > 1;
-}
-
-/** A restarted Run back in its queue, before the attempt that takes the message is under way. */
-function restartPending(run: RunEntry | null): boolean {
-  return run !== null && restarted(run) && (run.status === "queued" || run.status === "starting");
-}
-
 /** Whether a finished Run says anything below its turn: an outcome of its own, or that it restarted. */
 function showsRunOutcome(run: RunEntry): boolean {
-  return hasRunOutcome(run) || (isTerminalRunEntryStatus(run.status) && restarted(run));
+  return (
+    hasRunOutcome(run) ||
+    (isTerminalRunEntryStatus(run.status) && runRestartLabel(run) === "Restarted")
+  );
 }
 
 /**
@@ -2990,9 +2968,8 @@ function RunOutcome({
   const { threadId } = useContext(Speakers);
   const [rechecking, setRechecking] = useState(false);
   const [recheckNote, setRecheckNote] = useState<string | null>(null);
-  const restart = restarted(run) ? (
-    <RunRestart>Restarted to include your message</RunRestart>
-  ) : null;
+  const label = runRestartLabel(run);
+  const restart = label === "Restarted" ? <RunRestart>{label}</RunRestart> : null;
   if (run.status === "failed") {
     const message = runOutcomeMessage(run);
     const unproven = isRunTerminationUnproven(run);

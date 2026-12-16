@@ -7,6 +7,7 @@ import path from "node:path";
 import type { DeploymentConnection } from "@opensteer/client/connections";
 import { testDiscoveryEnvelope } from "@opensteer/client/test-support";
 import { createId, type EnvironmentId, type RunnerId } from "@opensteer/core";
+import { runnerFinishingSignInMs, runnerFinishingSignInReceipt } from "@opensteer/runner";
 import {
   personalUpgradeHeartbeatLine,
   personalUpgradeProgressLine,
@@ -1980,6 +1981,65 @@ describe("PersonalDeploymentSupervisor", () => {
       }
     });
 
+    it.each([
+      ["waits longer for a Runner that says it is renewing a sign-in", true],
+      ["ends in time a Runner that only takes long to stop", false],
+    ])("%s", async (_case, renewing) => {
+      const dir = await mkdtemp(path.join(tmpdir(), "opensteer-runner-renewing-"));
+      const onFinishingSignIn = vi.fn();
+      const fixture = supervisorFixture(
+        deploymentManifest({ databaseInitialized: true, ownerInitialized: true }),
+        undefined,
+        undefined,
+        undefined,
+        { agentsStoppedSince: () => null, onFinishingSignIn },
+      );
+      Object.assign(fixture.files.paths, { runnerDataDirectory: dir });
+      const originalSpawn = fixture.processes.spawn.bind(fixture.processes);
+      vi.spyOn(fixture.processes, "spawn").mockImplementation((spec) => {
+        const child = originalSpawn(spec);
+        const receipt = spec.environment.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT;
+        if (spec.component !== "runner" || !receipt) return child;
+        const ready = { port: 43210, token: crypto.randomUUID(), earlierBootsContained: true };
+        const proof = {
+          bootId: "rbt_renewing",
+          processIdentities: [],
+          termination: "proven",
+          unconfirmedScopes: [],
+        };
+        mkdirSync(path.dirname(receipt), { recursive: true });
+        writeFileSync(receipt, JSON.stringify(ready), "utf8");
+        const terminate = child.terminate.bind(child);
+        let finishes: NodeJS.Timeout | undefined;
+        vi.spyOn(child, "terminate").mockImplementation(async (mode) => {
+          clearTimeout(finishes);
+          if (mode === "force") return terminate(mode);
+          if (renewing) writeFileSync(receipt, runnerFinishingSignInReceipt, "utf8");
+          // Longer than the 500 ms that anything here has to stop.
+          finishes = setTimeout(() => {
+            writeFileSync(receipt, JSON.stringify(proof), "utf8");
+            void terminate(mode);
+          }, 900);
+        });
+        return child;
+      });
+      try {
+        await fixture.supervisor.start();
+        const stopped = fixture.supervisor.stop();
+        if (renewing) {
+          await stopped;
+          expect(onFinishingSignIn).toHaveBeenCalledExactlyOnceWith(runnerFinishingSignInMs);
+          expect(fixture.processes.kills).not.toContain("runner:SIGKILL");
+        } else {
+          await expect(stopped).rejects.toThrow("Personal deployment did not stop cleanly");
+          expect(onFinishingSignIn).not.toHaveBeenCalled();
+          expect(fixture.processes.kills).toContain("runner:SIGKILL");
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
     it("stops cleanly when quit arrives before a newly spawned Runner writes its startup receipt", async () => {
       const dir = await mkdtemp(path.join(tmpdir(), "opensteer-runner-early-stop-"));
       const fixture = supervisorFixture(
@@ -3870,6 +3930,7 @@ function supervisorFixture(
     readonly files?: PersonalDeploymentFilesystemPort;
     readonly agentsStoppedSince?: () => string | null;
     readonly onContainedBoot?: (mode: string) => void;
+    readonly onFinishingSignIn?: (ms: number) => void;
     readonly onUncontainedBoot?: (mode: string) => void;
     readonly readRunnerBootReceipt?: (file: string) => Promise<string>;
     readonly runnerBootTimeoutMs?: number;
@@ -4037,6 +4098,7 @@ function supervisorFixture(
     releaseDirectory: "/Applications/Opensteer.app/Contents/Resources/personal-runtime",
     restartBackoffMs: restarts.restartBackoffMs ?? 1,
     shutdownTimeoutMs: 500,
+    ...(restarts.onFinishingSignIn ? { onFinishingSignIn: restarts.onFinishingSignIn } : {}),
     startupTimeoutMs: 500,
     ...(restarts.upgradePostgres ? { upgradePostgres: restarts.upgradePostgres } : {}),
     ...(userEnvironment ? { userEnvironment } : {}),

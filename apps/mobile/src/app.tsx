@@ -9,7 +9,11 @@ import {
   type HostSnapshot,
 } from "@opensteer/client/host";
 import { visibleDeviceConnectedNotices } from "@opensteer/client/computers";
-import { useHostSelector } from "@opensteer/client/react";
+import {
+  CloudComputerSessionProvider,
+  useCloudComputerSession,
+  useHostSelector,
+} from "@opensteer/client/react";
 import { confirmRemoveOtherDevice, isThisPhoneDevice } from "./screens/device-page.js";
 import {
   dropEarlierCheckpointFormats,
@@ -126,7 +130,11 @@ import { iphoneApps } from "./platform/iphone-apps.js";
 import { phonePresenceProver } from "./platform/device-presence.js";
 import { AppLinksProvider, type AppLinks } from "./ui/app-links-context.js";
 import { NativeLayoutProvider } from "./ui/native-layout.js";
-import { MobileClientProvider, useMobileClient } from "./ui/mobile-client-context.js";
+import {
+  MobileClientProvider,
+  useMobileClient,
+  useMobileSelector,
+} from "./ui/mobile-client-context.js";
 import { MobileNotificationsProvider } from "./ui/notifications-context.js";
 import { Notice } from "./ui/primitives.js";
 import { StartupFailureView } from "./startup-failure.js";
@@ -473,6 +481,20 @@ const startupRefusal: StartupFailure | null =
     ? null
     : { detail: configuration.refusal, title: "This build cannot run" };
 
+function MobileCloudSession({ children }: { readonly children: ReactNode }) {
+  const client = useMobileClient();
+  const account = useMobileSelector((state) => state.account.account);
+  const session = useCloudComputerSession(
+    client.cloudComputers,
+    account.status === "signed-in"
+      ? account.identity
+      : account.status === "signed-out"
+        ? null
+        : undefined,
+  );
+  return <CloudComputerSessionProvider value={session}>{children}</CloudComputerSessionProvider>;
+}
+
 export function App(): ReactNode {
   const [{ broker, browserResume, cleanupObsoleteFiles, client, iphone, notifications }] =
     useState(mobileClient);
@@ -791,69 +813,71 @@ export function App(): ReactNode {
       <KeyboardProvider preload={false}>
         <DictationProvider>
           <MobileClientProvider client={client}>
-            <AiSharingProvider
-              create={(confirm) => {
-                const file = new File(Paths.document, `${storeName}-ai-sharing.json`);
-                return new AiSharing({
-                  records: readAiSharing(file),
-                  confirm,
-                  now: () => new Date().toISOString(),
-                  save: (records) => {
-                    if (!file.exists) file.create({ intermediates: true });
-                    file.writeSync(JSON.stringify(records));
-                  },
-                });
-              }}
-            >
-              <VoiceProvider>
-                <IphoneAppsProvider controller={iphone}>
-                  <MobileNotificationsProvider notifications={notifications}>
-                    <SafeAreaProvider>
-                      <NativeLayoutProvider>
-                        <AndroidOverlayLayer>
-                          {Platform.OS === "ios" ? null : <StatusBar style="light" />}
-                          <IphoneAppsNotice controller={iphone} />
-                          <DeviceConnectedNotice controller={iphone} />
-                          {linkFailure === null ? null : (
-                            <LinkFailure
-                              detail={linkFailure}
-                              onDismiss={() => setLinkFailure(null)}
-                            />
-                          )}
-                          {integrationNotice === null ? null : (
-                            <IntegrationNotice
-                              detail={integrationNotice.detail}
-                              onDismiss={() => setIntegrationNotice(null)}
-                              title={integrationNotice.title}
-                            />
-                          )}
-                          <AppLinksProvider value={appLinks}>
-                            <Navigation
-                              initialState={initialNavigationState}
-                              onReady={() => {
-                                destinations.ready();
-                                recordNavigation();
-                                cleanupObsoleteFiles();
-                              }}
-                              onStateChange={recordNavigation}
-                              ref={navigationRef}
-                              theme={navigationTheme}
-                            />
-                            <ConnectionPill />
-                          </AppLinksProvider>
-                          <OpenComputer />
-                          {/* Outside the navigator: a Request card on the bar still navigates. */}
-                          <NavigationContainerRefContext value={navigationRef}>
-                            <VoiceOverlay />
-                          </NavigationContainerRefContext>
-                          <IphoneAppsPrompt controller={iphone} />
-                        </AndroidOverlayLayer>
-                      </NativeLayoutProvider>
-                    </SafeAreaProvider>
-                  </MobileNotificationsProvider>
-                </IphoneAppsProvider>
-              </VoiceProvider>
-            </AiSharingProvider>
+            <MobileCloudSession>
+              <AiSharingProvider
+                create={(confirm) => {
+                  const file = new File(Paths.document, `${storeName}-ai-sharing.json`);
+                  return new AiSharing({
+                    records: readAiSharing(file),
+                    confirm,
+                    now: () => new Date().toISOString(),
+                    save: (records) => {
+                      if (!file.exists) file.create({ intermediates: true });
+                      file.writeSync(JSON.stringify(records));
+                    },
+                  });
+                }}
+              >
+                <VoiceProvider>
+                  <IphoneAppsProvider controller={iphone}>
+                    <MobileNotificationsProvider notifications={notifications}>
+                      <SafeAreaProvider>
+                        <NativeLayoutProvider>
+                          <AndroidOverlayLayer>
+                            {Platform.OS === "ios" ? null : <StatusBar style="light" />}
+                            <IphoneAppsNotice controller={iphone} />
+                            <DeviceConnectedNotice controller={iphone} />
+                            {linkFailure === null ? null : (
+                              <LinkFailure
+                                detail={linkFailure}
+                                onDismiss={() => setLinkFailure(null)}
+                              />
+                            )}
+                            {integrationNotice === null ? null : (
+                              <IntegrationNotice
+                                detail={integrationNotice.detail}
+                                onDismiss={() => setIntegrationNotice(null)}
+                                title={integrationNotice.title}
+                              />
+                            )}
+                            <AppLinksProvider value={appLinks}>
+                              <Navigation
+                                initialState={initialNavigationState}
+                                onReady={() => {
+                                  destinations.ready();
+                                  recordNavigation();
+                                  cleanupObsoleteFiles();
+                                }}
+                                onStateChange={recordNavigation}
+                                ref={navigationRef}
+                                theme={navigationTheme}
+                              />
+                              <ConnectionPill />
+                            </AppLinksProvider>
+                            <OpenComputer />
+                            {/* Outside the navigator: a Request card on the bar still navigates. */}
+                            <NavigationContainerRefContext value={navigationRef}>
+                              <VoiceOverlay />
+                            </NavigationContainerRefContext>
+                            <IphoneAppsPrompt controller={iphone} />
+                          </AndroidOverlayLayer>
+                        </NativeLayoutProvider>
+                      </SafeAreaProvider>
+                    </MobileNotificationsProvider>
+                  </IphoneAppsProvider>
+                </VoiceProvider>
+              </AiSharingProvider>
+            </MobileCloudSession>
           </MobileClientProvider>
         </DictationProvider>
       </KeyboardProvider>

@@ -702,7 +702,7 @@ export interface CallerRun {
 
 type ExecuteCommand = Awaited<ReturnType<typeof waitForExecute>>;
 
-async function createCallerThread(
+export async function createCallerThread(
   host: PrivateMachineHost,
   caller: CallerMachine,
   input: { readonly key: string; readonly title: string },

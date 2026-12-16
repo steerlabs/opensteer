@@ -39,6 +39,7 @@ export interface MachineFactsSource {
    * macOS, `process.availableMemory()` elsewhere), or `undefined` when not yet meaningfully known.
    */
   availableMemoryBytes?(): number | undefined;
+  totalMemoryBytes?(): number;
 }
 
 /** Power changes when a person plugs in or the battery drains: once a minute is fresh enough. */
@@ -118,13 +119,15 @@ export class MachineFactsSampler implements MachineFactsSource {
     options: {
       readonly platform?: NodeJS.Platform;
       readonly probe?: MachineFactsProbe;
+      readonly memory?:
+        Pick<MachineFactsProbe, "constrainedMemory" | "availableMemory"> | undefined;
       readonly now?: () => number;
       readonly powerIntervalMs?: number;
       readonly memoryIntervalMs?: number;
     } = {},
   ) {
     this.#platform = options.platform ?? process.platform;
-    this.#probe = options.probe ?? systemProbe(this.#platform);
+    this.#probe = options.probe ?? { ...systemProbe(this.#platform), ...options.memory };
     const now = options.now ?? Date.now;
     this.#power = this.#probe.power
       ? new BackgroundReading(
@@ -142,14 +145,17 @@ export class MachineFactsSampler implements MachineFactsSource {
       : undefined;
   }
 
+  totalMemoryBytes() {
+    return Math.floor(
+      runnerMemoryBytes(this.#probe.constrainedMemory(), this.#probe.totalMemory()),
+    );
+  }
+
   sample(): RunnerMachineFacts | undefined {
     try {
       const power = this.#power?.current();
       const reclaimable = this.#reclaimable?.current();
-      // `?? 0`: an undefined argument would make the helper read this process's own limit.
-      const memoryTotalBytes = Math.floor(
-        runnerMemoryBytes(this.#probe.constrainedMemory() ?? 0, this.#probe.totalMemory()),
-      );
+      const memoryTotalBytes = this.totalMemoryBytes();
       const facts = {
         cpuCount: Math.max(1, Math.floor(this.#probe.cpuCount())),
         // A container's figures come from two reads of a moving cgroup, and a Mac's from a
@@ -181,9 +187,7 @@ export class MachineFactsSampler implements MachineFactsSource {
    */
   availableMemoryBytes(): number | undefined {
     try {
-      const memoryTotalBytes = Math.floor(
-        runnerMemoryBytes(this.#probe.constrainedMemory() ?? 0, this.#probe.totalMemory()),
-      );
+      const memoryTotalBytes = this.totalMemoryBytes();
       if (this.#reclaimable) {
         const reclaimable = this.#reclaimable.current();
         if (reclaimable === undefined) return undefined;

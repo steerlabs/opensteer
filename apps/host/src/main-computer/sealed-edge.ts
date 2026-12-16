@@ -114,6 +114,10 @@ export const routesWhileSealed: ReadonlyMap<string, WhileSealed> = new Map([
   ["GET /v1/runner/attachments/:attachmentId/content", reads("a Run reads its attachments")],
   ["GET /v1/runner/file-transfers/:id", runLane],
   [
+    "GET /v1/runner/agent-home-handover/:seedId",
+    reads("a moved-in Agent home on its way to its main computer; the copy here stays as it was"),
+  ],
+  [
     "PUT /v1/runner/file-transfers/:id",
     reads(
       "a Run's file bytes on their way to its peer, kept nowhere; Runs end before the snapshot",

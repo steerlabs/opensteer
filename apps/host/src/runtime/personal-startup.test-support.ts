@@ -2,12 +2,12 @@ import { createHostTransport } from "@opensteer/runner-client";
 import { readVerticalRunTools } from "../agents/vertical-stack.test-support.js";
 import type { VerticalTurn } from "../agents/vertical-stack.test-support.js";
 import { forkRunnerChild, type RunnerCrashOptions } from "../agents/runner-child.test-support.js";
-import { processStopTimeoutMs } from "@opensteer/shared/processControl";
 import { integrationBundleEntry } from "@opensteer/shared/test-support/integrationRunnerBuild";
 import {
   confirmRunnerShutdown,
   ExecutionContainment,
   executionScopeVariable,
+  runnerShutdownProofTimeoutMs,
   RunnerShutdownProofSchema,
   type RunnerShutdownProof,
 } from "@opensteer/runner";
@@ -61,6 +61,7 @@ export interface PersonalRuntime {
   readonly directory: string;
   readonly agentHome: ComputerFolder;
   readonly runnerDataDirectory: string;
+  readonly harnessStateDirectory: string;
   readonly runner: RunnerRuntime | undefined;
   readonly network: NetworkPartition | RunnerWire;
   readonly agentHomePreparations: readonly Parameters<AgentHomeAccess["prepare"]>[0][];
@@ -112,6 +113,7 @@ export async function startPersonalRuntime(input: {
   const lifetime = new AbortController();
   const changes = new Set<() => void>();
   const directory = await mkdtemp(join(tmpdir(), "personal-runtime-"));
+  const harnessStateDirectory = join(directory, "private", "harness-state");
   await mkdir(input.agentHome.path, { recursive: true });
   const port = await freePort(),
     origin = new URL(`http://127.0.0.1:${port}`),
@@ -336,7 +338,7 @@ export async function startPersonalRuntime(input: {
       mode: "development",
       nativeFsHelperBinary: resolve("apps/runner/native-fs-helper/opensteer-native-fs-test"),
       nodeExecutable: process.execPath,
-      privateStateDirectory: join(directory, "private", "harness-state"),
+      privateStateDirectory: harnessStateDirectory,
       projectContinuationIdentity: providerContinuationIdentityProjector(keys.privateKey),
       agentHome: {
         ensure: (home, signal) => agentHome.ensure(home, signal),
@@ -376,17 +378,19 @@ export async function startPersonalRuntime(input: {
                 beforeClose: () =>
                   lifetime.signal.aborted ? Promise.resolve() : stopJourney.beforeSignal(),
                 closeMessage: "restart",
-                gracefulCloseMs: processStopTimeoutMs,
+                gracefulCloseMs: runnerShutdownProofTimeoutMs,
               }
             : {}),
           environment: stopJourney
             ? { SHELL: "/bin/sh" }
             : { [executionScopeVariable]: containment.scope("fixture-runner") },
-          afterStop: async () => {
+          afterStop: async (result) => {
             if (stopJourney) {
-              if (!(await confirmRunnerShutdown(config.dataDirectory, shutdownProof)))
+              const confirmed = await confirmRunnerShutdown(config.dataDirectory, shutdownProof);
+              // As on desktop, a forced exit cannot confirm an agent mode change.
+              if (!confirmed || result.timedOut)
                 throw new Error(
-                  `The desktop could not confirm the Runner stopped (${shutdownProof ? shutdownProof.termination : "no receipt"}): ${shutdownDiagnostics.join(" | ")}`,
+                  `The desktop could not confirm the Runner stopped (${shutdownProof?.termination ?? "no receipt"}, ${JSON.stringify(result)}). Runner stderr: ${shutdownDiagnostics.join(" | ")}`,
                 );
               if (!lifetime.signal.aborted) stopJourney.afterProof(owned.child.pid!);
             } else if ((await containment.reapBoot()) !== "proven") {
@@ -634,6 +638,7 @@ export async function startPersonalRuntime(input: {
       directory,
       agentHome: input.agentHome,
       runnerDataDirectory: join(directory, "runner"),
+      harnessStateDirectory,
       network,
       get runner() {
         return runner;

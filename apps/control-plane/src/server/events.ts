@@ -3,9 +3,8 @@ import type { CloudComputerSetupFailure, ProblemCode } from "@opensteer/protocol
 import type { CloudComputerReport } from "@opensteer/control-plane-protocol";
 
 /**
- * The account service's stable log events: each failure the operator runbook
- * (docs/cloud-computer-operations.md) names, one name each, so an alert can be written against
- * `jsonPayload.event` (deploy/monitoring). The fields have the same names in every event:
+ * The Account service gives each failure one stable `jsonPayload.event` name for
+ * operators to alert on. The fields have the same names in every event:
  * `computerId`, `code`, `phase`, `minutes`, `step`, `waitedMs`, `pool`, `free`, `codes`,
  * `status` and a redacted `error`. A name here is a contract with the alert files: rename one
  * only with its alert.
@@ -45,7 +44,7 @@ export interface AccountEventFields {
   readonly minutes?: number;
   readonly step?: string;
   readonly waitedMs?: number;
-  readonly pool?: "backup" | "egress";
+  readonly pool?: "backup" | "egress" | "computer";
   readonly free?: number;
   readonly codes?: readonly ProblemCode[];
   readonly status?: number | "unreachable";

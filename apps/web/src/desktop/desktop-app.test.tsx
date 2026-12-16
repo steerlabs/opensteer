@@ -3,6 +3,7 @@
 import { createId } from "@opensteer/core";
 import {
   MockCloudComputerAccount,
+  mockCloudComputerAddress,
   mockCloudComputerDeploymentId,
   type MockCloudComputerScene,
 } from "@opensteer/client/mock";
@@ -348,6 +349,7 @@ describe("the front door", () => {
     const bridge = {
       cancel: vi.fn(async () => undefined),
       checkDeployments: vi.fn(async () => undefined),
+      refreshDirectory: vi.fn(async (): Promise<void> => undefined),
       cloudComputerAct: vi.fn((command: never) => cloud.act(command)),
       cloudComputerRead: vi.fn(() => cloud.read()),
       createPersonalDeployment: vi.fn(async () => undefined),
@@ -547,6 +549,66 @@ describe("the front door", () => {
     await app.close();
   });
 
+  it("honors This Mac if the browser opens after local setup starts", async () => {
+    const app = await door({ account: checkoutOwner("acct_a") });
+    try {
+      const handoff = Promise.withResolvers<{ opened: boolean }>();
+      app.bridge.openExternalUrl.mockReturnValueOnce(handoff.promise);
+      await act(async () => app.button("A Cloud Computer").click());
+      await act(async () => app.button("This Mac").click());
+      expect(app.bridge.createPersonalDeployment).toHaveBeenCalledOnce();
+      const reads = app.bridge.cloudComputerRead.mock.calls.length;
+      await act(async () => handoff.resolve({ opened: true }));
+      expect(app.bridge.cloudComputerRead).toHaveBeenCalledTimes(reads);
+      expect(app.container.textContent).not.toContain("Finish checkout in your browser");
+      expect(app.bridge.select).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it.each(["resolves", "rejects"])(
+    "honors Choose something else when a pending checkout handoff %s",
+    async (outcome) => {
+      const account = checkoutOwner("acct_a");
+      const app = await door({ account });
+      try {
+        await act(async () => app.button("A Cloud Computer").click());
+        const handoff = Promise.withResolvers<{ opened: boolean }>();
+        app.bridge.openExternalUrl.mockReturnValueOnce(handoff.promise);
+        await act(async () => app.button("Open checkout again").click());
+        expect(app.bridge.openExternalUrl).toHaveBeenCalledTimes(2);
+        await act(async () => app.button("Choose something else").click());
+        const reads = app.bridge.cloudComputerRead.mock.calls.length;
+        await act(async () => {
+          if (outcome === "resolves") handoff.resolve({ opened: true });
+          else handoff.reject(new Error("Canceled handoff"));
+        });
+        expect(app.container.textContent).not.toContain("Finish checkout in your browser");
+        expect(app.container.textContent).not.toContain("couldn’t open the Opensteer website");
+        expect(app.button("This Mac")).toBeTruthy();
+        expect(app.bridge.cloudComputerRead).toHaveBeenCalledTimes(reads);
+        // A later Account update can still list the Home. It must not open it.
+        app.bridge.cloudComputerRead.mockResolvedValue(
+          await new MockCloudComputerAccount("ready").read(),
+        );
+        await act(async () => window.dispatchEvent(new Event("focus")));
+        await app.emit(
+          snapshot({
+            account,
+            deployments: [
+              { ...accessDeployment("idle"), id: mockCloudComputerDeploymentId, source: "account" },
+            ],
+            revision: 9,
+          }),
+        );
+        expect(app.bridge.select).not.toHaveBeenCalled();
+      } finally {
+        await app.close();
+      }
+    },
+  );
+
   it("ends following checkout when its account signs out, so the next account sees both choices", async () => {
     vi.useFakeTimers();
     try {
@@ -601,6 +663,281 @@ describe("the front door", () => {
       await app.close();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  const checkoutOwner = (subject: string) => ({
+    available: true,
+    issuer: "https://accounts.opensteer.test",
+    portalOrigin: "https://app.opensteer.example",
+    status: "signed-in" as const,
+    subject,
+  });
+
+  it("refreshes a ready Home once and lets the owner retry a delayed listing", async () => {
+    const app = await door({ account: checkoutOwner("acct_a"), cloud: "ready" });
+    try {
+      expect(app.container.textContent).toContain("Cloud Computer is ready");
+      expect(app.bridge.refreshDirectory).toHaveBeenCalledOnce();
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      expect(app.bridge.refreshDirectory).toHaveBeenCalledOnce();
+      app.bridge.refreshDirectory.mockRejectedValueOnce(new Error("Offline"));
+      await act(async () => app.button("Refresh list").click());
+      expect(app.container.textContent).toContain("Couldn’t refresh your Opensteer list");
+      await act(async () => app.button("Refresh list").click());
+      expect(app.bridge.refreshDirectory).toHaveBeenCalledTimes(3);
+      expect(app.container.textContent).not.toContain("Couldn’t refresh your Opensteer list");
+      expect(app.bridge.select).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it.each([
+    ["waiting", "The move starts automatically when work finishes."],
+    ["attention", "The computer didn’t start in time."],
+    ["suspended", "Suspended by you."],
+  ] as const)("explains a %s Cloud Computer on a new Mac", async (scene, reason) => {
+    const app = await door({ account: checkoutOwner("acct_a"), cloud: scene });
+    try {
+      expect(app.container.textContent).toContain(reason);
+      expect(app.container.textContent).not.toContain("Cloud Computer is ready");
+      expect(app.container.textContent).not.toContain("Which computer should run Opensteer?");
+      const reads = app.bridge.cloudComputerRead.mock.calls.length;
+      await act(async () => app.button("Check status").click());
+      expect(app.bridge.cloudComputerRead).toHaveBeenCalledTimes(reads + 1);
+      expect(app.bridge.refreshDirectory).not.toHaveBeenCalled();
+      expect(app.bridge.cloudComputerAct).not.toHaveBeenCalled();
+      expect(app.bridge.select).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("resumes only when asked and reports any refusal before retry", async () => {
+    const app = await door({ account: checkoutOwner("acct_a"), cloud: "suspended" });
+    try {
+      app.bridge.cloudComputerAct.mockResolvedValueOnce({
+        ok: false,
+        failure: { kind: "refused", message: "Please try again later." },
+      });
+      await act(async () => app.button("Resume").click());
+      expect(app.container.textContent).toContain("Please try again later.");
+      expect(app.bridge.refreshDirectory).not.toHaveBeenCalled();
+      await act(async () => app.button("Resume").click());
+      expect(app.bridge.cloudComputerAct).toHaveBeenLastCalledWith(
+        expect.objectContaining({ action: "resume" }),
+      );
+      expect(app.container.textContent).toContain("Cloud Computer is ready");
+      expect(app.container.textContent).not.toContain("Please try again later.");
+      expect(app.bridge.refreshDirectory).toHaveBeenCalledOnce();
+      expect(app.bridge.select).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("explains the retention deadline and offers billing recovery on a new Mac", async () => {
+    const app = await door({ account: checkoutOwner("acct_a"), cloud: "lapsed" });
+    try {
+      expect(app.container.textContent).toContain("Unless the payment is fixed");
+      await act(async () => app.button("Manage billing").click());
+      expect(app.bridge.openExternalUrl).toHaveBeenCalledWith({
+        url: "https://app.opensteer.example/cloud-computer/billing",
+      });
+      expect(app.bridge.cloudComputerAct).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("follows checkout past a stale same-ID Mac and lets the owner retry a failed Open", async () => {
+    const account = checkoutOwner("acct_a");
+    const app = await door({ account, cloud: "checkout" });
+    try {
+      await act(async () => app.button("A Cloud Computer").click());
+      app.bridge.cloudComputerRead.mockResolvedValue(
+        await new MockCloudComputerAccount("ready").read(),
+      );
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      app.bridge.refreshDirectory.mockClear();
+      const row: DeploymentAccessDeployment = {
+        ...accessDeployment("idle"),
+        id: mockCloudComputerDeploymentId,
+        name: "Cloud Home",
+        availableActions: ["select"],
+        source: "account",
+        activeOrigin: mockCloudComputerAddress,
+        routes: [{ kind: "direct", origin: mockCloudComputerAddress, selected: true }],
+      };
+      const mac = { ...row, canonicalOrigin: "http://127.0.0.1:7612" };
+      await app.emit(snapshot({ account, deployments: [mac], revision: 8 }));
+      await app.emit(snapshot({ account, deployments: [mac], revision: 9 }));
+      expect(app.bridge.select).not.toHaveBeenCalled();
+      expect(app.bridge.refreshDirectory).toHaveBeenCalledOnce();
+
+      app.bridge.select.mockRejectedValueOnce(new Error("private failure"));
+      await app.emit(snapshot({ account, deployments: [row], revision: 10 }));
+      expect(app.bridge.select).toHaveBeenCalledExactlyOnceWith({ deploymentId: row.id });
+      expect(app.container.textContent).toContain("Couldn’t open your Cloud Computer");
+      expect(app.container.textContent).not.toContain("private failure");
+      await app.emit(snapshot({ account, deployments: [row], revision: 11 }));
+      expect(app.bridge.select).toHaveBeenCalledOnce();
+      await act(async () => app.container.querySelector<HTMLButtonElement>(".place-row")!.click());
+      expect(app.bridge.select).toHaveBeenCalledTimes(2);
+      expect(app.bridge.select).toHaveBeenLastCalledWith({ deploymentId: row.id });
+      await app.emit(
+        snapshot({ account, deployments: [row], selectedDeploymentId: row.id, revision: 12 }),
+      );
+      await app.emit(snapshot({ account, deployments: [row], revision: 13 }));
+      expect(app.container.textContent).not.toContain("Couldn’t open your Cloud Computer");
+      expect(app.bridge.select).toHaveBeenCalledTimes(2);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("drops a late checkout failure after switching accounts", async () => {
+    const account = checkoutOwner("acct_a");
+    const app = await door({ account, cloud: "checkout" });
+    try {
+      await act(async () => app.button("A Cloud Computer").click());
+      app.bridge.cloudComputerRead.mockResolvedValue(
+        await new MockCloudComputerAccount("ready").read(),
+      );
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      const selected = Promise.withResolvers<undefined>();
+      app.bridge.select.mockReturnValueOnce(selected.promise);
+      const row = {
+        ...accessDeployment("idle"),
+        id: mockCloudComputerDeploymentId,
+        source: "account" as const,
+      };
+      await app.emit(snapshot({ account, deployments: [row], revision: 8 }));
+      expect(app.bridge.select).toHaveBeenCalledOnce();
+      await app.emit(
+        snapshot({ account: checkoutOwner("acct_b"), deployments: [row], revision: 9 }),
+      );
+      await act(async () => selected.reject(new Error("private failure")));
+      expect(app.container.textContent).not.toContain("Couldn’t open your Cloud Computer");
+      expect(app.bridge.select).toHaveBeenCalledOnce();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("waits for a running Home when the directory includes it during checkout", async () => {
+    const account = checkoutOwner("acct_a");
+    const app = await door({ account, cloud: "checkout" });
+    try {
+      await act(async () => app.button("A Cloud Computer").click());
+      const suspended = await new MockCloudComputerAccount("suspended").read();
+      if (!suspended.ok) throw new Error("Missing account fixture");
+      app.bridge.cloudComputerRead.mockResolvedValue({
+        ok: true,
+        data: {
+          ...suspended.data,
+          computers: suspended.data.computers.map((view) => ({
+            ...view,
+            deploymentId: mockCloudComputerDeploymentId,
+          })),
+        },
+      });
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      await app.emit(
+        snapshot({
+          account,
+          deployments: [
+            { ...accessDeployment("idle"), id: mockCloudComputerDeploymentId, source: "account" },
+          ],
+          revision: 9,
+        }),
+      );
+      expect(app.bridge.select).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("keeps checkout while the same owner signs in again", async () => {
+    const account = checkoutOwner("acct_a");
+    const app = await door({ account });
+    const personalSetup = personalStatus({ canStart: true, state: "stopped", step: null });
+    try {
+      await act(async () => app.button("A Cloud Computer").click());
+      expect(app.container.textContent).toContain("Finish checkout in your browser");
+      await app.emit(
+        snapshot({
+          account: { available: true, status: "authorizing" },
+          personalSetup,
+          revision: 7,
+        }),
+      );
+      await app.emit(snapshot({ account: { ...account }, personalSetup, revision: 8 }));
+      expect(app.container.textContent).toContain("Finish checkout in your browser");
+      expect(app.bridge.openExternalUrl).toHaveBeenCalledOnce();
+      expect(app.bridge.select).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("never opens the last checkout's Home on a new account's first snapshot", async () => {
+    const app = await door({ account: checkoutOwner("acct_a"), cloud: "checkout" });
+    try {
+      await act(async () => app.button("A Cloud Computer").click());
+      for (let read = 0; read < 6; read += 1)
+        await act(async () => window.dispatchEvent(new Event("focus")));
+      expect(app.container.textContent).toContain("Cloud Computer is ready");
+      const reads = app.bridge.cloudComputerRead.mock.calls.length;
+      app.bridge.cloudComputerRead.mockResolvedValue(
+        await new MockCloudComputerAccount("none").read(),
+      );
+      // The Account publishes its new identity before its directory refresh can replace the list.
+      await app.emit(
+        snapshot({
+          account: checkoutOwner("acct_b"),
+          deployments: [
+            { ...accessDeployment("idle"), id: mockCloudComputerDeploymentId, source: "account" },
+          ],
+          revision: 7,
+        }),
+      );
+      expect(app.bridge.select).not.toHaveBeenCalled();
+      expect(app.bridge.cloudComputerRead.mock.calls.length).toBeGreaterThan(reads);
+      await app.emit(
+        snapshot({
+          account: checkoutOwner("acct_b"),
+          personalSetup: personalStatus({ canStart: true, state: "stopped", step: null }),
+          revision: 8,
+        }),
+      );
+      expect(app.container.textContent).not.toContain("Cloud Computer is ready");
+      expect(app.button("A Cloud Computer")).toBeTruthy();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("ignores the browser accepting checkout after the owner has signed out", async () => {
+    const app = await door({ account: checkoutOwner("acct_a") });
+    const browser = Promise.withResolvers<{ opened: boolean }>();
+    const personalSetup = personalStatus({ canStart: true, state: "stopped", step: null });
+    try {
+      app.bridge.openExternalUrl.mockReturnValueOnce(browser.promise);
+      await act(async () => app.button("A Cloud Computer").click());
+      expect(app.bridge.openExternalUrl).toHaveBeenCalledOnce();
+      await app.emit(snapshot({ personalSetup, revision: 7 }));
+      await app.emit(snapshot({ account: checkoutOwner("acct_b"), personalSetup, revision: 8 }));
+      expect(app.button("A Cloud Computer")).toBeTruthy();
+      const reads = app.bridge.cloudComputerRead.mock.calls.length;
+      await act(async () => browser.resolve({ opened: true }));
+      expect(app.container.textContent).not.toContain("Finish checkout in your browser");
+      expect(app.bridge.cloudComputerRead).toHaveBeenCalledTimes(reads);
+      expect(app.bridge.select).not.toHaveBeenCalled();
+    } finally {
+      browser.resolve({ opened: true });
+      await app.close();
     }
   });
 

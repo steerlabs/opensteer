@@ -240,6 +240,9 @@ jobs:
         run: |
           mapfile -t files < "$RUNNER_TEMP/files"
           pnpm exec vitest list --filesOnly --json "$CI_DISCOVERY_PATH" "${files[@]}"
+      - name: Test the SSH wake shortcut
+        if: matrix.shard == 1
+        run: python3 -I -B -Werror apps/web/cli/test_opensteer_linux.py
       - name: Test Go helpers once per selected unit lane
         if: matrix.shard == 1
         shell: bash

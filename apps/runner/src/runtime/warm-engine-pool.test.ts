@@ -15,6 +15,18 @@ it("keeps one or two idle engines on an 8 GB computer or smaller", () => {
   expect([1, 4, 8, 16, 32].map((size) => warmEngineIdleCap(size * gib))).toEqual([1, 1, 2, 8, 8]);
 });
 
+it("keeps an unavailable sample independent of the current container limit", () => {
+  const probe = vi.spyOn(process, "constrainedMemory").mockReturnValue(1280 * mib);
+  try {
+    expect(runnerMemoryBytes(undefined, 16 * gib)).toBe(16 * gib);
+    expect(probe).not.toHaveBeenCalled();
+    expect(warmEngineIdleCap()).toBe(1);
+    expect(probe).toHaveBeenCalledTimes(1);
+  } finally {
+    probe.mockRestore();
+  }
+});
+
 it("sizes the warm cap from the memory limit the Runner runs under, not the whole machine's", () => {
   // A Cloud Computer's Runner: a 16 GiB machine, a container limited to 1280 MiB.
   expect(runnerMemoryBytes(1280 * mib, 16 * gib)).toBe(1280 * mib);
@@ -169,4 +181,13 @@ it("reads process.availableMemory() on both linux and win32, and defers to sampl
   expect(typeof runnerAvailableMemoryBytes("linux")).toBe("number");
   expect(typeof runnerAvailableMemoryBytes("win32")).toBe("number");
   expect(runnerAvailableMemoryBytes("darwin")).toBeUndefined();
+});
+
+it("uses the current admission threshold for warm pressure", async () => {
+  const { pool, retired } = await poolWith(
+    ["thr_1", "thr_2"],
+    (gone) => 2 * gib + gone.length * gib,
+  );
+  await pool.relieveMemoryPressure(3 * gib);
+  expect(retired).toEqual(["thr_1"]);
 });

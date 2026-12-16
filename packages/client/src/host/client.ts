@@ -150,8 +150,9 @@ export interface EnvironmentSummary {
   name: string;
   runnerId: string | null;
   status: EnvironmentStatus;
+  managedWorkspace?: true | undefined;
 
-  can: { readonly executeTasks: boolean };
+  can: { readonly executeTasks: boolean; readonly wakeWorkspace?: true | undefined };
   /** When the person stopped agents on this location's computer, while that holds. */
   agentsStoppedSince?: string | null | undefined;
 }

@@ -47,7 +47,7 @@ export interface MainComputerChangePorts {
     MainComputerAccount,
     "beginTransfer" | "attachTransferArchive" | "cancelTransfer"
   >;
-  readonly seal: Pick<MainComputerSeal, "seal" | "unseal">;
+  readonly seal: Pick<MainComputerSeal, "seal" | "unseal" | "hasWork">;
   /** The move's sealed archive, in its private file on this computer (`transfer-archive.ts`). */
   readonly archive: {
     write(input: {
@@ -108,7 +108,7 @@ interface StoredChange {
   readonly ended?: true;
   /** Started by itself for a Cloud Computer bought to run Opensteer, not by the person. */
   readonly automatic?: true;
-  /** Ended because the person took authority away while sealed: it starts again by itself. */
+  /** An automatic move interrupted by late work or a change in authority can retry. */
   readonly again?: true;
   /** Ended because this computer could not write the archive, or the Account would not take it. */
   readonly failure?: "disk-full" | "write-failed" | "archive-refused";
@@ -266,6 +266,9 @@ export class MainComputerChange {
         ? row.declinedCloudComputerIds
         : [];
       if (declined.includes(target.computerId)) return false;
+      // A purchase can complete during a run. Wait for the next lease
+      // without closing admission or recording a refusal on an idle-check error.
+      if (await this.#ports.seal.hasWork()) return false;
       try {
         await this.#beginMove({ kind: "cloud-computer", computerId: target.computerId }, target);
       } catch (error) {
@@ -542,7 +545,16 @@ export class MainComputerChange {
         return;
       }
       case "sealing":
-        await this.#ports.seal.seal(change.transferId!, signal);
+        if (
+          (await this.#ports.seal.seal(
+            change.transferId!,
+            signal,
+            change.automatic ? "idle-only" : "drain",
+          )) === "busy"
+        ) {
+          await this.#transition(change, { step: "cancelling", again: true });
+          return;
+        }
         await this.#transition(change, {
           step: "backing-up",
           fraction: 0,

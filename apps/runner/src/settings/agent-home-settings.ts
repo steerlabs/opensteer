@@ -1,4 +1,5 @@
-import { watch } from "node:fs";
+import { watch, type FSWatcher } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { AgentHomeSettingsSchema, agentHomeSettingsFileName } from "@opensteer/core";
 import type { AgentHomeSettingsError, RunnerSettingsReport } from "@opensteer/protocol";
@@ -112,18 +113,50 @@ function jsonErrorOffset(text: string): number {
   return at;
 }
 
-/** Watches the directory so an atomic replacement of settings.json is observed. */
+// Directory notifications can be coalesced or lost during a VM resume or
+// a busy filesystem's initial watch. Inspect only this entry's metadata.
+// Unlike watchFile, lstat never follows a settings symlink.
+async function settingsVersion(path: string): Promise<string> {
+  try {
+    const stat = await lstat(path, { bigint: true });
+    return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join("/");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code ?? "unavailable";
+  }
+}
+
 export function watchAgentHomeSettings(agentHomePath: string, changed: () => void): () => void {
+  const path = join(agentHomePath, agentHomeSettingsFileName);
+  let version = settingsVersion(path);
+  let stopped = false;
+  let checking = false;
   let timer: NodeJS.Timeout | undefined;
-  const watcher = watch(agentHomePath, { persistent: false }, (_event, name) => {
-    if (name !== agentHomeSettingsFileName && name !== null) return;
-    clearTimeout(timer);
-    timer = setTimeout(changed, 200);
-  });
-  const stop = () => {
-    clearTimeout(timer);
-    watcher.close();
+  let watcher: FSWatcher | undefined;
+  const check = async () => {
+    if (checking || stopped) return;
+    checking = true;
+    const before = await version;
+    version = settingsVersion(path);
+    const after = await version;
+    checking = false;
+    if (!stopped && before !== after) changed();
   };
-  watcher.on("error", stop);
-  return stop;
+  try {
+    watcher = watch(agentHomePath, { persistent: false }, (_event, name) => {
+      if (stopped || (name !== agentHomeSettingsFileName && name !== null)) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => void check(), 200);
+    });
+    watcher.on("error", () => watcher?.close());
+  } catch {
+    // The metadata check also covers a temporarily unavailable directory.
+  }
+  const fallback = setInterval(() => void check(), 2000);
+  fallback.unref();
+  return () => {
+    stopped = true;
+    clearInterval(fallback);
+    clearTimeout(timer);
+    watcher?.close();
+  };
 }

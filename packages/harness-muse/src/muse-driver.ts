@@ -1,3 +1,4 @@
+import { workerEligibility } from "@opensteer/harness";
 import { createUuidV7Mint } from "@muse-code/sdk";
 import { engineDiagnosticSecrets, redactNetworkCredentials } from "@opensteer/shared/safeMessage";
 import {
@@ -208,6 +209,7 @@ export class MuseHarnessDriver implements HarnessDriver {
     if (!runtime || runtime.shape !== "installed")
       throw new Error("Muse Code catalog runtime is invalid");
     const environment = await museEnvironment(context.environment, context.providerState);
+    const key = environment.META_API_KEY;
     let version: string;
     try {
       version = (await this.#run(context, environment, ["--version"], commandTimeoutMs)).stdout;
@@ -231,7 +233,6 @@ export class MuseHarnessDriver implements HarnessDriver {
         status: "unavailable",
       };
     }
-    const key = await museApiKey(context.providerState);
     let usage: SubscriptionUsage | undefined;
     if (!key) {
       const checked = await this.#run(
@@ -298,6 +299,7 @@ export class MuseHarnessDriver implements HarnessDriver {
         detail: "Muse Code is ready",
         models,
         setupMethods: museSetupMethods(context.providerState),
+        workerEligibility: workerEligibility(key ? "api-key" : "subscription"),
         status: "ready",
       };
     } finally {

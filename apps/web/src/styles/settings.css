@@ -813,7 +813,7 @@ button.settings-navigation__connection:hover {
   }
 }
 
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .settings__list,
   .settings-navigation__link {
     min-height: var(--touch-target);
@@ -2231,6 +2231,51 @@ a.connected-agents__row:focus-visible {
 }
 .messaging-me > .card__row-body {
   flex: 1 1 18rem;
+}
+
+/* Leave room for the Linux status and key fingerprints. Move wide actions
+   below the text before a long button squeezes it into a few words per line. */
+.card__row.linux-workspace-action,
+.linux-workspace-key .form-actions {
+  flex-wrap: wrap;
+}
+.linux-workspace-action > .card__row-body {
+  flex: 1 1 18rem;
+}
+.linux-workspace-action .settings-link {
+  min-height: var(--control-height);
+}
+.linux-workspace-key,
+.linux-workspace-fingerprint,
+.linux-workspace-guides {
+  overflow-wrap: anywhere;
+}
+.linux-workspace-key .text-input {
+  min-width: 0;
+  font-family: var(--font-mono);
+}
+.linux-workspace-key p + p {
+  margin-top: var(--space-8);
+}
+.linux-workspace-guides {
+  border-top: 1px solid var(--line);
+}
+.linux-workspace-guide {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding-bottom: var(--space-16);
+}
+.linux-workspace-guide > p {
+  color: var(--settings-secondary);
+  font-size: var(--text-lg);
+  line-height: 1.45;
+}
+.linux-workspace-guide .computers-copy-block > div {
+  gap: var(--space-8);
+}
+.linux-workspace-guide .computers-copy-block .btn {
+  flex: none;
 }
 
 /* A page's body while its last read failed (`ReadGate`): a plain group, disabled. */

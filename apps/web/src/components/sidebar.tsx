@@ -251,6 +251,7 @@ export function Sidebar({
   );
   const toast = useToast();
   const tabsList = useRef<HTMLUListElement | null>(null);
+  const newTabRow = useRef<HTMLDivElement | null>(null);
   const motion = useRef<RowMotion | null>(null);
   const announcer = useRef<HTMLParagraphElement | null>(null);
   const sort = useTabSort({
@@ -582,10 +583,9 @@ export function Sidebar({
       />
     );
     const listEntries: TabEntry[] = [];
-    const pushEntry = (key: string, size: number, render: () => ReactNode) =>
-      listEntries.push({ key, size, render });
+    const pushEntry = (key: string, render: () => ReactNode) => listEntries.push({ key, render });
     if (matched && matched.size === 0)
-      pushEntry("filter-empty", rowSize, () => (
+      pushEntry("filter-empty", () => (
         <li
           className="sidebar__empty"
           data-motion-key="filter-empty"
@@ -596,7 +596,7 @@ export function Sidebar({
         </li>
       ));
     if (tabsSyncing)
-      pushEntry("syncing", rowSize * 3, () => (
+      pushEntry("syncing", () => (
         <li className="side-list__loading" data-motion-key="syncing" key="syncing">
           <LoadingRows label="Loading tabs" />
         </li>
@@ -604,13 +604,13 @@ export function Sidebar({
     for (const row of strip.entries) {
       if (row.kind === "tab") {
         const tabId = row.tabId;
-        pushEntry(tabId, rowSize, () => tabRow(tabId, tabIndices.get(tabId)!));
+        pushEntry(tabId, () => tabRow(tabId, tabIndices.get(tabId)!));
         continue;
       }
       // A group on the move folds its tabs under its header until it lands.
       const { group, tabIds } = row;
       const moving = group.groupId === sort.lift?.groupId;
-      pushEntry(group.groupId, rowSize, () => (
+      pushEntry(group.groupId, () => (
         <TabGroupHeader
           active={tabIds.some((tabId) => tabId === shownPlaceKey)}
           directory={directory}
@@ -626,7 +626,7 @@ export function Sidebar({
       ));
       if (!group.collapsed && !moving)
         for (const tabId of tabIds)
-          pushEntry(tabId, rowSize, () => tabRow(tabId, tabIndices.get(tabId)!, group.color));
+          pushEntry(tabId, () => tabRow(tabId, tabIndices.get(tabId)!, group.color));
     }
     return listEntries;
   }, [
@@ -984,7 +984,7 @@ export function Sidebar({
           </div>
           {/* New tab heads the list and never scrolls away with its rows. While the start page
               is open, this row is its tab: lit, with its close, never a second "New tab". */}
-          <div className={startPageOpen ? "side-new is-active" : "side-new"}>
+          <div className={startPageOpen ? "side-new is-active" : "side-new"} ref={newTabRow}>
             <button
               aria-current={startPageOpen ? "true" : undefined}
               aria-keyshortcuts={desktopWindowChrome ? "Meta+T" : undefined}
@@ -1023,6 +1023,7 @@ export function Sidebar({
                 all={sort.lift !== null}
                 entries={tabEntries}
                 list={tabsList}
+                newTabRow={newTabRow}
                 pinned={pinnedTabKeys}
               />
             </RowMotion>
@@ -1044,14 +1045,8 @@ export function Sidebar({
 /** One row of the tab list, drawn only while the window holds it. */
 interface TabEntry {
   readonly key: string;
-  /** Its size before it is measured. */
-  readonly size: number;
   readonly render: () => ReactNode;
 }
-
-/** A tab row's height and the list's gap after it, before one is measured. */
-const rowSize =
-  typeof window !== "undefined" && window.matchMedia?.("(any-pointer: coarse)").matches ? 45 : 33;
 
 /**
  * The tab list's rows, windowed: a long list draws the rows in view and the
@@ -1062,12 +1057,14 @@ function WindowedTabRows({
   all,
   entries,
   list,
+  newTabRow,
   pinned,
 }: {
   /** A drag measures every row, so all are drawn until it drops. */
   readonly all: boolean;
   readonly entries: readonly TabEntry[];
   readonly list: RefObject<HTMLUListElement | null>;
+  readonly newTabRow: RefObject<HTMLDivElement | null>;
   readonly pinned: readonly string[];
 }) {
   const [focused, setFocused] = useState<string | null>(null);
@@ -1091,7 +1088,6 @@ function WindowedTabRows({
     };
   }, [list]);
   const keys = useMemo(() => entries.map(({ key }) => key), [entries]);
-  const estimate = useCallback((index: number) => entries[index]!.size, [entries]);
   const allPinned = useMemo(
     () => (focused === null ? pinned : [...pinned, focused]),
     [focused, pinned],
@@ -1099,7 +1095,9 @@ function WindowedTabRows({
   const plan = useWindowedRows({
     list,
     keys,
-    estimate,
+    // New tab stays mounted and shares the ordinary tabs' CSS sizing.
+    sample: newTabRow,
+    estimatedHeight: 32,
     pinned: allPinned,
     all,
   });

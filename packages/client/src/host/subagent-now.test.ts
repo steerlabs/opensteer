@@ -206,7 +206,7 @@ describe("subagent rows", () => {
       folded: true,
       keptKeys: [],
     });
-    expect(model.foldLabel).toMatch(/^View activity · .+ · 3 subagents$/u);
+    expect(model.foldLabel).toMatch(/^Worked for .+ · 3 subagents$/u);
     expect(model.keptOutside?.cards.map((card) => card.title)).toEqual([
       "Run the browser test matrix",
     ]);

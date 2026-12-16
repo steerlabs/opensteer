@@ -16,18 +16,20 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
     const bootId = `rbt_${randomUUID()}`;
     const dataDirectory = join(tmpdir(), `runner-proof-${randomUUID()}`);
     const containment = new ExecutionContainment({ bootId, dataDirectory });
+    // The test owns both stdin pipes. Their closure must also retire these
+    // detached children if the test process dies before it reaches finally.
     const engine = spawn(
       process.execPath,
       [
         "-e",
-        'process.on("SIGTERM", () => {}); process.stdout.write("ready"); setInterval(() => {}, 60000);',
+        'process.on("SIGTERM", () => {}); process.stdin.resume(); process.stdout.write("ready");',
       ],
       {
         detached: true,
         env: { ...process.env, [executionScopeVariable]: containment.scope("test-engine") },
       },
     );
-    const shell = spawn("/bin/sh", ["-c", "trap '' TERM; printf ready; while :; do :; done"], {
+    const shell = spawn("/bin/sh", ["-c", "trap '' TERM; printf ready; IFS= read -r line"], {
       detached: true,
       env: { ...process.env, [executionScopeVariable]: containment.scope("test-shell") },
     });

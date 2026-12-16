@@ -123,7 +123,7 @@ const sessionWords: Record<PublishSessionState, string> = {
 };
 
 /**
- * Host client for Opensteer's standalone `apps/hosted-apps` service:
+ * Host client for Opensteer's standalone hosted-apps service:
  * 1. Requests a short-lived Ed25519 JWT from the linked Account service (`POST /v1/host/publish-token`)
  *    and caches it until 60s before expiry.
  * 2. Sends all publish, cancel, access, log, and delete calls directly to `publishApiUrl`

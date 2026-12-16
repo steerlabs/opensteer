@@ -1,5 +1,6 @@
 import { lstat, readFile, statfs } from "node:fs/promises";
 import { join } from "node:path";
+import { managedWorkspaceHeader } from "@opensteer/control-plane-protocol";
 import type { HostConfig } from "@opensteer/config";
 import { readStoredProblems, type DatabaseSchema } from "@opensteer/database";
 import type { ProblemReporting } from "@opensteer/protocol";
@@ -200,6 +201,7 @@ export class HomeProblems {
           "content-type": "application/json",
           ...(destination.kind === "operator"
             ? {
+                [managedWorkspaceHeader]: "1",
                 authorization: `Basic ${Buffer.from(
                   `${destination.clientId}:${destination.clientSecret}`,
                 ).toString("base64")}`,
@@ -220,6 +222,12 @@ export class HomeProblems {
   /** Starts the timer where a report goes; where none does, nothing is ever scheduled. */
   start(): void {
     this.#schedule(60_000 + Math.floor(Math.random() * 60_000));
+  }
+
+  // Publish support for owner-approved Linux enrollment as soon as the
+  // Account has claimed this Home. Reuse the same timer and single flight.
+  afterManagedClaim(): void {
+    if (this.#destination.kind === "operator") this.#schedule(0);
   }
 
   async close(): Promise<void> {

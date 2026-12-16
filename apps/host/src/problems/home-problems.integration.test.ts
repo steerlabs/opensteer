@@ -131,6 +131,7 @@ describe("a Home's problems and its one report", () => {
       expect(sent[0]!.init.body).toBe((await problems.view()).body);
       expect(JSON.parse(String(sent[0]!.init.body))).toEqual(await problems.report());
       expect(problems.reporting()).toMatchObject({ destination: "own", lastResult: "sent" });
+      expect(new Headers(sent[0]!.init.headers).has("x-opensteer-workspace-version")).toBe(false);
       // With the operator's token, the collector can tell its own Home from a forged report (S2).
       const signed = new HomeProblems({
         database,
@@ -236,8 +237,10 @@ describe("a Home's problems and its one report", () => {
         fetch: fetch as typeof globalThis.fetch,
       });
       expect(problems.reporting()).toEqual({ destination: "operator" });
-      await problems.sendOnce();
+      problems.afterManagedClaim();
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
       const [url, init] = fetch.mock.calls[0] as unknown as [URL, RequestInit];
+      expect(new Headers(init.headers).get("x-opensteer-workspace-version")).toBe("1");
       expect(String(url)).toBe(
         "https://account.example.test/v1/cloud-computers/cc_00000000-0000-4000-8000-000000000001/health",
       );

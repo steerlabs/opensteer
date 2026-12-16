@@ -52,6 +52,7 @@ import { PointCropSchema } from "./point.js";
 import { UiBuildIdSchema } from "./ui-builds.js";
 import {
   CloudComputerIdSchema,
+  LinuxWorkspaceChangeRequestSchema,
   CloudComputerListResponseSchema,
   CloudComputerViewSchema,
 } from "@opensteer/control-plane-protocol";
@@ -2364,6 +2365,11 @@ export const DesktopCloudComputerReadResultSchema = z.discriminatedUnion("ok", [
 ]);
 export type DesktopCloudComputerReadResult = z.infer<typeof DesktopCloudComputerReadResultSchema>;
 export const DesktopCloudComputerActInputSchema = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("workspace"),
+    id: CloudComputerIdSchema,
+    request: LinuxWorkspaceChangeRequestSchema,
+  }),
   z.strictObject({ action: z.literal("suspend"), id: CloudComputerIdSchema }),
   z.strictObject({ action: z.literal("resume"), id: CloudComputerIdSchema }),
   z.strictObject({
@@ -2537,7 +2543,7 @@ export interface OpensteerDesktopBridge {
   onMcpAuthorization?(listener: (target: AgentConnectionAuthorizationTarget) => void): () => void;
   /** The person's Cloud Computers, from the Account this app is signed in to. */
   cloudComputerRead?(): Promise<DesktopCloudComputerReadResult>;
-  /** Suspends, resumes or deletes one; the Account decides what is allowed. */
+  /** Changes a Cloud Computer or its workspace settings, including worker access. */
   cloudComputerAct?(input: DesktopCloudComputerActInput): Promise<DesktopCloudComputerActResult>;
   onPersonalTabCommand(listener: (command: DesktopPersonalTabCommand) => void): () => void;
   onAppLink?(listener: (link: DesktopAppLink) => void): () => void;

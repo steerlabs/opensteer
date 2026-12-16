@@ -57,6 +57,9 @@ setup to sign in, connect Chrome and pair your phone.
 **On a Linux server.** Run your own Home on one HTTPS hostname. See
 [Opensteer Home on Linux](deploy/home/README.md).
 
+**On a Cloud Computer.** If your Account offers a [Linux workspace](docs/linux-workspace.md),
+connect it from Settings. You can run an agent on Linux without setting up SSH.
+
 **From source.** Install the Node and pnpm versions in [package.json](package.json), Go and
 Docker, then run
 
@@ -85,8 +88,7 @@ If you find a security problem, please tell us privately. See [SECURITY.md](SECU
 - [Agent directory](docs/agent-directory.md): what "verified" means at consent.
 - [Passwords](docs/passwords.md), [AI engines](docs/ai-engines.md) and
   [Plugin accounts](docs/plugin-accounts.md).
-- [Opensteer Home on Linux](deploy/home/README.md) and
-  [Cloud Computer operations](docs/cloud-computer-operations.md).
+- [Opensteer Home on Linux](deploy/home/README.md).
 - [Releases](docs/releases.md).
 
 ## Contributing

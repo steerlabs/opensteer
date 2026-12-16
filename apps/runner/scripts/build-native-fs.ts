@@ -23,6 +23,14 @@ const linkerFlags = [
   ...(testBuild ? ["-X main.allowNonMountRootsForTests=true"] : []),
 ].join(" ");
 
+// The runner rejects executables writable by the group or others. Go uses
+// the build process's umask, which defaults to 0002 on some Linux systems.
+// Preserve stricter masks and create the binary with its final permissions.
+if (process.platform !== "win32") {
+  const inheritedMask = process.umask(0o077);
+  process.umask(inheritedMask | 0o022);
+}
+
 await new Promise<void>((resolve, reject) => {
   const child = spawn(
     "go",

@@ -63,6 +63,7 @@ export function createHostApiHandlers(
     | "tabs.state"
     | "access.get"
     | "machines.list"
+    | "machines.wakeWorkspace"
     | "problems.get"
     | "assignment.get"
     | "thread.assignments.list"
