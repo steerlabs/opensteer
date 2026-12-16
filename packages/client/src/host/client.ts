@@ -163,6 +163,7 @@ export type HarnessDriverSummary =
       accessModes: ThreadAccessMode[];
       voiceCalls?: boolean | undefined;
       driverKind: string;
+      managedRuntime?: import("@opensteer/protocol").HarnessManagedRuntime | undefined;
       install?: import("@opensteer/protocol").HarnessInstallState | undefined;
       installation?: import("@opensteer/protocol").HarnessInstallation | undefined;
       note?: string | undefined;

@@ -2,7 +2,8 @@
 
 Engine sign-ins belong to the computer running the task. When you use an existing
 Codex, Claude or Cursor sign-in, Opensteer uses that computer's installed CLI.
-Available models and features depend on the engine and its version.
+If every installed copy of Codex is too old, Opensteer can use its bundled
+copy with your existing sign-in. Settings shows which copy is in use.
 
 The [engine catalog](../packages/core/src/harness-catalog.ts) lists supported
 features. See `pnpm engines --help` for versions and model checks.
@@ -14,6 +15,43 @@ While a task is running, you can change the model, thinking level, or other
 model options on the same account. The current reply keeps its settings. Each
 message you queue uses the settings you chose when you sent it. To switch
 accounts or start a fresh session, wait for the task to finish or stop it.
+
+## Keeping engines current
+
+In **Settings → AI**, choose the computer that runs your tasks. Each installed
+engine shows its version and any available update. Choose **Install** or
+**Update** when offered. Finish active tasks and sign-ins for that engine first.
+An update changes the CLI that other apps and your terminal may also use.
+Opensteer checks the version again after installation. If the version is wrong,
+the engine shows a failure and a command you can copy when one is available.
+
+- **Update automatically** is off by default. The switch appears for supported
+  package managers that can install an exact release. The computer waits until
+  it has seen the same release for 24 hours and Opensteer is idle. If updating
+  fails, it tries once more after a day. Offline checks preserve the wait and
+  retry count. You can still update manually.
+- **Included with Opensteer** identifies the bundled copies of Codex, OpenCode
+  and Pi. Update Opensteer to refresh them. If Codex also shows **Installed CLI**,
+  the Update button changes the copy used by your terminal and its sign-in.
+- Opensteer downloads Antigravity when you add the first account on a computer
+  and checks for updates daily.
+  It verifies the download and starts the new version to check its ACP connection
+  before switching. A failed check leaves the working copy available. Google
+  provides builds for macOS, Windows and Linux on x64 and arm64. Once installed,
+  Antigravity offers only sign-in methods supported by that release. If support
+  changes, existing accounts remain listed with an explanation.
+
+## Finding new models
+
+Opensteer asks each engine which models your account can use. If you update a
+CLI in your terminal, Opensteer requests a fresh model list for the accounts
+that use it when it detects the version change. To check sooner, refresh the
+account in **Settings → AI**. For bundled engines, a new model may require
+an Opensteer update. Access also depends on your provider and plan.
+
+Model names and version hints come from a reviewed subset of
+[T3 Code’s model data](https://github.com/pingdotgg/t3code). Opensteer keeps a
+local copy so an offline check never prevents model discovery.
 
 ## GitHub Copilot
 
@@ -79,8 +117,9 @@ live options when a Run starts. It prefers one-time permission choices. If the a
 only offers lasting approval, **Always allow for this agent** can affect future actions.
 Use full access only for tasks you trust. Opensteer's tools require HTTP MCP support.
 
-ACP, Kiro and fx receive attachments as file paths on the work computer. The agent
-must be able to read those paths. These integrations do not send native image blocks.
+ACP, Kiro and fx receive files as paths on the work computer. The agent must be
+able to read those paths. Agents that advertise image input can also receive
+images directly. Opensteer checks this again when the session starts.
 Copilot background agents stop when their parent turn ends.
 
 Some agents require terminal-only sign-in, client-hosted terminals or other extensions.
@@ -104,5 +143,7 @@ a conversation. Kiro can take a moment to report the selected model's reasoning
 effort choices. If the requested setting is unavailable, refresh the account and
 choose a supported value.
 
-Mid-turn steering for Kiro and fx, Kiro's native compact and fork actions, and Kiro
-hook controls are unavailable through Opensteer. Use the vendor CLI for those actions.
+Kiro queues a mid-turn message until the current tool finishes. Opensteer waits
+for Kiro to confirm delivery. Newer fx versions can also take mid-turn messages
+when they advertise support. Images wait for the next turn. Use the Kiro CLI
+for its native compact and fork actions and hook controls.

@@ -3,8 +3,19 @@ import {
   idleCompactionChoices,
   idleCompactionHelp,
 } from "@opensteer/client/host";
-import { Button, HStack, Menu, Picker, Section, Spacer, Text, VStack } from "@expo/ui/swift-ui";
 import {
+  Button,
+  HStack,
+  Menu,
+  Picker,
+  Section,
+  Spacer,
+  Text,
+  Toggle,
+  VStack,
+} from "@expo/ui/swift-ui";
+import {
+  accessibilityHint,
   accessibilityLabel,
   accessibilityAddTraits,
   buttonStyle,
@@ -15,6 +26,7 @@ import {
   foregroundStyle,
   pickerStyle,
   tag,
+  textSelection,
 } from "@expo/ui/swift-ui/modifiers";
 import {
   backgroundModelRows,
@@ -29,6 +41,8 @@ import { ErrorText, LineFooter, Lines, PlaceholderRow } from "./settings-form-pr
 import type {
   AiAccountRow,
   AiAccountsForm,
+  AiEngineAccounts,
+  AiEngineInstallation,
   BackgroundModelsForm,
   SettingsFormProps,
 } from "./settings-form.types.js";
@@ -41,14 +55,11 @@ export function AiSettingsForm(
     | "modelAccess"
     | "aiAccounts"
     | "page"
-    | "engineUpdates"
-    | "onEngineUpdate"
     | "onChooseModel"
     | "onSetUpAi"
     | "backgroundModels"
   >,
 ): ReactNode {
-  const engineUpdates = props.engineUpdates ?? [];
   return (
     <>
       <Button label="Choose account and model" onPress={() => props.onChooseModel?.()} />
@@ -63,28 +74,6 @@ export function AiSettingsForm(
       ) : null}
       {props.modelAccess ? <ModelAccess state={props.modelAccess} /> : null}
       {props.backgroundModels ? <BackgroundModels form={props.backgroundModels} /> : null}
-      {engineUpdates.length === 0 ? null : (
-        <Section title="AI">
-          {engineUpdates.map((engine) => (
-            <HStack key={engine.key} alignment="center" spacing={12}>
-              <VStack alignment="leading" spacing={2}>
-                <Text modifiers={[font({ textStyle: "body" }), foregroundStyle(color.text)]}>
-                  {engine.name}
-                </Text>
-                <Text modifiers={[secondary, footnote]}>{engine.detail}</Text>
-              </VStack>
-              <Spacer />
-              {engine.updateEnabled || engine.updating ? (
-                <Button
-                  label={engine.updating ? "Updating…" : "Update"}
-                  modifiers={[disabled(!engine.updateEnabled || engine.updating)]}
-                  onPress={() => props.onEngineUpdate?.(engine.environmentId, engine.driverKind)}
-                />
-              ) : null}
-            </HStack>
-          ))}
-        </Section>
-      )}
       {props.idleCompaction ? (
         <Section title={idleCompactionTitle}>
           {idleCompactionChoices.map((choice) => (
@@ -147,6 +136,9 @@ function Accounts({
       )}
       {form.groups.map((group) => (
         <Section key={group.driverKind} title={group.name}>
+          {group.installation ? (
+            <InstallationView form={form} group={group} installation={group.installation} />
+          ) : null}
           {group.rows.map((row) => (
             <AccountRowView
               form={form}
@@ -155,16 +147,110 @@ function Accounts({
               row={row}
             />
           ))}
+          {group.empty === null ? null : (
+            <Text modifiers={[secondary, footnote]}>{group.empty}</Text>
+          )}
           {group.addable ? (
             <Button
               label="Add account"
-              modifiers={[disabled(form.busyId !== null)]}
+              modifiers={[disabled(form.busyId !== null || group.installation?.busy === true)]}
               onPress={() => form.onAdd(group.driverKind)}
             />
+          ) : null}
+          {group.installation?.automatic ? (
+            <VStack alignment="leading" spacing={2}>
+              <Toggle
+                isOn={group.installation.automatic.enabled}
+                label="Update automatically"
+                modifiers={[
+                  accessibilityLabel(`Update ${group.name} automatically`),
+                  accessibilityHint(group.installation.automatic.description),
+                  disabled(!group.installation.automatic.changeable || form.busyId !== null),
+                ]}
+                onIsOnChange={(enabled) => form.onAutomaticUpdates(group.driverKind, enabled)}
+              />
+              <Text modifiers={[secondary, footnote]}>
+                {group.installation.automatic.description}
+              </Text>
+            </VStack>
           ) : null}
         </Section>
       ))}
     </>
+  );
+}
+
+const toneColor: Record<AiEngineInstallation["tone"], string> = {
+  bad: color.red,
+  ok: color.green,
+  quiet: color.muted,
+  warn: color.ember,
+};
+
+/**
+ * The engine's version and its state with the one action that moves it on,
+ * then why updating matters for its models and the command to run by hand.
+ */
+function InstallationView(props: {
+  readonly form: AiAccountsForm;
+  readonly group: AiEngineAccounts;
+  readonly installation: AiEngineInstallation;
+}): ReactNode {
+  const { form, group, installation } = props;
+  const { action, manualCommand } = installation;
+  return (
+    <VStack alignment="leading" spacing={8}>
+      <HStack alignment="center" spacing={12}>
+        <Lines
+          detail={installation.detail || null}
+          detailColor={toneColor[installation.tone]}
+          title={installation.title}
+        />
+        <Spacer />
+        {action ? (
+          <Button
+            label={action.label}
+            modifiers={[
+              buttonStyle("borderless"),
+              accessibilityLabel(`${action.label} ${group.name}`),
+              disabled(form.busyId !== null),
+            ]}
+            onPress={() => form.onEngineAction(group.driverKind, action.kind)}
+          />
+        ) : null}
+      </HStack>
+      {installation.modelHint === null ? null : (
+        <Text modifiers={[secondary, footnote]}>{installation.modelHint}</Text>
+      )}
+      {manualCommand === null ? null : (
+        <VStack alignment="leading" spacing={4}>
+          <Text modifiers={[secondary, footnote]}>{manualCommand.lead}</Text>
+          <HStack alignment="center" spacing={8}>
+            <Text
+              modifiers={[
+                font({ textStyle: "footnote", design: "monospaced" }),
+                foregroundStyle(color.textSoft),
+                textSelection(true),
+              ]}
+            >
+              {manualCommand.command}
+            </Text>
+            <Spacer />
+            <Button
+              label="Copy"
+              modifiers={[
+                buttonStyle("borderless"),
+                labelStyle("iconOnly"),
+                frame({ minHeight: touchTarget, minWidth: touchTarget }),
+                accessibilityLabel("Copy command"),
+              ]}
+              onPress={() => form.onCopyCommand(manualCommand.command)}
+              systemImage="doc.on.doc"
+            />
+          </HStack>
+        </VStack>
+      )}
+    </VStack>
   );
 }
 

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   compareStableVersions,
+  enginePullRequest,
+  engineReleaseState,
   engineReleases,
   recordRuntimeVersions,
   releasesToUpdate,
@@ -73,6 +75,36 @@ describe("engines script", () => {
     expect(releasesToUpdate(releases, ["codex", "opencode", "pi"])).toEqual([codexRelease]);
     expect(releasesToUpdate(releases, ["opencode"])).toEqual([]);
     expect(releasesToUpdate(releases, [])).toEqual([]);
+    expect(releases.map(engineReleaseState)).toEqual(["behind", "ahead", "current"]);
+  });
+
+  it("proposes each engine's update in a pull request of its own", () => {
+    const codex = enginePullRequest({
+      kind: "codex",
+      npmPackage: "@openai/codex",
+      from: "0.162.0",
+      to: "0.178.0",
+      runtimeVersion: "codex-cli 0.178.0",
+    });
+    expect(codex.title).toBe("chore(engines): update Codex to 0.178.0");
+    expect(codex.body).toContain("`@openai/codex` 0.162.0 → 0.178.0");
+    expect(codex.body).toContain("https://www.npmjs.com/package/@openai/codex/v/0.178.0");
+    expect(codex.body).toContain("`codex-cli 0.178.0`");
+    expect(codex.body).toContain("`packages/harness-codex`");
+    // Codex also runs from a person's own install, which qualifies separately.
+    expect(codex.body).toContain(
+      "`pnpm test:engines -- -t 'shipped Codex'` and `pnpm test:engines -- -t 'installed Codex'`",
+    );
+
+    const pi = enginePullRequest({
+      kind: "pi",
+      npmPackage: "@earendil-works/pi-coding-agent",
+      from: "0.87.1",
+      to: "1.10.0",
+      runtimeVersion: "1.10.0",
+    });
+    expect(pi.body).toContain("`pnpm test:engines -- -t 'shipped Pi'`");
+    expect(pi.body).not.toContain("installed Pi");
   });
 
   it("moves exactly one pin, quoted or not", () => {

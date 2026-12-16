@@ -305,6 +305,16 @@ export class HarnessRegistry {
     const registered = this.#drivers.get(kind);
     if (!registered || this.#availability(registered).readiness.status === "unavailable")
       return undefined;
+    // For drivers that always use a local CLI, the selected copy owns the
+    // negotiated capabilities. Never apply an ambient probe to a shipped copy.
+    if (registered.installed?.scope === "all") {
+      const executable = registered.choice?.executable ?? registered.installed.locate();
+      if (executable)
+        return (
+          registered.installedDrivers.get(executable)?.capabilities ??
+          registered.driver.capabilities
+        );
+    }
     return registered.driver.capabilities;
   }
 
@@ -332,6 +342,10 @@ export class HarnessRegistry {
     if (!registered || this.#availability(registered).readiness.status === "unavailable")
       return undefined;
     return registered.driver.accessModes;
+  }
+
+  async restoreDriverSources(): Promise<void> {
+    await Promise.all([...this.#drivers.values()].map(({ driver }) => driver.restoreSources?.()));
   }
 
   async advertisedAccessModes(
@@ -378,6 +392,10 @@ export class HarnessRegistry {
     }));
   }
 
+  downloadedVersion(kind: HarnessId) {
+    return this.#drivers.get(kind)?.driver.downloadedVersion;
+  }
+
   installationAffects(kind: HarnessId, stateKind: HarnessProviderState["kind"]): boolean {
     const installed = this.#drivers.get(kind)?.installed;
     return (
@@ -403,13 +421,37 @@ export class HarnessRegistry {
     return this.#installationResolver.readVersion(executable, installed.update, signal);
   }
 
+  /** The CLI that answered discovery, including a shipped fallback when the
+   * user's terminal command is below the supported minimum. */
+  async catalogRuntime(definition: HarnessInstanceDefinition, signal: AbortSignal) {
+    const registered = this.#drivers.get(definition.driverKind);
+    const installed = registered?.installed;
+    if (!installed) return undefined;
+    if (
+      installed.shippedVersion &&
+      (registered.choice?.shipped ||
+        ((installed.scope ?? "ambient") === "ambient" && definition.stateKind !== "ambient"))
+    ) {
+      return { version: installed.shippedVersion, bundled: true };
+    }
+    const version = await this.driverLocalVersion(definition.driverKind, signal);
+    return version ? { version, bundled: false } : undefined;
+  }
+
   async driverInstallation(
     kind: HarnessId,
     signal?: AbortSignal,
+    mode: "cached" | "refresh" | "verify" = "cached",
   ): Promise<ResolvedEngineInstallation | undefined> {
     const registered = this.#drivers.get(kind);
     const installed = registered?.installed;
     if (!registered || !installed?.update) return undefined;
+    const fresh = mode !== "cached";
+    if (fresh) {
+      // Launchers can change their backing package without changing the launcher itself.
+      for (const path of installed.copies?.() ?? []) this.#installationResolver.invalidate(path);
+      delete registered.choice;
+    }
     const notice = await this.installationNotice(kind, signal);
     // The copy an update reaches: the one that runs, or, while Opensteer's own
     // runs instead, the one the person's terminal runs.
@@ -420,19 +462,31 @@ export class HarnessRegistry {
       installed.update,
       installed.scope ?? "ambient",
       signal,
+      fresh,
     );
+    if (
+      mode === "verify" &&
+      !meetsMinimumVersion(resolved.descriptor.version, installed.update.minimumVersion)
+    ) {
+      throw new Error(
+        `${installed.update.executableName} reports ${resolved.descriptor.version}. Opensteer requires ${installed.update.minimumVersion} or later.`,
+      );
+    }
     if (!notice) return resolved;
     const detail = [notice, resolved.descriptor.detail].filter(Boolean).join(" ");
     return { ...resolved, descriptor: { ...resolved.descriptor, detail } };
   }
 
+  /** A bundled engine may still run after the person's CLI disappeared from PATH. */
+  driverInstallationMissing(kind: HarnessId): boolean {
+    const installed = this.#drivers.get(kind)?.installed;
+    return installed !== undefined && !installed.locate();
+  }
+
   /** Resolves how to install an uninstalled engine in place, or undefined when already present. */
   driverInstall(kind: HarnessId): ResolvedEngineInstall | undefined {
-    const registered = this.#drivers.get(kind);
-    const installed = registered?.installed;
-    if (!registered || !installed?.install) return undefined;
-    if (registered.choice?.executable || installed.locate()) return undefined;
-    return installed.install();
+    if (!this.driverInstallationMissing(kind)) return undefined;
+    return this.#drivers.get(kind)?.installed?.install?.();
   }
 
   /** Retires every cached object that could still point at the replaced bytes. */

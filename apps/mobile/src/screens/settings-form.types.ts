@@ -30,10 +30,36 @@ export interface AiAccountRow {
   readonly primary: AiAccountAction | null;
 }
 
-/** The accounts of one engine on the chosen computer. */
+/**
+ * An engine's install on the chosen computer: its version and state, the one
+ * action that moves it forward, and how to do it by hand when Opensteer can't.
+ */
+export interface AiEngineInstallation {
+  /** Present only where the Runner keeps this install current by itself. */
+  readonly automatic: {
+    readonly changeable: boolean;
+    readonly description: string;
+    readonly enabled: boolean;
+  } | null;
+  /** Installing or updating, here or on the computer. */
+  readonly busy: boolean;
+  /** The state, then the Runner's own sentence when it says more. */
+  readonly detail: string;
+  readonly action: { readonly kind: "install" | "update"; readonly label: string } | null;
+  readonly manualCommand: { readonly command: string; readonly lead: string } | null;
+  readonly modelHint: string | null;
+  /** "Version 1.2.3", or the install state of an engine that isn't installed. */
+  readonly title: string;
+  readonly tone: "bad" | "ok" | "quiet" | "warn";
+}
+
+/** One engine on the chosen computer: its install, then its accounts. */
 export interface AiEngineAccounts {
   readonly addable: boolean;
   readonly driverKind: string;
+  /** Why it has no account, when Add account can't say so. */
+  readonly empty: string | null;
+  readonly installation: AiEngineInstallation | null;
   readonly name: string;
   readonly rows: readonly AiAccountRow[];
 }
@@ -50,17 +76,10 @@ export interface AiAccountsForm {
   readonly locations: readonly { readonly id: string; readonly title: string }[];
   readonly onAction: (harnessInstanceId: string, action: AiAccountAction) => void;
   readonly onAdd: (driverKind: string) => void;
+  readonly onAutomaticUpdates: (driverKind: string, enabled: boolean) => void;
   readonly onChooseLocation: (environmentId: string) => void;
-}
-
-export interface EngineUpdateRow {
-  readonly detail: string;
-  readonly driverKind: string;
-  readonly environmentId: string;
-  readonly key: string;
-  readonly name: string;
-  readonly updateEnabled: boolean;
-  readonly updating: boolean;
+  readonly onCopyCommand: (command: string) => void;
+  readonly onEngineAction: (driverKind: string, kind: "install" | "update") => void;
 }
 
 /** The open Deployment's pages for the browsers agents sign in with, which belong to it. */
@@ -72,7 +91,6 @@ export interface SignInsSettingsActions {
 export interface SettingsFormActionHandlers {
   readonly onChooseModel?: (() => void) | undefined;
   readonly onSetUpAi?: (() => void) | undefined;
-  readonly onEngineUpdate?: ((environmentId: string, driverKind: string) => void) | undefined;
   readonly onNotificationAction: () => void;
   readonly onPasswordsAction: () => void;
   readonly onPreferenceChange: (kind: "approvals" | "run-outcomes", enabled: boolean) => void;
@@ -110,7 +128,6 @@ export interface SettingsFormProps extends SettingsFormActionHandlers {
   readonly deployment: DeploymentSettingsModel;
   /** Null when there is no open Deployment, or its Host refuses this person. */
   readonly desktopUpdate: DeploymentUpdateModel | null;
-  readonly engineUpdates?: readonly EngineUpdateRow[] | undefined;
   /** Null while no Deployment is open or its Host cannot say. */
   readonly backgroundModels?: BackgroundModelsForm | null | undefined;
   readonly aiAccounts?: AiAccountsForm | null | undefined;

@@ -47,8 +47,9 @@ export type PiMcpConnect = (
  * Opensteer's tools, delivered to Pi from the Runner rather than from inside
  * the harness.
  *
- * Pi has no MCP client of its own (pi-facts §6), and the extension file it
- * would have to live in is loaded by Pi's own jiti from a Runner-private
+ * Pi's own MCP client stays off for a Run (`--no-extensions`, since it would
+ * read the person's `mcp.json`; pi-facts §6), and an extension file holding an
+ * Opensteer client would be loaded by Pi's own jiti from a Runner-private
  * directory with no `node_modules` beside it — in the packaged Personal runtime
  * there is no resolvable `@modelcontextprotocol/sdk` anywhere near it. So the
  * driver holds the connection, hands the extension only the tool *shapes*,

@@ -3693,6 +3693,15 @@ describe("durable harness catalogs", () => {
       expect(idle.dispatch.mock.calls[1]?.[0].commandId).toBe(
         idle.dispatch.mock.calls[0]?.[0].commandId,
       );
+      const unsupported = await injectRpcRequest(idleApp, "commands.dispatch", {
+        driverKind: "native",
+        environmentId,
+        idempotencyKey: "unsupported-toggle",
+        type: "harness.update",
+        automaticUpdates: true,
+      });
+      expect(unsupported.statusCode).toBe(409);
+      expect(idle.dispatch).toHaveBeenCalledTimes(2);
     } finally {
       await idleApp.close();
     }
@@ -3701,7 +3710,9 @@ describe("durable harness catalogs", () => {
       activeRun: true,
       connected: true,
       environmentKind: "main",
-      harnessDrivers: [driver],
+      harnessDrivers: [
+        { ...driver, installation: { ...driver.installation!, automaticUpdates: false } },
+      ],
       runnerOwner: ownerId,
     });
     const busyApp = await busy.server;
@@ -3714,6 +3725,19 @@ describe("durable harness catalogs", () => {
       });
       expect(response.statusCode).toBe(409);
       expect(busy.dispatch).not.toHaveBeenCalled();
+      // Changing a preference never invokes the installer, so it is safe during a run.
+      const toggled = await injectRpcRequest(busyApp, "commands.dispatch", {
+        driverKind: "native",
+        environmentId,
+        idempotencyKey: "enable-updates",
+        type: "harness.update",
+        automaticUpdates: true,
+      });
+      expect(toggled.statusCode).toBe(200);
+      expect(busy.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "harness.update", automaticUpdates: true }),
+        expect.any(AbortSignal),
+      );
     } finally {
       await busyApp.close();
     }

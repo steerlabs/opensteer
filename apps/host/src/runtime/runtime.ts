@@ -181,6 +181,7 @@ import { PluginHomeTools } from "../plugins/plugin-home-tools.js";
 import { TaskQuestionNotices } from "../threads/task-question-notices.js";
 
 import {
+  harnessCatalogEntry,
   harnessDriverLabel,
   HarnessIdSchema,
   HarnessInstanceIdSchema,
@@ -3577,8 +3578,7 @@ export async function createHostRuntime(
           () => idleCompactionService?.reconcile() ?? Promise.resolve(),
         ),
         onRunDispatchAvailable: () => wakeExecutionCoordinator(),
-        onHarnessInstallation: async () => runnerChanged(),
-        onHarnessInstall: async () => runnerChanged(),
+        onHarnessDriverChanged: async () => runnerChanged(),
         onHarnessCatalogInvalidated: (identity, invalidation) => {
           const captureStartedAt = new Date();
           return recaptureInvalidatedHarnessCatalog({
@@ -6132,6 +6132,9 @@ export async function ensureDefaultHarnesses(
   });
   for (const driver of runner.harnessDrivers) {
     if (driver.readiness === "unavailable") continue;
+    // Inspecting a downloaded engine installs it. Wait for someone to add
+    // an account before fetching a runtime on a newly connected computer.
+    if (harnessCatalogEntry(driver.driverKind)?.runtime.shape === "downloaded") continue;
     // An account has to name a source, and only the engine can say which ones
     // it drives. A driver that declares none is one this Host cannot seed an
     // account for, so it waits rather than inventing an answer.

@@ -1,3 +1,4 @@
+import { acpAcceptsImages } from "../session-capabilities.js";
 import { z } from "zod";
 import { OpensteerError } from "@opensteer/core";
 import { Deferred, type HarnessProcessLaunch } from "@opensteer/harness";
@@ -5,7 +6,12 @@ import { isRecord } from "@opensteer/shared/isRecord";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { normalizeAcpUpdate } from "../adapter.js";
 import { sessionOptions } from "../protocol.js";
-import type { AcpSessionConfigOption, AcpNormalizedUpdate, AcpToolCall } from "../types.js";
+import type {
+  AcpNativeHooks,
+  AcpSessionConfigOption,
+  AcpNormalizedUpdate,
+  AcpToolCall,
+} from "../types.js";
 import { discoverModels } from "./models.js";
 import { cliJson, cliOutput, withAgent } from "./probe.js";
 
@@ -36,11 +42,14 @@ export async function kiroCatalog(launch: HarnessProcessLaunch, signal: AbortSig
       message: "Could not confirm the Kiro sign-in. Run kiro-cli whoami on the work computer.",
     });
   const templateSignal = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
-  const [list, template] = await Promise.all([
+  const [list, init] = await Promise.all([
     cliJson(launch, ["chat", "--list-models", "--format", "json"], signal),
-    withAgent(launch, templateSignal, 1, async (client) =>
-      client.requestExtension?.("_kiro/config/template", {}, templateSignal),
-    ).catch(() => undefined),
+    withAgent(launch, templateSignal, 1, async (client, info) => ({
+      acceptsImages: acpAcceptsImages(info),
+      template: await client
+        .requestExtension?.("_kiro/config/template", {}, templateSignal)
+        .catch(() => undefined),
+    })).catch(() => undefined),
   ]);
   signal.throwIfAborted();
   const parsed = listedModels.safeParse(list);
@@ -50,6 +59,7 @@ export async function kiroCatalog(launch: HarnessProcessLaunch, signal: AbortSig
       message:
         "Kiro could not list models. Check kiro-cli chat --list-models --format json on the work computer.",
     });
+  const template = init?.template;
   const configOptions =
     isRecord(template) && Array.isArray(template.configOptions)
       ? sessionOptions(
@@ -72,7 +82,8 @@ export async function kiroCatalog(launch: HarnessProcessLaunch, signal: AbortSig
       })),
     },
   };
-  return discoverModels(snapshot, "kiro", [], "kiro").map((model) => {
+  return discoverModels(snapshot, "kiro", [], "kiro").map((entry) => {
+    const model = init ? { ...entry, acceptsImages: init.acceptsImages } : entry;
     const efforts = effortFor(model.nativeModelId ?? model.modelId);
     if (!efforts.length) return model;
     return {
@@ -119,10 +130,56 @@ type Options = readonly AcpSessionConfigOption[];
 /** One observer per connection. The config notification can arrive before
  * the model write resolves or shortly afterward. */
 export class KiroSession {
+  // The notification can arrive in the same stdout chunk as the queue receipt.
+  // Subscribe before sending so receipt order never decides message delivery.
+  readonly #receipts = new Set<(sessionId: string, id: string | undefined) => void>();
+
+  steer: NonNullable<AcpNativeHooks["queueSteer"]> = async (client, sessionId, text, signal) => {
+    if (!client.requestExtension)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "This Kiro version does not support steering.",
+      });
+    signal.throwIfAborted();
+    const injected = new Deferred<boolean>();
+    const early = new Set<string>();
+    let queued: string | undefined;
+    const receive = (source: string, id: string | undefined) => {
+      if (source !== sessionId) return;
+      if (id === undefined) injected.resolve(false);
+      else if (!queued) early.add(id);
+      else if (id === queued) injected.resolve(true);
+    };
+    const abort = () => injected.resolve(false);
+    this.#receipts.add(receive);
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      const result = await client.requestExtension(
+        "_session/steer",
+        { sessionId, message: text },
+        signal,
+      );
+      if (isRecord(result) && result.queued === false)
+        throw new OpensteerError({ code: "conflict", message: "Kiro did not queue this message." });
+      if (
+        !isRecord(result) ||
+        result.queued !== true ||
+        typeof result.messageId !== "string" ||
+        !result.messageId
+      )
+        throw new Error("Missing Kiro queue receipt");
+      queued = result.messageId;
+      if (!early.has(queued) && !(await injected.promise))
+        throw new Error("Delivery was not confirmed");
+    } finally {
+      signal.removeEventListener("abort", abort);
+      this.#receipts.delete(receive);
+    }
+  };
   #latest: Options = [];
   #changed = new Deferred<void>();
 
-  normalize = (update: unknown): readonly AcpNormalizedUpdate[] => {
+  normalize = (update: unknown, sessionId?: string): readonly AcpNormalizedUpdate[] => {
     if (!isRecord(update)) return [];
     if (update.sessionUpdate === "config_option_update" && Array.isArray(update.configOptions)) {
       this.#latest = sessionOptions(update.configOptions);
@@ -131,6 +188,13 @@ export class KiroSession {
       return [];
     }
     const meta = isRecord(update._meta) ? update._meta.kiro : undefined;
+    if (sessionId && update.sessionUpdate === "session_info_update" && isRecord(meta)) {
+      if (meta.kind === "steering_injected" && typeof meta.messageId === "string") {
+        for (const receive of this.#receipts) receive(sessionId, meta.messageId);
+      } else if (meta.kind === "steering_cleared") {
+        for (const receive of this.#receipts) receive(sessionId, undefined);
+      }
+    }
     const entries = normalizeAcpUpdate(update);
     if (!isRecord(meta) || meta.kind === "agent-subtask" || typeof meta.agentSubtaskId !== "string")
       return entries;

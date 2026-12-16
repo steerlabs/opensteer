@@ -15,10 +15,16 @@ import { redactToolArgumentsForStorage } from "@opensteer/protocol/command-table
 import { RunFileError, type RunFileAccess } from "../attachments/run-files.js";
 import { AppServerManager } from "../apps/app-server-manager.js";
 import { VoiceCalls } from "../voice/voice-calls.js";
+import type { ProviderModels } from "../harness/provider-models.js";
 
 import { appHostingGuide, isOpensteerPersonalContextSkill } from "@opensteer/agent-tools";
 import { systemClock, type Clock } from "@opensteer/shared/clock";
-import { MutationQueue } from "@opensteer/shared/mutationQueue";
+import {
+  AutomaticEngineUpdates,
+  runEngineMaintenance,
+  verifyEngineUpdate,
+} from "../harness/engine-maintenance.js";
+import { MutationQueue, KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { hostCommandPlatform } from "@opensteer/shared/command";
 import { setPrivateDirectoryMode } from "@opensteer/shared/privateFiles";
 import {
@@ -49,6 +55,8 @@ import {
   createId,
   executionNodeMessageMaxLength,
   createToolArguments,
+  harnessCatalog,
+  harnessRuntimeVersion,
   messageContentMaxSerializedBytes,
   messageTextPartMaxLength,
   OpensteerError,
@@ -99,8 +107,7 @@ import {
   type HarnessInstanceDefinition,
   type HarnessObservedConnection,
   type HarnessRegistry,
-  type HarnessSourceDescriptor,
-  spawnSupervised,
+  type ResolvedEngineInstallation,
   type HarnessProcessLaunchWrapper,
   type HarnessSharedEngineLaunch,
   type HarnessSession,
@@ -208,9 +215,12 @@ import { RunJournal, RunJournalError } from "./run-journal.js";
 export type RefreshedRunCredentials = { readonly run: string } | null;
 
 /** Which engines a driver advertisement says this computer can run, and through what. */
-export type HarnessDriverAvailability = Pick<RunnerHarnessDriver, "driverKind" | "readiness"> & {
-  readonly sources?: readonly Pick<HarnessSourceDescriptor, "sourceId" | "stateKinds">[];
-};
+export type HarnessDriverAvailability =
+  | Pick<Extract<RunnerHarnessDriver, { readiness: "unavailable" }>, "driverKind" | "readiness">
+  | Pick<
+      Exclude<RunnerHarnessDriver, { readiness: "unavailable" }>,
+      "driverKind" | "readiness" | "managedRuntime" | "sources" | "steering"
+    >;
 
 export type ProxyTokenRenewalTarget = Extract<
   RunnerOperationalReport,
@@ -246,6 +256,7 @@ interface RunFolders {
 }
 
 export interface RunnerRuntimeOptions {
+  readonly providerModels?: ProviderModels;
   /** Execution leases and activity checkpoints; request, engine and transport budgets stay real. */
   readonly executionClock?: Clock;
   readonly backgroundActivityCheckpointMs?: number | undefined;
@@ -609,14 +620,6 @@ const uncontainedRetryMs = 5_000;
 const unprovenStopLastResortMs = 10_000;
 /** Matches the Host coordinator's hard attempt lifetime so neither side outlives the other. */
 const harnessAuthenticationLifetimeMs = 15 * 60_000;
-/**
- * An updater holds the engine's maintenance reservation, refusing its Runs and
- * sign-ins, until it ends. Long enough for Homebrew to refresh itself and then
- * download a few hundred megabytes on a slow home link; ending a healthy
- * install midway can leave the engine broken.
- */
-const engineUpdateDeadlineMs = 15 * 60_000;
-const engineUpdateOutputGraceMs = 1_000;
 const toolDeltaOmissionMarker = "\n… additional live output omitted; final tool output follows …\n";
 const toolDeltaContentMaxBytes = toolOutputTextMaxBytes - utf8ByteLength(toolDeltaOmissionMarker);
 
@@ -639,6 +642,7 @@ export class RunnerRuntime {
   #messagingWorkRoot: Promise<string> | undefined;
   readonly #environmentId: RunnerCommand["environmentId"];
   readonly #harnesses: HarnessRegistry;
+  readonly #providerModels: ProviderModels | undefined;
   readonly #harnessAuthenticationLifetime = new AbortController();
   readonly #harnessAuthenticationStartups = new Set<Promise<void>>();
   readonly #harnessAuthenticationStartupsByInstance = new Map<string, Promise<void>>();
@@ -662,7 +666,9 @@ export class RunnerRuntime {
   readonly #pendingDriverInstallAdvertisements = new Map<HarnessId, HarnessInstallState>();
   readonly #enginesChangedListeners = new Set<() => void>();
   readonly #pendingHarnessCatalogInvalidations = new Set<HarnessInstanceId>();
-  readonly #installationQueues = new Map<string, Promise<void>>();
+  readonly #installationQueues = new KeyedMutationQueue();
+  readonly #automaticUpdates: AutomaticEngineUpdates;
+  #engineCheckTimer?: ReturnType<typeof setInterval>;
   readonly #installationLifetime = new AbortController();
   readonly #installationTasks = new Set<Promise<void>>();
   readonly #hostTransport: HostTransport;
@@ -940,6 +946,7 @@ export class RunnerRuntime {
     this.#imageStore = createToolImageStore(this.#dataDirectory);
     this.#environmentId = options.environmentId;
     this.#harnesses = options.harnesses;
+    this.#providerModels = options.providerModels;
     this.#hostTransport = options.hostTransport;
     this.#pluginSync = options.pluginSync;
     this.#safeMessageOptions =
@@ -967,6 +974,7 @@ export class RunnerRuntime {
     this.#journalShutdownDrainMs = options.journalShutdownDrainMs ?? 5_000;
     this.#machineAccess = options.machineAccess;
     this.#privateStateDirectory = resolve(options.privateStateDirectory);
+    this.#automaticUpdates = new AutomaticEngineUpdates(this.#privateStateDirectory);
     this.#voice = new VoiceCalls(join(this.#privateStateDirectory, "voice"));
     this.#modelServerHome = options.modelServerHome;
     this.#projectContinuationIdentity = options.projectContinuationIdentity;
@@ -1167,18 +1175,42 @@ export class RunnerRuntime {
     return [...this.#triggerPrograms.keys()];
   }
 
-  /**
-   * The part of `harnessDrivers` that a CLI appearing or going changes, read
-   * from PATH lookups alone (no version probe, process or network), so a
-   * connection can compare it with what it advertised when explicitly refreshed.
-   */
+  #managedRuntime(kind: HarnessId) {
+    const entry = harnessCatalog.find((candidate) => candidate.kind === kind);
+    if (!entry || entry.runtime.shape === "installed") return undefined;
+    if (entry.runtime.shape === "downloaded") {
+      const version = this.#harnesses.downloadedVersion(kind);
+      return version ? ({ kind: "downloaded", version } as const) : undefined;
+    }
+    return { kind: "bundled", version: harnessRuntimeVersion(entry.kind) } as const;
+  }
+
+  /** The live fields shared by the initial advertisement and later capability reports. */
+  #driverDetails(kind: HarnessId, capabilities = this.#harnesses.driverCapabilities(kind)) {
+    const managedRuntime = this.#managedRuntime(kind);
+    return {
+      ...(managedRuntime ? { managedRuntime } : {}),
+      steering: capabilities?.steering ?? false,
+      sources: (this.#harnesses.driverSources(kind) ?? []).map((source) => ({
+        ...source,
+        fields: source.fields.map(({ options, ...field }) => ({
+          ...field,
+          ...(options ? { options: options.map((option) => ({ ...option })) } : {}),
+        })),
+        stateKinds: [...source.stateKinds],
+      })),
+    };
+  }
+
+  /** Cheap to recheck without a process, version probe or network request. */
   harnessDriverAvailability(): readonly HarnessDriverAvailability[] {
-    return this.#harnesses.listDrivers().map(({ kind, readiness }) => ({
-      driverKind: kind,
-      readiness: readiness.status,
-      sources:
-        readiness.status === "unavailable" ? [] : (this.#harnesses.driverSources(kind) ?? []),
-    }));
+    return this.#harnesses
+      .listDrivers()
+      .map(({ kind, readiness }) =>
+        readiness.status === "unavailable"
+          ? { driverKind: kind, readiness: readiness.status }
+          : { driverKind: kind, readiness: readiness.status, ...this.#driverDetails(kind) },
+      );
   }
 
   hasActiveAuthenticationAttempts(): boolean {
@@ -1191,12 +1223,27 @@ export class RunnerRuntime {
 
   onEnginesChanged(listener: () => void): () => void {
     this.#enginesChangedListeners.add(listener);
+    // Preparing a downloaded engine can change the sign-in methods it advertises.
+    const unsubscribe = this.#harnesses.subscribePreparations(listener);
     return () => {
+      unsubscribe();
       this.#enginesChangedListeners.delete(listener);
     };
   }
 
+  #notifyEnginesChanged() {
+    for (const listener of this.#enginesChangedListeners) {
+      try {
+        listener();
+      } catch {
+        // A disconnected listener cannot prevent installation cleanup.
+      }
+    }
+  }
+
   async harnessDrivers(): Promise<readonly RunnerHarnessDriver[]> {
+    this.#refreshModelMetadata();
+    await this.#harnesses.restoreDriverSources();
     const drivers = this.#harnesses.listDrivers();
     const accessModes = await Promise.all(
       drivers.map(({ kind }) =>
@@ -1231,7 +1278,7 @@ export class RunnerRuntime {
           claudeRefreshGeneration = probeGeneration;
           const existing = this.#driverInstallationFacts.get(claude.kind);
           if (!existing || existing.version !== version) {
-            this.#driverInstallationFacts.set(claude.kind, {
+            this.#observeInstallation(claude.kind, {
               latestVersion: null,
               scope: "all",
               update: "unknown",
@@ -1250,6 +1297,14 @@ export class RunnerRuntime {
     // and generation-fenced against foreground revalidations) and publish updates via
     // `runner.harness-installation` once settled.
     for (const { kind } of drivers) {
+      // A fresh inventory supersedes earlier probes and disconnected reports.
+      // The bundled copy can keep the driver ready after the CLI is removed.
+      if (!this.#driverMaintenance.has(kind) && this.#harnesses.driverInstallationMissing(kind)) {
+        this.#driverInstallationFacts.delete(kind);
+        this.#driverInstallationOperations.delete(kind);
+        this.#advanceDriverInstallationGeneration(kind);
+        continue;
+      }
       if (kind === "claude") {
         if (claudeRefreshGeneration !== undefined) {
           this.#refreshDriverInstallation(kind, claudeRefreshGeneration);
@@ -1284,6 +1339,7 @@ export class RunnerRuntime {
         // would leave the engine unable to run any Thread at all.
         accessModes: [...accessModes[index]!],
         driverKind: kind,
+        ...this.#driverDetails(kind, capabilities),
         ...(installation ? { installation } : {}),
         ...(capabilities?.voiceCalls ? { voiceCalls: true } : {}),
         mcpImageContent: capabilities?.mcpImageContent ?? false,
@@ -1302,17 +1358,6 @@ export class RunnerRuntime {
           : {}),
         ...(readiness.note ? { note: readiness.note } : {}),
         readiness: readiness.status,
-        steering: capabilities?.steering ?? false,
-        // The registry marks an engine unavailable when no source can run on
-        // this computer, so runnable advertisements always have a source.
-        sources: (this.#harnesses.driverSources(kind) ?? []).map((source) => ({
-          ...source,
-          fields: source.fields.map(({ options, ...field }) => ({
-            ...field,
-            ...(options ? { options: options.map((option) => ({ ...option })) } : {}),
-          })),
-          stateKinds: [...source.stateKinds],
-        })),
       };
     });
   }
@@ -1331,7 +1376,78 @@ export class RunnerRuntime {
     return next;
   }
 
-  #refreshDriverInstallation(kind: HarnessId, expectedGeneration?: number): void {
+  #idleForEngineUpdate(sink: RunnerMessageSink) {
+    return (
+      this.#connection === sink &&
+      !this.#draining &&
+      !this.#installationLifetime.signal.aborted &&
+      !this.hasActiveAuthenticationAttempts() &&
+      this.#runs.size === 0 &&
+      this.#triggerPrograms.size === 0 &&
+      this.#backgroundText.size === 0 &&
+      this.#uncontainedThreads.size === 0
+    );
+  }
+
+  #refreshModelMetadata(onDemand = false) {
+    if (!this.#providerModels || this.#installationLifetime.signal.aborted) return;
+    void this.#providerModels
+      .refresh(this.#installationLifetime.signal, onDemand)
+      .then(async (changed) => {
+        if (!changed || this.#installationLifetime.signal.aborted) return;
+        const kinds = new Set(["claude", "codex", "antigravity"]);
+        for (const { definition } of this.#harnesses.listInstances()) {
+          if (kinds.has(definition.driverKind))
+            this.#pendingHarnessCatalogInvalidations.add(definition.id);
+        }
+        for (const { kind } of this.#harnesses.listDrivers())
+          if (kinds.has(kind)) this.#refreshDriverInstallation(kind);
+        await this.#publishPendingHarnessCatalogInvalidations();
+      })
+      .catch(() => undefined);
+  }
+
+  async #installationSnapshot(kind: HarnessId, installation: ResolvedEngineInstallation) {
+    const { enabled, due } = await this.#automaticUpdates.inspect(installation);
+    const hint = this.#providerModels?.updateHint(kind, installation.descriptor.version);
+    const descriptor: HarnessInstallation = {
+      ...installation.descriptor,
+      ...(hint ? { modelUpdateHint: hint } : {}),
+      ...(enabled === undefined ? {} : { automaticUpdates: enabled }),
+    };
+    return { descriptor, due };
+  }
+
+  /** A terminal or vendor update can change models without going through our installer.
+   * Retire idle processes only. Active sessions finish on the version they started. */
+  #observeInstallation(kind: HarnessId, descriptor: HarnessInstallation) {
+    const previous = this.#driverInstallationFacts.get(kind);
+    this.#driverInstallationFacts.set(kind, descriptor);
+    if (previous && previous.version !== descriptor.version) {
+      const affected = new Set<HarnessInstanceId>();
+      for (const { definition } of this.#harnesses.listInstances()) {
+        if (
+          definition.driverKind !== kind ||
+          !this.#harnesses.installationAffects(kind, definition.stateKind)
+        )
+          continue;
+        affected.add(definition.id);
+        this.#harnesses.recycle(definition.id);
+        this.#pendingHarnessCatalogInvalidations.add(definition.id);
+      }
+      if (affected.size) {
+        void this.#warm.evict((engine) => affected.has(engine.harnessInstanceId));
+        void this.#publishPendingHarnessCatalogInvalidations();
+      }
+    }
+    return previous;
+  }
+
+  #refreshDriverInstallation(
+    kind: HarnessId,
+    expectedGeneration?: number,
+    scheduled = false,
+  ): void {
     if (this.#installationLifetime.signal.aborted) return;
     const generation = this.#driverInstallationGenerations.get(kind) ?? 0;
     if (expectedGeneration !== undefined && generation !== expectedGeneration) return;
@@ -1346,24 +1462,34 @@ export class RunnerRuntime {
     const entry = { controller, generation };
     this.#activeDriverInstallationInspections.set(kind, entry);
     const inspection = this.#harnesses
-      .driverInstallation(kind, signal)
+      // The launcher can stay unchanged when its underlying package is updated.
+      .driverInstallation(kind, signal, scheduled ? "refresh" : "cached")
       .then(async (resolved) => {
+        if (!resolved || signal.aborted) return;
+        const { descriptor, due } = await this.#installationSnapshot(kind, resolved);
         if (
-          !resolved ||
           this.#installationLifetime.signal.aborted ||
           controller.signal.aborted ||
           (this.#driverInstallationGenerations.get(kind) ?? 0) !== generation
         ) {
           return;
         }
-        const previous = this.#driverInstallationFacts.get(kind);
-        this.#driverInstallationFacts.set(kind, resolved.descriptor);
+        if (this.#driverInstallationOperations.has(kind)) return;
+        const previous = this.#observeInstallation(kind, descriptor);
+        if (JSON.stringify(previous) !== JSON.stringify(descriptor))
+          await this.#publishDriverInstallation(kind, descriptor, undefined, generation);
+        const sink = this.#connection;
         if (
-          this.#driverInstallationOperations.has(kind) ||
-          JSON.stringify(previous) === JSON.stringify(resolved.descriptor)
-        )
-          return;
-        await this.#publishDriverInstallation(kind, resolved.descriptor, undefined, generation);
+          scheduled &&
+          due &&
+          sink &&
+          !signal.aborted &&
+          this.#driverMaintenance.size === 0 &&
+          this.#idleForEngineUpdate(sink) &&
+          resolved.plan?.installationKey
+        ) {
+          await this.#startHarnessUpdate(kind, sink, resolved.plan);
+        }
       })
       .catch(() => undefined)
       .finally(() => {
@@ -1590,6 +1716,7 @@ export class RunnerRuntime {
     signal: AbortSignal,
     authoritative = false,
   ): Promise<readonly HarnessInstanceCatalog[]> {
+    this.#refreshModelMetadata(!authoritative);
     // Reconciliation runs on every connect, so a failure here must degrade to
     // per-profile error catalogs: throwing would tear the Host socket down and
     // turn one broken profile into a permanent reconnect loop.
@@ -1612,6 +1739,9 @@ export class RunnerRuntime {
             definition,
             options,
           );
+          const previousSteering = this.#harnesses.driverCapabilities(
+            definition.driverKind,
+          )?.steering;
           const result = await this.#harnesses.inspectDefinition(
             definition,
             options.environment,
@@ -1619,6 +1749,10 @@ export class RunnerRuntime {
             this.#privateStateDirectory,
             signal,
           );
+          if (
+            previousSteering !== this.#harnesses.driverCapabilities(definition.driverKind)?.steering
+          )
+            this.#notifyEnginesChanged();
           const redactDetail = (detail: string) =>
             redactNetworkCredentials(detail, this.#safeMessageOptions.secrets);
           if (result.status === "preparing") {
@@ -1658,6 +1792,11 @@ export class RunnerRuntime {
               status: "unavailable",
             });
           }
+          const runtime =
+            this.#providerModels &&
+            (definition.driverKind === "codex" || definition.driverKind === "claude")
+              ? await this.#harnesses.catalogRuntime(definition, signal).catch(() => undefined)
+              : undefined;
           return HarnessInstanceCatalogSchema.parse({
             connections,
             // The Runner owns the continuation identity, and it identifies the
@@ -1671,7 +1810,13 @@ export class RunnerRuntime {
             ...(result.detail ? { detail: redactDetail(result.detail) } : {}),
             driverKind: definition.driverKind,
             harnessInstanceId: definition.id,
-            models: result.models,
+            models:
+              this.#providerModels?.annotate(
+                definition,
+                result.models,
+                runtime?.version,
+                runtime?.bundled ?? false,
+              ) ?? result.models,
             lightModel: result.lightModel,
             setupMethods: result.setupMethods ?? [],
             status: "ready",
@@ -2435,7 +2580,9 @@ export class RunnerRuntime {
         case "run.steer":
           return this.#steer(command);
         case "harness.update":
-          return this.#startHarnessUpdate(command.driverKind, sink);
+          return command.automaticUpdates === undefined
+            ? this.#startHarnessUpdate(command.driverKind, sink)
+            : this.#setAutomaticUpdates(command.driverKind, command.automaticUpdates, sink);
         case "harness.install":
           return this.#startHarnessInstall(command.driverKind, sink);
       }
@@ -2515,17 +2662,42 @@ export class RunnerRuntime {
     return { status: "accepted", stopState: "never-seen" };
   }
 
+  async #setAutomaticUpdates(
+    driverKind: HarnessId,
+    enabled: boolean,
+    sink: RunnerMessageSink,
+  ): Promise<CommandDecision> {
+    if (this.#driverMaintenance.has(driverKind))
+      return reject("conflict", "This AI engine is updating", true);
+    const resolved = await this.#harnesses.driverInstallation(
+      driverKind,
+      this.#installationLifetime.signal,
+    );
+    if (!resolved?.plan?.installationKey)
+      return reject("conflict", "This installation cannot update automatically.", false);
+    if (this.#driverMaintenance.has(driverKind))
+      return reject("conflict", "This AI engine is updating", true);
+    await this.#automaticUpdates.set(resolved, enabled);
+    const { descriptor } = await this.#installationSnapshot(driverKind, resolved);
+    const generation = this.#advanceDriverInstallationGeneration(driverKind);
+    this.#observeInstallation(driverKind, descriptor);
+    await this.#publishDriverInstallation(driverKind, descriptor, sink, generation);
+    return { status: "accepted" };
+  }
+
   async #startHarnessUpdate(
     driverKind: HarnessId,
     sink: RunnerMessageSink,
+    automatic?: EngineUpdatePlan,
   ): Promise<CommandDecision> {
     if (this.#driverMaintenance.has(driverKind)) {
       return reject("conflict", "This AI engine is already updating", true);
     }
     this.#driverMaintenance.add(driverKind);
-    await this.#cancelBackgroundText((attempt) => attempt.driverKind === driverKind);
     let admitted = false;
     try {
+      if (!automatic)
+        await this.#cancelBackgroundText((attempt) => attempt.driverKind === driverKind);
       for (const active of this.#runs.values()) {
         if (
           active.command.context.harness.driverKind === driverKind &&
@@ -2575,7 +2747,9 @@ export class RunnerRuntime {
             true,
           );
       }
-      const resolved = await this.#harnesses.driverInstallation(driverKind).catch(() => undefined);
+      const resolved = await this.#harnesses
+        .driverInstallation(driverKind, this.#installationLifetime.signal, "refresh")
+        .catch(() => undefined);
       if (!resolved) return reject("not_found", "This installed AI engine is not available", false);
       if (!resolved.plan) {
         return reject(
@@ -2585,9 +2759,24 @@ export class RunnerRuntime {
           { secrets: this.#safeMessageOptions.secrets },
         );
       }
+      const { descriptor, due } = await this.#installationSnapshot(driverKind, resolved);
+      if (descriptor.update === "current") {
+        const generation = this.#advanceDriverInstallationGeneration(driverKind);
+        this.#observeInstallation(driverKind, descriptor);
+        await this.#publishDriverInstallation(driverKind, descriptor, sink, generation);
+        return { status: "accepted" };
+      }
+      if (
+        automatic &&
+        (!due ||
+          !this.#idleForEngineUpdate(sink) ||
+          automatic.installationKey !== resolved.plan.installationKey ||
+          automatic.targetVersion !== resolved.plan.targetVersion)
+      )
+        return reject("conflict", "This automatic update is no longer due.", true);
       this.#advanceDriverInstallationGeneration(driverKind);
-      this.#driverInstallationFacts.set(driverKind, resolved.descriptor);
-      const updating: HarnessInstallation = { ...resolved.descriptor, update: "updating" };
+      this.#observeInstallation(driverKind, descriptor);
+      const updating: HarnessInstallation = { ...descriptor, update: "updating" };
       this.#driverInstallationOperations.set(driverKind, updating);
       try {
         await this.#publishDriverInstallation(driverKind, updating, sink);
@@ -2595,11 +2784,17 @@ export class RunnerRuntime {
         this.#driverInstallationOperations.delete(driverKind);
         this.#pendingDriverInstallationAdvertisements.set(driverKind, {
           generation: this.#driverInstallationGenerations.get(driverKind) ?? 0,
-          installation: resolved.descriptor,
+          installation: descriptor,
         });
         throw error;
       }
-      const task = this.#performHarnessUpdate(driverKind, resolved.plan, resolved.descriptor, sink);
+      const task = this.#performHarnessUpdate(
+        driverKind,
+        resolved.plan,
+        descriptor,
+        sink,
+        automatic !== undefined,
+      );
       this.#installationTasks.add(task);
       void task.finally(() => this.#installationTasks.delete(task));
       admitted = true;
@@ -2614,8 +2809,10 @@ export class RunnerRuntime {
     plan: EngineUpdatePlan,
     previous: HarnessInstallation,
     sink: RunnerMessageSink,
+    automatic: boolean,
   ): Promise<void> {
     let outcome: HarnessInstallation;
+    let observed = previous;
     try {
       await this.#warm.evict((engine) => {
         const definition = this.#harnesses.state(engine.harnessInstanceId)?.definition;
@@ -2624,89 +2821,71 @@ export class RunnerRuntime {
           this.#harnesses.installationAffects(driverKind, definition.stateKind)
         );
       });
-      const prior = this.#installationQueues.get(plan.serializationKey) ?? Promise.resolve();
-      const operation = prior.then(async () => {
-        const child = spawnSupervised({
-          args: plan.args,
-          cwd: process.cwd(),
-          environment: plan.environment,
-          executable: plan.executable,
-          maxOutputBytes: 16 * 1_024,
-          signal: this.#installationLifetime.signal,
-        });
-        let expired = false;
-        let deadline: ReturnType<typeof setTimeout> | undefined;
-        let outputGrace: ReturnType<typeof setTimeout> | undefined;
-        const timedOut = new Promise<undefined>((resolve) => {
-          deadline = setTimeout(() => {
-            expired = true;
-            resolve(undefined);
-          }, engineUpdateDeadlineMs);
-        });
-        // Drained and dropped: an updater can echo its environment, secrets
-        // included, so its output reaches no log and no report.
-        const output = Promise.all([
-          collectProcessOutput(child.stdout),
-          collectProcessOutput(child.stderr),
-        ]);
-        void output.catch(() => undefined);
-        try {
-          const exit = await Promise.race([child.exited, timedOut]);
-          if (exit) {
-            await Promise.race([
-              output,
-              timedOut,
-              new Promise<void>((resolve) => {
-                outputGrace = setTimeout(resolve, engineUpdateOutputGraceMs);
-              }),
-            ]);
+      const queued = this.#installationQueues.busy(plan.serializationKey);
+      const operation = this.#installationQueues.run(plan.serializationKey, async () => {
+        const signal = this.#installationLifetime.signal;
+        // While waiting for the package manager, PATH or its release may have changed.
+        if (queued || automatic) {
+          const latest = await this.#harnesses.driverInstallation(driverKind, signal, "refresh");
+          if (
+            !latest?.plan ||
+            latest.plan.serializationKey !== plan.serializationKey ||
+            latest.plan.installationKey !== plan.installationKey ||
+            latest.plan.targetVersion !== plan.targetVersion ||
+            latest.descriptor.version !== previous.version
+          ) {
+            if (automatic) {
+              if (latest) {
+                observed = (await this.#installationSnapshot(driverKind, latest)).descriptor;
+                this.#advanceDriverInstallationGeneration(driverKind);
+                this.#observeInstallation(driverKind, observed);
+              }
+              return "deferred";
+            }
+            throw new Error(
+              "The installation or available release changed. Refresh and try again.",
+            );
           }
-          if (expired || !exit) throw new Error("The update didn't finish in time.");
-          if (exit.code !== 0) {
-            throw new Error(`Updater exited with code ${exit.code ?? "unknown"}`);
-          }
-        } finally {
-          clearTimeout(deadline);
-          clearTimeout(outputGrace);
-          try {
-            await child.terminate(0).catch((error: unknown) => {
-              if (!expired) throw error;
-            });
-          } finally {
-            // An orphan can keep inherited pipes open even after its parent exits.
-            child.child.stdout.destroy();
-            child.child.stderr.destroy();
-            await output.catch(() => undefined);
-          }
+          if (
+            automatic &&
+            (!this.#idleForEngineUpdate(sink) ||
+              !(await this.#automaticUpdates.inspect(latest, true)).due)
+          )
+            return "deferred";
         }
+        return runEngineMaintenance("update", plan, signal);
       });
-      this.#installationQueues.set(
-        plan.serializationKey,
-        operation.catch(() => undefined),
-      );
-      const failure = await operation.then(
-        () => undefined,
-        (error: unknown) => ({ error }),
-      );
+      const result = await operation.catch((error: unknown) => ({ error }));
+      if (result === "deferred") {
+        // No installer ran. Restore the normal state without reporting a failure
+        // or interrupting sessions that have since started on the computer.
+        outcome = observed;
+        return;
+      }
       // A failed or ended updater may still have replaced some of the engine's files.
       const affected = await this.#harnesses.invalidateDriver(driverKind);
       for (const harnessInstanceId of affected) {
         this.#pendingHarnessCatalogInvalidations.add(harnessInstanceId);
       }
-      if (failure) throw failure.error;
-      const refreshed = await this.#harnesses.driverInstallation(driverKind);
-      const succeeded: HarnessInstallation = {
-        ...(refreshed?.descriptor ?? previous),
-        detail: "Update finished.",
-        update: "succeeded",
-      };
-      const current = refreshed?.descriptor ?? previous;
-      this.#advanceDriverInstallationGeneration(driverKind);
-      this.#driverInstallationFacts.set(driverKind, current);
-      outcome = succeeded;
+      if (result) throw result.error;
+      const refreshed = await this.#harnesses.driverInstallation(
+        driverKind,
+        this.#installationLifetime.signal,
+        "verify",
+      );
+      if (refreshed) {
+        observed = (await this.#installationSnapshot(driverKind, refreshed)).descriptor;
+        this.#advanceDriverInstallationGeneration(driverKind);
+        this.#driverInstallationFacts.set(driverKind, observed);
+      }
+      const verified = verifyEngineUpdate(previous, plan, refreshed && observed);
+      outcome =
+        verified.version === previous.version
+          ? verified
+          : { ...verified, detail: "Update finished.", update: "succeeded" };
     } catch (error) {
       outcome = {
-        ...previous,
+        ...observed,
         detail: safeMessage(error, this.#safeMessageOptions).slice(0, 2_000),
         update: "failed",
       };
@@ -2776,70 +2955,9 @@ export class RunnerRuntime {
     let outcome: HarnessInstallState;
     let notifyEnginesChanged = false;
     try {
-      const prior = this.#installationQueues.get(plan.serializationKey) ?? Promise.resolve();
-      const operation = prior.then(async () => {
-        const child = spawnSupervised({
-          args: plan.args,
-          cwd: process.cwd(),
-          environment: plan.environment,
-          executable: plan.executable,
-          maxOutputBytes: 16 * 1_024,
-          signal: this.#installationLifetime.signal,
-        });
-        let expired = false;
-        let deadline: ReturnType<typeof setTimeout> | undefined;
-        let outputGrace: ReturnType<typeof setTimeout> | undefined;
-        const timedOut = new Promise<undefined>((resolve) => {
-          deadline = setTimeout(() => {
-            expired = true;
-            resolve(undefined);
-          }, engineUpdateDeadlineMs);
-        });
-        // Drained and dropped: an updater can echo its environment, secrets
-        // included, so its output reaches no log and no report.
-        const output = Promise.all([
-          collectProcessOutput(child.stdout),
-          collectProcessOutput(child.stderr),
-        ]);
-        void output.catch(() => undefined);
-        try {
-          const exit = await Promise.race([child.exited, timedOut]);
-          let collected: readonly [string, string] | undefined;
-          if (exit) {
-            collected = await Promise.race([
-              output,
-              timedOut,
-              new Promise<undefined>((resolve) => {
-                outputGrace = setTimeout(() => resolve(undefined), engineUpdateOutputGraceMs);
-              }),
-            ]);
-          }
-          if (expired || !exit) throw new Error("The install didn't finish in time.");
-          if (exit.code !== 0) {
-            const stderr = collected?.[1] ?? "";
-            if (exit.code === 127 && /\bcurl\b[^a-z0-9]*(?:command )?not found/iu.test(stderr)) {
-              throw new Error("Could not install because curl is not available on this computer.");
-            }
-            throw new Error(`Installer exited with code ${exit.code ?? "unknown"}`);
-          }
-        } finally {
-          clearTimeout(deadline);
-          clearTimeout(outputGrace);
-          try {
-            await child.terminate(0).catch((error: unknown) => {
-              if (!expired) throw error;
-            });
-          } finally {
-            child.child.stdout.destroy();
-            child.child.stderr.destroy();
-            await output.catch(() => undefined);
-          }
-        }
+      const operation = this.#installationQueues.run(plan.serializationKey, async () => {
+        await runEngineMaintenance("install", plan, this.#installationLifetime.signal);
       });
-      this.#installationQueues.set(
-        plan.serializationKey,
-        operation.catch(() => undefined),
-      );
       const failure = await operation.then(
         () => undefined,
         (error: unknown) => ({ error }),
@@ -2871,11 +2989,18 @@ export class RunnerRuntime {
             "The installer finished, but Opensteer could not find the CLI on PATH. Restart Opensteer or install it manually.",
         });
       }
-      const refreshed = await this.#harnesses.driverInstallation(driverKind).catch(() => undefined);
-      if (refreshed) {
-        this.#advanceDriverInstallationGeneration(driverKind);
-        this.#driverInstallationFacts.set(driverKind, refreshed.descriptor);
-      }
+      const refreshed = await this.#harnesses.driverInstallation(
+        driverKind,
+        this.#installationLifetime.signal,
+        "verify",
+      );
+      if (!refreshed)
+        throw new Error(
+          "The installer finished, but Opensteer could not verify the installed CLI version.",
+        );
+      const { descriptor } = await this.#installationSnapshot(driverKind, refreshed);
+      this.#advanceDriverInstallationGeneration(driverKind);
+      this.#driverInstallationFacts.set(driverKind, descriptor);
       outcome = {
         ...(previous.manualCommand ? { manualCommand: previous.manualCommand } : {}),
         detail: "Install finished.",
@@ -2899,15 +3024,7 @@ export class RunnerRuntime {
       ]);
       this.#driverMaintenance.delete(driverKind);
       void this.#engineChecks?.lookAhead();
-      if (notifyEnginesChanged) {
-        for (const listener of this.#enginesChangedListeners) {
-          try {
-            listener();
-          } catch {
-            // Reconnect listeners must not fail install cleanup.
-          }
-        }
-      }
+      if (notifyEnginesChanged) this.#notifyEnginesChanged();
     }
   }
 
@@ -3480,6 +3597,15 @@ export class RunnerRuntime {
   ): Promise<void> {
     if (this.#connection !== sink) this.#replayBudget = undefined;
     this.#connection = sink;
+    if (!this.#engineCheckTimer) {
+      this.#engineCheckTimer = setInterval(() => {
+        if (!this.#connection || this.#draining) return;
+        this.#refreshModelMetadata();
+        for (const { kind } of this.#harnesses.listDrivers())
+          this.#refreshDriverInstallation(kind, undefined, true);
+      }, 30 * 60_000);
+      this.#engineCheckTimer.unref?.();
+    }
     const answered = new Set<RunId>();
     const revoked: { readonly reason: string; readonly runId: RunId }[] = [];
     const resumed: { readonly active: ActiveRun; readonly nextOrdinal: number }[] = [];
@@ -3575,10 +3701,7 @@ export class RunnerRuntime {
         continue;
       }
       const operation = this.#driverInstallationOperations.get(driverKind);
-      if (
-        operation === installation &&
-        (installation.update === "failed" || installation.update === "succeeded")
-      ) {
+      if (operation === installation && installation.update !== "updating") {
         await this.#publishDriverInstallationOutcome(driverKind, installation, sink);
       } else {
         await this.#publishDriverInstallation(driverKind, installation, sink, generation);
@@ -4153,6 +4276,7 @@ export class RunnerRuntime {
     this.#stopLeaseWatchdog?.();
     this.#stopLeaseWatchdog = undefined;
     this.#harnessAuthenticationLifetime.abort(new Error("Runner is shutting down"));
+    clearInterval(this.#engineCheckTimer);
     this.#installationLifetime.abort(new Error("Runner is shutting down"));
     const runs = [...this.#runs.values(), ...this.#settledRuns.values()];
     await Promise.allSettled([
@@ -6946,10 +7070,4 @@ async function settlesWithin(tasks: readonly Promise<void>[], timeoutMs: number)
   } finally {
     if (timer) clearTimeout(timer);
   }
-}
-
-async function collectProcessOutput(chunks: AsyncIterable<Buffer>): Promise<string> {
-  const values: Buffer[] = [];
-  for await (const chunk of chunks) values.push(chunk);
-  return Buffer.concat(values).toString("utf8");
 }

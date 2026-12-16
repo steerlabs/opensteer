@@ -21,6 +21,12 @@ export const codexApprovedFeatures: ReadonlySet<string> = new Set([
   "code_mode_host",
   "compaction_image_budget",
   "content_item_kinds",
+  // Stable and on since Codex 0.178.0, and only managed requirements may turn
+  // it off: neither a flag, `-c` nor config.toml does. It governs updates to
+  // the background daemon's package, which a Run never starts
+  // (`daemon_auto_start` stays off); a `--stdio` app-server spawns no daemon,
+  // no updater and no daemon package with it on.
+  "daemon_updates",
   "enable_request_compression",
   // Codex honours a turn's service tier only with this on. A turn names the
   // tier its model selection chose, and clears a previous tier otherwise.
@@ -170,11 +176,19 @@ export async function codexFeatureBoundary(
 }
 
 /**
+ * Approved features the shipped Codex keeps on whatever a client asks, so no
+ * boundary that turns them off could hold. Codex normalizes `unified_exec` back
+ * on unless managed policy pins it off, and since 0.178.0 only managed
+ * requirements may turn off `daemon_updates`.
+ */
+const codexClientLockedFeatures: ReadonlySet<string> = new Set(["daemon_updates", "unified_exec"]);
+
+/**
  * The no-tool feature boundary for an ephemeral Thread title turn.
  *
- * Shipped Codex 0.162.0 normalizes `unified_exec` back on unless managed policy
- * pins it off; keeping it enabled when approved while turning `shell_tool` off
- * removes the shell tools without tripping the exact-match assertion.
+ * Every approved feature is off but those Codex keeps on: turning `shell_tool`
+ * off removes the shell tools while `unified_exec` stays on, without tripping
+ * the exact-match assertion.
  */
 export async function codexTitleFeatureBoundary(
   launch: CodexLaunch,
@@ -184,9 +198,34 @@ export async function codexTitleFeatureBoundary(
   return Object.fromEntries(
     Object.entries(await codexFeatureBoundary(launch, "exact")).map(([name, approved]) => [
       name,
-      name === "unified_exec" && approved,
+      approved && codexClientLockedFeatures.has(name),
     ]),
   );
+}
+
+/**
+ * The arguments that put a boundary in force on one Codex process.
+ *
+ * An `exact` boundary names every feature the shipped executable itself
+ * listed, so each becomes a dedicated `--enable` or `--disable` flag. Since
+ * Codex 0.177 `-c` accepts only keys of its legacy configuration schema and
+ * refuses a listed feature outside it (0.178.0 refuses
+ * `features.chatgpt_account_switching`), while the flags take every name the
+ * executable lists, a dotted one included, on every release since 0.162.0.
+ *
+ * An `invariants` boundary names static features the person's own CLI may not
+ * know, and both forms refuse an unknown name on a release that validates it.
+ * It stays one `-c` table, which older releases read without validating.
+ */
+export function codexFeatureBoundaryArgs(
+  boundary: CodexFeatureBoundary,
+  mode: CodexFeatureBoundaryMode,
+): string[] {
+  if (mode === "invariants") return ["-c", codexFeatureBoundaryArgument(boundary)];
+  return Object.entries(boundary).flatMap(([name, enabled]) => [
+    enabled ? "--enable" : "--disable",
+    name,
+  ]);
 }
 
 /**

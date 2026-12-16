@@ -54,6 +54,7 @@ import {
   piLoginScriptSource,
   piNonRetryableLimitPattern,
   piPackageEntryUrl,
+  piRetryablePattern,
   piThinkingLevels,
   piToolContent,
   type PiExtensionToolDefinition,
@@ -111,11 +112,35 @@ describe("Pi protocol framing", () => {
       "insufficient_quota",
       "quota exceeded",
       "please update your billing details",
+      "subscription_sharing_usage_limit_exceeded",
+      '429 {"error":{"code":"1308","message":"Usage limit reached"}}',
+      "You have reached your monthly allowance",
     ]) {
       expect(piNonRetryableLimitPattern.test(message)).toBe(true);
     }
-    for (const message of ["529 overloaded_error", "rate limit exceeded", "fetch failed"]) {
+    for (const message of [
+      "529 overloaded_error",
+      "rate limit exceeded",
+      "fetch failed",
+      '{"code":13080}',
+    ]) {
       expect(piNonRetryableLimitPattern.test(message)).toBe(false);
+    }
+  });
+
+  it("offers a retry only for Pi's own transient wording", () => {
+    for (const message of [
+      "503 Service Unavailable",
+      "The service is temporarily unavailable",
+      "server_busy",
+      "Error: 525",
+      "socket hang up",
+    ]) {
+      expect(piRetryablePattern.test(message)).toBe(true);
+    }
+    // A status code inside a longer number or id is not one (Pi 1.10.0, #11057).
+    for (const message of ["request req_4290ab failed validation", "context is 15003 tokens"]) {
+      expect(piRetryablePattern.test(message)).toBe(false);
     }
   });
 });

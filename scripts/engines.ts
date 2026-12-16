@@ -21,6 +21,10 @@ import {
  * binary actually prints for `--version` in the harness catalog, using the
  * same resolution the Runner launches it by. It qualifies nothing: the checks
  * and `pnpm test:engines` decide whether the new engines may ship.
+ *
+ * `--json` prints the check, or each update with the pull request that
+ * proposes it, for `.github/workflows/engine-updates.yml`, which moves one
+ * engine per pull request and never merges one.
  */
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
@@ -43,6 +47,14 @@ export interface EngineUpdate {
   readonly runtimeVersion: string;
 }
 
+export type EngineReleaseState = "current" | "behind" | "ahead";
+
+/** A proposal for one engine's update, which a person reviews, qualifies and merges. */
+export interface EnginePullRequest {
+  readonly title: string;
+  readonly body: string;
+}
+
 export function compareStableVersions(left: string, right: string): number {
   const components = (version: string): readonly bigint[] => {
     if (!stableVersionPattern.test(version)) {
@@ -57,6 +69,11 @@ export function compareStableVersions(left: string, right: string): number {
     if (difference !== 0n) return difference > 0n ? 1 : -1;
   }
   return 0;
+}
+
+export function engineReleaseState(release: EngineRelease): EngineReleaseState {
+  const comparison = compareStableVersions(release.latest, release.pinned);
+  return comparison === 0 ? "current" : comparison > 0 ? "behind" : "ahead";
 }
 
 export function releasesToUpdate(
@@ -190,6 +207,32 @@ export function withExpectedVersion(
   return `${source.slice(0, start)}${entry.replace(literal, `expectedVersion: ${JSON.stringify(to)},`)}${source.slice(end)}`;
 }
 
+export function enginePullRequest(update: EngineUpdate): EnginePullRequest {
+  const entry = shippedHarnessCatalogEntry(update.kind);
+  const qualifications = [
+    `shipped ${entry.label}`,
+    ...("installed" in entry && entry.installed ? [`installed ${entry.label}`] : []),
+  ]
+    .map((label) => `\`pnpm test:engines -- -t '${label}'\``)
+    .join(" and ");
+  const body = [
+    `Moves the shipped ${entry.label} engine (\`${update.npmPackage}\`) from ${update.from} to ${update.to}. Each engine updates in its own pull request.`,
+    "",
+    `- pnpm catalog pin and lockfile: \`${update.npmPackage}\` ${update.from} → ${update.to} ([release](https://www.npmjs.com/package/${update.npmPackage}/v/${update.to}))`,
+    `- Harness catalog \`expectedVersion\`: \`${update.runtimeVersion}\`, what the installed binary printed for \`--version\``,
+    "",
+    "`pnpm engines update` qualifies nothing. Before merging:",
+    "",
+    `- [ ] Read the ${entry.label} changes from ${update.from} to ${update.to} and adapt \`packages/harness-${update.kind}\` to any protocol, flag or configuration change`,
+    "- [ ] `pnpm engines verify` and `pnpm check:changed --base origin/main`",
+    `- [ ] Qualify on real accounts: ${qualifications}`,
+  ].join("\n");
+  return {
+    body,
+    title: `chore(engines): update ${entry.label} to ${update.to}`,
+  };
+}
+
 /** The pinned version of each shipped engine, as `pnpm engines` reads it from the pnpm catalog. */
 export function enginePins(workspace: string): Readonly<Record<string, string | undefined>> {
   const catalog = pnpmCatalog(workspace);
@@ -255,6 +298,10 @@ const usage = `Usage:
   pnpm engines update [kind…]  Bump catalog pins, reinstall, and update harness-catalog.ts
   pnpm engines --help          Show this help
 
+  --json                       With the check or update: print JSON, each update with the
+                               title and body of the pull request proposing it
+                               (.github/workflows/engine-updates.yml, one engine per PR)
+
 Update one engine per change, then qualify on real accounts (spends real capacity; use
 spending-limited OPENAI_API_KEY / ANTHROPIC_API_KEY or machine sign-ins, never log keys):
   pnpm engines verify
@@ -263,8 +310,9 @@ spending-limited OPENAI_API_KEY / ANTHROPIC_API_KEY or machine sign-ins, never l
   OPENSTEER_ENGINE_E2E_OUTPUT=/abs/dir          Override qualification JSON artifact directory
 
 Special cases:
-  - Antigravity is downloaded, not shipped: update archive size, SHA-256 and member manifest
-    in packages/harness-antigravity/src/release.ts and run -t 'downloaded Antigravity'.
+  - Antigravity checks Google's release channel on demand. Qualify with -t 'downloaded Antigravity'.
+  - To refresh Claude Code in the Runner image, run pnpm exec tsx scripts/container-claude.ts.
+  - To import model display data for review, run pnpm exec tsx scripts/provider-models.ts.
   - Sign-in timeout: apps/host/src/browser/password-sign-in-timeout.engine.test.ts.
   - New models: verify against the account's live engine catalog (never hardcode unlisted
     models) and review role rankings in packages/core/src/background-models.ts.
@@ -279,12 +327,15 @@ Special cases:
 `;
 
 async function main(arguments_: readonly string[]): Promise<void> {
-  const [command, ...rest] = arguments_[0] === "--" ? arguments_.slice(1) : arguments_;
+  const all = arguments_[0] === "--" ? arguments_.slice(1) : arguments_;
+  const json = all.includes("--json");
+  const [command, ...rest] = all.filter((argument) => argument !== "--json");
   if (command === "--help" || command === "-h" || rest.includes("--help") || rest.includes("-h")) {
     process.stdout.write(usage);
     return;
   }
   if (command === "verify") {
+    if (json) throw new Error("pnpm engines verify has no --json output");
     if (rest.length > 0)
       throw new Error("pnpm engines verify checks every shipped engine; no arguments expected");
     const { harnessRuntimeVersionMismatches } =
@@ -308,20 +359,34 @@ async function main(arguments_: readonly string[]): Promise<void> {
     return;
   }
   if (command === undefined) {
-    for (const release of await engineReleases()) {
-      const comparison = compareStableVersions(release.latest, release.pinned);
-      const state =
-        comparison === 0
-          ? "current"
-          : comparison > 0
+    const releases = await engineReleases();
+    if (json) {
+      const states = releases.map((release) => ({
+        ...release,
+        state: engineReleaseState(release),
+      }));
+      process.stdout.write(`${JSON.stringify(states)}\n`);
+      return;
+    }
+    for (const release of releases) {
+      const state = engineReleaseState(release);
+      const shown =
+        state === "current"
+          ? state
+          : state === "behind"
             ? `behind: ${release.latest}`
             : `ahead of npm: ${release.latest}`;
-      process.stdout.write(`${release.kind} ${release.npmPackage} ${release.pinned} (${state})\n`);
+      process.stdout.write(`${release.kind} ${release.npmPackage} ${release.pinned} (${shown})\n`);
     }
     return;
   }
   if (command !== "update") throw new Error(`Unknown command ${command}`);
   const updates = await updateEngines(requestedKinds(rest));
+  if (json) {
+    const proposals = updates.map((update) => ({ ...update, ...enginePullRequest(update) }));
+    process.stdout.write(`${JSON.stringify(proposals)}\n`);
+    return;
+  }
   if (updates.length === 0) {
     process.stdout.write("No newer engine releases found.\n");
     return;

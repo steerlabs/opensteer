@@ -9,7 +9,8 @@ import type { KiroSession } from "./kiro.js";
 import type { AcpProtocolClient } from "../protocol.js";
 import type { AcpSessionSnapshot, AcpSessionConfigOption } from "../types.js";
 
-export type AgentIntegration = "generic" | "github-copilot-cli" | "kiro" | "fx";
+export type AgentIntegration =
+  "generic" | "github-copilot-cli" | "kiro" | "fx" | "devin" | "factory-droid" | "kimi-code";
 type Option = HarnessModelDescriptor["options"][number];
 const isModel = (option: AcpSessionConfigOption) =>
   option.category === "model" || option.id === "model";

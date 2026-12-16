@@ -11,7 +11,7 @@ catalog:
   fflate: 0.8.3
   "@anthropic-ai/claude-agent-sdk": 0.3.295
   "@better-auth/core": 1.7.17
-  "@earendil-works/pi-coding-agent": 0.87.1
+  "@earendil-works/pi-coding-agent": 1.10.0
   "@better-auth/oauth-provider": 1.7.17
   "@better-auth/sso": 1.7.17
   "@better-auth/utils": 0.5.1
@@ -20,7 +20,7 @@ catalog:
   "@fastify/websocket": 11.3.0
   "@google-cloud/storage": 9.0.0
   google-auth-library: 11.3.4
-  "@openai/codex": 0.162.0
+  "@openai/codex": 0.178.0
   "@types/node": 26.2.0
   "@types/pg": 8.21.0
   "@types/ws": 8.18.1
@@ -42,7 +42,7 @@ catalog:
   better-call: 1.4.5
   jose: 6.2.8
   nanostores: 1.4.2
-  "@opencode/cli": 2.4.5
+  "@opencode/cli": 2.5.1
 
 # @expo/ui's typings import React's but do not declare @types/react, so they took
 # whichever version pnpm hoisted: the web's when an install held both apps, and
@@ -77,6 +77,8 @@ overrides:
   "undici@>=6.0.0 <6.29.2": 6.29.2
   "undici@>=7.0.0 <7.30.5": 7.30.5
   "undici@>=8.0.0 <8.14.1": 8.14.1
+  # The broad undici overrides narrow OpenAI’s >=5 <9 peer to 6.x. Pi supplies 8.x.
+  "openai@7.59.0>undici": 8.14.1
   "postcss>source-map-js": 1.2.2
   # Vitest pins its own Vite; keep every copy on the patched release.
   "vite@<8.4.4": 8.4.4

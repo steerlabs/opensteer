@@ -959,6 +959,10 @@ export interface HarnessDriver {
    * what a seeded account gets; every account names exactly one of them.
    */
   readonly sources: readonly HarnessSourceDescriptor[];
+  /** Restore locally recorded sign-in methods before advertising this driver. Never download here. */
+  restoreSources?(): Promise<void>;
+  /** Active release of an engine downloaded by this driver, when prepared. */
+  readonly downloadedVersion?: string | undefined;
   /**
    * The `ThreadAccessMode` values this engine can enforce for a Run — approval
    * prompts, edit auto-accept, and the rest. The Host refuses a Thread a mode

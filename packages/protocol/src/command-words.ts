@@ -238,7 +238,8 @@ export function commandSentence(
   command: Command,
   name: (resource: CommandResource) => string | null,
 ): string {
-  const title = commandTitles[command.type];
+  const title =
+    command.type === "harness.update" ? chosenTitle(command) : commandTitles[command.type];
   const resource = (commandTable[command.type].governs as (c: Command) => CommandResource)(command);
   const named = name(resource);
   return named ? `${title}: ${named}` : title;
@@ -339,6 +340,10 @@ function chosenTitle(command: CommandWordsInput): string {
         : input.status === "archived"
           ? "Archive an automation"
           : "Resume an automation";
+    case "harness.update":
+      return typeof command.automaticUpdates === "boolean"
+        ? `Turn ${command.automaticUpdates ? "on" : "off"} automatic updates for an AI engine`
+        : commandTitles[command.type];
     case "harness.enabled.set":
       return input.enabled === false
         ? "Turn off an AI engine account"

@@ -86,7 +86,8 @@ export interface PiExtensionPlan {
 /**
  * The Opensteer extension, as source.
  *
- * Pi ships no permission system and no MCP client (pi-facts §6), so this one
+ * Pi ships no permission system, and the driver turns its built-in MCP client
+ * off with `--no-extensions` (pi-facts §6), so this one
  * file is the whole of Opensteer's enforcement and the whole of Opensteer's
  * tool surface:
  *
@@ -146,7 +147,8 @@ export default function (pi) {
       name: tool.name,
       label: tool.name,
       description: tool.description,
-      // Pi 0.87.1 registers object schemas and validates raw JSON Schema directly.
+      // Pi registers a raw JSON Schema object as is and, since 1.5.0, validates
+      // and coerces its arguments with pi-schema as it does TypeBox ones.
       parameters: tool.inputSchema,
       execute: async (toolCallId, params, _signal, _onUpdate, ctx) => {
         const answer = await ask(ctx, {

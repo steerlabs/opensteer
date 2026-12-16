@@ -437,6 +437,8 @@ const SteerExecutionSchema = runnerCommandBase.extend({
 });
 
 const UpdateHarnessSchema = runnerCommandBase.extend({
+  /** When present this changes the installation's preference only. */
+  automaticUpdates: z.boolean().optional(),
   driverKind: HarnessIdSchema,
   environmentId: EnvironmentIdSchema,
   type: z.literal("harness.update"),
@@ -618,6 +620,9 @@ export const HarnessSourceDescriptorSchema = z.object({
 export type HarnessSourceDescriptor = z.infer<typeof HarnessSourceDescriptorSchema>;
 
 export const HarnessInstallationSchema = z.object({
+  /** Present only for CLI installations that can target a specific version. */
+  automaticUpdates: z.boolean().optional(),
+  modelUpdateHint: z.string().trim().min(1).max(500).optional(),
   detail: z.string().trim().min(1).max(2_000).optional(),
   latestVersion: z.string().trim().min(1).max(120).nullable(),
   manualCommand: z.string().trim().min(1).max(500).optional(),
@@ -626,6 +631,13 @@ export const HarnessInstallationSchema = z.object({
   version: z.string().trim().min(1).max(120),
 });
 export type HarnessInstallation = z.infer<typeof HarnessInstallationSchema>;
+
+/** A Runner-managed release may coexist with a user-installed CLI. */
+const HarnessManagedRuntimeSchema = z.object({
+  kind: z.enum(["bundled", "downloaded"]),
+  version: z.string().trim().min(1).max(120),
+});
+export type HarnessManagedRuntime = z.infer<typeof HarnessManagedRuntimeSchema>;
 
 export const HarnessInstallStateSchema = z.object({
   detail: z.string().trim().min(1).max(2_000).optional(),
@@ -675,6 +687,7 @@ const runnableHarnessDriver = z.object({
     })
     .optional(),
   note: z.string().trim().min(1).max(500).optional(),
+  managedRuntime: HarnessManagedRuntimeSchema.optional(),
   /** Absent on Runners that predate installed-engine maintenance. */
   installation: HarnessInstallationSchema.optional(),
   /** Absent when the engine is already installed or on Runners without in-place install. */
@@ -2040,6 +2053,8 @@ export const RunnerChallengeSchema = z.object({
   usageWindowProviderIds: z.literal(true).optional(),
   /** Advertised by Hosts whose strict `runner.harness-catalog` schema accepts `reconciled`. */
   harnessCatalogReconciled: z.literal(true).optional(),
+  /** Allows the Runner to refresh engine details on the existing connection. */
+  harnessDriverUpdates: z.literal(true).optional(),
   /**
    * Kept for 0.1.808: advertised by Hosts that read `confirmed` on `runner.integrations.mcp.closed`.
    * A Runner sends `confirmed` only to one of them; a 0.1.808 Home's strict schema refuses it.
@@ -2375,6 +2390,12 @@ export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
     ...fencedMessageBase,
     harnessInstanceId: HarnessInstanceIdSchema,
     type: z.literal("runner.harness-catalog-invalidated"),
+  }),
+  z.strictObject({
+    ...fencedMessageBase,
+    ...runnableHarnessDriver.pick({ driverKind: true, sources: true, managedRuntime: true }).shape,
+    steering: z.boolean(),
+    type: z.literal("runner.harness-driver"),
   }),
   z.strictObject({
     ...fencedMessageBase,

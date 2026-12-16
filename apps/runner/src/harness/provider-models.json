@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-12T06:30:43Z",
+  "providers": {
+    "codex": [
+      { "id": "gpt-6.3-astra", "name": "GPT-6.3 Astra", "minVersion": "0.177.3" },
+      { "id": "gpt-6.1-sol", "name": "GPT-6.1 Sol", "minVersion": "0.153.0" },
+      { "id": "gpt-6-astra", "name": "GPT-6 Astra", "minVersion": "0.153.0" },
+      { "id": "gpt-6-luna", "name": "GPT-6 Luna", "minVersion": "0.155.0" },
+      { "id": "gpt-6-sol", "name": "GPT-6 Sol", "legacy": true },
+      { "id": "gpt-5.6-sol", "name": "GPT-5.6 Sol", "legacy": true },
+      { "id": "gpt-5.6-terra", "name": "GPT-5.6 Terra", "legacy": true },
+      { "id": "gpt-5.6-luna", "name": "GPT-5.6 Luna", "legacy": true },
+      { "id": "gpt-5.5", "name": "GPT-5.5", "legacy": true },
+      { "id": "gpt-5.4-mini", "name": "GPT-5.4 Mini", "legacy": true },
+      { "id": "gpt-5.3-codex-spark", "name": "GPT-5.3 Codex Spark", "legacy": true }
+    ],
+    "claude": [
+      {
+        "id": "claude-opus-5-5",
+        "name": "Claude Opus 5.5",
+        "aliases": ["opus", "opus-5.5", "claude-opus-5.5"],
+        "minVersion": "2.1.280"
+      },
+      {
+        "id": "claude-sonnet-5-5",
+        "name": "Claude Sonnet 5.5",
+        "aliases": ["sonnet", "sonnet-5.5", "claude-sonnet-5.5"],
+        "minVersion": "2.1.284"
+      },
+      {
+        "id": "claude-fable-5-2",
+        "name": "Claude Fable 5.2",
+        "aliases": ["fable", "fable-5.2", "claude-fable-5.2"],
+        "minVersion": "2.1.321"
+      },
+      {
+        "id": "claude-fable-5-1",
+        "name": "Claude Fable 5.1",
+        "aliases": ["fable-5.1", "claude-fable-5.1"],
+        "legacy": true,
+        "minVersion": "2.1.257"
+      },
+      { "id": "claude-fable-5", "name": "Claude Fable 5", "legacy": true, "minVersion": "2.1.169" },
+      {
+        "id": "claude-opus-5",
+        "name": "Claude Opus 5",
+        "aliases": ["opus-5", "claude-opus-5.0", "claude-opus-5-0"],
+        "legacy": true,
+        "minVersion": "2.1.219"
+      },
+      {
+        "id": "claude-opus-4-8",
+        "name": "Claude Opus 4.8",
+        "aliases": ["opus-4.8", "claude-opus-4.8"],
+        "legacy": true,
+        "minVersion": "2.1.154"
+      },
+      {
+        "id": "claude-opus-4-7",
+        "name": "Claude Opus 4.7",
+        "aliases": ["opus-4.7", "claude-opus-4.7"],
+        "legacy": true,
+        "minVersion": "2.1.111"
+      },
+      {
+        "id": "claude-opus-4-6",
+        "name": "Claude Opus 4.6",
+        "aliases": ["opus-4.6", "claude-opus-4.6", "claude-opus-4-6-20251117"],
+        "legacy": true
+      },
+      { "id": "claude-opus-4-5", "name": "Claude Opus 4.5", "legacy": true },
+      {
+        "id": "claude-sonnet-5",
+        "name": "Claude Sonnet 5",
+        "aliases": ["sonnet-5", "claude-sonnet-5.0", "claude-sonnet-5-0"],
+        "legacy": true
+      },
+      {
+        "id": "claude-sonnet-4-6",
+        "name": "Claude Sonnet 4.6",
+        "aliases": ["sonnet-4.6", "claude-sonnet-4.6", "claude-sonnet-4-6-20251117"],
+        "legacy": true
+      },
+      {
+        "id": "claude-haiku-5-5",
+        "name": "Claude Haiku 5.5",
+        "aliases": ["haiku", "haiku-5.5", "claude-haiku-5.5"],
+        "releasedAt": "2026-10-07",
+        "minVersion": "2.1.293"
+      },
+      {
+        "id": "claude-haiku-4-5",
+        "name": "Claude Haiku 4.5",
+        "aliases": ["haiku-4.5", "claude-haiku-4.5", "claude-haiku-4-5-20251001"],
+        "legacy": true
+      }
+    ],
+    "antigravity": [
+      { "id": "gemini-4-carbon", "name": "Gemini 4 Carbon", "releasedAt": "2026-11-10" },
+      { "id": "gemini-4-argon", "name": "Gemini 4 Argon" },
+      { "id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash" },
+      { "id": "gemini-3.8-flash-high", "name": "Gemini 3.8 Flash (High)" },
+      { "id": "gemini-3.8-flash-medium", "name": "Gemini 3.8 Flash (Medium)" },
+      { "id": "gemini-3.8-flash-low", "name": "Gemini 3.8 Flash (Low)" },
+      { "id": "gemini-3.7-flash-high", "name": "Gemini 3.7 Flash (High)", "legacy": true },
+      { "id": "gemini-3.7-flash-medium", "name": "Gemini 3.7 Flash (Medium)", "legacy": true },
+      { "id": "gemini-3.7-flash-low", "name": "Gemini 3.7 Flash (Low)", "legacy": true },
+      { "id": "gemini-3.6-flash-high", "name": "Gemini 3.6 Flash (High)", "legacy": true },
+      { "id": "gemini-3.6-flash-medium", "name": "Gemini 3.6 Flash (Medium)", "legacy": true },
+      { "id": "gemini-3.6-flash-low", "name": "Gemini 3.6 Flash (Low)", "legacy": true },
+      { "id": "gemini-pro-agent", "name": "Gemini 3.1 Pro (High)", "legacy": true },
+      { "id": "gemini-3.1-pro-low", "name": "Gemini 3.1 Pro (Low)", "legacy": true }
+    ]
+  }
+}

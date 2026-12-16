@@ -1,0 +1,197 @@
+name: Engine updates
+
+# Each newer release gets its own review. Run installers only in the read-only job.
+# GitHub Actions must be allowed to create PRs. A maintainer can trigger full CI
+# on a bot proposal by pushing to its branch or reopening the PR.
+on:
+  schedule:
+    - cron: "41 7 * * *"
+  workflow_dispatch:
+    inputs:
+      engine:
+        description: The one engine to propose, or all to propose every engine that is behind
+        type: choice
+        default: all
+        options:
+          - all
+          - codex
+          - opencode
+          - pi
+permissions:
+  contents: read
+concurrency:
+  group: engine-updates
+  cancel-in-progress: false
+jobs:
+  plan:
+    if: github.repository == 'steerlabs/opensteer' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      engines: ${{ steps.plan.outputs.engines }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "24.24.0"
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile --filter .
+      - id: plan
+        env:
+          REQUESTED: ${{ inputs.engine || 'all' }}
+        run: |
+          set -euo pipefail
+          pnpm --silent engines --json > "$RUNNER_TEMP/engines.json"
+          engines=$(jq -c --arg requested "$REQUESTED" \
+            '[.[] | select(.state == "behind") | select($requested == "all" or .kind == $requested) | .kind]' \
+            "$RUNNER_TEMP/engines.json")
+          echo "engines=$engines" >> "$GITHUB_OUTPUT"
+          {
+            echo "| Engine | Package | Pinned | Latest | State |"
+            echo "| --- | --- | --- | --- | --- |"
+            jq -r '.[] | "| \(.kind) | `\(.npmPackage)` | \(.pinned) | \(.latest) | \(.state) |"' \
+              "$RUNNER_TEMP/engines.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+  update:
+    needs: plan
+    if: needs.plan.outputs.engines != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        engine: ${{ fromJSON(needs.plan.outputs.engines) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "24.24.0"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: apps/desktop/process-supervisor/go.mod
+          cache: false
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - name: Move the engine's pin
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          set -euo pipefail
+          pnpm --silent engines update "$ENGINE" --json > "$RUNNER_TEMP/proposals.json"
+          jq -e --arg engine "$ENGINE" 'length == 1 and .[0].kind == $engine' \
+            "$RUNNER_TEMP/proposals.json" > /dev/null
+      - name: Build the process supervisor
+        run: pnpm --filter @opensteer/desktop build:process-supervisor
+      - id: verify
+        name: Execute every shipped engine
+        continue-on-error: true
+        run: pnpm engines verify
+      - id: tests
+        name: Run the engine's driver tests
+        continue-on-error: true
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: pnpm exec vitest run "packages/harness-$ENGINE" tests/engines-script.test.ts
+      - name: Package the proposal
+        env:
+          VERIFY: ${{ steps.verify.outcome }}
+          TESTS: ${{ steps.tests.outcome }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/proposal"
+          git diff --binary -- pnpm-workspace.yaml pnpm-lock.yaml packages/core/src/harness-catalog.ts \
+            > "$RUNNER_TEMP/proposal/change.patch"
+          test -s "$RUNNER_TEMP/proposal/change.patch"
+          jq --arg verify "$VERIFY" --arg tests "$TESTS" \
+            '.[0] + {checks: {verify: $verify, tests: $tests}}' \
+            "$RUNNER_TEMP/proposals.json" > "$RUNNER_TEMP/proposal/proposal.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: engine-update-${{ matrix.engine }}
+          path: ${{ runner.temp }}/proposal
+          if-no-files-found: error
+          retention-days: 7
+  propose:
+    needs:
+      - plan
+      - update
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.engines != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        engine: ${{ fromJSON(needs.plan.outputs.engines) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: engine-update-${{ matrix.engine }}
+          path: ${{ runner.temp }}/proposal
+      - name: Open a pull request for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENGINE: ${{ matrix.engine }}
+          BASE: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          proposal="$RUNNER_TEMP/proposal/proposal.json"
+          patch="$RUNNER_TEMP/proposal/change.patch"
+          # A proposal may only change the three files maintained by the engine updater.
+          jq -e --arg engine "$ENGINE" '.kind == $engine and (.to | test("^[0-9]+[.][0-9]+[.][0-9]+$"))' "$proposal" > /dev/null
+          version=$(jq -r .to "$proposal")
+          branch="engines/$ENGINE-$version"
+          title=$(jq -r .title "$proposal")
+          verify=$(jq -r .checks.verify "$proposal")
+          tests=$(jq -r .checks.tests "$proposal")
+
+          # Keep existing reviews and never rewrite a branch someone may be working on.
+          existing=$(gh pr list --base "$BASE" --head "$branch" --state all --json number --jq '.[0].number // empty')
+          pending=$(gh pr list --base "$BASE" --state open --limit 500 --json headRefName --jq '.[].headRefName')
+          if [ -n "$existing" ] || grep -q "^engines/$ENGINE-" <<< "$pending"; then
+            echo "Skipping an existing or previously reviewed proposal for $ENGINE."
+            exit 0
+          fi
+
+          git apply --index "$patch"
+          git diff --cached --no-renames --name-only > "$RUNNER_TEMP/paths"
+          test -s "$RUNNER_TEMP/paths"
+          if grep -vxF -e pnpm-workspace.yaml -e pnpm-lock.yaml -e packages/core/src/harness-catalog.ts \
+            "$RUNNER_TEMP/paths"; then
+            echo "::error::The $ENGINE update changed files beyond its pin, lockfile and catalog."
+            exit 1
+          fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "$title"
+          gh auth setup-git
+          git push origin "HEAD:refs/heads/$branch"
+
+          {
+            jq -r .body "$proposal"
+            echo
+            echo "### Checks in this workflow"
+            echo
+            echo "- \`pnpm engines verify\`, every shipped engine on Linux x64: ${verify}"
+            echo "- \`pnpm exec vitest run packages/harness-${ENGINE} tests/engines-script.test.ts\`: ${tests}"
+            echo
+            echo "Opened by [Engine updates](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}), which never merges."
+          } > "$RUNNER_TEMP/body.md"
+
+          draft=()
+          if [ "$verify" != success ] || [ "$tests" != success ]; then draft=(--draft); fi
+          gh pr create --base "$BASE" --head "$branch" --title "$title" \
+            --body-file "$RUNNER_TEMP/body.md" "${draft[@]}"
+          if [ "${#draft[@]}" -gt 0 ]; then
+            echo "::error::${title}: offline checks failed (verify ${verify}, tests ${tests}); the pull request is a draft."
+            exit 1
+          fi

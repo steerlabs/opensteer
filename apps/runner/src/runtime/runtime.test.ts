@@ -33,6 +33,7 @@ import {
   createId,
   harnessCatalog,
   harnessKindRecord,
+  harnessRuntimeVersion,
   harnessSessionBrokenFailureCode,
   requestChoiceTextMaxLength,
   requestLabelMaxLength,
@@ -56,6 +57,7 @@ import {
   runTitleProcess,
   HarnessSteerDeliveryUnknownError,
   HarnessRegistry,
+  EngineInstallationResolver,
   SubagentNodes,
   type HarnessAdapter,
   type HarnessAuthenticationStart,
@@ -1971,6 +1973,31 @@ describe("RunnerRuntime", () => {
     }
   });
 
+  it("advertises the computer's bundled and downloaded versions without treating them as user installations", async () => {
+    const registry = new HarnessRegistry();
+    registry.registerDriver(catalogDriver(HarnessIdSchema.parse("pi")));
+    registry.registerDriver({
+      ...catalogDriver(HarnessIdSchema.parse("antigravity")),
+      downloadedVersion: "1.5.31",
+    });
+    registry.registerDriver(catalogDriver(HarnessIdSchema.parse("acp")));
+    const runtime = configuredRuntime({ environmentId: createId("environment"), registry });
+    try {
+      const drivers = RunnerAgentsModuleSchema.shape.harnessDrivers.parse(
+        await runtime.harnessDrivers(),
+      );
+      expect(drivers).toMatchObject([
+        { managedRuntime: { kind: "bundled", version: harnessRuntimeVersion("pi") } },
+        { managedRuntime: { kind: "downloaded", version: "1.5.31" } },
+        { driverKind: "acp" },
+      ]);
+      expect(drivers[2]).not.toHaveProperty("managedRuntime");
+      expect(drivers.every((driver) => !driver.installation)).toBe(true);
+    } finally {
+      await runtime.close();
+    }
+  });
+
   it("refuses an installed-engine update while an affected Run is active", async () => {
     const driverKind = HarnessIdSchema.parse("installed-update-busy-test");
     const driver = {
@@ -2147,6 +2174,131 @@ describe("RunnerRuntime", () => {
     }
   });
 
+  it.each(["all", "ambient"] as const)(
+    "drops the old version and update controls when a CLI disappears (%s)",
+    async (scope) => {
+      let present = true;
+      const kind = HarnessIdSchema.parse(scope === "ambient" ? "codex" : "cursor");
+      const driver = catalogDriver(kind);
+      const registry = new HarnessRegistry();
+      registry.registerDriver(
+        driver,
+        { status: "configured" },
+        {
+          create: () => driver,
+          locate: () => (present ? process.execPath : undefined),
+          copies: () => (present ? [process.execPath] : []),
+          version: async () => "1.0.0",
+          missing: "CLI missing",
+          install: () => ({ descriptor: { status: "available" } }),
+          scope,
+          update: {
+            executableName: "Test engine",
+            minimumVersion: "1.0.0",
+            version: { args: ["--version"], pattern: /(\d+\.\d+\.\d+)/ },
+          },
+        },
+      );
+      const runtime = configuredRuntime({ environmentId: createId("environment"), registry });
+      const messages: RunnerOperationalReport[] = [];
+      try {
+        await runtime.attach(
+          {
+            ...testConnectionFence,
+            leaseMs: 60_000,
+            results: [],
+            type: "host.executions.attached",
+          },
+          { send: async (message) => void messages.push(message) },
+        );
+        await runtime.harnessDrivers();
+        await waitUntil(() =>
+          messages.some((message) => message.type === "runner.harness-installation"),
+        );
+        expect((await runtime.harnessDrivers())[0]?.installation).toBeDefined();
+        present = false;
+        const [missing] = await runtime.harnessDrivers();
+        expect(missing).not.toHaveProperty("installation");
+        if (scope === "all") {
+          expect(missing).toMatchObject({
+            readiness: "unavailable",
+            install: { status: "available" },
+          });
+        } else {
+          expect(missing).toMatchObject({
+            readiness: "configured",
+            managedRuntime: { kind: "bundled" },
+          });
+          expect(missing).not.toHaveProperty("install");
+        }
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
+
+  it("refreshes only affected accounts when a scheduled check finds a new CLI behind the same launcher", async () => {
+    const kind = HarnessIdSchema.parse("codex");
+    const driver = catalogDriver(kind);
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    let version = "1.0.0";
+    const registry = new HarnessRegistry({
+      installationResolver: new EngineInstallationResolver({
+        run: async () => ({ code: 0, stderr: "", stdout: version }),
+      }),
+    });
+    registry.registerDriver(
+      driver,
+      { status: "configured" },
+      {
+        create: () => driver,
+        locate: () => process.execPath,
+        missing: "CLI missing",
+        scope: "ambient",
+        update: {
+          executableName: "Test CLI",
+          minimumVersion: "1.0.0",
+          version: { args: ["--version"], pattern: /(\d+\.\d+\.\d+)/ },
+        },
+      },
+    );
+    const personal = harnessDefinition(kind, "Personal", 1);
+    const managed = { ...harnessDefinition(kind, "Managed", 1), stateKind: "isolated" as const };
+    await registry.reconcileInstances([personal, managed]);
+    const recycle = vi.spyOn(registry, "recycle");
+    const messages: RunnerOperationalReport[] = [];
+    const runtime = configuredRuntime({ environmentId: createId("environment"), registry });
+    try {
+      await runtime.attach(
+        { ...testConnectionFence, leaseMs: 60_000, results: [], type: "host.executions.attached" },
+        { send: async (message) => void messages.push(message) },
+      );
+      await runtime.harnessDrivers();
+      await waitUntil(() =>
+        messages.some((message) => message.type === "runner.harness-installation"),
+      );
+      expect(recycle).not.toHaveBeenCalled();
+      version = "1.1.0";
+      // Only the program the launcher runs changed. Its path and stat key are identical.
+      expect((await registry.driverInstallation(kind))?.descriptor.version).toBe("1.0.0");
+      vi.advanceTimersByTime(30 * 60_000);
+      await waitUntil(() =>
+        messages.some(
+          (message) =>
+            message.type === "runner.harness-installation" &&
+            message.installation.version === version,
+        ),
+      );
+      expect(
+        messages.filter((message) => message.type === "runner.harness-catalog-invalidated"),
+      ).toEqual([{ type: "runner.harness-catalog-invalidated", harnessInstanceId: personal.id }]);
+      expect(recycle.mock.calls).toEqual([[personal.id]]);
+    } finally {
+      await runtime.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("reserves an installed engine before resolving it and releases rejected reservations", async () => {
     const driverKind = HarnessIdSchema.parse("installed-update-reservation-test");
     const driver = catalogDriver(driverKind);
@@ -2214,12 +2366,118 @@ describe("RunnerRuntime", () => {
     }
   });
 
+  it("persists an opt-in without running an installer and checks the same exact release a day later", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "engine-preference-"));
+    const versionFile = join(directory, "version");
+    await writeFile(versionFile, "1.0.0");
+    const driverKind = HarnessIdSchema.parse("installed-scheduled-test");
+    const registry = new HarnessRegistry();
+    registry.registerDriver(catalogDriver(driverKind), { status: "configured" });
+    const environmentId = createId("environment");
+    const messages: RunnerOperationalReport[] = [];
+    const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
+    const reports = () =>
+      messages.flatMap((message) =>
+        message.type === "runner.harness-installation" ? [message.installation] : [],
+      );
+    const plan = {
+      args: ["-e", "require('node:fs').writeFileSync(process.argv[1], '2.0.0')", versionFile],
+      executable: process.execPath,
+      environment: {},
+      serializationKey: "npm",
+      installationKey: "npm:scheduled-test",
+      targetVersion: "2.0.0",
+    };
+    let changedDuringReservation = true;
+    vi.spyOn(registry, "driverInstallation").mockImplementation(async () => {
+      const version = await readFile(versionFile, "utf8");
+      // The registry can move after the Runner advertises an update but before
+      // the installer takes its turn. Never install the new version immediately.
+      const targetVersion =
+        changedDuringReservation && reports().at(-1)?.update === "updating"
+          ? "2.0.1"
+          : plan.targetVersion;
+      return {
+        descriptor: {
+          version,
+          scope: "all",
+          latestVersion: targetVersion,
+          update: version === "1.0.0" ? "available" : "current",
+        },
+        plan: { ...plan, targetVersion },
+      };
+    });
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const runtime = configuredRuntime({
+      environmentId,
+      registry,
+      privateStateDirectory: directory,
+    });
+    try {
+      await runtime.attach(
+        { ...testConnectionFence, leaseMs: 60_000, results: [], type: "host.executions.attached" },
+        sink,
+      );
+      const preference = (automaticUpdates: boolean) =>
+        runtime.handleCommand(
+          RunnerCommandSchema.parse({
+            ...updateCommand(environmentId, driverKind),
+            automaticUpdates,
+          }),
+          sink,
+        );
+      expect(await preference(true)).toEqual({ status: "accepted" });
+      expect(reports().at(-1)).toMatchObject({ automaticUpdates: true, update: "available" });
+      expect(await readFile(versionFile, "utf8")).toBe("1.0.0");
+      vi.setSystemTime(Date.now() + 24 * 60 * 60_000);
+      vi.advanceTimersByTime(30 * 60_000);
+      await vi.waitFor(() =>
+        expect(reports().at(-1)).toMatchObject({
+          latestVersion: "2.0.1",
+          update: "available",
+          automaticUpdates: true,
+        }),
+      );
+      expect(reports().some((report) => report.update === "failed")).toBe(false);
+      expect(await readFile(versionFile, "utf8")).toBe("1.0.0");
+      changedDuringReservation = false;
+      vi.advanceTimersByTime(30 * 60_000);
+      await vi.waitFor(() =>
+        expect(reports().at(-1)).toMatchObject({
+          latestVersion: "2.0.0",
+          update: "available",
+        }),
+      );
+      expect(await readFile(versionFile, "utf8")).toBe("1.0.0");
+      vi.setSystemTime(Date.now() + 24 * 60 * 60_000);
+      vi.advanceTimersByTime(30 * 60_000);
+      await vi.waitFor(
+        () =>
+          expect(reports()).toContainEqual(
+            expect.objectContaining({
+              version: "2.0.0",
+              update: "succeeded",
+              automaticUpdates: true,
+            }),
+          ),
+        { timeout: 5000 },
+      );
+      expect(await readFile(versionFile, "utf8")).toBe("2.0.0");
+      await vi.waitFor(async () => expect(await preference(false)).toEqual({ status: "accepted" }));
+      expect(reports().at(-1)).toMatchObject({ automaticUpdates: false, update: "current" });
+    } finally {
+      await runtime.close();
+      vi.useRealTimers();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("allows an installed-engine update after sign-in has finished", async () => {
     const root = await mkdtemp(join(tmpdir(), "opensteer-engine-update-auth-"));
     const executable = join(root, "test-engine");
     await writeFile(
       executable,
-      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "1.0.0"; fi\nexit 0\n',
+      '#!/bin/sh\nfile="$0.version"\nif [ "$1" = "--version" ]; then echo "1.0.$(cat "$file" 2>/dev/null || echo 0)"; exit 0; fi\necho $(($(cat "$file" 2>/dev/null || echo 0)+1)) > "$file"\n',
       { mode: 0o755 },
     );
     const driverKind = HarnessIdSchema.parse("installed-update-finished-auth-test");
@@ -2413,24 +2671,29 @@ describe("RunnerRuntime", () => {
         },
       },
     );
-    vi.spyOn(registry, "driverInstallation").mockImplementation(async () => ({
-      descriptor: {
-        latestVersion: "2.0.0",
-        scope: "all",
-        update: "available",
-        version: "1.0.0",
-      },
-      plan: {
-        args: [
-          "-e",
-          "const pid = Number(process.argv[1]); try { process.kill(pid, 0); process.exit(2); } catch {}",
-          String(authenticationProcess?.pid),
-        ],
-        environment: {},
-        executable: process.execPath,
-        serializationKey: "test:expired-auth-update",
-      },
-    }));
+    let inspected = false;
+    vi.spyOn(registry, "driverInstallation").mockImplementation(async () => {
+      const updated = inspected;
+      inspected = true;
+      return {
+        descriptor: {
+          latestVersion: "2.0.0",
+          scope: "all",
+          update: updated ? "current" : "available",
+          version: updated ? "2.0.0" : "1.0.0",
+        },
+        plan: {
+          args: [
+            "-e",
+            "const pid = Number(process.argv[1]); try { process.kill(pid, 0); process.exit(2); } catch {}",
+            String(authenticationProcess?.pid),
+          ],
+          environment: {},
+          executable: process.execPath,
+          serializationKey: "test:expired-auth-update",
+        },
+      };
+    });
     const environmentId = createId("environment");
     const runtime = configuredRuntime({ environmentId, registry });
     const execute = executeCommand(environmentId, driverKind);
@@ -2650,24 +2913,29 @@ describe("RunnerRuntime", () => {
         },
       },
     );
-    vi.spyOn(registry, "driverInstallation").mockImplementation(async () => ({
-      descriptor: {
-        latestVersion: "2.0.0",
-        scope: "all",
-        update: "available",
-        version: "1.0.0",
-      },
-      plan: {
-        args: [
-          "-e",
-          "const pid = Number(process.argv[1]); try { process.kill(pid, 0); process.exit(2); } catch {}",
-          String(authenticationProcess?.pid),
-        ],
-        environment: {},
-        executable: process.execPath,
-        serializationKey: "test:timed-out-auth-update",
-      },
-    }));
+    let inspected = false;
+    vi.spyOn(registry, "driverInstallation").mockImplementation(async () => {
+      const updated = inspected;
+      inspected = true;
+      return {
+        descriptor: {
+          latestVersion: "2.0.0",
+          scope: "all",
+          update: updated ? "current" : "available",
+          version: updated ? "2.0.0" : "1.0.0",
+        },
+        plan: {
+          args: [
+            "-e",
+            "const pid = Number(process.argv[1]); try { process.kill(pid, 0); process.exit(2); } catch {}",
+            String(authenticationProcess?.pid),
+          ],
+          environment: {},
+          executable: process.execPath,
+          serializationKey: "test:timed-out-auth-update",
+        },
+      };
+    });
     const environmentId = createId("environment");
     const runtime = configuredRuntime({ environmentId, registry });
     const execute = executeCommand(environmentId, driverKind);
@@ -2962,9 +3230,11 @@ describe("RunnerRuntime", () => {
           expect(
             statuses().map(({ update }) => update),
             "A new updater did not finish after maintenance was released",
-          ).toEqual(["updating", "failed", "updating", "succeeded", "available"]),
+          ).toEqual(["updating", "failed", "updating", "failed"]),
         { timeout: 2_000 },
       );
+      // The second installer exits zero without replacing the CLI.
+      expect(statuses().at(-1)?.detail).toContain("still at 1.0.0");
     } finally {
       vi.useRealTimers();
       if (updaterPid !== undefined && !updaterEnded) {
@@ -3077,7 +3347,7 @@ describe("RunnerRuntime", () => {
     const executable = join(root, "test-engine");
     await writeFile(
       executable,
-      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "1.0.0"; exit 0; fi\nexit 0\n',
+      '#!/bin/sh\nfile="$0.version"\nif [ "$1" = "--version" ]; then echo "1.0.$(cat "$file" 2>/dev/null || echo 0)"; exit 0; fi\necho $(($(cat "$file" 2>/dev/null || echo 0)+1)) > "$file"\n',
       { mode: 0o755 },
     );
     const driverKind = HarnessIdSchema.parse("installed-update-status-test");
@@ -3261,6 +3531,18 @@ describe("RunnerRuntime", () => {
     const runtime = configuredRuntime({ environmentId, registry });
     const messages: RunnerOperationalReport[] = [];
     const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
+    vi.spyOn(registry, "driverInstallation").mockImplementation(async () =>
+      existsSync(markerPath)
+        ? {
+            descriptor: {
+              scope: "all",
+              version: "1.0.0",
+              latestVersion: "1.0.0",
+              update: "current",
+            },
+          }
+        : undefined,
+    );
     const onEnginesChanged = vi.fn();
     runtime.onEnginesChanged(onEnginesChanged);
     const commandId = createId("command");

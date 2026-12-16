@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { resolveInstalledEngineInstall } from "./installed-engine-updates.js";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { claudeUpdateChannel, resolveInstalledEngineInstall } from "./installed-engine-updates.js";
 
 describe("resolveInstalledEngineInstall", () => {
   it("resolves official native installers for claude, codex, and cursor on macOS and Linux", () => {
@@ -62,4 +65,35 @@ describe("resolveInstalledEngineInstall", () => {
       },
     });
   });
+});
+
+it("uses Claude's configured channel with the computer's managed drop-ins taking precedence", async () => {
+  const root = await mkdtemp(join(tmpdir(), "opensteer-claude-channel-"));
+  try {
+    const directory = join(root, "ClaudeCode");
+    const dropIns = join(directory, "managed-settings.d");
+    const env = { ProgramFiles: root, CLAUDE_CONFIG_DIR: root };
+    const channel = () => claudeUpdateChannel(env, "win32", new AbortController().signal);
+    expect(await channel()).toBe("latest");
+    await mkdir(dropIns, { recursive: true });
+    await writeFile(join(root, "settings.json"), JSON.stringify({ autoUpdatesChannel: "stable" }));
+    expect(await channel()).toBe("stable");
+    await writeFile(
+      join(directory, "managed-settings.json"),
+      JSON.stringify({ autoUpdatesChannel: "latest" }),
+    );
+    expect(await channel()).toBe("latest");
+    await writeFile(
+      join(dropIns, "10-base.json"),
+      JSON.stringify({ autoUpdatesChannel: "latest" }),
+    );
+    await writeFile(
+      join(dropIns, "20-team.json"),
+      JSON.stringify({ autoUpdatesChannel: "stable" }),
+    );
+    await writeFile(join(dropIns, "30-local.json"), "broken");
+    expect(await channel()).toBe("stable");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

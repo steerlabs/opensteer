@@ -2691,6 +2691,44 @@ describe("Runner connection registry", () => {
         registry,
       };
     }
+    it("refreshes a live driver's metadata without replacing its installation or connection", async () => {
+      const { registry, peer, environmentId } = await attached();
+      try {
+        const before = registry.identityForEnvironment(environmentId)!;
+        const driver = before.modules.agents!.harnessDrivers[0]!;
+        const installation = {
+          scope: "all",
+          update: "current",
+          version: "1.0.0",
+          latestVersion: "1.0.0",
+        } as const;
+        await registry.handle(peer, {
+          ...fenceOf(peer),
+          type: "runner.harness-installation",
+          driverKind: driver.driverKind,
+          installation,
+        });
+        const changes = {
+          driverKind: driver.driverKind,
+          sources: harnessSources("google", "Google"),
+          managedRuntime: { kind: "downloaded", version: "1.5.32" },
+          steering: true,
+        } as const;
+        await registry.handle(peer, {
+          ...fenceOf(peer),
+          type: "runner.harness-driver",
+          ...changes,
+        });
+        const after = registry.identityForEnvironment(environmentId)!;
+        expect(after.connectionId).toBe(before.connectionId);
+        expect(after.modules.agents!.harnessDrivers).toEqual([
+          { ...driver, installation, ...changes },
+        ]);
+      } finally {
+        await registry.close();
+      }
+    });
+
     it("requires a live Runner observation before caching and coalesces concurrent callers onto one inspection", async () => {
       const { answer, catalogs, environmentId, registry } = await attached(undefined, true);
       try {

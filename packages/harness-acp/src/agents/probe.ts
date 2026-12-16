@@ -1,3 +1,4 @@
+import { acpAcceptsImages, fxSteering } from "../session-capabilities.js";
 import { harnessMinimumVersion, OpensteerError } from "@opensteer/core";
 
 import {
@@ -166,11 +167,16 @@ export async function inspectAgent(
       });
     if (!session) return { version, methods: info.authMethods, models: undefined };
     try {
-      const models = discoverModels(session, id, custom, integration);
+      const acceptsImages = acpAcceptsImages(info);
+      const models = discoverModels(session, id, custom, integration).map((model) => ({
+        ...model,
+        acceptsImages,
+      }));
       return {
         version,
         methods: info.authMethods,
         models,
+        steering: integration === "fx" && fxSteering(info),
         logoutSupported: canLogout(info, version),
       };
     } finally {

@@ -204,12 +204,23 @@ const shellEnvironmentPolicy = {
   exclude: JSON.parse(overrideValue("shell_environment_policy.exclude") ?? "[]"),
   inherit: JSON.parse(overrideValue("shell_environment_policy.inherit") ?? '"all"'),
 };
-// The driver bounds features with one inline table: features={"name"=true,...}.
-const featureConfig = Object.fromEntries(
-  [...(overrideValue("features") ?? "").matchAll(/"([^"]+)"=(true|false)/gu)].map(
+// The driver bounds a person's CLI with one inline table, features={"name"=true,...},
+// and the shipped release with an `--enable`/`--disable` flag per listed feature.
+// Like Codex, the flags refuse a feature this release does not list.
+const featureConfig = Object.fromEntries([
+  ...[...(overrideValue("features") ?? "").matchAll(/"([^"]+)"=(true|false)/gu)].map(
     ([, name, value]) => [name, value === "true"],
   ),
-);
+  ...process.argv.flatMap((argument, index) => {
+    if (argument !== "--enable" && argument !== "--disable") return [];
+    const name = process.argv[index + 1];
+    if (!fakeFeatures.some((feature) => feature.name === name)) {
+      process.stderr.write(`Error: Unknown feature flag: ${name}\n`);
+      process.exit(1);
+    }
+    return [[name, argument === "--enable"]];
+  }),
+]);
 // Opt-in: Codex's token accounting. After each model response Codex states
 // the thread's running `total` and that response's own `last`; every reading
 // here is distinct, so a miscount shows in the recorded totals.
