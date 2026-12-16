@@ -328,6 +328,9 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * Task reads include the ID of the joined execution node. Continuation selection skips siblings
  * whose caller chose to read the result itself. Account reads include whether the provider refused
  * the account. None of these changes add statements.
+ * What agents may use is saved as rules: Home startup compiles its own computer's rules once (thirteen
+ * statements, its apps' rows, its policy and the asks they answer), and grant reads carry named tools and
+ * files. No other path adds a statement.
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",
